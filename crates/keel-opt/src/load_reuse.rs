@@ -38,6 +38,9 @@ impl crate::Pass for LoadReuse {
     fn deterministic(&self) -> bool {
         true
     }
+    fn parallel_function_pass(&self) -> bool {
+        true
+    }
 }
 
 const MAX_EDGES: usize = 8;

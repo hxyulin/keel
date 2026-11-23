@@ -56,6 +56,32 @@ fn preserves_function_results_across_module_pass_barriers() {
     assert_eq!(serial.to_string(), parallel.to_string());
 }
 
+#[test]
+fn batched_load_reuse_matches_serial_with_cross_block_facts() {
+    use std::fmt::Write;
+
+    let mut source = String::new();
+    for index in 0..FUNCTIONS {
+        writeln!(
+            source,
+            "func @read{index}(ptr) -> i64 {{\nblock0(v0: ptr):\n v1 = load.i64 v0\n jump block1\nblock1:\n v2 = load.i64 v0\n return v2\n}}"
+        ).unwrap();
+    }
+    let mut serial = keel_ir::parse(&source).unwrap();
+    let mut parallel = serial.clone();
+    let passes = ["load-reuse", "dce"];
+    Pipeline::named(&passes).unwrap().run(&mut serial).unwrap();
+    Pipeline::named(&passes)
+        .unwrap()
+        .workers(FOUR)
+        .run(&mut parallel)
+        .unwrap();
+    keel_ir::verify_module(&parallel).unwrap();
+    let optimized = parallel.to_string();
+    assert_eq!(optimized.matches("load.i64").count(), FUNCTIONS);
+    assert_eq!(serial.to_string(), optimized);
+}
+
 #[derive(Default)]
 struct RecordThreads(Mutex<HashSet<ThreadId>>);
 
