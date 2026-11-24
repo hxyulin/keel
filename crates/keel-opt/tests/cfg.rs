@@ -8,6 +8,95 @@ fn optimize(src: &str) -> keel_ir::Module {
     module
 }
 
+fn equality_chain(cases: [i16; 8], reload: bool, write_after: Option<usize>) -> keel_ir::Module {
+    use std::fmt::Write;
+    let mut source = String::from("func @f(i16) -> i64 {\n    ss0 = stack_slot 2, align 2\n");
+    source.push_str("block0(v0: i16):\n v1 = stack_addr ss0\n store v0, v1\n jump block1\n");
+    for (case, key) in cases.into_iter().enumerate() {
+        let block = case + 1;
+        let value = 10 + case * 6;
+        writeln!(source, "block{block}:").unwrap();
+        let input = if reload {
+            writeln!(source, " v{value} = stack_addr ss0").unwrap();
+            writeln!(source, " v{} = load.i16 align 2 notrap v{value}", value + 1).unwrap();
+            if write_after == Some(case) {
+                writeln!(
+                    source,
+                    " v{} = iconst.i16 4\n store v{}, v{value}",
+                    value + 5,
+                    value + 5
+                )
+                .unwrap();
+            }
+            value + 1
+        } else {
+            0
+        };
+        writeln!(
+            source,
+            " v{} = iconst.i16 {key}\n v{} = icmp.eq v{input}, v{}\n brif v{}, block{}, block{}",
+            value + 2,
+            value + 3,
+            value + 2,
+            value + 3,
+            block + 10,
+            block + 1,
+        )
+        .unwrap();
+        writeln!(
+            source,
+            "block{}:\n v{} = iconst.i64 {case}\n return v{}",
+            block + 10,
+            value + 4,
+            value + 4
+        )
+        .unwrap();
+    }
+    source.push_str("block9:\n v70 = iconst.i64 -1\n return v70\n}\n");
+    keel_ir::parse(&source).unwrap()
+}
+
+#[test]
+fn dense_equality_chain_reuses_one_read() {
+    for (reload, write_after) in [
+        (false, None),
+        (true, None),
+        (true, Some(0)),
+        (true, Some(4)),
+    ] {
+        let original = equality_chain([0, 1, 2, 3, 4, 5, 6, 7], reload, write_after);
+        let mut optimized = original.clone();
+        keel_opt::run_passes(&mut optimized, &["dense-switch"]).unwrap();
+        keel_ir::verify_module(&optimized).unwrap();
+        assert_eq!(
+            optimized.to_string().contains("switch "),
+            write_after.is_none()
+        );
+        for value in [0, 1, 4, 7, 8, u16::MAX as u64] {
+            assert_eq!(
+                execute(&optimized.functions[0], &[value]),
+                execute(&original.functions[0], &[value]),
+            );
+        }
+    }
+}
+
+#[test]
+fn dense_equality_chain_uses_bit_patterns_and_keeps_the_default() {
+    let original = equality_chain([-1, -8, -3, -7, -2, -6, -5, -4], false, None);
+    let mut optimized = original.clone();
+    keel_opt::run_passes(&mut optimized, &["dense-switch"]).unwrap();
+    keel_ir::verify_module(&optimized).unwrap();
+    assert!(optimized.to_string().contains("switch "));
+    for value in [0, 7, 65527, 65528, 65532, 65535] {
+        assert_eq!(
+            execute(&optimized.functions[0], &[value]),
+            execute(&original.functions[0], &[value]),
+            "selector bits {value:#x}"
+        );
+    }
+}
+
 #[test]
 fn forwarding_substitutes_permutations_and_repeated_arguments() {
     let src = "func @f(i64, i64, i8) -> i64 {

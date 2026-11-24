@@ -137,6 +137,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `stack-notrap` | Mark loads and stores proven inside a fixed stack slot `notrap`; see [memory passes](#memory-passes) |
 | `canonicalize` | Establish the [canonical form](#canonical-form) |
 | `simplify-cfg` | Fold constant `brif` and `switch`, compose arguments through jump-only blocks, merge a block into its only predecessor, drop unreachable blocks |
+| `dense-switch` (opt-in) | Re-form dense equality chains as switches over one SSA value or unchanged, nontrapping reads of a fixed stack slot |
 | `const-fold` | Evaluate instructions on constants with the machine's semantics; trapping divisions stay. Balanced and Full run it once, before the first inliner, whose admission counts instructions |
 | `instcombine` | Worklist combining; see [scalar simplification](#scalar-simplification) |
 | `call-contracts` | Apply direct `noreturn` and `nounwind` contracts; see [function attributes](function-attributes.md#optimizer-consumers) |

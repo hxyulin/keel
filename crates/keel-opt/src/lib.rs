@@ -105,6 +105,7 @@ impl From<VectorTarget> for OptimizationContext {
 mod bounded_stack_dse;
 mod branch_facts;
 mod constant_returns;
+mod dense_switch;
 mod fold_zero_byte_suffix;
 mod memory_alias;
 mod memory_forward;
@@ -354,6 +355,11 @@ pub(crate) static SIMPLIFY_CFG: &dyn Pass = &BuiltinPass::new(
     "fold constant branches, skip empty blocks, merge straight-line blocks, remove unreachable blocks",
     |f, _| simplify_cfg::run(f),
 );
+pub(crate) static DENSE_SWITCH: &dyn Pass = &BuiltinPass::new(
+    "dense-switch",
+    "form jump-table candidates from dense equality chains",
+    |f, _| dense_switch::run(f),
+);
 pub(crate) static THREAD_ENTRY_STATUS: &dyn Pass = &BuiltinPass::new(
     "thread-entry-status",
     "bypass a constant entry status around its shared check",
@@ -570,6 +576,7 @@ pub static PASSES: &[&dyn Pass] = &[
     CONST_FOLD,
     FAST_MATH,
     SIMPLIFY_CFG,
+    DENSE_SWITCH,
     THREAD_ENTRY_STATUS,
     GVN,
     DCE,
