@@ -162,6 +162,8 @@ pub struct LanguageOptions {
     pub preserve_memory_faults: bool,
     /// Prove integer constant queries after mandatory inlining.
     pub deferred_constant_queries: bool,
+    /// Share large regions before expanding repeated mandatory inline calls.
+    pub share_inline_regions: bool,
     /// Require an explicit type specifier on declarations.
     pub error_implicit_int: bool,
     /// Require parameter types in function declarators.
@@ -353,17 +355,23 @@ pub fn compile_with_diagnostics(
     });
     let funcs = std::mem::take(&mut parser.funcs);
     let mut lowering_warnings = Vec::new();
+    let mut branch_hints = keel_opt::InlineBranchHints::default();
     let lowered = irgen::Gen::new(&parser, funcs, &files, opts.debug_info)
         .fast_math(opts.fast_math)
         .with_language(language)
         .with_constant_query_marker(constant_query_marker.as_deref())
         .with_library_builtins(builtins)
-        .run(&mut lowering_warnings);
+        .run(&mut lowering_warnings, &mut branch_hints);
     warnings.extend(lowering_warnings.into_iter().map(|e| diagnostic(&files, e)));
     let mut module = lowered.map_err(|e| diagnostic(&files, e))?;
     apply_function_binding(&mut module, opts.target, binding);
-    finalize_inline_asm(&mut module, &parser, constant_query_marker.as_deref())
-        .map_err(|message| diagnostic(&files, Error::new(Loc::default(), message)))?;
+    finalize_inline_asm(
+        &mut module,
+        &parser,
+        constant_query_marker.as_deref(),
+        (language.share_inline_regions && !opts.debug_info).then_some(&branch_hints),
+    )
+    .map_err(|message| diagnostic(&files, Error::new(Loc::default(), message)))?;
     if opts.target == keel_ir::Target::Wasm32UnknownUnknown {
         keel_ir::verify_module_with_layout(&module, keel_ir::DataLayout::WASM32).map_err(|e| {
             diagnostic(
@@ -424,6 +432,7 @@ fn finalize_inline_asm(
     module: &mut keel_ir::Module,
     parser: &parse::Parser<'_>,
     constant_query_marker: Option<&str>,
+    branch_hints: Option<&keel_opt::InlineBranchHints>,
 ) -> Result<(), String> {
     let target = parser.target;
     let constant_query_marker = constant_query_marker.filter(|marker| {
@@ -462,7 +471,16 @@ fn finalize_inline_asm(
     {
         return Ok(());
     }
-    keel_opt::required_inline_asm_with_c_definitions(module, &inline_only, &definitions)?;
+    if let (Some(hints), None) = (branch_hints, constant_query_marker) {
+        keel_opt::required_inline_asm_with_shared_regions(
+            module,
+            &inline_only,
+            &definitions,
+            hints,
+        )?;
+    } else {
+        keel_opt::required_inline_asm_with_c_definitions(module, &inline_only, &definitions)?;
+    }
     if let Some(marker) = constant_query_marker {
         keel_opt::finalize_c_constant_queries(module, marker);
     }

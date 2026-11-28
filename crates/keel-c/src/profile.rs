@@ -66,10 +66,10 @@ pub fn compile(
     let start = Instant::now();
     let mut module = irgen::Gen::new(&parser, funcs, &files, opts.debug_info)
         .fast_math(opts.fast_math)
-        .run(&mut Vec::new())
+        .run(&mut Vec::new(), &mut keel_opt::InlineBranchHints::default())
         .map_err(|e| diagnostic(&files, e))?;
     crate::apply_function_binding(&mut module, opts.target, crate::FunctionBinding::default());
-    crate::finalize_inline_asm(&mut module, &parser)
+    crate::finalize_inline_asm(&mut module, &parser, None, None)
         .map_err(|message| diagnostic(&files, crate::Error::new(crate::Loc::default(), message)))?;
     let irgen_ms = start.elapsed().as_secs_f64() * 1000.;
     let start = Instant::now();

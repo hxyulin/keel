@@ -16,14 +16,15 @@
 //!                 calls, rcx and rdx as the 4th and 3rd arguments
 //! rbx, r12–r15    allocatable, callee-saved
 //! rsi, rdi, r8, r9  allocatable, caller-saved; also arguments
-//! r10             the target of indirect calls, never allocated
-//! r11             scratch: breaks cycles in parallel copies
+//! r10             holds the target of indirect calls
+//! r11             breaks cycles in parallel copies
 //! rbp, rsp        frame pointer and stack pointer
 //!
 //! xmm0–xmm12      allocatable, caller-saved (SysV has no callee-saved
 //!                 vector registers); xmm0–xmm7 are also arguments
 //! xmm13–xmm15     scratch
 //! ```
+//! Eligible size-mode scalar leaves can also allocate r10, r11 and rdx.
 //!
 //! With only 16 general registers, keel's arm64 rule of never allocating
 //! argument registers would leave five. Here four of them are allocatable
@@ -1053,6 +1054,7 @@ enum AggregateResult<'a> {
 struct FunctionCompiler<'a> {
     goal: crate::CodegenGoal,
     size_preset: bool,
+    scalar_leaf_copy_scratch: Option<u8>,
     short_frame: bool,
     size_immediates: plan::SizeImmediates,
     forwarded_returns: HashSet<Inst>,
@@ -1087,6 +1089,7 @@ struct FunctionCompiler<'a> {
     /// Offset from `rsp` of spill slot 0. Slots past the allocator's are
     /// staging for struct arguments in registers; see [`Self::move_args`].
     spill_base: usize,
+    packed_scalar_homes: Vec<(usize, u16)>,
     /// Full-copy capacities, independent of a slot's currently live type.
     vector_spills: HashMap<u32, u16>,
     wide_vectors: bool,
@@ -1252,16 +1255,11 @@ impl<'a> FunctionCompiler<'a> {
             .copied()
             .filter(|r| !shape.wide_vectors || *r != 12)
             .collect::<Vec<_>>();
-        let width_pools = Pools {
-            float_caller_saved: &simd_pool,
-            callee_saved: &saved_pool,
-            ..*pools
-        };
-        let pools = if shape.frame_register.is_some() {
-            &width_pools
-        } else {
-            pools
-        };
+        let compact_leaf = size_preset
+            && !func.attrs.optnone
+            && pools.caller_saved == REGISTERS.caller_saved
+            && pools.callee_saved == REGISTERS.callee_saved
+            && plan::compact_scalar_leaf(func);
         plan::check_guaranteed_tails(func, &named, present, call_alignment).map_err(err)?;
         let calls = plan::CallArea::plan(func, &facts, &named, shape.frame_align);
         let bounded_speed = goal == crate::CodegenGoal::Speed
@@ -1282,6 +1280,24 @@ impl<'a> FunctionCompiler<'a> {
             size_preset,
             compact_inputs,
         );
+        let add_rdx = compact_leaf && covers.selection.indexed_addresses.is_empty();
+        let width_pools = Pools {
+            caller_saved: if add_rdx {
+                &[6, 7, 8, 9, R10, S3, RDX]
+            } else if compact_leaf {
+                &[6, 7, 8, 9, R10, S3]
+            } else {
+                pools.caller_saved
+            },
+            float_caller_saved: &simd_pool,
+            callee_saved: &saved_pool,
+            ..*pools
+        };
+        let pools = if shape.frame_register.is_some() || compact_leaf {
+            &width_pools
+        } else {
+            pools
+        };
         if pipeline.allocator.call_site_base() == Some(crate::regalloc::AllocationTier::Compact)
             && !func.attrs.optnone
         {
@@ -1321,7 +1337,7 @@ impl<'a> FunctionCompiler<'a> {
                 plan::allocate(func, pools, &covers.selection, pipeline).map_err(err)?
             }
         };
-        let spills = plan::SpillArea::plan(func, &alloc, f80_homes, &shape, &calls);
+        let spills = plan::SpillArea::plan(func, &alloc, f80_homes, &shape, &calls, compact_leaf);
         let system = plan::SystemSlots::plan(func, present, features, spills.end);
         let scratch_mask = (1 << S0) | (1 << S1) | (1 << S2);
         let asm_context = (size_optimized
@@ -1421,6 +1437,7 @@ impl<'a> FunctionCompiler<'a> {
             fold_frame_address_calls: bounded_speed && !present.inline_asm,
             goal,
             size_preset,
+            scalar_leaf_copy_scratch: compact_leaf.then_some(if add_rdx { S1 } else { S2 }),
             shared_return,
             code_model: CodeModel::default(),
             func,
@@ -1440,6 +1457,7 @@ impl<'a> FunctionCompiler<'a> {
             stack_slot_offsets,
             outgoing: calls.outgoing,
             spill_base: spills.spill_base,
+            packed_scalar_homes: spills.packed_scalar_homes,
             vector_spills: spills.vector_spills,
             wide_vectors: shape.wide_vectors,
             simd_bits: shape.simd_bits,
@@ -3223,8 +3241,9 @@ impl<'a> FunctionCompiler<'a> {
     /// Computes `args[0] op args[1]` into `d`.
     fn binary(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2], d: u8) {
         let ty = self.ty(args[0]);
-        let a = self.use_reg(args[0], S0);
         if let Some(&addr) = self.selection.binary_memory.get(&inst) {
+            let a = self.use_reg(args[0], S0);
+            let copy_bits = self.integer_copy_bits(ty);
             // A coalesced lhs already holds the accumulator. mem only reloads
             // S1/S2, and the ALU reads the address before writing its result,
             // so d == a is safe even when lhs also supplies an address leaf.
@@ -3232,7 +3251,13 @@ impl<'a> FunctionCompiler<'a> {
             // a distinct d early could destroy an allocated address leaf.
             let accumulator = if d == a { a } else { S0 };
             if a != accumulator {
-                self.emit(Opcode::Mov, [asm_arg(r64(accumulator)), asm_arg(r64(a))]);
+                self.emit(
+                    Opcode::Mov,
+                    [
+                        asm_arg(gpr(accumulator, copy_bits)),
+                        asm_arg(gpr(a, copy_bits)),
+                    ],
+                );
             }
             let at = self.mem(addr, S1, ty);
             let mnemonic = match op {
@@ -3254,7 +3279,13 @@ impl<'a> FunctionCompiler<'a> {
                 );
             }
             if d != accumulator {
-                self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(accumulator))]);
+                self.emit(
+                    Opcode::Mov,
+                    [
+                        asm_arg(gpr(d, copy_bits)),
+                        asm_arg(gpr(accumulator, copy_bits)),
+                    ],
+                );
             }
             return;
         }
@@ -3269,13 +3300,30 @@ impl<'a> FunctionCompiler<'a> {
             _ => None,
         };
         if let Some(mnemonic) = simple {
+            let fold_spill = !self.packed_scalar_homes.is_empty()
+                && imm.is_none()
+                && matches!(ty, Type::I32 | Type::I64 | Type::Ptr);
+            let [lhs, rhs] = if fold_spill
+                && !matches!(op, BinaryOp::Isub | BinaryOp::Ptradd)
+                && matches!(self.loc(args[0]), Loc::Stack(_))
+                && matches!(self.loc(args[1]), Loc::Reg(_))
+            {
+                [args[1], args[0]]
+            } else {
+                args
+            };
+            let a = self.use_reg(lhs, S0);
             let b = match imm {
                 Some(k) => Operand::Imm(k),
-                None => Operand::Reg(self.use_reg(args[1], S1)),
+                None => match self.loc(rhs) {
+                    Loc::Stack(slot) if fold_spill => Operand::Spill(slot),
+                    _ => Operand::Reg(self.use_reg(rhs, S1)),
+                },
             };
             self.two_address(mnemonic, ty, d, a, b);
             return;
         }
+        let a = self.use_reg(args[0], S0);
         match op {
             // The three-operand form writes a fresh destination.
             BinaryOp::Imul => {
@@ -3366,7 +3414,11 @@ impl<'a> FunctionCompiler<'a> {
                     _ => (a, ty),
                 };
                 if a != d {
-                    self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(a))]);
+                    let copy_bits = self.integer_copy_bits(ty);
+                    self.emit(
+                        Opcode::Mov,
+                        [asm_arg(gpr(d, copy_bits)), asm_arg(gpr(a, copy_bits))],
+                    );
                 }
                 self.emit(mnemonic, [asm_arg(reg(d, width)), asm_arg(count)]);
             }
@@ -3523,7 +3575,7 @@ impl<'a> FunctionCompiler<'a> {
                 Operand::Reg(r) if r != d => Some(indexed(r64(a), r64(r), 1)),
                 Operand::Imm(k) if width != Type::I64 => Some(memory(r64(a), (k as i32).into())),
                 Operand::Imm(k) => i32::try_from(k).ok().map(|k| memory(r64(a), k.into())),
-                Operand::Reg(_) => None,
+                Operand::Reg(_) | Operand::Spill(_) => None,
             };
             if let Some(at) = at {
                 self.emit(Opcode::Lea, [asm_arg(reg(d, width)), asm_arg(&at)]);
@@ -3531,20 +3583,28 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         // `mov d, a` would overwrite b.
+        let copy_bits = self.integer_copy_bits(ty);
         let dst = match b {
             Operand::Reg(r) if r == d && r != a => S0,
             _ => d,
         };
         if dst != a {
-            self.emit(Opcode::Mov, [asm_arg(r64(dst)), asm_arg(r64(a))]);
+            self.emit(
+                Opcode::Mov,
+                [asm_arg(gpr(dst, copy_bits)), asm_arg(gpr(a, copy_bits))],
+            );
         }
         let b = match b {
             Operand::Reg(r) => asm_arg(reg(r, width)),
             Operand::Imm(k) => asm_arg(k),
+            Operand::Spill(slot) => asm_arg(sized(self.slot(slot), ptr(width))),
         };
         self.emit(mnemonic, [asm_arg(reg(dst, width)), asm_arg(b)]);
         if dst != d {
-            self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(dst))]);
+            self.emit(
+                Opcode::Mov,
+                [asm_arg(gpr(d, copy_bits)), asm_arg(gpr(dst, copy_bits))],
+            );
         }
     }
 
@@ -4697,7 +4757,7 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// Emits `moves`, each `(dst, src)`, as if they all happened at once.
-    /// Integer copies break cycles through r11. SIMD copies use reserved
+    /// Integer copies usually break cycles through r11. SIMD copies use reserved
     /// xmm14/ymm14/zmm14, preserving every lane without reserving frame storage.
     /// emit_move uses only rax and xmm15/ymm15/zmm15 for memory transfers, so it
     /// cannot clobber either cycle temporary while draining a chain.
@@ -4709,7 +4769,20 @@ impl<'a> FunctionCompiler<'a> {
                 _ => false,
             })
         });
-        let temp = if simd { Loc::FReg(FS1) } else { Loc::Reg(S3) };
+        let temp = if simd {
+            Loc::FReg(FS1)
+        } else if let Some(scratch) = self.scalar_leaf_copy_scratch {
+            // Incoming copies only read registers, so they never need rax
+            // for a stack-to-stack move. Body copies only use allocated
+            // locations and can use the remaining reserved register.
+            Loc::Reg(if self.current_inst.is_none() {
+                S0
+            } else {
+                scratch
+            })
+        } else {
+            Loc::Reg(S3)
+        };
         for_each_move(moves, temp, |dst, src| self.emit_move(dst, src));
     }
 
@@ -4740,10 +4813,7 @@ impl<'a> FunctionCompiler<'a> {
                 // rcx can already contain an outgoing argument. Keep the
                 // parallel-copy cycle temporary (r11) intact.
                 self.rematerialize(S0, value);
-                self.emit(
-                    Opcode::Mov,
-                    [asm_arg(sized(self.slot(d), 64)), asm_arg(r64(S0))],
-                );
+                self.store_spill(d, S0);
             }
             (Loc::Reg(d), Loc::Reg(s)) => {
                 self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(s))])
@@ -4765,10 +4835,7 @@ impl<'a> FunctionCompiler<'a> {
             (Loc::FReg(d), Loc::Reg(s)) => {
                 self.emit(Opcode::Movq, [asm_arg(xmm(d)), asm_arg(r64(s))])
             }
-            (Loc::Reg(d), Loc::Stack(s)) => self.emit(
-                Opcode::Mov,
-                [asm_arg(r64(d)), asm_arg(sized(self.slot(s), 64))],
-            ),
+            (Loc::Reg(d), Loc::Stack(s)) => self.load_spill(d, s),
             (Loc::FReg(d), Loc::Stack(s)) => {
                 let bits = self.vector_spills.get(&s).copied().unwrap_or(64);
                 self.emit(
@@ -4776,10 +4843,7 @@ impl<'a> FunctionCompiler<'a> {
                     [asm_arg(simd_width(d, bits)), asm_arg(self.copy_slot(s))],
                 );
             }
-            (Loc::Stack(d), Loc::Reg(s)) => self.emit(
-                Opcode::Mov,
-                [asm_arg(sized(self.slot(d), 64)), asm_arg(r64(s))],
-            ),
+            (Loc::Stack(d), Loc::Reg(s)) => self.store_spill(d, s),
             (Loc::Stack(d), Loc::FReg(s)) => {
                 let bits = self.vector_spills.get(&d).copied().unwrap_or(64);
                 self.emit(
@@ -4803,14 +4867,8 @@ impl<'a> FunctionCompiler<'a> {
                 );
             }
             (Loc::Stack(d), Loc::Stack(s)) => {
-                self.emit(
-                    Opcode::Mov,
-                    [asm_arg(r64(0)), asm_arg(sized(self.slot(s), 64))],
-                );
-                self.emit(
-                    Opcode::Mov,
-                    [asm_arg(sized(self.slot(d), 64)), asm_arg(r64(0))],
-                );
+                self.load_spill(S0, s);
+                self.store_spill(d, S0);
             }
         }
     }
@@ -5017,7 +5075,7 @@ impl<'a> FunctionCompiler<'a> {
             Loc::Reg(r) => r,
             Loc::Stack(s) => {
                 crate::backend_profile::count(crate::backend_profile::Counter::Reloads);
-                self.emit(Opcode::Mov, [asm_arg(r64(scratch)), asm_arg(self.slot(s))]);
+                self.load_spill(scratch, s);
                 scratch
             }
             Loc::Remat(value) => {
@@ -5090,7 +5148,7 @@ impl<'a> FunctionCompiler<'a> {
                     [asm_arg(sized(self.slot(s), bits)), asm_arg(simd(reg, ty))],
                 );
             } else {
-                self.emit(Opcode::Mov, [asm_arg(self.slot(s)), asm_arg(r64(reg))]);
+                self.store_spill(s, reg);
             }
         }
     }
@@ -5134,7 +5192,32 @@ impl<'a> FunctionCompiler<'a> {
     /// Spill address with the scalar transport width. A home may hold
     /// different types at different times; copy capacity is not its type.
     fn slot(&self, index: u32) -> Memory {
+        if let Some(&(offset, bits)) = self.packed_scalar_homes.get(index as usize) {
+            return sized(self.frame(offset), bits);
+        }
         sized(self.frame(self.spill_base + 8 * index as usize), 64)
+    }
+
+    fn integer_copy_bits(&self, ty: Type) -> u16 {
+        if ty == Type::I32 && !self.packed_scalar_homes.is_empty() {
+            32
+        } else {
+            64
+        }
+    }
+
+    fn load_spill(&mut self, register: u8, slot: u32) {
+        let home = self.slot(slot);
+        self.emit(
+            Opcode::Mov,
+            [asm_arg(gpr(register, home.width)), asm_arg(home)],
+        );
+    }
+
+    fn store_spill(&mut self, slot: u32, register: u8) {
+        let home = self.slot(slot);
+        let source = gpr(register, home.width);
+        self.emit(Opcode::Mov, [asm_arg(home), asm_arg(source)]);
     }
 
     /// Full-payload width for untyped transfers and dedicated copy staging.
@@ -5194,6 +5277,7 @@ impl<'a> FunctionCompiler<'a> {
 enum Operand {
     Reg(u8),
     Imm(i64),
+    Spill(u32),
 }
 
 /// The convention's view of a function's own parameters.

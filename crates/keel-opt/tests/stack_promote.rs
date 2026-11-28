@@ -16,6 +16,57 @@ fn memory(f: &Function) -> usize {
         .filter(|(_, i)| matches!(f.inst_data(*i), D::Load { .. } | D::Store { .. }))
         .count()
 }
+
+#[test]
+fn size_promotes_larger_stack_copy_and_keeps_its_snapshot() {
+    use std::fmt::Write as _;
+    let prefix = r#"
+decl @change(ptr)
+func @sum(ptr) -> i32 x86_no_sse {
+    ss0 = stack_slot 64, align 4
+block0(v0:ptr):
+    v1 = stack_addr ss0
+    v2 = iconst.i64 64
+    intrinsic memcpy(v1,v0,v2)
+    call @change(v0)
+    v3 = iconst.i32 0
+"#;
+    let mut source = prefix.to_owned();
+    let mut total = 3;
+    for word in 0..16 {
+        let id = 4 + word * 4;
+        writeln!(source, "    v{id} = iconst.i64 {}", word * 4).unwrap();
+        writeln!(source, "    v{} = ptradd v1,v{id}", id + 1).unwrap();
+        writeln!(source, "    v{} = load.i32 notrap v{}", id + 2, id + 1).unwrap();
+        writeln!(source, "    v{} = iadd v{total},v{}", id + 3, id + 2).unwrap();
+        total = id + 3;
+    }
+    writeln!(source, "    return v{total}\n}}").unwrap();
+    let optimize_size = |text| {
+        let mut module = keel_ir::parse(text).unwrap();
+        keel_opt::run_passes_for_target(
+            &mut module,
+            &["stack-cleanup-size"],
+            keel_opt::VectorTarget::X86Sse2,
+        )
+        .unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        module.to_string()
+    };
+    let optimized = optimize_size(&source);
+    assert!(!optimized.contains("intrinsic memcpy"), "{optimized}");
+    assert!(!optimized.contains("stack_addr"), "{optimized}");
+    let (before, after) = optimized.split_once("call @change").unwrap();
+    assert_eq!(before.matches("load.i32").count(), 16, "{optimized}");
+    assert!(!after.contains("load.i32"), "{optimized}");
+
+    let escape = source.replace("call @change(v0)", "call @change(v1)");
+    let optimized = optimize_size(&escape);
+    assert!(optimized.contains("intrinsic memcpy"), "{optimized}");
+    let preserve = source.replace("x86_no_sse", "x86_no_sse preserve_memory_faults");
+    let optimized = optimize_size(&preserve);
+    assert!(optimized.contains("intrinsic memcpy"), "{optimized}");
+}
 #[test]
 fn late_size_cleanup_crosses_only_operand_free_compiler_barriers() {
     let source = r#"

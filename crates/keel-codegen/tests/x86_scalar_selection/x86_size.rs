@@ -605,3 +605,115 @@ block0(v0: ptr, v1: ptr):
         keel_asm::assemble_source_for(target, &text).unwrap()
     );
 }
+
+#[test]
+fn size_scalar_leaf_preserves_mixed_width_spills_and_cyclic_edge_copies() {
+    use std::fmt::Write;
+
+    let mut source = String::from(
+        "func @mix(ptr, i64, i64, i32) -> i64 cc(c) {\n\
+         block0(v0: ptr, v1: i64, v2: i64, v3: i32):\n",
+    );
+    let loads = 20;
+    let first_word = 6;
+    for i in 0..loads {
+        let offset = 4 + 3 * i;
+        writeln!(
+            source,
+            "    v{offset} = iconst.i64 {}\n    v{} = ptradd v0, v{offset}\n    v{} = load.i32 volatile v{}",
+            4 * i,
+            offset + 1,
+            offset + 2,
+            offset + 1,
+        )
+        .unwrap();
+    }
+    let mut next = 4 + 3 * loads;
+    writeln!(
+        source,
+        "    jump block1(v1, v2, v3)\n\
+         block1(v{next}: i64, v{}: i64, v{}: i32):\n\
+         v{} = iconst.i32 1\n\
+         v{} = isub v{}, v{}\n\
+         brif v{}, block1(v{}, v{next}, v{}), block2\n\
+         block2:\n\
+         v{} = isub v{next}, v{}",
+        next + 1,
+        next + 2,
+        next + 3,
+        next + 4,
+        next + 2,
+        next + 3,
+        next + 2,
+        next + 1,
+        next + 4,
+        next + 5,
+        next + 1,
+    )
+    .unwrap();
+    let difference = next + 5;
+    next += 6;
+    let mut sum = first_word;
+    for i in 1..loads {
+        writeln!(source, "    v{next} = iadd v{sum}, v{}", first_word + 3 * i).unwrap();
+        sum = next;
+        next += 1;
+    }
+    writeln!(
+        source,
+        "    v{next} = uext.i64 v{sum}\n    v{} = iadd v{difference}, v{next}\n    return v{}\n}}",
+        next + 1,
+        next + 1,
+    )
+    .unwrap();
+
+    let module = crate::codegen::parse(&source);
+    let target = Target::X86_64LinuxGnu;
+    let request = keel_codegen::Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    assert!(
+        text.lines().any(|line| {
+            line.contains("\tadd\t")
+                && (line.contains("dword ptr [rsp") || line.contains("dword ptr [rbp"))
+        }),
+        "{text}"
+    );
+    let bytes = keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+    assert_eq!(bytes, keel_asm::assemble_source_for(target, &text).unwrap());
+
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        keel_test_support::native_program!("x86-size-scalar-spills")
+            .file("mix.o", bytes)
+            .file(
+                "oracle.c",
+                r#"
+#include <stdint.h>
+uint64_t mix(const uint32_t *, uint64_t, uint64_t, uint32_t);
+int main(void) {
+    uint32_t data[20];
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < 20; ++i) {
+        data[i] = UINT32_C(0xf1000001) + i * 97;
+        sum += data[i];
+    }
+    uint64_t a = UINT64_C(0xfedcba9876543210);
+    uint64_t b = UINT64_C(0x1122334455667788);
+    for (unsigned n = 0; n < 10; ++n) {
+        uint64_t expected = (n & 1 ? b - a : a - b) + sum;
+        if (mix(data, a, b, n) != expected) return 1;
+    }
+    return 0;
+}
+"#,
+            )
+            .link(["oracle.c", "mix.o"])
+            .check();
+    }
+}

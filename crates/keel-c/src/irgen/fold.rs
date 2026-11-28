@@ -126,6 +126,23 @@ fn strip_truth<'e, 'a>(mut e: &'e Expr<'a>, layout: CDataLayout) -> &'e Expr<'a>
     e
 }
 
+pub(super) fn expect_truth(mut expression: &Expr<'_>, layout: CDataLayout) -> Option<bool> {
+    let mut inverted = false;
+    loop {
+        match &expression.kind {
+            ExprKind::Builtin(Builtin::Expect, args) => {
+                let expected = fold_int(&args[1], FOLD_DEPTH, layout)? != 0;
+                return Some(expected ^ inverted);
+            }
+            ExprKind::Unary(UnOp::Not, inner) => {
+                expression = inner;
+                inverted = !inverted;
+            }
+            _ => expression = same_truth(expression, layout)?,
+        }
+    }
+}
+
 /// An integer comparison `a op b` under truth-preserving wrappers, so that
 /// `(a op b) != 0` is `a op b`. Float comparisons are excluded: with NaN,
 /// negating one is not the opposite comparison.

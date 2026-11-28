@@ -790,6 +790,12 @@ value.
    contiguous-span reuse after discovery is spent. `--regalloc compact`
    selects this size policy explicitly; `-Os` selects it by default.
 
+   On x86-64, Size can allocate R10 and R11 in scalar leaves whose lowering
+   leaves them free. It can also allocate RDX when the selected code needs no
+   indexed memory scratch. In such leaves, a spill slot shared only by
+   32-bit or narrower values takes four bytes. Integer arithmetic can read
+   these private spill slots directly.
+
    Holes matter in big `switch`-based functions: without them, a value
    defined in one case and used in a tail block far below would block a
    register through every case in between.

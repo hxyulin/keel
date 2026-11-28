@@ -18,35 +18,53 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         f: Block,
         ends: Option<usize>,
     ) -> R<()> {
+        self.emit_branch(cond, t, f, ends, None)
+    }
+
+    fn emit_branch(
+        &mut self,
+        cond: &Expr<'p>,
+        t: Block,
+        f: Block,
+        ends: Option<usize>,
+        cold: Option<Block>,
+    ) -> R<()> {
+        let cold = if self.g.share_inline_regions && self.b.function().attrs.alwaysinline {
+            expect_truth(cond, self.g.p.c_layout)
+                .map(|expected| if expected { f } else { t })
+                .or(cold)
+        } else {
+            cold
+        };
         match &cond.kind {
             ExprKind::LogAnd(a, b) | ExprKind::LogOr(a, b) => {
                 let mid = self.new_block();
                 if matches!(cond.kind, ExprKind::LogAnd(..)) {
-                    self.branch(a, mid, f)?;
+                    self.emit_branch(a, mid, f, None, cold)?;
                 } else {
-                    self.branch(a, t, mid)?;
+                    self.emit_branch(a, t, mid, None, cold)?;
                 }
                 self.b.seal_block(mid);
                 self.switch_to(mid);
-                self.branch(b, t, f)
+                self.emit_branch(b, t, f, None, cold)
             }
-            ExprKind::Unary(UnOp::Not, a) => self.branch_ending(a, f, t, ends),
+            ExprKind::Unary(UnOp::Not, a) => self.emit_branch(a, f, t, ends, cold),
             _ if !self.g.debug
                 && let Some((op, a, b)) =
                     super::fold::expected_fallthrough(cond, self.g.p.c_layout) =>
             {
                 let c = self.compare(op, a, b)?;
-                self.finish_branch(c, f, t, ends);
+                self.finish_branch(c, f, t, ends, cold);
                 Ok(())
             }
             _ if let Some(inner) = same_truth(cond, self.g.p.c_layout) => {
-                self.branch_ending(inner, t, f, ends)
+                self.emit_branch(inner, t, f, ends, cold)
             }
             _ if let Some((ne, x)) = zero_test(cond) => {
                 if ne {
-                    self.branch_ending(x, t, f, ends)
+                    self.emit_branch(x, t, f, ends, cold)
                 } else {
-                    self.branch_ending(x, f, t, ends)
+                    self.emit_branch(x, f, t, ends, cold)
                 }
             }
             // A literal condition (`if (sizeof(long) == 8)`): one constant.
@@ -61,18 +79,32 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             }
             _ => {
                 let c = self.truth(cond)?;
-                self.finish_branch(c, t, f, ends);
+                self.finish_branch(c, t, f, ends, cold);
                 Ok(())
             }
         }
     }
 
-    fn finish_branch(&mut self, cond: Value, yes: Block, no: Block, ends: Option<usize>) {
+    fn finish_branch(
+        &mut self,
+        cond: Value,
+        yes: Block,
+        no: Block,
+        ends: Option<usize>,
+        cold: Option<Block>,
+    ) {
         if let Some(mark) = ends {
             let slots = self.temporaries.split_off(mark);
             self.end_slots(&slots);
         }
-        self.b.ins().brif(cond, yes, &[], no, &[]);
+        let branch = self.b.ins().brif(cond, yes, &[], no, &[]);
+        if let Some(block) = cold.filter(|&block| yes != no && (block == yes || block == no)) {
+            self.g
+                .branch_hints
+                .entry(self.b.function().name.clone())
+                .or_default()
+                .push((branch, block));
+        }
         self.terminated = true;
     }
 

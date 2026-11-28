@@ -1131,6 +1131,7 @@ pub(super) struct SpillArea {
     pub has_vectors: bool,
     pub copy_temp: Option<u32>,
     pub spill_base: usize,
+    pub packed_scalar_homes: Vec<(usize, u16)>,
     /// The first offset past the area.
     pub end: usize,
 }
@@ -1142,6 +1143,7 @@ impl SpillArea {
         f80_homes: HashSet<u32>,
         shape: &VectorShape,
         calls: &CallArea,
+        pack_scalar_homes: bool,
     ) -> Self {
         let mut vector_spills = HashMap::default();
         let has_vectors = shape.wrapper_bytes != 0
@@ -1186,7 +1188,7 @@ impl SpillArea {
         } else {
             8
         });
-        let end = spill_base
+        let mut end = spill_base
             + 8 * (alloc.spill_slots as usize
                 + calls.staging
                 + if needs_copy_temp {
@@ -1194,11 +1196,30 @@ impl SpillArea {
                 } else {
                     0
                 });
+        let mut packed_scalar_homes = Vec::new();
+        if pack_scalar_homes && !has_vectors && alloc.edits.is_empty() && calls.staging == 0 {
+            let mut widths = vec![32; alloc.spill_slots as usize];
+            for i in 0..func.num_values() {
+                let value = Value::new(i);
+                if let Some(Loc::Stack(slot)) = alloc.loc(value) {
+                    let width = &mut widths[slot as usize];
+                    *width = (*width).max(ptr(func.value_type(value)));
+                }
+            }
+            end = spill_base;
+            for width in widths {
+                let bytes = usize::from(width / 8);
+                end = end.next_multiple_of(bytes);
+                packed_scalar_homes.push((end, width));
+                end += bytes;
+            }
+        }
         Self {
             vector_spills,
             has_vectors,
             copy_temp,
             spill_base,
+            packed_scalar_homes,
             end,
         }
     }
@@ -1416,6 +1437,59 @@ pub(super) fn simple_leaf(
                         | InstData::Invoke { .. }
                         | InstData::LandingPad { .. }
                 )
+        })
+}
+
+/// These scalar leaves need R11 only for copies and RDX only for indexed
+/// memory operands. Their spills and CFG copies contain only scalar GPR values.
+pub(super) fn compact_scalar_leaf(func: &Function) -> bool {
+    let scalar = |ty| matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr);
+    !func.sig.variadic
+        && func.sig.returns.len() <= 1
+        && func
+            .sig
+            .params
+            .iter()
+            .chain(&func.sig.returns)
+            .all(|p| p.purpose == Purpose::Normal && scalar(p.ty))
+        && func.layout_insts().all(|(_, inst)| {
+            let data = func.inst_data(inst);
+            if !matches!(
+                data,
+                InstData::Iconst { .. }
+                    | InstData::Load { .. }
+                    | InstData::Store { .. }
+                    | InstData::Icmp { .. }
+                    | InstData::Convert { .. }
+                    | InstData::Binary {
+                        op: BinaryOp::Iadd
+                            | BinaryOp::Isub
+                            | BinaryOp::Imul
+                            | BinaryOp::And
+                            | BinaryOp::Or
+                            | BinaryOp::Xor
+                            | BinaryOp::Shl
+                            | BinaryOp::Ushr
+                            | BinaryOp::Sshr
+                            | BinaryOp::Rotl
+                            | BinaryOp::Rotr
+                            | BinaryOp::Ptradd,
+                        ..
+                    }
+                    | InstData::Brif { .. }
+                    | InstData::Jump { .. }
+                    | InstData::Return { .. }
+                    | InstData::Trap
+            ) {
+                return false;
+            }
+            let mut scalar_operands = true;
+            data.for_each_operand(|v| scalar_operands &= scalar(func.value_type(func.resolve(v))));
+            scalar_operands
+                && func
+                    .inst_results(inst)
+                    .iter()
+                    .all(|&v| scalar(func.value_type(v)))
         })
 }
 

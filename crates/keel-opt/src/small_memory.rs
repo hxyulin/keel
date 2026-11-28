@@ -2,7 +2,7 @@
 use crate::ir_match::int_const;
 use keel_ir::{
     BinaryOp, Block, ConvertOp, Function, InsertPoint, Inst, InstData, IntCC, Intrinsic,
-    MemoryFlags, Type, Value, ValueDef, VectorType,
+    MemoryFlags, StackSlot, Type, Value, ValueDef, VectorType,
 };
 
 /// The limit inside the inlining rounds, where the inliner prices each
@@ -81,6 +81,84 @@ pub fn run(f: &mut Function, limit: i64, scalar_only: bool) -> bool {
         .filter(|&(_, i)| matches!(f.inst_data(i), InstData::Intrinsic { .. }))
         .map(|(_, i)| i)
         .collect();
+    expand(f, work, limit, scalar_only, 8)
+}
+
+/// Find a bounded copy that initializes a whole fixed stack slot.
+fn stack_initializer(f: &Function, inst: Inst) -> Option<StackSlot> {
+    let InstData::Intrinsic {
+        id: Intrinsic::Memcpy,
+        args,
+    } = f.inst_data(inst)
+    else {
+        return None;
+    };
+    let bytes = expanded_length(f, inst, LATE_MAX_BYTES)?;
+    if bytes <= MAX_BYTES as u64 || f.inst_loc(inst).is_some() {
+        return None;
+    }
+    let addr = crate::ir_match::def(f, args[0])?;
+    let InstData::StackAddr { slot } = *f.inst_data(addr) else {
+        return None;
+    };
+    (u64::from(f.stack_slot(slot).size) == bytes).then_some(slot)
+}
+
+/// Try one larger scalar copy after Size cleanup. Keep the expansion only
+/// if the destination is no longer addressed and the memory operation count
+/// falls. The forwarding and promotion passes prove the slot's privacy.
+pub(crate) fn promote_stack_copy(f: &mut Function, context: &crate::OptimizationContext) -> bool {
+    if f.attrs.preserve_memory_faults || f.debug_loc.is_some() || !f.debug_vars.is_empty() {
+        return false;
+    }
+    let Some((inst, slot)) = f
+        .layout_insts()
+        .find_map(|(_, inst)| stack_initializer(f, inst).map(|slot| (inst, slot)))
+    else {
+        return false;
+    };
+    let memory_ops = |f: &Function| {
+        f.layout_insts()
+            .filter(|&(_, inst)| {
+                matches!(
+                    f.inst_data(inst),
+                    InstData::Load { .. }
+                        | InstData::Store { .. }
+                        | InstData::Intrinsic {
+                            id: Intrinsic::Memcpy,
+                            ..
+                        }
+                )
+            })
+            .count()
+    };
+    let mut trial = f.clone();
+    // A four-byte-aligned word array can forward I32 reads without
+    // extracting halves from an I64 snapshot.
+    let word = if f.stack_slot(slot).align == 4 { 4 } else { 8 };
+    expand(&mut trial, [inst], LATE_MAX_BYTES, true, word);
+    if !crate::STACK_FORWARD.run(&mut trial, context) {
+        return false;
+    }
+    crate::stack_promote::run(&mut trial);
+    crate::instcombine::run(&mut trial);
+    crate::dce::run(&mut trial);
+    if trial.layout_insts().any(|(_, inst)| {
+        matches!(trial.inst_data(inst), InstData::StackAddr { slot: used } if *used == slot)
+    }) || memory_ops(&trial) >= memory_ops(f) {
+        return false;
+    }
+    *f = trial;
+    true
+}
+
+fn expand(
+    f: &mut Function,
+    work: impl IntoIterator<Item = Inst>,
+    limit: i64,
+    scalar_only: bool,
+    scalar_word: i64,
+) -> bool {
     let mut changed = false;
     for at in work {
         let InstData::Intrinsic { id, args } = f.inst_data(at) else {
@@ -142,6 +220,9 @@ pub fn run(f: &mut Function, limit: i64, scalar_only: bool) -> bool {
             (2, Type::I16),
             (1, Type::I8),
         ] {
+            if width > scalar_word {
+                continue;
+            }
             let mut fill = None;
             while offset + width <= size {
                 let value = if id == Intrinsic::Memset {

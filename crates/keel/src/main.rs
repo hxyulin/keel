@@ -2166,6 +2166,14 @@ fn c_module(
             opts.c_function_binding(),
             opts.library_builtins(),
             keel_c::LanguageOptions {
+                share_inline_regions: opts.optimization == keel_opt::OptimizationTier::Size
+                    && opts.passes.is_none()
+                    && c_opts.target == keel_ir::Target::X86_64LinuxGnu
+                    && !opts.ir_lines
+                    && !opts.optimization_defaults.iter().any(|option| {
+                        matches!(option, keel_ir::OptimizationOption::Options(name)
+                            if name == "-fno-inline-functions")
+                    }),
                 deferred_constant_queries: opts.optimization_level
                     == Some(optimization::Level::Size)
                     && c_opts.target == keel_ir::Target::X86_64LinuxGnu

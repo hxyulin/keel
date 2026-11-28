@@ -147,3 +147,109 @@ int main(void) { return wrap(4) != 4; }
         }
     }
 }
+
+#[test]
+fn size_shares_guarded_and_cold_regions_and_retains_mandatory_inlining() {
+    let guarded_body = "x = x * 3u + *input++;\n".repeat(128);
+    let hot_body = "state = state * 7u + input[0];\n".repeat(48);
+    let cold_body = "state = state * 3u + *input++;\n".repeat(104);
+    let source = format!(
+        r#"
+static inline __attribute__((always_inline))
+int guarded(const volatile unsigned *input, int n) {{
+    if (!input || n < 0) return -1;
+    unsigned x = n;
+    {guarded_body}
+    return (int)(x & 0x7fffffff);
+}}
+static inline __attribute__((always_inline))
+unsigned rare(const volatile unsigned *input, unsigned mode) {{
+    volatile unsigned state = 17;
+    if (__builtin_expect(mode == 1, 0)) {{
+        state += 19;
+        goto shared;
+    }}
+    if (__builtin_expect(mode == 2, 0)) goto shared;
+    {hot_body}
+    return state;
+shared:
+    {cold_body}
+    return state;
+}}
+unsigned run(const volatile unsigned *input, unsigned mode) {{
+    unsigned a = guarded(input, (int)mode) + (unsigned)guarded(input + 1, -1);
+    unsigned b = guarded(input + 2, (int)mode) + (unsigned)guarded(input + 3, 8);
+    return a ^ b ^ rare(input,mode) ^ rare(input+1,mode+1)
+        ^ rare(input+2,mode+2) ^ rare(input+3,mode+3);
+}}
+"#
+    );
+    let target = Target::X86_64LinuxGnu;
+    let observes_frame = source.replace(
+        "unsigned x = n;",
+        "unsigned x = n; if (!__builtin_frame_address(0)) return -1;",
+    );
+    for (input, share, can_share_guarded) in [
+        (&source, false, false),
+        (&source, true, true),
+        (&observes_frame, true, false),
+    ] {
+        let module = keel_c::compile_with_language(
+            input,
+            "shared-regions.c",
+            keel_c::Options {
+                target,
+                ..Default::default()
+            },
+            keel_c::FunctionBinding::default(),
+            keel_c::LibraryBuiltins::hosted(),
+            keel_c::LanguageOptions {
+                share_inline_regions: share,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let names = module
+            .functions
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>();
+        assert!(
+            !names.contains(&"guarded") && !names.contains(&"rare"),
+            "{names:?}"
+        );
+        assert_eq!(
+            names.contains(&"guarded.outlined"),
+            can_share_guarded,
+            "{names:?}"
+        );
+        assert_eq!(names.contains(&"rare.outlined"), share, "{names:?}");
+        if can_share_guarded {
+            let asm = keel_codegen::compile(&module, target).unwrap();
+            keel_test_support::native_program!("mandatory-inline-shared-regions")
+                .file("optimized.s", asm)
+                .file(
+                    "reference.c",
+                    source.replace("unsigned run(", "unsigned reference("),
+                )
+                .file(
+                    "driver.c",
+                    r#"
+unsigned run(const volatile unsigned *, unsigned);
+unsigned reference(const volatile unsigned *, unsigned);
+int main(void) {
+    unsigned values[150];
+    for (unsigned i = 0; i < 150; i++) values[i] = i * 19 + 367;
+    for (unsigned i = 0; i < 7; i++) {
+        if (run(values, i) != reference(values, i)) return 1;
+    }
+    return 0;
+}
+"#,
+                )
+                .link(["optimized.s", "reference.c", "driver.c"])
+                .check();
+        }
+    }
+}

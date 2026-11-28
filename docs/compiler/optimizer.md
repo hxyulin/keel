@@ -127,7 +127,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | Pass | What it does |
 |---|---|
 | `inline` (opt-in) | Bounded private direct-call expansion; see [inlining](#inlining) |
-| `inline-noninterposable`, `inline-cheap-reserve`, `inline-size`, `inline-size-framed` | Binding-aware inlining variants used by Balanced, Full and Size |
+| `inline-noninterposable`, `inline-cheap-reserve`, `inline-size`, `inline-size-framed` | Binding-aware inlining variants used by Balanced, Full and Size. x86 Size can inline a private wrapper whose body is one scalar load or store. |
 | `inline-late-record-copy` | Inline bounded local record-copy helpers after loop optimization on AArch64 and x86-64 |
 | `small-memory` | Expand constant memory intrinsics of 0 to 32 bytes; see [memory passes](#memory-passes) |
 | `short-record-copies` | Specialize single-record and empty `memcpy` paths in large native functions |
@@ -425,6 +425,14 @@ variants inline `alwaysinline` callees before their callers, so a cloned
 wrapper already contains them, and freeze templates before the ordinary sites.
 Template instruction and stack costs are cached within that invocation.
 Caller stack checks and growth ledgers still use the current caller state.
+
+For x86-64 C at `-Os`, the frontend can give a large region of a repeatedly
+inlined private function one shared body. It keeps small validation checks inline
+ahead of the shared decoder. It can also share terminal parser paths reached
+through unlikely branches or paths that own several large scratch objects.
+Calls to the shared body pass live values and addresses of any fixed stack
+objects used on both sides. The frontend skips sharing when debug locations,
+deferred constant queries, or a reachable call can make the new frame observable.
 
 AArch64 Full also admits local pointer scanners with two pointer arguments
 and a pointer result. The entry dispatch has two byte cases. The scanner has
@@ -789,7 +797,11 @@ runtime gates.
 
 In x86 Size, `stack-cleanup-size` retries fixed-slot promotion and forwarding
 after the final CFG cleanup, which can expose new initialization and aliasing
-facts. Empty operand-free compiler barriers can stay between private accesses.
+facts. It can also expand a constant `memcpy` of 33 to 128 bytes that fills a
+fixed stack slot. It keeps the scalar expansion when forwarding and promotion
+remove the destination slot's uses and reduce the number of memory operations.
+Four-byte-aligned slots use four-byte copy chunks so I32 reads can forward
+directly. Empty operand-free compiler barriers can stay between private accesses.
 Assembly with operands, other assembly, and frame observers still exclude the
 function from those rewrites. A separate overwrite check can remove stores
 whose bytes are covered by a later store in the entry block before the first

@@ -3,7 +3,11 @@ use super::clone::{inline_call, two_functions};
 use super::eligibility::{FrameSemantics, body_eligibility_reason, eligibility_reason_with_frames};
 use super::recursive_definitions;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{Function, Inst, InstData, Module, Symbol};
+use keel_ir::{Block, Function, Inst, InstData, Module, Symbol};
+
+/// Source hints consumed during mandatory inlining. Each branch identifies
+/// its less likely successor. These hints do not change IR semantics.
+pub type InlineBranchHints = FxHashMap<String, Vec<(Inst, Block)>>;
 
 /// Resolve the C frontend's integer queries before it publishes native IR.
 /// `marker` names a frontend-owned import of signature `(i64) -> i32`.
@@ -89,6 +93,29 @@ pub fn required_inline_asm_with_c_definitions(
     inline_only: &[&str],
     definitions: &[&str],
 ) -> Result<(), String> {
+    required_inline(module, inline_only, definitions, None)
+}
+
+/// Finalize mandatory C inlining with sharing of large, repeated regions for size.
+///
+/// # Errors
+/// Has the same mandatory inlining diagnostics as
+/// [`required_inline_asm_with_c_definitions`].
+pub fn required_inline_asm_with_shared_regions(
+    module: &mut Module,
+    inline_only: &[&str],
+    definitions: &[&str],
+    hints: &InlineBranchHints,
+) -> Result<(), String> {
+    required_inline(module, inline_only, definitions, Some(hints))
+}
+
+fn required_inline(
+    module: &mut Module,
+    inline_only: &[&str],
+    definitions: &[&str],
+    hints: Option<&InlineBranchHints>,
+) -> Result<(), String> {
     // This frontend phase runs before Pipeline. Reuse callee analyses across
     // inline sites, and release them on success, diagnostics and unwind.
     let _analyses = crate::analysis::Session::new();
@@ -144,6 +171,9 @@ pub fn required_inline_asm_with_c_definitions(
         .map(|(f, _)| f.name.clone())
         .collect();
     if sites.iter().any(|sites| !sites.is_empty()) {
+        if let Some(hints) = hints {
+            super::share_regions::run(module, &sites, &recursive, hints);
+        }
         expand_required_with_fallback(module, definitions, &recursive, 1_000_000)?;
     }
     discard_inline_only(module, inline_only)?;

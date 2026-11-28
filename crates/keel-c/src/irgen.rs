@@ -84,6 +84,8 @@ pub struct Gen<'p> {
     fast_math: bool,
     preserve_memory_faults: bool,
     constant_query_marker: Option<&'p str>,
+    share_inline_regions: bool,
+    branch_hints: keel_opt::InlineBranchHints,
     error_return_type: bool,
     warn_return_type: bool,
     warn_implicit_fallthrough: bool,
@@ -115,6 +117,7 @@ impl<'p> Gen<'p> {
 
     pub fn with_language(mut self, language: crate::LanguageOptions) -> Self {
         self.preserve_memory_faults = language.preserve_memory_faults;
+        self.share_inline_regions = language.share_inline_regions && !self.debug;
         self.error_return_type = language.error_return_type;
         self.warn_return_type = language.warn_return_type;
         self.warn_implicit_fallthrough = language.warn_implicit_fallthrough;
@@ -141,6 +144,8 @@ impl<'p> Gen<'p> {
             fast_math: false,
             preserve_memory_faults: false,
             constant_query_marker: None,
+            share_inline_regions: false,
+            branch_hints: Default::default(),
             error_return_type: false,
             warn_return_type: false,
             warn_implicit_fallthrough: false,
@@ -205,7 +210,11 @@ impl<'p> Gen<'p> {
             }
     }
 
-    pub fn run(mut self, warnings: &mut Vec<Error>) -> R<Module> {
+    pub fn run(
+        mut self,
+        warnings: &mut Vec<Error>,
+        branch_hints: &mut keel_opt::InlineBranchHints,
+    ) -> R<Module> {
         self.module.assembly = self.p.assembly.to_vec();
         if self.p.c_layout != CDataLayout::NATIVE_LP64 {
             self.check_private_scalar_profile()?;
@@ -587,6 +596,7 @@ impl<'p> Gen<'p> {
         }
         self.module.sync_function_attrs();
         warnings.append(&mut self.warnings);
+        *branch_hints = self.branch_hints;
         Ok(self.module)
     }
 

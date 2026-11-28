@@ -950,7 +950,7 @@ pub(super) fn size_site_fits(
     removable: bool,
     constant_arg: bool,
 ) -> bool {
-    if removable {
+    if removable || (target == crate::VectorTarget::X86Sse2 && tiny_memory_leaf(f)) {
         return true;
     }
     let framed_leaf = target == crate::VectorTarget::X86Sse2
@@ -976,6 +976,57 @@ pub(super) fn size_site_fits(
         crate::VectorTarget::Portable => return true,
     };
     target_bytes(f, target).is_some_and(|bytes| bytes <= limit)
+}
+
+/// A private load or store wrapper costs at least as much as its access.
+fn tiny_memory_leaf(f: &Function) -> bool {
+    let Some(entry) = f.entry_block() else {
+        return false;
+    };
+    if !f.local || f.num_blocks() != 1 || f.attrs.frame_pointer {
+        return false;
+    }
+    let [access, ret] = f.block_insts(entry) else {
+        return false;
+    };
+    let InstData::Return { args } = f.inst_data(*ret) else {
+        return false;
+    };
+    let scalar = |param: &keel_ir::AbiParam| {
+        param.purpose == Purpose::Normal
+            && matches!(
+                param.ty,
+                Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
+            )
+    };
+    let [pointer, tail @ ..] = f.sig.params.as_slice() else {
+        return false;
+    };
+    if pointer.ty != Type::Ptr || pointer.purpose != Purpose::Normal {
+        return false;
+    }
+    let params = f.block_params(entry);
+    match (
+        f.inst_data(*access),
+        tail,
+        f.sig.returns.as_slice(),
+        args.as_slice(),
+    ) {
+        (InstData::Load { ty, addr, flags }, [], [result], [value]) => {
+            scalar(result)
+                && *ty == result.ty
+                && !flags.volatile
+                && f.resolve(*addr) == params[0]
+                && f.resolve(*value) == f.first_result(*access)
+        }
+        (InstData::Store { addr, value, flags }, [input], [], []) => {
+            scalar(input)
+                && !flags.volatile
+                && f.resolve(*addr) == params[0]
+                && f.resolve(*value) == params[1]
+        }
+        _ => false,
+    }
 }
 
 /// A register-only wrapper that must create its own frame and make a normal

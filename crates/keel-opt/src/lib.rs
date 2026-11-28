@@ -42,11 +42,12 @@ mod if_convert;
 mod inline;
 mod report;
 pub use inline::InlineBudget;
-pub use inline::{InlineReport, InlineSkip, run_with_report as inline_with_report};
 pub use inline::{
-    finalize_c_constant_queries, required_inline_asm, required_inline_asm_with_c_bodies,
-    required_inline_asm_with_c_definitions,
+    InlineBranchHints, finalize_c_constant_queries, required_inline_asm,
+    required_inline_asm_with_c_bodies, required_inline_asm_with_c_definitions,
+    required_inline_asm_with_shared_regions,
 };
+pub use inline::{InlineReport, InlineSkip, run_with_report as inline_with_report};
 pub use report::{InlineSite, IrCounts, OptimizationReport, PassObservation};
 mod incoming_edges;
 mod instcombine;
@@ -499,7 +500,8 @@ pub(crate) static STACK_CLEANUP_SIZE: &dyn Pass = &BuiltinPass::new(
         let promoted = stack_promote::run_with_empty_barriers(f);
         let forwarded = stack_forward::run_with_layout(f, context.layout, false, with_sse, true);
         let removed = dce::run(f);
-        overwritten || promoted || forwarded || removed
+        let copy = small_memory::promote_stack_copy(f, context);
+        overwritten || promoted || forwarded || removed || copy
     },
 );
 pub(crate) static IF_CONVERT: &dyn Pass = &BuiltinPass::new(

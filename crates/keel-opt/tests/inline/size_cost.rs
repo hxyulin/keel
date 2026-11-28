@@ -53,6 +53,36 @@ fn duplicated_native_helpers_use_target_byte_costs() {
 }
 
 #[test]
+fn x86_size_inlines_repeated_private_scalar_accesses_without_a_hint() {
+    let source = r#"
+func @read(ptr) -> i16 uext local {
+block0(v0:ptr):
+ v1 = load.i16 trap_ub v0
+ return v1
+}
+func @write(ptr, i16 uext) local {
+block0(v0:ptr,v1:i16):
+ store trap_ub v1,v0
+ return
+}
+func @caller(ptr,ptr) -> i16 {
+block0(v0:ptr,v1:ptr):
+ v2 = call @read(v0)
+ v3 = call @read(v1)
+ v4 = xor v2,v3
+ call @write(v0,v4)
+ call @write(v1,v4)
+ return v4
+}
+"#;
+    let module = optimize(source, VectorTarget::X86Sse2);
+    assert_eq!(calls(&module, "caller"), 0, "{module}");
+    let volatile = source.replace("trap_ub", "volatile");
+    let module = optimize(&volatile, VectorTarget::X86Sse2);
+    assert_eq!(calls(&module, "caller"), 4, "{module}");
+}
+
+#[test]
 fn required_and_flatten_inlining_bypass_native_byte_costs() {
     let ordinary = source(LARGE);
     for source in [

@@ -15,14 +15,16 @@ mod eligibility;
 mod guard;
 mod required;
 mod schedule;
+mod share_regions;
 mod specialize;
 
 pub(crate) use guard::InlineGuards;
 
 pub(crate) use cost::CHEAP_MODULE_GROWTH;
 pub use required::{
-    finalize_c_constant_queries, required_inline_asm, required_inline_asm_with_c_bodies,
-    required_inline_asm_with_c_definitions,
+    InlineBranchHints, finalize_c_constant_queries, required_inline_asm,
+    required_inline_asm_with_c_bodies, required_inline_asm_with_c_definitions,
+    required_inline_asm_with_shared_regions,
 };
 
 use crate::{ModuleContext, OptimizationContext, Pass, PassFamily};
