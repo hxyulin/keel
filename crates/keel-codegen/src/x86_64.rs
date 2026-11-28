@@ -1056,6 +1056,8 @@ struct FunctionCompiler<'a> {
     size_preset: bool,
     scalar_leaf_copy_scratch: Option<u8>,
     short_frame: bool,
+    /// The spilled base already in RCX across scalar memory and ALU operations.
+    load_base: Option<(Value, u32)>,
     size_immediates: plan::SizeImmediates,
     forwarded_returns: HashSet<Inst>,
     guarded_ctz: HashSet<Inst>,
@@ -1283,7 +1285,7 @@ impl<'a> FunctionCompiler<'a> {
         let add_rdx = compact_leaf && covers.selection.indexed_addresses.is_empty();
         let width_pools = Pools {
             caller_saved: if add_rdx {
-                &[6, 7, 8, 9, R10, S3, RDX]
+                &[6, 7, RDX, 8, 9, R10, S3]
             } else if compact_leaf {
                 &[6, 7, 8, 9, R10, S3]
             } else {
@@ -1324,7 +1326,7 @@ impl<'a> FunctionCompiler<'a> {
         };
         crate::backend_profile::count_covers(&covers.selection);
         let allocation = plan::allocate(func, pools, &covers.selection, pipeline);
-        let (alloc, f80_homes) = match allocation {
+        let (mut alloc, f80_homes) = match allocation {
             Ok(allocation) if plan::returns_preserve_rax(&allocation.0, &forwarded) => allocation,
             other if forwarded.is_empty() => other.map_err(err)?,
             _ => {
@@ -1415,6 +1417,19 @@ impl<'a> FunctionCompiler<'a> {
                 &named,
                 &saved,
             );
+        let short_frame = size_optimized
+            && (!features.avx512f || func.attrs.x86_no_sse)
+            && !frameless
+            && shape.frame_register.is_none()
+            && plan::has_fixed_frame(func, present);
+        if size_preset && short_frame && !present.inline_asm && module.files.is_empty() {
+            spills.shorten_displacements(
+                func,
+                &mut alloc,
+                &covers.selection,
+                frame_size + 8 * saved.len(),
+            );
+        }
         let shared_return = plan::shared_return(func, goal, &alloc, &saved, register_only_frame);
         let plan::Covers {
             selection,
@@ -1437,6 +1452,7 @@ impl<'a> FunctionCompiler<'a> {
             fold_frame_address_calls: bounded_speed && !present.inline_asm,
             goal,
             size_preset,
+            load_base: None,
             scalar_leaf_copy_scratch: compact_leaf.then_some(if add_rdx { S1 } else { S2 }),
             shared_return,
             code_model: CodeModel::default(),
@@ -1484,11 +1500,7 @@ impl<'a> FunctionCompiler<'a> {
             named,
             frame_size,
             frameless,
-            short_frame: size_optimized
-                && (!features.avx512f || func.attrs.x86_no_sse)
-                && !frameless
-                && shape.frame_register.is_none()
-                && plan::has_fixed_frame(func, present),
+            short_frame,
             size_immediates,
             forwarded_returns: forwarded.into_iter().map(|site| site.ret).collect(),
             guarded_ctz: if size_preset
@@ -1624,6 +1636,7 @@ impl<'a> FunctionCompiler<'a> {
                 crate::word_compare_loops::layout(func)
             };
             for (i, &block) in order.iter().enumerate() {
+                self.load_base = None;
                 self.next_block = order.get(i + 1).copied();
                 self.preferred_backedge = loop_layout.backedges.get(&block).copied();
                 if !func.attrs.x86_no_loop_alignment && loop_layout.headers.contains(&block) {
@@ -1870,6 +1883,25 @@ impl<'a> FunctionCompiler<'a> {
     fn allocated_inst(&mut self, inst: Inst) {
         self.current_inst = Some(inst);
         self.allocation_index = self.alloc.edits.instruction_index(inst);
+        if self.load_base.is_some() && !self.selection.covered(inst) {
+            match self.func.inst_data(inst) {
+                InstData::Load { .. } | InstData::Store { .. }
+                    if self.selection.owner(inst).is_none() => {}
+                // These only use RCX through the ordinary scratch reloads.
+                InstData::Iconst { .. } => {}
+                InstData::Binary {
+                    op:
+                        BinaryOp::Iadd
+                        | BinaryOp::Isub
+                        | BinaryOp::And
+                        | BinaryOp::Or
+                        | BinaryOp::Xor
+                        | BinaryOp::Imul,
+                    ..
+                } if self.selection.owner(inst).is_none() => {}
+                _ => self.load_base = None,
+            }
+        }
         if let Some(i) = self.allocation_index {
             self.allocation_moves(i, true);
         }
@@ -3300,7 +3332,9 @@ impl<'a> FunctionCompiler<'a> {
             _ => None,
         };
         if let Some(mnemonic) = simple {
-            let fold_spill = !self.packed_scalar_homes.is_empty()
+            let fold_spill = self.size_preset
+                && !self.func.attrs.optnone
+                && self.rflags_home.is_none()
                 && imm.is_none()
                 && matches!(ty, Type::I32 | Type::I64 | Type::Ptr);
             let [lhs, rhs] = if fold_spill
@@ -4686,15 +4720,59 @@ impl<'a> FunctionCompiler<'a> {
         }
         match *self.func.inst_data(inst) {
             InstData::Icmp { cond, args } => {
+                if let Some(&(addr, ty, imm)) = self.selection.compare_memory_immediate.get(&inst) {
+                    let at = self.mem(addr, S0, ty);
+                    self.emit(Opcode::Cmp, [asm_arg(&at), asm_arg(imm)]);
+                    return cond_code(cond);
+                }
                 let ty = self.ty(args[0]);
+                let imm = folded_imm(self.func, self.func.inst_data(inst)).map(|(_, k)| k);
+                if self.size_preset
+                    && !self.func.attrs.optnone
+                    && !self.selection.compare_memory.contains_key(&inst)
+                    && matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
+                {
+                    let rhs = imm.is_none().then(|| self.loc(args[1]));
+                    match (self.loc(args[0]), imm, rhs) {
+                        (Loc::Stack(slot), Some(k), _) => {
+                            self.emit(
+                                Opcode::Cmp,
+                                [asm_arg(sized(self.slot(slot), ptr(ty))), asm_arg(k)],
+                            );
+                            return cond_code(cond);
+                        }
+                        (Loc::Stack(slot), None, Some(Loc::Reg(r))) => {
+                            self.emit(
+                                Opcode::Cmp,
+                                [
+                                    asm_arg(sized(self.slot(slot), ptr(ty))),
+                                    asm_arg(reg(r, ty)),
+                                ],
+                            );
+                            return cond_code(cond);
+                        }
+                        (_, None, Some(Loc::Stack(slot))) => {
+                            let a = self.use_reg(args[0], S0);
+                            self.emit(
+                                Opcode::Cmp,
+                                [
+                                    asm_arg(reg(a, ty)),
+                                    asm_arg(sized(self.slot(slot), ptr(ty))),
+                                ],
+                            );
+                            return cond_code(cond);
+                        }
+                        _ => {}
+                    }
+                }
                 let a = self.use_reg(args[0], S0);
                 if let Some(&addr) = self.selection.compare_memory.get(&inst) {
                     let at = self.mem(addr, S1, ty);
                     self.emit(Opcode::Cmp, [asm_arg(reg(a, ty)), asm_arg(&at)]);
                     return cond_code(cond);
                 }
-                let b = match folded_imm(self.func, self.func.inst_data(inst)) {
-                    Some((_, k)) => asm_arg(k),
+                let b = match imm {
+                    Some(k) => asm_arg(k),
                     None => asm_arg(reg(self.use_reg(args[1], S1), ty)),
                 };
                 self.emit(Opcode::Cmp, [asm_arg(reg(a, ty)), asm_arg(b)]);
@@ -5079,6 +5157,9 @@ impl<'a> FunctionCompiler<'a> {
                 scratch
             }
             Loc::Remat(value) => {
+                if scratch == S1 {
+                    self.load_base = None;
+                }
                 self.rematerialize(scratch, value);
                 scratch
             }
@@ -5199,7 +5280,7 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn integer_copy_bits(&self, ty: Type) -> u16 {
-        if ty == Type::I32 && !self.packed_scalar_homes.is_empty() {
+        if ty == Type::I32 && self.size_preset && !self.func.attrs.optnone {
             32
         } else {
             64
@@ -5207,6 +5288,9 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn load_spill(&mut self, register: u8, slot: u32) {
+        if register == S1 {
+            self.load_base = None;
+        }
         let home = self.slot(slot);
         self.emit(
             Opcode::Mov,
@@ -5215,6 +5299,9 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn store_spill(&mut self, slot: u32, register: u8) {
+        if self.load_base.is_some_and(|(_, cached)| cached == slot) {
+            self.load_base = None;
+        }
         let home = self.slot(slot);
         let source = gpr(register, home.width);
         self.emit(Opcode::Mov, [asm_arg(home), asm_arg(source)]);

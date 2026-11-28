@@ -253,3 +253,163 @@ int main(void) {
         }
     }
 }
+
+#[test]
+fn size_shares_a_cold_pointer_returning_path_that_resumes_the_scan() {
+    use std::fmt::Write as _;
+
+    let mut work = String::new();
+    for i in 0..96u32 {
+        writeln!(work, "    *dst = (*dst * 13u) ^ table[{}];", i + 4).unwrap();
+    }
+    let source = format!(
+        r#"
+static __attribute__((always_inline)) inline unsigned *scan(
+        unsigned *dst, const volatile unsigned *table, unsigned n) {{
+    unsigned salt = table[0];
+again:
+    if (n == 0) return dst;
+    unsigned token = table[n--];
+    if (__builtin_expect(token == 3, 0)) {{ *dst += salt; n >>= 1; goto escape; }}
+    if (__builtin_expect(token == 4, 0)) {{ *dst -= salt; n >>= 2; goto escape; }}
+    if (__builtin_expect(token == 5, 0)) {{ *dst ^= salt; n >>= 3; goto escape; }}
+    if (__builtin_expect(token == 6, 0)) {{ *dst *= salt; n >>= 4; goto escape; }}
+    *dst += token + salt;
+    goto again;
+escape:
+{work}
+    if (*dst & 15) goto again;
+    return dst + 1;
+}}
+
+unsigned run(unsigned *out, const volatile unsigned *table, unsigned n) {{
+    return *scan(out, table, n) + *scan(out + 2, table, n) +
+           *scan(out + 4, table, n) + *scan(out + 6, table, n);
+}}
+"#
+    );
+    let target = Target::X86_64LinuxGnu;
+    let module = keel_c::compile_with_language(
+        &source,
+        "reentering-region.c",
+        keel_c::Options {
+            target,
+            ..Default::default()
+        },
+        keel_c::FunctionBinding::default(),
+        keel_c::LibraryBuiltins::hosted(),
+        keel_c::LanguageOptions {
+            share_inline_regions: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    assert!(module.functions.iter().any(|f| f.name == "scan.outlined"));
+    let asm = keel_codegen::compile(&module, target).unwrap();
+    keel_test_support::native_program!("mandatory-inline-reentering-region")
+        .file("optimized.s", asm)
+        .file(
+            "reference.c",
+            source.replace("unsigned run(", "unsigned reference("),
+        )
+        .file(
+            "driver.c",
+            r#"
+unsigned run(unsigned *, const volatile unsigned *, unsigned);
+unsigned reference(unsigned *, const volatile unsigned *, unsigned);
+int main(void) {
+    unsigned input[100];
+    for (unsigned i = 0; i < 100; ++i) input[i] = i % 11;
+    for (unsigned n = 0; n < 30; ++n) {
+        unsigned out[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        unsigned ref[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        if (run(out, input, n) != reference(ref, input, n)) return 1;
+        for (unsigned i = 0; i < 8; ++i) if (out[i] != ref[i]) return 2;
+    }
+    return 0;
+}
+"#,
+        )
+        .link(["optimized.s", "reference.c", "driver.c"])
+        .check();
+}
+
+#[test]
+fn size_shares_a_large_dispatch_at_standalone_sites_and_keeps_nested_copies() {
+    use std::fmt::Write as _;
+
+    let mut hot = String::new();
+    let mut rare = String::new();
+    for i in 0..180u32 {
+        writeln!(hot, "x = (x + p[{i}]) * 17u;").unwrap();
+    }
+    for i in 0..56u32 {
+        writeln!(rare, "x = (x ^ p[{i}]) * 19u;").unwrap();
+    }
+    let source = format!(
+        r#"
+static __attribute__((always_inline)) inline unsigned decode(
+        const volatile unsigned *p, unsigned mode) {{
+    if (mode == 0) return 0;
+    unsigned x = p[0];
+    if (__builtin_expect(mode == 3, 0)) {{
+        {rare}
+        return x;
+    }}
+    {hot}
+    return x;
+}}
+
+static __attribute__((always_inline)) inline unsigned nested(
+        const volatile unsigned *p, unsigned mode) {{
+    return decode(p, mode) + decode(p + 1, mode);
+}}
+
+unsigned use_nested(const volatile unsigned *p, unsigned mode) {{
+    return nested(p, mode);
+}}
+
+unsigned use_standalone(const volatile unsigned *p, unsigned mode) {{
+    return decode(p,mode) + decode(p+1,mode) + decode(p+2,mode) + decode(p+3,mode);
+}}
+"#
+    );
+    let target = Target::X86_64LinuxGnu;
+    let module = keel_c::compile_with_language(
+        &source,
+        "standalone-region.c",
+        keel_c::Options {
+            target,
+            ..Default::default()
+        },
+        keel_c::FunctionBinding::default(),
+        keel_c::LibraryBuiltins::hosted(),
+        keel_c::LanguageOptions {
+            share_inline_regions: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    for (name, helper) in [
+        ("use_nested", "decode.outlined"),
+        ("use_standalone", "decode.shared.outlined"),
+    ] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        let calls: Vec<_> = f
+            .layout_insts()
+            .filter_map(|(_, i)| {
+                if let keel_ir::InstData::Call { func, .. } = f.inst_data(i) {
+                    Some(f.callee(*func).name.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            !calls.is_empty() && calls.iter().all(|&callee| callee == helper),
+            "{f}"
+        );
+    }
+}

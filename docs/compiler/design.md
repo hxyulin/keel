@@ -793,8 +793,11 @@ value.
    On x86-64, Size can allocate R10 and R11 in scalar leaves whose lowering
    leaves them free. It can also allocate RDX when the selected code needs no
    indexed memory scratch. In such leaves, a spill slot shared only by
-   32-bit or narrower values takes four bytes. Integer arithmetic can read
-   these private spill slots directly.
+   32-bit or narrower values takes four bytes. RCX can hold a spilled base
+   across consecutive scalar accesses. Size arithmetic and comparisons
+   can read scalar spills directly, and some immediate comparisons can
+   read the original memory operand at its load width. In a fixed scalar
+   frame, frequently referenced spill homes can get shorter displacements.
 
    Holes matter in big `switch`-based functions: without them, a value
    defined in one case and used in a tail block far below would block a

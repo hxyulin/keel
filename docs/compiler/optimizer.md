@@ -151,8 +151,9 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `gvn` | Scoped hash table over the dominator tree; loads are never merged |
 | `dce` | Mark from pinned instructions; dead block parameters die with their arguments; lifetime markers stay only while another needed instruction addresses their slot |
 | `gcm`, `gcm-size` | Global code motion; Size preserves adjacent compare/branch pairs when rematerializing branch arguments |
+| `x86-size-local` | Reassociate wrapping sums and split short read/write addresses before x86 instruction selection |
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
-| `terminal-merge` | Share equivalent terminal blocks with matching external inputs and nonescaping local definitions |
+| `terminal-merge`, `terminal-merge-size` | Share equivalent terminal blocks with nonescaping local definitions. Size can pass a few varying scalar inputs on x86 |
 | `stack-promote` | Promote private fixed stack fields to SSA |
 | `stack-promote-large` | Promote private fields with pruned SSA and larger release budgets |
 | `stack-promote-balanced` | Select native promotion budgets for Balanced |
@@ -351,8 +352,10 @@ retries each predecessor after a merge; the entry block is never merged away.
 `terminal-merge` shares blocks of 2–64 instructions ending in a return, trap or
 non-self jump. It compares operations, types, external SSA inputs, memory flags,
 call contracts and producer facts after renaming block parameters and local
-results. All uses of a removed block's definitions must stay in that block,
-including uses in unreachable code. Incoming edges keep their argument tuples.
+results. On x86, `terminal-merge-size` can also pass a few differing scalar
+inputs as new block arguments. Functions with a switch and irreducible control
+flow keep the exact-input rule. All uses of a removed block's definitions
+must stay in that block, including uses in unreachable code.
 Only functions changed by merging receive the subsequent CFG and dead-code
 cleanup. Debug, special-entry, returns-twice, EH and opaque machine-state
 observers prevent merging. Balanced and Size run this after their epilogue.
@@ -428,8 +431,13 @@ Caller stack checks and growth ledgers still use the current caller state.
 
 For x86-64 C at `-Os`, the frontend can give a large region of a repeatedly
 inlined private function one shared body. It keeps small validation checks inline
-ahead of the shared decoder. It can also share terminal parser paths reached
-through unlikely branches or paths that own several large scratch objects.
+ahead of a shared decoder. Outlining can share an unlikely path that resumes
+the scanner loop by keeping a copy of the loop in the shared body. Large
+parsers may retain their first dispatch at direct callers, with a separate
+inline copy for a loop and the original path within mandatory wrappers.
+Writers can keep an initial output byte store inline ahead of a shared suffix.
+An unsigned range check can keep the short path of a repeated encoder inline
+and share the larger path.
 Calls to the shared body pass live values and addresses of any fixed stack
 objects used on both sides. The frontend skips sharing when debug locations,
 deferred constant queries, or a reachable call can make the new frame observable.
@@ -805,7 +813,10 @@ directly. Empty operand-free compiler barriers can stay between private accesses
 Assembly with operands, other assembly, and frame observers still exclude the
 function from those rewrites. A separate overwrite check can remove stores
 whose bytes are covered by a later store in the entry block before the first
-assembly instruction.
+assembly instruction. Cleanup removes empty countdowns when their iteration
+values have no users outside the loop. The late `x86-size-local` pass keeps
+long-lived loaded words on the outer add of wrapping sums, and gives short
+read/write pairs separate addresses so selection can fold both offsets.
 
 The preceding `x86-interrupt-asm` pass recognizes operand-free `cli` and
 `sti` templates with at most a memory clobber. It expresses them with their

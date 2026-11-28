@@ -72,6 +72,40 @@ block2:
 }
 
 #[test]
+fn x86_size_places_the_reused_load_on_the_outer_wrapping_add() {
+    let source = r#"
+func @f(i32, i32, i32) -> i32 {
+    ss0 = stack_slot 4, align 4
+block0(v0:i32, v1:i32, v2:i32):
+    v3 = stack_addr ss0
+    store v0, v3
+    v4 = load.i32 v3
+    jump block1
+block1:
+    v5 = iconst.i32 1
+    v6 = iadd v1, v5
+    v7 = xor v2, v5
+    v8 = iadd v6, v4
+    v9 = iadd v8, v7
+    v10 = xor v4, v9
+    v11 = iadd v10, v4
+    v12 = xor v11, v4
+    return v12
+}
+"#;
+    let original = keel_ir::parse(source).unwrap();
+    let mut m = original.clone();
+    keel_opt::run_passes_for_target(&mut m, &["x86-size-local"], keel_opt::VectorTarget::X86Sse2)
+        .unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let f = &m.functions[0];
+    assert!(f.to_string().contains("v9 = iadd v8, v4"), "{f}");
+    for args in [[0, 1, 2], [u32::MAX as u64, (1 << 31) - 1, 124]] {
+        assert_eq!(execute(f, &args), execute(&original.functions[0], &args));
+    }
+}
+
+#[test]
 fn rematerialized_branch_arguments_preserve_comparisons_and_locations() {
     use keel_ir::{InstData, ValueDef};
     let mut module = keel_ir::parse(include_str!("golden/srclocs.keel")).unwrap();

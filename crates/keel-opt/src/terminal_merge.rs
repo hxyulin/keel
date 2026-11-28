@@ -1,4 +1,4 @@
-//! Share equivalent terminal blocks without adding values or changing effects.
+//! Share equivalent terminal blocks, with bounded scalar input copies on x86.
 
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
@@ -8,12 +8,13 @@ use keel_ir::{
 #[derive(PartialEq, Eq, Hash)]
 struct Key {
     params: Vec<Type>,
+    inputs: Vec<Type>,
     instructions: Vec<(InstData, Option<CallContract>, Option<ValueFacts>)>,
 }
 
 const MAX_BLOCK_INSTS: usize = 64;
 
-pub fn run(f: &mut Function) -> bool {
+pub fn run(f: &mut Function, merge_inputs: bool) -> bool {
     if f.attrs.optnone
         || f.attrs.naked
         || f.attrs.interrupt
@@ -44,6 +45,9 @@ pub fn run(f: &mut Function) -> bool {
     {
         return false;
     }
+    // Resume dispatch can enter multiple blocks of the same loop. Additional
+    // edge copies there can add register traffic on each trip through it.
+    let merge_inputs = merge_inputs && !has_irreducible_dispatch(f);
     let mut candidates = vec![false; f.num_blocks()];
     for b in f.blocks().skip(1) {
         let insts = f.block_insts(b);
@@ -85,9 +89,10 @@ pub fn run(f: &mut Function) -> bool {
             }
         });
     }
-    let mut table = FxHashMap::default();
+    let mut table = FxHashMap::<Key, Vec<(Block, Vec<Value>)>>::default();
     let mut local = FxHashMap::default();
     let mut replacement: Vec<_> = (0..f.num_blocks()).map(Block::new).collect();
+    let mut arguments = FxHashMap::<Block, Vec<Value>>::default();
     let mut removed = Vec::new();
     for b in f.blocks().filter(|b| candidates[b.index()]) {
         local.clear();
@@ -98,8 +103,11 @@ pub fn run(f: &mut Function) -> bool {
         }
         let mut key = Key {
             params: f.block_params(b).iter().map(|&v| f.value_type(v)).collect(),
+            inputs: Vec::new(),
             instructions: Vec::with_capacity(f.block_insts(b).len()),
         };
+        let mut inputs = Vec::new();
+        let parameterize = merge_inputs && f.block_insts(b).len() >= 5;
         for &i in f.block_insts(b) {
             for &v in f.inst_results(i) {
                 local.insert(v, Value::new(next));
@@ -108,16 +116,60 @@ pub fn run(f: &mut Function) -> bool {
             let mut data = f.inst_data(i).clone();
             data.for_each_operand_mut(|v| {
                 let resolved = f.resolve(*v);
-                *v = local.get(&resolved).copied().unwrap_or(resolved);
+                *v = match local.get(&resolved) {
+                    Some(&index) => index,
+                    None if parameterize => {
+                        let index = Value::new(next);
+                        next += 1;
+                        key.inputs.push(f.value_type(resolved));
+                        inputs.push(resolved);
+                        local.insert(resolved, index);
+                        index
+                    }
+                    None => resolved,
+                };
             });
             key.instructions
                 .push((data, f.call_contract(i).cloned(), f.inst_facts(i).copied()));
         }
-        if let Some(&kept) = table.get(&key) {
-            replacement[b.index()] = kept;
-            removed.push(b);
-        } else {
-            table.insert(key, b);
+        table.entry(key).or_default().push((b, inputs));
+    }
+    let mut groups: Vec<_> = table
+        .into_values()
+        .filter(|group| group.len() > 1)
+        .collect();
+    groups.sort_unstable_by_key(|group| group[0].0);
+    let mut merged_inputs = Vec::new();
+    for group in groups {
+        let (keep, base) = &group[0];
+        let variable: Vec<_> = (0..base.len())
+            .filter(|&i| group[1..].iter().any(|(_, values)| values[i] != base[i]))
+            .collect();
+        if !variable.is_empty()
+            && (variable.len() > 4
+                || variable.len() * 2 + 2 >= f.block_insts(*keep).len()
+                || variable.iter().any(|&i| {
+                    !matches!(
+                        f.value_type(base[i]),
+                        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
+                    )
+                }))
+        {
+            continue;
+        }
+        if !variable.is_empty() {
+            for (block, values) in &group {
+                arguments.insert(*block, variable.iter().map(|&i| values[i]).collect());
+            }
+            let params: Vec<_> = variable
+                .iter()
+                .map(|&i| (base[i], f.append_block_param(*keep, f.value_type(base[i]))))
+                .collect();
+            merged_inputs.push((*keep, params));
+        }
+        for (block, _) in &group[1..] {
+            replacement[block.index()] = *keep;
+            removed.push(*block);
         }
     }
     if removed.is_empty() {
@@ -129,11 +181,62 @@ pub fn run(f: &mut Function) -> bool {
         .collect();
     for term in terms {
         for dest in f.inst_data_mut(term).branch_dests_mut() {
+            if let Some(extra) = arguments.get(&dest.block) {
+                dest.args.extend_from_slice(extra);
+            }
             dest.block = replacement[dest.block.index()];
+        }
+    }
+    for (block, params) in merged_inputs {
+        for inst in f.block_insts(block).to_vec() {
+            let mut data = f.inst_data(inst).clone();
+            let mut changed = false;
+            data.for_each_operand_mut(|v| {
+                if let Some((_, input)) = params.iter().find(|(old, _)| *old == f.resolve(*v)) {
+                    *v = *input;
+                    changed = true;
+                }
+            });
+            if !changed {
+                continue;
+            }
+            // The different copies matched both their operation and their
+            // promises. Substituting their exact inputs preserves those facts.
+            let contract = f.call_contract(inst).cloned();
+            let facts = f.inst_facts(inst).copied();
+            f.replace_inst(inst, data);
+            if let Some(contract) = contract {
+                f.set_call_contract(inst, contract)
+                    .expect("a shared call retains its signature");
+            }
+            if let Some(facts) = facts {
+                f.set_inst_facts(inst, facts)
+                    .expect("a shared result retains its type");
+            }
         }
     }
     f.remove_blocks(&removed);
     crate::simplify_cfg::run(f);
     crate::dce::run(f);
     true
+}
+
+fn has_irreducible_dispatch(f: &Function) -> bool {
+    if !f
+        .layout_insts()
+        .any(|(_, i)| matches!(f.inst_data(i), InstData::Switch { .. }))
+    {
+        return false;
+    }
+    let analysis = crate::analysis::get(f);
+    let order = analysis.dom.rpo();
+    let mut rank = vec![usize::MAX; f.num_blocks()];
+    for (i, &block) in order.iter().enumerate() {
+        rank[block.index()] = i;
+    }
+    order.iter().any(|&block| {
+        analysis.cfg.succs(block).iter().any(|&succ| {
+            rank[succ.index()] < rank[block.index()] && !analysis.dom.dominates(succ, block)
+        })
+    })
 }

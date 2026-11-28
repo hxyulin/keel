@@ -172,6 +172,7 @@ pub struct Selection {
     pub(crate) conditions: HashMap<Inst, (Inst, bool)>,
     /// X86 exact-width adjacent ordinary load encoded as an integer CMP RHS.
     pub(crate) compare_memory: HashMap<Inst, Value>,
+    pub(crate) compare_memory_immediate: HashMap<Inst, (Value, Type, i64)>,
     /// Literal-mask zero tests, consumed only for equality flags.
     pub(crate) mask_tests: HashMap<Inst, (MaskTestSource, i64)>,
     /// Size-only branches that consume flags directly from supported inline assembly.
@@ -497,6 +498,7 @@ impl Selection {
             // A selected memory compare or wrapped condition can read from a
             // slot whose lifetime ends before the branch.
             !self.compare_memory.contains_key(&compare)
+                && !self.compare_memory_immediate.contains_key(&compare)
                 && !self.conditions.contains_key(&compare)
                 && !self.matches.contains_key(&compare)
         });

@@ -557,6 +557,123 @@ fn register_only_leaf_drops_unused_call_alignment_padding() {
 }
 
 #[test]
+fn spilled_load_base_is_reused_until_a_variable_shift_clobbers_it() {
+    struct StackOnly;
+    impl keel_codegen::regalloc::RegisterAllocator for StackOnly {
+        fn name(&self) -> &'static str {
+            "stack-only-size-test"
+        }
+
+        fn allocate(
+            &self,
+            input: &keel_codegen::regalloc::AllocationInput<'_>,
+        ) -> keel_codegen::regalloc::Allocation {
+            use keel_codegen::regalloc::Pools;
+            AllocationTier::Full.allocate(&keel_codegen::regalloc::AllocationInput {
+                pools: &Pools {
+                    caller_saved: &[],
+                    callee_saved: &[],
+                    float_caller_saved: &[],
+                    float_callee_saved: &[],
+                },
+                ..*input
+            })
+        }
+    }
+    let module = crate::codegen::parse(
+        r#"
+func @spilled_base(ptr, i32) -> i32 cc(c) {
+block0(v0: ptr, v1: i32):
+    v2 = load.i32 v0
+    v3 = iconst.i64 4
+    v4 = ptradd v0, v3
+    v5 = load.i32 v4
+    v6 = shl v2, v1
+    v7 = iconst.i64 8
+    v8 = ptradd v0, v7
+    v9 = load.i32 v8
+    v10 = iconst.i64 12
+    v11 = ptradd v0, v10
+    v12 = load.i32 v11
+    v13 = iadd v5, v6
+    v14 = iadd v9, v12
+    v15 = iadd v13, v14
+    return v15
+}
+"#,
+    );
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &StackOnly,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    let body = function(&text, "spilled_base");
+    let before_and_after = body.split_once(", cl").expect("a variable shift");
+    for half in [before_and_after.0, before_and_after.1] {
+        assert_eq!(half.matches("mov\trcx, qword ptr").count(), 1, "{body}");
+        assert_eq!(half.matches("dword ptr [rcx").count(), 2, "{body}");
+    }
+    keel_test_support::native_program!("x86-size-spilled-load-base")
+        .file("optimized.s", text)
+        .file(
+            "driver.c",
+            r#"
+unsigned spilled_base(const unsigned *, unsigned);
+int main(void) {
+    unsigned a[] = {5, 11, 23, 41};
+    for (unsigned i = 0; i < 32; ++i)
+        if (spilled_base(a, i) != (a[0] << i) + a[1] + a[2] + a[3]) return 1;
+    return 0;
+}
+"#,
+        )
+        .link(["optimized.s", "driver.c"])
+        .check();
+}
+
+#[test]
+fn size_compares_memory_at_the_load_width_only_when_the_constant_fits() {
+    let source = r#"
+func @tag(ptr) -> i8 uext cc(c) {
+block0(v0: ptr):
+    v1 = load.i8 v0
+    v2 = uext.i32 v1
+    v3 = iconst.i32 255
+    v4 = icmp.eq v2, v3
+    return v4
+}
+"#;
+    let overflow = source
+        .replace("@tag(", "@overflow(")
+        .replace(" 255", " 256");
+    let volatile = source
+        .replace("@tag(", "@ordered(")
+        .replace("load.i8", "load.i8 volatile");
+    let module = crate::codegen::parse(&format!("{source}\n{overflow}\n{volatile}"));
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    assert!(function(&text, "tag").contains("cmp\tbyte ptr "), "{text}");
+    for name in ["overflow", "ordered"] {
+        assert!(function(&text, name).contains("movzx\t"), "{text}");
+    }
+    assert_eq!(
+        keel_asm::x86::assemble_object(&text).unwrap(),
+        keel_asm::x86::assemble_program_object(&request.program(&module).unwrap()).unwrap(),
+    );
+}
+
+#[test]
 fn size_increments_only_ordinary_same_address_memory() {
     let source = r#"
 func @increment(ptr, ptr) {

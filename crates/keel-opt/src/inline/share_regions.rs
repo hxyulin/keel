@@ -21,6 +21,13 @@ enum Plan {
     Cold(cold::Region),
 }
 
+struct StandaloneSites {
+    region: cold::Region,
+    calls: Vec<(usize, Inst)>,
+    wrapper: Function,
+    helper_name: String,
+}
+
 pub(super) fn run(
     module: &mut Module,
     sites: &[Vec<Inst>],
@@ -36,41 +43,92 @@ pub(super) fn run(
         .map(|f| (f.name.as_str(), f))
         .collect();
     let counts = copies(module, sites, recursive);
+    let names: FxHashSet<_> = module
+        .functions
+        .iter()
+        .flat_map(|f| {
+            f.callees()
+                .map(|(_, d)| d.name.as_str())
+                .chain(f.data_symbols().map(|(_, s)| s))
+        })
+        .collect();
     let candidates: Vec<_> = module
         .functions
         .iter()
         .enumerate()
         .filter(|(_, f)| {
-            counts.get(f.name.as_str()).copied().unwrap_or(0) >= MIN_COPIES
+            counts.get(f.name.as_str()).copied().unwrap_or(0) >= 2
                 && !recursive.contains(&f.name)
                 && eligible(f)
         })
         .filter_map(|(index, f)| {
-            let plan = guarded_tail(f)
-                .map(|(entry, region)| Plan::Guarded(entry, region))
-                .or_else(|| {
-                    hints
-                        .get(&f.name)
-                        .and_then(|hints| cold::find(f, hints))
-                        .map(Plan::Cold)
-                })?;
+            let plan = if f.layout_insts().take(MIN_REGION).count() == MIN_REGION {
+                if counts[f.name.as_str()] < MIN_COPIES {
+                    return None;
+                }
+                guarded_tail(f)
+                    .map(|(entry, region)| Plan::Guarded(entry, region))
+                    .or_else(|| {
+                        (f.sig.returns[0].ty == Type::Ptr)
+                            .then(|| cold::output_suffix(f))
+                            .flatten()
+                            .map(Plan::Cold)
+                    })
+                    .or_else(|| {
+                        hints
+                            .get(&f.name)
+                            .and_then(|hints| cold::find(f, hints))
+                            .map(Plan::Cold)
+                    })
+            } else if f.sig.returns[0].ty == Type::Ptr {
+                cold::wide_encoding_path(f, &functions).map(Plan::Cold)
+            } else {
+                None
+            }?;
             if !movable(f, &functions) {
                 return None;
             }
             let name = format!("{}.outlined", f.name);
-            if module.has_symbol(&name)
-                || module.functions.iter().any(|f| {
-                    f.callees().any(|(_, decl)| decl.name == name)
-                        || f.data_symbols().any(|(_, symbol)| symbol == name)
-                })
-            {
+            if module.has_symbol(&name) || names.contains(name.as_str()) {
                 return None;
             }
-            Some((index, plan, name))
+            let standalone = standalone_sites(module, sites, &names, f);
+            Some((index, plan, name, standalone))
         })
         .collect();
 
-    for (index, plan, name) in candidates {
+    for (index, plan, name, standalone) in candidates {
+        if let Some(StandaloneSites {
+            region,
+            calls,
+            mut wrapper,
+            helper_name,
+        }) = standalone
+        {
+            let helper = region.outline(&mut wrapper, helper_name);
+            for (index, inst) in calls {
+                let caller = &mut module.functions[index];
+                let replacement = caller.import_function(&wrapper.name, wrapper.sig.clone());
+                caller.set_callee_attrs(replacement, wrapper.attrs.clone());
+                let contract = caller.call_contract(inst).cloned();
+                let facts = caller.inst_facts(inst).copied();
+                let InstData::Call { func, .. } = caller.inst_data_mut(inst) else {
+                    unreachable!("standalone site is a direct call")
+                };
+                *func = replacement;
+                if let Some(contract) = contract {
+                    caller
+                        .set_call_contract(inst, contract)
+                        .expect("the replacement has the original ABI");
+                }
+                if let Some(facts) = facts {
+                    caller
+                        .set_inst_facts(inst, facts)
+                        .expect("the replacement has the original result");
+                }
+            }
+            module.functions.extend([wrapper, helper]);
+        }
         let f = &mut module.functions[index];
         let helper = match plan {
             Plan::Guarded(entry, region) => outline(f, entry, &region, name),
@@ -78,6 +136,75 @@ pub(super) fn run(
         };
         module.functions.push(helper);
     }
+}
+
+/// Standalone copies need no nested mandatory specialization. Keep the
+/// existing regions for callers that are themselves alwaysinline.
+fn standalone_sites(
+    module: &Module,
+    sites: &[Vec<Inst>],
+    names: &FxHashSet<&str>,
+    callee: &Function,
+) -> Option<StandaloneSites> {
+    if callee.layout_insts().take(1024).count() < 1024 {
+        return None;
+    }
+    let mut calls = Vec::new();
+    let mut nested = 0;
+    for (index, (caller, sites)) in module.functions.iter().zip(sites).enumerate() {
+        let start = calls.len();
+        for &site in sites {
+            if let InstData::Call { func, .. } = caller.inst_data(site)
+                && caller.callee(*func).name == callee.name
+            {
+                if caller.attrs.alwaysinline {
+                    nested += 1;
+                } else if !caller.attrs.optnone && caller.attrs.optimize.is_empty() {
+                    calls.push((index, site));
+                }
+            }
+        }
+        // Leave one direct copy in a scanning loop. Calls reachable only
+        // once per invocation still share the suffix.
+        if calls.len() - start > 1 {
+            let cfg = ControlFlowGraph::compute(caller);
+            if let Some(site) = calls[start..].iter().position(|&(_, inst)| {
+                let block = caller.inst_block(inst);
+                cfg.succs(block)
+                    .iter()
+                    .any(|&succ| cold::successors(&cfg, succ).contains(&block))
+            }) {
+                calls.remove(start + site);
+            }
+        }
+    }
+    if calls.len() < MIN_COPIES || nested < 2 {
+        return None;
+    }
+    let wrapper_name = format!("{}.shared", callee.name);
+    let helper_name = format!("{wrapper_name}.outlined");
+    if [&wrapper_name, &helper_name]
+        .iter()
+        .any(|name| module.has_symbol(name) || names.contains(name.as_str()))
+    {
+        return None;
+    }
+    let mut wrapper = callee.clone();
+    wrapper.name = wrapper_name;
+    // Clean the prefix before finding the call boundary so redundant loads
+    // and constant initializers stay out of the shared helper's signature.
+    crate::simplify_cfg::run(&mut wrapper);
+    crate::gvn::run(&mut wrapper);
+    crate::LOAD_REUSE.run(&mut wrapper, &crate::VectorTarget::X86Sse2.into());
+    crate::gcm::run_size(&mut wrapper);
+    crate::dce::run(&mut wrapper);
+    let region = cold::large_standalone_suffix(&wrapper)?;
+    Some(StandaloneSites {
+        region,
+        calls,
+        wrapper,
+        helper_name,
+    })
 }
 
 /// Count copies through mandatory wrapper chains, saturating at the
@@ -146,9 +273,8 @@ fn eligible(f: &Function) -> bool {
                 )
         })
         && matches!(f.sig.returns.as_slice(), [r]
-            if r.purpose == Purpose::Normal && matches!(r.ty, Type::I8 | Type::I16 | Type::I32 | Type::I64))
+            if r.purpose == Purpose::Normal && matches!(r.ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr))
         && f.num_blocks() <= MAX_BLOCKS
-        && f.layout_insts().take(MIN_REGION).count() == MIN_REGION
         && eligibility_reason_with_frames(f, false, FrameSemantics::Preserve).is_none()
 }
 

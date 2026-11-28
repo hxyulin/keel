@@ -45,7 +45,7 @@ impl FunctionCompiler<'_> {
                 } else {
                     asm_arg(reg(self.use_reg(value, S0), ty))
                 };
-                let a = self.mem(addr, S1, ty);
+                let a = self.cached_base_memory(addr, S1, ty);
                 self.emit(Opcode::Mov, [asm_arg(a), asm_arg(v)]);
             }
             // x86 is strongly ordered: every load is an acquire and every
@@ -139,6 +139,35 @@ impl FunctionCompiler<'_> {
             memory.base = None;
             return sized(memory, ptr(ty));
         }
-        self.mem(addr, S0, ty)
+        self.cached_base_memory(addr, S0, ty)
+    }
+
+    fn cached_base_memory(&mut self, addr: Value, scratch: u8, ty: Type) -> Memory {
+        // RCX is reserved in compact scalar leaves. Keeping the base there
+        // avoids repeatedly restoring it when the load itself needs RAX.
+        if self.scalar_leaf_copy_scratch.is_some()
+            && !self.packed_scalar_homes.is_empty()
+            && stack_slot(self.func, addr).is_none()
+        {
+            let addr = self.func.resolve(addr);
+            if !self.selection.indexed_addresses.contains_key(&addr) {
+                let (base, offset) = self
+                    .selection
+                    .addresses
+                    .get(&addr)
+                    .copied()
+                    .unwrap_or((addr, 0));
+                let base = self.func.resolve(base);
+                if let Loc::Stack(slot) = self.loc(base) {
+                    if self.load_base != Some((base, slot)) {
+                        self.use_reg(base, S1);
+                        self.load_base = Some((base, slot));
+                    }
+                    return sized(memory(r64(S1), i128::from(offset)), ptr(ty));
+                }
+            }
+            self.load_base = None;
+        }
+        self.mem(addr, scratch, ty)
     }
 }

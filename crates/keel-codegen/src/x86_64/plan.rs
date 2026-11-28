@@ -632,6 +632,20 @@ impl Covers {
         .map(on);
         let signed_byte = on(Cover::X86SignedByteLoad);
         let branch_masks = size_preset && present.brif;
+        if size_preset
+            && present.compare
+            && !present.inline_asm
+            && selection.enabled(Cover::X86CompareMemory)
+            && (!present.intrinsic
+                || !func.layout_insts().any(|(_, i)| {
+                    matches!(func.inst_data(i), InstData::X86RflagsRegion { .. })
+                        || matches!(func.inst_data(i), InstData::Intrinsic { id, .. }
+                        if matches!(id, Intrinsic::X86RflagsRead | Intrinsic::X86RflagsSwap)
+                            || id.x86_string_port_io().is_some_and(|(_, _, _, owned)| owned))
+                }))
+        {
+            fold_memory_compare_immediates(func, uses, &mut selection);
+        }
         if mask_tests && (present.compare || branch_masks) {
             selection.fold_mask_tests(func, uses, Cover::X86MaskTest, branch_masks, |ty, mask| {
                 mask_test_type(ty, mask, goal).is_some()
@@ -706,6 +720,94 @@ impl Covers {
             packed_positive_values,
             packed_sign_values,
             packed_low_loads,
+        }
+    }
+}
+
+fn fold_memory_compare_immediates(
+    f: &Function,
+    uses: &[u8],
+    selection: &mut crate::select::Selection,
+) {
+    if f.debug_loc.is_some() || !f.debug_vars.is_empty() {
+        return;
+    }
+    for (block, compare) in f.layout_insts() {
+        let InstData::Icmp { cond, args } = *f.inst_data(compare) else {
+            continue;
+        };
+        let value = f.resolve(args[0]);
+        let Some((_, imm)) = folded_imm(f, f.inst_data(compare)) else {
+            continue;
+        };
+        let find = |value: Value| match f.value_def(value) {
+            ValueDef::Result(inst, 0)
+                if uses[value.index()] == 1
+                    && f.inst_block(inst) == block
+                    && selection.is_free(inst) =>
+            {
+                Some(inst)
+            }
+            _ => None,
+        };
+        let Some(producer) = find(value) else {
+            continue;
+        };
+        let (load, extension) = match *f.inst_data(producer) {
+            InstData::Convert {
+                op: ConvertOp::Uext,
+                arg,
+                ..
+            } if matches!(
+                cond,
+                IntCC::Eq | IntCC::Ne | IntCC::Ult | IntCC::Ule | IntCC::Ugt | IntCC::Uge
+            ) =>
+            {
+                let Some(load) = find(f.resolve(arg)) else {
+                    continue;
+                };
+                (load, Some(producer))
+            }
+            _ => (producer, None),
+        };
+        let InstData::Load { addr, ty, flags } = *f.inst_data(load) else {
+            continue;
+        };
+        let width = match ty {
+            Type::I8 => 8,
+            Type::I16 => 16,
+            Type::I32 => 32,
+            Type::I64 | Type::Ptr => 64,
+            _ => continue,
+        };
+        if flags.volatile
+            || extension.is_some() && (imm < 0 || width == 64 || (imm as u64) >> width != 0)
+            || !selection.is_free(compare)
+            || f.inst_loc(load).is_some()
+            || f.inst_loc(compare).is_some()
+        {
+            continue;
+        }
+        let (start, end) = (f.inst_index(load), f.inst_index(compare));
+        if end <= start
+            || end - start > 4
+            || f.block_insts(block)[start + 1..end].iter().any(|&i| {
+                Some(i) != extension
+                    && (!matches!(f.inst_data(i), InstData::Iconst { .. })
+                        || selection.has_constraint(i))
+            })
+        {
+            continue;
+        }
+        let operands = selection.operands(f, load);
+        selection.set_operands(compare, operands);
+        selection.claim(Cover::X86CompareMemory, compare);
+        selection
+            .compare_memory_immediate
+            .insert(compare, (addr, ty, imm));
+        selection.cover(load);
+        if let Some(extension) = extension {
+            selection.cover(extension);
         }
     }
 }
@@ -1222,6 +1324,93 @@ impl SpillArea {
             packed_scalar_homes,
             end,
         }
+    }
+
+    /// Put frequently referenced scalar spill homes in shorter frame
+    /// displacements. Permuting the locations preserves the allocation and
+    /// every transfer even when a caller save owns one of the homes.
+    pub fn shorten_displacements(
+        &self,
+        func: &Function,
+        alloc: &mut Allocation,
+        selection: &crate::select::Selection,
+        frame_top: usize,
+    ) {
+        let slots = alloc.spill_slots as usize;
+        if slots < 2
+            || self.has_vectors
+            || !self.packed_scalar_homes.is_empty()
+            || (0..func.num_values()).any(|i| func.value_type(Value::new(i)) == Type::I128)
+        {
+            return;
+        }
+        let bytes = |slot: usize| {
+            let offset = self.spill_base + 8 * slot;
+            if frame_top - offset <= 128 {
+                1 // disp8 from rbp
+            } else if offset <= 127 {
+                1 + usize::from(offset != 0) // SIB and optional disp8 from rsp
+            } else {
+                4 // disp32 from rbp
+            }
+        };
+        let mut destinations: Vec<_> = (0..slots).collect();
+        destinations.sort_unstable_by_key(|&slot| (bytes(slot), slot));
+        if bytes(destinations[0]) == bytes(destinations[slots - 1]) {
+            return;
+        }
+
+        use regalloc::{OperandKind, ValuePart};
+        let mut counts = vec![0usize; slots];
+        let mut count = |loc| {
+            if let Some(Loc::Stack(slot)) = loc {
+                counts[slot as usize] += 1;
+            }
+        };
+        for &block in &alloc.order {
+            for &value in func.block_params(block) {
+                count(alloc.param_loc(block, ValuePart::low(value)));
+            }
+            for &inst in func.block_insts(block) {
+                if selection.covered(inst) {
+                    continue;
+                }
+                let edit = alloc.edits.instruction_index(inst);
+                selection.for_each_operand(func, inst, |value| {
+                    count(alloc.operand_loc(edit, ValuePart::low(value), OperandKind::Use));
+                });
+                for &value in func.inst_results(inst) {
+                    count(alloc.operand_loc(edit, ValuePart::low(value), OperandKind::Def));
+                }
+            }
+        }
+        alloc.edits.for_each_transfer(|(dst, src)| {
+            count(Some(dst));
+            count(Some(src));
+        });
+        let mut sources: Vec<_> = (0..slots).collect();
+        sources.sort_unstable_by_key(|&slot| (std::cmp::Reverse(counts[slot]), bytes(slot), slot));
+        let old: usize = sources.iter().map(|&s| counts[s] * bytes(s)).sum();
+        let new: usize = sources
+            .iter()
+            .zip(&destinations)
+            .map(|(&s, &d)| counts[s] * bytes(d))
+            .sum();
+        if new >= old {
+            return;
+        }
+        let mut permutation = vec![0; slots];
+        for (source, destination) in sources.into_iter().zip(destinations) {
+            permutation[source] = destination as u32;
+        }
+        let map = |loc| match loc {
+            Loc::Stack(slot) => Loc::Stack(permutation[slot as usize]),
+            loc => loc,
+        };
+        for loc in alloc.locs.iter_mut().flatten().flatten() {
+            *loc = map(*loc);
+        }
+        alloc.edits.map_locations(map);
     }
 }
 

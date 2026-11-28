@@ -529,6 +529,75 @@ fn terminal_merging_keeps_distinct_external_values_and_escaping_definitions() {
 }
 
 #[test]
+fn x86_terminal_merging_passes_the_selected_external_values() {
+    let source = r#"
+func @f(i64,i64,i8)->i64 {
+block0(v0:i64,v1:i64,v2:i8):
+    brif v2, block1, block2
+block1:
+    v3 = iconst.i64 7
+    v4 = imul v0, v3
+    v5 = iadd v4, v0
+    v6 = xor v5, v3
+    return v6
+block2:
+    v7 = iconst.i64 7
+    v8 = imul v1, v7
+    v9 = iadd v8, v1
+    v10 = xor v9, v7
+    return v10
+}
+"#;
+    let mut m = keel_ir::parse(source).unwrap();
+    keel_opt::run_passes_for_target(
+        &mut m,
+        &["terminal-merge-size"],
+        keel_opt::VectorTarget::X86Sse2,
+    )
+    .unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let f = &m.functions[0];
+    assert_eq!(f.to_string().matches(" = imul ").count(), 1, "{f}");
+    for (a, b) in [(3u64, 0), (u64::MAX, 31)] {
+        assert_eq!(execute(f, &[a, b, 0]), b.wrapping_mul(8) ^ 7);
+        assert_eq!(execute(f, &[a, b, 1]), a.wrapping_mul(8) ^ 7);
+    }
+}
+
+#[test]
+fn size_stack_cleanup_removes_only_countdowns_with_no_live_results() {
+    let source = r#"
+func @f(i32) -> i32 {
+    ss0 = stack_slot 4, align 4
+block0(v0:i32):
+    jump block1(v0)
+block1(v1:i32):
+    v2 = iconst.i32 1
+    v3 = isub v1, v2
+    brif v1, block1(v3), block2
+block2:
+    return v0
+}
+"#;
+    let with_result = source.replace("return v0", "return v1");
+    for (source, kept) in [(source, false), (with_result.as_str(), true)] {
+        let mut m = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes_for_target(
+            &mut m,
+            &["stack-cleanup-size"],
+            keel_opt::VectorTarget::X86Sse2,
+        )
+        .unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let f = &m.functions[0];
+        assert_eq!(f.to_string().contains(" isub "), kept, "{f}");
+        for count in [0, 7, 29] {
+            assert_eq!(execute(f, &[count]), if kept { 0 } else { count });
+        }
+    }
+}
+
+#[test]
 fn terminal_merging_keeps_call_contracts_and_producer_facts_separate() {
     use keel_ir::{CallContract, InstData, ValueFacts};
     let source = "decl @poll(i64)->i64\nfunc @f(i64,i8)->i64 {\nblock0(v0:i64,v1:i8):\n brif v1,block1,block2\nblock1:\n v2=call @poll(v0)\n return v2\nblock2:\n v3=call @poll(v0)\n return v3\n}";

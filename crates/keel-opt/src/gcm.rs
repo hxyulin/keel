@@ -53,12 +53,175 @@ use keel_ir::{
 const NONE: u32 = u32::MAX;
 const LARGE_STACK_SLOT_COUNT: usize = 512;
 
+pub(crate) fn observes_x86_flags(data: &InstData) -> bool {
+    matches!(data, InstData::X86RflagsRegion { .. })
+        || matches!(data, InstData::Intrinsic { id, .. }
+            if matches!(id, keel_ir::Intrinsic::X86RflagsRead | keel_ir::Intrinsic::X86RflagsSwap)
+                || id.x86_string_port_io().is_some_and(|(_, _, _, owned)| owned))
+}
+
 pub fn run(func: &mut Function) -> bool {
     run_with_policy(func, false)
 }
 
 pub fn run_size(func: &mut Function) -> bool {
     run_with_policy(func, true)
+}
+
+/// Prepare compact x86 memory operands after the last stack cleanup.
+pub(crate) fn run_x86_size_local(func: &mut Function) -> bool {
+    if func.debug_loc.is_some()
+        || !func.debug_vars.is_empty()
+        || func.layout_insts().any(|(_, i)| {
+            let data = func.inst_data(i);
+            matches!(data, InstData::InlineAsm { .. }) || observes_x86_flags(data)
+        })
+    {
+        return false;
+    }
+    let mut uses = Scratch::filled(func.num_values(), 0u32);
+    for (_, inst) in func.layout_insts() {
+        func.inst_data(inst).for_each_operand(|v| {
+            let count = &mut uses[func.resolve(v).index()];
+            *count = count.saturating_add(1);
+        });
+    }
+    let reassociated = reassociate_size_adds(func, &uses);
+    let split = split_read_write_offsets(func, &uses);
+    reassociated || split
+}
+
+/// Leave a long-lived load on the outer add. The inner sum can stay in a
+/// register or use LEA, and the outer add can read a spill directly.
+fn reassociate_size_adds(func: &mut Function, uses: &[u32]) -> bool {
+    let mut pairs = Vec::new();
+    for block in func.blocks() {
+        for adjacent in func.block_insts(block).windows(2) {
+            let [inner, outer] = [adjacent[0], adjacent[1]];
+            let (
+                InstData::Binary {
+                    op: BinaryOp::Iadd,
+                    args: addends,
+                },
+                InstData::Binary {
+                    op: BinaryOp::Iadd,
+                    args: outer_addends,
+                },
+            ) = (func.inst_data(inner), func.inst_data(outer))
+            else {
+                continue;
+            };
+            let subtotal = func.first_result(inner);
+            if uses[subtotal.index()] != 1 || func.value_type(subtotal) != Type::I32 {
+                continue;
+            }
+            let [lhs, rhs] = outer_addends.map(|v| func.resolve(v));
+            let accumulator = if lhs == subtotal {
+                rhs
+            } else if rhs == subtotal {
+                lhs
+            } else {
+                continue;
+            };
+            let local = |v| matches!(func.value_def(v), ValueDef::Result(i, _) if func.inst_block(i) == block);
+            if !local(accumulator) {
+                continue;
+            }
+            for order in [[0, 1], [1, 0]] {
+                let [load, local_addend] = order.map(|index| func.resolve(addends[index]));
+                if uses[load.index()] >= 4
+                    && local(local_addend)
+                    && matches!(func.value_def(load), ValueDef::Result(i, _)
+                        if func.inst_block(i) != block
+                            && matches!(func.inst_data(i), InstData::Load { .. }))
+                {
+                    pairs.push((inner, outer, [accumulator, local_addend], [subtotal, load]));
+                    break;
+                }
+            }
+        }
+    }
+    // Neighboring sums can share an instruction. Keep the first pair and
+    // leave the following pair alone, since its original inputs have changed.
+    let mut last = None;
+    for &(inner, outer, first, second) in &pairs {
+        if Some(inner) == last {
+            continue;
+        }
+        func.replace_inst(
+            inner,
+            InstData::Binary {
+                op: BinaryOp::Iadd,
+                args: first,
+            },
+        );
+        func.replace_inst(
+            outer,
+            InstData::Binary {
+                op: BinaryOp::Iadd,
+                args: second,
+            },
+        );
+        last = Some(outer);
+    }
+    last.is_some()
+}
+
+/// Each access can encode an eight-bit offset. Give the write its own
+/// address so selection can remove the shared LEA and its live result.
+fn split_read_write_offsets(func: &mut Function, uses: &[u32]) -> bool {
+    if func
+        .layout_insts()
+        .any(|(_, i)| func.inst_data(i).call_args().is_some())
+    {
+        return false;
+    }
+    let mut reads = keel_ir::fxhash::FxHashMap::default();
+    let mut pairs = Vec::new();
+    for (block, inst) in func.layout_insts() {
+        let (addr, store) = match *func.inst_data(inst) {
+            InstData::Load {
+                addr,
+                ty: Type::I32 | Type::I64,
+                flags,
+            } if !flags.volatile => (addr, false),
+            InstData::Store { addr, value, flags }
+                if !flags.volatile
+                    && matches!(func.value_type(func.resolve(value)), Type::I32 | Type::I64) =>
+            {
+                (addr, true)
+            }
+            _ => continue,
+        };
+        let addr = func.resolve(addr);
+        if uses[addr.index()] != 2 {
+            continue;
+        }
+        if !store {
+            reads.insert(addr, block);
+        } else if reads.get(&addr) == Some(&block)
+            && let ValueDef::Result(def, _) = func.value_def(addr)
+            && func.inst_block(def) == block
+            && let Some(offset) = constant_offset(func, def)
+            && let InstData::Iconst { imm, .. } = *func.inst_data(offset)
+            && i8::try_from(imm).is_ok()
+        {
+            pairs.push((inst, def));
+        }
+    }
+    for (store, address) in &pairs {
+        let address = func.insert_inst(
+            InsertPoint::Before(*store),
+            func.inst_data(*address).clone(),
+        );
+        let address_value = func.first_result(address);
+        func.set_inst_loc(address, func.inst_loc(*store));
+        let InstData::Store { addr, .. } = func.inst_data_mut(*store) else {
+            unreachable!("store")
+        };
+        *addr = address_value;
+    }
+    !pairs.is_empty()
 }
 
 fn run_with_policy(func: &mut Function, preserve_branches: bool) -> bool {
@@ -68,12 +231,10 @@ fn run_with_policy(func: &mut Function, preserve_branches: bool) -> bool {
     // arithmetic may freely cross pinned instructions. This is deliberately
     // function-wide until IR has explicit machine-FLAGS resource dependencies.
     // It does not promise continuity through other arithmetic/lowering passes.
-    if func.layout_insts().any(|(_, i)| {
-        matches!(func.inst_data(i), InstData::X86RflagsRegion { .. })
-            || matches!(func.inst_data(i), InstData::Intrinsic { id, .. }
-            if matches!(id, keel_ir::Intrinsic::X86RflagsRead | keel_ir::Intrinsic::X86RflagsSwap)
-                || id.x86_string_port_io().is_some_and(|(_, _, _, owned)| owned))
-    }) {
+    if func
+        .layout_insts()
+        .any(|(_, i)| observes_x86_flags(func.inst_data(i)))
+    {
         return false;
     }
     // Legacy FLDENV/FRSTOR may own all eight physical x87 slots until a

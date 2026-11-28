@@ -398,10 +398,26 @@ pub(crate) static GCM_SIZE: &dyn Pass = &BuiltinPass::new(
     "global code motion with constant branch arguments placed before adjacent comparisons",
     |f, _| gcm::run_size(f),
 );
+pub(crate) static X86_SIZE_LOCAL: &dyn Pass = &BuiltinPass::new(
+    "x86-size-local",
+    "prepare local sums and read/write addresses for x86 memory operands",
+    |f, context| {
+        (context.target == VectorTarget::X86Sse2
+            || context.target == VectorTarget::Portable
+                && f.attrs.x86_no_sse
+                && context.layout == Some(DataLayout::NATIVE64))
+            && gcm::run_x86_size_local(f)
+    },
+);
 pub(crate) static TERMINAL_MERGE: &dyn Pass = &BuiltinPass::new(
     "terminal-merge",
-    "merge equivalent terminal blocks with matching external inputs and local definitions",
-    |f, _| terminal_merge::run(f),
+    "merge equivalent terminal blocks with matching external inputs",
+    |f, _| terminal_merge::run(f, false),
+);
+pub(crate) static TERMINAL_MERGE_SIZE: &dyn Pass = &BuiltinPass::new(
+    "terminal-merge-size",
+    "merge equivalent terminal blocks and parameterize profitable x86 tails",
+    |f, context| terminal_merge::run(f, context.target == VectorTarget::X86Sse2),
 );
 pub(crate) static CONSTANT_DATA: &dyn Pass = &constant_data::ConstantData;
 pub(crate) static INSTCOMBINE: &dyn Pass = &BuiltinPass {
@@ -501,7 +517,8 @@ pub(crate) static STACK_CLEANUP_SIZE: &dyn Pass = &BuiltinPass::new(
         let forwarded = stack_forward::run_with_layout(f, context.layout, false, with_sse, true);
         let removed = dce::run(f);
         let copy = small_memory::promote_stack_copy(f, context);
-        overwritten || promoted || forwarded || removed || copy
+        let countdown = simplify_cfg::fold_empty_countdowns(f);
+        overwritten || promoted || forwarded || removed || copy || countdown
     },
 );
 pub(crate) static IF_CONVERT: &dyn Pass = &BuiltinPass::new(
@@ -591,7 +608,9 @@ pub static PASSES: &[&dyn Pass] = &[
     DCE,
     GCM,
     GCM_SIZE,
+    X86_SIZE_LOCAL,
     TERMINAL_MERGE,
+    TERMINAL_MERGE_SIZE,
     CONSTANT_DATA,
     INSTCOMBINE,
     PHI_SIMPLIFY,
@@ -924,8 +943,9 @@ const SIZE_PARTS: &[&[&str]] = &[
         "x86-interrupt-asm",
         "stack-cleanup-size",
         "inline-size-framed",
-        "terminal-merge",
+        "terminal-merge-size",
         "switch-membership",
+        "x86-size-local",
     ],
 ];
 

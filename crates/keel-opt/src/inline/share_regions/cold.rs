@@ -1,4 +1,6 @@
 //! Capture SSA inputs and fixed stack objects of a terminal region.
+use std::borrow::Cow;
+
 use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
@@ -14,25 +16,8 @@ const LARGE_SCRATCH_BYTES: u32 = 256;
 /// A cold edge can enter a shared region when unhinted and favored edges
 /// cannot also reach it. Keep the region closed over its successors.
 pub(super) fn find(f: &Function, hints: &[(Inst, Block)]) -> Option<Region> {
-    let reach = ControlFlowGraph::compute(f).reverse_postorder(f);
-    let alive: FxHashSet<_> = reach.into_iter().collect();
-    let dead: Vec<_> = f.blocks().filter(|b| !alive.contains(b)).collect();
-    // Keep disconnected calls in the mandatory inliner's diagnostic scope.
-    if dead.iter().any(|&b| {
-        f.block_insts(b)
-            .iter()
-            .any(|&i| f.inst_data(i).call_args().is_some())
-    }) {
-        return None;
-    }
-    let mut cleaned;
-    let f = if dead.is_empty() {
-        f
-    } else {
-        cleaned = f.clone();
-        cleaned.remove_blocks(&dead);
-        &cleaned
-    };
+    let (f, dead) = reachable_only(f)?;
+    let f = f.as_ref();
     let cfg = ControlFlowGraph::compute(f);
     let dom = DominatorTree::compute(f, &cfg);
     let entry = f.entry_block()?;
@@ -80,9 +65,215 @@ pub(super) fn find(f: &Function, hints: &[(Inst, Block)]) -> Option<Region> {
             best_size = size;
         }
     }
-    let mut region = best.or_else(|| scratch_suffix(f, &cfg, &dom, total))?;
+    let mut region = best
+        .or_else(|| scratch_suffix(f, &cfg, &dom, total))
+        .or_else(|| reentering_suffix(f, &cfg, &dom, &hot))?;
     region.dead = dead;
     Some(region)
+}
+
+/// Keep the first dispatch inline at standalone sites, even when those
+/// callers do not need a separate copy of the rest of a large parser.
+pub(super) fn large_standalone_suffix(f: &Function) -> Option<Region> {
+    let (f, dead) = reachable_only(f)?;
+    let f = f.as_ref();
+    let cfg = ControlFlowGraph::compute(f);
+    let dom = DominatorTree::compute(f, &cfg);
+    let entry = f.entry_block()?;
+    let total: usize = dom.rpo().iter().map(|&b| f.block_insts(b).len()).sum();
+    if total < 1024 || cfg.succs(entry).len() != 2 {
+        return None;
+    }
+    let mut best = None;
+    let mut best_size = total - 128;
+    for &target in cfg.succs(entry) {
+        let region = successors(&cfg, target);
+        let size: usize = region.iter().map(|&block| f.block_insts(block).len()).sum();
+        if size > best_size
+            && let Some(outline) = Region::new(f, &cfg, &dom, region)
+            && outline.entries.as_slice() == [target]
+        {
+            best = Some(outline);
+            best_size = size;
+        }
+    }
+    let mut best = best?;
+    best.dead = dead;
+    Some(best)
+}
+
+/// Keep the output byte written by the prelude inline and share the
+/// repeated writer that consumes the remaining input.
+pub(super) fn output_suffix(f: &Function) -> Option<Region> {
+    let (f, dead) = reachable_only(f)?;
+    let f = f.as_ref();
+    let entry = f.entry_block()?;
+    let &output = f.block_params(entry).first()?;
+    let (&jump, prefix) = f.block_insts(entry).split_last()?;
+    let InstData::Jump { dest } = f.inst_data(jump) else {
+        return None;
+    };
+    if f.value_type(output) != Type::Ptr
+        || prefix.len() > super::MAX_GUARD
+        || !prefix.iter().any(|&i| {
+            matches!(*f.inst_data(i), InstData::Store { addr, value, .. }
+                if f.resolve(addr) == output && f.value_type(f.resolve(value)) == Type::I8
+                    && crate::ir_match::int_const(f, value).is_some())
+        })
+    {
+        return None;
+    }
+    let cfg = ControlFlowGraph::compute(f);
+    let dom = DominatorTree::compute(f, &cfg);
+    let blocks = successors(&cfg, dest.block);
+    if blocks.len() < 16 || blocks.len() + 1 != dom.rpo().len() {
+        return None;
+    }
+    let mut region = Region::new(f, &cfg, &dom, blocks)?;
+    if region.entries.as_slice() != [dest.block] || region.values.len() + region.slots.len() > 12 {
+        return None;
+    }
+    region.dead = dead;
+    Some(region)
+}
+
+/// Keep the short path for small unsigned inputs inline. Size estimates
+/// include the first level of mandatory calls in each branch.
+pub(super) fn wide_encoding_path(
+    f: &Function,
+    functions: &FxHashMap<&str, &Function>,
+) -> Option<Region> {
+    let entry = f.entry_block()?;
+    let &first = f.block_params(entry).first()?;
+    let [limit, cmp, branch] = *f.block_insts(entry) else {
+        return None;
+    };
+    let InstData::Iconst { imm, .. } = *f.inst_data(limit) else {
+        return None;
+    };
+    if imm < 64 || !matches!(f.value_type(first), Type::I32 | Type::I64) {
+        return None;
+    }
+    let InstData::Icmp {
+        cond: keel_ir::IntCC::Ult,
+        args,
+    } = *f.inst_data(cmp)
+    else {
+        return None;
+    };
+    let InstData::Brif { cond, dests } = f.inst_data(branch) else {
+        return None;
+    };
+    if args.map(|v| f.resolve(v)) != [first, f.first_result(limit)]
+        || f.resolve(*cond) != f.first_result(cmp)
+    {
+        return None;
+    }
+    let short = dests[0].block;
+    let wide = dests[1].block;
+    let (f, dead) = reachable_only(f)?;
+    let f = f.as_ref();
+    let cfg = ControlFlowGraph::compute(f);
+    let dom = DominatorTree::compute(f, &cfg);
+    let short_blocks = successors(&cfg, short);
+    let wide_blocks = successors(&cfg, wide);
+    if !wide_blocks.is_disjoint(&short_blocks) || wide_blocks.contains(&entry) {
+        return None;
+    }
+    let cost = |region: &FxHashSet<Block>| {
+        region
+            .iter()
+            .map(|&b| {
+                f.block_insts(b)
+                    .iter()
+                    .map(|&i| {
+                        if let InstData::Call { func, .. } = f.inst_data(i)
+                            && let Some(callee) = functions.get(f.callee(*func).name.as_str())
+                            && callee.attrs.alwaysinline
+                        {
+                            return callee.layout_insts().take(512).count();
+                        }
+                        1
+                    })
+                    .sum::<usize>()
+            })
+            .sum::<usize>()
+    };
+    let wide_cost = cost(&wide_blocks);
+    if wide_cost < 96 || wide_cost < cost(&short_blocks) + 48 {
+        return None;
+    }
+    let mut region = Region::new(f, &cfg, &dom, wide_blocks)?;
+    if region.entries.as_slice() != [wide] || region.values.len() + region.slots.len() > 4 {
+        return None;
+    }
+    region.dead = dead;
+    Some(region)
+}
+
+fn reachable_only(f: &Function) -> Option<(Cow<'_, Function>, Vec<Block>)> {
+    let seen: FxHashSet<_> = ControlFlowGraph::compute(f)
+        .reverse_postorder(f)
+        .into_iter()
+        .collect();
+    let dead: Vec<_> = f.blocks().filter(|b| !seen.contains(b)).collect();
+    // Keep disconnected calls in the mandatory inliner's diagnostic scope.
+    if dead.iter().any(|&b| {
+        f.block_insts(b)
+            .iter()
+            .any(|&i| f.inst_data(i).call_args().is_some())
+    }) {
+        return None;
+    }
+    if dead.is_empty() {
+        Some((Cow::Borrowed(f), dead))
+    } else {
+        let mut cleaned = f.clone();
+        cleaned.remove_blocks(&dead);
+        Some((Cow::Owned(cleaned), dead))
+    }
+}
+
+/// An escape handler can return to the fast scanner. Share the escaped path
+/// even when that requires keeping a second copy of the scanner in the helper.
+fn reentering_suffix(
+    f: &Function,
+    cfg: &ControlFlowGraph,
+    dom: &DominatorTree,
+    hot: &FxHashSet<Block>,
+) -> Option<Region> {
+    let entry = f.entry_block()?;
+    let mut best = None;
+    let mut best_size = MIN_COLD_INSTRUCTIONS;
+    for join in dom
+        .rpo()
+        .iter()
+        .copied()
+        .filter(|&block| !hot.contains(&block) && cfg.preds(block).len() >= 4)
+    {
+        let suffix = successors(cfg, join);
+        if suffix.contains(&entry) {
+            continue;
+        }
+        let wrapper = reachable_before(cfg, entry, Some(join));
+        let size = |(size, duplicated), &block| {
+            let count = f.block_insts(block).len();
+            if block != join && wrapper.contains(&block) {
+                (size, duplicated + count)
+            } else {
+                (size + count, duplicated)
+            }
+        };
+        let (size, duplicated) = suffix.iter().fold((0, 0), size);
+        if size <= best_size || duplicated == 0 || duplicated * 4 > size * 3 {
+            continue;
+        }
+        if let Some(region) = Region::with_wrapper(f, cfg, dom, suffix, Some((join, wrapper))) {
+            best = Some(region);
+            best_size = size;
+        }
+    }
+    best
 }
 
 fn include_preparations(
@@ -155,10 +346,14 @@ fn scratch_suffix(
 }
 
 pub(super) fn successors(cfg: &ControlFlowGraph, start: Block) -> FxHashSet<Block> {
+    reachable_before(cfg, start, None)
+}
+
+fn reachable_before(cfg: &ControlFlowGraph, start: Block, stop: Option<Block>) -> FxHashSet<Block> {
     let mut work = vec![start];
     let mut visited = FxHashSet::default();
     while let Some(block) = work.pop() {
-        if visited.insert(block) {
+        if visited.insert(block) && Some(block) != stop {
             work.extend_from_slice(cfg.succs(block));
         }
     }
@@ -167,6 +362,7 @@ pub(super) fn successors(cfg: &ControlFlowGraph, start: Block) -> FxHashSet<Bloc
 
 pub(super) struct Region {
     blocks: FxHashSet<Block>,
+    wrapper: Option<FxHashSet<Block>>,
     dead: Vec<Block>,
     entries: Vec<Block>,
     /// Each entry supplies its block arguments and the SSA values its paths read.
@@ -182,14 +378,27 @@ impl Region {
         dom: &DominatorTree,
         blocks: FxHashSet<Block>,
     ) -> Option<Self> {
+        Self::with_wrapper(f, cfg, dom, blocks, None)
+    }
+
+    fn with_wrapper(
+        f: &Function,
+        cfg: &ControlFlowGraph,
+        dom: &DominatorTree,
+        blocks: FxHashSet<Block>,
+        reentry: Option<(Block, FxHashSet<Block>)>,
+    ) -> Option<Self> {
         if blocks.contains(&f.entry_block()?) {
             return None;
         }
-        let entries: Vec<_> = f
-            .blocks()
-            .filter(|b| blocks.contains(b) && cfg.preds(*b).iter().any(|p| !blocks.contains(p)))
-            .take(MAX_ENTRIES + 1)
-            .collect();
+        let entries: Vec<_> = if let Some((join, _)) = &reentry {
+            vec![*join]
+        } else {
+            f.blocks()
+                .filter(|b| blocks.contains(b) && cfg.preds(*b).iter().any(|p| !blocks.contains(p)))
+                .take(MAX_ENTRIES + 1)
+                .collect()
+        };
         if entries.is_empty() || entries.len() > MAX_ENTRIES {
             return None;
         }
@@ -209,24 +418,45 @@ impl Region {
         let mut shared_lifetimes = FxHashSet::default();
         let mut external = Vec::new();
         let mut seen = FxHashSet::default();
+        let mut bypassed = FxHashMap::default();
         for (block, inst) in f.layout_insts() {
             let inside = blocks.contains(&block);
+            let outside = reentry.as_ref().map_or(!inside, |(join, wrapper)| {
+                block != *join && wrapper.contains(&block)
+            });
             if let InstData::StackAddr { slot } = *f.inst_data(inst) {
-                *fixed.entry(slot).or_default() |= if inside { 2 } else { 1 };
+                *fixed.entry(slot).or_default() |= u8::from(outside) | (2 * u8::from(inside));
             }
             if inside && let Some(slot) = f.lifetime_marker_slot(inst) {
                 shared_lifetimes.insert(slot);
             }
-            let mut exits = false;
+            let mut invalid = false;
             f.inst_data(inst).for_each_operand(|value| {
                 let value = f.resolve(value);
-                let defined_inside = blocks.contains(&define(value));
+                let def = define(value);
+                let defined_inside = blocks.contains(&def);
                 if inside && !defined_inside && seen.insert(value) {
                     external.push(value);
                 }
-                exits |= !inside && defined_inside;
+                if let Some((join, wrapper)) = &reentry {
+                    // A definition inside the helper must also dominate its uses
+                    // when entering the helper at the cut. Reject a definition
+                    // on the original path into the cut that the helper may skip.
+                    invalid |= inside
+                        && defined_inside
+                        && def != block
+                        && dom.dominates(def, *join)
+                        && bypassed
+                            .entry(def)
+                            .or_insert_with(|| reachable_before(cfg, *join, Some(def)))
+                            .contains(&block);
+                    invalid |=
+                        outside && defined_inside && (def == *join || !wrapper.contains(&def));
+                } else {
+                    invalid |= !inside && defined_inside;
+                }
             });
-            if exits {
+            if invalid {
                 return None;
             }
         }
@@ -287,6 +517,7 @@ impl Region {
         }
         Some(Self {
             blocks,
+            wrapper: reentry.map(|(_, wrapper)| wrapper),
             dead: Vec::new(),
             entries,
             boundary,
@@ -369,7 +600,12 @@ impl Region {
 
         let removed: Vec<_> = f
             .blocks()
-            .filter(|b| self.blocks.contains(b) && !self.entries.contains(b))
+            .filter(|b| {
+                self.wrapper.as_ref().map_or_else(
+                    || self.blocks.contains(b) && !self.entries.contains(b),
+                    |wrapper| !wrapper.contains(b),
+                )
+            })
             .collect();
         f.remove_blocks(&removed);
         let callee = f.import_function(&helper.name, helper.sig.clone());

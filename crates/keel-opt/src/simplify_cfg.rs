@@ -11,7 +11,7 @@
 
 use crate::const_fold::constant;
 use crate::scratch::Scratch;
-use keel_ir::{Block, BlockCall, EntityRef, Function, InstData, ValueDef};
+use keel_ir::{BinaryOp, Block, BlockCall, EntityRef, Function, InstData, ValueDef};
 
 pub fn run(func: &mut Function) -> bool {
     let mut changed = false;
@@ -25,6 +25,80 @@ pub fn run(func: &mut Function) -> bool {
         }
         changed = true;
     }
+}
+
+/// Drop a now-empty countdown after its memory effects have been eliminated.
+/// Subtracting one modulo the integer width always reaches zero.
+pub(crate) fn fold_empty_countdowns(f: &mut Function) -> bool {
+    let candidates: Vec<_> = f
+        .blocks()
+        .filter_map(|block| {
+            let &[count] = f.block_params(block) else {
+                return None;
+            };
+            let &[literal, step, term] = f.block_insts(block) else {
+                return None;
+            };
+            let InstData::Iconst { imm: 1, .. } = f.inst_data(literal) else {
+                return None;
+            };
+            let InstData::Binary {
+                op: BinaryOp::Isub,
+                args,
+            } = f.inst_data(step)
+            else {
+                return None;
+            };
+            let InstData::Brif { cond, dests } = f.inst_data(term) else {
+                return None;
+            };
+            let [repeat, done] = &**dests;
+            let delta = f.first_result(literal);
+            let next = f.first_result(step);
+            (f.resolve(*cond) == count
+                && args.map(|v| f.resolve(v)) == [count, delta]
+                && repeat.block == block
+                && repeat.args.len() == 1
+                && f.resolve(repeat.args[0]) == next
+                && done.block != block
+                && done.args.is_empty())
+            .then(|| (block, [literal, step, term], done.clone()))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    let mut escapes = Scratch::filled(f.num_blocks(), false);
+    for (block, inst) in f.layout_insts() {
+        let data = f.inst_data(inst);
+        if matches!(data, InstData::InlineAsm { .. }) || crate::gcm::observes_x86_flags(data) {
+            return false;
+        }
+        data.for_each_operand(|v| {
+            let defined = match f.value_def(f.resolve(v)) {
+                ValueDef::Param(b, _) => b,
+                ValueDef::Result(i, _) => f.inst_block(i),
+                ValueDef::Alias(_) => unreachable!("resolved operand"),
+            };
+            if defined != block {
+                escapes[defined.index()] = true;
+            }
+        });
+    }
+    let mut changed = false;
+    for (block, [literal, step, term], exit) in candidates {
+        if !escapes[block.index()] {
+            f.replace_inst(term, InstData::Jump { dest: exit });
+            f.remove_insts(block, &[literal, step]);
+            changed = true;
+        }
+    }
+    if changed {
+        skip_forwarding_blocks(f);
+        remove_unreachable(f);
+        crate::dce::run(f);
+    }
+    changed
 }
 
 pub(crate) fn fold_branches(func: &mut Function) -> bool {
