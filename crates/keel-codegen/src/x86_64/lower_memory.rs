@@ -33,6 +33,11 @@ impl FunctionCompiler<'_> {
             }
             InstData::Store { value, addr, .. } => {
                 let ty = self.ty(value);
+                if self.selection.owner(inst) == Some(crate::cover::Cover::X86MemoryIncrement) {
+                    let at = self.mem(addr, S1, ty);
+                    self.emit(Opcode::Inc, [asm_arg(at)]);
+                    return;
+                }
                 let v = if let Some(symbol) = self.size_immediates.stores.get(&inst) {
                     asm_arg(symbol_address(func.symbol_name(*symbol), Modifier::None))
                 } else if let Some((_, k)) = folded_imm(func, func.inst_data(inst)) {

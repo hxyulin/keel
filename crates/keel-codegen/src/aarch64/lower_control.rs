@@ -108,9 +108,9 @@ impl FunctionCompiler<'_> {
                 ref args,
             } => {
                 let sret = self.move_args(args, &func.signature(sig).params);
-                // The callee is in an allocated register, which the argument
-                // moves leave alone (they write x0–x8, x16 and x17), or in a
-                // spill slot, reloaded after the moves so x16 is free.
+                // Allocation keeps the target in a register left alone by
+                // argument setup, or stages it in a spill slot. Reload after
+                // argument setup, when x16 is free.
                 let target = self.use_reg(callee, S0);
                 self.mach("blr", [(Reg::x(target)).into()]);
                 self.call_results(inst, func.signature(sig), result, sret);

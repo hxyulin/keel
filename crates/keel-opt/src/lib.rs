@@ -123,6 +123,7 @@ mod stack_cache;
 mod stack_forward;
 mod stack_notrap;
 mod stack_promote;
+mod switch_membership;
 
 /// A replaceable optimization pass. Function passes implement `run`; module
 /// passes implement `run_module` and return false from `run`.
@@ -360,6 +361,11 @@ pub(crate) static DENSE_SWITCH: &dyn Pass = &BuiltinPass::new(
     "form jump-table candidates from dense equality chains",
     |f, _| dense_switch::run(f),
 );
+pub(crate) static SWITCH_MEMBERSHIP: &dyn Pass = &BuiltinPass::new(
+    "switch-membership",
+    "replace small many-to-one switches with guarded bit tests",
+    switch_membership::run,
+);
 pub(crate) static THREAD_ENTRY_STATUS: &dyn Pass = &BuiltinPass::new(
     "thread-entry-status",
     "bypass a constant entry status around its shared check",
@@ -577,6 +583,7 @@ pub static PASSES: &[&dyn Pass] = &[
     FAST_MATH,
     SIMPLIFY_CFG,
     DENSE_SWITCH,
+    SWITCH_MEMBERSHIP,
     THREAD_ENTRY_STATUS,
     GVN,
     DCE,
@@ -916,6 +923,7 @@ const SIZE_PARTS: &[&[&str]] = &[
         "stack-cleanup-size",
         "inline-size-framed",
         "terminal-merge",
+        "switch-membership",
     ],
 ];
 

@@ -45,17 +45,28 @@ outside that bank, and live GPRs get saves and restores. Terminator restores go
 on the appropriate successor edges, combined with block-parameter copies.
 
 ABI setup stages indirect targets and aggregate or sret operands that are read
-after scalar argument moves. Incoming register parameters move before stack
-parameters load into their homes. Variadic, TLS, inline-assembly, EH, debug-variable,
-returns-twice and custom-pool paths keep the reserved bank. Linux retains its
-original x9–x15 caller pool. A custom allocator must explicitly opt into this
-policy through `RegisterAllocator::call_site_base`.
+after scalar argument moves. With `-Os`, a register-only scalar C callback
+can keep its target in an argument-bank register outside the call's argument
+destinations. Incoming register parameters move before stack parameters load
+into their homes. Variadic, TLS, inline-assembly, EH, debug-variable,
+returns-twice and custom-pool paths keep the reserved bank. With `-Os` and
+Compact call-site allocation, Linux C functions can use the bank when
+their ABI and any callbacks need only integer registers and the body uses
+only scalar integers and pointers. The eligible body may inline fixed
+memory copies and has no atomics or other calls.
+A custom allocator must explicitly opt into this policy through
+`RegisterAllocator::call_site_base`.
 
 With a Compact base, the extended bank also prefers scalar ABI placements
 before other free registers. Live ranges, scratch clobbers and interference
 still determine whether that register is available.
 
 ## Calls and copies
+
+With `-Os`, constant 16-, 32- and 48-byte copy and move intrinsics can use
+the SIMD scratch registers and paired memory operations. All reads precede
+the stores, preserving either overlap direction for a move. The lowering
+keeps the libc path when the function asks to preserve memory faults.
 
 The caller can pass the words of a private 16-byte byval argument directly
 from SSA when both words are initialized in the call's block. This applies to

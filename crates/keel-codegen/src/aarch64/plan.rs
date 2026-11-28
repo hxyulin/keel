@@ -326,14 +326,8 @@ pub(super) fn has_tls_getter(
 /// Whether caller-save allocation can use x0-x7 with ABI staging. The
 /// existing private-leaf bank takes precedence and retains its register order.
 /// Custom pools and ABI paths with other fixed-register contracts stay reserved.
-pub(super) fn extended_argument_bank(
-    func: &Function,
-    pools: &Pools,
-    has_tls_getter: bool,
-    linux: bool,
-) -> bool {
-    !linux
-        && !has_tls_getter
+pub(super) fn extended_argument_bank(func: &Function, pools: &Pools, has_tls_getter: bool) -> bool {
+    !has_tls_getter
         && func.personality.is_none()
         && !func.attrs.optnone
         && !func.attrs.naked
@@ -476,6 +470,8 @@ impl Covers {
         pipeline: &crate::CodegenPipeline<'_>,
         facts: &crate::kinds::FunctionFacts<'_>,
         leaf_summaries: &leaf_calls::Summaries,
+        inline_copies: bool,
+        size: bool,
     ) -> Self {
         let (present, uses) = (facts.kinds, &facts.machine_uses);
         let mut selection = {
@@ -488,6 +484,12 @@ impl Covers {
                         .map(|(v, _)| v)
                         .into_iter()
                         .chain(folded_divisor(func, data))
+                        .chain(
+                            inline_copies
+                                .then(|| intrinsic::inline_copy(func, data))
+                                .flatten()
+                                .map(|(length, _)| length),
+                        )
                         .collect()
                 },
                 uses,
@@ -554,7 +556,7 @@ impl Covers {
         };
         // Inline assembly may observe the leaves; such functions keep them.
         let extended_adds = if present.ptradd && !present.inline_asm && extended_add {
-            extended_add::select(func, &mut selection, uses)
+            extended_add::select(func, &mut selection, uses, size && !func.attrs.optnone)
         } else {
             HashMap::default()
         };
@@ -633,6 +635,22 @@ impl Covers {
     }
 }
 
+/// A scalar C signature that needs only named integer argument registers.
+pub(super) fn scalar_register_signature(sig: &Signature) -> bool {
+    sig.cc == CallConv::C
+        && !sig.variadic
+        && !sig.returns_twice
+        && sig.params.len() <= 8
+        && sig.returns.len() <= 1
+        && sig.params.iter().chain(&sig.returns).all(|p| {
+            p.purpose == Purpose::Normal
+                && matches!(
+                    p.ty,
+                    Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
+                )
+        })
+}
+
 /// Prefer the first scalar ABI placement of a value. These are affinities,
 /// never constraints: the allocator still checks interference and clobbers.
 pub(super) fn prefer_abi_gprs(
@@ -641,6 +659,7 @@ pub(super) fn prefer_abi_gprs(
     calls: &CallArea,
     selection: &mut crate::select::Selection,
     linux: bool,
+    size: bool,
 ) {
     let hint = |selection: &mut crate::select::Selection, value: Value, loc: &ArgLoc| {
         if let ArgLoc::Value(Slot::Reg(register)) = loc {
@@ -667,6 +686,19 @@ pub(super) fn prefer_abi_gprs(
             }
             _ => continue,
         };
+        // These calls only write the named X-register arguments before
+        // branching. An indirect target already outside that set can stay in
+        // its X register, even if it is part of the argument bank.
+        if size
+            && matches!(func.inst_data(inst), InstData::CallIndirect { .. })
+            && !args.has_explicit_abi()
+            && args.len() == sig.params.len()
+            && scalar_register_signature(sig)
+        {
+            selection
+                .call_argument_gprs
+                .insert(inst, ((1u16 << args.len()) - 1) as u8);
+        }
         let scratch;
         let locations = if let Some(layout) = calls.call_layouts.get(&inst) {
             &layout.locations
@@ -693,8 +725,11 @@ pub(super) fn allocate(
     selection: &crate::select::Selection,
     pipeline: &crate::CodegenPipeline<'_>,
     bank: Option<crate::regalloc::AllocationTier>,
+    inline_copies: bool,
 ) -> Result<Allocation, String> {
-    let is_call = |data: &InstData| is_call(func, data);
+    let is_call = |data: &InstData| {
+        is_call(func, data) && (!inline_copies || intrinsic::inline_copy(func, data).is_none())
+    };
     let returns_twice = |data: &InstData| lowering::returns_twice(func, data);
     let input = crate::regalloc::AllocationInput {
         func,
@@ -777,12 +812,12 @@ impl SpillArea {
 /// `incoming` is the bytes of stack parameters.
 pub(super) fn frameless(
     func: &Function,
-    module: &Module,
-    has_tls_getter: bool,
+    has_tls_or_debug: bool,
     frame_size: usize,
     incoming: u32,
     alloc: &Allocation,
     goal: crate::CodegenGoal,
+    inline_copies: bool,
 ) -> bool {
     !func.attrs.frame_pointer
         && (func.sig.cc == CallConv::Fast
@@ -791,8 +826,7 @@ pub(super) fn frameless(
                 && !func.attrs.naked
                 && !func.attrs.interrupt
                 && !func.sig.returns_twice))
-        && !has_tls_getter
-        && module.files.is_empty()
+        && !has_tls_or_debug
         && func.personality.is_none()
         && frame_size == 0
         && incoming == 0
@@ -801,6 +835,9 @@ pub(super) fn frameless(
         && func.sig.params.iter().all(|p| p.purpose == Purpose::Normal)
         && !func.layout_insts().any(|(_, i)| {
             let d = func.inst_data(i);
+            if inline_copies && intrinsic::inline_copy(func, d).is_some() {
+                return false;
+            }
             is_call(func, d)
                 || matches!(d, InstData::ReturnCall { func: callee, .. }
                     if !register_tail_call(&func.callee(*callee).sig))

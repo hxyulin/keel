@@ -696,6 +696,9 @@ impl Covers {
         if signed_byte {
             selection.fold_signed_byte_loads(func, uses);
         }
+        if size_preset && !func.attrs.optnone && selection.enabled(Cover::X86MemoryIncrement) {
+            selection.fold_memory_increment(func, uses);
+        }
         Self {
             selection,
             fused_compares,
@@ -923,8 +926,10 @@ pub(super) fn forwarded_returns(
         let Some((_, &[call, ret])) = func.block_insts(block).split_last_chunk::<2>() else {
             continue;
         };
-        let InstData::Call { func: callee, .. } = *func.inst_data(call) else {
-            continue;
+        let sig = match *func.inst_data(call) {
+            InstData::Call { func: callee, .. } => &func.callee(callee).sig,
+            InstData::CallIndirect { sig, .. } => func.signature(sig),
+            _ => continue,
         };
         let InstData::Return { args } = func.inst_data(ret) else {
             continue;
@@ -933,7 +938,6 @@ pub(super) fn forwarded_returns(
             continue;
         };
         let value = *value;
-        let sig = &func.callee(callee).sig;
         if func.resolve(*returned) == value
             && func.resolve(value) == value
             && facts.machine_uses[value.index()] == 1
@@ -962,6 +966,59 @@ pub(super) fn returns_preserve_rax(alloc: &Allocation, sites: &[ForwardedReturn]
                 .instruction_index(site.ret)
                 .is_none_or(|i| alloc.edits.instruction(i).before.is_empty())
     })
+}
+
+/// A full-width trailing-zero count can use BSF alone when its incoming edge
+/// proves the same SSA operand nonzero.
+pub(super) fn guarded_trailing_zeros(func: &Function) -> HashSet<Inst> {
+    let cfg = keel_ir::dominators::ControlFlowGraph::compute(func);
+    func.layout_insts()
+        .filter_map(|(block, inst)| {
+            let InstData::Unary {
+                op: UnaryOp::Ctz,
+                arg,
+            } = *func.inst_data(inst)
+            else {
+                return None;
+            };
+            let arg = func.resolve(arg);
+            if !matches!(func.value_type(arg), Type::I32 | Type::I64)
+                || func.entry_block() == Some(block)
+            {
+                return None;
+            }
+            let &[pred] = cfg.preds(block) else {
+                return None;
+            };
+            let &term = func.block_insts(pred).last()?;
+            let InstData::Brif { cond, dests } = func.inst_data(term) else {
+                return None;
+            };
+            let cond = func.resolve(*cond);
+            let nonzero_arm = if cond == arg {
+                0
+            } else {
+                let ValueDef::Result(compare, 0) = func.value_def(cond) else {
+                    return None;
+                };
+                let InstData::Icmp { cond, args } = *func.inst_data(compare) else {
+                    return None;
+                };
+                if !(0..2)
+                    .any(|i| func.resolve(args[i]) == arg && iconst(func, args[1 - i]) == Some(0))
+                {
+                    return None;
+                }
+                match cond {
+                    IntCC::Ne => 0,
+                    IntCC::Eq => 1,
+                    _ => return None,
+                }
+            };
+            (dests[nonzero_arm].block == block && dests[1 - nonzero_arm].block != block)
+                .then_some(inst)
+        })
+        .collect()
 }
 
 /// Every ordinary frame reference sees the same rsp after the prologue.
@@ -1464,17 +1521,21 @@ pub(super) fn frameless(
 
 /// The return site that owns the shared epilogue, in size mode.
 ///
-/// With saved registers, the epilogue is at least a four-byte LEA,
-/// one byte per POP, POP RBP and RET. A near JMP costs at most five
-/// bytes. Keeping one existing return site avoids any extra copy or
-/// fall-through branch, so each redirected return strictly saves bytes.
+/// A near JMP costs five bytes. Share only when the epilogue costs more,
+/// and use an existing return site to avoid adding a copy or branch there.
 pub(super) fn shared_return(
     func: &Function,
     goal: crate::CodegenGoal,
     alloc: &Allocation,
     saved: &[u8],
+    register_only_frame: bool,
 ) -> Option<Inst> {
-    if goal == crate::CodegenGoal::Size && !saved.is_empty() {
+    if goal != crate::CodegenGoal::Size || saved.is_empty() {
+        return None;
+    }
+    let pop_bytes: usize = saved.iter().map(|&r| 1 + usize::from(r >= 8)).sum();
+    let epilogue_bytes = pop_bytes + 1 + if register_only_frame { 0 } else { 5 };
+    if epilogue_bytes > 5 {
         let mut returns = alloc
             .order
             .iter()

@@ -2,6 +2,44 @@ use keel_asm::{TargetFeatures, assemble_object, assemble_program_object};
 use keel_codegen::regalloc::{AllocationTier, Pools};
 use keel_codegen::{CodegenPipeline, SelectionTier};
 
+#[test]
+fn size_uses_scaled_uxtw_for_zero_extending_narrow_loads() {
+    let src = r#"
+func @loaded(ptr,ptr) -> ptr cc(c) {
+block0(v0:ptr, v1:ptr):
+ v2 = load.i8 v1
+ v3 = uext.i64 v2
+ v4 = iconst.i64 1
+ v5 = shl v3,v4
+ v6 = ptradd v0,v5
+ return v6
+}
+func @parameter(ptr,i8 uext) -> ptr cc(c) {
+block0(v0:ptr, v2:i8):
+ v3 = uext.i64 v2
+ v4 = iconst.i64 1
+ v5 = shl v3,v4
+ v6 = ptradd v0,v5
+ return v6
+}
+"#;
+    let module = keel_ir::parse(src).unwrap();
+    let mut size = keel_codegen::EmissionOptions::default();
+    size.goal = keel_codegen::CodegenGoal::Size;
+    let request = keel_codegen::Request::new(
+        keel_codegen::Target::Aarch64AppleDarwin,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(size);
+    let text = request.text(&module).unwrap();
+    let (loaded, parameter) = text.split_once("_parameter:").unwrap();
+    assert!(loaded.contains(", uxtw #1"), "{loaded}");
+    assert!(!parameter.contains(", uxtw"), "{parameter}");
+}
+
 const EMPTY: Pools = Pools {
     caller_saved: &[],
     callee_saved: &[],

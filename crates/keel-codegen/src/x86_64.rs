@@ -1056,6 +1056,7 @@ struct FunctionCompiler<'a> {
     short_frame: bool,
     size_immediates: plan::SizeImmediates,
     forwarded_returns: HashSet<Inst>,
+    guarded_ctz: HashSet<Inst>,
     /// One return site owns the epilogue when sharing beats even near jumps.
     shared_return: Option<Inst>,
     code_model: CodeModel,
@@ -1367,12 +1368,21 @@ impl<'a> FunctionCompiler<'a> {
             shape.frame_register,
         );
         let simple_leaf = plan::simple_leaf(func, symbols, present, features);
-        let register_only_frame = goal == crate::CodegenGoal::Speed
-            && pipeline.allocator.name() == "bounded"
-            && module.files.is_empty()
-            && shape.frame_register.is_none()
-            && !symbols.has_thread_locals()
-            && plan::register_only_frame(func, &facts, &named, &saved, offset);
+        let register_only_leaf = size_preset
+            && !func.attrs.optnone
+            && !func.attrs.frame_pointer
+            && simple_leaf
+            && offset == 0
+            && named.stack == 0
+            && !saved.is_empty()
+            && func.sig.params.iter().all(|p| p.purpose == Purpose::Normal);
+        let register_only_frame = shape.frame_register.is_none()
+            && (register_only_leaf
+                || (goal == crate::CodegenGoal::Speed
+                    && pipeline.allocator.name() == "bounded"
+                    && module.files.is_empty()
+                    && !symbols.has_thread_locals()
+                    && plan::register_only_frame(func, &facts, &named, &saved, offset)));
         let frame_size = if register_only_frame {
             0
         } else {
@@ -1389,7 +1399,7 @@ impl<'a> FunctionCompiler<'a> {
                 &named,
                 &saved,
             );
-        let shared_return = plan::shared_return(func, goal, &alloc, &saved);
+        let shared_return = plan::shared_return(func, goal, &alloc, &saved, register_only_frame);
         let plan::Covers {
             selection,
             fused_compares,
@@ -1463,6 +1473,17 @@ impl<'a> FunctionCompiler<'a> {
                 && plan::has_fixed_frame(func, present),
             size_immediates,
             forwarded_returns: forwarded.into_iter().map(|site| site.ret).collect(),
+            guarded_ctz: if size_preset
+                && !func.attrs.optnone
+                && !features.bmi1
+                && !present.inline_asm
+                && present.brif
+                && present.trailing_zeros
+            {
+                plan::guarded_trailing_zeros(func)
+            } else {
+                HashSet::default()
+            },
             register_only_frame,
             saved,
             next_block: None,
@@ -1920,6 +1941,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::IndexedAddress
                 | Cover::ZeroTest
                 | Cover::X86DivisionRemainder
+                | Cover::X86MemoryIncrement
                 | Cover::X86BinaryMemory
                 | Cover::X86CompareMemory
                 | Cover::CompareBranch
@@ -3182,13 +3204,15 @@ impl<'a> FunctionCompiler<'a> {
             }
             self.emit(Opcode::Mov, [asm_arg(r64(4)), asm_arg(r64(5))]);
         } else {
-            self.emit(
-                Opcode::Lea,
-                [
-                    asm_arg(r64(4)),
-                    asm_arg(memory(r64(5), -((8 * self.saved.len()) as i128))),
-                ],
-            );
+            if !(self.short_frame && self.frame_size == 0 && !self.has_inline_asm) {
+                self.emit(
+                    Opcode::Lea,
+                    [
+                        asm_arg(r64(4)),
+                        asm_arg(memory(r64(5), -((8 * self.saved.len()) as i128))),
+                    ],
+                );
+            }
             for r in self.saved.clone().into_iter().rev() {
                 self.emit(Opcode::Pop, [asm_arg(r64(r))]);
             }
@@ -3459,6 +3483,24 @@ impl<'a> FunctionCompiler<'a> {
     /// integer operation of type `ty`, on 32 or 64 bits.
     fn two_address(&mut self, mnemonic: Opcode, ty: Type, d: u8, a: u8, b: Operand) {
         let width = wide_ty(ty);
+        // IR integer arithmetic leaves no live carry flag. Keep its usual
+        // encoding around inline assembly and explicit FLAGS consumers.
+        let unit_adjustment = match (mnemonic, &b) {
+            (Opcode::Add, Operand::Imm(1)) | (Opcode::Sub, Operand::Imm(-1)) => Some(Opcode::Inc),
+            (Opcode::Sub, Operand::Imm(1)) | (Opcode::Add, Operand::Imm(-1)) => Some(Opcode::Dec),
+            _ => None,
+        };
+        if let Some(opcode) = unit_adjustment
+            && self.size_preset
+            && !self.func.attrs.optnone
+            && !self.has_inline_asm
+            && self.rflags_home.is_none()
+            && matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
+            && d == a
+        {
+            self.emit(opcode, [asm_arg(reg(d, width))]);
+            return;
+        }
         // These integer operations commute at the emitted width, including
         // their defined flags (IMUL defines only CF/OF). If b already occupies
         // d, operate on it directly instead of saving a through S0. Keep this
@@ -3541,6 +3583,16 @@ impl<'a> FunctionCompiler<'a> {
             }
             // `bsf` gives the index of the lowest set bit. A narrow value
             // gets a bit set just above it, which is the answer for zero.
+            UnaryOp::Ctz
+                if self
+                    .current_inst
+                    .is_some_and(|i| self.guarded_ctz.contains(&i)) =>
+            {
+                self.emit(
+                    Opcode::Bsf,
+                    [asm_arg(reg(d, width)), asm_arg(reg(a, width))],
+                );
+            }
             UnaryOp::Ctz if self.features.bmi1 => {
                 if let Some(bits) = narrow_bits(ty) {
                     // Sentinel forces zero to return the IR type's width;

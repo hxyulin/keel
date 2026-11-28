@@ -161,6 +161,8 @@ pub struct Selection {
     /// Target-proven GPRs untouched by a complete call lowering sequence.
     /// Absent entries retain the ordinary ABI clobber set.
     pub(crate) preserved_call_gprs: HashMap<Inst, u64>,
+    /// Argument-bank registers that a register-only call writes before branching.
+    pub(crate) call_argument_gprs: HashMap<Inst, u8>,
     pub matches: InstMatches,
     covered: Vec<bool>,
     /// Single-use ptradd results encoded at their original memory consumer.
@@ -1618,6 +1620,62 @@ impl Selection {
                 self.set_operands(consumer, operands);
                 self.signed_byte_memory.insert(consumer, func.resolve(addr));
                 self.cover(load);
+            }
+        }
+    }
+
+    pub(crate) fn fold_memory_increment(&mut self, func: &Function, uses: &[u8]) {
+        // The four instructions are adjacent. There is no intervening memory
+        // access or observable operation between the original load and store.
+        for block in func.blocks() {
+            for window in func.block_insts(block).windows(4) {
+                let [load, literal, add, store] = [window[0], window[1], window[2], window[3]];
+                let InstData::Load { ty, addr, flags } = *func.inst_data(load) else {
+                    continue;
+                };
+                if !matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+                    || flags.volatile
+                    || !(flags.trap_ub || flags.notrap)
+                    || !matches!(func.inst_data(literal), InstData::Iconst { imm: 1, .. })
+                {
+                    continue;
+                }
+                let InstData::Binary {
+                    op: BinaryOp::Iadd,
+                    args,
+                } = *func.inst_data(add)
+                else {
+                    continue;
+                };
+                let InstData::Store {
+                    addr: dest,
+                    value,
+                    flags,
+                } = *func.inst_data(store)
+                else {
+                    continue;
+                };
+                let [loaded, one, sum] = [load, literal, add].map(|i| func.first_result(i));
+                if flags.volatile
+                    || !(flags.trap_ub || flags.notrap)
+                    || func.resolve(addr) != func.resolve(dest)
+                    || func.resolve(value) != sum
+                    || args.map(|v| func.resolve(v)) != [loaded, one]
+                    || [loaded, one, sum]
+                        .iter()
+                        .any(|&v| func.resolve(v) != v || uses[v.index()] != 1)
+                    || [load, add, store].into_iter().any(|i| !self.is_free(i))
+                    || window.iter().any(|&i| func.inst_loc(i).is_some())
+                {
+                    continue;
+                }
+                let mut operands = self.operands(func, store);
+                operands.retain(|&v| v != sum);
+                self.set_operands(store, operands);
+                for inst in [load, add] {
+                    self.cover(inst);
+                }
+                self.claim(Cover::X86MemoryIncrement, store);
             }
         }
     }

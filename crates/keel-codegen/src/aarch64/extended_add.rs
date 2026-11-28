@@ -1,4 +1,4 @@
-//! Fold an exact i32 extension and optional scale into a pointer addition.
+//! Fold an exact extension and optional scale into a pointer addition.
 //! Only pure, single-use definitions in one block are consumed. Loads remain
 //! at their original positions and the root publishes both allocated leaves.
 use super::*;
@@ -25,6 +25,7 @@ pub(super) fn select(
     f: &Function,
     plan: &mut crate::select::Selection,
     uses: &[u8],
+    size: bool,
 ) -> HashMap<Inst, ExtendedAdd> {
     let mut out = HashMap::default();
     for (block, root) in f.layout_insts() {
@@ -73,7 +74,18 @@ pub(super) fn select(
         };
         let index = f.resolve(arg);
         let ext_result = f.inst_results(extend)[0];
-        if f.value_type(index) != Type::I32 || uses[ext_result.index()] != 1 {
+        let index_ty = f.value_type(index);
+        // LDRB and LDRH clear the upper bits of Wd, even if the result
+        // subsequently spills. The non-cover paths keep the ordinary
+        // extension for narrower values with potentially dirty high bits.
+        let clean_load = size
+            && op == ConvertOp::Uext
+            && matches!(index_ty, Type::I8 | Type::I16)
+            && producer(f, index).is_some_and(|load| {
+                plan.is_free(load)
+                    && matches!(f.inst_data(load), InstData::Load { ty, .. } if *ty == index_ty)
+            });
+        if (index_ty != Type::I32 && !clean_load) || uses[ext_result.index()] != 1 {
             continue;
         }
         let mut nodes = vec![extend, root];

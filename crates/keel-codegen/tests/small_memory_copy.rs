@@ -7,6 +7,9 @@ use keel_codegen::select::{Selection, Target};
 use keel_codegen::{CodegenPipeline, InstructionSelector, SelectionTier};
 use keel_ir::{Function, InstData, Value};
 
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+
 const EMPTY: Pools = Pools {
     caller_saved: &[],
     callee_saved: &[],
@@ -129,6 +132,82 @@ fn exact_copy_both_targets_selectors_allocators_spills_and_objects() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn size_aarch64_fixed_memmove_snapshots_the_source() {
+    let source = r#"
+func @move48(ptr,ptr) {
+block0(v0:ptr,v1:ptr):
+ v2 = iconst.i64 48
+ intrinsic memmove(v0,v1,v2)
+ return
+}
+func @move47(ptr,ptr) {
+block0(v0:ptr,v1:ptr):
+ v2 = iconst.i64 47
+ intrinsic memmove(v0,v1,v2)
+ return
+}
+"#;
+    let module = keel_ir::parse(source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Compact,
+    };
+    let oracle = native_oracle::PreparedOracle::new(
+        "size-memmove",
+        r#"
+extern void move48(void *, const void *);
+int main(void) {
+    for (int delta = -49; delta <= 49; ++delta) {
+        unsigned char data[160], expected[160];
+        for (int i = 0; i < 160; ++i) data[i] = expected[i] = i;
+        for (int i = 0; i < 48; ++i) expected[51 + delta + i] = 51 + i;
+        move48(data + 51 + delta, data + 51);
+        for (int i = 0; i < 160; ++i) if (data[i] != expected[i]) return 1;
+    }
+    return 0;
+}
+"#,
+        &[],
+    );
+    for target in [
+        keel_codegen::Target::Aarch64AppleDarwin,
+        keel_codegen::Target::Aarch64LinuxGnu,
+    ] {
+        let mut emission = keel_codegen::EmissionOptions::default();
+        emission.goal = keel_codegen::CodegenGoal::Size;
+        let request = keel_codegen::Request::new(target, pipeline).emission(emission);
+        let assembly = request.text(&module).unwrap();
+        let (fixed, fallback) = assembly.split_once("move47:").unwrap();
+        assert!(
+            fixed.contains("ldp\tq") && fixed.contains("stp\tq"),
+            "{fixed}"
+        );
+        assert!(
+            fixed.find("ldr\tq").unwrap() < fixed.find("stp\tq").unwrap(),
+            "{fixed}"
+        );
+        assert!(
+            !fixed.contains("stp\tx29, x30") && !fixed.contains("\tbl\t"),
+            "{fixed}"
+        );
+        assert!(
+            fallback.contains("\tbl\t") && fallback.contains("memmove"),
+            "{fallback}"
+        );
+        let object =
+            keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+        assert_eq!(
+            object,
+            keel_asm::assemble_source_for(target, &assembly).unwrap()
+        );
+        if target == keel_codegen::Target::Aarch64AppleDarwin {
+            oracle.run(&object, "48-byte memmove with either overlap direction");
         }
     }
 }

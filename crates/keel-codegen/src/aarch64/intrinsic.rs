@@ -3,8 +3,33 @@
 //! intrinsics. x86 intrinsics are rejected before lowering.
 use super::*;
 
+/// The length operand and byte count for a copy that fits in the SIMD scratch bank.
+pub(super) fn inline_copy(func: &Function, data: &InstData) -> Option<(Value, i64)> {
+    let InstData::Intrinsic {
+        id: Intrinsic::Memcpy | Intrinsic::Memmove,
+        args,
+    } = data
+    else {
+        return None;
+    };
+    let length = func.resolve(args[2]);
+    let bytes = iconst(func, length)?;
+    matches!(bytes, 16 | 32 | 48).then_some((length, bytes))
+}
+
 impl FunctionCompiler<'_> {
-    pub(super) fn intrinsic(&mut self, id: Intrinsic, args: &[Value], result: Option<Value>) {
+    pub(super) fn intrinsic(&mut self, inst: Inst, result: Option<Value>) {
+        let data = self.func.inst_data(inst);
+        let InstData::Intrinsic { id, args } = data else {
+            unreachable!("not an intrinsic");
+        };
+        if self.inline_copies
+            && let Some((_, bytes)) = inline_copy(self.func, data)
+        {
+            self.copy_with_simd(args[0], args[1], bytes);
+            return;
+        }
+        let id = *id;
         match id {
             // The libc functions take the same arguments in the same
             // order. memset's `int c` only uses its low byte, so the
@@ -77,6 +102,35 @@ impl FunctionCompiler<'_> {
                 self.mach("mov", [(Reg::x(d)).into(), (Reg::x(29)).into()]);
                 self.def_done(result, d);
             }
+        }
+    }
+
+    fn copy_with_simd(&mut self, dst: Value, src: Value, bytes: i64) {
+        let src = Reg::x(self.use_reg(src, S0));
+        let dst = Reg::x(self.use_reg(dst, S1));
+        let first = Reg::q(FS0);
+        let second = Reg::q(FS1);
+        let third = Reg::q(FS2);
+        // Read the complete source before writing anything, even for overlapping
+        // memmove ranges. Every access is inside the requested byte range.
+        if bytes >= 32 {
+            self.mach(
+                "ldp",
+                [first.into(), second.into(), Address::base(src).into()],
+            );
+            if bytes == 48 {
+                self.mach("ldr", [third.into(), Address::offset(src, 32).into()]);
+            }
+            self.mach(
+                "stp",
+                [first.into(), second.into(), Address::base(dst).into()],
+            );
+            if bytes == 48 {
+                self.mach("str", [third.into(), Address::offset(dst, 32).into()]);
+            }
+        } else {
+            self.mach("ldr", [first.into(), Address::base(src).into()]);
+            self.mach("str", [first.into(), Address::base(dst).into()]);
         }
     }
 

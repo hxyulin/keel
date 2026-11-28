@@ -1035,6 +1035,7 @@ struct FunctionCompiler<'a> {
     frame_size: usize,
     /// A private leaf that neither needs nor observes a stack frame.
     frameless: bool,
+    inline_copies: bool,
     extended_arguments: bool,
     /// Share ordinary return restoration after allocation, leaving value homes
     /// and the first return path unchanged. Tiny epilogues stay duplicated.
@@ -1181,25 +1182,85 @@ impl<'a> FunctionCompiler<'a> {
                 )
             });
         let asm = plan::InlineAsmPlans::plan(func, present, moves_sp).map_err(err)?;
+        let goal = crate::emission::function_goal(&func.attrs, request.emission.goal);
+        let size_preset =
+            request.emission.goal == crate::CodegenGoal::Size && goal == crate::CodegenGoal::Size;
+        let inline_copies = size_preset
+            && !func.attrs.optnone
+            && !func.attrs.naked
+            && !func.attrs.interrupt
+            && !func.attrs.preserve_memory_faults
+            && !present.inline_asm
+            && present.intrinsic;
         let has_tls_getter = plan::has_tls_getter(func, symbols, present);
         let private_bank =
             plan::argument_bank(func, module, pools, incoming, has_tls_getter, linux);
+        let compact_allocator =
+            pipeline.allocator.call_site_base() == Some(crate::regalloc::AllocationTier::Compact);
+        // On Linux admit only scalar register ABIs. Normal leaves and
+        // register-only callbacks need no Linux-specific argument staging.
+        let linux_size_register_abi = linux
+            && compact_allocator
+            && size_preset
+            && incoming == 0
+            && !present.return_call
+            && (!present.intrinsic
+                || (inline_copies
+                    && func.layout_insts().all(|(_, inst)| {
+                        let data = func.inst_data(inst);
+                        !matches!(data, InstData::Intrinsic { .. })
+                            || intrinsic::inline_copy(func, data).is_some()
+                    })))
+            && !present.atomic
+            && plan::scalar_register_signature(&func.sig)
+            && facts.calls.iter().all(|&inst| {
+                matches!(func.inst_data(inst), InstData::CallIndirect { sig, args, .. }
+                    if !args.has_explicit_abi()
+                        && args.len() == func.signature(*sig).params.len()
+                        && plan::scalar_register_signature(func.signature(*sig)))
+            })
+            && (0..func.num_values()).all(|i| {
+                matches!(
+                    func.value_type(Value::new(i)),
+                    Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
+                )
+            });
         let extended_bank = !private_bank
+            && (!linux || linux_size_register_abi)
             && pipeline.allocator.call_site_base().is_some()
-            && plan::extended_argument_bank(func, pools, has_tls_getter, linux);
+            && plan::extended_argument_bank(func, pools, has_tls_getter);
         let allocation_pools =
             plan::AllocationPools::plan(pools, private_bank, extended_bank, &asm, moves_sp);
         let pools = allocation_pools.pools(pools);
-        let mut covers = plan::Covers::select(func, pipeline, &facts, leaf_summaries);
-        if extended_bank
-            && pipeline.allocator.call_site_base() == Some(crate::regalloc::AllocationTier::Compact)
-        {
-            plan::prefer_abi_gprs(func, &param_locs, &calls, &mut covers.selection, linux);
+        let mut covers = plan::Covers::select(
+            func,
+            pipeline,
+            &facts,
+            leaf_summaries,
+            inline_copies,
+            size_preset,
+        );
+        if extended_bank && compact_allocator {
+            plan::prefer_abi_gprs(
+                func,
+                &param_locs,
+                &calls,
+                &mut covers.selection,
+                linux,
+                size_preset,
+            );
         }
         crate::backend_profile::count_covers(&covers.selection);
         let bank = extended_bank.then(|| pipeline.allocator.call_site_base().unwrap());
-        let mut alloc =
-            plan::allocate(func, &pools, &covers.selection, pipeline, bank).map_err(err)?;
+        let mut alloc = plan::allocate(
+            func,
+            &pools,
+            &covers.selection,
+            pipeline,
+            bank,
+            inline_copies,
+        )
+        .map_err(err)?;
         let mut spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);
         let plan::InlineAsmPlans {
             mut asm_saved,
@@ -1221,8 +1282,15 @@ impl<'a> FunctionCompiler<'a> {
                     callee_saved: &callee_saved,
                     ..pools
                 };
-                alloc =
-                    plan::allocate(func, &pools, &covers.selection, pipeline, bank).map_err(err)?;
+                alloc = plan::allocate(
+                    func,
+                    &pools,
+                    &covers.selection,
+                    pipeline,
+                    bank,
+                    inline_copies,
+                )
+                .map_err(err)?;
                 spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);
             }
             asm_saved.push(FAR_SPILL);
@@ -1243,7 +1311,6 @@ impl<'a> FunctionCompiler<'a> {
         if frame_size > MAX_FRAME_SIZE {
             return Err(err(format!("frame of {frame_size} bytes is too large")));
         }
-        let goal = crate::emission::function_goal(&func.attrs, request.emission.goal);
         let entry_shortcut = (goal == crate::CodegenGoal::Speed
             && pipeline.allocator.name() == "bounded"
             && frame_size != 0
@@ -1255,12 +1322,12 @@ impl<'a> FunctionCompiler<'a> {
         .flatten();
         let frameless = plan::frameless(
             func,
-            module,
-            has_tls_getter,
+            has_tls_getter || !module.files.is_empty(),
             frame_size,
             incoming,
             &alloc,
             goal,
+            inline_copies,
         );
         let share_returns = !func.attrs.optnone
             && !frameless
@@ -1303,7 +1370,10 @@ impl<'a> FunctionCompiler<'a> {
             {
                 backend_scope!(FoldValues);
                 fold::folded_values(func, &selection, |data, out| {
-                    folds(func, &stack_slot_offsets, data, out)
+                    folds(func, &stack_slot_offsets, data, out);
+                    if inline_copies {
+                        out.extend(intrinsic::inline_copy(func, data).map(|(length, _)| length));
+                    }
                 })
             }
         };
@@ -1363,6 +1433,7 @@ impl<'a> FunctionCompiler<'a> {
             variadic_offset: 16 + (incoming as usize).next_multiple_of(8),
             frame_size,
             frameless,
+            inline_copies,
             extended_arguments: extended_bank,
             share_returns,
             return_epilogue_emitted: false,
@@ -2016,6 +2087,7 @@ impl<'a> FunctionCompiler<'a> {
             Some(
                 cover @ (Cover::X86DivisionRemainder
                 | Cover::X86LeaMul3
+                | Cover::X86MemoryIncrement
                 | Cover::X86BinaryMemory
                 | Cover::X86CompareMemory
                 | Cover::X86MaskTest
@@ -2098,7 +2170,7 @@ impl<'a> FunctionCompiler<'a> {
             | InstData::Switch { .. }
             | InstData::Trap
             | InstData::Return { .. } => self.control_inst(inst, result),
-            InstData::Intrinsic { id, ref args } => self.intrinsic(id, args, result),
+            InstData::Intrinsic { .. } => self.intrinsic(inst, result),
             InstData::X86RflagsRegion { .. } => unreachable!("rejected x86 FLAGS region"),
             InstData::InlineAsm { ref args, .. } => {
                 let plan = self.asm_plans.remove(&inst).expect("asm was planned");

@@ -460,7 +460,13 @@ fn stage_arguments(
             else {
                 return;
             };
-            if register >= 8 {
+            if register >= 8
+                || input
+                    .selection
+                    .call_argument_gprs
+                    .get(&call.inst)
+                    .is_some_and(|mask| mask & (1 << register) == 0)
+            {
                 return;
             }
             let home = *homes[register as usize].get_or_insert_with(|| {

@@ -489,3 +489,83 @@ int main(void) {
         );
     }
 }
+
+#[test]
+fn aarch64_linux_size_leaf_reuses_its_argument_register() {
+    let module = keel_ir::parse(
+        "func @leaf(ptr) -> i64 {\nblock0(v0: ptr):\n v1 = load.i64 v0\n return v1\n}",
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let allocator = keel_codegen::regalloc::CallSiteAllocator {
+        base: AllocationTier::Compact,
+    };
+    let request = keel_codegen::Request::new(
+        keel_codegen::Target::Aarch64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &allocator,
+        },
+    );
+    let default = request.text(&module).unwrap();
+    assert!(default.contains("mov\tx9, x0"), "{default}");
+    let mut size = keel_codegen::EmissionOptions::default();
+    size.goal = keel_codegen::CodegenGoal::Size;
+    let request = request.emission(size);
+    let assembly = request.text(&module).unwrap();
+    assert!(assembly.contains("ldr\tx0, [x0]"), "{assembly}");
+    assert!(!assembly.contains("stp\tx29, x30"), "{assembly}");
+    let target = keel_codegen::Target::Aarch64LinuxGnu;
+    assert_eq!(
+        keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap(),
+        keel_asm::assemble_source_for(target, &assembly).unwrap(),
+    );
+}
+
+#[test]
+fn aarch64_size_stages_only_indirect_targets_overwritten_by_arguments() {
+    let module = keel_ir::parse(
+        r#"
+func @kept(i64,ptr) -> i64 cc(c) {
+block0(v0:i64, v1:ptr):
+ v2 = call_indirect v1(v0) : (i64) -> i64 cc(c)
+ return v2
+}
+func @overwritten(ptr,i64) -> i64 cc(c) {
+block0(v0:ptr, v1:i64):
+ v2 = call_indirect v0(v1) : (i64) -> i64 cc(c)
+ return v2
+}
+"#,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let allocator = keel_codegen::regalloc::CallSiteAllocator {
+        base: AllocationTier::Compact,
+    };
+    let mut size = keel_codegen::EmissionOptions::default();
+    size.goal = keel_codegen::CodegenGoal::Size;
+    for target in [
+        keel_codegen::Target::Aarch64AppleDarwin,
+        keel_codegen::Target::Aarch64LinuxGnu,
+    ] {
+        let request = keel_codegen::Request::new(
+            target,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &allocator,
+            },
+        )
+        .emission(size);
+        let text = request.text(&module).unwrap();
+        let (kept, overwritten) = text.split_once("overwritten:").unwrap();
+        assert!(kept.contains("blr\tx1"), "{kept}");
+        assert!(!kept.contains("str\tx1"), "{kept}");
+        assert!(overwritten.contains("blr\tx16"), "{overwritten}");
+        assert!(overwritten.contains("str\tx0"), "{overwritten}");
+        assert_eq!(
+            keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap(),
+            keel_asm::assemble_source_for(target, &text).unwrap(),
+        );
+    }
+}

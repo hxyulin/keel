@@ -29,6 +29,7 @@ pub(crate) struct InstKinds {
     /// `icmp` or `fcmp`.
     pub compare: bool,
     pub brif: bool,
+    pub trailing_zeros: bool,
     pub atomic_cas: bool,
     /// Any atomic load, store, read-modify-write or compare-and-swap.
     pub atomic: bool,
@@ -130,6 +131,9 @@ fn visit(
         InstData::Select { .. } => kinds.select = true,
         InstData::Icmp { .. } | InstData::Fcmp { .. } => kinds.compare = true,
         InstData::Brif { .. } => kinds.brif = true,
+        InstData::Unary {
+            op: UnaryOp::Ctz, ..
+        } => kinds.trailing_zeros = true,
         InstData::AtomicCas { .. } => {
             kinds.atomic_cas = true;
             kinds.atomic = true;

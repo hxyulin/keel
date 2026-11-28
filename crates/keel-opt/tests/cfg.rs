@@ -564,3 +564,42 @@ fn terminal_merging_keeps_call_contracts_and_producer_facts_separate() {
         assert_eq!(m.to_string(), before);
     }
 }
+
+#[test]
+fn switch_membership_checks_the_full_index_and_preserves_edge_arguments() {
+    let source = "func @f(i64, i64, i64) -> i64 {
+block0(v0: i64, v1: i64, v2: i64):
+    switch v0, block1(v2), [2: block1(v1), 4: block1(v1), 7: block1(v1), 9: block1(v1)]
+block1(v3: i64):
+    return v3
+}";
+    for (source, converts) in [
+        (source.to_owned(), true),
+        (
+            source.replace(
+                "2: block1(v1), 4: block1(v1), 7: block1(v1), 9:",
+                "56: block1(v1), 58: block1(v1), 61: block1(v1), 63:",
+            ),
+            true,
+        ),
+        (source.replace("9: block1(v1)", "9: block1(v2)"), false),
+        (source.replace("9: block1(v1)", "64: block1(v1)"), false),
+    ] {
+        let original = keel_ir::parse(&source).unwrap();
+        let mut optimized = original.clone();
+        keel_opt::Pipeline::named(&["switch-membership"])
+            .unwrap()
+            .context(keel_opt::VectorTarget::X86Sse2.into())
+            .run(&mut optimized)
+            .unwrap();
+        keel_ir::verify_module(&optimized).unwrap();
+        assert_eq!(optimized.to_string().contains("ushr"), converts);
+        for index in (0..70).chain([1 << 32 | 2, (1 << 63) | 7, u64::MAX]) {
+            assert_eq!(
+                execute(&optimized.functions[0], &[index, 23, 97]),
+                execute(&original.functions[0], &[index, 23, 97]),
+                "index {index:#x}, source {source}",
+            );
+        }
+    }
+}

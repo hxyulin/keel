@@ -57,6 +57,102 @@ fn function<'a>(text: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
+fn size_uses_short_register_unit_adjustments() {
+    let source = r#"
+func @up(i64) -> i64 cc(c) {
+block0(v0:i64):
+ v1 = iconst.i64 1
+ v2 = iadd v0,v1
+ return v2
+}
+
+func @down(i64) -> i64 cc(c) {
+block0(v0:i64):
+ v1 = iconst.i64 1
+ v2 = isub v0,v1
+ return v2
+}
+"#;
+    let module = keel_ir::parse(source).unwrap();
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let assembly = request.text(&module).unwrap();
+    // An uncoalesced ADD may already be a single LEA. Test the shorter
+    // in-place encoding on the instruction selected after allocation.
+    assert!(
+        function(&assembly, "up").contains("\tinc\t")
+            || function(&assembly, "up").contains("\tlea\t"),
+        "{assembly}"
+    );
+    assert!(
+        function(&assembly, "down").contains("\tdec\t"),
+        "{assembly}"
+    );
+    assert_eq!(
+        keel_asm::assemble_program_for(Target::X86_64LinuxGnu, &request.program(&module).unwrap())
+            .unwrap(),
+        keel_asm::assemble_source_for(Target::X86_64LinuxGnu, &assembly).unwrap(),
+    );
+}
+
+#[test]
+fn size_uses_bsf_alone_on_a_nonzero_edge() {
+    let module = keel_ir::parse(
+        r#"
+func @guarded(i64) -> i64 cc(c) {
+block0(v0:i64):
+ v1 = iconst.i64 0
+ v2 = icmp.eq v0, v1
+ brif v2, block2, block1
+block1:
+ v3 = ctz v0
+ return v3
+block2:
+ return v1
+}
+func @unguarded(i64) -> i64 cc(c) {
+block0(v0:i64):
+ brif v0, block1, block1
+block1:
+ v1 = ctz v0
+ return v1
+}
+"#,
+    )
+    .unwrap();
+    let target = Target::X86_64LinuxGnu;
+    let request = keel_codegen::Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let assembly = request.text(&module).unwrap();
+    let guarded = function(&assembly, "guarded");
+    assert!(
+        guarded.contains("\tbsf\t") && !guarded.contains("\tcmove\t"),
+        "{guarded}"
+    );
+    let unguarded = function(&assembly, "unguarded");
+    assert!(
+        unguarded.contains("\tbsf\t") && unguarded.contains("\tcmove\t"),
+        "{unguarded}"
+    );
+    assert_eq!(
+        keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap(),
+        keel_asm::assemble_source_for(target, &assembly).unwrap(),
+    );
+}
+
+#[test]
 fn size_fuses_register_compare_across_lifetimes_and_keeps_memory_compare_in_place() {
     let source = r#"
 func @lifetime_cmp(i64, i64) -> i64 cc(c) {
@@ -458,4 +554,54 @@ fn register_only_leaf_drops_unused_call_alignment_padding() {
         let bytes = keel_asm::x86::assemble_program_object(&program).unwrap();
         assert_eq!(bytes, keel_asm::x86::assemble_object(&text).unwrap());
     }
+}
+
+#[test]
+fn size_increments_only_ordinary_same_address_memory() {
+    let source = r#"
+func @increment(ptr, ptr) {
+block0(v0: ptr, v1: ptr):
+    v2 = load.i16 trap_ub v0
+    v3 = iconst.i16 1
+    v4 = iadd v2, v3
+    store trap_ub v4, v0
+    return
+}
+"#;
+    let other = source
+        .replace("increment(", "other(")
+        .replace("store trap_ub v4, v0", "store trap_ub v4, v1");
+    let volatile = source
+        .replace("increment(", "volatile_inc(")
+        .replace("trap_ub", "volatile");
+    let trapping = source
+        .replace("increment(", "trapping(")
+        .replace(" trap_ub", "");
+    let module = crate::codegen::parse(&format!("{source}\n{other}\n{volatile}\n{trapping}"));
+    let target = Target::X86_64LinuxGnu;
+    let request = keel_codegen::Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    assert!(
+        function(&text, "increment").contains("\tinc\tword ptr "),
+        "{text}"
+    );
+    for name in ["other", "volatile_inc", "trapping"] {
+        assert!(
+            !function(&text, name).contains("\tinc\tword ptr "),
+            "{text}"
+        );
+    }
+    let object =
+        keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+    assert_eq!(
+        object,
+        keel_asm::assemble_source_for(target, &text).unwrap()
+    );
 }

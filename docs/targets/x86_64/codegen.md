@@ -507,9 +507,9 @@ addition to the Size IR pipeline:
 
 - Omit implicit 16-byte function alignment and 32-byte loop alignment.
   Explicit function alignment stays a lower bound.
-- Omit RBP setup in scalar C leaves with no calls, stack storage,
-  callee-saved registers, stack arguments, debug information or stack
-  observers.
+- Omit RBP setup in eligible leaves with no calls, stack storage, stack
+  arguments, debug information or stack observers. When the leaf needs
+  callee-saved registers, push and pop them with RSP-relative unwind rows.
 - Omit unused call-alignment padding in leaves with no calls, local storage,
   stack observers, TLS helper, debug information or stack realignment.
 - Use a short RSP-relative displacement for eligible fixed-frame accesses.
@@ -517,14 +517,20 @@ addition to the Size IR pipeline:
 - Combine single-use integer masks compared with zero into `test`. Use the
   narrowest width that preserves the zero check and keep wide masks that
   cannot use a sign-extended immediate on the ordinary path.
+- Fold an adjacent ordinary load, increment and store to the same address
+  into an unlocked memory increment when both accesses permit combining.
+- Use `inc` and `dec` for in-place unit adjustments of 32- or 64-bit
+  registers in functions without inline assembly or an explicit FLAGS region.
+- On targets without BMI1, use a single `bsf` for a 32- or 64-bit trailing
+  zero count when the incoming edge proves its operand nonzero.
 - Use one-byte `pop rbp` when a fixed empty frame leaves RSP at the saved
   frame pointer. Use one-byte `leave` when RSP also needs restoring and
-  there are no other callee-saved registers to restore.
-- Share one return epilogue when the function saves registers and has
-  several returns. Each redirected return replaces at least seven bytes with a
-  jump of at most five.
-- Keep a direct scalar call's result in RAX when the next instruction returns
-  it under the same ABI and no allocator transfer intervenes.
+  there are no other callee-saved registers to restore. Pop other saved
+  registers directly when RSP already points at them.
+- Share one return epilogue when it is longer than a near jump and the function
+  saves registers and has several returns.
+- Keep a direct or indirect scalar call's result in RAX when the next
+  instruction returns it under the same ABI and no allocator transfer intervenes.
 - Materialize single-use constants and symbol addresses directly in memory
   libcall argument registers. Symbol addresses follow the selected code model.
   Stores of a symbolic pointer directly to memory use the kernel model's
@@ -546,8 +552,7 @@ codegen goal; `--opt-tier` and `-p` override IR passes independently. For
 example, `-Os --opt-tier none` keeps size emission, whereas `--opt-tier size`
 alone changes only IR passes. The goal is not serialized in IR; apply it again
 when compiling an IR file. Library callers set `EmissionOptions::goal` to
-`CodegenGoal::Size`; the default is `CodegenGoal::Speed`. AArch64 has no
-goal-specific emission.
+`CodegenGoal::Size`; the default is `CodegenGoal::Speed`.
 
 ## Adding an operation
 

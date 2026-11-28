@@ -322,6 +322,36 @@ new ignored `target/` or `suite/reports/` directories. See the
 [controlled timing procedure](../docs/benchmarks/linux-timing.md) for the
 page-backing harness and the limits of small Linux timing differences.
 
+## Size kernels
+
+`suite/c/size-kernels/run.py` compares Clang and Keel at `-Os`. The kernels
+cover parser dispatch, fixed-size payload copies, bitmap scans, indexed page
+counters, callback exits, linked records, and switch membership. Each kernel
+gets its own object and both compilers assemble through Clang. The inputs
+need no cross-target sysroot.
+
+```sh
+cargo build --release -p keel
+python3 suite/c/size-kernels/run.py --keel target/release/keel \
+    --target aarch64-apple-darwin --target aarch64-unknown-linux-gnu \
+    --target x86_64-unknown-linux-gnu --max-ratio 1.25 \
+    --size-metric text_and_constants \
+    --out target/size-kernels
+```
+
+Pass `--size-tool "$(xcrun -f llvm-size)"` if LLVM tools are outside your
+PATH on macOS. Pass `--baseline` to include an earlier Keel build. The gate
+sums the selected sections per target. Use `text_and_constants` for the
+Clang comparison because Clang may place jump tables in read-only data while
+Keel embeds them in text. The default gate metric is `text`. Both metrics
+exclude unwind records and object headers.
+
+The native target runs the same separately compiled driver against every
+compiler. It checks outputs and memory updates before timing, rotates
+compiler order between rounds, and compares timed checksums. Use
+`--rounds 0` for native correctness checks without timing. Cross targets
+collect sizes only. Use `cargo suite ab` for application runtime acceptance.
+
 ## Integration harnesses
 
 - [Linux kernel](integration/linux-kernel/README.md): pinned 64-bit build, link and boot.
