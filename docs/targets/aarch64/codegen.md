@@ -84,6 +84,12 @@ flags. A linker veneer can clobber those registers and flags. Each helper
 keeps SP, FP, and LR intact and has a compact unwind record. Labels, control
 transfers, position-dependent instructions, and memory writeback end a
 candidate sequence.
+When a translation unit records at most 2,048 candidate instructions, call
+setup suffixes must contain at least two instructions and straight-line
+sequences must contain at least six. The higher minimums avoid adding
+branches to short paths in units with a small instruction footprint.
+When a function has at least 128 otherwise profitable sequence sites, it
+keeps sequences shorter than six instructions inline.
 
 In Darwin Size mode, functions with a large dense switch and an x19-based
 frame can share repeated reloads and spill stores that lead to the same

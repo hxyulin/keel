@@ -623,9 +623,10 @@ addition to the Size IR pipeline:
   The helpers share one unwind range. Groups that include loop sites must save
   at least 16 bytes, and groups outside loops must save at least four.
   Functions with large dense switches keep their inline call setup.
-- Share repeated straight-line sequences when the translation unit saves enough
-  code to pay for the calls and returns. The second round runs outside loops
-  and can also use frameless functions. It requires four bytes of savings per
+- Share repeated straight-line sequences of at least 17 instruction bytes
+  when the translation unit saves enough code to pay for the calls and returns.
+  The second round runs outside loops and can also use frameless functions.
+  It requires four bytes of savings per
   group and 32 bytes across the translation unit. It adjusts fixed, nonnegative
   RSP displacements after the call pushes a return address, counting any change
   in their encoding size, and can move named RIP-relative address calculations.

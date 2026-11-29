@@ -198,8 +198,17 @@ impl Group {
 }
 
 pub(super) fn run(module: &Module, out: &mut Output, sink: &mut Sink<'_>, mut units: Vec<Unit>) {
+    let steps = units
+        .iter()
+        .map(|(_, sites)| sites.instructions.len())
+        .sum();
     let mut groups = collect(&units);
-    groups.retain(|group| group.savings() >= MIN_ENTRY_SAVINGS);
+    // Compact units need less instruction sharing to fit in the cache.
+    // Avoid adding a branch just to share one setup instruction there.
+    groups.retain(|group| {
+        group.savings() >= MIN_ENTRY_SAVINGS
+            && (steps > outline_sequences::COMPACT_UNIT_STEPS || group.length >= 2)
+    });
     groups.sort_unstable_by_key(|group| {
         let first = &group.sites[0];
         (
@@ -295,7 +304,7 @@ pub(super) fn run(module: &Module, out: &mut Output, sink: &mut Sink<'_>, mut un
         }
         helpers.directive(Directive::Cfi(Cfi::End));
     }
-    outline_sequences::select(&names, &units, &mut edits, &mut helpers);
+    outline_sequences::select(&names, &units, &mut edits, &mut helpers, steps);
     for ((unit, _), mut edits) in units.drain(..).zip(edits) {
         edits.sort_unstable_by_key(|(range, _)| range.start);
         out.append(rewrite(unit, edits));

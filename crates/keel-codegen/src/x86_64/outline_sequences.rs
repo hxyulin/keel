@@ -16,7 +16,9 @@ const CALL_BYTES: usize = 5;
 const RETURN_BYTES: usize = 1;
 const MAX_SEQUENCE: usize = 16;
 const MAX_MODULE_INSTRUCTIONS: usize = 200_000;
-const MIN_SEQUENCE_BYTES: usize = 12;
+// Short sequences can be profitable in bytes while making a fast path
+// substantially slower. Require enough work to amortize the call and return.
+const MIN_SEQUENCE_BYTES: usize = 17;
 
 struct Site {
     function: usize,
@@ -198,11 +200,6 @@ fn collect(
     let mut prefixes = FxHashMap::default();
     let mut sizes = FxHashMap::default();
     let mut remaining = MAX_MODULE_INSTRUCTIONS;
-    let min_sequence = if outside_loops {
-        CALL_BYTES + 1
-    } else {
-        MIN_SEQUENCE_BYTES
-    };
     let max_function_ir = if outside_loops { 12_288 } else { 3072 };
     for (function, (ir, program)) in module.functions.iter().zip(functions).enumerate() {
         if ir.weak_odr
@@ -287,7 +284,7 @@ fn collect(
                         });
                         id
                     });
-                    if bytes >= min_sequence {
+                    if bytes >= MIN_SEQUENCE_BYTES {
                         groups[id].sites.push(Site {
                             function,
                             items: first..last + 1,
@@ -378,12 +375,12 @@ mod tests {
     }
 
     #[test]
-    fn outlines_frameless_sequences_with_a_stack_load_and_symbol_address() {
+    fn outlines_only_long_frameless_sequences_with_a_stack_load_and_symbol_address() {
         let module = keel_ir::parse("func @f() {\nblock0:\n return\n}").unwrap();
         let mut source = String::from(".Lf_block0:\n");
         for index in 0..12 {
             source.push_str(&format!(
-                ".Lsite{index}:\n lea rax, [rip + message]\n mov rdi, qword ptr [rsp]\n"
+                ".Lsite{index}:\n lea rax, [rip + message]\n mov rdi, qword ptr [rsp]\n mov r10d, 65537\n"
             ));
         }
         source.push_str("ret\n");
@@ -394,14 +391,25 @@ mod tests {
             slots: Vec::new(),
             scope_marks: Vec::new(),
         }];
+        let short = source.replace(" mov r10d, 65537\n", "");
+        let short = parse_program(&short).unwrap();
+        let mut short_output = short.clone();
+        assert!(
+            run(&module, std::slice::from_mut(&mut short_output), &frames)
+                .items
+                .is_empty()
+        );
+        assert_eq!(short_output, short);
         let helpers = run(&module, std::slice::from_mut(&mut program), &frames);
         let instructions: Vec<_> = helpers
             .items
             .into_iter()
             .filter(|item| matches!(item, Item::X86Instruction(_)))
             .collect();
-        let expected =
-            parse_program("lea rax, [rip + message]\n mov rdi, qword ptr [rsp + 8]\n ret").unwrap();
+        let expected = parse_program(
+            "lea rax, [rip + message]\n mov rdi, qword ptr [rsp + 8]\n mov r10d, 65537\n ret",
+        )
+        .unwrap();
         assert_eq!(instructions, expected.items);
         assert_eq!(
             program

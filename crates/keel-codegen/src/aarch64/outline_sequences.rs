@@ -13,6 +13,13 @@ use std::ops::Range;
 
 const MAX_FUNCTION_IR: usize = 12_288;
 const MAX_MODULE_STEPS: usize = 120_000;
+// In compact units the instruction footprint is already small. Avoid
+// fragmenting short straight-line regions with a call and return.
+pub(super) const COMPACT_UNIT_STEPS: usize = 2_048;
+const MIN_LONG_SEQUENCE: usize = 6;
+// Large functions can accumulate hundreds of new calls across otherwise
+// profitable groups. Keep their longer outlines and leave short ones inline.
+const DENSE_FUNCTION_SITES: usize = 128;
 const LENGTHS: [usize; 13] = [2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24];
 // Each Darwin helper keeps its own unwind record and linker atom.
 const MIN_TEXT_SAVINGS: usize = 4;
@@ -270,6 +277,20 @@ impl Group {
         let start = site.start as usize;
         &units[site.unit as usize].1.instructions[start..start + self.len]
     }
+
+    fn retain_profitable_sites(&mut self, units: &[Unit]) -> bool {
+        let loop_savings = if self.len == 2 {
+            MIN_LOOP_PAIR_SAVINGS
+        } else {
+            MIN_LOOP_SAVINGS
+        };
+        if self.savings() < loop_savings {
+            self.sites.retain(|site| {
+                !units[site.unit as usize].1.instructions[site.start as usize].in_loop
+            });
+        }
+        self.savings() >= MIN_TEXT_SAVINGS
+    }
 }
 
 pub(super) fn select(
@@ -277,17 +298,16 @@ pub(super) fn select(
     units: &[Unit],
     edits: &mut [Edits],
     helpers: &mut Output,
+    steps: usize,
 ) {
-    if units
-        .iter()
-        .map(|(_, sites)| sites.instructions.len())
-        .sum::<usize>()
-        > MAX_MODULE_STEPS
-    {
+    if steps > MAX_MODULE_STEPS {
         return;
     }
     let mut groups = collect(units);
-    groups.retain(|group| group.savings() >= MIN_TEXT_SAVINGS);
+    groups.retain(|group| {
+        group.savings() >= MIN_TEXT_SAVINGS
+            && (steps > COMPACT_UNIT_STEPS || group.len >= MIN_LONG_SEQUENCE)
+    });
     groups.sort_unstable_by_key(|group| {
         let first = group.sites[0];
         (Reverse(group.savings()), first.unit, first.start, group.len)
@@ -304,7 +324,7 @@ pub(super) fn select(
                 .collect()
         })
         .collect();
-    let mut total_savings = 0;
+    let mut site_counts = vec![0; units.len()];
     groups.retain_mut(|group| {
         let len = group.len;
         let mut previous = None;
@@ -325,26 +345,30 @@ pub(super) fn select(
             previous = Some((unit, end));
             true
         });
-        let loop_savings = if group.len == 2 {
-            MIN_LOOP_PAIR_SAVINGS
-        } else {
-            MIN_LOOP_SAVINGS
-        };
-        if group.savings() < loop_savings {
-            group.sites.retain(|site| {
-                !units[site.unit as usize].1.instructions[site.start as usize].in_loop
-            });
-        }
-        if group.savings() < MIN_TEXT_SAVINGS {
+        if !group.retain_profitable_sites(units) {
             return false;
         }
-        total_savings += group.savings();
         for site in &group.sites {
             let steps = group.steps(units, *site);
             used[site.unit as usize].insert(steps[0].position.start, steps[len - 1].position.end);
+            site_counts[site.unit as usize] += 1;
         }
         true
     });
+    if site_counts
+        .iter()
+        .any(|&count| count >= DENSE_FUNCTION_SITES)
+    {
+        groups.retain_mut(|group| {
+            if group.len < MIN_LONG_SEQUENCE {
+                group
+                    .sites
+                    .retain(|site| site_counts[site.unit as usize] < DENSE_FUNCTION_SITES);
+            }
+            group.retain_profitable_sites(units)
+        });
+    }
+    let total_savings: usize = groups.iter().map(Group::savings).sum();
     if total_savings < MIN_MODULE_SAVINGS {
         return;
     }
