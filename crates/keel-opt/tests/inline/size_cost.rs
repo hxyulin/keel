@@ -53,6 +53,141 @@ fn duplicated_native_helpers_use_target_byte_costs() {
 }
 
 #[test]
+fn native_size_inlines_integer_updates_to_promotable_stack_arguments() {
+    let source = r#"
+func @update(ptr, i32, i32) -> i32 cc(c) local {
+block0(v0:ptr, v1:i32, v2:i32):
+ v3 = load.i32 align 4 v0
+ v4 = shl v1, v3
+ v5 = iadd v3, v2
+ store align 4 v5, v0
+ v7 = xor v4, v2
+ v8 = imul v7, v1
+ return v8
+}
+func @caller(ptr, i32) -> i32 cc(c) {
+ ss0 = stack_slot 4, align 4
+block0(v0:ptr, v1:i32):
+ v2 = stack_addr ss0
+ v3 = iconst.i32 1
+ store align 4 v3, v2
+ v4 = call @update(v2, v1, v3)
+ v5 = call @update(v2, v4, v3)
+ v6 = call @update(v0, v5, v3)
+ return v6
+}
+"#;
+    for target in [VectorTarget::Aarch64Neon, VectorTarget::X86Sse2] {
+        let mut module = optimize(source, target);
+        assert_eq!(calls(&module, "caller"), 1);
+        keel_opt::run_passes_for_target(
+            &mut module,
+            &["simplify-cfg", "phi-simplify", "stack-promote-size"],
+            target,
+        )
+        .unwrap();
+        let caller = module
+            .functions
+            .iter()
+            .find(|f| f.name == "caller")
+            .unwrap();
+        assert!(!caller.layout_insts().any(|(_, inst)| {
+            matches!(
+                caller.inst_data(inst),
+                keel_ir::InstData::Load { .. } | keel_ir::InstData::Store { .. }
+            )
+        }));
+        keel_ir::verify_module(&module).unwrap();
+        let volatile = source.replace("load.i32 align 4", "load.i32 volatile align 4");
+        assert_eq!(calls(&optimize(&volatile, target), "caller"), 3);
+    }
+}
+
+#[test]
+fn native_size_keeps_repeated_wrappers_that_pass_a_stack_copy() {
+    let source = r#"
+decl @write(ptr, ptr, i64) -> i32 cc(c)
+func @write_word(ptr, i32) -> i32 cc(c) inlinehint frame_pointer local {
+ ss0 = stack_slot 4, align 4
+block0(v0:ptr, v1:i32):
+ v2 = stack_addr ss0
+ store align 4 notrap v1, v2
+ v3 = iconst.i64 4
+ v4 = call @write(v0, v2, v3)
+ return v4
+}
+func @caller(ptr, i32) -> i32 cc(c) {
+block0(v0:ptr,v1:i32):
+ v2 = call @write_word(v0, v1)
+ v3 = call @write_word(v0, v2)
+ v4 = call @write_word(v0, v3)
+ return v4
+}
+"#;
+    for target in [VectorTarget::Aarch64Neon, VectorTarget::X86Sse2] {
+        assert_eq!(calls(&optimize(source, target), "caller"), 3);
+        let mandatory = source.replace("inlinehint", "alwaysinline");
+        let caller = optimize(&mandatory, target)
+            .functions
+            .into_iter()
+            .find(|f| f.name == "caller")
+            .unwrap();
+        let names: Vec<_> = caller
+            .layout_insts()
+            .filter_map(|(_, inst)| match caller.inst_data(inst) {
+                keel_ir::InstData::Call { func, .. } => Some(caller.callee(*func).name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["write"; 3]);
+    }
+}
+
+#[test]
+fn arm_size_admits_short_predicates_and_two_word_result_leaves() {
+    let predicate = r#"
+func @test_tag(i64, i64) -> i32 cc(c) inlinehint local {
+block0(v0: i64, v1: i64):
+ v2 = trunc.i32 v1
+ v3 = iconst.i32 6
+ v4 = icmp.eq v2, v3
+ v5 = uext.i32 v4
+ return v5
+}
+func @caller(i64, i64) -> i32 cc(c) {
+block0(v0: i64, v1: i64):
+ v2 = call @test_tag(v0, v1)
+ v3 = call @test_tag(v1, v0)
+ v4 = xor v2, v3
+ return v4
+}
+"#;
+    let sret = r#"
+func @make(ptr sret {i64,i64}, f64) cc(c) inlinehint local {
+block0(v0: ptr, v1: f64):
+ v2 = iconst.i64 8
+ v3 = iconst.i64 7
+ v4 = bitcast.i64 v1
+ store trap_ub v4, v0
+ v5 = ptradd v0, v2
+ store trap_ub v3, v5
+ return
+}
+func @caller(ptr, ptr, f64) cc(c) {
+block0(v0: ptr, v1: ptr, v2: f64):
+ call @make(v0, v2)
+ call @make(v1, v2)
+ return
+}
+"#;
+    let target = VectorTarget::Aarch64Neon;
+    assert_eq!(calls(&optimize(predicate, target), "caller"), 0);
+    assert_eq!(calls(&optimize(sret, target), "caller"), 0);
+    let large = sret.replace("{i64,i64}", "{i64,i64,i64}");
+    assert_eq!(calls(&optimize(&large, target), "caller"), 2);
+}
+
+#[test]
 fn x86_size_inlines_repeated_private_scalar_accesses_without_a_hint() {
     let source = r#"
 func @read(ptr) -> i16 uext local {
@@ -110,6 +245,79 @@ fn a_single_use_needs_no_byte_allowance_only_when_its_body_can_disappear() {
             1,
             "{target:?}"
         );
+    }
+}
+
+#[test]
+fn removable_native_helpers_get_a_larger_instruction_budget() {
+    use std::fmt::Write;
+
+    for (operations, x86_calls, arm_calls) in [(140, 0, 0), (300, 1, 0), (512, 1, 1)] {
+        let mut body = String::new();
+        for index in 1..=operations {
+            writeln!(body, " v{index} = iadd v{},v0", index - 1).unwrap();
+        }
+        write!(body, " return v{operations}").unwrap();
+        let repeated = source(&body);
+        let single = repeated.replace(" v2 = call @helper(v1)\n return v2", " return v1");
+        let addressed = format!("{single}\ndata @held = align 8 {{ ptr @helper }}");
+        for (target, expected) in [
+            (VectorTarget::X86Sse2, x86_calls),
+            (VectorTarget::Aarch64Neon, arm_calls),
+            (VectorTarget::Portable, 1),
+        ] {
+            let module = optimize(&single, target);
+            assert_eq!(
+                calls(&module, "caller"),
+                expected,
+                "{target:?}, {operations}"
+            );
+            assert_eq!(
+                calls(&optimize(&addressed, target), "caller"),
+                1,
+                "{target:?}"
+            );
+            assert_eq!(
+                calls(&optimize(&repeated, target), "caller"),
+                2,
+                "{target:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn large_dispatch_keeps_the_ordinary_size_budget() {
+    use std::fmt::Write;
+
+    let cases = (1..=64)
+        .map(|index| format!("{index}: block{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut caller = format!(
+        "func @caller(i64) -> i64 {{\nblock0(v0:i64):\n v1 = call @helper(v0)\n switch v0, block65, [{cases}]\n"
+    );
+    for index in 1..=65 {
+        writeln!(caller, "block{index}:\n return v1").unwrap();
+    }
+    caller.push('}');
+
+    let mut wide = String::new();
+    for index in 1..=140 {
+        writeln!(wide, " v{index} = iadd v{},v0", index - 1).unwrap();
+    }
+    wide.push_str(" return v140");
+    for (body, expected) in [(SMALL, 0), (wide.as_str(), 1)] {
+        let fixture = source(body);
+        let (helper, _) = fixture.split_once("func @caller").unwrap();
+        let text = format!("{helper}{caller}");
+        for target in [VectorTarget::X86Sse2, VectorTarget::Aarch64Neon] {
+            assert_eq!(
+                calls(&optimize(&text, target), "caller"),
+                expected,
+                "{target:?}"
+            );
+        }
     }
 }
 

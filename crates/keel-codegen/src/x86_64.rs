@@ -24,7 +24,8 @@
 //!                 vector registers); xmm0–xmm7 are also arguments
 //! xmm13–xmm15     scratch
 //! ```
-//! Eligible size-mode scalar leaves can also allocate r10, r11 and rdx.
+//! Eligible size-mode functions can also allocate r10. Scalar leaves may
+//! additionally allocate r11 and rdx.
 //!
 //! With only 16 general registers, keel's arm64 rule of never allocating
 //! argument registers would leave five. Here four of them are allocatable
@@ -77,9 +78,11 @@ mod aggregate_boundary;
 mod aggregate_inputs;
 mod aggregate_outputs;
 mod aggregate_va_arg;
+mod biased_frame;
 mod byte_shuffle;
 mod cache_stream;
 mod constant_division;
+mod constant_reuse;
 mod cpu_control;
 mod cx16;
 mod descriptor_queries;
@@ -89,12 +92,17 @@ mod flags_state;
 mod inline_asm;
 mod intrinsic_family;
 pub mod iretq;
+mod jump_tables;
+mod late_moves;
+mod late_tails;
 mod legacy_x87_images;
 pub mod linux_syscall;
 mod lower_control;
 mod lower_memory;
 mod lower_scalar;
 mod lower_vector;
+mod outline_calls;
+mod outline_sequences;
 mod owned_x87_stack;
 mod packed_pair;
 mod packed_search;
@@ -108,6 +116,7 @@ mod rflags_region;
 mod selector_queries;
 mod sha256;
 mod sign_blend;
+mod spill_reuse;
 mod string_port_io;
 mod system_lowering;
 mod x87_basic;
@@ -354,6 +363,26 @@ pub fn compile_program_with_pipeline(
     request(pools, pipeline).program(module)
 }
 
+fn lower_aggregate_boundary(
+    func: &Function,
+    debug: bool,
+    call_alignment: u32,
+    goal: crate::CodegenGoal,
+) -> Option<Function> {
+    if debug {
+        return None;
+    }
+    // Virtual result words already collected at returns need no i128
+    // pack or split. Leave less regular aggregate wrappers to the ABI lowerer.
+    if goal == crate::CodegenGoal::Size
+        && let std::borrow::Cow::Owned(words) =
+            crate::aggregate_results::promote_exits(func, false, goal)
+    {
+        return Some(words);
+    }
+    aggregate_boundary::lower(func, call_alignment)
+}
+
 /// Hand the program to `sink` in order, at least once per function.
 pub fn compile_program_chunks_with_pipeline(
     module: &Module,
@@ -455,6 +484,13 @@ pub(crate) fn compile_output<'module>(
     out.validate_sources(&mut source_validator, &mut validated_items)?;
     let mut frames = Vec::new();
     let symbols = crate::symbols::Symbols::new(module);
+    let mut deferred = (code_model != CodeModel::Kernel
+        && crate::emission::can_outline_calls(module, emission))
+    .then(Vec::new);
+    let outline = deferred.is_some();
+    let destination = outline.then(|| std::mem::replace(&mut out, Output::new(true)));
+    let emit_comments = !structured && outline;
+    let structured = structured || outline;
     if parallel.is_none() {
         for original in &module.functions {
             let _function_profile = crate::backend_profile::function(&original.name);
@@ -486,16 +522,18 @@ pub(crate) fn compile_output<'module>(
                 selector: &selector,
                 allocator: pipeline.allocator,
             };
-            let boundary = (!debug)
-                .then(|| aggregate_boundary::lower(original, call_alignment))
-                .flatten();
+            let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
             let func = boundary.as_ref().unwrap_or(original);
             let promoted = crate::aggregate_results::promote(func, debug);
             let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
             let promoted_inputs = aggregate_inputs::promote(&promoted, debug, call_alignment);
             let promoted_outputs =
                 crate::aggregate_outputs::promote(&promoted_inputs, debug, |sig| {
-                    aggregate_outputs::plan(sig, call_alignment)
+                    aggregate_outputs::plan(
+                        sig,
+                        call_alignment,
+                        emission.goal == crate::CodegenGoal::Size && !func.attrs.optnone,
+                    )
                 });
             let lowered = vector::lower(&promoted_outputs, features);
             let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
@@ -517,12 +555,12 @@ pub(crate) fn compile_output<'module>(
                 Vec::new()
             };
             let frame_register = compiler.frame_register;
-            let static_bytes = if emission.stack_frame_warning.is_some() {
+            let static_bytes = if outline || emission.stack_frame_warning.is_some() {
                 compiler.static_frame_bytes()
             } else {
                 0
             };
-            let scope_marks = compiler.compile(&mut out)?;
+            let scope_marks = compiler.compile(&mut out, emit_comments)?;
             out.validate_sources(&mut source_validator, &mut validated_items)?;
             frames.push(FrameDebug {
                 static_bytes,
@@ -530,7 +568,7 @@ pub(crate) fn compile_output<'module>(
                 scope_marks,
                 frame_register,
             });
-            if out.flush(&mut sink) {
+            if out.finish_unit(&mut sink, deferred.as_mut()) {
                 validated_items = 0;
             }
         }
@@ -572,16 +610,18 @@ pub(crate) fn compile_output<'module>(
                 selector: &selector,
                 allocator: pipeline.allocator,
             };
-            let boundary = (!debug)
-                .then(|| aggregate_boundary::lower(original, call_alignment))
-                .flatten();
+            let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
             let func = boundary.as_ref().unwrap_or(original);
             let promoted = crate::aggregate_results::promote(func, debug);
             let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
             let promoted_inputs = aggregate_inputs::promote(&promoted, debug, call_alignment);
             let promoted_outputs =
                 crate::aggregate_outputs::promote(&promoted_inputs, debug, |sig| {
-                    aggregate_outputs::plan(sig, call_alignment)
+                    aggregate_outputs::plan(
+                        sig,
+                        call_alignment,
+                        emission.goal == crate::CodegenGoal::Size && !func.attrs.optnone,
+                    )
                 });
             let lowered = vector::lower(&promoted_outputs, features);
             let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
@@ -603,12 +643,12 @@ pub(crate) fn compile_output<'module>(
                 Vec::new()
             };
             let frame_register = compiler.frame_register;
-            let static_bytes = if emission.stack_frame_warning.is_some() {
+            let static_bytes = if outline || emission.stack_frame_warning.is_some() {
                 compiler.static_frame_bytes()
             } else {
                 0
             };
-            let scope_marks = compiler.compile(&mut out)?;
+            let scope_marks = compiler.compile(&mut out, emit_comments)?;
             Ok((
                 out,
                 FrameDebug {
@@ -624,11 +664,23 @@ pub(crate) fn compile_output<'module>(
             out.append(body);
             out.validate_sources(&mut source_validator, &mut validated_items)?;
             frames.push(frame);
-            if out.flush(&mut sink) {
+            if out.finish_unit(&mut sink, deferred.as_mut()) {
                 validated_items = 0;
             }
             Ok(())
         })?;
+    }
+    if let Some(mut destination) = destination {
+        let mut functions = deferred.expect("outlined function output");
+        let helpers = outline_calls::run(module, &mut functions, &frames);
+        let sequences = outline_sequences::run(module, &mut functions, &frames);
+        for function in functions {
+            destination.append(Output::Structured(function));
+            destination.flush(&mut sink);
+        }
+        destination.append(Output::Structured(helpers));
+        destination.append(Output::Structured(sequences));
+        out = destination;
     }
     if let Some(warning) = emission.stack_frame_warning {
         warning.check(module, &frames);
@@ -1026,6 +1078,13 @@ fn stack_slot(func: &Function, addr: Value) -> Option<usize> {
     }
 }
 
+fn fixed_stack_offset(func: &Function, base: Value, offset: i64) -> Option<(usize, usize)> {
+    let slot = stack_slot(func, base)?;
+    let offset = usize::try_from(offset).ok()?;
+    let size = func.stack_slot(keel_ir::StackSlot::new(slot)).size as usize;
+    (offset < size).then_some((slot, offset))
+}
+
 fn integer_pair_registers(regs: &[sysv::RegPiece], layout: &Layout) -> Option<[u8; 2]> {
     match regs {
         [
@@ -1056,10 +1115,14 @@ struct FunctionCompiler<'a> {
     size_preset: bool,
     scalar_leaf_copy_scratch: Option<u8>,
     short_frame: bool,
+    late_tail_merge: bool,
+    compact_flags: bool,
+    cast_cfg: std::cell::OnceCell<keel_ir::dominators::ControlFlowGraph>,
     /// The spilled base already in RCX across scalar memory and ALU operations.
     load_base: Option<(Value, u32)>,
     size_immediates: plan::SizeImmediates,
     forwarded_returns: HashSet<Inst>,
+    forwarded_branches: HashMap<Inst, (Value, Option<Inst>)>,
     guarded_ctz: HashSet<Inst>,
     /// One return site owns the epilogue when sharing beats even near jumps.
     shared_return: Option<Inst>,
@@ -1072,6 +1135,7 @@ struct FunctionCompiler<'a> {
     current_inst: Option<Inst>,
     allocation_index: Option<usize>,
     dispatch_tails: HashMap<Inst, Inst>,
+    jump_tables: Vec<String>,
     switch_loops: std::cell::OnceCell<keel_ir::loops::LoopInfo>,
     fold_frame_address_calls: bool,
     selection: crate::select::Selection,
@@ -1088,6 +1152,7 @@ struct FunctionCompiler<'a> {
     /// Bytes at the bottom of the frame for outgoing stack arguments,
     /// rounded to the frame alignment; memory from `stack_alloc` starts above.
     outgoing: usize,
+    direct_integer_pairs: bool,
     /// Offset from `rsp` of spill slot 0. Slots past the allocator's are
     /// staging for struct arguments in registers; see [`Self::move_args`].
     spill_base: usize,
@@ -1118,6 +1183,8 @@ struct FunctionCompiler<'a> {
     direct_asm_switch: Option<Inst>,
     /// Emission consumes `inline_asm_plans`; this keeps whether there were any.
     has_inline_asm: bool,
+    /// Physical inputs of typed calls, indexed by their emitted program item.
+    late_call_inputs: Vec<(usize, u64)>,
     rflags_home: Option<usize>,
     rflags_programs: HashMap<Inst, keel_asm_ir::Program>,
     /// Offset from `rsp` of the slot keeping this function's own `sret`
@@ -1245,8 +1312,16 @@ impl<'a> FunctionCompiler<'a> {
         let facts = crate::kinds::FunctionFacts::new(func);
         let present = facts.kinds;
         let shape = plan::VectorShape::of(func, &facts, call_alignment);
-        let saved_pool = pools
-            .callee_saved
+        // R12 needs a SIB byte as a memory base. R13 needs a displacement
+        // byte even at offset zero. Prefer other callee-saved homes first.
+        let prefer_short_callee =
+            size_preset && !func.attrs.optnone && pools.callee_saved == REGISTERS.callee_saved;
+        let callee_saved = if prefer_short_callee {
+            &[3, 14, 15, 13, 12]
+        } else {
+            pools.callee_saved
+        };
+        let saved_pool = callee_saved
             .iter()
             .copied()
             .filter(|r| shape.frame_register != Some(*r))
@@ -1261,9 +1336,39 @@ impl<'a> FunctionCompiler<'a> {
             && !func.attrs.optnone
             && pools.caller_saved == REGISTERS.caller_saved
             && pools.callee_saved == REGISTERS.callee_saved
-            && plan::compact_scalar_leaf(func);
+            && !present.call
+            && plan::compact_scalar_body(func, false);
+        // Reserve R10 for indirect targets and lowering that borrows it as
+        // scratch. Direct calls still clobber R10 through the caller-save mask.
+        let add_r10 = size_preset
+            && !func.attrs.optnone
+            && !func.attrs.naked
+            && !func.attrs.interrupt
+            && !func.sig.variadic
+            && pools.caller_saved == REGISTERS.caller_saved
+            && pools.callee_saved == REGISTERS.callee_saved
+            && !present.inline_asm
+            && !present.intrinsic
+            && !present.aggregate_va_arg
+            && !present.atomic_cas
+            && !present.return_call
+            && !present.landing_pad
+            && (!present.atomic
+                || !func
+                    .layout_insts()
+                    .any(|(_, inst)| lowering::wide_atomic(func, func.inst_data(inst))))
+            && !facts.calls.iter().any(|&inst| {
+                matches!(
+                    func.inst_data(inst),
+                    InstData::CallIndirect { .. } | InstData::Invoke { .. }
+                )
+            });
         plan::check_guaranteed_tails(func, &named, present, call_alignment).map_err(err)?;
         let calls = plan::CallArea::plan(func, &facts, &named, shape.frame_align);
+        let direct_integer_pairs = size_preset
+            && !func.attrs.optnone
+            && !func.attrs.preserve_memory_faults
+            && !present.inline_asm;
         let bounded_speed = goal == crate::CodegenGoal::Speed
             && pipeline.allocator.name() == "bounded"
             && module.files.is_empty();
@@ -1283,11 +1388,21 @@ impl<'a> FunctionCompiler<'a> {
             compact_inputs,
         );
         let add_rdx = compact_leaf && covers.selection.indexed_addresses.is_empty();
+        let scalar_call_rdx = add_r10
+            && present.call
+            && !func.sig.returns_twice
+            && covers.selection.indexed_addresses.is_empty()
+            && plan::compact_scalar_body(func, true);
         let width_pools = Pools {
-            caller_saved: if add_rdx {
+            caller_saved: if scalar_call_rdx {
+                // R11 remains the parallel-copy temporary for calls.
+                &[6, 7, RDX, 8, 9, R10]
+            } else if add_rdx {
                 &[6, 7, RDX, 8, 9, R10, S3]
             } else if compact_leaf {
                 &[6, 7, 8, 9, R10, S3]
+            } else if add_r10 {
+                &[6, 7, 8, 9, R10]
             } else {
                 pools.caller_saved
             },
@@ -1295,7 +1410,7 @@ impl<'a> FunctionCompiler<'a> {
             callee_saved: &saved_pool,
             ..*pools
         };
-        let pools = if shape.frame_register.is_some() || compact_leaf {
+        let pools = if shape.frame_register.is_some() || compact_leaf || prefer_short_callee {
             &width_pools
         } else {
             pools
@@ -1303,6 +1418,9 @@ impl<'a> FunctionCompiler<'a> {
         if pipeline.allocator.call_site_base() == Some(crate::regalloc::AllocationTier::Compact)
             && !func.attrs.optnone
         {
+            if size_preset {
+                covers.selection.hints.rank_abi_gprs();
+            }
             plan::prefer_abi_gprs(func, &named, &mut covers.selection);
         }
         let size_optimized = goal == crate::CodegenGoal::Size && !func.attrs.optnone;
@@ -1320,26 +1438,79 @@ impl<'a> FunctionCompiler<'a> {
             plan::SizeImmediates::default()
         };
         let mut forwarded = if size_optimized && !shape.wide_vectors && module.files.is_empty() {
-            plan::forwarded_returns(func, &facts, &mut covers.selection, pipeline)
+            plan::forwarded_returns(func, &facts, &mut covers.selection, pipeline, size_preset)
+        } else {
+            Vec::new()
+        };
+        let mut forwarded_branches = if size_optimized
+            && size_preset
+            && !shape.wide_vectors
+            && module.files.is_empty()
+            && (pipeline.allocator.name() == "compact"
+                || pipeline.allocator.call_site_base() == Some(regalloc::AllocationTier::Compact))
+        {
+            plan::forwarded_branches(func, &facts, &mut covers)
         } else {
             Vec::new()
         };
         crate::backend_profile::count_covers(&covers.selection);
         let allocation = plan::allocate(func, pools, &covers.selection, pipeline);
         let (mut alloc, f80_homes) = match allocation {
-            Ok(allocation) if plan::returns_preserve_rax(&allocation.0, &forwarded) => allocation,
-            other if forwarded.is_empty() => other.map_err(err)?,
+            Ok(allocation)
+                if plan::preserves_forwarded_returns(&allocation.0, &forwarded)
+                    && forwarded_branches
+                        .iter()
+                        .all(|site| site.preserves_result(&allocation.0)) =>
+            {
+                allocation
+            }
+            other if forwarded.is_empty() && forwarded_branches.is_empty() => other.map_err(err)?,
             _ => {
-                // A transfer between a call and its return may use rax. Restore
+                // A transfer between a call and its return may use result registers. Restore
                 // the ordinary live range so the allocator can preserve the value.
                 for site in forwarded.drain(..) {
-                    covers.selection.omitted_defs.remove(&site.value);
+                    for value in func.inst_results(site.call) {
+                        covers.selection.omitted_defs.remove(value);
+                    }
                     covers.selection.clear_operand_override(site.ret);
+                }
+                for site in forwarded_branches.drain(..) {
+                    site.restore(&mut covers.selection);
                 }
                 plan::allocate(func, pools, &covers.selection, pipeline).map_err(err)?
             }
         };
-        let spills = plan::SpillArea::plan(func, &alloc, f80_homes, &shape, &calls, compact_leaf);
+        // RBP-relative spill accesses become shorter near the high end of
+        // the frame. Move declared objects below them while keeping the
+        // call area in its ABI positions.
+        let spills_near_rbp = size_preset
+            && size_optimized
+            && alloc.spill_slots >= 4
+            && shape.frame_register.is_none()
+            && !func.attrs.naked
+            && !func.attrs.interrupt
+            && !present.inline_asm
+            && module.files.is_empty()
+            && module.assembly.is_empty();
+        let early_slots = spills_near_rbp.then(|| {
+            crate::stack_frame::SlotOffsets::layout_with(
+                func,
+                &facts.slots,
+                calls.end,
+                false,
+                emission.separate_slots,
+            )
+        });
+        let spill_start = early_slots.as_ref().map_or(calls.end, |(_, end)| *end);
+        let spills = plan::SpillArea::plan(
+            func,
+            &alloc,
+            f80_homes,
+            &shape,
+            &calls,
+            spill_start,
+            compact_leaf,
+        );
         let system = plan::SystemSlots::plan(func, present, features, spills.end);
         let scratch_mask = (1 << S0) | (1 << S1) | (1 << S2);
         let asm_context = (size_optimized
@@ -1372,13 +1543,17 @@ impl<'a> FunctionCompiler<'a> {
             .unwrap_or(0);
         let inline_asm_home = (asm_bytes != 0).then_some(system.end.next_multiple_of(8));
         let offset = inline_asm_home.map_or(system.end, |home| home + asm_bytes);
-        let (stack_slot_offsets, offset) = crate::stack_frame::SlotOffsets::layout_with(
-            func,
-            &facts.slots,
-            offset,
-            !module.files.is_empty(),
-            emission.separate_slots,
-        );
+        let (stack_slot_offsets, offset) = if let Some((slots, _)) = early_slots {
+            (slots, offset)
+        } else {
+            crate::stack_frame::SlotOffsets::layout_with(
+                func,
+                &facts.slots,
+                offset,
+                !module.files.is_empty(),
+                emission.separate_slots,
+            )
+        };
         let saved = plan::saved_registers(
             &alloc,
             system.cx16_save.is_some(),
@@ -1394,15 +1569,24 @@ impl<'a> FunctionCompiler<'a> {
             && named.stack == 0
             && !saved.is_empty()
             && func.sig.params.iter().all(|p| p.purpose == Purpose::Normal);
+        let register_only_size = size_preset
+            && module.files.is_empty()
+            && plan::register_only_size_frame(func, present, &named, offset);
         let register_only_frame = shape.frame_register.is_none()
             && (register_only_leaf
+                || register_only_size
                 || (goal == crate::CodegenGoal::Speed
                     && pipeline.allocator.name() == "bounded"
                     && module.files.is_empty()
                     && !symbols.has_thread_locals()
                     && plan::register_only_frame(func, &facts, &named, &saved, offset)));
         let frame_size = if register_only_frame {
-            0
+            if register_only_size && !simple_leaf {
+                let pushed = 8 * (1 + saved.len());
+                pushed.next_multiple_of(call_alignment) - pushed
+            } else {
+                0
+            }
         } else {
             plan::frame_size(goal, &shape, simple_leaf, &saved, offset, call_alignment)
                 .map_err(err)?
@@ -1417,22 +1601,50 @@ impl<'a> FunctionCompiler<'a> {
                 &named,
                 &saved,
             );
-        let short_frame = size_optimized
-            && (!features.avx512f || func.attrs.x86_no_sse)
+        let rbp_frame = (!features.avx512f || func.attrs.x86_no_sse)
             && !frameless
-            && shape.frame_register.is_none()
-            && plan::has_fixed_frame(func, present);
-        if size_preset && short_frame && !present.inline_asm && module.files.is_empty() {
+            && shape.frame_register.is_none();
+        let short_frame = size_optimized && rbp_frame && plan::has_fixed_frame(func, present);
+        // Dynamic allocations move RSP, but RBP remains the unwind anchor.
+        // Shared tails keep both registers at their values on the source edge.
+        let late_tail_merge = size_preset
+            && size_optimized
+            && rbp_frame
+            && !present.inline_asm
+            && module.assembly.is_empty()
+            && module.files.is_empty()
+            && func.num_blocks() >= 4
+            && (short_frame
+                || (present.stack_alloc
+                    && !func.attrs.naked
+                    && !func.attrs.interrupt
+                    && !func.attrs.preserve_memory_faults
+                    && !func.sig.returns_twice
+                    && func.personality.is_none()
+                    && !present.landing_pad
+                    && func.num_blocks() >= 64
+                    && func
+                        .blocks()
+                        .filter_map(|block| func.block_insts(block).last())
+                        .any(|&inst| crate::dispatch_tail::is_large_dense_switch(func, inst))));
+        if size_preset
+            && (short_frame || spills_near_rbp && late_tail_merge)
+            && !present.inline_asm
+            && module.files.is_empty()
+        {
             spills.shorten_displacements(
                 func,
                 &mut alloc,
                 &covers.selection,
                 frame_size + 8 * saved.len(),
+                short_frame,
             );
         }
-        let shared_return = plan::shared_return(func, goal, &alloc, &saved, register_only_frame);
+        let shared_return =
+            plan::shared_return(func, goal, &alloc, &saved, register_only_frame, frame_size);
         let plan::Covers {
             selection,
+            compact_flags,
             fused_compares,
             packed_absolute_values,
             packed_positive_values,
@@ -1448,10 +1660,13 @@ impl<'a> FunctionCompiler<'a> {
         );
         let mut compiler = Self {
             dispatch_tails,
+            jump_tables: Vec::new(),
             switch_loops: std::cell::OnceCell::new(),
             fold_frame_address_calls: bounded_speed && !present.inline_asm,
             goal,
             size_preset,
+            compact_flags: compact_flags && !func.attrs.optnone,
+            cast_cfg: std::cell::OnceCell::new(),
             load_base: None,
             scalar_leaf_copy_scratch: compact_leaf.then_some(if add_rdx { S1 } else { S2 }),
             shared_return,
@@ -1472,6 +1687,7 @@ impl<'a> FunctionCompiler<'a> {
             selection,
             stack_slot_offsets,
             outgoing: calls.outgoing,
+            direct_integer_pairs,
             spill_base: spills.spill_base,
             packed_scalar_homes: spills.packed_scalar_homes,
             vector_spills: spills.vector_spills,
@@ -1490,6 +1706,7 @@ impl<'a> FunctionCompiler<'a> {
             string_io_programs: HashMap::default(),
             inline_asm_home,
             has_inline_asm: !inline_asm_plans.is_empty(),
+            late_call_inputs: Vec::new(),
             inline_asm_plans,
             direct_asm_switch: None,
             rflags_home: system.rflags_home,
@@ -1501,8 +1718,13 @@ impl<'a> FunctionCompiler<'a> {
             frame_size,
             frameless,
             short_frame,
+            late_tail_merge,
             size_immediates,
             forwarded_returns: forwarded.into_iter().map(|site| site.ret).collect(),
+            forwarded_branches: forwarded_branches
+                .into_iter()
+                .map(|site| (site.branch, (site.value, site.compare)))
+                .collect(),
             guarded_ctz: if size_preset
                 && !func.attrs.optnone
                 && !features.bmi1
@@ -1551,13 +1773,57 @@ impl<'a> FunctionCompiler<'a> {
     fn compile(
         mut self,
         out: &mut Output,
+        emit_comments: bool,
     ) -> Result<Vec<(String, Option<DebugScope>)>, CodegenError> {
         profiling::scope!("instruction-lowering");
         let func = self.func;
         let name = &func.name;
         let symbol = name.clone();
         function_entry(func, out, self.function_sections, self.goal);
-        self.out.begin_function(out);
+        let merge_tails = self.late_tail_merge && !self.debug;
+        let compact_moves = self.size_preset
+            && !func.attrs.optnone
+            && !self.debug
+            && !self.has_inline_asm
+            && self.symbols.module.assembly.is_empty();
+        let bias_frame = compact_moves
+            && self.frame_size >= 128
+            && !self.frameless
+            && self.frame_register.is_none()
+            && (!self.features.avx512f || func.attrs.x86_no_sse)
+            && !func.attrs.frame_pointer
+            && !func.attrs.naked
+            && !func.attrs.interrupt
+            && !func.attrs.preserve_memory_faults
+            && !func.sig.returns_twice
+            && !func.sig.variadic
+            && func.personality.is_none()
+            && func.layout_insts().all(|(_, i)| {
+                let data = func.inst_data(i);
+                match data {
+                    InstData::Intrinsic { id, .. } => matches!(
+                        id,
+                        Intrinsic::Memcpy
+                            | Intrinsic::Memmove
+                            | Intrinsic::Memset
+                            | Intrinsic::Memcmp
+                            | Intrinsic::LifetimeStart
+                            | Intrinsic::LifetimeEnd
+                            | Intrinsic::StackAlloc
+                    ),
+                    InstData::ReturnCall { .. }
+                    | InstData::ReturnCallIndirect { .. }
+                    | InstData::X86RflagsRegion { .. } => false,
+                    _ => !crate::lowering::returns_twice(func, data),
+                }
+            });
+        let buffer_code = merge_tails || compact_moves;
+        let buffered_text = emit_comments || (buffer_code && matches!(out, Output::Text(..)));
+        if buffer_code {
+            self.out = Output::new(true);
+        } else {
+            self.out.begin_function(out);
+        }
         // The prologue takes the function's location, or else that of its
         // first located instruction, with column 0; the first located
         // instruction after it ends the prologue.
@@ -1617,7 +1883,14 @@ impl<'a> FunctionCompiler<'a> {
                 });
             }
             if self.frame_size > 0 {
-                self.emit(Opcode::Sub, [asm_arg(r64(4)), asm_arg(self.frame_size)]);
+                if self.register_only_frame {
+                    debug_assert_eq!(self.frame_size, 8);
+                    // Account for the return address and callee-saved pushes at calls.
+                    self.emit(Opcode::Push, [asm_arg(r64(RAX))]);
+                    self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset()));
+                } else {
+                    self.emit(Opcode::Sub, [asm_arg(r64(4)), asm_arg(self.frame_size)]);
+                }
             }
             if let Some(r) = self.frame_register {
                 self.emit(
@@ -1645,7 +1918,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 self.out.block_label(&func.name, self.bare_name, block);
                 for &inst in func.block_insts(block) {
-                    self.out.inst_comment(func, inst);
+                    self.out.inst_comment(func, inst, buffered_text);
                     if self.debug {
                         self.set_srcloc(func.inst_loc(inst));
                     }
@@ -1683,6 +1956,88 @@ impl<'a> FunctionCompiler<'a> {
                 func: name.clone(),
                 message,
             });
+        }
+        let spill_frame = (compact_moves
+            && self.alloc.spill_slots != 0
+            && !self.frameless
+            && self.frame_register.is_none()
+            && !func.attrs.naked
+            && !func.attrs.interrupt
+            && !func.attrs.preserve_memory_faults
+            && !func.layout_insts().any(|(_, i)| {
+                matches!(
+                    func.inst_data(i),
+                    InstData::Intrinsic {
+                        id: Intrinsic::FrameAddress | Intrinsic::StackSave,
+                        ..
+                    }
+                )
+            }))
+        .then(|| spill_reuse::Frame {
+            top: (self.frame_size + 8 * self.saved.len()) as i128,
+            start: self.spill_base as i128,
+            end: self.packed_scalar_homes.last().map_or(
+                self.spill_base + 8 * self.alloc.spill_slots as usize,
+                |&(offset, bits)| offset + usize::from(bits / 8),
+            ) as i128,
+            rsp_relative: self.short_frame,
+        });
+        if let Output::Structured(program) = &mut self.out {
+            if compact_moves {
+                let call_inputs = late_moves::call_inputs(program, &self.late_call_inputs);
+                constant_reuse::shorten(program, self.features);
+                spill_reuse::shorten(program, spill_frame, self.features);
+                let forward_copies = !func.attrs.naked
+                    && !func.attrs.interrupt
+                    && !func.attrs.preserve_memory_faults;
+                let across_blocks = forward_copies
+                    && func.personality.is_none()
+                    && !func.sig.returns_twice
+                    && !func
+                        .layout_insts()
+                        .any(|(_, inst)| lowering::returns_twice(func, func.inst_data(inst)));
+                let mut return_gprs = late_moves::C_RETURN_GPRS;
+                if func.sig.cc == CallConv::Fast && func.sig.returns.len() > 2 {
+                    for loc in sysv::multi_result_locs(&func.sig).expect("preflight checked it") {
+                        if let Loc::Reg(register) = loc {
+                            return_gprs |= 1 << register;
+                        }
+                    }
+                }
+                if forward_copies {
+                    late_moves::forward(
+                        program,
+                        self.features,
+                        across_blocks,
+                        return_gprs,
+                        &call_inputs,
+                    );
+                }
+                late_moves::compact(program, across_blocks, return_gprs, &call_inputs);
+                if forward_copies {
+                    late_moves::shorten_zero_extended(program);
+                }
+                if across_blocks {
+                    late_moves::fold_loads(program, self.features, return_gprs, &call_inputs);
+                }
+            }
+            // Finish fixed-frame displacement changes before pricing short jumps.
+            if bias_frame && self.short_frame {
+                biased_frame::shorten(program, self.frame_size + 8 * self.saved.len(), &self.saved);
+            }
+            if merge_tails {
+                let share_calls = !func.attrs.naked
+                    && !func.attrs.interrupt
+                    && !func.attrs.preserve_memory_faults
+                    && !func
+                        .layout_insts()
+                        .any(|(_, inst)| lowering::returns_twice(func, func.inst_data(inst)));
+                late_tails::merge(program, name, self.features, !self.short_frame, share_calls);
+            }
+            if bias_frame && !self.short_frame {
+                biased_frame::shorten(program, self.frame_size + 8 * self.saved.len(), &self.saved);
+            }
+            jump_tables::shorten(program, &self.jump_tables);
         }
         self.out.end_function(out);
         Ok(self.scope_marks)
@@ -2716,6 +3071,15 @@ impl<'a> FunctionCompiler<'a> {
         self.out.branch_to_function(opcode, name, plt);
     }
 
+    fn record_call_inputs(&mut self, inputs: Option<u64>) {
+        if let Some(inputs) = inputs
+            && let Output::Structured(program) = &self.out
+            && let Some(index) = program.items.len().checked_sub(1)
+        {
+            self.late_call_inputs.push((index, inputs));
+        }
+    }
+
     /// Moves call arguments into their registers and the stack, for
     /// signature `sig`; any arguments past its parameters are variadic.
     /// `callee`, for an indirect call, moves into r10 in the same parallel
@@ -2734,15 +3098,15 @@ impl<'a> FunctionCompiler<'a> {
     /// Narrow arguments marked `sext`/`uext` are extended to 32 bits in
     /// their register, which clang relies on.
     ///
-    /// Returns the registers and layout of an `sret` result that comes back
-    /// in registers, for [`Self::call_result`] to store.
+    /// Returns the register result layout for `sret` and, in Size mode,
+    /// the physical register inputs of an emitted ordinary call.
     fn move_args<'s>(
         &mut self,
         args: &'s keel_ir::CallArgs,
         sig: &'s keel_ir::Signature,
         callee: Option<Value>,
         tail: bool,
-    ) -> Option<AggregateResult<'s>> {
+    ) -> (Option<AggregateResult<'s>>, Option<u64>) {
         let func = self.func;
         // Live wide values crossing a call have spill homes. Keep upper halves
         // intact whenever an argument still needs its YMM source.
@@ -2756,8 +3120,14 @@ impl<'a> FunctionCompiler<'a> {
         let kind = |i: usize, arg: Value| arg_kind(func, sig, args, i, arg);
         let mut placement = std::mem::take(&mut self.arg_places);
         placement.fill_signature(sig, args.iter().enumerate().map(|(i, &arg)| kind(i, arg)));
+        let compact = self.size_preset && !self.func.attrs.optnone;
+        let inputs = (compact && !tail && matches!(self.out, Output::Structured(_)))
+            .then(|| self.call_argument_reads(sig, args, &placement.locs));
         let mut moves = std::mem::take(&mut self.copies);
         let mut extend = Vec::new();
+        let mut narrow = 0u32;
+        let mut pair_loads = [None; 16];
+        let mut last_pair_loads = Vec::new();
         self.vector_spills
             .retain(|&slot, _| slot < self.alloc.spill_slots || Some(slot) == self.copy_temp);
         let mut staged = self.alloc.spill_slots;
@@ -2778,6 +3148,12 @@ impl<'a> FunctionCompiler<'a> {
             };
             match loc {
                 ArgLoc::Value(Slot::Regs(lo, high)) => {
+                    if compact
+                        && narrow_abi_int(self.ty(arg))
+                        && let Loc::Reg(r) = lo
+                    {
+                        narrow |= 1 << r;
+                    }
                     moves.push((lo, self.loc(arg)));
                     if self.ty(arg) == Type::I128 {
                         moves.push((high.expect("an i128 in two registers"), self.hi(arg)));
@@ -2838,6 +3214,28 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 ArgLoc::InRegs(regs) => {
                     let layout = layout.expect("a struct");
+                    if self.direct_integer_pairs
+                        && let Some(registers) = integer_pair_registers(&regs, layout)
+                    {
+                        if let Some(frame) = self.fixed_pair_offset(arg) {
+                            for (i, dst) in registers.into_iter().enumerate() {
+                                last_pair_loads.push((dst, self.frame(frame + 8 * i)));
+                            }
+                        } else {
+                            let base = self.loc(arg);
+                            for (i, dst) in registers.into_iter().enumerate() {
+                                if base == Loc::Reg(dst) {
+                                    // The solver ignores self copies. Read the
+                                    // unchanged base after its other consumers.
+                                    last_pair_loads.push((dst, memory(r64(dst), (8 * i) as i128)));
+                                } else {
+                                    pair_loads[dst as usize] = Some((8 * i) as i128);
+                                    moves.push((Loc::Reg(dst), base));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(registers) = integer_pair_registers(&regs, layout)
                         && let Some(slot) = self.fixed_pair_source(arg)
                     {
@@ -2887,7 +3285,41 @@ impl<'a> FunctionCompiler<'a> {
         if let Some(callee) = callee {
             moves.push((Loc::Reg(R10), self.loc(callee)));
         }
-        self.parallel_copy(&moves);
+        if pair_loads.iter().any(Option::is_some) {
+            // Model an indirect load as a register copy from its address.
+            // The solver preserves that address for both loads, including
+            // when another argument overwrites it or a copy cycle moves it.
+            self.parallel_copy_with(&moves, |this, dst, src| {
+                if let Loc::Reg(dst) = dst
+                    && let Some(offset) = pair_loads[dst as usize]
+                {
+                    let base = if let Loc::Reg(base) = src {
+                        base
+                    } else {
+                        this.emit_move(Loc::Reg(S0), src);
+                        S0
+                    };
+                    this.emit(
+                        Opcode::Mov,
+                        [
+                            asm_arg(r64(dst)),
+                            asm_arg(sized(memory(r64(base), offset), 64)),
+                        ],
+                    );
+                } else {
+                    this.emit_abi_arg_move(dst, src, narrow);
+                }
+            });
+        } else if narrow != 0 {
+            self.parallel_copy_with(&moves, |this, dst, src| {
+                this.emit_abi_arg_move(dst, src, narrow);
+            });
+        } else {
+            self.parallel_copy(&moves);
+        }
+        for (dst, at) in last_pair_loads {
+            self.emit(Opcode::Mov, [asm_arg(r64(dst)), asm_arg(sized(at, 64))]);
+        }
         moves.clear();
         self.copies = moves;
         if tail {
@@ -2931,10 +3363,72 @@ impl<'a> FunctionCompiler<'a> {
         }
         // A variadic callee saves this many vector registers.
         if sig.variadic && (!self.func.attrs.x86_skip_rax_setup || placement.floats != 0) {
-            self.emit(Opcode::Mov, [asm_arg(r32(0)), asm_arg(placement.floats)]);
+            if compact && !self.has_inline_asm {
+                if placement.floats == 0 && self.compact_flags {
+                    self.emit(Opcode::Xor, [asm_arg(r32(RAX)), asm_arg(r32(RAX))]);
+                } else {
+                    self.emit(
+                        Opcode::Mov,
+                        [asm_arg(gpr(RAX, 8)), asm_arg(placement.floats)],
+                    );
+                }
+            } else {
+                self.emit(Opcode::Mov, [asm_arg(r32(RAX)), asm_arg(placement.floats)]);
+            }
         }
         self.arg_places = placement;
-        sret
+        (sret, inputs)
+    }
+
+    fn call_argument_reads(
+        &self,
+        sig: &keel_ir::Signature,
+        args: &keel_ir::CallArgs,
+        locs: &[ArgLoc],
+    ) -> u64 {
+        let full = |r| late_moves::gpr_read(r, true);
+        let mut inputs = if sig.variadic {
+            late_moves::gpr_read(RAX, false)
+        } else {
+            0
+        };
+        if sysv::scalar_memory_result(sig) {
+            inputs |= full(RDI);
+        }
+        for (&arg, loc) in args.iter().zip(locs) {
+            match loc {
+                ArgLoc::Value(Slot::Regs(Loc::Reg(lo), high)) => {
+                    inputs |= late_moves::gpr_read(*lo, !narrow_abi_int(self.ty(arg)));
+                    if let Some(Loc::Reg(hi)) = high {
+                        inputs |= full(*hi);
+                    }
+                }
+                ArgLoc::InRegs(pieces) => {
+                    for piece in pieces {
+                        if let Loc::Reg(reg) = piece.loc {
+                            inputs |= full(reg);
+                        }
+                    }
+                }
+                ArgLoc::SretMemory => inputs |= full(RDI),
+                _ => {}
+            }
+        }
+        inputs
+    }
+
+    fn emit_abi_arg_move(&mut self, dst: Loc, src: Loc, narrow: u32) {
+        let use_word = matches!(dst, Loc::Reg(reg) if narrow & (1 << reg) != 0);
+        self.emit_abi_move(dst, src, use_word);
+    }
+
+    fn emit_abi_move(&mut self, dst: Loc, src: Loc, narrow: bool) {
+        match (dst, src) {
+            (Loc::Reg(d), Loc::Reg(s)) if d != s && narrow => {
+                self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(s))]);
+            }
+            _ => self.emit_move(dst, src),
+        }
     }
 
     /// The frame offset of the stack slot that `sret` addresses. Inline
@@ -2946,12 +3440,16 @@ impl<'a> FunctionCompiler<'a> {
         stack_slot(self.func, sret).map(|slot| self.stack_slot_offsets[slot])
     }
 
-    fn fixed_pair_source(&self, addr: Value) -> Option<u32> {
+    fn fixed_pair_offset(&self, addr: Value) -> Option<usize> {
         let slot = stack_slot(self.func, addr)?;
         if self.func.stack_slot(keel_ir::StackSlot::new(slot)).size < 16 {
             return None;
         }
-        let offset = self.stack_slot_offsets[slot].checked_sub(self.spill_base)?;
+        Some(self.stack_slot_offsets[slot])
+    }
+
+    fn fixed_pair_source(&self, addr: Value) -> Option<u32> {
+        let offset = self.fixed_pair_offset(addr)?.checked_sub(self.spill_base)?;
         (offset.is_multiple_of(8))
             .then(|| u32::try_from(offset / 8).ok())
             .flatten()
@@ -2998,7 +3496,9 @@ impl<'a> FunctionCompiler<'a> {
         } else if let Some(value) = result
             && let Some(loc) = self.defined(value)
         {
-            self.emit_move(loc, sysv::return_loc(self.func.value_type(value)));
+            let ty = self.func.value_type(value);
+            let narrow = self.size_preset && !self.func.attrs.optnone && narrow_abi_int(ty);
+            self.emit_abi_move(loc, sysv::return_loc(ty), narrow);
             if let Some(hi) = self.defined_hi(value) {
                 self.emit_move(hi, Loc::Reg(RDX));
             }
@@ -3230,6 +3730,11 @@ impl<'a> FunctionCompiler<'a> {
     /// Restores the callee-saved registers, rsp and rbp.
     fn epilogue(&mut self) {
         if self.register_only_frame {
+            if self.frame_size != 0 {
+                // R10 is outside the C and Fast result register banks.
+                self.emit(Opcode::Pop, [asm_arg(r64(R10))]);
+                self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset() - 8));
+            }
             for (k, r) in self.saved.clone().into_iter().enumerate().rev() {
                 self.emit(Opcode::Pop, [asm_arg(r64(r))]);
                 self.cfi(Cfi::DefCfaOffset(8 + 8 * k as u64));
@@ -3268,6 +3773,10 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         self.emit(Opcode::Pop, [asm_arg(r64(5))]);
+    }
+
+    fn rsp_cfa_offset(&self) -> u64 {
+        (8 + self.frame_size + 8 * self.saved.len()) as u64
     }
 
     /// Computes `args[0] op args[1]` into `d`.
@@ -3322,6 +3831,19 @@ impl<'a> FunctionCompiler<'a> {
             return;
         }
         let imm = folded_imm(self.func, self.func.inst_data(inst)).map(|(_, k)| k);
+        if op == BinaryOp::And
+            && self.compact_flags
+            && matches!(ty, Type::I32 | Type::I64)
+            && let Some(mask @ (255 | 65535)) = imm
+        {
+            let from = if mask == 255 { Type::I8 } else { Type::I16 };
+            let source = self.use_reg(args[0], d);
+            // MOVZX is shorter than AND with an immediate that cannot use
+            // the sign-extended imm8 encoding. The 32-bit write also
+            // clears the high half of a 64-bit result.
+            self.emit(Opcode::Movzx, [asm_arg(r32(d)), asm_arg(reg(source, from))]);
+            return;
+        }
         let simple = match op {
             BinaryOp::Iadd | BinaryOp::Ptradd => Some(Opcode::Add),
             BinaryOp::Isub => Some(Opcode::Sub),
@@ -3346,7 +3868,17 @@ impl<'a> FunctionCompiler<'a> {
             } else {
                 args
             };
-            let a = self.use_reg(lhs, S0);
+            // A spilled lhs can reload straight into the accumulator unless
+            // that would overwrite the register holding the rhs.
+            let scratch = if self.size_preset
+                && !self.func.attrs.optnone
+                && (imm.is_some() || !matches!(self.loc(rhs), Loc::Reg(r) if r == d))
+            {
+                d
+            } else {
+                S0
+            };
+            let a = self.use_reg(lhs, scratch);
             let b = match imm {
                 Some(k) => Operand::Imm(k),
                 None => match self.loc(rhs) {
@@ -3512,16 +4044,26 @@ impl<'a> FunctionCompiler<'a> {
             );
         }
         let rb = reg(b, width);
-        let trap = self.trap_label();
+        let (nonzero, not_minus_one) = if self.compact_flags {
+            plan::divisor_facts(self.func, args[1])
+        } else {
+            (false, false)
+        };
+        let check_minus_one = signed && !not_minus_one;
+        let trap =
+            (!nonzero || (check_minus_one && op == BinaryOp::Sdiv)).then(|| self.trap_label());
         // Hardware division faults on a zero divisor; the IR traps.
-        self.emit(Opcode::Test, [asm_arg(rb), asm_arg(rb)]);
-        self.emit(Opcode::Jcc(4), [asm_arg(&trap)]);
+        if !nonzero {
+            let trap = trap.as_ref().expect("zero divisors need a trap");
+            self.emit(Opcode::Test, [asm_arg(rb), asm_arg(rb)]);
+            self.emit(Opcode::Jcc(4), [asm_arg(trap)]);
+        }
         let name = &self.func.name;
         let done = format!(
             ".L{name}_{inst_name}_div",
             inst_name = self.func.inst_name(inst)
         );
-        if signed {
+        if check_minus_one {
             // MIN / -1 overflows, which faults too. The IR traps on the
             // quotient and gives 0 for the remainder.
             self.emit(Opcode::Cmp, [asm_arg(rb), asm_arg(-1i128)]);
@@ -3538,12 +4080,20 @@ impl<'a> FunctionCompiler<'a> {
                 } else {
                     self.emit(Opcode::Cmp, [asm_arg(r32(0)), asm_arg(min as u32 as i32)]);
                 }
-                self.emit(Opcode::Jcc(4), [asm_arg(trap)]);
+                self.emit(
+                    Opcode::Jcc(4),
+                    [asm_arg(
+                        trap.as_ref()
+                            .expect("signed division overflow needs a trap"),
+                    )],
+                );
             } else {
                 self.emit(Opcode::Xor, [asm_arg(r32(2)), asm_arg(r32(2))]);
                 self.emit(Opcode::Jmp, [asm_arg(&done)]);
             }
             self.out.label(go);
+        }
+        if signed {
             self.emit(
                 if width == Type::I64 {
                     Opcode::Cqo
@@ -4222,8 +4772,27 @@ impl<'a> FunctionCompiler<'a> {
             ConvertOp::Fptosi | ConvertOp::Fptoui => {
                 let d = self.def_reg(result);
                 let a = self.use_freg(arg, FS0);
-                self.float_to_int(op == ConvertOp::Fptosi, from, to, a, &label);
-                self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(0))]);
+                if op == ConvertOp::Fptosi
+                    && self.compact_flags
+                    && self.mxcsr_access.is_none()
+                    && plan::guarded_signed_cast(
+                        self.func,
+                        self.cast_cfg.get_or_init(|| {
+                            keel_ir::dominators::ControlFlowGraph::compute(self.func)
+                        }),
+                        inst,
+                        arg,
+                        to,
+                    )
+                {
+                    self.emit(
+                        scalar(Opcode::Cvttsd2si, from),
+                        [asm_arg(reg(d, to)), asm_arg(xmm(a))],
+                    );
+                } else {
+                    self.float_to_int(op == ConvertOp::Fptosi, from, to, a, &label);
+                    self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(0))]);
+                }
                 self.def_done(result, d);
             }
             // The same bits in the other register class.
@@ -4550,15 +5119,20 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             None
         };
+        let local_tables = size && self.dispatch_tails.is_empty() && !self.debug;
         let compact_table = (self.goal == crate::CodegenGoal::Size
             && !self.func.attrs.optnone
-            && self.func.attrs.cold
+            && (self.func.attrs.cold || local_tables)
             && !replica
             && plan.jump_table()
             && short.is_none()
             && span >= 31)
-            .then(|| plan::compact_switch_table(plan.table().map(|i| targets[i].clone())))
-            .flatten();
+            .then(|| lowering::index_switch_targets(plan.table().map(|i| targets[i].as_str())))
+            .flatten()
+            .filter(|(targets, indices)| {
+                (self.func.attrs.cold && targets.len() * 4 + 8 < indices.len() * 3)
+                    || (local_tables && targets.len() * 2 + 8 < indices.len())
+            });
         let table = if plan.jump_table() && short.is_none() {
             // idx = x - min, unsigned; anything above the span is default.
             // A 32-bit index is zero-extended by writing it.
@@ -4613,6 +5187,9 @@ impl<'a> FunctionCompiler<'a> {
             None
         };
         if let Some(table) = table {
+            if local_tables && matches!(self.out, Output::Structured(_)) {
+                self.jump_tables.push(table.clone());
+            }
             self.out.align(2);
             self.out.label(table.clone());
             if let Some((unique, indices)) = compact_table {
@@ -4720,9 +5297,7 @@ impl<'a> FunctionCompiler<'a> {
         }
         match *self.func.inst_data(inst) {
             InstData::Icmp { cond, args } => {
-                if let Some(&(addr, ty, imm)) = self.selection.compare_memory_immediate.get(&inst) {
-                    let at = self.mem(addr, S0, ty);
-                    self.emit(Opcode::Cmp, [asm_arg(&at), asm_arg(imm)]);
+                if self.emit_memory_compare_immediate(inst) {
                     return cond_code(cond);
                 }
                 let ty = self.ty(args[0]);
@@ -4769,6 +5344,11 @@ impl<'a> FunctionCompiler<'a> {
                 if let Some(&addr) = self.selection.compare_memory.get(&inst) {
                     let at = self.mem(addr, S1, ty);
                     self.emit(Opcode::Cmp, [asm_arg(reg(a, ty)), asm_arg(&at)]);
+                    return cond_code(cond);
+                }
+                if imm == Some(0) && self.compact_flags {
+                    // The flags used by integer conditions match CMP reg, 0.
+                    self.emit(Opcode::Test, [asm_arg(reg(a, ty)), asm_arg(reg(a, ty))]);
                     return cond_code(cond);
                 }
                 let b = match imm {
@@ -4821,6 +5401,15 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Sets flags so that `ne` means `value` is non-zero, at its width; an
     /// `i128` is non-zero if either half is.
+    fn emit_memory_compare_immediate(&mut self, inst: Inst) -> bool {
+        let Some(&(addr, ty, imm)) = self.selection.compare_memory_immediate.get(&inst) else {
+            return false;
+        };
+        let at = self.mem(addr, S0, ty);
+        self.emit(Opcode::Cmp, [asm_arg(&at), asm_arg(imm)]);
+        true
+    }
+
     fn test_value(&mut self, value: Value) {
         let ty = self.ty(value);
         if ty == Type::I128 {
@@ -4840,6 +5429,14 @@ impl<'a> FunctionCompiler<'a> {
     /// emit_move uses only rax and xmm15/ymm15/zmm15 for memory transfers, so it
     /// cannot clobber either cycle temporary while draining a chain.
     fn parallel_copy(&mut self, moves: &[(Loc, Loc)]) {
+        self.parallel_copy_with(moves, Self::emit_move);
+    }
+
+    fn parallel_copy_with(
+        &mut self,
+        moves: &[(Loc, Loc)],
+        mut emit: impl FnMut(&mut Self, Loc, Loc),
+    ) {
         let simd = moves.iter().any(|&(dst, src)| {
             [dst, src].iter().any(|loc| match loc {
                 Loc::FReg(_) => true,
@@ -4861,7 +5458,7 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             Loc::Reg(S3)
         };
-        for_each_move(moves, temp, |dst, src| self.emit_move(dst, src));
+        for_each_move(moves, temp, |dst, src| emit(self, dst, src));
     }
 
     /// Copy between allocated locations. Scalar slots carry 64 bits; vector
@@ -5118,8 +5715,8 @@ impl<'a> FunctionCompiler<'a> {
     /// slot itself if `addr` is one's address, else the address in a
     /// register.
     fn mem(&mut self, addr: Value, scratch: u8, ty: Type) -> Memory {
-        if let Some(slot) = stack_slot(self.func, addr) {
-            return sized(self.frame(self.stack_slot_offsets[slot]), ptr(ty));
+        if let Some(offset) = self.frame_offset_of_address(addr) {
+            return sized(self.frame(offset), ptr(ty));
         }
         if let Some(&address) = self
             .selection
@@ -5144,6 +5741,18 @@ impl<'a> FunctionCompiler<'a> {
             return sized(memory(r64(base), i128::from(offset)), ptr(ty));
         }
         sized(memory(r64(self.use_reg(addr, scratch)), 0), ptr(ty))
+    }
+
+    fn frame_offset_of_address(&self, addr: Value) -> Option<usize> {
+        if let Some(slot) = stack_slot(self.func, addr) {
+            return Some(self.stack_slot_offsets[slot]);
+        }
+        if self.size_preset && !self.func.attrs.optnone {
+            let &(base, offset) = self.selection.addresses.get(&self.func.resolve(addr))?;
+            let (slot, offset) = fixed_stack_offset(self.func, base, offset)?;
+            return Some(self.stack_slot_offsets[slot] + offset);
+        }
+        None
     }
 
     /// The register holding operand `value`: its own, or `scratch` after
@@ -5328,9 +5937,35 @@ impl<'a> FunctionCompiler<'a> {
     fn emit_instruction<const N: usize>(
         &mut self,
         opcode: Opcode,
-        operands: [AsmOperand; N],
+        mut operands: [AsmOperand; N],
         lock: bool,
     ) {
+        // A sign-extended byte spells the same 32-bit operand as these
+        // unsigned literals. Keep the IR's numeric form until emission.
+        if self.size_preset
+            && !self.func.attrs.optnone
+            && matches!(
+                opcode,
+                Opcode::Add
+                    | Opcode::Sub
+                    | Opcode::Adc
+                    | Opcode::Sbb
+                    | Opcode::And
+                    | Opcode::Or
+                    | Opcode::Xor
+                    | Opcode::Cmp
+                    | Opcode::Imul
+            )
+            && let [dst, .., AsmOperand::Immediate(imm)] = &mut operands[..]
+            && (matches!(dst, AsmOperand::Register(r) if r.class == RegisterClass::Gpr && r.width == 32)
+                || matches!(dst, AsmOperand::Memory(m) if m.width == 32))
+            && imm.modifier == Modifier::None
+            && imm.expression.add.is_none()
+            && imm.expression.subtract.is_none()
+            && (0xffff_ff80..=0xffff_ffff).contains(&imm.expression.constant)
+        {
+            imm.expression.constant = i128::from(imm.expression.constant as i32);
+        }
         // Keep the legality guard in release builds and on the text path too.
         // AVX forms can require AVX2 depending on the borrowed operands.
         if self.feature_error.is_none() {
@@ -5368,6 +6003,10 @@ enum Operand {
 }
 
 /// The convention's view of a function's own parameters.
+fn narrow_abi_int(ty: Type) -> bool {
+    matches!(ty, Type::I8 | Type::I16 | Type::I32)
+}
+
 fn param_kinds(sig: &keel_ir::Signature) -> Vec<ArgKind<'_>> {
     sig.params
         .iter()
@@ -5783,7 +6422,9 @@ mod feature_guard_tests {
                 // Start the function with an empty output as compile requires;
                 // the diagnostic recorded by the emission guard must survive.
                 compiler.out = Output::new(structured);
-                let error = compiler.compile(&mut Output::new(structured)).unwrap_err();
+                let error = compiler
+                    .compile(&mut Output::new(structured), false)
+                    .unwrap_err();
                 assert_eq!(error.func, "f");
                 assert!(error.message.contains(missing), "{error:?}");
             }

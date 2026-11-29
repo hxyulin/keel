@@ -2,6 +2,34 @@
 use crate::{CodegenError, Target, aarch64, x86_64};
 use keel_ir::Module;
 
+/// Modules small enough to compare call setup across functions before emission.
+/// Opaque assembly can introduce symbols and change section or unwind state.
+pub(crate) fn can_outline_calls(module: &Module, options: EmissionOptions) -> bool {
+    const MAX_BUFFERED_IR: usize = 500_000;
+
+    if options.goal != CodegenGoal::Size
+        || options.backend_mode != BackendMode::Standard
+        || options.unwind_tables != UnwindTables::All
+        || options.function_sections
+        || !module.files.is_empty()
+        || !module.assembly.is_empty()
+    {
+        return false;
+    }
+    let mut calls = 0;
+    let instructions = module
+        .functions
+        .iter()
+        .flat_map(|f| f.layout_insts().map(|(_, inst)| f.inst_data(inst)));
+    for (seen, inst) in instructions.enumerate() {
+        if seen == MAX_BUFFERED_IR || matches!(inst, keel_ir::InstData::InlineAsm { .. }) {
+            return false;
+        }
+        calls += usize::from(matches!(inst, keel_ir::InstData::Call { .. }));
+    }
+    calls >= 2
+}
+
 /// Whether ordinary functions receive compiler-generated call-frame information.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]

@@ -17,22 +17,34 @@ const BLOCK_LIMIT: usize = 256;
 const INST_LIMIT: usize = 8192;
 
 pub fn run(f: &mut Function) -> bool {
-    let changed = promote_private(f, false, false);
+    let changed = promote_private(f, false, false, None);
     crate::stack_cache::promote(f) || changed
 }
 
 /// Prune dead incoming values before admitting larger release functions.
 pub fn run_large(f: &mut Function) -> bool {
-    let changed = promote_private(f, true, false);
+    let changed = promote_private(f, true, false, None);
+    crate::stack_cache::promote(f) || changed
+}
+
+pub(crate) fn run_aarch64_size(f: &mut Function) -> bool {
+    // A fixed stack home can be smaller than keeping a value live through
+    // many calls, where promotion can add spills or callee-save traffic.
+    let changed = promote_private(f, true, false, Some(4));
     crate::stack_cache::promote(f) || changed
 }
 
 pub(crate) fn run_with_empty_barriers(f: &mut Function) -> bool {
-    let changed = promote_private(f, true, true);
+    let changed = promote_private(f, true, true, None);
     crate::stack_cache::promote(f) || changed
 }
 
-fn promote_private(f: &mut Function, large: bool, allow_empty_barriers: bool) -> bool {
+fn promote_private(
+    f: &mut Function,
+    large: bool,
+    allow_empty_barriers: bool,
+    call_crossing_limit: Option<usize>,
+) -> bool {
     if f.stack_slots().next().is_none() {
         return false;
     }
@@ -207,9 +219,23 @@ fn promote_private(f: &mut Function, large: bool, allow_empty_barriers: bool) ->
         // and overlapping fields. Traffic ties retain instruction order.
         eligible.truncate(32);
     }
+    let call_blocks = call_crossing_limit.map(|limit| {
+        let blocks: Vec<_> = blocks
+            .iter()
+            .filter_map(|&block| {
+                let count = f
+                    .block_insts(block)
+                    .iter()
+                    .filter(|&&inst| f.inst_data(inst).call_args().is_some())
+                    .count();
+                (count != 0).then_some((block, count))
+            })
+            .collect();
+        (limit, blocks)
+    });
     let mut changed = false;
     let mut retained_initializers = FxHashSet::default();
-    for field in eligible {
+    'field: for field in eligible {
         let covers = |i: &_| {
             let &(s, o, t) = accesses.get(i)?;
             (field.2.is_int()
@@ -305,6 +331,34 @@ fn promote_private(f: &mut Function, large: bool, allow_empty_barriers: bool) ->
                         live[pred.index()] = true;
                         work.push(pred);
                     }
+                }
+            }
+        }
+        if let Some((limit, call_blocks)) = &call_blocks {
+            let mut crossings = 0;
+            for &(block, count) in call_blocks {
+                let mut alive = cfg.succs(block).iter().any(|succ| live[succ.index()]);
+                let accesses = &relevant_insts[block.index()];
+                if accesses.is_empty() {
+                    crossings += if alive { count } else { 0 };
+                } else {
+                    let mut accesses = accesses.iter().rev().peekable();
+                    for &inst in f.block_insts(block).iter().rev() {
+                        if accesses.peek() == Some(&&inst) {
+                            accesses.next();
+                            match f.inst_data(inst) {
+                                InstData::Load { .. } => alive = true,
+                                InstData::Store { .. } => alive = false,
+                                _ if start(inst) => alive = false,
+                                _ => {}
+                            }
+                        } else if alive && f.inst_data(inst).call_args().is_some() {
+                            crossings += 1;
+                        }
+                    }
+                }
+                if crossings > *limit {
+                    continue 'field;
                 }
             }
         }

@@ -1,4 +1,4 @@
-//! Share large decoder tails and cold paths before mandatory inlining.
+//! Share large bodies, decoder tails and cold paths before mandatory inlining.
 mod cold;
 
 use super::eligibility::{FrameSemantics, eligibility_reason_with_frames};
@@ -12,6 +12,8 @@ use keel_ir::{
 
 const MIN_COPIES: usize = 4;
 const MIN_REGION: usize = 512;
+const MIN_SHARED_BODY: usize = 240;
+const MAX_SHARED_BODY: usize = 768;
 const MAX_GUARD: usize = 32;
 const MAX_BLOCKS: usize = 1024;
 const MAX_PARAMS: usize = 12;
@@ -19,6 +21,7 @@ const MAX_PARAMS: usize = 12;
 enum Plan {
     Guarded(Block, FxHashSet<Block>),
     Cold(cold::Region),
+    Body,
 }
 
 struct StandaloneSites {
@@ -62,8 +65,10 @@ pub(super) fn run(
                 && eligible(f)
         })
         .filter_map(|(index, f)| {
-            let plan = if f.layout_insts().take(MIN_REGION).count() == MIN_REGION {
-                if counts[f.name.as_str()] < MIN_COPIES {
+            let count = counts[f.name.as_str()];
+            let size = f.layout_insts().take(MAX_SHARED_BODY + 1).count();
+            let region = if size >= MIN_REGION {
+                if count < MIN_COPIES {
                     return None;
                 }
                 guarded_tail(f)
@@ -84,7 +89,13 @@ pub(super) fn run(
                 cold::wide_encoding_path(f, &functions).map(Plan::Cold)
             } else {
                 None
-            }?;
+            };
+            // Keep an existing partial outline when it can leave the
+            // validation or dispatch in the mandatory wrapper.
+            let plan = region.or_else(|| {
+                (count >= MIN_COPIES && (MIN_SHARED_BODY..=MAX_SHARED_BODY).contains(&size))
+                    .then_some(Plan::Body)
+            })?;
             if !movable(f, &functions) {
                 return None;
             }
@@ -92,7 +103,9 @@ pub(super) fn run(
             if module.has_symbol(&name) || names.contains(name.as_str()) {
                 return None;
             }
-            let standalone = standalone_sites(module, sites, &names, f);
+            let standalone = (!matches!(plan, Plan::Body))
+                .then(|| standalone_sites(module, sites, &names, f))
+                .flatten();
             Some((index, plan, name, standalone))
         })
         .collect();
@@ -133,6 +146,7 @@ pub(super) fn run(
         let helper = match plan {
             Plan::Guarded(entry, region) => outline(f, entry, &region, name),
             Plan::Cold(region) => region.outline(f, name),
+            Plan::Body => share_body(f, name),
         };
         module.functions.push(helper);
     }
@@ -195,7 +209,7 @@ fn standalone_sites(
     // and constant initializers stay out of the shared helper's signature.
     crate::simplify_cfg::run(&mut wrapper);
     crate::gvn::run(&mut wrapper);
-    crate::LOAD_REUSE.run(&mut wrapper, &crate::VectorTarget::X86Sse2.into());
+    crate::LOAD_REUSE.run(&mut wrapper, &crate::OptimizationContext::default());
     crate::gcm::run_size(&mut wrapper);
     crate::dce::run(&mut wrapper);
     let region = cold::large_standalone_suffix(&wrapper)?;
@@ -413,6 +427,37 @@ fn mark_helper(helper: &mut Function) {
     helper.attrs.alwaysinline = false;
     helper.attrs.inlinehint = false;
     helper.attrs.noinline = true;
+}
+
+/// Retain the original entry for address-taken functions and give mandatory
+/// sites a wrapper that inlines to the call of a private, shared body.
+fn share_body(f: &mut Function, name: String) -> Function {
+    let mut wrapper = Function::new(&f.name, f.sig.clone());
+    wrapper.attrs = f.attrs.clone();
+    wrapper.restrict_params.clone_from(&f.restrict_params);
+    wrapper.local = f.local;
+    wrapper.hidden = f.hidden;
+    let mut helper = std::mem::replace(f, wrapper);
+    helper.name = name;
+    mark_helper(&mut helper);
+
+    let entry = f.create_block();
+    let mut args = Vec::with_capacity(f.sig.params.len());
+    for parameter in &helper.sig.params {
+        args.push(f.append_block_param(entry, parameter.ty));
+    }
+    let callee = f.import_function(&helper.name, helper.sig.clone());
+    f.set_callee_attrs(callee, helper.attrs.clone());
+    let call = f.append_inst(
+        entry,
+        InstData::Call {
+            func: callee,
+            args: args.into(),
+        },
+    );
+    let args = f.inst_results(call).to_vec();
+    f.append_inst(entry, InstData::Return { args });
+    helper
 }
 
 fn outline(

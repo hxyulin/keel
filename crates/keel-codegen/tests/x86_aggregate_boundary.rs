@@ -5,7 +5,7 @@ mod x86_sret_address;
 
 use keel_codegen::{
     CodegenPipeline, SelectionTier,
-    regalloc::{AllocationTier, Pools},
+    regalloc::{AllocationTier, CallSiteAllocator, Pools},
 };
 const SOURCE: &str = include_str!("fixtures/aggregate-call-wrapper.keel");
 const BYVAL_INPUTS: &str = r#"
@@ -79,6 +79,20 @@ block1:
  return v11
 }
 "#;
+const INDIRECT_PAIRS: &str = r#"
+decl @take_second(i64, ptr byval [2 x i64]) -> i64 cc(c)
+decl @take_first(ptr byval [2 x i64]) -> i64 cc(c)
+func @outgoing_pair_cycle(ptr, i64) -> i64 cc(c) {
+block0(v0: ptr, v1: i64):
+ v2 = call @take_second(v1, v0)
+ return v2
+}
+func @outgoing_pair_self(ptr) -> i64 cc(c) {
+block0(v0: ptr):
+ v1 = call @take_first(v0)
+ return v1
+}
+"#;
 const EMPTY: Pools = Pools {
     caller_saved: &[],
     callee_saved: &[],
@@ -118,7 +132,7 @@ block0(v0: i128):
             " call @replace_outgoing(v4, v9)\n v11 = call",
         );
     let module = keel_ir::parse(&format!(
-        "{SOURCE}{modified}{alias}{shifts}{BYVAL_INPUTS}{OUTGOING_PAIRS}func @outgoing_escapes({escaped}"
+        "{SOURCE}{modified}{alias}{shifts}{BYVAL_INPUTS}{OUTGOING_PAIRS}func @outgoing_escapes({escaped}{INDIRECT_PAIRS}"
     ))
     .unwrap();
     keel_ir::verify_module(&module).unwrap();
@@ -152,6 +166,43 @@ block0(v0: i128):
             }
         }
     }
+    let mut options = keel_codegen::EmissionOptions::default();
+    options.goal = keel_codegen::CodegenGoal::Size;
+    let allocator = CallSiteAllocator {
+        base: AllocationTier::Compact,
+    };
+    for pools in [&keel_codegen::x86_64::REGISTERS, &EMPTY] {
+        let request = keel_codegen::Request::new(
+            keel_codegen::Target::X86_64LinuxGnu,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &allocator,
+            },
+        )
+        .pools(pools)
+        .emission(options);
+        let text = request.text(&module).unwrap();
+        let (_, escaped) = text.split_once("\n\"outgoing_escapes\":").unwrap();
+        let (escaped, _) = escaped.split_once(".Loutgoing_escapes_end:").unwrap();
+        // Keep the observable home, then read its modified bytes at the call.
+        assert_eq!(escaped.matches("stack_addr").count(), 1, "{escaped}");
+        if std::ptr::eq(pools, &keel_codegen::x86_64::REGISTERS) {
+            let cycle = text
+                .split_once("\"outgoing_pair_cycle\":")
+                .unwrap()
+                .1
+                .split_once(".Loutgoing_pair_cycle_end:")
+                .unwrap()
+                .0;
+            assert!(cycle.contains("qword ptr [r11]"), "{cycle}");
+            assert!(!cycle.contains("qword ptr [rbp"), "{cycle}");
+        }
+        let program = request.program(&module).unwrap();
+        let bytes = keel_asm::x86::assemble_program_object(&program).unwrap();
+        assert_eq!(bytes, keel_asm::x86::assemble_object(&text).unwrap());
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        execute(&bytes);
+    }
 }
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn execute(bytes: &[u8]) {
@@ -173,6 +224,9 @@ typedef unsigned __int128 U;
 extern U shl64(U), ushr64(U);
 extern __int128 sshr64(__int128);
 extern uint64_t outgoing_pair_moves(uint64_t,uint64_t), outgoing_escapes(uint64_t,uint64_t);
+extern uint64_t outgoing_pair_cycle(const P *,uint64_t), outgoing_pair_self(const P *);
+uint64_t take_second(uint64_t before,P pair) { return before + 3*pair.lo + 5*pair.hi; }
+uint64_t take_first(P pair) { return pair.lo ^ (pair.hi << 3); }
 uint64_t take_outgoing(uint64_t first,P a,P b,P c,uint64_t last_reg,uint64_t last_stack) {
  return first + 3*a.lo + 5*a.hi + 7*b.lo + 11*b.hi + 13*c.lo + 17*c.hi +
         19*last_reg + 23*last_stack;
@@ -193,6 +247,8 @@ int main(void) {
   if(shl64(wide)!=(wide<<64) || ushr64(wide)!=(wide>>64)
      || sshr64((__int128)wide)!=(__int128)(int64_t)x) abort();
   P a={x,~x},b={x>>11,x<<29},v={~(x<<5),x>>7};
+  if(outgoing_pair_cycle(&a,b.lo)!=take_second(b.lo,a) || outgoing_pair_self(&a)!=take_first(a))
+      abort();
   if(read_byval_registers(a,b.lo,b,v.lo,v.hi)!=(a.lo^(uint32_t)b.hi^a.hi)+b.lo+v.lo+v.hi)
       abort();
   if(read_byval_rolled(x,x,x,x,x,a,b.lo)!=(a.lo^b.lo)) abort();

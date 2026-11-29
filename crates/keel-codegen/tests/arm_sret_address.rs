@@ -34,6 +34,100 @@ fn after_call<'a>(text: &'a str, function: &str, callee: &str) -> &'a str {
 }
 
 #[test]
+fn size_prefers_abi_registers_for_two_word_results() {
+    use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
+    let module = codegen::parse(
+        r#"
+decl @pair() -> (i64, i64) cc(c)
+func @receive() -> i64 cc(c) {
+block0:
+ v0, v1 = call @pair()
+ v2 = xor v0, v1
+ return v2
+}
+func @make(ptr, ptr) -> (i64, i64) cc(c) {
+block0(v0: ptr, v1: ptr):
+ v2 = load.i64 v0
+ v3 = load.i64 v1
+ return v2, v3
+}
+"#,
+    );
+    let allocator = keel_codegen::regalloc::CallSiteAllocator {
+        base: AllocationTier::Compact,
+    };
+    let mut options = EmissionOptions::default();
+    options.goal = CodegenGoal::Size;
+    let request = Request::new(
+        Target::Aarch64AppleDarwin,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &allocator,
+        },
+    )
+    .emission(options);
+    let text = request.text(&module).unwrap();
+    assert!(
+        after_call(&text, "receive", "pair").contains("eor\tx0, x0, x1"),
+        "{text}"
+    );
+    let make = text.split_once("_make:").unwrap().1;
+    assert!(
+        make.contains("ldr\tx0, [x0]") && make.contains("ldr\tx1, [x1]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn size_stores_two_word_struct_results_with_a_pair() {
+    use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
+
+    let source = format!(
+        "decl @observe(ptr) cc(c)\n{}",
+        SOURCE.replace(
+            "\n call @make_pair(v1,v0)\n",
+            "\n call @make_pair(v1,v0)\n call @observe(v1)\n",
+        )
+    );
+    let module = codegen::parse(&source);
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let target = Target::Aarch64AppleDarwin;
+    let request = Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(emission);
+    let text = request.text(&module).unwrap();
+    assert!(
+        after_call(&text, "fixed_pair", "make_pair").starts_with("stp\tx0, x1, [sp"),
+        "{text}"
+    );
+    assert!(
+        after_call(&text, "dynamic", "make_pair").starts_with("stp\tx0, x1, [x19"),
+        "{text}"
+    );
+    let external = after_call(&text, "external", "make_pair");
+    assert!(
+        external.starts_with("ldr\tx16,") && external.contains("stp\tx0, x1, [x16]"),
+        "{text}"
+    );
+    let narrow = after_call(&text, "fixed_nine", "make_nine");
+    assert!(
+        narrow.starts_with("add\tx16,") && narrow.contains("strb\tw1, [x16, #8]"),
+        "{text}"
+    );
+    let program = request.program(&module).unwrap();
+    assert_eq!(
+        keel_asm::assemble_program_for(target, &program).unwrap(),
+        keel_asm::assemble_source_for(target, &text).unwrap()
+    );
+}
+
+#[test]
 fn fixed_destinations_recompute_addresses_and_dynamic_destinations_keep_the_save() {
     let m = keel_ir::parse(SOURCE).unwrap();
     for (sel, alloc, pools) in codegen::matrix(

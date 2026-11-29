@@ -15,6 +15,12 @@ pub enum SymbolicInstruction {
         nonzero: bool,
         target: String,
     },
+    TestBit {
+        register: u8,
+        bit: u8,
+        nonzero: bool,
+        target: String,
+    },
     Address {
         register: u8,
         target: String,
@@ -43,6 +49,7 @@ impl SymbolicInstruction {
         match self {
             Self::Conditional { target, .. }
             | Self::Compare { target, .. }
+            | Self::TestBit { target, .. }
             | Self::Address { target, .. }
             | Self::PageAddress { target, .. }
             | Self::PageOffset { target, .. } => target,
@@ -69,6 +76,24 @@ impl SymbolicInstruction {
                     _ => O::CBZ_32_compbranch,
                 },
                 [(F::Rt, register as u32), (F::imm19, 0)],
+            ),
+            Self::TestBit {
+                register,
+                bit,
+                nonzero,
+                ..
+            } => Instruction::new(
+                if nonzero {
+                    O::TBNZ_only_testbranch
+                } else {
+                    O::TBZ_only_testbranch
+                },
+                [
+                    (F::Rt, register.into()),
+                    (F::b5, (bit >> 5).into()),
+                    (F::b40, (bit & 31).into()),
+                    (F::imm14, 0),
+                ],
             ),
             Self::Address { register, .. } => Instruction::new(
                 O::ADR_only_pcreladdr,
@@ -113,6 +138,11 @@ impl SymbolicInstruction {
         {
             return Err("invalid branch condition".into());
         }
+        if let Self::TestBit { bit, .. } = self
+            && *bit > 63
+        {
+            return Err("invalid branch bit index".into());
+        }
         if let Self::PageOffset {
             load: false, kind, ..
         } = self
@@ -136,6 +166,17 @@ impl SymbolicInstruction {
             } => Some(Self::Compare {
                 register,
                 is64,
+                nonzero: !nonzero,
+                target,
+            }),
+            Self::TestBit {
+                register,
+                bit,
+                nonzero,
+                ..
+            } => Some(Self::TestBit {
+                register,
+                bit,
                 nonzero: !nonzero,
                 target,
             }),
@@ -175,6 +216,20 @@ impl fmt::Display for SymbolicInstruction {
                 if *nonzero { "cbnz" } else { "cbz" },
                 if *is64 { 'x' } else { 'w' }
             ),
+            Self::TestBit {
+                register,
+                bit,
+                nonzero,
+                ..
+            } => {
+                let op = if *nonzero { "tbnz" } else { "tbz" };
+                let width = if *bit >= 32 { 'x' } else { 'w' };
+                if *register == 31 {
+                    write!(f, "{op}\t{width}zr, #{bit}, {target}")
+                } else {
+                    write!(f, "{op}\t{width}{register}, #{bit}, {target}")
+                }
+            }
             Self::Address { register, .. } => write!(f, "adr\tx{register}, {target}"),
             Self::PageAddress { register, kind, .. } => {
                 write!(f, "adrp\tx{register}, {target}@{}", suffix(*kind, false))

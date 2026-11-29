@@ -11,7 +11,7 @@ impl FunctionCompiler<'_> {
                 ref args,
             } => {
                 let decl = func.callee(callee);
-                let sret = self.move_args(args, &decl.sig, None, false);
+                let (sret, inputs) = self.move_args(args, &decl.sig, None, false);
                 if self.fold_frame_address_calls
                     && args.is_empty()
                     && frame_address_wrapper(self.symbols, decl)
@@ -21,6 +21,7 @@ impl FunctionCompiler<'_> {
                     self.emit(Opcode::Lea, [asm_arg(r64(0)), asm_arg(memory(r64(4), -16))]);
                 } else {
                     self.call_function(Opcode::Call, &decl.name);
+                    self.record_call_inputs(inputs);
                 }
                 self.call_results(inst, &decl.sig, result, sret);
             }
@@ -29,8 +30,9 @@ impl FunctionCompiler<'_> {
                 callee,
                 ref args,
             } => {
-                let sret = self.move_args(args, func.signature(sig), Some(callee), false);
+                let (sret, inputs) = self.move_args(args, func.signature(sig), Some(callee), false);
                 self.emit(Opcode::Call, [asm_arg(r64(R10))]);
+                self.record_call_inputs(inputs);
                 self.call_results(inst, func.signature(sig), result, sret);
             }
             // Arguments into registers, then this function's epilogue, then
@@ -73,7 +75,21 @@ impl FunctionCompiler<'_> {
                     (Some(3), _) => "b",
                     (Some(4), _) => "ne",
                     (Some(5), _) => "e",
+                    _ if let Some(&plan) = self.selection.memory_update_branches.get(&inst) => {
+                        self.memory_update(plan.addr, plan.ty, plan.update);
+                        // 0 - 1 is the sole decrement that borrows.
+                        let is_zero = if plan.borrow { "b" } else { "e" };
+                        if plan.compare == IntCC::Eq {
+                            invert_cond(is_zero)
+                        } else {
+                            is_zero
+                        }
+                    }
+                    _ if self.emit_memory_compare_immediate(inst) => "e",
                     _ if self.emit_mask_test(inst) => "e",
+                    _ if let Some(&(value, compare)) = self.forwarded_branches.get(&inst) => {
+                        invert_cond(self.test_call_result(value, compare))
+                    }
                     // A fused compare-and-swap left ZF set when it stored.
                     (_, ValueDef::Result(cas, _))
                         if self.fused_compares.contains(&func.resolve(cond))
@@ -171,7 +187,8 @@ impl FunctionCompiler<'_> {
                     let at = self.frame(slot);
                     self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(sized(at, 64))]);
                 }
-                if args.len() > 1 {
+                let forwarded = self.forwarded_returns.contains(&inst);
+                if args.len() > 1 && !forwarded {
                     let locs = sysv::multi_result_locs(&func.sig).expect("preflight checked it");
                     let moves: Vec<_> = args
                         .iter()
@@ -179,9 +196,10 @@ impl FunctionCompiler<'_> {
                         .map(|(&v, dst)| (dst, self.loc(v)))
                         .collect();
                     self.parallel_copy(&moves);
-                } else if let Some(&value) = args.first()
-                    && !self.forwarded_returns.contains(&inst)
+                } else if let [value] = args.as_slice()
+                    && !forwarded
                 {
+                    let value = *value;
                     let ty = self.ty(value);
                     if ty == Type::F80 {
                         self.f80_push(value);
@@ -192,7 +210,8 @@ impl FunctionCompiler<'_> {
                             [asm_arg(sized(memory(r64(RAX), 0), 64)), asm_arg(xmm(r))],
                         );
                     } else {
-                        self.emit_move(sysv::return_loc(ty), self.loc(value));
+                        let narrow = self.size_preset && !func.attrs.optnone && narrow_abi_int(ty);
+                        self.emit_abi_move(sysv::return_loc(ty), self.loc(value), narrow);
                     }
                     if ty == Type::I128 {
                         self.emit_move(Loc::Reg(RDX), self.hi(value));
@@ -227,7 +246,7 @@ impl FunctionCompiler<'_> {
                 if self.register_only_frame {
                     // A subsequent block starts with the callee-saved
                     // registers on the stack. Restore that unwind row.
-                    self.cfi(Cfi::DefCfaOffset(8 + 8 * self.saved.len() as u64));
+                    self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset()));
                     for (k, r) in self.saved.clone().into_iter().enumerate() {
                         self.cfi(Cfi::Offset {
                             register: dwarf_register(r),
@@ -238,6 +257,25 @@ impl FunctionCompiler<'_> {
             }
             _ => unreachable!("not control flow"),
         }
+    }
+
+    fn test_call_result(&mut self, value: Value, compare: Option<Inst>) -> &'static str {
+        let result = reg(RAX, self.ty(value));
+        if let Some(compare) = compare {
+            let data = self.func.inst_data(compare);
+            let InstData::Icmp { cond, .. } = *data else {
+                unreachable!("expected a fused integer compare");
+            };
+            let (_, immediate) = folded_imm(self.func, data).expect("expected an immediate");
+            if immediate != 0 || !self.compact_flags {
+                self.emit(Opcode::Cmp, [asm_arg(result), asm_arg(immediate)]);
+                return cond_code(cond);
+            }
+            self.emit(Opcode::Test, [asm_arg(result), asm_arg(result)]);
+            return cond_code(cond);
+        }
+        self.emit(Opcode::Test, [asm_arg(result), asm_arg(result)]);
+        "ne"
     }
 }
 

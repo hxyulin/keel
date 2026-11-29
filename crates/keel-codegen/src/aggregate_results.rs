@@ -321,7 +321,7 @@ pub(crate) fn promote_exits(
     goal: crate::CodegenGoal,
 ) -> Cow<'_, Function> {
     if debug
-        || goal != crate::CodegenGoal::Speed
+        || !matches!(goal, crate::CodegenGoal::Speed | crate::CodegenGoal::Size)
         || !is_register_pair_result(&func.sig)
         || func.num_values() > 10_000
         || func.debug_loc.is_some()
@@ -464,21 +464,24 @@ mod tests {
             }";
         let module = keel_ir::parse(source).unwrap();
         keel_ir::verify_module(&module).unwrap();
-        assert!(matches!(
-            promote_exits(&module.functions[0], false, CodegenGoal::Speed),
-            Cow::Owned(_),
-        ));
+        for goal in [CodegenGoal::Speed, CodegenGoal::Size] {
+            let Cow::Owned(promoted) = promote_exits(&module.functions[0], false, goal) else {
+                panic!("two register results expected for {goal:?}");
+            };
+            keel_ir::verify(&promoted).unwrap();
+            assert_eq!(promoted.sig.returns.len(), 2);
 
-        for replacement in ["store volatile v1,v0", "call @observe(v0)\nstore v1,v0"] {
-            let module = keel_ir::parse(&source.replace("store v1,v0", replacement)).unwrap();
-            keel_ir::verify_module(&module).unwrap();
-            assert!(
-                matches!(
-                    promote_exits(&module.functions[0], false, CodegenGoal::Speed),
-                    Cow::Borrowed(_),
-                ),
-                "{replacement}",
-            );
+            for replacement in ["store volatile v1,v0", "call @observe(v0)\nstore v1,v0"] {
+                let module = keel_ir::parse(&source.replace("store v1,v0", replacement)).unwrap();
+                keel_ir::verify_module(&module).unwrap();
+                assert!(
+                    matches!(
+                        promote_exits(&module.functions[0], false, goal),
+                        Cow::Borrowed(_),
+                    ),
+                    "{goal:?}: {replacement}",
+                );
+            }
         }
     }
 }

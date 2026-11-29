@@ -191,7 +191,7 @@ fn prepare_with_chain_output_limits(
             // Candidates exclude identity tail calls, so they always use
             // their planned frame.
             let static_bytes = compiler.planned_frame_bytes();
-            let scope_marks = compiler.compile(&mut output);
+            let (scope_marks, _) = compiler.compile(&mut output, false);
             if is_chain {
                 let remaining = match &output {
                     Output::Text(_) | Output::ElfText(_) => &mut chain_output_bytes,

@@ -2,8 +2,8 @@
 use super::clone::{inline_call, two_functions};
 use super::cost::{
     CHEAP_SITE_GROWTH, CallerLedger, LARGE_WRAPPER_GROWTH, LARGE_WRAPPER_SITE_STACK,
-    LARGE_WRAPPER_STACK, MAX_MODULE_GROWTH, MAX_SCC_CALLER_INSTRUCTIONS, ModuleLedger, SiteCost,
-    Verdict, budget_verdict, charge, cheap_helper, code_insts, code_size, inline_cost,
+    LARGE_WRAPPER_STACK, MAX_MODULE_GROWTH, MAX_SCC_CALLER_INSTRUCTIONS, MAX_STACK, ModuleLedger,
+    SiteCost, Verdict, budget_verdict, charge, cheap_helper, code_insts, code_size, inline_cost,
     profitability_reason, small_scc_wrapper, tiny_priority_leaf,
 };
 use super::eligibility::eligibility_reason;
@@ -90,6 +90,27 @@ pub(super) fn run_observed_policy_budgeted(
             }
         }
     }
+    let removable =
+        |f: &Function| f.local && calls.get(&f.name) == Some(&1) && !roots.contains(&f.name);
+    let removable_limit = match target {
+        crate::VectorTarget::X86Sse2 => 256,
+        crate::VectorTarget::Aarch64Neon => 512,
+        crate::VectorTarget::Portable => 128,
+    };
+    // Growing an interpreter's dispatch function can change register
+    // pressure and edge copies throughout its hot loop.
+    let large_dispatch = (cost_policy == InlineCost::Size && removable_limit > 128).then(|| {
+        module
+            .functions
+            .iter()
+            .map(|f| {
+                f.num_blocks() >= 64
+                    && f.layout_insts().any(|(_, i)| {
+                        matches!(f.inst_data(i), InstData::Switch { cases, .. } if cases.len() >= 64)
+                    })
+            })
+            .collect::<Vec<_>>()
+    });
     // Freeze original sites and caller-size decisions before either phase.
     // The ledgers span both phases: priority changes order, never capacity.
     let original_sites: Vec<Vec<_>> = module
@@ -156,6 +177,7 @@ pub(super) fn run_observed_policy_budgeted(
     let mut templates = FxHashMap::default();
     let mut rejected = FxHashMap::default();
     let mut specialization_only = FxHashSet::default();
+    let mut expanded_removable = FxHashSet::default();
     let mut specialized = super::specialize::Cache::default();
     for (index, f) in module.functions.iter().enumerate() {
         if cost_policy == InlineCost::LateRecordCopy && !super::cost::late_record_copy(f) {
@@ -164,7 +186,28 @@ pub(super) fn run_observed_policy_budgeted(
         let legality = eligibility_reason(f, admit_noninterposable);
         let profitability =
             if legality.is_none() && !flatten && cost_policy != InlineCost::LateRecordCopy {
-                profitability_reason(f, admit_noninterposable, admit_aarch64_helpers)
+                profitability_reason(f, admit_noninterposable, admit_aarch64_helpers).filter(
+                    |&reason| {
+                        // A private body with one unaliased call site can
+                        // disappear after expansion. Give it a larger native
+                        // instruction allowance while retaining the stack cap.
+                        let expand = removable_limit > 128
+                            && matches!(
+                                reason,
+                                "profitability_blocks" | "profitability_instructions"
+                            )
+                            && removable(f)
+                            && code_insts(f).take(removable_limit + 1).count() <= removable_limit
+                            && f.stack_slots()
+                                .map(|(_, slot)| u64::from(slot.size))
+                                .sum::<u64>()
+                                <= MAX_STACK;
+                        if expand {
+                            expanded_removable.insert(index);
+                        }
+                        !expand
+                    },
+                )
             } else {
                 None
             };
@@ -391,6 +434,7 @@ pub(super) fn run_observed_policy_budgeted(
         cursor += 1;
         let caller = &module.functions[index];
         let large_scc_caller = large_scc_callers[index];
+        let large_dispatch_caller = large_dispatch.as_ref().is_some_and(|flags| flags[index]);
         let reference = match caller.inst_data(call) {
             InstData::Call { func, .. }
             | InstData::Invoke { func, .. }
@@ -461,7 +505,9 @@ pub(super) fn run_observed_policy_budgeted(
                 || template(&frozen, &module.functions, t),
                 |s| specialized.bodies[s].function.as_ref(),
             );
-            if caller.attrs.fast_math != callee.attrs.fast_math {
+            if !requested && large_dispatch_caller && expanded_removable.contains(&t) {
+                Some(("large dispatch caller", "size_dispatch_growth"))
+            } else if caller.attrs.fast_math != callee.attrs.fast_math {
                 Some(("floating math mode mismatch", "math_mode_mismatch"))
             } else if decl.sig != callee.sig {
                 Some(("ABI signature mismatch", "abi_signature_mismatch"))
@@ -489,14 +535,25 @@ pub(super) fn run_observed_policy_budgeted(
                     }),
                     _ => false,
                 };
-                let removable = callee.local
-                    && calls.get(&callee.name) == Some(&1)
-                    && !roots.contains(&callee.name);
-                !(super::cost::size_site_fits(callee, target, removable, constant)
-                    || (target == crate::VectorTarget::X86Sse2
-                        && caller.attrs.frame_pointer
-                        && super::cost::framed_call_forwarder(callee)))
-                    || code_insts(callee).take(129).count() > 128
+                let removable = removable(callee);
+                let limit = if removable && !large_dispatch_caller {
+                    removable_limit
+                } else {
+                    128
+                };
+                let keep_stack_argument = target != crate::VectorTarget::Portable
+                    && calls.get(&callee.name).is_some_and(|&count| count >= 3)
+                    && super::cost::size_keeps_stack_argument_wrapper(callee);
+                let promote_stack_arguments = target != crate::VectorTarget::Portable
+                    && constant
+                    && super::cost::size_promotes_stack_arguments(caller, call, callee);
+                keep_stack_argument
+                    || !(super::cost::size_site_fits(callee, target, removable, constant)
+                        || promote_stack_arguments
+                        || (target == crate::VectorTarget::X86Sse2
+                            && caller.attrs.frame_pointer
+                            && super::cost::framed_call_forwarder(callee)))
+                    || code_insts(callee).take(limit + 1).count() > limit
             } {
                 Some(("size profitability", "size_profitability"))
             } else if (!caller.attrs.flatten && flatten) || specialization_only.contains(&t) {

@@ -570,6 +570,7 @@ fn fuse_asm_memory_flag_branches(
 /// instruction it replaces.
 pub(super) struct Covers {
     pub selection: crate::select::Selection,
+    pub compact_flags: bool,
     pub fused_compares: HashSet<Value>,
     pub packed_absolute_values: HashMap<Inst, Value>,
     pub packed_positive_values: HashMap<Inst, Value>,
@@ -607,8 +608,28 @@ impl Covers {
                 },
                 uses,
             );
+        if size_preset && !func.attrs.optnone && !selection.addresses.is_empty() {
+            let fixed_bases: HashMap<_, _> = selection
+                .addresses
+                .iter()
+                .filter_map(|(&addr, &(base, offset))| {
+                    fixed_stack_offset(func, base, offset).map(|_| (addr, base))
+                })
+                .collect();
+            if !fixed_bases.is_empty() {
+                selection.fold_operands(func, |data| match *data {
+                    InstData::Load { addr, .. } | InstData::Store { addr, .. } => fixed_bases
+                        .get(&func.resolve(addr))
+                        .copied()
+                        .into_iter()
+                        .collect(),
+                    _ => Vec::new(),
+                });
+            }
+        }
         selection.omitted_defs = crate::kinds::unused_cas_flags(facts);
         selection.large_dispatch_allocation = prefers_dispatch_allocation(func);
+        selection.compact_spill_repair = size_preset && !func.attrs.optnone;
         let on = |cover| selection.enabled(cover);
         let [
             mask_tests,
@@ -632,24 +653,36 @@ impl Covers {
         .map(on);
         let signed_byte = on(Cover::X86SignedByteLoad);
         let branch_masks = size_preset && present.brif;
-        if size_preset
-            && present.compare
+        let compact_flags = size_preset
             && !present.inline_asm
-            && selection.enabled(Cover::X86CompareMemory)
             && (!present.intrinsic
                 || !func.layout_insts().any(|(_, i)| {
                     matches!(func.inst_data(i), InstData::X86RflagsRegion { .. })
                         || matches!(func.inst_data(i), InstData::Intrinsic { id, .. }
                         if matches!(id, Intrinsic::X86RflagsRead | Intrinsic::X86RflagsSwap)
                             || id.x86_string_port_io().is_some_and(|(_, _, _, owned)| owned))
-                }))
-        {
+                }));
+        let compact_zero_compare = compact_flags && (present.compare || present.brif);
+        if size_preset && !func.attrs.optnone && selection.enabled(Cover::X86MemoryIncrement) {
+            selection.fold_memory_updates(
+                facts,
+                compact_flags
+                    && !func.attrs.preserve_memory_faults
+                    && func.debug_loc.is_none()
+                    && func.debug_vars.is_empty(),
+            );
+        }
+        if compact_zero_compare && selection.enabled(Cover::X86CompareMemory) {
             fold_memory_compare_immediates(func, uses, &mut selection);
         }
         if mask_tests && (present.compare || branch_masks) {
-            selection.fold_mask_tests(func, uses, Cover::X86MaskTest, branch_masks, |ty, mask| {
-                mask_test_type(ty, mask, goal).is_some()
-            });
+            selection.fold_mask_tests(
+                func,
+                uses,
+                Cover::X86MaskTest,
+                branch_masks,
+                |ty, mask, _| mask_test_type(ty, mask, goal).is_some(),
+            );
         }
         if size_preset && present.inline_asm && present.brif && compare_branch && compact_asm_inputs
         {
@@ -710,11 +743,9 @@ impl Covers {
         if signed_byte {
             selection.fold_signed_byte_loads(func, uses);
         }
-        if size_preset && !func.attrs.optnone && selection.enabled(Cover::X86MemoryIncrement) {
-            selection.fold_memory_increment(func, uses);
-        }
         Self {
             selection,
+            compact_flags,
             fused_compares,
             packed_absolute_values,
             packed_positive_values,
@@ -733,12 +764,19 @@ fn fold_memory_compare_immediates(
         return;
     }
     for (block, compare) in f.layout_insts() {
-        let InstData::Icmp { cond, args } = *f.inst_data(compare) else {
-            continue;
-        };
-        let value = f.resolve(args[0]);
-        let Some((_, imm)) = folded_imm(f, f.inst_data(compare)) else {
-            continue;
+        let (value, cond, imm, branch) = match *f.inst_data(compare) {
+            InstData::Icmp { cond, args } => {
+                let Some((_, imm)) = folded_imm(f, f.inst_data(compare)) else {
+                    continue;
+                };
+                (f.resolve(args[0]), cond, imm, false)
+            }
+            InstData::Brif { cond, .. }
+                if !f.attrs.preserve_memory_faults && !selection.has_operand_override(compare) =>
+            {
+                (f.resolve(cond), IntCC::Eq, 0, true)
+            }
+            _ => continue,
         };
         let find = |value: Value| match f.value_def(value) {
             ValueDef::Result(inst, 0)
@@ -755,13 +793,15 @@ fn fold_memory_compare_immediates(
         };
         let (load, extension) = match *f.inst_data(producer) {
             InstData::Convert {
-                op: ConvertOp::Uext,
+                op: op @ (ConvertOp::Uext | ConvertOp::Sext),
                 arg,
                 ..
-            } if matches!(
-                cond,
-                IntCC::Eq | IntCC::Ne | IntCC::Ult | IntCC::Ule | IntCC::Ugt | IntCC::Uge
-            ) =>
+            } if branch
+                || op == ConvertOp::Uext
+                    && matches!(
+                        cond,
+                        IntCC::Eq | IntCC::Ne | IntCC::Ult | IntCC::Ule | IntCC::Ugt | IntCC::Uge
+                    ) =>
             {
                 let Some(load) = find(f.resolve(arg)) else {
                     continue;
@@ -799,7 +839,15 @@ fn fold_memory_compare_immediates(
         {
             continue;
         }
-        let operands = selection.operands(f, load);
+        let mut operands = selection.operands(f, load);
+        if branch {
+            let mut edge_operands = selection.operands(f, compare);
+            let Some(condition) = edge_operands.iter().position(|&operand| operand == value) else {
+                continue;
+            };
+            edge_operands.remove(condition);
+            operands.extend(edge_operands);
+        }
         selection.set_operands(compare, operands);
         selection.claim(Cover::X86CompareMemory, compare);
         selection
@@ -992,33 +1040,165 @@ impl SizeImmediates {
 pub(super) struct ForwardedReturn {
     pub call: Inst,
     pub ret: Inst,
-    pub value: Value,
 }
 
-/// Leave a single-use call result in rax across an immediately adjacent return.
+pub(super) struct ForwardedBranch {
+    pub call: Inst,
+    pub branch: Inst,
+    pub value: Value,
+    /// Restore the compare's operand override if allocation needs a transfer.
+    original_operands: Option<Vec<Value>>,
+    pub compare: Option<Inst>,
+}
+
+fn abi_register_returns(sig: &keel_ir::Signature, allow_fast: bool) -> bool {
+    (sig.cc == CallConv::C || allow_fast && sig.cc == CallConv::Fast)
+        && !sig.returns_twice
+        && !sig
+            .params
+            .iter()
+            .any(|p| matches!(p.purpose, Purpose::Sret(_)))
+}
+
+/// Use RAX directly when an adjacent branch tests an integer call result
+/// or compares it with an immediate. The result has no other uses.
+pub(super) fn forwarded_branches(
+    func: &Function,
+    facts: &crate::kinds::FunctionFacts<'_>,
+    covers: &mut Covers,
+) -> Vec<ForwardedBranch> {
+    let mut sites = Vec::new();
+    if !facts.kinds.call || facts.kinds.inline_asm {
+        return sites;
+    }
+    let selection = &mut covers.selection;
+    for block in func.blocks() {
+        let [before @ .., branch] = func.block_insts(block) else {
+            continue;
+        };
+        let InstData::Brif { cond, .. } = func.inst_data(*branch) else {
+            continue;
+        };
+        let cond = func.resolve(*cond);
+        let mut preceding = before;
+        let compare = if covers.fused_compares.contains(&cond) {
+            let Some((last, rest)) = preceding.split_last() else {
+                continue;
+            };
+            if func.value_def(cond) != ValueDef::Result(*last, 0)
+                || !matches!(func.inst_data(*last), InstData::Icmp { .. })
+            {
+                continue;
+            }
+            preceding = rest;
+            Some(*last)
+        } else if selection.has_operand_override(*branch) || !selection.is_free(*branch) {
+            continue;
+        } else {
+            None
+        };
+        let Some(&call) = preceding.last() else {
+            continue;
+        };
+        let sig = match *func.inst_data(call) {
+            InstData::Call { func: callee, .. } => &func.callee(callee).sig,
+            InstData::CallIndirect { sig, .. } => func.signature(sig),
+            _ => continue,
+        };
+        let [result] = sig.returns.as_slice() else {
+            continue;
+        };
+        let [value] = func.inst_results(call) else {
+            continue;
+        };
+        if !abi_register_returns(sig, true)
+            || result.purpose != Purpose::Normal
+            || !matches!(
+                result.ty,
+                Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
+            )
+            || func.resolve(*value) != *value
+            || facts.machine_uses[value.index()] != 1
+            || selection.omitted_defs.contains(value)
+            || !selection.is_free(call)
+        {
+            continue;
+        }
+        if let Some(compare) = compare {
+            let InstData::Icmp { args, .. } = func.inst_data(compare) else {
+                unreachable!();
+            };
+            // The register-immediate comparison cannot reload another
+            // operand or clobber RAX before it reads the call's result.
+            if func.resolve(args[0]) != *value
+                || folded_imm(func, func.inst_data(compare)).is_none()
+            {
+                continue;
+            }
+        } else if cond != *value {
+            continue;
+        }
+        let mut operands = selection.operands(func, *branch);
+        let Some(index) = operands.iter().position(|arg| arg == value) else {
+            continue;
+        };
+        let original_operands = selection
+            .has_operand_override(*branch)
+            .then(|| operands.clone());
+        operands.remove(index);
+        selection.set_operands(*branch, operands);
+        selection.omitted_defs.insert(*value);
+        sites.push(ForwardedBranch {
+            call,
+            branch: *branch,
+            value: *value,
+            original_operands,
+            compare,
+        });
+    }
+    sites
+}
+
+impl ForwardedBranch {
+    pub(super) fn preserves_result(&self, alloc: &Allocation) -> bool {
+        preserves_result(alloc, self.call, self.branch)
+            && self.compare.is_none_or(|inst| {
+                alloc.edits.instruction_index(inst).is_none_or(|index| {
+                    let edit = alloc.edits.instruction(index);
+                    edit.before.is_empty() && edit.after.is_empty()
+                })
+            })
+    }
+
+    pub(super) fn restore(self, selection: &mut crate::select::Selection) {
+        selection.omitted_defs.remove(&self.value);
+        if let Some(operands) = self.original_operands {
+            selection.set_operands(self.branch, operands);
+        } else {
+            selection.clear_operand_override(self.branch);
+        }
+    }
+}
+
+/// Leave single-use call results in their ABI registers across an adjacent return.
 pub(super) fn forwarded_returns(
     func: &Function,
     facts: &crate::kinds::FunctionFacts<'_>,
     selection: &mut crate::select::Selection,
     pipeline: &crate::CodegenPipeline<'_>,
+    size_preset: bool,
 ) -> Vec<ForwardedReturn> {
     let mut sites = Vec::new();
-    let [ret] = func.sig.returns.as_slice() else {
-        return sites;
-    };
-    let scalar_result = |sig: &keel_ir::Signature| {
-        sig.cc == CallConv::C
-            && !sig.returns_twice
-            && !sig
-                .params
-                .iter()
-                .any(|p| matches!(p.purpose, Purpose::Sret(_)))
-    };
+    let results = &func.sig.returns;
+    let max_results = if size_preset { 2 } else { 1 };
     if !facts.kinds.call
-        || !scalar_result(&func.sig)
-        || !matches!(ret.ty, Type::I32 | Type::I64 | Type::Ptr)
-        || ret.ext != ArgExt::None
-        || ret.purpose != Purpose::Normal
+        || !abi_register_returns(&func.sig, size_preset)
+        || !(1..=max_results).contains(&results.len())
+        || !results.iter().all(|ret| {
+            matches!(ret.ty, Type::I32 | Type::I64 | Type::Ptr)
+                && ret.ext == ArgExt::None
+                && ret.purpose == Purpose::Normal
+        })
         || (pipeline.allocator.name() != "compact"
             && pipeline.allocator.call_site_base() != Some(regalloc::AllocationTier::Compact))
     {
@@ -1036,38 +1216,45 @@ pub(super) fn forwarded_returns(
         let InstData::Return { args } = func.inst_data(ret) else {
             continue;
         };
-        let ([value], [returned]) = (func.inst_results(call), args.as_slice()) else {
-            continue;
-        };
-        let value = *value;
-        if func.resolve(*returned) == value
-            && func.resolve(value) == value
-            && facts.machine_uses[value.index()] == 1
-            && scalar_result(sig)
-            && sig.returns == func.sig.returns
+        let values = func.inst_results(call);
+        // C and Fast have the same register locations for these result types.
+        if abi_register_returns(sig, size_preset)
+            && sig.returns == *results
+            && values.len() == results.len()
+            && values.len() == args.len()
+            && values.iter().zip(args).all(|(&value, &returned)| {
+                func.resolve(returned) == value
+                    && func.resolve(value) == value
+                    && facts.machine_uses[value.index()] == 1
+                    && !selection.omitted_defs.contains(&value)
+            })
             && selection.is_free(call)
             && selection.is_free(ret)
             && !selection.has_operand_override(ret)
-            && selection.omitted_defs.insert(value)
         {
+            selection.omitted_defs.extend(values);
             selection.set_operands(ret, Vec::new());
-            sites.push(ForwardedReturn { call, ret, value });
+            sites.push(ForwardedReturn { call, ret });
         }
     }
     sites
 }
 
-pub(super) fn returns_preserve_rax(alloc: &Allocation, sites: &[ForwardedReturn]) -> bool {
-    sites.iter().all(|site| {
-        alloc
+pub(super) fn preserves_forwarded_returns(alloc: &Allocation, sites: &[ForwardedReturn]) -> bool {
+    sites
+        .iter()
+        .all(|site| preserves_result(alloc, site.call, site.ret))
+}
+
+fn preserves_result(alloc: &Allocation, call: Inst, consumer: Inst) -> bool {
+    alloc
+        .edits
+        .instruction_index(call)
+        .is_none_or(|i| alloc.edits.instruction(i).after.is_empty())
+        && alloc
             .edits
-            .instruction_index(site.call)
-            .is_none_or(|i| alloc.edits.instruction(i).after.is_empty())
-            && alloc
-                .edits
-                .instruction_index(site.ret)
-                .is_none_or(|i| alloc.edits.instruction(i).before.is_empty())
-    })
+            .instruction_index(consumer)
+            .is_none_or(|i| alloc.edits.instruction(i).before.is_empty())
 }
 
 /// A full-width trailing-zero count can use BSF alone when its incoming edge
@@ -1123,6 +1310,122 @@ pub(super) fn guarded_trailing_zeros(func: &Function) -> HashSet<Inst> {
         .collect()
 }
 
+/// The ordered upper branch rules out NaN and positive overflow. The SSE
+/// conversion already returns the signed minimum for negative overflow.
+pub(super) fn guarded_signed_cast(
+    func: &Function,
+    cfg: &keel_ir::dominators::ControlFlowGraph,
+    cast: Inst,
+    arg: Value,
+    to: Type,
+) -> bool {
+    let block = func.inst_block(cast);
+    let ([pred], false) = (cfg.preds(block), func.entry_block() == Some(block)) else {
+        return false;
+    };
+    let [.., compare, term] = func.block_insts(*pred) else {
+        return false;
+    };
+    let InstData::Brif { cond, dests } = func.inst_data(*term) else {
+        return false;
+    };
+    if func.value_def(func.resolve(*cond)) != ValueDef::Result(*compare, 0)
+        || dests[0].block != block
+        || dests[1].block == block
+    {
+        return false;
+    }
+    let InstData::Fcmp { cond, args } = *func.inst_data(*compare) else {
+        return false;
+    };
+    let (value, bound, strict) = match cond {
+        FloatCC::Lt | FloatCC::Le => (args[0], args[1], cond == FloatCC::Lt),
+        FloatCC::Gt | FloatCC::Ge => (args[1], args[0], cond == FloatCC::Gt),
+        _ => return false,
+    };
+    if func.resolve(value) != func.resolve(arg) {
+        return false;
+    }
+    let ValueDef::Result(bound, 0) = func.value_def(func.resolve(bound)) else {
+        return false;
+    };
+    let bound = match *func.inst_data(bound) {
+        InstData::Fconst {
+            ty: Type::F32,
+            bits,
+        } => f64::from(f32::from_bits(bits as u32)),
+        InstData::Fconst {
+            ty: Type::F64,
+            bits,
+        } => f64::from_bits(bits),
+        _ => return false,
+    };
+    let limit = if to == Type::I64 {
+        1u64 << 63
+    } else {
+        1u64 << 31
+    } as f64;
+    // The earlier compare also tests this exact input for denormals.
+    // Allow only environment-independent materializations before the cast.
+    (bound < limit || (strict && bound == limit))
+        && func
+            .block_insts(block)
+            .iter()
+            .take_while(|&&i| i != cast)
+            .all(|&i| {
+                matches!(
+                    func.inst_data(i),
+                    InstData::Iconst { .. }
+                        | InstData::Fconst { .. }
+                        | InstData::StackAddr { .. }
+                        | InstData::SymbolAddr { .. }
+                )
+            })
+}
+
+/// Bits forced by a few cheap scalar operations used to construct divisors.
+/// Only nonzero and unequal-to-minus-one facts are needed by IDIV.
+pub(super) fn divisor_facts(func: &Function, divisor: Value) -> (bool, bool) {
+    fn binary(func: &Function, value: Value) -> Option<(BinaryOp, [Value; 2])> {
+        let ValueDef::Result(inst, 0) = func.value_def(func.resolve(value)) else {
+            return None;
+        };
+        match *func.inst_data(inst) {
+            InstData::Binary { op, args } => Some((op, args)),
+            _ => None,
+        }
+    }
+
+    let ty = func.value_type(divisor);
+    let top = 1u64 << (8 * ty.bytes().expect("a scalar divisor has a width") - 1);
+    let Some((op, args)) = binary(func, divisor) else {
+        return (false, false);
+    };
+    let constant = |v| iconst(func, v).map(|k| k as u64 & mask(ty));
+    for (v, other) in [(args[0], args[1]), (args[1], args[0])] {
+        if let Some(literal) = constant(v) {
+            match op {
+                BinaryOp::And => return (false, literal != mask(ty)),
+                BinaryOp::Or => {
+                    // (1 << n) - 1 always clears the top bit, including
+                    // when n wraps to zero under the IR's modulo shift.
+                    let clears_top = literal & top == 0
+                        && binary(func, other).is_some_and(|(op, [one_hot, one])| {
+                            op == BinaryOp::Isub
+                                && constant(one) == Some(1)
+                                && binary(func, one_hot).is_some_and(|(op, [one, _])| {
+                                    op == BinaryOp::Shl && constant(one) == Some(1)
+                                })
+                        });
+                    return (literal != 0, clears_top);
+                }
+                _ => return (false, false),
+            }
+        }
+    }
+    (false, false)
+}
+
 /// Every ordinary frame reference sees the same rsp after the prologue.
 /// Inline asm operands still use rbp because the template may push registers.
 pub(super) fn has_fixed_frame(func: &Function, present: crate::kinds::InstKinds) -> bool {
@@ -1147,26 +1450,6 @@ pub(super) fn has_fixed_frame(func: &Function, present: crate::kinds::InstKinds)
                     InstData::Invoke { .. } | InstData::X86RflagsRegion { .. } => false,
                     _ => true,
                 }))
-}
-
-/// Index the relative offsets by destination label, including distinct copy
-/// stubs for edges that reach the same block with different arguments.
-pub(super) fn compact_switch_table(
-    labels: impl Iterator<Item = String>,
-) -> Option<(Vec<String>, Vec<u8>)> {
-    let mut targets = Vec::new();
-    let mut indices = Vec::new();
-    let mut seen = HashMap::default();
-    for label in labels {
-        let index = *seen.entry(label.clone()).or_insert_with(|| {
-            let index = targets.len();
-            targets.push(label);
-            index
-        });
-        indices.push(u8::try_from(index).ok()?);
-    }
-    // Compared with four bytes per case, leave room for the indexed byte load.
-    (targets.len() * 4 + 8 < indices.len() * 3).then_some((targets, indices))
 }
 
 /// A dense switch whose non-default cases fit at most two short tests.
@@ -1245,6 +1528,7 @@ impl SpillArea {
         f80_homes: HashSet<u32>,
         shape: &VectorShape,
         calls: &CallArea,
+        start: usize,
         pack_scalar_homes: bool,
     ) -> Self {
         let mut vector_spills = HashMap::default();
@@ -1285,7 +1569,7 @@ impl SpillArea {
         if let Some(slot) = copy_temp {
             vector_spills.insert(slot, shape.simd_bits);
         }
-        let spill_base = calls.end.next_multiple_of(if shape.wide_vectors {
+        let spill_base = start.next_multiple_of(if shape.wide_vectors {
             shape.simd_bytes as usize
         } else {
             8
@@ -1335,6 +1619,7 @@ impl SpillArea {
         alloc: &mut Allocation,
         selection: &crate::select::Selection,
         frame_top: usize,
+        short_frame: bool,
     ) {
         let slots = alloc.spill_slots as usize;
         if slots < 2
@@ -1348,7 +1633,7 @@ impl SpillArea {
             let offset = self.spill_base + 8 * slot;
             if frame_top - offset <= 128 {
                 1 // disp8 from rbp
-            } else if offset <= 127 {
+            } else if short_frame && offset <= 127 {
                 1 + usize::from(offset != 0) // SIB and optional disp8 from rsp
             } else {
                 4 // disp32 from rbp
@@ -1629,9 +1914,9 @@ pub(super) fn simple_leaf(
         })
 }
 
-/// These scalar leaves need R11 only for copies and RDX only for indexed
-/// memory operands. Their spills and CFG copies contain only scalar GPR values.
-pub(super) fn compact_scalar_leaf(func: &Function) -> bool {
+/// These scalar bodies use RDX as scratch only for indexed addresses.
+/// Leaves can also use R11 for values when the copy temporary moves elsewhere.
+pub(super) fn compact_scalar_body(func: &Function, allow_calls: bool) -> bool {
     let scalar = |ty| matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr);
     !func.sig.variadic
         && func.sig.returns.len() <= 1
@@ -1643,6 +1928,21 @@ pub(super) fn compact_scalar_leaf(func: &Function) -> bool {
             .all(|p| p.purpose == Purpose::Normal && scalar(p.ty))
         && func.layout_insts().all(|(_, inst)| {
             let data = func.inst_data(inst);
+            if allow_calls && let InstData::Call { func: callee, args } = data {
+                let sig = &func.callee(*callee).sig;
+                // These calls need only register copies and return at most
+                // one word in RAX. The allocator handles their clobbers.
+                return !sig.variadic
+                    && !sig.returns_twice
+                    && !args.has_explicit_abi()
+                    && sig.params.len() <= 6
+                    && sig.returns.len() <= 1
+                    && sig
+                        .params
+                        .iter()
+                        .chain(&sig.returns)
+                        .all(|p| p.purpose == Purpose::Normal && scalar(p.ty));
+            }
             if !matches!(
                 data,
                 InstData::Iconst { .. }
@@ -1711,6 +2011,28 @@ pub(super) fn frame_size(
         return Err(format!("frame of {frame_size} bytes is too large"));
     }
     Ok(frame_size)
+}
+
+/// A Size function without frame storage can keep the CFA relative to RSP.
+pub(super) fn register_only_size_frame(
+    func: &Function,
+    present: crate::kinds::InstKinds,
+    named: &sysv::Placement,
+    frame_bytes: usize,
+) -> bool {
+    frame_bytes == 0
+        && named.stack == 0
+        && !func.attrs.frame_pointer
+        && !func.attrs.optnone
+        && !func.attrs.naked
+        && !func.attrs.interrupt
+        && !func.sig.variadic
+        && !present.inline_asm
+        && has_fixed_frame(func, present)
+        && (!present.call
+            || !func
+                .layout_insts()
+                .any(|(_, inst)| crate::lowering::returns_twice(func, func.inst_data(inst))))
 }
 
 /// An odd number of saved GPRs aligns RSP for calls without a frame
@@ -1792,12 +2114,18 @@ pub(super) fn shared_return(
     alloc: &Allocation,
     saved: &[u8],
     register_only_frame: bool,
+    frame_size: usize,
 ) -> Option<Inst> {
     if goal != crate::CodegenGoal::Size || saved.is_empty() {
         return None;
     }
     let pop_bytes: usize = saved.iter().map(|&r| 1 + usize::from(r >= 8)).sum();
-    let epilogue_bytes = pop_bytes + 1 + if register_only_frame { 0 } else { 5 };
+    let frame_restore = match (register_only_frame, frame_size) {
+        (true, 0) => 0,
+        (true, _) => 2,
+        (false, _) => 5,
+    };
+    let epilogue_bytes = pop_bytes + 1 + frame_restore;
     if epilogue_bytes > 5 {
         let mut returns = alloc
             .order

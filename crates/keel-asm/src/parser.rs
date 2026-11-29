@@ -899,14 +899,19 @@ fn assemble_pass(
                     });
                 }
                 match spec {
-                    S::Conditional { .. } | S::Compare { .. } => {
+                    S::Conditional { .. } | S::Compare { .. } | S::TestBit { .. } => {
+                        let (field, width) = if matches!(spec, S::TestBit { .. }) {
+                            (FieldId::imm14, 14)
+                        } else {
+                            (FieldId::imm19, 19)
+                        };
                         let mut fields = BumpVec::new_in(&arena);
                         fields.extend(
                             instruction
                                 .fields
                                 .iter()
                                 .copied()
-                                .filter(|(f, _)| *f != FieldId::imm19),
+                                .filter(|(f, _)| *f != field),
                         );
                         branches.push(Branch {
                             section: current,
@@ -915,8 +920,8 @@ fn assemble_pass(
                             symbol: true,
                             spec: control::Branch {
                                 encoding: instruction.opcode,
-                                field: FieldId::imm19,
-                                width: 19,
+                                field,
+                                width,
                                 fields,
                                 target: spec.target(),
                             },

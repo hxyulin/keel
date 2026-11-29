@@ -1,8 +1,15 @@
 //! ARM-specific immediate eligibility and preallocation/materialization checks.
 //! Native execution and structured/text parity are separate integration gates.
-use keel_codegen::{SelectionOptions, Target, compile_with_options};
+use keel_codegen::{
+    CodegenGoal, CodegenPipeline, EmissionOptions, Request, SelectionTier, Target,
+    regalloc::AllocationTier,
+};
 
 fn asm(ty: &str, body: &str, result: &str) -> String {
+    asm_for_goal(ty, body, result, CodegenGoal::Speed)
+}
+
+fn asm_for_goal(ty: &str, body: &str, result: &str, goal: CodegenGoal) -> String {
     // Comparisons return an unsigned boolean through the narrow C ABI.
     let result_attr = if matches!(result, "i8" | "i16") {
         " uext"
@@ -12,7 +19,20 @@ fn asm(ty: &str, body: &str, result: &str) -> String {
     let src = format!("func @f({ty}) -> {result}{result_attr} {{\nblock0(v0: {ty}):\n{body}\n}}");
     let module = keel_ir::parse(&src).unwrap();
     keel_ir::verify_module(&module).unwrap();
-    compile_with_options(&module, Target::Aarch64AppleDarwin, SelectionOptions::ALL).unwrap()
+    request(&AllocationTier::Full, goal).text(&module).unwrap()
+}
+
+fn request(allocation: &AllocationTier, goal: CodegenGoal) -> Request<'_> {
+    let mut emission = EmissionOptions::default();
+    emission.goal = goal;
+    Request::new(
+        Target::Aarch64AppleDarwin,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: allocation,
+        },
+    )
+    .emission(emission)
 }
 
 #[test]
@@ -72,21 +92,24 @@ fn arithmetic_signed_and_shifted_immediates_use_execution_width() {
 }
 
 #[test]
-fn negative_compare_only_uses_z_predicates() {
+fn negative_compares_use_immediates_for_ordered_predicates_in_size_mode() {
     for ty in ["i32", "i64"] {
         for cc in [
             "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge",
         ] {
-            let output = asm(
-                ty,
-                &format!("v1 = iconst.{ty} -4096\nv2 = icmp.{cc} v0, v1\nreturn v2"),
-                "i8",
-            );
+            let body = format!("v1 = iconst.{ty} -4096\nv2 = icmp.{cc} v0, v1\nreturn v2");
+            let output = asm(ty, &body, "i8");
             assert_eq!(
                 output.contains("\tcmn\t"),
                 matches!(cc, "eq" | "ne"),
                 "{output}"
             );
+            let output = asm_for_goal(ty, &body, "i8", CodegenGoal::Size);
+            assert!(
+                output.contains("\tcmn\t") && output.contains("#1, lsl #12"),
+                "{output}"
+            );
+            assert!(!output.contains("\tmovn\t"), "{output}");
         }
         for k in [0i64, 4095, 4096, 16773120] {
             let output = asm(
@@ -147,7 +170,7 @@ fn unencodable_boundaries_keep_register_operands() {
 
 fn native_fixture() -> (String, String) {
     let mut ir = String::new();
-    let mut declarations = String::from("#include <stdint.h>\n");
+    let mut declarations = String::from("#include <stddef.h>\n#include <stdint.h>\n");
     let mut checks = String::new();
     let mut index = 0;
     for bits in [32, 64] {
@@ -165,7 +188,7 @@ fn native_fixture() -> (String, String) {
             i64::MIN,
             0x100000001,
         ] {
-            for op in ["iadd", "isub", "eq", "ne", "ult", "slt"] {
+            for op in ["iadd", "isub", "eq", "ne", "ult", "uge", "slt", "sge"] {
                 let name = format!("f{index}");
                 index += 1;
                 let compare = !matches!(op, "iadd" | "isub");
@@ -190,8 +213,14 @@ fn native_fixture() -> (String, String) {
                     "isub" => format!("(uint{bits}_t)({input}-{constant})"),
                     "eq" => format!("({input}=={constant})"),
                     "ne" => format!("({input}!={constant})"),
-                    "ult" => format!("({input}<{constant})"),
-                    "slt" => format!("((int{bits}_t){input}<(int{bits}_t){constant})"),
+                    "ult" | "uge" => {
+                        let cmp = if op == "ult" { "<" } else { ">=" };
+                        format!("({input}{cmp}{constant})")
+                    }
+                    "slt" | "sge" => {
+                        let cmp = if op == "slt" { "<" } else { ">=" };
+                        format!("((int{bits}_t){input}{cmp}(int{bits}_t){constant})")
+                    }
                     _ => unreachable!(),
                 };
                 checks += &format!("if ({name}({input})!=(uint64_t)({expected})) return 1;\n");
@@ -199,26 +228,31 @@ fn native_fixture() -> (String, String) {
         }
     }
     let harness = declarations
-        + "int main(void) {\n uint64_t random=0x123456789abcdef0ULL;\n const uint64_t edges[]={0,1,UINT64_MAX,UINT64_C(2147483648),UINT64_C(9223372036854775808),4095,4096};\n for(int i=0;i<1000;i++) {\n random^=random<<13;random^=random>>7;random^=random<<17;\n uint64_t x=i<7?edges[i]:random;\n"
-        + &checks
+        + "int main(void) {
+ uint64_t random=0x123456789abcdef0ULL;
+ const uint64_t edges[]={0,1,UINT64_MAX,UINT64_MAX-1,UINT64_MAX-4095,UINT64_MAX-4096,
+   UINT64_MAX-4094,UINT64_MAX-16773119,UINT64_MAX-16773120,
+   UINT64_C(2147483647),UINT64_C(2147483648),UINT64_C(9223372036854775807),
+   UINT64_C(9223372036854775808),4095,4096};
+ for(size_t i=0;i<1000;i++) {
+ random^=random<<13;random^=random>>7;random^=random<<17;
+ uint64_t x=i<sizeof(edges)/sizeof(edges[0])?edges[i]:random;
+" + &checks
         + "}\n return 0;\n}\n";
     (ir, harness)
 }
 
 fn parity(
     src: &str,
-    allocation: keel_codegen::regalloc::AllocationTier,
+    allocation: AllocationTier,
     pools: &keel_codegen::regalloc::Pools,
+    goal: CodegenGoal,
 ) -> Vec<u8> {
     let module = keel_ir::parse(src).unwrap();
     keel_ir::verify_module(&module).unwrap();
-    let pipeline = keel_codegen::CodegenPipeline {
-        selector: &keel_codegen::SelectionTier::Full,
-        allocator: &allocation,
-    };
-    let text = keel_codegen::aarch64::compile_with_pipeline(&module, pools, &pipeline).unwrap();
-    let program =
-        keel_codegen::aarch64::compile_program_with_pipeline(&module, pools, &pipeline).unwrap();
+    let request = request(&allocation, goal).pools(pools);
+    let text = request.text(&module).unwrap();
+    let program = request.program(&module).unwrap();
     let object =
         keel_asm::assemble_program_object(&program, keel_asm::TargetFeatures::default()).unwrap();
     assert_eq!(
@@ -239,12 +273,11 @@ const EMPTY: keel_codegen::regalloc::Pools = keel_codegen::regalloc::Pools {
 #[test]
 fn immediate_boundaries_have_native_text_parity_with_spills() {
     let (ir, _) = native_fixture();
-    for allocation in [
-        keel_codegen::regalloc::AllocationTier::Fast,
-        keel_codegen::regalloc::AllocationTier::Full,
-    ] {
+    for allocation in [AllocationTier::Fast, AllocationTier::Full] {
         for pools in [&EMPTY, &keel_codegen::aarch64::REGISTERS] {
-            parity(&ir, allocation, pools);
+            for goal in [CodegenGoal::Speed, CodegenGoal::Size] {
+                parity(&ir, allocation, pools, goal);
+            }
         }
     }
 }
@@ -260,24 +293,23 @@ fn native_immediates_match_wrapping_arithmetic_and_predicates() {
     fs::create_dir_all(&dir).unwrap();
     let (ir, harness) = native_fixture();
     fs::write(dir.join("test.c"), harness).unwrap();
-    for allocation in [
-        keel_codegen::regalloc::AllocationTier::Fast,
-        keel_codegen::regalloc::AllocationTier::Full,
-    ] {
+    for allocation in [AllocationTier::Fast, AllocationTier::Full] {
         for pools in [&EMPTY, &keel_codegen::aarch64::REGISTERS] {
-            fs::write(dir.join("test.o"), parity(&ir, allocation, pools)).unwrap();
-            assert!(
-                Command::new("clang")
-                    .arg("-O2")
-                    .arg(dir.join("test.c"))
-                    .arg(dir.join("test.o"))
-                    .arg("-o")
-                    .arg(dir.join("test"))
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            assert!(Command::new(dir.join("test")).status().unwrap().success());
+            for goal in [CodegenGoal::Speed, CodegenGoal::Size] {
+                fs::write(dir.join("test.o"), parity(&ir, allocation, pools, goal)).unwrap();
+                assert!(
+                    Command::new("clang")
+                        .arg("-O2")
+                        .arg(dir.join("test.c"))
+                        .arg(dir.join("test.o"))
+                        .arg("-o")
+                        .arg(dir.join("test"))
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                assert!(Command::new(dir.join("test")).status().unwrap().success());
+            }
         }
     }
     fs::remove_dir_all(dir).unwrap();

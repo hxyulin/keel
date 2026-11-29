@@ -1,5 +1,174 @@
-//! Sparse-switch default control flow with out-of-line case argument copies.
+//! Switch defaults, table encodings and out-of-line case argument copies.
 use keel_codegen::{CodegenPipeline, SelectionTier, regalloc::AllocationTier};
+
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+
+#[test]
+fn x86_size_switch_narrows_direct_and_indexed_offsets() {
+    use keel_codegen::{CodegenGoal, EmissionOptions, Request, Target};
+    let cases = (37..=101)
+        .filter(|case| case % 4 != 0)
+        .map(|case| match case {
+            37 => "37: block2(v1, v2)".into(),
+            39 => "39: block2(v2, v1)".into(),
+            _ => format!("{case}: block3"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut source = String::new();
+    for (name, cases) in [
+        ("indexed", cases.as_str()),
+        (
+            "direct",
+            "37: block2(v1, v2), 39: block2(v2, v1), 41: block3, 42: block3",
+        ),
+    ] {
+        source.push_str(&format!(
+            "func @{name}(i64, i64, i64) -> i64 cc(c) {{
+block0(v0: i64, v1: i64, v2: i64):
+    switch v0, block1, [{cases}]
+block1:
+    v3 = iconst.i64 -500
+    return v3
+block2(v4: i64, v5: i64):
+    v6 = isub v4, v5
+    return v6
+block3:
+    v7 = iconst.i64 712
+    return v7
+}}
+"
+        ));
+    }
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let request = Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(emission);
+    let text = request.text(&module).unwrap();
+    assert_eq!(
+        text.matches("\tmovsx\trax, word ptr [rcx").count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("\tmovzx\teax, byte ptr [rcx").count(),
+        1,
+        "{text}"
+    );
+    let object =
+        keel_asm::x86::assemble_program_object(&request.program(&module).unwrap()).unwrap();
+    assert_eq!(object, keel_asm::x86::assemble_object(&text).unwrap());
+
+    if Target::host() == Some(Target::X86_64LinuxGnu) {
+        use std::{fs, path::Path, process::Command};
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("switch-signed-offsets");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("switch.o"), object).unwrap();
+        fs::write(
+            dir.join("driver.c"),
+            "long indexed(long, long, long), direct(long, long, long);
+int main(void) {
+    for (long i = -1; i <= 102; ++i) {
+        long a = i == 37 ? 52 : i == 39 ? -52 : i >= 37 && i <= 101 && i % 4 != 0 ? 712 : -500;
+        long b = i == 37 ? 52 : i == 39 ? -52 : i == 41 || i == 42 ? 712 : -500;
+        if (indexed(i, 81, 29) != a || direct(i, 81, 29) != b) return 1;
+    }
+    return indexed(0x100000025L, 81, 29) != -500;
+}",
+        )
+        .unwrap();
+        let output = Command::new("clang")
+            .current_dir(&dir)
+            .args(["driver.c", "switch.o", "-o", "run"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(Command::new(dir.join("run")).status().unwrap().success());
+    }
+}
+
+#[test]
+fn arm_size_switch_indexes_unique_targets_and_preserves_distinct_case_copies() {
+    use keel_codegen::{CodegenGoal, EmissionOptions, Request, Target};
+    let cases = (37..=101)
+        .filter(|case| case % 4 != 0)
+        .map(|case| match case {
+            37 => "37: block2(v1, v2)".to_owned(),
+            39 => "39: block2(v2, v1)".to_owned(),
+            _ => format!("{case}: block3"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut source = String::new();
+    for bits in [32, 64] {
+        source.push_str(&format!(
+            "func @compact{bits}(i{bits}, i64, i64) -> i64 {{
+block0(v0: i{bits}, v1: i64, v2: i64):
+    switch v0, block1, [{cases}]
+block1:
+    v3 = iconst.i64 -500
+    return v3
+block2(v4: i64, v5: i64):
+    v6 = isub v4, v5
+    return v6
+block3:
+    v7 = iconst.i64 712
+    return v7
+}}
+"
+        ));
+    }
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let request = Request::new(
+        Target::Aarch64AppleDarwin,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(emission);
+    let text = request.text(&module).unwrap();
+    assert_eq!(text.matches("_table_offsets:\n").count(), 2, "{text}");
+    assert_eq!(text.matches("\tldrb\t").count(), 2, "{text}");
+    let program = request.program(&module).unwrap();
+    let object =
+        keel_asm::assemble_program_object(&program, keel_asm::TargetFeatures::default()).unwrap();
+    assert_eq!(object, keel_asm::assemble_object(&text).unwrap());
+    let oracle = native_oracle::PreparedOracle::new(
+        "arm-size-switch",
+        "#include <stdint.h>
+        int64_t compact32(uint32_t, int64_t, int64_t);
+        int64_t compact64(uint64_t, int64_t, int64_t);
+        int main(void) {
+          for (uint32_t x = 0; x < 110; ++x) {
+            int64_t expected = x == 37 ? 52 : x == 39 ? -52
+              : x >= 37 && x <= 101 && x % 4 != 0 ? 712 : -500;
+            if (compact32(x, 81, 29) != expected || compact64(x, 81, 29) != expected)
+              return 1;
+          }
+          return compact32(UINT32_MAX, 81, 29) != -500
+              || compact64(UINT64_C(0x100000025), 81, 29) != -500;
+        }",
+        &["-O2"],
+    );
+    oracle.run(&object, "compact byte indices, default and case pads");
+}
 
 #[test]
 fn dense_dispatch_tails_share_the_table_and_case_copies() {

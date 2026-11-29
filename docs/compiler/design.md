@@ -711,6 +711,9 @@ restrictions. Returns-twice, EH, debug variables and entry policies without a
 preservation contract use the base tier. Compact's ordinary-pool comparison
 requires a direct call in the function; other supported bases also consider
 indirect-only functions. The target's argument-bank policy handles either form.
+On x86-64 at `-Os`, the Compact comparison also caches repeated scalar spill
+reads within bounded call-free regions. Dense dispatch uses a weaker penalty
+for long intervals so frequently used interpreter state can stay in registers.
 
 `RegisterAllocator::call_site_base` explicitly permits the target to use its
 caller-save implementation. Custom allocators return `None` by default; their
@@ -719,9 +722,11 @@ names do not grant this policy. Eligible Darwin AArch64 functions can also use
 target handling their scratch clobbers and ABI staging.
 
 With a Compact base, target selection also publishes scalar GPR ABI
-preferences. Each value keeps its first ABI placement, visiting incoming
-parameters and then instructions in layout order. An available
-ABI preference precedes its value-copy preference in the scan. Pool membership,
+preferences. At `-Os`, the allocator prefers the available ABI register
+that avoids the most copies for each value. Ties favor the first placement,
+visiting incoming parameters and then instructions in layout order. Other
+presets keep the first placement. An available ABI preference precedes its
+value-copy preference in the scan. Pool membership,
 interference and call-clobber checks still apply. Split values, aggregates and
 FP/vector placements do not get these preferences. On Darwin AArch64 this
 requires the extended argument bank; x86 uses its existing pools. An explicit

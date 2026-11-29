@@ -255,6 +255,83 @@ int main(void) {
 }
 
 #[test]
+fn size_shares_large_mandatory_body_and_preserves_original_entry() {
+    let body = "x = (x ^ *p++) * 17u;\n".repeat(96);
+    let source = format!(
+        r#"
+static inline __attribute__((always_inline))
+unsigned transform(const volatile unsigned *p, unsigned x) {{
+    {body}
+    return x;
+}}
+static unsigned (*volatile callback)(const volatile unsigned *, unsigned) = transform;
+unsigned run(const volatile unsigned *p, unsigned x) {{
+    return (transform(p,x) + transform(p+1,x+1))
+        ^ (transform(p+2,x+2) + transform(p+3,x+3))
+        ^ callback(p+4,x+4);
+}}
+"#
+    );
+    let target = Target::X86_64LinuxGnu;
+    let module = keel_c::compile_with_language(
+        &source,
+        "shared-body.c",
+        keel_c::Options {
+            target,
+            ..Default::default()
+        },
+        keel_c::FunctionBinding::default(),
+        keel_c::LibraryBuiltins::hosted(),
+        keel_c::LanguageOptions {
+            share_inline_regions: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let functions = |name| module.functions.iter().find(|f| f.name == name).unwrap();
+    let helper = functions("transform.outlined");
+    assert!(helper.local && helper.attrs.noinline && !helper.attrs.alwaysinline);
+    for (name, expected) in [("transform", 1), ("run", 4)] {
+        let f = functions(name);
+        let callees: Vec<_> = f
+            .layout_insts()
+            .filter_map(|(_, inst)| match f.inst_data(inst) {
+                keel_ir::InstData::Call { func, .. } => Some(f.callee(*func).name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(callees, vec![helper.name.as_str(); expected], "{f}");
+    }
+    keel_test_support::native_program!("mandatory-inline-shared-body")
+        .file(
+            "optimized.s",
+            keel_codegen::compile(&module, target).unwrap(),
+        )
+        .file(
+            "reference.c",
+            source.replace("unsigned run(", "unsigned reference("),
+        )
+        .file(
+            "driver.c",
+            r#"
+unsigned run(const volatile unsigned *, unsigned);
+unsigned reference(const volatile unsigned *, unsigned);
+int main(void) {
+    unsigned values[100];
+    for (unsigned i = 0; i < 100; i++) values[i] = i * 179 + 61;
+    for (unsigned i = 0; i < 9; i++) {
+        if (run(values, i) != reference(values, i)) return 1;
+    }
+    return 0;
+}
+"#,
+        )
+        .link(["optimized.s", "reference.c", "driver.c"])
+        .check();
+}
+
+#[test]
 fn size_shares_a_cold_pointer_returning_path_that_resumes_the_scan() {
     use std::fmt::Write as _;
 

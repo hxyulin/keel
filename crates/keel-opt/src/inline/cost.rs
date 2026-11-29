@@ -963,7 +963,8 @@ pub(super) fn size_site_fits(
         return false;
     }
     let limit = match target {
-        crate::VectorTarget::Aarch64Neon => 16,
+        crate::VectorTarget::Aarch64Neon if small_sret_leaf(f) => 28,
+        crate::VectorTarget::Aarch64Neon => 20,
         // Private read-only leaves can eliminate the call, frame and ABI
         // argument moves. Their bounded CFG and ordinary budgets still apply.
         crate::VectorTarget::X86Sse2 if framed_leaf => 224,
@@ -976,6 +977,143 @@ pub(super) fn size_site_fits(
         crate::VectorTarget::Portable => return true,
     };
     target_bytes(f, target).is_some_and(|bytes| bytes <= limit)
+}
+
+/// A small integer leaf can expose stack values to promotion once its local
+/// loads and stores appear in the caller. A literal parameter also gives
+/// cleanup a chance to fold its integer operations at the call site.
+pub(super) fn size_promotes_stack_arguments(caller: &Function, call: Inst, f: &Function) -> bool {
+    if caller.attrs.preserve_memory_faults
+        || !f.local
+        || f.num_blocks() != 1
+        || f.num_stack_slots() != 0
+        || f.sig.params.len() > 6
+        || f.sig.params.iter().any(|p| !scalar_argument(p))
+        || f.sig
+            .returns
+            .iter()
+            .any(|p| !scalar_argument(p) || p.ty == Type::Ptr)
+        || code_insts(f).take(13).count() > 12
+    {
+        return false;
+    }
+    let Some(entry) = f.entry_block() else {
+        return false;
+    };
+    let InstData::Call { args, .. } = caller.inst_data(call) else {
+        return false;
+    };
+    let mut slots = Vec::new();
+    let parameters = f.block_params(entry).iter().zip(args).zip(&f.sig.params);
+    for ((&inner, &outer), _) in parameters.filter(|(_, param)| param.ty == Type::Ptr) {
+        let ValueDef::Result(def, _) = caller.value_def(caller.resolve(outer)) else {
+            return false;
+        };
+        let InstData::StackAddr { slot } = *caller.inst_data(def) else {
+            return false;
+        };
+        if slots.iter().any(|&(_, prior)| prior == slot) {
+            return false;
+        }
+        slots.push((inner, slot));
+    }
+    if slots.is_empty() {
+        return false;
+    }
+    let mut accesses = 0;
+    for inst in code_insts(f) {
+        let data = f.inst_data(inst);
+        let (address, ty, flags) = match data {
+            InstData::Load { addr, ty, flags } => (*addr, *ty, flags),
+            InstData::Store { addr, value, flags } => (*addr, f.value_type(*value), flags),
+            InstData::Iconst { .. } | InstData::Return { .. } => continue,
+            InstData::Binary {
+                op:
+                    BinaryOp::Iadd
+                    | BinaryOp::Isub
+                    | BinaryOp::Imul
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Xor
+                    | BinaryOp::Shl
+                    | BinaryOp::Ushr
+                    | BinaryOp::Sshr,
+                args,
+            } if f.value_type(args[0]).is_int() => continue,
+            _ => return false,
+        };
+        let Some(&(_, slot)) = slots
+            .iter()
+            .find(|&&(value, _)| f.resolve(address) == value)
+        else {
+            return false;
+        };
+        let slot = caller.stack_slot(slot);
+        if flags.volatile
+            || !ty.is_int()
+            || ty.bytes() != Some(slot.size)
+            || flags.align > slot.align
+        {
+            return false;
+        }
+        accesses += 1;
+    }
+    accesses >= 2
+}
+
+/// Repeatedly inlining a scalar-to-memory call wrapper duplicates its stack
+/// store and nested call. The nested call still needs the temporary's address.
+pub(super) fn size_keeps_stack_argument_wrapper(f: &Function) -> bool {
+    let Some(entry) = f.entry_block() else {
+        return false;
+    };
+    if !f.local || f.num_blocks() != 1 || f.num_stack_slots() != 1 {
+        return false;
+    }
+    let [address, store, length, call, ret] = f.block_insts(entry) else {
+        return false;
+    };
+    let (
+        InstData::StackAddr { slot },
+        InstData::Store { addr, value, flags },
+        InstData::Iconst { imm, .. },
+        InstData::Call { args, .. },
+        InstData::Return { .. },
+    ) = (
+        f.inst_data(*address),
+        f.inst_data(*store),
+        f.inst_data(*length),
+        f.inst_data(*call),
+        f.inst_data(*ret),
+    )
+    else {
+        return false;
+    };
+    let pointer = f.first_result(*address);
+    let length = f.first_result(*length);
+    f.resolve(*addr) == pointer
+        && !flags.volatile
+        && f.block_params(entry).contains(&f.resolve(*value))
+        && *imm == i64::from(f.stack_slot(*slot).size)
+        && args.iter().any(|&arg| f.resolve(arg) == pointer)
+        && args.iter().any(|&arg| f.resolve(arg) == length)
+}
+
+/// Inlining short aggregate producers can remove the result address and
+/// transport of both words.
+fn small_sret_leaf(f: &Function) -> bool {
+    f.local
+        && f.attrs.inlinehint
+        && f.num_blocks() == 1
+        && f.sig.params.first().is_some_and(
+            |param| matches!(&param.purpose, Purpose::Sret(layout) if layout.size() <= 16),
+        )
+        && !f.layout_insts().any(|(_, i)| {
+            matches!(
+                f.inst_data(i),
+                InstData::Call { .. } | InstData::CallIndirect { .. }
+            )
+        })
 }
 
 /// A private load or store wrapper costs at least as much as its access.

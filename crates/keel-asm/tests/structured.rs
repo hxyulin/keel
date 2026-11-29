@@ -148,6 +148,18 @@ fn fully_structured_metadata_and_symbolic_instructions_match_source() {
         nonzero: true,
         target: "Lend".into(),
     });
+    p.symbolic(S::TestBit {
+        register: 1,
+        bit: 63,
+        nonzero: true,
+        target: "Lend".into(),
+    });
+    p.symbolic(S::TestBit {
+        register: 31,
+        bit: 7,
+        nonzero: false,
+        target: "Lend".into(),
+    });
     p.symbolic(S::Address {
         register: 2,
         target: "Lend".into(),
@@ -225,6 +237,8 @@ _entry:
 .loc 1 7 2 prologue_end
 b.eq Lend
 cbnz w1, Lend
+tbnz x1, #63, Lend
+tbz wzr, #7, Lend
 adr x2, Lend
 adrp x3, _external@PAGE
 add x3, x3, _external@PAGEOFF

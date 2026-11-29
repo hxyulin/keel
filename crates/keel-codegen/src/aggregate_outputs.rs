@@ -1,9 +1,9 @@
-//! Pass private, fully initialized two-word argument homes directly from SSA.
-//! Each backend supplies an equivalent physical call layout.
+//! Pass two-word arguments from SSA when the backend proves the same ABI
+//! layout. For Size, load the remaining pairs before the call.
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
-    AbiParam, BinaryOp, Block, FuncRef, Function, Inst, InstData, Intrinsic, Purpose, Signature,
-    StackSlot, Type, Value,
+    AbiParam, BinaryOp, Block, FuncRef, Function, InsertPoint, Inst, InstData, Intrinsic,
+    MemoryFlags, Purpose, Signature, StackSlot, Type, Value,
 };
 use std::borrow::Cow;
 
@@ -11,10 +11,20 @@ pub(crate) struct Plan {
     pub signature: Signature,
     pub split: Vec<bool>,
     pub order: Vec<usize>,
+    pub load_pairs: bool,
 }
 
 pub(crate) fn is_pair(param: &AbiParam) -> bool {
     matches!(&param.purpose, Purpose::ByVal(l) if crate::aggregate_results::is_integer_pair(l))
+}
+
+/// If another byval copy stays implicit, moving loads could change the order
+/// of potentially trapping reads.
+pub(crate) fn splits_all_byval(sig: &Signature, split: &[bool]) -> bool {
+    sig.params
+        .iter()
+        .zip(split)
+        .all(|(parameter, &split)| split || !matches!(parameter.purpose, Purpose::ByVal(_)))
 }
 
 #[derive(Default)]
@@ -56,7 +66,12 @@ pub(crate) fn promote<'f>(
     }
     let mut plans: FxHashMap<_, _> = func
         .callees()
-        .filter_map(|(id, callee)| plan(&callee.sig).map(|plan| (id, plan)))
+        .filter_map(|(id, callee)| {
+            let mut plan = plan(&callee.sig)?;
+            plan.load_pairs &= callee.attrs.contract.parameters.is_empty()
+                && callee.attrs.contract.parameter_ranges.is_empty();
+            Some((id, plan))
+        })
         .collect();
     if plans.is_empty() {
         return Cow::Borrowed(func);
@@ -75,6 +90,14 @@ pub(crate) fn promote<'f>(
                 return Cow::Borrowed(func);
             }
             data if crate::lowering::returns_twice(func, data) => return Cow::Borrowed(func),
+            InstData::Intrinsic {
+                id: Intrinsic::StackAlloc | Intrinsic::StackSave | Intrinsic::StackRestore,
+                ..
+            } => {
+                for plan in plans.values_mut() {
+                    plan.load_pairs = false;
+                }
+            }
             InstData::Invoke { func, .. } | InstData::ReturnCall { func, .. } => {
                 plans.remove(func);
             }
@@ -97,7 +120,7 @@ pub(crate) fn promote<'f>(
         }
     }
     calls.retain(|(_, callee)| plans.contains_key(callee));
-    if calls.is_empty() || homes.is_empty() {
+    if calls.is_empty() || homes.is_empty() && plans.values().all(|plan| !plan.load_pairs) {
         return Cow::Borrowed(func);
     }
 
@@ -178,8 +201,11 @@ pub(crate) fn promote<'f>(
     let blocked: FxHashSet<_> = calls
         .iter()
         .filter(|(site, callee)| {
-            plans[callee]
-                .split
+            let plan = &plans[callee];
+            if plan.load_pairs {
+                return func.call_contract(*site).is_some();
+            }
+            plan.split
                 .iter()
                 .enumerate()
                 .any(|(index, &split)| split && !isolated.contains_key(&(*site, index)))
@@ -205,14 +231,28 @@ pub(crate) fn promote<'f>(
         let InstData::Call { args, .. } = func.inst_data(site) else {
             unreachable!()
         };
-        let mut values = Vec::with_capacity(plan.signature.params.len());
-        for &index in &plan.order {
-            if plan.split[index] {
-                let (words, insts) = &isolated[&(site, index)];
-                values.extend(words);
+        // Copy remaining byval arguments in their original evaluation order.
+        // The layout's parameter order can differ when an argument is rolled
+        // back to the stack while a later argument still occupies a register.
+        let mut words = vec![None; plan.split.len()];
+        for (index, &arg) in args.iter().enumerate() {
+            if !plan.split[index] {
+                continue;
+            }
+            words[index] = if let Some((pair, insts)) = isolated.get(&(site, index)) {
                 for &inst in insts {
                     output.remove_inst(inst);
                 }
+                Some(*pair)
+            } else {
+                debug_assert!(plan.load_pairs);
+                Some(load_pair(&mut output, site, arg))
+            };
+        }
+        let mut values = Vec::with_capacity(plan.signature.params.len());
+        for &index in &plan.order {
+            if let Some(pair) = words[index] {
+                values.extend(pair);
             } else {
                 values.push(args[index]);
             }
@@ -223,4 +263,24 @@ pub(crate) fn promote<'f>(
         *args = values.into();
     }
     Cow::Owned(output)
+}
+
+fn load_pair(f: &mut Function, site: Inst, addr: Value) -> [Value; 2] {
+    let at = InsertPoint::Before(site);
+    let load = |addr| InstData::Load {
+        ty: Type::I64,
+        addr,
+        flags: MemoryFlags::default(),
+    };
+    let low = f.insert_inst(at, load(addr));
+    let offset = f.insert_inst(at, InstData::iconst(Type::I64, 8));
+    let upper = f.insert_inst(
+        at,
+        InstData::Binary {
+            op: BinaryOp::Ptradd,
+            args: [addr, f.first_result(offset)],
+        },
+    );
+    let high = f.insert_inst(at, load(f.first_result(upper)));
+    [f.first_result(low), f.first_result(high)]
 }

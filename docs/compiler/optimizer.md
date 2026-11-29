@@ -139,6 +139,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `simplify-cfg` | Fold constant `brif` and `switch`, compose arguments through jump-only blocks, merge a block into its only predecessor, drop unreachable blocks |
 | `dense-switch` (opt-in) | Re-form dense equality chains as switches over one SSA value or unchanged, nontrapping reads of a fixed stack slot |
 | `switch-membership` | In Size, replace small switches with identical case edges by a guarded bit test |
+| `x86-switch-values` | Replace constant switch arguments, returns, and paired stores and returns with compact byte lookups when their estimated combined code and data size shrinks |
 | `const-fold` | Evaluate instructions on constants with the machine's semantics; trapping divisions stay. Balanced and Full run it once, before the first inliner, whose admission counts instructions |
 | `instcombine` | Worklist combining; see [scalar simplification](#scalar-simplification) |
 | `call-contracts` | Apply direct `noreturn` and `nounwind` contracts; see [function attributes](function-attributes.md#optimizer-consumers) |
@@ -148,15 +149,17 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `call-load-reuse` (opt-in) | Load reuse across calls with explicit scoped call contracts |
 | `known-bits` | Fold masks and comparisons from known-zero and known-one bits |
 | `phi-simplify` | Replace uniform block arguments with a dominating value |
-| `gvn` | Scoped hash table over the dominator tree; loads are never merged |
+| `aarch64-size-entry-args` | In late AArch64 Size, remove block parameters that always forward the same entry pointer, including cycles |
+| `gvn`, `gvn-size` | Number pure values over the dominator tree. Native Size keeps constant-offset addresses local to their blocks. On x86, it keeps signed-byte literals of type `i8`, `i16`, or `i32` separate for folding and matches expressions that use equal literals. |
 | `dce` | Mark from pinned instructions; dead block parameters die with their arguments; lifetime markers stay only while another needed instruction addresses their slot |
 | `gcm`, `gcm-size` | Global code motion; Size preserves adjacent compare/branch pairs when rematerializing branch arguments |
-| `x86-size-local` | Reassociate wrapping sums and split short read/write addresses before x86 instruction selection |
+| `x86-size-local` | Shorten wrapping sums, scaled fields, read/write addresses, and null comparisons before x86 instruction selection |
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
 | `terminal-merge`, `terminal-merge-size` | Share equivalent terminal blocks with nonescaping local definitions. Size can pass a few varying scalar inputs on x86 |
 | `stack-promote` | Promote private fixed stack fields to SSA |
 | `stack-promote-large` | Promote private fields with pruned SSA and larger release budgets |
 | `stack-promote-balanced` | Select native promotion budgets for Balanced |
+| `stack-promote-size` | Limit stack-field promotion across calls on AArch64 |
 | `stack-cleanup-size` | Late x86 Size cleanup of private fixed slots |
 | `x86-interrupt-asm` | Recognize operand-free interrupt-control assembly in x86 Size |
 | `loop-vectorize`, `loop-reduce`, `loop-reduce-multi` | Vectorize counted maps and wrapping reductions; see [SIMD IR](simd-ir.md) |
@@ -181,6 +184,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `specialize-zero-flags` | Share one constant-zero copy of a recursive x86-64 dispatcher |
 | `specialize-single-count-exit` | Give a guarded single-element exit a short continuation on AArch64 |
 | `thread-entry-status` | Route a constant entry status directly to its destination in large local x86-64 functions |
+| `thread-constant-edges` | Bypass a shared integer check on edges that already determine the result in x86-64 Size |
 | `constant-args`, `constant-returns`, `empty-calls`, `unused-functions`, `compact-unused-functions` | [Module cleanup](#module-cleanup) of constant arguments, constant results, empty calls and unreachable functions |
 | `inline-guards` | Inline bounded scalar no-op guards while retaining the original slow call |
 | `private-aggregate-cleanup` | Pass private two-word by-value aggregates as word pairs |
@@ -190,6 +194,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `fold-zero-byte-suffix` | Replace six zero-byte steps in a guarded wrapping xor-and-multiply recurrence with one multiply |
 | `range-facts` (opt-in) | Extend branch facts with scoped constant bounds and bounded integer arithmetic |
 | `outline-cold` | Tail-outline bounded terminal panic records into private cold helpers |
+| `x86-outline-diamonds` | Share repeated single-result branches across a translation unit in x86 Size builds |
 | `fast-cfg`, `fast-local`, `fast-loop-reduce` | The bounded Fast tier; see [Fast](#fast-tier) |
 
 `-p pass,pass,...` selects any pipeline explicitly, overriding the tier.
@@ -353,14 +358,21 @@ retries each predecessor after a merge; the entry block is never merged away.
 non-self jump. It compares operations, types, external SSA inputs, memory flags,
 call contracts and producer facts after renaming block parameters and local
 results. On x86, `terminal-merge-size` can also pass a few differing scalar
-inputs as new block arguments. Functions with a switch and irreducible control
-flow keep the exact-input rule. All uses of a removed block's definitions
+inputs as new block arguments and match integer division and remainder in
+the same position. Functions with a switch and irreducible control flow
+keep the exact-input rule and the ordinary instruction set. All uses of a removed block's definitions
 must stay in that block, including uses in unreachable code.
 Only functions changed by merging receive the subsequent CFG and dead-code
 cleanup. Debug, special-entry, returns-twice, EH and opaque machine-state
 observers prevent merging. Balanced and Size run this after their epilogue.
 Sharing IR can add machine-level argument copies, so it does not guarantee
 smaller code in every block or function.
+
+`x86-outline-diamonds` shares repeated branches whose two private paths
+converge with one scalar result. The helper receives the original scalar
+inputs and preserves the paths' memory operations and call contracts.
+Every use of an outlined definition must stay inside the region or pass
+through the join parameter.
 
 ## Constant data
 
@@ -405,8 +417,7 @@ exceptions:
 - A `ptradd` of a constant offset stays at the late placement instead of being
   hoisted out of loops, whatever its base. Selection folds the offset into
   loads and stores, while a hoisted address is one more pointer live across
-  the loop, often spilled. Other pointer arithmetic still gets loop-invariant
-  code motion.
+  the loop, often spilled.
 - When that base is a parameter or a pinned result, each load or store of at
   most 8 bytes at the address gets its own copy of the `ptradd` and constant,
   just before it, so selection can fold the offset there. The offset must be
@@ -414,8 +425,18 @@ exceptions:
   below 4096 times it. Accesses in a block where another instruction uses the
   address keep the original, which is computed there anyway.
 
+Native `gcm-size` places movable expressions at their latest common
+dominator to shorten live ranges. It keeps an existing symbol address when
+another block uses it, avoiding repeated address materialization.
+AArch64 functions with wide dispatches keep ordinary value numbering and
+loop placement. A shared address used more than twice stays shared there.
+In x86-64 functions with wide dispatches, code motion splits accesses only
+when the offset fits a signed byte, so repeated accesses can share a longer
+displacement. On x86-64, code motion keeps `i64` literals shared across blocks
+when materializing them in a register would require a full-width `movabs`.
+
 Repeating GVN and GCM to a fixed point would undo this placement, so GCM runs
-last in each Full round. Size runs `gcm-size,gvn,gcm-size,dce` after its last
+last in each Full round. Size runs `gcm-size,gvn-size,gcm-size,dce` after its last
 scalar and memory round, before the shared release epilogue. The middle GVN merges
 equivalent computations exposed by motion; the second GCM restores local
 constant and address copies instead of leaving them live across the function.
@@ -429,15 +450,19 @@ wrapper already contains them, and freeze templates before the ordinary sites.
 Template instruction and stack costs are cached within that invocation.
 Caller stack checks and growth ledgers still use the current caller state.
 
-For x86-64 C at `-Os`, the frontend can give a large region of a repeatedly
-inlined private function one shared body. It keeps small validation checks inline
-ahead of a shared decoder. Outlining can share an unlikely path that resumes
+For x86-64 Linux and AArch64 macOS C at `-Os`, the frontend can give a large
+region of a repeatedly inlined private function one shared body. It keeps small
+validation checks inline ahead of a shared decoder. Outlining can share an unlikely path that resumes
 the scanner loop by keeping a copy of the loop in the shared body. Large
 parsers may retain their first dispatch at direct callers, with a separate
 inline copy for a loop and the original path within mandatory wrappers.
 Writers can keep an initial output byte store inline ahead of a shared suffix.
 An unsigned range check can keep the short path of a repeated encoder inline
 and share the larger path.
+If no partial region qualifies, at least four mandatory copies of a
+frame-independent private body of 240 to 768 IR instructions can share one
+private helper. The mandatory call sites inline a forwarding wrapper. An
+address-taken wrapper keeps its original entry and signature.
 Calls to the shared body pass live values and addresses of any fixed stack
 objects used on both sides. The frontend skips sharing when debug locations,
 deferred constant queries, or a reachable call can make the new frame observable.
@@ -494,6 +519,12 @@ The binding-aware variants also admit public definitions that carry a
 `noninterposable` or `no_semantic_interposition` promise. Limits, exclusions
 and skip reports are owned by
 [function attributes](function-attributes.md#inliner-policy-and-hard-boundaries).
+
+Native Size can inline short integer helpers when their pointer arguments name
+distinct fixed stack slots in the caller. Whole-slot accesses and an integer
+literal argument give stack promotion and scalar cleanup a chance to remove
+the memory traffic. Size keeps frequently called wrappers that store a scalar
+in a temporary and pass its address and size to another call.
 
 Full can reconsider a legal callee rejected for its block or instruction count
 when a call supplies integer literals. It simplifies an acyclic private template
@@ -791,10 +822,11 @@ A start of the slot uninitializes it, so a load after a start needs a store
 after that start. An end changes nothing.
 Promoted fields become block parameters, and a store is removed only when no
 overlapping read stays in memory. Limits are 256 blocks, 8192 instructions and
-64 fields. Full and Size use `stack-promote-large`: up to 8192 laid-out
-blocks and 262144 instructions. Functions outside the smaller limits consider
-at most 32 eligible fields, ordered by access count with ties in instruction
-order. Escaped and overlapping fields do not consume that candidate budget.
+64 fields. Full's `stack-promote-large` and Size's `stack-promote-size` use
+up to 8192 laid-out blocks and 262144 instructions. Functions outside the
+smaller limits consider at most 32 eligible fields in order of access count,
+with ties in instruction order. Escaped and overlapping fields do not consume
+that candidate budget.
 It adds block arguments only where a field is live on entry, propagating needs
 backward through blocks without a defining store or lifetime start. The
 initialization, aliasing and observation proofs are the same in both policies.
@@ -802,6 +834,11 @@ Balanced uses `stack-promote-balanced`: the larger policy on AArch64 and the
 smaller policy on x86 and Portable. Promotion can trade stack traffic for
 register pressure and edge copies; the target choice preserves Balanced's
 runtime gates.
+
+On AArch64, `stack-promote-size` keeps a field in its fixed stack home when
+its value is live across more than four call sites. This limits the extra
+spills and callee-save traffic that promotion can introduce. Other targets
+use the larger promotion policy.
 
 In x86 Size, `stack-cleanup-size` retries fixed-slot promotion and forwarding
 after the final CFG cleanup, which can expose new initialization and aliasing
@@ -816,7 +853,11 @@ whose bytes are covered by a later store in the entry block before the first
 assembly instruction. Cleanup removes empty countdowns when their iteration
 values have no users outside the loop. The late `x86-size-local` pass keeps
 long-lived loaded words on the outer add of wrapping sums, and gives short
-read/write pairs separate addresses so selection can fold both offsets.
+read/write pairs separate addresses so selection can fold both offsets. It
+combines the extraction and scaling of single-use integer fields in 32 bits
+when the scaled value fits and the scale exceeds the x86 addressing range.
+Pointer equality comparisons with null can use the integer zero encoding
+without allocating a register for the null pointer.
 
 The preceding `x86-interrupt-asm` pass recognizes operand-free `cli` and
 `sti` templates with at most a memory clobber. It expresses them with their
@@ -1088,6 +1129,11 @@ On x86-64, `thread-entry-status` bypasses a shared status check when the
 entry's fast edge supplies a constant. The slow edge still calls its helper
 and checks the returned status. The pass requires the constant and status to
 have no other uses and runs on large local functions.
+
+The x86-64 Size pass `thread-constant-edges` evaluates a short integer check
+using each incoming edge's arguments. An edge with a known result skips the
+check. A value used beyond the check follows the selected edge through a
+successor parameter when that successor dominates its uses.
 
 Cold outlining accepts a private Fast function with at most 256 laid-out
 instructions and 4096 instruction/value arena entries. It moves a terminal trap

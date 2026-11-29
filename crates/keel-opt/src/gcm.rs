@@ -46,12 +46,23 @@
 
 use crate::scratch::Scratch;
 use keel_ir::{
-    BinaryOp, Block, EntityRef, Function, InsertPoint, Inst, InstData, Type, Value, ValueDef,
+    BinaryOp, Block, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, IntCC, Type,
+    Value, ValueDef,
 };
 
 /// No instruction or block, in the dense per-instruction arrays below.
 const NONE: u32 = u32::MAX;
 const LARGE_STACK_SLOT_COUNT: usize = 512;
+
+#[derive(Clone, Copy)]
+enum Policy {
+    General,
+    Size,
+    NativeSize,
+    X86Size,
+    X86SizeDispatch,
+    ArmSizeDispatch,
+}
 
 pub(crate) fn observes_x86_flags(data: &InstData) -> bool {
     matches!(data, InstData::X86RflagsRegion { .. })
@@ -61,14 +72,27 @@ pub(crate) fn observes_x86_flags(data: &InstData) -> bool {
 }
 
 pub fn run(func: &mut Function) -> bool {
-    run_with_policy(func, false)
+    run_with_policy(func, Policy::General)
 }
 
 pub fn run_size(func: &mut Function) -> bool {
-    run_with_policy(func, true)
+    run_with_policy(func, Policy::Size)
 }
 
-/// Prepare compact x86 memory operands after the last stack cleanup.
+pub(crate) fn run_size_for_target(func: &mut Function, target: crate::VectorTarget) -> bool {
+    use crate::VectorTarget;
+
+    let policy = match target {
+        VectorTarget::Portable => Policy::Size,
+        VectorTarget::X86Sse2 if crate::has_wide_dispatch(func) => Policy::X86SizeDispatch,
+        VectorTarget::X86Sse2 => Policy::X86Size,
+        VectorTarget::Aarch64Neon if crate::has_wide_dispatch(func) => Policy::ArmSizeDispatch,
+        VectorTarget::Aarch64Neon => Policy::NativeSize,
+    };
+    run_with_policy(func, policy)
+}
+
+/// Prepare compact x86 instructions after the last stack cleanup.
 pub(crate) fn run_x86_size_local(func: &mut Function) -> bool {
     if func.debug_loc.is_some()
         || !func.debug_vars.is_empty()
@@ -88,7 +112,182 @@ pub(crate) fn run_x86_size_local(func: &mut Function) -> bool {
     }
     let reassociated = reassociate_size_adds(func, &uses);
     let split = split_read_write_offsets(func, &uses);
-    reassociated || split
+    let scaled = combine_scaled_fields(func, &uses);
+    let null_compares = compact_null_compares(func);
+    reassociated || split || scaled || null_compares
+}
+
+/// Let x86 fold integer zero into a compare without keeping a null pointer
+/// live in a register. Native pointers have the same bits as their i64 casts.
+fn compact_null_compares(func: &mut Function) -> bool {
+    let null = |value| {
+        let def = crate::ir_match::def(func, value)?;
+        let InstData::Convert {
+            op: ConvertOp::IntToPtr,
+            ty: Type::Ptr,
+            arg,
+        } = *func.inst_data(def)
+        else {
+            return None;
+        };
+        (crate::ir_match::int_const(func, arg) == Some(0)).then(|| func.resolve(arg))
+    };
+    let candidates: Vec<_> = func
+        .layout_insts()
+        .filter_map(|(_, inst)| {
+            let InstData::Icmp {
+                cond: cond @ (IntCC::Eq | IntCC::Ne),
+                args: [lhs, rhs],
+            } = *func.inst_data(inst)
+            else {
+                return None;
+            };
+            let (pointer, zero) = match (null(lhs), null(rhs)) {
+                (None, Some(zero)) => (lhs, zero),
+                (Some(zero), None) => (rhs, zero),
+                _ => return None,
+            };
+            Some((inst, cond, func.resolve(pointer), zero))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    for (inst, cond, pointer, zero) in candidates {
+        let cast = func.insert_inst(
+            InsertPoint::Before(inst),
+            InstData::Convert {
+                op: ConvertOp::PtrToInt,
+                ty: Type::I64,
+                arg: pointer,
+            },
+        );
+        func.set_inst_loc(cast, func.inst_loc(inst));
+        func.replace_inst(
+            inst,
+            InstData::Icmp {
+                cond,
+                args: [func.first_result(cast), zero],
+            },
+        );
+    }
+    crate::dce::run(func);
+    true
+}
+
+/// Move a scaled unsigned field extraction to i32 when the mask keeps the
+/// entire scaled value. The final zero extension can then use the i32 result.
+fn combine_scaled_fields(func: &mut Function, uses: &[u32]) -> bool {
+    let definition = |value| match func.value_def(func.resolve(value)) {
+        ValueDef::Result(inst, _) => Some(func.inst_data(inst)),
+        _ => None,
+    };
+    let constant = |value| match definition(value)? {
+        InstData::Iconst { imm, .. } => Some(*imm),
+        _ => None,
+    };
+    let single_use = |v| uses.get(func.resolve(v).index()) == Some(&1);
+    let mut folds = Vec::new();
+    for (_, inst) in func.layout_insts() {
+        let InstData::Binary {
+            op: BinaryOp::Shl,
+            args: [extended, scale],
+        } = *func.inst_data(inst)
+        else {
+            continue;
+        };
+        // Smaller scales can already fold into an x86 address or LEA.
+        let Some(scale @ 4..=31) = constant(scale) else {
+            continue;
+        };
+        let Some(&InstData::Convert {
+            op: ConvertOp::Uext | ConvertOp::Sext,
+            ty: Type::I64,
+            arg: field,
+        }) = definition(extended)
+        else {
+            continue;
+        };
+        if func.value_type(field) != Type::I32 || !single_use(extended) || !single_use(field) {
+            continue;
+        }
+        let (shift, mask) = if let Some(&InstData::Binary {
+            op: BinaryOp::And,
+            args: [a, b],
+        }) = definition(field)
+        {
+            if let Some(mask) = constant(b) {
+                (a, mask as u32)
+            } else if let Some(mask) = constant(a) {
+                (b, mask as u32)
+            } else {
+                continue;
+            }
+        } else {
+            (field, u32::MAX)
+        };
+        let Some(&InstData::Binary {
+            op: BinaryOp::Ushr,
+            args: [input, start],
+        }) = definition(shift)
+        else {
+            continue;
+        };
+        let Some(start @ 1..=31) = constant(start) else {
+            continue;
+        };
+        if !single_use(shift) {
+            continue;
+        }
+        let mask = u64::from(mask & (u32::MAX >> start)) << scale;
+        let Ok(mask) = u32::try_from(mask) else {
+            continue;
+        };
+        folds.push((inst, func.resolve(input), start - scale, mask));
+    }
+    for &(inst, input, shift, mask) in &folds {
+        let mut insert = |data| {
+            let inst = func.insert_inst(InsertPoint::Before(inst), data);
+            func.first_result(inst)
+        };
+        let field = if shift == 0 {
+            input
+        } else {
+            let bits = insert(InstData::Iconst {
+                ty: Type::I32,
+                imm: shift.abs(),
+            });
+            insert(InstData::Binary {
+                op: if shift > 0 {
+                    BinaryOp::Ushr
+                } else {
+                    BinaryOp::Shl
+                },
+                args: [input, bits],
+            })
+        };
+        let mask = insert(InstData::Iconst {
+            ty: Type::I32,
+            imm: i64::from(mask),
+        });
+        let arg = insert(InstData::Binary {
+            op: BinaryOp::And,
+            args: [field, mask],
+        });
+        func.replace_inst(
+            inst,
+            InstData::Convert {
+                op: ConvertOp::Uext,
+                ty: Type::I64,
+                arg,
+            },
+        );
+    }
+    if folds.is_empty() {
+        return false;
+    }
+    crate::dce::run(func);
+    true
 }
 
 /// Leave a long-lived load on the outer add. The inner sum can stay in a
@@ -224,7 +423,12 @@ fn split_read_write_offsets(func: &mut Function, uses: &[u32]) -> bool {
     !pairs.is_empty()
 }
 
-fn run_with_policy(func: &mut Function, preserve_branches: bool) -> bool {
+fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
+    let preserve_branches = !matches!(policy, Policy::General);
+    let native_size = matches!(
+        policy,
+        Policy::NativeSize | Policy::X86Size | Policy::X86SizeDispatch
+    );
     let keep_stack_addresses =
         !preserve_branches && func.num_stack_slots() >= LARGE_STACK_SLOT_COUNT;
     // An actual FLAGS observation cannot use the usual assumption that pure
@@ -395,6 +599,19 @@ fn run_with_policy(func: &mut Function, preserve_branches: bool) -> bool {
             continue;
         }
         if leaf {
+            if keep_shared_x86_integer(func, inst, &inst_users, policy) {
+                continue;
+            }
+            // Recreating a symbol address in multiple blocks can repeat a
+            // relocation and a multi-instruction address sequence.
+            if native_size
+                && matches!(func.inst_data(inst), InstData::SymbolAddr { .. })
+                && inst_users
+                    .iter()
+                    .any(|&user| func.inst_block(user) != func.inst_block(inst))
+            {
+                continue;
+            }
             changed |= rematerialize(func, inst, &inst_users, &mut groups, preserve_branches);
             continue;
         }
@@ -402,6 +619,16 @@ fn run_with_policy(func: &mut Function, preserve_branches: bool) -> bool {
         let offset = constant_offset(func, inst);
         if let Some(offset) = offset
             && fixed_base(func, inst, &early)
+            && match policy {
+                // A shared base amortizes its disp32 on x86. On Arm it
+                // can also expose adjacent accesses to paired lowering.
+                Policy::X86SizeDispatch => matches!(
+                    func.inst_data(offset),
+                    InstData::Iconst { imm, .. } if i8::try_from(*imm).is_ok()
+                ),
+                Policy::ArmSizeDispatch => inst_users.len() <= 2,
+                _ => true,
+            }
         {
             changed |= split_accesses(func, inst, offset, &mut inst_users, &mut marks);
         }
@@ -418,8 +645,9 @@ fn run_with_policy(func: &mut Function, preserve_branches: bool) -> bool {
         let mut block = late;
         // Only a strictly shallower block replaces `best`, so the walk can
         // stop once `best` is outside every loop. A constant offset stays in
-        // its users' loops.
-        while offset.is_none() && block != early && loops.depth(best) != 0 {
+        // its users' loops. Native Size also keeps other expressions at their
+        // latest common dominator to reduce cross-iteration live ranges.
+        while !native_size && offset.is_none() && block != early && loops.depth(best) != 0 {
             block = domtree.idom(block).expect("early dominates late");
             if loops.depth(block) < loops.depth(best) {
                 best = block;
@@ -437,6 +665,22 @@ fn run_with_policy(func: &mut Function, preserve_branches: bool) -> bool {
         changed = true;
     }
     changed
+}
+
+fn keep_shared_x86_integer(func: &Function, inst: Inst, users: &[Inst], policy: Policy) -> bool {
+    if !matches!(policy, Policy::X86Size | Policy::X86SizeDispatch) {
+        return false;
+    }
+    let InstData::Iconst { ty, imm } = *func.inst_data(inst) else {
+        return false;
+    };
+    // Large i64 literals need a full-width movabs. Keep ordinary constants
+    // close to their uses to avoid extending live ranges across loops.
+    ty == Type::I64
+        && (imm < i64::from(i32::MIN) || imm > i64::from(u32::MAX))
+        && users[1..]
+            .iter()
+            .any(|&user| func.inst_block(user) != func.inst_block(users[0]))
 }
 
 /// The `iconst` offset of `inst`, if it is a `ptradd` of one. GCM keeps such

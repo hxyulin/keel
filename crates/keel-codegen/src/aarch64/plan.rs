@@ -474,15 +474,19 @@ impl Covers {
         size: bool,
     ) -> Self {
         let (present, uses) = (facts.kinds, &facts.machine_uses);
+        let size_comparisons = size && !func.attrs.optnone;
+        let immediate_operand = |data: &InstData| {
+            folded_imm(func, data, size_comparisons)
+                .map(|(v, _)| v)
+                .into_iter()
+        };
         let mut selection = {
             backend_scope!(Selection);
             pipeline.selector.select_with_uses(
                 func,
                 crate::select::Target::Aarch64,
                 &|data| {
-                    folded_imm(func, data)
-                        .map(|(v, _)| v)
-                        .into_iter()
+                    immediate_operand(data)
                         .chain(folded_divisor(func, data))
                         .chain(
                             inline_copies
@@ -562,18 +566,31 @@ impl Covers {
         };
         // TST changes NZCV differently from CMP for non-equality flags.
         // Inline assembly can observe those flags without declaring inputs.
-        if present.compare && !present.inline_asm && selection.enabled(Cover::Aarch64MaskTest) {
-            selection.fold_mask_tests(func, uses, Cover::Aarch64MaskTest, false, |ty, mask| {
-                native::logical_immediate(mask as u64, if ty == Type::I32 { 32 } else { 64 })
-                    .is_some()
-            });
+        let branch_masks = size_comparisons && present.brif && compare_branch;
+        if (present.compare || branch_masks)
+            && !present.inline_asm
+            && selection.enabled(Cover::Aarch64MaskTest)
+        {
+            selection.fold_mask_tests(
+                func,
+                uses,
+                Cover::Aarch64MaskTest,
+                branch_masks,
+                |ty, mask, branch| {
+                    if branch {
+                        mask_bit(ty, mask).is_some()
+                    } else {
+                        native::logical_immediate(
+                            mask as u64,
+                            if ty == Type::I32 { 32 } else { 64 },
+                        )
+                        .is_some()
+                    }
+                },
+            );
         }
         if present.select && select_compare {
-            selection.fuse_aarch64_selects(
-                func,
-                |data| folded_imm(func, data).map(|(v, _)| v).into_iter().collect(),
-                uses,
-            );
+            selection.fuse_aarch64_selects(func, |data| immediate_operand(data).collect(), uses);
         }
         let packed_low_loads = if present.vector_splat && low {
             packed_load::select(facts, &mut selection)
@@ -598,11 +615,7 @@ impl Covers {
         overflow_branch::select(func, &mut selection, uses);
         let mut fused_compares = if present.compare && present.brif && compare_branch {
             backend_scope!(CompareFusion);
-            selection.fuse_aarch64_compares(
-                func,
-                |data| folded_imm(func, data).map(|(v, _)| v).into_iter().collect(),
-                uses,
-            )
+            selection.fuse_aarch64_compares(func, |data| immediate_operand(data).collect(), uses)
         } else {
             HashSet::default()
         };
@@ -651,8 +664,8 @@ pub(super) fn scalar_register_signature(sig: &Signature) -> bool {
         })
 }
 
-/// Prefer the first scalar ABI placement of a value. These are affinities,
-/// never constraints: the allocator still checks interference and clobbers.
+/// Collect scalar ABI register affinities. The allocator still checks
+/// interference and clobbers.
 pub(super) fn prefer_abi_gprs(
     func: &Function,
     param_locs: &[ArgLoc],
@@ -661,11 +674,29 @@ pub(super) fn prefer_abi_gprs(
     linux: bool,
     size: bool,
 ) {
+    if size {
+        selection.hints.rank_abi_gprs();
+    }
     let hint = |selection: &mut crate::select::Selection, value: Value, loc: &ArgLoc| {
         if let ArgLoc::Value(Slot::Reg(register)) = loc {
             selection.prefer_abi_gpr(func, value, *register);
         }
     };
+    let hint_results =
+        |selection: &mut crate::select::Selection, sig: &Signature, values: &[Value]| {
+            if sig.returns.len() == 1 {
+                for &value in values {
+                    selection.prefer_abi_gpr(func, value, Loc::Reg(0));
+                }
+            } else if size
+                && sig.returns.len() > 1
+                && let Ok(locs) = abi::multi_result_locs(sig)
+            {
+                for (&value, loc) in values.iter().zip(locs) {
+                    selection.prefer_abi_gpr(func, value, loc);
+                }
+            }
+        };
     if let Some(entry) = func.entry_block() {
         for (&value, loc) in func.block_params(entry).iter().zip(param_locs) {
             hint(selection, value, loc);
@@ -678,10 +709,8 @@ pub(super) fn prefer_abi_gprs(
             }
             InstData::CallIndirect { sig, args, .. }
             | InstData::ReturnCallIndirect { sig, args, .. } => (args, func.signature(*sig)),
-            InstData::Return { args } if func.sig.returns.len() == 1 => {
-                for &value in args {
-                    hint(selection, value, &ArgLoc::Value(Slot::Reg(Loc::Reg(0))));
-                }
+            InstData::Return { args } => {
+                hint_results(selection, &func.sig, args);
                 continue;
             }
             _ => continue,
@@ -710,11 +739,7 @@ pub(super) fn prefer_abi_gprs(
         for (&value, loc) in args.iter().zip(locations) {
             hint(selection, value, loc);
         }
-        if sig.returns.len() == 1 {
-            for &value in func.inst_results(inst) {
-                hint(selection, value, &ArgLoc::Value(Slot::Reg(Loc::Reg(0))));
-            }
-        }
+        hint_results(selection, sig, func.inst_results(inst));
     }
 }
 

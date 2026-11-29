@@ -2,6 +2,7 @@
 //! block-argument edge copies, switch case plans and call classification.
 //! Each backend keeps its own instruction selection and emission.
 use crate::regalloc::{Allocation, Loc, OperandKind, Transfer, ValuePart};
+use keel_ir::fxhash::FxHashMap;
 use keel_ir::{BlockCall, Function, Inst, InstData, Intrinsic, Type, Value};
 
 /// Operand locations and edge copies, read from a backend's allocation.
@@ -157,6 +158,24 @@ impl SwitchPlan {
                 .map_or(0, |i| i + 1)
         })
     }
+}
+
+/// Assign one byte index per distinct switch target. Labels include any
+/// separate landing pads needed for edge copies.
+pub(crate) fn index_switch_targets<'a>(
+    labels: impl Iterator<Item = &'a str>,
+) -> Option<(Vec<&'a str>, Vec<u8>)> {
+    let mut targets = Vec::new();
+    let mut indices = Vec::new();
+    let mut seen = FxHashMap::default();
+    for label in labels {
+        let index = *seen.entry(label).or_insert_with(|| {
+            targets.push(label);
+            targets.len() - 1
+        });
+        indices.push(u8::try_from(index).ok()?);
+    }
+    Some((targets, indices))
 }
 
 /// Whether a location copy from `src` to `dst` is one register-to-register

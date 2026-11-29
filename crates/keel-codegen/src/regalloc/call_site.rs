@@ -33,7 +33,14 @@ fn scan(
         &mut locs,
         weights,
         callee_first,
-        weighted::LengthPenalty::Linear,
+        if tier == AllocationTier::Compact
+            && input.selection.compact_spill_repair
+            && input.selection.large_dispatch_allocation
+        {
+            weighted::LengthPenalty::SquareRoot
+        } else {
+            weighted::LengthPenalty::Linear
+        },
     );
     let slots = if tier == AllocationTier::Compact {
         assign_compact_spill_slots(input.func, &mut spills, &mut locs, &input.selection.hints)
@@ -245,7 +252,9 @@ pub(crate) fn allocate(
         .collect();
     reserved.sort_unstable();
     reserved.dedup();
-    if tier == AllocationTier::Bounded {
+    let repair = tier == AllocationTier::Bounded
+        || tier == AllocationTier::Compact && input.selection.compact_spill_repair;
+    if repair && baseline.spill_slots != 0 {
         baseline = region::repair_free_with_reserved(input, baseline, &intervals, &reserved);
     }
     if baseline.spill_slots == 0 || !calls.iter().any(|call| call.split) {
@@ -263,7 +272,7 @@ pub(crate) fn allocate(
         true,
         bank,
     );
-    if tier == AllocationTier::Bounded {
+    if repair && allocation.spill_slots != 0 {
         allocation = region::repair_free_with_reserved(input, allocation, &intervals, &reserved);
     }
     let after = cost(input, &allocation, &weights);

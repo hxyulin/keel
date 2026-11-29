@@ -11,6 +11,207 @@ mod outline_cold;
 
 use keel_ir::{Module, parse, verify_module};
 
+#[test]
+fn switch_value_tables_preserve_signed_payloads_holes_and_other_edges() {
+    use keel_ir_interp::{Interpreter, Val};
+    use std::fmt::Write;
+
+    let keys = [-40, -39, -37, -36, -33, 43, 44, 45, 47, 49];
+    let payloads = [-17, 2, 0, -128, 127, 16, -2, 4, -71, 39];
+    let mut source = String::from(
+        "data @.Lkeel.switch.values.0.0 = local const align 1 { i8 6 }\n\
+         func @f(i32) -> i32 {\nblock0(v0: i32):\n    switch v0, block1, [46: block2",
+    );
+    for (i, key) in keys.into_iter().enumerate() {
+        write!(source, ", {key}: block{}", i + 10).unwrap();
+    }
+    source.push_str("]\nblock1:\n    v1 = iconst.i32 -77\n    return v1\nblock2:\n    return v0\n");
+    for (i, payload) in payloads.into_iter().enumerate() {
+        let n = i + 10;
+        writeln!(
+            source,
+            "block{n}:\n    v{n} = iconst.i32 {payload}\n    jump block99(v{n})"
+        )
+        .unwrap();
+    }
+    source.push_str("block99(v99: i32):\n    return v99\n}\n");
+    let base = parse(&source).unwrap();
+    let mut candidate = base.clone();
+    let pass = ["x86-switch-values"];
+    keel_opt::run_passes_for_target(&mut candidate, &pass, keel_opt::VectorTarget::X86Sse2)
+        .unwrap();
+    verify_module(&candidate).unwrap();
+    assert_eq!(candidate.data.len(), 3, "{candidate}");
+    assert_eq!(candidate.data[0], base.data[0]);
+    for input in (-45..=55).chain([i32::MIN, i32::MAX]) {
+        let args = [Val::I32(input as u32)];
+        assert_eq!(
+            Interpreter::new(&candidate).call("f", &args),
+            Interpreter::new(&base).call("f", &args),
+            "input {input}"
+        );
+    }
+    let once = candidate.to_string();
+    keel_opt::run_passes_for_target(&mut candidate, &pass, keel_opt::VectorTarget::X86Sse2)
+        .unwrap();
+    assert_eq!(candidate.to_string(), once);
+}
+
+#[test]
+fn switch_value_tables_preserve_packed_stores_and_returns() {
+    use keel_ir_interp::{Interpreter, Val};
+    use std::fmt::Write;
+
+    let mut source = String::from(
+        "func @observe(i32) -> (i32, i32) {\n\
+         ss0 = stack_slot 4, align 4\nblock0(v0: i32):\n\
+         v1 = stack_addr ss0\n v2 = iconst.i32 -9\n store v2, v1\n\
+         v3 = call @classify(v0, v1)\n v4 = load.i32 v1\n return v3, v4\n}\n\
+         func @classify(i32, ptr) -> i32 local {\nblock0(v0: i32, v1: ptr):\n switch v0, block1, [",
+    );
+    let keys = [10, 11, 13, 14, 15, 48, 49, 50, 51, 54];
+    for (i, key) in keys.into_iter().enumerate() {
+        write!(source, "{key}: block{}, ", i + 10).unwrap();
+    }
+    source.push_str("12: block2]\nblock1:\n v2 = iconst.i32 6\n return v2\nblock2:\n return v0\n");
+    for i in 0..keys.len() {
+        let stored = 100 + 2 * i;
+        let returned = stored + 1;
+        writeln!(
+            source,
+            "block{}:\n v{stored} = iconst.i32 {}\n store trap_ub v{stored}, v1\n v{returned} = iconst.i32 {}\n return v{returned}",
+            i + 10,
+            if i == 9 { 15 } else { i },
+            if i == 9 { 15 } else { 15 - i },
+        ).unwrap();
+    }
+    source.push_str("}\n");
+    let base = parse(&source).unwrap();
+    let mut candidate = base.clone();
+    keel_opt::run_passes_for_target(
+        &mut candidate,
+        &["x86-switch-values"],
+        keel_opt::VectorTarget::X86Sse2,
+    )
+    .unwrap();
+    verify_module(&candidate).unwrap();
+    assert!(!candidate.data.is_empty(), "{candidate}");
+    for input in [u32::MAX, 9, 55].into_iter().chain(10..=54) {
+        let args = [Val::I32(input)];
+        assert_eq!(
+            Interpreter::new(&candidate).call("observe", &args),
+            Interpreter::new(&base).call("observe", &args),
+            "input {input}"
+        );
+    }
+}
+
+#[test]
+fn outlines_matching_diamonds_and_preserves_call_site_contracts() {
+    use keel_ir::{CallContract, InstData, IntegerRange, ValueFacts};
+
+    let template = r#"
+func @NAME(ptr) -> i32 {
+block0(v0: ptr):
+    v1 = load.i32 trap_ub v0
+    v2 = iconst.i32 1
+    v3 = isub v1, v2
+    store trap_ub v3, v0
+    v4 = iconst.i32 0
+    v5 = icmp.eq v1, v4
+    brif v5, block1, block2
+block1:
+    v6 = call @poll(v0)
+    jump block3(v6)
+block2:
+    v7 = iadd v3, v2
+    v8 = and v7, v3
+    jump block3(v8)
+block3(v9: i32):
+    return v9
+}
+"#;
+    let mut source = String::from("decl @poll(ptr) -> i32 cc(c) nounwind\n");
+    for name in [
+        "first",
+        "second",
+        "third",
+        "different",
+        "escaping",
+        "volatile",
+    ] {
+        let mut body = template.replace("NAME", name);
+        if name == "escaping" {
+            body = body.replace("return v9", "v10 = iadd v9, v1\n    return v10");
+        } else if name == "volatile" {
+            body = body.replace("load.i32 trap_ub", "load.i32 volatile");
+        }
+        source.push_str(&body);
+    }
+    let mut module = parse(&source).unwrap();
+    let contract = CallContract {
+        nofree: true,
+        ..CallContract::default()
+    };
+    let facts = ValueFacts {
+        range: Some(IntegerRange {
+            lower: 0,
+            upper: 255,
+        }),
+        ..ValueFacts::default()
+    };
+    for f in &mut module.functions {
+        if f.name != "different" {
+            let call = f
+                .layout_insts()
+                .find_map(|(_, i)| matches!(f.inst_data(i), InstData::Call { .. }).then_some(i))
+                .unwrap();
+            f.set_call_contract(call, contract.clone()).unwrap();
+            f.set_inst_facts(call, facts).unwrap();
+        }
+    }
+    verify_module(&module).unwrap();
+    let distinct: Vec<_> = module.functions[3..]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let pass = ["x86-outline-diamonds"];
+    let original = module.to_string();
+    keel_opt::run_passes_for_target(&mut module, &pass, keel_opt::VectorTarget::Aarch64Neon)
+        .unwrap();
+    assert_eq!(module.to_string(), original);
+    keel_opt::run_passes_for_target(&mut module, &pass, keel_opt::VectorTarget::X86Sse2).unwrap();
+    verify_module(&module).unwrap();
+    let [first, second, third, different, escaping, volatile, helper] = &module.functions[..]
+    else {
+        panic!("expected one outlined region");
+    };
+    assert!(helper.local && helper.attrs.noinline);
+    for f in [first, second, third] {
+        assert_eq!(f.blocks().count(), 2, "{f}");
+        assert!(f.callees().any(|(_, decl)| decl.name == helper.name));
+    }
+    for (f, before) in [different, escaping, volatile].into_iter().zip(distinct) {
+        assert_eq!(f.to_string(), before);
+    }
+    let (call, callee) = helper
+        .layout_insts()
+        .find_map(|(_, i)| {
+            let InstData::Call { func, .. } = *helper.inst_data(i) else {
+                return None;
+            };
+            Some((i, helper.callee(func)))
+        })
+        .unwrap();
+    assert_eq!(callee.name, "poll");
+    assert!(callee.attrs.nounwind);
+    assert_eq!(helper.call_contract(call), Some(&contract));
+    assert_eq!(helper.inst_facts(call), Some(&facts));
+    let once = module.to_string();
+    keel_opt::run_passes_for_target(&mut module, &pass, keel_opt::VectorTarget::X86Sse2).unwrap();
+    assert_eq!(module.to_string(), once);
+}
+
 fn clean(source: &str) -> Module {
     let mut module = parse(source).unwrap();
     verify_module(&module).unwrap();

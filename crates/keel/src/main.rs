@@ -2168,7 +2168,10 @@ fn c_module(
             keel_c::LanguageOptions {
                 share_inline_regions: opts.optimization == keel_opt::OptimizationTier::Size
                     && opts.passes.is_none()
-                    && c_opts.target == keel_ir::Target::X86_64LinuxGnu
+                    && matches!(
+                        c_opts.target,
+                        Target::X86_64LinuxGnu | Target::Aarch64AppleDarwin
+                    )
                     && !opts.ir_lines
                     && !opts.optimization_defaults.iter().any(|option| {
                         matches!(option, keel_ir::OptimizationOption::Options(name)

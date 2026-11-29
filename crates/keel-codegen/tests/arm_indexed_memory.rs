@@ -14,6 +14,112 @@ use keel_codegen::{
 use keel_ir::EntityRef;
 
 #[test]
+fn size_pairs_adjacent_scalar_accesses_with_folded_addresses() {
+    use keel_codegen::{
+        CodegenGoal, CodegenPipeline, EmissionOptions, Request, SelectionTier, Target,
+    };
+
+    let source = r#"
+decl @take_pair(ptr byval {i64, i64}) cc(c)
+func @pair(ptr) -> (ptr, ptr) cc(c) {
+block0(v0: ptr):
+ v1 = load.ptr trap_ub v0
+ v2 = iconst.i64 8
+ v3 = ptradd v0, v2
+ v4 = load.ptr trap_ub v3
+ return v1, v4
+}
+func @store_pair(ptr, i64, i64) cc(c) {
+block0(v0: ptr, v1: i64, v2: i64):
+ store trap_ub v1, v0
+ v3 = iconst.i64 8
+ v4 = ptradd v0, v3
+ store trap_ub v2, v4
+ return
+}
+func @store_zero_pair(ptr, i64) -> i64 cc(c) {
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i64 0
+ store trap_ub v2, v0
+ v3 = iconst.i64 8
+ v4 = ptradd v0, v3
+ store trap_ub v1, v4
+ return v2
+}
+func @forward_pair(ptr) cc(c) {
+block0(v0: ptr):
+ call @take_pair(v0)
+ return
+}
+"#;
+    let mut options = EmissionOptions::default();
+    options.goal = CodegenGoal::Size;
+    let request = Request::new(
+        Target::Aarch64AppleDarwin,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(options);
+    let module = codegen::parse(source);
+    let text = request.text(&module).unwrap();
+    let (_, stores) = text.split_once("\n_store_pair:\n").unwrap();
+    let (stores, tail) = stores.split_once("\n_store_zero_pair:\n").unwrap();
+    let (zero, call) = tail.split_once("\n_forward_pair:\n").unwrap();
+    assert!(call.contains("\tldp\tx0, x1,"), "{call}");
+    assert!(stores.contains("\tstp\tx"), "{stores}");
+    assert!(zero.contains("\tstp\txzr,"), "{zero}");
+    let program = request.program(&module).unwrap();
+    assert_eq!(
+        keel_asm::assemble_object(&text).unwrap(),
+        keel_asm::assemble_program_object(&program, Default::default()).unwrap()
+    );
+    for flags in ["", "volatile "] {
+        let module = codegen::parse(&source.replace("trap_ub ", flags));
+        let text = request.text(&module).unwrap();
+        assert_eq!(text.matches("\tldr\tx").count(), 2, "{text}");
+        assert_eq!(text.matches("\tstr\tx").count(), 4, "{text}");
+    }
+}
+
+#[test]
+fn size_pairs_consecutive_spill_reloads_in_parallel_copies() {
+    use keel_codegen::{
+        CodegenGoal, CodegenPipeline, EmissionOptions, Request, SelectionTier, Target,
+    };
+
+    let module = codegen::parse(
+        r#"
+func @swap(i64, i64) -> (i64, i64) cc(c) {
+block0(v0: i64, v1: i64):
+ return v1, v0
+}
+"#,
+    );
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let request = Request::new(
+        Target::Aarch64AppleDarwin,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .pools(&SPILLED)
+    .emission(emission);
+    let text = request.text(&module).unwrap();
+    assert!(text.contains("\tstr\tx0,"), "{text}");
+    assert!(text.contains("\tstr\tx1,"), "{text}");
+    assert!(text.contains("\tldp\tx1, x0,"), "{text}");
+    let program = request.program(&module).unwrap();
+    assert_eq!(
+        keel_asm::assemble_object(&text).unwrap(),
+        keel_asm::assemble_program_object(&program, Default::default()).unwrap()
+    );
+}
+
+#[test]
 fn vector_constant_offsets_keep_effects_and_have_typed_object_parity() {
     for shape in keel_ir::VectorType::ALL_128 {
         let src = format!(

@@ -2,13 +2,19 @@
 use super::*;
 use keel_ir::fxhash::FxHashMap;
 
-fn target(line: &str) -> Option<&str> {
+const TEST_BIT_RANGE: u64 = 1 << 15;
+
+fn branch(line: &str, range: u64) -> Option<(&str, u64)> {
     let line = line.trim();
     let (op, args) = line.split_once(char::is_whitespace)?;
     if op.starts_with("b.") {
-        Some(args.trim())
+        Some((args.trim(), range))
     } else if matches!(op, "cbz" | "cbnz") {
-        args.split_once(',').map(|(_, label)| label.trim())
+        args.split_once(',').map(|(_, label)| (label.trim(), range))
+    } else if matches!(op, "tbz" | "tbnz") {
+        args.splitn(3, ',')
+            .nth(2)
+            .map(|label| (label.trim(), range.min(TEST_BIT_RANGE)))
     } else {
         None
     }
@@ -22,7 +28,11 @@ fn size(line: &str) -> Option<u64> {
     if line == "; keel-inline-boundary" {
         return None;
     }
-    if line.is_empty() || line.ends_with(':') || line.starts_with([';', '#']) {
+    if line.is_empty()
+        || line.ends_with(':')
+        || line.starts_with([';', '#'])
+        || line.starts_with("//")
+    {
         return Some(0);
     }
     if line.contains(';') || line.contains("//") {
@@ -85,13 +95,13 @@ fn plan(lines: &[String], range: u64) -> Vec<bool> {
             if inline || long[i] {
                 continue;
             }
-            if let Some(target) = target(line) {
+            if let Some((target, range)) = branch(line, range) {
                 let (epoch, from) = positions[i];
                 let fits = labels.get(target).is_some_and(|&(to_epoch, to)| {
                     if epoch != to_epoch {
                         return false;
                     }
-                    // Positive imm19 ends at range - 4; negative includes -range.
+                    // The positive limit is four bytes short of the negative limit.
                     if to >= from {
                         to - from <= range - 4
                     } else {
@@ -117,7 +127,7 @@ fn rewrite(lines: &[String], long: &[bool], name: &str, n: &mut usize) -> String
             continue;
         }
         if expand {
-            let target = target(line).expect("only conditional branches expand");
+            let (target, _) = branch(line, 1 << 20).expect("only conditional branches expand");
             let (op, args) = line
                 .trim()
                 .split_once(char::is_whitespace)
@@ -128,14 +138,16 @@ fn rewrite(lines: &[String], long: &[bool], name: &str, n: &mut usize) -> String
             if let Some(cond) = op.strip_prefix("b.") {
                 writeln!(out, "\tb.{}\t{near}", super::super::invert_cond(cond)).unwrap();
             } else {
-                let (reg, _) = args.split_once(',').expect("compare branch register");
-                writeln!(
-                    out,
-                    "\t{}\t{}, {near}",
-                    if op == "cbz" { "cbnz" } else { "cbz" },
-                    reg.trim()
-                )
-                .unwrap();
+                let (inverse, fields) = match op {
+                    "cbz" => ("cbnz", 1),
+                    "cbnz" => ("cbz", 1),
+                    "tbz" => ("tbnz", 2),
+                    "tbnz" => ("tbz", 2),
+                    _ => unreachable!("conditional branch opcode"),
+                };
+                let destination = args.splitn(fields + 1, ',').nth(fields).unwrap();
+                let operands = &args[..args.len() - destination.len() - 1];
+                writeln!(out, "\t{inverse}\t{}, {near}", operands.trim()).unwrap();
             }
             writeln!(out, "\tb\t{target}\n{near}:").unwrap();
         } else {
@@ -177,6 +189,13 @@ pub(super) fn relax_program(program: &mut Program, name: &str) {
         spans.push(start..lines.len());
     }
     let long = plan(&lines, 1 << 20);
+    if !long.iter().any(|&expand| expand)
+        && !lines
+            .iter()
+            .any(|line| line.trim() == "; keel-inline-boundary")
+    {
+        return;
+    }
     let mut n = 0;
     let mut items = Vec::new();
     for (item, span) in std::mem::take(&mut program.items).into_iter().zip(spans) {
@@ -239,6 +258,42 @@ mod tests {
 #[cfg(test)]
 mod routes {
     use super::*;
+    #[test]
+    fn bit_branches_use_their_own_signed_range_in_both_routes() {
+        use keel_asm_ir::{Directive, SymbolicInstruction as S};
+        for (space, expands) in [(32760, false), (32764, true)] {
+            let mut program = Program::new();
+            program.symbolic(S::TestBit {
+                register: 1,
+                bit: 63,
+                nonzero: true,
+                target: "far".into(),
+            });
+            program.directive(Directive::Space(space));
+            program.label("far");
+            relax_program(&mut program, "test");
+            let mut text = format!("\ttbnz\tx1, #63, far\n\t.space {space}\nfar:\n");
+            relax_source(&mut text, "test");
+            assert_eq!(text.contains("\ttbz\tx1, #63, Ltest_near0"), expands);
+            assert_eq!(text.contains("\tb\tfar"), expands);
+            assert_eq!(program.items.len(), if expands { 5 } else { 3 });
+            assert!(matches!(
+                &program.items[0],
+                Item::Symbolic(S::TestBit { bit: 63, nonzero, .. }) if *nonzero != expands
+            ));
+            let _ = keel_asm::assemble_program_object(&program, Default::default()).unwrap();
+            let _ = keel_asm::assemble_object(&text).unwrap();
+        }
+        for (space, expands) in [(32768, false), (32772, true)] {
+            let lines = [
+                "back:".into(),
+                format!(".space {space}"),
+                "tbz w0, #7, back".into(),
+            ];
+            assert_eq!(plan(&lines, 1 << 20)[2], expands);
+        }
+    }
+
     #[test]
     fn inline_branches_stay_opaque_in_both_routes() {
         for branch in ["b.ne 1f; mov x0, #7", "b.al 1f"] {

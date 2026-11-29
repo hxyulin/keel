@@ -529,6 +529,109 @@ fn terminal_merging_keeps_distinct_external_values_and_escaping_definitions() {
 }
 
 #[test]
+fn threads_constant_status_and_carries_the_payload_to_both_successors() {
+    let source = r#"
+func @f(i8, i32, i32, i32) -> i32 {
+block0(v0: i8, v1: i32, v2: i32, v3: i32):
+    brif v0, block1, block2
+block1:
+    v4 = iconst.i32 0
+    jump block3(v4, v1)
+block2:
+    jump block3(v2, v3)
+block3(v5: i32, v6: i32):
+    v7 = iconst.i32 0
+    v8 = icmp.eq v5, v7
+    brif v8, block4, block5
+block4:
+    return v6
+block5:
+    v9 = iconst.i32 1
+    v10 = iadd v6, v9
+    return v10
+}
+"#;
+    let mut module = keel_ir::parse(source).unwrap();
+    let before = module.to_string();
+    keel_opt::run_passes_for_target(
+        &mut module,
+        &["thread-constant-edges"],
+        keel_opt::VectorTarget::X86Sse2,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    assert_ne!(module.to_string(), before);
+    let f = &module.functions[0];
+    assert_eq!(execute(f, &[1, 41, 7, 63]), 41);
+    assert_eq!(execute(f, &[0, 41, 0, 63]), 63);
+    assert_eq!(execute(f, &[0, 41, u32::MAX as u64, 63]), 64);
+}
+
+#[test]
+fn threads_a_backedge_with_an_escaping_payload() {
+    let source = r#"
+func @f(i64, i64) -> i64 {
+block0(v0: i64, v1: i64):
+    v2 = iconst.i8 1
+    v3 = iconst.i8 0
+    jump block1(v2, v0, v1)
+block1(v4: i8, v5: i64, v6: i64):
+    brif v4, block2, block3
+block2:
+    v7 = iconst.i64 1
+    v8 = isub v5, v7
+    brif v8, block1(v2, v8, v6), block1(v3, v8, v6)
+block3:
+    return v6
+}
+"#;
+    let mut module = keel_ir::parse(source).unwrap();
+    keel_opt::run_passes_for_target(
+        &mut module,
+        &["thread-constant-edges"],
+        keel_opt::VectorTarget::X86Sse2,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &module.functions[0];
+    assert_eq!(execute(f, &[1, 93]), 93);
+    assert_eq!(execute(f, &[5, u64::MAX]), u64::MAX);
+}
+
+#[test]
+fn keeps_status_join_when_its_payload_is_used_after_a_second_merge() {
+    let source = r#"
+func @f(i8, i8, i64, i64) -> i64 {
+block0(v0: i8, v1: i8, v2: i64, v3: i64):
+    brif v0, block1, block2
+block1:
+    v4 = iconst.i8 1
+    jump block3(v4, v2)
+block2:
+    jump block3(v1, v3)
+block3(v5: i8, v6: i64):
+    brif v5, block4, block5
+block4:
+    jump block6
+block5:
+    jump block6
+block6:
+    return v6
+}
+"#;
+    let mut module = keel_ir::parse(source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let before = module.to_string();
+    keel_opt::run_passes_for_target(
+        &mut module,
+        &["thread-constant-edges"],
+        keel_opt::VectorTarget::X86Sse2,
+    )
+    .unwrap();
+    assert_eq!(module.to_string(), before);
+}
+
+#[test]
 fn x86_terminal_merging_passes_the_selected_external_values() {
     let source = r#"
 func @f(i64,i64,i8)->i64 {
@@ -562,6 +665,34 @@ block2:
         assert_eq!(execute(f, &[a, b, 0]), b.wrapping_mul(8) ^ 7);
         assert_eq!(execute(f, &[a, b, 1]), a.wrapping_mul(8) ^ 7);
     }
+}
+
+#[test]
+fn x86_size_merges_trapping_terminal_arithmetic_on_either_path() {
+    let source = r#"
+func @remainder(i32, i32, i8) -> i32 {
+block0(v0: i32, v1: i32, v2: i8):
+    brif v2, block1, block2
+block1:
+    v3 = urem v0, v1
+    return v3
+block2:
+    v4 = urem v0, v1
+    return v4
+}
+"#;
+    let mut module = keel_ir::parse(source).unwrap();
+    keel_opt::run_passes_for_target(
+        &mut module,
+        &["terminal-merge-size"],
+        keel_opt::VectorTarget::X86Sse2,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let function = &module.functions[0];
+    assert_eq!(function.to_string().matches(" = urem ").count(), 1);
+    assert_eq!(execute(function, &[37, 8, 0]), 5);
+    assert_eq!(execute(function, &[37, 8, 1]), 5);
 }
 
 #[test]

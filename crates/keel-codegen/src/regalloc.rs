@@ -1843,10 +1843,9 @@ fn linear_scan_with_preferences<'a>(
             _ => false,
         };
         let physical = (!cur.float && !cur.vector && cur.half == 0)
-            .then(|| hints.gpr(cur.value))
+            .then(|| hints.gpr(cur.value, available_number))
             .flatten()
-            .map(Loc::Reg)
-            .filter(|&r| available(r));
+            .map(Loc::Reg);
         let preferred = physical.or_else(|| {
             if hints.is_empty() {
                 None
@@ -2230,6 +2229,22 @@ mod tests {
             assert_eq!(alloc.loc(Value::new(1)), Some(Loc::Reg(0)));
             assert!(matches!(alloc.loc(Value::new(2)), Some(Loc::Reg(0 | 1))));
         }
+    }
+
+    #[test]
+    fn ranked_physical_preferences_use_the_most_frequent_available_register() {
+        let mut hints = crate::select::Hints::default();
+        let value = Value::new(0);
+        hints.rank_abi_gprs();
+        hints.prefer_gpr(value, 4);
+        hints.prefer_gpr(value, 1);
+        assert_eq!(hints.gpr(value, |_| true), Some(4));
+        hints.prefer_gpr(value, 1);
+        hints.prefer_gpr(value, 2);
+        assert_eq!(hints.gpr(value, |_| true), Some(1));
+        assert_eq!(hints.gpr(value, |r| r != 1), Some(4));
+        assert_eq!(hints.gpr(value, |r| r == 2), Some(2));
+        assert_eq!(hints.gpr(value, |_| false), None);
     }
 
     #[test]

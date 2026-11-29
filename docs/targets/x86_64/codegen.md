@@ -23,8 +23,9 @@ roles and the frame layout. The rules that differ from AArch64:
   registers such as rax remain unavailable.
 - Instructions are two-address (`add d, b` overwrites `d`), and many use fixed
   registers (`div` in rdx:rax, shift counts in cl). rax, rcx and rdx are
-  therefore never allocated and serve as scratch. r10 holds indirect call
-  targets and is never allocated.
+  generally serve as scratch. r10 holds indirect call targets. Size can
+  allocate r10 as a caller-saved register in functions that need neither an
+  indirect target register nor a lowering sequence that borrows r10.
 - The fixed frame is addressed from rbp, and only outgoing arguments from
   rsp. A dynamic allocation that moves rsp leaves every slot's address alone.
 - Under the default `pic` [code model](#code-models), code is position
@@ -43,9 +44,8 @@ and `-march=x86-64-v3` as the corresponding CPU-level baselines. Repeated
 Do not combine `-march` with `--cpu-level`. Other architecture names, including
 `native` and `x86-64-v4`, are rejected. These options require the x86-64 target.
 
-The register-assignment design keeps r10 and r11 reserved, for 12
-allocatable general registers. Frameless scalar C leaves (beyond the size goal
-below) land only if the suite shows no retired-instruction regression.
+Default register allocation reserves r10 and r11. Eligible scalar leaves in
+the Size preset can also allocate r11 and rdx.
 
 Word-comparison loops align their headers. Interior compare blocks retain
 their natural placement so the loop does not execute alignment padding between
@@ -507,18 +507,44 @@ addition to the Size IR pipeline:
 
 - Omit implicit 16-byte function alignment and 32-byte loop alignment.
   Explicit function alignment stays a lower bound.
-- Omit RBP setup in eligible leaves with no calls, stack storage, stack
-  arguments, debug information or stack observers. When the leaf needs
-  callee-saved registers, push and pop them with RSP-relative unwind rows.
+- Omit RBP setup in eligible functions with no stack storage, stack arguments,
+  debug information or stack observers. Use RSP-relative unwind rows for
+  callee-saved pushes and pops. Add a single padding push when calls need it.
+- Leave one or two integer or pointer results in their ABI registers when an
+  adjacent return forwards them in order and the allocator emits no transfers
+  between the call and return. An adjacent branch can also test a scalar
+  call result in RAX when the result has no other uses.
+- Pass two-word by-value arguments from SSA when the physical ABI assignments
+  match. Size can load the remaining pairs in argument order when the rewrite
+  covers every by-value argument at the call. For pairs left as memory
+  operands, Size can load both words directly into the ABI registers. The
+  parallel copy preserves the address until both loads have used it.
 - Omit unused call-alignment padding in leaves with no calls, local storage,
   stack observers, TLS helper, debug information or stack realignment.
 - Use a short RSP-relative displacement for eligible fixed-frame accesses.
-  Unwinding and inline assembly operands keep using RBP.
+  Unwinding and inline assembly operands keep using RBP for these frames.
+  Fold constant offsets from stack slots into their memory operands, and
+  prefer callee-saved registers that need fewer address bytes.
+- In eligible frames with several spill slots, place declared stack objects
+  below the spills so more spills fit in a signed one-byte RBP displacement.
+  The outgoing call area retains its ABI layout.
+- Recenter RBP when the emitted stack accesses save enough displacement
+  bytes to pay for the prologue and epilogue changes. This requires a frame
+  with no explicit frame-pointer requirement or observable frame address.
+  Unwind rows describe the original caller frame from the new base.
 - Combine single-use integer masks compared with zero into `test`. Use the
   narrowest width that preserves the zero check and keep wide masks that
   cannot use a sign-extended immediate on the ordinary path.
-- Fold an adjacent ordinary load, increment and store to the same address
-  into an unlocked memory increment when both accesses permit combining.
+- Use `test reg, reg` for comparisons of a register with zero when the
+  function has no inline assembly or explicit FLAGS observers.
+- Use `movzx` for masks that retain exactly a low byte or word when
+  the function has no inline assembly or explicit FLAGS observers.
+- Encode eligible 32-bit arithmetic and comparisons with a signed byte
+  immediate when sign extension gives the original 32-bit operand.
+- Fold an ordinary load, immediate arithmetic or logic operation, and store
+  to the same address into one unlocked memory instruction when both accesses
+  permit combining. A following branch can use the zero flag to test the
+  updated value, or the borrow flag to test the value before subtracting one.
 - Use `inc` and `dec` for in-place unit adjustments of 32- or 64-bit
   registers in functions without inline assembly or an explicit FLAGS region.
 - On targets without BMI1, use a single `bsf` for a 32- or 64-bit trailing
@@ -529,14 +555,93 @@ addition to the Size IR pipeline:
   registers directly when RSP already points at them.
 - Share one return epilogue when it is longer than a near jump and the function
   saves registers and has several returns.
+- Remove dead register writes after allocation when a later write in the
+  same straight-line sequence replaces the value before it is read. A load
+  into a temporary can write the following copy's destination directly.
+  A zeroing idiom can also write that destination directly when the
+  temporary dies.
+  Straight-line consumers can also read the original register when the
+  copy's destination is dead at the end of the sequence and the replacement
+  encodings save bytes. Register liveness across direct branches and SysV
+  calls can prove that the copy is dead on every continuation. Transfers
+  with unknown register effects preserve all live inputs. Functions with
+  exception handlers or calls that can return twice use straight-line
+  information. The result registers for the function's actual calling
+  convention stay live at return. A register copy can use a 32-bit encoding
+  when its upper bits are dead or its source already has zeros there.
+  A known zero extension also lets Keel remove a repeated extension.
+  The original register can supply reads through a 32-bit copy when they
+  use only its low bits, or when an earlier write already cleared its high bits.
+  A load into a dead temporary can also supply a nearby instruction's
+  memory operand when that encoding saves bytes and reads the same width.
+  This includes a sign- or zero-extending load when the consumer reads only
+  the original width. Intervening instructions must be nonfaulting register
+  work that leaves both the temporary and the address untouched.
+- Track the physical input registers of each typed call in the late copy
+  pass. This includes the indirect target, hidden result pointers and the
+  variadic count in AL. Integer arguments and results of up to 32 bits
+  use 32-bit register copies. Simple scalar callers can allocate RDX
+  when none of their instructions needs it as a scratch register.
+- Compare an ordinary single-use load directly with zero when its only
+  consumer is a nearby truth branch. The compare reads the exact width of
+  the load, including when a sign or zero extension lies between the load
+  and the branch.
+- Reuse known register constants within a straight-line sequence after
+  allocation. Use a register operand, a copy, or LEA with a signed byte
+  displacement when the replacement encodes in fewer bytes.
+- Remove a copy when its producer can write the destination directly.
+  The search can cross independent register assignments that leave both
+  registers untouched.
+- Omit integer division checks when the divisor's defining operations
+  rule out zero or minus one. A signed float-to-integer conversion on
+  the true edge of an ordered upper-bound comparison can use CVTT alone.
+  The comparison and conversion use the same value, and the conversion
+  must precede any instruction that can change the floating-point environment.
+- Reuse register values for loads from private spill homes and drop repeated
+  writes of the same value within a straight-line sequence. Overlapping or
+  unknown stores invalidate the tracked contents. Functions that read the
+  frame address, save the stack pointer, or preserve memory faults keep
+  their spill accesses.
+- Merge identical tails after register allocation in fixed-frame functions
+  and some large dispatch functions with dynamic stack allocation. Both use
+  RBP for unwinding. The removed copy must cost more than its replacement
+  jump. Keel charges two bytes in a fixed frame when a conservative distance
+  bound guarantees a short jump. In a dynamic frame, Keel charges for near
+  jumps and shares only tails that can fall through to their destination.
+  Other paths to that block skip the shared instructions.
+  The assembler recomputes named RIP-relative address calculations at the
+  shared site.
+  Eligible tails can share direct calls to the same symbol. Functions that
+  may call a `returns_twice` callee or preserve memory faults keep their
+  original call sites.
+- Share repeated setup for direct and register-indirect calls across functions
+  in the same text section. The helper sets up the arguments and jumps to the
+  callee with the original return address. It can use named RIP-relative and
+  register-based address calculations. It adjusts fixed, nonnegative RSP
+  displacements for the return address. RBP-relative loads require an
+  established frame base and an address at or above the allocated stack floor.
+  The helpers share one unwind range. Groups that include loop sites must save
+  at least 16 bytes, and groups outside loops must save at least four.
+  Functions with large dense switches keep their inline call setup.
+- Share repeated straight-line sequences when the translation unit saves enough
+  code to pay for the calls and returns. The second round runs outside loops
+  and can also use frameless functions. It requires four bytes of savings per
+  group and 32 bytes across the translation unit. It adjusts fixed, nonnegative
+  RSP displacements after the call pushes a return address, counting any change
+  in their encoding size, and can move named RIP-relative address calculations.
+  RBP-relative memory requires an established frame and an address at or above
+  the allocated stack floor. The helpers share one unwind range.
 - Keep a direct or indirect scalar call's result in RAX when the next
   instruction returns it under the same ABI and no allocator transfer intervenes.
 - Materialize single-use constants and symbol addresses directly in memory
   libcall argument registers. Symbol addresses follow the selected code model.
   Stores of a symbolic pointer directly to memory use the kernel model's
   sign-extended 32-bit relocation.
-- For cold switches with many repeated destinations, use byte indices into a
-  table of relative offsets when the two tables and extra load use fewer bytes.
+- Use signed 16-bit offsets for local jump tables when the maximum encoded
+  distance to every destination fits. Large offsets and shared dispatch
+  replicas keep the ordinary 32-bit entries. When many entries repeat, use byte
+  indices into a table of distinct offsets if the tables and extra load save
+  space.
 - For a small dense switch at a loop header, use at most two direct equality
   or range tests when the cases share destinations and edge copies. An
   unmatched value takes the original default edge.

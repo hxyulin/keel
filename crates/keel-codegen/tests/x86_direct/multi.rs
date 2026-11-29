@@ -10,6 +10,35 @@ fn scalar_multiple_results_match_c_and_fast_register_banks() {
         Some(9),
     );
 }
+
+#[test]
+fn size_emission_preserves_all_fast_return_registers() {
+    use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, SelectionTier, Target};
+    let source = include_str!("multi.keel");
+    let module = parse(source);
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let req = Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &keel_codegen::regalloc::AllocationTier::Compact,
+        },
+    )
+    .emission(emission);
+    let object =
+        keel_asm::assemble_program_for(req.target, &req.program(&module).unwrap()).unwrap();
+    assert_eq!(
+        object,
+        keel_asm::assemble_source_for(req.target, &req.text(&module).unwrap()).unwrap()
+    );
+    keel_test_support::native_program!("size-fast-results")
+        .file("input.keel", source)
+        .file("input.o", &object)
+        .file("oracle.c", include_str!("multi_oracle.c"))
+        .link(["-O2", "oracle.c", "input.o"])
+        .check();
+}
 #[test]
 fn invalid_multi_result_shapes_keep_ordinary_diagnostics() {
     for returns in [

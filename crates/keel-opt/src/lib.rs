@@ -112,6 +112,7 @@ mod memory_alias;
 mod memory_forward;
 mod module_cleanup;
 mod outline_cold;
+mod outline_diamonds;
 mod parallel;
 mod phi_simplify;
 mod scratch;
@@ -125,6 +126,8 @@ mod stack_forward;
 mod stack_notrap;
 mod stack_promote;
 mod switch_membership;
+mod switch_values;
+mod thread_constant_edges;
 
 /// A replaceable optimization pass. Function passes implement `run`; module
 /// passes implement `run_module` and return false from `run`.
@@ -378,10 +381,26 @@ pub(crate) static THREAD_ENTRY_STATUS: &dyn Pass = &BuiltinPass::new(
             && simplify_cfg::thread_entry_status(f)
     },
 );
+pub(crate) static THREAD_CONSTANT_EDGES: &dyn Pass = &BuiltinPass::new(
+    "thread-constant-edges",
+    "route incoming constants around a shared integer status check",
+    |f, context| context.target == VectorTarget::X86Sse2 && thread_constant_edges::run(f),
+);
 pub(crate) static GVN: &dyn Pass = &BuiltinPass::new(
     "gvn",
     "replace equivalent pure instructions with a dominating computation",
     |f, _| gvn::run(f),
+);
+pub(crate) static GVN_SIZE: &dyn Pass = &BuiltinPass::new(
+    "gvn-size",
+    "preserve native foldable operands during value numbering",
+    |f, context| {
+        if native_size_value_placement(f, context.target) {
+            gvn::run_size(f, context.target)
+        } else {
+            gvn::run(f)
+        }
+    },
 );
 pub(crate) static DCE: &dyn Pass = &BuiltinPass::new(
     "dce",
@@ -396,11 +415,29 @@ pub(crate) static GCM: &dyn Pass = &BuiltinPass::new(
 pub(crate) static GCM_SIZE: &dyn Pass = &BuiltinPass::new(
     "gcm-size",
     "global code motion with constant branch arguments placed before adjacent comparisons",
-    |f, _| gcm::run_size(f),
+    |f, context| gcm::run_size_for_target(f, context.target),
 );
+
+fn native_size_value_placement(f: &Function, target: VectorTarget) -> bool {
+    match target {
+        VectorTarget::Portable => false,
+        VectorTarget::Aarch64Neon => {
+            // A large dispatch can amplify layout changes in its hot cases.
+            !has_wide_dispatch(f)
+        }
+        VectorTarget::X86Sse2 => true,
+    }
+}
+
+fn has_wide_dispatch(f: &Function) -> bool {
+    f.num_blocks() >= 64
+        && f.layout_insts().any(|(_, i)| {
+            matches!(f.inst_data(i), keel_ir::InstData::Switch { cases, .. } if cases.len() >= 64)
+        })
+}
 pub(crate) static X86_SIZE_LOCAL: &dyn Pass = &BuiltinPass::new(
     "x86-size-local",
-    "prepare local sums and read/write addresses for x86 memory operands",
+    "prepare compact x86 sums, scaled fields, read/write addresses, and null comparisons",
     |f, context| {
         (context.target == VectorTarget::X86Sse2
             || context.target == VectorTarget::Portable
@@ -420,6 +457,7 @@ pub(crate) static TERMINAL_MERGE_SIZE: &dyn Pass = &BuiltinPass::new(
     |f, context| terminal_merge::run(f, context.target == VectorTarget::X86Sse2),
 );
 pub(crate) static CONSTANT_DATA: &dyn Pass = &constant_data::ConstantData;
+pub(crate) static SWITCH_VALUES: &dyn Pass = &switch_values::SwitchValues;
 pub(crate) static INSTCOMBINE: &dyn Pass = &BuiltinPass {
     requires_canonical: true,
     ..BuiltinPass::new(
@@ -438,6 +476,13 @@ pub(crate) static PHI_SIMPLIFY: &dyn Pass = &BuiltinPass::new(
     "phi-simplify",
     "replace trivial block parameters with their dominating incoming value",
     |f, _| phi_simplify::run(f),
+);
+pub(crate) static AARCH64_SIZE_ENTRY_ARGS: &dyn Pass = &BuiltinPass::new(
+    "aarch64-size-entry-args",
+    "remove block parameters that only forward one entry pointer",
+    |f, context| {
+        context.target == VectorTarget::Aarch64Neon && phi_simplify::forward_entry_pointers(f)
+    },
 );
 pub(crate) static BOUNDED_STACK_DSE: &dyn Pass = &BuiltinPass::new(
     "bounded-stack-dse",
@@ -499,6 +544,14 @@ pub(crate) static STACK_PROMOTE_BALANCED: &dyn Pass = &BuiltinPass::new(
     |f, context| match context.target {
         VectorTarget::Aarch64Neon => stack_promote::run_large(f),
         VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run(f),
+    },
+);
+pub(crate) static STACK_PROMOTE_SIZE: &dyn Pass = &BuiltinPass::new(
+    "stack-promote-size",
+    "limit call-crossing stack-field promotion on AArch64",
+    |f, context| match context.target {
+        VectorTarget::Aarch64Neon => stack_promote::run_aarch64_size(f),
+        VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run_large(f),
     },
 );
 pub(crate) static STACK_CLEANUP_SIZE: &dyn Pass = &BuiltinPass::new(
@@ -576,6 +629,7 @@ pub(crate) static RANGE_FACTS: &dyn Pass = &BuiltinPass::new(
     |f, _| branch_facts::run_ranges(f),
 );
 pub(crate) static OUTLINE_COLD: &dyn Pass = &outline_cold::OutlineCold;
+pub(crate) static OUTLINE_DIAMONDS: &dyn Pass = &outline_diamonds::OutlineDiamonds;
 pub(crate) static EMPTY_CALLS: &dyn Pass = &module_cleanup::EmptyCalls;
 pub(crate) static INLINE_GUARDS: &dyn Pass = &inline::InlineGuards;
 pub(crate) static UNUSED_FUNCTIONS: &dyn Pass = &module_cleanup::UnusedFunctions;
@@ -604,7 +658,9 @@ pub static PASSES: &[&dyn Pass] = &[
     DENSE_SWITCH,
     SWITCH_MEMBERSHIP,
     THREAD_ENTRY_STATUS,
+    THREAD_CONSTANT_EDGES,
     GVN,
+    GVN_SIZE,
     DCE,
     GCM,
     GCM_SIZE,
@@ -614,6 +670,7 @@ pub static PASSES: &[&dyn Pass] = &[
     CONSTANT_DATA,
     INSTCOMBINE,
     PHI_SIMPLIFY,
+    AARCH64_SIZE_ENTRY_ARGS,
     MEMORY_FORWARD,
     BOUNDED_STACK_DSE,
     KNOWN_BITS,
@@ -623,6 +680,7 @@ pub static PASSES: &[&dyn Pass] = &[
     STACK_PROMOTE,
     STACK_PROMOTE_LARGE,
     STACK_PROMOTE_BALANCED,
+    STACK_PROMOTE_SIZE,
     STACK_CLEANUP_SIZE,
     IF_CONVERT,
     LOAD_REUSE,
@@ -651,6 +709,8 @@ pub static PASSES: &[&dyn Pass] = &[
     INTERNAL_FAST_CALLS,
     TAIL_CALLS,
     OUTLINE_COLD,
+    OUTLINE_DIAMONDS,
+    SWITCH_VALUES,
     BRANCH_FACTS,
     FOLD_ZERO_BYTE_SUFFIX,
     RANGE_FACTS,
@@ -853,14 +913,18 @@ impl OptimizationTier {
 
 /// Scalar and memory cleanup shared by the Balanced and Size rounds. The first
 /// Balanced round also expands small memory intrinsics after `gvn`.
-const RELEASE_ROUND_SCALAR: [&str; 6] = [
-    "simplify-cfg",
-    "canonicalize",
-    "instcombine",
-    "call-contracts",
-    "simplify-cfg",
-    "gvn",
-];
+const fn release_round_scalar(number: &'static str) -> [&'static str; 6] {
+    [
+        "simplify-cfg",
+        "canonicalize",
+        "instcombine",
+        "call-contracts",
+        "simplify-cfg",
+        number,
+    ]
+}
+const RELEASE_ROUND_SCALAR: [&str; 6] = release_round_scalar("gvn");
+const SIZE_ROUND_SCALAR: [&str; 6] = release_round_scalar("gvn-size");
 const fn release_round_memory(promote: &'static str) -> [&'static str; 6] {
     [
         "stack-forward",
@@ -872,7 +936,7 @@ const fn release_round_memory(promote: &'static str) -> [&'static str; 6] {
     ]
 }
 const BALANCED_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-balanced");
-const SIZE_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-large");
+const SIZE_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-size");
 /// Known-bit, call and reachability cleanup closing Balanced and Size.
 const RELEASE_EPILOGUE: [&str; 13] = [
     "constant-args",
@@ -922,20 +986,20 @@ const SIZE_PARTS: &[&[&str]] = &[
     &["constant-data"],
     &["private-aggregate-cleanup"],
     &["known-bits"],
-    &RELEASE_ROUND_SCALAR,
+    &SIZE_ROUND_SCALAR,
     &["small-memory"],
     &SIZE_ROUND_MEMORY,
     &["inline-size"],
-    &RELEASE_ROUND_SCALAR,
+    &SIZE_ROUND_SCALAR,
     &["small-memory"],
     &SIZE_ROUND_MEMORY,
     &["inline-size"],
-    &RELEASE_ROUND_SCALAR,
+    &SIZE_ROUND_SCALAR,
     &["small-memory"],
     &SIZE_ROUND_MEMORY,
-    // Motion exposes equivalent computations for GVN. Restore local constant
-    // and address copies afterward to avoid long-lived values and their spills.
-    &["gcm-size", "gvn", "gcm-size", "dce"],
+    // Motion exposes equivalent computations for GVN. Preserve cheap local
+    // producers and restore other copies after numbering.
+    &["gcm-size", "gvn-size", "gcm-size", "dce"],
     &["stack-index-unroll"],
     &["constant-returns"],
     &RELEASE_EPILOGUE,
@@ -944,8 +1008,12 @@ const SIZE_PARTS: &[&[&str]] = &[
         "stack-cleanup-size",
         "inline-size-framed",
         "terminal-merge-size",
+        "thread-constant-edges",
         "switch-membership",
         "x86-size-local",
+        "x86-outline-diamonds",
+        "x86-switch-values",
+        "aarch64-size-entry-args",
     ],
 ];
 

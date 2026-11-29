@@ -132,7 +132,7 @@ impl FunctionCompiler<'_> {
             InstData::AtomicRmw { op, args, .. } => {
                 let [mut lo, mut hi] = self.halves(args[1]);
                 // The loop rewrites RBX, so an operand half there moves to
-                // R10, which only indirect calls use.
+                // R10, which the allocator reserves for this lowering.
                 for (half, loc) in [(&mut lo, self.loc(args[1])), (&mut hi, self.hi(args[1]))] {
                     if loc == Loc::Reg(3) {
                         mov(self, 10, rbx());

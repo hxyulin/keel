@@ -1,6 +1,210 @@
 mod support;
 use support::execute;
 
+#[test]
+fn x86_size_keeps_foldable_small_literals_separate() {
+    use keel_ir::{InstData, Type};
+
+    let source = r#"
+func @f(i8) -> i64 {
+block0(v0: i8):
+    v1 = iconst.i32 127
+    v2 = iconst.i32 127
+    v3 = iconst.i32 -128
+    v4 = iconst.i32 128
+    v5 = iconst.i64 127
+    brif v0, block1, block2
+block1:
+    v6 = iconst.i32 -128
+    v7 = iconst.i32 128
+    v8 = iconst.i64 127
+    return v8
+block2:
+    return v5
+}
+"#;
+    for (target, small_count) in [
+        (keel_opt::VectorTarget::Portable, 1),
+        (keel_opt::VectorTarget::Aarch64Neon, 1),
+        (keel_opt::VectorTarget::X86Sse2, 2),
+    ] {
+        let mut module = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["gvn-size"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        let count = |ty, imm| {
+            f.layout_insts()
+                .filter(|&(_, i)| f.inst_data(i) == &InstData::Iconst { ty, imm })
+                .count()
+        };
+        assert_eq!(count(Type::I32, 127), small_count);
+        assert_eq!(count(Type::I32, -128), small_count);
+        assert_eq!(count(Type::I32, 128), 1);
+        assert_eq!(count(Type::I64, 127), 1);
+    }
+}
+
+#[test]
+fn x86_size_numbers_expressions_with_separate_literal_operands() {
+    let mut module = keel_ir::parse(
+        r#"
+func @f(i32, i8) -> i32 {
+block0(v0: i32, v1: i8):
+    v2 = iconst.i32 1
+    v3 = isub v0, v2
+    brif v1, block1, block2
+block1:
+    v4 = iconst.i32 1
+    v5 = isub v0, v4
+    v6 = isub v5, v4
+    return v6
+block2:
+    return v3
+}
+"#,
+    )
+    .unwrap();
+    keel_opt::run_passes_for_target(&mut module, &["gvn-size"], keel_opt::VectorTarget::X86Sse2)
+        .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &module.functions[0];
+    let ir = f.to_string();
+    assert_eq!(ir.matches("iconst.i32 1").count(), 2, "{ir}");
+    assert_eq!(ir.matches("isub").count(), 2, "{ir}");
+    assert_eq!(execute(f, &[13, 0]), 12);
+    assert_eq!(execute(f, &[13, 1]), 11);
+}
+
+#[test]
+fn native_size_keeps_foldable_addresses_local_across_blocks() {
+    use keel_ir::{BinaryOp, InstData};
+
+    let source = r#"
+func @f(ptr, i8, i64) -> i64 {
+block0(v0: ptr, v1: i8, v16: i64):
+    v2 = iconst.i64 16
+    v3 = ptradd v0, v2
+    v4 = iconst.i64 4294967297
+    v17 = ptradd v0, v16
+    brif v1, block1, block2
+block1:
+    v5 = iconst.i64 16
+    v6 = ptradd v0, v5
+    v7 = iconst.i64 16
+    v8 = ptradd v0, v7
+    v9 = load.i64 v6
+    v10 = load.i64 v8
+    v11 = iadd v9, v10
+    v12 = iconst.i64 4294967297
+    v13 = iadd v11, v12
+    v18 = ptradd v0, v16
+    v19 = load.i64 v18
+    v20 = iadd v13, v19
+    return v20
+block2:
+    v14 = load.i64 v3
+    v15 = iadd v14, v4
+    v21 = load.i64 v17
+    v22 = iadd v15, v21
+    return v22
+}
+"#;
+    for target in [
+        keel_opt::VectorTarget::Portable,
+        keel_opt::VectorTarget::Aarch64Neon,
+        keel_opt::VectorTarget::X86Sse2,
+    ] {
+        let mut module = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["gvn-size"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        let data = || f.layout_insts().map(|(_, i)| f.inst_data(i));
+        let expected = if target == keel_opt::VectorTarget::Portable {
+            2
+        } else {
+            4
+        };
+        assert_eq!(
+            data()
+                .filter(|i| matches!(i, InstData::Iconst { imm: 16, .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            data()
+                .filter(|i| matches!(
+                    i,
+                    InstData::Binary {
+                        op: BinaryOp::Ptradd,
+                        ..
+                    }
+                ))
+                .count(),
+            expected
+        );
+        assert_eq!(
+            data()
+                .filter(|i| matches!(
+                    i,
+                    InstData::Iconst {
+                        imm: 4294967297,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn native_size_keeps_arm_value_numbering_for_wide_dispatches() {
+    use std::fmt::Write as _;
+
+    let cases = (1..=64)
+        .map(|n| format!("{}: block{n}", n - 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut source = format!(
+        "func @dispatch(ptr, i32) -> ptr {{
+block0(v0:ptr, v1:i32):
+    v2 = iconst.i64 16
+    v3 = ptradd v0, v2
+    switch v1, block65, [{cases}]\n"
+    );
+    for n in 1..=64 {
+        let literal = 2 * n + 2;
+        let address = literal + 1;
+        writeln!(
+            source,
+            "block{n}:\n    v{literal} = iconst.i64 16\n    v{address} = ptradd v0, v{literal}\n    return v{address}",
+        )
+        .unwrap();
+    }
+    source.push_str("block65:\n    return v3\n}\n");
+    for (target, addresses) in [
+        (keel_opt::VectorTarget::Aarch64Neon, 1),
+        (keel_opt::VectorTarget::X86Sse2, 65),
+    ] {
+        let mut module = keel_ir::parse(&source).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["gvn-size"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        assert_eq!(
+            f.layout_insts()
+                .filter(|&(_, inst)| matches!(
+                    f.inst_data(inst),
+                    keel_ir::InstData::Binary {
+                        op: keel_ir::BinaryOp::Ptradd,
+                        ..
+                    }
+                ))
+                .count(),
+            addresses
+        );
+    }
+}
+
 fn icmps(module: &keel_ir::Module) -> usize {
     module.functions[0]
         .layout_insts()

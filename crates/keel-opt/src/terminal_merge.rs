@@ -71,6 +71,9 @@ pub fn run(f: &mut Function, merge_inputs: bool) -> bool {
                             | InstData::Jump { .. }
                             | InstData::Trap
                     )
+                    // Division remains on the original paths and in the
+                    // same order relative to the other operations.
+                    || merge_inputs && matches!(data, InstData::Binary { .. })
             });
     }
     if !candidates.iter().any(|&v| v) {

@@ -176,7 +176,8 @@ impl Reservations {
         use keel_asm_ir::{Cfi, SymbolicInstruction as S};
         match item {
             ItemRef::Label(_) | ItemRef::Directive(Directive::ZeroFill { .. }) => self.labels += 1,
-            ItemRef::Branch(..) | ItemRef::Symbolic(S::Conditional { .. } | S::Compare { .. }) => {
+            ItemRef::Branch(..)
+            | ItemRef::Symbolic(S::Conditional { .. } | S::Compare { .. } | S::TestBit { .. }) => {
                 self.branches += 1
             }
             ItemRef::Directive(Directive::Cfi(Cfi::Start)) => self.frames += 1,

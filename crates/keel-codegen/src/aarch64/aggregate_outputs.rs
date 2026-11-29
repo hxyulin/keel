@@ -4,7 +4,7 @@ use crate::aggregate_outputs::{Plan, is_pair};
 use crate::regalloc::Loc;
 use keel_ir::{AbiParam, CallConv, Signature, Type};
 
-pub(super) fn plan(old: &Signature, linux: bool) -> Option<Plan> {
+pub(super) fn plan(old: &Signature, linux: bool, prefer_loads: bool) -> Option<Plan> {
     if old.cc != CallConv::C
         || old.variadic
         || old.returns_twice
@@ -76,7 +76,9 @@ pub(super) fn plan(old: &Signature, linux: bool) -> Option<Plan> {
             offset += 1;
         }
     }
+    let load_pairs = prefer_loads && crate::aggregate_outputs::splits_all_byval(old, &split);
     Some(Plan {
+        load_pairs,
         signature,
         order: (0..old.params.len()).collect(),
         split,

@@ -53,6 +53,52 @@ fn compile(
 }
 
 #[test]
+fn size_truth_branches_compare_exact_width_and_keep_edge_arguments() {
+    use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
+    let input = "func @byte_truth(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+ v2 = load.i8 v0
+ v3 = sext.i64 v2
+ v4 = iconst.i64 17
+ brif v3, block1(v1), block1(v4)
+block1(v5: i64):
+ return v5
+}";
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let req = Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(emission)
+    .pools(&SPILLED);
+    let m = module(input);
+    let text = req.text(&m).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line.contains("\tcmp\tbyte ptr") && line.ends_with(", 0")),
+        "{text}"
+    );
+    let object = keel_asm::assemble_program_for(req.target, &req.program(&m).unwrap()).unwrap();
+    assert_eq!(
+        object,
+        keel_asm::assemble_source_for(req.target, &text).unwrap()
+    );
+    let volatile = req
+        .text(&module(&input.replace("load.i8", "load.i8 volatile")))
+        .unwrap();
+    assert!(!volatile.contains("\tcmp\tbyte ptr"), "{volatile}");
+    keel_test_support::native_program!("memory-truth")
+        .file("input.o", &object)
+        .file("oracle.c", "long byte_truth(unsigned char *, long); int main(void) { unsigned char c; for (int i = 0; i < 256; ++i) { c = i; if (byte_truth(&c, 39) != (i ? 39 : 17)) return 1; } return 0; }")
+        .link(["-O2", "oracle.c", "input.o"])
+        .check();
+}
+
+#[test]
 fn exact_width_flags_conditions_edges_and_spilled_addresses() {
     for cc in [
         "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge",

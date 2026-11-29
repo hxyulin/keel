@@ -136,18 +136,22 @@ mod lower_scalar;
 mod lower_vector;
 mod native;
 mod neon;
+mod outline_calls;
+mod outline_sequences;
 mod output;
 mod overflow_branch;
 mod packed_load;
 mod packed_minmax;
 mod plan;
 mod scalar_neon;
+mod spill_tails;
 mod structured;
 mod vector;
 use keel_asm_ir::{FieldId, Opcode};
 use keel_asm_ir::{PageKind, SymbolicInstruction as Symbolic};
 use native::Piece::{Class, Hex, Number, Reg as R, Text};
 use native::{Address, Arg, Reg};
+use outline_calls::CompiledFunction;
 use output::Name;
 pub(crate) use output::Output;
 
@@ -387,12 +391,20 @@ pub(crate) fn compile_output<'module>(
             )?
         };
     let mut frames = Vec::new();
+    let outline = !linux && crate::emission::can_outline_calls(module, emission);
+    let mut functions = Vec::new();
     if parallel.is_none() {
         for (index, original) in module.functions.iter().enumerate() {
             if let Some((body, frame)) = prepared_leaves.remove(&index) {
                 out.append(body);
                 frames.push(frame);
-                out.flush(&mut sink);
+                outline_calls::finish_unit(
+                    &mut out,
+                    &mut sink,
+                    outline,
+                    &mut functions,
+                    Default::default(),
+                );
                 continue;
             }
             let _function_profile = crate::backend_profile::function(&original.name);
@@ -415,7 +427,11 @@ pub(crate) fn compile_output<'module>(
             let incoming =
                 aggregate_inputs::promote(&promoted, debug, linux, emission.pressure_schedule);
             let promoted = crate::aggregate_outputs::promote(&incoming, debug, |sig| {
-                aggregate_outputs::plan(sig, linux)
+                aggregate_outputs::plan(
+                    sig,
+                    linux,
+                    emission.goal == crate::CodegenGoal::Size && !original.attrs.optnone,
+                )
             });
             let lowered = vector::lower(&promoted);
             let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
@@ -442,14 +458,14 @@ pub(crate) fn compile_output<'module>(
             } else {
                 0
             };
-            let scope_marks = compiler.compile(&mut out);
+            let (scope_marks, calls) = compiler.compile(&mut out, outline);
             frames.push(FrameDebug {
                 static_bytes,
                 slots,
                 scope_marks,
                 frame_register,
             });
-            out.flush(&mut sink);
+            outline_calls::finish_unit(&mut out, &mut sink, outline, &mut functions, calls);
         }
     } else if let Some(parallel) = parallel {
         let prepared_indices: std::collections::HashSet<_> =
@@ -485,6 +501,7 @@ pub(crate) fn compile_output<'module>(
                         slots: Vec::new(),
                         scope_marks: Vec::new(),
                     },
+                    Default::default(),
                 )));
             }
             let promoted = crate::aggregate_results::promote(original, debug);
@@ -492,7 +509,11 @@ pub(crate) fn compile_output<'module>(
             let incoming =
                 aggregate_inputs::promote(&promoted, debug, linux, emission.pressure_schedule);
             let promoted = crate::aggregate_outputs::promote(&incoming, debug, |sig| {
-                aggregate_outputs::plan(sig, linux)
+                aggregate_outputs::plan(
+                    sig,
+                    linux,
+                    emission.goal == crate::CodegenGoal::Size && !original.attrs.optnone,
+                )
             });
             let lowered = vector::lower(&promoted);
             let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
@@ -519,7 +540,7 @@ pub(crate) fn compile_output<'module>(
             } else {
                 0
             };
-            let scope_marks = compiler.compile(&mut out);
+            let (scope_marks, calls) = compiler.compile(&mut out, outline);
             Ok(Some((
                 out,
                 FrameDebug {
@@ -528,6 +549,7 @@ pub(crate) fn compile_output<'module>(
                     scope_marks,
                     frame_register,
                 },
+                calls,
             )))
         };
         crate::parallel::ordered(
@@ -535,18 +557,28 @@ pub(crate) fn compile_output<'module>(
             module.functions.len(),
             compile,
             |index, result| {
-                let (body, frame) = match result? {
+                let (body, frame, mut calls) = match result? {
                     Some(result) => result,
-                    None => prepared_leaves
-                        .remove(&index)
-                        .expect("prepared leaf retained until consumption"),
+                    None => {
+                        let (body, frame) = prepared_leaves
+                            .remove(&index)
+                            .expect("prepared leaf retained until consumption");
+                        (body, frame, Default::default())
+                    }
                 };
+                if outline {
+                    // The first worker's body follows the module header.
+                    calls.shift(out.position());
+                }
                 out.append(body);
                 frames.push(frame);
-                out.flush(&mut sink);
+                outline_calls::finish_unit(&mut out, &mut sink, outline, &mut functions, calls);
                 Ok(())
             },
         )?;
+    }
+    if outline {
+        outline_calls::run(module, &mut out, &mut sink, functions);
     }
     if let Some(warning) = emission.stack_frame_warning {
         warning.check(module, &frames);
@@ -639,8 +671,8 @@ const COND_BRANCH_RANGE: usize = 1 << 20;
 /// sure to reach their targets into a branch on the opposite condition
 /// over a `b`, which reaches ±128 MiB. Interpreter loops get that big.
 /// Relaxes the function whose text is `out[start..]`.
-fn relax_branches(out: &mut String, start: usize, name: &str) {
-    if std::env::var_os("KEEL_AARCH64_PRECISE_BRANCHES").is_some() {
+fn relax_branches(out: &mut String, start: usize, name: &str, test_bits: bool) {
+    if test_bits || std::env::var_os("KEEL_AARCH64_PRECISE_BRANCHES").is_some() {
         let mut text = out.split_off(start);
         output::precise::relax_source(&mut text, name);
         out.push_str(&text);
@@ -775,8 +807,12 @@ struct AddSubImmediate {
     subtract: bool,
 }
 
-fn addsub_immediate(func: &Function, data: &InstData) -> Option<AddSubImmediate> {
-    let (args, subtract, commute, compare) = match *data {
+fn addsub_immediate(
+    func: &Function,
+    data: &InstData,
+    size_comparisons: bool,
+) -> Option<AddSubImmediate> {
+    let (args, subtract, commute, positive_only) = match *data {
         InstData::Binary {
             op: BinaryOp::Iadd,
             args,
@@ -789,11 +825,12 @@ fn addsub_immediate(func: &Function, data: &InstData) -> Option<AddSubImmediate>
             op: BinaryOp::Ptradd,
             args,
         } => (args, false, false, false),
-        InstData::Icmp { cond, args } => {
-            // Replacing subtraction by addition preserves the result and Z,
-            // but not every NZCV bit. Only EQ/NE can use a negative constant.
-            (args, true, false, !matches!(cond, IntCC::Eq | IntCC::Ne))
-        }
+        InstData::Icmp { cond, args } => (
+            args,
+            true,
+            false,
+            !size_comparisons && !matches!(cond, IntCC::Eq | IntCC::Ne),
+        ),
         _ => return None,
     };
     let ty = func.value_type(func.resolve(args[0]));
@@ -817,10 +854,14 @@ fn addsub_immediate(func: &Function, data: &InstData) -> Option<AddSubImmediate>
         } else {
             raw
         };
-        if compare && signed < 0 {
+        if positive_only && signed < 0 {
             continue;
         }
         let magnitude = signed.unsigned_abs();
+        // CMP against a negative constant subtracts via its complement plus
+        // a carry-in. Both sums match CMN by the positive magnitude in the
+        // signed and unsigned domains. Zero keeps CMP, and neither signed
+        // minimum fits the immediate encoding below.
         let (imm12, shift) = if magnitude < 4096 {
             (magnitude as u32, 0)
         } else if magnitude & 4095 == 0 && magnitude >> 12 < 4096 {
@@ -845,8 +886,8 @@ fn addsub_immediate(func: &Function, data: &InstData) -> Option<AddSubImmediate>
 /// unsigned and unshifted. I32/I64 logical masks use the execution width, a shift amount
 /// is taken modulo the width, and a stored zero
 /// is the zero register.
-fn folded_imm(func: &Function, data: &InstData) -> Option<(Value, i64)> {
-    if let Some(plan) = addsub_immediate(func, data) {
+fn folded_imm(func: &Function, data: &InstData, size_comparisons: bool) -> Option<(Value, i64)> {
+    if let Some(plan) = addsub_immediate(func, data, size_comparisons) {
         return Some((plan.constant, i64::from(plan.imm12) << plan.shift));
     }
     let fits = |v| iconst(func, v).filter(|k| (0..4096).contains(k));
@@ -897,6 +938,7 @@ fn folds(
     offsets: &crate::stack_frame::SlotOffsets,
     data: &InstData,
     out: &mut Vec<Value>,
+    size_comparisons: bool,
 ) {
     let addr = match *data {
         InstData::Load { ty, addr, .. } => Some((addr, ty)),
@@ -906,7 +948,7 @@ fn folds(
     .filter(|&(addr, ty)| folded_offset(func, offsets, addr, ty).is_some())
     .map(|(addr, _)| addr);
     out.extend(addr);
-    out.extend(folded_imm(func, data).map(|(v, _)| v));
+    out.extend(folded_imm(func, data, size_comparisons).map(|(v, _)| v));
     out.extend(folded_divisor(func, data));
 }
 
@@ -950,7 +992,7 @@ const MAX_FRAME_SIZE: usize = (1 << 24) - 16;
 /// The predicate for taking a Brif's false edge. Keep fused comparisons on
 /// NZCV; ordinary full-width integer truth tests can branch on the register.
 ///
-/// `Zero` drops the `cmp reg, #0` that would set NZCV. That is sound because no
+/// `Zero` and `Bit` branch without setting NZCV. That is sound because no
 /// generated sequence reads flags set outside itself: every NZCV consumer here
 /// (fused branches, CSET, CSEL/FCSEL, the i128 compare, arithmetic and shift
 /// helpers, overflow results, division guards and switch) is preceded by its own
@@ -961,6 +1003,16 @@ const MAX_FRAME_SIZE: usize = (1 << 24) - 16;
 enum BrifTest {
     Flags(&'static str),
     Zero(Reg),
+    Bit { register: u8, bit: u8, set: bool },
+}
+
+fn mask_bit(ty: Type, mask: i64) -> Option<u8> {
+    let mask = match ty {
+        Type::I32 => u64::from(mask as u32),
+        Type::I64 => mask as u64,
+        _ => return None,
+    };
+    mask.is_power_of_two().then(|| mask.trailing_zeros() as u8)
 }
 
 struct RegisterSret<'a> {
@@ -988,7 +1040,12 @@ struct FunctionCompiler<'a> {
     /// Vector shifts by a splatted constant, with the count.
     constant_shifts: HashMap<Inst, u32>,
     packed_absolute_values: HashMap<Inst, Value>,
-    paired_float_load_second: Option<Inst>,
+    paired_memory_second: Option<Inst>,
+    size_memory_pairs: bool,
+    size_optimized: bool,
+    bit_branches: bool,
+    call_setup: Option<outline_calls::Recorder>,
+    spill_tails: Option<spill_tails::Recorder>,
     packed_low_loads: HashMap<Inst, Value>,
     packed_minmax: HashMap<Inst, packed_minmax::MinMax>,
     extended_adds: HashMap<Inst, extended_add::ExtendedAdd>,
@@ -1185,6 +1242,7 @@ impl<'a> FunctionCompiler<'a> {
         let goal = crate::emission::function_goal(&func.attrs, request.emission.goal);
         let size_preset =
             request.emission.goal == crate::CodegenGoal::Size && goal == crate::CodegenGoal::Size;
+        let size_optimized = size_preset && !func.attrs.optnone;
         let inline_copies = size_preset
             && !func.attrs.optnone
             && !func.attrs.naked
@@ -1370,7 +1428,7 @@ impl<'a> FunctionCompiler<'a> {
             {
                 backend_scope!(FoldValues);
                 fold::folded_values(func, &selection, |data, out| {
-                    folds(func, &stack_slot_offsets, data, out);
+                    folds(func, &stack_slot_offsets, data, out, size_optimized);
                     if inline_copies {
                         out.extend(intrinsic::inline_copy(func, data).map(|(length, _)| length));
                     }
@@ -1384,6 +1442,15 @@ impl<'a> FunctionCompiler<'a> {
             &selection,
             goal != crate::CodegenGoal::Size && pipeline.allocator.name() == "bounded",
         );
+        // A dense dispatch executes tight, latency-sensitive case bodies.
+        let size_memory_pairs = size_preset
+            && !func.attrs.optnone
+            && !func.attrs.preserve_memory_faults
+            && !(func.num_blocks() >= 64
+                && func
+                    .blocks()
+                    .filter_map(|block| func.block_insts(block).last())
+                    .any(|&inst| crate::dispatch_tail::is_large_dense_switch(func, inst)));
         #[cfg(feature = "experimental-dispatch")]
         let independent_dispatch_tails = dispatch_tail::plan(
             func,
@@ -1413,7 +1480,12 @@ impl<'a> FunctionCompiler<'a> {
             selection,
             replicate_loads,
             constant_shifts,
-            paired_float_load_second: None,
+            paired_memory_second: None,
+            size_memory_pairs,
+            size_optimized,
+            bit_branches: false,
+            call_setup: None,
+            spill_tails: None,
             packed_low_loads,
             packed_minmax,
             extended_adds,
@@ -1474,11 +1546,30 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Appends the function's assembly to `out`; gives where its lexical
     /// scopes begin and end.
-    fn compile(mut self, out: &mut Output) -> Vec<(String, Option<DebugScope>)> {
+    fn compile(mut self, out: &mut Output, outline: bool) -> CompiledFunction {
         profiling::scope!("instruction-lowering");
         backend_scope!(Lowering);
         let func = self.func;
         let name = &func.name;
+        if outline
+            && !self.frameless
+            && !func.attrs.optnone
+            && !func.attrs.hot
+            && func.attrs.section.is_none()
+            && func.personality.is_none()
+            && crate::emission::function_goal(&func.attrs, crate::CodegenGoal::Size)
+                == crate::CodegenGoal::Size
+        {
+            let dense_dispatch = func.num_blocks() >= 64
+                && func
+                    .layout_insts()
+                    .any(|(_, inst)| crate::dispatch_tail::is_large_dense_switch(func, inst));
+            if !dense_dispatch {
+                self.call_setup = Some(outline_calls::Recorder::new(func));
+            } else if self.base == "x19" && !func.attrs.preserve_memory_faults {
+                self.spill_tails = Some(spill_tails::Recorder::default());
+            }
+        }
         function_entry(func, out, self.linux, self.function_sections);
         #[cfg(feature = "backend-profile")]
         let entry_profile =
@@ -1779,16 +1870,36 @@ impl<'a> FunctionCompiler<'a> {
                 self.next_block = order.get(i + 1).copied();
                 self.preferred_backedge = backedges.get(&block).copied();
                 self.out.label_name(self.block_name(block));
+                let flags_producer = if let Some(sequences) = self.sequence_recorder() {
+                    sequences.begin_block(block);
+                    func.block_insts(block)
+                        .last()
+                        .and_then(|branch| self.branch_flags_producer(*branch))
+                } else {
+                    None
+                };
+                let mut incoming_flags_live = false;
                 for &inst in func.block_insts(block) {
+                    let position = self
+                        .call_setup
+                        .as_ref()
+                        .and_then(|setup| setup.sequences.as_ref().map(|_| self.out.position()));
                     if let Output::Text(text) | Output::ElfText(text) = &mut self.out {
                         text.push_str(if self.linux { "\t// " } else { "\t; " });
                         func.write_inst_to(text, inst).unwrap();
                         text.push('\n');
                     }
+                    if let Some(start) = position {
+                        let end = self.out.position();
+                        if let Some(sequences) = self.sequence_recorder() {
+                            sequences.begin_instruction(start, end, incoming_flags_live);
+                        }
+                    }
                     if self.debug {
                         self.set_srcloc(func.inst_loc(inst));
                     }
                     self.allocated_inst(inst);
+                    incoming_flags_live |= flags_producer == Some(inst);
                 }
             }
         }
@@ -1796,7 +1907,7 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// Ends the function that `begin_function` started at `start`.
-    fn finish(mut self, out: &mut Output, start: usize) -> Vec<(String, Option<DebugScope>)> {
+    fn finish(mut self, out: &mut Output, start: usize) -> CompiledFunction {
         let func = self.func;
         let name = &func.name;
         {
@@ -1815,17 +1926,37 @@ impl<'a> FunctionCompiler<'a> {
                     expression: Expression::difference(format!(".L{name}_end"), name),
                 });
             }
+            let position = self.out.position();
             {
                 backend_scope!(Relaxation);
-                self.out.relax(name, start);
+                self.out.relax(name, start, self.bit_branches);
+            }
+            if self.out.position() != position {
+                self.call_setup = None;
+            } else if position - start < 1 << 20
+                && let Some(tails) = self.spill_tails.take()
+            {
+                // These local branches fit within the function's Mach-O atom.
+                // They neither need a linker island nor clobber a scratch.
+                let empty = Output::new(self.out.structured());
+                self.out = tails.rewrite(std::mem::replace(&mut self.out, empty), name);
             }
             self.cfi(Cfi::End);
             if func.personality.is_some() {
                 self.eh.emit(&mut self.out, name);
             }
+            let preceding_items = if self.out.structured() {
+                out.position()
+            } else {
+                0
+            };
             self.out.end_function(out);
+            (
+                self.scope_marks,
+                self.call_setup
+                    .map_or_else(Default::default, |setup| setup.finish(preceding_items)),
+            )
         }
-        self.scope_marks
     }
 
     /// Emits a `.loc` for the code that follows, unless it would repeat
@@ -2112,8 +2243,8 @@ impl<'a> FunctionCompiler<'a> {
     /// Lowers one instruction: through a cover that claimed it, the i128
     /// lowering, or its instruction family.
     fn inst(&mut self, inst: Inst) {
-        if self.paired_float_load_second == Some(inst) {
-            self.paired_float_load_second = None;
+        if self.paired_memory_second == Some(inst) {
+            self.paired_memory_second = None;
             return;
         }
         let func = self.func;
@@ -2342,6 +2473,10 @@ impl<'a> FunctionCompiler<'a> {
             [Reg::x(scratch).into(), base.into(), Reg::x(scratch).into()],
         );
         Address::base(Reg::x(scratch))
+    }
+
+    fn word_pair_address(base: Reg, offset: usize) -> Option<Address> {
+        (offset.is_multiple_of(8) && offset / 8 < 64).then(|| Address::offset(base, offset))
     }
 
     /// Stores `arg` at `[sp, #offset]` with its own width.
@@ -3169,6 +3304,22 @@ impl<'a> FunctionCompiler<'a> {
             stack_offset,
         }) = sret
         {
+            let pair = match regs.as_slice() {
+                [Loc::Reg(lo), Loc::Reg(hi)] if self.size_memory_pairs && layout.size() == 16 => {
+                    Some((*lo, *hi))
+                }
+                _ => None,
+            };
+            if let Some((lo, hi)) = pair
+                && let Some(offset) = stack_offset
+                && let Some(address) = Self::word_pair_address(Reg::from(self.base), offset)
+            {
+                self.mach(
+                    "stp",
+                    [Reg::x(lo).into(), Reg::x(hi).into(), address.into()],
+                );
+                return;
+            }
             if let Some(offset) = stack_offset {
                 self.address(Loc::Reg(S0), self.base, offset);
             } else {
@@ -3177,6 +3328,17 @@ impl<'a> FunctionCompiler<'a> {
                     "ldr",
                     [(Reg::x(S0)).into(), Address::offset(self.base, save).into()],
                 );
+            }
+            if let Some((lo, hi)) = pair {
+                self.mach(
+                    "stp",
+                    [
+                        Reg::x(lo).into(),
+                        Reg::x(hi).into(),
+                        Address::base(Reg::x(S0)).into(),
+                    ],
+                );
+                return;
             }
             match abi::classify(layout) {
                 StructClass::Hfa { ty, .. } => {
@@ -3206,6 +3368,16 @@ impl<'a> FunctionCompiler<'a> {
     /// fit.
     fn store_struct_regs(&mut self, regs: &[Loc], layout: &Layout, area: usize) {
         let base = Reg::from(self.base);
+        if self.size_memory_pairs
+            && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
+            && let Some(address) = Self::word_pair_address(base, area)
+        {
+            self.mach(
+                "stp",
+                [Reg::x(*lo).into(), Reg::x(*hi).into(), address.into()],
+            );
+            return;
+        }
         match abi::classify(layout) {
             StructClass::Hfa { ty, .. } => {
                 let width = ty.bytes().expect("a float") as usize;
@@ -3239,6 +3411,13 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             StructClass::Gprs { count } => {
+                if self.size_memory_pairs
+                    && count == 2
+                    && let Some(address) = Self::word_pair_address(base, area)
+                {
+                    self.mach("ldp", [Reg::x(0).into(), Reg::x(1).into(), address.into()]);
+                    return;
+                }
                 for k in 0..count as usize {
                     let address = self.stack_arg_address(base, area + 8 * k, 8, S0);
                     self.mach("ldr", [(Reg::x(k)).into(), address.into()]);
@@ -3251,6 +3430,20 @@ impl<'a> FunctionCompiler<'a> {
     /// Loads a struct at `[x<p>]` into argument registers `regs`, reading
     /// exactly its bytes (reading past its end could fault).
     fn load_struct_exact(&mut self, regs: &[Loc], layout: &Layout, p: u8) {
+        if self.size_memory_pairs
+            && layout.size() == 16
+            && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
+        {
+            self.mach(
+                "ldp",
+                [
+                    Reg::x(*lo).into(),
+                    Reg::x(*hi).into(),
+                    Address::base(Reg::x(p)).into(),
+                ],
+            );
+            return;
+        }
         match abi::classify(layout) {
             StructClass::Hfa { ty, .. } => {
                 for (&(offset, _), &r) in layout.leaves().iter().zip(regs) {
@@ -3327,6 +3520,25 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Copies `size` bytes from `[x<src>]` to `[<base>, #to]` through x17.
     fn copy_bytes(&mut self, base: &str, to: usize, src: u8, size: u64) {
+        if self.size_memory_pairs
+            && size == 16
+            && !matches!(src, S1 | S2)
+            && let Some(address) = Self::word_pair_address(Reg::from(base), to)
+        {
+            self.mach(
+                "ldp",
+                [
+                    Reg::x(S1).into(),
+                    Reg::x(S2).into(),
+                    Address::base(Reg::x(src)).into(),
+                ],
+            );
+            self.mach(
+                "stp",
+                [Reg::x(S1).into(), Reg::x(S2).into(), address.into()],
+            );
+            return;
+        }
         for (at, n) in pieces(size) {
             let (load, store) = piece_ops(n);
             let wide = if n == 8 { 'x' } else { 'w' };
@@ -3670,7 +3882,7 @@ impl<'a> FunctionCompiler<'a> {
     fn binary(&mut self, op: BinaryOp, args: [Value; 2], d: u8) {
         let ty = self.ty(args[0]);
         let data = InstData::Binary { op, args };
-        if let Some(plan) = addsub_immediate(self.func, &data) {
+        if let Some(plan) = addsub_immediate(self.func, &data, self.size_optimized) {
             let a = self.use_reg(plan.input, S0);
             let mnemonic = if plan.subtract { "sub" } else { "add" };
             if plan.shift == 0 {
@@ -3692,7 +3904,7 @@ impl<'a> FunctionCompiler<'a> {
             return;
         }
         if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Xor)
-            && let Some((folded, k)) = folded_imm(self.func, &data)
+            && let Some((folded, k)) = folded_imm(self.func, &data, self.size_optimized)
         {
             let is64 = ty == Type::I64;
             // Use the very same width normalization and checked encoding as
@@ -3750,7 +3962,7 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         let a = self.use_reg(args[0], S0);
-        if let Some((_, k)) = folded_imm(self.func, &data) {
+        if let Some((_, k)) = folded_imm(self.func, &data, self.size_optimized) {
             let rd = reg(d, ty);
             let mnemonic = match op {
                 BinaryOp::Iadd | BinaryOp::Ptradd => "add",
@@ -4418,16 +4630,42 @@ impl<'a> FunctionCompiler<'a> {
                 self.conditional("hi", Name::Text(&targets[0]));
             }
             let table = format!("L{}_{inst}_table", self.func.name);
-            let index = Address::index(
-                Reg::x(S1),
-                reg(idx, ty),
-                if is64 { "lsl" } else { "uxtw" },
-                Some(2),
-            );
+            let compact = (self.size_optimized
+                && !self.func.attrs.hot
+                && site == dispatch_tail::SwitchSite::Original
+                && span >= 15)
+                .then(|| lowering::index_switch_targets(plan.table().map(|i| targets[i].as_str())))
+                .flatten()
+                .filter(|(unique, indices)| {
+                    // Pay for the byte map and its two extra instructions.
+                    // Require more than a few bytes to offset the extra load.
+                    4 * unique.len() + indices.len().next_multiple_of(4) + 8 + 24
+                        <= 4 * indices.len()
+                });
+            let extension = if is64 { "lsl" } else { "uxtw" };
+            let base = Reg::x(S1);
             self.out.symbolic(Symbolic::Address {
                 register: S1,
                 target: table.clone(),
             });
+            let index = if let Some((_, indices)) = &compact {
+                let byte_index = Address::index(base, reg(idx, ty), extension, Some(0));
+                self.mach("ldrb", [Reg::w(S0).into(), byte_index.into()]);
+                let size = indices.len().next_multiple_of(4);
+                // A jump table has at most 4,096 cases. The endpoint fits
+                // the shifted twelve-bit immediate form.
+                if size == 4096 {
+                    self.mach(
+                        "add",
+                        [base.into(), base.into(), Arg::imm(1), Arg::shift("lsl", 12)],
+                    );
+                } else {
+                    self.mach("add", [base.into(), base.into(), Arg::imm(size as u32)]);
+                }
+                Address::index(base, Reg::w(S0), "uxtw", Some(2))
+            } else {
+                Address::index(base, reg(idx, ty), extension, Some(2))
+            };
             self.mach("ldrsw", [(Reg::x(S0)).into(), index.into()]);
             self.mach(
                 "add",
@@ -4443,9 +4681,20 @@ impl<'a> FunctionCompiler<'a> {
             }
             // Offsets from the table to each target, never executed.
             self.out.label(table.clone());
-            for i in plan.table() {
-                self.out
-                    .integer(4, Expression::difference(targets[i].clone(), table.clone()));
+            if let Some((unique, mut indices)) = compact {
+                indices.resize(indices.len().next_multiple_of(4), 0);
+                self.out.bytes(&indices);
+                let offsets = format!("{table}_offsets");
+                self.out.label(offsets.clone());
+                for target in unique {
+                    self.out
+                        .integer(4, Expression::difference(target, offsets.clone()));
+                }
+            } else {
+                for i in plan.table() {
+                    self.out
+                        .integer(4, Expression::difference(targets[i].clone(), table.clone()));
+                }
             }
         } else {
             for (i, &value) in plan.values.iter().enumerate() {
@@ -4499,7 +4748,8 @@ impl<'a> FunctionCompiler<'a> {
         match *self.func.inst_data(inst) {
             InstData::Icmp { cond, args } => {
                 let ty = self.ty(args[0]);
-                if let Some(plan) = addsub_immediate(self.func, self.func.inst_data(inst)) {
+                let data = self.func.inst_data(inst);
+                if let Some(plan) = addsub_immediate(self.func, data, self.size_optimized) {
                     let a = self.use_reg(plan.input, S0);
                     let mnemonic = if plan.subtract { "cmp" } else { "cmn" };
                     if plan.shift == 0 {
@@ -4523,7 +4773,7 @@ impl<'a> FunctionCompiler<'a> {
                 } else {
                     self.extend(S0, a, ty, signed)
                 };
-                let b = match folded_imm(self.func, self.func.inst_data(inst)) {
+                let b = match folded_imm(self.func, data, self.size_optimized) {
                     Some((_, k)) => Arg::imm(k),
                     None => {
                         let b = self.use_reg(args[1], S1);
@@ -4606,7 +4856,60 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             self.copy_temp.map_or(Loc::Reg(S0), Loc::Stack)
         };
-        for_each_move(moves, temp, |dst, src| self.emit_move(dst, src));
+        if !self.size_memory_pairs || moves.len() < 2 {
+            for_each_move(moves, temp, |dst, src| self.emit_move(dst, src));
+            return;
+        }
+        let mut previous = None;
+        for_each_move(moves, temp, |dst, src| {
+            if let Some((before_dst, before_src)) = previous.take() {
+                if self.pair_spill_reloads((before_dst, before_src), (dst, src)) {
+                    return;
+                }
+                self.emit_move(before_dst, before_src);
+            }
+            previous = Some((dst, src));
+        });
+        if let Some((dst, src)) = previous {
+            self.emit_move(dst, src);
+        }
+    }
+
+    fn pair_spill_reloads(&mut self, first: (Loc, Loc), second: (Loc, Loc)) -> bool {
+        let ((Loc::Reg(a), Loc::Stack(i)), (Loc::Reg(b), Loc::Stack(j))) = (first, second) else {
+            return false;
+        };
+        let (a, b, low, high) = if i <= j { (a, b, i, j) } else { (b, a, j, i) };
+        let offset = self.spill_offset(low);
+        let base = Reg::from(self.base);
+        // Two loads can share the original address only when neither
+        // overwrites the frame base.
+        if high - low != 1
+            || !offset.is_multiple_of(8)
+            || offset / 8 >= 64
+            || a == b
+            || u32::from(a) == base.number
+            || u32::from(b) == base.number
+        {
+            return false;
+        }
+        crate::backend_profile::count(crate::backend_profile::Counter::Reloads);
+        crate::backend_profile::count(crate::backend_profile::Counter::Reloads);
+        self.native(
+            Opcode::LDP_64_ldstpair_off,
+            [
+                (FieldId::Rt, a.into()),
+                (FieldId::Rt2, b.into()),
+                (FieldId::Rn, base.number),
+                (FieldId::imm7, (offset / 8) as u32),
+            ],
+            |out| {
+                let a = Reg::x(a);
+                let b = Reg::x(b);
+                write!(out, "ldp\t{a}, {b}, [{base}, #{offset}]")
+            },
+        );
+        true
     }
 
     /// One 64-bit move between any two locations. Narrow values have
@@ -4628,22 +4931,24 @@ impl<'a> FunctionCompiler<'a> {
                 self.rematerialize(S1, value);
                 self.spill(true, false, S1, d);
             }
-            (Loc::Reg(d), Loc::Reg(s)) => self.native(
-                Opcode::ORR_64_log_shift,
-                [
-                    (FieldId::Rd, d.into()),
-                    (FieldId::Rn, 31),
-                    (FieldId::Rm, s.into()),
-                    (FieldId::shift, 0),
-                    (FieldId::imm6, 0),
-                ],
-                |out| {
-                    native::write_pieces(
-                        out,
-                        &[Text("mov\t"), Class('x', d), Text(", "), Class('x', s)],
-                    )
-                },
-            ),
+            (Loc::Reg(d), Loc::Reg(s)) => {
+                let sequence_at = self
+                    .sequence_recorder()
+                    .is_some()
+                    .then(|| self.out.position());
+                if let Some(setup) = &mut self.call_setup
+                    && setup.active()
+                {
+                    let start = self.out.position();
+                    self.out.register_copy(d, s);
+                    setup.record(start, self.out.position(), d, s);
+                } else {
+                    self.out.register_copy(d, s);
+                }
+                if let Some(at) = sequence_at {
+                    self.record_sequence(at, &output::register_copy(d, s));
+                }
+            }
             (Loc::FReg(d), Loc::FReg(s)) if self.copy_temp.is_some() => self.move_vector(d, s),
             (Loc::FReg(d), Loc::FReg(s)) => self.native(
                 Opcode::FMOV_D_floatdp1,
@@ -4692,7 +4997,13 @@ impl<'a> FunctionCompiler<'a> {
 
     fn branch_unless_next(&mut self, target: Block) {
         if self.next_block != Some(target) {
+            let at = self.spill_tails.is_some().then(|| self.out.position());
             self.out.branch_name(false, self.block_name(target));
+            if let Some(start) = at
+                && let Some(tails) = &mut self.spill_tails
+            {
+                tails.branch(target, start..self.out.position());
+            }
         }
     }
 
@@ -5020,10 +5331,24 @@ impl<'a> FunctionCompiler<'a> {
         self.out
             .conditional(native::condition(condition) as u8, target);
     }
-    fn brif_false(&mut self, test: &BrifTest, target: Name<'_>) {
-        match test {
-            BrifTest::Flags(condition) => self.conditional(condition, target),
-            BrifTest::Zero(register) => self.compare_branch(*register, false, target),
+    fn brif_branch(&mut self, test: &BrifTest, truth: bool, target: Name<'_>) {
+        match *test {
+            BrifTest::Flags(condition) => {
+                self.conditional(
+                    if truth {
+                        invert_cond(condition)
+                    } else {
+                        condition
+                    },
+                    target,
+                );
+            }
+            BrifTest::Zero(register) => self.compare_branch(register, truth, target),
+            BrifTest::Bit { register, bit, set } => {
+                self.bit_branches = true;
+                self.out
+                    .test_bit_branch(register, bit, truth == set, target);
+            }
         }
     }
     fn compare_branch(&mut self, r: Reg, nonzero: bool, target: Name<'_>) {
@@ -5048,9 +5373,15 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn mach<const N: usize>(&mut self, op: &str, args: [Arg; N]) {
+        let sequence_at = (outline_sequences::mnemonic(op) && self.sequence_recorder().is_some())
+            .then(|| self.out.position());
+        let mut recorded = None;
         match &mut self.out {
             Output::Structured(_) => {
                 let instruction = native::lower(op, &args);
+                if sequence_at.is_some() {
+                    recorded = Some(instruction.clone());
+                }
                 self.out.native(|| instruction, |_| unreachable!());
             }
             Output::Text(text) | Output::ElfText(text) => {
@@ -5061,7 +5392,13 @@ impl<'a> FunctionCompiler<'a> {
                     a.write_to(text).unwrap();
                 }
                 text.push('\n');
+                if sequence_at.is_some() {
+                    recorded = Some(native::lower(op, &args));
+                }
             }
+        }
+        if let (Some(at), Some(instruction)) = (sequence_at, recorded) {
+            self.record_sequence(at, &instruction);
         }
     }
 
@@ -5071,8 +5408,44 @@ impl<'a> FunctionCompiler<'a> {
         fields: [(FieldId, u32); N],
         text: impl FnOnce(&mut crate::text::Text) -> std::fmt::Result,
     ) {
-        self.out
-            .native(|| native::instruction(opcode, fields), text);
+        if self.sequence_recorder().is_some() && outline_sequences::opcode(opcode) {
+            let start = self.out.position();
+            let instruction = native::instruction(opcode, fields);
+            self.out.native(|| instruction.clone(), text);
+            self.record_sequence(start, &instruction);
+        } else {
+            self.out
+                .native(|| native::instruction(opcode, fields), text);
+        }
+    }
+
+    fn sequence_recorder(&mut self) -> Option<&mut outline_sequences::Recorder> {
+        self.call_setup.as_mut()?.sequences.as_mut()
+    }
+
+    // These fused branches read NZCV set by an earlier IR instruction.
+    fn branch_flags_producer(&self, branch: Inst) -> Option<Inst> {
+        if let Some(&(producer, _)) = self.selection.overflow_branches.get(&branch) {
+            return Some(producer);
+        }
+        let InstData::Brif { cond, .. } = *self.func.inst_data(branch) else {
+            return None;
+        };
+        let condition = self.func.resolve(cond);
+        if self.fused_compares.contains(&condition)
+            && let ValueDef::Result(producer, _) = self.func.value_def(condition)
+            && matches!(self.func.inst_data(producer), InstData::AtomicCas { .. })
+        {
+            return Some(producer);
+        }
+        None
+    }
+
+    fn record_sequence(&mut self, start: usize, instruction: &keel_asm_ir::Instruction) {
+        let end = self.out.position();
+        if let Some(recorder) = self.sequence_recorder() {
+            recorder.record(start, end, instruction);
+        }
     }
 
     fn spill(&mut self, store: bool, float: bool, register: u8, slot: u32) {
@@ -5102,6 +5475,7 @@ impl<'a> FunctionCompiler<'a> {
             (true, true) => Opcode::STR_D_ldst_pos,
         };
         let base = self.base;
+        let at = self.spill_tails.is_some().then(|| self.out.position());
         self.native(
             opcode,
             [
@@ -5124,6 +5498,12 @@ impl<'a> FunctionCompiler<'a> {
                 )
             },
         );
+        if let Some(start) = at
+            && !float
+            && let Some(tails) = &mut self.spill_tails
+        {
+            tails.transfer(start..self.out.position(), store, register, slot);
+        }
     }
 
     fn move_gp(&mut self, d: u8, n: u8, is64: bool) {

@@ -53,6 +53,20 @@ const CONDITIONS: [&str; 16] = [
     "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv",
 ];
 
+pub(super) fn register_copy(dst: u8, src: u8) -> Instruction {
+    use keel_asm_ir::{FieldId as F, Opcode};
+    super::native::instruction(
+        Opcode::ORR_64_log_shift,
+        [
+            (F::Rd, dst.into()),
+            (F::Rn, 31),
+            (F::Rm, src.into()),
+            (F::shift, 0),
+            (F::imm6, 0),
+        ],
+    )
+}
+
 /// Compiler instructions and metadata have typed emission paths. Only explicit
 /// user inline assembly is permitted to enter a structured program as text.
 pub(crate) enum Output {
@@ -70,6 +84,40 @@ impl Output {
     }
     pub(super) fn structured(&self) -> bool {
         matches!(self, Self::Structured(_))
+    }
+    pub(super) fn position(&self) -> usize {
+        match self {
+            Self::Text(out) | Self::ElfText(out) => out.len(),
+            Self::Structured(out) => out.items.len(),
+        }
+    }
+    pub(super) fn copy_outline_instruction(
+        &mut self,
+        source: &Self,
+        range: std::ops::Range<usize>,
+    ) {
+        match (self, source) {
+            (Self::Text(out), Self::Text(text)) => out.push_str(&text[range]),
+            (Self::Structured(out), Self::Structured(program)) => {
+                let [item @ Item::Instruction(_)] = &program.items[range] else {
+                    unreachable!("an outline step is one native instruction");
+                };
+                out.items.push(item.clone());
+            }
+            _ => unreachable!("outlining keeps the source output format"),
+        }
+    }
+    pub(super) fn register_copy(&mut self, dst: u8, src: u8) {
+        use super::native::{self, Piece::*};
+        self.native(
+            || register_copy(dst, src),
+            |out| {
+                native::write_pieces(
+                    out,
+                    &[Text("mov\t"), Class('x', dst), Text(", "), Class('x', src)],
+                )
+            },
+        );
     }
     pub(super) fn push_str(&mut self, text: &str) {
         self.write_str(text).unwrap();
@@ -204,6 +252,20 @@ impl Output {
             }
         }
     }
+    pub(super) fn test_bit_branch(
+        &mut self,
+        register: u8,
+        bit: u8,
+        nonzero: bool,
+        target: Name<'_>,
+    ) {
+        self.symbolic(keel_asm_ir::SymbolicInstruction::TestBit {
+            register,
+            bit,
+            nonzero,
+            target: target.to_owned(),
+        });
+    }
     pub(super) fn symbolic(&mut self, s: keel_asm_ir::SymbolicInstruction) {
         match self {
             Self::Text(out) => write_symbolic(out, &s),
@@ -243,6 +305,45 @@ impl Output {
             _ => unreachable!("structured output cannot be implicitly serialized"),
         }
     }
+
+    /// Apply ordered, disjoint edits in the output's own position units.
+    pub(super) fn rewrite<T>(
+        self,
+        edits: impl IntoIterator<Item = (std::ops::Range<usize>, T)>,
+        mut emit: impl FnMut(&mut Self, T),
+    ) -> Self {
+        let mut result = Self::new(self.structured());
+        let mut position = 0;
+        match self {
+            Self::Text(text) => {
+                for (range, edit) in edits {
+                    result.push_str(&text[position..range.start]);
+                    emit(&mut result, edit);
+                    position = range.end;
+                }
+                result.push_str(&text[position..]);
+            }
+            Self::Structured(program) => {
+                let mut items = program.items.into_iter();
+                for (range, edit) in edits {
+                    let Self::Structured(out) = &mut result else {
+                        unreachable!()
+                    };
+                    out.items
+                        .extend(items.by_ref().take(range.start - position));
+                    emit(&mut result, edit);
+                    items.by_ref().take(range.len()).for_each(drop);
+                    position = range.end;
+                }
+                let Self::Structured(out) = &mut result else {
+                    unreachable!()
+                };
+                out.items.extend(items);
+            }
+            Self::ElfText(_) => unreachable!("edits are recorded for Darwin output"),
+        }
+        result
+    }
     /// Hand everything so far to an incremental consumer.
     pub(super) fn flush(&mut self, sink: &mut crate::emission::Sink<'_>) {
         use crate::emission::Sink;
@@ -256,12 +357,12 @@ impl Output {
         }
     }
     /// Relaxes the function's branches; text before `start` is not its own.
-    pub(super) fn relax(&mut self, name: &str, start: usize) {
+    pub(super) fn relax(&mut self, name: &str, start: usize, test_bits: bool) {
         if let Self::Text(text) | Self::ElfText(text) = self {
-            super::relax_branches(text, start, name);
+            super::relax_branches(text, start, name, test_bits);
             return;
         }
-        if std::env::var_os("KEEL_AARCH64_PRECISE_BRANCHES").is_some() {
+        if test_bits || std::env::var_os("KEEL_AARCH64_PRECISE_BRANCHES").is_some() {
             let Self::Structured(program) = self else {
                 unreachable!()
             };
@@ -368,6 +469,7 @@ fn write_symbolic(out: &mut crate::text::Text, s: &keel_asm_ir::SymbolicInstruct
             out.push_str(", ");
             macho::write_symbol(out, target).unwrap();
         }
+        S::TestBit { .. } => write!(out, "{s}").unwrap(),
         S::Address { register, target } => {
             out.push_str("adr\t");
             x(out, *register);

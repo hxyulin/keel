@@ -57,6 +57,375 @@ fn function<'a>(text: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
+fn size_branches_on_a_single_use_call_result_in_rax() {
+    let module = keel_ir::parse(
+        "decl @status() -> i32
+        func @nonzero() -> i32 {
+        block0:
+            v0 = call @status()
+            brif v0, block1, block2
+        block1:
+            v1 = iconst.i32 1
+            return v1
+        block2:
+            v2 = iconst.i32 2
+            return v2
+        }
+        func @less() -> i32 {
+        block0:
+            v0 = iconst.i32 4
+            v1 = call @status()
+            v2 = icmp.slt v1, v0
+            brif v2, block1, block2
+        block1:
+            v3 = iconst.i32 1
+            return v3
+        block2:
+            v4 = iconst.i32 2
+            return v4
+        }
+        func @live() -> i32 {
+        block0:
+            v0 = call @status()
+            brif v0, block1, block2
+        block1:
+            return v0
+        block2:
+            v1 = iconst.i32 2
+            return v1
+        }",
+    )
+    .unwrap();
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let assembly = request.text(&module).unwrap();
+    assert!(function(&assembly, "nonzero").contains("\ttest\teax, eax"));
+    assert!(function(&assembly, "less").contains("\tcmp\teax, 4"));
+    assert!(!function(&assembly, "live").contains("\ttest\teax, eax"));
+}
+
+#[test]
+fn size_calls_keep_variadic_counts_indirect_targets_and_live_inputs() {
+    let module = keel_ir::parse(
+        r#"
+decl @read_va(i32, ...) -> i32
+decl @clobber_third(i64, i64) -> i64
+func @send_integer(i32, i32) -> i32 {
+block0(v0: i32, v1: i32):
+    v2 = call @read_va(v0, v1)
+    return v2
+}
+func @send_double(ptr, i32, f64) -> i32 {
+block0(v0: ptr, v1: i32, v2: f64):
+    v3 = call_indirect v0(v1, v2) : (i32, ...) -> i32
+    return v3
+}
+func @live_third(i64, i64, i64) -> i64 {
+block0(v0: i64, v1: i64, v2: i64):
+    v3 = call @clobber_third(v0, v1)
+    v4 = iadd v3, v2
+    return v4
+}
+"#,
+    )
+    .unwrap();
+    let target = Target::X86_64LinuxGnu;
+    let request = keel_codegen::Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    assert!(function(&text, "send_integer").contains("\txor\teax, eax"));
+    let indirect = function(&text, "send_double");
+    assert!(
+        indirect.contains("\tmov\tal, 1") && indirect.contains("\tcall\tr10"),
+        "{indirect}"
+    );
+    let bytes = keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+    assert_eq!(bytes, keel_asm::assemble_source_for(target, &text).unwrap());
+
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        keel_test_support::native_program!("x86-size-typed-call-registers")
+            .file("calls.o", bytes)
+            .file(
+                "oracle.c",
+                r#"
+#include <stdarg.h>
+#include <stdint.h>
+typedef int (*variadic)(int, ...);
+int send_integer(int, int), send_double(variadic, int, double);
+uint64_t live_third(uint64_t, uint64_t, uint64_t);
+int read_va(int kind, ...) {
+    va_list args;
+    va_start(args, kind);
+    int result = kind ? (int)(va_arg(args, double) * 2) : va_arg(args, int);
+    va_end(args);
+    return result;
+}
+uint64_t clobber_third(uint64_t a, uint64_t b) {
+    __asm__ volatile("xor %%edx, %%edx" ::: "rdx", "cc");
+    return a + b;
+}
+int main(void) {
+    if (send_integer(0, -393) != -393) return 1;
+    if (send_double(read_va, 1, -8.5) != -17) return 2;
+    uint64_t third = UINT64_C(0xfedcba9876543210);
+    return live_third(11, 27, third) != third + 38;
+}
+"#,
+            )
+            .link(["oracle.c", "calls.o"])
+            .check();
+    }
+}
+
+#[test]
+fn size_omits_only_proven_conversion_and_division_checks() {
+    let module = keel_ir::parse(
+        r#"
+func @guarded(f64) -> i64 {
+block0(v0: f64):
+    v1 = fconst.f64 9.223372036854776e18
+    v2 = fcmp.lt v0, v1
+    brif v2, block1, block2
+block1:
+    v3 = fptosi.i64 v0
+    return v3
+block2:
+    v4 = iconst.i64 99
+    return v4
+}
+func @inclusive(f64) -> i64 {
+block0(v0: f64):
+    v1 = fconst.f64 9.223372036854776e18
+    v2 = fcmp.le v0, v1
+    brif v2, block1, block2
+block1:
+    v3 = fptosi.i64 v0
+    return v3
+block2:
+    v4 = iconst.i64 99
+    return v4
+}
+func @odd(i32, i32) -> i32 {
+block0(v0: i32, v1: i32):
+    v2 = iconst.i32 1
+    v3 = or v1, v2
+    v4 = srem v0, v3
+    return v4
+}
+func @positive(i32, i32) -> i32 {
+block0(v0: i32, v1: i32):
+    v2 = iconst.i32 1
+    v3 = shl v2, v1
+    v4 = isub v3, v2
+    v5 = or v4, v2
+    v6 = srem v0, v5
+    return v6
+}
+"#,
+    )
+    .unwrap();
+    let target = Target::X86_64LinuxGnu;
+    let request = keel_codegen::Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    let guarded = function(&text, "guarded");
+    assert!(
+        guarded.contains("\tcvttsd2si\t") && !guarded.contains("\tcmov"),
+        "{guarded}"
+    );
+    assert!(function(&text, "inclusive").contains("\tcmov"));
+    assert!(function(&text, "odd").contains("_divide"));
+    assert!(!function(&text, "odd").contains("_trap"));
+    assert!(!function(&text, "positive").contains("_divide"));
+    assert!(!function(&text, "positive").contains("_trap"));
+
+    let bytes = keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+    assert_eq!(bytes, keel_asm::assemble_source_for(target, &text).unwrap());
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        keel_test_support::native_program!("x86-size-numeric-checks")
+            .file("numeric.o", bytes)
+            .file(
+                "oracle.c",
+                r#"
+#include <math.h>
+#include <stdint.h>
+int64_t guarded(double), inclusive(double);
+int32_t odd(int32_t, int32_t), positive(int32_t, uint32_t);
+int main(void) {
+    if (guarded(-INFINITY) != INT64_MIN || guarded(-0x1p63) != INT64_MIN)
+        return 1;
+    if (guarded(0x1.fffffffffffffp62) != (INT64_MAX - 1023) || guarded(-3.75) != -3)
+        return 2;
+    if (guarded(NAN) != 99 || guarded(0x1p63) != 99 || inclusive(0x1p63) != INT64_MAX)
+        return 3;
+    if (odd(INT32_MIN, -2) != 0 || odd(37, 8) != 1)
+        return 4;
+    for (uint32_t shift = 0; shift < 64; ++shift) {
+        int32_t divisor = ((UINT32_C(1) << (shift & 31)) - 1) | 1;
+        if (positive(INT32_MIN, shift) != INT32_MIN % divisor)
+            return 5;
+    }
+    return 0;
+}
+"#,
+            )
+            .link(["oracle.c", "numeric.o"])
+            .check();
+    }
+}
+
+#[test]
+fn size_reserves_r10_when_lowering_uses_it_as_scratch() {
+    use keel_codegen::regalloc::CallSiteAllocator;
+
+    let source = "decl @sink(i64, i64, i64, i64, i64, i64, i64, i64) -> i64
+        func @caller(ptr) -> i64 {
+        block0(v0: ptr):
+            v1 = load.i64 v0
+            v2 = iconst.i64 8
+            v3 = ptradd v0, v2
+            v4 = load.i64 v3
+            v5 = iconst.i64 16
+            v6 = ptradd v0, v5
+            v7 = load.i64 v6
+            v8 = iconst.i64 24
+            v9 = ptradd v0, v8
+            v10 = load.i64 v9
+            v11 = iconst.i64 32
+            v12 = ptradd v0, v11
+            v13 = load.i64 v12
+            v14 = iconst.i64 40
+            v15 = ptradd v0, v14
+            v16 = load.i64 v15
+            v17 = iconst.i64 48
+            v18 = ptradd v0, v17
+            v19 = load.i64 v18
+            v20 = iconst.i64 56
+            v21 = ptradd v0, v20
+            v22 = load.i64 v21
+            v23 = call @sink(v1, v4, v7, v10, v13, v16, v19, v22)
+            return v23
+        }";
+    let allocator = CallSiteAllocator {
+        base: AllocationTier::Compact,
+    };
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &allocator,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let assembly = |source| request.text(&keel_ir::parse(source).unwrap()).unwrap();
+    let plain = assembly(source);
+    let caller = function(&plain, "caller");
+    let load_to_r10 = "\tmov\tr10, qword ptr";
+    assert!(caller.contains(load_to_r10), "{caller}");
+
+    let with_atomic = source
+        .replace(
+            "func @caller(ptr) -> i64",
+            "func @caller(ptr, ptr, i128) -> i64 target_features(\"cx16\")",
+        )
+        .replace("block0(v0: ptr)", "block0(v0: ptr, v24: ptr, v25: i128)")
+        .replace(
+            "v23 = call",
+            "v26 = atomic_rmw.xor relaxed v24, v25\n            v23 = call",
+        );
+    let atomic = assembly(&with_atomic);
+    let caller = function(&atomic, "caller");
+    assert!(caller.contains("cmpxchg16b"));
+    assert!(!caller.contains(load_to_r10), "{caller}");
+}
+
+#[test]
+fn size_outlines_register_setup_across_functions() {
+    use std::fmt::Write;
+
+    let mut source = String::from("decl @callee(i64, i64) -> i64 cc(c)\n");
+    for i in 0..8 {
+        writeln!(
+            source,
+            "func @caller{i}() -> i64 cc(c) frame_pointer {{
+block0:
+ v0 = iconst.i64 4294967297
+ v1 = iconst.i64 8589934595
+ v2 = call @callee(v0,v1)
+ v3 = iconst.i64 {i}
+ v4 = iadd v2,v3
+ return v4
+}}"
+        )
+        .unwrap();
+    }
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let target = Target::X86_64LinuxGnu;
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Compact,
+    };
+    let request = keel_codegen::Request::new(target, pipeline).emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    assert_eq!(
+        text.matches("\tcall\t\".Lkeel_call_setup_0\"").count(),
+        8,
+        "{text}"
+    );
+    assert!(text.contains("\tjmp\t\"callee\"@PLT"), "{text}");
+    let program = request.program(&module).unwrap();
+    let bytes = keel_asm::assemble_program_for(target, &program).unwrap();
+    assert_eq!(bytes, keel_asm::assemble_source_for(target, &text).unwrap());
+    let mut chunks = keel_asm_ir::Program::new();
+    request
+        .program_chunks(&module, &mut |part| chunks.append(part))
+        .unwrap();
+    assert_eq!(
+        bytes,
+        keel_asm::assemble_program_for(target, &chunks).unwrap()
+    );
+    let mut options = options(CodegenGoal::Size);
+    options.function_sections = true;
+    let isolated = request.emission(options).text(&module).unwrap();
+    assert_eq!(isolated.matches("\tcall\t\"callee\"@PLT").count(), 8);
+    keel_test_support::native_program!("x86-call-setup")
+        .file("setup.o", bytes)
+        .file(
+            "oracle.c",
+            r#"
+#include <stdint.h>
+uint64_t caller0(void), caller7(void);
+uint64_t callee(uint64_t a, uint64_t b) {
+    if (a != 4294967297ULL || b != 8589934595ULL) return 0;
+    return 19;
+}
+int main(void) { return caller0() != 19 || caller7() != 26; }
+"#,
+        )
+        .link(["oracle.c", "setup.o"])
+        .check();
+}
+
+#[test]
 fn size_uses_short_register_unit_adjustments() {
     let source = r#"
 func @up(i64) -> i64 cc(c) {
@@ -99,6 +468,117 @@ block0(v0:i64):
             .unwrap(),
         keel_asm::assemble_source_for(Target::X86_64LinuxGnu, &assembly).unwrap(),
     );
+}
+
+#[test]
+fn size_tests_registers_against_zero_without_flags_observers() {
+    let source = "
+func @is_negative(i64) -> i8 uext {
+block0(v0: i64):
+ v1 = iconst.i64 0
+ v2 = icmp.slt v0, v1
+ return v2
+}
+";
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let module = keel_ir::parse(source).unwrap();
+    let assembly = request.text(&module).unwrap();
+    assert!(function(&assembly, "is_negative").contains("\ttest\t"));
+    assert_eq!(
+        keel_asm::assemble_program_for(Target::X86_64LinuxGnu, &request.program(&module).unwrap())
+            .unwrap(),
+        keel_asm::assemble_source_for(Target::X86_64LinuxGnu, &assembly).unwrap(),
+    );
+
+    let observer = source.replace("return v2", "v3 = intrinsic x86_rflags_read()\n return v2");
+    let module = keel_ir::parse(&observer).unwrap();
+    let assembly = request.text(&module).unwrap();
+    assert!(function(&assembly, "is_negative").contains("\tcmp\t"));
+}
+
+#[test]
+fn size_uses_zero_extension_for_byte_and_word_masks() {
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    for (ty, mask) in [("i32", 255), ("i64", 65535)] {
+        let source = format!(
+            "func @low({ty}) -> {ty} {{
+block0(v0: {ty}):
+    v1 = iconst.{ty} {mask}
+    v2 = and v0, v1
+    return v2
+}}"
+        );
+        let module = keel_ir::parse(&source).unwrap();
+        let assembly = request.text(&module).unwrap();
+        assert!(
+            function(&assembly, "low").contains("\tmovzx\t"),
+            "{assembly}"
+        );
+
+        let observer = source.replace("return v2", "v3 = intrinsic x86_rflags_read()\n return v2");
+        let module = keel_ir::parse(&observer).unwrap();
+        let assembly = request.text(&module).unwrap();
+        assert!(function(&assembly, "low").contains("\tand\t"), "{assembly}");
+    }
+}
+
+#[test]
+fn size_uses_signed_bytes_for_equivalent_i32_immediates() {
+    use keel_asm_ir::{Item, x86::Opcode};
+
+    let module = keel_ir::parse(
+        "func @short(i32) -> i8 uext {
+        block0(v0: i32):
+            v1 = iconst.i32 -128
+            v2 = icmp.eq v0, v1
+            return v2
+        }
+        func @wide(i32) -> i8 uext {
+        block0(v0: i32):
+            v1 = iconst.i32 -129
+            v2 = icmp.eq v0, v1
+            return v2
+        }",
+    )
+    .unwrap();
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let program = request.program(&module).unwrap();
+    let compare_sizes: Vec<_> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::X86Instruction(i) if i.opcode == Opcode::Cmp => {
+                keel_asm::x86::instruction_size(i).unwrap()
+            }
+            _ => None,
+        })
+        .collect();
+    let [short, wide] = compare_sizes.as_slice() else {
+        panic!("expected both integer comparisons");
+    };
+    assert!(*short <= 4, "{compare_sizes:?}");
+    assert!(*wide >= 5, "{compare_sizes:?}");
 }
 
 #[test]
@@ -387,7 +867,17 @@ fn smaller_layout_frames_and_shared_returns_preserve_transport_parity() {
                     assert!(!text.contains(".p2align\t4"), "{text}");
                     assert!(!text.contains(".p2align\t5"), "{text}");
                     assert!(!function(&text, "leaf").contains("rbp"), "{text}");
-                    assert!(function(&text, "call_only").contains("pop\trbp"), "{text}");
+                    let call = function(&text, "call_only");
+                    assert!(!call.contains("rbp"), "{text}");
+                    assert!(
+                        call.contains("push\trax") && call.contains("pop\tr10"),
+                        "{text}"
+                    );
+                    assert!(
+                        call.contains(".cfi_def_cfa_offset 16")
+                            && call.contains(".cfi_def_cfa_offset 8"),
+                        "{text}"
+                    );
                     let shared = function(&text, "choose");
                     assert_eq!(shared.matches("\tret\n").count(), 1, "{text}");
                     assert!(shared.contains(".Lchoose_return"), "{text}");
@@ -416,6 +906,87 @@ fn smaller_layout_frames_and_shared_returns_preserve_transport_parity() {
             assert!(code_size(&objects[1]) < code_size(&objects[0]));
         }
     }
+}
+
+#[test]
+fn size_forwards_adjacent_integer_call_results_in_abi_order() {
+    let source = r#"
+decl @single() -> i64 cc(c)
+
+func @pair() -> (i64, i64) cc(fast) local {
+block0:
+ v0 = iconst.i64 10
+ v1 = iconst.i64 20
+ return v0, v1
+}
+
+func @fast_single() -> i64 cc(fast) local {
+block0:
+ v0 = call @single()
+ return v0
+}
+
+func @c_pair() -> (i64, i64) cc(c) {
+block0:
+ v0, v1 = call @pair()
+ return v0, v1
+}
+
+func @swapped_pair() -> (i64, i64) cc(c) {
+block0:
+ v0, v1 = call @pair()
+ return v1, v0
+}
+"#;
+    let module = crate::codegen::parse(source);
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    let return_sequence = |name| function(&text, name).split_once("\tcall\t").unwrap().1;
+    for name in ["fast_single", "c_pair"] {
+        assert!(!return_sequence(name).contains("\tmov\t"), "{text}");
+    }
+    assert!(
+        return_sequence("swapped_pair").contains("\tmov\t"),
+        "{text}"
+    );
+}
+
+#[test]
+fn size_addresses_stack_fields_without_materializing_their_base() {
+    let source = r#"
+func @field(i64) -> i64 cc(c) {
+ ss0 = stack_slot 16, align 8
+block0(v0: i64):
+ v1 = stack_addr ss0
+ v2 = iconst.i64 8
+ v3 = ptradd v1, v2
+ store volatile v0, v3
+ v4 = stack_addr ss0
+ v5 = ptradd v4, v2
+ v6 = load.i64 volatile v5
+ return v6
+}
+"#;
+    let module = crate::codegen::parse(source);
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    let body = function(&text, "field");
+    assert!(!body.contains("\tlea\t"), "{text}");
+    assert_eq!(body.matches("qword ptr [rbp + -8]").count(), 2, "{text}");
 }
 
 #[test]
@@ -721,6 +1292,118 @@ block0(v0: ptr, v1: ptr):
         object,
         keel_asm::assemble_source_for(target, &text).unwrap()
     );
+}
+
+#[test]
+fn size_folds_memory_updates_and_branches_with_the_exact_width_flags() {
+    let old_nonzero = r#"
+func @old_nonzero(ptr) -> i32 cc(c) {
+block0(v0: ptr):
+    v1 = load.i16 trap_ub v0
+    v2 = iconst.i16 1
+    v3 = isub v1, v2
+    store trap_ub v3, v0
+    v4 = iconst.i16 0
+    v5 = icmp.ne v1, v4
+    brif v5, block1, block2
+block1:
+    v6 = iconst.i32 91
+    return v6
+block2:
+    v7 = iconst.i32 27
+    return v7
+}
+"#;
+    let new_zero = old_nonzero
+        .replace("old_nonzero", "new_zero")
+        .replace("icmp.ne v1", "icmp.eq v3");
+    let old_live = old_nonzero
+        .replace("old_nonzero", "old_live")
+        .replace("v6 = iconst.i32 91", "v6 = uext.i32 v1");
+    let volatile = old_nonzero
+        .replace("old_nonzero", "old_volatile")
+        .replace("trap_ub", "volatile");
+    let trapping = old_nonzero
+        .replace("old_nonzero", "old_trapping")
+        .replace(" trap_ub", "");
+    let pointer = r#"
+func @advance(ptr) cc(c) {
+block0(v0: ptr):
+    v1 = load.ptr trap_ub v0
+    v2 = iconst.i64 16
+    v3 = ptradd v1, v2
+    store trap_ub v3, v0
+    return
+}
+"#;
+    let module = crate::codegen::parse(&format!(
+        "{old_nonzero}\n{new_zero}\n{old_live}\n{volatile}\n{trapping}\n{pointer}"
+    ));
+    let target = Target::X86_64LinuxGnu;
+    let request = keel_codegen::Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    let old = function(&text, "old_nonzero");
+    assert!(old.contains("\tsub\tword ptr "), "{old}");
+    assert!(old.contains("\tjb\t") || old.contains("\tjae\t"), "{old}");
+    let new = function(&text, "new_zero");
+    assert!(new.contains("\tdec\tword ptr "), "{new}");
+    assert!(new.contains("\tje\t") || new.contains("\tjne\t"), "{new}");
+    let pointer = function(&text, "advance");
+    assert!(
+        pointer.contains("\tadd\tqword ptr ") && pointer.contains(", 16"),
+        "{pointer}"
+    );
+    for name in ["old_live", "old_volatile", "old_trapping"] {
+        assert!(
+            !function(&text, name).contains("\tsub\tword ptr "),
+            "{text}"
+        );
+    }
+    let bytes = keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+    assert_eq!(bytes, keel_asm::assemble_source_for(target, &text).unwrap());
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        keel_test_support::native_program!("x86-size-memory-updates")
+            .file("updates.o", bytes)
+            .file(
+                "oracle.c",
+                r#"
+#include <stdint.h>
+int old_nonzero(uint16_t *), new_zero(uint16_t *), old_live(uint16_t *);
+int old_volatile(uint16_t *), old_trapping(uint16_t *);
+void advance(char **);
+int main(void) {
+    uint16_t cases[] = {0, 1, 2, 0x8000, 0xffff};
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint16_t before = cases[i], after = before - 1;
+        uint16_t mem = before;
+        int expected = before ? 91 : 27;
+        if (old_nonzero(&mem) != expected || mem != after) return 1;
+        mem = before;
+        if (new_zero(&mem) != (after ? 27 : 91) || mem != after) return 2;
+        mem = before;
+        if (old_live(&mem) != (before ? before : 27) || mem != after) return 3;
+        mem = before;
+        if (old_volatile(&mem) != expected || mem != after) return 4;
+        mem = before;
+        if (old_trapping(&mem) != expected || mem != after) return 5;
+    }
+    char bytes[32];
+    char *p = bytes;
+    advance(&p);
+    return p != bytes + 16;
+}
+"#,
+            )
+            .link(["oracle.c", "updates.o"])
+            .check();
+    }
 }
 
 #[test]

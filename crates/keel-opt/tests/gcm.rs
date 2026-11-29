@@ -106,6 +106,89 @@ block1:
 }
 
 #[test]
+fn x86_size_extracts_scaled_fields_in_i32_when_they_fit() {
+    let mut source = String::new();
+    for (name, start, mask, scale) in [
+        ("right", 7, 255, 4),
+        ("left", 3, 255, 4),
+        ("same", 4, 255, 4),
+        ("wide", 3, -1, 4),
+        ("lea", 7, 255, 3),
+    ] {
+        source.push_str(&format!(
+            "func @{name}(i32) -> i64 {{
+block0(v0: i32):
+    v1 = iconst.i32 {start}
+    v2 = ushr v0, v1
+    v3 = iconst.i32 {mask}
+    v4 = and v2, v3
+    v5 = sext.i64 v4
+    v6 = iconst.i64 {scale}
+    v7 = shl v5, v6
+    return v7
+}}
+"
+        ));
+    }
+    let original = keel_ir::parse(&source).unwrap();
+    let mut m = original.clone();
+    keel_opt::run_passes_for_target(&mut m, &["x86-size-local"], keel_opt::VectorTarget::X86Sse2)
+        .unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    for (i, f) in m.functions.iter().enumerate() {
+        assert_eq!(f.to_string().contains("v7 = uext.i64"), i < 3, "{f}");
+        for x in [0, 0x1357_9bdf, 0x8000_0000, 0xffff_ffff] {
+            assert_eq!(execute(f, &[x]), execute(&original.functions[i], &[x]));
+        }
+    }
+}
+
+#[test]
+fn x86_size_compares_pointers_with_integer_zero() {
+    let source = r#"
+func @f(ptr) -> i8 {
+block0(v0: ptr):
+    v1 = iconst.i64 0
+    v2 = inttoptr.ptr v1
+    v3 = icmp.eq v2, v0
+    v4 = icmp.ne v0, v2
+    v5 = shl v4, v4
+    v6 = iadd v3, v5
+    return v6
+}
+func @other(ptr, i64) -> i8 {
+block0(v0: ptr, v1: i64):
+    v2 = inttoptr.ptr v1
+    v3 = icmp.eq v0, v2
+    return v3
+}
+"#;
+    let original = keel_ir::parse(source).unwrap();
+    let mut module = original.clone();
+    keel_opt::run_passes_for_target(
+        &mut module,
+        &["x86-size-local"],
+        keel_opt::VectorTarget::X86Sse2,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &module.functions[0];
+    let ir = f.to_string();
+    assert!(!ir.contains("inttoptr"), "{ir}");
+    assert_eq!(ir.matches("ptrtoint.i64").count(), 2, "{ir}");
+    for pointer in [0, 1, 1 << 63, u64::MAX] {
+        assert_eq!(
+            execute(f, &[pointer]),
+            execute(&original.functions[0], &[pointer])
+        );
+    }
+    assert_eq!(
+        module.functions[1].to_string(),
+        original.functions[1].to_string()
+    );
+}
+
+#[test]
 fn rematerialized_branch_arguments_preserve_comparisons_and_locations() {
     use keel_ir::{InstData, ValueDef};
     let mut module = keel_ir::parse(include_str!("golden/srclocs.keel")).unwrap();
@@ -292,6 +375,165 @@ block6:
 }
 ";
     assert_eq!(func.to_string(), expected);
+
+    for target in [
+        keel_opt::VectorTarget::Aarch64Neon,
+        keel_opt::VectorTarget::X86Sse2,
+    ] {
+        let mut module = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["gcm-size"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        let blocks_of_products: Vec<_> = f
+            .layout_insts()
+            .filter_map(|(block, inst)| {
+                matches!(
+                    f.inst_data(inst),
+                    keel_ir::InstData::Binary {
+                        op: keel_ir::BinaryOp::Imul,
+                        ..
+                    }
+                )
+                .then_some(block)
+            })
+            .collect();
+        assert_eq!(
+            blocks_of_products,
+            [f.blocks().next().unwrap(), f.blocks().nth(5).unwrap()]
+        );
+        for condition in [0, 1] {
+            for count in [0, 1, 5] {
+                assert_eq!(
+                    execute(f, &[7, condition, count]),
+                    execute(func, &[7, condition, count])
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn native_size_keeps_one_symbol_address_for_both_successors() {
+    let source = r#"
+data @object = align 8 { zero 8 }
+func @f(i8) -> i64 {
+block0(v0: i8):
+    v1 = symbol_addr @object
+    brif v0, block1, block2
+block1:
+    v2 = load.i64 v1
+    return v2
+block2:
+    v3 = load.i32 v1
+    v4 = uext.i64 v3
+    return v4
+}
+"#;
+    for target in [
+        keel_opt::VectorTarget::Aarch64Neon,
+        keel_opt::VectorTarget::X86Sse2,
+    ] {
+        let mut module = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["gcm-size"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        let blocks: Vec<_> = f
+            .layout_insts()
+            .filter_map(|(block, inst)| {
+                matches!(f.inst_data(inst), keel_ir::InstData::SymbolAddr { .. }).then_some(block)
+            })
+            .collect();
+        assert_eq!(blocks, [f.blocks().next().unwrap()]);
+    }
+}
+
+#[test]
+fn x86_size_shares_a_literal_that_needs_movabs() {
+    use keel_ir::InstData;
+    use keel_opt::VectorTarget;
+
+    for (target, literal, copies) in [
+        (VectorTarget::X86Sse2, 4_294_967_296i64, 1),
+        (VectorTarget::X86Sse2, 4_294_967_295i64, 2),
+        (VectorTarget::Aarch64Neon, 4_294_967_296i64, 2),
+    ] {
+        let mut module = keel_ir::parse(&format!(
+            "func @literal(i8) -> i64 {{
+block0(v0:i8):
+    v1 = iconst.i64 {literal}
+    brif v0, block1, block2
+block1:
+    return v1
+block2:
+    return v1
+}}"
+        ))
+        .unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["gcm-size"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        assert_eq!(
+            f.layout_insts()
+                .filter(|&(_, i)| matches!(f.inst_data(i), InstData::Iconst { imm, .. } if *imm == literal))
+                .count(),
+            copies,
+            "{target:?}, literal {literal}"
+        );
+    }
+}
+
+#[test]
+fn native_size_limits_address_copies_in_wide_dispatches() {
+    use keel_ir::{BinaryOp, InstData};
+    use std::fmt::Write as _;
+
+    for (offset, target, copies) in [
+        (16, keel_opt::VectorTarget::X86Sse2, 3),
+        (256, keel_opt::VectorTarget::X86Sse2, 1),
+        (16, keel_opt::VectorTarget::Aarch64Neon, 1),
+        (256, keel_opt::VectorTarget::Portable, 3),
+    ] {
+        let cases = (1..=64)
+            .map(|n| format!("{}: block{n}", n - 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut source = format!(
+            "func @dispatch(ptr, i32) -> i64 {{
+block0(v0:ptr, v1:i32):
+    v2 = iconst.i64 0
+    switch v1, block65, [{cases}]
+block1:
+    v3 = iconst.i64 {offset}
+    v4 = ptradd v0, v3
+    v5 = load.i64 v4
+    v6 = load.i64 v4
+    v7 = load.i64 v4
+    v8 = iadd v5, v6
+    v9 = iadd v8, v7
+    return v9\n"
+        );
+        for n in 2..=65 {
+            writeln!(source, "block{n}:\n    return v2").unwrap();
+        }
+        source.push_str("}\n");
+        let mut module = keel_ir::parse(&source).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["gcm-size"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        assert_eq!(
+            f.layout_insts()
+                .filter(|&(_, inst)| matches!(
+                    f.inst_data(inst),
+                    InstData::Binary {
+                        op: BinaryOp::Ptradd,
+                        ..
+                    }
+                ))
+                .count(),
+            copies,
+            "{target:?}, offset {offset}"
+        );
+    }
 }
 
 #[test]

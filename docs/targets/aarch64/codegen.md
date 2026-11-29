@@ -58,10 +58,38 @@ A custom allocator must explicitly opt into this policy through
 `RegisterAllocator::call_site_base`.
 
 With a Compact base, the extended bank also prefers scalar ABI placements
-before other free registers. Live ranges, scratch clobbers and interference
-still determine whether that register is available.
+before other free registers. At `-Os`, each integer result of a multi-result
+call or return can also prefer its ABI register. Live ranges, scratch
+clobbers and interference still determine whether those registers are available.
 
 ## Calls and copies
+
+On Darwin, Size mode can share identical instruction suffixes before direct
+calls from framed functions. The helper keeps constant materialization,
+copies, and eligible memory operations in order, then branches to the callee
+with the caller's return address. The sequence must save at least eight text
+bytes and enter with both linker scratch registers dead. It cannot read NZCV
+because a linker veneer can clobber it. Entries for the same callee share a
+linker atom and a compact unwind record. Each atom must save at least 12 text
+bytes. Interior entry calls carry a relocation to the atom with a byte
+offset, so the linker keeps the atom when an entry is live. Functions with
+a large dense switch keep their inline call setup.
+
+Size mode can also share repeated straight-line sequences of two or more
+instructions in framed functions. A group must save four text bytes, and the
+translation unit must save 32 in total. Groups that include loop sites must
+save 24 bytes, or 64 bytes for two-instruction sequences. A new call enters
+only when x16 and x17 are dead and the original code needs no incoming NZCV
+flags. A linker veneer can clobber those registers and flags. Each helper
+keeps SP, FP, and LR intact and has a compact unwind record. Labels, control
+transfers, position-dependent instructions, and memory writeback end a
+candidate sequence.
+
+In Darwin Size mode, functions with a large dense switch and an x19-based
+frame can share repeated reloads and spill stores that lead to the same
+block. A local branch enters the retained sequence in the same function.
+The sequence keeps its register assignments, memory access order, and
+unwind state.
 
 With `-Os`, constant 16-, 32- and 48-byte copy and move intrinsics can use
 the SIMD scratch registers and paired memory operations. All reads precede
@@ -180,6 +208,21 @@ Tree selection (`crates/keel-codegen/patterns.txt`) covers 32- and 64-bit
 multiply-add and multiply-subtract and shifted arithmetic and logic.
 Floating multiply-add is never fused implicitly.
 
+Size mode uses `cmn` for signed and unsigned 32- or 64-bit comparisons
+against a negative constant whose magnitude fits the immediate encoding.
+Subtracting that constant and adding its magnitude set the same flags.
+
+When a branch tests an integer sign or a single mask bit, Size mode can
+use `tbz` or `tbnz` without materializing a predicate. Functions containing
+inline assembly keep explicit flag definitions. A target outside the
+signed 14-bit instruction range uses an inverted bit test over a long
+branch.
+
+Size mode can encode a dense switch as byte indices followed by one
+32-bit relative offset per distinct destination. Edges with different
+register copies keep separate destinations. The saved bytes must cover
+the index load, address adjustment and padding.
+
 Scalar loads and stores can consume a single-use, same-block `ptradd` with an
 i64 register offset. A single-use i64 shift is absorbed when its masked count
 is zero or log2 of the access size, giving a register-offset address in the
@@ -191,6 +234,18 @@ stay materialized; shared or cross-block addresses and distinct debug source
 lines prevent the fold. Narrow index extension is not folded. Stack offsets
 depend on the spill frame, so stack address folding is finalized after
 allocation.
+
+Size mode can pair consecutive scalar loads or stores with the same base and
+adjacent offsets. The fault flags must permit pairing, and the values must
+already have registers. Paired load results occupy distinct registers. Folded
+address calculations may separate accesses in IR. Size also uses a paired
+load for a 16-byte by-value argument passed in two integer registers. It
+pairs two-word ABI transfers to and from fixed stack slots, and can copy a
+16-byte by-value argument with one paired load and one paired store. A
+register-returned 16-byte struct uses a paired store directly to its fixed
+destination when the offset fits. Parallel copies can pair successive integer
+reloads from adjacent spill slots. These size rules apply outside functions
+with a large dense switch.
 
 ### Covers
 

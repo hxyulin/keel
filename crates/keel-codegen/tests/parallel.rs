@@ -99,6 +99,108 @@ fn threaded(
 }
 
 #[test]
+fn darwin_size_sequences_match_across_parallel_outputs() {
+    use std::fmt::Write;
+
+    let mut source = String::from("decl @side(i64) -> i64 cc(c)\n");
+    for i in 0..24 {
+        writeln!(
+            source,
+            "func @caller{i}(ptr, i64) -> i64 cc(c) frame_pointer {{
+block0(v0:ptr, v1:i64):
+ brif v1, block1, block2
+block1:
+ v2 = load.i64 trap_ub v0"
+        )
+        .unwrap();
+        let mut accumulator = 2;
+        // Exceed the translation-unit savings floor with shared loads and
+        // arithmetic. The first worker owns sites before any other body.
+        for step in 1..=120 {
+            let offset = accumulator + 1;
+            let pointer = offset + 1;
+            let word = offset + 2;
+            let result = offset + 3;
+            writeln!(
+                source,
+                " v{offset} = iconst.i64 {bytes}
+ v{pointer} = ptradd v0,v{offset}
+ v{word} = load.i64 trap_ub v{pointer}
+ v{result} = xor v{accumulator},v{word}",
+                bytes = step * 8
+            )
+            .unwrap();
+            accumulator = result;
+        }
+        let returned = accumulator + 1;
+        let constant = accumulator + 2;
+        writeln!(
+            source,
+            " v{returned} = call @side(v{accumulator})
+ return v{returned}
+block2:
+ v{constant} = iconst.i64 {i}
+ return v{constant}
+}}"
+        )
+        .unwrap();
+    }
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let target = Target::Aarch64AppleDarwin;
+    let mut emission = keel_codegen::EmissionOptions::default();
+    emission.goal = keel_codegen::CodegenGoal::Size;
+    let config = options(
+        target,
+        &SelectionTier::Full,
+        &AllocationTier::Full,
+        emission,
+        3,
+        3,
+    );
+    let serial = keel_codegen::Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(emission);
+    let text = serial.text(&module).unwrap();
+    assert!(
+        text.split_once("_caller1:")
+            .unwrap()
+            .0
+            .contains("bl\t_keel$sequence_"),
+        "{text}"
+    );
+    let bytes = keel_asm::assemble_source_for(target, &text).unwrap();
+    assert_eq!(
+        bytes,
+        keel_asm::assemble_program_for(target, &serial.program(&module).unwrap()).unwrap()
+    );
+    let mut program = keel_asm_ir::Program::new();
+    threaded(&module, config, &mut |part| program.append(part)).unwrap();
+    assert_eq!(
+        bytes,
+        keel_asm::assemble_program_for(target, &program).unwrap()
+    );
+    let mut threaded_text = String::new();
+    std::thread::scope(|scope| {
+        parallel::text_chunks(
+            &module,
+            config,
+            &|job| {
+                scope.spawn(move || job.run());
+            },
+            &mut |part| threaded_text.push_str(part),
+        )
+    })
+    .unwrap();
+    assert_eq!(text, threaded_text);
+}
+
+#[test]
 fn ordered_chunks_match_serial_for_both_backends_and_tiers() {
     let module = keel_ir::parse(include_str!(
         "../../../suite/ir/llvm_import_fast_fixtures/fast.keel"

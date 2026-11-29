@@ -218,8 +218,18 @@ inside that function. Self and mutual direct recursion are excluded.
 Ordinary profitability limits are 64 instructions, 8 blocks and 512 bytes of
 referenced callee stack slots, including debug and implicit ABI homes. Unused
 slot declarations are neither charged nor cloned; by-value snapshots still
-count. `inlinehint` doubles each threshold. `alwaysinline` bypasses
-these three soft thresholds, but cannot bypass legality or the hard safeguards:
+count. `inlinehint` doubles each threshold. Native Size can expand a private
+callee with one direct call site and no retained references. Its body can
+have up to 256 instructions on x86-64 or 512 on AArch64 with at most 512 bytes of
+declared stack slots. Callers with large dispatch switches keep the ordinary
+limits. Recursion exclusions and growth budgets still apply.
+
+AArch64 Size allows up to 20 estimated bytes for ordinary hinted helpers and
+28 for hinted private leaf functions that return a small aggregate through
+an `sret` parameter. Inlining can remove the call and the result transfer.
+
+`alwaysinline` bypasses the soft thresholds. Legality and the hard safeguards
+still apply.
 
 - At most 128 expanded original call sites per caller per invocation.
 - At most 2,048 estimated added IR instructions per caller per invocation.

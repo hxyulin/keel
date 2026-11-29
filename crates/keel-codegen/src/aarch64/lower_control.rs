@@ -1,7 +1,53 @@
 //! Lowering of calls, exception handling, branches, traps and returns.
 use super::*;
+use crate::select::MaskTestSource;
 
 impl FunctionCompiler<'_> {
+    fn compare_bit_test(&mut self, compare: Inst) -> Option<BrifTest> {
+        if !self.size_optimized
+            || self.has_inline_asm
+            || self.selection.conditions.contains_key(&compare)
+        {
+            return None;
+        }
+        let InstData::Icmp { cond, args } = *self.func.inst_data(compare) else {
+            return None;
+        };
+        if let Some(&(MaskTestSource::Register(value), mask)) =
+            self.selection.mask_tests.get(&compare)
+        {
+            let bit = mask_bit(self.ty(value), mask)?;
+            return Some(self.bit_test(value, bit, cond == IntCC::Ne));
+        }
+        let literal = |value| crate::fold::iconst(self.func, value);
+        let (value, set) = match (cond, literal(args[1]), literal(args[0])) {
+            (IntCC::Slt, Some(0), _) | (IntCC::Sle, Some(-1), _) => (args[0], true),
+            (IntCC::Sge, Some(0), _) | (IntCC::Sgt, Some(-1), _) => (args[0], false),
+            (IntCC::Sgt, _, Some(0)) | (IntCC::Sge, _, Some(-1)) => (args[1], true),
+            (IntCC::Sle, _, Some(0)) | (IntCC::Slt, _, Some(-1)) => (args[1], false),
+            _ => return None,
+        };
+        if literal(value).is_some() {
+            return None;
+        }
+        let bit = match self.ty(value) {
+            Type::I8 => 7,
+            Type::I16 => 15,
+            Type::I32 => 31,
+            Type::I64 => 63,
+            _ => return None,
+        };
+        Some(self.bit_test(value, bit, set))
+    }
+
+    fn bit_test(&mut self, value: Value, bit: u8, set: bool) -> BrifTest {
+        BrifTest::Bit {
+            register: self.use_reg(value, S0),
+            bit,
+            set,
+        }
+    }
+
     /// Calls, invokes and landing pads, tail calls, jumps, branches, switches,
     /// traps and returns.
     pub(super) fn control_inst(&mut self, inst: Inst, result: Option<Value>) {
@@ -12,7 +58,11 @@ impl FunctionCompiler<'_> {
                 ref args,
             } => {
                 let decl = func.callee(callee);
+                if let Some(setup) = &mut self.call_setup {
+                    setup.begin_call();
+                }
                 let sret = self.move_args(args, &decl.sig.params);
+                let call_at = self.call_setup.as_ref().map(|_| self.out.position());
                 self.out.branch_name(
                     true,
                     if self.linux {
@@ -21,6 +71,9 @@ impl FunctionCompiler<'_> {
                         Name::Symbol(&decl.name)
                     },
                 );
+                if let (Some(start), Some(setup)) = (call_at, &mut self.call_setup) {
+                    setup.end_call(start, self.out.position(), &decl.name);
+                }
                 self.call_results(inst, &decl.sig, result, sret);
             }
             // Only the call itself can throw, so the call-site entry
@@ -125,7 +178,12 @@ impl FunctionCompiler<'_> {
                 let [then_dest, else_dest] = &**dests;
                 // Take the same false edge, with the same landing pads and
                 // edge copies, whether testing a register or a comparison.
-                let test = if let Some(&(producer, inverted)) =
+                let test = if let Some(&(MaskTestSource::Register(value), mask)) =
+                    self.selection.mask_tests.get(&inst)
+                {
+                    let bit = mask_bit(self.ty(value), mask).expect("selected single-bit mask");
+                    self.bit_test(value, bit, true)
+                } else if let Some(&(producer, inverted)) =
                     self.selection.overflow_branches.get(&inst)
                 {
                     let InstData::Overflow { op, .. } = *func.inst_data(producer) else {
@@ -150,7 +208,9 @@ impl FunctionCompiler<'_> {
                         ValueDef::Result(compare, _)
                             if self.fused_compares.contains(&func.resolve(cond)) =>
                         {
-                            BrifTest::Flags(invert_cond(self.compare(compare)))
+                            self.compare_bit_test(compare).unwrap_or_else(|| {
+                                BrifTest::Flags(invert_cond(self.compare(compare)))
+                            })
                         }
                         _ if !self.has_inline_asm
                             && matches!(self.ty(cond), Type::I32 | Type::I64) =>
@@ -174,21 +234,11 @@ impl FunctionCompiler<'_> {
                             && self.next_block != Some(then_dest.block))
                         || !self.block_args_noop(else_dest, 1))
                 {
-                    match &test {
-                        BrifTest::Flags(condition) => {
-                            self.conditional(
-                                invert_cond(condition),
-                                self.block_name(then_dest.block),
-                            );
-                        }
-                        BrifTest::Zero(register) => {
-                            self.compare_branch(*register, true, self.block_name(then_dest.block));
-                        }
-                    }
+                    self.brif_branch(&test, true, self.block_name(then_dest.block));
                     self.block_args(else_dest, 1);
                     self.branch_unless_next(else_dest.block);
                 } else if self.block_args_noop(else_dest, 1) {
-                    self.brif_false(&test, self.block_name(else_dest.block));
+                    self.brif_branch(&test, false, self.block_name(else_dest.block));
                     self.block_args(then_dest, 0);
                     self.branch_unless_next(then_dest.block);
                 } else {
@@ -197,7 +247,7 @@ impl FunctionCompiler<'_> {
                         func.name,
                         inst_name = func.inst_name(inst)
                     );
-                    self.brif_false(&test, Name::Text(&pad));
+                    self.brif_branch(&test, false, Name::Text(&pad));
                     self.block_args(then_dest, 0);
                     self.out
                         .branch_name(false, self.block_name(then_dest.block));

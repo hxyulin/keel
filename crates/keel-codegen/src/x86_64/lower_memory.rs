@@ -2,6 +2,21 @@
 use super::*;
 
 impl FunctionCompiler<'_> {
+    pub(super) fn memory_update(
+        &mut self,
+        addr: Value,
+        ty: Type,
+        update: crate::select::MemoryUpdate,
+    ) {
+        use crate::select::MemoryUpdate;
+        let at = self.mem(addr, S1, ty);
+        match update {
+            MemoryUpdate::Increment => self.emit(Opcode::Inc, [asm_arg(at)]),
+            MemoryUpdate::Decrement => self.emit(Opcode::Dec, [asm_arg(at)]),
+            MemoryUpdate::Immediate(opcode, imm) => self.emit(opcode, [asm_arg(at), asm_arg(imm)]),
+        }
+    }
+
     /// Loads, stores, atomic operations and fences.
     pub(super) fn memory_inst(&mut self, inst: Inst, result: Option<Value>) {
         let func = self.func;
@@ -33,9 +48,8 @@ impl FunctionCompiler<'_> {
             }
             InstData::Store { value, addr, .. } => {
                 let ty = self.ty(value);
-                if self.selection.owner(inst) == Some(crate::cover::Cover::X86MemoryIncrement) {
-                    let at = self.mem(addr, S1, ty);
-                    self.emit(Opcode::Inc, [asm_arg(at)]);
+                if let Some(&update) = self.selection.memory_update_stores.get(&inst) {
+                    self.memory_update(addr, ty, update);
                     return;
                 }
                 let v = if let Some(symbol) = self.size_immediates.stores.get(&inst) {
@@ -145,10 +159,10 @@ impl FunctionCompiler<'_> {
     fn cached_base_memory(&mut self, addr: Value, scratch: u8, ty: Type) -> Memory {
         // RCX is reserved in compact scalar leaves. Keeping the base there
         // avoids repeatedly restoring it when the load itself needs RAX.
-        if self.scalar_leaf_copy_scratch.is_some()
-            && !self.packed_scalar_homes.is_empty()
-            && stack_slot(self.func, addr).is_none()
-        {
+        if self.scalar_leaf_copy_scratch.is_some() && !self.packed_scalar_homes.is_empty() {
+            if let Some(offset) = self.frame_offset_of_address(addr) {
+                return sized(self.frame(offset), ptr(ty));
+            }
             let addr = self.func.resolve(addr);
             if !self.selection.indexed_addresses.contains_key(&addr) {
                 let (base, offset) = self

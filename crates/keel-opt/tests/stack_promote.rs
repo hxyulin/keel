@@ -294,7 +294,7 @@ fn debugger_homes_and_aliased_load_definitions_are_preserved() {
     assert_eq!(memory(f), 4);
 }
 #[test]
-fn full_and_size_use_pruned_large_promotion() {
+fn full_and_size_select_their_promotion_policies() {
     for tier in [
         keel_opt::OptimizationTier::None,
         keel_opt::OptimizationTier::Fast,
@@ -304,11 +304,49 @@ fn full_and_size_use_pruned_large_promotion() {
     ] {
         assert_eq!(
             tier.pipeline().contains(&"stack-promote-large"),
-            matches!(
-                tier,
-                keel_opt::OptimizationTier::Full | keel_opt::OptimizationTier::Size
-            )
+            tier == keel_opt::OptimizationTier::Full
         );
+        assert_eq!(
+            tier.pipeline().contains(&"stack-promote-size"),
+            tier == keel_opt::OptimizationTier::Size
+        );
+    }
+}
+
+#[test]
+fn aarch64_size_limits_calls_crossed_by_promoted_fields() {
+    use keel_opt::VectorTarget;
+
+    let source = r#"
+decl @side()
+func @caller(i64) -> i64 {
+ ss0 = stack_slot 8, align 8
+block0(v0: i64):
+ v1 = stack_addr ss0
+ store notrap v0, v1
+ call @side()
+ call @side()
+ jump block1
+block1:
+ call @side()
+ call @side()
+ call @side()
+ v2 = load.i64 notrap v1
+ return v2
+}
+"#;
+    let fewer_calls = source.replacen(" call @side()\n", "", 1);
+    let overwrite = source.replace(" v2 = load.i64", " store notrap v0, v1\n v2 = load.i64");
+    for (input, target, accesses) in [
+        (source, VectorTarget::Aarch64Neon, 2),
+        (&fewer_calls, VectorTarget::Aarch64Neon, 0),
+        (&overwrite, VectorTarget::Aarch64Neon, 0),
+        (source, VectorTarget::X86Sse2, 0),
+    ] {
+        let mut module = keel_ir::parse(input).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["stack-promote-size"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        assert_eq!(memory(&module.functions[0]), accesses);
     }
 }
 

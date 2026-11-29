@@ -94,6 +94,7 @@ pub(super) fn item(a: &mut Assembler, item: &Item, line: usize) -> Result<(), St
             s.validate()?;
             let kind = match s {
                 S::Conditional { .. } | S::Compare { .. } => 280,
+                S::TestBit { .. } => 279,
                 S::Address { .. } => 274,
                 S::PageAddress { kind, .. } => match kind {
                     PageKind::Direct => 275,

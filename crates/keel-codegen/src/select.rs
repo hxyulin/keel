@@ -4,6 +4,7 @@
 //! Shared DAG nodes remain materialized; selected leaves are live at the root.
 use crate::cover::{Cover, CoverSet};
 use crate::regalloc::{Constraint, OperandKind, ValuePart};
+use keel_asm_ir::x86::Opcode;
 use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use keel_ir::{
     BinaryOp, ConvertOp, EntityRef, Function, Inst, InstData, IntCC, Type, UnaryOp, Value, ValueDef,
@@ -152,6 +153,22 @@ pub(crate) enum MaskTestSource {
     Memory { addr: Value, ty: Type },
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MemoryUpdate {
+    Increment,
+    Decrement,
+    Immediate(Opcode, i32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MemoryUpdateBranch {
+    pub addr: Value,
+    pub ty: Type,
+    pub update: MemoryUpdate,
+    pub compare: IntCC,
+    pub borrow: bool,
+}
+
 #[derive(Default, Debug)]
 pub struct Selection {
     pub(crate) switch_bounds: HashMap<Inst, (u64, u64)>,
@@ -177,6 +194,8 @@ pub struct Selection {
     pub(crate) mask_tests: HashMap<Inst, (MaskTestSource, i64)>,
     /// Size-only branches that consume flags directly from supported inline assembly.
     pub(crate) asm_memory_flag_branches: HashMap<Inst, u8>,
+    pub(crate) memory_update_stores: HashMap<Inst, MemoryUpdate>,
+    pub(crate) memory_update_branches: HashMap<Inst, MemoryUpdateBranch>,
     /// X86 adjacent load encoded as an integer binary RHS.
     pub(crate) binary_memory: HashMap<Inst, Value>,
     /// X86 adjacent quotient/multiply/subtract using the native remainder.
@@ -193,6 +212,8 @@ pub struct Selection {
     pub hints: Hints,
     /// Keep heavily used values and coalesce spill homes on dense dispatch edges.
     pub(crate) large_dispatch_allocation: bool,
+    /// Repair repeated scalar spills within x86 Size's call-site allocation.
+    pub(crate) compact_spill_repair: bool,
     /// The cover that claimed each root instruction, indexed by instruction.
     owners: Vec<Option<Cover>>,
     /// Covers the selection options turned off. Empty by default, so a
@@ -209,8 +230,17 @@ pub struct Selection {
 #[derive(Default, Debug)]
 pub struct Hints {
     values: Vec<Option<Value>>,
-    gprs: Vec<Option<u8>>,
+    gprs: Vec<Option<GprPreference>>,
+    alternative_gprs: HashMap<Value, Vec<GprPreference>>,
+    rank_gprs: bool,
 }
+
+#[derive(Clone, Copy, Debug)]
+struct GprPreference {
+    register: u8,
+    uses: u16,
+}
+
 impl Hints {
     pub fn insert(&mut self, result: Value, input: Value) {
         if self.values.len() <= result.index() {
@@ -225,10 +255,45 @@ impl Hints {
         if self.gprs.len() <= value.index() {
             self.gprs.resize(value.index() + 1, None);
         }
-        self.gprs[value.index()].get_or_insert(register);
+        let preference = GprPreference { register, uses: 1 };
+        let first = &mut self.gprs[value.index()];
+        if let Some(first) = first {
+            if self.rank_gprs {
+                let preferred = if first.register == register {
+                    first
+                } else {
+                    let others = self.alternative_gprs.entry(value).or_default();
+                    if let Some(other) = others.iter_mut().find(|other| other.register == register)
+                    {
+                        other
+                    } else {
+                        others.push(preference);
+                        return;
+                    }
+                };
+                preferred.uses = preferred.uses.saturating_add(1);
+            }
+        } else {
+            *first = Some(preference);
+        }
     }
-    pub(crate) fn gpr(&self, value: Value) -> Option<u8> {
-        self.gprs.get(value.index()).copied().flatten()
+
+    pub(crate) fn rank_abi_gprs(&mut self) {
+        self.rank_gprs = true;
+    }
+
+    pub(crate) fn gpr(&self, value: Value, available: impl Fn(u8) -> bool) -> Option<u8> {
+        let first = self.gprs.get(value.index()).copied().flatten()?;
+        let Some(others) = self.alternative_gprs.get(&value) else {
+            return available(first.register).then_some(first.register);
+        };
+        // Each use counts one potential copy. Keep the first occurrence on ties.
+        std::iter::once(first)
+            .chain(others.iter().copied())
+            .enumerate()
+            .filter(|(_, preference)| available(preference.register))
+            .max_by_key(|(index, preference)| (preference.uses, std::cmp::Reverse(*index)))
+            .map(|(_, preference)| preference.register)
     }
     pub fn is_empty(&self) -> bool {
         self.values.is_empty() && self.gprs.is_empty()
@@ -260,7 +325,7 @@ impl Selection {
         uses: &[u8],
         cover: Cover,
         branch_masks: bool,
-        valid: impl Fn(Type, i64) -> bool,
+        valid: impl Fn(Type, i64, bool) -> bool,
     ) {
         // Debug locations retain their existing materialized-value contract.
         if func.debug_loc.is_some()
@@ -331,7 +396,7 @@ impl Selection {
                     {
                         continue;
                     }
-                    if !valid(func.value_type(masked), mask) {
+                    if !valid(func.value_type(masked), mask, zero.is_none()) {
                         continue;
                     }
                     self.claim(cover, root);
@@ -344,7 +409,8 @@ impl Selection {
                     } else {
                         // Brif lists its condition before the successor arguments.
                         let mut operands = self.operands(func, root);
-                        if let ValueDef::Result(load, 0) = func.value_def(source)
+                        if cover == Cover::X86MaskTest
+                            && let ValueDef::Result(load, 0) = func.value_def(source)
                             && uses[source.index()] == 1
                             && self.is_free(load)
                             && !func.is_removed(load)
@@ -1626,58 +1692,158 @@ impl Selection {
         }
     }
 
-    pub(crate) fn fold_memory_increment(&mut self, func: &Function, uses: &[u8]) {
-        // The four instructions are adjacent. There is no intervening memory
-        // access or observable operation between the original load and store.
+    pub(crate) fn fold_memory_updates(
+        &mut self,
+        facts: &crate::kinds::FunctionFacts<'_>,
+        compact_flags: bool,
+    ) {
+        let (func, uses) = (facts.func, &facts.machine_uses);
         for block in func.blocks() {
-            for window in func.block_insts(block).windows(4) {
-                let [load, literal, add, store] = [window[0], window[1], window[2], window[3]];
-                let InstData::Load { ty, addr, flags } = *func.inst_data(load) else {
+            let insts = func.block_insts(block);
+            for (end, &store) in insts.iter().enumerate() {
+                let InstData::Store { addr, value, flags } = *func.inst_data(store) else {
                     continue;
                 };
-                if !matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
-                    || flags.volatile
-                    || !(flags.trap_ub || flags.notrap)
-                    || !matches!(func.inst_data(literal), InstData::Iconst { imm: 1, .. })
-                {
+                if flags.volatile || !(flags.trap_ub || flags.notrap) || !self.is_free(store) {
                     continue;
                 }
+                let value = func.resolve(value);
+                let ValueDef::Result(binary, 0) = func.value_def(value) else {
+                    continue;
+                };
                 let InstData::Binary {
-                    op: BinaryOp::Iadd,
-                    args,
-                } = *func.inst_data(add)
+                    op,
+                    args: [loaded, literal],
+                } = *func.inst_data(binary)
                 else {
                     continue;
                 };
-                let InstData::Store {
-                    addr: dest,
-                    value,
+                let Some(immediate) = crate::fold::iconst(func, literal) else {
+                    continue;
+                };
+                let loaded = func.resolve(loaded);
+                let ValueDef::Result(load, 0) = func.value_def(loaded) else {
+                    continue;
+                };
+                let InstData::Load {
+                    ty,
+                    addr: source,
                     flags,
-                } = *func.inst_data(store)
+                } = *func.inst_data(load)
                 else {
                     continue;
                 };
-                let [loaded, one, sum] = [load, literal, add].map(|i| func.first_result(i));
                 if flags.volatile
                     || !(flags.trap_ub || flags.notrap)
-                    || func.resolve(addr) != func.resolve(dest)
-                    || func.resolve(value) != sum
-                    || args.map(|v| func.resolve(v)) != [loaded, one]
-                    || [loaded, one, sum]
-                        .iter()
-                        .any(|&v| func.resolve(v) != v || uses[v.index()] != 1)
-                    || [load, add, store].into_iter().any(|i| !self.is_free(i))
-                    || window.iter().any(|&i| func.inst_loc(i).is_some())
+                    || func.resolve(source) != func.resolve(addr)
+                    || [load, binary]
+                        .into_iter()
+                        .any(|i| func.inst_block(i) != block || !self.is_free(i))
                 {
                     continue;
                 }
-                let mut operands = self.operands(func, store);
-                operands.retain(|&v| v != sum);
-                self.set_operands(store, operands);
-                for inst in [load, add] {
-                    self.cover(inst);
+                let start = func.inst_index(load);
+                let operation = func.inst_index(binary);
+                if end < start
+                    || end - start > 5
+                    || insts[start..=end].iter().any(|&i| {
+                        func.inst_loc(i).is_some()
+                            || ((i != load && i != binary && i != store)
+                                && !matches!(func.inst_data(i), InstData::Iconst { .. }))
+                    })
+                {
+                    continue;
                 }
-                self.claim(Cover::X86MemoryIncrement, store);
+                let immediate = match ty {
+                    Type::I8 => i32::from(immediate as i8),
+                    Type::I16 => i32::from(immediate as i16),
+                    Type::I32 => immediate as i32,
+                    Type::I64 | Type::Ptr if let Ok(n) = i32::try_from(immediate) => n,
+                    _ => continue,
+                };
+                let update = match (op, immediate) {
+                    // Preserve the original increment lowering where flags
+                    // can be observed and only the old pattern is enabled.
+                    (BinaryOp::Iadd, 1)
+                        if compact_flags
+                            || (end - start == 3
+                                && operation == start + 2
+                                && func.inst_results(insts[start + 1])
+                                    == [func.resolve(literal)]
+                                && uses[func.resolve(literal).index()] == 1) =>
+                    {
+                        MemoryUpdate::Increment
+                    }
+                    _ if !compact_flags => continue,
+                    (BinaryOp::Isub, 1) => MemoryUpdate::Decrement,
+                    (BinaryOp::Iadd | BinaryOp::Ptradd, _) => {
+                        MemoryUpdate::Immediate(Opcode::Add, immediate)
+                    }
+                    (BinaryOp::Isub, _) => MemoryUpdate::Immediate(Opcode::Sub, immediate),
+                    (BinaryOp::And, _) => MemoryUpdate::Immediate(Opcode::And, immediate),
+                    (BinaryOp::Or, _) => MemoryUpdate::Immediate(Opcode::Or, immediate),
+                    (BinaryOp::Xor, _) => MemoryUpdate::Immediate(Opcode::Xor, immediate),
+                    _ => continue,
+                };
+                let mut address = self.operands(func, store);
+                address.retain(|&v| v != value);
+                if uses[loaded.index()] == 1 && uses[value.index()] == 1 {
+                    self.set_operands(store, address);
+                    self.cover(load);
+                    self.cover(binary);
+                    self.claim(Cover::X86MemoryIncrement, store);
+                    self.memory_update_stores.insert(store, update);
+                } else if compact_flags
+                    && self.enabled(Cover::CompareBranch)
+                    && let [between @ .., compare, branch] = &insts[end + 1..]
+                    && between.iter().all(|&inst| {
+                        matches!(func.inst_data(inst), InstData::Iconst { .. })
+                            && func.inst_loc(inst).is_none()
+                    })
+                    && [*compare, *branch]
+                        .into_iter()
+                        .all(|inst| self.is_free(inst) && func.inst_loc(inst).is_none())
+                    && !self.has_operand_override(*branch)
+                    && let InstData::Brif { cond, .. } = *func.inst_data(*branch)
+                    && func.resolve(cond) == func.first_result(*compare)
+                    && uses[func.resolve(cond).index()] == 1
+                    && let InstData::Icmp {
+                        cond: cc @ (IntCC::Eq | IntCC::Ne),
+                        args: [tested, zero],
+                    } = *func.inst_data(*compare)
+                    && crate::fold::iconst(func, zero) == Some(0)
+                {
+                    let tested = func.resolve(tested);
+                    // Machine use counts saturate at two. Only the exact
+                    // counts can distinguish these uses from a live result.
+                    let uses = facts.raw_uses();
+                    let (update, borrow) = match (tested, uses[loaded.index()], uses[value.index()])
+                    {
+                        (v, 2, 1) if v == loaded && op == BinaryOp::Isub && immediate == 1 => {
+                            (MemoryUpdate::Immediate(Opcode::Sub, 1), true)
+                        }
+                        (v, 1, 2) if v == value => (update, false),
+                        _ => continue,
+                    };
+                    // The tail crosses only integer literals. Emitting the
+                    // update here puts its flags directly before the branch.
+                    address.extend(self.operands(func, *branch).into_iter().skip(1));
+                    self.set_operands(*branch, address);
+                    self.claim(Cover::X86MemoryIncrement, *branch);
+                    self.memory_update_branches.insert(
+                        *branch,
+                        MemoryUpdateBranch {
+                            addr,
+                            ty,
+                            update,
+                            compare: cc,
+                            borrow,
+                        },
+                    );
+                    for inst in [load, binary, store, *compare] {
+                        self.cover(inst);
+                    }
+                }
             }
         }
     }

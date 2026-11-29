@@ -3,7 +3,7 @@ use super::sysv::{self, ArgLoc, RegPiece, Slot};
 use crate::aggregate_outputs::{Plan, is_pair};
 use keel_ir::{AbiParam, CallConv, Signature, Type};
 
-pub(super) fn plan(old: &Signature, call_alignment: u32) -> Option<Plan> {
+pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> Option<Plan> {
     if old.cc != CallConv::C || old.variadic || old.returns_twice || old.x86_vector_abi.is_some() {
         return None;
     }
@@ -97,9 +97,11 @@ pub(super) fn plan(old: &Signature, call_alignment: u32) -> Option<Plan> {
             return None;
         }
     }
+    let load_pairs = prefer_loads && crate::aggregate_outputs::splits_all_byval(old, &split);
     Some(Plan {
         signature,
         split,
         order,
+        load_pairs,
     })
 }

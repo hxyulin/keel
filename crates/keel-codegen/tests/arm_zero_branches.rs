@@ -75,6 +75,92 @@ fn compile(
 }
 
 #[test]
+fn size_bit_branches_keep_sign_mask_and_edge_semantics() {
+    use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
+    let mut ir = String::new();
+    for (name, bits, test) in [
+        ("sign8", 8, "v90 = iconst.i8 0\n v91 = icmp.sge v0, v90"),
+        ("sign32", 32, "v90 = iconst.i32 0\n v91 = icmp.slt v0, v90"),
+        (
+            "reverse64",
+            64,
+            "v90 = iconst.i64 -1\n v91 = icmp.sge v90, v0",
+        ),
+        (
+            "mask64",
+            64,
+            "v90 = iconst.i64 -9223372036854775808\n v91 = and v0, v90",
+        ),
+        (
+            "mask32",
+            32,
+            "v90 = iconst.i32 -2147483648\n v92 = and v0, v90\n v93 = iconst.i32 0\n v91 = icmp.eq v92, v93",
+        ),
+        ("multi", 32, "v90 = iconst.i32 3\n v91 = and v0, v90"),
+    ] {
+        ir.push_str(
+            &source(bits, false, true)
+                .replace("@f(", &format!("@{name}("))
+                .replace("brif v0,", &format!("{test}\n brif v91,")),
+        );
+    }
+    let module = keel_ir::parse(&ir).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Compact,
+    };
+    let oracle = native_oracle::PreparedOracle::new(
+        "arm-size-bits",
+        "#include <stdint.h>
+        uint64_t sign8(int8_t), sign32(int32_t), reverse64(int64_t);
+        uint64_t mask64(uint64_t), mask32(uint32_t), multi(uint32_t);
+        int main(void) {
+            const uint64_t values[]={0,1,2,3,4,127,128,255,0x7fffffff,0x80000000,
+                0xffffffff,INT64_MAX,UINT64_C(0x8000000000000000),UINT64_MAX};
+            for (unsigned i=0;i<sizeof(values)/sizeof(*values);i++) {
+                uint64_t x=values[i];
+                if (sign8((int8_t)x)!=((int8_t)x>=0?37:91)
+                    || sign32((int32_t)x)!=((int32_t)x<0?37:91)
+                    || reverse64((int64_t)x)!=((int64_t)x<=-1?37:91)
+                    || mask64(x)!=((x>>63)?37:91)
+                    || mask32((uint32_t)x)!=((x&(UINT64_C(1)<<31))?91:37)
+                    || multi((uint32_t)x)!=((x&3)?37:91))
+                    return 1;
+            }
+            return 0;
+        }",
+        &["-O2"],
+    );
+    for pools in [&SPILLED, &keel_codegen::aarch64::REGISTERS] {
+        let request = Request::new(Target::Aarch64AppleDarwin, pipeline)
+            .emission(emission)
+            .pools(pools);
+        let text = request.text(&module).unwrap();
+        assert_eq!(
+            text.matches("\ttbz\t").count() + text.matches("\ttbnz\t").count(),
+            5,
+            "{text}"
+        );
+        let program = request.program(&module).unwrap();
+        let object =
+            keel_asm::assemble_program_object(&program, keel_asm::TargetFeatures::default())
+                .unwrap();
+        assert_eq!(object, keel_asm::assemble_object(&text).unwrap());
+        oracle.run(&object, "bit branches with parallel edge copies");
+    }
+    let elf = Request::new(Target::Aarch64LinuxGnu, pipeline).emission(emission);
+    let program = elf.program(&module).unwrap();
+    assert_eq!(
+        keel_asm::assemble_elf_program_object(&program, keel_asm::TargetFeatures::default())
+            .unwrap(),
+        keel_asm::assemble_elf_object(&elf.text(&module).unwrap()).unwrap()
+    );
+}
+
+#[test]
 fn full_width_truth_edges_and_spills_use_register_branches_in_all_tiers() {
     for bits in [32, 64] {
         for reverse in [false, true] {

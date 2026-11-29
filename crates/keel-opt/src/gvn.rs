@@ -14,14 +14,21 @@
 //! may see different memory. A dominating conditional edge also determines
 //! later branches on the same SSA condition, without changing its integer value.
 
+use crate::VectorTarget;
 use crate::scratch::Scratch;
 use keel_ir::fxhash::{FxBuildHasher, FxHashMap};
-use keel_ir::{BinaryOp, EntityRef, Function, Inst, InstData, IntCC, OverflowOp, Value};
+use keel_ir::{
+    BinaryOp, EntityRef, Function, Inst, InstData, IntCC, OverflowOp, Type, Value, ValueDef,
+};
 use std::borrow::Cow;
 use std::hash::BuildHasher;
 
 pub fn run(func: &mut Function) -> bool {
-    number(func, None)
+    number(func, None, None)
+}
+
+pub(crate) fn run_size(func: &mut Function, target: VectorTarget) -> bool {
+    number(func, None, Some(target))
 }
 
 /// Reuse expressions exposed by memory forwarding after GCM, without merging
@@ -37,11 +44,16 @@ pub(crate) fn run_late(func: &mut Function, reused: &[Value]) -> bool {
     {
         return false;
     }
-    number(func, Some(reused))
+    number(func, Some(reused), None)
 }
 
-fn number(func: &mut Function, reused: Option<&[Value]>) -> bool {
+fn number(
+    func: &mut Function,
+    reused: Option<&[Value]>,
+    size_target: Option<VectorTarget>,
+) -> bool {
     let keep_literals = reused.is_some();
+    let size_x86 = size_target == Some(VectorTarget::X86Sse2);
     let mut affected = reused.map(|values| {
         let mut flags = vec![false; func.num_values()];
         for v in values {
@@ -49,7 +61,9 @@ fn number(func: &mut Function, reused: Option<&[Value]>) -> bool {
         }
         flags
     });
-    let literals = keep_literals.then(|| {
+    // Keep encoding-friendly constants local, but compare their use sites
+    // by literal value so a dominating computation can still be reused.
+    let literals = (keep_literals || size_x86).then(|| {
         let mut representatives = FxHashMap::default();
         let mut ids: Vec<_> = (0..func.num_values()).map(Value::new).collect();
         for (_, i) in func.layout_insts() {
@@ -135,7 +149,20 @@ fn number(func: &mut Function, reused: Option<&[Value]>) -> bool {
             if keep_literals {
                 data.for_each_operand(|_| has_operand = true);
             }
+            // Many x86 uses can encode a signed-byte literal directly.
+            // Sharing it can tie unrelated uses to one definition and cost a
+            // register or a move. Preserve full-width literals for address
+            // and wide integer expressions.
+            let keep_small_x86_literal = size_x86
+                && matches!(
+                    data,
+                    InstData::Iconst {
+                        ty: Type::I8 | Type::I16 | Type::I32,
+                        imm,
+                    } if i8::try_from(*imm).is_ok()
+                );
             if data.is_pinned()
+                || keep_small_x86_literal
                 || (keep_literals
                     && (!has_operand
                         || matches!(
@@ -180,6 +207,21 @@ fn number(func: &mut Function, reused: Option<&[Value]>) -> bool {
             match existing {
                 Some(existing) if open[func.inst_block(existing).index()] => {
                     if !can_merge {
+                        i += 1;
+                        continue;
+                    }
+                    // Selection can fold a local constant offset into its
+                    // load or store. Reusing an earlier address across an
+                    // edge prevents the fold and extends the live range.
+                    if size_target.is_some()
+                        && func.inst_block(existing) != block
+                        && let InstData::Binary {
+                            op: BinaryOp::Ptradd,
+                            args,
+                        } = data
+                        && let ValueDef::Result(offset, _) = func.value_def(func.resolve(args[1]))
+                        && matches!(func.inst_data(offset), InstData::Iconst { .. })
+                    {
                         i += 1;
                         continue;
                     }

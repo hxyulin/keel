@@ -898,3 +898,88 @@ probe:
         .link(["-O2", "oracle.c", "probe.S", "wrapper.o"])
         .check();
 }
+
+#[test]
+fn x86_size_recenters_unobserved_frames_and_unwinds_past_them() {
+    use keel_test_support::{native, native_program};
+    use std::fmt::Write;
+
+    let mut source = String::from(
+        "decl @walk(ptr) -> i64\nfunc @frame_window(i64) -> i64 {\n ss0 = stack_slot 640, align 16\nblock0(v0: i64):\n v1 = stack_addr ss0\n",
+    );
+    for i in 0..8 {
+        let offset = 288 + 8 * i;
+        let constant = 2 + 3 * i;
+        let address = constant + 1;
+        let value = constant + 2;
+        writeln!(
+            source,
+            " v{constant} = iconst.i64 {offset}\n v{address} = ptradd v1, v{constant}\n v{value} = iadd v0, v{constant}\n store volatile v{value}, v{address}",
+        )
+        .unwrap();
+    }
+    source.push_str(
+        " v32 = iconst.i64 32\n v26 = intrinsic stack_alloc(v32)\n store volatile v0, v26\n v27 = call @walk(v1)\n v28 = load.i64 volatile v3\n v29 = load.i64 volatile v24\n v30 = iadd v28, v29\n v31 = iadd v27, v30\n return v31\n}\n",
+    );
+    let target = Target::X86_64LinuxGnu;
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Compact,
+    };
+    let mut options = keel_codegen::EmissionOptions::default();
+    options.goal = keel_codegen::CodegenGoal::Size;
+    let request = keel_codegen::Request::new(target, pipeline).emission(options);
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let text = request.text(&module).unwrap();
+    assert!(text.contains("lea\trbp, [rsp + -"), "{text}");
+    assert!(text.contains(".cfi_def_cfa 6,"), "{text}");
+    assert!(text.contains(".cfi_def_cfa 7, 8"), "{text}");
+
+    let explicit_frame = source.replace("-> i64 {", "-> i64 frame_pointer {");
+    let explicit = request
+        .text(&keel_ir::parse(&explicit_frame).unwrap())
+        .unwrap();
+    assert!(explicit.contains("mov\trbp, rsp"), "{explicit}");
+
+    let bytes = keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+    assert_eq!(bytes, keel_asm::assemble_source_for(target, &text).unwrap());
+    if !native::active() {
+        return;
+    }
+
+    let oracle = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <unwind.h>
+extern long frame_window(long);
+int main(void);
+static _Unwind_Reason_Code check(struct _Unwind_Context *ctx, void *data) {
+    Dl_info info;
+    uintptr_t ip = _Unwind_GetIP(ctx);
+    if (ip && dladdr((void *)(ip - 1), &info)) {
+        if (info.dli_saddr == (void *)frame_window) *(unsigned *)data |= 1;
+        if (info.dli_saddr == (void *)main) *(unsigned *)data |= 2;
+    }
+    return _URC_NO_REASON;
+}
+long walk(const long *slot) {
+    for (int i = 0; i < 8; ++i)
+        if (slot[36 + i] != 7 + 288 + 8 * i) abort();
+    unsigned seen = 0;
+    _Unwind_Backtrace(check, &seen);
+    if (seen != 3) abort();
+    return 7;
+}
+int main(void) {
+    return frame_window(7) != 653;
+}
+"#;
+    native_program!("x86-recentered-frame")
+        .file("oracle.c", oracle)
+        .file("window.o", bytes)
+        .link(["-O2", "-rdynamic", "oracle.c", "window.o", "-ldl"])
+        .check();
+}

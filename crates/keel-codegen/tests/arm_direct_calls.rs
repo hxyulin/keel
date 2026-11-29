@@ -22,6 +22,139 @@ fn module() -> keel_ir::Module {
     keel_ir::verify_module(&m).unwrap();
     m
 }
+
+#[test]
+fn size_shares_darwin_call_setup_with_constants_across_functions() {
+    use keel_codegen::CodegenGoal;
+    use std::fmt::Write;
+
+    let mut source = String::from(
+        "decl @callee(i64, i64, i64) -> i64 cc(c)\n\
+         decl @dead_callee(i64, i64, i64) -> i64 cc(c)\n",
+    );
+    for (callee, arguments, callers) in [
+        ("callee", "v2,v3,v4", 0..20),
+        ("callee", "v3,v2,v4", 20..28),
+        ("dead_callee", "v2,v3,v4", 28..34),
+    ] {
+        for i in callers {
+            writeln!(
+                source,
+                "func @caller{i}(i64, i64, i64, i64) -> i64 cc(c) frame_pointer {{
+block0(v0:i64, v1:i64, v2:i64, v3:i64):
+ v4 = iconst.i64 24301
+ v5 = call @{callee}({arguments})
+ v6 = iconst.i64 {i}
+ v7 = iadd v5,v6
+ return v7
+}}"
+            )
+            .unwrap();
+        }
+    }
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let target = Target::Aarch64AppleDarwin;
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let request = Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(emission);
+    let text = request.text(&module).unwrap();
+    assert_eq!(
+        text.matches("\tbl\t_keel$call_setup_0\n").count(),
+        20,
+        "{text}"
+    );
+    let (_, helper) = text.split_once("\n_keel$call_setup_0:\n").unwrap();
+    let (body, _) = helper.split_once("\tb\t_callee").unwrap();
+    assert!(body.contains("#0x5eed"), "{body}");
+    assert_eq!(text.matches("\n_keel$call_setup_").count(), 2, "{text}");
+    assert_eq!(
+        text.matches("\tbl\t_keel$call_setup_0+").count(),
+        8,
+        "{text}"
+    );
+    let program = request.program(&module).unwrap();
+    let object = keel_asm::assemble_program_for(target, &program).unwrap();
+    assert_eq!(
+        object,
+        keel_asm::assemble_source_for(target, &text).unwrap()
+    );
+    let mut chunks = keel_asm_ir::Program::new();
+    request
+        .program_chunks(&module, &mut |part| chunks.append(part))
+        .unwrap();
+    assert_eq!(
+        object,
+        keel_asm::assemble_program_for(target, &chunks).unwrap()
+    );
+    emission.unwind_tables = UnwindTables::RequiredOnly;
+    assert_eq!(
+        request
+            .emission(emission)
+            .text(&module)
+            .unwrap()
+            .matches("\tbl\t_callee")
+            .count(),
+        28
+    );
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        keel_test_support::skip!("requires native Arm64 macOS");
+    }
+    let Some(clang) = keel_test_support::clang() else {
+        keel_test_support::skip!(keel_test_support::NO_CLANG);
+    };
+    let dir = keel_test_support::TempDir::new("darwin-call-setup");
+    fs::write(dir.join("setup.o"), object).unwrap();
+    fs::write(dir.join("setup.s"), text).unwrap();
+    fs::write(
+        dir.join("oracle.c"),
+        r#"
+#include <stdint.h>
+uint64_t caller0(uint64_t, uint64_t, uint64_t, uint64_t);
+uint64_t caller19(uint64_t, uint64_t, uint64_t, uint64_t);
+uint64_t caller27(uint64_t, uint64_t, uint64_t, uint64_t);
+uint64_t callee(uint64_t a, uint64_t b, uint64_t c) {
+    return a == 3651 && b == 1599 && c == 24301 ? 7 : 0;
+}
+int main(void) {
+    return caller0(1, 2, 3651, 1599) != 7 || caller19(2, 1, 3651, 1599) != 26
+        || caller27(1, 2, 1599, 3651) != 34;
+}
+"#,
+    )
+    .unwrap();
+    let run_clang = |args: &[&str]| {
+        let output = clang
+            .command()
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_clang(&["-c", "oracle.c", "-o", "oracle.o"]);
+    run_clang(&["-c", "setup.s", "-o", "system-setup.o"]);
+    for object in ["setup.o", "system-setup.o"] {
+        // The undefined dead callee makes a wrongly retained atom a link error.
+        run_clang(&["-Wl,-dead_strip", "oracle.o", object, "-o", "oracle"]);
+        assert!(
+            Command::new(dir.join("oracle")).status().unwrap().success(),
+            "{object}"
+        );
+    }
+}
+
 #[test]
 fn calls_keep_symbolic_relocations_and_text_object_unwind_parity() {
     let module = module();

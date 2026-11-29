@@ -1,0 +1,1345 @@
+//! Remove redundant physical register copies within straight-line code.
+use keel_asm_ir::x86::{Features, Instruction, Modifier, Opcode, Operand, Register, RegisterClass};
+use keel_asm_ir::{Directive, Item, Program};
+use keel_ir::fxhash::FxHashMap;
+
+pub(super) const C_RETURN_GPRS: u32 = (1 << 0) | (1 << 2);
+
+pub(super) fn compact(
+    program: &mut Program,
+    across_blocks: bool,
+    return_gprs: u32,
+    call_inputs: &[Option<u64>],
+) {
+    // A bit is set when the incoming register value is overwritten before
+    // any read in the rest of the sequence. Labels and instructions whose
+    // implicit effects we do not model end the sequence.
+    let mut dead = 0;
+    let mut live = across_blocks.then(|| live_after(&program.items, return_gprs, call_inputs));
+    let mut removed = Vec::new();
+    for index in (0..program.items.len()).rev() {
+        let (prefix, tail) = program.items.split_at_mut(index);
+        let item = &tail[0];
+        if comment(item) {
+            continue;
+        }
+        let Some((opcode, dst, src)) = operands(item) else {
+            dead = dead_before(item, dead);
+            continue;
+        };
+        let Operand::Register(dst) = dst else {
+            dead &= !(reads(dst) | reads(src));
+            continue;
+        };
+        let written = register_mask(*dst);
+        if dead & written != 0 && (opcode == Opcode::Lea || !matches!(src, Operand::Memory(_))) {
+            removed.push(index);
+            continue;
+        }
+        if opcode == Opcode::Mov
+            && let Operand::Register(src) = src
+            && (dead & register_mask(*src) != 0
+                || live
+                    .as_ref()
+                    .is_some_and(|live| live[index] & both_halves(register_mask(*src)) == 0))
+            && let Some(producer) = retarget_before_copy(prefix, *src, *dst, across_blocks)
+        {
+            if let Some(live) = &mut live {
+                // The producer now supplies the final destination directly.
+                // Its value can be live before the original copy's position.
+                for after in &mut live[producer..index] {
+                    *after |= both_halves(written);
+                }
+            }
+            removed.push(index);
+            continue;
+        }
+        dead = (dead | written) & !reads(src);
+        if let Some(live) = &live
+            && live[index] & upper_half(written) == 0
+            && let Item::X86Instruction(inst) = &mut tail[0]
+            && let Some([dst, src]) = copy_registers(inst)
+            && dst.number < 8
+            && src.number < 8
+        {
+            // These register encodings need no REX prefix at 32 bits.
+            inst.operands[0] = Operand::Register(Register { width: 32, ..dst });
+            inst.operands[1] = Operand::Register(Register { width: 32, ..src });
+        }
+    }
+    remove_marked(program, removed.into_iter().rev());
+}
+
+/// Read the original register until the copy's destination is overwritten.
+/// In particular, leave a scalar call result in RAX for subsequent loads.
+pub(super) fn forward(
+    program: &mut Program,
+    features: Features,
+    across_blocks: bool,
+    return_gprs: u32,
+    call_inputs: &[Option<u64>],
+) {
+    let mut live = across_blocks.then(|| live_after(&program.items, return_gprs, call_inputs));
+    let mut removed = Vec::new();
+    for start in 0..program.items.len() {
+        let (head, tail) = program.items.split_at_mut(start + 1);
+        let Some((Opcode::Mov, Operand::Register(dst), Operand::Register(src))) =
+            operands(&head[start])
+        else {
+            continue;
+        };
+        if dst.width != src.width || dst == src || matches!(src.number, 4 | 5) {
+            continue;
+        }
+        let mut edits = Vec::new();
+        let size = |instruction: &Instruction| {
+            keel_asm::x86::instruction_size_with_features(instruction, features)
+                .ok()
+                .flatten()
+        };
+        let Item::X86Instruction(copy) = &head[start] else {
+            unreachable!("recognized a register copy");
+        };
+        let Some(bytes) = size(copy) else {
+            continue;
+        };
+        let mut budget = bytes as i32;
+        let mut source_unchanged = true;
+        let destination = register_mask(*dst);
+        let source = register_mask(*src);
+        let mut width = dst.width;
+        if width == 32
+            && let Some((index, Item::X86Instruction(previous))) = head[..start]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, item)| !comment(item))
+            && removed.last() != Some(&index)
+            && !previous.lock
+            && effects(previous).is_some_and(|(write, _)| write == Some(*src))
+        {
+            // A preceding 32-bit write has already zeroed the source's
+            // high half, so the MOV is redundant even for 64-bit reads.
+            width = 64;
+        }
+        // Track only a short region whose register effects and exit we know.
+        for (index, item) in tail
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !comment(item))
+            .take(12)
+        {
+            if live
+                .as_ref()
+                .is_some_and(|live| live[start + index] & both_halves(destination) == 0)
+            {
+                removed.push(start);
+                break;
+            }
+            let Item::X86Instruction(inst) = item else {
+                break;
+            };
+            if inst.lock {
+                break;
+            }
+            if inst.opcode == Opcode::Ret
+                && inst.operands.is_empty()
+                && destination & (CALLER_SAVED_GPRS & !return_gprs) != 0
+            {
+                // SysV does not return or preserve any of these registers.
+                removed.push(start);
+                break;
+            }
+            let Some((write, read_start)) = effects(inst) else {
+                break;
+            };
+            let writes_dst = write.is_some_and(|reg| register_mask(reg) & destination != 0);
+            if writes_dst && (read_start == 0 || write.is_some_and(|reg| reg.width < 32)) {
+                break;
+            }
+            if inst.operands[read_start..]
+                .iter()
+                .any(|arg| reads(arg) & destination != 0)
+            {
+                if !source_unchanged {
+                    break;
+                }
+                // The shift-count register is fixed, even when the value
+                // copied into it remains available in a different register.
+                if matches!(
+                    (inst.opcode, inst.operands.as_slice()),
+                    (
+                        Opcode::Shl | Opcode::Shr | Opcode::Sar | Opcode::Rol | Opcode::Ror,
+                        [_, Operand::Register(count)]
+                    ) if register_mask(*count) & destination != 0
+                ) {
+                    break;
+                }
+                let mut replacement = inst.clone();
+                if !replacement.operands[read_start..]
+                    .iter_mut()
+                    .all(|arg| replace_read(arg, Register { width, ..*dst }, src.number))
+                {
+                    break;
+                }
+                let (Some(original), Some(new)) = (size(inst), size(&replacement)) else {
+                    break;
+                };
+                budget += original as i32 - new as i32;
+                if budget <= 0 {
+                    break;
+                }
+                edits.push((index, replacement));
+            }
+            if writes_dst {
+                removed.push(start);
+                break;
+            }
+            source_unchanged &= write.is_none_or(|reg| register_mask(reg) & source == 0);
+        }
+        if removed.last() == Some(&start) {
+            if let Some(live) = &mut live
+                && let Some(&(last, _)) = edits.last()
+            {
+                // Forwarding adds reads of the source within this window.
+                // Preserve those reads when checking later copies; removed
+                // reads may remain in the old, conservative live sets.
+                let source_bits = if width == 32 {
+                    u64::from(source)
+                } else {
+                    both_halves(source)
+                };
+                for after in &mut live[start..start + last + 1] {
+                    *after |= source_bits;
+                }
+            }
+            for (index, inst) in edits {
+                tail[index] = Item::X86Instruction(inst);
+            }
+        }
+    }
+    remove_marked(program, removed.into_iter());
+}
+
+/// Use a load as a nearby instruction's memory operand when its temporary dies.
+pub(super) fn fold_loads(
+    program: &mut Program,
+    features: Features,
+    return_gprs: u32,
+    call_inputs: &[Option<u64>],
+) {
+    let live = live_after(&program.items, return_gprs, call_inputs);
+    let mut removed = Vec::new();
+    for (index, &live_after) in live.iter().enumerate() {
+        let (prefix, tail) = program.items.split_at_mut(index);
+        let Item::X86Instruction(consumer) = &mut tail[0] else {
+            continue;
+        };
+        const LOAD_WINDOW: usize = 4;
+        let mut touched = 0;
+        for (load, item) in prefix
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, item)| !comment(item))
+            .take(LOAD_WINDOW)
+        {
+            let Item::X86Instruction(producer) = item else {
+                break;
+            };
+            if let [Operand::Register(temp), Operand::Memory(address)] =
+                producer.operands.as_slice()
+                && touched
+                    & (register_mask(*temp)
+                        | address.base.map_or(0, register_mask)
+                        | address.index.map_or(0, register_mask))
+                    == 0
+                && let Some(replacement) = memory_operand(producer, consumer, live_after, features)
+            {
+                *consumer = replacement;
+                removed.push(load);
+                break;
+            }
+            // Other accesses and instructions that may fault stay in order.
+            // An intervening instruction must also leave the address and the
+            // temporary untouched.
+            let register_math = matches!(
+                producer.opcode,
+                Opcode::Add
+                    | Opcode::Sub
+                    | Opcode::And
+                    | Opcode::Or
+                    | Opcode::Xor
+                    | Opcode::Cmp
+                    | Opcode::Test
+                    | Opcode::Inc
+                    | Opcode::Dec
+            ) && !producer.lock
+                && producer
+                    .operands
+                    .iter()
+                    .all(|arg| !matches!(arg, Operand::Memory(_)))
+                && producer
+                    .operands
+                    .first()
+                    .is_none_or(|arg| reads(arg) & ((1 << 4) | (1 << 5)) == 0);
+            if !register_setup(producer) && !register_math {
+                break;
+            }
+            touched |= producer
+                .operands
+                .iter()
+                .fold(0, |bits, arg| bits | reads(arg));
+        }
+    }
+    remove_marked(program, removed.into_iter());
+}
+
+fn memory_operand(
+    load: &Instruction,
+    consumer: &Instruction,
+    live_after: u64,
+    features: Features,
+) -> Option<Instruction> {
+    let (
+        Opcode::Mov | Opcode::Movsx | Opcode::Movsxd | Opcode::Movzx,
+        false,
+        [Operand::Register(temp), Operand::Memory(mem)],
+    ) = (load.opcode, load.lock, load.operands.as_slice())
+    else {
+        return None;
+    };
+    if temp.class != RegisterClass::Gpr
+        || temp.high_byte
+        || matches!(temp.number, 4 | 5)
+        || (load.opcode == Opcode::Mov && temp.width != mem.width)
+        || mem.width > temp.width
+        || !matches!(mem.width, 8 | 16 | 32 | 64)
+        || (mem
+            .base
+            .is_some_and(|base| base.class == RegisterClass::Rip)
+            && (mem.displacement.expression.add.is_none()
+                || mem.displacement.expression.subtract.is_some()))
+        || consumer.lock
+    {
+        return None;
+    }
+    // An extending load and its memory operand agree in the low bits.
+    // Consumers of the full extended value still need the conversion.
+    let narrow = &Register {
+        width: mem.width,
+        ..*temp
+    };
+    let self_test = matches!(
+        (consumer.opcode, consumer.operands.as_slice()),
+        (Opcode::Test, [Operand::Register(lhs), Operand::Register(rhs)])
+            if lhs == narrow && rhs == narrow
+    );
+    let (index, writes_temp) = match (consumer.opcode, consumer.operands.as_slice()) {
+        (Opcode::Cmp, [Operand::Register(reg), rhs])
+            if reg == narrow
+                && !matches!(rhs, Operand::Memory(_))
+                && reads(rhs) & register_mask(*temp) == 0 =>
+        {
+            (0, false)
+        }
+        (Opcode::Test, [Operand::Register(reg), Operand::Immediate(_)]) if reg == narrow => {
+            (0, false)
+        }
+        (Opcode::Test, [_, _]) if self_test => (0, false),
+        (
+            Opcode::Mov | Opcode::Movsx | Opcode::Movsxd | Opcode::Movzx | Opcode::Movq,
+            [Operand::Register(dst), Operand::Register(reg)],
+        ) if reg == narrow => (
+            1,
+            register_mask(*dst) == register_mask(*temp) && dst.width >= 32,
+        ),
+        (
+            Opcode::Add
+            | Opcode::Adc
+            | Opcode::Sub
+            | Opcode::Sbb
+            | Opcode::And
+            | Opcode::Or
+            | Opcode::Xor
+            | Opcode::Cmp
+            | Opcode::Test
+            | Opcode::Imul
+            | Opcode::Cmovcc(_),
+            [Operand::Register(dst), Operand::Register(reg)],
+        ) if reg == narrow && register_mask(*dst) != register_mask(*temp) => (1, false),
+        (Opcode::Push, [Operand::Register(reg)]) if reg == narrow => (0, false),
+        _ => return None,
+    };
+    if !writes_temp && live_after & both_halves(register_mask(*temp)) != 0 {
+        return None;
+    }
+    // A register source never faults. The memory form performs the same
+    // exact-width load before computing its result, including for CMOV.
+    let mut replacement = consumer.clone();
+    replacement.operands[index] = Operand::Memory(mem.clone());
+    if self_test {
+        replacement.operands[1] = super::asm_arg(-1i128);
+    } else if consumer.opcode == Opcode::Test && index == 1 {
+        replacement.operands.swap(0, 1);
+    }
+    let size = |inst| {
+        keel_asm::x86::instruction_size_with_features(inst, features)
+            .ok()
+            .flatten()
+    };
+    (size(&replacement)? < size(load)? + size(consumer)?).then_some(replacement)
+}
+
+const ALL_GPRS: u64 = u64::MAX;
+const ARGUMENT_GPRS: u32 =
+    (1 << 0) | (1 << 1) | (1 << 2) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9);
+const CALLER_SAVED_GPRS: u32 = ARGUMENT_GPRS | (1 << 10) | (1 << 11);
+
+struct Flow {
+    reads: u64,
+    writes: u64,
+    fallthrough: bool,
+    target: Option<usize>,
+    copy_upper: Option<(u64, u64)>,
+}
+
+fn upper_half(mask: u32) -> u64 {
+    u64::from(mask) << 32
+}
+
+fn both_halves(mask: u32) -> u64 {
+    upper_half(mask) | u64::from(mask)
+}
+
+pub(super) fn gpr_read(register: u8, full_width: bool) -> u64 {
+    let mask = 1u32 << register;
+    if full_width {
+        both_halves(mask)
+    } else {
+        u64::from(mask)
+    }
+}
+
+/// Translate emitted item indices to call order before the late passes
+/// change any item positions. These passes leave calls in their original order.
+pub(super) fn call_inputs(program: &Program, sites: &[(usize, u64)]) -> Vec<Option<u64>> {
+    if sites.is_empty() {
+        return Vec::new();
+    }
+    let mut sites = sites.iter().copied().peekable();
+    program
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            matches!(
+                item,
+                Item::X86Instruction(Instruction {
+                    opcode: Opcode::Call,
+                    lock: false,
+                    ..
+                })
+            )
+        })
+        .map(|(index, _)| sites.next_if(|(at, _)| *at == index).map(|(_, mask)| mask))
+        .collect()
+}
+
+fn copy_registers(inst: &Instruction) -> Option<[Register; 2]> {
+    let (Opcode::Mov, false, [Operand::Register(dst), Operand::Register(src)]) =
+        (inst.opcode, inst.lock, inst.operands.as_slice())
+    else {
+        return None;
+    };
+    [dst, src]
+        .into_iter()
+        .all(|r| r.class == RegisterClass::Gpr && r.width == 64 && !matches!(r.number, 4 | 5))
+        .then_some([*dst, *src])
+}
+
+fn read_bits(arg: &Operand) -> u64 {
+    let register = |reg: Register| {
+        let mask = register_mask(reg);
+        if reg.width == 64 {
+            both_halves(mask)
+        } else {
+            u64::from(mask)
+        }
+    };
+    match arg {
+        Operand::Register(reg) => register(*reg),
+        Operand::Memory(mem) => mem.base.map_or(0, register) | mem.index.map_or(0, register),
+        Operand::Immediate(_) => 0,
+    }
+}
+
+/// Shorten copies and zero extensions when the source is already narrow.
+pub(super) fn shorten_zero_extended(program: &mut Program) {
+    // Numbers of potentially nonzero low bits. Unknown writes and control
+    // flow end the straight-line proof.
+    let mut bits = [64; 32];
+    program.items.retain_mut(|item| {
+        if comment(item) {
+            return true;
+        }
+        let Item::X86Instruction(inst) = item else {
+            bits.fill(64);
+            return true;
+        };
+        let Some((dest, _)) = effects(inst).filter(|_| !inst.lock) else {
+            bits.fill(64);
+            return true;
+        };
+        let Some(dest) = dest else {
+            return true;
+        };
+        let target = register_mask(dest).trailing_zeros() as usize;
+        let source = inst.operands.get(1);
+        let width = match (inst.opcode, source) {
+            (Opcode::Mov | Opcode::Movabs, Some(Operand::Immediate(addr)))
+                if addr.modifier == Modifier::None
+                    && addr.expression.add.is_none()
+                    && addr.expression.subtract.is_none()
+                    && u32::try_from(addr.expression.constant).is_ok()
+                    && (dest.width != 64
+                        || inst.opcode == Opcode::Movabs
+                        || i32::try_from(addr.expression.constant).is_ok()) =>
+            {
+                32 - (addr.expression.constant as u32).leading_zeros() as u16
+            }
+            (Opcode::Mov, Some(Operand::Register(src)))
+                if src.class == RegisterClass::Gpr && !src.high_byte =>
+            {
+                bits[usize::from(src.number)]
+            }
+            (Opcode::Movzx, Some(Operand::Memory(mem))) if matches!(mem.width, 8 | 16) => mem.width,
+            (Opcode::Movzx, Some(Operand::Register(src))) if src.class == RegisterClass::Gpr => {
+                let src = *src;
+                let available = bits[register_mask(src).trailing_zeros() as usize];
+                if !src.high_byte && available <= src.width && dest.width >= 32 {
+                    if dest.number == src.number {
+                        return false;
+                    }
+                    inst.opcode = Opcode::Mov;
+                    inst.operands[0] = Operand::Register(Register { width: 32, ..dest });
+                    inst.operands[1] = Operand::Register(Register { width: 32, ..src });
+                    available
+                } else {
+                    src.width
+                }
+            }
+            (Opcode::Xor | Opcode::Sub, Some(Operand::Register(src))) if *src == dest => 0,
+            _ => dest.width,
+        };
+        if let Some([dst, src]) = copy_registers(inst)
+            && dst.number < 8
+            && src.number < 8
+            && width <= 32
+        {
+            inst.operands[0] = Operand::Register(Register { width: 32, ..dst });
+            inst.operands[1] = Operand::Register(Register { width: 32, ..src });
+        }
+        bits[target] = if dest.width >= 32 {
+            width.min(dest.width)
+        } else {
+            let written_bits = if dest.high_byte { 16 } else { dest.width };
+            written_bits.max(bits[target])
+        };
+        true
+    });
+}
+
+fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> Vec<u64> {
+    let mut call_inputs = call_inputs.iter().copied();
+    let labels: FxHashMap<&str, usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            Item::Label(label) => Some((label.as_str(), index)),
+            _ => None,
+        })
+        .collect();
+    let flow: Vec<_> = items
+        .iter()
+        .map(|item| {
+            let mut info = Flow {
+                reads: ALL_GPRS,
+                writes: 0,
+                fallthrough: true,
+                target: None,
+                copy_upper: None,
+            };
+            let Item::X86Instruction(inst) = item else {
+                if matches!(item, Item::Label(_) | Item::Directive(Directive::Cfi(_)))
+                    || comment(item)
+                {
+                    info.reads = 0;
+                }
+                return info;
+            };
+            if inst.lock {
+                return info;
+            }
+            let read_operands = |start| {
+                inst.operands[start..]
+                    .iter()
+                    .fold(0, |mask, op| mask | read_bits(op))
+            };
+            match inst.opcode {
+                Opcode::Jmp | Opcode::Jcc(_) => {
+                    info.fallthrough = inst.opcode != Opcode::Jmp;
+                    if let [Operand::Immediate(address)] = inst.operands.as_slice()
+                        && address.modifier == Modifier::None
+                        && address.expression.constant == 0
+                        && address.expression.subtract.is_none()
+                        && let Some(name) = address.expression.add.as_deref()
+                        && let Some(&target) = labels.get(name)
+                    {
+                        info.target = Some(target);
+                        info.reads = 0;
+                    }
+                }
+                Opcode::Call => {
+                    // Keep every possible input for calls emitted outside
+                    // typed lowering. An indirect target is an extra read.
+                    let args = call_inputs
+                        .next()
+                        .flatten()
+                        .unwrap_or(both_halves(ARGUMENT_GPRS));
+                    info.reads = args | read_operands(0);
+                    info.writes = both_halves(CALLER_SAVED_GPRS);
+                }
+                Opcode::Ret => {
+                    info.fallthrough = false;
+                    info.reads =
+                        (ALL_GPRS & !both_halves(CALLER_SAVED_GPRS)) | both_halves(return_gprs);
+                }
+                Opcode::Ud2 => info.fallthrough = false,
+                _ => {
+                    if let Some((write, start)) = effects(inst) {
+                        info.reads = read_operands(start);
+                        info.writes = write
+                            .filter(|reg| reg.width >= 32)
+                            .map_or(0, |reg| both_halves(register_mask(reg)));
+                        if let Some([dst, src]) = copy_registers(inst) {
+                            // A copy's upper input bits only matter when some
+                            // continuation observes its upper output bits.
+                            let source = upper_half(register_mask(src));
+                            info.reads &= !source;
+                            info.copy_upper = Some((upper_half(register_mask(dst)), source));
+                        }
+                    }
+                }
+            }
+            info
+        })
+        .collect();
+    let mut before = vec![0; items.len() + 1];
+    let mut after = vec![0; items.len()];
+    let mut incoming = FxHashMap::<_, Vec<_>>::default();
+    for (i, entry) in flow.iter().enumerate() {
+        if let Some(target) = entry.target {
+            incoming.entry(target).or_default().push(i);
+        }
+    }
+    before[items.len()] = ALL_GPRS;
+    let mut pending: Vec<_> = (0..items.len()).collect();
+    let mut queued = vec![true; items.len()];
+    while let Some(i) = pending.pop() {
+        queued[i] = false;
+        let inst = &flow[i];
+        after[i] = (if inst.fallthrough { before[i + 1] } else { 0 })
+            | inst.target.map_or(0, |target| before[target]);
+        let upper_source = inst
+            .copy_upper
+            .map_or(0, |(dst, src)| if after[i] & dst == 0 { 0 } else { src });
+        let value = inst.reads | upper_source | (after[i] & !inst.writes);
+        if value == before[i] {
+            continue;
+        }
+        before[i] = value;
+        let previous = i.checked_sub(1).filter(|&prev| flow[prev].fallthrough);
+        for prev in previous
+            .into_iter()
+            .chain(incoming.get(&i).into_iter().flatten().copied())
+        {
+            if !std::mem::replace(&mut queued[prev], true) {
+                pending.push(prev);
+            }
+        }
+    }
+    after
+}
+
+fn remove_marked(program: &mut Program, indices: impl Iterator<Item = usize>) {
+    let mut indices = indices.peekable();
+    if indices.peek().is_none() {
+        return;
+    }
+    let mut index = 0;
+    program.items.retain(|_| {
+        let remove = indices.next_if_eq(&index).is_some();
+        index += 1;
+        !remove
+    });
+}
+
+/// Return the explicit GPR write and the first operand read.
+fn effects(instruction: &Instruction) -> Option<(Option<Register>, usize)> {
+    let (write, read_start) = match (instruction.opcode, instruction.operands.as_slice()) {
+        (Opcode::Cmp | Opcode::Test, [_, _]) | (Opcode::Push, [_]) => (None, 0),
+        (
+            Opcode::Ucomiss
+            | Opcode::Ucomisd
+            | Opcode::Comiss
+            | Opcode::Comisd
+            | Opcode::Xorps
+            | Opcode::Xorpd
+            | Opcode::Movaps
+            | Opcode::Movups
+            | Opcode::Movapd
+            | Opcode::Movupd
+            | Opcode::Addss
+            | Opcode::Addsd
+            | Opcode::Subss
+            | Opcode::Subsd
+            | Opcode::Mulss
+            | Opcode::Mulsd
+            | Opcode::Divss
+            | Opcode::Divsd,
+            [_, _],
+        ) => (None, 0),
+        (Opcode::Pop, [Operand::Register(reg)]) if reg.class == RegisterClass::Gpr => {
+            (Some(*reg), 1)
+        }
+        (
+            Opcode::Mov
+            | Opcode::Movabs
+            | Opcode::Lea
+            | Opcode::Movsx
+            | Opcode::Movsxd
+            | Opcode::Movzx
+            | Opcode::Movd
+            | Opcode::Movq
+            | Opcode::Movss
+            | Opcode::Movsd
+            | Opcode::Cvttss2si
+            | Opcode::Cvttsd2si,
+            [dst, _],
+        ) => match dst {
+            Operand::Register(reg) if reg.class == RegisterClass::Gpr => (Some(*reg), 1),
+            _ => (None, 0),
+        },
+        (Opcode::Imul, [Operand::Register(dst), _, Operand::Immediate(_)]) => (Some(*dst), 1),
+        (Opcode::Imul, [Operand::Register(dst), _]) | (Opcode::Bswap, [Operand::Register(dst)]) => {
+            (Some(*dst), 0)
+        }
+        (
+            Opcode::Shl | Opcode::Shr | Opcode::Sar | Opcode::Rol | Opcode::Ror | Opcode::Cmovcc(_),
+            [Operand::Register(dst), _],
+        ) if dst.class == RegisterClass::Gpr => (Some(*dst), 0),
+        (Opcode::Xor | Opcode::Sub, [Operand::Register(dst), Operand::Register(src)])
+            if dst == src && dst.class == RegisterClass::Gpr && matches!(dst.width, 32 | 64) =>
+        {
+            (Some(*dst), 2)
+        }
+        (
+            Opcode::Add
+            | Opcode::Sub
+            | Opcode::Adc
+            | Opcode::Sbb
+            | Opcode::And
+            | Opcode::Or
+            | Opcode::Xor
+            | Opcode::Neg
+            | Opcode::Not
+            | Opcode::Inc
+            | Opcode::Dec
+            | Opcode::Setcc(_),
+            [dst, ..],
+        ) => match dst {
+            Operand::Register(reg) if reg.class == RegisterClass::Gpr => (Some(*reg), 0),
+            _ => (None, 0),
+        },
+        _ => return None,
+    };
+    Some((write, read_start))
+}
+
+fn replace_read(operand: &mut Operand, dst: Register, src: u8) -> bool {
+    let replace = |reg: &mut Register| {
+        if register_mask(*reg) & register_mask(dst) == 0 {
+            return true;
+        }
+        // MOV into a 32-bit register also clears its high half. The source
+        // only supplies the low half unless the copy itself was 64-bit.
+        if reg.high_byte || reg.width > dst.width {
+            return false;
+        }
+        reg.number = src;
+        true
+    };
+    match operand {
+        Operand::Register(reg) => replace(reg),
+        Operand::Memory(mem) => {
+            // Avoid changing the default segment when replacing a base.
+            if mem.base.is_some_and(|reg| {
+                register_mask(reg) & register_mask(dst) != 0
+                    && matches!(dst.number, 4 | 5 | 12 | 13) != matches!(src, 4 | 5 | 12 | 13)
+            }) {
+                return false;
+            }
+            mem.base.as_mut().is_none_or(replace) && mem.index.as_mut().is_none_or(replace)
+        }
+        Operand::Immediate(_) => true,
+    }
+}
+
+fn comment(item: &Item) -> bool {
+    matches!(item, Item::Text(text) if text.starts_with("\t# "))
+}
+
+fn retarget_before_copy(
+    prefix: &mut [Item],
+    from: Register,
+    to: Register,
+    across_blocks: bool,
+) -> Option<usize> {
+    const RETARGET_WINDOW: usize = 5;
+    let protected = register_mask(from) | register_mask(to);
+    let window = if across_blocks { RETARGET_WINDOW } else { 1 };
+    for (index, item) in prefix
+        .iter_mut()
+        .enumerate()
+        .rev()
+        .filter(|(_, item)| !comment(item))
+        .take(window)
+    {
+        if across_blocks && retarget_zero(item, from, to) {
+            return Some(index);
+        }
+        if retarget(item, from, to) {
+            return Some(index);
+        }
+        // Move the definition earlier only across independent, nonfaulting
+        // register assignments. Labels and unwind directives end the search.
+        let Item::X86Instruction(inst) = item else {
+            break;
+        };
+        if !register_setup(inst) || inst.operands.iter().any(|arg| reads(arg) & protected != 0) {
+            break;
+        }
+    }
+    None
+}
+
+fn retarget_zero(item: &mut Item, from: Register, to: Register) -> bool {
+    let Item::X86Instruction(Instruction {
+        opcode: Opcode::Xor | Opcode::Sub,
+        operands,
+        lock: false,
+    }) = item
+    else {
+        return false;
+    };
+    let [Operand::Register(lhs), Operand::Register(rhs)] = operands.as_slice() else {
+        return false;
+    };
+    if lhs != rhs
+        || lhs.class != RegisterClass::Gpr
+        || lhs.number != from.number
+        || !matches!(lhs.width, 32 | 64)
+    {
+        return false;
+    }
+    // Both widths produce zero and the same flags. The 32-bit write
+    // clears the upper half, so it can also replace a 64-bit copy.
+    operands.fill(Operand::Register(Register { width: 32, ..to }));
+    true
+}
+
+fn register_setup(inst: &Instruction) -> bool {
+    matches!(
+        (inst.opcode, inst.lock, inst.operands.as_slice()),
+        (
+            Opcode::Mov | Opcode::Movabs | Opcode::Lea,
+            false,
+            [Operand::Register(dst), src],
+        ) if dst.class == RegisterClass::Gpr
+            && !matches!(dst.number, 4 | 5)
+            && (!matches!(src, Operand::Memory(_)) || inst.opcode == Opcode::Lea)
+    )
+}
+
+fn retarget(item: &mut Item, from: Register, to: Register) -> bool {
+    let Some((_, Operand::Register(dst), src)) = operands(item) else {
+        return false;
+    };
+    if dst.number != from.number
+        || dst.width > from.width
+        || matches!(src, Operand::Register(reg) if reg.high_byte)
+    {
+        return false;
+    }
+    let width = dst.width;
+    let Item::X86Instruction(instruction) = item else {
+        unreachable!("expected the producer instruction");
+    };
+    // A 32-bit producer already cleared the upper bits, so changing its
+    // destination replaces even a 64-bit copy. Loads stay at the same point.
+    instruction.operands[0] = Operand::Register(Register { width, ..to });
+    true
+}
+
+fn operands(item: &Item) -> Option<(Opcode, &Operand, &Operand)> {
+    let Item::X86Instruction(Instruction {
+        opcode:
+            opcode @ (Opcode::Mov
+            | Opcode::Movabs
+            | Opcode::Lea
+            | Opcode::Movsx
+            | Opcode::Movsxd
+            | Opcode::Movzx),
+        operands,
+        lock: false,
+    }) = item
+    else {
+        return None;
+    };
+    let [dst, src] = operands.as_slice() else {
+        return None;
+    };
+    if matches!(src, Operand::Register(r) if r.class != RegisterClass::Gpr) {
+        return None;
+    }
+    match dst {
+        Operand::Register(r)
+            if r.class == RegisterClass::Gpr
+                && matches!(r.width, 32 | 64)
+                && !matches!(r.number, 4 | 5) =>
+        {
+            Some((*opcode, dst, src))
+        }
+        Operand::Memory(_) => Some((*opcode, dst, src)),
+        _ => None,
+    }
+}
+
+fn register_mask(reg: Register) -> u32 {
+    if reg.class != RegisterClass::Gpr {
+        return 0;
+    }
+    // AH..BH use encoding numbers 4..7 and read registers 0..3.
+    1 << (reg.number - if reg.high_byte { 4 } else { 0 })
+}
+
+fn reads(operand: &Operand) -> u32 {
+    match operand {
+        Operand::Register(r) => register_mask(*r),
+        Operand::Memory(m) => m.base.map_or(0, register_mask) | m.index.map_or(0, register_mask),
+        Operand::Immediate(_) => 0,
+    }
+}
+
+fn dead_before(item: &Item, dead: u32) -> u32 {
+    let Item::X86Instruction(instruction) = item else {
+        return 0;
+    };
+    if instruction.lock {
+        return 0;
+    }
+    let operands = instruction.operands.as_slice();
+    match (instruction.opcode, operands) {
+        (Opcode::Xor | Opcode::Sub, [Operand::Register(dst), Operand::Register(src)])
+            if dst == src
+                && dst.class == RegisterClass::Gpr
+                && matches!(dst.width, 32 | 64)
+                && !matches!(dst.number, 4 | 5) =>
+        {
+            // A zero idiom replaces the whole register independently of
+            // its previous contents.
+            dead | register_mask(*dst)
+        }
+        (
+            Opcode::Cmp
+            | Opcode::Test
+            | Opcode::Add
+            | Opcode::Sub
+            | Opcode::Inc
+            | Opcode::Dec
+            | Opcode::And
+            | Opcode::Or
+            | Opcode::Xor
+            | Opcode::Sar
+            | Opcode::Shr
+            | Opcode::Shl
+            | Opcode::Setcc(_)
+            | Opcode::Cmovcc(_),
+            _,
+        ) => {
+            // An explicit register or address can read any part of a
+            // register. Ignore definitions here to stay conservative.
+            dead & !operands
+                .iter()
+                .fold(0, |mask, operand| mask | reads(operand))
+        }
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keel_asm_ir::x86::parse_program;
+
+    fn check(input: &str, expected: &str) {
+        let mut program = parse_program(input).unwrap();
+        compact(&mut program, false, C_RETURN_GPRS, &[]);
+        assert_eq!(program, parse_program(expected).unwrap());
+    }
+
+    fn check_forward(input: &str, expected: &str) {
+        let mut program = parse_program(input).unwrap();
+        forward(&mut program, Features::default(), false, C_RETURN_GPRS, &[]);
+        assert_eq!(program, parse_program(expected).unwrap());
+    }
+
+    #[test]
+    fn forwards_call_results_through_explicit_register_and_address_uses() {
+        check_forward(
+            "call result\nmov rsi, rax\ntest rsi, rsi\nmovzx esi, byte ptr [rsi + 8]",
+            "call result\ntest rax, rax\nmovzx esi, byte ptr [rax + 8]",
+        );
+        check_forward(
+            "mov rsi, rax\nmov rax, qword ptr [rsi + 8]\npop rbx\nret",
+            "mov rax, qword ptr [rax + 8]\npop rbx\nret",
+        );
+        check_forward(
+            "mov rsi, rax\nmov rdx, rsi\npop rbx\nret",
+            "mov rdx, rax\npop rbx\nret",
+        );
+    }
+
+    #[test]
+    fn forwards_past_float_and_shift_instructions_without_rewriting_cl() {
+        check_forward(
+            "mov rsi, rax\nucomisd xmm0, xmm1\nshl r8, cl\nmovsd xmm2, qword ptr [rsi]\nxor esi, esi",
+            "ucomisd xmm0, xmm1\nshl r8, cl\nmovsd xmm2, qword ptr [rax]\nxor esi, esi",
+        );
+        for input in [
+            "mov ecx, eax\nshl r8, cl\nxor ecx, ecx",
+            "mov rsi, rax\ncmove rsi, r8\nmov rax, rsi\nret",
+        ] {
+            check_forward(input, input);
+        }
+    }
+
+    #[test]
+    fn forwards_32_bit_copies_without_losing_zero_extension() {
+        check_forward(
+            "mov esi, eax\ncmp esi, 7\nmov esi, ecx",
+            "cmp eax, 7\nmov esi, ecx",
+        );
+        check_forward(
+            "mov eax, 4096\nmov esi, eax\nmov rax, qword ptr [rsi]\nxor esi, esi\nret",
+            "mov eax, 4096\nmov rax, qword ptr [rax]\nxor esi, esi\nret",
+        );
+        check_forward(
+            "mov eax, edx\nmov esi, eax\ncmp eax, 1\nmov rax, qword ptr [rsi]\nxor esi, esi\nret",
+            "mov esi, edx\ncmp edx, 1\nmov rax, qword ptr [rsi]\nxor esi, esi\nret",
+        );
+        for input in [
+            "mov esi, eax\nmov rax, qword ptr [rsi]\nxor esi, esi\nret",
+            "mov eax, 4096\n.Lentry:\nmov esi, eax\nmov rax, qword ptr [rsi]\nxor esi, esi\nret",
+        ] {
+            check_forward(input, input);
+        }
+    }
+
+    #[test]
+    fn forwards_only_with_a_complete_overwrite_and_legal_registers() {
+        for input in [
+            "mov rsi, rax\nmov sil, 1\nmov esi, esi",
+            "mov rsi, rax\ncall uses_rsi\nxor esi, esi",
+            "mov rsi, rax\n.Lentry:\nxor esi, esi",
+            "mov rsi, rax\nmov al, 1\nmov rax, qword ptr [rsi]\nret",
+            "mov rsi, rax\nmov ah, 1\nmov rax, qword ptr [rsi]\nret",
+            "mov rsi, rax\nadd rsi, 1\nret",
+            "mov rdi, r8\nmov byte ptr [rdi], ah\nxor edi, edi",
+            "mov rdi, r13\nmov eax, dword ptr [rdi]\nxor edi, edi",
+            "mov rdx, rax\nret",
+        ] {
+            check_forward(input, input);
+        }
+    }
+
+    #[test]
+    fn forwards_when_the_destination_is_dead_on_every_successor() {
+        let original = "mov rsi, rax\ncmp qword ptr [rsi], 0\nje .Lone\n\
+                        mov rsi, rcx\njmp .Ldone\n.Lone:\nmov rsi, r8\n\
+                        .Ldone:\nmov rax, rsi\nret";
+        let mut program = parse_program(original).unwrap();
+        forward(&mut program, Features::default(), true, C_RETURN_GPRS, &[]);
+        let expected = original
+            .replace("mov rsi, rax\n", "")
+            .replace("[rsi]", "[rax]");
+        assert_eq!(program, parse_program(&expected).unwrap());
+
+        let live_on_one_edge = original.replace("mov rsi, r8", "mov r8, rsi");
+        let initial = parse_program(&live_on_one_edge).unwrap();
+        let mut program = initial.clone();
+        forward(&mut program, Features::default(), true, C_RETURN_GPRS, &[]);
+        assert_eq!(program.items.first(), initial.items.first());
+
+        let loop_head = parse_program(
+            ".Lhead:\ncmp qword ptr [rsi], 0\nje .Ldone\n\
+             mov rsi, rax\njmp .Lhead\n.Ldone:\nret",
+        )
+        .unwrap();
+        let mut program = loop_head.clone();
+        forward(&mut program, Features::default(), true, C_RETURN_GPRS, &[]);
+        assert_eq!(program, loop_head);
+    }
+
+    #[test]
+    fn retargets_past_independent_register_assignments() {
+        let original = "lea r11, [r14 + 8]\nmov esi, 3\nmov rdi, r11\ncall f\nret";
+        let mut program = parse_program(original).unwrap();
+        compact(&mut program, true, C_RETURN_GPRS, &[]);
+        assert_eq!(
+            program,
+            parse_program("lea rdi, [r14 + 8]\nmov esi, 3\ncall f\nret").unwrap()
+        );
+        for between in [
+            "mov esi, edi",
+            "mov esi, r11d",
+            "mov esi, dword ptr [r14]",
+            ".Lentry:",
+        ] {
+            let original = original.replace("mov esi, 3", between);
+            let initial = parse_program(&original).unwrap();
+            let mut program = initial.clone();
+            compact(&mut program, true, C_RETURN_GPRS, &[]);
+            assert_eq!(program, initial, "{original}");
+        }
+    }
+
+    #[test]
+    fn retargets_call_setup_without_losing_indirect_targets_or_abi_inputs() {
+        let mut program = parse_program("lea r11, [r14 + 8]\nmov rdi, r11\ncall f\nret").unwrap();
+        compact(&mut program, true, C_RETURN_GPRS, &[]);
+        assert_eq!(
+            program,
+            parse_program("lea rdi, [r14 + 8]\ncall f\nret").unwrap()
+        );
+        for input in [
+            "lea r11, [r14 + 8]\nmov rdi, r11\ncall r11\nret",
+            "mov eax, 1\nmov rdi, rax\ncall f\nret",
+            "lea rbx, [r14 + 8]\nmov rdi, rbx\ncall f\nret",
+        ] {
+            let initial = parse_program(input).unwrap();
+            let mut program = initial.clone();
+            compact(&mut program, true, C_RETURN_GPRS, &[]);
+            assert_eq!(program, initial, "{input}");
+        }
+    }
+
+    #[test]
+    fn preserves_extra_fast_results_on_both_liveness_paths() {
+        let original = parse_program("mov rdi, r11\nret").unwrap();
+        for across_blocks in [true, false] {
+            let mut program = original.clone();
+            let return_gprs = C_RETURN_GPRS | (1 << 7);
+            forward(
+                &mut program,
+                Features::default(),
+                across_blocks,
+                return_gprs,
+                &[],
+            );
+            compact(&mut program, across_blocks, return_gprs, &[]);
+            assert_eq!(program, original);
+        }
+    }
+
+    #[test]
+    fn folds_a_load_past_independent_register_work() {
+        let source = "movzx eax, byte ptr [rdi]\nadd rsi, 1\ncmp al, 7\nmov eax, 0\nret";
+        let mut program = parse_program(source).unwrap();
+        fold_loads(&mut program, Features::default(), C_RETURN_GPRS, &[]);
+        let expected = parse_program("add rsi, 1\ncmp byte ptr [rdi], 7\nmov eax, 0\nret").unwrap();
+        assert_eq!(program, expected);
+
+        for between in [
+            "add rdi, 1",
+            "mov ecx, eax",
+            "mov rsi, qword ptr [rbx]",
+            ".Lentry:",
+        ] {
+            let original = parse_program(&source.replace("add rsi, 1", between)).unwrap();
+            let mut program = original.clone();
+            fold_loads(&mut program, Features::default(), C_RETURN_GPRS, &[]);
+            assert_eq!(program, original, "{between}");
+        }
+    }
+
+    #[test]
+    fn uses_typed_call_inputs_and_keeps_unknown_and_indirect_inputs() {
+        let mut program = parse_program(
+            "mov rsi, r11\nmov rdi, r12\ncall typed\nmov rsi, r11\ncall helper\n\
+             mov r10, r11\ncall r10\nret",
+        )
+        .unwrap();
+        let inputs = call_inputs(&program, &[(2, gpr_read(7, false)), (6, 0)]);
+        assert_eq!(inputs, [Some(gpr_read(7, false)), None, Some(0)]);
+        forward(
+            &mut program,
+            Features::default(),
+            true,
+            C_RETURN_GPRS,
+            &inputs,
+        );
+        compact(&mut program, true, C_RETURN_GPRS, &inputs);
+        let expected = parse_program(
+            "mov rdi, r12\ncall typed\nmov rsi, r11\ncall helper\nmov r10, r11\ncall r10\nret",
+        )
+        .unwrap();
+        assert_eq!(program, expected);
+    }
+
+    #[test]
+    fn folds_exact_width_memory_operands_with_dead_temporaries() {
+        for (input, expected) in [
+            (
+                "mov r11, qword ptr [rsi + 8]\nadd rax, r11\nret",
+                "add rax, qword ptr [rsi + 8]\nret",
+            ),
+            (
+                "mov r11w, word ptr [rax]\ncmp r11w, 65\nret",
+                "cmp word ptr [rax], 65\nret",
+            ),
+            (
+                "mov r10d, dword ptr [rdi]\ncmovne eax, r10d\nret",
+                "cmovne eax, dword ptr [rdi]\nret",
+            ),
+            (
+                "movsx r11d, word ptr [rax]\ncmp r11w, 65\nret",
+                "cmp word ptr [rax], 65\nret",
+            ),
+            (
+                "movzx r11d, byte ptr [rdi]\ntest r11b, r11b\nret",
+                "test byte ptr [rdi], -1\nret",
+            ),
+        ] {
+            let mut program = parse_program(input).unwrap();
+            fold_loads(&mut program, Features::default(), C_RETURN_GPRS, &[]);
+            assert_eq!(program, parse_program(expected).unwrap());
+        }
+    }
+
+    #[test]
+    fn keeps_loads_when_folding_would_change_a_read_or_cross_an_entry() {
+        for input in [
+            "mov r11, qword ptr [rsi]\ncmp r11, r11\nret",
+            "mov eax, dword ptr [rsi]\ncmp eax, 1\nret",
+            "mov eax, dword ptr [rsi]\nmovzx edi, al\nxor eax, eax\nret",
+            "mov r11, qword ptr [rsi]\n.Lother_entry:\nadd rax, r11\nret",
+            "mov r11, qword ptr [rsi]\ncmp r11, 1\nje .Ldone\nmov rax, r11\n.Ldone:\nret",
+            "movzx r11d, byte ptr [rdi]\ncmp r11d, 65\nret",
+            "movsx r11d, byte ptr [rdi]\ncmp r11b, -1\nmov eax, r11d\nret",
+        ] {
+            let initial = parse_program(input).unwrap();
+            let mut program = initial.clone();
+            fold_loads(&mut program, Features::default(), C_RETURN_GPRS, &[]);
+            assert_eq!(program, initial, "{input}");
+        }
+    }
+
+    #[test]
+    fn narrows_only_when_upper_bits_are_dead_or_known_zero() {
+        let mut narrow = parse_program("mov rsi, rdi\nadd esi, 1\nmov eax, esi\nret").unwrap();
+        compact(&mut narrow, true, C_RETURN_GPRS, &[]);
+        assert_eq!(
+            narrow,
+            parse_program("mov esi, edi\nadd esi, 1\nmov eax, esi\nret").unwrap()
+        );
+        let pointer = parse_program("mov rsi, rdi\nmov rax, qword ptr [rsi]\nret").unwrap();
+        let mut checked = pointer.clone();
+        compact(&mut checked, true, C_RETURN_GPRS, &[]);
+        assert_eq!(checked, pointer);
+
+        let mut known =
+            parse_program("movzx esi, byte ptr [rdi]\nmovzx esi, sil\nmov rax, rsi\nret").unwrap();
+        shorten_zero_extended(&mut known);
+        assert_eq!(
+            known,
+            parse_program("movzx esi, byte ptr [rdi]\nmov eax, esi\nret").unwrap()
+        );
+        let original = parse_program(
+            "movzx eax, byte ptr [rdi]\nmov ah, 1\nmovzx eax, al\n.Ljoin:\nmov rdi, rax",
+        )
+        .unwrap();
+        let mut checked = original.clone();
+        shorten_zero_extended(&mut checked);
+        assert_eq!(checked, original);
+    }
+
+    #[test]
+    fn retargets_loads_and_preserves_zero_extension() {
+        check(
+            "mov eax, dword ptr [rcx + rax]\nmov rdx, rax\nmov eax, esi",
+            "mov edx, dword ptr [rcx + rax]\nmov eax, esi",
+        );
+    }
+
+    #[test]
+    fn retargets_zero_to_the_copy_destination_when_the_source_dies() {
+        let mut program =
+            parse_program("sub rdi, rdi\nmov ecx, 4\nmov rax, rdi\nsete cl\nret").unwrap();
+        compact(&mut program, true, C_RETURN_GPRS, &[]);
+        assert_eq!(
+            program,
+            parse_program("sub eax, eax\nmov ecx, 4\nsete cl\nret").unwrap()
+        );
+
+        for input in [
+            "xor edi, edi\nmov rax, rdi\nmov rdx, qword ptr [rdi]\nret",
+            "xor edi, edi\nmov rcx, rax\nmov rax, rdi\nmov qword ptr [rdx], rcx\nret",
+            "xor di, di\nmov rax, rdi\nret",
+        ] {
+            let original = parse_program(input).unwrap();
+            let mut program = original.clone();
+            compact(&mut program, true, C_RETURN_GPRS, &[]);
+            assert_eq!(program, original, "{input}");
+        }
+    }
+
+    #[test]
+    fn discards_dead_register_writes_but_preserves_loads() {
+        check(
+            "mov eax, 7\nmov ebx, dword ptr [rdi]\nmov eax, ecx\nmov ebx, edx",
+            "mov ebx, dword ptr [rdi]\nmov eax, ecx\nmov ebx, edx",
+        );
+    }
+
+    #[test]
+    fn preserves_reads_boundaries_and_high_byte_encodings() {
+        let input = concat!(
+            "mov eax, 7\nmov byte ptr [rdx], ah\nmov eax, edx\n",
+            "movzx ecx, ah\nmov r8d, ecx\nmov ecx, edx\n",
+            "mov eax, 9\n.Lentry:\nmov eax, edx",
+        );
+        check(input, input);
+    }
+
+    #[test]
+    fn sees_overwrites_across_integer_instructions() {
+        check(
+            "mov eax, 7\ntest rcx, rcx\nxor eax, eax",
+            "test rcx, rcx\nxor eax, eax",
+        );
+        let input = "mov eax, 7\ncmp dword ptr [rcx + rax], 9\nxor eax, eax";
+        check(input, input);
+    }
+}

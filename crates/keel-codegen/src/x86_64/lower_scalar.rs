@@ -225,6 +225,25 @@ impl FunctionCompiler<'_> {
             InstData::Convert { op, ty, arg } if ty.is_float() || self.ty(arg).is_float() => {
                 self.float_convert(inst, op, ty, arg, result);
             }
+            InstData::Convert {
+                op: ConvertOp::Trunc | ConvertOp::PtrToInt | ConvertOp::IntToPtr,
+                ty,
+                arg,
+            } if self.size_preset && !func.attrs.optnone => {
+                if let Some(dst) = result.and_then(|value| self.defined(value)) {
+                    let src = self.loc(arg);
+                    // These conversions need only a location copy. Truncation
+                    // can use a shorter 32-bit encoding between low registers.
+                    if dst != src
+                        && matches!(ty, Type::I8 | Type::I16 | Type::I32)
+                        && let (Loc::Reg(d), Loc::Reg(a)) = (dst, src)
+                    {
+                        self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(a))]);
+                    } else {
+                        self.emit_move(dst, src);
+                    }
+                }
+            }
             InstData::Convert { op, ty, arg } => {
                 let d = self.def_reg(result);
                 let a = self.use_reg(arg, S0);

@@ -73,11 +73,7 @@ impl Output {
     ) {
         match self {
             // Text only formats the instruction, straight from its parts.
-            Self::Text(s, _) => {
-                s.push('\t');
-                keel_asm_ir::x86::write_instruction(s, opcode, &operands, lock).unwrap();
-                s.push('\n');
-            }
+            Self::Text(s, _) => write_instruction(s, opcode, &operands, lock),
             Self::Structured(p) => p.x86_instruction(Instruction {
                 opcode,
                 operands: Vec::from(operands),
@@ -213,6 +209,18 @@ impl Output {
             _ => false,
         }
     }
+    pub(super) fn finish_unit(
+        &mut self,
+        sink: &mut crate::emission::Sink<'_>,
+        deferred: Option<&mut Vec<Program>>,
+    ) -> bool {
+        if let (Some(units), Self::Structured(program)) = (deferred, &mut *self) {
+            units.push(std::mem::take(program));
+            true
+        } else {
+            self.flush(sink)
+        }
+    }
     /// Continue `module`'s text or stream in place instead of building the
     /// function in its own string or program and copying it over. Gives
     /// where the function begins. Structured functions keep their own
@@ -253,6 +261,23 @@ impl Output {
             (Self::Text(s, sources), Self::Text(t, more)) => {
                 s.push_str(&t);
                 sources.extend(more);
+            }
+            (out @ Self::Text(..), Self::Structured(p)) => {
+                for item in p.items {
+                    match item {
+                        Item::Label(name) => out.label(name),
+                        Item::Directive(d) => out.directive(d),
+                        Item::Text(text) => out.write_str(&text).unwrap(),
+                        Item::X86Source(source) => out.scoped_source(source),
+                        Item::X86Instruction(i) => {
+                            let Self::Text(s, _) = out else {
+                                unreachable!()
+                            };
+                            write_instruction(s, i.opcode, &i.operands, i.lock);
+                        }
+                        _ => unreachable!("expected x86 output"),
+                    }
+                }
             }
             (Self::Structured(p), Self::Structured(q)) => p.append(q),
             (Self::Stream(s), Self::Structured(q)) => {
@@ -334,13 +359,33 @@ impl Output {
         }
     }
     /// The instruction's IR text as a comment, written without `fmt::write`.
-    pub(super) fn inst_comment(&mut self, func: &keel_ir::Function, inst: keel_ir::Inst) {
-        if let Self::Text(s, _) = self {
-            s.push_str("\t# ");
-            func.write_inst_to(s, inst).unwrap();
-            s.push('\n');
+    pub(super) fn inst_comment(
+        &mut self,
+        func: &keel_ir::Function,
+        inst: keel_ir::Inst,
+        buffered_text: bool,
+    ) {
+        match self {
+            Self::Text(s, _) => {
+                s.push_str("\t# ");
+                func.write_inst_to(s, inst).unwrap();
+                s.push('\n');
+            }
+            Self::Structured(program) if buffered_text => {
+                let mut comment = String::from("\t# ");
+                func.write_inst_to(&mut comment, inst).unwrap();
+                comment.push('\n');
+                program.text(&comment);
+            }
+            _ => {}
         }
     }
+}
+
+fn write_instruction(s: &mut crate::text::Text, opcode: Opcode, operands: &[Operand], lock: bool) {
+    s.push('\t');
+    keel_asm_ir::x86::write_instruction(s, opcode, operands, lock).unwrap();
+    s.push('\n');
 }
 impl Write for Output {
     fn write_str(&mut self, s: &str) -> fmt::Result {
