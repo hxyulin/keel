@@ -30,7 +30,7 @@ points: the optimizer verifies every function a pass changed, and
 | `keel-c` | C preprocessing, parsing and IR generation | `keel-ir`, `keel-frontend`, `keel-opt` (mandatory inline-asm inlining), `keel-asm-ir` | `keel_c::preprocess`, `keel_c::compile` |
 | `keel-frontend` | SSA construction from mutable variables | `keel-ir` | `FunctionBuilder` |
 | [`keel-llvm`](../../crates/keel-llvm/README.md) | LLVM IR import, and diagnostic export | `keel-ir`, `keel-util` | `import::Importer`, `export` |
-| `keel-ir` | IR types, text parser and printer, verifier, CFG, dominators and `LoopInfo` | `keel-asm-ir` (inline-asm register names) | `parser::parse`, `verifier::verify_module` |
+| `keel-ir` | IR types, text parser and printer, verifier, CFG, dominators and `LoopInfo` | `keel-asm-ir` (inline-asm register names), `keel-util` (hashing) | `parser::parse`, `verifier::verify_module` |
 | `keel-ir-interp` | Reference interpreter, a test oracle | `keel-ir` | `Interpreter` |
 | `keel-opt` | Passes, tiers and the pass manager | `keel-ir` | `Pipeline`, `PASSES` |
 | `keel-codegen` | Instruction selection, covers, register allocation, frames and emission | `keel-ir`, `keel-asm-ir`, `keel-asm`, `keel-util` | `Request` |
@@ -39,7 +39,7 @@ points: the optimizer verifies every function a pass changed, and
 | [`keel-disasm`](../../crates/keel-disasm/README.md) | AArch64 and x86-64 decoders and formatting | `keel-asm-ir` | `decode_word`, `x86::decode` |
 | [`keel-link`](../../crates/keel-link/README.md) | Mach-O and ELF linkers and archives | `keel-asm-ir`, `keel-util` | `link`, `elf::link` |
 | [`keel-wasm`](../../crates/keel-wasm/README.md) | WebAssembly emission | `keel-ir` | `emit_module` |
-| `keel-util` | LEB128 and atomic file replacement | none | `leb128`, `fs::replace` |
+| `keel-util` | LEB128, atomic file replacement, hashing and string tables | none | `leb128`, `fs::replace`, `fxhash`, `string_table` |
 | `keel-suite` | The `cargo suite` workload runner | `keel-ir` | `cargo suite` |
 | `keel-test-support` | Tool discovery, recorded skips, `TempDir`, native x86 program packets | none | `skip!`, `native_program!` |
 | [`keel-cranelift`](../../crates/keel-cranelift/README.md) | Diagnostic Cranelift bridge, in its own workspace | `keel-ir`, `keel-llvm`, `keel-codegen`, `keel-asm`, `keel-util` | `crates/keel-cranelift/src/lib.rs` |
