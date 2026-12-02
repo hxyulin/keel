@@ -2,9 +2,9 @@
 //! rewrite, matched once for all three.
 
 use crate::analysis::Analysis;
-use crate::ir_match::{def, int_const};
+use crate::ir_match::{binary_args, int_const};
 use keel_ir::dominators::DominatorTree;
-use keel_ir::{BinaryOp, Block, Function, Inst, InstData, IntCC, Type, Value, ValueDef};
+use keel_ir::{BinaryOp, Block, BlockCall, Function, Inst, InstData, IntCC, Type, Value, ValueDef};
 use std::rc::Rc;
 
 /// A natural loop of a header and one body block:
@@ -100,49 +100,24 @@ impl CountedLoop {
         {
             return None;
         }
-        let InstData::Icmp { cond, args } = *f.inst_data(compare) else {
-            return None;
-        };
-        let InstData::Brif { cond: test, .. } = *f.inst_data(branch) else {
-            return None;
-        };
-        if f.resolve(test) != f.first_result(compare) {
+        let Below {
+            bound,
+            signed,
+            edge,
+            ..
+        } = below(f, iv, compare, branch)?;
+        if f.resolve(bound) == iv {
             return None;
         }
-        let (bound, signed, body_edge) =
-            match (cond, f.resolve(args[0]) == iv, f.resolve(args[1]) == iv) {
-                (IntCC::Ult, true, false) => (args[1], false, 0),
-                (IntCC::Ugt, false, true) => (args[0], false, 0),
-                (IntCC::Slt, true, false) => (args[1], true, 0),
-                (IntCC::Sgt, false, true) => (args[0], true, 0),
-                (IntCC::Uge, true, false) => (args[1], false, 1),
-                (IntCC::Ule, false, true) => (args[0], false, 1),
-                (IntCC::Sge, true, false) => (args[1], true, 1),
-                (IntCC::Sle, false, true) => (args[0], true, 1),
-                _ => return None,
-            };
         let analysis = analysis.get_or_insert_with(|| crate::analysis::get(f));
         let shape = TwoBlockLoop::find(f, analysis, header)?;
-        if shape.body_edge != body_edge {
+        if shape.body_edge != edge {
             return None;
         }
         let InstData::Jump { dest } = f.inst_data(shape.back) else {
             unreachable!("TwoBlockLoop::find checked the back edge")
         };
-        let step = def(f, dest.args[0])?;
-        let InstData::Binary {
-            op: BinaryOp::Iadd,
-            args,
-        } = *f.inst_data(step)
-        else {
-            return None;
-        };
-        if f.inst_block(step) != shape.body
-            || !((f.resolve(args[0]) == iv && int_const(f, args[1]) == Some(1))
-                || (f.resolve(args[1]) == iv && int_const(f, args[0]) == Some(1)))
-        {
-            return None;
-        }
+        let step = unit_step(f, dest.args[0], iv, shape.body)?;
         Some(Self {
             shape,
             iv,
@@ -151,6 +126,44 @@ impl CountedLoop {
             step,
         })
     }
+}
+
+pub(crate) struct Below<'a> {
+    /// The original bound operand, with any aliases intact.
+    pub bound: Value,
+    pub signed: bool,
+    /// The destination selected when the induction variable is below the bound.
+    pub edge: usize,
+    pub dests: &'a [BlockCall; 2],
+}
+
+pub(crate) fn below(f: &Function, iv: Value, compare: Inst, branch: Inst) -> Option<Below<'_>> {
+    let InstData::Icmp { cond, args: [a, b] } = *f.inst_data(compare) else {
+        return None;
+    };
+    let (bound, edge) = match cond {
+        IntCC::Slt | IntCC::Ult if f.resolve(a) == iv => (b, 0),
+        IntCC::Sge | IntCC::Uge if f.resolve(a) == iv => (b, 1),
+        IntCC::Sgt | IntCC::Ugt if f.resolve(b) == iv => (a, 0),
+        IntCC::Sle | IntCC::Ule if f.resolve(b) == iv => (a, 1),
+        _ => return None,
+    };
+    let InstData::Brif { cond: test, dests } = f.inst_data(branch) else {
+        return None;
+    };
+    (f.resolve(*test) == f.first_result(compare)).then_some(Below {
+        bound,
+        signed: matches!(cond, IntCC::Slt | IntCC::Sge | IntCC::Sgt | IntCC::Sle),
+        edge,
+        dests,
+    })
+}
+
+pub(crate) fn unit_step(f: &Function, value: Value, iv: Value, latch: Block) -> Option<Inst> {
+    let (step, [a, b]) = binary_args(f, value, BinaryOp::Iadd)?;
+    (f.inst_block(step) == latch
+        && ((a == iv && int_const(f, b) == Some(1)) || (b == iv && int_const(f, a) == Some(1))))
+    .then_some(step)
 }
 
 /// Whether `v` is defined in a block that dominates the preheader `pre`, so
@@ -162,4 +175,29 @@ pub(crate) fn invariant(f: &Function, dom: &DominatorTree, pre: Block, v: Value)
         _ => return false,
     };
     dom.dominates(b, pre)
+}
+
+/// The incoming terminator of a loop whose only other predecessor is its latch.
+pub(crate) fn forward_entry(
+    f: &Function,
+    analysis: &Analysis,
+    header: Block,
+    latch: Block,
+) -> Option<Inst> {
+    let &[a, b] = analysis.cfg.preds(header) else {
+        return None;
+    };
+    let predecessor = if a == latch {
+        b
+    } else if b == latch {
+        a
+    } else {
+        return None;
+    };
+    let &term = f.block_insts(predecessor).last()?;
+    matches!(
+        f.inst_data(term),
+        InstData::Jump { .. } | InstData::Brif { .. }
+    )
+    .then_some(term)
 }

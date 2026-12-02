@@ -295,7 +295,7 @@ def generate_ids(data):
     for kind, names in [('FieldId', fields), ('Opcode', [i['name'] for i in data['instructions']])]:
         lines += ['#[allow(non_camel_case_types)]', '#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]',
                   '#[repr(u16)]', f'pub enum {kind} {{' + ','.join(names) + '}', f'impl {kind} {{',
-                  'pub fn name(self) -> &\'static str { match self {']
+                  f'pub {"const " if kind == "Opcode" else ""}fn name(self) -> &\'static str {{ match self {{']
         lines += [f'Self::{name} => "{name}",' for name in names]
         lines += ['} }']
         if kind == 'Opcode':

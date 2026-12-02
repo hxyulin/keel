@@ -100,7 +100,7 @@ impl FunctionCompiler<'_> {
                     },
                 );
                 self.out.label(format!("{site}_end"));
-                let pad = self.label(dests[1].block);
+                let pad = self.block_label(dests[1].block);
                 self.eh.sites.push((site, pad, dests[1].block));
                 self.call_results(inst, &decl.sig, result, sret);
                 self.block_args(&dests[0], 0);
@@ -168,14 +168,8 @@ impl FunctionCompiler<'_> {
                 self.mach("blr", [(Reg::x(target)).into()]);
                 self.call_results(inst, func.signature(sig), result, sret);
             }
-            InstData::Jump { ref dest } => {
-                self.block_args(dest, 0);
-                if !self.emit_dispatch_tail(inst) {
-                    self.branch_unless_next(dest.block);
-                }
-            }
+            InstData::Jump { ref dest } => self.jump_successor(inst, dest),
             InstData::Brif { cond, ref dests } => {
-                let [then_dest, else_dest] = &**dests;
                 // Take the same false edge, with the same landing pads and
                 // edge copies, whether testing a register or a comparison.
                 let test = if let Some(&(MaskTestSource::Register(value), mask)) =
@@ -197,21 +191,14 @@ impl FunctionCompiler<'_> {
                     };
                     BrifTest::Flags(if inverted { code } else { invert_cond(code) })
                 } else {
-                    match func.value_def(func.resolve(cond)) {
+                    match self.fused_branch_source(cond) {
                         // A fused compare-and-swap left eq when it stored.
-                        ValueDef::Result(cas, _)
-                            if self.fused_compares.contains(&func.resolve(cond))
-                                && matches!(func.inst_data(cas), InstData::AtomicCas { .. }) =>
-                        {
+                        Some(cas) if matches!(func.inst_data(cas), InstData::AtomicCas { .. }) => {
                             BrifTest::Flags("ne")
                         }
-                        ValueDef::Result(compare, _)
-                            if self.fused_compares.contains(&func.resolve(cond)) =>
-                        {
-                            self.compare_bit_test(compare).unwrap_or_else(|| {
-                                BrifTest::Flags(invert_cond(self.compare(compare)))
-                            })
-                        }
+                        Some(compare) => self
+                            .compare_bit_test(compare)
+                            .unwrap_or_else(|| BrifTest::Flags(invert_cond(self.compare(compare)))),
                         _ if !self.has_inline_asm
                             && matches!(self.ty(cond), Type::I32 | Type::I64) =>
                         {
@@ -224,37 +211,7 @@ impl FunctionCompiler<'_> {
                         }
                     }
                 };
-                // Copy block arguments only on their own edge. A fallthrough
-                // edge, or the only edge with moves, can copy inline;
-                // otherwise the false edge needs a landing pad.
-                let then_noop = self.block_args_noop(then_dest, 0);
-                if then_noop
-                    && (self.next_block == Some(else_dest.block)
-                        || (self.preferred_backedge == Some(then_dest.block)
-                            && self.next_block != Some(then_dest.block))
-                        || !self.block_args_noop(else_dest, 1))
-                {
-                    self.brif_branch(&test, true, self.block_name(then_dest.block));
-                    self.block_args(else_dest, 1);
-                    self.branch_unless_next(else_dest.block);
-                } else if self.block_args_noop(else_dest, 1) {
-                    self.brif_branch(&test, false, self.block_name(else_dest.block));
-                    self.block_args(then_dest, 0);
-                    self.branch_unless_next(then_dest.block);
-                } else {
-                    let pad = format!(
-                        "L{}_{inst_name}_else",
-                        func.name,
-                        inst_name = func.inst_name(inst)
-                    );
-                    self.brif_branch(&test, false, Name::Text(&pad));
-                    self.block_args(then_dest, 0);
-                    self.out
-                        .branch_name(false, self.block_name(then_dest.block));
-                    self.out.label(pad.clone());
-                    self.block_args(else_dest, 1);
-                    self.branch_unless_next(else_dest.block);
-                }
+                self.brif_edges(inst, dests, test);
             }
             InstData::Switch {
                 arg,
@@ -271,13 +228,7 @@ impl FunctionCompiler<'_> {
                     self.load_struct_regs(layout, area);
                 }
                 if args.len() > 1 {
-                    let locs = abi::multi_result_locs(&func.sig).expect("preflight checked it");
-                    let moves: Vec<_> = args
-                        .iter()
-                        .zip(locs)
-                        .map(|(&v, dst)| (dst, self.loc(v)))
-                        .collect();
-                    self.parallel_copy(&moves);
+                    self.copy_return_values(args);
                 } else if let Some(&value) = args.first() {
                     let src = self.loc(value);
                     self.emit_move(return_loc(self.ty(value)), src);

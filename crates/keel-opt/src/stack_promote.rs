@@ -7,9 +7,10 @@
 //! field of its slot, so a load after a start needs a store after that
 //! start. An end changes nothing: a load after it is undefined. Once no
 //! access to a slot is left, `dce` removes its markers.
-use crate::ir_match::int_const;
+use crate::ir_match::{int_const, word_or_pointer};
+use crate::stack_address::{self, access_end, max_width};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{BinaryOp, EntityRef, Function, InsertPoint, Inst, InstData, StackSlot, Type, Value};
+use keel_ir::{EntityRef, Function, InsertPoint, Inst, InstData, StackSlot, Type, Value};
 
 type Field = (StackSlot, usize, Type);
 
@@ -62,19 +63,10 @@ fn promote_private(
     if insts.len() > inst_limit {
         return false;
     }
-    if insts.iter().any(|&i| match f.inst_data(i) {
-        InstData::Invoke { .. } | InstData::LandingPad { .. } => true,
-        InstData::InlineAsm { asm, .. } => !(allow_empty_barriers && asm.is_empty_memory_barrier()),
-        InstData::Call { func, .. } => f.callee(*func).sig.returns_twice,
-        InstData::CallIndirect { sig, .. } => f.signature(*sig).returns_twice,
-        InstData::Intrinsic { id, .. } => matches!(
-            id,
-            keel_ir::Intrinsic::FrameAddress
-                | keel_ir::Intrinsic::StackSave
-                | keel_ir::Intrinsic::StackRestore
-        ),
-        _ => false,
-    }) {
+    if insts
+        .iter()
+        .any(|&i| stack_address::observes_frame(f, i, allow_empty_barriers))
+    {
         return false;
     }
     let analysis = crate::analysis::get(f);
@@ -85,23 +77,8 @@ fn promote_private(
     if rpo.len() != blocks.len() || !cfg.preds(entry).is_empty() {
         return false;
     }
-    let sizes: FxHashMap<_, _> = f.stack_slots().map(|(s, d)| (s, d.size as usize)).collect();
-    let mut addresses = FxHashMap::default();
-    for &i in &insts {
-        if let InstData::StackAddr { slot } = *f.inst_data(i) {
-            let v = f.first_result(i);
-            if f.resolve(v) == v {
-                addresses.insert(v, (slot, 0usize));
-            }
-        }
-    }
-    crate::stack_address::propagate(f, insts.iter().copied(), &sizes, &mut addresses, None);
-    let mut escaped: FxHashSet<_> = f.debug_vars.iter().map(|v| v.slot).collect();
-    // The ABI instruction writes this home without a StackAddr SSA operand.
-    escaped.extend(f.layout_insts().filter_map(|(_, i)| match f.inst_data(i) {
-        InstData::AggregateVaArg { home, .. } => Some(*home),
-        _ => None,
-    }));
+    let addresses = stack_address::discover(f, insts.iter().copied(), None);
+    let mut escaped = stack_address::observable_slots(f);
     let mut accesses: FxHashMap<_, Field> = FxHashMap::default();
     let mut fields = Vec::new();
     let mut seen_fields = FxHashSet::default();
@@ -126,45 +103,24 @@ fn promote_private(
             continue;
         }
         let mut access = None;
-        d.for_each_operand(|v| {
-            let v = f.resolve(v);
-            let Some(&(slot, offset)) = addresses.get(&v) else {
-                return;
-            };
-            let ty = match d {
-                InstData::Load { addr, flags, ty }
-                    if !flags.volatile
-                        && f.resolve(*addr) == v
-                        && f.resolve(f.first_result(i)) == f.first_result(i) =>
+        // An aliased load result cannot be assigned a new SSA value.
+        stack_address::for_each_use::<false>(
+            f,
+            i,
+            &addresses,
+            |_| true,
+            |slot, offset, ty| {
+                if let Some(ty) = ty.filter(|&ty| word_or_pointer(ty))
+                    && (!matches!(d, InstData::Load { .. })
+                        || f.resolve(f.first_result(i)) == f.first_result(i))
+                    && access_end(f, slot, offset, max_width(ty)).is_some()
                 {
-                    Some(*ty)
+                    access = Some((slot, offset, ty));
+                } else {
+                    escaped.insert(slot);
                 }
-                InstData::Store { addr, value, flags }
-                    if !flags.volatile && f.resolve(*addr) == v && f.resolve(*value) != v =>
-                {
-                    Some(f.value_type(*value))
-                }
-                InstData::Binary {
-                    op: BinaryOp::Ptradd,
-                    args,
-                } if f.resolve(args[0]) == v && addresses.contains_key(&f.first_result(i)) => {
-                    return;
-                }
-                _ => None,
-            };
-            // Scalar integer and pointer fields only; exact type is part of
-            // the key. Atomic, intrinsic, call, return and address comparisons
-            // escape the entire object. No libc/nocapture assumptions.
-            if let Some(ty @ (Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr)) = ty
-                && offset
-                    .checked_add(width(ty))
-                    .is_some_and(|end| end <= sizes[&slot])
-            {
-                access = Some((slot, offset, ty));
-            } else {
-                escaped.insert(slot);
-            }
-        });
+            },
+        );
         if let Some(field) = access {
             accesses.insert(i, field);
             if seen_fields.insert(field) {
@@ -200,12 +156,12 @@ fn promote_private(
             !peers.iter().any(|&(i, other)| {
                 let Some((_, o, t)) = other else { return false };
                 (o, t) != (offset, ty)
-                    && offset < o + width(t)
-                    && o < offset + width(ty)
+                    && offset < o + max_width(t)
+                    && o < offset + max_width(ty)
                     && !(ty.is_int()
                         && splats.contains_key(&i)
                         && o <= offset
-                        && offset + width(ty) <= o + width(t))
+                        && offset + max_width(ty) <= o + max_width(t))
             })
         })
         .collect();
@@ -241,7 +197,7 @@ fn promote_private(
             (field.2.is_int()
                 && s == field.0
                 && o <= field.1
-                && field.1 + width(field.2) <= o + width(t))
+                && field.1 + max_width(field.2) <= o + max_width(t))
             .then(|| splats.get(i).copied())
             .flatten()
         };
@@ -416,8 +372,8 @@ fn promote_private(
         let &(slot, offset, ty) = &accesses[&i];
         let still_read = by_slot[&slot].iter().any(|&(other, field)| {
             let Some((_, o, t)) = field else { return false };
-            o < offset + width(ty)
-                && offset < o + width(t)
+            o < offset + max_width(ty)
+                && offset < o + max_width(t)
                 && !f.is_removed(other)
                 && matches!(f.inst_data(other), InstData::Load { .. })
         });
@@ -427,12 +383,9 @@ fn promote_private(
     }
     changed
 }
-fn width(ty: Type) -> usize {
-    ty.bytes().unwrap_or(8) as usize
-}
 
 fn repeated_byte(byte: u8, ty: Type) -> i64 {
-    ((u64::MAX / 255 * u64::from(byte)) >> (64 - width(ty) * 8)) as i64
+    ((u64::MAX / 255 * u64::from(byte)) >> (64 - max_width(ty) * 8)) as i64
 }
 
 fn splat_byte(f: &Function, value: Value) -> Option<u8> {
@@ -442,6 +395,6 @@ fn splat_byte(f: &Function, value: Value) -> Option<u8> {
     }
     let imm = int_const(f, value)?;
     let byte = imm as u8;
-    let mask = u64::MAX >> (64 - width(ty) * 8);
+    let mask = u64::MAX >> (64 - max_width(ty) * 8);
     ((imm as u64 & mask) == repeated_byte(byte, ty) as u64).then_some(byte)
 }

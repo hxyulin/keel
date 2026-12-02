@@ -1,78 +1,90 @@
-//! Masked foundation integer conversion with shortened memory operands.
+//! Masked integer widening and narrowing, including shortened memory operands.
 use super::*;
+use keel_ir::X86Family as F;
+use keel_ir::intrinsic::X86Avx512BwConvertKind as Bw;
 
-pub(super) fn validate(
-    func: &Function,
-    id: Intrinsic,
-    args: &[Value],
-    features: keel_asm_ir::x86::Features,
-) -> Result<(), &'static str> {
-    if !features.avx512f {
-        return Err("integer conversion intrinsic requires AVX512F");
+enum Source {
+    Register,
+    Memory { bytes: u16, store: bool },
+}
+
+fn encoding(id: Intrinsic) -> (EvexMnemonic, Source) {
+    if let Some(d) = id.x86_avx512_bw_convert() {
+        let source = match d.kind {
+            Bw::Widen | Bw::Narrow => Source::Register,
+            Bw::WidenLoad | Bw::NarrowStore => Source::Memory {
+                bytes: d.memory_bytes,
+                store: d.kind == Bw::NarrowStore,
+            },
+        };
+        return (d.opcode, source);
     }
-    if args.len() != id.info().params.len()
-        || args
-            .iter()
-            .zip(id.info().params)
-            .any(|(&value, &ty)| func.value_type(func.resolve(value)) != ty)
-    {
-        return Err("AVX512 integer conversion signature mismatch");
+    if let Some(d) = id.x86_avx512_vl_narrow() {
+        let source = if d.store {
+            Source::Memory {
+                bytes: d.memory_bytes,
+                store: true,
+            }
+        } else {
+            Source::Register
+        };
+        return (d.opcode, source);
     }
-    Ok(())
+    let name = id
+        .x86_avx512_integer_convert_opcode()
+        .expect("integer conversion opcode");
+    let source = match id.x86_avx512_integer_convert_memory_bytes() {
+        Some(bytes) => Source::Memory {
+            bytes,
+            store: id.is_x86_avx512_integer_convert_store(),
+        },
+        None => Source::Register,
+    };
+    (name, source)
 }
 
 impl FunctionCompiler<'_> {
-    fn integer_convert_stage(&mut self, value: Value, scratch: u8) {
-        let source = self.use_freg(value, scratch);
-        if source != scratch {
-            let ty = self.ty(value);
-            self.emit(
-                movs(ty),
-                [asm_arg(simd(scratch, ty)), asm_arg(simd(source, ty))],
-            );
-        }
-    }
     pub(super) fn native_avx512_integer_convert(
         &mut self,
         id: Intrinsic,
         args: &[Value],
         result: Option<Value>,
     ) {
-        let opcode = avx512_mask::opcode(
-            id.x86_avx512_integer_convert_opcode()
-                .expect("integer conversion opcode"),
-            true,
-        );
-        if id.is_x86_avx512_integer_convert_load() || id.is_x86_avx512_integer_convert_store() {
-            let ty = self.ty(args[1]);
-            self.integer_convert_stage(args[1], FS0);
-            self.avx512_stage_mask(args[2]);
-            let base = self.use_reg(args[0], S1);
-            let width = id
-                .x86_avx512_integer_convert_memory_bytes()
-                .expect("short integer memory operand")
-                * 8;
-            let memory = sized(memory(r64(base), 0), width);
-            if id.is_x86_avx512_integer_convert_store() {
-                self.emit(opcode, [asm_arg(memory), asm_arg(simd(FS0, ty))]);
-                return;
-            }
-            self.emit(opcode, [asm_arg(simd(FS0, ty)), asm_arg(memory)]);
+        let (name, source) = encoding(id);
+        let instruction = avx512_mask::opcode(name, true);
+        let stage_mask = if id.x86_family() == Some(F::Avx512BwConvert) {
+            Self::avx512_bw_stage_mask
         } else {
-            // Both immutable operands can remain live, alias or spill. Capture
-            // them at their own widths before the destination merge is changed.
-            let destination = self.ty(args[0]);
-            let source = self.ty(args[2]);
-            self.integer_convert_stage(args[0], FS0);
-            self.integer_convert_stage(args[2], FS1);
-            self.avx512_stage_mask(args[1]);
-            self.emit(
-                opcode,
-                [asm_arg(simd(FS0, destination)), asm_arg(simd(FS1, source))],
-            );
+            Self::avx512_stage_mask
+        };
+        match source {
+            Source::Register => {
+                // Capture both operands at their own widths before writing the merge.
+                self.avx512_stage_vector(args[0], FS0);
+                self.avx512_stage_vector(args[2], FS1);
+                stage_mask(self, args[1]);
+                self.emit(
+                    instruction,
+                    [
+                        asm_arg(simd(FS0, self.ty(args[0]))),
+                        asm_arg(simd(FS1, self.ty(args[2]))),
+                    ],
+                );
+            }
+            Source::Memory { bytes, store } => {
+                self.avx512_stage_vector(args[1], FS0);
+                stage_mask(self, args[2]);
+                let base = self.use_reg(args[0], S1);
+                let address = asm_arg(sized(memory(r64(base), 0), bytes * 8));
+                let vector = asm_arg(simd(FS0, self.ty(args[1])));
+                if store {
+                    self.emit(instruction, [address, vector]);
+                    return;
+                }
+                self.emit(instruction, [vector, address]);
+            }
         }
-        let value = result.expect("integer conversion result");
-        let ty = self.ty(value);
+        let ty = self.ty(result.expect("integer conversion result"));
         self.def_vector_from_fs0(result, ty);
     }
 }

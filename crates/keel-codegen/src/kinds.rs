@@ -6,7 +6,8 @@ use std::cell::OnceCell;
 
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
-    BinaryOp, ConvertOp, EntityRef, Function, Inst, InstData, Intrinsic, OverflowOp, UnaryOp, Value,
+    BinaryOp, ConvertOp, EntityRef, Function, Inst, InstData, Intrinsic, OverflowOp, UnaryOp,
+    Value, VectorType,
 };
 
 use crate::stack_frame::SlotUses;
@@ -40,6 +41,7 @@ pub(crate) struct InstKinds {
     pub vector_select: bool,
     /// `swiden_low` or `uwiden_low`.
     pub widen_low: bool,
+    pub signed_widen_low_i64x2: bool,
     pub fma: bool,
     pub aggregate_va_arg: bool,
 }
@@ -149,9 +151,14 @@ fn visit(
         InstData::VectorIcmp { .. } => kinds.vector_icmp = true,
         InstData::VectorSelect { .. } => kinds.vector_select = true,
         InstData::Convert {
-            op: ConvertOp::SwidenLow | ConvertOp::UwidenLow,
+            op: op @ (ConvertOp::SwidenLow | ConvertOp::UwidenLow),
+            ty,
             ..
-        } => kinds.widen_low = true,
+        } => {
+            kinds.widen_low = true;
+            kinds.signed_widen_low_i64x2 |=
+                *op == ConvertOp::SwidenLow && *ty == keel_ir::Type::Vector(VectorType::I64x2);
+        }
         InstData::Fma { .. } => kinds.fma = true,
         _ => {}
     }
@@ -209,6 +216,28 @@ impl<'a> FunctionFacts<'a> {
             }
             uses
         })
+    }
+
+    pub fn tail_calls(
+        &self,
+    ) -> impl Iterator<Item = (Inst, &'a keel_ir::CallArgs, &'a keel_ir::Signature)> + '_ {
+        let func = self.func;
+        let calls = if self.kinds.return_call {
+            self.calls.as_slice()
+        } else {
+            &[]
+        };
+        calls
+            .iter()
+            .copied()
+            .filter_map(move |inst| match func.inst_data(inst) {
+                InstData::ReturnCall { .. } | InstData::ReturnCallIndirect { .. } => {
+                    let (args, sig) =
+                        crate::lowering::call_operands(func, inst).expect("tail call operands");
+                    Some((inst, args, sig))
+                }
+                _ => None,
+            })
     }
 }
 
@@ -284,7 +313,10 @@ block0:
         .unwrap();
         let facts = FunctionFacts::new(&m.functions[0]);
         let mut selection = crate::select::Selection::default();
-        assert!(crate::packed_absolute::select(&facts, &mut selection).is_empty());
+        assert!(
+            crate::absolute::select(&facts, &mut selection, crate::absolute::Kind::Packed)
+                .is_empty()
+        );
         assert!(facts.raw_uses.get().is_none());
     }
 }

@@ -1,31 +1,6 @@
 //! Raw AVX512F integer controls retain hardware count and mask semantics.
 use super::*;
 
-pub(super) fn validate(
-    func: &Function,
-    id: Intrinsic,
-    args: &[Value],
-    features: keel_asm_ir::x86::Features,
-) -> Result<(), &'static str> {
-    if !features.avx512f {
-        return Err("AVX512 integer intrinsic requires AVX512F");
-    }
-    if args.len() != id.info().params.len()
-        || args
-            .iter()
-            .zip(id.info().params)
-            .any(|(&value, &ty)| func.value_type(func.resolve(value)) != ty)
-    {
-        return Err("AVX512 integer intrinsic signature mismatch");
-    }
-    if let Some(index) = id.x86_avx512_integer_control()
-        && !iconst(func, args[index]).is_some_and(|control| (0..256).contains(&control))
-    {
-        return Err("AVX512 integer control must be iconst.i32 in0..=255");
-    }
-    Ok(())
-}
-
 fn name(id: Intrinsic) -> EvexMnemonic {
     use Intrinsic::*;
     match id {
@@ -77,28 +52,22 @@ impl FunctionCompiler<'_> {
                     asm_arg(simd_width(FS1, 512)),
                 ],
             );
-            let destination = self.def_reg(result);
-            self.emit(
-                op::KMOVW,
-                [asm_arg(r32(destination)), asm_arg(avx512_mask::k1())],
-            );
-            self.def_done(result, destination);
+            self.avx512_mask_result(result);
             return;
         }
-        let output = if id.x86_avx512_integer_control() == Some(5) {
+        let control = id.x86_avx512_integer_control();
+        let output = if control == Some(5) {
             // Ternary logic overwrites its first input. Compute in scratch,
             // then merge separately so the passthrough can be independent of A.
             self.avx512_stage_vector(args[2], FS0);
             self.avx512_stage_vector(args[3], FS1);
             self.avx512_stage_vector(args[4], FS2);
-            self.emit(
+            let immediate = iconst(self.func, args[5]).expect("verified ternary control");
+            self.avx512_emit_vectors(
                 avx512_mask::opcode(opcode, false),
-                [
-                    asm_arg(simd_width(FS0, 512)),
-                    asm_arg(simd_width(FS1, 512)),
-                    asm_arg(simd_width(FS2, 512)),
-                    asm_arg(iconst(self.func, args[5]).expect("verified ternary control")),
-                ],
+                512,
+                true,
+                Some(immediate),
             );
             self.avx512_stage_vector(args[0], FS1);
             self.avx512_stage_mask(args[1]);
@@ -115,48 +84,14 @@ impl FunctionCompiler<'_> {
             );
             FS1
         } else {
-            self.avx512_stage_vector(args[0], FS0);
-            self.avx512_stage_vector(args[2], FS1);
-            if args.len() == 4 && id.x86_avx512_integer_control().is_none() {
-                self.avx512_stage_vector(args[3], FS2);
-            }
+            let binary = args.len() == 4 && control.is_none();
+            self.avx512_stage_merge(args, binary);
             self.avx512_stage_mask(args[1]);
-            if let Some(index) = id.x86_avx512_integer_control() {
-                self.emit(
-                    avx512_mask::opcode(opcode, true),
-                    [
-                        asm_arg(simd_width(FS0, 512)),
-                        asm_arg(simd_width(FS1, 512)),
-                        asm_arg(iconst(self.func, args[index]).expect("verified rotation control")),
-                    ],
-                );
-            } else if args.len() == 4 {
-                self.emit(
-                    avx512_mask::opcode(opcode, true),
-                    [
-                        asm_arg(simd_width(FS0, 512)),
-                        asm_arg(simd_width(FS1, 512)),
-                        asm_arg(simd_width(FS2, 512)),
-                    ],
-                );
-            } else {
-                self.emit(
-                    avx512_mask::opcode(opcode, true),
-                    [asm_arg(simd_width(FS0, 512)), asm_arg(simd_width(FS1, 512))],
-                );
-            }
+            let immediate = control
+                .map(|index| iconst(self.func, args[index]).expect("verified rotation control"));
+            self.avx512_emit_vectors(avx512_mask::opcode(opcode, true), 512, binary, immediate);
             FS0
         };
-        let destination = self.def_freg(result);
-        if destination != output {
-            self.emit(
-                Opcode::Vmovups,
-                [
-                    asm_arg(simd_width(destination, 512)),
-                    asm_arg(simd_width(output, 512)),
-                ],
-            );
-        }
-        self.def_done(result, destination);
+        self.def_simd_from_scratch(result, output, Opcode::Vmovups, 512);
     }
 }

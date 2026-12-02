@@ -1,4 +1,4 @@
-use crate::{Result, fail};
+use crate::{Result, fail, zero_fill};
 use std::borrow::Cow;
 
 pub(crate) struct Reader<'a>(pub &'a [u8]);
@@ -53,19 +53,35 @@ pub(crate) struct Symbol {
     pub desc: u16,
     pub value: u64,
 }
-fn read_reloc(r: &Reader<'_>, at: usize) -> Result<Reloc> {
-    let offset = r.u32(at)?;
-    let bits = r.u32(at + 4)?;
-    Ok(Reloc {
-        offset,
+fn read_reloc(record: &[u8; 8]) -> Reloc {
+    let bits = u32::from_le_bytes(record[4..].try_into().unwrap());
+    Reloc {
+        offset: u32::from_le_bytes(record[..4].try_into().unwrap()),
         symbol: bits & 0xffffff,
         external: bits & (1 << 27) != 0,
         pc: bits & (1 << 24) != 0,
         width: 1 << ((bits >> 25) & 3),
         kind: (bits >> 28) as u8,
         ..Reloc::default()
-    })
+    }
 }
+fn section_payload<'a>(
+    r: &Reader<'a>,
+    header: usize,
+    size: usize,
+    zero_fill: bool,
+) -> Result<(&'a [u8], impl ExactSizeIterator<Item = Reloc> + use<'a>)> {
+    let data = if zero_fill {
+        &[]
+    } else {
+        r.bytes(r.u32(header + 48)? as usize, size)?
+    };
+    let count = r.u32(header + 60)? as usize;
+    let start = r.u32(header + 56)? as usize;
+    let relocations = r.bytes(start, count.checked_mul(8).ok_or("relocation overflow")?)?;
+    Ok((data, relocations.as_chunks::<8>().0.iter().map(read_reloc)))
+}
+
 pub(crate) const UNSIGNED: u8 = object::macho::ARM64_RELOC_UNSIGNED;
 pub(crate) const SUBTRACTOR: u8 = object::macho::ARM64_RELOC_SUBTRACTOR;
 pub(crate) const ADDEND: u8 = object::macho::ARM64_RELOC_ADDEND;
@@ -154,7 +170,9 @@ impl<'a> Iterator for Fixups<'a> {
         }
     }
 }
-#[derive(Clone, Debug)]
+pub(crate) const COMPACT_UNWIND_SIZE: usize = 32;
+
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Section<'a> {
     pub segment: String,
     pub name: String,
@@ -180,6 +198,16 @@ pub(crate) struct Atom {
     pub offset: usize,
 }
 impl Section<'_> {
+    pub(crate) fn is_compact_unwind(&self) -> bool {
+        self.segment == "__LD" && self.name == "__compact_unwind"
+    }
+
+    pub(crate) fn compact_personalities(&self) -> impl Iterator<Item = &Reloc> {
+        self.relocs
+            .iter()
+            .filter(|r| (r.offset as usize) % COMPACT_UNWIND_SIZE == 16)
+    }
+
     /// The atom that a symbol at `offset` belongs to.
     fn atom(&self, offset: usize) -> Option<&Atom> {
         let i = self.atoms.partition_point(|a| a.start <= offset);
@@ -219,6 +247,10 @@ pub(crate) struct NativeUnwind {
     pub lsda: Option<usize>,
 }
 impl<'a> Object<'a> {
+    pub(crate) fn compact_unwind_sections(&self) -> impl Iterator<Item = &Section<'a>> {
+        self.sections.iter().filter(|s| s.is_compact_unwind())
+    }
+
     pub(crate) fn from_owned(name: String, object: keel_object::Object) -> Result<Self> {
         let keel_object::Object {
             sections,
@@ -228,84 +260,78 @@ impl<'a> Object<'a> {
             minimum,
             subsections,
         } = object;
-        let (symbols, map) = native_symbols(&atoms, symbols.into_iter())?;
-        let unwind = unwind
-            .into_iter()
-            .map(|u| native_unwind(u, &map))
-            .collect::<Result<_>>()?;
-        let sections = sections
-            .into_iter()
-            .map(|s| {
+        Self::from_native(
+            name,
+            (minimum, subsections),
+            &atoms,
+            symbols.into_iter(),
+            unwind.into_iter(),
+            sections.into_iter(),
+            |s, map| {
                 Ok(Section {
                     segment: s.segment,
                     name: s.name,
-                    address: 0,
                     size: s.size,
                     alignment: s.alignment,
                     flags: s.flags,
                     data: Cow::Owned(s.data),
-                    relocs: s
-                        .fixups
-                        .into_iter()
-                        .map(|f| native_fixup(f, &map))
-                        .collect::<Result<_>>()?,
-                    output: None,
-                    offset: 0,
-                    atoms: Vec::new(),
+                    relocs: native_relocs(s.fixups.into_iter(), map)?,
+                    ..Section::default()
                 })
-            })
-            .collect::<Result<_>>()?;
-        let result = Self {
+            },
+        )
+    }
+
+    pub(crate) fn from_cache(name: String, cache: keel_object::Cache<'a>) -> Result<Self> {
+        let atoms: Vec<_> = cache.atoms().collect();
+        Self::from_native(
             name,
-            sections,
+            (cache.minimum(), cache.subsections()),
+            &atoms,
+            cache.symbols().map(|s| s.to_symbol()),
+            cache.unwind(),
+            cache.sections(),
+            |s, map| {
+                Ok(Section {
+                    segment: s.segment.into(),
+                    name: s.name.into(),
+                    size: s.size,
+                    alignment: s.alignment,
+                    flags: s.flags,
+                    data: Cow::Borrowed(s.data),
+                    relocs: native_relocs(s.fixups(), map)?,
+                    ..Section::default()
+                })
+            },
+        )
+    }
+
+    fn from_native<S>(
+        name: String,
+        (minimum, subsections): (u32, bool),
+        atoms: &[keel_object::Atom],
+        symbols: impl ExactSizeIterator<Item = keel_object::Symbol>,
+        unwind: impl Iterator<Item = keel_object::Unwind>,
+        sections: impl Iterator<Item = S>,
+        load_section: impl Fn(S, &NativeMap) -> Result<Section<'a>>,
+    ) -> Result<Self> {
+        let (symbols, map) = native_symbols(atoms, symbols)?;
+        let unwind = unwind
+            .map(|u| native_unwind(u, &map))
+            .collect::<Result<_>>()?;
+        let object = Self {
+            name,
+            sections: sections
+                .map(|s| load_section(s, &map))
+                .collect::<Result<_>>()?,
             symbols,
             unwind,
             minimum,
             subsections,
             debug_bytes: None,
         };
-        validate_object(&result)?;
-        Ok(result)
-    }
-    pub(crate) fn from_cache(name: String, cache: keel_object::Cache<'a>) -> Result<Self> {
-        let atoms: Vec<_> = cache.atoms().collect();
-        let (symbols, map) = native_symbols(&atoms, cache.symbols().map(|s| s.to_symbol()))?;
-        let unwind = cache
-            .unwind()
-            .map(|u| native_unwind(u, &map))
-            .collect::<Result<_>>()?;
-        let sections = cache
-            .sections()
-            .map(|s| {
-                Ok(Section {
-                    segment: s.segment.into(),
-                    name: s.name.into(),
-                    address: 0,
-                    size: s.size,
-                    alignment: s.alignment,
-                    flags: s.flags,
-                    data: Cow::Borrowed(s.data),
-                    relocs: s
-                        .fixups()
-                        .map(|f| native_fixup(f, &map))
-                        .collect::<Result<_>>()?,
-                    output: None,
-                    offset: 0,
-                    atoms: Vec::new(),
-                })
-            })
-            .collect::<Result<_>>()?;
-        let result = Self {
-            name,
-            sections,
-            symbols,
-            unwind,
-            minimum: cache.minimum(),
-            subsections: cache.subsections(),
-            debug_bytes: None,
-        };
-        validate_object(&result)?;
-        Ok(result)
+        validate_object(&object)?;
+        Ok(object)
     }
 
     /// Attach owned payloads to an already validated archive summary. Reuse its
@@ -321,18 +347,12 @@ impl<'a> Object<'a> {
                     let s = at + 72 + i * 80;
                     let section = &mut self.sections[section_index];
                     section_index += 1;
-                    if !matches!(section.flags & 255, 1 | 0x12) && section.segment != "__DWARF" {
-                        section.data = r
-                            .bytes(r.u32(s + 48)? as usize, section.size)?
-                            .to_vec()
-                            .into();
+                    let (data, relocs) =
+                        section_payload(&r, s, section.size, zero_fill(section.flags))?;
+                    if section.segment != "__DWARF" {
+                        section.data = Cow::Owned(data.to_vec());
                     }
-                    let nr = r.u32(s + 60)? as usize;
-                    let ro = r.u32(s + 56)? as usize;
-                    section.relocs.reserve(nr);
-                    for j in 0..nr {
-                        section.relocs.push(read_reloc(&r, ro + j * 8)?);
-                    }
+                    section.relocs = relocs.collect();
                 }
             }
             at += r.u32(at + 4)? as usize;
@@ -397,38 +417,21 @@ impl<'a> Object<'a> {
                                 "legacy TLS initializer pointer sections are unsupported; use compiler-generated guarded TLS initialization",
                             );
                         }
-                        if !matches!(
-                            kind,
-                            0 | 1 | 2 | 3 | 4 | 5 | 9 | 0xb | 0xe | 0x11 | 0x12 | 0x13
-                        ) {
+                        if !supported_section_type(kind) {
                             return fail(format!(
                                 "unsupported section type {kind:#x} in {} (unsupported TLS/ObjC/indirect section form)",
                                 r.string(s, 16)?
                             ));
                         }
-                        let zero = kind == 1 || kind == 0x12;
+                        let zero = zero_fill(flags);
                         if len > 512 * 1024 * 1024 {
                             return fail("section exceeds basic linker's 512 MiB limit");
                         }
                         let segment = r.string(s + 16, 16)?;
-                        let data = if zero {
-                            Vec::new()
-                        } else {
-                            // DWARF is omitted from the image. Its exact bytes, when
-                            // requested, live in the object snapshot instead.
-                            let data = r.bytes(r.u32(s + 48)? as usize, len)?;
-                            if segment == "__DWARF" || !materialize {
-                                Vec::new()
-                            } else {
-                                data.to_vec()
-                            }
-                        };
-                        let nr = r.u32(s + 60)? as usize;
-                        let ro = r.u32(s + 56)? as usize;
-                        r.bytes(ro, nr.checked_mul(8).ok_or("relocation overflow")?)?;
+                        let (data, relocations) = section_payload(&r, s, len, zero)?;
+                        // The exact DWARF bytes, when requested, stay in the object snapshot.
                         let mut relocs = Vec::new();
-                        for j in 0..nr {
-                            let relocation = read_reloc(&r, ro + j * 8)?;
+                        for relocation in relocations {
                             if (relocation.offset as usize) & 0x80000000 != 0 {
                                 return fail("scattered/negative relocations are unsupported");
                             }
@@ -441,6 +444,11 @@ impl<'a> Object<'a> {
                                 relocs.push(relocation);
                             }
                         }
+                        let data = if materialize && segment != "__DWARF" {
+                            data.to_vec()
+                        } else {
+                            Vec::new()
+                        };
                         sections.push(Section {
                             name: r.string(s, 16)?,
                             segment,
@@ -450,9 +458,7 @@ impl<'a> Object<'a> {
                             flags,
                             data: Cow::Owned(data),
                             relocs,
-                            output: None,
-                            offset: 0,
-                            atoms: Vec::new(),
+                            ..Section::default()
                         });
                     }
                 }
@@ -500,24 +506,8 @@ impl<'a> Object<'a> {
             let kind = r.bytes(s + 4, 1)?[0];
             let section = r.bytes(s + 5, 1)?[0] as usize;
             let desc = u16::from_le_bytes(r.bytes(s + 6, 2)?.try_into().unwrap());
-            if kind & 0xe0 != 0 || !matches!(kind & 0xe, 0 | 2 | 0xe) {
-                return fail("STABS/indirect symbols are unsupported");
-            }
-            if kind & 0xe != 0 && desc & 0x100 != 0 {
-                return fail("resolver symbols require the system linker");
-            }
-            if desc & 0x80 != 0 && kind & 0xe != 0 && (kind & 0xe != 0xe || kind & 1 == 0) {
-                return fail(
-                    "weak definitions require external section symbols; local/absolute weak definitions are unsupported",
-                );
-            }
+            symbol_shape(kind, section, desc)?;
             let value = r.u64(s + 8)?;
-            if kind & 0xe != 0xe && section != 0 {
-                return fail("undefined/absolute symbol has a section ordinal");
-            }
-            if kind & 0xe == 0 && kind & 1 == 0 {
-                return fail("non-external undefined symbol");
-            }
             if !strings.bytes(strx, sl - strx)?.contains(&0) {
                 return fail("unterminated symbol name");
             }
@@ -598,18 +588,44 @@ pub(crate) fn archive<'a>(
     Ok((members, bodies))
 }
 
+fn supported_section_type(kind: u32) -> bool {
+    matches!(
+        kind,
+        0 | 1 | 2 | 3 | 4 | 5 | 9 | 0xb | 0xe | 0x11 | 0x12 | 0x13
+    )
+}
+
+fn symbol_shape(kind: u8, section: usize, desc: u16) -> std::result::Result<(), &'static str> {
+    let ty = kind & 0xe;
+    if kind & 0xe0 != 0 || !matches!(ty, 0 | 2 | 0xe) {
+        return Err("STABS/indirect symbols are unsupported");
+    }
+    if ty != 0 && desc & 0x100 != 0 {
+        return Err("resolver symbols require the system linker");
+    }
+    if desc & 0x80 != 0 && ty != 0 && (ty != 0xe || kind & 1 == 0) {
+        return Err(
+            "weak definitions require external section symbols; local/absolute weak definitions are unsupported",
+        );
+    }
+    if ty != 0xe && section != 0 {
+        return Err("undefined/absolute symbol has a section ordinal");
+    }
+    if ty == 0 && kind & 1 == 0 {
+        return Err("non-external undefined symbol");
+    }
+    Ok(())
+}
+
 /// Owned/cache inputs receive the same structural checks as decoded Mach-O.
 fn validate_object(object: &Object<'_>) -> Result<()> {
     for section in &object.sections {
         let kind = section.flags & 255;
-        let zero = matches!(kind, 1 | 0x12);
+        let zero = zero_fill(section.flags);
         if section.alignment > 16
             || section.size > 512 * 1024 * 1024
             || section.address.checked_add(section.size as u64).is_none()
-            || !matches!(
-                kind,
-                0 | 1 | 2 | 3 | 4 | 5 | 9 | 0xb | 0xe | 0x11 | 0x12 | 0x13
-            )
+            || !supported_section_type(kind)
             || (if zero {
                 !section.data.is_empty()
             } else {
@@ -662,14 +678,7 @@ fn validate_object(object: &Object<'_>) -> Result<()> {
     }
     for s in &object.symbols {
         let kind = s.kind & 0xe;
-        if s.name.contains('\0')
-            || s.kind & 0xe0 != 0
-            || !matches!(kind, 0 | 2 | 0xe)
-            || (kind != 0xe && s.section != 0)
-            || (kind == 0 && s.kind & 1 == 0)
-            || (kind != 0 && s.desc & 0x100 != 0)
-            || (s.desc & 0x80 != 0 && kind != 0 && (kind != 0xe || s.kind & 1 == 0))
-        {
+        if s.name.contains('\0') || symbol_shape(s.kind, s.section, s.desc).is_err() {
             return fail("invalid owned symbol");
         }
         if kind == 0xe {
@@ -751,6 +760,13 @@ fn native_symbols(
             symbols: count,
         },
     ))
+}
+
+fn native_relocs(
+    fixups: impl Iterator<Item = keel_object::Fixup>,
+    map: &NativeMap,
+) -> Result<Vec<Reloc>> {
+    fixups.map(|f| native_fixup(f, map)).collect()
 }
 
 fn native_fixup(f: keel_object::Fixup, map: &NativeMap) -> Result<Reloc> {

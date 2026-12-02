@@ -1,6 +1,5 @@
 //! Bounded, exact ELF merge-record pooling after selection and GC.
 use super::{Globals, Section, Symbol, Unit};
-use object::SymbolSection;
 use std::collections::BTreeMap;
 
 // Bound auxiliary maps independently of the executable's 512 MiB size limit.
@@ -62,12 +61,6 @@ fn records(section: &Section, budget: &mut usize) -> Option<Map> {
     Some(Map { entries, output: 0 })
 }
 
-fn section(unit: &Unit, symbol: &Symbol) -> Option<usize> {
-    match symbol.section {
-        SymbolSection::Section(index) => unit.sections.get(&index.0).copied(),
-        _ => None,
-    }
-}
 fn selected<'a>(
     units: &'a [Unit<'a>],
     globals: &Globals,
@@ -75,11 +68,7 @@ fn selected<'a>(
     si: usize,
 ) -> Option<(usize, &'a Symbol<'a>)> {
     let symbol = units[ui].symbols.get(&si)?;
-    let (ui, si) = if symbol.global() {
-        globals.get(&symbol.name).copied().unwrap_or((ui, si))
-    } else {
-        (ui, si)
-    };
+    let (ui, si) = symbol.global_definition(globals).unwrap_or((ui, si));
     Some((ui, &units[ui].symbols[&si]))
 }
 
@@ -130,7 +119,7 @@ pub(super) fn constants(sections: &mut [Section], units: &mut [Unit], globals: &
             maps[reloc.section] = None; // Equality would need relocation semantics.
         }
         for symbol in unit.symbols.values() {
-            let Some(index) = section(unit, symbol) else {
+            let Some(index) = symbol.mapped_section(&unit.sections) else {
                 continue;
             };
             let Some(map) = &maps[index] else {
@@ -152,7 +141,7 @@ pub(super) fn constants(sections: &mut [Section], units: &mut [Unit], globals: &
             let Some((owner, symbol)) = selected(units, globals, ui, reloc.symbol) else {
                 continue;
             };
-            let Some(index) = section(&units[owner], symbol) else {
+            let Some(index) = symbol.mapped_section(&units[owner].sections) else {
                 continue;
             };
             if let Some(map) = &maps[index]
@@ -193,7 +182,7 @@ pub(super) fn constants(sections: &mut [Section], units: &mut [Unit], globals: &
             let Some((owner, symbol)) = selected(units, globals, ui, reloc.symbol) else {
                 continue;
             };
-            let Some(index) = section(&units[owner], symbol) else {
+            let Some(index) = symbol.mapped_section(&units[owner].sections) else {
                 continue;
             };
             let Some(map) = &maps[index] else {
@@ -207,8 +196,7 @@ pub(super) fn constants(sections: &mut [Section], units: &mut [Unit], globals: &
     }
     for unit in units {
         for symbol in unit.symbols.values_mut() {
-            if let SymbolSection::Section(index) = symbol.section
-                && let Some(&index) = unit.sections.get(&index.0)
+            if let Some(index) = symbol.mapped_section(&unit.sections)
                 && let Some(map) = &maps[index]
             {
                 symbol.value = map.offset(symbol.value).expect("admitted symbol offset");

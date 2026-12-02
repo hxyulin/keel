@@ -28,7 +28,7 @@ impl<'a> Atoms<'a> {
     pub(super) fn new(
         arena: &'a Bump,
         order: &[(&'a str, Location)],
-        globals: &FxHashMap<&'a str, usize>,
+        bindings: &super::Bindings<'a>,
         labels: &mut super::Labels<'a>,
         prefix: &str,
         enabled: bool,
@@ -46,12 +46,10 @@ impl<'a> Atoms<'a> {
         }
         // Each label's owner, in source order.
         let mut owners = Vec::with_capacity(order.len());
-        // Temporary names are rarely global: skip their lookups when none is.
-        let temporary_globals = globals.keys().any(|name| name.starts_with('L'));
         let mut boundaries = FxHashMap::default();
         let mut current = BTreeMap::new();
         for (name, location) in order {
-            if !name.starts_with('L') || temporary_globals && globals.contains_key(name) {
+            if !bindings.is_temporary(name) {
                 // Aliases at one address share an atom.
                 let next = result.names.len() as u32;
                 let owner = *boundaries
@@ -176,20 +174,16 @@ impl<'a> Atoms<'a> {
         &mut self,
         a: &mut Assembly,
         labels: &mut super::Labels<'a>,
-        globals: &FxHashMap<&'a str, usize>,
+        bindings: &super::Bindings<'a>,
         prefix: &str,
     ) -> Result<(), Error> {
         // Successful lookups also deduplicate names. Only temporary names
         // rebase, and they can borrow their keys from the label table.
-        let temporary_globals = globals.keys().any(|name| name.starts_with('L'));
         let mut targets = FxHashMap::default();
         for name in a.relocations.iter().flat_map(|reloc| {
             std::iter::once(reloc.symbol.as_str()).chain(reloc.subtract_symbol.as_deref())
         }) {
-            if !name.starts_with('L')
-                || targets.contains_key(name)
-                || (temporary_globals && globals.contains_key(name))
-            {
+            if !bindings.is_temporary(name) || targets.contains_key(name) {
                 continue;
             }
             let Some((&label, &location)) = labels.get_key_value(name) else {

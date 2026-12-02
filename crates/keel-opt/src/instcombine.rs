@@ -818,21 +818,6 @@ fn widening_source(func: &Function, value: Value) -> Option<Value> {
         .then_some(arg)
 }
 
-fn invert_integer(cond: IntCC) -> IntCC {
-    match cond {
-        IntCC::Eq => IntCC::Ne,
-        IntCC::Ne => IntCC::Eq,
-        IntCC::Slt => IntCC::Sge,
-        IntCC::Sle => IntCC::Sgt,
-        IntCC::Sgt => IntCC::Sle,
-        IntCC::Sge => IntCC::Slt,
-        IntCC::Ult => IntCC::Uge,
-        IntCC::Ule => IntCC::Ugt,
-        IntCC::Ugt => IntCC::Ule,
-        IntCC::Uge => IntCC::Ult,
-    }
-}
-
 fn simplify_branch(func: &Function, inst: Inst) -> Option<InstData> {
     let InstData::Brif { cond, .. } = func.inst_data(inst) else {
         return None;
@@ -1353,7 +1338,7 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
                         Rule::CompareOfCompare,
                         Fold::Data(InstData::Icmp {
                             cond: if cond == IntCC::Eq {
-                                invert_integer(inner_cond)
+                                inner_cond.inverted()
                             } else {
                                 inner_cond
                             },

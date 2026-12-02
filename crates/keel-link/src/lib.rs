@@ -2,6 +2,7 @@
 //! See docs/linking/macho.md and docs/linking/elf.md.
 //! `link` returns an unsigned executable image. `write_signed` and `link_signed`
 //! produce linker ad-hoc signatures in process on any host and install atomically.
+mod aarch64_fields;
 pub mod archive;
 pub mod elf;
 pub mod elf_selection;
@@ -81,6 +82,9 @@ pub(crate) const BASE: u64 = 0x1_0000_0000;
 pub(crate) const PAGE: usize = 0x4000;
 pub(crate) fn align(n: usize, a: usize) -> usize {
     (n + a - 1) & !(a - 1)
+}
+fn zero_fill(flags: u32) -> bool {
+    matches!(flags & 255, 1 | 0x12)
 }
 
 /// Named input bytes. Accepted formats depend on the selected linker API.
@@ -208,15 +212,7 @@ fn section_boundary(name: &str) -> Result<Option<(&str, &str, bool)>> {
 }
 
 pub fn link(inputs: &[Input<'_>], options: Options) -> Result<Executable> {
-    let mut image = std::io::Cursor::new(Vec::new());
-    let (artifacts, _) = prepare_linker(inputs, options)?.emit_to(&mut image, |image, size| {
-        image.get_mut().reserve(size);
-    })?;
-    Ok(Executable {
-        bytes: image.into_inner(),
-        debug_objects: artifacts.debug_objects,
-        warnings: artifacts.warnings,
-    })
+    link_with_objects(inputs, Vec::new(), options)
 }
 
 /// An owned AArch64 Darwin unit prepared by keel-asm or decoded from its cache.
@@ -257,16 +253,7 @@ pub fn link_objects(
     )
     .into_iter()
     .collect::<Result<Vec<_>>>()?;
-    let mut image = std::io::Cursor::new(Vec::new());
-    let (artifacts, _) =
-        prepare_with_objects(inputs, objects, options)?.emit_to(&mut image, |image, size| {
-            image.get_mut().reserve(size);
-        })?;
-    Ok(Executable {
-        bytes: image.into_inner(),
-        debug_objects: artifacts.debug_objects,
-        warnings: artifacts.warnings,
-    })
+    link_with_objects(inputs, objects, options)
 }
 
 /// Link flat cache entries without copying their input section payloads.
@@ -296,6 +283,14 @@ pub fn link_caches(
     )
     .into_iter()
     .collect::<Result<Vec<_>>>()?;
+    link_with_objects(inputs, objects, options)
+}
+
+fn link_with_objects(
+    inputs: &[Input<'_>],
+    objects: Vec<Object<'_>>,
+    options: Options,
+) -> Result<Executable> {
     let mut image = std::io::Cursor::new(Vec::new());
     let (artifacts, _) =
         prepare_with_objects(inputs, objects, options)?.emit_to(&mut image, |image, size| {
@@ -545,7 +540,7 @@ impl Linker<'_> {
                 if s.segment == "__DWARF" {
                     continue;
                 }
-                if s.segment == "__LD" && s.name == "__compact_unwind" {
+                if s.is_compact_unwind() {
                     continue;
                 }
                 if !matches!(s.segment.as_str(), "__TEXT" | "__DATA" | "__DATA_CONST") {
@@ -797,20 +792,18 @@ impl Linker<'_> {
                     }
                 }
                 if s.name == "__compact_unwind" {
-                    for r in &s.relocs {
-                        if (r.offset as usize) % 32 == 16 && r.external {
-                            let symbol = r.symbol as usize;
-                            let seen = got_seen
-                                .get_mut(symbol)
-                                .ok_or("relocation symbol index out of range")?;
-                            if !*seen {
-                                let key = self.got_key(oi, symbol)?;
-                                let next = self.got.len();
-                                self.got.entry(key.clone()).or_insert(next);
-                                self.got_targets
-                                    .insert(key, self.symbol_target(oi, symbol)?);
-                                *seen = true;
-                            }
+                    for r in s.compact_personalities().filter(|r| r.external) {
+                        let symbol = r.symbol as usize;
+                        let seen = got_seen
+                            .get_mut(symbol)
+                            .ok_or("relocation symbol index out of range")?;
+                        if !*seen {
+                            let key = self.got_key(oi, symbol)?;
+                            let next = self.got.len();
+                            self.got.entry(key.clone()).or_insert(next);
+                            self.got_targets
+                                .insert(key, self.symbol_target(oi, symbol)?);
+                            *seen = true;
                         }
                     }
                 }

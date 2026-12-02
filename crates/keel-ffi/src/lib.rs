@@ -218,9 +218,7 @@ fn ty(raw: u32) -> Result<Type> {
         raw if raw & 0xffff_0000 == 0x1_0000 => {
             let lane = ty(raw & 0xff)?;
             let lanes = (raw >> 8) & 0xff;
-            keel_ir::VectorType::ALL
-                .into_iter()
-                .find(|shape| shape.lane_type() == lane && u32::from(shape.lanes()) == lanes)
+            keel_ir::VectorType::for_lanes(lane, lanes)
                 .map(Type::Vector)
                 .ok_or_else(|| invalid("unsupported vector type tag"))
         }

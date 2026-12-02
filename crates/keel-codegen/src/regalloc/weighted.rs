@@ -4,10 +4,18 @@
 use super::*;
 use keel_ir::dominators::DominatorTree;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum LengthPenalty {
+    #[default]
     Linear,
     SquareRoot,
+}
+
+#[derive(Default)]
+pub(super) struct ScanOptions {
+    pub compact_homes: bool,
+    pub callee_first: bool,
+    pub length_penalty: LengthPenalty,
 }
 
 pub(super) fn block_weights(func: &Function, cfg: &ControlFlowGraph, order: &[Block]) -> Vec<u32> {
@@ -65,31 +73,28 @@ pub(super) fn block_weights(func: &Function, cfg: &ControlFlowGraph, order: &[Bl
     weights
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn linear_scan<'a>(
-    func: &Function,
-    selection: &crate::select::Selection,
-    order: &[Block],
+pub(super) fn allocate<'a>(
+    input: &AllocationInput<'_>,
+    order: Vec<Block>,
     intervals: &'a [Interval],
-    pools: &Pools,
-    locs: &mut [Vec<Option<Loc>>; 2],
     weights: &[u32],
-    callee_first: bool,
-    length_penalty: LengthPenalty,
-) -> Vec<&'a Interval> {
+    options: ScanOptions,
+) -> (Allocation, Vec<&'a Interval>) {
+    let (func, pools, selection) = (input.func, input.pools, input.selection);
+    let mut locs = [vec![None; func.num_values()], vec![None; func.num_values()]];
     // Reuse layout loop weights. Build operand costs only when the scan
     // must choose between spilling two values.
     let costs = std::cell::OnceCell::new();
-    linear_scan_with_preferences(
+    let mut spills = linear_scan_with_preferences(
         intervals,
         pools,
-        locs,
+        &mut locs,
         &selection.hints,
         |a, b| {
             let (costs, lengths) = costs.get_or_init(|| {
                 let (costs, mut lengths) =
-                    spill_costs_with_weights(func, selection, order, intervals, weights);
-                if length_penalty == LengthPenalty::SquareRoot {
+                    spill_costs_with_weights(func, selection, &order, intervals, weights);
+                if options.length_penalty == LengthPenalty::SquareRoot {
                     for length in &mut lengths {
                         *length = length.isqrt();
                     }
@@ -102,8 +107,15 @@ pub(super) fn linear_scan<'a>(
             let score_b = u128::from(costs[b.value.index()]) * u128::from(lengths[a.value.index()]);
             score_a.cmp(&score_b).then_with(|| b.end().cmp(&a.end()))
         },
-        callee_first,
-    )
+        options.callee_first,
+    );
+    drop(costs);
+    let slots = if options.compact_homes {
+        assign_compact_spill_slots(func, &mut spills, &mut locs, &selection.hints)
+    } else {
+        assign_spill_slots(&mut spills, &mut locs)
+    };
+    (baseline_allocation(order, locs, slots, pools), spills)
 }
 
 #[cfg(test)]

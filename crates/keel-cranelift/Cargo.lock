@@ -413,6 +413,7 @@ name = "keel-ir"
 version = "0.1.0"
 dependencies = [
  "keel-asm-ir",
+ "keel-util",
 ]
 
 [[package]]

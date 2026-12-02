@@ -2,32 +2,6 @@
 use super::*;
 use keel_ir::intrinsic::X86Avx512BwKind;
 
-pub(super) fn validate(
-    func: &Function,
-    id: Intrinsic,
-    args: &[Value],
-    features: keel_asm_ir::x86::Features,
-) -> Result<(), &'static str> {
-    let descriptor = id.x86_avx512_bw_core().expect("BW core descriptor");
-    if !features.avx512f
-        || !features.avx512bw
-        || (descriptor.vector.bytes() < 64 && !features.avx512vl)
-    {
-        return Err(
-            "byte/word operations require AVX512F plus AVX512BW, and narrow forms require AVX512VL",
-        );
-    }
-    let info = id.info();
-    if args.len() != info.params.len()
-        || args
-            .iter()
-            .zip(info.params)
-            .any(|(&arg, &ty)| func.value_type(func.resolve(arg)) != ty)
-    {
-        return Err("AVX512BW core signature mismatch");
-    }
-    Ok(())
-}
 impl FunctionCompiler<'_> {
     pub(super) fn avx512_bw_stage_mask(&mut self, mask: Value) {
         let source = self.use_reg(mask, S0);
@@ -51,41 +25,19 @@ impl FunctionCompiler<'_> {
         let instruction = avx512_mask::opcode(descriptor.opcode, true);
         match descriptor.kind {
             X86Avx512BwKind::Binary | X86Avx512BwKind::Move => {
-                self.avx512_stage_vector(args[0], FS0);
-                self.avx512_stage_vector(args[2], FS1);
-                if descriptor.kind == X86Avx512BwKind::Binary {
-                    self.avx512_stage_vector(args[3], FS2);
-                }
+                let binary = descriptor.kind == X86Avx512BwKind::Binary;
+                self.avx512_stage_merge(args, binary);
                 self.avx512_bw_stage_mask(args[1]);
-                if descriptor.kind == X86Avx512BwKind::Binary {
-                    self.emit(
-                        instruction,
-                        [
-                            asm_arg(simd_width(FS0, width)),
-                            asm_arg(simd_width(FS1, width)),
-                            asm_arg(simd_width(FS2, width)),
-                        ],
-                    );
-                } else {
-                    self.emit(
-                        instruction,
-                        [
-                            asm_arg(simd_width(FS0, width)),
-                            asm_arg(simd_width(FS1, width)),
-                        ],
-                    );
-                }
+                self.avx512_emit_vectors(instruction, width, binary, None);
             }
             X86Avx512BwKind::Load | X86Avx512BwKind::Store => {
                 self.avx512_stage_vector(args[1], FS0);
                 self.avx512_bw_stage_mask(args[2]);
-                let base = self.use_reg(args[0], S1);
-                let address = asm_arg(sized(memory(r64(base), 0), width));
-                if descriptor.kind == X86Avx512BwKind::Store {
-                    self.emit(instruction, [address, asm_arg(simd_width(FS0, width))]);
+                let store = descriptor.kind == X86Avx512BwKind::Store;
+                self.avx512_move_memory(instruction, width, args[0], store);
+                if store {
                     return;
                 }
-                self.emit(instruction, [asm_arg(simd_width(FS0, width)), address]);
             }
         }
         self.def_vector_from_fs0(result, ty);

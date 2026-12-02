@@ -6,53 +6,6 @@ use super::*;
 /// spelled `A | B | C | ...` are long left-leaning chains.
 pub(super) const FOLD_DEPTH: u32 = 32;
 
-/// An integer of at most 64 bits: the type whose values `fold_int` gives.
-pub(super) fn small_int(ty: &Ty, layout: CDataLayout) -> bool {
-    ty.int_kind()
-        .is_some_and(|k| k.size_with_layout(layout) <= 8)
-}
-
-/// The value of integer expression `e` if it is made of literals alone,
-/// in the AST's integer encoding.
-pub(super) fn fold_int(e: &Expr<'_>, depth: u32, layout: CDataLayout) -> Option<i64> {
-    fold_literals(e, depth, layout).map(IntConst::bits64)
-}
-
-/// Fold what the generated code would compute: overflow wraps, while
-/// division traps and out-of-range shifts are left to the target.
-fn fold_literals(e: &Expr<'_>, depth: u32, layout: CDataLayout) -> Option<IntConst> {
-    if !small_int(&e.ty, layout) {
-        return None;
-    }
-    let ty = IntTy::of(&e.ty, layout)?;
-    let depth = depth.checked_sub(1)?;
-    let fold = |a: &Expr<'_>| fold_literals(a, depth, layout);
-    let policy = Policy::LOWERING;
-    let v = match &e.kind {
-        ExprKind::Int(v) => IntConst::from_literal(ty, *v),
-        ExprKind::Cast(a) if small_int(&a.ty, layout) => fold(a)?,
-        ExprKind::Unary(op, a) if small_int(&a.ty, layout) => {
-            int_const::unary(*op, fold(a)?, policy).ok()?
-        }
-        ExprKind::Binary(op, a, b) if small_int(&a.ty, layout) && small_int(&b.ty, layout) => {
-            let operand = IntTy::of(&a.ty, layout)?;
-            let (x, y) = (fold(a)?.convert(operand), fold(b)?.convert(operand));
-            int_const::binary(*op, x, y, policy).ok()?
-        }
-        // `sizeof(size_t) < sizeof(long) ? A : B`: the other arm is not
-        // evaluated, whatever it is.
-        ExprKind::Cond(c, a, b) if small_int(&c.ty, layout) => {
-            let arm = if fold(c)?.is_zero() { b } else { a };
-            if arm.ty != e.ty {
-                return None;
-            }
-            fold(arm)?
-        }
-        _ => return None,
-    };
-    Some(v.convert(ty))
-}
-
 /// Whether `x op k` is `x` for integer `x` of type `ty`.
 pub(super) fn right_identity(op: BinOp, k: i64, ty: &Ty, layout: CDataLayout) -> bool {
     match op {
@@ -65,12 +18,10 @@ pub(super) fn right_identity(op: BinOp, k: i64, ty: &Ty, layout: CDataLayout) ->
 
 /// Whether `k op x` is `x`.
 pub(super) fn left_identity(op: BinOp, k: i64, ty: &Ty, layout: CDataLayout) -> bool {
-    match op {
-        BinOp::Add | BinOp::Or | BinOp::Xor => k == 0,
-        BinOp::Mul => k == 1,
-        BinOp::And => k == crate::eval::wrap_literal(-1, ty, layout),
-        _ => false,
-    }
+    matches!(
+        op,
+        BinOp::Add | BinOp::Or | BinOp::Xor | BinOp::Mul | BinOp::And
+    ) && right_identity(op, k, ty, layout)
 }
 
 /// A literal, or an operation on literals, whose evaluation does nothing
@@ -197,40 +148,13 @@ pub(super) fn no_statements(e: &Expr<'_>, budget: u32) -> bool {
     let Some(budget) = budget.checked_sub(1) else {
         return false;
     };
-    let all = |es: &[&Expr<'_>]| es.iter().all(|e| no_statements(e, budget));
-    match &e.kind {
-        ExprKind::Unary(_, a)
-        | ExprKind::Cast(a)
-        | ExprKind::UnionCast(a, _)
-        | ExprKind::Deref(a)
-        | ExprKind::Addr(a)
-        | ExprKind::VaStart(a)
-        | ExprKind::VaArg(a)
-        | ExprKind::IncDec { lhs: a, .. }
-        | ExprKind::Member { base: a, .. } => all(&[a]),
-        ExprKind::VectorIndex(a, b)
-        | ExprKind::Binary(_, a, b)
-        | ExprKind::PtrAdd(a, b, _)
-        | ExprKind::PtrDiff(a, b, _)
-        | ExprKind::LogAnd(a, b)
-        | ExprKind::LogOr(a, b)
-        | ExprKind::Assign(a, b)
-        | ExprKind::Comma(a, b)
-        | ExprKind::OpAssign { lhs: a, rhs: b, .. }
-        | ExprKind::PtrOpAssign { lhs: a, rhs: b, .. } => all(&[a, b]),
-        ExprKind::Cond(a, b, c) => all(&[a, b, c]),
-        ExprKind::Call(callee, args) => {
-            no_statements(callee, budget) && args.iter().all(|a| no_statements(a, budget))
-        }
-        ExprKind::Builtin(_, args) => args.iter().all(|a| no_statements(a, budget)),
-        ExprKind::CompoundLit(..) | ExprKind::StmtExpr { .. } => false,
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Str(_)
-        | ExprKind::LabelAddr(_)
-        | ExprKind::Local(_)
-        | ExprKind::Global(_) => true,
-    }
+    !matches!(
+        e.kind,
+        ExprKind::CompoundLit(..) | ExprKind::StmtExpr { .. }
+    ) && e
+        .kind
+        .visit_operands(|operand, _| no_statements(operand, budget).then_some(()).ok_or(()))
+        .is_ok()
 }
 
 /// The comparison true exactly when `op` is false.

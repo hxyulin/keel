@@ -1,10 +1,13 @@
 //! Scalar integer / FP / SIMD memory operands. Immediate offsets are byte
 //! offsets in source; scaling and signed field packing happen only at encoding.
 use super::storage::Operands;
-use super::storage::{encode_named, lower, upper};
+use super::storage::{encode_opcode, lower, upper};
 use super::text::Trim;
 use super::{Kind, Reg, count, integer, is_integer, reg, unsigned};
 use crate::FieldId;
+use keel_asm_ir::aarch64::{
+    AddressMode as Mode, atomic_opcode, memory_opcodes, pair_opcode, signed_scaled_offset,
+};
 
 /// Keep bracketed addresses together when splitting instruction operands.
 /// This also catches malformed addresses before they reach an encoder.
@@ -54,12 +57,6 @@ pub(super) fn operands(text: &str) -> Result<Operands<'_>, String> {
     Ok(result)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Offset,
-    Pre,
-    Post,
-}
 enum Offset {
     Immediate(i64),
     Register {
@@ -212,16 +209,14 @@ fn transfer(s: &str) -> Result<Transfer, String> {
     })
 }
 
-fn signed_scaled(offset: i64, scale: i64, bits: u32) -> Result<u32, String> {
+fn invalid_offset(scale: u32, bits: u32) -> String {
     let bound = 1i64 << (bits - 1);
-    if offset % scale != 0 || !(-bound * scale..=(bound - 1) * scale).contains(&offset) {
-        return Err(format!(
-            "memory offset must be a multiple of {scale} in {}..={}",
-            -bound * scale,
-            (bound - 1) * scale
-        ));
-    }
-    Ok(((offset / scale) as u32) & ((1 << bits) - 1))
+    let scale = i64::from(scale);
+    format!(
+        "memory offset must be a multiple of {scale} in {}..={}",
+        -bound * scale,
+        (bound - 1) * scale
+    )
 }
 fn writeback_overlap(t: &Transfer, address: &Address) -> Result<(), String> {
     if address.mode != Mode::Offset
@@ -288,43 +283,17 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
         (FieldId::Rd, 0),
     ];
     let mut field_count = 3;
-    let (encoding_op, tag, form) = match address.offset {
+    let opcodes = memory_opcodes(plain, t.tag).expect("checked memory opcode");
+    let opcode = match address.offset {
         Offset::Immediate(offset) => {
             if unscaled && address.mode != Mode::Offset {
                 return Err("unscaled instructions do not support writeback".into());
             }
-            let (encoding_op, form) = match address.mode {
-                Mode::Pre => (op, "immpre"),
-                Mode::Post => (op, "immpost"),
-                Mode::Offset
-                    if !unscaled
-                        && offset >= 0
-                        && offset % i64::from(bytes) == 0
-                        && offset / i64::from(bytes) <= 4095 =>
-                {
-                    fields[2] = (FieldId::imm12, (offset / i64::from(bytes)) as u32);
-                    (op, "pos")
-                }
-                Mode::Offset => (
-                    match plain {
-                        "ldr" => "ldur",
-                        "str" => "stur",
-                        "ldrb" => "ldurb",
-                        "strb" => "sturb",
-                        "ldrh" => "ldurh",
-                        "strh" => "sturh",
-                        "ldrsb" => "ldursb",
-                        "ldrsh" => "ldursh",
-                        "ldrsw" => "ldursw",
-                        _ => unreachable!(),
-                    },
-                    "unscaled",
-                ),
-            };
-            if form != "pos" {
-                fields[2] = (FieldId::imm9, signed_scaled(offset, 1, 9)?);
-            }
-            (encoding_op, t.tag, form)
+            let (opcode, field) = opcodes
+                .immediate(address.mode, i128::from(offset), bytes, !unscaled)
+                .ok_or_else(|| invalid_offset(1, 9))?;
+            fields[2] = field;
+            opcode
         }
         Offset::Register {
             index,
@@ -340,42 +309,21 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
                 return Err(format!("memory index shift must be 0 or {scale}"));
             }
             // For byte transfers, explicit #0 sets S=1; omitted shift sets S=0.
-            let scaled = u32::from(shift.is_some() && amount == scale);
             fields[2] = (FieldId::Rm, index.number);
-            fields[3] = (FieldId::S, scaled);
-            field_count = 4;
-            let tag = if bytes == 1 {
-                if option == 3 {
-                    if t.class == Class::Fp {
-                        "BL"
-                    } else if t.bits == 64 {
-                        "64BL"
-                    } else {
-                        "32BL"
-                    }
-                } else {
-                    fields[4] = (FieldId::option, option);
-                    field_count = 5;
-                    if t.class == Class::Fp {
-                        "B"
-                    } else if t.bits == 64 {
-                        "64B"
-                    } else {
-                        "32B"
-                    }
-                }
+            fields[3] = (FieldId::S, u32::from(shift.is_some() && amount == scale));
+            if option == 3
+                && let Some(opcode) = opcodes.byte_lsl
+            {
+                field_count = 4;
+                opcode
             } else {
                 fields[4] = (FieldId::option, option);
                 field_count = 5;
-                t.tag
-            };
-            (op, tag, "regoff")
+                opcodes.indexed
+            }
         }
     };
-    encode_named(
-        format_args!("{}_{}_ldst_{form}", upper(encoding_op), tag),
-        &fields[..field_count],
-    )
+    encode_opcode(opcode, &fields[..field_count])
 }
 
 fn pair(op: &str, args: &[&str]) -> Result<u32, String> {
@@ -397,22 +345,11 @@ fn pair(op: &str, args: &[&str]) -> Result<u32, String> {
     if op == "ldpsw" && (a.class != Class::Gpr || a.bits != 64) {
         return Err("LDPSW requires X registers".into());
     }
-    let imm7 = signed_scaled(
-        offset,
-        if op == "ldpsw" {
-            4
-        } else {
-            i64::from(a.bits / 8)
-        },
-        7,
-    )?;
-    let form = match address.mode {
-        Mode::Offset => "off",
-        Mode::Pre => "pre",
-        Mode::Post => "post",
-    };
-    encode_named(
-        format_args!("{}_{}_ldstpair_{form}", upper(op), a.tag),
+    let scale = if op == "ldpsw" { 4 } else { a.bits / 8 };
+    let imm7 = signed_scaled_offset(i128::from(offset), scale, 7)
+        .ok_or_else(|| invalid_offset(scale, 7))?;
+    encode_opcode(
+        pair_opcode(op, a.tag, address.mode).expect("checked pair opcode"),
         &[
             (FieldId::Rt, a.number),
             (FieldId::Rt2, b.number),
@@ -434,9 +371,15 @@ fn ordered(op: &str, args: &[&str]) -> Result<u32, String> {
             "ordered loads/stores require [base] with no nonzero offset or writeback".into(),
         );
     }
-    let order = if op.starts_with("ld") { "LR" } else { "SL" };
-    encode_named(
-        format_args!("{}_{order}{}_ldstord", upper(op), t.bits),
+    let (root, width) = if let Some(root) = op.strip_suffix('b') {
+        (root, "b")
+    } else if let Some(root) = op.strip_suffix('h') {
+        (root, "h")
+    } else {
+        (op, "")
+    };
+    encode_opcode(
+        atomic_opcode(root, "", width, t.bits).expect("checked ordered memory opcode"),
         &[(FieldId::Rt, t.number), (FieldId::Rn, address.base.number)],
     )
 }

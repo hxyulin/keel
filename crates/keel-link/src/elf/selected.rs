@@ -48,11 +48,7 @@ impl<'a> Index<'a> {
     }
 
     fn select(&self, ui: usize, si: usize, symbol: &'a Symbol<'a>) -> Selection<'a> {
-        let key = if symbol.global() {
-            self.globals.get(&symbol.name).copied().unwrap_or((ui, si))
-        } else {
-            (ui, si)
-        };
+        let key = symbol.global_definition(self.globals).unwrap_or((ui, si));
         Selection {
             key,
             definition: if key == (ui, si) {

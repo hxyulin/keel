@@ -1,3 +1,4 @@
+use crate::aarch64_fields;
 use crate::*;
 use keel_util::leb128;
 use read::{Fixup, Operation, Reader, Reloc};
@@ -123,18 +124,12 @@ impl Segment {
             u64le(v, s.address);
             u64le(v, s.size as u64);
             for n in [
-                if matches!(s.flags & 255, 1 | 0x12) {
-                    0
-                } else {
-                    s.file as u32
-                },
+                if zero_fill(s.flags) { 0 } else { s.file as u32 },
                 s.alignment,
                 0,
                 0,
                 s.flags,
-                if s.name == "__got" {
-                    0
-                } else if s.name == "__stubs" {
+                if s.name == "__stubs" {
                     out.iter().find(|s| s.name == "__got").unwrap().size as u32 / 8
                 } else {
                     0
@@ -182,6 +177,14 @@ struct RelocationResult<'data> {
     patched: Result<Patched<'data>>,
 }
 
+fn relocates(
+    section: &read::Section<'_>,
+    discarded: &BTreeSet<(usize, usize)>,
+    key: (usize, usize),
+) -> bool {
+    !discarded.contains(&key) && section.segment != "__DWARF"
+}
+
 impl<'data> Linker<'data> {
     pub(crate) fn emit_to<W: std::io::Write + std::io::Seek>(
         mut self,
@@ -191,7 +194,7 @@ impl<'data> Linker<'data> {
         // Plan before committing any relocations. Gap entries can change when
         // later sections move as unwind shrinks. Iterate provisional layouts,
         // with a bounded fallback for unusual address-dependent inputs.
-        let bound = self.unwind_bound()?;
+        let (bound, personalities) = self.unwind_bound()?;
         self.outputs[self.unwind_section].size = bound;
         let mut settled = false;
         let mut previous_plan = None;
@@ -203,7 +206,7 @@ impl<'data> Linker<'data> {
             {
                 Ok(*size)
             } else {
-                self.planned_unwind_size()
+                self.planned_unwind_size(personalities)
             };
             let Ok(planned) = planned else {
                 // A provisional shrink can create overlapping ranges. Restore
@@ -252,7 +255,6 @@ impl<'data> Linker<'data> {
         let mut binding = Vec::new();
         for (&addr, &(import, addend)) in &self.binds {
             let (symbol, ordinal) = &self.imports[import];
-            let (seg, off) = segment_offset(&segments, addr)?;
             if *ordinal < 0 {
                 binding.push(0x30 | (*ordinal as u8 & 15));
             } else {
@@ -262,12 +264,7 @@ impl<'data> Linker<'data> {
             binding.push(0x40 | u8::from(self.weak_imports.contains(&import)));
             binding.extend_from_slice(symbol.as_bytes());
             binding.push(0);
-            binding.push(0x51);
-            binding.push(0x60);
-            leb128::signed(&mut binding, addend.into());
-            binding.push(0x70 | seg);
-            leb128::unsigned(&mut binding, off.into());
-            binding.push(0x90);
+            bind_at(&mut binding, &segments, addr, addend)?;
         }
         binding.push(0);
         let mut weak_binding = Vec::new();
@@ -282,13 +279,7 @@ impl<'data> Linker<'data> {
             weak_binding.extend_from_slice(name.as_bytes());
             weak_binding.push(0);
             for &(addr, addend) in weak_binds.get(name.as_str()).into_iter().flatten() {
-                let (seg, off) = segment_offset(&segments, addr)?;
-                weak_binding.push(0x51);
-                weak_binding.push(0x60);
-                leb128::signed(&mut weak_binding, addend.into());
-                weak_binding.push(0x70 | seg);
-                leb128::unsigned(&mut weak_binding, off.into());
-                weak_binding.push(0x90);
+                bind_at(&mut weak_binding, &segments, addr, addend)?;
             }
         }
         weak_binding.push(0);
@@ -322,30 +313,22 @@ impl<'data> Linker<'data> {
                 continue;
             }
             let addr = self.address(target)?;
-            let (kind, sect) = match target {
-                Target::Definition(oi, si) if self.objects[oi].symbols[si].kind & 0xe == 2 => {
-                    (3, 0)
-                }
-                Target::Definition(oi, si) => {
-                    let symbol = &self.objects[oi].symbols[si];
-                    let section = &self.objects[oi].sections[symbol.section - 1];
-                    (
-                        15 | (symbol.kind & 0x10),
-                        self.outputs[section.output.ok_or("export in discarded section")?].ordinal,
-                    )
-                }
-                Target::Common(_) => (
-                    15 | if self.private_commons.contains(symbol) {
-                        0x10
+            let (kind, desc) = match target {
+                Target::Definition(o, s) => {
+                    let symbol = &self.objects[o].symbols[s];
+                    let kind = if symbol.section == 0 {
+                        3
                     } else {
-                        0
-                    },
-                    self.outputs[self.common_section].ordinal,
-                ),
-                Target::Header => (15, 1),
-                Target::SectionBoundary(id, _) => (0x1f, self.outputs[id].ordinal),
+                        15 | (symbol.kind & 0x10)
+                    };
+                    (kind, symbol.desc & 0x80)
+                }
+                Target::Common(_) if self.private_commons.contains(symbol) => (0x1f, 0),
+                Target::Common(_) | Target::Header => (15, 0),
+                Target::SectionBoundary(..) => (0x1f, 0),
                 Target::Import(_) => unreachable!(),
             };
+            let sect = self.symbol_ordinal(target, "export in discarded section")?;
             while wanted
                 .get(next_wanted)
                 .is_some_and(|w| *w < symbol.as_str())
@@ -356,10 +339,6 @@ impl<'data> Linker<'data> {
                 indices.insert(symbol.as_str(), locals + defined);
             }
             defined += 1;
-            let desc = match target {
-                Target::Definition(o, s) => self.objects[o].symbols[s].desc & 0x80,
-                _ => 0,
-            };
             nlist(&mut symbols, &mut strings, symbol, kind, sect, desc, addr);
         }
         for (i, (symbol, ordinal)) in self.imports.iter().enumerate() {
@@ -474,7 +453,7 @@ impl<'data> Linker<'data> {
         let entry = self.address(main)?;
         if !self.outputs.iter().any(|s| {
             s.segment == "__TEXT"
-                && !matches!(s.flags & 255, 1 | 0x12)
+                && !zero_fill(s.flags)
                 && s.flags & 0x80000400 != 0
                 && entry >= s.address
                 && entry < s.address + s.size as u64
@@ -537,56 +516,45 @@ impl<'data> Linker<'data> {
         // bounded chunks, so file output never allocates another complete
         // image. The code signature reuses these page hashes.
         use sha2::{Digest, Sha256};
-        let mut sections: Vec<_> = self
+        let mut spans: Vec<_> = self
             .outputs
             .iter()
-            .filter(|s| !matches!(s.flags & 255, 1 | 0x12) && !s.data.is_empty())
-            .collect();
-        sections.sort_by_key(|s| s.file);
-        let mut spans: Vec<_> = sections
-            .iter()
+            .filter(|s| !zero_fill(s.flags) && !s.data.is_empty())
             .map(|s| (s.file, s.data.as_slice()))
             .collect();
+        spans.sort_by_key(|&(offset, _)| offset);
         spans.insert(0, (0, bytes.as_slice()));
         spans.push((file, linkedit.as_slice()));
         let parallel_pages = crate::sign::parallel_hash(&spans, file + linkedit.len());
         let mut pages = crate::sign::PageHashes::default();
-        let mut position = 0;
         let mut write = |data: &[u8]| -> Result<()> {
             output.write_all(data).map_err(|e| e.to_string())?;
             if parallel_pages.is_none() {
                 pages.update(data);
             }
-            position += data.len();
             Ok(())
         };
-        write(&bytes)?;
         // Keep padding bounded independently of section or image size.
         let zeros = [0u8; 16384];
-        let mut at = bytes.len();
-        for s in sections {
-            if s.file < at {
-                return fail("overlapping output sections");
+        let mut position = 0;
+        let linkedit_index = spans.len() - 1;
+        for (i, (offset, data)) in spans.into_iter().enumerate() {
+            if offset < position {
+                return fail(if i == linkedit_index {
+                    "section exceeds output layout"
+                } else {
+                    "overlapping output sections"
+                });
             }
-            let mut gap = s.file - at;
+            let mut gap = offset - position;
             while gap != 0 {
                 let count = gap.min(zeros.len());
                 write(&zeros[..count])?;
                 gap -= count;
             }
-            write(&s.data)?;
-            at = s.file + s.data.len();
+            write(data)?;
+            position = offset + data.len();
         }
-        if at > file {
-            return fail("section exceeds output layout");
-        }
-        let mut gap = file - at;
-        while gap != 0 {
-            let count = gap.min(zeros.len());
-            write(&zeros[..count])?;
-            gap -= count;
-        }
-        write(&linkedit)?;
         let pages = parallel_pages.unwrap_or_else(|| pages.finish());
         // The page hashes cover the image with a zero UUID, so they
         // determine it.
@@ -609,6 +577,25 @@ impl<'data> Linker<'data> {
             },
             pages,
         ))
+    }
+
+    fn symbol_ordinal(&self, target: Target, discarded: &'static str) -> Result<u8> {
+        let id = match target {
+            Target::Definition(o, s) => {
+                let ordinal = self.objects[o].symbols[s].section;
+                if ordinal == 0 {
+                    return Ok(0);
+                }
+                self.objects[o].sections[ordinal - 1]
+                    .output
+                    .ok_or(discarded)?
+            }
+            Target::Common(_) => self.common_section,
+            Target::Header => return Ok(1),
+            Target::SectionBoundary(id, _) => id,
+            Target::Import(_) => return fail("debug common resolves to an import"),
+        };
+        Ok(self.outputs[id].ordinal)
     }
 
     /// Darwin's debug map relocates object DWARF via N_OSO/N_FUN/N_GSYM
@@ -652,24 +639,8 @@ impl<'data> Linker<'data> {
                         symbol.kind & 0xe == 0 && symbol.kind & 1 != 0 && symbol.value != 0;
                     if common && self.globals.contains_key(&symbol.name) {
                         let target = self.symbol_target(oi, si)?;
-                        let ordinal = match target {
-                            Target::Common(_) => self.outputs[self.common_section].ordinal,
-                            Target::Definition(o, sym) => {
-                                let definition = &self.objects[o].symbols[sym];
-                                if definition.section == 0 {
-                                    0
-                                } else {
-                                    let section = &self.objects[o].sections[definition.section - 1];
-                                    self.outputs[section
-                                        .output
-                                        .ok_or("debug common resolves to discarded section")?]
-                                    .ordinal
-                                }
-                            }
-                            Target::Header => 1,
-                            Target::SectionBoundary(id, _) => self.outputs[id].ordinal,
-                            Target::Import(_) => return fail("debug common resolves to an import"),
-                        };
+                        let ordinal = self
+                            .symbol_ordinal(target, "debug common resolves to discarded section")?;
                         nlist(
                             symbols,
                             strings,
@@ -829,7 +800,7 @@ impl<'data> Linker<'data> {
                 s.address = address;
                 s.ordinal = ordinal as u8;
                 ordinal += 1;
-                if !matches!(s.flags & 255, 1 | 0x12) {
+                if !zero_fill(s.flags) {
                     file += pad;
                     s.file = file;
                     file += s.size;
@@ -857,32 +828,22 @@ impl<'data> Linker<'data> {
         }
         Ok((segments, file, address))
     }
+    fn relocation_sections(&self) -> impl Iterator<Item = &read::Section<'data>> {
+        let discarded = &self.discarded;
+        self.objects.iter().enumerate().flat_map(move |(oi, o)| {
+            o.sections
+                .iter()
+                .enumerate()
+                .filter_map(move |(si, s)| relocates(s, discarded, (oi, si)).then_some(s))
+        })
+    }
+
     fn relocate(&mut self) -> Result<()> {
         // A worker needs enough fixups to amortize scoped-thread startup.
-        const FIXUPS_PER_WORKER: usize = 32768;
-        let discarded = &self.discarded;
-        let fixups: usize = self
-            .objects
-            .iter()
-            .enumerate()
-            .flat_map(|(oi, o)| {
-                o.sections
-                    .iter()
-                    .enumerate()
-                    .filter(move |(si, s)| {
-                        !discarded.contains(&(oi, *si)) && s.segment != "__DWARF"
-                    })
-                    .map(|(_, s)| s.relocs.len())
-            })
-            .sum();
-        if fixups < FIXUPS_PER_WORKER * 2 {
-            self.relocate_serial()?;
-        } else {
-            let available = std::thread::available_parallelism().map_or(1, |n| n.get());
-            self.relocate_with_workers((fixups / FIXUPS_PER_WORKER).max(1).min(available))?;
-        }
+        let fixups: usize = self.relocation_sections().map(|s| s.relocs.len()).sum();
+        self.relocate_with_workers(crate::parallel::workers(fixups, 32768))?;
         for out in &mut self.outputs {
-            if !matches!(out.flags & 255, 1 | 0x12) {
+            if !zero_fill(out.flags) {
                 out.data.resize(out.size, 0);
             }
         }
@@ -893,25 +854,14 @@ impl<'data> Linker<'data> {
             return self.relocate_serial();
         }
         let total: usize = self
-            .objects
-            .iter()
-            .enumerate()
-            .flat_map(|(oi, o)| {
-                let discarded = &self.discarded;
-                o.sections
-                    .iter()
-                    .enumerate()
-                    .filter(move |(si, s)| {
-                        !discarded.contains(&(oi, *si)) && s.segment != "__DWARF"
-                    })
-                    .map(|(_, s)| s.relocs.len().max(s.data.len() / 64).max(1))
-            })
+            .relocation_sections()
+            .map(|s| s.relocs.len().max(s.data.len() / 64).max(1))
             .sum();
         let target = total.div_ceil(workers.saturating_mul(2));
         let mut jobs = Vec::new();
         for (oi, o) in self.objects.iter_mut().enumerate() {
             for (si, s) in o.sections.iter_mut().enumerate() {
-                if self.discarded.contains(&(oi, si)) || s.segment == "__DWARF" {
+                if !relocates(s, &self.discarded, (oi, si)) {
                     continue;
                 }
                 let split = s.relocs.len() > 4096
@@ -988,19 +938,11 @@ impl<'data> Linker<'data> {
     fn relocate_serial(&mut self) -> Result<()> {
         for oi in 0..self.objects.len() {
             for si in 0..self.objects[oi].sections.len() {
-                if self.discarded.contains(&(oi, si))
-                    || self.objects[oi].sections[si].segment == "__DWARF"
-                {
+                if !relocates(&self.objects[oi].sections[si], &self.discarded, (oi, si)) {
                     continue;
                 }
-                self.relocate_section(oi, si).map_err(|e| {
-                    format!(
-                        "{}: {},{}: {e}",
-                        self.objects[oi].name,
-                        self.objects[oi].sections[si].segment,
-                        self.objects[oi].sections[si].name
-                    )
-                })?;
+                self.relocate_section(oi, si)
+                    .map_err(|e| self.relocation_error(oi, si, e))?;
             }
         }
         Ok(())
@@ -1011,6 +953,16 @@ impl<'data> Linker<'data> {
         self.apply_section(oi, si, patched);
         Ok(())
     }
+    pub(crate) fn preview_compact_unwind(
+        &self,
+        oi: usize,
+        si: usize,
+    ) -> Result<std::borrow::Cow<'data, [u8]>> {
+        Ok(self
+            .patch_section(oi, si, self.objects[oi].sections[si].data.clone())?
+            .data)
+    }
+
     /// Reads finalized symbol and layout tables; each contribution owns its
     /// patch buffer and binding records independently of other contributions.
     fn patch_section(
@@ -1039,7 +991,7 @@ impl<'data> Linker<'data> {
         let mut binds = Vec::new();
         let mut weak_binds = Vec::new();
         let s = &self.objects[oi].sections[si];
-        let metadata = s.name == "__compact_unwind" && s.segment == "__LD";
+        let metadata = s.is_compact_unwind();
         let target_of = if metadata || s.name == "__eh_frame" {
             Self::unwind_target
         } else {
@@ -1188,11 +1140,11 @@ impl<'data> Linker<'data> {
                                     rebases.push(location);
                                 }
                             }
-                        }
-                        if !metadata && !difference && !tls_offset && r.external {
-                            let name = &self.objects[oi].symbols[r.symbol as usize].name;
-                            if target.is_some_and(|t| self.coalesces(t, name)) {
-                                weak_binds.push((location, (name.clone(), raw as i64)));
+                            if r.external {
+                                let name = &self.objects[oi].symbols[r.symbol as usize].name;
+                                if target.is_some_and(|t| self.coalesces(t, name)) {
+                                    weak_binds.push((location, (name.clone(), raw as i64)));
+                                }
                             }
                         }
                         if (r.width as usize) == 4
@@ -1257,35 +1209,21 @@ impl<'data> Linker<'data> {
                                     (((word & 0x3ffffff) as i32) << 6 >> 4) as i64
                                 };
                                 let delta = value as i64 + extra + encoded - location as i64;
-                                if delta % 4 != 0 || !(-(1 << 27)..(1 << 27)).contains(&delta) {
-                                    return fail("BRANCH26 out of range (no branch islands yet)");
-                                }
-                                (word & 0xfc000000) | ((delta >> 2) as u32 & 0x3ffffff)
+                                aarch64_fields::branch26(word, i128::from(delta))
+                                    .ok_or("BRANCH26 out of range (no branch islands yet)")?
                             }
                             3 | 5 | 8 => {
                                 if word & 0x9f000000 != 0x90000000 {
                                     return fail("PAGE21 does not address ADRP");
                                 }
-                                let imm = ((word >> 29) & 3) | ((word >> 3) & 0x1ffffc);
-                                let encoded = ((imm as i32) << 11 >> 11) as i64 * 4096;
-                                let page = (((value as i64 + extra) & !4095)
-                                    - (location as i64 & !4095))
-                                    / 4096
-                                    + encoded / 4096;
-                                if !(-(1 << 20)..(1 << 20)).contains(&page) {
-                                    return fail("ADRP out of range");
-                                }
-                                (word & !0x60ffffe0)
-                                    | (((page as u32) & 3) << 29)
-                                    | (((page as u32) & 0x1ffffc) << 3)
+                                aarch64_fields::adrp(word, value as i64 + extra, location as i64)
+                                    .ok_or("ADRP out of range")?
                             }
                             4 | 6 | 9 => {
-                                let scale = if word & 0x3b000000 == 0x39000000 {
-                                    if word & 0x04800000 == 0x04800000 {
-                                        4
-                                    } else {
-                                        word >> 30
-                                    }
+                                let scale = if let Some(scale) =
+                                    aarch64_fields::load_store_scale(word)
+                                {
+                                    scale
                                 } else if word & 0x7f400000 == 0x11000000 {
                                     0
                                 } else {
@@ -1294,12 +1232,12 @@ impl<'data> Linker<'data> {
                                     );
                                 };
                                 let old = ((word >> 10) & 4095) << scale;
-                                let off =
-                                    ((value as i64 + extra + old as i64) as u64 & 4095) as u32;
-                                if off & ((1 << scale) - 1) != 0 {
-                                    return fail("unaligned PAGEOFF12 target");
-                                }
-                                (word & !0x003ffc00) | ((off >> scale) << 10)
+                                aarch64_fields::scaled_low12(
+                                    word,
+                                    i128::from(value as i64 + extra + i64::from(old)),
+                                    scale,
+                                )
+                                .ok_or("unaligned PAGEOFF12 target")?
                             }
                             7 => {
                                 // POINTER_TO_GOT has no embedded addend. Apple assemblers
@@ -1344,7 +1282,7 @@ impl<'data> Linker<'data> {
         self.binds.extend(binds);
         self.weak_binds.extend(weak_binds);
         let s = &self.objects[oi].sections[si];
-        let metadata = s.name == "__compact_unwind" && s.segment == "__LD";
+        let metadata = s.is_compact_unwind();
         // A complete owned contribution can become its output buffer. Metadata
         // keeps its input payload because unwind generation reads it afterward.
         if !metadata
@@ -1411,12 +1349,9 @@ impl<'data> Linker<'data> {
         for (symbol, &index) in &self.stubs {
             let addr = self.outputs[self.stub_section].address + index as u64 * 12;
             let got = self.outputs[self.got_section].address + self.got[symbol] as u64 * 8;
-            let page = ((got & !4095) as i64 - (addr & !4095) as i64) / 4096;
-            if !(-(1 << 20)..(1 << 20)).contains(&page) {
-                return fail("stub ADRP out of range");
-            }
-            let adrp = 0x90000010 | (((page as u32) & 3) << 29) | (((page as u32) & 0x1ffffc) << 3);
-            let ldr = 0xf9400210 | (((got as u32 & 4095) / 8) << 10);
+            let adrp = aarch64_fields::adrp(0x90000010, got as i64, addr as i64)
+                .ok_or("stub ADRP out of range")?;
+            let ldr = aarch64_fields::imm12(0xf9400210, (got as u32 & 4095) / 8);
             let out = &mut self.outputs[self.stub_section].data;
             for (i, w) in [adrp, ldr, 0xd61f0200].into_iter().enumerate() {
                 out[index * 12 + i * 4..index * 12 + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
@@ -1539,6 +1474,15 @@ fn segment_offset(segments: &[Segment], addr: u64) -> Result<(u8, u64)> {
         .find(|(_, s)| s.prot & 2 != 0 && addr >= s.address && addr < s.address + s.vm as u64)
         .map(|(i, s)| (i as u8, addr - s.address))
         .ok_or_else(|| "dyld fixup outside writable segment".into())
+}
+fn bind_at(out: &mut Vec<u8>, segments: &[Segment], addr: u64, addend: i64) -> Result<()> {
+    let (seg, off) = segment_offset(segments, addr)?;
+    out.extend_from_slice(&[0x51, 0x60]);
+    leb128::signed(out, addend.into());
+    out.push(0x70 | seg);
+    leb128::unsigned(out, off.into());
+    out.push(0x90);
+    Ok(())
 }
 fn nlist(
     out: &mut Vec<u8>,

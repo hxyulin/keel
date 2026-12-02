@@ -69,12 +69,7 @@ fn decoded_length(f: &Function, size: Value) -> bool {
 
 fn specialize(f: &mut Function, inst: Inst, [left, right, size]: [Value; 3], target: VectorTarget) {
     let block = f.inst_block(inst);
-    let next = f
-        .block_insts(block)
-        .iter()
-        .position(|&i| i == inst)
-        .unwrap()
-        + 1;
+    let next = f.inst_index(inst) + 1;
     let original = f.first_result(inst);
     let fast = f.create_block();
     let slow = f.create_block();

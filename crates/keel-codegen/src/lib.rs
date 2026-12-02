@@ -13,11 +13,13 @@ pub mod backend_profile;
 
 pub mod aarch64;
 mod abi;
+mod absolute;
 mod aggregate_inputs;
 mod aggregate_outputs;
 mod aggregate_results;
 pub mod cover;
 mod data;
+mod direct;
 mod dispatch_tail;
 mod dwarf;
 mod emission;
@@ -28,7 +30,8 @@ mod integer_division;
 mod kinds;
 mod lowering;
 mod metadata;
-mod packed_absolute;
+mod outlining;
+mod packed_load;
 mod parallel_copy;
 pub mod regalloc;
 mod schedule;
@@ -336,7 +339,14 @@ impl InstructionSelector for SelectionTier {
     }
 }
 
-pub(crate) fn validate_odr(module: &Module, target: Target) -> Result<(), CodegenError> {
+pub(crate) fn validate_sections_and_linkage(
+    module: &Module,
+    target: Target,
+) -> Result<(), CodegenError> {
+    keel_ir::section::validate_module(module, target).map_err(|message| CodegenError {
+        func: String::new(),
+        message,
+    })?;
     if module
         .functions
         .iter()
@@ -460,11 +470,7 @@ impl<'a> Request<'a> {
         sink: &mut dyn FnMut(&str),
     ) -> Result<(), CodegenError> {
         profiling::scope!("codegen", self.target.triple());
-        match emission::compile(module, self, false, emission::Sink::Text(&mut *sink))? {
-            emission::Output::Text(text) => sink(&text),
-            _ => unreachable!("text emission requested"),
-        }
-        Ok(())
+        emission::chunks(module, self, emission::Sink::Text(sink), None)
     }
 
     /// Compile to a shared assembly program. Both backends emit typed
@@ -492,11 +498,7 @@ impl<'a> Request<'a> {
         module: &Module,
         sink: &mut dyn FnMut(keel_asm_ir::Program),
     ) -> Result<(), CodegenError> {
-        match emission::compile(module, self, true, emission::Sink::Program(&mut *sink))? {
-            emission::Output::Program(program) => sink(program),
-            _ => unreachable!("structured emission requested"),
-        }
-        Ok(())
+        emission::chunks(module, self, emission::Sink::Program(sink), None)
     }
 
     /// Assemble an x86-64 module into `assembler` as [`Self::program_chunks`]
@@ -622,20 +624,20 @@ pub(crate) fn loc_reg(loc: Loc) -> u8 {
 
 /// Splits `n` bytes into naturally aligned loads: 8-byte pieces, then at
 /// most one each of 4, 2 and 1. Returns (offset, size) pairs.
-pub(crate) fn pieces(n: u64) -> Vec<(u64, u64)> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    while n - at >= 8 {
-        out.push((at, 8));
-        at += 8;
-    }
-    for size in [4, 2, 1] {
-        if n - at >= size {
-            out.push((at, size));
-            at += size;
-        }
-    }
-    out
+pub(crate) fn pieces(n: u64) -> impl Iterator<Item = (u64, u64)> {
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        let size = match n - offset {
+            0 => return None,
+            1 => 1,
+            2..=3 => 2,
+            4..=7 => 4,
+            _ => 8,
+        };
+        let piece = (offset, size);
+        offset += size;
+        Some(piece)
+    })
 }
 
 /// Targets must not silently truncate a newly introduced SIMD value width or

@@ -15,17 +15,8 @@ pub(super) fn validate(
     if id == Intrinsic::X86Vpclmulqdq512 && !features.avx512f {
         return Err("512-bit VPCLMULQDQ requires AVX512F");
     }
-    let types = id.info().params;
-    if args.len() != 3
-        || args
-            .iter()
-            .zip(types)
-            .any(|(&v, &ty)| func.value_type(v) != ty)
-    {
+    if !intrinsic_family::args_match(func, args, id.info().params) {
         return Err("PCLMULQDQ requires two matching integer vector operands and i32 control");
-    }
-    if !iconst(func, args[2]).is_some_and(|n| (0..=255).contains(&n)) {
-        return Err("PCLMULQDQ control must be iconst.i32 in0..=255");
     }
     Ok(())
 }

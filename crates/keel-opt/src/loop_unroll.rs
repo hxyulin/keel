@@ -7,31 +7,20 @@
 //! Whole iterations are cloned in order, including both loads, before beginning
 //! the next iteration; only the non-observable wrapping sum is reassociated.
 use crate::counted_loop::{CountedLoop, TwoBlockLoop, invariant};
-use crate::ir_match::{def, int_const};
+use crate::ir_match::{def, int_const, uses_outside, word_or_pointer};
+use crate::loop_ir::{bin, clone_inst, emit, has_debug, jump};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp as B, Block, BlockCall, ConvertOp, Function, InsertPoint, Inst, InstData as D, IntCC,
     Type, Value,
 };
 
-pub(crate) struct LoopUnroll;
-impl crate::Pass for LoopUnroll {
-    fn name(&self) -> &'static str {
-        "loop-unroll"
-    }
-    fn description(&self) -> &'static str {
-        "unroll bounded wrapping integer additive and constant-affine reductions"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Unroll
-    }
-    fn run(&self, f: &mut Function, _: &crate::OptimizationContext) -> bool {
-        run(f)
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+pub(crate) static LOOP_UNROLL: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-unroll",
+    "unroll bounded wrapping integer additive and constant-affine reductions",
+    |f, _| run(f),
+    crate::PassFamily::Unroll,
+);
 
 struct Candidate {
     header: Block,
@@ -194,10 +183,7 @@ fn analyze(f: &Function, header: Block) -> Option<Candidate> {
         // or an earlier result and resurrect a dead computation.
         if f.inst_results(i).len() != 1
             || f.resolve(f.first_result(i)) != f.first_result(i)
-            || !matches!(
-                f.value_type(f.first_result(i)),
-                Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
-            )
+            || !word_or_pointer(f.value_type(f.first_result(i)))
         {
             return None;
         }
@@ -223,15 +209,8 @@ fn analyze(f: &Function, header: Block) -> Option<Candidate> {
         return None;
     }
     // No body-defined value can bypass the tail's definitions on an exit.
-    for (b, i) in f.layout_insts() {
-        if b != body {
-            let mut escapes = false;
-            f.inst_data(i)
-                .for_each_operand(|v| escapes |= local.contains(&f.resolve(v)));
-            if escapes {
-                return None;
-            }
-        }
+    if uses_outside(f, |b| b == body, |v| local.contains(&v)) {
+        return None;
     }
     let mut live = FxHashSet::from_iter([next_iv, next_sum]);
     live.extend(extras.iter().map(|e| e.2));
@@ -261,21 +240,6 @@ fn analyze(f: &Function, header: Block) -> Option<Candidate> {
         extras,
         affine,
     })
-}
-fn emit(f: &mut Function, b: Block, d: D) -> Value {
-    let i = f.append_inst(b, d);
-    f.first_result(i)
-}
-fn bin(f: &mut Function, b: Block, op: B, a: Value, c: Value) -> Value {
-    emit(f, b, D::Binary { op, args: [a, c] })
-}
-fn jump(f: &mut Function, b: Block, to: Block, args: Vec<Value>) {
-    f.append_inst(
-        b,
-        D::Jump {
-            dest: BlockCall { block: to, args },
-        },
-    );
 }
 fn transform(f: &mut Function, c: Candidate) {
     let iv_ty = f.value_type(c.iv);
@@ -336,19 +300,12 @@ fn transform(f: &mut Function, c: Candidate) {
         let mut map = FxHashMap::from_iter([(c.iv, next_iv), (c.sum, *lane)]);
         map.extend(c.extras.iter().zip(&extra_values).map(|(e, &v)| (e.0, v)));
         for &i in &originals[..originals.len() - 1] {
-            let mut data = f.inst_data(i).clone();
-            data.for_each_operand_mut(|v| {
-                let resolved = f.resolve(*v);
-                *v = map.get(&resolved).copied().unwrap_or(resolved);
-            });
             if c.affine.is_some_and(|a| a.0 == i) {
-                data = D::Binary {
-                    op: B::Imul,
-                    args: [*lane, squared.unwrap()],
-                };
+                let product = bin(f, pair_body, B::Imul, *lane, squared.unwrap());
+                map.insert(f.first_result(i), product);
+            } else {
+                clone_inst(f, InsertPoint::End(pair_body), i, &mut map);
             }
-            let v = emit(f, pair_body, data);
-            map.insert(f.resolve(f.first_result(i)), v);
         }
         next_iv = map[&c.next_iv];
         *lane = map[&c.next_sum];
@@ -388,11 +345,7 @@ fn transform(f: &mut Function, c: Candidate) {
 fn run(f: &mut Function) -> bool {
     // Variable location ranges cannot describe the extra accumulator. Skip debug
     // functions entirely rather than publishing misleading locations/ranges.
-    if f.debug_return.is_some()
-        || f.debug_loc.is_some()
-        || !f.debug_vars.is_empty()
-        || !f.debug_scopes.is_empty()
-    {
+    if has_debug(f) || !f.debug_scopes.is_empty() {
         return false;
     }
     let headers: Vec<_> = f.blocks().collect();

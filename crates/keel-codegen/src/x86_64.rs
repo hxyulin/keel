@@ -101,6 +101,7 @@ mod lower_control;
 mod lower_memory;
 mod lower_scalar;
 mod lower_vector;
+mod outline;
 mod outline_calls;
 mod outline_sequences;
 mod owned_x87_stack;
@@ -134,12 +135,12 @@ mod xstate;
 use crate::dwarf::{self, FrameDebug};
 use crate::fold::{self, iconst};
 use crate::integer_division::{reducible_divisor, signed_reciprocal, unsigned_reciprocal};
-use crate::lowering::{self, EdgeCopies, SwitchPlan};
+use crate::lowering::{self, BranchTarget, EdgeCopies};
 use crate::metadata::{Cfi, Directive, Expression, Sink};
 use crate::parallel_copy::for_each_move;
 use crate::regalloc::{self, Allocation, Loc, Pools};
 use crate::sysv::{self, ArgKind, ArgLoc, RAX, RCX, RDI, RDX, Slot};
-use crate::{CodegenError, Format, data, loc_reg, pieces};
+use crate::{CodegenError, data, loc_reg, pieces};
 use keel_asm_ir::x86::{
     EvexMnemonic, EvexOpcode, Memory, Modifier, Opcode, Operand as AsmOperand, Register,
     RegisterClass, op,
@@ -148,25 +149,18 @@ use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use keel_ir::{
     AbiParam, ArgExt, BinaryOp, Block, BlockCall, CallConv, ConvertOp, DebugScope, EntityRef,
     FloatCC, Function, Inst, InstData, IntCC, Intrinsic, Layout, Module, Ordering, OverflowOp,
-    Purpose, RmwOp, SourceFile, SourceLoc, Type, UnaryOp, Value, ValueDef,
+    Purpose, RmwOp, Type, UnaryOp, Value, ValueDef,
 };
 use std::fmt::Write;
 mod avx256;
 mod avx512;
 mod avx512_bw;
-mod avx512_bw_convert;
+mod avx512_bw_binary;
 mod avx512_bw_mask;
-mod avx512_bw_mask_alu;
 mod avx512_bw_misc;
-mod avx512_bw_mul;
-mod avx512_bw_pack;
 mod avx512_bw_permute;
-mod avx512_bw_shift;
 mod avx512_convert;
 mod avx512_dq_bridge;
-mod avx512_dq_convert;
-mod avx512_dq_lane;
-mod avx512_dq_mask_alu;
 mod avx512_dq_special;
 mod avx512_float;
 mod avx512_fma;
@@ -184,12 +178,9 @@ mod avx512_scalar;
 mod avx512_scalar_convert;
 mod avx512_scalar_fma;
 mod avx512_scalar_move;
+mod avx512_shift;
 mod avx512_special;
-mod avx512_vl_convert;
 mod avx512_vl_integer;
-mod avx512_vl_lane;
-mod avx512_vl_narrow;
-mod avx512_vl_shift;
 mod avx512_vl_widen;
 mod direct;
 mod gather;
@@ -213,52 +204,12 @@ fn function_entry(
     function_sections: bool,
     goal: crate::CodegenGoal,
 ) {
-    let name = &func.name;
-    let symbol = name.clone();
-    if func.weak_odr {
-        out.directive(Directive::ElfSectionMetadata {
-            name: format!(".text.{}", func.name),
-            flags: 6 | 0x200,
-            nobits: false,
-            entry_size: 0,
-            group: Some(func.name.clone()),
-        });
-    } else {
-        out.directive(Directive::ElfSection {
-            name: crate::emission::elf_text_section(&func.attrs, name, function_sections),
-            flags: 6 | if func.attrs.retain { 0x200000 } else { 0 },
-            nobits: false,
-        });
-    }
-    // On ELF `.weak` alone makes the symbol global; a preceding `.globl`
-    // changes its binding twice, which assemblers warn about.
-    if !func.local && !func.attrs.weak && !func.weak_odr {
-        out.directive(Directive::Global(symbol.clone()));
-    }
-    if func.attrs.weak || func.weak_odr {
-        out.directive(Directive::ElfWeak(symbol.clone()));
-    }
-    if func.hidden {
-        out.directive(Directive::ElfHidden(symbol.clone()));
-    }
-    let minimum_align = if goal == crate::CodegenGoal::Size {
+    let minimum_alignment = if goal == crate::CodegenGoal::Size {
         1
     } else {
         16
     };
-    out.align(
-        func.attrs
-            .align
-            .unwrap_or(minimum_align)
-            .max(minimum_align)
-            .trailing_zeros(),
-    );
-    out.directive(Directive::ElfType {
-        name: symbol.clone(),
-        function: true,
-    });
-    out.label(symbol.clone());
-    out.label(format!(".L{name}_begin"));
+    crate::metadata::elf_function_entry(out, func, function_sections, minimum_alignment, true);
 }
 
 /// The registers values are allocated to.
@@ -278,9 +229,6 @@ const S2: u8 = RDX;
 const S3: u8 = 11;
 /// Holds the target of an indirect call while the arguments move.
 const R10: u8 = 10;
-
-/// DWARF's number for rbp, the frame base debuggers find variables from.
-const DWARF_RBP: u8 = 6;
 
 /// Vector scratch registers.
 const FS0: u8 = 13;
@@ -401,10 +349,8 @@ pub(crate) fn compile_output<'module>(
     output: crate::emission::OutputOptions<'_, 'module>,
     sink: crate::emission::Sink<'_>,
 ) -> Result<Output, CodegenError> {
-    let crate::emission::OutputOptions {
-        structured,
-        parallel,
-    } = output;
+    let structured = output.structured;
+    let parallel = output.parallel.is_some();
     crate::validate_function_entries(module)?;
     let selector = crate::emission::FunctionSelector(pipeline.selector);
     let pipeline = &crate::CodegenPipeline {
@@ -419,13 +365,7 @@ pub(crate) fn compile_output<'module>(
             message: "kernel code model does not support userspace TLS".into(),
         });
     }
-    keel_ir::section::validate_module(module, crate::Target::X86_64LinuxGnu).map_err(
-        |message| CodegenError {
-            func: String::new(),
-            message,
-        },
-    )?;
-    crate::validate_odr(module, crate::Target::X86_64LinuxGnu)?;
+    crate::validate_sections_and_linkage(module, crate::Target::X86_64LinuxGnu)?;
     validate_vector_abi(module)?;
     f80::validate(module)?;
     crate::validate_vector_width_per_function(
@@ -452,14 +392,7 @@ pub(crate) fn compile_output<'module>(
     )?;
 
     pipeline.validate_target(crate::Target::X86_64LinuxGnu)?;
-    let subset = |pool: &[u8], of: &[u8]| pool.iter().all(|r| of.contains(r));
-    assert!(
-        subset(pools.caller_saved, REGISTERS.caller_saved)
-            && subset(pools.callee_saved, REGISTERS.callee_saved)
-            && subset(pools.float_caller_saved, REGISTERS.float_caller_saved)
-            && subset(pools.float_callee_saved, REGISTERS.float_callee_saved),
-        "register pools must be subsets of REGISTERS"
-    );
+    pools.assert_subset_of(&REGISTERS);
     let (mut out, mut sink) = match sink {
         crate::emission::Sink::X86Assembler(stream) => {
             (Output::Stream(stream), crate::emission::Sink::None)
@@ -469,20 +402,11 @@ pub(crate) fn compile_output<'module>(
     if !structured {
         out.write_str("\t.intel_syntax noprefix\n").unwrap();
     }
-    let debug = !module.files.is_empty() && !module.functions.is_empty();
-    if debug {
-        for (i, path) in module.files.iter().enumerate() {
-            out.directive(Directive::File {
-                index: (i + 1) as u32,
-                path: path.as_bytes().to_vec(),
-            });
-        }
-    }
+    let debug = dwarf::emit_files(&mut out, module);
     let mut source_validator = keel_asm::x86::SourceValidator::new();
     let mut validated_items = 0;
     out.module_assembly(&module.assembly, pipeline.selector.x86_features());
     out.validate_sources(&mut source_validator, &mut validated_items)?;
-    let mut frames = Vec::new();
     let symbols = crate::symbols::Symbols::new(module);
     let mut deferred = (code_model != CodeModel::Kernel
         && crate::emission::can_outline_calls(module, emission))
@@ -491,185 +415,105 @@ pub(crate) fn compile_output<'module>(
     let destination = outline.then(|| std::mem::replace(&mut out, Output::new(true)));
     let emit_comments = !structured && outline;
     let structured = structured || outline;
-    if parallel.is_none() {
-        for original in &module.functions {
-            let _function_profile = crate::backend_profile::function(&original.name);
-            let features = crate::x86_features::function_features(
-                &original.name,
-                &original.attrs,
-                pipeline.selector.x86_features(),
-            )?;
-            if emission.backend_mode == crate::BackendMode::CompileSpeed
-                && !debug
-                && let Some(static_bytes) = direct::emit(original, &symbols, &mut out, emission)
-            {
-                frames.push(FrameDebug {
+    let compile_function = move |original: &Function,
+                                 pipeline: crate::CodegenPipeline<'_>,
+                                 out: &mut Output|
+          -> Result<_, CodegenError> {
+        let features = crate::x86_features::function_features(
+            &original.name,
+            &original.attrs,
+            pipeline.selector.x86_features(),
+        )?;
+        if emission.backend_mode == crate::BackendMode::CompileSpeed
+            && !debug
+            && let Some(static_bytes) = direct::emit(original, &symbols, out, emission)
+        {
+            return Ok((
+                FrameDebug {
                     static_bytes,
-                    slots: Vec::new(),
-                    scope_marks: Vec::new(),
-                    frame_register: None,
-                });
-                if out.flush(&mut sink) {
-                    validated_items = 0;
-                }
-                continue;
-            }
-            let selector = crate::x86_features::FeatureSelector {
-                inner: pipeline.selector,
-                features,
-            };
-            let local_pipeline = crate::CodegenPipeline {
-                selector: &selector,
-                allocator: pipeline.allocator,
-            };
-            let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
-            let func = boundary.as_ref().unwrap_or(original);
-            let promoted = crate::aggregate_results::promote(func, debug);
-            let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
-            let promoted_inputs = aggregate_inputs::promote(&promoted, debug, call_alignment);
-            let promoted_outputs =
-                crate::aggregate_outputs::promote(&promoted_inputs, debug, |sig| {
-                    aggregate_outputs::plan(
-                        sig,
-                        call_alignment,
-                        emission.goal == crate::CodegenGoal::Size && !func.attrs.optnone,
-                    )
-                });
-            let lowered = vector::lower(&promoted_outputs, features);
-            let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
-            let mut compiler = FunctionCompiler::new(
-                &func,
-                &symbols,
-                pools,
-                &local_pipeline,
-                structured,
-                emission,
-            )?;
-            compiler.debug = debug;
-            compiler.code_model = code_model;
-            compiler.unwind_tables = emission.unwind_tables;
-            compiler.function_sections = emission.function_sections;
-            let slots = if debug {
-                compiler.slot_frame_offsets()
-            } else {
-                Vec::new()
-            };
-            let frame_register = compiler.frame_register;
-            let static_bytes = if outline || emission.stack_frame_warning.is_some() {
-                compiler.static_frame_bytes()
-            } else {
-                0
-            };
-            let scope_marks = compiler.compile(&mut out, emit_comments)?;
-            out.validate_sources(&mut source_validator, &mut validated_items)?;
-            frames.push(FrameDebug {
+                    ..Default::default()
+                },
+                false,
+            ));
+        }
+        let selector = crate::x86_features::FeatureSelector {
+            inner: pipeline.selector,
+            features,
+        };
+        let local_pipeline = crate::CodegenPipeline {
+            selector: &selector,
+            allocator: pipeline.allocator,
+        };
+        let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
+        let func = boundary.as_ref().unwrap_or(original);
+        let promoted = crate::aggregate_results::promote(func, debug);
+        let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
+        let promoted_inputs = aggregate_inputs::promote(&promoted, debug, call_alignment);
+        let promoted_outputs = crate::aggregate_outputs::promote(&promoted_inputs, debug, |sig| {
+            aggregate_outputs::plan(
+                sig,
+                call_alignment,
+                emission.goal == crate::CodegenGoal::Size && !func.attrs.optnone,
+            )
+        });
+        let lowered = vector::lower(&promoted_outputs, features);
+        let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
+        let mut compiler = FunctionCompiler::new(
+            &func,
+            &symbols,
+            pools,
+            &local_pipeline,
+            structured,
+            emission,
+        )?;
+        compiler.debug = debug;
+        compiler.code_model = code_model;
+        compiler.unwind_tables = emission.unwind_tables;
+        compiler.function_sections = emission.function_sections;
+        let slots = if debug {
+            compiler.slot_frame_offsets()
+        } else {
+            Vec::new()
+        };
+        let frame_register = compiler.frame_register;
+        let static_bytes = if outline || emission.stack_frame_warning.is_some() {
+            compiler.static_frame_bytes()
+        } else {
+            0
+        };
+        let scope_marks = compiler.compile(out, emit_comments)?;
+        Ok((
+            FrameDebug {
                 static_bytes,
                 slots,
                 scope_marks,
                 frame_register,
-            });
-            if out.finish_unit(&mut sink, deferred.as_mut()) {
-                validated_items = 0;
+            },
+            true,
+        ))
+    };
+    let frames = output.emit_functions(
+        module,
+        *pipeline,
+        crate::emission::FunctionOutputs {
+            destination: &mut out,
+            prepared: Default::default(),
+        },
+        move || Output::new(structured),
+        compile_function,
+        |out, body, needs_source_validation| {
+            if let Some(body) = body {
+                out.append(body);
             }
-        }
-    } else if let Some(parallel) = parallel {
-        let symbols = std::sync::Arc::new(symbols);
-        let compile = move |index: usize, worker_pipeline: crate::CodegenPipeline<'_>| {
-            let mut out = Output::new(structured);
-            let original = &module.functions[index];
-            let selector = crate::emission::FunctionSelector(worker_pipeline.selector);
-            let pipeline = &crate::CodegenPipeline {
-                selector: &selector,
-                allocator: worker_pipeline.allocator,
-            };
-            let _function_profile = crate::backend_profile::function(&original.name);
-            let features = crate::x86_features::function_features(
-                &original.name,
-                &original.attrs,
-                pipeline.selector.x86_features(),
-            )?;
-            if emission.backend_mode == crate::BackendMode::CompileSpeed
-                && !debug
-                && let Some(static_bytes) = direct::emit(original, &symbols, &mut out, emission)
-            {
-                return Ok((
-                    out,
-                    FrameDebug {
-                        static_bytes,
-                        slots: Vec::new(),
-                        scope_marks: Vec::new(),
-                        frame_register: None,
-                    },
-                ));
+            if parallel || needs_source_validation {
+                out.validate_sources(&mut source_validator, &mut validated_items)?;
             }
-            let selector = crate::x86_features::FeatureSelector {
-                inner: pipeline.selector,
-                features,
-            };
-            let local_pipeline = crate::CodegenPipeline {
-                selector: &selector,
-                allocator: pipeline.allocator,
-            };
-            let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
-            let func = boundary.as_ref().unwrap_or(original);
-            let promoted = crate::aggregate_results::promote(func, debug);
-            let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
-            let promoted_inputs = aggregate_inputs::promote(&promoted, debug, call_alignment);
-            let promoted_outputs =
-                crate::aggregate_outputs::promote(&promoted_inputs, debug, |sig| {
-                    aggregate_outputs::plan(
-                        sig,
-                        call_alignment,
-                        emission.goal == crate::CodegenGoal::Size && !func.attrs.optnone,
-                    )
-                });
-            let lowered = vector::lower(&promoted_outputs, features);
-            let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
-            let mut compiler = FunctionCompiler::new(
-                &func,
-                &symbols,
-                pools,
-                &local_pipeline,
-                structured,
-                emission,
-            )?;
-            compiler.debug = debug;
-            compiler.code_model = code_model;
-            compiler.unwind_tables = emission.unwind_tables;
-            compiler.function_sections = emission.function_sections;
-            let slots = if debug {
-                compiler.slot_frame_offsets()
-            } else {
-                Vec::new()
-            };
-            let frame_register = compiler.frame_register;
-            let static_bytes = if outline || emission.stack_frame_warning.is_some() {
-                compiler.static_frame_bytes()
-            } else {
-                0
-            };
-            let scope_marks = compiler.compile(&mut out, emit_comments)?;
-            Ok((
-                out,
-                FrameDebug {
-                    static_bytes,
-                    slots,
-                    scope_marks,
-                    frame_register,
-                },
-            ))
-        };
-        crate::parallel::ordered(parallel, module.functions.len(), compile, |_, result| {
-            let (body, frame) = result?;
-            out.append(body);
-            out.validate_sources(&mut source_validator, &mut validated_items)?;
-            frames.push(frame);
             if out.finish_unit(&mut sink, deferred.as_mut()) {
                 validated_items = 0;
             }
             Ok(())
-        })?;
-    }
+        },
+    )?;
     if let Some(mut destination) = destination {
         let mut functions = deferred.expect("outlined function output");
         let helpers = outline_calls::run(module, &mut functions, &frames);
@@ -685,51 +529,14 @@ pub(crate) fn compile_output<'module>(
     if let Some(warning) = emission.stack_frame_warning {
         warning.check(module, &frames);
     }
-    for f in &module.functions {
-        for (enabled, section) in [
-            (f.attrs.constructor, ".init_array"),
-            (f.attrs.destructor, ".fini_array"),
-        ] {
-            if enabled {
-                out.directive(Directive::ElfLifecycleArray {
-                    fini: section == ".fini_array",
-                });
-                out.align(3);
-                out.integer(8, crate::metadata::Expression::symbol(&f.name));
-            }
-        }
-    }
-    for d in &module.decls {
-        if d.attrs.weak {
-            out.directive(Directive::ElfWeak(d.name.clone()));
-        }
-    }
-    for d in &module.data {
-        if d.weak && d.init.is_none() {
-            out.directive(Directive::ElfWeak(d.name.clone()));
-        }
-    }
-    for data in &module.data {
-        if let Some(init) = &data.init {
-            data::emit_elf(&mut out, data, init, emission.data_sections);
-        }
-    }
-    if debug {
-        dwarf::emit_debug_info(
-            &mut out,
-            Format::Elf,
-            DWARF_RBP,
-            module,
-            &frames,
-            emission.function_sections,
-        );
-    }
-    // No executable stack.
-    out.directive(Directive::ElfSection {
-        name: ".note.GNU-stack".into(),
-        flags: 0,
-        nobits: false,
-    });
+    crate::metadata::finish_module(
+        &mut out,
+        module,
+        crate::Target::X86_64LinuxGnu,
+        emission,
+        debug.then_some(&frames),
+        |out, object, init| data::emit_elf(out, object, init, emission.data_sections),
+    )?;
     source_validator.finish().map_err(|e| CodegenError {
         func: "<module asm>".into(),
         message: e.to_string(),
@@ -862,33 +669,41 @@ fn validate_vector_abi(module: &Module) -> Result<(), CodegenError> {
             check(&f.name, s, &[])?;
         }
         for (_, inst) in f.layout_insts() {
-            let call = match f.inst_data(inst) {
-                InstData::Call { func, args }
-                | InstData::ReturnCall { func, args }
-                | InstData::Invoke { func, args, .. } => Some((&f.callee(*func).sig, args)),
-                InstData::CallIndirect { sig, args, .. }
-                | InstData::ReturnCallIndirect { sig, args, .. } => Some((f.signature(*sig), args)),
-                InstData::VaArg {
-                    ty, x86_vector_abi, ..
-                } => {
-                    if *ty == f64x1 {
-                        if !x86_vector_abi.is_some_and(|abi| f.has_x86_va_arg_provenance(inst, abi))
-                        {
-                            return Err(CodegenError { func: f.name.clone(), message: "f64x1 va_arg requires explicit matching local variadic provenance".into() });
-                        }
-                    } else if x86_vector_abi.is_some() {
+            if let InstData::VaArg {
+                ty, x86_vector_abi, ..
+            } = f.inst_data(inst)
+            {
+                if *ty == f64x1 {
+                    if !x86_vector_abi.is_some_and(|abi| f.has_x86_va_arg_provenance(inst, abi)) {
                         return Err(CodegenError {
                             func: f.name.clone(),
-                            message: "x86_vector_abi VaArg metadata requires f64x1".into(),
+                            message:
+                                "f64x1 va_arg requires explicit matching local variadic provenance"
+                                    .into(),
                         });
                     }
-                    None
+                } else if x86_vector_abi.is_some() {
+                    return Err(CodegenError {
+                        func: f.name.clone(),
+                        message: "x86_vector_abi VaArg metadata requires f64x1".into(),
+                    });
                 }
-                _ => None,
-            };
-            if let Some((sig, args)) = call {
+            }
+            if let Some((args, sig)) = lowering::call_operands(f, inst) {
                 let extra: Vec<_> = (0..args.len()).filter_map(|i| args.abi(i)).collect();
                 check(&f.name, sig, &extra)?;
+                if sig.cc == CallConv::C
+                    && sig.x86_vector_abi.is_none()
+                    && args
+                        .iter()
+                        .skip(sig.params.len())
+                        .any(|&v| f.value_type(f.resolve(v)) == f64x1)
+                {
+                    return Err(CodegenError {
+                        func: f.name.clone(),
+                        message: F64X1_ABI.into(),
+                    });
+                }
             }
             if let InstData::AggregateVaArg {
                 layout,
@@ -917,19 +732,6 @@ fn validate_vector_abi(module: &Module) -> Result<(), CodegenError> {
                                 .into(),
                     });
                 }
-            }
-            if let Some((sig, args)) = call
-                && sig.cc == CallConv::C
-                && sig.x86_vector_abi.is_none()
-                && args
-                    .iter()
-                    .skip(sig.params.len())
-                    .any(|&v| f.value_type(f.resolve(v)) == f64x1)
-            {
-                return Err(CodegenError {
-                    func: f.name.clone(),
-                    message: F64X1_ABI.into(),
-                });
             }
         }
     }
@@ -1220,13 +1022,7 @@ struct FunctionCompiler<'a> {
     unwind_tables: crate::UnwindTables,
     /// Whether a function gets a section of its own.
     function_sections: bool,
-    /// The location of the last `.loc`.
-    srcloc: Option<SourceLoc>,
-    /// Whether the next `.loc` ends the prologue.
-    prologue_end: bool,
-    /// The lexical scope of the code being emitted, and where it changed.
-    scope: Option<DebugScope>,
-    scope_marks: Vec<(String, Option<DebugScope>)>,
+    source_locs: dwarf::SourceLocations,
     /// The moves of a call's arguments or an edge's block arguments, kept
     /// between parallel copies rather than allocated for each.
     copies: Vec<(Loc, Loc)>,
@@ -1237,28 +1033,36 @@ struct FunctionCompiler<'a> {
     bare_name: bool,
 }
 
-impl<'a> EdgeCopies<'a> for FunctionCompiler<'a> {
-    fn func(&self) -> &'a Function {
-        self.func
-    }
-    fn allocation(&self) -> &Allocation {
-        &self.alloc
-    }
-    fn allocation_index(&self) -> Option<usize> {
-        self.allocation_index
-    }
-    fn current_inst(&self) -> Option<Inst> {
-        self.current_inst
-    }
-    fn copy_buffer(&mut self) -> &mut Vec<(Loc, Loc)> {
-        &mut self.copies
-    }
-    fn emit_parallel_copy(&mut self, moves: &[(Loc, Loc)]) {
-        self.parallel_copy(moves);
-    }
-}
+lowering::impl_edge_copies!(FunctionCompiler);
 
 impl<'a> FunctionCompiler<'a> {
+    lowering::copy_abi_results!(sysv, AggregateResult<'_>);
+    lowering::control_edges!(".L", &'static str);
+
+    fn jump_edge(&mut self, target: BranchTarget<'_>) {
+        self.edge_branch(Opcode::Jmp, target);
+    }
+
+    fn conditional_edge(&mut self, test: &'static str, truth: bool, target: BranchTarget<'_>) {
+        let cc = Opcode::Jcc(condition(if truth { invert_cond(test) } else { test }));
+        self.edge_branch(cc, target);
+    }
+
+    fn edge_branch(&mut self, opcode: Opcode, target: BranchTarget<'_>) {
+        match target {
+            BranchTarget::Block(block) => self.jump_to_block(opcode, block),
+            BranchTarget::Label(label) => {
+                self.emit(opcode, [asm_arg(symbol_address(label, Modifier::None))]);
+            }
+        }
+    }
+
+    fn branch_unless_next(&mut self, target: Block) {
+        if self.next_block != Some(target) {
+            self.jump_edge(BranchTarget::Block(target));
+        }
+    }
+
     fn cfi(&mut self, directive: Cfi) {
         if self.unwind_tables == crate::UnwindTables::All || self.func.personality.is_some() {
             self.out.directive(Directive::Cfi(directive));
@@ -1363,7 +1167,7 @@ impl<'a> FunctionCompiler<'a> {
                     InstData::CallIndirect { .. } | InstData::Invoke { .. }
                 )
             });
-        plan::check_guaranteed_tails(func, &named, present, call_alignment).map_err(err)?;
+        plan::check_guaranteed_tails(&facts, &named, call_alignment).map_err(err)?;
         let calls = plan::CallArea::plan(func, &facts, &named, shape.frame_align);
         let direct_integer_pairs = size_preset
             && !func.attrs.optnone
@@ -1541,8 +1345,9 @@ impl<'a> FunctionCompiler<'a> {
             .map(inline_asm::Plan::bytes)
             .max()
             .unwrap_or(0);
-        let inline_asm_home = (asm_bytes != 0).then_some(system.end.next_multiple_of(8));
-        let offset = inline_asm_home.map_or(system.end, |home| home + asm_bytes);
+        let mut offset = system.end;
+        let inline_asm_home =
+            (asm_bytes != 0).then(|| crate::stack_frame::reserve(&mut offset, 8, asm_bytes));
         let (stack_slot_offsets, offset) = if let Some((slots, _)) = early_slots {
             (slots, offset)
         } else {
@@ -1748,10 +1553,7 @@ impl<'a> FunctionCompiler<'a> {
             debug: false,
             unwind_tables: crate::UnwindTables::All,
             function_sections: false,
-            srcloc: None,
-            prologue_end: false,
-            scope: None,
-            scope_marks: Vec::new(),
+            source_locs: dwarf::SourceLocations::default(),
             copies: Vec::new(),
             arg_places: sysv::Placement::default(),
             bare_name: bare_label(&func.name),
@@ -1824,21 +1626,8 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             self.out.begin_function(out);
         }
-        // The prologue takes the function's location, or else that of its
-        // first located instruction, with column 0; the first located
-        // instruction after it ends the prologue.
         if self.debug {
-            let first = func.debug_loc.or_else(|| {
-                func.layout_insts()
-                    .find_map(|(_, inst)| func.inst_loc(inst))
-            });
-            self.set_srcloc(Some(SourceLoc {
-                file: first.map_or(SourceFile::new(0), |loc| loc.file),
-                line: first.map_or(0, |loc| loc.line),
-                col: 0,
-                scope: None,
-            }));
-            self.prologue_end = true;
+            self.source_locs.prologue(&mut self.out, func, ".L");
         }
         self.cfi(Cfi::Start);
         if let Some(callee) = (!self.debug)
@@ -1920,7 +1709,8 @@ impl<'a> FunctionCompiler<'a> {
                 for &inst in func.block_insts(block) {
                     self.out.inst_comment(func, inst, buffered_text);
                     if self.debug {
-                        self.set_srcloc(func.inst_loc(inst));
+                        self.source_locs
+                            .emit(&mut self.out, &func.name, ".L", func.inst_loc(inst));
                     }
                     self.allocated_inst(inst);
                 }
@@ -2040,38 +1830,7 @@ impl<'a> FunctionCompiler<'a> {
             jump_tables::shorten(program, &self.jump_tables);
         }
         self.out.end_function(out);
-        Ok(self.scope_marks)
-    }
-
-    /// Emits a `.loc` for the code that follows, unless it would repeat
-    /// the last one. `None` keeps the last one. A change of lexical scope
-    /// is marked with a label.
-    fn set_srcloc(&mut self, loc: Option<SourceLoc>) {
-        let Some(loc) = loc else { return };
-        if loc.scope != self.scope {
-            let label = format!(".L{}_ds{}", self.func.name, self.scope_marks.len());
-            self.out.label(label.clone());
-            self.scope_marks.push((label, loc.scope));
-            self.scope = loc.scope;
-        }
-        if self
-            .srcloc
-            .is_some_and(|l| (l.file, l.line, l.col) == (loc.file, loc.line, loc.col))
-            && !self.prologue_end
-        {
-            return;
-        }
-        let SourceLoc {
-            file, line, col, ..
-        } = loc;
-        self.out.directive(Directive::Loc {
-            file: (file.index() + 1) as u32,
-            line,
-            column: col,
-            prologue_end: self.prologue_end,
-        });
-        self.srcloc = Some(loc);
-        self.prologue_end = false;
+        Ok(self.source_locs.scope_marks)
     }
 
     /// Moves the parameters to their places. Arguments arrive in
@@ -2097,10 +1856,7 @@ impl<'a> FunctionCompiler<'a> {
         if let Some(area) = self.reg_save {
             for (k, &r) in sysv::INT_ARGS.iter().enumerate() {
                 let at = self.frame(area + 8 * k);
-                self.emit(
-                    Opcode::Mov,
-                    [asm_arg(sized((at).clone(), 64)), asm_arg(r64(r))],
-                );
+                self.emit(Opcode::Mov, [asm_arg(sized(at, 64)), asm_arg(r64(r))]);
             }
             if !func.attrs.x86_no_sse {
                 let skip = format!(".L{}_saved", func.name);
@@ -2257,24 +2013,7 @@ impl<'a> FunctionCompiler<'a> {
                 _ => self.load_base = None,
             }
         }
-        if let Some(i) = self.allocation_index {
-            self.allocation_moves(i, true);
-        }
-        self.inst(inst);
-        if let Some(i) = self.allocation_index {
-            self.allocation_moves(i, false);
-        }
-    }
-
-    // Keep vector copying and cycle resolution out of the default loop's
-    // inline path. Existing tiers have no instruction transfers.
-    fn allocation_moves(&mut self, index: usize, before: bool) {
-        let edit = self.alloc.edits.instruction(index);
-        let moves = if before { &edit.before } else { &edit.after };
-        if !moves.is_empty() {
-            let moves = moves.clone();
-            self.parallel_copy(&moves);
-        }
+        self.with_instruction_moves(|this| this.inst(inst));
     }
 
     /// Lowers an instruction that selection or a backend cover claimed;
@@ -2384,67 +2123,18 @@ impl<'a> FunctionCompiler<'a> {
     fn inst(&mut self, inst: Inst) {
         let func = self.func;
         let result = func.inst_results(inst).first().copied();
-        if self.cover(inst, result) {
+        let data = func.inst_data(inst);
+        if self.cover(inst, result)
+            || self.lower_i128(inst, data, result)
+            || self.avx512_float(data, result)
+            || self.avx512_reduce(data, result)
+            || self.avx512(data, result)
+            || self.avx256(data, result)
+            || self.f80_inst(inst, result)
+        {
             return;
         }
-        if self.lower_i128(inst, func.inst_data(inst), result) {
-            return;
-        }
-        if self.avx512_float(func.inst_data(inst), result) {
-            return;
-        }
-        if self.avx512_reduce(func.inst_data(inst), result) {
-            return;
-        }
-        if self.avx512(func.inst_data(inst), result) {
-            return;
-        }
-        if self.avx256(func.inst_data(inst), result) {
-            return;
-        }
-        if self.f80_inst(inst, result) {
-            return;
-        }
-        match *func.inst_data(inst) {
-            InstData::VectorIcmp { .. }
-            | InstData::VectorSelect { .. }
-            | InstData::VectorBinary { .. }
-            | InstData::VectorUnary { .. }
-            | InstData::VectorShuffle { .. }
-            | InstData::VectorExtract { .. }
-            | InstData::VectorSplat { .. }
-            | InstData::VectorReduce { .. }
-            | InstData::VectorInsert { .. }
-            | InstData::VectorFcmp { .. } => self.vector_inst(inst, result),
-            InstData::Iconst { .. }
-            | InstData::F80const { .. }
-            | InstData::Fconst { .. }
-            | InstData::SymbolAddr { .. }
-            | InstData::StackAddr { .. } => self.constant_inst(inst, result),
-            InstData::Unary { .. }
-            | InstData::Fma { .. }
-            | InstData::Overflow { .. }
-            | InstData::Binary { .. }
-            | InstData::Select { .. }
-            | InstData::Convert { .. }
-            | InstData::Icmp { .. }
-            | InstData::Fcmp { .. } => self.scalar_inst(inst, result),
-            InstData::Load { .. }
-            | InstData::Store { .. }
-            | InstData::AtomicLoad { .. }
-            | InstData::AtomicStore { .. }
-            | InstData::AtomicRmw { .. }
-            | InstData::AtomicCas { .. }
-            | InstData::Fence { .. } => self.memory_inst(inst, result),
-            InstData::Call { .. }
-            | InstData::CallIndirect { .. }
-            | InstData::ReturnCall { .. }
-            | InstData::ReturnCallIndirect { .. }
-            | InstData::Jump { .. }
-            | InstData::Brif { .. }
-            | InstData::Switch { .. }
-            | InstData::Trap
-            | InstData::Return { .. } => self.control_inst(inst, result),
+        crate::lowering::dispatch_instruction!(self, inst, result, *data, {
             InstData::Intrinsic { id, ref args } => self.intrinsic(inst, id, args, result),
             InstData::InlineAsm { ref args, .. } => self.native_inline_asm(inst, args),
             InstData::X86RflagsRegion { ref args, .. } => self.native_rflags_region(inst, args),
@@ -2459,7 +2149,7 @@ impl<'a> FunctionCompiler<'a> {
             | InstData::LandingPad { .. }
             | InstData::EhTypeid { .. }
             | InstData::Neon { .. } => unreachable!("rejected in `new`"),
-        }
+        });
     }
 
     /// The next variadic argument from the `va_list` at `list`: from the
@@ -2508,16 +2198,8 @@ impl<'a> FunctionCompiler<'a> {
             (0, 48, 8)
         };
         let (stack, load) = (
-            format!(
-                ".L{}_{inst_name}_stack",
-                self.func.name,
-                inst_name = self.func.inst_name(inst)
-            ),
-            format!(
-                ".L{}_{inst_name}_load",
-                self.func.name,
-                inst_name = self.func.inst_name(inst)
-            ),
+            self.inst_label(inst, "stack"),
+            self.inst_label(inst, "load"),
         );
         self.emit(
             Opcode::Mov,
@@ -2623,7 +2305,8 @@ impl<'a> FunctionCompiler<'a> {
             InstData::Icmp { cond, args } if wide(self, args[0]) => {
                 let [a0, a1] = self.halves(args[0]);
                 let [b0, b1] = self.halves(args[1]);
-                let code = match cond {
+                let (cond, swap) = lowering::wide_compare(cond);
+                match cond {
                     // Equal if both halves are: their XORs are zero.
                     IntCC::Eq | IntCC::Ne => {
                         self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(a0)]);
@@ -2631,14 +2314,11 @@ impl<'a> FunctionCompiler<'a> {
                         self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(a1)]);
                         self.emit(Opcode::Xor, [asm_arg(r64(2)), asm_arg(b1)]);
                         self.emit(Opcode::Or, [asm_arg(r64(0)), asm_arg(r64(2))]);
-                        cond_code(cond)
                     }
                     // a - b, with the borrow of the low halves feeding the
                     // high: the flags compare all 128 bits. a > b is b < a,
                     // and a <= b is b >= a: compare swapped.
                     _ => {
-                        let swap =
-                            matches!(cond, IntCC::Sgt | IntCC::Sle | IntCC::Ugt | IntCC::Ule);
                         let ((x0, x1), (y0, y1)) = if swap {
                             ((b0, b1), (a0, a1))
                         } else {
@@ -2648,16 +2328,10 @@ impl<'a> FunctionCompiler<'a> {
                         self.emit(Opcode::Cmp, [asm_arg(r64(0)), asm_arg(y0)]);
                         self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(x1)]);
                         self.emit(Opcode::Sbb, [asm_arg(r64(2)), asm_arg(y1)]);
-                        match cond {
-                            IntCC::Slt | IntCC::Sgt => "l",
-                            IntCC::Sle | IntCC::Sge => "ge",
-                            IntCC::Ult | IntCC::Ugt => "b",
-                            _ => "ae",
-                        }
                     }
-                };
+                }
                 let d = self.def_reg(result);
-                self.emit(Opcode::Setcc(condition(code)), [asm_arg(r8(d))]);
+                self.emit(Opcode::Setcc(condition(cond_code(cond))), [asm_arg(r8(d))]);
                 self.def_done(result, d);
             }
             InstData::Select { args } if wide(self, args[1]) => {
@@ -2832,13 +2506,6 @@ impl<'a> FunctionCompiler<'a> {
             };
             [count, asm_arg(0i128)]
         };
-        let label = |what: &str| {
-            format!(
-                ".L{}_{inst_name}_{what}",
-                self.func.name,
-                inst_name = self.func.inst_name(inst)
-            )
-        };
         let pair = |this: &mut Self, lo: Opcode, hi: Opcode| {
             this.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(&a0)]);
             this.emit(lo, [asm_arg(r64(0)), asm_arg(&b0)]);
@@ -2867,49 +2534,34 @@ impl<'a> FunctionCompiler<'a> {
             // by the count modulo 64; at 64 or more (bit 6 of the count),
             // the result is the other half shifted, and zeros or the sign.
             BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr => {
-                let done = label("shifted");
+                let done = self.inst_label(inst, "shifted");
                 self.emit(Opcode::Mov, [asm_arg(r64(1)), asm_arg(b0)]);
                 self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(a0)]);
                 self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(a1)]);
-                match op {
-                    BinaryOp::Shl => {
-                        self.emit(
-                            Opcode::Shld,
-                            [asm_arg(r64(2)), asm_arg(r64(0)), asm_arg(r8(1))],
-                        );
-                        self.emit(Opcode::Shl, [asm_arg(r64(0)), asm_arg(r8(1))]);
-                        self.emit(Opcode::Test, [asm_arg(r8(1)), asm_arg(64i128)]);
-                        self.emit(Opcode::Jcc(4), [asm_arg(&done)]);
-                        self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(r64(0))]);
-                        self.emit(Opcode::Xor, [asm_arg(r32(0)), asm_arg(r32(0))]);
-                    }
-                    _ => {
-                        let shr = if op == BinaryOp::Sshr {
-                            Opcode::Sar
-                        } else {
-                            Opcode::Shr
-                        };
-                        self.emit(
-                            Opcode::Shrd,
-                            [asm_arg(r64(0)), asm_arg(r64(2)), asm_arg(r8(1))],
-                        );
-                        self.emit(shr, [asm_arg(r64(2)), asm_arg(r8(1))]);
-                        self.emit(Opcode::Test, [asm_arg(r8(1)), asm_arg(64i128)]);
-                        self.emit(Opcode::Jcc(4), [asm_arg(&done)]);
-                        self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(2))]);
-                        if op == BinaryOp::Sshr {
-                            self.emit(Opcode::Sar, [asm_arg(r64(2)), asm_arg(63i128)]);
-                        } else {
-                            self.emit(Opcode::Xor, [asm_arg(r32(2)), asm_arg(r32(2))]);
-                        }
-                    }
+                let (joined, other, double, single) = match op {
+                    BinaryOp::Shl => (2, 0, Opcode::Shld, Opcode::Shl),
+                    BinaryOp::Sshr => (0, 2, Opcode::Shrd, Opcode::Sar),
+                    _ => (0, 2, Opcode::Shrd, Opcode::Shr),
+                };
+                self.emit(
+                    double,
+                    [asm_arg(r64(joined)), asm_arg(r64(other)), asm_arg(r8(1))],
+                );
+                self.emit(single, [asm_arg(r64(other)), asm_arg(r8(1))]);
+                self.emit(Opcode::Test, [asm_arg(r8(1)), asm_arg(64i128)]);
+                self.emit(Opcode::Jcc(4), [asm_arg(&done)]);
+                self.emit(Opcode::Mov, [asm_arg(r64(joined)), asm_arg(r64(other))]);
+                if op == BinaryOp::Sshr {
+                    self.emit(Opcode::Sar, [asm_arg(r64(other)), asm_arg(63i128)]);
+                } else {
+                    self.emit(Opcode::Xor, [asm_arg(r32(other)), asm_arg(r32(other))]);
                 }
                 self.out.label(done);
             }
             // Rotating by 64 swaps the halves; then each half rotates by the
             // rest, filling from the other's original bits.
             BinaryOp::Rotl | BinaryOp::Rotr => {
-                let swapped = label("swapped");
+                let swapped = self.inst_label(inst, "swapped");
                 self.emit(Opcode::Mov, [asm_arg(r64(1)), asm_arg(b0)]);
                 self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(a0)]);
                 self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(a1)]);
@@ -2936,7 +2588,7 @@ impl<'a> FunctionCompiler<'a> {
                 if op == BinaryOp::Sdiv {
                     // MIN / -1: the divisor's halves are both all ones and
                     // the dividend is 2^127.
-                    let ok = label("divok");
+                    let ok = self.inst_label(inst, "divok");
                     self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(b0)]);
                     self.emit(Opcode::And, [asm_arg(r64(0)), asm_arg(b1)]);
                     self.emit(Opcode::Cmp, [asm_arg(r64(0)), asm_arg(-1i128)]);
@@ -2959,12 +2611,7 @@ impl<'a> FunctionCompiler<'a> {
                     (Loc::Reg(RCX), self.hi(args[1])),
                 ];
                 self.parallel_copy(&moves);
-                let function = match op {
-                    BinaryOp::Udiv => "__udivti3",
-                    BinaryOp::Sdiv => "__divti3",
-                    BinaryOp::Urem => "__umodti3",
-                    _ => "__modti3",
-                };
+                let function = lowering::wide_division_symbol(op);
                 self.emit(
                     Opcode::Call,
                     [asm_arg(symbol_address(function, Modifier::Plt))],
@@ -2977,13 +2624,6 @@ impl<'a> FunctionCompiler<'a> {
     /// `op` on an `i128` into rdx:rax.
     fn unary_i128(&mut self, inst: Inst, op: UnaryOp, arg: Value) {
         let [a0, a1] = self.halves(arg);
-        let label = |what: &str| {
-            format!(
-                ".L{}_{inst_name}_{what}",
-                self.func.name,
-                inst_name = self.func.inst_name(inst)
-            )
-        };
         match op {
             // -x = ~x + 1: `neg` the low half sets the carry unless it was
             // zero, which the high half then absorbs.
@@ -3000,38 +2640,35 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Opcode::Not, [asm_arg(r64(0))]);
                 self.emit(Opcode::Not, [asm_arg(r64(2))]);
             }
-            // The high half's count, or 64 plus the low half's (see
-            // `unary` for the `bsr` arithmetic).
-            UnaryOp::Clz => {
-                let (low, done) = (label("low"), label("counted"));
-                self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(a1)]);
+            // Scan the nearer half first. If both halves are zero, the
+            // conditional move supplies the scan index that yields 128.
+            UnaryOp::Clz | UnaryOp::Ctz => {
+                let leading = op == UnaryOp::Clz;
+                let (near, far, scan, fallback, zero_index) = if leading {
+                    (a1, a0, Opcode::Bsr, "low", 127i128)
+                } else {
+                    (a0, a1, Opcode::Bsf, "high", 64i128)
+                };
+                let (fallback, done) = (
+                    self.inst_label(inst, fallback),
+                    self.inst_label(inst, "counted"),
+                );
+                self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(near)]);
                 self.emit(Opcode::Test, [asm_arg(r64(2)), asm_arg(r64(2))]);
-                self.emit(Opcode::Jcc(4), [asm_arg(&low)]);
-                self.emit(Opcode::Bsr, [asm_arg(r64(0)), asm_arg(r64(2))]);
-                self.emit(Opcode::Xor, [asm_arg(r32(0)), asm_arg(63i128)]);
+                self.emit(Opcode::Jcc(4), [asm_arg(&fallback)]);
+                self.emit(scan, [asm_arg(r64(0)), asm_arg(r64(2))]);
+                if leading {
+                    self.emit(Opcode::Xor, [asm_arg(r32(0)), asm_arg(63i128)]);
+                }
                 self.emit(Opcode::Jmp, [asm_arg(&done)]);
-                self.out.label(low);
-                self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(a0)]);
-                self.emit(Opcode::Bsr, [asm_arg(r64(0)), asm_arg(r64(2))]);
-                self.emit(Opcode::Mov, [asm_arg(r32(1)), asm_arg(127i128)]);
+                self.out.label(fallback);
+                self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(far)]);
+                self.emit(scan, [asm_arg(r64(0)), asm_arg(r64(2))]);
+                self.emit(Opcode::Mov, [asm_arg(r32(1)), asm_arg(zero_index)]);
                 self.emit(Opcode::Cmovcc(4), [asm_arg(r32(0)), asm_arg(r32(1))]);
-                self.emit(Opcode::Xor, [asm_arg(r32(0)), asm_arg(63i128)]);
-                self.emit(Opcode::Add, [asm_arg(r32(0)), asm_arg(64i128)]);
-                self.out.label(done);
-                self.emit(Opcode::Xor, [asm_arg(r32(2)), asm_arg(r32(2))]);
-            }
-            UnaryOp::Ctz => {
-                let (high, done) = (label("high"), label("counted"));
-                self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(a0)]);
-                self.emit(Opcode::Test, [asm_arg(r64(2)), asm_arg(r64(2))]);
-                self.emit(Opcode::Jcc(4), [asm_arg(&high)]);
-                self.emit(Opcode::Bsf, [asm_arg(r64(0)), asm_arg(r64(2))]);
-                self.emit(Opcode::Jmp, [asm_arg(&done)]);
-                self.out.label(high);
-                self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(a1)]);
-                self.emit(Opcode::Bsf, [asm_arg(r64(0)), asm_arg(r64(2))]);
-                self.emit(Opcode::Mov, [asm_arg(r32(1)), asm_arg(64i128)]);
-                self.emit(Opcode::Cmovcc(4), [asm_arg(r32(0)), asm_arg(r32(1))]);
+                if leading {
+                    self.emit(Opcode::Xor, [asm_arg(r32(0)), asm_arg(63i128)]);
+                }
                 self.emit(Opcode::Add, [asm_arg(r32(0)), asm_arg(64i128)]);
                 self.out.label(done);
                 self.emit(Opcode::Xor, [asm_arg(r32(2)), asm_arg(r32(2))]);
@@ -3269,10 +2906,7 @@ impl<'a> FunctionCompiler<'a> {
                     if fixed.is_none() {
                         let p = self.use_reg(arg, S1);
                         let save = self.frame(self.sret_save.expect("planned"));
-                        self.emit(
-                            Opcode::Mov,
-                            [asm_arg(sized((save).clone(), 64)), asm_arg(r64(p))],
-                        );
+                        self.emit(Opcode::Mov, [asm_arg(sized(save, 64)), asm_arg(r64(p))]);
                     }
                     sret = Some(AggregateResult::Registers(
                         regs,
@@ -3455,30 +3089,6 @@ impl<'a> FunctionCompiler<'a> {
             .flatten()
     }
 
-    /// Moves a call's results to their places: [`Self::call_result`] for
-    /// at most one, and one parallel copy out of their return registers for
-    /// several, which may be allocatable and land in each other's registers.
-    fn call_results(
-        &mut self,
-        inst: Inst,
-        sig: &keel_ir::Signature,
-        result: Option<Value>,
-        sret: Option<AggregateResult<'_>>,
-    ) {
-        if sig.returns.len() <= 1 {
-            return self.call_result(result, sret);
-        }
-        let func = self.func;
-        let locs = sysv::multi_result_locs(sig).expect("preflight checked it");
-        let moves: Vec<_> = func
-            .inst_results(inst)
-            .iter()
-            .zip(locs)
-            .filter_map(|(&v, src)| self.defined(v).map(|dst| (dst, src)))
-            .collect();
-        self.parallel_copy(&moves);
-    }
-
     /// Moves a call's result, if it has one, from rax or xmm0 to its place,
     /// and stores a struct result that came back in registers to its
     /// `sret` address.
@@ -3564,80 +3174,49 @@ impl<'a> FunctionCompiler<'a> {
     /// zero-extended, without reading past them: a struct may end at the
     /// end of a page. Odd sizes are pieced together through rdx.
     fn load_chunk(&mut self, d: u8, p: u8, offset: u64, n: u64) {
-        let at = |o: u64| memory(r64(p), i128::from(offset + o));
-        match n {
-            8 => self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(sized(at(0), 64))]),
-            4 => self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(sized(at(0), 32))]),
-            2 => self.emit(Opcode::Movzx, [asm_arg(r32(d)), asm_arg(sized(at(0), 16))]),
-            1 => self.emit(Opcode::Movzx, [asm_arg(r32(d)), asm_arg(sized(at(0), 8))]),
-            _ => {
-                let low = if n > 4 { 4 } else { 2 };
-                self.load_chunk(d, p, offset, low);
-                for (piece, at_byte) in pieces(n - low).into_iter().map(|(o, k)| (k, low + o)) {
-                    self.load_chunk(S2, p, offset + at_byte, piece);
-                    self.emit(Opcode::Shl, [asm_arg(r64(2)), asm_arg(8 * at_byte)]);
-                    self.emit(Opcode::Or, [asm_arg(r64(d)), asm_arg(r64(2))]);
-                }
-            }
-        }
-    }
-
-    /// Stores the low `n` bytes (1 to 8) of register `r` at
-    /// `[p + offset]`, without writing past them. `r` is shifted down as
-    /// pieces are written.
-    fn store_chunk(&mut self, r: u8, p: u8, offset: u64, n: u64) {
-        let mut done = 0;
-        for (o, k) in pieces(n) {
-            if o > done {
-                self.emit(Opcode::Shr, [asm_arg(r64(r)), asm_arg(8 * (o - done))]);
-                done = o;
-            }
-            let (size, src) = match k {
-                8 => (64, r64(r)),
-                4 => (32, r32(r)),
-                2 => (16, r16(r)),
-                _ => (8, r8(r)),
+        for (at, size) in pieces(n) {
+            let target = if at == 0 { d } else { S2 };
+            let bits = (8 * size) as u16;
+            let dst = gpr(target, bits.max(32));
+            let src = sized(memory(r64(p), i128::from(offset + at)), bits);
+            let opcode = if size >= 4 {
+                Opcode::Mov
+            } else {
+                Opcode::Movzx
             };
-            self.emit(
-                Opcode::Mov,
-                [
-                    asm_arg(sized(memory(r64(p), (offset + o) as i128), size)),
-                    asm_arg(src),
-                ],
-            );
+            self.emit(opcode, [asm_arg(dst), asm_arg(src)]);
+            if at != 0 {
+                self.emit(Opcode::Shl, [asm_arg(r64(S2)), asm_arg(8 * at)]);
+                self.emit(Opcode::Or, [asm_arg(r64(d)), asm_arg(r64(S2))]);
+            }
         }
     }
 
-    /// Copies `size` bytes from `[src]` to `[to]`, 8 at a time through rax
-    /// and then the remainder exactly.
-    fn copy_bytes(&mut self, to: &Memory, src: u8, size: u64) {
-        let mut offset = 0;
-        while offset < size {
-            let n = (size - offset).min(8);
-            for (o, k) in pieces(n) {
-                let (ptr_kw, rax) = match k {
-                    8 => (64, r64(0)),
-                    4 => (32, r32(0)),
-                    2 => (16, r16(0)),
-                    _ => (8, r8(0)),
-                };
-                let at = offset + o;
-                self.emit(
-                    Opcode::Mov,
-                    [
-                        asm_arg(rax),
-                        asm_arg(sized(memory(r64(src), (at) as i128), ptr_kw)),
-                    ],
-                );
-                self.emit(
-                    Opcode::Mov,
-                    [
-                        asm_arg(sized(offset_memory(to, (at) as i128), ptr_kw)),
-                        asm_arg(rax),
-                    ],
-                );
+    /// Stores the low `n` (1 to 8) bytes of register `r` at
+    /// `[p + offset]`. `r` is shifted down as pieces are written.
+    fn store_chunk(&mut self, r: u8, p: u8, offset: u64, n: u64) {
+        let mut shifted = 0;
+        for (at, size) in pieces(n) {
+            if at != 0 {
+                self.emit(Opcode::Shr, [asm_arg(r64(r)), asm_arg(8 * (at - shifted))]);
+                shifted = at;
             }
-            offset += n;
+            let bits = (8 * size) as u16;
+            let dst = sized(memory(r64(p), i128::from(offset + at)), bits);
+            self.emit(Opcode::Mov, [asm_arg(dst), asm_arg(gpr(r, bits))]);
+        }
+    }
+
+    /// Copies `size` bytes from `[src]` to `[to]` through rax.
+    fn copy_bytes(&mut self, to: &Memory, src: u8, size: u64) {
+        for (at, size) in pieces(size) {
+            let bits = (8 * size) as u16;
+            let rax = gpr(RAX, bits);
+            let at = i128::from(at);
+            let source = sized(memory(r64(src), at), bits);
+            let dest = sized(offset_memory(to, at), bits);
+            self.emit(Opcode::Mov, [asm_arg(rax), asm_arg(source)]);
+            self.emit(Opcode::Mov, [asm_arg(dest), asm_arg(rax)]);
         }
     }
 
@@ -4058,19 +3637,12 @@ impl<'a> FunctionCompiler<'a> {
             self.emit(Opcode::Test, [asm_arg(rb), asm_arg(rb)]);
             self.emit(Opcode::Jcc(4), [asm_arg(trap)]);
         }
-        let name = &self.func.name;
-        let done = format!(
-            ".L{name}_{inst_name}_div",
-            inst_name = self.func.inst_name(inst)
-        );
+        let done = self.inst_label(inst, "div");
         if check_minus_one {
             // MIN / -1 overflows, which faults too. The IR traps on the
             // quotient and gives 0 for the remainder.
             self.emit(Opcode::Cmp, [asm_arg(rb), asm_arg(-1i128)]);
-            let go = format!(
-                ".L{name}_{inst_name}_divide",
-                inst_name = self.func.inst_name(inst)
-            );
+            let go = self.inst_label(inst, "divide");
             self.emit(Opcode::Jcc(5), [asm_arg(&go)]);
             if op == BinaryOp::Sdiv {
                 let min = min_value(ty);
@@ -4349,21 +3921,15 @@ impl<'a> FunctionCompiler<'a> {
             (52, 1023, 63, Opcode::Movq)
         };
         let bits_reg = |n| if ty == Type::F32 { r32(n) } else { r64(n) };
-        let label = |suffix: &str| {
-            format!(
-                ".L{}_{inst_name}_round_{suffix}",
-                self.func.name,
-                inst_name = self.func.inst_name(inst)
-            )
-        };
-        let (small, truncate, increment, sign_result, done, nan) = (
-            label("small"),
-            label("truncate"),
-            label("increment"),
-            label("sign"),
-            label("done"),
-            label("nan"),
-        );
+        let [small, truncate, increment, sign_result, done, nan] = [
+            "round_small",
+            "round_truncate",
+            "round_increment",
+            "round_sign",
+            "round_done",
+            "round_nan",
+        ]
+        .map(|suffix| self.inst_label(inst, suffix));
         // FS1 retains the original bits, FS2 the unsigned magnitude.
         self.emit(Opcode::Movaps, [asm_arg(xmm(FS1)), asm_arg(xmm(a))]);
         self.emit(mov, [asm_arg(bits_reg(S0)), asm_arg(xmm(FS1))]);
@@ -4423,7 +3989,7 @@ impl<'a> FunctionCompiler<'a> {
         // ROUND treats subnormal input as signed zero when MXCSR.DAZ is set.
         // Read MXCSR without modifying it, using a private fixed-frame slot.
         // This leaves stack/unwind state unchanged at the operation.
-        let normal_small = label("normal_small");
+        let normal_small = self.inst_label(inst, "round_normal_small");
         self.emit(Opcode::Test, [asm_arg(r64(S1)), asm_arg(r64(S1))]);
         self.emit(Opcode::Jcc(5), [asm_arg(&normal_small)]);
         let mxcsr = sized(self.frame(self.mxcsr_save.expect("planned MXCSR slot")), 32);
@@ -4437,7 +4003,7 @@ impl<'a> FunctionCompiler<'a> {
         // For |x| < 1, the result is signed zero or signed one.
         self.emit(Opcode::Mov, [asm_arg(r64(S1)), asm_arg(r64(S0))]);
         self.emit(Opcode::Xor, [asm_arg(r32(S0)), asm_arg(r32(S0))]);
-        let small_done = label("small_done");
+        let small_done = self.inst_label(inst, "round_small_done");
         if op == UnaryOp::Fnearest {
             self.emit(
                 Opcode::Movabs,
@@ -4638,20 +4204,10 @@ impl<'a> FunctionCompiler<'a> {
             // differs from either operand for zeros of opposite signs.
             BinaryOp::Fmin | BinaryOp::Fmax => {
                 let min = op == BinaryOp::Fmin;
-                let name = &self.func.name;
                 let (nan, ne, done) = (
-                    format!(
-                        ".L{name}_{inst_name}_nan",
-                        inst_name = self.func.inst_name(inst)
-                    ),
-                    format!(
-                        ".L{name}_{inst_name}_ne",
-                        inst_name = self.func.inst_name(inst)
-                    ),
-                    format!(
-                        ".L{name}_{inst_name}_done",
-                        inst_name = self.func.inst_name(inst)
-                    ),
+                    self.inst_label(inst, "nan"),
+                    self.inst_label(inst, "ne"),
+                    self.inst_label(inst, "done"),
                 );
 
                 self.emit(scalar(Opcode::Ucomisd, ty), [asm_arg(xd), asm_arg(xb)]);
@@ -4700,13 +4256,6 @@ impl<'a> FunctionCompiler<'a> {
         result: Option<Value>,
     ) {
         let from = self.ty(arg);
-        let name = self.func.name.clone();
-        let label = |what: &str| {
-            format!(
-                ".L{name}_{inst_name}_{what}",
-                inst_name = self.func.inst_name(inst)
-            )
-        };
         match op {
             ConvertOp::Fpext | ConvertOp::Fptrunc => {
                 let d = self.def_freg(result);
@@ -4743,7 +4292,8 @@ impl<'a> FunctionCompiler<'a> {
                         // Below 2^63 the signed conversion is right. Above,
                         // halve (keeping the low bit, so rounding is still
                         // right), convert and double.
-                        let (big, done) = (label("big"), label("done"));
+                        let (big, done) =
+                            (self.inst_label(inst, "big"), self.inst_label(inst, "done"));
                         if a != S0 {
                             self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(a))]);
                         }
@@ -4790,7 +4340,7 @@ impl<'a> FunctionCompiler<'a> {
                         [asm_arg(reg(d, to)), asm_arg(xmm(a))],
                     );
                 } else {
-                    self.float_to_int(op == ConvertOp::Fptosi, from, to, a, &label);
+                    self.float_to_int(inst, op == ConvertOp::Fptosi, from, to, a);
                     self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(0))]);
                 }
                 self.def_done(result, d);
@@ -4822,14 +4372,7 @@ impl<'a> FunctionCompiler<'a> {
     /// zero and saturating, with NaN giving 0. `cvttsd2si` itself gives
     /// the "integer indefinite", the minimum, for NaN and out-of-range
     /// values, which the compares then correct.
-    fn float_to_int(
-        &mut self,
-        signed: bool,
-        from: Type,
-        to: Type,
-        a: u8,
-        label: &dyn Fn(&str) -> String,
-    ) {
+    fn float_to_int(&mut self, inst: Inst, signed: bool, from: Type, to: Type, a: u8) {
         let xa = xmm(a);
         let to64 = to == Type::I64;
         // The bits of 2^n as a float of type `from`, in xmm14.
@@ -4889,7 +4432,7 @@ impl<'a> FunctionCompiler<'a> {
         // Below 2^63 (or NaN) the signed conversion, clamped at 0. At or
         // above, convert x - 2^63 and set the top bit back, unless that
         // overflows too, which is the maximum.
-        let (big, max, done) = (label("big"), label("max"), label("done"));
+        let [big, max, done] = ["big", "max", "done"].map(|suffix| self.inst_label(inst, suffix));
         power(self, 63);
         self.emit(
             scalar(Opcode::Ucomisd, from),
@@ -4997,11 +4540,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             _ => {
-                let retry = format!(
-                    ".L{}_{inst_name}_retry",
-                    self.func.name,
-                    inst_name = self.func.inst_name(inst)
-                );
+                let retry = self.inst_label(inst, "retry");
                 match ty {
                     Type::I8 | Type::I16 => {
                         self.emit(Opcode::Movzx, [asm_arg(r32(0)), asm_arg(&at)])
@@ -5040,18 +4579,6 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    fn switch_target(&self, inst: Inst, index: usize, dest: &BlockCall) -> String {
-        if self.block_args_noop(dest, index) {
-            self.label(dest.block)
-        } else {
-            format!(
-                ".L{}_{inst_name}_edge{index}",
-                self.func.name,
-                inst_name = self.func.inst_name(inst)
-            )
-        }
-    }
-
     fn switch(
         &mut self,
         inst: Inst,
@@ -5060,18 +4587,8 @@ impl<'a> FunctionCompiler<'a> {
         cases: &[i64],
         replica: bool,
     ) {
-        let ty = self.ty(arg);
-        // Compare the zero-extended bits with the cases as unsigned bits.
-        let mask = mask(ty);
-        let x = self.use_reg(arg, S0);
-        let x = self.extend(S0, x, ty, false);
+        let (ty, x, plan, bounded) = self.prepare_switch(inst, arg, cases);
         let width = wide_ty(ty);
-        let mut plan = SwitchPlan::new(cases, mask);
-        let bounded = self
-            .selection
-            .switch_bounds
-            .get(&inst)
-            .is_some_and(|&range| plan.bound(range));
         let (min, span) = (plan.min, plan.span);
         // A value that fits a sign-extended 32-bit immediate.
         let imm = |this: &mut Self, value: u64| -> AsmOperand {
@@ -5083,11 +4600,8 @@ impl<'a> FunctionCompiler<'a> {
             }
         };
         let size = self.size_preset && !self.func.attrs.optnone;
-        let targets: Vec<_> = dests
-            .iter()
-            .enumerate()
-            .map(|(i, dest)| self.switch_target(inst, i, dest))
-            .collect();
+        let inst_name = self.func.inst_name(inst);
+        let targets = self.switch_targets(inst_name, dests);
         let short = if size
             && !replica
             && plan.jump_table()
@@ -5098,7 +4612,7 @@ impl<'a> FunctionCompiler<'a> {
                 .map(|i| {
                     (0..i)
                         .find(|&j| {
-                            targets[i] == targets[j]
+                            targets[i].label == targets[j].label
                                 || (dests[i] == dests[j]
                                     && self.edge_moves(i) == self.edge_moves(j))
                         })
@@ -5127,7 +4641,7 @@ impl<'a> FunctionCompiler<'a> {
             && plan.jump_table()
             && short.is_none()
             && span >= 31)
-            .then(|| lowering::index_switch_targets(plan.table().map(|i| targets[i].as_str())))
+            .then(|| lowering::index_switch_targets(plan.table_labels(&targets)))
             .flatten()
             .filter(|(targets, indices)| {
                 (self.func.attrs.cold && targets.len() * 4 + 8 < indices.len() * 3)
@@ -5148,14 +4662,9 @@ impl<'a> FunctionCompiler<'a> {
             }
             if !bounded {
                 self.emit(Opcode::Cmp, [asm_arg(rax), asm_arg(span)]);
-                let default = self.switch_target(inst, 0, &dests[0]);
-                self.emit(Opcode::Jcc(7), [asm_arg(&default)]);
+                self.emit(Opcode::Jcc(7), [asm_arg(&targets[0].label)]);
             }
-            let table = format!(
-                ".L{}_{inst_name}_table",
-                self.func.name,
-                inst_name = self.func.inst_name(inst)
-            );
+            let table = self.local_label(inst_name, "table");
             // Offsets from the table to each target, so the table needs no
             // relocations: position independent.
             self.emit(
@@ -5193,16 +4702,10 @@ impl<'a> FunctionCompiler<'a> {
             self.out.align(2);
             self.out.label(table.clone());
             if let Some((unique, indices)) = compact_table {
-                for target in unique {
-                    self.out
-                        .integer(4, Expression::difference(target, table.clone()));
-                }
+                lowering::switch_offsets(&mut self.out, &table, unique);
                 self.out.bytes(&indices);
             } else {
-                for i in plan.table() {
-                    self.out
-                        .integer(4, Expression::difference(targets[i].clone(), table.clone()));
-                }
+                lowering::switch_offsets(&mut self.out, &table, plan.table_labels(&targets));
             }
         } else {
             if let Some((ranges, _)) = &short {
@@ -5221,37 +4724,22 @@ impl<'a> FunctionCompiler<'a> {
                         (index, last - first, 6)
                     };
                     self.emit(Opcode::Cmp, [asm_arg(register), asm_arg(immediate)]);
-                    self.emit(Opcode::Jcc(condition), [asm_arg(&targets[target])]);
+                    self.emit(Opcode::Jcc(condition), [asm_arg(&targets[target].label)]);
                 }
             } else {
                 for (i, &value) in plan.values.iter().enumerate() {
                     let operand = imm(self, value);
                     self.emit(Opcode::Cmp, [asm_arg(reg(x, width)), asm_arg(operand)]);
-                    self.emit(Opcode::Jcc(4), [asm_arg(&targets[i + 1])]);
+                    self.emit(Opcode::Jcc(4), [asm_arg(&targets[i + 1].label)]);
                 }
             }
-            // Case landing pads are emitted before the next IR block. The
-            // default may fall through only when none of those pads intervene.
-            if dests
-                .iter()
-                .enumerate()
-                .all(|(i, dest)| self.block_args_noop(dest, i))
-            {
-                self.branch_unless_next(dests[0].block);
-            } else {
-                self.emit(Opcode::Jmp, [asm_arg(&targets[0])]);
-            }
+            self.switch_default(dests[0].block, &targets);
         }
-        for (i, (dest, target)) in dests.iter().zip(&targets).enumerate() {
-            if short.as_ref().is_some_and(|(_, edges)| edges[i] != i) {
-                continue;
-            }
-            if !self.block_args_noop(dest, i) {
-                self.out.label(target.clone());
-                self.block_args(dest, i);
-                self.jump_to_block(Opcode::Jmp, dest.block);
-            }
-        }
+        self.switch_pads(
+            dests,
+            targets,
+            short.as_ref().map(|(_, edges)| edges.as_slice()),
+        );
     }
 
     fn emit_mask_test(&mut self, inst: Inst) -> bool {
@@ -5437,14 +4925,7 @@ impl<'a> FunctionCompiler<'a> {
         moves: &[(Loc, Loc)],
         mut emit: impl FnMut(&mut Self, Loc, Loc),
     ) {
-        let simd = moves.iter().any(|&(dst, src)| {
-            [dst, src].iter().any(|loc| match loc {
-                Loc::FReg(_) => true,
-                Loc::Stack(slot) => self.vector_spills.contains_key(slot),
-                _ => false,
-            })
-        });
-        let temp = if simd {
+        let temp = if lowering::moves_use_simd(moves, &self.vector_spills) {
             Loc::FReg(FS1)
         } else if let Some(scratch) = self.scalar_leaf_copy_scratch {
             // Incoming copies only read registers, so they never need rax
@@ -5553,12 +5034,6 @@ impl<'a> FunctionCompiler<'a> {
         let function = &self.func.name;
         self.out
             .jump_to_block(opcode, function, self.bare_name, block);
-    }
-
-    fn branch_unless_next(&mut self, target: Block) {
-        if self.next_block != Some(target) {
-            self.jump_to_block(Opcode::Jmp, target);
-        }
     }
 
     fn zero_extended_narrow(&self, value: Value) -> bool {
@@ -5846,18 +5321,25 @@ impl<'a> FunctionCompiler<'a> {
     /// Defines `result` from FS0, the scratch register an intrinsic lowering
     /// computes into, copying it when the allocator chose another register.
     fn def_vector_from_fs0(&mut self, result: Option<Value>, ty: Type) {
+        self.def_vector_from_scratch(result, ty, FS0);
+    }
+
+    fn def_vector_from_scratch(&mut self, result: Option<Value>, ty: Type, scratch: u8) {
+        self.def_simd_from_scratch(result, scratch, movs(ty), ptr(ty));
+    }
+
+    fn def_simd_from_scratch(&mut self, result: Option<Value>, scratch: u8, op: Opcode, bits: u16) {
         let destination = self.def_freg(result);
-        if destination != FS0 {
+        if destination != scratch {
             self.emit(
-                movs(ty),
-                [asm_arg(simd(destination, ty)), asm_arg(simd(FS0, ty))],
+                op,
+                [
+                    asm_arg(simd_width(destination, bits)),
+                    asm_arg(simd_width(scratch, bits)),
+                ],
             );
         }
         self.def_done(result, destination);
-    }
-
-    fn ty(&self, value: Value) -> Type {
-        self.func.value_type(self.func.resolve(value))
     }
 
     /// The fixed frame at `offset` from `rsp` after the prologue, from rbp,
@@ -5922,10 +5404,6 @@ impl<'a> FunctionCompiler<'a> {
             self.slot(index),
             self.vector_spills.get(&index).copied().unwrap_or(64),
         )
-    }
-
-    fn label(&self, block: Block) -> String {
-        crate::text::block_label(".L", &self.func.name, block)
     }
 
     fn emit<const N: usize>(&mut self, opcode: Opcode, operands: [AsmOperand; N]) {

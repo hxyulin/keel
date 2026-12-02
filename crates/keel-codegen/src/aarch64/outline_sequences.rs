@@ -1,12 +1,11 @@
 //! Share repeated, straight-line instructions in framed Darwin functions.
-use super::outline_calls::{Edits, Unit};
+use super::outline_calls::{Edits, Unit, begin_helper};
 use super::{Function, Output};
 use crate::metadata::Sink as _;
+use crate::outlining::{self, Groups};
 use keel_asm_ir::{Cfi, Directive, FieldId, Instruction, Opcode, SectionKind};
 use keel_ir::Block;
-use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
-use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::loops::LoopInfo;
+use keel_ir::fxhash::FxHashSet;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -139,16 +138,8 @@ pub(super) struct Recorder {
 
 impl Recorder {
     pub(super) fn new(func: &Function) -> Self {
-        let cfg = ControlFlowGraph::compute(func);
-        let dom = DominatorTree::compute(func, &cfg);
-        let loops = LoopInfo::compute(func, &cfg, &dom);
         Self {
-            loop_blocks: dom
-                .rpo()
-                .iter()
-                .copied()
-                .filter(|&block| loops.depth(block) != 0)
-                .collect(),
+            loop_blocks: outlining::loop_blocks(func, true, |block| block),
             ..Self::default()
         }
     }
@@ -270,7 +261,7 @@ impl Group {
     fn savings(&self) -> usize {
         // Count linked instruction bytes. One copy and a return stay in the
         // helper. Unwind metadata is emitted separately.
-        ((self.len - 1) * 4 * self.sites.len()).saturating_sub((self.len + 1) * 4)
+        outlining::savings(self.len * 4, 4, (self.len + 1) * 4, self.sites.len())
     }
 
     fn steps<'a>(&self, units: &'a [Unit], site: Site) -> &'a [Step] {
@@ -327,24 +318,17 @@ pub(super) fn select(
     let mut site_counts = vec![0; units.len()];
     groups.retain_mut(|group| {
         let len = group.len;
-        let mut previous = None;
-        group.sites.retain(|site| {
-            let unit = site.unit as usize;
-            let steps = &units[unit].1.instructions;
-            let start = steps[site.start as usize].position.start;
-            let end = steps[site.start as usize + len - 1].position.end;
-            if previous
-                .is_some_and(|(marked_unit, marked_end)| marked_unit == unit && start < marked_end)
-                || used[unit]
-                    .range(..end)
-                    .next_back()
-                    .is_some_and(|(_, &last)| last > start)
-            {
-                return false;
-            }
-            previous = Some((unit, end));
-            true
-        });
+        outlining::retain_disjoint(
+            &mut group.sites,
+            |site| {
+                let unit = site.unit as usize;
+                let steps = &units[unit].1.instructions;
+                let start = steps[site.start as usize].position.start;
+                let end = steps[site.start as usize + len - 1].position.end;
+                (unit, start..end)
+            },
+            |unit, range| outlining::overlaps(&used[unit], range, |&end| end),
+        );
         if !group.retain_profitable_sites(units) {
             return false;
         }
@@ -375,16 +359,9 @@ pub(super) fn select(
     let mut number = 0;
     helpers.section("__TEXT", "__text", SectionKind::Data);
     for group in groups {
-        let label = loop {
-            let candidate = format!("keel$sequence_{number}");
-            number += 1;
-            if !names.contains(candidate.as_str()) {
-                break format!("_{candidate}");
-            }
-        };
-        helpers.label(label.clone());
-        helpers.directive(Directive::Cfi(Cfi::Start));
-        helpers.directive(Directive::Cfi(Cfi::DefCfaOffset(0)));
+        let name = outlining::fresh_name(names, "keel$sequence_", &mut number);
+        let label = format!("_{name}");
+        begin_helper(helpers, label.clone());
         let first = group.sites[0];
         // A separate atom allows dead stripping and ordinary linker branch
         // islands. Sites can only be entered when both IP registers are dead.
@@ -413,14 +390,13 @@ pub(super) fn select(
 }
 
 fn collect(units: &[Unit]) -> Vec<Group> {
-    let mut prefixes = FxHashMap::default();
-    let mut groups = Vec::<Group>::new();
+    let mut groups: Groups<_, Group, u32> = Groups::default();
     for (unit, (_, sites)) in units.iter().enumerate() {
         for (start, step) in sites.instructions.iter().enumerate() {
             if !step.can_enter {
                 continue;
             }
-            let mut prefix = 0u32;
+            let mut prefix = u32::MAX;
             for (offset, item) in sites.instructions[start..]
                 .iter()
                 .take(*LENGTHS.last().unwrap())
@@ -430,16 +406,13 @@ fn collect(units: &[Unit]) -> Vec<Group> {
                     break;
                 }
                 let len = offset + 1;
-                let id = *prefixes.entry((prefix, item.word)).or_insert_with(|| {
-                    groups.push(Group {
-                        len,
-                        sites: Vec::new(),
-                    });
-                    groups.len() as u32
+                let (id, group) = groups.intern((prefix, item.word), || Group {
+                    len,
+                    sites: Vec::new(),
                 });
                 prefix = id;
                 if LENGTHS.contains(&len) {
-                    groups[id as usize - 1].sites.push(Site {
+                    group.sites.push(Site {
                         unit: unit as u32,
                         start: start as u32,
                     });
@@ -447,7 +420,7 @@ fn collect(units: &[Unit]) -> Vec<Group> {
             }
         }
     }
-    groups
+    groups.finish()
 }
 
 #[cfg(test)]

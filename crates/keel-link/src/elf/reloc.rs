@@ -5,34 +5,27 @@
 pub(super) mod x86_64 {
     use crate::Result;
     use object::elf::{
-        R_X86_64_32, R_X86_64_32S, R_X86_64_64, R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX,
+        R_X86_64_32, R_X86_64_32S, R_X86_64_64, R_X86_64_DTPOFF32, R_X86_64_DTPOFF64,
+        R_X86_64_GOTPC32_TLSDESC, R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_GOTTPOFF,
         R_X86_64_PC8, R_X86_64_PC32, R_X86_64_PC64, R_X86_64_PLT32, R_X86_64_REX_GOTPCRELX,
+        R_X86_64_TLSDESC_CALL, R_X86_64_TLSGD, R_X86_64_TLSLD, R_X86_64_TPOFF32, R_X86_64_TPOFF64,
     };
+
+    pub(crate) fn known_width(kind: u32) -> Option<u64> {
+        // Zero fits every supported field.
+        field_bits(kind, 0, 0).ok().map(|(_, width)| width)
+    }
 
     /// Field width in bytes of a supported relocation.
     pub(in crate::elf) fn width(kind: u32) -> Result<u64> {
-        match kind {
-            // R_X86_64_PC8 is used by LOOP and J*CXZ.
-            R_X86_64_PC8 => Ok(1),
-            19..=23 | 34 => Ok(4),
-            35 => Ok(0),
-            R_X86_64_64 | R_X86_64_PC64 | 17 | 18 => Ok(8),
-            R_X86_64_PC32
-            | R_X86_64_PLT32
-            | R_X86_64_GOTPCREL
-            | R_X86_64_32
-            | R_X86_64_32S
-            | R_X86_64_GOTPCRELX
-            | R_X86_64_REX_GOTPCRELX => Ok(4),
-            _ => Err(format!("unsupported x86-64 relocation {kind}").into()),
-        }
+        known_width(kind).ok_or_else(|| format!("unsupported x86-64 relocation {kind}").into())
     }
 
     /// Whether the field addresses the symbol's GOT slot instead of the symbol.
     pub(in crate::elf) fn uses_got(kind: u32) -> bool {
         matches!(
             kind,
-            22 | R_X86_64_GOTPCREL | R_X86_64_GOTPCRELX | R_X86_64_REX_GOTPCRELX
+            R_X86_64_GOTTPOFF | R_X86_64_GOTPCREL | R_X86_64_GOTPCRELX | R_X86_64_REX_GOTPCRELX
         )
     }
 
@@ -63,33 +56,37 @@ pub(super) mod x86_64 {
     ) -> std::result::Result<Field, Error> {
         let value = value as u64;
         let pc = value.wrapping_sub(place) as i64;
-        let (n, width) = match kind {
-            35 => (0, 0),
-            R_X86_64_64 | 17 | 18 => (value, 8),
+        let (bits, width) = field_bits(kind, value, pc)?;
+        Ok(Field {
+            bytes: bits.to_le_bytes(),
+            width: width as usize,
+        })
+    }
+
+    fn field_bits(kind: u32, value: u64, pc: i64) -> std::result::Result<(u64, u64), Error> {
+        Ok(match kind {
+            R_X86_64_TLSDESC_CALL => (0, 0),
+            R_X86_64_64 | R_X86_64_DTPOFF64 | R_X86_64_TPOFF64 => (value, 8),
             R_X86_64_32 => (
                 u64::from(u32::try_from(value).map_err(|_| Error::Overflow)?),
                 4,
             ),
-            R_X86_64_32S | 21 | 23 => (
+            R_X86_64_32S | R_X86_64_DTPOFF32 | R_X86_64_TPOFF32 => (
                 i32::try_from(value as i64).map_err(|_| Error::Overflow)? as u64,
                 4,
             ),
             R_X86_64_PC8 => (i8::try_from(pc).map_err(|_| Error::Overflow)? as u64, 1),
             R_X86_64_PC64 => (pc as u64, 8),
             R_X86_64_PC32
-            | 19
-            | 20
-            | 22
-            | 34
+            | R_X86_64_TLSGD
+            | R_X86_64_TLSLD
+            | R_X86_64_GOTTPOFF
+            | R_X86_64_GOTPC32_TLSDESC
             | R_X86_64_PLT32
             | R_X86_64_GOTPCREL
             | R_X86_64_GOTPCRELX
             | R_X86_64_REX_GOTPCRELX => (i32::try_from(pc).map_err(|_| Error::Overflow)? as u64, 4),
             _ => return Err(Error::Unsupported),
-        };
-        Ok(Field {
-            bytes: n.to_le_bytes(),
-            width,
         })
     }
 

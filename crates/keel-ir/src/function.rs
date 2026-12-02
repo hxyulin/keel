@@ -334,42 +334,72 @@ pub struct FunctionAttrs {
     pub interrupt: bool,
 }
 
+// A flag has the spelling of its field. The list follows the textual output order.
+macro_rules! function_flags {
+    ($($flag:ident $(=> $policy:ident)?,)+) => {
+        impl FunctionAttrs {
+            pub(crate) fn flag_mut(&mut self, name: &str) -> Option<&mut bool> {
+                match name {
+                    $(stringify!($flag) => Some(&mut self.$flag),)+
+                    _ => None,
+                }
+            }
+
+            fn write_flags(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                $(if self.$flag { f.write_str(concat!(" ", stringify!($flag)))?; })+
+                Ok(())
+            }
+
+            fn merge_flags(&mut self, other: &Self) {
+                $(function_flags!(@merge self, other, $flag $(=> $policy)?);)+
+            }
+        }
+    };
+    (@merge $dst:ident, $src:ident, $flag:ident) => { $dst.$flag |= $src.$flag };
+    (@merge $dst:ident, $src:ident, $flag:ident => keep) => {};
+}
+
+function_flags! {
+    weak,
+    constructor,
+    used,
+    retain,
+    destructor,
+    noninterposable,
+    no_semantic_interposition,
+    inlinehint,
+    alwaysinline,
+    noinline,
+    fast_math => keep,
+    noreturn,
+    nounwind,
+    cold,
+    hot,
+    optnone,
+    flatten,
+    no_instrument_function,
+    no_profile_instrument_function,
+    naked,
+    frame_pointer,
+    no_sibling_calls,
+    preserve_memory_faults,
+    conserve_stack,
+    x86_no_sse,
+    x86_no_x87,
+    x86_skip_rax_setup,
+    x86_no_loop_alignment,
+    interrupt,
+}
+
 impl FunctionAttrs {
     /// Merge declaration promises while preserving the destination body's math mode.
     pub fn merge(&mut self, other: Self) {
         self.target_features.append(&other.target_features);
         self.contract = self.contract.intersect(&other.contract);
-        self.weak |= other.weak;
-        self.constructor |= other.constructor;
-        self.used |= other.used;
-        self.retain |= other.retain;
         self.section = self.section.or(other.section);
         self.align = self.align.into_iter().chain(other.align).max();
-        self.destructor |= other.destructor;
-        self.noninterposable |= other.noninterposable;
-        self.no_semantic_interposition |= other.no_semantic_interposition;
-        self.inlinehint |= other.inlinehint;
-        self.alwaysinline |= other.alwaysinline;
-        self.noinline |= other.noinline;
-        self.noreturn |= other.noreturn;
-        self.nounwind |= other.nounwind;
-        self.cold |= other.cold;
-        self.hot |= other.hot;
         self.optimize.append(&other.optimize);
-        self.optnone |= other.optnone;
-        self.flatten |= other.flatten;
-        self.no_instrument_function |= other.no_instrument_function;
-        self.no_profile_instrument_function |= other.no_profile_instrument_function;
-        self.frame_pointer |= other.frame_pointer;
-        self.no_sibling_calls |= other.no_sibling_calls;
-        self.preserve_memory_faults |= other.preserve_memory_faults;
-        self.conserve_stack |= other.conserve_stack;
-        self.x86_no_sse |= other.x86_no_sse;
-        self.x86_no_x87 |= other.x86_no_x87;
-        self.x86_skip_rax_setup |= other.x86_skip_rax_setup;
-        self.x86_no_loop_alignment |= other.x86_no_loop_alignment;
-        self.naked |= other.naked;
-        self.interrupt |= other.interrupt;
+        self.merge_flags(&other);
     }
 
     pub fn validate(&self, returns_twice: bool) -> Result<(), &'static str> {
@@ -406,44 +436,7 @@ impl FunctionAttrs {
 
 impl fmt::Display for FunctionAttrs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (set, name) in [
-            (self.weak, "weak"),
-            (self.constructor, "constructor"),
-            (self.used, "used"),
-            (self.retain, "retain"),
-            (self.destructor, "destructor"),
-            (self.noninterposable, "noninterposable"),
-            (self.no_semantic_interposition, "no_semantic_interposition"),
-            (self.inlinehint, "inlinehint"),
-            (self.alwaysinline, "alwaysinline"),
-            (self.noinline, "noinline"),
-            (self.fast_math, "fast_math"),
-            (self.noreturn, "noreturn"),
-            (self.nounwind, "nounwind"),
-            (self.cold, "cold"),
-            (self.hot, "hot"),
-            (self.optnone, "optnone"),
-            (self.flatten, "flatten"),
-            (self.no_instrument_function, "no_instrument_function"),
-            (
-                self.no_profile_instrument_function,
-                "no_profile_instrument_function",
-            ),
-            (self.naked, "naked"),
-            (self.frame_pointer, "frame_pointer"),
-            (self.no_sibling_calls, "no_sibling_calls"),
-            (self.preserve_memory_faults, "preserve_memory_faults"),
-            (self.conserve_stack, "conserve_stack"),
-            (self.x86_no_sse, "x86_no_sse"),
-            (self.x86_no_x87, "x86_no_x87"),
-            (self.x86_skip_rax_setup, "x86_skip_rax_setup"),
-            (self.x86_no_loop_alignment, "x86_no_loop_alignment"),
-            (self.interrupt, "interrupt"),
-        ] {
-            if set {
-                write!(f, " {name}")?;
-            }
-        }
+        self.write_flags(f)?;
         if !self.optimize.is_empty() {
             write!(f, " {}", self.optimize)?;
         }

@@ -2,4 +2,6 @@
 //! tools all need. The crate has no dependencies, so the linker can use it
 //! without depending on the assembler.
 pub mod fs;
+pub mod fxhash;
 pub mod leb128;
+pub mod string_table;

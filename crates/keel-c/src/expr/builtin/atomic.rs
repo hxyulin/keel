@@ -61,6 +61,16 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn atomic_pointer_alignment(&self, arg: &Expr<'a>, pointee: Option<&Ty<'a>>) -> u64 {
+        if let ExprKind::Addr(obj) = arg.kind {
+            self.expr_alignment(obj)
+        } else {
+            pointee.map_or(1, |ty| {
+                self.type_alignment(ty, &arg.sugar.pointee(&self.typedefs))
+            })
+        }
+    }
+
     /// GCC's `__atomic_load_n` and `__atomic_store_n` on a scalar.
     /// The atomic builtins: GCC's `__atomic_*` (with an order) and
     /// `__sync_*` (seq_cst), and clang's `__c11_atomic_*`, which
@@ -107,48 +117,28 @@ impl<'a> Parser<'a> {
                 _ => return None,
             })
         };
-        if name.starts_with("__atomic_")
-            && matches!(op, "load" | "store" | "exchange" | "compare_exchange")
-        {
-            want(
-                &args,
-                match op {
-                    "load" | "store" => 3,
-                    "exchange" => 4,
-                    _ => 6,
-                },
-            )?;
-        }
-        if name.starts_with("__atomic_")
-            && matches!(
-                (op, args.len()),
-                ("load", 3) | ("store", 3) | ("exchange", 4) | ("compare_exchange", 6)
-            )
-        {
+        let generic = match name {
+            "__atomic_load" => Some((GenericAtomicOp::Load, 3)),
+            "__atomic_store" => Some((GenericAtomicOp::Store, 3)),
+            "__atomic_exchange" => Some((GenericAtomicOp::Exchange, 4)),
+            "__atomic_compare_exchange" => Some((GenericAtomicOp::CompareExchange, 6)),
+            _ => None,
+        };
+        if let Some((kind, count)) = generic {
+            want(&args, count)?;
             let ty = args[0]
                 .ty
                 .pointee()
                 .map(|t| *t.unatomic())
                 .ok_or_else(|| Error::new(loc, "generic atomic needs an object pointer"))?;
-            let size = self.types().size(&ty);
-            let align = if let ExprKind::Addr(obj) = args[0].kind {
-                self.expr_alignment(obj)
-            } else {
-                self.type_alignment(&ty, &args[0].sugar.pointee(&self.typedefs))
-            };
-            if self.types().atomic_size(&ty, align).is_none() {
+            let align = self.atomic_pointer_alignment(&args[0], Some(&ty));
+            let Some(size) = self.types().atomic_size(&ty, align) else {
                 return Err(self.wide_atomic_error(&ty, align, loc).unwrap_or_else(|| {
                     Error::new(
                         loc,
                         "generic atomic requires a naturally aligned 1/2/4/8/16-byte object",
                     )
                 }));
-            }
-            let kind = match op {
-                "load" => GenericAtomicOp::Load,
-                "store" => GenericAtomicOp::Store,
-                "exchange" => GenericAtomicOp::Exchange,
-                _ => GenericAtomicOp::CompareExchange,
             };
             let buffers = if matches!(
                 kind,
@@ -178,30 +168,18 @@ impl<'a> Parser<'a> {
                     self.atomic_writable(&args[1], loc)?;
                 }
             }
+            let builtin = Builtin::AtomicGeneric { kind, size };
+            let (success, failure) = builtin.atomic_order_indices(count);
             self.atomic_orders(
                 &args,
-                if kind == GenericAtomicOp::CompareExchange {
-                    4
-                } else {
-                    args.len() - 1
-                },
-                if kind == GenericAtomicOp::CompareExchange {
-                    Some(5)
-                } else {
-                    None
-                },
+                success,
+                failure,
                 kind == GenericAtomicOp::Load,
                 kind == GenericAtomicOp::Store,
                 loc,
             )?;
             return Ok(mk(
-                ExprKind::Builtin(
-                    Builtin::AtomicGeneric {
-                        kind,
-                        size: size as u8,
-                    },
-                    self.slice(&args),
-                ),
+                ExprKind::Builtin(builtin, self.slice(&args)),
                 if kind == GenericAtomicOp::CompareExchange {
                     Ty::Int(IntKind::Bool)
                 } else {
@@ -229,14 +207,8 @@ impl<'a> Parser<'a> {
                 let size = eval_int_with_layout(&args[0], self.c_layout);
                 let align = if c11 {
                     size.unwrap_or(0).max(0) as u64
-                } else if let ExprKind::Addr(obj) = args[1].kind {
-                    self.expr_alignment(obj)
                 } else {
-                    args[1]
-                        .ty
-                        .pointee()
-                        .map(|t| self.type_alignment(t, &args[1].sugar.pointee(&self.typedefs)))
-                        .unwrap_or(1)
+                    self.atomic_pointer_alignment(&args[1], args[1].ty.pointee())
                 };
                 let free = matches!(size, Some(n @ (1 | 2 | 4 | 8 | 16)) if n as u64 <= self.max_atomic)
                     && (c11
@@ -369,18 +341,11 @@ impl<'a> Parser<'a> {
                 format!("`{name}` requires a supported 1/2/4/8/16-byte scalar"),
             ));
         }
+        let (success, failure) = builtin.atomic_order_indices(n);
         self.atomic_orders(
             &args,
-            if builtin == Builtin::AtomicCompareExchange {
-                3
-            } else {
-                args.len() - 1
-            },
-            if builtin == Builtin::AtomicCompareExchange {
-                Some(4)
-            } else {
-                None
-            },
+            success,
+            failure,
             builtin == Builtin::AtomicLoad,
             builtin == Builtin::AtomicStore,
             loc,
@@ -399,11 +364,7 @@ impl<'a> Parser<'a> {
                 "floating fetch arithmetic builtin is not supported; use C compound arithmetic",
             ));
         }
-        let align = if let ExprKind::Addr(obj) = args[0].kind {
-            self.expr_alignment(obj)
-        } else {
-            self.type_alignment(&ty, &args[0].sugar.pointee(&self.typedefs))
-        };
+        let align = self.atomic_pointer_alignment(&args[0], Some(&ty));
         if self.types().atomic_size(&ty, align).is_none() {
             return Err(self
                 .wide_atomic_error(&ty, align, loc)

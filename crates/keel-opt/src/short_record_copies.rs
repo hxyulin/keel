@@ -169,11 +169,7 @@ fn specialize(f: &mut Function, site: CopySite) {
         path,
     } = site;
     let block = f.inst_block(inst);
-    let position = f
-        .block_insts(block)
-        .iter()
-        .position(|&i| i == inst)
-        .unwrap();
+    let position = f.inst_index(inst);
     let slow = f.create_block();
     let tail = f.create_block();
     f.move_insts_to_end(block, position, tail);

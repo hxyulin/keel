@@ -477,7 +477,55 @@ impl Options {
     }
 }
 
-fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OptionCommand {
+    AsmMetrics,
+    Compile,
+    Cc,
+    Disasm,
+    Opt,
+}
+
+fn option_name(raw: &str) -> &str {
+    if let Some((name, _)) = raw.split_once('=') {
+        match name {
+            "--sysroot"
+            | "-mmacosx-version-min"
+            | "--code-model"
+            | "-mstack-alignment"
+            | "-mpreferred-stack-boundary"
+            | "-march"
+            | "--target"
+            | "-std"
+            | "-fmacro-prefix-map"
+            | "-Wframe-larger-than"
+            | "-Wimplicit-fallthrough"
+            | "-falign-functions"
+            | "-ftrivial-auto-var-init" => return name,
+            "-mcmodel" => return "--code-model",
+            "-mtune" => return "--tune",
+            "-fmin-function-alignment" => return "-falign-functions",
+            _ => {}
+        }
+    }
+    for (prefix, name) in [
+        ("-Wp,-MMD,", "-Wp,-MMD"),
+        ("-fno-builtin-", "-fno-builtin-function"),
+        ("-I", "-I"),
+        ("-D", "-D"),
+        ("-U", "-U"),
+    ] {
+        if raw.starts_with(prefix) {
+            return name;
+        }
+    }
+    if optimization::Level::parse(raw).is_some() {
+        return "-O";
+    }
+    raw
+}
+
+fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, String> {
     let mut opts = Options::default();
     let mut warning_groups = c_warnings::Groups::default();
     let mut optimize_preset = None;
@@ -485,7 +533,10 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
     let mut explicit_selection = false;
     let mut supplied = Vec::new();
     let mut compile_only = false;
-    let c_compilation = allowed == CC_FLAGS;
+    let c_compilation = command == OptionCommand::Cc;
+    let codegen = matches!(command, OptionCommand::Cc | OptionCommand::Compile);
+    let optimization = codegen || command == OptionCommand::Opt;
+    let target_options = command != OptionCommand::Disasm;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let raw = arg.as_str();
@@ -493,69 +544,30 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
             supplied.push(raw);
             continue;
         }
-        let flag = if raw.starts_with("--sysroot=") {
-            "--sysroot"
-        } else if raw.starts_with("-mmacosx-version-min=") {
-            "-mmacosx-version-min"
-        } else if optimization::Level::parse(raw).is_some() {
-            "-O"
-        } else if raw.starts_with("--code-model=") || raw.starts_with("-mcmodel=") {
-            "--code-model"
-        } else if raw.starts_with("-mstack-alignment=") {
-            "-mstack-alignment"
-        } else if raw.starts_with("-mpreferred-stack-boundary=") {
-            "-mpreferred-stack-boundary"
-        } else if raw.starts_with("-march=") {
-            "-march"
-        } else if raw.starts_with("--target=") {
-            "--target"
-        } else if raw.starts_with("-mtune=") {
-            "--tune"
-        } else if raw.starts_with("-std=") {
-            "-std"
-        } else if raw.starts_with("-fmacro-prefix-map=") {
-            "-fmacro-prefix-map"
-        } else if raw.starts_with("-Wp,-MMD,") {
-            "-Wp,-MMD"
-        } else if raw.starts_with("-Wframe-larger-than=") {
-            "-Wframe-larger-than"
-        } else if raw.starts_with("-Wimplicit-fallthrough=") {
-            "-Wimplicit-fallthrough"
-        } else if raw.starts_with("-falign-functions=")
-            || raw.starts_with("-fmin-function-alignment=")
-        {
-            "-falign-functions"
-        } else if raw.starts_with("-ftrivial-auto-var-init=") {
-            "-ftrivial-auto-var-init"
-        } else if raw.starts_with("-fno-builtin-") {
-            "-fno-builtin-function"
-        } else if raw.starts_with("-I") {
-            "-I"
-        } else if raw.starts_with("-D") {
-            "-D"
-        } else if raw.starts_with("-U") {
-            "-U"
-        } else {
-            raw
-        };
-        if flag.starts_with('-') && !allowed.contains(&flag) {
-            if c_compilation && C_DISABLED_WARNINGS.contains(&flag) {
-                continue;
-            }
-            return Err(format!("unknown flag `{flag}`\n{USAGE}"));
+        let flag = option_name(raw);
+        if c_compilation && C_DISABLED_WARNINGS.contains(&flag) {
+            continue;
         }
         if flag.starts_with('-') {
             supplied.push(flag);
         }
         match flag {
-            "-c" => compile_only = true,
-            "-nostdinc" => opts.no_standard_includes = true,
-            "-fsigned-char" => opts.c_language.character_types.plain_char_signed = Some(true),
-            "-funsigned-char" => opts.c_language.character_types.plain_char_signed = Some(false),
-            "-fshort-wchar" => opts.c_language.character_types.short_wchar = true,
-            "-fno-short-wchar" => opts.c_language.character_types.short_wchar = false,
-            "-fno-delete-null-pointer-checks" => opts.c_language.preserve_memory_faults = true,
-            "-ftrivial-auto-var-init" => {
+            "-c" if c_compilation => compile_only = true,
+            "-nostdinc" if c_compilation => opts.no_standard_includes = true,
+            "-fsigned-char" if c_compilation => {
+                opts.c_language.character_types.plain_char_signed = Some(true)
+            }
+            "-funsigned-char" if c_compilation => {
+                opts.c_language.character_types.plain_char_signed = Some(false)
+            }
+            "-fshort-wchar" if c_compilation => opts.c_language.character_types.short_wchar = true,
+            "-fno-short-wchar" if c_compilation => {
+                opts.c_language.character_types.short_wchar = false
+            }
+            "-fno-delete-null-pointer-checks" if c_compilation => {
+                opts.c_language.preserve_memory_faults = true
+            }
+            "-ftrivial-auto-var-init" if c_compilation => {
                 opts.c_language.zero_auto_vars = match raw.strip_prefix("-ftrivial-auto-var-init=")
                 {
                     Some("zero") => true,
@@ -567,42 +579,50 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                     }
                 };
             }
-            "-include" => opts
+            "-include" if c_compilation => opts
                 .forced_includes
                 .push(args.next().ok_or("`-include` needs a header")?.into()),
-            "-std" => {
+            "-std" if c_compilation => {
                 opts.gnu11 = match raw.strip_prefix("-std=") {
                     Some("gnu11") => true,
                     Some("c11") => false,
                     _ => return Err("`-std` needs =gnu11 or =c11".into()),
                 };
             }
-            "-fmacro-prefix-map" => {
+            "-fmacro-prefix-map" if c_compilation => {
                 let (from, to) = raw
                     .strip_prefix("-fmacro-prefix-map=")
                     .and_then(|value| value.split_once('='))
                     .ok_or("`-fmacro-prefix-map` needs =OLD=NEW")?;
                 opts.macro_prefix_maps.push((from.into(), to.into()));
             }
-            "-Wp,-MMD" => {
+            "-Wp,-MMD" if c_compilation => {
                 let path = raw.trim_start_matches("-Wp,-MMD,");
                 if path.is_empty() || path.contains(',') {
                     return Err("`-Wp,-MMD` needs one dependency path".into());
                 }
                 opts.dependency_file = Some(path.into());
             }
-            "-save-temps=obj" => opts.save_temps = true,
-            "-Werror=strict-prototypes" => opts.c_language.error_strict_prototypes = true,
-            "-Werror=incompatible-pointer-types" => {
+            "-save-temps=obj" if c_compilation => opts.save_temps = true,
+            "-Werror=strict-prototypes" if c_compilation => {
+                opts.c_language.error_strict_prototypes = true
+            }
+            "-Werror=incompatible-pointer-types" if c_compilation => {
                 opts.c_language.error_incompatible_pointers = true
             }
-            "-Werror=designated-init" => opts.c_language.error_designated_init = true,
-            "-Werror=date-time" => opts.error_date_time = true,
-            "-Wundef" => opts.warn_undefined = true,
-            "-Wvla" => opts.c_language.warn_vla = true,
-            "-Wmissing-declarations" => opts.c_language.warn_missing_declarations = true,
-            "-Wmissing-prototypes" => opts.c_language.warn_missing_prototypes = true,
-            "-Wimplicit-fallthrough" => {
+            "-Werror=designated-init" if c_compilation => {
+                opts.c_language.error_designated_init = true
+            }
+            "-Werror=date-time" if c_compilation => opts.error_date_time = true,
+            "-Wundef" if c_compilation => opts.warn_undefined = true,
+            "-Wvla" if c_compilation => opts.c_language.warn_vla = true,
+            "-Wmissing-declarations" if c_compilation => {
+                opts.c_language.warn_missing_declarations = true
+            }
+            "-Wmissing-prototypes" if c_compilation => {
+                opts.c_language.warn_missing_prototypes = true
+            }
+            "-Wimplicit-fallthrough" if c_compilation => {
                 warning_groups.fallthrough =
                     Some(match raw {
                         "-Wimplicit-fallthrough" | "-Wimplicit-fallthrough=5" => true,
@@ -613,31 +633,34 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                         ),
                     });
             }
-            "-Wno-implicit-fallthrough" => warning_groups.fallthrough = Some(false),
-            "-Wframe-larger-than" => {
+            "-Wno-implicit-fallthrough" if c_compilation => {
+                warning_groups.fallthrough = Some(false)
+            }
+            "-Wframe-larger-than" if c_compilation => {
                 let bytes = raw.strip_prefix("-Wframe-larger-than=").unwrap_or_default();
                 opts.frame_warning_limit = Some(bytes.parse().map_err(|_| {
                     "`-Wframe-larger-than` requires a nonnegative byte count".to_string()
                 })?);
             }
-            "-Wno-frame-larger-than" => opts.frame_warning_limit = None,
+            "-Wno-frame-larger-than" if c_compilation => opts.frame_warning_limit = None,
             // Undeclared functions and unsupported driver options are always errors.
             "-Werror=implicit-function-declaration"
             | "-Werror=unknown-warning-option"
             | "-Werror=ignored-optimization-argument"
             | "-Werror=option-ignored"
-            | "-Werror=unused-command-line-argument" => {}
-            "-fno-omit-frame-pointer" => opts.keep_frame_pointer = true,
-            "-fno-optimize-sibling-calls" => opts.no_sibling_calls = true,
-            "-foptimize-sibling-calls" => opts.no_sibling_calls = false,
-            "-fconserve-stack" => opts.conserve_stack = true,
-            "-mno-sse" | "-mno-sse2" => opts.x86_no_sse = true,
-            "-mno-80387" | "-mno-fp-ret-in-387" => opts.x86_no_x87 = true,
-            "-mskip-rax-setup" => opts.x86_skip_rax_setup = true,
-            "-falign-loops=1" => opts.x86_no_loop_alignment = true,
-            "-fPIC" => opts.pic = true,
-            "-mno-avx" => opts.x86_options.push_features("-avx"),
-            "-falign-functions" => {
+            | "-Werror=unused-command-line-argument"
+                if c_compilation => {}
+            "-fno-omit-frame-pointer" if c_compilation => opts.keep_frame_pointer = true,
+            "-fno-optimize-sibling-calls" if c_compilation => opts.no_sibling_calls = true,
+            "-foptimize-sibling-calls" if c_compilation => opts.no_sibling_calls = false,
+            "-fconserve-stack" if c_compilation => opts.conserve_stack = true,
+            "-mno-sse" | "-mno-sse2" if c_compilation => opts.x86_no_sse = true,
+            "-mno-80387" | "-mno-fp-ret-in-387" if c_compilation => opts.x86_no_x87 = true,
+            "-mskip-rax-setup" if c_compilation => opts.x86_skip_rax_setup = true,
+            "-falign-loops=1" if c_compilation => opts.x86_no_loop_alignment = true,
+            "-fPIC" if c_compilation => opts.pic = true,
+            "-mno-avx" if c_compilation => opts.x86_options.push_features("-avx"),
+            "-falign-functions" if c_compilation => {
                 let align = raw
                     .split_once('=')
                     .and_then(|(_, value)| value.parse::<u32>().ok())
@@ -661,19 +684,20 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
             | "-fno-stack-check"
             | "-fcf-protection=none"
             | "-fno-PIE"
-            | "-falign-jumps=1" => {}
-            "--reuse-header-lexing" => opts.reuse_header_lexing = true,
-            "-fbuiltin" => opts.no_builtin = false,
-            "-ffast-math" => {
+            | "-falign-jumps=1"
+                if c_compilation => {}
+            "--reuse-header-lexing" if c_compilation => opts.reuse_header_lexing = true,
+            "-fbuiltin" if c_compilation => opts.no_builtin = false,
+            "-ffast-math" if optimization => {
                 opts.fast_math = true;
                 opts.math_errno = Some(false);
             }
-            "-fno-fast-math" => {
+            "-fno-fast-math" if optimization => {
                 opts.fast_math = false;
                 opts.math_errno = Some(true);
             }
-            "-fmath-errno" => opts.math_errno = Some(true),
-            "-fno-math-errno" => opts.math_errno = Some(false),
+            "-fmath-errno" if c_compilation => opts.math_errno = Some(true),
+            "-fno-math-errno" if c_compilation => opts.math_errno = Some(false),
             "-finline-functions"
             | "-fno-inline-functions"
             | "-finline"
@@ -685,11 +709,13 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
             | "-ftree-loop-vectorize"
             | "-fno-tree-loop-vectorize"
             | "-fvectorize"
-            | "-fno-vectorize" => {
+            | "-fno-vectorize"
+                if optimization =>
+            {
                 opts.optimization_defaults
                     .push(keel_ir::OptimizationOption::Options(raw.into()));
             }
-            "-march" => {
+            "-march" if optimization => {
                 let name = raw
                     .strip_prefix("-march=")
                     .or_else(|| args.next().map(String::as_str))
@@ -706,7 +732,7 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                 };
                 opts.x86_options.set_arch_level(level)?;
             }
-            "-mstack-alignment" | "-mpreferred-stack-boundary" => {
+            "-mstack-alignment" | "-mpreferred-stack-boundary" if codegen => {
                 use keel_codegen::x86_64::StackAlignment;
                 let value = raw.split_once('=').map(|(_, value)| value);
                 opts.x86_stack_alignment = Some(match (flag, value) {
@@ -720,16 +746,16 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                     _ => return Err("`-mpreferred-stack-boundary` needs =3 or =4".into()),
                 });
             }
-            "-fno-builtin" => opts.no_builtin = true,
-            "-ffreestanding" => {
+            "-fno-builtin" if c_compilation => opts.no_builtin = true,
+            "-ffreestanding" if c_compilation => {
                 opts.freestanding = true;
                 opts.no_builtin = true;
             }
-            "-fhosted" => {
+            "-fhosted" if c_compilation => {
                 opts.freestanding = false;
                 opts.no_builtin = false;
             }
-            "-fno-builtin-function" => {
+            "-fno-builtin-function" if c_compilation => {
                 let name = raw.strip_prefix("-fno-builtin-").unwrap_or_default();
                 if name == "snprintf" {
                     opts.no_decimal_snprintf = true;
@@ -745,14 +771,14 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                 };
                 opts.disabled_library_builtins |= 1 << index;
             }
-            "--emit-wasm" => opts.emit_wasm = true,
-            "--wasm-opt" => {
+            "--emit-wasm" if codegen => opts.emit_wasm = true,
+            "--wasm-opt" if codegen => {
                 if args.next().map(String::as_str) != Some("basic") {
                     return Err("`--wasm-opt` needs basic".into());
                 }
                 opts.wasm.basic = true;
             }
-            "--export" => opts.wasm.exports.push(
+            "--export" if codegen => opts.wasm.exports.push(
                 args.next()
                     .ok_or("`--export` needs a function name")?
                     .clone(),
@@ -760,13 +786,15 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
             "--wasm-memory-pages"
             | "--wasm-data-floor"
             | "--wasm-stack-bottom"
-            | "--wasm-stack-top" => {
+            | "--wasm-stack-top"
+                if codegen =>
+            {
                 let value = args
                     .next()
                     .ok_or_else(|| format!("`{flag}` needs a decimal u32"))?;
                 opts.wasm.set_number(flag, value)?;
             }
-            "-I" | "-D" | "-U" => {
+            "-I" | "-D" | "-U" if c_compilation => {
                 let value = if raw.len() > 2 {
                     raw[2..].to_string()
                 } else {
@@ -783,7 +811,7 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                     _ => opts.defines.push((value, None)),
                 }
             }
-            "--sysroot" | "-isysroot" => {
+            "--sysroot" | "-isysroot" if c_compilation => {
                 let value = raw
                     .strip_prefix("--sysroot=")
                     .map(str::to_string)
@@ -794,10 +822,10 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                 }
                 opts.sysroot = Some(value.into());
             }
-            "-isystem" => opts
+            "-isystem" if c_compilation => opts
                 .system_include_dirs
                 .push(args.next().ok_or("`-isystem` needs a directory")?.into()),
-            "-mmacosx-version-min" => {
+            "-mmacosx-version-min" if c_compilation => {
                 opts.darwin_deployment = Some(
                     raw.split_once('=')
                         .map(|(_, v)| v.to_string())
@@ -805,13 +833,13 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                         .ok_or("`-mmacosx-version-min` needs a version")?,
                 )
             }
-            "-dM" => {
+            "-dM" if c_compilation => {
                 opts.dump_macros = true;
                 opts.preprocess_only = true;
             }
-            "-E" => opts.preprocess_only = true,
+            "-E" if c_compilation => opts.preprocess_only = true,
             "-o" => opts.output = Some(args.next().ok_or("`-o` needs a file")?.clone()),
-            "--verify-each" | "--no-verify-each" => {
+            "--verify-each" | "--no-verify-each" if optimization => {
                 let policy = if flag == "--verify-each" {
                     keel_opt::VerificationPolicy::Enabled
                 } else {
@@ -826,34 +854,36 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                 }
                 opts.optimizer.verification = policy;
             }
-            "--opt-disable" => {
+            "--opt-disable" if optimization => {
                 let names = args.next().ok_or("`--opt-disable` needs a pass list")?;
                 opts.optimizer
                     .disabled
                     .extend(names.split(',').map(str::to_string));
             }
-            "--opt-threads" => {
+            "--opt-threads" if optimization => {
                 let count = args.next().ok_or("`--opt-threads` needs a count")?;
                 opts.opt_threads = Some(count.parse().map_err(|_| {
                     format!("`--opt-threads` needs a positive count, not `{count}`")
                 })?);
             }
-            "--opt-bisect-limit" => {
+            "--opt-bisect-limit" if optimization => {
                 let limit = args
                     .next()
                     .and_then(|n| n.parse().ok())
                     .ok_or("`--opt-bisect-limit` needs a decimal invocation count")?;
                 opts.optimizer.bisect_limit = Some(limit);
             }
-            "--opt-bisect-verbose" => opts.optimizer.bisect_verbose = true,
-            "--print-changed" => opts.optimizer.print_changed = true,
-            "--opt-function" => {
+            "--opt-bisect-verbose" if optimization => opts.optimizer.bisect_verbose = true,
+            "--print-changed" if optimization => opts.optimizer.print_changed = true,
+            "--opt-function" if optimization => {
                 let name = args
                     .next()
                     .ok_or("`--opt-function` needs a function name")?;
                 opts.optimizer.print_function = Some(name.clone());
             }
-            "--opt-report" | "--codegen-report" => {
+            "--opt-report" | "--codegen-report"
+                if codegen || (optimization && flag == "--opt-report") =>
+            {
                 let path = args.next().ok_or(format!("`{flag}` needs a file"))?;
                 if path.is_empty() || path == "-" {
                     return Err(format!("`{flag}` needs a nonempty file path (not stdout)"));
@@ -867,13 +897,13 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                     return Err(format!("`{flag}` may only be specified once"));
                 }
             }
-            "-O" => {
+            "-O" if optimization => {
                 let level = optimization::Level::parse(raw).expect("normalized optimization flag");
                 opts.optimization = level.optimization();
                 opts.optimization_level = Some(level);
                 optimize_preset = Some(level);
             }
-            "--mode" => {
+            "--mode" if optimization => {
                 let level = args
                     .next()
                     .and_then(|value| optimization::Level::from_mode(value))
@@ -882,7 +912,7 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                 opts.optimization_level = Some(level);
                 optimize_preset = Some(level);
             }
-            "--opt-tier" => {
+            "--opt-tier" if optimization => {
                 opts.optimization = match args.next().map(String::as_str) {
                     Some("none") => keel_opt::OptimizationTier::None,
                     Some("fast") => keel_opt::OptimizationTier::Fast,
@@ -897,7 +927,7 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                     }
                 };
             }
-            "--remat" => {
+            "--remat" if codegen => {
                 #[cfg(not(feature = "experimental-regalloc"))]
                 return Err("--remat requires experimental-regalloc".into());
                 #[cfg(feature = "experimental-regalloc")]
@@ -916,9 +946,9 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                     };
                 }
             }
-            "--schedule-pressure" => opts.pressure_schedule = Some(true),
-            "--no-schedule-pressure" => opts.pressure_schedule = Some(false),
-            "--regalloc" => {
+            "--schedule-pressure" if codegen => opts.pressure_schedule = Some(true),
+            "--no-schedule-pressure" if codegen => opts.pressure_schedule = Some(false),
+            "--regalloc" if codegen => {
                 explicit_allocation = true;
                 opts.allocation = match args.next().map(String::as_str) {
                     Some("fast") => keel_codegen::regalloc::AllocationTier::Fast,
@@ -934,7 +964,7 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                     _ => return Err("`--regalloc` needs fast, full, compact or bounded (local/split/adaptive require experimental-regalloc)".into()),
                 };
             }
-            "--isel-tier" => {
+            "--isel-tier" if codegen => {
                 let tier = match args.next().map(String::as_str) {
                     Some("baseline") => keel_codegen::SelectionTier::Baseline,
                     Some("covers") => keel_codegen::SelectionTier::Covers,
@@ -948,15 +978,19 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
             "-funwind-tables"
             | "-fno-unwind-tables"
             | "-fasynchronous-unwind-tables"
-            | "-fno-asynchronous-unwind-tables" => opts.unwind.set(flag),
-            "-ffunction-sections" => opts.function_sections = true,
-            "-fno-function-sections" => opts.function_sections = false,
-            "-flto" => opts.lto = true,
-            "-fdata-sections" => opts.data_sections = true,
-            "-fno-data-sections" => opts.data_sections = false,
-            "-g" => opts.ir_lines = true,
-            "--emit-ir" => opts.emit_ir = true,
-            "--code-model" => {
+            | "-fno-asynchronous-unwind-tables"
+                if codegen =>
+            {
+                opts.unwind.set(flag)
+            }
+            "-ffunction-sections" if codegen => opts.function_sections = true,
+            "-fno-function-sections" if c_compilation => opts.function_sections = false,
+            "-flto" if c_compilation => opts.lto = true,
+            "-fdata-sections" if codegen => opts.data_sections = true,
+            "-fno-data-sections" if c_compilation => opts.data_sections = false,
+            "-g" if codegen => opts.ir_lines = true,
+            "--emit-ir" if c_compilation => opts.emit_ir = true,
+            "--code-model" if codegen => {
                 if opts.x86_code_model.is_some() && !raw.starts_with("-mcmodel=") {
                     return Err("`--code-model` may only be supplied once".into());
                 }
@@ -972,42 +1006,42 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                     _ => return Err("`--code-model` needs pic, small or kernel".into()),
                 });
             }
-            "--link-intent" => {
+            "--link-intent" if c_compilation => {
                 opts.link_intent = Some(match args.next().map(String::as_str) {
                     Some("executable") => CLinkIntent::Executable,
                     Some("shared") => CLinkIntent::Shared,
                     _ => return Err("`--link-intent` needs executable or shared".into()),
                 });
             }
-            "-fsemantic-interposition" => {
+            "-fsemantic-interposition" if c_compilation => {
                 opts.function_binding = Some(keel_c::FunctionBinding::SemanticInterposition)
             }
-            "-fno-semantic-interposition" => {
+            "-fno-semantic-interposition" if c_compilation => {
                 opts.function_binding = Some(keel_c::FunctionBinding::NoSemanticInterposition)
             }
-            "--emit-object" => opts.emit_object = true,
-            "--codegen-threads" => {
+            "--emit-object" if codegen => opts.emit_object = true,
+            "--codegen-threads" if codegen => {
                 let n = args.next().ok_or("`--codegen-threads` needs a count")?;
                 opts.codegen_threads = Some(n.parse().map_err(|_| {
                     format!("`--codegen-threads` needs a positive count, not `{n}`")
                 })?);
             }
-            "--isel" => {
+            "--isel" if codegen => {
                 explicit_selection = true;
                 let passes = args.next().ok_or(ISEL_PASSES)?;
                 opts.selection = selection_passes(passes)?;
             }
-            "--cpu-level" => {
+            "--cpu-level" if target_options => {
                 opts.x86_options
                     .set_level(args.next().ok_or("--cpu-level needs v1, v2 or v3")?)?;
             }
-            "--target-features" => {
+            "--target-features" if target_options => {
                 opts.x86_options.push_features(
                     args.next()
                         .ok_or("--target-features needs a feature list or none")?,
                 );
             }
-            "--tune" => {
+            "--tune" if codegen => {
                 let name = raw
                     .strip_prefix("-mtune=")
                     .or_else(|| args.next().map(String::as_str))
@@ -1015,25 +1049,26 @@ fn parse_options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                 opts.tuning = keel_codegen::tuning::TuningCpu::from_name(name)
                     .ok_or("unknown tuning CPU; expected generic or apple-m5")?;
             }
-            "--target" => {
+            "--target" if target_options => {
                 let triple = raw
                     .strip_prefix("--target=")
                     .or_else(|| args.next().map(String::as_str))
                     .ok_or("`--target` needs a target triple")?;
                 opts.target = Some(parse_target(triple)?);
             }
-            "-p" => {
+            "-p" if optimization => {
                 let list = args.next().ok_or("`-p` needs a list of passes")?;
                 opts.passes = Some(list.split(',').map(|s| s.trim().to_string()).collect());
             }
-            "--internalize" => {
+            "--internalize" if optimization => {
                 let list = args
                     .next()
                     .ok_or("`--internalize` needs a list of symbols")?;
                 opts.internalize = Some(list.split(',').map(str::to_string).collect());
             }
+            _ if flag.starts_with('-') => return Err(format!("unknown flag `{flag}`\n{USAGE}")),
             _ if opts.input.is_none() => opts.input = Some(arg.clone()),
-            _ if allowed.contains(&"--internalize") => opts.more_inputs.push(arg.clone()),
+            _ if optimization => opts.more_inputs.push(arg.clone()),
             _ => return Err(format!("unexpected argument `{arg}`\n{USAGE}")),
         }
     }
@@ -1340,70 +1375,6 @@ fn report_destination(path: &std::path::Path) -> Result<std::path::PathBuf, Stri
     Err(format!("{}: too many symbolic links", path.display()))
 }
 
-// The flags each subcommand that uses `parse_options` accepts.
-const ASM_METRICS_FLAGS: &[&str] = &["-o", "--target", "--cpu-level", "--target-features"];
-const COMPILE_FLAGS: &[&str] = &[
-    "-march",
-    "-finline-functions",
-    "-fno-inline-functions",
-    "-finline",
-    "-fno-inline",
-    "-funroll-loops",
-    "-fno-unroll-loops",
-    "-ftree-vectorize",
-    "-fno-tree-vectorize",
-    "-ftree-loop-vectorize",
-    "-fno-tree-loop-vectorize",
-    "-fvectorize",
-    "-fno-vectorize",
-    "-ffast-math",
-    "-fno-fast-math",
-    "-o",
-    "--internalize",
-    "-O",
-    "--mode",
-    "-p",
-    "-g",
-    "-funwind-tables",
-    "-fno-unwind-tables",
-    "-fasynchronous-unwind-tables",
-    "-fno-asynchronous-unwind-tables",
-    "-ffunction-sections",
-    "-fdata-sections",
-    "--target",
-    "--code-model",
-    "-mstack-alignment",
-    "-mpreferred-stack-boundary",
-    "--emit-object",
-    "--emit-wasm",
-    "--wasm-opt",
-    "--export",
-    "--wasm-memory-pages",
-    "--wasm-data-floor",
-    "--wasm-stack-bottom",
-    "--wasm-stack-top",
-    "--isel",
-    "--opt-report",
-    "--codegen-report",
-    "--codegen-threads",
-    "--verify-each",
-    "--no-verify-each",
-    "--opt-disable",
-    "--opt-threads",
-    "--opt-bisect-limit",
-    "--opt-bisect-verbose",
-    "--print-changed",
-    "--opt-function",
-    "--opt-tier",
-    "--regalloc",
-    "--schedule-pressure",
-    "--no-schedule-pressure",
-    "--remat",
-    "--isel-tier",
-    "--tune",
-    "--target-features",
-    "--cpu-level",
-];
 // Keel already leaves these diagnostics disabled.
 const C_DISABLED_WARNINGS: &[&str] = &[
     "-Wno-address-of-packed-member",
@@ -1433,186 +1404,6 @@ const C_DISABLED_WARNINGS: &[&str] = &[
     "-Wno-type-limits",
     "-Wno-unaligned-access",
 ];
-const CC_FLAGS: &[&str] = &[
-    "-c",
-    "-m64",
-    "-std",
-    "-nostdinc",
-    "-fsigned-char",
-    "-funsigned-char",
-    "-fshort-wchar",
-    "-fno-short-wchar",
-    "-fno-delete-null-pointer-checks",
-    "-ftrivial-auto-var-init",
-    "-fno-strict-aliasing",
-    "-fno-strict-overflow",
-    "-fstrict-flex-arrays=3",
-    "-fno-allow-store-data-races",
-    "-fconserve-stack",
-    "-include",
-    "-fmacro-prefix-map",
-    "-Wp,-MMD",
-    "-save-temps=obj",
-    "-Werror=implicit-function-declaration",
-    "-Werror=strict-prototypes",
-    "-Werror=incompatible-pointer-types",
-    "-Werror=designated-init",
-    "-Werror=date-time",
-    "-Wundef",
-    "-Wvla",
-    "-Wmissing-declarations",
-    "-Wmissing-prototypes",
-    "-Wimplicit-fallthrough",
-    "-Wno-implicit-fallthrough",
-    "-Wframe-larger-than",
-    "-Wno-frame-larger-than",
-    "-Werror=unknown-warning-option",
-    "-Werror=ignored-optimization-argument",
-    "-Werror=option-ignored",
-    "-Werror=unused-command-line-argument",
-    "-fno-omit-frame-pointer",
-    "-fno-optimize-sibling-calls",
-    "-foptimize-sibling-calls",
-    "-falign-functions",
-    "-fno-common",
-    "-fintegrated-as",
-    "-fno-function-sections",
-    "-fno-data-sections",
-    "-mno-sse",
-    "-mno-sse2",
-    "-mno-80387",
-    "-mno-fp-ret-in-387",
-    "-mskip-rax-setup",
-    "-mno-avx",
-    "-mno-red-zone",
-    "-mno-mmx",
-    "-mno-3dnow",
-    "-fno-stack-protector",
-    "-fno-stack-clash-protection",
-    "-fno-stack-check",
-    "-fcf-protection=none",
-    "-fPIC",
-    "-fno-PIE",
-    "-falign-jumps=1",
-    "-falign-loops=1",
-    "-fmath-errno",
-    "-fno-math-errno",
-    "-march",
-    "-finline-functions",
-    "-fno-inline-functions",
-    "-finline",
-    "-fno-inline",
-    "-funroll-loops",
-    "-fno-unroll-loops",
-    "-ftree-vectorize",
-    "-fno-tree-vectorize",
-    "-ftree-loop-vectorize",
-    "-fno-tree-loop-vectorize",
-    "-fvectorize",
-    "-fno-vectorize",
-    "-ffast-math",
-    "-fno-fast-math",
-    "-o",
-    "-flto",
-    "--internalize",
-    "-O",
-    "--mode",
-    "-p",
-    "-g",
-    "-funwind-tables",
-    "-fno-unwind-tables",
-    "-fasynchronous-unwind-tables",
-    "-fno-asynchronous-unwind-tables",
-    "-ffunction-sections",
-    "-fdata-sections",
-    "--emit-ir",
-    "-fsemantic-interposition",
-    "-fno-semantic-interposition",
-    "--reuse-header-lexing",
-    "-fbuiltin",
-    "-fno-builtin",
-    "-fno-builtin-function",
-    "-fhosted",
-    "-ffreestanding",
-    "--link-intent",
-    "-E",
-    "-dM",
-    "-I",
-    "-D",
-    "-U",
-    "--sysroot",
-    "-isysroot",
-    "-isystem",
-    "-mmacosx-version-min",
-    "--target",
-    "--code-model",
-    "-mstack-alignment",
-    "-mpreferred-stack-boundary",
-    "--emit-object",
-    "--emit-wasm",
-    "--wasm-opt",
-    "--export",
-    "--wasm-memory-pages",
-    "--wasm-data-floor",
-    "--wasm-stack-bottom",
-    "--wasm-stack-top",
-    "--isel",
-    "--opt-report",
-    "--codegen-report",
-    "--codegen-threads",
-    "--verify-each",
-    "--no-verify-each",
-    "--opt-disable",
-    "--opt-threads",
-    "--opt-bisect-limit",
-    "--opt-bisect-verbose",
-    "--print-changed",
-    "--opt-function",
-    "--opt-tier",
-    "--regalloc",
-    "--schedule-pressure",
-    "--no-schedule-pressure",
-    "--remat",
-    "--isel-tier",
-    "--tune",
-    "--target-features",
-    "--cpu-level",
-];
-const OPT_FLAGS: &[&str] = &[
-    "-march",
-    "-finline-functions",
-    "-fno-inline-functions",
-    "-finline",
-    "-fno-inline",
-    "-funroll-loops",
-    "-fno-unroll-loops",
-    "-ftree-vectorize",
-    "-fno-tree-vectorize",
-    "-ftree-loop-vectorize",
-    "-fno-tree-loop-vectorize",
-    "-fvectorize",
-    "-fno-vectorize",
-    "-ffast-math",
-    "-fno-fast-math",
-    "-o",
-    "-p",
-    "--opt-tier",
-    "-O",
-    "--mode",
-    "--target",
-    "--cpu-level",
-    "--target-features",
-    "--opt-report",
-    "--verify-each",
-    "--no-verify-each",
-    "--opt-disable",
-    "--opt-threads",
-    "--opt-bisect-limit",
-    "--opt-bisect-verbose",
-    "--print-changed",
-    "--opt-function",
-    "--internalize",
-];
 
 fn run(args: Vec<String>) -> Result<(), String> {
     let Some((cmd, rest)) = args.split_first() else {
@@ -1620,7 +1411,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
     };
     match cmd.as_str() {
         "asm-metrics" => {
-            let opts = parse_options(rest, ASM_METRICS_FLAGS)?;
+            let opts = parse_options(rest, OptionCommand::AsmMetrics)?;
             let input = opts.input.as_ref().ok_or(USAGE)?;
             let src = std::fs::read_to_string(input).map_err(|e| format!("{input}: {e}"))?;
             let target = resolve_target(opts.target)?;
@@ -1675,7 +1466,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         "link" => link::run(rest),
         "archive" => archive::run(rest),
         "compile" => {
-            let mut opts = parse_options(rest, COMPILE_FLAGS)?;
+            let mut opts = parse_options(rest, OptionCommand::Compile)?;
             if opts.emit_wasm {
                 if let Some(extra) = opts.more_inputs.first() {
                     return Err(format!(
@@ -1687,20 +1478,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 }
                 return wasm::compile_ir(&opts);
             }
-            let (input, mut module) = load(&opts)?;
-            if !opts.more_inputs.is_empty() || opts.internalize.is_some() {
-                let mut modules = vec![module];
-                for path in &opts.more_inputs {
-                    modules.push(load_path(path, opts.ir_lines)?);
-                }
-                module = merge_inputs(&mut opts, modules)?;
-            }
-            opts.optimize(&mut module)
-                .map_err(|e| format!("{input}: {e}"))?;
+            let (input, module) = optimize_ir(&mut opts)?;
             emit_module(&opts, module).map_err(|e| format!("{input}: {e}"))
         }
         "cc" => {
-            let mut opts = parse_options(rest, CC_FLAGS)?;
+            let mut opts = parse_options(rest, OptionCommand::Cc)?;
             if (opts.function_binding.is_some() || opts.link_intent.is_some())
                 && (opts.emit_wasm || opts.target == Some(Target::Wasm32UnknownUnknown))
             {
@@ -1758,22 +1540,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
             emit_module(&opts, module).map_err(|e| format!("{input}: {e}"))
         }
         "opt" => {
-            let mut opts = parse_options(rest, OPT_FLAGS)?;
+            let mut opts = parse_options(rest, OptionCommand::Opt)?;
             // With no level or tier, `opt` runs the tier `cc -O` runs. The
             // target, its vector context and `-p` resolve as for `cc`.
             if opts.optimization_level.is_none() && !rest.iter().any(|arg| arg == "--opt-tier") {
                 opts.optimization = optimization::Level::O3.optimization();
             }
-            let (input, mut module) = load(&opts)?;
-            if !opts.more_inputs.is_empty() || opts.internalize.is_some() {
-                let mut modules = vec![module];
-                for path in &opts.more_inputs {
-                    modules.push(load_path(path, opts.ir_lines)?);
-                }
-                module = merge_inputs(&mut opts, modules)?;
-            }
-            opts.optimize(&mut module)
-                .map_err(|e| format!("{input}: {e}"))?;
+            let (_, module) = optimize_ir(&mut opts)?;
             write_output(&opts, &module.to_string())
         }
         "passes" => {
@@ -2248,10 +2021,18 @@ fn merge_inputs(opts: &mut Options, modules: Vec<Module>) -> Result<Module, Stri
     Ok(module)
 }
 
-/// Reads, parses and verifies the input.
-fn load(opts: &Options) -> Result<(String, Module), String> {
+fn optimize_ir(opts: &mut Options) -> Result<(String, Module), String> {
     let input = opts.input.clone().ok_or(USAGE)?;
-    let module = load_path(&input, opts.ir_lines)?;
+    let mut module = load_path(&input, opts.ir_lines)?;
+    if !opts.more_inputs.is_empty() || opts.internalize.is_some() {
+        let mut modules = vec![module];
+        for path in &opts.more_inputs {
+            modules.push(load_path(path, opts.ir_lines)?);
+        }
+        module = merge_inputs(opts, modules)?;
+    }
+    opts.optimize(&mut module)
+        .map_err(|e| format!("{input}: {e}"))?;
     Ok((input, module))
 }
 
@@ -2289,20 +2070,7 @@ mod tests {
     fn options(args: &[&str]) -> Result<Options, String> {
         parse_options(
             &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-            &[
-                "-O",
-                "--mode",
-                "-p",
-                "--opt-tier",
-                "--isel-tier",
-                "--isel",
-                "--regalloc",
-                "--schedule-pressure",
-                "--no-schedule-pressure",
-                "--remat",
-                "--verify-each",
-                "--no-verify-each",
-            ],
+            OptionCommand::Compile,
         )
     }
 
@@ -2310,14 +2078,14 @@ mod tests {
     fn x86_stack_boundary_flags_select_the_call_alignment() {
         use keel_codegen::x86_64::StackAlignment;
 
-        for allowed in [CC_FLAGS, COMPILE_FLAGS] {
+        for command in [OptionCommand::Cc, OptionCommand::Compile] {
             let parse = |target: &str, flags: &[&str]| {
                 let args = ["--target", target]
                     .into_iter()
                     .chain(flags.iter().copied())
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                parse_options(&args, allowed)
+                parse_options(&args, command)
             };
             let x86 = "x86_64-unknown-linux-gnu";
             for flag in ["-mstack-alignment=8", "-mpreferred-stack-boundary=3"] {
@@ -2899,11 +2667,10 @@ mod tuning_tests {
 
     #[test]
     fn tuning_is_explicit_independent_and_diagnoses_incompatible_targets() {
-        let allowed = ["--tune", "--target", "-O", "--isel-tier"];
         let parse = |args: &[&str]| {
             parse_options(
                 &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-                &allowed,
+                OptionCommand::Compile,
             )
         };
         for args in [
@@ -2953,7 +2720,7 @@ mod x86_feature_option_tests {
         let parse = |flags: &[&str]| {
             let mut args = vec!["--target".into(), "x86_64-unknown-linux-gnu".into()];
             args.extend(flags.iter().map(|s| s.to_string()));
-            parse_options(&args, &["--target", "--cpu-level", "--target-features"])
+            parse_options(&args, OptionCommand::AsmMetrics)
                 .unwrap()
                 .x86_features
         };
@@ -2981,7 +2748,7 @@ mod x86_feature_option_tests {
             ["--target-features", ""],
         ] {
             let args = ["--target", "aarch64-apple-darwin", flags[0], flags[1]].map(str::to_owned);
-            assert!(parse_options(&args, &["--target", flags[0]]).is_err());
+            assert!(parse_options(&args, OptionCommand::AsmMetrics).is_err());
         }
     }
     #[test]
@@ -2993,7 +2760,7 @@ mod x86_feature_option_tests {
             "x86_64-unknown-linux-gnu",
         ]
         .map(str::to_owned);
-        let options = parse_options(&args, &["--target-features", "--target"]).unwrap();
+        let options = parse_options(&args, OptionCommand::AsmMetrics).unwrap();
         assert_eq!(
             options.x86_features,
             keel_asm::x86::Features {
@@ -3011,7 +2778,7 @@ mod x86_feature_option_tests {
             assert!(
                 parse_options(
                     &args.into_iter().map(str::to_owned).collect::<Vec<_>>(),
-                    &["--target-features"]
+                    OptionCommand::AsmMetrics
                 )
                 .is_err()
             );
@@ -3028,7 +2795,7 @@ mod x86_feature_option_tests {
             "x86_64-unknown-linux-gnu",
         ]
         .map(str::to_owned);
-        let opts = parse_options(&args, &["--cpu-level", "--target-features", "--target"]).unwrap();
+        let opts = parse_options(&args, OptionCommand::AsmMetrics).unwrap();
         assert!(opts.x86_options.supplied() && opts.x86_features.bmi2);
         assert!(!opts.x86_features.popcnt && !opts.x86_features.sse41);
         assert_eq!(opts.selection, keel_codegen::SelectionOptions::default());
@@ -3047,8 +2814,7 @@ mod x86_feature_option_tests {
                 "none",
             ]
             .map(str::to_owned);
-            let opts =
-                parse_options(&args, &["--target", "--cpu-level", "--target-features"]).unwrap();
+            let opts = parse_options(&args, OptionCommand::AsmMetrics).unwrap();
             assert_eq!(opts.x86_features, keel_asm::x86::Features::NONE);
         }
     }
@@ -3100,7 +2866,7 @@ mod x86_feature_option_tests {
     fn null_remat_is_an_independent_experimental_fast_full_mode() {
         for tier in ["fast", "full", "local", "split", "adaptive"] {
             let args = ["--remat", "null", "--regalloc", tier].map(str::to_owned);
-            let result = parse_options(&args, &["--remat", "--regalloc"]);
+            let result = parse_options(&args, OptionCommand::Compile);
             #[cfg(feature = "experimental-regalloc")]
             if matches!(tier, "fast" | "full") {
                 assert_eq!(result.unwrap().remat, 8);
@@ -3114,9 +2880,7 @@ mod x86_feature_option_tests {
         for (mode, bits) in [("constants", 1), ("stack", 2), ("all", 3), ("pressure", 7)] {
             let args = ["--remat", mode, "--regalloc", "fast"].map(str::to_owned);
             assert_eq!(
-                parse_options(&args, &["--remat", "--regalloc"])
-                    .unwrap()
-                    .remat,
+                parse_options(&args, OptionCommand::Compile).unwrap().remat,
                 bits
             );
         }
@@ -3145,7 +2909,7 @@ mod vector_context_tests {
             "x86_64-unknown-linux-gnu".to_string(),
         ];
         args.extend(flags.iter().map(|s| s.to_string()));
-        parse_options(&args, &["--target", "--cpu-level", "--target-features"]).unwrap()
+        parse_options(&args, OptionCommand::AsmMetrics).unwrap()
     }
     #[test]
     fn cli_effective_context_matches_library_and_modifier_replacement() {

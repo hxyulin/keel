@@ -6,12 +6,16 @@ pub(crate) enum Register {
     Edx,
 }
 impl Register {
-    pub(crate) const fn shift(self) -> i64 {
+    const fn index(self) -> usize {
         match self {
-            Self::Ebx => 32,
-            Self::Ecx => 64,
-            Self::Edx => 96,
+            Self::Ebx => 1,
+            Self::Ecx => 2,
+            Self::Edx => 3,
         }
+    }
+
+    pub(crate) const fn shift(self) -> i64 {
+        self.index() as i64 * 32
     }
 }
 /// Executable vector state required in addition to the queried CPUID bits.
@@ -40,182 +44,72 @@ pub(crate) struct Feature {
 }
 /// CPUID leaf1 ECX must admit saving and executing AVX before XCR0 can grant it.
 pub(crate) const AVX_CPUID: u32 = (1 << 26) | (1 << 27) | (1 << 28);
+impl Feature {
+    const fn new(
+        name: &'static str,
+        leaf: u32,
+        register: Register,
+        mask: u32,
+        state: VectorState,
+    ) -> Self {
+        Self {
+            name,
+            leaf,
+            register,
+            mask,
+            state,
+        }
+    }
+
+    const fn leaf1(name: &'static str, register: Register, mask: u32) -> Self {
+        Self::new(name, 1, register, mask, VectorState::None)
+    }
+
+    const fn leaf7(name: &'static str, mask: u32, state: VectorState) -> Self {
+        Self::new(name, 7, Register::Ebx, mask, state)
+    }
+
+    const fn avx(name: &'static str, bit: u32) -> Self {
+        Self::new(name, 1, Register::Ecx, 1 << bit, VectorState::Avx)
+    }
+
+    const fn avx512(name: &'static str, extension: u32) -> Self {
+        Self::leaf7(name, (1 << 16) | extension, VectorState::Avx512)
+    }
+}
+
 pub(crate) const FEATURES: &[Feature] = &[
-    Feature {
-        name: "monitor",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 3,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "sse",
-        leaf: 1,
-        register: Register::Edx,
-        mask: 1 << 25,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "sse2",
-        leaf: 1,
-        register: Register::Edx,
-        mask: 1 << 26,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "sse3",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "ssse3",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 9,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "sse4.1",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 19,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "sse4.2",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 20,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "avx",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 28,
-        state: VectorState::Avx,
-    },
-    Feature {
-        name: "avx2",
-        leaf: 7,
-        register: Register::Ebx,
-        mask: 1 << 5,
-        state: VectorState::Avx,
-    },
-    Feature {
-        name: "avx512f",
-        leaf: 7,
-        register: Register::Ebx,
-        mask: 1 << 16,
-        state: VectorState::Avx512,
-    },
-    Feature {
-        name: "avx512vl",
-        leaf: 7,
-        register: Register::Ebx,
-        mask: (1 << 16) | (1 << 31),
-        state: VectorState::Avx512,
-    },
-    Feature {
-        name: "avx512dq",
-        leaf: 7,
-        register: Register::Ebx,
-        mask: (1 << 16) | (1 << 17),
-        state: VectorState::Avx512,
-    },
-    Feature {
-        name: "avx512bw",
-        leaf: 7,
-        register: Register::Ebx,
-        mask: (1 << 16) | (1 << 30),
-        state: VectorState::Avx512,
-    },
-    Feature {
-        name: "avx512cd",
-        leaf: 7,
-        register: Register::Ebx,
-        mask: (1 << 16) | (1 << 28),
-        state: VectorState::Avx512,
-    },
-    Feature {
-        name: "aes",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 25,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "pclmul",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 1,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "popcnt",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 23,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "bmi",
-        leaf: 7,
-        register: Register::Ebx,
-        mask: 1 << 3,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "bmi2",
-        leaf: 7,
-        register: Register::Ebx,
-        mask: 1 << 8,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "cx16",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 13,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "movbe",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 22,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "lzcnt",
-        leaf: 0x8000_0001,
-        register: Register::Ecx,
-        mask: 1 << 5,
-        state: VectorState::None,
-    },
-    Feature {
-        name: "xsave",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: (1 << 26) | (1 << 27),
-        state: VectorState::None,
-    },
-    Feature {
-        name: "fma",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 12,
-        state: VectorState::Avx,
-    },
-    Feature {
-        name: "f16c",
-        leaf: 1,
-        register: Register::Ecx,
-        mask: 1 << 29,
-        state: VectorState::Avx,
-    },
+    Feature::leaf1("monitor", Register::Ecx, 1 << 3),
+    Feature::leaf1("sse", Register::Edx, 1 << 25),
+    Feature::leaf1("sse2", Register::Edx, 1 << 26),
+    Feature::leaf1("sse3", Register::Ecx, 1),
+    Feature::leaf1("ssse3", Register::Ecx, 1 << 9),
+    Feature::leaf1("sse4.1", Register::Ecx, 1 << 19),
+    Feature::leaf1("sse4.2", Register::Ecx, 1 << 20),
+    Feature::avx("avx", 28),
+    Feature::leaf7("avx2", 1 << 5, VectorState::Avx),
+    Feature::avx512("avx512f", 0),
+    Feature::avx512("avx512vl", 1 << 31),
+    Feature::avx512("avx512dq", 1 << 17),
+    Feature::avx512("avx512bw", 1 << 30),
+    Feature::avx512("avx512cd", 1 << 28),
+    Feature::leaf1("aes", Register::Ecx, 1 << 25),
+    Feature::leaf1("pclmul", Register::Ecx, 1 << 1),
+    Feature::leaf1("popcnt", Register::Ecx, 1 << 23),
+    Feature::leaf7("bmi", 1 << 3, VectorState::None),
+    Feature::leaf7("bmi2", 1 << 8, VectorState::None),
+    Feature::leaf1("cx16", Register::Ecx, 1 << 13),
+    Feature::leaf1("movbe", Register::Ecx, 1 << 22),
+    Feature::new(
+        "lzcnt",
+        0x8000_0001,
+        Register::Ecx,
+        1 << 5,
+        VectorState::None,
+    ),
+    Feature::leaf1("xsave", Register::Ecx, (1 << 26) | (1 << 27)),
+    Feature::avx("fma", 12),
+    Feature::avx("f16c", 29),
 ];
 pub(crate) fn lookup(name: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|feature| feature.name == name)
@@ -249,11 +143,7 @@ mod tests {
                 0x8000_0001 => self.extended,
                 _ => unreachable!(),
             };
-            let register = match feature.register {
-                Register::Ebx => 1,
-                Register::Ecx => 2,
-                Register::Edx => 3,
-            };
+            let register = feature.register.index();
             row[register] & feature.mask == feature.mask
                 && feature.state.xcr0_mask().is_none_or(|mask| {
                     self.basic_max >= 1
@@ -313,11 +203,7 @@ mod tests {
                 7 => &mut snapshot.leaf7,
                 _ => &mut snapshot.extended,
             };
-            let reg = match feature.register {
-                Register::Ebx => 1,
-                Register::Ecx => 2,
-                Register::Edx => 3,
-            };
+            let reg = feature.register.index();
             row[reg] &= !feature.mask;
             assert!(
                 !snapshot.supports(feature.name),

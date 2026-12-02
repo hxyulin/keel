@@ -1,7 +1,173 @@
 //! Common metadata emission for source assembly and the in-process API.
-use crate::Format;
+use crate::{CodegenError, EmissionOptions, Format, Target, dwarf};
 pub(crate) use keel_asm_ir::{Cfi, Directive, Expression, SectionKind};
+use keel_ir::{DataInit, DataObject, Function, Module};
 use std::fmt::Write;
+
+fn elf_lifecycle(out: &mut impl Sink, module: &Module) {
+    for f in &module.functions {
+        for (enabled, fini) in [(f.attrs.constructor, false), (f.attrs.destructor, true)] {
+            if enabled {
+                out.directive(Directive::ElfLifecycleArray { fini });
+                out.align(3);
+                out.integer(8, Expression::symbol(&f.name));
+            }
+        }
+    }
+}
+
+fn weak_externals(out: &mut impl Sink, module: &Module, format: Format) {
+    let functions = module
+        .decls
+        .iter()
+        .filter(|d| d.attrs.weak)
+        .map(|d| &d.name);
+    let data = module
+        .data
+        .iter()
+        .filter(|d| d.weak && d.init.is_none())
+        .map(|d| &d.name);
+    for name in functions.chain(data) {
+        out.directive(match format {
+            Format::MachO => Directive::WeakReference(format.symbol(name)),
+            Format::Elf => Directive::ElfWeak(name.clone()),
+        });
+    }
+}
+
+fn elf_nonexecutable_stack(out: &mut impl Sink) {
+    out.directive(Directive::ElfSection {
+        name: ".note.GNU-stack".into(),
+        flags: 0,
+        nobits: false,
+    });
+}
+
+pub(crate) fn elf_function_entry(
+    out: &mut impl Sink,
+    func: &Function,
+    own_section: bool,
+    minimum_alignment: u32,
+    x86: bool,
+) {
+    let name = &func.name;
+    let weak = func.attrs.weak || func.weak_odr;
+    out.directive(if x86 && func.weak_odr {
+        Directive::ElfSectionMetadata {
+            name: format!(".text.{name}"),
+            flags: 6 | 0x200,
+            nobits: false,
+            entry_size: 0,
+            group: Some(name.clone()),
+        }
+    } else {
+        Directive::ElfSection {
+            name: crate::emission::elf_text_section(&func.attrs, name, own_section),
+            flags: 6 | if func.attrs.retain { 0x200000 } else { 0 },
+            nobits: false,
+        }
+    });
+    // ELF's weak binding already exports the symbol.
+    if !func.local && !weak {
+        out.directive(Directive::Global(name.clone()));
+    }
+    let binding = weak.then(|| Directive::ElfWeak(name.clone()));
+    let visibility = func.hidden.then(|| Directive::ElfHidden(name.clone()));
+    let directives = if x86 {
+        [binding, visibility]
+    } else {
+        [visibility, binding]
+    };
+    for directive in directives.into_iter().flatten() {
+        out.directive(directive);
+    }
+    out.align(
+        func.attrs
+            .align
+            .unwrap_or_default()
+            .max(minimum_alignment)
+            .trailing_zeros(),
+    );
+    let ty = Directive::ElfType {
+        name: name.clone(),
+        function: true,
+    };
+    // Keep the target's existing directive order, including its text output.
+    if x86 {
+        out.directive(ty);
+        out.label(name.clone());
+    } else {
+        out.label(name.clone());
+        out.directive(ty);
+    }
+    out.label(format!(".L{name}_begin"));
+}
+
+pub(crate) fn finish_module<O: Sink>(
+    out: &mut O,
+    module: &Module,
+    target: Target,
+    emission: EmissionOptions,
+    debug_frames: Option<&[dwarf::FrameDebug]>,
+    mut emit_data: impl FnMut(&mut O, &DataObject, &DataInit),
+) -> Result<(), CodegenError> {
+    let format = if target == Target::Aarch64AppleDarwin {
+        Format::MachO
+    } else {
+        Format::Elf
+    };
+    if format == Format::Elf {
+        elf_lifecycle(out, module);
+    } else {
+        for f in &module.functions {
+            if f.attrs.destructor {
+                return Err(CodegenError {
+                    func: f.name.clone(),
+                    message: "Darwin destructor requires frontend atexit lowering".into(),
+                });
+            }
+            if f.attrs.constructor {
+                out.section("__DATA", "__mod_init_func", SectionKind::ModuleInit);
+                out.align(3);
+                out.integer(8, Expression::symbol(format.symbol(&f.name)));
+            }
+        }
+    }
+    weak_externals(out, module, format);
+    {
+        #[cfg(feature = "backend-profile")]
+        let _profile = (target != Target::X86_64LinuxGnu)
+            .then(|| crate::backend_profile::scope(crate::backend_profile::Stage::Data));
+        for data in &module.data {
+            if let Some(init) = &data.init {
+                emit_data(out, data, init);
+            }
+        }
+    }
+    if let Some(frames) = debug_frames {
+        #[cfg(feature = "backend-profile")]
+        let _profile = (target != Target::X86_64LinuxGnu)
+            .then(|| crate::backend_profile::scope(crate::backend_profile::Stage::Debug));
+        let frame_register = if target == Target::X86_64LinuxGnu {
+            6
+        } else {
+            29
+        };
+        dwarf::emit_debug_info(
+            out,
+            format,
+            frame_register,
+            module,
+            frames,
+            emission.function_sections,
+        );
+    }
+    match format {
+        Format::Elf => elf_nonexecutable_stack(out),
+        Format::MachO => out.directive(Directive::SubsectionsViaSymbols),
+    }
+    Ok(())
+}
 
 pub(crate) trait Sink: Write {
     fn directive(&mut self, d: Directive);

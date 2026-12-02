@@ -34,17 +34,7 @@ impl FunctionCompiler<'_> {
         let (source, cond) = if zero(self.func, args[1], false) {
             (args[0], cond)
         } else if zero(self.func, args[0], false) {
-            (
-                args[1],
-                match cond {
-                    IntCC::Slt => IntCC::Sgt,
-                    IntCC::Sgt => IntCC::Slt,
-                    IntCC::Sle => IntCC::Sge,
-                    IntCC::Sge => IntCC::Sle,
-                    IntCC::Eq | IntCC::Ne => cond,
-                    _ => return false,
-                },
-            )
+            (args[1], cond.swapped())
         } else {
             return false;
         };

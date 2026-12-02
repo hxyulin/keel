@@ -1,4 +1,5 @@
 //! Share identical tails in RBP-framed functions after register allocation.
+use crate::outlining::Groups;
 use keel_asm_ir::x86::{Features, Instruction, Modifier, Opcode, Operand, RegisterClass};
 use keel_asm_ir::{Directive, Item, Program};
 use keel_ir::fxhash::FxHashMap;
@@ -279,18 +280,7 @@ fn repeated_tails(
     share_calls: bool,
     minimum_jump: usize,
 ) -> Vec<Vec<Tail>> {
-    let mut ids = FxHashMap::<_, usize>::default();
-    let mut groups = Vec::<Vec<Tail>>::new();
-    // Each key identifies an instruction prepended to a previously interned
-    // suffix. This avoids copying sequences or comparing their full lengths.
-    let mut intern = |next, instruction| {
-        *ids.entry((next, instruction)).or_insert_with(|| {
-            let id = groups.len();
-            groups.push(Vec::new());
-            id
-        })
-    };
-    let mut tails = Vec::new();
+    let mut groups: Groups<_, Vec<Tail>> = Groups::default();
     for (end, item) in items.iter().enumerate() {
         let Item::X86Instruction(terminal) = item else {
             continue;
@@ -298,7 +288,7 @@ fn repeated_tails(
         let Some(mut bytes) = terminator_size(terminal) else {
             continue;
         };
-        let mut suffix = intern(None, terminal);
+        let (mut suffix, _) = groups.intern((None, terminal), Vec::new);
         let mut instructions = 0;
         for (start, item) in items[..end].iter().enumerate().rev() {
             let instruction = match item {
@@ -321,15 +311,13 @@ fn repeated_tails(
                 break;
             };
             bytes += size;
-            suffix = intern(Some(suffix), instruction);
+            let (id, group) = groups.intern((Some(suffix), instruction), Vec::new);
+            suffix = id;
             if bytes > minimum_jump {
-                tails.push((
-                    suffix,
-                    Tail {
-                        items: start..end + 1,
-                        bytes,
-                    },
-                ));
+                group.push(Tail {
+                    items: start..end + 1,
+                    bytes,
+                });
             }
             instructions += 1;
             if instructions == MAX_TAIL_INSTRUCTIONS {
@@ -337,10 +325,7 @@ fn repeated_tails(
             }
         }
     }
-    for (suffix, tail) in tails {
-        groups[suffix].push(tail);
-    }
-    groups
+    groups.finish()
 }
 
 pub(super) fn symbolic_lea_size(instruction: &Instruction, features: Features) -> Option<usize> {

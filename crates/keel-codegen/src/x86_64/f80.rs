@@ -731,6 +731,30 @@ impl FunctionCompiler<'_> {
         self.emit(Opcode::Fldcw, [asm_arg(changed)]);
         saved
     }
+    // Copy the first input and keep the sign and exponent of the second.
+    fn f80_copy_with_exponent(&mut self, to: &Memory, args: [Value; 2], overlaps: bool) -> u8 {
+        // A dying input may share the result home. RCX survives the
+        // payload copy's RAX/RDX scratch writes.
+        let sign = if overlaps { S1 } else { S0 };
+        let read_exponent = |this: &mut Self| {
+            this.emit(
+                Opcode::Movzx,
+                [
+                    asm_arg(r32(sign)),
+                    asm_arg(sized(offset_memory(&this.f80_home(args[1]), 8), 16)),
+                ],
+            );
+        };
+        if overlaps {
+            read_exponent(self);
+        }
+        self.f80_copy(to, &self.f80_home(args[0]));
+        if !overlaps {
+            read_exponent(self);
+        }
+        sign
+    }
+
     fn f80_special_binary(
         &mut self,
         inst: Inst,
@@ -744,28 +768,7 @@ impl FunctionCompiler<'_> {
         let to = self.slot(slot);
         let second_overlaps = self.loc(args[1]) == Loc::Stack(slot);
         if operation == BinaryOp::Fcopysign {
-            // A dying input may share the result home. RCX survives the
-            // payload copy's RAX/RDX scratch writes.
-            let sign = if second_overlaps { S1 } else { S0 };
-            if second_overlaps {
-                self.emit(
-                    Opcode::Movzx,
-                    [
-                        asm_arg(r32(sign)),
-                        asm_arg(sized(offset_memory(&self.f80_home(args[1]), 8), 16)),
-                    ],
-                );
-            }
-            self.f80_copy(&to, &self.f80_home(args[0]));
-            if !second_overlaps {
-                self.emit(
-                    Opcode::Movzx,
-                    [
-                        asm_arg(r32(sign)),
-                        asm_arg(sized(offset_memory(&self.f80_home(args[1]), 8), 16)),
-                    ],
-                );
-            }
+            let sign = self.f80_copy_with_exponent(&to, args, second_overlaps);
             self.emit(Opcode::And, [asm_arg(r32(sign)), asm_arg(0x8000)]);
             self.emit(
                 Opcode::And,
@@ -796,26 +799,7 @@ impl FunctionCompiler<'_> {
         self.f80_copy(&to, &self.f80_home(args[1]));
         self.emit(Opcode::Jmp, [asm_arg(&done)]);
         self.out.label(equal);
-        let sign = if second_overlaps { S1 } else { S0 };
-        if second_overlaps {
-            self.emit(
-                Opcode::Movzx,
-                [
-                    asm_arg(r32(sign)),
-                    asm_arg(sized(offset_memory(&self.f80_home(args[1]), 8), 16)),
-                ],
-            );
-        }
-        self.f80_copy(&to, &self.f80_home(args[0]));
-        if !second_overlaps {
-            self.emit(
-                Opcode::Movzx,
-                [
-                    asm_arg(r32(sign)),
-                    asm_arg(sized(offset_memory(&self.f80_home(args[1]), 8), 16)),
-                ],
-            );
-        }
+        let sign = self.f80_copy_with_exponent(&to, args, second_overlaps);
         self.emit(
             if operation == BinaryOp::Fmin {
                 Opcode::Or

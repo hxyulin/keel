@@ -1,27 +1,18 @@
 //! Bounded direct-call versioning of local constant function-pointer tables.
-use crate::ir_match::{def, int_const};
-use crate::{ModuleContext, OptimizationContext, Pass};
+use crate::ir_match::{def, int_const, plain_word_or_pointer};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp as B, BlockCall, ConvertOp, DataInit, DataItem, DataObject, Function, FunctionAttrs,
-    Inst, InstData as D, Module, Purpose, Signature, Symbol, Type, Value,
+    Inst, InstData as D, Signature, Symbol, Type, Value,
 };
 
 const TARGET_LIMIT: usize = 8;
 const SITE_LIMIT: usize = 8;
 
-pub(crate) struct Devirtualize;
-impl Pass for Devirtualize {
-    fn name(&self) -> &'static str {
-        "devirtualize-const-table"
-    }
-    fn description(&self) -> &'static str {
-        "version bounded calls through local immutable small-leaf function tables"
-    }
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(&self, m: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
+pub(crate) static DEVIRTUALIZE: crate::ModulePass = crate::ModulePass::scoped(
+    "devirtualize-const-table",
+    "version bounded calls through local immutable small-leaf function tables",
+    |m, context| {
         if context.layout.is_none_or(|l| l.pointer_bytes() != 8) || !m.assembly.is_empty() {
             return Some(false);
         }
@@ -67,13 +58,11 @@ impl Pass for Devirtualize {
                     && !f.attrs.noreturn
                     && !f.sig.variadic
                     && !f.sig.returns_twice
-                    && f.sig.params.iter().chain(&f.sig.returns).all(|p| {
-                        p.purpose == Purpose::Normal
-                            && matches!(
-                                p.ty,
-                                Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
-                            )
-                    })
+                    && f.sig
+                        .params
+                        .iter()
+                        .chain(&f.sig.returns)
+                        .all(plain_word_or_pointer)
                     && f.sig.returns.len() <= 1
             })
             .map(|f| {
@@ -129,8 +118,8 @@ impl Pass for Devirtualize {
             changed |= dirty;
         }
         Some(changed)
-    }
-}
+    },
+);
 fn table_init(data: &DataObject) -> Option<&DataInit> {
     let init = data.init.as_ref()?;
     (data.local
@@ -250,11 +239,7 @@ fn rewrite(f: &mut Function, site: Site) {
     let contract = f.call_contract(call).cloned();
     let loc = f.inst_loc(call);
     let head = f.inst_block(call);
-    let at = f
-        .block_insts(head)
-        .iter()
-        .position(|&i| i == call)
-        .expect("planned call is inserted");
+    let at = f.inst_index(call);
     let join = f.create_block();
     for value in f.inst_results(call).to_vec() {
         let param = f.append_block_param(join, f.value_type(value));

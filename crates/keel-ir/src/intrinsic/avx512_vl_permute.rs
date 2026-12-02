@@ -1,4 +1,5 @@
 //! Legal packed VL permutation forms retain independent merge and index types.
+use super::avx512_forms::{forms, masked_descriptor};
 use super::{Intrinsic, Type, VectorType, X86Avx512PermuteKind};
 use keel_asm_ir::x86::EvexMnemonic;
 #[derive(Clone, Copy, Debug)]
@@ -13,344 +14,116 @@ pub struct X86Avx512VlPermute {
 impl Intrinsic {
     /// Legal AVX512F plus AVX512VL register permutations at their exact widths.
     pub fn x86_avx512_vl_permute(self) -> Option<X86Avx512VlPermute> {
+        self.avx512_permute_form()
+            .filter(|form| form.vector.bytes() < 64)
+    }
+
+    pub(super) fn avx512_permute_form(self) -> Option<X86Avx512VlPermute> {
+        use X86Avx512PermuteKind::*;
         macro_rules! descriptor {
-            ($kind:ident, $name:literal, $vector:ident, $index:ident, $opcode:ident) => {{
-                const V: Type = Type::Vector(VectorType::$vector);
-                const I: Type = Type::Vector(VectorType::$index);
-                use X86Avx512PermuteKind::*;
-                X86Avx512VlPermute {
-                    name: $name,
-                    opcode: EvexMnemonic::$opcode,
-                    kind: $kind,
-                    vector: VectorType::$vector,
-                    params: match $kind {
-                        Full | Local => &[V, Type::I8, V, I],
-                        TwoIndex | TwoTable => &[V, Type::I8, V, I, V],
-                        Immediate => &[V, Type::I8, V, Type::I32],
-                        PairImmediate => &[V, Type::I8, V, V, Type::I32],
-                        Pair => &[V, Type::I8, V, V],
-                        Unary => &[V, Type::I8, V],
-                    },
-                    returns: &[V],
-                }
-            }};
+            ($kind:ident, $name:expr, $lane:ident, $width:literal, $opcode:ident) => {
+                masked_descriptor!(
+                    X86Avx512VlPermute, $kind; $name, $lane, $width, $opcode;
+                    vector = (VECTOR_SHAPE, V, M);
+                    {
+                        const I: Type = Type::Vector(VECTOR_SHAPE.mask());
+                        match $kind {
+                            Full | Local => &[V, M, V, I],
+                            TwoIndex | TwoTable => &[V, M, V, I, V],
+                            Immediate => &[V, M, V, Type::I32],
+                            PairImmediate => &[V, M, V, V, Type::I32],
+                            Pair => &[V, M, V, V],
+                            Unary => &[V, M, V],
+                        }
+                    } => &[V],
+                )
+            };
         }
-        Some(match self {
-            Self::X86Avx512VlVpermi2d128 => {
-                descriptor!(TwoIndex, "x86_avx512vl_vpermi2d128", I32x4, I32x4, Vpermi2d)
+        forms!(self, descriptor, f;
+            I32 {
+                TwoIndex, Vpermi2d, "vpermi2d" =>
+                    [128: X86Avx512VlVpermi2d128, 256: X86Avx512VlVpermi2d256, 512: X86Avx512Vpermi2d];
+                TwoTable, Vpermt2d, "vpermt2d" =>
+                    [128: X86Avx512VlVpermt2d128, 256: X86Avx512VlVpermt2d256, 512: X86Avx512Vpermt2d];
+                Immediate, Vpshufd, "vpshufd" =>
+                    [128: X86Avx512VlVpshufd128, 256: X86Avx512VlVpshufd256, 512: X86Avx512Vpshufd];
+                PairImmediate, Valignd, "valignd" =>
+                    [128: X86Avx512VlValignd128, 256: X86Avx512VlValignd256, 512: X86Avx512Valignd];
+                Pair, Vpunpckldq, "vpunpckldq" =>
+                    [128: X86Avx512VlVpunpckldq128, 256: X86Avx512VlVpunpckldq256, 512: X86Avx512Vpunpckldq];
+                Pair, Vpunpckhdq, "vpunpckhdq" =>
+                    [128: X86Avx512VlVpunpckhdq128, 256: X86Avx512VlVpunpckhdq256, 512: X86Avx512Vpunpckhdq];
+                Full, Vpermd, "vpermd" =>
+                    [256: X86Avx512VlVpermd256, 512: X86Avx512Vpermd];
+                PairImmediate, Vshufi32x4, "vshufi32x4" =>
+                    [256: X86Avx512VlVshufi32x4256, 512: X86Avx512Vshufi32x4];
             }
-            Self::X86Avx512VlVpermi2q128 => {
-                descriptor!(TwoIndex, "x86_avx512vl_vpermi2q128", I64x2, I64x2, Vpermi2q)
+            I64 {
+                TwoIndex, Vpermi2q, "vpermi2q" =>
+                    [128: X86Avx512VlVpermi2q128, 256: X86Avx512VlVpermi2q256, 512: X86Avx512Vpermi2q];
+                TwoTable, Vpermt2q, "vpermt2q" =>
+                    [128: X86Avx512VlVpermt2q128, 256: X86Avx512VlVpermt2q256, 512: X86Avx512Vpermt2q];
+                PairImmediate, Valignq, "valignq" =>
+                    [128: X86Avx512VlValignq128, 256: X86Avx512VlValignq256, 512: X86Avx512Valignq];
+                Pair, Vpunpcklqdq, "vpunpcklqdq" =>
+                    [128: X86Avx512VlVpunpcklqdq128, 256: X86Avx512VlVpunpcklqdq256, 512: X86Avx512Vpunpcklqdq];
+                Pair, Vpunpckhqdq, "vpunpckhqdq" =>
+                    [128: X86Avx512VlVpunpckhqdq128, 256: X86Avx512VlVpunpckhqdq256, 512: X86Avx512Vpunpckhqdq];
+                Full, Vpermq, "vpermq" =>
+                    [256: X86Avx512VlVpermq256, 512: X86Avx512Vpermq];
+                Immediate, Vpermq, "vpermqimm" =>
+                    [256: X86Avx512VlVpermqImm256, 512: X86Avx512VpermqImm];
+                PairImmediate, Vshufi64x2, "vshufi64x2" =>
+                    [256: X86Avx512VlVshufi64x2256, 512: X86Avx512Vshufi64x2];
             }
-            Self::X86Avx512VlVpermi2ps128 => descriptor!(
-                TwoIndex,
-                "x86_avx512vl_vpermi2ps128",
-                F32x4,
-                I32x4,
-                Vpermi2ps
-            ),
-            Self::X86Avx512VlVpermi2pd128 => descriptor!(
-                TwoIndex,
-                "x86_avx512vl_vpermi2pd128",
-                F64x2,
-                I64x2,
-                Vpermi2pd
-            ),
-            Self::X86Avx512VlVpermt2d128 => {
-                descriptor!(TwoTable, "x86_avx512vl_vpermt2d128", I32x4, I32x4, Vpermt2d)
+            F32 {
+                TwoIndex, Vpermi2ps, "vpermi2ps" =>
+                    [128: X86Avx512VlVpermi2ps128, 256: X86Avx512VlVpermi2ps256, 512: X86Avx512Vpermi2ps];
+                TwoTable, Vpermt2ps, "vpermt2ps" =>
+                    [128: X86Avx512VlVpermt2ps128, 256: X86Avx512VlVpermt2ps256, 512: X86Avx512Vpermt2ps];
+                Local, Vpermilps, "vpermilps" =>
+                    [128: X86Avx512VlVpermilps128, 256: X86Avx512VlVpermilps256, 512: X86Avx512Vpermilps];
+                Immediate, Vpermilps, "vpermilpsimm" =>
+                    [128: X86Avx512VlVpermilpsImm128, 256: X86Avx512VlVpermilpsImm256, 512: X86Avx512VpermilpsImm];
+                PairImmediate, Vshufps, "vshufps" =>
+                    [128: X86Avx512VlVshufps128, 256: X86Avx512VlVshufps256, 512: X86Avx512Vshufps];
+                Pair, Vunpcklps, "vunpcklps" =>
+                    [128: X86Avx512VlVunpcklps128, 256: X86Avx512VlVunpcklps256, 512: X86Avx512Vunpcklps];
+                Pair, Vunpckhps, "vunpckhps" =>
+                    [128: X86Avx512VlVunpckhps128, 256: X86Avx512VlVunpckhps256, 512: X86Avx512Vunpckhps];
+                Unary, Vmovshdup, "vmovshdup" =>
+                    [128: X86Avx512VlVmovshdup128, 256: X86Avx512VlVmovshdup256, 512: X86Avx512Vmovshdup];
+                Unary, Vmovsldup, "vmovsldup" =>
+                    [128: X86Avx512VlVmovsldup128, 256: X86Avx512VlVmovsldup256, 512: X86Avx512Vmovsldup];
+                Full, Vpermps, "vpermps" =>
+                    [256: X86Avx512VlVpermps256, 512: X86Avx512Vpermps];
+                PairImmediate, Vshuff32x4, "vshuff32x4" =>
+                    [256: X86Avx512VlVshuff32x4256, 512: X86Avx512Vshuff32x4];
             }
-            Self::X86Avx512VlVpermt2q128 => {
-                descriptor!(TwoTable, "x86_avx512vl_vpermt2q128", I64x2, I64x2, Vpermt2q)
+            F64 {
+                TwoIndex, Vpermi2pd, "vpermi2pd" =>
+                    [128: X86Avx512VlVpermi2pd128, 256: X86Avx512VlVpermi2pd256, 512: X86Avx512Vpermi2pd];
+                TwoTable, Vpermt2pd, "vpermt2pd" =>
+                    [128: X86Avx512VlVpermt2pd128, 256: X86Avx512VlVpermt2pd256, 512: X86Avx512Vpermt2pd];
+                Local, Vpermilpd, "vpermilpd" =>
+                    [128: X86Avx512VlVpermilpd128, 256: X86Avx512VlVpermilpd256, 512: X86Avx512Vpermilpd];
+                Immediate, Vpermilpd, "vpermilpdimm" =>
+                    [128: X86Avx512VlVpermilpdImm128, 256: X86Avx512VlVpermilpdImm256, 512: X86Avx512VpermilpdImm];
+                PairImmediate, Vshufpd, "vshufpd" =>
+                    [128: X86Avx512VlVshufpd128, 256: X86Avx512VlVshufpd256, 512: X86Avx512Vshufpd];
+                Pair, Vunpcklpd, "vunpcklpd" =>
+                    [128: X86Avx512VlVunpcklpd128, 256: X86Avx512VlVunpcklpd256, 512: X86Avx512Vunpcklpd];
+                Pair, Vunpckhpd, "vunpckhpd" =>
+                    [128: X86Avx512VlVunpckhpd128, 256: X86Avx512VlVunpckhpd256, 512: X86Avx512Vunpckhpd];
+                Unary, Vmovddup, "vmovddup" =>
+                    [128: X86Avx512VlVmovddup128, 256: X86Avx512VlVmovddup256, 512: X86Avx512Vmovddup];
+                Full, Vpermpd, "vpermpd" =>
+                    [256: X86Avx512VlVpermpd256, 512: X86Avx512Vpermpd];
+                Immediate, Vpermpd, "vpermpdimm" =>
+                    [256: X86Avx512VlVpermpdImm256, 512: X86Avx512VpermpdImm];
+                PairImmediate, Vshuff64x2, "vshuff64x2" =>
+                    [256: X86Avx512VlVshuff64x2256, 512: X86Avx512Vshuff64x2];
             }
-            Self::X86Avx512VlVpermt2ps128 => descriptor!(
-                TwoTable,
-                "x86_avx512vl_vpermt2ps128",
-                F32x4,
-                I32x4,
-                Vpermt2ps
-            ),
-            Self::X86Avx512VlVpermt2pd128 => descriptor!(
-                TwoTable,
-                "x86_avx512vl_vpermt2pd128",
-                F64x2,
-                I64x2,
-                Vpermt2pd
-            ),
-            Self::X86Avx512VlVpermilps128 => {
-                descriptor!(Local, "x86_avx512vl_vpermilps128", F32x4, I32x4, Vpermilps)
-            }
-            Self::X86Avx512VlVpermilpd128 => {
-                descriptor!(Local, "x86_avx512vl_vpermilpd128", F64x2, I64x2, Vpermilpd)
-            }
-            Self::X86Avx512VlVpermilpsImm128 => descriptor!(
-                Immediate,
-                "x86_avx512vl_vpermilpsimm128",
-                F32x4,
-                I32x4,
-                Vpermilps
-            ),
-            Self::X86Avx512VlVpermilpdImm128 => descriptor!(
-                Immediate,
-                "x86_avx512vl_vpermilpdimm128",
-                F64x2,
-                I64x2,
-                Vpermilpd
-            ),
-            Self::X86Avx512VlVshufps128 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_vshufps128",
-                F32x4,
-                I32x4,
-                Vshufps
-            ),
-            Self::X86Avx512VlVshufpd128 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_vshufpd128",
-                F64x2,
-                I64x2,
-                Vshufpd
-            ),
-            Self::X86Avx512VlVpshufd128 => {
-                descriptor!(Immediate, "x86_avx512vl_vpshufd128", I32x4, I32x4, Vpshufd)
-            }
-            Self::X86Avx512VlValignd128 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_valignd128",
-                I32x4,
-                I32x4,
-                Valignd
-            ),
-            Self::X86Avx512VlValignq128 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_valignq128",
-                I64x2,
-                I64x2,
-                Valignq
-            ),
-            Self::X86Avx512VlVpunpckldq128 => {
-                descriptor!(Pair, "x86_avx512vl_vpunpckldq128", I32x4, I32x4, Vpunpckldq)
-            }
-            Self::X86Avx512VlVpunpcklqdq128 => descriptor!(
-                Pair,
-                "x86_avx512vl_vpunpcklqdq128",
-                I64x2,
-                I64x2,
-                Vpunpcklqdq
-            ),
-            Self::X86Avx512VlVunpcklps128 => {
-                descriptor!(Pair, "x86_avx512vl_vunpcklps128", F32x4, I32x4, Vunpcklps)
-            }
-            Self::X86Avx512VlVunpcklpd128 => {
-                descriptor!(Pair, "x86_avx512vl_vunpcklpd128", F64x2, I64x2, Vunpcklpd)
-            }
-            Self::X86Avx512VlVpunpckhdq128 => {
-                descriptor!(Pair, "x86_avx512vl_vpunpckhdq128", I32x4, I32x4, Vpunpckhdq)
-            }
-            Self::X86Avx512VlVpunpckhqdq128 => descriptor!(
-                Pair,
-                "x86_avx512vl_vpunpckhqdq128",
-                I64x2,
-                I64x2,
-                Vpunpckhqdq
-            ),
-            Self::X86Avx512VlVunpckhps128 => {
-                descriptor!(Pair, "x86_avx512vl_vunpckhps128", F32x4, I32x4, Vunpckhps)
-            }
-            Self::X86Avx512VlVunpckhpd128 => {
-                descriptor!(Pair, "x86_avx512vl_vunpckhpd128", F64x2, I64x2, Vunpckhpd)
-            }
-            Self::X86Avx512VlVmovshdup128 => {
-                descriptor!(Unary, "x86_avx512vl_vmovshdup128", F32x4, I32x4, Vmovshdup)
-            }
-            Self::X86Avx512VlVmovsldup128 => {
-                descriptor!(Unary, "x86_avx512vl_vmovsldup128", F32x4, I32x4, Vmovsldup)
-            }
-            Self::X86Avx512VlVmovddup128 => {
-                descriptor!(Unary, "x86_avx512vl_vmovddup128", F64x2, I64x2, Vmovddup)
-            }
-            Self::X86Avx512VlVpermd256 => {
-                descriptor!(Full, "x86_avx512vl_vpermd256", I32x8, I32x8, Vpermd)
-            }
-            Self::X86Avx512VlVpermq256 => {
-                descriptor!(Full, "x86_avx512vl_vpermq256", I64x4, I64x4, Vpermq)
-            }
-            Self::X86Avx512VlVpermps256 => {
-                descriptor!(Full, "x86_avx512vl_vpermps256", F32x8, I32x8, Vpermps)
-            }
-            Self::X86Avx512VlVpermpd256 => {
-                descriptor!(Full, "x86_avx512vl_vpermpd256", F64x4, I64x4, Vpermpd)
-            }
-            Self::X86Avx512VlVpermi2d256 => {
-                descriptor!(TwoIndex, "x86_avx512vl_vpermi2d256", I32x8, I32x8, Vpermi2d)
-            }
-            Self::X86Avx512VlVpermi2q256 => {
-                descriptor!(TwoIndex, "x86_avx512vl_vpermi2q256", I64x4, I64x4, Vpermi2q)
-            }
-            Self::X86Avx512VlVpermi2ps256 => descriptor!(
-                TwoIndex,
-                "x86_avx512vl_vpermi2ps256",
-                F32x8,
-                I32x8,
-                Vpermi2ps
-            ),
-            Self::X86Avx512VlVpermi2pd256 => descriptor!(
-                TwoIndex,
-                "x86_avx512vl_vpermi2pd256",
-                F64x4,
-                I64x4,
-                Vpermi2pd
-            ),
-            Self::X86Avx512VlVpermt2d256 => {
-                descriptor!(TwoTable, "x86_avx512vl_vpermt2d256", I32x8, I32x8, Vpermt2d)
-            }
-            Self::X86Avx512VlVpermt2q256 => {
-                descriptor!(TwoTable, "x86_avx512vl_vpermt2q256", I64x4, I64x4, Vpermt2q)
-            }
-            Self::X86Avx512VlVpermt2ps256 => descriptor!(
-                TwoTable,
-                "x86_avx512vl_vpermt2ps256",
-                F32x8,
-                I32x8,
-                Vpermt2ps
-            ),
-            Self::X86Avx512VlVpermt2pd256 => descriptor!(
-                TwoTable,
-                "x86_avx512vl_vpermt2pd256",
-                F64x4,
-                I64x4,
-                Vpermt2pd
-            ),
-            Self::X86Avx512VlVpermilps256 => {
-                descriptor!(Local, "x86_avx512vl_vpermilps256", F32x8, I32x8, Vpermilps)
-            }
-            Self::X86Avx512VlVpermilpd256 => {
-                descriptor!(Local, "x86_avx512vl_vpermilpd256", F64x4, I64x4, Vpermilpd)
-            }
-            Self::X86Avx512VlVpermilpsImm256 => descriptor!(
-                Immediate,
-                "x86_avx512vl_vpermilpsimm256",
-                F32x8,
-                I32x8,
-                Vpermilps
-            ),
-            Self::X86Avx512VlVpermilpdImm256 => descriptor!(
-                Immediate,
-                "x86_avx512vl_vpermilpdimm256",
-                F64x4,
-                I64x4,
-                Vpermilpd
-            ),
-            Self::X86Avx512VlVpermqImm256 => {
-                descriptor!(Immediate, "x86_avx512vl_vpermqimm256", I64x4, I64x4, Vpermq)
-            }
-            Self::X86Avx512VlVpermpdImm256 => descriptor!(
-                Immediate,
-                "x86_avx512vl_vpermpdimm256",
-                F64x4,
-                I64x4,
-                Vpermpd
-            ),
-            Self::X86Avx512VlVshufps256 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_vshufps256",
-                F32x8,
-                I32x8,
-                Vshufps
-            ),
-            Self::X86Avx512VlVshufpd256 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_vshufpd256",
-                F64x4,
-                I64x4,
-                Vshufpd
-            ),
-            Self::X86Avx512VlVpshufd256 => {
-                descriptor!(Immediate, "x86_avx512vl_vpshufd256", I32x8, I32x8, Vpshufd)
-            }
-            Self::X86Avx512VlVshufi32x4256 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_vshufi32x4256",
-                I32x8,
-                I32x8,
-                Vshufi32x4
-            ),
-            Self::X86Avx512VlVshufi64x2256 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_vshufi64x2256",
-                I64x4,
-                I64x4,
-                Vshufi64x2
-            ),
-            Self::X86Avx512VlVshuff32x4256 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_vshuff32x4256",
-                F32x8,
-                I32x8,
-                Vshuff32x4
-            ),
-            Self::X86Avx512VlVshuff64x2256 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_vshuff64x2256",
-                F64x4,
-                I64x4,
-                Vshuff64x2
-            ),
-            Self::X86Avx512VlValignd256 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_valignd256",
-                I32x8,
-                I32x8,
-                Valignd
-            ),
-            Self::X86Avx512VlValignq256 => descriptor!(
-                PairImmediate,
-                "x86_avx512vl_valignq256",
-                I64x4,
-                I64x4,
-                Valignq
-            ),
-            Self::X86Avx512VlVpunpckldq256 => {
-                descriptor!(Pair, "x86_avx512vl_vpunpckldq256", I32x8, I32x8, Vpunpckldq)
-            }
-            Self::X86Avx512VlVpunpcklqdq256 => descriptor!(
-                Pair,
-                "x86_avx512vl_vpunpcklqdq256",
-                I64x4,
-                I64x4,
-                Vpunpcklqdq
-            ),
-            Self::X86Avx512VlVunpcklps256 => {
-                descriptor!(Pair, "x86_avx512vl_vunpcklps256", F32x8, I32x8, Vunpcklps)
-            }
-            Self::X86Avx512VlVunpcklpd256 => {
-                descriptor!(Pair, "x86_avx512vl_vunpcklpd256", F64x4, I64x4, Vunpcklpd)
-            }
-            Self::X86Avx512VlVpunpckhdq256 => {
-                descriptor!(Pair, "x86_avx512vl_vpunpckhdq256", I32x8, I32x8, Vpunpckhdq)
-            }
-            Self::X86Avx512VlVpunpckhqdq256 => descriptor!(
-                Pair,
-                "x86_avx512vl_vpunpckhqdq256",
-                I64x4,
-                I64x4,
-                Vpunpckhqdq
-            ),
-            Self::X86Avx512VlVunpckhps256 => {
-                descriptor!(Pair, "x86_avx512vl_vunpckhps256", F32x8, I32x8, Vunpckhps)
-            }
-            Self::X86Avx512VlVunpckhpd256 => {
-                descriptor!(Pair, "x86_avx512vl_vunpckhpd256", F64x4, I64x4, Vunpckhpd)
-            }
-            Self::X86Avx512VlVmovshdup256 => {
-                descriptor!(Unary, "x86_avx512vl_vmovshdup256", F32x8, I32x8, Vmovshdup)
-            }
-            Self::X86Avx512VlVmovsldup256 => {
-                descriptor!(Unary, "x86_avx512vl_vmovsldup256", F32x8, I32x8, Vmovsldup)
-            }
-            Self::X86Avx512VlVmovddup256 => {
-                descriptor!(Unary, "x86_avx512vl_vmovddup256", F64x4, I64x4, Vmovddup)
-            }
-            _ => return None,
-        })
+        )
     }
 }

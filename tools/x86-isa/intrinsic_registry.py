@@ -108,14 +108,24 @@ def generate(schema, families):
     lines += ['}', '', 'impl Intrinsic {', f'    pub const ALL: [Intrinsic; {len(rows)}] = [']
     lines += [f'        Intrinsic::{r["variant"]},' for r in sorted(rows, key=lambda r: r['inventory'])]
     lines += ['    ];', '}', '',
-              '/// Generated x86-only patterns keep portable intrinsic matches exhaustive.',
-              '#[doc(hidden)]', '#[macro_export]', 'macro_rules! x86_intrinsics {',
-              '    () => {']
-    x86 = [row['variant'] for row in rows if row['variant'].startswith('X86')]
-    lines += [f'        {"" if index == 0 else "    | "}$crate::Intrinsic::{variant}'
-              for index, variant in enumerate(x86)]
-    lines += ['    };', '}', '']
+              '/// Match all x86 intrinsics, or the members of one lowering family.',
+              '#[doc(hidden)]', '#[macro_export]', 'macro_rules! x86_intrinsics {']
+    by_family = {}
+    for row in rows:
+        if 'family' in row:
+            by_family.setdefault(row['family'], []).append(row['variant'])
+    lines += pattern_arm('', [f'$crate::x86_intrinsics!({family})' for family in by_family])
+    for family, variants in by_family.items():
+        lines += pattern_arm(family, [f'$crate::Intrinsic::{variant}' for variant in variants])
+    lines += ['}', '']
     return '\n'.join(lines + fact_table(facts(schema, families)))
+
+
+def pattern_arm(key, alternatives):
+    body = '        ' + ' | '.join(alternatives)
+    if len(body) > 100:
+        body = '        ' + '\n            | '.join(alternatives)
+    return [f'    ({key}) => {{', body, '    };']
 
 
 def fact_table(rows):

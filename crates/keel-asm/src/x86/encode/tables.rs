@@ -95,7 +95,6 @@ fn dialect(i: &Instruction) -> Dialect {
                 segment,
                 ..
             } => {
-                d.name = Name::new(&[op.mnemonic()]);
                 d.address32 = address32;
                 d.segment = segment;
                 d.repeat = match repeat {
@@ -172,6 +171,7 @@ fn dialect(i: &Instruction) -> Dialect {
     }
     if raw == "movabs" || raw == "movabs32" {
         d.name = Name::new(&["mov"]);
+        d.movabs = true;
         d.address32 = raw == "movabs32";
     }
     if matches!(i.opcode, Movq6e | Movq7e) {
@@ -203,53 +203,16 @@ fn dialect(i: &Instruction) -> Dialect {
         d.name = Name::new(&["fn", &raw[1..]]);
         d.wait = true;
     }
-    if matches!(
-        raw,
-        "cmpeqps"
-            | "cmpltps"
-            | "cmpleps"
-            | "cmpunordps"
-            | "cmpneqps"
-            | "cmpnltps"
-            | "cmpnleps"
-            | "cmpordps"
-            | "cmpeqpd"
-            | "cmpltpd"
-            | "cmplepd"
-            | "cmpunordpd"
-            | "cmpneqpd"
-            | "cmpnltpd"
-            | "cmpnlepd"
-            | "cmpordpd"
-            | "cmpeqss"
-            | "cmpltss"
-            | "cmpless"
-            | "cmpunordss"
-            | "cmpneqss"
-            | "cmpnltss"
-            | "cmpnless"
-            | "cmpordss"
-            | "cmpeqsd"
-            | "cmpltsd"
-            | "cmplesd"
-            | "cmpunordsd"
-            | "cmpneqsd"
-            | "cmpnltsd"
-            | "cmpnlesd"
-            | "cmpordsd"
-    ) {
-        let tag = &raw[raw.len() - 2..];
-        d.name = Name::new(&["cmp", tag]);
-        d.control = Some(match &raw[3..raw.len() - 2] {
-            "eq" => 0,
-            "lt" => 1,
-            "le" => 2,
-            "unord" => 3,
-            "neq" => 4,
-            "nlt" => 5,
-            "nle" => 6,
-            _ => 7,
-        });
+    if let Some((predicate, shape)) = raw
+        .strip_prefix("cmp")
+        .and_then(|name| name.split_at_checked(name.len().checked_sub(2)?))
+        && matches!(shape, "ps" | "pd" | "ss" | "sd")
+        && let Some(control) = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"]
+            .iter()
+            .position(|&name| name == predicate)
+    {
+        d.name = Name::new(&["cmp", shape]);
+        d.control = Some(control as u8);
     }
     let alias = match d.name.as_str() {
         "callf" => Some("call"),
@@ -270,7 +233,6 @@ fn dialect(i: &Instruction) -> Dialect {
             break;
         }
     }
-    d.movabs = raw == "movabs" || raw == "movabs32";
     d.apx = i.required_features().apx_f;
     d.vex = i.opcode.required_features().amx_tile
         || d.name.starts_with('v') && !matches!(d.name.as_str(), "verr" | "verw")
@@ -293,16 +255,10 @@ fn dialect(i: &Instruction) -> Dialect {
 }
 
 fn register_matches(spec: IsaOperand, r: Register, size: u16, address: u16) -> bool {
-    let gpr = |bits| r.class == RegisterClass::Gpr && r.width == bits;
+    if let Some(bits) = spec.gpr_width(size, address) {
+        return r.class == RegisterClass::Gpr && r.width == bits;
+    }
     match spec.kind {
-        "gpr8" => gpr(8),
-        "gpr16" => gpr(16),
-        "gpr32" => gpr(32),
-        "gpr64" => gpr(64),
-        "gpr16_32_64" => gpr(size),
-        "gpr32_32_64" => gpr(if size == 64 { 64 } else { 32 }),
-        "gpr16_32_32" => gpr(if size == 16 { 16 } else { 32 }),
-        "gpr_asz" => gpr(address),
         "implicit_reg" => {
             if spec.register == "st0" {
                 return r.class == RegisterClass::X87 && r.number == 0;
@@ -342,10 +298,11 @@ fn matches_operand(spec: IsaOperand, o: &Operand, size: u16, address: u16) -> bo
             if spec.kind == "agen_norel" && m.base.is_some_and(|r| r.class == RegisterClass::Rip) {
                 return false;
             }
-            if spec.kind == "mem_vsibx" && !m.index.is_some_and(|r| r.class == RegisterClass::Xmm) {
-                return false;
-            }
-            if spec.kind == "mem_vsiby" && !m.index.is_some_and(|r| r.class == RegisterClass::Ymm) {
+            if let Some(class) = spec
+                .vsib_index_kind()
+                .and_then(RegisterClass::from_isa_kind)
+                && !m.index.is_some_and(|r| r.class == class)
+            {
                 return false;
             }
             m.width == 0
@@ -838,99 +795,48 @@ fn emit<'a>(
     if d.repeat != 0 {
         prefix = d.repeat;
     }
-    let bits = if choice.w {
-        64
-    } else if choice.p66 && prefix != 0x66 {
-        16
-    } else {
-        32
-    };
     let (mut code, n) = f.opcode();
     code[n - 1] |= opcode_reg & 7;
     if f.vex {
         if d.address32 && !f.isa.starts_with("AMX_") {
             return Err("32-bit addresses are not supported on VEX forms".into());
         }
-        let pp = match prefix {
-            0x66 => 1,
-            0xf3 => 2,
-            0xf2 => 3,
-            _ => 0,
-        };
-        if let Some(rm) = rm {
-            e.vex_rm_bits(
-                VexPrefix {
-                    map: f.map,
-                    pp,
-                    field,
-                    source,
-                    vector256: f.vector == 256,
-                    wide: choice.w,
-                    force_sib: f.rm_mask == 1 << 4,
-                },
-                f.byte,
-                rm,
-                address == 32,
-            )?;
-        } else {
-            let v =
-                source.map_or(0x78, |r| (!r & 15) << 3) | if f.vector == 256 { 4 } else { 0 } | pp;
-            if f.map == 1 && !choice.w {
-                e.bytes.extend([0xc5, 0x80 | v, f.byte]);
-            } else {
-                e.bytes.extend([
-                    0xc4,
-                    0xe0 | f.map,
-                    v | if choice.w { 0x80 } else { 0 },
-                    f.byte,
-                ]);
-            }
-            if f.mod_mask != 0 {
-                e.bytes.push(0xc0 | (field << 3) | rm_number);
-            }
-        }
-    } else if let Some(rm) = rm {
-        e.rm(
-            LegacyPrefix {
-                mandatory: prefix,
-                bits,
-                rex2: f.rex2 == 1 || d.apx,
+        e.vex(
+            VexPrefix {
+                map: f.map,
+                pp: mandatory_prefix_bits(i16::from(prefix)),
+                field,
+                source,
+                vector256: f.vector == 256,
+                wide: choice.w,
+                force_sib: f.rm_mask == 1 << 4,
             },
-            &code[..n],
-            field,
+            f.byte,
             rm,
-            field_byte,
+            address == 32,
         )?;
     } else {
-        if address == 32 {
-            e.bytes.push(0x67);
-        }
-        if prefix != 0 {
-            e.bytes.push(prefix);
-        }
-        if choice.p66 && prefix != 0x66 {
-            e.bytes.push(0x66);
-        }
-        let r = opcode_reg >> 3;
-        let force = f
-            .operands
-            .iter()
-            .zip(&choice.operands)
-            .any(|(_, o)| matches!(o,Some(R(r)) if r.width==8&&r.number>=4&&!r.high_byte));
-        let rex = 0x40 | if choice.w { 8 } else { 0 } | (r & 1);
-        if f.rex2 == 1 || d.apx {
-            e.bytes
-                .extend([0xd5, (f.map << 7) | ((r >> 1) << 4) | (rex & 15)]);
-            e.bytes.extend_from_slice(&code[usize::from(f.map == 1)..n]);
+        let legacy = LegacyPrefix {
+            mandatory: prefix,
+            operand16: choice.p66 && (rm.is_none() || !choice.w),
+            wide: choice.w,
+            rex2: f.rex2 == 1 || d.apx,
+        };
+        if let Some(rm) = rm {
+            e.rm(legacy, &code[..n], field, rm, field_byte)?;
         } else {
-            if rex != 0x40 || force {
-                e.bytes.push(rex);
+            if address == 32 {
+                e.bytes.push(0x67);
             }
-            e.bytes.extend_from_slice(&code[..n]);
+            let force = choice
+                .operands
+                .iter()
+                .any(|o| matches!(o, Some(R(r)) if needs_rex(*r)));
+            e.legacy_opcode(legacy, &code[..n], [0, 0, opcode_reg >> 3], force, false)?;
         }
-        if f.mod_mask != 0 {
-            e.bytes.push(0xc0 | (field << 3) | rm_number);
-        }
+    }
+    if rm.is_none() && f.mod_mask != 0 {
+        e.bytes.push(0xc0 | (field << 3) | rm_number);
     }
     for (spec, op) in f.operands.iter().zip(&choice.operands) {
         if spec.kind == "rel" {
@@ -974,9 +880,7 @@ fn emit<'a>(
             e.imm(&m.displacement, (address / 8) as u8, false)?;
         }
     }
-    if e.bytes.len() > 15 {
-        return Err("instruction exceeds 15 bytes".into());
-    }
+    e.finish()?;
     // LLVM/GAS canonicalize operand size before F2/F3, and LOCK after the
     // segment/address/operand-size prefixes. Fixup offsets are unchanged.
     // Only the leading prefix bytes are searched: ModRM, displacement and
@@ -998,15 +902,13 @@ fn emit<'a>(
             .count();
         e.bytes[..end].rotate_left(1);
     }
-    e.finish()?;
     Ok(e)
 }
 
 pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, String> {
     let d = dialect(i);
-    if matches!(i.opcode, Core(CoreOpcode::PushRm | CoreOpcode::PopRm))
-        && i.operands.iter().any(|o| matches!(o,M(m) if m.width==0))
-    {
+    let unsized_memory = || i.operands.iter().any(|o| matches!(o, M(m) if m.width == 0));
+    if matches!(i.opcode, Core(CoreOpcode::PushRm | CoreOpcode::PopRm)) && unsized_memory() {
         return Err("exact r/m stack form needs a width".into());
     }
     if d.control.is_some() && i.operands.len() != 2 {
@@ -1043,20 +945,16 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
     {
         return Err("MOV cannot load CS".into());
     }
-    if matches!(i.opcode, V2(keel_asm_ir::x86::V2Opcode::Crc32))
-        && i.operands.iter().any(|o| matches!(o,M(m) if m.width==0))
-    {
+    if matches!(i.opcode, V2(keel_asm_ir::x86::V2Opcode::Crc32)) && unsized_memory() {
         return Err("CRC32 memory operand needs a width".into());
     }
-    if matches!(i.opcode, Fldcw | Fnstcw)
-        && i.operands.iter().any(|o| matches!(o,M(m) if m.width==0))
-    {
+    if matches!(i.opcode, Fldcw | Fnstcw) && unsized_memory() {
         return Err("x87 control word needs explicit word width".into());
     }
     if matches!(
         i.opcode,
         V2(keel_asm_ir::x86::V2Opcode::Fisttp) | Fld | Fstp | Fild | Fistp | Fadd | Fmul | X87(_)
-    ) && i.operands.iter().any(|o| matches!(o,M(m) if m.width==0))
+    ) && unsized_memory()
         && !matches!(
             d.name.as_str(),
             "fnstenv" | "fldenv" | "fnsave" | "frstor" | "fnstsw" | "fnstcw" | "fbld" | "fbstp"
@@ -1064,11 +962,7 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
     {
         return Err("x87 memory operand needs a width".into());
     }
-    let address = if d.address32
-        || i.operands
-            .iter()
-            .any(|o| matches!(o,M(m) if m.base.into_iter().chain(m.index).any(|r|r.width==32)))
-    {
+    let address = if d.address32 || i.operands.iter().any(|o| matches!(o, M(m) if address32(m))) {
         32
     } else {
         64

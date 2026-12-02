@@ -19,23 +19,24 @@ pub(crate) fn resolve_target(explicit: Option<Target>) -> Result<Target, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::OptionCommand;
 
     /// Each subcommand's target for `flags`, resolved by the parser it ships with.
     fn subcommand_targets(flags: &[&str]) -> Vec<(&'static str, Result<Target, String>)> {
         let args = |extra: &[&str]| -> Vec<String> {
             flags.iter().chain(extra).map(|s| s.to_string()).collect()
         };
-        let options = |allowed| crate::parse_options(&args(&["input"]), allowed);
+        let options = |command| crate::parse_options(&args(&["input"]), command);
         vec![
             (
                 "compile",
-                options(crate::COMPILE_FLAGS).and_then(|o| o.target()),
+                options(OptionCommand::Compile).and_then(|o| o.target()),
             ),
-            ("cc", options(crate::CC_FLAGS).and_then(|o| o.target())),
-            ("opt", options(crate::OPT_FLAGS).and_then(|o| o.target())),
+            ("cc", options(OptionCommand::Cc).and_then(|o| o.target())),
+            ("opt", options(OptionCommand::Opt).and_then(|o| o.target())),
             (
                 "asm-metrics",
-                options(crate::ASM_METRICS_FLAGS).and_then(|o| resolve_target(o.target)),
+                options(OptionCommand::AsmMetrics).and_then(|o| resolve_target(o.target)),
             ),
             (
                 "asm",

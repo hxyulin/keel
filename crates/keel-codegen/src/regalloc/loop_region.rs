@@ -14,14 +14,6 @@ struct Plan {
     reads: Vec<Inst>,
 }
 
-fn edited(input: &AllocationInput<'_>, alloc: &Allocation, block: Block) -> bool {
-    input.func.block_insts(block).iter().any(|&inst| {
-        alloc.edits.instruction_index(inst).is_some()
-            || (0..input.func.inst_data(inst).branch_dests().len())
-                .any(|edge| !alloc.edits.edge(inst, edge).is_empty())
-    })
-}
-
 fn discover(
     input: &AllocationInput<'_>,
     alloc: &Allocation,
@@ -29,12 +21,7 @@ fn discover(
     cfg: &ControlFlowGraph,
 ) -> Vec<Plan> {
     let f = input.func;
-    if f.sig.returns_twice
-        || f.personality.is_some()
-        || f.debug_loc.is_some()
-        || !f.debug_vars.is_empty()
-        || f.layout_insts().any(|(_, d)| input.returns_twice(d))
-    {
+    if f.debug_loc.is_some() || !input.may_repair_registers() {
         return Vec::new();
     }
     let dom = DominatorTree::compute(f, cfg);
@@ -77,7 +64,7 @@ fn discover(
         if exits.is_empty() {
             continue;
         }
-        if natural.blocks.iter().any(|&b| edited(input, alloc, b)) {
+        if natural.blocks.iter().any(|&b| alloc.has_block_edits(f, b)) {
             continue;
         }
         let mut used = [false; 256];

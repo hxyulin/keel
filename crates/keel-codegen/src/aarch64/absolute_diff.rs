@@ -1,5 +1,8 @@
 //! Exact signed low-i32 absolute differences accumulated modulo 2^64.
 use super::*;
+use crate::absolute::{self, Kind};
+use crate::fold::{exact_int_splat, fresh_result};
+use crate::kinds::FunctionFacts;
 use keel_ir::{VectorBinaryOp as V, VectorType};
 
 #[derive(Clone, Copy, Debug)]
@@ -9,73 +12,33 @@ pub(super) struct ExactSabal {
     pub right: Value,
 }
 
-// Check the declared result, not merely the result reached through aliases.
-fn producer(f: &Function, i: Inst, ty: Type) -> Option<Value> {
-    let [r] = *f.inst_results(i) else { return None };
-    (f.resolve(r) == r && f.value_def(r) == ValueDef::Result(i, 0) && f.value_type(r) == ty)
-        .then_some(r)
-}
-fn zero(f: &Function, v: Value) -> bool {
-    let v = f.resolve(v);
-    let ValueDef::Result(s, 0) = f.value_def(v) else {
-        return false;
-    };
-    if producer(f, s, Type::Vector(VectorType::I64x2)) != Some(v) {
-        return false;
+const WIDE: Type = Type::Vector(VectorType::I64x2);
+const NARROW: Type = Type::Vector(VectorType::I32x4);
+
+fn widen(f: &Function, i: Inst) -> Option<Value> {
+    match *f.inst_data(i) {
+        InstData::Convert {
+            op: ConvertOp::SwidenLow,
+            ty: WIDE,
+            arg,
+        } => {
+            let arg = f.resolve(arg);
+            (f.value_type(arg) == NARROW).then_some(arg)
+        }
+        _ => None,
     }
-    let InstData::VectorSplat {
-        ty: Type::Vector(VectorType::I64x2),
-        arg,
-    } = *f.inst_data(s)
-    else {
-        return false;
-    };
-    let arg = f.resolve(arg);
-    let ValueDef::Result(c, 0) = f.value_def(arg) else {
-        return false;
-    };
-    producer(f, c, Type::I64) == Some(arg)
-        && matches!(
-            f.inst_data(c),
-            InstData::Iconst {
-                ty: Type::I64,
-                imm: 0
-            }
-        )
 }
 
 pub(super) fn select(
-    f: &Function,
+    facts: &FunctionFacts<'_>,
     plan: &mut crate::select::Selection,
 ) -> HashMap<Inst, ExactSabal> {
     let mut selected = HashMap::default();
-    // Every chain starts with a low I32x4 -> I64x2 widening; without one (or
-    // with inline assembly) there is nothing to build use lists for.
-    let mut candidate = false;
-    for (_, i) in f.layout_insts() {
-        match f.inst_data(i) {
-            InstData::InlineAsm { .. } => return selected,
-            InstData::Convert {
-                op: ConvertOp::SwidenLow,
-                ty: Type::Vector(VectorType::I64x2),
-                ..
-            } => candidate = true,
-            _ => {}
-        }
-    }
-    if !candidate {
+    let f = facts.func;
+    if facts.kinds.inline_asm || !facts.kinds.signed_widen_low_i64x2 {
         return selected;
     }
-    // Operand positions are occurrence identities. In particular, duplicate
-    // successor arguments and repeated operands must never collapse to a set.
-    let mut uses = vec![Vec::new(); f.num_values()];
-    for (_, i) in f.layout_insts() {
-        let mut n = 0;
-        f.inst_data(i).for_each_operand(|v| {
-            uses[f.resolve(v).index()].push((i, n));
-            n += 1;
-        });
-    }
+    let uses = facts.raw_uses();
     for b in f.blocks() {
         for chain in f.block_insts(b).windows(7) {
             if !matches!(
@@ -87,108 +50,59 @@ pub(super) fn select(
             ) {
                 continue;
             }
-            let loc = f.inst_loc(chain[0]).map(|l| (l.file, l.line));
-            if chain.iter().any(|&i| {
-                let mut raw = Vec::new();
-                f.inst_data(i).for_each_operand(|v| raw.push(f.resolve(v)));
-                !plan.is_free(i)
-                    || plan.operands(f, i) != raw
-                    || f.inst_loc(i).map(|l| (l.file, l.line)) != loc
-            }) {
-                continue;
-            }
-            let [cw, pw, sub, cmp, neg, mag, root] = <[Inst; 7]>::try_from(chain).unwrap();
-            let Some(values) = chain
+            let line = |i| f.inst_loc(i).map(|l| (l.file, l.line));
+            let first = line(chain[0]);
+            if chain
                 .iter()
-                .map(|&i| producer(f, i, Type::Vector(VectorType::I64x2)))
-                .collect::<Option<Vec<_>>>()
-            else {
-                continue;
-            };
-            let [c, p, d, m, n, a, _r] = <[Value; 7]>::try_from(values).unwrap();
-            // Canonical result ownership also makes all seven producers distinct.
-            let InstData::Convert {
-                op: ConvertOp::SwidenLow,
-                ty: Type::Vector(VectorType::I64x2),
-                arg: left,
-            } = *f.inst_data(cw)
-            else {
-                continue;
-            };
-            let InstData::Convert {
-                op: ConvertOp::SwidenLow,
-                ty: Type::Vector(VectorType::I64x2),
-                arg: right,
-            } = *f.inst_data(pw)
-            else {
-                continue;
-            };
-            let left = f.resolve(left);
-            let right = f.resolve(right);
-            if [left, right]
-                .iter()
-                .any(|&v| f.value_type(v) != Type::Vector(VectorType::I32x4))
+                .any(|&i| line(i) != first || !plan.is_free_with_raw_operands(f, i))
             {
                 continue;
             }
+            let [cw, pw, sub, cmp, neg, mag, root] = <[Inst; 7]>::try_from(chain).unwrap();
+            let [
+                Some(c),
+                Some(p),
+                Some(d),
+                Some(m),
+                Some(n),
+                Some(a),
+                Some(_),
+            ] = [cw, pw, sub, cmp, neg, mag, root].map(|i| fresh_result(f, i, WIDE))
+            else {
+                continue;
+            };
+            let (Some(left), Some(right)) = (widen(f, cw), widen(f, pw)) else {
+                continue;
+            };
             let InstData::VectorBinary { op: V::Isub, args } = *f.inst_data(sub) else {
                 continue;
             };
             if args.map(|v| f.resolve(v)) != [c, p] {
                 continue;
             }
-            let InstData::VectorIcmp {
-                cond: IntCC::Slt,
-                args,
-            } = *f.inst_data(cmp)
-            else {
-                continue;
-            };
-            if f.resolve(args[0]) != d || !zero(f, args[1]) {
-                continue;
-            }
-            let InstData::VectorUnary {
-                op: UnaryOp::Ineg,
-                arg,
-            } = *f.inst_data(neg)
-            else {
-                continue;
-            };
-            if f.resolve(arg) != d {
-                continue;
-            }
-            let InstData::VectorSelect { args } = *f.inst_data(mag) else {
-                continue;
-            };
-            if args.map(|v| f.resolve(v)) != [m, n, d] {
+            if absolute::input(f, [cmp, neg, mag], Kind::Packed, |zero| {
+                exact_int_splat(f, zero, VectorType::I64x2) == Some(0)
+            }) != Some(d)
+            {
                 continue;
             }
             let InstData::VectorBinary { op: V::Iadd, args } = *f.inst_data(root) else {
                 continue;
             };
             let args = args.map(|v| f.resolve(v));
-            let (accumulator, abs_operand) = match args {
-                [x, y] if y == a && x != a => (x, 1),
-                [x, y] if x == a && y != a => (y, 0),
+            let accumulator = match args {
+                [x, y] if y == a && x != a => x,
+                [x, y] if x == a && y != a => y,
                 _ => continue,
             };
-            if f.value_type(accumulator) != Type::Vector(VectorType::I64x2) {
-                continue;
-            }
-            let expected = [
-                (c, vec![(sub, 0)]),
-                (p, vec![(sub, 1)]),
-                (d, vec![(cmp, 0), (neg, 0), (mag, 2)]),
-                (m, vec![(mag, 0)]),
-                (n, vec![(mag, 1)]),
-                (a, vec![(root, abs_operand)]),
-            ];
-            if expected.into_iter().any(|(v, mut wanted)| {
-                let mut actual = uses[v.index()].clone();
-                actual.sort_by_key(|&(i, n)| (i.index(), n));
-                wanted.sort_by_key(|&(i, n)| (i.index(), n));
-                actual != wanted
-            }) {
+            // The matched operands prove each required occurrence is present.
+            // Equal raw totals rule out any additional uses, including aliases.
+            if f.value_type(accumulator) != WIDE
+                || [c, p, d, m, n, a]
+                    .into_iter()
+                    .map(|v| uses[v.index()])
+                    .ne([1, 1, 3, 1, 1, 1])
+            {
                 continue;
             }
             for &i in &chain[..6] {
@@ -236,6 +150,9 @@ block0(v0:i64x2,v1:i32x4,v2:i32x4):
     }
     fn chain(f: &Function) -> Vec<Inst> {
         f.block_insts(f.entry_block().unwrap())[2..9].to_vec()
+    }
+    fn select(f: &Function, plan: &mut Selection) -> HashMap<Inst, ExactSabal> {
+        super::select(&FunctionFacts::new(f), plan)
     }
     fn reject(f: &Function) {
         let mut s = Selection::default();

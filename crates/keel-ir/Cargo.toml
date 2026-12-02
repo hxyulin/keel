@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 keel-asm-ir = { path = "../keel-asm-ir" }
+keel-util = { path = "../keel-util" }
 
 [lints]
 workspace = true

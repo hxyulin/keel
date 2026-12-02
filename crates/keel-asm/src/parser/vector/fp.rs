@@ -1,7 +1,8 @@
+use super::super::float::{self, Form};
 use super::{Shape, count, finish};
 use crate::FieldId;
 
-pub(super) fn instruction(op: &str, a: &[&str]) -> Result<Option<u32>, String> {
+pub(super) fn instruction(op: &str, form: Form, a: &[&str]) -> Result<Option<u32>, String> {
     if !a
         .first()
         .is_some_and(|s| *s != "sp" && s.starts_with(['v', 's', 'd']))
@@ -82,151 +83,48 @@ pub(super) fn instruction(op: &str, a: &[&str]) -> Result<Option<u32>, String> {
         )
         .map(Some);
     }
-    let unary = matches!(
-        op,
-        "frintn"
-            | "frintm"
-            | "frintp"
-            | "frintz"
-            | "frinta"
-            | "frintx"
-            | "frinti"
-            | "fcvtns"
-            | "fcvtms"
-            | "fcvtas"
-            | "fcvtps"
-            | "fcvtzs"
-            | "fcvtnu"
-            | "fcvtmu"
-            | "fcvtau"
-            | "fcvtpu"
-            | "fcvtzu"
-            | "scvtf"
-            | "ucvtf"
-            | "frecpe"
-            | "frsqrte"
-            | "frecpx"
-            | "urecpe"
-            | "ursqrte"
-            | "fabs"
-            | "fneg"
-            | "fsqrt"
-    );
+    let unary = form.unary();
     let ternary = matches!(
-        op,
-        "fadd"
-            | "fsub"
-            | "fmul"
-            | "fdiv"
-            | "fmla"
-            | "fmls"
-            | "fmin"
-            | "fmax"
-            | "fminnm"
-            | "fmaxnm"
-            | "fmulx"
-            | "fcmeq"
-            | "fcmgt"
-            | "fcmge"
-            | "fcmlt"
-            | "fcmle"
-            | "facgt"
-            | "facge"
-            | "frecps"
-            | "frsqrts"
-            | "fabd"
-            | "faddp"
-            | "fmaxp"
-            | "fminp"
-            | "fmaxnmp"
-            | "fminnmp"
-    );
+        form,
+        Form::ScalarBinary | Form::Accumulate | Form::Binary | Form::ZeroCompare | Form::Pairwise
+    ) && op != "fnmul";
     if !unary && !ternary || a.get(2).is_some_and(|s| s.contains('[')) {
         return Ok(None);
     }
     let d = Shape::parse(a[0])?;
     if d.scalar {
         if matches!(
-            op,
-            "fabs"
-                | "fneg"
-                | "fsqrt"
-                | "frintn"
-                | "frintm"
-                | "frintp"
-                | "frintz"
-                | "frinta"
-                | "frintx"
-                | "frinti"
-                | "fadd"
-                | "fsub"
-                | "fmul"
-                | "fdiv"
-                | "fmin"
-                | "fmax"
-                | "fminnm"
-                | "fmaxnm"
-                | "fmla"
-                | "fmls"
-                | "faddp"
-                | "fmaxp"
-                | "fminp"
-                | "fmaxnmp"
-                | "fminnmp"
+            form,
+            Form::ScalarUnary | Form::ScalarBinary | Form::Accumulate | Form::Pairwise
         ) {
             return Ok(None);
         }
-        if matches!(op, "scvtf" | "ucvtf") && a.get(1).is_some_and(|s| s.starts_with(['w', 'x'])) {
+        if form == Form::FromInteger && a.get(1).is_some_and(|s| s.starts_with(['w', 'x'])) {
             return Ok(None);
         }
-        if matches!(op, "urecpe" | "ursqrte") {
+        if form == Form::UnsignedEstimate {
             return Err("integer reciprocal estimate requires vectors".into());
         }
     } else {
         d.valid_vector()?;
     }
-    if d.size < 2
-        || matches!(op, "urecpe" | "ursqrte") && d.size != 2
-        || op == "frecpx" && !d.scalar
-    {
+    if d.size < 2 || form == Form::UnsignedEstimate && d.size != 2 || op == "frecpx" && !d.scalar {
         return Err("invalid FP element size or register class".into());
     }
-    count(a, if unary { 2 } else { 3 }, if unary { 2 } else { 3 })?;
-    let mut n = Shape::parse(a[1])?;
-    d.same(n)?;
+    let arity = if unary { 2 } else { 3 };
+    count(a, arity, arity)?;
+    let mut n = d.matching(a[1])?;
     let zero = !unary && a[2].starts_with('#');
-    if zero
-        && (!matches!(op, "fcmeq" | "fcmgt" | "fcmge" | "fcmlt" | "fcmle")
-            || super::super::float::immediate(a[2])?.to_bits() != 0)
-    {
+    if zero && (form != Form::ZeroCompare || float::immediate(a[2])?.to_bits() != 0) {
         return Err("FP SIMD comparison immediate must be #0.0".into());
     }
     let mut m = if !unary && !zero {
-        let m = Shape::parse(a[2])?;
-        d.same(m)?;
+        let m = d.matching(a[2])?;
         Some(m)
     } else {
         None
     };
-    let actual = if !zero && matches!(op, "fcmlt" | "fcmle") {
-        std::mem::swap(&mut n, m.as_mut().unwrap());
-        if op == "fcmlt" { "fcmgt" } else { "fcmge" }
-    } else {
-        op
-    };
-    let class = match (d.scalar, unary || zero) {
-        (true, true) => "asisdmisc",
-        (true, false) => "asisdsame",
-        (false, true) => "asimdmisc",
-        (false, false) => "asimdsame",
-    };
-    let tag = if zero {
-        "FZ"
-    } else if unary {
-        "R"
-    } else {
-        "only"
-    };
+    let actual = order_comparison(op, &mut n, &mut m);
     let mut fields = vec![
         (FieldId::Rd, d.number),
         (FieldId::Rn, n.number),
@@ -236,34 +134,54 @@ pub(super) fn instruction(op: &str, a: &[&str]) -> Result<Option<u32>, String> {
     if let Some(m) = m {
         fields.push((FieldId::Rm, m.number));
     }
-    finish(
-        &format!("{}_{class}_{tag}", actual.to_ascii_uppercase()),
-        &fields,
-    )
-    .map(Some)
+    finish(&simd_form(actual, d, unary, zero), &fields).map(Some)
 }
 
-pub(super) fn reduction(op: &str, a: &[&str]) -> Result<Option<u32>, String> {
-    let full = matches!(
-        op,
-        "addv"
-            | "saddlv"
-            | "uaddlv"
-            | "smaxv"
-            | "sminv"
-            | "umaxv"
-            | "uminv"
-            | "fmaxv"
-            | "fminv"
-            | "fmaxnmv"
-            | "fminnmv"
-    );
-    let pair = matches!(
-        op,
-        "addp" | "faddp" | "fmaxp" | "fminp" | "fmaxnmp" | "fminnmp"
-    ) && a
-        .first()
-        .is_some_and(|s| s.starts_with(['b', 'h', 's', 'd']));
+pub(super) fn order_comparison<'a>(
+    op: &'a str,
+    first: &mut Shape,
+    second: &mut Option<Shape>,
+) -> &'a str {
+    if let Some(second) = second {
+        let alias = match op {
+            "fcmlt" => "fcmgt",
+            "fcmle" => "fcmge",
+            _ => return op,
+        };
+        std::mem::swap(first, second);
+        alias
+    } else {
+        op
+    }
+}
+
+pub(super) fn simd_form(op: &str, dest: Shape, unary: bool, zero: bool) -> String {
+    let class = match (dest.scalar, unary || zero) {
+        (true, true) => "asisdmisc",
+        (true, false) => "asisdsame",
+        (false, true) => "asimdmisc",
+        (false, false) => "asimdsame",
+    };
+    let extension = if dest.size == 1 { "fp16" } else { "" };
+    let tag = if zero {
+        "FZ"
+    } else if unary {
+        "R"
+    } else {
+        "only"
+    };
+    format!("{}_{class}{extension}_{tag}", op.to_ascii_uppercase())
+}
+
+pub(super) fn reduction(op: &str, form: Form, a: &[&str]) -> Result<Option<u32>, String> {
+    let full = form == Form::Reduction
+        || matches!(
+            op,
+            "addv" | "saddlv" | "uaddlv" | "smaxv" | "sminv" | "umaxv" | "uminv"
+        );
+    let pair = (op == "addp" || form == Form::Pairwise)
+        && a.first()
+            .is_some_and(|s| s.starts_with(['b', 'h', 's', 'd']));
     if !full && !pair {
         return Ok(None);
     }

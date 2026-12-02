@@ -1,5 +1,6 @@
 //! FP16 scalar/vector syntax, including conditional use of shared encodings.
-use super::super::super::{reg, unsigned};
+use super::super::super::{float::Form, reg, unsigned};
+use super::super::fp::{order_comparison, simd_form};
 use super::super::{Lane, Shape, count, finish_with_features, number};
 use super::{lane_fields, mentions_half, require};
 use crate::FieldId;
@@ -11,81 +12,12 @@ pub(super) fn instruction(
     features: TargetFeatures,
 ) -> Result<Option<u32>, String> {
     use super::super::super::control::condition;
-    use super::super::super::float::{float_immediate, immediate};
-    let fp_op = matches!(
-        op,
-        "fmov"
-            | "fabs"
-            | "fneg"
-            | "fsqrt"
-            | "frintn"
-            | "frintp"
-            | "frintm"
-            | "frintz"
-            | "frinta"
-            | "frintx"
-            | "frinti"
-            | "fadd"
-            | "fsub"
-            | "fmul"
-            | "fdiv"
-            | "fmin"
-            | "fmax"
-            | "fminnm"
-            | "fmaxnm"
-            | "fnmul"
-            | "fmla"
-            | "fmls"
-            | "fmadd"
-            | "fmsub"
-            | "fnmadd"
-            | "fnmsub"
-            | "fcmp"
-            | "fcmpe"
-            | "fccmp"
-            | "fccmpe"
-            | "fcsel"
-            | "fcvt"
-            | "scvtf"
-            | "ucvtf"
-            | "fcvtns"
-            | "fcvtnu"
-            | "fcvtas"
-            | "fcvtau"
-            | "fcvtps"
-            | "fcvtpu"
-            | "fcvtms"
-            | "fcvtmu"
-            | "fcvtzs"
-            | "fcvtzu"
-            | "fmulx"
-            | "fcmeq"
-            | "fcmgt"
-            | "fcmge"
-            | "fcmlt"
-            | "fcmle"
-            | "facgt"
-            | "facge"
-            | "fabd"
-            | "frecps"
-            | "frsqrts"
-            | "frecpe"
-            | "frecpx"
-            | "frsqrte"
-            | "faddp"
-            | "fmaxp"
-            | "fminp"
-            | "fmaxnmp"
-            | "fminnmp"
-            | "fmaxv"
-            | "fminv"
-            | "fmaxnmv"
-            | "fminnmv"
-    );
-    if !fp_op || !mentions_half(a) {
+    use super::super::super::float::{fixed_scale, float_immediate, immediate};
+    let form = Form::of(op);
+    if matches!(form, Form::Other | Form::UnsignedEstimate) || !mentions_half(a) {
         return Ok(None);
     }
-    if op == "fcvt" {
+    if form == Form::Precision {
         count(a, 2, 2)?;
         let d = Shape::parse(a[0])?;
         let n = Shape::parse(a[1])?;
@@ -109,27 +41,15 @@ pub(super) fn instruction(
     let gp_dest = a.first().is_some_and(|s| s.starts_with(['w', 'x']));
     let gp_source = a.get(1).is_some_and(|s| s.starts_with(['w', 'x']));
     if gp_dest || gp_source {
-        let signed_to_fp = matches!(op, "scvtf" | "ucvtf");
-        let to_int = matches!(
-            op,
-            "fcvtns"
-                | "fcvtnu"
-                | "fcvtas"
-                | "fcvtau"
-                | "fcvtps"
-                | "fcvtpu"
-                | "fcvtms"
-                | "fcvtmu"
-                | "fcvtzs"
-                | "fcvtzu"
-        );
-        if op != "fmov" && !(signed_to_fp && gp_source || to_int && gp_dest) {
+        if form != Form::Move
+            && !(form == Form::FromInteger && gp_source || form == Form::ToInteger && gp_dest)
+        {
             return Err("invalid FP16/GPR transfer".into());
         }
         count(
             a,
             2,
-            if signed_to_fp || matches!(op, "fcvtzs" | "fcvtzu") {
+            if form == Form::FromInteger || matches!(op, "fcvtzs" | "fcvtzu") {
                 3
             } else {
                 2
@@ -152,11 +72,8 @@ pub(super) fn instruction(
         };
         let mut fields = vec![(FieldId::Rd, rd), (FieldId::Rn, rn)];
         let form = if a.len() == 3 {
-            let fbits = unsigned(a[2], i64::from(g.bits))?;
-            if fbits == 0 {
-                return Err("fixed-point scale must be 1..GPR width".into());
-            }
-            fields.push((FieldId::scale, 64 - fbits));
+            let scale = fixed_scale(a[2], g.bits, "fixed-point scale must be 1..GPR width")?;
+            fields.push((FieldId::scale, scale));
             "float2fix"
         } else {
             "float2int"
@@ -175,11 +92,8 @@ pub(super) fn instruction(
     if !d.scalar {
         d.valid_vector()?;
     }
-    let compare = matches!(op, "fcmp" | "fcmpe");
-    let conditional_compare = matches!(op, "fccmp" | "fccmpe");
-    let full_reduce = matches!(op, "fmaxv" | "fminv" | "fmaxnmv" | "fminnmv");
-    let pair = matches!(op, "faddp" | "fmaxp" | "fminp" | "fmaxnmp" | "fminnmp");
-    if full_reduce || pair && d.scalar {
+    let pair = form == Form::Pairwise;
+    if form == Form::Reduction || pair && d.scalar {
         count(a, 2, 2)?;
         if !d.scalar {
             return Err("reduction requires H destination".into());
@@ -235,8 +149,7 @@ pub(super) fn instruction(
     let fixed = matches!(op, "scvtf" | "ucvtf" | "fcvtzs" | "fcvtzu") && a.len() == 3;
     if fixed {
         count(a, 3, 3)?;
-        let n = Shape::parse(a[1])?;
-        d.same(n)?;
+        let n = d.matching(a[1])?;
         let fbits = unsigned(a[2], 16)?;
         if fbits == 0 {
             return Err("half fixed-point scale must be 1..16".into());
@@ -288,52 +201,18 @@ pub(super) fn instruction(
         )
         .map(Some);
     }
-    let scalar_one = matches!(
-        op,
-        "fmov"
-            | "fabs"
-            | "fneg"
-            | "fsqrt"
-            | "frintn"
-            | "frintp"
-            | "frintm"
-            | "frintz"
-            | "frinta"
-            | "frintx"
-            | "frinti"
-    );
-    let misc = scalar_one
-        || matches!(
-            op,
-            "fcvtns"
-                | "fcvtnu"
-                | "fcvtas"
-                | "fcvtau"
-                | "fcvtps"
-                | "fcvtpu"
-                | "fcvtms"
-                | "fcvtmu"
-                | "fcvtzs"
-                | "fcvtzu"
-                | "scvtf"
-                | "ucvtf"
-                | "frecpe"
-                | "frecpx"
-                | "frsqrte"
-        );
-    let scalar_two = matches!(
-        op,
-        "fmul" | "fdiv" | "fadd" | "fsub" | "fmax" | "fmin" | "fmaxnm" | "fminnm" | "fnmul"
-    );
-    let scalar_three = matches!(op, "fmadd" | "fmsub" | "fnmadd" | "fnmsub");
-    let zero = a.get(2).is_some_and(|s| s.starts_with('#'));
-    let zero_fp = matches!(op, "fcmeq" | "fcmgt" | "fcmge" | "fcmlt" | "fcmle") && zero;
+    let scalar_one = matches!(form, Form::Move | Form::ScalarUnary);
+    let misc = scalar_one || form.unary();
+    let compare = form == Form::Compare;
+    let conditional_compare = form == Form::ConditionalCompare;
+    let scalar_three = form == Form::MultiplyAdd;
+    let zero_fp = form == Form::ZeroCompare && a.get(2).is_some_and(|s| s.starts_with('#'));
     if d.scalar && matches!(op, "fcmlt" | "fcmle") && !zero_fp {
         return Err(
             "scalar H fcmlt/fcmle accepts only #0.0; use reversed fcmgt/fcmge for registers".into(),
         );
     }
-    let arity = if conditional_compare || scalar_three || op == "fcsel" {
+    let arity = if conditional_compare || scalar_three || form == Form::Select {
         4
     } else if compare || misc {
         2
@@ -346,7 +225,6 @@ pub(super) fn instruction(
         (FieldId::Rn, d.number),
         (FieldId::Q, d.q),
     ];
-    let mut actual = op;
     let name = if compare {
         if !d.scalar {
             return Err("fcmp requires scalar registers".into());
@@ -357,8 +235,7 @@ pub(super) fn instruction(
                 return Err("comparison requires #0.0".into());
             }
         } else {
-            let m = Shape::parse(a[1])?;
-            d.same(m)?;
+            let m = d.matching(a[1])?;
             fields.push((FieldId::Rm, m.number));
         }
         format!(
@@ -367,31 +244,21 @@ pub(super) fn instruction(
             if zero { "Z" } else { "" }
         )
     } else {
-        let other = Shape::parse(a[1])?;
-        d.same(other)?;
+        let other = d.matching(a[1])?;
         let mut n = if conditional_compare { d } else { other };
         let mut m = if conditional_compare {
             Some(other)
         } else if !misc && !zero_fp {
-            let m = Shape::parse(a[2])?;
-            d.same(m)?;
+            let m = d.matching(a[2])?;
             Some(m)
         } else {
             None
         };
-        if zero_fp {
-            if immediate(a[2])?.to_bits() != 0 {
-                return Err("comparison requires #0.0".into());
-            }
-        } else if matches!(op, "fcmlt" | "fcmle") {
-            std::mem::swap(&mut n, m.as_mut().unwrap());
-            actual = if op == "fcmlt" { "fcmgt" } else { "fcmge" };
+        if zero_fp && immediate(a[2])?.to_bits() != 0 {
+            return Err("comparison requires #0.0".into());
         }
-        fields
-            .iter_mut()
-            .find(|(n, _)| *n == FieldId::Rn)
-            .unwrap()
-            .1 = n.number;
+        let actual = order_comparison(op, &mut n, &mut m);
+        fields[1].1 = n.number;
         if let Some(m) = m {
             fields.push((FieldId::Rm, m.number));
         }
@@ -408,17 +275,16 @@ pub(super) fn instruction(
             if !d.scalar {
                 return Err("multiply-add requires scalar H".into());
             }
-            let ra = Shape::parse(a[3])?;
-            d.same(ra)?;
+            let ra = d.matching(a[3])?;
             fields.push((FieldId::Ra, ra.number));
             format!("{}_H_floatdp3", actual.to_ascii_uppercase())
-        } else if op == "fcsel" {
+        } else if form == Form::Select {
             if !d.scalar {
                 return Err("fcsel requires scalar H".into());
             }
             fields.push((FieldId::cond, condition(a[3])?));
             "FCSEL_H_floatsel".into()
-        } else if d.scalar && (scalar_one || scalar_two) {
+        } else if d.scalar && (scalar_one || form == Form::ScalarBinary) {
             format!(
                 "{}_H_{}",
                 actual.to_ascii_uppercase(),
@@ -428,28 +294,7 @@ pub(super) fn instruction(
             if !d.scalar && matches!(op, "frecpx" | "fmov" | "fnmul") {
                 return Err("no vector form for this operation".into());
             }
-            let class = if misc || zero_fp {
-                if d.scalar {
-                    "asisdmiscfp16"
-                } else {
-                    "asimdmiscfp16"
-                }
-            } else if d.scalar {
-                "asisdsamefp16"
-            } else {
-                "asimdsamefp16"
-            };
-            format!(
-                "{}_{class}_{}",
-                actual.to_ascii_uppercase(),
-                if zero_fp {
-                    "FZ"
-                } else if misc {
-                    "R"
-                } else {
-                    "only"
-                }
-            )
+            simd_form(actual, d, misc, zero_fp)
         }
     };
     finish_with_features(&name, &fields, features).map(Some)

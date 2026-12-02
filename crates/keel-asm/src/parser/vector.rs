@@ -43,8 +43,7 @@ fn logical(op: &str, args: &[&str]) -> Result<Option<u32>, String> {
         (FieldId::Q, d.q),
     ];
     if !unary {
-        let m = Shape::parse(args[2])?;
-        d.same(m)?;
+        let m = d.matching(args[2])?;
         fields.push((FieldId::Rm, m.number));
     }
     let root = if unary { "NOT" } else { op };
@@ -218,6 +217,11 @@ impl Shape {
         }
         Ok(())
     }
+    fn matching(self, text: &str) -> Result<Self, String> {
+        let other = Self::parse(text)?;
+        self.same(other)?;
+        Ok(other)
+    }
     fn valid_vector(self) -> Result<(), String> {
         if self.scalar || (self.q == 0 && self.size == 3) {
             return Err("invalid vector arrangement for this instruction".into());
@@ -273,8 +277,7 @@ fn register_list(text: &str) -> Result<Vec<Shape>, String> {
         .trim();
     let regs = if let Some((start, end)) = text.split_once('-') {
         let start = Shape::parse(start.trim())?;
-        let end = Shape::parse(end.trim())?;
-        start.same(end)?;
+        let end = start.matching(end.trim())?;
         let count = (end.number + 32 - start.number) % 32 + 1;
         if count > 4 {
             return Err("SIMD register lists require 1..4 registers".into());
@@ -311,36 +314,49 @@ pub(super) fn extra(op: &str, args: &[&str]) -> Result<Option<u32>, String> {
     }) {
         return Ok(None);
     }
-    let owned: Vec<_> = args.iter().map(|s| s.to_ascii_lowercase()).collect();
-    let args: Vec<_> = owned.iter().map(String::as_str).collect();
-    if let Some(word) = permute::instruction(op, &args)? {
-        return Ok(Some(word));
-    }
-    if let Some(word) = memory::instruction(op, &args)? {
-        return Ok(Some(word));
-    }
-    if let Some(word) = indexed::instruction(op, &args)? {
-        return Ok(Some(word));
-    }
-    if let Some(word) = integer::shift(op, &args)? {
-        return Ok(Some(word));
-    }
-    if let Some(word) = integer::instruction(op, &args)? {
-        return Ok(Some(word));
-    }
-    if let Some(word) = fp::reduction(op, &args)? {
-        return Ok(Some(word));
-    }
-    if matches!(op, "mvni" | "orr" | "bic")
-        && args.get(1).is_some_and(|s| s.starts_with('#'))
-        && args[0].starts_with('v')
+    with_lower_operands(args, |args| {
+        if let Some(word) = permute::instruction(op, args)? {
+            return Ok(Some(word));
+        }
+        if let Some(word) = memory::instruction(op, args)? {
+            return Ok(Some(word));
+        }
+        if let Some(word) = indexed::instruction(op, args)? {
+            return Ok(Some(word));
+        }
+        if let Some(word) = integer::shift(op, args)? {
+            return Ok(Some(word));
+        }
+        if let Some(word) = integer::instruction(op, args)? {
+            return Ok(Some(word));
+        }
+        let form = super::float::Form::of(op);
+        if let Some(word) = fp::reduction(op, form, args)? {
+            return Ok(Some(word));
+        }
+        if matches!(op, "mvni" | "orr" | "bic")
+            && args.get(1).is_some_and(|s| s.starts_with('#'))
+            && args[0].starts_with('v')
+        {
+            return modified_immediate(op, args).map(Some);
+        }
+        if let Some(word) = fp::instruction(op, form, args)? {
+            return Ok(Some(word));
+        }
+        logical(op, args)
+    })
+}
+
+fn with_lower_operands<T>(args: &[&str], parse: impl FnOnce(&[&str]) -> T) -> T {
+    if !args
+        .iter()
+        .any(|s| s.bytes().any(|b| b.is_ascii_uppercase()))
     {
-        return modified_immediate(op, &args).map(Some);
+        return parse(args);
     }
-    if let Some(word) = fp::instruction(op, &args)? {
-        return Ok(Some(word));
-    }
-    logical(op, &args)
+    use super::storage::{Operands, lower};
+    let normalized: Vec<_> = args.iter().map(|s| lower(s)).collect();
+    parse(&Operands::collect(normalized.iter().map(|s| s.as_ref())))
 }
 
 pub(super) fn numeric(
@@ -368,7 +384,7 @@ fn finish_with_features(
         .copied()
         .filter(|(n, _)| encoding.fields.iter().any(|f| f.id == *n))
         .collect();
-    crate::encode_with_features(name, &fields, features)
+    crate::encode_record(encoding, &fields, features)
 }
 
 fn immediate_fields(imm: u32) -> Vec<(FieldId, u32)> {

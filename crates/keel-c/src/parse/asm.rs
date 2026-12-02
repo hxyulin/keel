@@ -8,16 +8,9 @@ impl<'a> Parser<'a> {
     /// Adjacent narrow strings, without a C terminator (the lexer stores none).
     pub(super) fn asm_string(&mut self) -> R<String> {
         let loc = self.loc();
-        let mut text = Vec::new();
-        let mut any = false;
-        while let Tok::Str { bytes, wide, .. } = self.peek() {
-            if wide {
-                return Err(Error::new(loc, "asm requires narrow string literals"));
-            }
-            any = true;
-            text.extend_from_slice(bytes);
-            self.advance();
-        }
+        let any = matches!(self.peek(), Tok::Str { .. });
+        let text =
+            self.adjacent_string_bytes(Some((loc, "asm requires narrow string literals")))?;
         if !any || text.contains(&0) {
             return Err(Error::new(
                 loc,

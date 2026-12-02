@@ -628,7 +628,7 @@ pub fn return_loc(ty: Type) -> Loc {
 /// integers and pointers in rax, rdx, rdi, rsi, rcx, r8 and r9, floats in
 /// xmm0–xmm7. Both conventions place every signature `cc(c)` accepts alike.
 pub fn multi_result_locs(sig: &Signature) -> Result<Vec<Loc>, String> {
-    use crate::lowering::{ResultClass, multi_result_classes, result_units};
+    use crate::lowering::{multi_result_classes, result_registers, result_units};
     let classes = multi_result_classes(sig)?;
     let fast = sig.cc == keel_ir::CallConv::Fast;
     if !fast && result_units(&sig.returns).is_none() {
@@ -638,23 +638,7 @@ pub fn multi_result_locs(sig: &Signature) -> Result<Vec<Loc>, String> {
         ));
     }
     const FAST_INTS: [u8; 7] = [RAX, RDX, RDI, RSI, RCX, 8, 9];
-    let (mut ints, mut floats) = (0, 0);
-    classes
-        .iter()
-        .map(|class| {
-            let loc = match class {
-                ResultClass::Int => FAST_INTS.get(ints).map(|&r| Loc::Reg(r)),
-                ResultClass::Float => (floats < 8).then_some(Loc::FReg(floats as u8)),
-            };
-            match class {
-                ResultClass::Int => ints += 1,
-                ResultClass::Float => floats += 1,
-            }
-            loc.ok_or_else(|| {
-                format!("{sig}: cc(fast) returns at most 7 integer and 8 float results")
-            })
-        })
-        .collect()
+    result_registers(sig, classes, &FAST_INTS)
 }
 
 #[cfg(test)]

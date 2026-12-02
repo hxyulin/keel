@@ -4,25 +4,17 @@
 //! is moved. Entry multiplication is pure, including on the zero-trip path.
 use crate::analysis::Analysis;
 use crate::counted_loop::{TwoBlockLoop, invariant};
+use crate::loop_ir::has_debug;
 use keel_ir::{
     BinaryOp as B, Block, Function, InsertPoint, Inst, InstData as D, Type, Value, ValueDef,
 };
 
-pub(crate) struct LoopStrengthReduce;
-impl crate::Pass for LoopStrengthReduce {
-    fn name(&self) -> &'static str {
-        "loop-strength-reduce"
-    }
-    fn description(&self) -> &'static str {
-        "replace invariant induction products with same-width wrapping recurrences"
-    }
-    fn run(&self, f: &mut Function, _: &crate::OptimizationContext) -> bool {
-        run(f)
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+pub(crate) static LOOP_STRENGTH_REDUCE: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-strength-reduce",
+    "replace invariant induction products with same-width wrapping recurrences",
+    |f, _| run(f),
+    crate::PassFamily::Other,
+);
 
 fn def(f: &Function, v: Value) -> Option<Inst> {
     match f.value_def(f.resolve(v)) {
@@ -170,9 +162,7 @@ fn fold_offsets(f: &mut Function) -> bool {
     // interpretation of values described by debugger metadata.
     if f.num_blocks() > 512
         || f.layout_insts().count() > 8192
-        || f.debug_return.is_some()
-        || f.debug_loc.is_some()
-        || !f.debug_vars.is_empty()
+        || has_debug(f)
         || !f.debug_scopes.is_empty()
         || f.layout_insts().any(|(_, i)| f.inst_loc(i).is_some())
     {

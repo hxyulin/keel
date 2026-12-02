@@ -1,7 +1,7 @@
 //! Fold comparisons established by a dominating conditional edge.
 mod ranges;
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::{Function, InstData, IntCC, ValueDef};
+use keel_ir::{Function, InstData, ValueDef};
 
 fn key(f: &Function, value: keel_ir::Value) -> Option<InstData> {
     let ValueDef::Result(i, 0) = f.value_def(f.resolve(value)) else {
@@ -14,19 +14,10 @@ fn inverse(data: &InstData) -> InstData {
     let InstData::Icmp { cond, args } = *data else {
         unreachable!("comparison key")
     };
-    let cond = match cond {
-        IntCC::Eq => IntCC::Ne,
-        IntCC::Ne => IntCC::Eq,
-        IntCC::Slt => IntCC::Sge,
-        IntCC::Sle => IntCC::Sgt,
-        IntCC::Sgt => IntCC::Sle,
-        IntCC::Sge => IntCC::Slt,
-        IntCC::Ult => IntCC::Uge,
-        IntCC::Ule => IntCC::Ugt,
-        IntCC::Ugt => IntCC::Ule,
-        IntCC::Uge => IntCC::Ult,
-    };
-    InstData::Icmp { cond, args }
+    InstData::Icmp {
+        cond: cond.inverted(),
+        args,
+    }
 }
 pub fn run(f: &mut Function) -> bool {
     let Some(entry) = f.entry_block() else {

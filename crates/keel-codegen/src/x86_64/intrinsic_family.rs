@@ -7,6 +7,22 @@ use super::*;
 use keel_ir::X86Family;
 use keel_ir::X86Family as F;
 
+pub(super) fn args_match(func: &Function, args: &[Value], params: &[Type]) -> bool {
+    args_have_types(args, params, |value| func.value_type(value))
+}
+
+pub(super) fn resolved_args_match(func: &Function, args: &[Value], params: &[Type]) -> bool {
+    args_have_types(args, params, |value| func.value_type(func.resolve(value)))
+}
+
+fn args_have_types(args: &[Value], params: &[Type], type_of: impl Fn(Value) -> Type) -> bool {
+    args.len() == params.len()
+        && args
+            .iter()
+            .zip(params)
+            .all(|(&arg, &ty)| type_of(arg) == ty)
+}
+
 /// Target f, operand types and immediate ranges, checked before
 /// frame planning so an unsupported intrinsic fails with a message.
 pub(super) fn validate(
@@ -16,65 +32,290 @@ pub(super) fn validate(
     args: &[Value],
     f: keel_asm_ir::x86::Features,
 ) -> Result<(), String> {
+    let controls = || {
+        id.check_x86_codegen_controls(|index| args.get(index).and_then(|&v| iconst(func, v)))
+            .map_err(str::to_owned)
+    };
+    let width_enabled = |bytes| bytes >= 64 || f.avx512vl;
+    let bw_enabled = |bytes| f.avx512bw && width_enabled(bytes);
+    let dq_enabled = |bytes| f.avx512dq && width_enabled(bytes);
+    let avx512 = |enabled: bool, feature_error, signature_error| {
+        if !f.avx512f || !enabled {
+            return Err(feature_error);
+        }
+        let params = id.info().params;
+        // These families check the argument types before resolving SSA aliases.
+        let signature_matches = match family {
+            F::Avx512Convert | F::Avx512Fma | F::Avx512Indexed => args_match(func, args, params),
+            _ => resolved_args_match(func, args, params),
+        };
+        if !signature_matches {
+            return Err(signature_error);
+        }
+        Ok(())
+    };
     match family {
         F::Aes => {
             if !f.aes {
                 return Err(format!("{id} requires AES"));
             }
             let params = id.info().params;
-            if args.len() != params.len()
-                || args
-                    .iter()
-                    .zip(params)
-                    .any(|(&v, &ty)| func.value_type(func.resolve(v)) != ty)
-            {
+            if !resolved_args_match(func, args, params) {
                 return Err(format!("{id} operand types or arity mismatch"));
             }
-            if id == Intrinsic::X86Aeskeygenassist128
-                && !args
-                    .get(1)
-                    .and_then(|&v| iconst(func, v))
-                    .is_some_and(|n| (0..256).contains(&n))
-            {
-                return Err("AESKEYGENASSIST requires iconst.i32 in0..255".into());
-            }
         }
-        F::Avx512BwConvert => avx512_bw_convert::validate(func, id, args, f)?,
-        F::Avx512BwCore => avx512_bw::validate(func, id, args, f)?,
-        F::Avx512BwMask => avx512_bw_mask::validate(func, id, args, f)?,
-        F::Avx512BwMaskAlu => avx512_bw_mask_alu::validate(func, id, args, f)?,
-        F::Avx512BwMisc => avx512_bw_misc::validate(func, id, args, f)?,
-        F::Avx512BwMul => avx512_bw_mul::validate(func, id, args, f)?,
-        F::Avx512BwPack => avx512_bw_pack::validate(func, id, args, f)?,
-        F::Avx512BwPermute => avx512_bw_permute::validate(func, id, args, f)?,
-        F::Avx512BwShift => avx512_bw_shift::validate(func, id, args, f)?,
-        F::Avx512Convert => avx512_convert::validate(func, id, args, f)?,
-        F::Avx512DqBridge => avx512_dq_bridge::validate(func, id, args, f)?,
-        F::Avx512DqConvert => avx512_dq_convert::validate(func, id, args, f)?,
-        F::Avx512DqLane => avx512_dq_lane::validate(func, id, args, f)?,
-        F::Avx512DqMaskAlu => avx512_dq_mask_alu::validate(func, id, args, f)?,
-        F::Avx512DqSpecial => avx512_dq_special::validate(func, id, args, f)?,
-        F::Avx512Fma => avx512_fma::validate(func, id, args, f)?,
-        F::Avx512Indexed => avx512_indexed::validate(func, id, args, f)?,
-        F::Avx512Integer => avx512_integer_intrinsics::validate(func, id, args, f)?,
-        F::Avx512IntegerConvert => avx512_integer_convert::validate(func, id, args, f)?,
-        F::Avx512Lane => avx512_lane::validate(func, id, args, f)?,
-        F::Avx512Mask => avx512_mask::validate(func, id, args, f)?,
-        F::Avx512MaskAlu => avx512_mask_alu::validate(func, id, args, f)?,
-        F::Avx512Pack => avx512_pack::validate(func, id, args, f)?,
-        F::Avx512Packed => avx512_packed::validate(func, id, args, f)?,
-        F::Avx512Permute => avx512_permute::validate(func, id, args, f)?,
-        F::Avx512Scalar => avx512_scalar::validate(func, id, args, f)?,
-        F::Avx512ScalarConvert => avx512_scalar_convert::validate(func, id, args, f)?,
-        F::Avx512ScalarFma => avx512_scalar_fma::validate(func, id, args, f)?,
-        F::Avx512ScalarMove => avx512_scalar_move::validate(func, id, args, f)?,
-        F::Avx512Special => avx512_special::validate(func, id, args, f)?,
-        F::Avx512VlConvert => avx512_vl_convert::validate(func, id, args, f)?,
-        F::Avx512VlInteger => avx512_vl_integer::validate(func, id, args, f)?,
-        F::Avx512VlLane => avx512_vl_lane::validate(func, id, args, f)?,
-        F::Avx512VlNarrow => avx512_vl_narrow::validate(func, id, args, f)?,
-        F::Avx512VlShift => avx512_vl_shift::validate(func, id, args, f)?,
-        F::Avx512VlWiden => avx512_vl_widen::validate(func, id, args, f)?,
+        F::Avx512BwConvert => {
+            let d = id
+                .x86_avx512_bw_convert()
+                .expect("BW conversion descriptor");
+            avx512(
+                bw_enabled(u32::from(d.encoded_bits / 8)),
+                "BW conversions require AVX512F plus AVX512BW; encoded 128/256-bit forms require AVX512VL",
+                "AVX512BW conversion signature mismatch",
+            )?;
+        }
+        F::Avx512BwCore => {
+            let d = id.x86_avx512_bw_core().expect("BW core descriptor");
+            avx512(
+                bw_enabled(d.vector.bytes()),
+                "byte/word operations require AVX512F plus AVX512BW, and narrow forms require AVX512VL",
+                "AVX512BW core signature mismatch",
+            )?;
+        }
+        F::Avx512BwMask => {
+            let d = id.x86_avx512_bw_mask().expect("BW mask descriptor");
+            avx512(
+                bw_enabled(d.vector.bytes()),
+                "BW mask operations require AVX512F plus AVX512BW, and narrow forms require AVX512VL",
+                "AVX512BW mask signature mismatch",
+            )?;
+        }
+        F::Avx512BwMaskAlu => avx512(
+            f.avx512bw,
+            "BW mask algebra requires AVX512F+BW",
+            "BW mask algebra signature mismatch",
+        )?,
+        F::Avx512BwMisc => {
+            let d = id
+                .x86_avx512_bw_misc()
+                .expect("BW miscellaneous descriptor");
+            avx512(
+                bw_enabled(d.result.bytes()),
+                "BW miscellaneous operations require F+BW; narrow forms also require VL",
+                "BW miscellaneous signature mismatch",
+            )?;
+        }
+        F::Avx512BwMul => {
+            let d = id.x86_avx512_bw_mul().expect("BW multiply descriptor");
+            avx512(
+                bw_enabled(d.result.bytes()),
+                "BW multiply and average operations require AVX512F plus AVX512BW, and narrow forms require AVX512VL",
+                "AVX512BW multiply signature mismatch",
+            )?;
+        }
+        F::Avx512BwPack => {
+            let d = id.x86_avx512_bw_pack().expect("BW pack/unpack descriptor");
+            avx512(
+                bw_enabled(d.result.bytes()),
+                "BW pack and unpack operations require AVX512F plus AVX512BW, and narrow forms require AVX512VL",
+                "AVX512BW pack/unpack signature mismatch",
+            )?;
+        }
+        F::Avx512BwPermute => {
+            let d = id
+                .x86_avx512_bw_permute()
+                .expect("BW permutation descriptor");
+            avx512(
+                bw_enabled(d.vector.bytes()),
+                "BW permutations require AVX512F plus AVX512BW, and narrow forms require AVX512VL",
+                "BW permutation signature mismatch",
+            )?;
+        }
+        F::Avx512BwShift => {
+            let d = id.x86_avx512_bw_shift().expect("BW shift descriptor");
+            avx512(
+                bw_enabled(d.vector.bytes()),
+                "BW word shifts require AVX512F plus AVX512BW, and narrow forms require AVX512VL",
+                "AVX512BW word-shift signature mismatch",
+            )?;
+        }
+        F::Avx512Convert => avx512(
+            true,
+            "AVX512 conversion requires AVX512F",
+            "AVX512 conversion signature mismatch",
+        )?,
+        F::Avx512DqBridge => {
+            let (_, shape) = id
+                .x86_avx512_dq_bridge()
+                .expect("DQ mask bridge descriptor");
+            avx512(
+                dq_enabled(shape.bytes()),
+                "DQ mask bridge requires AVX512F+DQ and narrow forms require AVX512VL",
+                "DQ mask bridge signature mismatch",
+            )?;
+        }
+        F::Avx512DqConvert => {
+            let (_, width, _, _) = id
+                .x86_avx512_dq_convert()
+                .expect("DQ conversion descriptor");
+            avx512(
+                dq_enabled(u32::from(width / 8)),
+                "qword/FP conversion requires AVX512F+DQ and narrow forms require AVX512VL",
+                "DQ conversion signature mismatch",
+            )?;
+        }
+        F::Avx512DqLane => {
+            let d = id.x86_avx512_dq_lane().expect("DQ lane descriptor");
+            avx512(
+                dq_enabled(u32::from(d.width / 8)),
+                "DQ lane operation requires AVX512F+DQ and narrow encodings require AVX512VL",
+                "DQ lane intrinsic signature mismatch",
+            )?;
+        }
+        F::Avx512DqMaskAlu => avx512(
+            f.avx512dq,
+            "DQ mask algebra requires AVX512F+DQ",
+            "DQ mask algebra signature mismatch",
+        )?,
+        F::Avx512DqSpecial => {
+            let d = id.x86_avx512_dq_special().expect("DQ special descriptor");
+            avx512(
+                f.avx512dq && (d.scalar || width_enabled(d.vector.bytes())),
+                "DQ floating special requires F+DQ and narrow packed forms require VL",
+                "DQ special signature mismatch",
+            )?;
+        }
+        F::Avx512Fma => avx512(
+            f.avx512vl || id.x86_avx512_vl_fma().is_none(),
+            "packed AVX512 FMA requires AVX512F and narrow forms require AVX512VL",
+            "packed AVX512 FMA signature mismatch",
+        )?,
+        F::Avx512Indexed => avx512(
+            f.avx512vl || id.x86_avx512_vl_indexed().is_none(),
+            "AVX512 indexed memory requires AVX512F and narrow forms require AVX512VL",
+            "AVX512 indexed memory signature mismatch",
+        )?,
+        F::Avx512Integer => avx512(
+            true,
+            "AVX512 integer intrinsic requires AVX512F",
+            "AVX512 integer intrinsic signature mismatch",
+        )?,
+        F::Avx512IntegerConvert => avx512(
+            true,
+            "integer conversion intrinsic requires AVX512F",
+            "AVX512 integer conversion signature mismatch",
+        )?,
+        F::Avx512Lane => avx512(
+            true,
+            "AVX512 lane intrinsic requires AVX512F",
+            "AVX512 lane intrinsic signature mismatch",
+        )?,
+        F::Avx512Mask => {
+            let enabled = f.avx512vl
+                || !(id.is_x86_avx512_vl_core()
+                    || id.x86_avx512_vl_float_arithmetic().is_some()
+                    || id.x86_avx512_vl_integer_move().is_some());
+            if f.avx512f && enabled {
+                if id
+                    .x86_avx512_dq_opcode()
+                    .is_some_and(|(_, shape)| !dq_enabled(shape.bytes()))
+                {
+                    return Err(
+                        "DQ vector operation requires AVX512DQ and narrow forms require AVX512VL"
+                            .into(),
+                    );
+                }
+                if id
+                    .x86_avx512_cd()
+                    .is_some_and(|(_, shape)| !f.avx512cd || !width_enabled(shape.bytes()))
+                {
+                    return Err(
+                        "CD vector operation requires AVX512CD and narrow forms require AVX512VL"
+                            .into(),
+                    );
+                }
+            }
+            avx512(
+                enabled,
+                "masked vector operation requires AVX512F and, for 128/256-bit packed forms, AVX512VL",
+                "AVX512 mask intrinsic signature mismatch",
+            )?;
+        }
+        F::Avx512MaskAlu => avx512(
+            true,
+            "word mask intrinsic requires AVX512F",
+            "word mask intrinsic signature mismatch",
+        )?,
+        F::Avx512Pack => avx512(
+            f.avx512vl || id.x86_avx512_vl_pack().is_none(),
+            "AVX512 compression/expansion requires AVX512F and narrow forms require AVX512VL",
+            "AVX512 compression/expansion signature mismatch",
+        )?,
+        F::Avx512Packed => avx512(
+            true,
+            "packed AVX512 operation requires AVX512F",
+            "packed AVX512 signature mismatch",
+        )?,
+        F::Avx512Permute => avx512(
+            f.avx512vl || id.x86_avx512_vl_permute().is_none(),
+            "AVX512 permutation requires AVX512F and narrow forms require AVX512VL",
+            "AVX512 permutation signature mismatch",
+        )?,
+        F::Avx512Scalar => avx512(
+            true,
+            "scalar EVEX operation requires AVX512F",
+            "scalar EVEX signature mismatch",
+        )?,
+        F::Avx512ScalarConvert => avx512(
+            true,
+            "scalar EVEX conversion/flags require AVX512F",
+            "scalar EVEX conversion/flag signature mismatch",
+        )?,
+        F::Avx512ScalarFma => avx512(
+            true,
+            "scalar AVX512 FMA requires AVX512F",
+            "scalar AVX512 FMA signature mismatch",
+        )?,
+        F::Avx512ScalarMove => avx512(
+            true,
+            "scalar EVEX move requires AVX512F",
+            "scalar EVEX move signature mismatch",
+        )?,
+        F::Avx512Special => avx512(
+            f.avx512vl || id.x86_avx512_vl_special().is_none(),
+            "AVX512 floating special requires AVX512F and narrow forms require AVX512VL",
+            "AVX512 floating special signature mismatch",
+        )?,
+        F::Avx512VlConvert => avx512(
+            f.avx512vl,
+            "narrow conversion requires AVX512F and AVX512VL",
+            "AVX512VL conversion signature mismatch",
+        )?,
+        F::Avx512VlInteger => avx512(
+            f.avx512vl,
+            "VL integer operation requires AVX512F plus AVX512VL",
+            "VL integer signature mismatch",
+        )?,
+        F::Avx512VlLane => avx512(
+            f.avx512vl,
+            "VL lane operation requires AVX512F plus AVX512VL",
+            "VL lane signature mismatch",
+        )?,
+        F::Avx512VlNarrow => avx512(
+            f.avx512vl,
+            "VL narrowing conversions require AVX512F plus AVX512VL",
+            "VL narrowing conversion signature mismatch",
+        )?,
+        F::Avx512VlShift => avx512(
+            f.avx512vl,
+            "VL dword/qword shifts and rotations require AVX512F plus AVX512VL",
+            "AVX512VL shift signature mismatch",
+        )?,
+        F::Avx512VlWiden => avx512(
+            f.avx512vl,
+            "VL widening requires AVX512F plus AVX512VL",
+            "VL widening signature mismatch",
+        )?,
         F::Bmi => {
             let bmi1 = matches!(id, Intrinsic::X86Bmi1Bextr32 | Intrinsic::X86Bmi1Bextr64);
             if !(if bmi1 { f.bmi1 } else { f.bmi2 }) {
@@ -133,14 +374,6 @@ pub(super) fn validate(
                     "half conversion requires AVX and F16C, or AVX512F and AVX512VL".into(),
                 );
             }
-            if id.has_f16c_rounding()
-                && !args
-                    .get(1)
-                    .and_then(|&v| iconst(func, v))
-                    .is_some_and(|n| (0..=7).contains(&n))
-            {
-                return Err("F16C rounding control must be iconst.i32 in0..=7".into());
-            }
         }
         F::FlagsState => {
             if !f.lahf_sahf {
@@ -151,80 +384,24 @@ pub(super) fn validate(
             if !f.avx {
                 return Err(format!("{id} requires AVX"));
             }
-            if !args
-                .get(2)
-                .and_then(|&v| iconst(func, v))
-                .is_some_and(|n| (0..32).contains(&n))
-            {
-                return Err("AVX compare predicate must be iconst.i32 in0..=31".into());
-            }
         }
         F::FpMisc => {
-            if id.is_x86_fp_misc() {
-                if !f.avx {
-                    return Err(format!("{id} requires AVX"));
-                }
-                if id.has_x86_round_control()
-                    && !args
-                        .get(1)
-                        .and_then(|&v| iconst(func, v))
-                        .is_some_and(|n| (0..16).contains(&n))
-                {
-                    return Err("AVX round control must be iconst.i32 in0..=15".into());
-                }
-            }
-            if id.is_x86_fp_horizontal_dot() {
-                if !f.avx {
-                    return Err(format!("{id} requires AVX"));
-                }
-                if id.has_x86_dot_control()
-                    && !args
-                        .get(2)
-                        .and_then(|&v| iconst(func, v))
-                        .is_some_and(|n| (0..256).contains(&n))
-                {
-                    return Err("AVX dot control must be iconst.i32 in0..=255".into());
-                }
+            if (id.is_x86_fp_misc() || id.is_x86_fp_horizontal_dot()) && !f.avx {
+                return Err(format!("{id} requires AVX"));
             }
         }
         F::Gather => {
             if !(f.avx && f.avx2) {
                 return Err("AVX2 gather requires AVX and AVX2 f".into());
             }
-            if !args
-                .get(4)
-                .and_then(|&v| iconst(func, v))
-                .is_some_and(|n| matches!(n, 1 | 2 | 4 | 8))
-            {
-                return Err("AVX2 gather scale must be iconst.i32 in1,2,4,8".into());
-            }
         }
         F::LegacyFpMisc => {
-            if id.is_x86_legacy_fp_compare()
-                && !args
-                    .get(2)
-                    .and_then(|&v| iconst(func, v))
-                    .is_some_and(|n| (0..8).contains(&n))
-            {
-                return Err("legacy SSE compare predicate must be iconst.i32 in0..=7".into());
-            }
             if id.is_x86_legacy_fp_v2() {
                 let sse3 = id.info().name.starts_with("x86_sse3_");
                 if !(if sse3 { f.sse3 } else { f.sse41 }) {
                     return Err(format!(
                         "{id} requires {}",
                         if sse3 { "SSE3" } else { "SSE4.1" }
-                    ));
-                }
-                if let Some((index, limit)) = id.x86_legacy_fp_v2_control()
-                    && !args
-                        .get(index)
-                        .and_then(|&v| iconst(func, v))
-                        .is_some_and(|n| (0..limit).contains(&n))
-                {
-                    return Err(format!(
-                        "legacy FP control must be iconst.i32 in0..{}",
-                        limit - 1
                     ));
                 }
             }
@@ -251,34 +428,20 @@ pub(super) fn validate(
             }
         }
         F::PackedSearch => {
-            if let Some((_, tier, sad)) = id.x86_packed_search() {
-                if !match tier {
+            if let Some((_, tier, _)) = id.x86_packed_search()
+                && !match tier {
                     2 => f.sse41,
                     3 => f.avx,
                     4 => f.avx && f.avx2,
                     _ => false,
-                } {
-                    return Err(format!("{id} requires its SSE4.1/AVX/AVX2 feature"));
                 }
-                if sad
-                    && !args
-                        .get(2)
-                        .and_then(|&v| iconst(func, v))
-                        .is_some_and(|n| (0..256).contains(&n))
-                {
-                    return Err("MPSADBW requires iconst.i32 in0..255".into());
-                }
+            {
+                return Err(format!("{id} requires its SSE4.1/AVX/AVX2 feature"));
             }
         }
         F::PackedShift => {
-            if id.x86_byte_shift().is_some()
-                && !args
-                    .get(1)
-                    .and_then(|&v| iconst(func, v))
-                    .is_some_and(|n| (0..256).contains(&n))
-            {
-                return Err("packed byte shift requires iconst.i32 in0..255".into());
-            }
+            // Byte shifts report an invalid control before a missing feature.
+            controls()?;
             let tier = id
                 .x86_packed_shift()
                 .map(|(_, _, tier)| tier)
@@ -287,26 +450,12 @@ pub(super) fn validate(
             if (tier == 1 && !f.avx) || (tier == 2 && !(f.avx && f.avx2)) {
                 return Err(format!("{id} requires its AVX/AVX2 feature"));
             }
+            return Ok(());
         }
         F::Pclmul => pclmul::validate(func, id, args, f)?,
         F::PortIo => {
-            if let Some((_, _, immediate)) = id.x86_port_io() {
-                if args.len() != id.info().params.len()
-                    || args
-                        .iter()
-                        .zip(id.info().params)
-                        .any(|(&v, &ty)| func.value_type(v) != ty)
-                {
-                    return Err("port I/O operand types or arity mismatch".into());
-                }
-                if immediate
-                    && !args
-                        .first()
-                        .and_then(|&v| iconst(func, v))
-                        .is_some_and(|n| (0..=255).contains(&n))
-                {
-                    return Err("port I/O immediate requires iconst.i16 in0..=255".into());
-                }
+            if id.x86_port_io().is_some() && !args_match(func, args, id.info().params) {
+                return Err("port I/O operand types or arity mismatch".into());
             }
         }
         F::PureBits => {
@@ -337,12 +486,7 @@ pub(super) fn validate(
             if !f.sha {
                 return Err(format!("{id} requires SHA"));
             }
-            if args.len() != id.info().params.len()
-                || args
-                    .iter()
-                    .zip(id.info().params)
-                    .any(|(&v, &ty)| func.value_type(func.resolve(v)) != ty)
-            {
+            if !resolved_args_match(func, args, id.info().params) {
                 return Err(format!("{id} operand types or arity mismatch"));
             }
         }
@@ -358,7 +502,7 @@ pub(super) fn validate(
             }
         }
         F::String => {
-            if let Some((opcode, index, _)) = id.x86_string_info() {
+            if let Some((opcode, _, _)) = id.x86_string_info() {
                 // The VEX forms; the SSE4.2 forms are V2 opcodes.
                 let avx = matches!(opcode, Opcode::V3(_));
                 if !(if avx { f.avx } else { f.sse42 }) {
@@ -366,13 +510,6 @@ pub(super) fn validate(
                         "{id} requires {}",
                         if avx { "AVX" } else { "SSE4.2" }
                     ));
-                }
-                if !args
-                    .get(index)
-                    .and_then(|&v| iconst(func, v))
-                    .is_some_and(|n| (0..256).contains(&n))
-                {
-                    return Err("packed string control must be iconst.i32 in0..=255".into());
                 }
             }
         }
@@ -413,7 +550,7 @@ pub(super) fn validate(
         | F::System
         | F::X87State => {}
     }
-    Ok(())
+    controls()
 }
 
 impl FunctionCompiler<'_> {
@@ -427,28 +564,30 @@ impl FunctionCompiler<'_> {
         let family = id.x86_family().expect("an x86 intrinsic");
         match family {
             F::Aes => self.native_aes(id, args, result),
-            F::Avx512BwConvert => self.native_avx512_bw_convert(id, args, result),
             F::Avx512BwCore => self.native_avx512_bw(id, args, result),
             F::Avx512BwMask => self.native_avx512_bw_mask(id, args, result),
-            F::Avx512BwMaskAlu => self.native_avx512_bw_mask_alu(id, args, result),
             F::Avx512BwMisc => self.native_avx512_bw_misc(id, args, result),
-            F::Avx512BwMul => self.native_avx512_bw_mul(id, args, result),
-            F::Avx512BwPack => self.native_avx512_bw_pack(id, args, result),
+            F::Avx512BwMul | F::Avx512BwPack => self.native_avx512_bw_binary(id, args, result),
             F::Avx512BwPermute => self.native_avx512_bw_permute(id, args, result),
-            F::Avx512BwShift => self.native_avx512_bw_shift(id, args, result),
-            F::Avx512Convert => self.native_avx512_convert(id, args, result),
+            F::Avx512BwShift | F::Avx512VlShift => self.native_avx512_shift(id, args, result),
+            F::Avx512Convert | F::Avx512DqConvert | F::Avx512VlConvert => {
+                self.native_avx512_convert(id, args, result)
+            }
             F::Avx512DqBridge => self.native_avx512_dq_bridge(id, args, result),
-            F::Avx512DqConvert => self.native_avx512_dq_convert(id, args, result),
-            F::Avx512DqLane => self.native_avx512_dq_lane(id, args, result),
-            F::Avx512DqMaskAlu => self.native_avx512_dq_mask_alu(id, args, result),
             F::Avx512DqSpecial => self.native_avx512_dq_special(id, args, result),
             F::Avx512Fma => self.native_avx512_fma(id, args, result),
             F::Avx512Indexed => self.native_avx512_indexed(id, args, result),
             F::Avx512Integer => self.native_avx512_integer_intrinsic(id, args, result),
-            F::Avx512IntegerConvert => self.native_avx512_integer_convert(id, args, result),
-            F::Avx512Lane => self.native_avx512_lane(id, args, result),
+            F::Avx512IntegerConvert | F::Avx512BwConvert | F::Avx512VlNarrow => {
+                self.native_avx512_integer_convert(id, args, result)
+            }
+            F::Avx512Lane | F::Avx512DqLane | F::Avx512VlLane => {
+                self.native_avx512_lane(id, args, result)
+            }
             F::Avx512Mask => self.native_avx512_mask(id, args, result),
-            F::Avx512MaskAlu => self.native_avx512_mask_alu(id, args, result),
+            F::Avx512MaskAlu | F::Avx512BwMaskAlu | F::Avx512DqMaskAlu => {
+                self.native_avx512_mask_alu(id, args, result)
+            }
             F::Avx512Pack => self.native_avx512_pack(id, args, result),
             F::Avx512Packed => self.native_avx512_packed(id, args, result),
             F::Avx512Permute => self.native_avx512_permute(id, args, result),
@@ -457,11 +596,7 @@ impl FunctionCompiler<'_> {
             F::Avx512ScalarFma => self.native_avx512_scalar_fma(id, args, result),
             F::Avx512ScalarMove => self.native_avx512_scalar_move(id, args, result),
             F::Avx512Special => self.native_avx512_special(id, args, result),
-            F::Avx512VlConvert => self.native_avx512_vl_convert(id, args, result),
             F::Avx512VlInteger => self.native_avx512_vl_integer(id, args, result),
-            F::Avx512VlLane => self.native_avx512_vl_lane(id, args, result),
-            F::Avx512VlNarrow => self.native_avx512_vl_narrow(id, args, result),
-            F::Avx512VlShift => self.native_avx512_vl_shift(id, args, result),
             F::Avx512VlWiden => self.native_avx512_vl_widen(id, args, result),
             F::Bmi => self.native_bmi(id, args, result),
             F::ByteMaskStore => self.native_byte_mask_store(id, args),
@@ -478,7 +613,6 @@ impl FunctionCompiler<'_> {
             F::Fxstate => self.native_fxstate(id, args),
             F::Gather => self.native_gather(id, args, result),
             F::LegacyFpMisc => self.native_legacy_fp_misc(id, args, result),
-            F::LegacyRawFpConvert => self.native_legacy_raw_fp_convert(id, args, result),
             F::LegacyX87Image => self.native_legacy_x87_image(id, args),
             F::MaskedMem => self.native_masked_mem(id, args, result),
             F::MmxValueConvert => self.native_mmx_value_convert(id, args, result),
@@ -492,7 +626,7 @@ impl FunctionCompiler<'_> {
             F::PureBits => self.native_pure_bits(id, args, result),
             F::RawDiv => self.native_raw_div(inst, id, args),
             F::RawFma => self.native_raw_fma(id, args, result),
-            F::RawFpConvert => self.native_raw_fp_convert(id, args, result),
+            F::LegacyRawFpConvert | F::RawFpConvert => self.native_raw_fp_convert(id, args, result),
             F::RflagsRead => self.native_rflags_read(result),
             F::RflagsSwap => unreachable!("validation rejects {id}"),
             F::SelectorQuery => self.native_selector_query(inst, id, args),

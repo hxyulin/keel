@@ -253,18 +253,14 @@ impl Build<'_> {
                         _ => return None,
                     }
                 }
-                D::Binary { op, args } if matches!(self.f.value_type(v), Type::I16 | Type::I32) => {
-                    let op = match op {
-                        B::Iadd => V::Iadd,
-                        B::Isub => V::Isub,
-                        B::Imul => V::Imul,
-                        B::And => V::And,
-                        B::Or => V::Or,
-                        B::Xor => V::Xor,
-                        _ => return None,
-                    };
-                    Node::Binary(op, self.value(args[0])?, self.value(args[1])?)
-                }
+                D::Binary {
+                    op: op @ (B::Iadd | B::Isub | B::Imul | B::And | B::Or | B::Xor),
+                    args,
+                } if matches!(self.f.value_type(v), Type::I16 | Type::I32) => Node::Binary(
+                    V::from_scalar(op)?,
+                    self.value(args[0])?,
+                    self.value(args[1])?,
+                ),
                 D::Select { args } => {
                     let D::Icmp {
                         cond,

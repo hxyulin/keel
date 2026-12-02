@@ -121,6 +121,15 @@ pub(crate) fn write_class<W: Write + ?Sized>(out: &mut W, class: char, n: i128) 
     write_decimal(out, "", n)
 }
 
+/// Write the directive and decimal byte list. The enclosing writer ends the line.
+pub(crate) fn write_bytes(out: &mut Text, bytes: &[u8]) {
+    out.push_str("\t.byte\t");
+    for (i, &byte) in bytes.iter().enumerate() {
+        let separator = if i == 0 { "" } else { ", " };
+        write_decimal(out, separator, byte.into()).unwrap();
+    }
+}
+
 /// `{prefix}{function}_{block}` without `format!`.
 pub(crate) fn block_label(prefix: &str, function: &str, block: keel_ir::Block) -> String {
     use keel_ir::EntityRef;

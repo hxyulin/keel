@@ -9,170 +9,283 @@ use crate::{
     Block, DataRef, FuncRef, InlineAsm, Intrinsic, MemoryEffects, MemoryFlags, SigRef, StackSlot,
     Type, Value, VectorBinaryOp,
 };
-use std::fmt;
 
-#[derive(PartialEq, Eq, Hash, Debug)]
-pub enum InstData {
+enum Effects<'a> {
+    Pure,
+    Vector,
+    Pinned,
+    Terminator,
+    Trap,
+    Fence,
+    Barrier,
+    BarrierTerminator,
+    Variadic,
+    Binary(&'a BinaryOp),
+    Convert(&'a ConvertOp),
+    Load(&'a MemoryFlags),
+    Store(&'a MemoryFlags),
+    InlineAsm(&'a InlineAsm),
+    Intrinsic(&'a Intrinsic),
+}
+
+// Use the declaration's field order for operand traversal. A field role marks a
+// value, a list of values, or an edge whose arguments are operands.
+// Each format declares its effects or the field that determines them.
+macro_rules! instruction_formats {
+    (
+        $(
+            $(#[$variant_doc:meta])*
+            $ownership:ident $variant:ident : $effect:ident $(($effect_input:ident))? $({
+                $($(#[$field_doc:meta])* $field:ident: $ty:ty $(=> $role:ident)?,)*
+            })?,
+        )+
+    ) => {
+        #[derive(PartialEq, Eq, Hash, Debug)]
+        pub enum InstData {
+            $(
+                $(#[$variant_doc])*
+                $variant $({$($(#[$field_doc])* $field: $ty,)*})?,
+            )+
+        }
+
+        const _: () = {
+            const fn require_copy<T: Copy>() {}
+            $(instruction_formats!(@check_copy require_copy $ownership $($($ty),*)?);)+
+        };
+
+        impl Clone for InstData {
+            #[inline]
+            fn clone(&self) -> Self {
+                match self {
+                    $(
+                        Self::$variant $({
+                            $($field: instruction_formats!(@clone_bind $ownership $field),)*
+                        })? => instruction_formats!(@clone $ownership self $variant $({$($field),*})?),
+                    )+
+                }
+            }
+        }
+
+        impl InstData {
+            #[inline]
+            fn effects(&self) -> Effects<'_> {
+                match self {
+                    $(Self::$variant { $($effect_input,)? .. } => Effects::$effect $(($effect_input))?,)+
+                }
+            }
+
+            /// Visits every value operand, including block-call arguments.
+            pub fn for_each_operand(&self, mut f: impl FnMut(Value)) {
+                let mut visit = |value: &Value| f(*value);
+                instruction_formats!(@walk self, visit, iter;
+                    $($variant $({$($field $(=> $role)?,)*})?,)+
+                );
+            }
+
+            pub fn for_each_operand_mut(&mut self, mut f: impl FnMut(&mut Value)) {
+                instruction_formats!(@walk self, f, iter_mut;
+                    $($variant $({$($field $(=> $role)?,)*})?,)+
+                );
+            }
+        }
+    };
+    (@check_copy $check:ident owned $($ty:ty),*) => {};
+    (@check_copy $check:ident copy $($ty:ty),*) => { $($check::<$ty>();)* };
+    (@clone_bind copy $field:ident) => { _ };
+    (@clone_bind owned $field:ident) => { $field };
+    (@clone copy $this:ident $variant:ident $({$($field:ident),*})?) => {
+        // SAFETY: the declaration checks that every field of this variant is Copy.
+        unsafe { std::ptr::read($this) }
+    };
+    (@clone owned $this:ident $variant:ident {$($field:ident),*}) => {
+        Self::$variant { $($field: Clone::clone($field)),* }
+    };
+    (@walk $inst:expr, $visit:ident, $iter:ident;
+        $($variant:ident $({$($field:ident $(=> $role:ident)?,)*})?,)+) => {
+        match $inst {
+            $(
+                Self::$variant $({
+                    $($field: instruction_formats!(@visit_bind $field $(=> $role)?),)*
+                })? => { $($(instruction_formats!(@field $visit, $iter, $field $(=> $role)?);)*)? },
+            )+
+        }
+    };
+    (@visit_bind $field:ident) => { _ };
+    (@visit_bind $field:ident => $role:ident) => { $field };
+    (@field $visit:ident, $iter:ident, $field:ident) => {};
+    (@field $visit:ident, $iter:ident, $field:ident => value) => { $visit($field) };
+    (@field $visit:ident, $iter:ident, $field:ident => values) => {
+        $field.$iter().for_each(&mut $visit)
+    };
+    (@field $visit:ident, $iter:ident, $field:ident => edge) => {
+        $field.args.$iter().for_each(&mut $visit)
+    };
+    (@field $visit:ident, $iter:ident, $field:ident => edges) => {
+        $field.$iter().flat_map(|edge| edge.args.$iter()).for_each(&mut $visit)
+    };
+}
+
+instruction_formats! {
     /// Integer constant. `imm` holds the value sign-extended from `ty`'s
     /// width ([`Type::canonical_imm`]), so `iconst.i8 255` is stored as -1;
     /// the verifier rejects any other form. Build one with
     /// [`InstData::iconst`] to get the canonical form.
-    Iconst {
+    copy Iconst: Pure {
         ty: Type,
         imm: i64,
     },
     /// Float constant, as the bits of `ty` (`f32` uses the low 32), so the
     /// instruction stays hashable and NaN payloads survive.
-    Fconst {
+    copy Fconst: Pure {
         ty: Type,
         bits: u64,
     },
     /// Raw x87 extended payload, without the six bytes of ABI padding.
-    F80const {
+    copy F80const: Pure {
         significand: u64,
         sign_exp: u16,
     },
-    Unary {
+    copy Unary: Pure {
         op: UnaryOp,
-        arg: Value,
+        arg: Value => value,
     },
-    Binary {
+    copy Binary: Binary(op) {
         op: BinaryOp,
-        args: [Value; 2],
+        args: [Value; 2] => values,
     },
     /// Broadcast one scalar into every lane of `ty`.
-    VectorSplat {
+    copy VectorSplat: Vector {
         ty: Type,
-        arg: Value,
+        arg: Value => value,
     },
-    VectorUnary {
+    copy VectorUnary: Vector {
         op: UnaryOp,
-        arg: Value,
+        arg: Value => value,
     },
     /// Explicit ARM semantics with observable FPCR/FPSR effects. Pinned barrier.
-    Neon {
+    owned Neon: Barrier {
         op: crate::NeonIntrinsic,
         ty: Type,
-        args: Vec<Value>,
+        args: Vec<Value> => values,
     },
-    VectorReduce {
+    copy VectorReduce: Vector {
         op: crate::VectorReduceOp,
-        arg: Value,
+        arg: Value => value,
     },
-    VectorBinary {
+    copy VectorBinary: Vector {
         op: VectorBinaryOp,
-        args: [Value; 2],
+        args: [Value; 2] => values,
     },
     /// Extract a scalar lane. Index is a checked compile-time immediate.
-    VectorExtract {
-        arg: Value,
+    copy VectorExtract: Vector {
+        arg: Value => value,
         lane: u8,
     },
     /// Replace one lane; args are (vector, scalar).
-    VectorInsert {
-        args: [Value; 2],
+    copy VectorInsert: Vector {
+        args: [Value; 2] => values,
         lane: u8,
     },
     /// Concatenate two equal-shaped vectors, then choose one source lane per
     /// output lane. Every index must be in 0..2*lane_count; no undef lanes.
-    VectorShuffle {
-        args: [Value; 2],
+    owned VectorShuffle: Vector {
+        args: [Value; 2] => values,
         lanes: Vec<u8>,
     },
     /// Comparison masks contain all ones for true, zero for false per lane.
-    VectorIcmp {
+    copy VectorIcmp: Vector {
         cond: IntCC,
-        args: [Value; 2],
+        args: [Value; 2] => values,
     },
-    VectorFcmp {
+    copy VectorFcmp: Vector {
         cond: FloatCC,
-        args: [Value; 2],
+        args: [Value; 2] => values,
     },
     /// Select an entire lane from `args[1]` if its integer mask lane is nonzero,
     /// otherwise `args[2]`. Mask has the same lane count and width as the arms.
-    VectorSelect {
-        args: [Value; 3],
+    copy VectorSelect: Vector {
+        args: [Value; 3] => values,
     },
     /// Integer arithmetic that also reports overflow: the wrapped result,
     /// and an `i8` that is 1 if the exact result does not fit the type
     /// (taken as unsigned or signed, by the operation).
-    Overflow {
+    copy Overflow: Pure {
         op: OverflowOp,
-        args: [Value; 2],
+        args: [Value; 2] => values,
     },
     /// `args[0] * args[1] + args[2]` with a single rounding.
-    Fma {
-        args: [Value; 3],
+    copy Fma: Pure {
+        args: [Value; 3] => values,
     },
     /// `args[1]` if `args[0]` is non-zero, else `args[2]`. Does not branch.
-    Select {
-        args: [Value; 3],
+    copy Select: Pure {
+        args: [Value; 3] => values,
     },
     /// Conversion between types: integer widths, pointers and integers,
     /// floats and integers.
-    Convert {
+    copy Convert: Convert(op) {
         op: ConvertOp,
         ty: Type,
-        arg: Value,
+        arg: Value => value,
     },
     /// Produces `i8` 0 or 1.
-    Icmp {
+    copy Icmp: Pure {
         cond: IntCC,
-        args: [Value; 2],
+        args: [Value; 2] => values,
     },
     /// Produces `i8` 0 or 1.
-    Fcmp {
+    copy Fcmp: Pure {
         cond: FloatCC,
-        args: [Value; 2],
+        args: [Value; 2] => values,
     },
-    Load {
+    copy Load: Load(flags) {
         flags: MemoryFlags,
         ty: Type,
-        addr: Value,
+        addr: Value => value,
     },
-    Store {
+    copy Store: Store(flags) {
         flags: MemoryFlags,
-        value: Value,
-        addr: Value,
+        value: Value => value,
+        addr: Value => value,
     },
     /// Atomic accesses, each to naturally aligned memory, ordered as C11's
     /// `memory_order`s. Integers up to `i64` and `ptr`.
-    AtomicLoad {
+    copy AtomicLoad: Barrier {
         ty: Type,
         ordering: Ordering,
-        addr: Value,
+        addr: Value => value,
     },
-    AtomicStore {
+    copy AtomicStore: Barrier {
         ordering: Ordering,
-        value: Value,
-        addr: Value,
+        value: Value => value,
+        addr: Value => value,
     },
     /// Applies `op` to the memory at `args[0]` with `args[1]`, and gives
     /// the old value.
-    AtomicRmw {
+    copy AtomicRmw: Barrier {
         op: RmwOp,
         ordering: Ordering,
-        args: [Value; 2],
+        args: [Value; 2] => values,
     },
     /// Compare and swap: if the memory at `args[0]` holds `args[1]`,
     /// replaces it with `args[2]`. Gives the old value and an `i8` flag, 1 if
     /// it stored. `success` orders the access when it stores and `failure`
     /// when it does not. A weak one may fail while the memory holds
     /// `args[1]`.
-    AtomicCas {
+    copy AtomicCas: Barrier {
         success: Ordering,
         failure: Ordering,
         weak: bool,
-        args: [Value; 3],
+        args: [Value; 3] => values,
     },
-    Fence {
+    copy Fence: Fence {
         ordering: Ordering,
     },
     /// Reads the next variadic argument, of type `ty` (`i32`, `i64`, `ptr`
     /// or `f64`; AArch64 Linux also supports `i128`), from the `va_list` at `list`, and advances it.
-    VaArg {
+    copy VaArg: Variadic {
         ty: Type,
-        list: Value,
+        list: Value => value,
         /// Explicit producer of this va_list; never inferred from the host.
         x86_vector_abi: Option<crate::X86VectorAbi>,
     },
@@ -192,384 +305,114 @@ pub enum InstData {
     /// read by this extraction. Unknown external pointers carry this contract;
     /// the verifier rejects provable list/home overlap. Different extractions
     /// may intentionally share a home (for example, clones after loop rotation).
-    AggregateVaArg {
+    owned AggregateVaArg: Variadic {
         layout: crate::Layout,
-        list: Value,
+        list: Value => value,
         /// Explicit activation-local storage identity. Cloning an instruction
         /// preserves it; inlining remaps it like every other stack slot.
         home: StackSlot,
         x86_vector_abi: Option<crate::X86VectorAbi>,
     },
     /// Calls a function; results follow its signature.
-    Call {
+    owned Call: Barrier {
         func: FuncRef,
-        args: crate::CallArgs,
+        args: crate::CallArgs => values,
     },
     /// Calls the function at address `callee`, which must have signature
     /// `sig`.
-    CallIndirect {
+    owned CallIndirect: Barrier {
         sig: SigRef,
-        callee: Value,
-        args: crate::CallArgs,
+        callee: Value => value,
+        args: crate::CallArgs => values,
     },
     /// A call-like operation with known meaning; see [`Intrinsic`].
-    Intrinsic {
+    owned Intrinsic: Intrinsic(id) {
         id: Intrinsic,
-        args: Vec<Value>,
+        args: Vec<Value> => values,
     },
     /// Owned full-width FLAGS raw CFG under the explicit terminal external
     /// monitor contract. Inputs are I64 images captured before ownership; all
     /// results are I64 observations published after normal image reapplication.
     /// Faults/traps produce no result, restoration, unwind or resumable ABI edge.
-    X86RflagsRegion {
+    owned X86RflagsRegion: Barrier {
         plan: Box<crate::rflags_region::Plan>,
-        args: Vec<Value>,
+        args: Vec<Value> => values,
     },
     /// Inline assembly: one result per output, one argument per input; see
     /// [`InlineAsm`]. Pinned and never removed, as the template may do
     /// anything.
-    InlineAsm {
+    owned InlineAsm: InlineAsm(asm) {
         asm: Box<InlineAsm>,
-        args: Vec<Value>,
+        args: Vec<Value> => values,
     },
     /// Address of a stack slot.
-    StackAddr {
+    copy StackAddr: Pure {
         slot: StackSlot,
     },
     /// Address of a function or data object.
-    SymbolAddr {
+    copy SymbolAddr: Pure {
         symbol: Symbol,
     },
-    Jump {
-        dest: BlockCall,
+    owned Jump: Terminator {
+        dest: BlockCall => edge,
     },
     /// Branch to `dests[0]` if `cond` is non-zero, else to `dests[1]`.
-    Brif {
-        cond: Value,
+    owned Brif: Terminator {
+        cond: Value => value,
         /// Boxed, like `invoke`'s, to keep [`InstData`] at 48 bytes.
-        dests: Box<[BlockCall; 2]>,
+        dests: Box<[BlockCall; 2]> => edges,
     },
     /// Branch to `dests[i + 1]` if `arg` equals `cases[i]`, else to
     /// `dests[0]`. Case values are bit patterns of `arg`'s type, written
     /// signed or unsigned, and distinct.
-    Switch {
-        arg: Value,
-        dests: Vec<BlockCall>,
+    owned Switch: Terminator {
+        arg: Value => value,
+        dests: Vec<BlockCall> => edges,
         /// Boxed to keep [`InstData`] at 48 bytes.
         cases: Box<Vec<i64>>,
     },
-    Return {
-        args: Vec<Value>,
+    owned Return: Terminator {
+        args: Vec<Value> => values,
     },
     /// Calls a function and returns what it returns, in place of this
     /// function's frame: a guaranteed tail call. Its signature returns what
     /// this function's does.
-    ReturnCall {
+    owned ReturnCall: BarrierTerminator {
         func: FuncRef,
-        args: crate::CallArgs,
+        args: crate::CallArgs => values,
     },
     /// Calls a function that may throw: on return, continues to `dests[0]`
     /// with the results defined; on an exception, to the landing pad
     /// `dests[1]`. Neither destination takes arguments. Needs a function
     /// with a personality.
-    Invoke {
+    owned Invoke: BarrierTerminator {
         func: FuncRef,
-        args: crate::CallArgs,
-        dests: Box<[BlockCall; 2]>,
+        args: crate::CallArgs => values,
+        dests: Box<[BlockCall; 2]> => edges,
     },
     /// The first instruction of a block an `invoke` unwinds to: gives the
     /// exception object (`ptr`) and the selector (`i32`), which says which
     /// clause matched: a catch clause's `eh_typeid`, or 0 for `cleanup`.
-    LandingPad {
+    owned LandingPad: Pinned {
         clauses: Vec<Clause>,
     },
     /// The selector a landing pad gives when `typeinfo`'s catch clause
     /// matches.
-    EhTypeid {
+    copy EhTypeid: Pure {
         typeinfo: DataRef,
     },
     /// [`InstData::ReturnCall`] through a pointer.
-    ReturnCallIndirect {
+    owned ReturnCallIndirect: BarrierTerminator {
         sig: SigRef,
-        callee: Value,
-        args: crate::CallArgs,
+        callee: Value => value,
+        args: crate::CallArgs => values,
     },
     /// Stops the program. A terminator, since nothing after it runs.
-    Trap,
+    copy Trap: Trap,
 }
 
 // One per instruction ever created; see `InstNode`.
 const _: () = assert!(std::mem::size_of::<InstData>() == 48);
-
-// Fails to compile if a format that `clone` copies bitwise gains a field
-// that is not `Copy`. Patterns list every field, so a new field also fails.
-const _: () = {
-    fn copy<T: Copy>(_: &T) {}
-    #[allow(dead_code)]
-    fn fields_are_copy(data: &InstData) {
-        match data {
-            InstData::Iconst { ty, imm } => {
-                copy(ty);
-                copy(imm);
-            }
-            InstData::Fconst { ty, bits } => {
-                copy(ty);
-                copy(bits);
-            }
-            InstData::F80const {
-                significand,
-                sign_exp,
-            } => {
-                copy(significand);
-                copy(sign_exp);
-            }
-            InstData::Unary { op, arg } => {
-                copy(op);
-                copy(arg);
-            }
-            InstData::Binary { op, args } => {
-                copy(op);
-                copy(args);
-            }
-            InstData::VectorSplat { ty, arg } => {
-                copy(ty);
-                copy(arg);
-            }
-            InstData::VectorUnary { op, arg } => {
-                copy(op);
-                copy(arg);
-            }
-            InstData::VectorReduce { op, arg } => {
-                copy(op);
-                copy(arg);
-            }
-            InstData::VectorBinary { op, args } => {
-                copy(op);
-                copy(args);
-            }
-            InstData::VectorExtract { arg, lane } => {
-                copy(arg);
-                copy(lane);
-            }
-            InstData::VectorInsert { args, lane } => {
-                copy(args);
-                copy(lane);
-            }
-            InstData::VectorIcmp { cond, args } => {
-                copy(cond);
-                copy(args);
-            }
-            InstData::VectorFcmp { cond, args } => {
-                copy(cond);
-                copy(args);
-            }
-            InstData::VectorSelect { args } => {
-                copy(args);
-            }
-            InstData::Overflow { op, args } => {
-                copy(op);
-                copy(args);
-            }
-            InstData::Fma { args } => {
-                copy(args);
-            }
-            InstData::Select { args } => {
-                copy(args);
-            }
-            InstData::Convert { op, ty, arg } => {
-                copy(op);
-                copy(ty);
-                copy(arg);
-            }
-            InstData::Icmp { cond, args } => {
-                copy(cond);
-                copy(args);
-            }
-            InstData::Fcmp { cond, args } => {
-                copy(cond);
-                copy(args);
-            }
-            InstData::Load { flags, ty, addr } => {
-                copy(flags);
-                copy(ty);
-                copy(addr);
-            }
-            InstData::Store { flags, value, addr } => {
-                copy(flags);
-                copy(value);
-                copy(addr);
-            }
-            InstData::AtomicLoad { ty, ordering, addr } => {
-                copy(ty);
-                copy(ordering);
-                copy(addr);
-            }
-            InstData::AtomicStore {
-                ordering,
-                value,
-                addr,
-            } => {
-                copy(ordering);
-                copy(value);
-                copy(addr);
-            }
-            InstData::AtomicRmw { op, ordering, args } => {
-                copy(op);
-                copy(ordering);
-                copy(args);
-            }
-            InstData::AtomicCas {
-                success,
-                failure,
-                weak,
-                args,
-            } => {
-                copy(success);
-                copy(failure);
-                copy(weak);
-                copy(args);
-            }
-            InstData::Fence { ordering } => {
-                copy(ordering);
-            }
-            InstData::VaArg {
-                ty,
-                list,
-                x86_vector_abi,
-            } => {
-                copy(ty);
-                copy(list);
-                copy(x86_vector_abi);
-            }
-            InstData::StackAddr { slot } => {
-                copy(slot);
-            }
-            InstData::SymbolAddr { symbol } => {
-                copy(symbol);
-            }
-            InstData::EhTypeid { typeinfo } => {
-                copy(typeinfo);
-            }
-            InstData::Trap => {}
-            _ => {}
-        }
-    }
-};
-
-// Passes clone instructions to rewrite them; most formats own no heap data
-// and copy as plain bytes, without a per-format jump.
-impl Clone for InstData {
-    #[inline]
-    fn clone(&self) -> Self {
-        match self {
-            Self::Iconst { .. }
-            | Self::Fconst { .. }
-            | Self::F80const { .. }
-            | Self::Unary { .. }
-            | Self::Binary { .. }
-            | Self::VectorSplat { .. }
-            | Self::VectorUnary { .. }
-            | Self::VectorReduce { .. }
-            | Self::VectorBinary { .. }
-            | Self::VectorExtract { .. }
-            | Self::VectorInsert { .. }
-            | Self::VectorIcmp { .. }
-            | Self::VectorFcmp { .. }
-            | Self::VectorSelect { .. }
-            | Self::Overflow { .. }
-            | Self::Fma { .. }
-            | Self::Select { .. }
-            | Self::Convert { .. }
-            | Self::Icmp { .. }
-            | Self::Fcmp { .. }
-            | Self::Load { .. }
-            | Self::Store { .. }
-            | Self::AtomicLoad { .. }
-            | Self::AtomicStore { .. }
-            | Self::AtomicRmw { .. }
-            | Self::AtomicCas { .. }
-            | Self::Fence { .. }
-            | Self::VaArg { .. }
-            | Self::StackAddr { .. }
-            | Self::SymbolAddr { .. }
-            | Self::EhTypeid { .. }
-            | Self::Trap => {
-                // SAFETY: these formats hold only `Copy` fields, so a bitwise
-                // copy is an independent, equal value.
-                unsafe { std::ptr::read(self) }
-            }
-            Self::AggregateVaArg {
-                layout,
-                list,
-                home,
-                x86_vector_abi,
-            } => Self::AggregateVaArg {
-                layout: layout.clone(),
-                list: *list,
-                home: *home,
-                x86_vector_abi: *x86_vector_abi,
-            },
-            Self::Neon { op, ty, args } => Self::Neon {
-                op: *op,
-                ty: *ty,
-                args: args.clone(),
-            },
-            Self::VectorShuffle { args, lanes } => Self::VectorShuffle {
-                args: *args,
-                lanes: lanes.clone(),
-            },
-            Self::Call { func, args } => Self::Call {
-                func: *func,
-                args: args.clone(),
-            },
-            Self::CallIndirect { sig, callee, args } => Self::CallIndirect {
-                sig: *sig,
-                callee: *callee,
-                args: args.clone(),
-            },
-            Self::Intrinsic { id, args } => Self::Intrinsic {
-                id: *id,
-                args: args.clone(),
-            },
-            Self::X86RflagsRegion { plan, args } => Self::X86RflagsRegion {
-                plan: plan.clone(),
-                args: args.clone(),
-            },
-            Self::InlineAsm { asm, args } => Self::InlineAsm {
-                asm: asm.clone(),
-                args: args.clone(),
-            },
-            Self::Jump { dest } => Self::Jump { dest: dest.clone() },
-            Self::Brif { cond, dests } => Self::Brif {
-                cond: *cond,
-                dests: dests.clone(),
-            },
-            Self::Switch { arg, dests, cases } => Self::Switch {
-                arg: *arg,
-                dests: dests.clone(),
-                cases: cases.clone(),
-            },
-            Self::Return { args } => Self::Return { args: args.clone() },
-            Self::ReturnCall { func, args } => Self::ReturnCall {
-                func: *func,
-                args: args.clone(),
-            },
-            Self::Invoke { func, args, dests } => Self::Invoke {
-                func: *func,
-                args: args.clone(),
-                dests: dests.clone(),
-            },
-            Self::LandingPad { clauses } => Self::LandingPad {
-                clauses: clauses.clone(),
-            },
-            Self::ReturnCallIndirect { sig, callee, args } => Self::ReturnCallIndirect {
-                sig: *sig,
-                callee: *callee,
-                args: args.clone(),
-            },
-        }
-    }
-}
 
 /// Formats an `fconst` operand: the shortest decimal that reads back as the
 /// same value, or the raw bits in hex for NaN, whose payload decimal cannot
@@ -611,42 +454,43 @@ pub struct BlockCall {
     pub args: Vec<Value>,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub enum BinaryOp {
-    Iadd,
-    Isub,
-    Imul,
-    Udiv,
-    Sdiv,
-    Urem,
-    Srem,
-    And,
-    Or,
-    Xor,
-    Shl,
-    Ushr,
-    Sshr,
-    /// Rotates; the amount is taken modulo the bit width, like shifts.
-    Rotl,
-    Rotr,
-    /// High half of the double-width product.
-    Umulhi,
-    Smulhi,
-    /// `ptr + i64` byte offset.
-    Ptradd,
-    /// Float arithmetic, IEEE 754 with round-to-nearest-even.
-    Fadd,
-    Fsub,
-    Fmul,
-    Fdiv,
-    /// IEEE 754-2019 `minimum`/`maximum`: a NaN operand gives NaN, and
-    /// -0 is less than +0.
-    Fmin,
-    Fmax,
-    /// The magnitude of `args[0]` with the sign of `args[1]`.
-    Fcopysign,
+text_enum! {
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+    pub enum BinaryOp {
+        Iadd => "iadd",
+        Isub => "isub",
+        Imul => "imul",
+        Udiv => "udiv",
+        Sdiv => "sdiv",
+        Urem => "urem",
+        Srem => "srem",
+        And => "and",
+        Or => "or",
+        Xor => "xor",
+        Shl => "shl",
+        Ushr => "ushr",
+        Sshr => "sshr",
+        /// Rotates; the amount is taken modulo the bit width, like shifts.
+        Rotl => "rotl",
+        Rotr => "rotr",
+        /// High half of the double-width product.
+        Umulhi => "umulhi",
+        Smulhi => "smulhi",
+        /// `ptr + i64` byte offset.
+        Ptradd => "ptradd",
+        /// Float arithmetic, IEEE 754 with round-to-nearest-even.
+        Fadd => "fadd",
+        Fsub => "fsub",
+        Fmul => "fmul",
+        Fdiv => "fdiv",
+        /// IEEE 754-2019 `minimum`/`maximum`: a NaN operand gives NaN, and
+        /// -0 is less than +0.
+        Fmin => "fmin",
+        Fmax => "fmax",
+        /// The magnitude of `args[0]` with the sign of `args[1]`.
+        Fcopysign => "fcopysign",
+    }
 }
-
 /// A landing pad clause: what kind of exception it lands for. The
 /// personality tries them in order.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -658,16 +502,17 @@ pub enum Clause {
     Cleanup,
 }
 
-/// The memory ordering of an atomic operation, as in C11.
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub enum Ordering {
-    Relaxed,
-    Acquire,
-    Release,
-    AcqRel,
-    SeqCst,
+text_enum! {
+    /// The memory ordering of an atomic operation, as in C11.
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+    pub enum Ordering {
+        Relaxed => "relaxed",
+        Acquire => "acquire",
+        Release => "release",
+        AcqRel => "acq_rel",
+        SeqCst => "seq_cst",
+    }
 }
-
 impl Ordering {
     /// One ordering for a compare-and-swap's two: the weakest that is at
     /// least as strong as either, as LLVM merges them. A lowering whose
@@ -698,127 +543,167 @@ impl Ordering {
     }
 }
 
-/// The operation of an `atomic_rmw`.
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub enum RmwOp {
-    Add,
-    Sub,
-    And,
-    Or,
-    Xor,
-    /// Stores the operand.
-    Xchg,
-    Umin,
-    Umax,
-    Smin,
-    Smax,
+text_enum! {
+    /// The operation of an `atomic_rmw`.
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+    pub enum RmwOp {
+        Add => "add",
+        Sub => "sub",
+        And => "and",
+        Or => "or",
+        Xor => "xor",
+        /// Stores the operand.
+        Xchg => "xchg",
+        Umin => "umin",
+        Umax => "umax",
+        Smin => "smin",
+        Smax => "smax",
+    }
+}
+text_enum! {
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+    pub enum OverflowOp {
+        Uadd => "uadd_overflow",
+        Sadd => "sadd_overflow",
+        Usub => "usub_overflow",
+        Ssub => "ssub_overflow",
+        Umul => "umul_overflow",
+        Smul => "smul_overflow",
+    }
+}
+text_enum! {
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+    pub enum UnaryOp {
+        Ineg => "ineg",
+        Bnot => "bnot",
+        /// Leading zeros; the bit width for 0.
+        Clz => "clz",
+        /// Trailing zeros; the bit width for 0.
+        Ctz => "ctz",
+        Popcnt => "popcnt",
+        /// Byte swap. Needs at least `i16`.
+        Bswap => "bswap",
+        Fneg => "fneg",
+        Fabs => "fabs",
+        Fsqrt => "fsqrt",
+        /// Rounding to an integral float: up, down, toward zero, and to the
+        /// nearest with ties to even.
+        Fceil => "fceil",
+        Ffloor => "ffloor",
+        Ftrunc => "ftrunc",
+        Fnearest => "fnearest",
+    }
+}
+text_enum! {
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+    pub enum ConvertOp {
+        /// Extend the lowest destination-lane-count integer lanes of a 128-bit
+        /// vector into wider integer lanes. Upper source lanes are ignored.
+        /// Unlike scalar sext/uext, the result always remains 128 bits.
+        SwidenLow => "swiden_low",
+        UwidenLow => "uwiden_low",
+        /// Extend the highest destination-lane-count input lanes.
+        SwidenHigh => "swiden_high",
+        UwidenHigh => "uwiden_high",
+        /// Truncate every input lane into the low output lanes; remaining lanes zero.
+        NarrowLow => "narrow_low",
+        /// Add adjacent signed/unsigned input lanes in double-width output lanes.
+        SpairwiseAddLong => "spairwise_add_long",
+        UpairwiseAddLong => "upairwise_add_long",
+        /// Clamp each input lane to the signed/unsigned destination range, then
+        /// narrow into low lanes, with all remaining lanes zero. No FPSR.QC effect.
+        SnarrowSatLow => "snarrow_sat_low",
+        UnarrowSatLow => "unarrow_sat_low",
+        SunarrowSatLow => "sunarrow_sat_low",
+        Sext => "sext",
+        Uext => "uext",
+        Trunc => "trunc",
+        /// `ptr` to `i64`: the address as a number.
+        PtrToInt => "ptrtoint",
+        /// `i64` to `ptr`.
+        IntToPtr => "inttoptr",
+        /// `f32` to `f64`, exactly.
+        Fpext => "fpext",
+        /// `f64` to `f32`, rounding to nearest.
+        Fptrunc => "fptrunc",
+        /// Float to `i32`/`i64`, rounding toward zero. Out-of-range values
+        /// saturate and NaN gives 0, as on aarch64 (and Rust's `as`).
+        Fptosi => "fptosi",
+        Fptoui => "fptoui",
+        /// Integer to float, rounding to nearest.
+        Sitofp => "sitofp",
+        Uitofp => "uitofp",
+        /// Reinterprets equal-size bits between vectors (or vector/i128),
+        /// or between a scalar integer and float.
+        Bitcast => "bitcast",
+    }
+}
+text_enum! {
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+    pub enum IntCC {
+        Eq => "eq",
+        Ne => "ne",
+        Slt => "slt",
+        Sle => "sle",
+        Sgt => "sgt",
+        Sge => "sge",
+        Ult => "ult",
+        Ule => "ule",
+        Ugt => "ugt",
+        Uge => "uge",
+    }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub enum OverflowOp {
-    Uadd,
-    Sadd,
-    Usub,
-    Ssub,
-    Umul,
-    Smul,
+impl IntCC {
+    /// The predicate for comparing the same operands in the opposite order.
+    pub const fn swapped(self) -> Self {
+        match self {
+            Self::Eq | Self::Ne => self,
+            Self::Slt => Self::Sgt,
+            Self::Sle => Self::Sge,
+            Self::Sgt => Self::Slt,
+            Self::Sge => Self::Sle,
+            Self::Ult => Self::Ugt,
+            Self::Ule => Self::Uge,
+            Self::Ugt => Self::Ult,
+            Self::Uge => Self::Ule,
+        }
+    }
+
+    /// The predicate that is true exactly when this predicate is false.
+    pub const fn inverted(self) -> Self {
+        match self {
+            Self::Eq => Self::Ne,
+            Self::Ne => Self::Eq,
+            Self::Slt => Self::Sge,
+            Self::Sle => Self::Sgt,
+            Self::Sgt => Self::Sle,
+            Self::Sge => Self::Slt,
+            Self::Ult => Self::Uge,
+            Self::Ule => Self::Ugt,
+            Self::Ugt => Self::Ule,
+            Self::Uge => Self::Ult,
+        }
+    }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub enum UnaryOp {
-    Ineg,
-    Bnot,
-    /// Leading zeros; the bit width for 0.
-    Clz,
-    /// Trailing zeros; the bit width for 0.
-    Ctz,
-    Popcnt,
-    /// Byte swap. Needs at least `i16`.
-    Bswap,
-    Fneg,
-    Fabs,
-    Fsqrt,
-    /// Rounding to an integral float: up, down, toward zero, and to the
-    /// nearest with ties to even.
-    Fceil,
-    Ffloor,
-    Ftrunc,
-    Fnearest,
+text_enum! {
+    /// Float comparisons. All but `ne` and `uno` are false if either operand is
+    /// NaN; `ne` is true then, like C's `!=`.
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+    pub enum FloatCC {
+        Eq => "eq",
+        Ne => "ne",
+        Lt => "lt",
+        Le => "le",
+        Gt => "gt",
+        Ge => "ge",
+        /// Neither operand is NaN.
+        Ord => "ord",
+        /// At least one operand is NaN.
+        Uno => "uno",
+    }
 }
-
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub enum ConvertOp {
-    /// Extend the lowest destination-lane-count integer lanes of a 128-bit
-    /// vector into wider integer lanes. Upper source lanes are ignored.
-    /// Unlike scalar sext/uext, the result always remains 128 bits.
-    SwidenLow,
-    UwidenLow,
-    /// Extend the highest destination-lane-count input lanes.
-    SwidenHigh,
-    UwidenHigh,
-    /// Truncate every input lane into the low output lanes; remaining lanes zero.
-    NarrowLow,
-    /// Add adjacent signed/unsigned input lanes in double-width output lanes.
-    SpairwiseAddLong,
-    UpairwiseAddLong,
-    /// Clamp each input lane to the signed/unsigned destination range, then
-    /// narrow into low lanes, with all remaining lanes zero. No FPSR.QC effect.
-    SnarrowSatLow,
-    UnarrowSatLow,
-    SunarrowSatLow,
-    Sext,
-    Uext,
-    Trunc,
-    /// `ptr` to `i64`: the address as a number.
-    PtrToInt,
-    /// `i64` to `ptr`.
-    IntToPtr,
-    /// `f32` to `f64`, exactly.
-    Fpext,
-    /// `f64` to `f32`, rounding to nearest.
-    Fptrunc,
-    /// Float to `i32`/`i64`, rounding toward zero. Out-of-range values
-    /// saturate and NaN gives 0, as on aarch64 (and Rust's `as`).
-    Fptosi,
-    Fptoui,
-    /// Integer to float, rounding to nearest.
-    Sitofp,
-    Uitofp,
-    /// Reinterprets equal-size bits between vectors (or vector/i128),
-    /// or between a scalar integer and float.
-    Bitcast,
-}
-
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub enum IntCC {
-    Eq,
-    Ne,
-    Slt,
-    Sle,
-    Sgt,
-    Sge,
-    Ult,
-    Ule,
-    Ugt,
-    Uge,
-}
-
-/// Float comparisons. All but `ne` and `uno` are false if either operand is
-/// NaN; `ne` is true then, like C's `!=`.
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub enum FloatCC {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    /// Neither operand is NaN.
-    Ord,
-    /// At least one operand is NaN.
-    Uno,
-}
-
 impl BinaryOp {
     #[inline]
     pub fn is_float(self) -> bool {
@@ -885,10 +770,11 @@ impl InstData {
 
     #[inline]
     pub fn is_vector_instruction(&self) -> bool {
-        matches!(
-            self,
-            Self::Convert {
-                op: ConvertOp::SwidenLow
+        match self.effects() {
+            Effects::Vector => true,
+            Effects::Convert(op) => matches!(
+                op,
+                ConvertOp::SwidenLow
                     | ConvertOp::UwidenLow
                     | ConvertOp::SwidenHigh
                     | ConvertOp::UwidenHigh
@@ -897,155 +783,62 @@ impl InstData {
                     | ConvertOp::UpairwiseAddLong
                     | ConvertOp::SnarrowSatLow
                     | ConvertOp::UnarrowSatLow
-                    | ConvertOp::SunarrowSatLow,
-                ..
-            } | Self::VectorSplat { .. }
-                | Self::VectorUnary { .. }
-                | Self::VectorReduce { .. }
-                | Self::VectorBinary { .. }
-                | Self::VectorExtract { .. }
-                | Self::VectorInsert { .. }
-                | Self::VectorShuffle { .. }
-                | Self::VectorIcmp { .. }
-                | Self::VectorFcmp { .. }
-                | Self::VectorSelect { .. }
-        )
+                    | ConvertOp::SunarrowSatLow
+            ),
+            _ => false,
+        }
     }
 
     /// Pinned instructions keep their position; the rest are pure and float,
     /// placed only by the scheduler.
     #[inline]
     pub fn is_pinned(&self) -> bool {
-        match self {
-            InstData::Binary { op, .. } => op.can_trap(),
-            InstData::Neon { .. } => true,
-            InstData::Intrinsic { id, .. } => !id.info().pure,
-            InstData::Iconst { .. }
-            | InstData::VectorSplat { .. }
-            | InstData::VectorUnary { .. }
-            | InstData::VectorReduce { .. }
-            | InstData::VectorBinary { .. }
-            | InstData::VectorExtract { .. }
-            | InstData::VectorInsert { .. }
-            | InstData::VectorShuffle { .. }
-            | InstData::VectorIcmp { .. }
-            | InstData::VectorFcmp { .. }
-            | InstData::VectorSelect { .. }
-            | InstData::Fconst { .. }
-            | InstData::F80const { .. }
-            | InstData::Unary { .. }
-            | InstData::Overflow { .. }
-            | InstData::Fma { .. }
-            | InstData::Select { .. }
-            | InstData::Convert { .. }
-            | InstData::Icmp { .. }
-            | InstData::Fcmp { .. }
-            | InstData::StackAddr { .. }
-            | InstData::EhTypeid { .. }
-            | InstData::SymbolAddr { .. } => false,
-            InstData::Load { .. }
-            | InstData::Store { .. }
-            | InstData::AtomicLoad { .. }
-            | InstData::AtomicStore { .. }
-            | InstData::AtomicRmw { .. }
-            | InstData::AtomicCas { .. }
-            | InstData::Fence { .. }
-            | InstData::VaArg { .. }
-            | InstData::AggregateVaArg { .. }
-            | InstData::Call { .. }
-            | InstData::CallIndirect { .. }
-            | InstData::X86RflagsRegion { .. }
-            | InstData::InlineAsm { .. }
-            | InstData::Trap
-            | InstData::Jump { .. }
-            | InstData::Brif { .. }
-            | InstData::Switch { .. }
-            | InstData::Return { .. }
-            | InstData::ReturnCall { .. }
-            | InstData::ReturnCallIndirect { .. }
-            | InstData::Invoke { .. }
-            | InstData::LandingPad { .. } => true,
+        match self.effects() {
+            Effects::Pure | Effects::Vector | Effects::Convert(_) => false,
+            Effects::Binary(op) => op.can_trap(),
+            Effects::Intrinsic(id) => !id.info().pure,
+            _ => true,
         }
     }
 
     /// Memory effects are distinct from scheduling: even a non-trapping,
     /// ordinary load remains pinned until a memory-aware pass proves a move.
-    /// Keep classification exhaustive: new opcodes must declare their effects.
     #[inline]
     pub fn memory_effects(&self) -> MemoryEffects {
         use MemoryEffects::*;
-        match self {
-            Self::Load { flags, .. } if !flags.volatile => Read,
-            Self::Store { flags, .. } if !flags.volatile => Write,
-            Self::Load { .. }
-            | Self::Store { .. }
-            | Self::AtomicLoad { .. }
-            | Self::AtomicStore { .. }
-            | Self::AtomicRmw { .. }
-            | Self::AtomicCas { .. }
-            | Self::Fence { .. }
-            | Self::Call { .. }
-            | Self::CallIndirect { .. }
-            | Self::Invoke { .. }
-            | Self::ReturnCall { .. }
-            | Self::ReturnCallIndirect { .. }
-            | Self::X86RflagsRegion { .. }
-            | Self::Neon { .. } => Barrier,
-            Self::InlineAsm { asm, .. } => {
+        match self.effects() {
+            Effects::Load(flags) if !flags.volatile => Read,
+            Effects::Store(flags) if !flags.volatile => Write,
+            Effects::Load(_)
+            | Effects::Store(_)
+            | Effects::Barrier
+            | Effects::BarrierTerminator
+            | Effects::Fence => Barrier,
+            Effects::InlineAsm(asm) => {
                 use crate::{AsmClobber, AsmOperand};
-                if asm.clobbers.contains(&AsmClobber::Memory)
-                    || asm.inputs.contains(&AsmOperand::StackPointer)
-                {
-                    Barrier
-                } else {
-                    let read = asm
-                        .inputs
-                        .iter()
-                        .any(|op| matches!(op, AsmOperand::Mem | AsmOperand::MemReadWrite));
-                    let write = asm
-                        .inputs
-                        .iter()
-                        .any(|op| matches!(op, AsmOperand::MemWrite | AsmOperand::MemReadWrite));
-                    match (read, write) {
-                        (false, false) => None,
-                        (true, false) => Read,
-                        (false, true) => Write,
-                        (true, true) => ReadWrite,
+                if asm.clobbers.contains(&AsmClobber::Memory) {
+                    return Barrier;
+                }
+                let (mut read, mut write) = (false, false);
+                for operand in &asm.inputs {
+                    match operand {
+                        AsmOperand::StackPointer => return Barrier,
+                        AsmOperand::Mem => read = true,
+                        AsmOperand::MemWrite => write = true,
+                        AsmOperand::MemReadWrite => (read, write) = (true, true),
+                        _ => {}
                     }
                 }
+                match (read, write) {
+                    (false, false) => None,
+                    (true, false) => Read,
+                    (false, true) => Write,
+                    (true, true) => ReadWrite,
+                }
             }
-            Self::VaArg { .. } | Self::AggregateVaArg { .. } => ReadWrite,
-            Self::Intrinsic { id, .. } => id.memory_effects(),
-            Self::Iconst { .. }
-            | Self::VectorSplat { .. }
-            | Self::VectorUnary { .. }
-            | Self::VectorReduce { .. }
-            | Self::VectorBinary { .. }
-            | Self::VectorExtract { .. }
-            | Self::VectorInsert { .. }
-            | Self::VectorShuffle { .. }
-            | Self::VectorIcmp { .. }
-            | Self::VectorFcmp { .. }
-            | Self::VectorSelect { .. }
-            | Self::Fconst { .. }
-            | Self::F80const { .. }
-            | Self::Unary { .. }
-            | Self::Overflow { .. }
-            | Self::Fma { .. }
-            | Self::Select { .. }
-            | Self::Convert { .. }
-            | Self::Icmp { .. }
-            | Self::Fcmp { .. }
-            | Self::StackAddr { .. }
-            | Self::SymbolAddr { .. }
-            | Self::EhTypeid { .. }
-            | Self::Jump { .. }
-            | Self::Brif { .. }
-            | Self::Switch { .. }
-            | Self::Return { .. }
-            | Self::LandingPad { .. }
-            | Self::Binary { .. }
-            | Self::Trap => None,
+            Effects::Variadic => ReadWrite,
+            Effects::Intrinsic(id) => id.memory_effects(),
+            _ => None,
         }
     }
 
@@ -1054,69 +847,24 @@ impl InstData {
     /// across memory writes, barriers, or lifetime changes.
     #[inline]
     pub fn may_trap(&self) -> bool {
-        match self {
-            Self::Binary { op, .. } => op.can_trap(),
-            Self::Load { flags, .. } | Self::Store { flags, .. } => !flags.notrap,
-            Self::AtomicLoad { .. }
-            | Self::AtomicStore { .. }
-            | Self::AtomicRmw { .. }
-            | Self::AtomicCas { .. }
-            | Self::VaArg { .. }
-            | Self::AggregateVaArg { .. }
-            | Self::Call { .. }
-            | Self::CallIndirect { .. }
-            | Self::Invoke { .. }
-            | Self::ReturnCall { .. }
-            | Self::ReturnCallIndirect { .. }
-            | Self::X86RflagsRegion { .. }
-            | Self::InlineAsm { .. }
-            | Self::Trap => true,
-            Self::Neon { .. } => true,
-            Self::Intrinsic { id, .. } => id.may_trap(),
-            Self::Iconst { .. }
-            | Self::VectorSplat { .. }
-            | Self::VectorUnary { .. }
-            | Self::VectorReduce { .. }
-            | Self::VectorBinary { .. }
-            | Self::VectorExtract { .. }
-            | Self::VectorInsert { .. }
-            | Self::VectorShuffle { .. }
-            | Self::VectorIcmp { .. }
-            | Self::VectorFcmp { .. }
-            | Self::VectorSelect { .. }
-            | Self::Fconst { .. }
-            | Self::F80const { .. }
-            | Self::Unary { .. }
-            | Self::Overflow { .. }
-            | Self::Fma { .. }
-            | Self::Select { .. }
-            | Self::Convert { .. }
-            | Self::Icmp { .. }
-            | Self::Fcmp { .. }
-            | Self::StackAddr { .. }
-            | Self::SymbolAddr { .. }
-            | Self::EhTypeid { .. }
-            | Self::Jump { .. }
-            | Self::Brif { .. }
-            | Self::Switch { .. }
-            | Self::Return { .. }
-            | Self::LandingPad { .. }
-            | Self::Fence { .. } => false,
+        match self.effects() {
+            Effects::Binary(op) => op.can_trap(),
+            Effects::Load(flags) | Effects::Store(flags) => !flags.notrap,
+            Effects::Barrier
+            | Effects::BarrierTerminator
+            | Effects::Variadic
+            | Effects::InlineAsm(_)
+            | Effects::Trap => true,
+            Effects::Intrinsic(id) => id.may_trap(),
+            _ => false,
         }
     }
 
     #[inline]
     pub fn is_terminator(&self) -> bool {
         matches!(
-            self,
-            InstData::Jump { .. }
-                | InstData::Brif { .. }
-                | InstData::Switch { .. }
-                | InstData::Return { .. }
-                | InstData::ReturnCall { .. }
-                | InstData::ReturnCallIndirect { .. }
-                | InstData::Invoke { .. }
-                | InstData::Trap
+            self.effects(),
+            Effects::Terminator | Effects::BarrierTerminator | Effects::Trap
         )
     }
 
@@ -1186,303 +934,5 @@ impl InstData {
             | Self::ReturnCallIndirect { args, .. } => Some(args),
             _ => None,
         }
-    }
-
-    /// Visits every value operand, including block-call arguments.
-    pub fn for_each_operand(&self, mut f: impl FnMut(Value)) {
-        match self {
-            InstData::Iconst { .. }
-            | InstData::Fconst { .. }
-            | InstData::F80const { .. }
-            | InstData::StackAddr { .. }
-            | InstData::SymbolAddr { .. }
-            | InstData::Fence { .. }
-            | InstData::LandingPad { .. }
-            | InstData::EhTypeid { .. }
-            | InstData::Trap => {}
-            InstData::Invoke { args, dests, .. } => {
-                args.iter().copied().for_each(&mut f);
-                dests.iter().flat_map(|d| &d.args).copied().for_each(f);
-            }
-            InstData::VectorBinary { args, .. }
-            | InstData::VectorInsert { args, .. }
-            | InstData::VectorShuffle { args, .. }
-            | InstData::VectorIcmp { args, .. }
-            | InstData::VectorFcmp { args, .. }
-            | InstData::Binary { args, .. }
-            | InstData::Overflow { args, .. }
-            | InstData::AtomicRmw { args, .. }
-            | InstData::Icmp { args, .. }
-            | InstData::Fcmp { args, .. } => args.iter().copied().for_each(f),
-            InstData::AtomicCas { args, .. } => args.iter().copied().for_each(f),
-            InstData::AtomicLoad { addr, .. } => f(*addr),
-            InstData::AtomicStore { value, addr, .. } => {
-                f(*value);
-                f(*addr);
-            }
-            InstData::CallIndirect { callee, args, .. }
-            | InstData::ReturnCallIndirect { callee, args, .. } => {
-                f(*callee);
-                args.iter().copied().for_each(f);
-            }
-            InstData::VectorSelect { args }
-            | InstData::Select { args }
-            | InstData::Fma { args } => args.iter().copied().for_each(f),
-            InstData::VectorSplat { arg, .. }
-            | InstData::VectorUnary { arg, .. }
-            | InstData::VectorReduce { arg, .. }
-            | InstData::VectorExtract { arg, .. }
-            | InstData::Unary { arg, .. } => f(*arg),
-            InstData::Convert { arg, .. } => f(*arg),
-            InstData::Load { addr, .. } => f(*addr),
-            InstData::VaArg { list, .. } | InstData::AggregateVaArg { list, .. } => f(*list),
-            InstData::Store { value, addr, .. } => {
-                f(*value);
-                f(*addr);
-            }
-            InstData::Jump { dest } => dest.args.iter().copied().for_each(f),
-            InstData::Brif { cond, dests } => {
-                f(*cond);
-                dests.iter().flat_map(|d| &d.args).copied().for_each(f);
-            }
-            InstData::Switch { arg, dests, .. } => {
-                f(*arg);
-                dests.iter().flat_map(|d| &d.args).copied().for_each(f);
-            }
-            InstData::Call { args, .. } | InstData::ReturnCall { args, .. } => {
-                args.iter().copied().for_each(f)
-            }
-            InstData::Return { args }
-            | InstData::X86RflagsRegion { args, .. }
-            | InstData::InlineAsm { args, .. }
-            | InstData::Neon { args, .. }
-            | InstData::Intrinsic { args, .. } => args.iter().copied().for_each(f),
-        }
-    }
-
-    pub fn for_each_operand_mut(&mut self, mut f: impl FnMut(&mut Value)) {
-        match self {
-            InstData::Iconst { .. }
-            | InstData::Fconst { .. }
-            | InstData::F80const { .. }
-            | InstData::StackAddr { .. }
-            | InstData::SymbolAddr { .. }
-            | InstData::Fence { .. }
-            | InstData::LandingPad { .. }
-            | InstData::EhTypeid { .. }
-            | InstData::Trap => {}
-            InstData::Invoke { args, dests, .. } => {
-                args.iter_mut().for_each(&mut f);
-                dests.iter_mut().flat_map(|d| &mut d.args).for_each(f);
-            }
-            InstData::VectorBinary { args, .. }
-            | InstData::VectorInsert { args, .. }
-            | InstData::VectorShuffle { args, .. }
-            | InstData::VectorIcmp { args, .. }
-            | InstData::VectorFcmp { args, .. }
-            | InstData::Binary { args, .. }
-            | InstData::Overflow { args, .. }
-            | InstData::AtomicRmw { args, .. }
-            | InstData::Icmp { args, .. }
-            | InstData::Fcmp { args, .. } => args.iter_mut().for_each(f),
-            InstData::AtomicCas { args, .. } => args.iter_mut().for_each(f),
-            InstData::AtomicLoad { addr, .. } => f(addr),
-            InstData::AtomicStore { value, addr, .. } => {
-                f(value);
-                f(addr);
-            }
-            InstData::CallIndirect { callee, args, .. }
-            | InstData::ReturnCallIndirect { callee, args, .. } => {
-                f(callee);
-                args.iter_mut().for_each(f);
-            }
-            InstData::VectorSelect { args }
-            | InstData::Select { args }
-            | InstData::Fma { args } => args.iter_mut().for_each(f),
-            InstData::VectorSplat { arg, .. }
-            | InstData::VectorUnary { arg, .. }
-            | InstData::VectorReduce { arg, .. }
-            | InstData::VectorExtract { arg, .. }
-            | InstData::Unary { arg, .. } => f(arg),
-            InstData::Convert { arg, .. } => f(arg),
-            InstData::Load { addr, .. } => f(addr),
-            InstData::VaArg { list, .. } | InstData::AggregateVaArg { list, .. } => f(list),
-            InstData::Store { value, addr, .. } => {
-                f(value);
-                f(addr);
-            }
-            InstData::Jump { dest } => dest.args.iter_mut().for_each(f),
-            InstData::Brif { cond, dests } => {
-                f(cond);
-                dests.iter_mut().flat_map(|d| &mut d.args).for_each(f);
-            }
-            InstData::Switch { arg, dests, .. } => {
-                f(arg);
-                dests.iter_mut().flat_map(|d| &mut d.args).for_each(f);
-            }
-            InstData::Call { args, .. } | InstData::ReturnCall { args, .. } => {
-                args.iter_mut().for_each(f)
-            }
-            InstData::Return { args }
-            | InstData::X86RflagsRegion { args, .. }
-            | InstData::InlineAsm { args, .. }
-            | InstData::Neon { args, .. }
-            | InstData::Intrinsic { args, .. } => args.iter_mut().for_each(f),
-        }
-    }
-}
-
-impl fmt::Display for BinaryOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            BinaryOp::Iadd => "iadd",
-            BinaryOp::Isub => "isub",
-            BinaryOp::Imul => "imul",
-            BinaryOp::Udiv => "udiv",
-            BinaryOp::Sdiv => "sdiv",
-            BinaryOp::Urem => "urem",
-            BinaryOp::Srem => "srem",
-            BinaryOp::And => "and",
-            BinaryOp::Or => "or",
-            BinaryOp::Xor => "xor",
-            BinaryOp::Shl => "shl",
-            BinaryOp::Ushr => "ushr",
-            BinaryOp::Sshr => "sshr",
-            BinaryOp::Rotl => "rotl",
-            BinaryOp::Rotr => "rotr",
-            BinaryOp::Umulhi => "umulhi",
-            BinaryOp::Smulhi => "smulhi",
-            BinaryOp::Ptradd => "ptradd",
-            BinaryOp::Fadd => "fadd",
-            BinaryOp::Fsub => "fsub",
-            BinaryOp::Fmul => "fmul",
-            BinaryOp::Fdiv => "fdiv",
-            BinaryOp::Fmin => "fmin",
-            BinaryOp::Fmax => "fmax",
-            BinaryOp::Fcopysign => "fcopysign",
-        })
-    }
-}
-
-impl fmt::Display for Ordering {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Ordering::Relaxed => "relaxed",
-            Ordering::Acquire => "acquire",
-            Ordering::Release => "release",
-            Ordering::AcqRel => "acq_rel",
-            Ordering::SeqCst => "seq_cst",
-        })
-    }
-}
-
-impl fmt::Display for RmwOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            RmwOp::Add => "add",
-            RmwOp::Sub => "sub",
-            RmwOp::And => "and",
-            RmwOp::Or => "or",
-            RmwOp::Xor => "xor",
-            RmwOp::Xchg => "xchg",
-            RmwOp::Umin => "umin",
-            RmwOp::Umax => "umax",
-            RmwOp::Smin => "smin",
-            RmwOp::Smax => "smax",
-        })
-    }
-}
-
-impl fmt::Display for OverflowOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            OverflowOp::Uadd => "uadd_overflow",
-            OverflowOp::Sadd => "sadd_overflow",
-            OverflowOp::Usub => "usub_overflow",
-            OverflowOp::Ssub => "ssub_overflow",
-            OverflowOp::Umul => "umul_overflow",
-            OverflowOp::Smul => "smul_overflow",
-        })
-    }
-}
-
-impl fmt::Display for UnaryOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            UnaryOp::Ineg => "ineg",
-            UnaryOp::Bnot => "bnot",
-            UnaryOp::Clz => "clz",
-            UnaryOp::Ctz => "ctz",
-            UnaryOp::Popcnt => "popcnt",
-            UnaryOp::Bswap => "bswap",
-            UnaryOp::Fneg => "fneg",
-            UnaryOp::Fabs => "fabs",
-            UnaryOp::Fsqrt => "fsqrt",
-            UnaryOp::Fceil => "fceil",
-            UnaryOp::Ffloor => "ffloor",
-            UnaryOp::Ftrunc => "ftrunc",
-            UnaryOp::Fnearest => "fnearest",
-        })
-    }
-}
-
-impl fmt::Display for ConvertOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            ConvertOp::Sext => "sext",
-            ConvertOp::Uext => "uext",
-            ConvertOp::Trunc => "trunc",
-            ConvertOp::PtrToInt => "ptrtoint",
-            ConvertOp::IntToPtr => "inttoptr",
-            ConvertOp::Fpext => "fpext",
-            ConvertOp::Fptrunc => "fptrunc",
-            ConvertOp::Fptosi => "fptosi",
-            ConvertOp::Fptoui => "fptoui",
-            ConvertOp::Sitofp => "sitofp",
-            ConvertOp::Uitofp => "uitofp",
-            ConvertOp::Bitcast => "bitcast",
-            ConvertOp::SwidenLow => "swiden_low",
-            ConvertOp::UwidenLow => "uwiden_low",
-            ConvertOp::SwidenHigh => "swiden_high",
-            ConvertOp::UwidenHigh => "uwiden_high",
-            ConvertOp::NarrowLow => "narrow_low",
-            ConvertOp::SpairwiseAddLong => "spairwise_add_long",
-            ConvertOp::UpairwiseAddLong => "upairwise_add_long",
-            ConvertOp::SnarrowSatLow => "snarrow_sat_low",
-            ConvertOp::UnarrowSatLow => "unarrow_sat_low",
-            ConvertOp::SunarrowSatLow => "sunarrow_sat_low",
-        })
-    }
-}
-
-impl fmt::Display for IntCC {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            IntCC::Eq => "eq",
-            IntCC::Ne => "ne",
-            IntCC::Slt => "slt",
-            IntCC::Sle => "sle",
-            IntCC::Sgt => "sgt",
-            IntCC::Sge => "sge",
-            IntCC::Ult => "ult",
-            IntCC::Ule => "ule",
-            IntCC::Ugt => "ugt",
-            IntCC::Uge => "uge",
-        })
-    }
-}
-
-impl fmt::Display for FloatCC {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            FloatCC::Eq => "eq",
-            FloatCC::Ne => "ne",
-            FloatCC::Lt => "lt",
-            FloatCC::Le => "le",
-            FloatCC::Gt => "gt",
-            FloatCC::Ge => "ge",
-            FloatCC::Ord => "ord",
-            FloatCC::Uno => "uno",
-        })
     }
 }

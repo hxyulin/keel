@@ -8,43 +8,27 @@
 //! holds for slots with lifetime markers too: their bytes stay mapped, and
 //! an access outside a lifetime is undefined whatever its flags say.
 //! Alignment is not inferred. Volatile accesses are left alone.
-use keel_ir::fxhash::FxHashMap;
-use keel_ir::{Function, InstData, Type};
+use crate::stack_address::{self, access_end, max_width};
+use keel_ir::{Function, InstData};
 
 pub fn run(f: &mut Function) -> bool {
     if f.num_stack_slots() == 0 {
         return false;
     }
-    let mut seeds = FxHashMap::default();
-    for (_, i) in f.layout_insts() {
-        if let &InstData::StackAddr { slot } = f.inst_data(i)
-            && f.resolve(f.first_result(i)) == f.first_result(i)
-        {
-            seeds.insert(f.first_result(i), (slot, 0usize));
-        }
-    }
-    if seeds.is_empty() {
+    let mut addresses = stack_address::seeds(f, f.layout_insts().map(|(_, i)| i));
+    if addresses.is_empty() {
         return false;
     }
-    let sizes: FxHashMap<_, _> = f
-        .stack_slots()
-        .map(|(slot, data)| (slot, data.size as usize))
-        .collect();
-    let mut addresses = seeds;
     // A `ptradd` operand's definition dominates it, so one scan in reverse
     // postorder finds every chain. Fast and Basic run this pass, so it must
     // not loop until nothing changes.
-    let insts: Vec<_> = crate::fast::reverse_postorder(f)
-        .into_iter()
-        .flat_map(|b| f.block_insts(b).iter().copied())
-        .collect();
-    crate::stack_address::propagate(f, insts.iter().copied(), &sizes, &mut addresses, Some(1));
-    // A pointer is at most 8 bytes on every target.
-    let width = |ty: Type| ty.bytes().unwrap_or(8) as usize;
+    let rpo = crate::fast::reverse_postorder(f);
+    let insts = rpo.iter().flat_map(|&b| f.block_insts(b).iter().copied());
+    stack_address::propagate(f, insts, &mut addresses, Some(1));
     let inside = |addr, ty| {
         addresses
             .get(&f.resolve(addr))
-            .is_some_and(|&(slot, offset)| offset + width(ty) <= sizes[&slot])
+            .is_some_and(|&(slot, offset)| access_end(f, slot, offset, max_width(ty)).is_some())
     };
     let work: Vec<_> = f
         .layout_insts()

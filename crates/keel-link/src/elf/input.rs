@@ -1,4 +1,5 @@
 //! Input ordering and demand-driven archive extraction. No filesystem access.
+use super::Machine;
 use super::dynamic::Library;
 use super::groups::{Metadata, Plan};
 use crate::fx::{Map, Set};
@@ -7,6 +8,7 @@ use crate::{
     elf_selection::{Request, Selection},
 };
 use object::Object;
+use object::read::elf::{ElfFile64, FileHeader};
 use std::collections::BTreeSet;
 
 pub(super) struct Named<'a> {
@@ -14,6 +16,59 @@ pub(super) struct Named<'a> {
     pub bytes: &'a [u8],
     pub groups: Plan,
 }
+impl Named<'_> {
+    pub(super) fn section_contents<'a>(
+        &'a self,
+        index: usize,
+        bytes: &'a [u8],
+        size: u64,
+    ) -> (&'a [u8], u64) {
+        self.groups
+            .frames
+            .get(&index)
+            .map_or((bytes, size), |frame| {
+                (&frame.data, frame.data.len() as u64)
+            })
+    }
+}
+
+pub(super) fn read_object<'a>(
+    input: &Named<'a>,
+    machine: Machine,
+    partial: bool,
+) -> Result<ElfFile64<'a, object::Endianness>> {
+    let file = ElfFile64::parse(input.bytes).map_err(|e| e.to_string())?;
+    let (architecture, name) = match machine {
+        Machine::X86_64 => (object::Architecture::X86_64, "x86-64"),
+        Machine::Aarch64 => (object::Architecture::Aarch64, "AArch64"),
+    };
+    if file.architecture() != architecture
+        || (!partial && !file.is_64())
+        || !file.is_little_endian()
+        || file.kind() != object::ObjectKind::Relocatable
+    {
+        return Err(if partial {
+            format!(
+                "{}: expected a little-endian {architecture:?} ELF64 relocatable object",
+                input.name
+            )
+        } else {
+            format!("expected a little-endian {name} ELF64 relocatable object")
+        }
+        .into());
+    }
+    let header = file.elf_header();
+    if !matches!(header.e_ident().os_abi, 0 | 3) || header.e_flags(file.endian()) != 0 {
+        const MESSAGE: &str = "unsupported ELF OS ABI or machine flags";
+        return Err(if partial {
+            format!("{}: {MESSAGE}", input.name).into()
+        } else {
+            MESSAGE.into()
+        });
+    }
+    Ok(file)
+}
+
 #[derive(Default)]
 // Archive members and selected inputs retain their original input storage.
 // Ordered maps still compare name contents, including equal names in different
@@ -45,16 +100,8 @@ fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan) -> Result<Symbols<'a>> {
                 out.required.insert(name);
             }
         } else {
-            out.defined.insert(
-                name,
-                if symbol.weak {
-                    1
-                } else if symbol.common {
-                    2
-                } else {
-                    3
-                },
-            );
+            out.defined
+                .insert(name, super::definition_rank(symbol.weak, symbol.common));
         }
     }
     Ok(out)

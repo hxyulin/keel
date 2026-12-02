@@ -6048,11 +6048,93 @@ impl Intrinsic {
     ];
 }
 
-/// Generated x86-only patterns keep portable intrinsic matches exhaustive.
+/// Match all x86 intrinsics, or the members of one lowering family.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! x86_intrinsics {
     () => {
+        $crate::x86_intrinsics!(sign_blend)
+            | $crate::x86_intrinsics!(packed_search)
+            | $crate::x86_intrinsics!(packed_pair)
+            | $crate::x86_intrinsics!(packed_shift)
+            | $crate::x86_intrinsics!(byte_shuffle)
+            | $crate::x86_intrinsics!(cpu_control)
+            | $crate::x86_intrinsics!(cache_stream)
+            | $crate::x86_intrinsics!(xstate)
+            | $crate::x86_intrinsics!(flags_state)
+            | $crate::x86_intrinsics!(fxstate)
+            | $crate::x86_intrinsics!(x87_state)
+            | $crate::x86_intrinsics!(x87_numerical)
+            | $crate::x86_intrinsics!(vzeroall)
+            | $crate::x86_intrinsics!(f16c)
+            | $crate::x86_intrinsics!(bmi)
+            | $crate::x86_intrinsics!(gather)
+            | $crate::x86_intrinsics!(masked_mem)
+            | $crate::x86_intrinsics!(raw_fp_convert)
+            | $crate::x86_intrinsics!(fp_compare)
+            | $crate::x86_intrinsics!(pure_bits)
+            | $crate::x86_intrinsics!(fp_misc)
+            | $crate::x86_intrinsics!(byte_mask_store)
+            | $crate::x86_intrinsics!(legacy_raw_fp_convert)
+            | $crate::x86_intrinsics!(legacy_fp_misc)
+            | $crate::x86_intrinsics!(crc32)
+            | $crate::x86_intrinsics!(mxcsr_access)
+            | $crate::x86_intrinsics!(mmx_value_convert)
+            | $crate::x86_intrinsics!(string)
+            | $crate::x86_intrinsics!(raw_fma)
+            | $crate::x86_intrinsics!(cx16)
+            | $crate::x86_intrinsics!(legacy_x87_image)
+            | $crate::x86_intrinsics!(x87_region)
+            | $crate::x86_intrinsics!(raw_div)
+            | $crate::x86_intrinsics!(descriptor_query)
+            | $crate::x86_intrinsics!(selector_query)
+            | $crate::x86_intrinsics!(port_io)
+            | $crate::x86_intrinsics!(rflags_read)
+            | $crate::x86_intrinsics!(rflags_swap)
+            | $crate::x86_intrinsics!(owned_x87_stack)
+            | $crate::x86_intrinsics!(string_port_io)
+            | $crate::x86_intrinsics!(pclmul)
+            | $crate::x86_intrinsics!(aes)
+            | $crate::x86_intrinsics!(system)
+            | $crate::x86_intrinsics!(sha256)
+            | $crate::x86_intrinsics!(avx512_mask)
+            | $crate::x86_intrinsics!(avx512_indexed)
+            | $crate::x86_intrinsics!(avx512_pack)
+            | $crate::x86_intrinsics!(avx512_convert)
+            | $crate::x86_intrinsics!(avx512_special)
+            | $crate::x86_intrinsics!(avx512_integer)
+            | $crate::x86_intrinsics!(avx512_fma)
+            | $crate::x86_intrinsics!(avx512_scalar)
+            | $crate::x86_intrinsics!(avx512_mask_alu)
+            | $crate::x86_intrinsics!(avx512_scalar_fma)
+            | $crate::x86_intrinsics!(avx512_scalar_convert)
+            | $crate::x86_intrinsics!(avx512_integer_convert)
+            | $crate::x86_intrinsics!(avx512_permute)
+            | $crate::x86_intrinsics!(avx512_packed)
+            | $crate::x86_intrinsics!(avx512_lane)
+            | $crate::x86_intrinsics!(avx512_scalar_move)
+            | $crate::x86_intrinsics!(avx512_vl_convert)
+            | $crate::x86_intrinsics!(avx512_bw_core)
+            | $crate::x86_intrinsics!(avx512_dq_convert)
+            | $crate::x86_intrinsics!(avx512_bw_mask)
+            | $crate::x86_intrinsics!(avx512_dq_bridge)
+            | $crate::x86_intrinsics!(avx512_bw_shift)
+            | $crate::x86_intrinsics!(avx512_dq_lane)
+            | $crate::x86_intrinsics!(avx512_vl_shift)
+            | $crate::x86_intrinsics!(avx512_bw_mul)
+            | $crate::x86_intrinsics!(avx512_dq_special)
+            | $crate::x86_intrinsics!(avx512_bw_pack)
+            | $crate::x86_intrinsics!(avx512_dq_mask_alu)
+            | $crate::x86_intrinsics!(avx512_bw_convert)
+            | $crate::x86_intrinsics!(avx512_bw_mask_alu)
+            | $crate::x86_intrinsics!(avx512_bw_permute)
+            | $crate::x86_intrinsics!(avx512_bw_misc)
+            | $crate::x86_intrinsics!(avx512_vl_integer)
+            | $crate::x86_intrinsics!(avx512_vl_narrow)
+            | $crate::x86_intrinsics!(avx512_vl_widen)
+            | $crate::x86_intrinsics!(avx512_vl_lane)
+    };
+    (sign_blend) => {
         $crate::Intrinsic::X86Sse41Blendvps128
             | $crate::Intrinsic::X86Sse41Blendvpd128
             | $crate::Intrinsic::X86Sse41Pblendvb128
@@ -6062,12 +6144,16 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86AvxVblendvps256
             | $crate::Intrinsic::X86AvxVblendvpd256
             | $crate::Intrinsic::X86Avx2Vpblendvb256
-            | $crate::Intrinsic::X86Sse41Mpsadbw128
+    };
+    (packed_search) => {
+        $crate::Intrinsic::X86Sse41Mpsadbw128
             | $crate::Intrinsic::X86AvxVmpsadbw128
             | $crate::Intrinsic::X86Avx2Vmpsadbw256
             | $crate::Intrinsic::X86Sse41Phminposuw128
             | $crate::Intrinsic::X86AvxVphminposuw128
-            | $crate::Intrinsic::X86Sse2Pmaddwd128
+    };
+    (packed_pair) => {
+        $crate::Intrinsic::X86Sse2Pmaddwd128
             | $crate::Intrinsic::X86Ssse3Pmaddubsw128
             | $crate::Intrinsic::X86Sse2Pmulhw128
             | $crate::Intrinsic::X86Sse2Pmulhuw128
@@ -6091,7 +6177,87 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx2Vpmuldq256
             | $crate::Intrinsic::X86Avx2Vpmuludq256
             | $crate::Intrinsic::X86Avx2Vpsadbw256
-            | $crate::Intrinsic::X86Sse2Pslldq128
+            | $crate::Intrinsic::X86Ssse3Phaddw128
+            | $crate::Intrinsic::X86Ssse3Phaddd128
+            | $crate::Intrinsic::X86Ssse3Phaddsw128
+            | $crate::Intrinsic::X86Ssse3Phsubw128
+            | $crate::Intrinsic::X86Ssse3Phsubd128
+            | $crate::Intrinsic::X86Ssse3Phsubsw128
+            | $crate::Intrinsic::X86Sse2Paddsb128
+            | $crate::Intrinsic::X86Sse2Paddsw128
+            | $crate::Intrinsic::X86Sse2Paddusb128
+            | $crate::Intrinsic::X86Sse2Paddusw128
+            | $crate::Intrinsic::X86Sse2Psubsb128
+            | $crate::Intrinsic::X86Sse2Psubsw128
+            | $crate::Intrinsic::X86Sse2Psubusb128
+            | $crate::Intrinsic::X86Sse2Psubusw128
+            | $crate::Intrinsic::X86Sse2Pavgb128
+            | $crate::Intrinsic::X86Sse2Pavgw128
+            | $crate::Intrinsic::X86Ssse3Psignb128
+            | $crate::Intrinsic::X86Ssse3Psignw128
+            | $crate::Intrinsic::X86Ssse3Psignd128
+            | $crate::Intrinsic::X86Ssse3Pabsb128
+            | $crate::Intrinsic::X86Ssse3Pabsw128
+            | $crate::Intrinsic::X86Ssse3Pabsd128
+            | $crate::Intrinsic::X86AvxVphaddw128
+            | $crate::Intrinsic::X86AvxVphaddd128
+            | $crate::Intrinsic::X86AvxVphaddsw128
+            | $crate::Intrinsic::X86AvxVphsubw128
+            | $crate::Intrinsic::X86AvxVphsubd128
+            | $crate::Intrinsic::X86AvxVphsubsw128
+            | $crate::Intrinsic::X86AvxVpaddsb128
+            | $crate::Intrinsic::X86AvxVpaddsw128
+            | $crate::Intrinsic::X86AvxVpaddusb128
+            | $crate::Intrinsic::X86AvxVpaddusw128
+            | $crate::Intrinsic::X86AvxVpsubsb128
+            | $crate::Intrinsic::X86AvxVpsubsw128
+            | $crate::Intrinsic::X86AvxVpsubusb128
+            | $crate::Intrinsic::X86AvxVpsubusw128
+            | $crate::Intrinsic::X86AvxVpavgb128
+            | $crate::Intrinsic::X86AvxVpavgw128
+            | $crate::Intrinsic::X86AvxVpsignb128
+            | $crate::Intrinsic::X86AvxVpsignw128
+            | $crate::Intrinsic::X86AvxVpsignd128
+            | $crate::Intrinsic::X86AvxVpabsb128
+            | $crate::Intrinsic::X86AvxVpabsw128
+            | $crate::Intrinsic::X86AvxVpabsd128
+            | $crate::Intrinsic::X86Avx2Vphaddw256
+            | $crate::Intrinsic::X86Avx2Vphaddd256
+            | $crate::Intrinsic::X86Avx2Vphaddsw256
+            | $crate::Intrinsic::X86Avx2Vphsubw256
+            | $crate::Intrinsic::X86Avx2Vphsubd256
+            | $crate::Intrinsic::X86Avx2Vphsubsw256
+            | $crate::Intrinsic::X86Avx2Vpaddsb256
+            | $crate::Intrinsic::X86Avx2Vpaddsw256
+            | $crate::Intrinsic::X86Avx2Vpaddusb256
+            | $crate::Intrinsic::X86Avx2Vpaddusw256
+            | $crate::Intrinsic::X86Avx2Vpsubsb256
+            | $crate::Intrinsic::X86Avx2Vpsubsw256
+            | $crate::Intrinsic::X86Avx2Vpsubusb256
+            | $crate::Intrinsic::X86Avx2Vpsubusw256
+            | $crate::Intrinsic::X86Avx2Vpavgb256
+            | $crate::Intrinsic::X86Avx2Vpavgw256
+            | $crate::Intrinsic::X86Avx2Vpsignb256
+            | $crate::Intrinsic::X86Avx2Vpsignw256
+            | $crate::Intrinsic::X86Avx2Vpsignd256
+            | $crate::Intrinsic::X86Avx2Vpabsb256
+            | $crate::Intrinsic::X86Avx2Vpabsw256
+            | $crate::Intrinsic::X86Avx2Vpabsd256
+            | $crate::Intrinsic::X86Sse2Packsswb128
+            | $crate::Intrinsic::X86Sse2Packssdw128
+            | $crate::Intrinsic::X86Sse2Packuswb128
+            | $crate::Intrinsic::X86Sse41Packusdw128
+            | $crate::Intrinsic::X86AvxVpacksswb128
+            | $crate::Intrinsic::X86AvxVpackssdw128
+            | $crate::Intrinsic::X86AvxVpackuswb128
+            | $crate::Intrinsic::X86AvxVpackusdw128
+            | $crate::Intrinsic::X86Avx2Vpacksswb256
+            | $crate::Intrinsic::X86Avx2Vpackssdw256
+            | $crate::Intrinsic::X86Avx2Vpackuswb256
+            | $crate::Intrinsic::X86Avx2Vpackusdw256
+    };
+    (packed_shift) => {
+        $crate::Intrinsic::X86Sse2Pslldq128
             | $crate::Intrinsic::X86Sse2Psrldq128
             | $crate::Intrinsic::X86AvxVpslldq128
             | $crate::Intrinsic::X86AvxVpsrldq128
@@ -6131,11 +6297,25 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx2Vpsrlvd256
             | $crate::Intrinsic::X86Avx2Vpsrlvq256
             | $crate::Intrinsic::X86Avx2Vpsravd256
-            | $crate::Intrinsic::X86Ssse3Pshufb128
+    };
+    (byte_shuffle) => {
+        $crate::Intrinsic::X86Ssse3Pshufb128
             | $crate::Intrinsic::X86AvxVpshufb128
             | $crate::Intrinsic::X86Avx2Vpshufb256
-            | $crate::Intrinsic::X86Xgetbv0
-            | $crate::Intrinsic::X86Prefetchnta
+    };
+    (cpu_control) => {
+        $crate::Intrinsic::X86Xgetbv0
+            | $crate::Intrinsic::X86Cpuid
+            | $crate::Intrinsic::X86Rdtsc
+            | $crate::Intrinsic::X86Lfence
+            | $crate::Intrinsic::X86Sfence
+            | $crate::Intrinsic::X86Mfence
+            | $crate::Intrinsic::X86Pause
+            | $crate::Intrinsic::X86Rdpmc
+            | $crate::Intrinsic::X86CpuXcr0
+    };
+    (cache_stream) => {
+        $crate::Intrinsic::X86Prefetchnta
             | $crate::Intrinsic::X86Prefetcht0
             | $crate::Intrinsic::X86Prefetcht1
             | $crate::Intrinsic::X86Prefetcht2
@@ -6152,12 +6332,19 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Movnti64
             | $crate::Intrinsic::X86Sse41Movntdqa128
             | $crate::Intrinsic::X86Avx2Vmovntdqa256
-            | $crate::Intrinsic::X86Xsave64
-            | $crate::Intrinsic::X86Lahf
-            | $crate::Intrinsic::X86SahfExchange
-            | $crate::Intrinsic::X86Fxsave64
-            | $crate::Intrinsic::X86Fxrstor64
-            | $crate::Intrinsic::X86X87ReadCwNowait
+            | $crate::Intrinsic::X86Clflush
+    };
+    (xstate) => {
+        $crate::Intrinsic::X86Xsave64 | $crate::Intrinsic::X86Xrstor64
+    };
+    (flags_state) => {
+        $crate::Intrinsic::X86Lahf | $crate::Intrinsic::X86SahfExchange
+    };
+    (fxstate) => {
+        $crate::Intrinsic::X86Fxsave64 | $crate::Intrinsic::X86Fxrstor64
+    };
+    (x87_state) => {
+        $crate::Intrinsic::X86X87ReadCwNowait
             | $crate::Intrinsic::X86X87ReadSwNowait
             | $crate::Intrinsic::X86X87ReadCwWait
             | $crate::Intrinsic::X86X87ReadSwWait
@@ -6167,7 +6354,10 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86X87InitNowait
             | $crate::Intrinsic::X86X87InitWait
             | $crate::Intrinsic::X86X87Wait
-            | $crate::Intrinsic::X86X87Fist16
+            | $crate::Intrinsic::X86MmxEmms
+    };
+    (x87_numerical) => {
+        $crate::Intrinsic::X86X87Fist16
             | $crate::Intrinsic::X86X87Fist32
             | $crate::Intrinsic::X86X87Fistp16
             | $crate::Intrinsic::X86X87Fistp32
@@ -6233,26 +6423,36 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86X87Fscale
             | $crate::Intrinsic::X86X87Fprem
             | $crate::Intrinsic::X86X87Fprem1
-            | $crate::Intrinsic::X86MmxEmms
-            | $crate::Intrinsic::X86Xrstor64
-            | $crate::Intrinsic::X86Cpuid
-            | $crate::Intrinsic::X86Rdtsc
-            | $crate::Intrinsic::X86Lfence
-            | $crate::Intrinsic::X86Sfence
-            | $crate::Intrinsic::X86Mfence
-            | $crate::Intrinsic::X86Pause
-            | $crate::Intrinsic::X86AvxVzeroall
-            | $crate::Intrinsic::X86F16cPhToPs128
+            | $crate::Intrinsic::X86X87Fcom
+            | $crate::Intrinsic::X86X87Fcomp
+            | $crate::Intrinsic::X86X87Fcompp
+            | $crate::Intrinsic::X86X87Fucom
+            | $crate::Intrinsic::X86X87Fucomp
+            | $crate::Intrinsic::X86X87Fucompp
+            | $crate::Intrinsic::X86X87Fcomi
+            | $crate::Intrinsic::X86X87Fcomip
+            | $crate::Intrinsic::X86X87Fucomi
+            | $crate::Intrinsic::X86X87Fucomip
+    };
+    (vzeroall) => {
+        $crate::Intrinsic::X86AvxVzeroall
+    };
+    (f16c) => {
+        $crate::Intrinsic::X86F16cPhToPs128
             | $crate::Intrinsic::X86F16cPhToPs256
             | $crate::Intrinsic::X86F16cPsToPh128
             | $crate::Intrinsic::X86F16cPsToPh256
-            | $crate::Intrinsic::X86Bmi1Bextr32
+    };
+    (bmi) => {
+        $crate::Intrinsic::X86Bmi1Bextr32
             | $crate::Intrinsic::X86Bmi1Bextr64
             | $crate::Intrinsic::X86Bmi2Pdep32
             | $crate::Intrinsic::X86Bmi2Pdep64
             | $crate::Intrinsic::X86Bmi2Pext32
             | $crate::Intrinsic::X86Bmi2Pext64
-            | $crate::Intrinsic::X86Avx2Vgatherdps128
+    };
+    (gather) => {
+        $crate::Intrinsic::X86Avx2Vgatherdps128
             | $crate::Intrinsic::X86Avx2Vgatherdps256
             | $crate::Intrinsic::X86Avx2Vgatherdpd128
             | $crate::Intrinsic::X86Avx2Vgatherdpd256
@@ -6268,7 +6468,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx2Vpgatherqd256
             | $crate::Intrinsic::X86Avx2Vpgatherqq128
             | $crate::Intrinsic::X86Avx2Vpgatherqq256
-            | $crate::Intrinsic::X86AvxVmaskmovpsLoad128
+    };
+    (masked_mem) => {
+        $crate::Intrinsic::X86AvxVmaskmovpsLoad128
             | $crate::Intrinsic::X86AvxVmaskmovpsStore128
             | $crate::Intrinsic::X86AvxVmaskmovpsLoad256
             | $crate::Intrinsic::X86AvxVmaskmovpsStore256
@@ -6284,7 +6486,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx2VpmaskmovqStore128
             | $crate::Intrinsic::X86Avx2VpmaskmovqLoad256
             | $crate::Intrinsic::X86Avx2VpmaskmovqStore256
-            | $crate::Intrinsic::X86AvxVcvtdq2pd128
+    };
+    (raw_fp_convert) => {
+        $crate::Intrinsic::X86AvxVcvtdq2pd128
             | $crate::Intrinsic::X86AvxVcvtdq2pd256
             | $crate::Intrinsic::X86AvxVcvtdq2ps128
             | $crate::Intrinsic::X86AvxVcvtdq2ps256
@@ -6314,13 +6518,17 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86AvxVcvtsi2sd64
             | $crate::Intrinsic::X86AvxVcvtsd2ss
             | $crate::Intrinsic::X86AvxVcvtss2sd
-            | $crate::Intrinsic::X86AvxVcmpps128
+    };
+    (fp_compare) => {
+        $crate::Intrinsic::X86AvxVcmpps128
             | $crate::Intrinsic::X86AvxVcmpps256
             | $crate::Intrinsic::X86AvxVcmppd128
             | $crate::Intrinsic::X86AvxVcmppd256
             | $crate::Intrinsic::X86AvxVcmpss
             | $crate::Intrinsic::X86AvxVcmpsd
-            | $crate::Intrinsic::X86AvxVpermilps128
+    };
+    (pure_bits) => {
+        $crate::Intrinsic::X86AvxVpermilps128
             | $crate::Intrinsic::X86AvxVpermilps256
             | $crate::Intrinsic::X86AvxVpermilpd128
             | $crate::Intrinsic::X86AvxVpermilpd256
@@ -6338,7 +6546,13 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86AvxVtestpd256
             | $crate::Intrinsic::X86AvxVptest128
             | $crate::Intrinsic::X86AvxVptest256
-            | $crate::Intrinsic::X86AvxVroundps128
+            | $crate::Intrinsic::X86SseMovmskps128
+            | $crate::Intrinsic::X86SseMovmskpd128
+            | $crate::Intrinsic::X86SsePmovmskb128
+            | $crate::Intrinsic::X86Sse41Ptest128
+    };
+    (fp_misc) => {
+        $crate::Intrinsic::X86AvxVroundps128
             | $crate::Intrinsic::X86AvxVroundps256
             | $crate::Intrinsic::X86AvxVroundpd128
             | $crate::Intrinsic::X86AvxVroundpd256
@@ -6366,8 +6580,57 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86AvxVucomiss
             | $crate::Intrinsic::X86AvxVcomisd
             | $crate::Intrinsic::X86AvxVucomisd
-            | $crate::Intrinsic::X86AvxVmaskmovdqu
-            | $crate::Intrinsic::X86Ssecvtdq2pd128
+            | $crate::Intrinsic::X86AvxVaddps128
+            | $crate::Intrinsic::X86AvxVaddpd128
+            | $crate::Intrinsic::X86AvxVaddss
+            | $crate::Intrinsic::X86AvxVaddsd
+            | $crate::Intrinsic::X86AvxVaddps256
+            | $crate::Intrinsic::X86AvxVaddpd256
+            | $crate::Intrinsic::X86AvxVsubps128
+            | $crate::Intrinsic::X86AvxVsubpd128
+            | $crate::Intrinsic::X86AvxVsubss
+            | $crate::Intrinsic::X86AvxVsubsd
+            | $crate::Intrinsic::X86AvxVsubps256
+            | $crate::Intrinsic::X86AvxVsubpd256
+            | $crate::Intrinsic::X86AvxVmulps128
+            | $crate::Intrinsic::X86AvxVmulpd128
+            | $crate::Intrinsic::X86AvxVmulss
+            | $crate::Intrinsic::X86AvxVmulsd
+            | $crate::Intrinsic::X86AvxVmulps256
+            | $crate::Intrinsic::X86AvxVmulpd256
+            | $crate::Intrinsic::X86AvxVdivps128
+            | $crate::Intrinsic::X86AvxVdivpd128
+            | $crate::Intrinsic::X86AvxVdivss
+            | $crate::Intrinsic::X86AvxVdivsd
+            | $crate::Intrinsic::X86AvxVdivps256
+            | $crate::Intrinsic::X86AvxVdivpd256
+            | $crate::Intrinsic::X86AvxVsqrtps128
+            | $crate::Intrinsic::X86AvxVsqrtpd128
+            | $crate::Intrinsic::X86AvxVsqrtss
+            | $crate::Intrinsic::X86AvxVsqrtsd
+            | $crate::Intrinsic::X86AvxVsqrtps256
+            | $crate::Intrinsic::X86AvxVsqrtpd256
+            | $crate::Intrinsic::X86AvxVhaddps128
+            | $crate::Intrinsic::X86AvxVhaddps256
+            | $crate::Intrinsic::X86AvxVhaddpd128
+            | $crate::Intrinsic::X86AvxVhaddpd256
+            | $crate::Intrinsic::X86AvxVhsubps128
+            | $crate::Intrinsic::X86AvxVhsubps256
+            | $crate::Intrinsic::X86AvxVhsubpd128
+            | $crate::Intrinsic::X86AvxVhsubpd256
+            | $crate::Intrinsic::X86AvxVaddsubps128
+            | $crate::Intrinsic::X86AvxVaddsubps256
+            | $crate::Intrinsic::X86AvxVaddsubpd128
+            | $crate::Intrinsic::X86AvxVaddsubpd256
+            | $crate::Intrinsic::X86AvxVdpps128
+            | $crate::Intrinsic::X86AvxVdpps256
+            | $crate::Intrinsic::X86AvxVdppd128
+    };
+    (byte_mask_store) => {
+        $crate::Intrinsic::X86AvxVmaskmovdqu | $crate::Intrinsic::X86SseMaskmovdqu
+    };
+    (legacy_raw_fp_convert) => {
+        $crate::Intrinsic::X86Ssecvtdq2pd128
             | $crate::Intrinsic::X86Ssecvtdq2ps128
             | $crate::Intrinsic::X86Ssecvtpd2dq128
             | $crate::Intrinsic::X86Ssecvtpd2ps128
@@ -6389,7 +6652,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Ssecvtsi2sd64
             | $crate::Intrinsic::X86Ssecvtsd2ss
             | $crate::Intrinsic::X86Ssecvtss2sd
-            | $crate::Intrinsic::X86SseMinps128
+    };
+    (legacy_fp_misc) => {
+        $crate::Intrinsic::X86SseMinps128
             | $crate::Intrinsic::X86SseMinpd128
             | $crate::Intrinsic::X86SseMinss
             | $crate::Intrinsic::X86SseMinsd
@@ -6429,10 +6694,6 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86SseSqrtpd128
             | $crate::Intrinsic::X86SseSqrtss
             | $crate::Intrinsic::X86SseSqrtsd
-            | $crate::Intrinsic::X86SseMovmskps128
-            | $crate::Intrinsic::X86SseMovmskpd128
-            | $crate::Intrinsic::X86SsePmovmskb128
-            | $crate::Intrinsic::X86SseMaskmovdqu
             | $crate::Intrinsic::X86Sse3Haddps
             | $crate::Intrinsic::X86Sse3Haddpd
             | $crate::Intrinsic::X86Sse3Hsubps
@@ -6445,20 +6706,26 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Sse41Roundsd
             | $crate::Intrinsic::X86Sse41Dpps
             | $crate::Intrinsic::X86Sse41Dppd
-            | $crate::Intrinsic::X86Sse41Ptest128
-            | $crate::Intrinsic::X86Sse42Crc32b
+    };
+    (crc32) => {
+        $crate::Intrinsic::X86Sse42Crc32b
             | $crate::Intrinsic::X86Sse42Crc32w
             | $crate::Intrinsic::X86Sse42Crc32d
             | $crate::Intrinsic::X86Sse42Crc32q
-            | $crate::Intrinsic::X86SseReadMxcsr
-            | $crate::Intrinsic::X86SseSwapMxcsr
-            | $crate::Intrinsic::X86SseMmxvalueCvtpi2ps
+    };
+    (mxcsr_access) => {
+        $crate::Intrinsic::X86SseReadMxcsr | $crate::Intrinsic::X86SseSwapMxcsr
+    };
+    (mmx_value_convert) => {
+        $crate::Intrinsic::X86SseMmxvalueCvtpi2ps
             | $crate::Intrinsic::X86SseMmxvalueCvtps2pi
             | $crate::Intrinsic::X86SseMmxvalueCvttps2pi
             | $crate::Intrinsic::X86SseMmxvalueCvtpi2pd
             | $crate::Intrinsic::X86SseMmxvalueCvtpd2pi
             | $crate::Intrinsic::X86SseMmxvalueCvttpd2pi
-            | $crate::Intrinsic::X86Sse42PcmpistriIndex
+    };
+    (string) => {
+        $crate::Intrinsic::X86Sse42PcmpistriIndex
             | $crate::Intrinsic::X86Sse42Pcmpistri64Index
             | $crate::Intrinsic::X86Sse42PcmpistrmMask
             | $crate::Intrinsic::X86Sse42PcmpistriFlags
@@ -6468,7 +6735,19 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Sse42Pcmpestri64Index
             | $crate::Intrinsic::X86Sse42Pcmpestrm64Mask
             | $crate::Intrinsic::X86Sse42Pcmpestri64Flags
-            | $crate::Intrinsic::X86FmaVfmadd132pd128
+            | $crate::Intrinsic::X86AvxPcmpistriIndex
+            | $crate::Intrinsic::X86AvxPcmpistri64Index
+            | $crate::Intrinsic::X86AvxPcmpistrmMask
+            | $crate::Intrinsic::X86AvxPcmpistriFlags
+            | $crate::Intrinsic::X86AvxPcmpestriIndex
+            | $crate::Intrinsic::X86AvxPcmpestrmMask
+            | $crate::Intrinsic::X86AvxPcmpestriFlags
+            | $crate::Intrinsic::X86AvxPcmpestri64Index
+            | $crate::Intrinsic::X86AvxPcmpestrm64Mask
+            | $crate::Intrinsic::X86AvxPcmpestri64Flags
+    };
+    (raw_fma) => {
+        $crate::Intrinsic::X86FmaVfmadd132pd128
             | $crate::Intrinsic::X86FmaVfmadd132pd256
             | $crate::Intrinsic::X86FmaVfmadd132ps128
             | $crate::Intrinsic::X86FmaVfmadd132ps256
@@ -6564,152 +6843,12 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86FmaVfnmsub231ps256
             | $crate::Intrinsic::X86FmaVfnmsub231sd128
             | $crate::Intrinsic::X86FmaVfnmsub231ss128
-            | $crate::Intrinsic::X86AvxPcmpistriIndex
-            | $crate::Intrinsic::X86AvxPcmpistri64Index
-            | $crate::Intrinsic::X86AvxPcmpistrmMask
-            | $crate::Intrinsic::X86AvxPcmpistriFlags
-            | $crate::Intrinsic::X86AvxPcmpestriIndex
-            | $crate::Intrinsic::X86AvxPcmpestrmMask
-            | $crate::Intrinsic::X86AvxPcmpestriFlags
-            | $crate::Intrinsic::X86AvxPcmpestri64Index
-            | $crate::Intrinsic::X86AvxPcmpestrm64Mask
-            | $crate::Intrinsic::X86AvxPcmpestri64Flags
-            | $crate::Intrinsic::X86AvxVaddps128
-            | $crate::Intrinsic::X86AvxVaddpd128
-            | $crate::Intrinsic::X86AvxVaddss
-            | $crate::Intrinsic::X86AvxVaddsd
-            | $crate::Intrinsic::X86AvxVaddps256
-            | $crate::Intrinsic::X86AvxVaddpd256
-            | $crate::Intrinsic::X86AvxVsubps128
-            | $crate::Intrinsic::X86AvxVsubpd128
-            | $crate::Intrinsic::X86AvxVsubss
-            | $crate::Intrinsic::X86AvxVsubsd
-            | $crate::Intrinsic::X86AvxVsubps256
-            | $crate::Intrinsic::X86AvxVsubpd256
-            | $crate::Intrinsic::X86AvxVmulps128
-            | $crate::Intrinsic::X86AvxVmulpd128
-            | $crate::Intrinsic::X86AvxVmulss
-            | $crate::Intrinsic::X86AvxVmulsd
-            | $crate::Intrinsic::X86AvxVmulps256
-            | $crate::Intrinsic::X86AvxVmulpd256
-            | $crate::Intrinsic::X86AvxVdivps128
-            | $crate::Intrinsic::X86AvxVdivpd128
-            | $crate::Intrinsic::X86AvxVdivss
-            | $crate::Intrinsic::X86AvxVdivsd
-            | $crate::Intrinsic::X86AvxVdivps256
-            | $crate::Intrinsic::X86AvxVdivpd256
-            | $crate::Intrinsic::X86AvxVsqrtps128
-            | $crate::Intrinsic::X86AvxVsqrtpd128
-            | $crate::Intrinsic::X86AvxVsqrtss
-            | $crate::Intrinsic::X86AvxVsqrtsd
-            | $crate::Intrinsic::X86AvxVsqrtps256
-            | $crate::Intrinsic::X86AvxVsqrtpd256
-            | $crate::Intrinsic::X86Cx16Cmpxchg16b
-            | $crate::Intrinsic::X86AvxVhaddps128
-            | $crate::Intrinsic::X86AvxVhaddps256
-            | $crate::Intrinsic::X86AvxVhaddpd128
-            | $crate::Intrinsic::X86AvxVhaddpd256
-            | $crate::Intrinsic::X86AvxVhsubps128
-            | $crate::Intrinsic::X86AvxVhsubps256
-            | $crate::Intrinsic::X86AvxVhsubpd128
-            | $crate::Intrinsic::X86AvxVhsubpd256
-            | $crate::Intrinsic::X86AvxVaddsubps128
-            | $crate::Intrinsic::X86AvxVaddsubps256
-            | $crate::Intrinsic::X86AvxVaddsubpd128
-            | $crate::Intrinsic::X86AvxVaddsubpd256
-            | $crate::Intrinsic::X86AvxVdpps128
-            | $crate::Intrinsic::X86AvxVdpps256
-            | $crate::Intrinsic::X86AvxVdppd128
-            | $crate::Intrinsic::X86Ssse3Phaddw128
-            | $crate::Intrinsic::X86Ssse3Phaddd128
-            | $crate::Intrinsic::X86Ssse3Phaddsw128
-            | $crate::Intrinsic::X86Ssse3Phsubw128
-            | $crate::Intrinsic::X86Ssse3Phsubd128
-            | $crate::Intrinsic::X86Ssse3Phsubsw128
-            | $crate::Intrinsic::X86Sse2Paddsb128
-            | $crate::Intrinsic::X86Sse2Paddsw128
-            | $crate::Intrinsic::X86Sse2Paddusb128
-            | $crate::Intrinsic::X86Sse2Paddusw128
-            | $crate::Intrinsic::X86Sse2Psubsb128
-            | $crate::Intrinsic::X86Sse2Psubsw128
-            | $crate::Intrinsic::X86Sse2Psubusb128
-            | $crate::Intrinsic::X86Sse2Psubusw128
-            | $crate::Intrinsic::X86Sse2Pavgb128
-            | $crate::Intrinsic::X86Sse2Pavgw128
-            | $crate::Intrinsic::X86Ssse3Psignb128
-            | $crate::Intrinsic::X86Ssse3Psignw128
-            | $crate::Intrinsic::X86Ssse3Psignd128
-            | $crate::Intrinsic::X86Ssse3Pabsb128
-            | $crate::Intrinsic::X86Ssse3Pabsw128
-            | $crate::Intrinsic::X86Ssse3Pabsd128
-            | $crate::Intrinsic::X86AvxVphaddw128
-            | $crate::Intrinsic::X86AvxVphaddd128
-            | $crate::Intrinsic::X86AvxVphaddsw128
-            | $crate::Intrinsic::X86AvxVphsubw128
-            | $crate::Intrinsic::X86AvxVphsubd128
-            | $crate::Intrinsic::X86AvxVphsubsw128
-            | $crate::Intrinsic::X86AvxVpaddsb128
-            | $crate::Intrinsic::X86AvxVpaddsw128
-            | $crate::Intrinsic::X86AvxVpaddusb128
-            | $crate::Intrinsic::X86AvxVpaddusw128
-            | $crate::Intrinsic::X86AvxVpsubsb128
-            | $crate::Intrinsic::X86AvxVpsubsw128
-            | $crate::Intrinsic::X86AvxVpsubusb128
-            | $crate::Intrinsic::X86AvxVpsubusw128
-            | $crate::Intrinsic::X86AvxVpavgb128
-            | $crate::Intrinsic::X86AvxVpavgw128
-            | $crate::Intrinsic::X86AvxVpsignb128
-            | $crate::Intrinsic::X86AvxVpsignw128
-            | $crate::Intrinsic::X86AvxVpsignd128
-            | $crate::Intrinsic::X86AvxVpabsb128
-            | $crate::Intrinsic::X86AvxVpabsw128
-            | $crate::Intrinsic::X86AvxVpabsd128
-            | $crate::Intrinsic::X86Avx2Vphaddw256
-            | $crate::Intrinsic::X86Avx2Vphaddd256
-            | $crate::Intrinsic::X86Avx2Vphaddsw256
-            | $crate::Intrinsic::X86Avx2Vphsubw256
-            | $crate::Intrinsic::X86Avx2Vphsubd256
-            | $crate::Intrinsic::X86Avx2Vphsubsw256
-            | $crate::Intrinsic::X86Avx2Vpaddsb256
-            | $crate::Intrinsic::X86Avx2Vpaddsw256
-            | $crate::Intrinsic::X86Avx2Vpaddusb256
-            | $crate::Intrinsic::X86Avx2Vpaddusw256
-            | $crate::Intrinsic::X86Avx2Vpsubsb256
-            | $crate::Intrinsic::X86Avx2Vpsubsw256
-            | $crate::Intrinsic::X86Avx2Vpsubusb256
-            | $crate::Intrinsic::X86Avx2Vpsubusw256
-            | $crate::Intrinsic::X86Avx2Vpavgb256
-            | $crate::Intrinsic::X86Avx2Vpavgw256
-            | $crate::Intrinsic::X86Avx2Vpsignb256
-            | $crate::Intrinsic::X86Avx2Vpsignw256
-            | $crate::Intrinsic::X86Avx2Vpsignd256
-            | $crate::Intrinsic::X86Avx2Vpabsb256
-            | $crate::Intrinsic::X86Avx2Vpabsw256
-            | $crate::Intrinsic::X86Avx2Vpabsd256
-            | $crate::Intrinsic::X86Sse2Packsswb128
-            | $crate::Intrinsic::X86Sse2Packssdw128
-            | $crate::Intrinsic::X86Sse2Packuswb128
-            | $crate::Intrinsic::X86Sse41Packusdw128
-            | $crate::Intrinsic::X86AvxVpacksswb128
-            | $crate::Intrinsic::X86AvxVpackssdw128
-            | $crate::Intrinsic::X86AvxVpackuswb128
-            | $crate::Intrinsic::X86AvxVpackusdw128
-            | $crate::Intrinsic::X86Avx2Vpacksswb256
-            | $crate::Intrinsic::X86Avx2Vpackssdw256
-            | $crate::Intrinsic::X86Avx2Vpackuswb256
-            | $crate::Intrinsic::X86Avx2Vpackusdw256
-            | $crate::Intrinsic::X86Clflush
-            | $crate::Intrinsic::X86X87Fcom
-            | $crate::Intrinsic::X86X87Fcomp
-            | $crate::Intrinsic::X86X87Fcompp
-            | $crate::Intrinsic::X86X87Fucom
-            | $crate::Intrinsic::X86X87Fucomp
-            | $crate::Intrinsic::X86X87Fucompp
-            | $crate::Intrinsic::X86X87Fcomi
-            | $crate::Intrinsic::X86X87Fcomip
-            | $crate::Intrinsic::X86X87Fucomi
-            | $crate::Intrinsic::X86X87Fucomip
-            | $crate::Intrinsic::X86X87Fnstenv16
+    };
+    (cx16) => {
+        $crate::Intrinsic::X86Cx16Cmpxchg16b
+    };
+    (legacy_x87_image) => {
+        $crate::Intrinsic::X86X87Fnstenv16
             | $crate::Intrinsic::X86X87Fnstenv32
             | $crate::Intrinsic::X86X87Fstenv16
             | $crate::Intrinsic::X86X87Fstenv32
@@ -6721,8 +6860,12 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86X87Fsave32
             | $crate::Intrinsic::X86X87Frstor16
             | $crate::Intrinsic::X86X87Frstor32
-            | $crate::Intrinsic::X86X87Region
-            | $crate::Intrinsic::X86DivU8
+    };
+    (x87_region) => {
+        $crate::Intrinsic::X86X87Region
+    };
+    (raw_div) => {
+        $crate::Intrinsic::X86DivU8
             | $crate::Intrinsic::X86DivU16
             | $crate::Intrinsic::X86DivU32
             | $crate::Intrinsic::X86DivU64
@@ -6730,7 +6873,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86DivS16
             | $crate::Intrinsic::X86DivS32
             | $crate::Intrinsic::X86DivS64
-            | $crate::Intrinsic::X86Sgdt
+    };
+    (descriptor_query) => {
+        $crate::Intrinsic::X86Sgdt
             | $crate::Intrinsic::X86Sidt
             | $crate::Intrinsic::X86SldtMem
             | $crate::Intrinsic::X86Sldt16
@@ -6744,7 +6889,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Smsw16
             | $crate::Intrinsic::X86Smsw32
             | $crate::Intrinsic::X86Smsw64
-            | $crate::Intrinsic::X86Lar16
+    };
+    (selector_query) => {
+        $crate::Intrinsic::X86Lar16
             | $crate::Intrinsic::X86Lar16Mem
             | $crate::Intrinsic::X86Lar32
             | $crate::Intrinsic::X86Lar32Mem
@@ -6760,7 +6907,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86VerrMem
             | $crate::Intrinsic::X86Verw
             | $crate::Intrinsic::X86VerwMem
-            | $crate::Intrinsic::X86In8
+    };
+    (port_io) => {
+        $crate::Intrinsic::X86In8
             | $crate::Intrinsic::X86In16
             | $crate::Intrinsic::X86In32
             | $crate::Intrinsic::X86Out8
@@ -6772,10 +6921,15 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Out8Imm
             | $crate::Intrinsic::X86Out16Imm
             | $crate::Intrinsic::X86Out32Imm
-            | $crate::Intrinsic::X86RflagsRead
-            | $crate::Intrinsic::X86RflagsSwap
-            | $crate::Intrinsic::X86Rdpmc
-            | $crate::Intrinsic::X86X87Ffree0
+    };
+    (rflags_read) => {
+        $crate::Intrinsic::X86RflagsRead
+    };
+    (rflags_swap) => {
+        $crate::Intrinsic::X86RflagsSwap
+    };
+    (owned_x87_stack) => {
+        $crate::Intrinsic::X86X87Ffree0
             | $crate::Intrinsic::X86X87Ffree1
             | $crate::Intrinsic::X86X87Ffree2
             | $crate::Intrinsic::X86X87Ffree3
@@ -6786,7 +6940,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86X87Fdecstp
             | $crate::Intrinsic::X86X87Fincstp
             | $crate::Intrinsic::X86X87Fnop
-            | $crate::Intrinsic::X86Ins8
+    };
+    (string_port_io) => {
+        $crate::Intrinsic::X86Ins8
             | $crate::Intrinsic::X86Ins16
             | $crate::Intrinsic::X86Ins32
             | $crate::Intrinsic::X86Outs8
@@ -6810,14 +6966,22 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86RepOuts8OwnedTerminal
             | $crate::Intrinsic::X86RepOuts16OwnedTerminal
             | $crate::Intrinsic::X86RepOuts32OwnedTerminal
-            | $crate::Intrinsic::X86Pclmulqdq128
-            | $crate::Intrinsic::X86Aesenc128
+    };
+    (pclmul) => {
+        $crate::Intrinsic::X86Pclmulqdq128
+            | $crate::Intrinsic::X86Vpclmulqdq256
+            | $crate::Intrinsic::X86Vpclmulqdq512
+    };
+    (aes) => {
+        $crate::Intrinsic::X86Aesenc128
             | $crate::Intrinsic::X86Aesenclast128
             | $crate::Intrinsic::X86Aesdec128
             | $crate::Intrinsic::X86Aesdeclast128
             | $crate::Intrinsic::X86Aesimc128
             | $crate::Intrinsic::X86Aeskeygenassist128
-            | $crate::Intrinsic::X86Lgdt
+    };
+    (system) => {
+        $crate::Intrinsic::X86Lgdt
             | $crate::Intrinsic::X86Lidt
             | $crate::Intrinsic::X86Rdmsr
             | $crate::Intrinsic::X86Wrmsr
@@ -6862,13 +7026,14 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Hlt
             | $crate::Intrinsic::X86StiHlt
             | $crate::Intrinsic::X86Swapgs
-            | $crate::Intrinsic::X86CpuXcr0
-            | $crate::Intrinsic::X86Sha256msg1
+    };
+    (sha256) => {
+        $crate::Intrinsic::X86Sha256msg1
             | $crate::Intrinsic::X86Sha256msg2
             | $crate::Intrinsic::X86Sha256rnds2
-            | $crate::Intrinsic::X86Vpclmulqdq256
-            | $crate::Intrinsic::X86Vpclmulqdq512
-            | $crate::Intrinsic::X86Avx512Cmpd
+    };
+    (avx512_mask) => {
+        $crate::Intrinsic::X86Avx512Cmpd
             | $crate::Intrinsic::X86Avx512Cmpq
             | $crate::Intrinsic::X86Avx512Cmpud
             | $crate::Intrinsic::X86Avx512Cmpuq
@@ -6896,412 +7061,6 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512MaskLoadpd
             | $crate::Intrinsic::X86Avx512MaskStoreps
             | $crate::Intrinsic::X86Avx512MaskStorepd
-            | $crate::Intrinsic::X86Avx512Vpgatherdd
-            | $crate::Intrinsic::X86Avx512Vpgatherdq
-            | $crate::Intrinsic::X86Avx512Vpgatherqd
-            | $crate::Intrinsic::X86Avx512Vpgatherqq
-            | $crate::Intrinsic::X86Avx512Vgatherdps
-            | $crate::Intrinsic::X86Avx512Vgatherdpd
-            | $crate::Intrinsic::X86Avx512Vgatherqps
-            | $crate::Intrinsic::X86Avx512Vgatherqpd
-            | $crate::Intrinsic::X86Avx512Vpscatterdd
-            | $crate::Intrinsic::X86Avx512Vpscatterdq
-            | $crate::Intrinsic::X86Avx512Vpscatterqd
-            | $crate::Intrinsic::X86Avx512Vpscatterqq
-            | $crate::Intrinsic::X86Avx512Vscatterdps
-            | $crate::Intrinsic::X86Avx512Vscatterdpd
-            | $crate::Intrinsic::X86Avx512Vscatterqps
-            | $crate::Intrinsic::X86Avx512Vscatterqpd
-            | $crate::Intrinsic::X86Avx512Compressd
-            | $crate::Intrinsic::X86Avx512Compressq
-            | $crate::Intrinsic::X86Avx512Compressps
-            | $crate::Intrinsic::X86Avx512Compresspd
-            | $crate::Intrinsic::X86Avx512Expandd
-            | $crate::Intrinsic::X86Avx512Expandq
-            | $crate::Intrinsic::X86Avx512Expandps
-            | $crate::Intrinsic::X86Avx512Expandpd
-            | $crate::Intrinsic::X86Avx512CompressStored
-            | $crate::Intrinsic::X86Avx512CompressStoreq
-            | $crate::Intrinsic::X86Avx512CompressStoreps
-            | $crate::Intrinsic::X86Avx512CompressStorepd
-            | $crate::Intrinsic::X86Avx512ExpandLoadd
-            | $crate::Intrinsic::X86Avx512ExpandLoadq
-            | $crate::Intrinsic::X86Avx512ExpandLoadps
-            | $crate::Intrinsic::X86Avx512ExpandLoadpd
-            | $crate::Intrinsic::X86Avx512Vcvtdq2ps
-            | $crate::Intrinsic::X86Avx512Vcvtudq2ps
-            | $crate::Intrinsic::X86Avx512Vcvtdq2pd
-            | $crate::Intrinsic::X86Avx512Vcvtudq2pd
-            | $crate::Intrinsic::X86Avx512Vcvtps2dq
-            | $crate::Intrinsic::X86Avx512Vcvtps2udq
-            | $crate::Intrinsic::X86Avx512Vcvttps2dq
-            | $crate::Intrinsic::X86Avx512Vcvttps2udq
-            | $crate::Intrinsic::X86Avx512Vcvtpd2dq
-            | $crate::Intrinsic::X86Avx512Vcvtpd2udq
-            | $crate::Intrinsic::X86Avx512Vcvttpd2dq
-            | $crate::Intrinsic::X86Avx512Vcvttpd2udq
-            | $crate::Intrinsic::X86Avx512Vcvtps2pd
-            | $crate::Intrinsic::X86Avx512Vcvtpd2ps
-            | $crate::Intrinsic::X86Avx512Vcvtph2ps
-            | $crate::Intrinsic::X86Avx512Vcvtps2ph
-            | $crate::Intrinsic::X86Avx512Getexpps
-            | $crate::Intrinsic::X86Avx512Getexppd
-            | $crate::Intrinsic::X86Avx512Getmantps
-            | $crate::Intrinsic::X86Avx512Getmantpd
-            | $crate::Intrinsic::X86Avx512Scalefps
-            | $crate::Intrinsic::X86Avx512Scalefpd
-            | $crate::Intrinsic::X86Avx512Rcp14ps
-            | $crate::Intrinsic::X86Avx512Rcp14pd
-            | $crate::Intrinsic::X86Avx512Rsqrt14ps
-            | $crate::Intrinsic::X86Avx512Rsqrt14pd
-            | $crate::Intrinsic::X86Avx512Roundscaleps
-            | $crate::Intrinsic::X86Avx512Roundscalepd
-            | $crate::Intrinsic::X86Avx512Fixupimmps
-            | $crate::Intrinsic::X86Avx512Fixupimmpd
-            | $crate::Intrinsic::X86Avx512MaskTernlogd
-            | $crate::Intrinsic::X86Avx512MaskTernlogq
-            | $crate::Intrinsic::X86Avx512MaskRold
-            | $crate::Intrinsic::X86Avx512MaskRolq
-            | $crate::Intrinsic::X86Avx512MaskRord
-            | $crate::Intrinsic::X86Avx512MaskRorq
-            | $crate::Intrinsic::X86Avx512MaskRolvd
-            | $crate::Intrinsic::X86Avx512MaskRolvq
-            | $crate::Intrinsic::X86Avx512MaskRorvd
-            | $crate::Intrinsic::X86Avx512MaskRorvq
-            | $crate::Intrinsic::X86Avx512MaskSllvd
-            | $crate::Intrinsic::X86Avx512MaskSllvq
-            | $crate::Intrinsic::X86Avx512MaskSrlvd
-            | $crate::Intrinsic::X86Avx512MaskSrlvq
-            | $crate::Intrinsic::X86Avx512MaskSravd
-            | $crate::Intrinsic::X86Avx512MaskSravq
-            | $crate::Intrinsic::X86Avx512Testd
-            | $crate::Intrinsic::X86Avx512Testq
-            | $crate::Intrinsic::X86Avx512Testnd
-            | $crate::Intrinsic::X86Avx512Testnq
-            | $crate::Intrinsic::X86Avx512MaskAbsd
-            | $crate::Intrinsic::X86Avx512MaskAbsq
-            | $crate::Intrinsic::X86Avx512MaskMuldq
-            | $crate::Intrinsic::X86Avx512MaskMuludq
-            | $crate::Intrinsic::X86Avx512Vfmadd132ps
-            | $crate::Intrinsic::X86Avx512Vfmadd132pd
-            | $crate::Intrinsic::X86Avx512Vfmadd213ps
-            | $crate::Intrinsic::X86Avx512Vfmadd213pd
-            | $crate::Intrinsic::X86Avx512Vfmadd231ps
-            | $crate::Intrinsic::X86Avx512Vfmadd231pd
-            | $crate::Intrinsic::X86Avx512Vfmsub132ps
-            | $crate::Intrinsic::X86Avx512Vfmsub132pd
-            | $crate::Intrinsic::X86Avx512Vfmsub213ps
-            | $crate::Intrinsic::X86Avx512Vfmsub213pd
-            | $crate::Intrinsic::X86Avx512Vfmsub231ps
-            | $crate::Intrinsic::X86Avx512Vfmsub231pd
-            | $crate::Intrinsic::X86Avx512Vfnmadd132ps
-            | $crate::Intrinsic::X86Avx512Vfnmadd132pd
-            | $crate::Intrinsic::X86Avx512Vfnmadd213ps
-            | $crate::Intrinsic::X86Avx512Vfnmadd213pd
-            | $crate::Intrinsic::X86Avx512Vfnmadd231ps
-            | $crate::Intrinsic::X86Avx512Vfnmadd231pd
-            | $crate::Intrinsic::X86Avx512Vfnmsub132ps
-            | $crate::Intrinsic::X86Avx512Vfnmsub132pd
-            | $crate::Intrinsic::X86Avx512Vfnmsub213ps
-            | $crate::Intrinsic::X86Avx512Vfnmsub213pd
-            | $crate::Intrinsic::X86Avx512Vfnmsub231ps
-            | $crate::Intrinsic::X86Avx512Vfnmsub231pd
-            | $crate::Intrinsic::X86Avx512Vfmaddsub132ps
-            | $crate::Intrinsic::X86Avx512Vfmaddsub132pd
-            | $crate::Intrinsic::X86Avx512Vfmaddsub213ps
-            | $crate::Intrinsic::X86Avx512Vfmaddsub213pd
-            | $crate::Intrinsic::X86Avx512Vfmaddsub231ps
-            | $crate::Intrinsic::X86Avx512Vfmaddsub231pd
-            | $crate::Intrinsic::X86Avx512Vfmsubadd132ps
-            | $crate::Intrinsic::X86Avx512Vfmsubadd132pd
-            | $crate::Intrinsic::X86Avx512Vfmsubadd213ps
-            | $crate::Intrinsic::X86Avx512Vfmsubadd213pd
-            | $crate::Intrinsic::X86Avx512Vfmsubadd231ps
-            | $crate::Intrinsic::X86Avx512Vfmsubadd231pd
-            | $crate::Intrinsic::X86Avx512Addss
-            | $crate::Intrinsic::X86Avx512Addsd
-            | $crate::Intrinsic::X86Avx512Subss
-            | $crate::Intrinsic::X86Avx512Subsd
-            | $crate::Intrinsic::X86Avx512Mulss
-            | $crate::Intrinsic::X86Avx512Mulsd
-            | $crate::Intrinsic::X86Avx512Divss
-            | $crate::Intrinsic::X86Avx512Divsd
-            | $crate::Intrinsic::X86Avx512Sqrtss
-            | $crate::Intrinsic::X86Avx512Sqrtsd
-            | $crate::Intrinsic::X86Avx512Minss
-            | $crate::Intrinsic::X86Avx512Minsd
-            | $crate::Intrinsic::X86Avx512Maxss
-            | $crate::Intrinsic::X86Avx512Maxsd
-            | $crate::Intrinsic::X86Avx512Cmpss
-            | $crate::Intrinsic::X86Avx512Cmpsd
-            | $crate::Intrinsic::X86Avx512Getexpss
-            | $crate::Intrinsic::X86Avx512Getexpsd
-            | $crate::Intrinsic::X86Avx512Getmantss
-            | $crate::Intrinsic::X86Avx512Getmantsd
-            | $crate::Intrinsic::X86Avx512Scalefss
-            | $crate::Intrinsic::X86Avx512Scalefsd
-            | $crate::Intrinsic::X86Avx512Rcp14ss
-            | $crate::Intrinsic::X86Avx512Rcp14sd
-            | $crate::Intrinsic::X86Avx512Rsqrt14ss
-            | $crate::Intrinsic::X86Avx512Rsqrt14sd
-            | $crate::Intrinsic::X86Avx512Roundscaless
-            | $crate::Intrinsic::X86Avx512Roundscalesd
-            | $crate::Intrinsic::X86Avx512Fixupimmss
-            | $crate::Intrinsic::X86Avx512Fixupimmsd
-            | $crate::Intrinsic::X86Avx512Kandw
-            | $crate::Intrinsic::X86Avx512Kandnw
-            | $crate::Intrinsic::X86Avx512Korw
-            | $crate::Intrinsic::X86Avx512Kxorw
-            | $crate::Intrinsic::X86Avx512Kxnorw
-            | $crate::Intrinsic::X86Avx512Knotw
-            | $crate::Intrinsic::X86Avx512Kshiftlw
-            | $crate::Intrinsic::X86Avx512Kshiftrw
-            | $crate::Intrinsic::X86Avx512Kunpckbw
-            | $crate::Intrinsic::X86Avx512Ktestw
-            | $crate::Intrinsic::X86Avx512Kortestw
-            | $crate::Intrinsic::X86Avx512Vfmadd132ss
-            | $crate::Intrinsic::X86Avx512Vfmadd132sd
-            | $crate::Intrinsic::X86Avx512Vfmadd213ss
-            | $crate::Intrinsic::X86Avx512Vfmadd213sd
-            | $crate::Intrinsic::X86Avx512Vfmadd231ss
-            | $crate::Intrinsic::X86Avx512Vfmadd231sd
-            | $crate::Intrinsic::X86Avx512Vfmsub132ss
-            | $crate::Intrinsic::X86Avx512Vfmsub132sd
-            | $crate::Intrinsic::X86Avx512Vfmsub213ss
-            | $crate::Intrinsic::X86Avx512Vfmsub213sd
-            | $crate::Intrinsic::X86Avx512Vfmsub231ss
-            | $crate::Intrinsic::X86Avx512Vfmsub231sd
-            | $crate::Intrinsic::X86Avx512Vfnmadd132ss
-            | $crate::Intrinsic::X86Avx512Vfnmadd132sd
-            | $crate::Intrinsic::X86Avx512Vfnmadd213ss
-            | $crate::Intrinsic::X86Avx512Vfnmadd213sd
-            | $crate::Intrinsic::X86Avx512Vfnmadd231ss
-            | $crate::Intrinsic::X86Avx512Vfnmadd231sd
-            | $crate::Intrinsic::X86Avx512Vfnmsub132ss
-            | $crate::Intrinsic::X86Avx512Vfnmsub132sd
-            | $crate::Intrinsic::X86Avx512Vfnmsub213ss
-            | $crate::Intrinsic::X86Avx512Vfnmsub213sd
-            | $crate::Intrinsic::X86Avx512Vfnmsub231ss
-            | $crate::Intrinsic::X86Avx512Vfnmsub231sd
-            | $crate::Intrinsic::X86Avx512Vcvtsi2ss32
-            | $crate::Intrinsic::X86Avx512Vcvtsi2sd32
-            | $crate::Intrinsic::X86Avx512Vcvtsi2ss64
-            | $crate::Intrinsic::X86Avx512Vcvtsi2sd64
-            | $crate::Intrinsic::X86Avx512Vcvtusi2ss32
-            | $crate::Intrinsic::X86Avx512Vcvtusi2sd32
-            | $crate::Intrinsic::X86Avx512Vcvtusi2ss64
-            | $crate::Intrinsic::X86Avx512Vcvtusi2sd64
-            | $crate::Intrinsic::X86Avx512Vcvtss2si32
-            | $crate::Intrinsic::X86Avx512Vcvtss2si64
-            | $crate::Intrinsic::X86Avx512Vcvttss2si32
-            | $crate::Intrinsic::X86Avx512Vcvttss2si64
-            | $crate::Intrinsic::X86Avx512Vcvtss2usi32
-            | $crate::Intrinsic::X86Avx512Vcvtss2usi64
-            | $crate::Intrinsic::X86Avx512Vcvttss2usi32
-            | $crate::Intrinsic::X86Avx512Vcvttss2usi64
-            | $crate::Intrinsic::X86Avx512Vcvtsd2si32
-            | $crate::Intrinsic::X86Avx512Vcvtsd2si64
-            | $crate::Intrinsic::X86Avx512Vcvttsd2si32
-            | $crate::Intrinsic::X86Avx512Vcvttsd2si64
-            | $crate::Intrinsic::X86Avx512Vcvtsd2usi32
-            | $crate::Intrinsic::X86Avx512Vcvtsd2usi64
-            | $crate::Intrinsic::X86Avx512Vcvttsd2usi32
-            | $crate::Intrinsic::X86Avx512Vcvttsd2usi64
-            | $crate::Intrinsic::X86Avx512Vcvtss2sd
-            | $crate::Intrinsic::X86Avx512Vcvtsd2ss
-            | $crate::Intrinsic::X86Avx512Vcomiss
-            | $crate::Intrinsic::X86Avx512Vcomisd
-            | $crate::Intrinsic::X86Avx512Vucomiss
-            | $crate::Intrinsic::X86Avx512Vucomisd
-            | $crate::Intrinsic::X86Avx512MaskPmovsxbd
-            | $crate::Intrinsic::X86Avx512MaskPmovsxbq
-            | $crate::Intrinsic::X86Avx512MaskPmovsxwd
-            | $crate::Intrinsic::X86Avx512MaskPmovsxwq
-            | $crate::Intrinsic::X86Avx512MaskPmovsxdq
-            | $crate::Intrinsic::X86Avx512MaskPmovzxbd
-            | $crate::Intrinsic::X86Avx512MaskPmovzxbq
-            | $crate::Intrinsic::X86Avx512MaskPmovzxwd
-            | $crate::Intrinsic::X86Avx512MaskPmovzxwq
-            | $crate::Intrinsic::X86Avx512MaskPmovzxdq
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxbd
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxbq
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxwd
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxwq
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxdq
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxbd
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxbq
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxwd
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxwq
-            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxdq
-            | $crate::Intrinsic::X86Avx512MaskPmovdb
-            | $crate::Intrinsic::X86Avx512MaskPmovdw
-            | $crate::Intrinsic::X86Avx512MaskPmovqb
-            | $crate::Intrinsic::X86Avx512MaskPmovqd
-            | $crate::Intrinsic::X86Avx512MaskPmovqw
-            | $crate::Intrinsic::X86Avx512MaskPmovsdb
-            | $crate::Intrinsic::X86Avx512MaskPmovsdw
-            | $crate::Intrinsic::X86Avx512MaskPmovsqb
-            | $crate::Intrinsic::X86Avx512MaskPmovsqd
-            | $crate::Intrinsic::X86Avx512MaskPmovsqw
-            | $crate::Intrinsic::X86Avx512MaskPmovusdb
-            | $crate::Intrinsic::X86Avx512MaskPmovusdw
-            | $crate::Intrinsic::X86Avx512MaskPmovusqb
-            | $crate::Intrinsic::X86Avx512MaskPmovusqd
-            | $crate::Intrinsic::X86Avx512MaskPmovusqw
-            | $crate::Intrinsic::X86Avx512MaskStorePmovdb
-            | $crate::Intrinsic::X86Avx512MaskStorePmovdw
-            | $crate::Intrinsic::X86Avx512MaskStorePmovqb
-            | $crate::Intrinsic::X86Avx512MaskStorePmovqd
-            | $crate::Intrinsic::X86Avx512MaskStorePmovqw
-            | $crate::Intrinsic::X86Avx512MaskStorePmovsdb
-            | $crate::Intrinsic::X86Avx512MaskStorePmovsdw
-            | $crate::Intrinsic::X86Avx512MaskStorePmovsqb
-            | $crate::Intrinsic::X86Avx512MaskStorePmovsqd
-            | $crate::Intrinsic::X86Avx512MaskStorePmovsqw
-            | $crate::Intrinsic::X86Avx512MaskStorePmovusdb
-            | $crate::Intrinsic::X86Avx512MaskStorePmovusdw
-            | $crate::Intrinsic::X86Avx512MaskStorePmovusqb
-            | $crate::Intrinsic::X86Avx512MaskStorePmovusqd
-            | $crate::Intrinsic::X86Avx512MaskStorePmovusqw
-            | $crate::Intrinsic::X86Avx512Vpermd
-            | $crate::Intrinsic::X86Avx512Vpermq
-            | $crate::Intrinsic::X86Avx512Vpermps
-            | $crate::Intrinsic::X86Avx512Vpermpd
-            | $crate::Intrinsic::X86Avx512Vpermi2d
-            | $crate::Intrinsic::X86Avx512Vpermi2q
-            | $crate::Intrinsic::X86Avx512Vpermi2ps
-            | $crate::Intrinsic::X86Avx512Vpermi2pd
-            | $crate::Intrinsic::X86Avx512Vpermt2d
-            | $crate::Intrinsic::X86Avx512Vpermt2q
-            | $crate::Intrinsic::X86Avx512Vpermt2ps
-            | $crate::Intrinsic::X86Avx512Vpermt2pd
-            | $crate::Intrinsic::X86Avx512Vpermilps
-            | $crate::Intrinsic::X86Avx512Vpermilpd
-            | $crate::Intrinsic::X86Avx512VpermilpsImm
-            | $crate::Intrinsic::X86Avx512VpermilpdImm
-            | $crate::Intrinsic::X86Avx512VpermqImm
-            | $crate::Intrinsic::X86Avx512VpermpdImm
-            | $crate::Intrinsic::X86Avx512Vshufps
-            | $crate::Intrinsic::X86Avx512Vshufpd
-            | $crate::Intrinsic::X86Avx512Vpshufd
-            | $crate::Intrinsic::X86Avx512Vshufi32x4
-            | $crate::Intrinsic::X86Avx512Vshufi64x2
-            | $crate::Intrinsic::X86Avx512Vshuff32x4
-            | $crate::Intrinsic::X86Avx512Vshuff64x2
-            | $crate::Intrinsic::X86Avx512Valignd
-            | $crate::Intrinsic::X86Avx512Valignq
-            | $crate::Intrinsic::X86Avx512Vpunpckldq
-            | $crate::Intrinsic::X86Avx512Vpunpcklqdq
-            | $crate::Intrinsic::X86Avx512Vunpcklps
-            | $crate::Intrinsic::X86Avx512Vunpcklpd
-            | $crate::Intrinsic::X86Avx512Vpunpckhdq
-            | $crate::Intrinsic::X86Avx512Vpunpckhqdq
-            | $crate::Intrinsic::X86Avx512Vunpckhps
-            | $crate::Intrinsic::X86Avx512Vunpckhpd
-            | $crate::Intrinsic::X86Avx512Vmovshdup
-            | $crate::Intrinsic::X86Avx512Vmovsldup
-            | $crate::Intrinsic::X86Avx512Vmovddup
-            | $crate::Intrinsic::X86Avx512MaskMulld
-            | $crate::Intrinsic::X86Avx512MaskMinsd
-            | $crate::Intrinsic::X86Avx512MaskMinud
-            | $crate::Intrinsic::X86Avx512MaskMaxsd
-            | $crate::Intrinsic::X86Avx512MaskMaxud
-            | $crate::Intrinsic::X86Avx512MaskAndd
-            | $crate::Intrinsic::X86Avx512MaskAndnd
-            | $crate::Intrinsic::X86Avx512MaskOrd
-            | $crate::Intrinsic::X86Avx512MaskXord
-            | $crate::Intrinsic::X86Avx512MaskMinsq
-            | $crate::Intrinsic::X86Avx512MaskMinuq
-            | $crate::Intrinsic::X86Avx512MaskMaxsq
-            | $crate::Intrinsic::X86Avx512MaskMaxuq
-            | $crate::Intrinsic::X86Avx512MaskAndq
-            | $crate::Intrinsic::X86Avx512MaskAndnq
-            | $crate::Intrinsic::X86Avx512MaskOrq
-            | $crate::Intrinsic::X86Avx512MaskXorq
-            | $crate::Intrinsic::X86Avx512MaskAddRoundps
-            | $crate::Intrinsic::X86Avx512MaskAddRoundpd
-            | $crate::Intrinsic::X86Avx512MaskSubRoundps
-            | $crate::Intrinsic::X86Avx512MaskSubRoundpd
-            | $crate::Intrinsic::X86Avx512MaskMulRoundps
-            | $crate::Intrinsic::X86Avx512MaskMulRoundpd
-            | $crate::Intrinsic::X86Avx512MaskDivRoundps
-            | $crate::Intrinsic::X86Avx512MaskDivRoundpd
-            | $crate::Intrinsic::X86Avx512MaskSqrtRoundps
-            | $crate::Intrinsic::X86Avx512MaskSqrtRoundpd
-            | $crate::Intrinsic::X86Avx512MaskMinps
-            | $crate::Intrinsic::X86Avx512MaskMinpd
-            | $crate::Intrinsic::X86Avx512MaskMaxps
-            | $crate::Intrinsic::X86Avx512MaskMaxpd
-            | $crate::Intrinsic::X86Avx512MaskMoved
-            | $crate::Intrinsic::X86Avx512Blendd
-            | $crate::Intrinsic::X86Avx512MaskMoveq
-            | $crate::Intrinsic::X86Avx512Blendq
-            | $crate::Intrinsic::X86Avx512MaskMoveps
-            | $crate::Intrinsic::X86Avx512Blendps
-            | $crate::Intrinsic::X86Avx512MaskMovepd
-            | $crate::Intrinsic::X86Avx512Blendpd
-            | $crate::Intrinsic::X86Avx512MaskAlignedLoadd
-            | $crate::Intrinsic::X86Avx512MaskAlignedStored
-            | $crate::Intrinsic::X86Avx512MaskAlignedLoadq
-            | $crate::Intrinsic::X86Avx512MaskAlignedStoreq
-            | $crate::Intrinsic::X86Avx512MaskAlignedLoadps
-            | $crate::Intrinsic::X86Avx512MaskAlignedStoreps
-            | $crate::Intrinsic::X86Avx512MaskAlignedLoadpd
-            | $crate::Intrinsic::X86Avx512MaskAlignedStorepd
-            | $crate::Intrinsic::X86Avx512StreamLoaddq
-            | $crate::Intrinsic::X86Avx512StreamStoredq
-            | $crate::Intrinsic::X86Avx512StreamStoreps
-            | $crate::Intrinsic::X86Avx512StreamStorepd
-            | $crate::Intrinsic::X86Avx512MaskSllid
-            | $crate::Intrinsic::X86Avx512MaskSlliq
-            | $crate::Intrinsic::X86Avx512MaskSrlid
-            | $crate::Intrinsic::X86Avx512MaskSrliq
-            | $crate::Intrinsic::X86Avx512MaskSraid
-            | $crate::Intrinsic::X86Avx512MaskSraiq
-            | $crate::Intrinsic::X86Avx512MaskSlld
-            | $crate::Intrinsic::X86Avx512MaskSllq
-            | $crate::Intrinsic::X86Avx512MaskSrld
-            | $crate::Intrinsic::X86Avx512MaskSrlq
-            | $crate::Intrinsic::X86Avx512MaskSrad
-            | $crate::Intrinsic::X86Avx512MaskSraq
-            | $crate::Intrinsic::X86Avx512MaskPbroadcastd
-            | $crate::Intrinsic::X86Avx512MaskPbroadcastq
-            | $crate::Intrinsic::X86Avx512MaskBroadcastss
-            | $crate::Intrinsic::X86Avx512MaskBroadcastsd
-            | $crate::Intrinsic::X86Avx512MaskLoadPbroadcastd
-            | $crate::Intrinsic::X86Avx512MaskLoadPbroadcastq
-            | $crate::Intrinsic::X86Avx512MaskLoadBroadcastss
-            | $crate::Intrinsic::X86Avx512MaskLoadBroadcastsd
-            | $crate::Intrinsic::X86Avx512MaskBroadcasti32x4
-            | $crate::Intrinsic::X86Avx512MaskBroadcasti64x4
-            | $crate::Intrinsic::X86Avx512MaskBroadcastf32x4
-            | $crate::Intrinsic::X86Avx512MaskBroadcastf64x4
-            | $crate::Intrinsic::X86Avx512MaskLoadBroadcasti32x4
-            | $crate::Intrinsic::X86Avx512MaskLoadBroadcasti64x4
-            | $crate::Intrinsic::X86Avx512MaskLoadBroadcastf32x4
-            | $crate::Intrinsic::X86Avx512MaskLoadBroadcastf64x4
-            | $crate::Intrinsic::X86Avx512MaskExtracti32x4
-            | $crate::Intrinsic::X86Avx512MaskExtracti64x4
-            | $crate::Intrinsic::X86Avx512MaskExtractf32x4
-            | $crate::Intrinsic::X86Avx512MaskExtractf64x4
-            | $crate::Intrinsic::X86Avx512MaskStoreExtracti32x4
-            | $crate::Intrinsic::X86Avx512MaskStoreExtracti64x4
-            | $crate::Intrinsic::X86Avx512MaskStoreExtractf32x4
-            | $crate::Intrinsic::X86Avx512MaskStoreExtractf64x4
-            | $crate::Intrinsic::X86Avx512MaskInserti32x4
-            | $crate::Intrinsic::X86Avx512MaskInserti64x4
-            | $crate::Intrinsic::X86Avx512MaskInsertf32x4
-            | $crate::Intrinsic::X86Avx512MaskInsertf64x4
-            | $crate::Intrinsic::X86Avx512MaskLoadInserti32x4
-            | $crate::Intrinsic::X86Avx512MaskLoadInserti64x4
-            | $crate::Intrinsic::X86Avx512MaskLoadInsertf32x4
-            | $crate::Intrinsic::X86Avx512MaskLoadInsertf64x4
-            | $crate::Intrinsic::X86Avx512MaskMovess
-            | $crate::Intrinsic::X86Avx512MaskMovesd
-            | $crate::Intrinsic::X86Avx512MaskLoadss
-            | $crate::Intrinsic::X86Avx512MaskLoadsd
-            | $crate::Intrinsic::X86Avx512MaskStoress
-            | $crate::Intrinsic::X86Avx512MaskStoresd
             | $crate::Intrinsic::X86Avx512CmpRoundps
             | $crate::Intrinsic::X86Avx512CmpRoundpd
             | $crate::Intrinsic::X86Avx512VlMaskAddd128
@@ -7410,38 +7169,6 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512VlMaskMoveq256
             | $crate::Intrinsic::X86Avx512VlMaskMoveps256
             | $crate::Intrinsic::X86Avx512VlMaskMovepd256
-            | $crate::Intrinsic::X86Avx512VlVcvtdq2ps128
-            | $crate::Intrinsic::X86Avx512VlVcvtdq2ps256
-            | $crate::Intrinsic::X86Avx512VlVcvtudq2ps128
-            | $crate::Intrinsic::X86Avx512VlVcvtudq2ps256
-            | $crate::Intrinsic::X86Avx512VlVcvtdq2pd128
-            | $crate::Intrinsic::X86Avx512VlVcvtdq2pd256
-            | $crate::Intrinsic::X86Avx512VlVcvtudq2pd128
-            | $crate::Intrinsic::X86Avx512VlVcvtudq2pd256
-            | $crate::Intrinsic::X86Avx512VlVcvtps2dq128
-            | $crate::Intrinsic::X86Avx512VlVcvtps2dq256
-            | $crate::Intrinsic::X86Avx512VlVcvtps2udq128
-            | $crate::Intrinsic::X86Avx512VlVcvtps2udq256
-            | $crate::Intrinsic::X86Avx512VlVcvttps2dq128
-            | $crate::Intrinsic::X86Avx512VlVcvttps2dq256
-            | $crate::Intrinsic::X86Avx512VlVcvttps2udq128
-            | $crate::Intrinsic::X86Avx512VlVcvttps2udq256
-            | $crate::Intrinsic::X86Avx512VlVcvtpd2dq128
-            | $crate::Intrinsic::X86Avx512VlVcvtpd2dq256
-            | $crate::Intrinsic::X86Avx512VlVcvtpd2udq128
-            | $crate::Intrinsic::X86Avx512VlVcvtpd2udq256
-            | $crate::Intrinsic::X86Avx512VlVcvttpd2dq128
-            | $crate::Intrinsic::X86Avx512VlVcvttpd2dq256
-            | $crate::Intrinsic::X86Avx512VlVcvttpd2udq128
-            | $crate::Intrinsic::X86Avx512VlVcvttpd2udq256
-            | $crate::Intrinsic::X86Avx512VlVcvtps2pd128
-            | $crate::Intrinsic::X86Avx512VlVcvtps2pd256
-            | $crate::Intrinsic::X86Avx512VlVcvtpd2ps128
-            | $crate::Intrinsic::X86Avx512VlVcvtpd2ps256
-            | $crate::Intrinsic::X86Avx512VlVcvtph2ps128
-            | $crate::Intrinsic::X86Avx512VlVcvtph2ps256
-            | $crate::Intrinsic::X86Avx512VlVcvtps2ph128
-            | $crate::Intrinsic::X86Avx512VlVcvtps2ph256
             | $crate::Intrinsic::X86Avx512CdMaskConflictd128
             | $crate::Intrinsic::X86Avx512CdMaskConflictq128
             | $crate::Intrinsic::X86Avx512CdMaskLzcntd128
@@ -7481,7 +7208,715 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512DqOrpd512
             | $crate::Intrinsic::X86Avx512DqXorps512
             | $crate::Intrinsic::X86Avx512DqXorpd512
-            | $crate::Intrinsic::X86Avx512BwAddb128
+            | $crate::Intrinsic::X86Avx512CdBroadcastmb128
+            | $crate::Intrinsic::X86Avx512CdBroadcastmw128
+            | $crate::Intrinsic::X86Avx512CdBroadcastmb256
+            | $crate::Intrinsic::X86Avx512CdBroadcastmw256
+            | $crate::Intrinsic::X86Avx512CdBroadcastmb512
+            | $crate::Intrinsic::X86Avx512CdBroadcastmw512
+    };
+    (avx512_indexed) => {
+        $crate::Intrinsic::X86Avx512Vpgatherdd
+            | $crate::Intrinsic::X86Avx512Vpgatherdq
+            | $crate::Intrinsic::X86Avx512Vpgatherqd
+            | $crate::Intrinsic::X86Avx512Vpgatherqq
+            | $crate::Intrinsic::X86Avx512Vgatherdps
+            | $crate::Intrinsic::X86Avx512Vgatherdpd
+            | $crate::Intrinsic::X86Avx512Vgatherqps
+            | $crate::Intrinsic::X86Avx512Vgatherqpd
+            | $crate::Intrinsic::X86Avx512Vpscatterdd
+            | $crate::Intrinsic::X86Avx512Vpscatterdq
+            | $crate::Intrinsic::X86Avx512Vpscatterqd
+            | $crate::Intrinsic::X86Avx512Vpscatterqq
+            | $crate::Intrinsic::X86Avx512Vscatterdps
+            | $crate::Intrinsic::X86Avx512Vscatterdpd
+            | $crate::Intrinsic::X86Avx512Vscatterqps
+            | $crate::Intrinsic::X86Avx512Vscatterqpd
+            | $crate::Intrinsic::X86Avx512VlVpgatherdd128
+            | $crate::Intrinsic::X86Avx512VlVpscatterdd128
+            | $crate::Intrinsic::X86Avx512VlVgatherdps128
+            | $crate::Intrinsic::X86Avx512VlVscatterdps128
+            | $crate::Intrinsic::X86Avx512VlVpgatherdq128
+            | $crate::Intrinsic::X86Avx512VlVpscatterdq128
+            | $crate::Intrinsic::X86Avx512VlVgatherdpd128
+            | $crate::Intrinsic::X86Avx512VlVscatterdpd128
+            | $crate::Intrinsic::X86Avx512VlVpgatherqd128
+            | $crate::Intrinsic::X86Avx512VlVpscatterqd128
+            | $crate::Intrinsic::X86Avx512VlVgatherqps128
+            | $crate::Intrinsic::X86Avx512VlVscatterqps128
+            | $crate::Intrinsic::X86Avx512VlVpgatherqq128
+            | $crate::Intrinsic::X86Avx512VlVpscatterqq128
+            | $crate::Intrinsic::X86Avx512VlVgatherqpd128
+            | $crate::Intrinsic::X86Avx512VlVscatterqpd128
+            | $crate::Intrinsic::X86Avx512VlVpgatherdd256
+            | $crate::Intrinsic::X86Avx512VlVpscatterdd256
+            | $crate::Intrinsic::X86Avx512VlVgatherdps256
+            | $crate::Intrinsic::X86Avx512VlVscatterdps256
+            | $crate::Intrinsic::X86Avx512VlVpgatherdq256
+            | $crate::Intrinsic::X86Avx512VlVpscatterdq256
+            | $crate::Intrinsic::X86Avx512VlVgatherdpd256
+            | $crate::Intrinsic::X86Avx512VlVscatterdpd256
+            | $crate::Intrinsic::X86Avx512VlVpgatherqd256
+            | $crate::Intrinsic::X86Avx512VlVpscatterqd256
+            | $crate::Intrinsic::X86Avx512VlVgatherqps256
+            | $crate::Intrinsic::X86Avx512VlVscatterqps256
+            | $crate::Intrinsic::X86Avx512VlVpgatherqq256
+            | $crate::Intrinsic::X86Avx512VlVpscatterqq256
+            | $crate::Intrinsic::X86Avx512VlVgatherqpd256
+            | $crate::Intrinsic::X86Avx512VlVscatterqpd256
+    };
+    (avx512_pack) => {
+        $crate::Intrinsic::X86Avx512Compressd
+            | $crate::Intrinsic::X86Avx512Compressq
+            | $crate::Intrinsic::X86Avx512Compressps
+            | $crate::Intrinsic::X86Avx512Compresspd
+            | $crate::Intrinsic::X86Avx512Expandd
+            | $crate::Intrinsic::X86Avx512Expandq
+            | $crate::Intrinsic::X86Avx512Expandps
+            | $crate::Intrinsic::X86Avx512Expandpd
+            | $crate::Intrinsic::X86Avx512CompressStored
+            | $crate::Intrinsic::X86Avx512CompressStoreq
+            | $crate::Intrinsic::X86Avx512CompressStoreps
+            | $crate::Intrinsic::X86Avx512CompressStorepd
+            | $crate::Intrinsic::X86Avx512ExpandLoadd
+            | $crate::Intrinsic::X86Avx512ExpandLoadq
+            | $crate::Intrinsic::X86Avx512ExpandLoadps
+            | $crate::Intrinsic::X86Avx512ExpandLoadpd
+            | $crate::Intrinsic::X86Avx512VlCompressd128
+            | $crate::Intrinsic::X86Avx512VlExpandd128
+            | $crate::Intrinsic::X86Avx512VlCompressStored128
+            | $crate::Intrinsic::X86Avx512VlExpandLoadd128
+            | $crate::Intrinsic::X86Avx512VlCompressq128
+            | $crate::Intrinsic::X86Avx512VlExpandq128
+            | $crate::Intrinsic::X86Avx512VlCompressStoreq128
+            | $crate::Intrinsic::X86Avx512VlExpandLoadq128
+            | $crate::Intrinsic::X86Avx512VlCompressps128
+            | $crate::Intrinsic::X86Avx512VlExpandps128
+            | $crate::Intrinsic::X86Avx512VlCompressStoreps128
+            | $crate::Intrinsic::X86Avx512VlExpandLoadps128
+            | $crate::Intrinsic::X86Avx512VlCompresspd128
+            | $crate::Intrinsic::X86Avx512VlExpandpd128
+            | $crate::Intrinsic::X86Avx512VlCompressStorepd128
+            | $crate::Intrinsic::X86Avx512VlExpandLoadpd128
+            | $crate::Intrinsic::X86Avx512VlCompressd256
+            | $crate::Intrinsic::X86Avx512VlExpandd256
+            | $crate::Intrinsic::X86Avx512VlCompressStored256
+            | $crate::Intrinsic::X86Avx512VlExpandLoadd256
+            | $crate::Intrinsic::X86Avx512VlCompressq256
+            | $crate::Intrinsic::X86Avx512VlExpandq256
+            | $crate::Intrinsic::X86Avx512VlCompressStoreq256
+            | $crate::Intrinsic::X86Avx512VlExpandLoadq256
+            | $crate::Intrinsic::X86Avx512VlCompressps256
+            | $crate::Intrinsic::X86Avx512VlExpandps256
+            | $crate::Intrinsic::X86Avx512VlCompressStoreps256
+            | $crate::Intrinsic::X86Avx512VlExpandLoadps256
+            | $crate::Intrinsic::X86Avx512VlCompresspd256
+            | $crate::Intrinsic::X86Avx512VlExpandpd256
+            | $crate::Intrinsic::X86Avx512VlCompressStorepd256
+            | $crate::Intrinsic::X86Avx512VlExpandLoadpd256
+    };
+    (avx512_convert) => {
+        $crate::Intrinsic::X86Avx512Vcvtdq2ps
+            | $crate::Intrinsic::X86Avx512Vcvtudq2ps
+            | $crate::Intrinsic::X86Avx512Vcvtdq2pd
+            | $crate::Intrinsic::X86Avx512Vcvtudq2pd
+            | $crate::Intrinsic::X86Avx512Vcvtps2dq
+            | $crate::Intrinsic::X86Avx512Vcvtps2udq
+            | $crate::Intrinsic::X86Avx512Vcvttps2dq
+            | $crate::Intrinsic::X86Avx512Vcvttps2udq
+            | $crate::Intrinsic::X86Avx512Vcvtpd2dq
+            | $crate::Intrinsic::X86Avx512Vcvtpd2udq
+            | $crate::Intrinsic::X86Avx512Vcvttpd2dq
+            | $crate::Intrinsic::X86Avx512Vcvttpd2udq
+            | $crate::Intrinsic::X86Avx512Vcvtps2pd
+            | $crate::Intrinsic::X86Avx512Vcvtpd2ps
+            | $crate::Intrinsic::X86Avx512Vcvtph2ps
+            | $crate::Intrinsic::X86Avx512Vcvtps2ph
+    };
+    (avx512_special) => {
+        $crate::Intrinsic::X86Avx512Getexpps
+            | $crate::Intrinsic::X86Avx512Getexppd
+            | $crate::Intrinsic::X86Avx512Getmantps
+            | $crate::Intrinsic::X86Avx512Getmantpd
+            | $crate::Intrinsic::X86Avx512Scalefps
+            | $crate::Intrinsic::X86Avx512Scalefpd
+            | $crate::Intrinsic::X86Avx512Rcp14ps
+            | $crate::Intrinsic::X86Avx512Rcp14pd
+            | $crate::Intrinsic::X86Avx512Rsqrt14ps
+            | $crate::Intrinsic::X86Avx512Rsqrt14pd
+            | $crate::Intrinsic::X86Avx512Roundscaleps
+            | $crate::Intrinsic::X86Avx512Roundscalepd
+            | $crate::Intrinsic::X86Avx512Fixupimmps
+            | $crate::Intrinsic::X86Avx512Fixupimmpd
+            | $crate::Intrinsic::X86Avx512VlGetexpps128
+            | $crate::Intrinsic::X86Avx512VlGetexppd128
+            | $crate::Intrinsic::X86Avx512VlGetmantps128
+            | $crate::Intrinsic::X86Avx512VlGetmantpd128
+            | $crate::Intrinsic::X86Avx512VlScalefps128
+            | $crate::Intrinsic::X86Avx512VlScalefpd128
+            | $crate::Intrinsic::X86Avx512VlRcp14ps128
+            | $crate::Intrinsic::X86Avx512VlRcp14pd128
+            | $crate::Intrinsic::X86Avx512VlRsqrt14ps128
+            | $crate::Intrinsic::X86Avx512VlRsqrt14pd128
+            | $crate::Intrinsic::X86Avx512VlRoundscaleps128
+            | $crate::Intrinsic::X86Avx512VlRoundscalepd128
+            | $crate::Intrinsic::X86Avx512VlFixupimmps128
+            | $crate::Intrinsic::X86Avx512VlFixupimmpd128
+            | $crate::Intrinsic::X86Avx512VlGetexpps256
+            | $crate::Intrinsic::X86Avx512VlGetexppd256
+            | $crate::Intrinsic::X86Avx512VlGetmantps256
+            | $crate::Intrinsic::X86Avx512VlGetmantpd256
+            | $crate::Intrinsic::X86Avx512VlScalefps256
+            | $crate::Intrinsic::X86Avx512VlScalefpd256
+            | $crate::Intrinsic::X86Avx512VlRcp14ps256
+            | $crate::Intrinsic::X86Avx512VlRcp14pd256
+            | $crate::Intrinsic::X86Avx512VlRsqrt14ps256
+            | $crate::Intrinsic::X86Avx512VlRsqrt14pd256
+            | $crate::Intrinsic::X86Avx512VlRoundscaleps256
+            | $crate::Intrinsic::X86Avx512VlRoundscalepd256
+            | $crate::Intrinsic::X86Avx512VlFixupimmps256
+            | $crate::Intrinsic::X86Avx512VlFixupimmpd256
+    };
+    (avx512_integer) => {
+        $crate::Intrinsic::X86Avx512MaskTernlogd
+            | $crate::Intrinsic::X86Avx512MaskTernlogq
+            | $crate::Intrinsic::X86Avx512MaskRold
+            | $crate::Intrinsic::X86Avx512MaskRolq
+            | $crate::Intrinsic::X86Avx512MaskRord
+            | $crate::Intrinsic::X86Avx512MaskRorq
+            | $crate::Intrinsic::X86Avx512MaskRolvd
+            | $crate::Intrinsic::X86Avx512MaskRolvq
+            | $crate::Intrinsic::X86Avx512MaskRorvd
+            | $crate::Intrinsic::X86Avx512MaskRorvq
+            | $crate::Intrinsic::X86Avx512MaskSllvd
+            | $crate::Intrinsic::X86Avx512MaskSllvq
+            | $crate::Intrinsic::X86Avx512MaskSrlvd
+            | $crate::Intrinsic::X86Avx512MaskSrlvq
+            | $crate::Intrinsic::X86Avx512MaskSravd
+            | $crate::Intrinsic::X86Avx512MaskSravq
+            | $crate::Intrinsic::X86Avx512Testd
+            | $crate::Intrinsic::X86Avx512Testq
+            | $crate::Intrinsic::X86Avx512Testnd
+            | $crate::Intrinsic::X86Avx512Testnq
+            | $crate::Intrinsic::X86Avx512MaskAbsd
+            | $crate::Intrinsic::X86Avx512MaskAbsq
+            | $crate::Intrinsic::X86Avx512MaskMuldq
+            | $crate::Intrinsic::X86Avx512MaskMuludq
+    };
+    (avx512_fma) => {
+        $crate::Intrinsic::X86Avx512Vfmadd132ps
+            | $crate::Intrinsic::X86Avx512Vfmadd132pd
+            | $crate::Intrinsic::X86Avx512Vfmadd213ps
+            | $crate::Intrinsic::X86Avx512Vfmadd213pd
+            | $crate::Intrinsic::X86Avx512Vfmadd231ps
+            | $crate::Intrinsic::X86Avx512Vfmadd231pd
+            | $crate::Intrinsic::X86Avx512Vfmsub132ps
+            | $crate::Intrinsic::X86Avx512Vfmsub132pd
+            | $crate::Intrinsic::X86Avx512Vfmsub213ps
+            | $crate::Intrinsic::X86Avx512Vfmsub213pd
+            | $crate::Intrinsic::X86Avx512Vfmsub231ps
+            | $crate::Intrinsic::X86Avx512Vfmsub231pd
+            | $crate::Intrinsic::X86Avx512Vfnmadd132ps
+            | $crate::Intrinsic::X86Avx512Vfnmadd132pd
+            | $crate::Intrinsic::X86Avx512Vfnmadd213ps
+            | $crate::Intrinsic::X86Avx512Vfnmadd213pd
+            | $crate::Intrinsic::X86Avx512Vfnmadd231ps
+            | $crate::Intrinsic::X86Avx512Vfnmadd231pd
+            | $crate::Intrinsic::X86Avx512Vfnmsub132ps
+            | $crate::Intrinsic::X86Avx512Vfnmsub132pd
+            | $crate::Intrinsic::X86Avx512Vfnmsub213ps
+            | $crate::Intrinsic::X86Avx512Vfnmsub213pd
+            | $crate::Intrinsic::X86Avx512Vfnmsub231ps
+            | $crate::Intrinsic::X86Avx512Vfnmsub231pd
+            | $crate::Intrinsic::X86Avx512Vfmaddsub132ps
+            | $crate::Intrinsic::X86Avx512Vfmaddsub132pd
+            | $crate::Intrinsic::X86Avx512Vfmaddsub213ps
+            | $crate::Intrinsic::X86Avx512Vfmaddsub213pd
+            | $crate::Intrinsic::X86Avx512Vfmaddsub231ps
+            | $crate::Intrinsic::X86Avx512Vfmaddsub231pd
+            | $crate::Intrinsic::X86Avx512Vfmsubadd132ps
+            | $crate::Intrinsic::X86Avx512Vfmsubadd132pd
+            | $crate::Intrinsic::X86Avx512Vfmsubadd213ps
+            | $crate::Intrinsic::X86Avx512Vfmsubadd213pd
+            | $crate::Intrinsic::X86Avx512Vfmsubadd231ps
+            | $crate::Intrinsic::X86Avx512Vfmsubadd231pd
+            | $crate::Intrinsic::X86Avx512VlVfmadd132ps128
+            | $crate::Intrinsic::X86Avx512VlVfmadd132pd128
+            | $crate::Intrinsic::X86Avx512VlVfmadd213ps128
+            | $crate::Intrinsic::X86Avx512VlVfmadd213pd128
+            | $crate::Intrinsic::X86Avx512VlVfmadd231ps128
+            | $crate::Intrinsic::X86Avx512VlVfmadd231pd128
+            | $crate::Intrinsic::X86Avx512VlVfmsub132ps128
+            | $crate::Intrinsic::X86Avx512VlVfmsub132pd128
+            | $crate::Intrinsic::X86Avx512VlVfmsub213ps128
+            | $crate::Intrinsic::X86Avx512VlVfmsub213pd128
+            | $crate::Intrinsic::X86Avx512VlVfmsub231ps128
+            | $crate::Intrinsic::X86Avx512VlVfmsub231pd128
+            | $crate::Intrinsic::X86Avx512VlVfnmadd132ps128
+            | $crate::Intrinsic::X86Avx512VlVfnmadd132pd128
+            | $crate::Intrinsic::X86Avx512VlVfnmadd213ps128
+            | $crate::Intrinsic::X86Avx512VlVfnmadd213pd128
+            | $crate::Intrinsic::X86Avx512VlVfnmadd231ps128
+            | $crate::Intrinsic::X86Avx512VlVfnmadd231pd128
+            | $crate::Intrinsic::X86Avx512VlVfnmsub132ps128
+            | $crate::Intrinsic::X86Avx512VlVfnmsub132pd128
+            | $crate::Intrinsic::X86Avx512VlVfnmsub213ps128
+            | $crate::Intrinsic::X86Avx512VlVfnmsub213pd128
+            | $crate::Intrinsic::X86Avx512VlVfnmsub231ps128
+            | $crate::Intrinsic::X86Avx512VlVfnmsub231pd128
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub132ps128
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub132pd128
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub213ps128
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub213pd128
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub231ps128
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub231pd128
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd132ps128
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd132pd128
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd213ps128
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd213pd128
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd231ps128
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd231pd128
+            | $crate::Intrinsic::X86Avx512VlVfmadd132ps256
+            | $crate::Intrinsic::X86Avx512VlVfmadd132pd256
+            | $crate::Intrinsic::X86Avx512VlVfmadd213ps256
+            | $crate::Intrinsic::X86Avx512VlVfmadd213pd256
+            | $crate::Intrinsic::X86Avx512VlVfmadd231ps256
+            | $crate::Intrinsic::X86Avx512VlVfmadd231pd256
+            | $crate::Intrinsic::X86Avx512VlVfmsub132ps256
+            | $crate::Intrinsic::X86Avx512VlVfmsub132pd256
+            | $crate::Intrinsic::X86Avx512VlVfmsub213ps256
+            | $crate::Intrinsic::X86Avx512VlVfmsub213pd256
+            | $crate::Intrinsic::X86Avx512VlVfmsub231ps256
+            | $crate::Intrinsic::X86Avx512VlVfmsub231pd256
+            | $crate::Intrinsic::X86Avx512VlVfnmadd132ps256
+            | $crate::Intrinsic::X86Avx512VlVfnmadd132pd256
+            | $crate::Intrinsic::X86Avx512VlVfnmadd213ps256
+            | $crate::Intrinsic::X86Avx512VlVfnmadd213pd256
+            | $crate::Intrinsic::X86Avx512VlVfnmadd231ps256
+            | $crate::Intrinsic::X86Avx512VlVfnmadd231pd256
+            | $crate::Intrinsic::X86Avx512VlVfnmsub132ps256
+            | $crate::Intrinsic::X86Avx512VlVfnmsub132pd256
+            | $crate::Intrinsic::X86Avx512VlVfnmsub213ps256
+            | $crate::Intrinsic::X86Avx512VlVfnmsub213pd256
+            | $crate::Intrinsic::X86Avx512VlVfnmsub231ps256
+            | $crate::Intrinsic::X86Avx512VlVfnmsub231pd256
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub132ps256
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub132pd256
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub213ps256
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub213pd256
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub231ps256
+            | $crate::Intrinsic::X86Avx512VlVfmaddsub231pd256
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd132ps256
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd132pd256
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd213ps256
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd213pd256
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd231ps256
+            | $crate::Intrinsic::X86Avx512VlVfmsubadd231pd256
+    };
+    (avx512_scalar) => {
+        $crate::Intrinsic::X86Avx512Addss
+            | $crate::Intrinsic::X86Avx512Addsd
+            | $crate::Intrinsic::X86Avx512Subss
+            | $crate::Intrinsic::X86Avx512Subsd
+            | $crate::Intrinsic::X86Avx512Mulss
+            | $crate::Intrinsic::X86Avx512Mulsd
+            | $crate::Intrinsic::X86Avx512Divss
+            | $crate::Intrinsic::X86Avx512Divsd
+            | $crate::Intrinsic::X86Avx512Sqrtss
+            | $crate::Intrinsic::X86Avx512Sqrtsd
+            | $crate::Intrinsic::X86Avx512Minss
+            | $crate::Intrinsic::X86Avx512Minsd
+            | $crate::Intrinsic::X86Avx512Maxss
+            | $crate::Intrinsic::X86Avx512Maxsd
+            | $crate::Intrinsic::X86Avx512Cmpss
+            | $crate::Intrinsic::X86Avx512Cmpsd
+            | $crate::Intrinsic::X86Avx512Getexpss
+            | $crate::Intrinsic::X86Avx512Getexpsd
+            | $crate::Intrinsic::X86Avx512Getmantss
+            | $crate::Intrinsic::X86Avx512Getmantsd
+            | $crate::Intrinsic::X86Avx512Scalefss
+            | $crate::Intrinsic::X86Avx512Scalefsd
+            | $crate::Intrinsic::X86Avx512Rcp14ss
+            | $crate::Intrinsic::X86Avx512Rcp14sd
+            | $crate::Intrinsic::X86Avx512Rsqrt14ss
+            | $crate::Intrinsic::X86Avx512Rsqrt14sd
+            | $crate::Intrinsic::X86Avx512Roundscaless
+            | $crate::Intrinsic::X86Avx512Roundscalesd
+            | $crate::Intrinsic::X86Avx512Fixupimmss
+            | $crate::Intrinsic::X86Avx512Fixupimmsd
+    };
+    (avx512_mask_alu) => {
+        $crate::Intrinsic::X86Avx512Kandw
+            | $crate::Intrinsic::X86Avx512Kandnw
+            | $crate::Intrinsic::X86Avx512Korw
+            | $crate::Intrinsic::X86Avx512Kxorw
+            | $crate::Intrinsic::X86Avx512Kxnorw
+            | $crate::Intrinsic::X86Avx512Knotw
+            | $crate::Intrinsic::X86Avx512Kshiftlw
+            | $crate::Intrinsic::X86Avx512Kshiftrw
+            | $crate::Intrinsic::X86Avx512Kunpckbw
+            | $crate::Intrinsic::X86Avx512Ktestw
+            | $crate::Intrinsic::X86Avx512Kortestw
+    };
+    (avx512_scalar_fma) => {
+        $crate::Intrinsic::X86Avx512Vfmadd132ss
+            | $crate::Intrinsic::X86Avx512Vfmadd132sd
+            | $crate::Intrinsic::X86Avx512Vfmadd213ss
+            | $crate::Intrinsic::X86Avx512Vfmadd213sd
+            | $crate::Intrinsic::X86Avx512Vfmadd231ss
+            | $crate::Intrinsic::X86Avx512Vfmadd231sd
+            | $crate::Intrinsic::X86Avx512Vfmsub132ss
+            | $crate::Intrinsic::X86Avx512Vfmsub132sd
+            | $crate::Intrinsic::X86Avx512Vfmsub213ss
+            | $crate::Intrinsic::X86Avx512Vfmsub213sd
+            | $crate::Intrinsic::X86Avx512Vfmsub231ss
+            | $crate::Intrinsic::X86Avx512Vfmsub231sd
+            | $crate::Intrinsic::X86Avx512Vfnmadd132ss
+            | $crate::Intrinsic::X86Avx512Vfnmadd132sd
+            | $crate::Intrinsic::X86Avx512Vfnmadd213ss
+            | $crate::Intrinsic::X86Avx512Vfnmadd213sd
+            | $crate::Intrinsic::X86Avx512Vfnmadd231ss
+            | $crate::Intrinsic::X86Avx512Vfnmadd231sd
+            | $crate::Intrinsic::X86Avx512Vfnmsub132ss
+            | $crate::Intrinsic::X86Avx512Vfnmsub132sd
+            | $crate::Intrinsic::X86Avx512Vfnmsub213ss
+            | $crate::Intrinsic::X86Avx512Vfnmsub213sd
+            | $crate::Intrinsic::X86Avx512Vfnmsub231ss
+            | $crate::Intrinsic::X86Avx512Vfnmsub231sd
+    };
+    (avx512_scalar_convert) => {
+        $crate::Intrinsic::X86Avx512Vcvtsi2ss32
+            | $crate::Intrinsic::X86Avx512Vcvtsi2sd32
+            | $crate::Intrinsic::X86Avx512Vcvtsi2ss64
+            | $crate::Intrinsic::X86Avx512Vcvtsi2sd64
+            | $crate::Intrinsic::X86Avx512Vcvtusi2ss32
+            | $crate::Intrinsic::X86Avx512Vcvtusi2sd32
+            | $crate::Intrinsic::X86Avx512Vcvtusi2ss64
+            | $crate::Intrinsic::X86Avx512Vcvtusi2sd64
+            | $crate::Intrinsic::X86Avx512Vcvtss2si32
+            | $crate::Intrinsic::X86Avx512Vcvtss2si64
+            | $crate::Intrinsic::X86Avx512Vcvttss2si32
+            | $crate::Intrinsic::X86Avx512Vcvttss2si64
+            | $crate::Intrinsic::X86Avx512Vcvtss2usi32
+            | $crate::Intrinsic::X86Avx512Vcvtss2usi64
+            | $crate::Intrinsic::X86Avx512Vcvttss2usi32
+            | $crate::Intrinsic::X86Avx512Vcvttss2usi64
+            | $crate::Intrinsic::X86Avx512Vcvtsd2si32
+            | $crate::Intrinsic::X86Avx512Vcvtsd2si64
+            | $crate::Intrinsic::X86Avx512Vcvttsd2si32
+            | $crate::Intrinsic::X86Avx512Vcvttsd2si64
+            | $crate::Intrinsic::X86Avx512Vcvtsd2usi32
+            | $crate::Intrinsic::X86Avx512Vcvtsd2usi64
+            | $crate::Intrinsic::X86Avx512Vcvttsd2usi32
+            | $crate::Intrinsic::X86Avx512Vcvttsd2usi64
+            | $crate::Intrinsic::X86Avx512Vcvtss2sd
+            | $crate::Intrinsic::X86Avx512Vcvtsd2ss
+            | $crate::Intrinsic::X86Avx512Vcomiss
+            | $crate::Intrinsic::X86Avx512Vcomisd
+            | $crate::Intrinsic::X86Avx512Vucomiss
+            | $crate::Intrinsic::X86Avx512Vucomisd
+    };
+    (avx512_integer_convert) => {
+        $crate::Intrinsic::X86Avx512MaskPmovsxbd
+            | $crate::Intrinsic::X86Avx512MaskPmovsxbq
+            | $crate::Intrinsic::X86Avx512MaskPmovsxwd
+            | $crate::Intrinsic::X86Avx512MaskPmovsxwq
+            | $crate::Intrinsic::X86Avx512MaskPmovsxdq
+            | $crate::Intrinsic::X86Avx512MaskPmovzxbd
+            | $crate::Intrinsic::X86Avx512MaskPmovzxbq
+            | $crate::Intrinsic::X86Avx512MaskPmovzxwd
+            | $crate::Intrinsic::X86Avx512MaskPmovzxwq
+            | $crate::Intrinsic::X86Avx512MaskPmovzxdq
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxbd
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxbq
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxwd
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxwq
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovsxdq
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxbd
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxbq
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxwd
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxwq
+            | $crate::Intrinsic::X86Avx512MaskLoadPmovzxdq
+            | $crate::Intrinsic::X86Avx512MaskPmovdb
+            | $crate::Intrinsic::X86Avx512MaskPmovdw
+            | $crate::Intrinsic::X86Avx512MaskPmovqb
+            | $crate::Intrinsic::X86Avx512MaskPmovqd
+            | $crate::Intrinsic::X86Avx512MaskPmovqw
+            | $crate::Intrinsic::X86Avx512MaskPmovsdb
+            | $crate::Intrinsic::X86Avx512MaskPmovsdw
+            | $crate::Intrinsic::X86Avx512MaskPmovsqb
+            | $crate::Intrinsic::X86Avx512MaskPmovsqd
+            | $crate::Intrinsic::X86Avx512MaskPmovsqw
+            | $crate::Intrinsic::X86Avx512MaskPmovusdb
+            | $crate::Intrinsic::X86Avx512MaskPmovusdw
+            | $crate::Intrinsic::X86Avx512MaskPmovusqb
+            | $crate::Intrinsic::X86Avx512MaskPmovusqd
+            | $crate::Intrinsic::X86Avx512MaskPmovusqw
+            | $crate::Intrinsic::X86Avx512MaskStorePmovdb
+            | $crate::Intrinsic::X86Avx512MaskStorePmovdw
+            | $crate::Intrinsic::X86Avx512MaskStorePmovqb
+            | $crate::Intrinsic::X86Avx512MaskStorePmovqd
+            | $crate::Intrinsic::X86Avx512MaskStorePmovqw
+            | $crate::Intrinsic::X86Avx512MaskStorePmovsdb
+            | $crate::Intrinsic::X86Avx512MaskStorePmovsdw
+            | $crate::Intrinsic::X86Avx512MaskStorePmovsqb
+            | $crate::Intrinsic::X86Avx512MaskStorePmovsqd
+            | $crate::Intrinsic::X86Avx512MaskStorePmovsqw
+            | $crate::Intrinsic::X86Avx512MaskStorePmovusdb
+            | $crate::Intrinsic::X86Avx512MaskStorePmovusdw
+            | $crate::Intrinsic::X86Avx512MaskStorePmovusqb
+            | $crate::Intrinsic::X86Avx512MaskStorePmovusqd
+            | $crate::Intrinsic::X86Avx512MaskStorePmovusqw
+    };
+    (avx512_permute) => {
+        $crate::Intrinsic::X86Avx512Vpermd
+            | $crate::Intrinsic::X86Avx512Vpermq
+            | $crate::Intrinsic::X86Avx512Vpermps
+            | $crate::Intrinsic::X86Avx512Vpermpd
+            | $crate::Intrinsic::X86Avx512Vpermi2d
+            | $crate::Intrinsic::X86Avx512Vpermi2q
+            | $crate::Intrinsic::X86Avx512Vpermi2ps
+            | $crate::Intrinsic::X86Avx512Vpermi2pd
+            | $crate::Intrinsic::X86Avx512Vpermt2d
+            | $crate::Intrinsic::X86Avx512Vpermt2q
+            | $crate::Intrinsic::X86Avx512Vpermt2ps
+            | $crate::Intrinsic::X86Avx512Vpermt2pd
+            | $crate::Intrinsic::X86Avx512Vpermilps
+            | $crate::Intrinsic::X86Avx512Vpermilpd
+            | $crate::Intrinsic::X86Avx512VpermilpsImm
+            | $crate::Intrinsic::X86Avx512VpermilpdImm
+            | $crate::Intrinsic::X86Avx512VpermqImm
+            | $crate::Intrinsic::X86Avx512VpermpdImm
+            | $crate::Intrinsic::X86Avx512Vshufps
+            | $crate::Intrinsic::X86Avx512Vshufpd
+            | $crate::Intrinsic::X86Avx512Vpshufd
+            | $crate::Intrinsic::X86Avx512Vshufi32x4
+            | $crate::Intrinsic::X86Avx512Vshufi64x2
+            | $crate::Intrinsic::X86Avx512Vshuff32x4
+            | $crate::Intrinsic::X86Avx512Vshuff64x2
+            | $crate::Intrinsic::X86Avx512Valignd
+            | $crate::Intrinsic::X86Avx512Valignq
+            | $crate::Intrinsic::X86Avx512Vpunpckldq
+            | $crate::Intrinsic::X86Avx512Vpunpcklqdq
+            | $crate::Intrinsic::X86Avx512Vunpcklps
+            | $crate::Intrinsic::X86Avx512Vunpcklpd
+            | $crate::Intrinsic::X86Avx512Vpunpckhdq
+            | $crate::Intrinsic::X86Avx512Vpunpckhqdq
+            | $crate::Intrinsic::X86Avx512Vunpckhps
+            | $crate::Intrinsic::X86Avx512Vunpckhpd
+            | $crate::Intrinsic::X86Avx512Vmovshdup
+            | $crate::Intrinsic::X86Avx512Vmovsldup
+            | $crate::Intrinsic::X86Avx512Vmovddup
+            | $crate::Intrinsic::X86Avx512VlVpermi2d128
+            | $crate::Intrinsic::X86Avx512VlVpermi2q128
+            | $crate::Intrinsic::X86Avx512VlVpermi2ps128
+            | $crate::Intrinsic::X86Avx512VlVpermi2pd128
+            | $crate::Intrinsic::X86Avx512VlVpermt2d128
+            | $crate::Intrinsic::X86Avx512VlVpermt2q128
+            | $crate::Intrinsic::X86Avx512VlVpermt2ps128
+            | $crate::Intrinsic::X86Avx512VlVpermt2pd128
+            | $crate::Intrinsic::X86Avx512VlVpermilps128
+            | $crate::Intrinsic::X86Avx512VlVpermilpd128
+            | $crate::Intrinsic::X86Avx512VlVpermilpsImm128
+            | $crate::Intrinsic::X86Avx512VlVpermilpdImm128
+            | $crate::Intrinsic::X86Avx512VlVshufps128
+            | $crate::Intrinsic::X86Avx512VlVshufpd128
+            | $crate::Intrinsic::X86Avx512VlVpshufd128
+            | $crate::Intrinsic::X86Avx512VlValignd128
+            | $crate::Intrinsic::X86Avx512VlValignq128
+            | $crate::Intrinsic::X86Avx512VlVpunpckldq128
+            | $crate::Intrinsic::X86Avx512VlVpunpcklqdq128
+            | $crate::Intrinsic::X86Avx512VlVunpcklps128
+            | $crate::Intrinsic::X86Avx512VlVunpcklpd128
+            | $crate::Intrinsic::X86Avx512VlVpunpckhdq128
+            | $crate::Intrinsic::X86Avx512VlVpunpckhqdq128
+            | $crate::Intrinsic::X86Avx512VlVunpckhps128
+            | $crate::Intrinsic::X86Avx512VlVunpckhpd128
+            | $crate::Intrinsic::X86Avx512VlVmovshdup128
+            | $crate::Intrinsic::X86Avx512VlVmovsldup128
+            | $crate::Intrinsic::X86Avx512VlVmovddup128
+            | $crate::Intrinsic::X86Avx512VlVpermd256
+            | $crate::Intrinsic::X86Avx512VlVpermq256
+            | $crate::Intrinsic::X86Avx512VlVpermps256
+            | $crate::Intrinsic::X86Avx512VlVpermpd256
+            | $crate::Intrinsic::X86Avx512VlVpermi2d256
+            | $crate::Intrinsic::X86Avx512VlVpermi2q256
+            | $crate::Intrinsic::X86Avx512VlVpermi2ps256
+            | $crate::Intrinsic::X86Avx512VlVpermi2pd256
+            | $crate::Intrinsic::X86Avx512VlVpermt2d256
+            | $crate::Intrinsic::X86Avx512VlVpermt2q256
+            | $crate::Intrinsic::X86Avx512VlVpermt2ps256
+            | $crate::Intrinsic::X86Avx512VlVpermt2pd256
+            | $crate::Intrinsic::X86Avx512VlVpermilps256
+            | $crate::Intrinsic::X86Avx512VlVpermilpd256
+            | $crate::Intrinsic::X86Avx512VlVpermilpsImm256
+            | $crate::Intrinsic::X86Avx512VlVpermilpdImm256
+            | $crate::Intrinsic::X86Avx512VlVpermqImm256
+            | $crate::Intrinsic::X86Avx512VlVpermpdImm256
+            | $crate::Intrinsic::X86Avx512VlVshufps256
+            | $crate::Intrinsic::X86Avx512VlVshufpd256
+            | $crate::Intrinsic::X86Avx512VlVpshufd256
+            | $crate::Intrinsic::X86Avx512VlVshufi32x4256
+            | $crate::Intrinsic::X86Avx512VlVshufi64x2256
+            | $crate::Intrinsic::X86Avx512VlVshuff32x4256
+            | $crate::Intrinsic::X86Avx512VlVshuff64x2256
+            | $crate::Intrinsic::X86Avx512VlValignd256
+            | $crate::Intrinsic::X86Avx512VlValignq256
+            | $crate::Intrinsic::X86Avx512VlVpunpckldq256
+            | $crate::Intrinsic::X86Avx512VlVpunpcklqdq256
+            | $crate::Intrinsic::X86Avx512VlVunpcklps256
+            | $crate::Intrinsic::X86Avx512VlVunpcklpd256
+            | $crate::Intrinsic::X86Avx512VlVpunpckhdq256
+            | $crate::Intrinsic::X86Avx512VlVpunpckhqdq256
+            | $crate::Intrinsic::X86Avx512VlVunpckhps256
+            | $crate::Intrinsic::X86Avx512VlVunpckhpd256
+            | $crate::Intrinsic::X86Avx512VlVmovshdup256
+            | $crate::Intrinsic::X86Avx512VlVmovsldup256
+            | $crate::Intrinsic::X86Avx512VlVmovddup256
+    };
+    (avx512_packed) => {
+        $crate::Intrinsic::X86Avx512MaskMulld
+            | $crate::Intrinsic::X86Avx512MaskMinsd
+            | $crate::Intrinsic::X86Avx512MaskMinud
+            | $crate::Intrinsic::X86Avx512MaskMaxsd
+            | $crate::Intrinsic::X86Avx512MaskMaxud
+            | $crate::Intrinsic::X86Avx512MaskAndd
+            | $crate::Intrinsic::X86Avx512MaskAndnd
+            | $crate::Intrinsic::X86Avx512MaskOrd
+            | $crate::Intrinsic::X86Avx512MaskXord
+            | $crate::Intrinsic::X86Avx512MaskMinsq
+            | $crate::Intrinsic::X86Avx512MaskMinuq
+            | $crate::Intrinsic::X86Avx512MaskMaxsq
+            | $crate::Intrinsic::X86Avx512MaskMaxuq
+            | $crate::Intrinsic::X86Avx512MaskAndq
+            | $crate::Intrinsic::X86Avx512MaskAndnq
+            | $crate::Intrinsic::X86Avx512MaskOrq
+            | $crate::Intrinsic::X86Avx512MaskXorq
+            | $crate::Intrinsic::X86Avx512MaskAddRoundps
+            | $crate::Intrinsic::X86Avx512MaskAddRoundpd
+            | $crate::Intrinsic::X86Avx512MaskSubRoundps
+            | $crate::Intrinsic::X86Avx512MaskSubRoundpd
+            | $crate::Intrinsic::X86Avx512MaskMulRoundps
+            | $crate::Intrinsic::X86Avx512MaskMulRoundpd
+            | $crate::Intrinsic::X86Avx512MaskDivRoundps
+            | $crate::Intrinsic::X86Avx512MaskDivRoundpd
+            | $crate::Intrinsic::X86Avx512MaskSqrtRoundps
+            | $crate::Intrinsic::X86Avx512MaskSqrtRoundpd
+            | $crate::Intrinsic::X86Avx512MaskMinps
+            | $crate::Intrinsic::X86Avx512MaskMinpd
+            | $crate::Intrinsic::X86Avx512MaskMaxps
+            | $crate::Intrinsic::X86Avx512MaskMaxpd
+            | $crate::Intrinsic::X86Avx512MaskMoved
+            | $crate::Intrinsic::X86Avx512Blendd
+            | $crate::Intrinsic::X86Avx512MaskMoveq
+            | $crate::Intrinsic::X86Avx512Blendq
+            | $crate::Intrinsic::X86Avx512MaskMoveps
+            | $crate::Intrinsic::X86Avx512Blendps
+            | $crate::Intrinsic::X86Avx512MaskMovepd
+            | $crate::Intrinsic::X86Avx512Blendpd
+            | $crate::Intrinsic::X86Avx512MaskAlignedLoadd
+            | $crate::Intrinsic::X86Avx512MaskAlignedStored
+            | $crate::Intrinsic::X86Avx512MaskAlignedLoadq
+            | $crate::Intrinsic::X86Avx512MaskAlignedStoreq
+            | $crate::Intrinsic::X86Avx512MaskAlignedLoadps
+            | $crate::Intrinsic::X86Avx512MaskAlignedStoreps
+            | $crate::Intrinsic::X86Avx512MaskAlignedLoadpd
+            | $crate::Intrinsic::X86Avx512MaskAlignedStorepd
+            | $crate::Intrinsic::X86Avx512StreamLoaddq
+            | $crate::Intrinsic::X86Avx512StreamStoredq
+            | $crate::Intrinsic::X86Avx512StreamStoreps
+            | $crate::Intrinsic::X86Avx512StreamStorepd
+    };
+    (avx512_lane) => {
+        $crate::Intrinsic::X86Avx512MaskSllid
+            | $crate::Intrinsic::X86Avx512MaskSlliq
+            | $crate::Intrinsic::X86Avx512MaskSrlid
+            | $crate::Intrinsic::X86Avx512MaskSrliq
+            | $crate::Intrinsic::X86Avx512MaskSraid
+            | $crate::Intrinsic::X86Avx512MaskSraiq
+            | $crate::Intrinsic::X86Avx512MaskSlld
+            | $crate::Intrinsic::X86Avx512MaskSllq
+            | $crate::Intrinsic::X86Avx512MaskSrld
+            | $crate::Intrinsic::X86Avx512MaskSrlq
+            | $crate::Intrinsic::X86Avx512MaskSrad
+            | $crate::Intrinsic::X86Avx512MaskSraq
+            | $crate::Intrinsic::X86Avx512MaskPbroadcastd
+            | $crate::Intrinsic::X86Avx512MaskPbroadcastq
+            | $crate::Intrinsic::X86Avx512MaskBroadcastss
+            | $crate::Intrinsic::X86Avx512MaskBroadcastsd
+            | $crate::Intrinsic::X86Avx512MaskLoadPbroadcastd
+            | $crate::Intrinsic::X86Avx512MaskLoadPbroadcastq
+            | $crate::Intrinsic::X86Avx512MaskLoadBroadcastss
+            | $crate::Intrinsic::X86Avx512MaskLoadBroadcastsd
+            | $crate::Intrinsic::X86Avx512MaskBroadcasti32x4
+            | $crate::Intrinsic::X86Avx512MaskBroadcasti64x4
+            | $crate::Intrinsic::X86Avx512MaskBroadcastf32x4
+            | $crate::Intrinsic::X86Avx512MaskBroadcastf64x4
+            | $crate::Intrinsic::X86Avx512MaskLoadBroadcasti32x4
+            | $crate::Intrinsic::X86Avx512MaskLoadBroadcasti64x4
+            | $crate::Intrinsic::X86Avx512MaskLoadBroadcastf32x4
+            | $crate::Intrinsic::X86Avx512MaskLoadBroadcastf64x4
+            | $crate::Intrinsic::X86Avx512MaskExtracti32x4
+            | $crate::Intrinsic::X86Avx512MaskExtracti64x4
+            | $crate::Intrinsic::X86Avx512MaskExtractf32x4
+            | $crate::Intrinsic::X86Avx512MaskExtractf64x4
+            | $crate::Intrinsic::X86Avx512MaskStoreExtracti32x4
+            | $crate::Intrinsic::X86Avx512MaskStoreExtracti64x4
+            | $crate::Intrinsic::X86Avx512MaskStoreExtractf32x4
+            | $crate::Intrinsic::X86Avx512MaskStoreExtractf64x4
+            | $crate::Intrinsic::X86Avx512MaskInserti32x4
+            | $crate::Intrinsic::X86Avx512MaskInserti64x4
+            | $crate::Intrinsic::X86Avx512MaskInsertf32x4
+            | $crate::Intrinsic::X86Avx512MaskInsertf64x4
+            | $crate::Intrinsic::X86Avx512MaskLoadInserti32x4
+            | $crate::Intrinsic::X86Avx512MaskLoadInserti64x4
+            | $crate::Intrinsic::X86Avx512MaskLoadInsertf32x4
+            | $crate::Intrinsic::X86Avx512MaskLoadInsertf64x4
+    };
+    (avx512_scalar_move) => {
+        $crate::Intrinsic::X86Avx512MaskMovess
+            | $crate::Intrinsic::X86Avx512MaskMovesd
+            | $crate::Intrinsic::X86Avx512MaskLoadss
+            | $crate::Intrinsic::X86Avx512MaskLoadsd
+            | $crate::Intrinsic::X86Avx512MaskStoress
+            | $crate::Intrinsic::X86Avx512MaskStoresd
+    };
+    (avx512_vl_convert) => {
+        $crate::Intrinsic::X86Avx512VlVcvtdq2ps128
+            | $crate::Intrinsic::X86Avx512VlVcvtdq2ps256
+            | $crate::Intrinsic::X86Avx512VlVcvtudq2ps128
+            | $crate::Intrinsic::X86Avx512VlVcvtudq2ps256
+            | $crate::Intrinsic::X86Avx512VlVcvtdq2pd128
+            | $crate::Intrinsic::X86Avx512VlVcvtdq2pd256
+            | $crate::Intrinsic::X86Avx512VlVcvtudq2pd128
+            | $crate::Intrinsic::X86Avx512VlVcvtudq2pd256
+            | $crate::Intrinsic::X86Avx512VlVcvtps2dq128
+            | $crate::Intrinsic::X86Avx512VlVcvtps2dq256
+            | $crate::Intrinsic::X86Avx512VlVcvtps2udq128
+            | $crate::Intrinsic::X86Avx512VlVcvtps2udq256
+            | $crate::Intrinsic::X86Avx512VlVcvttps2dq128
+            | $crate::Intrinsic::X86Avx512VlVcvttps2dq256
+            | $crate::Intrinsic::X86Avx512VlVcvttps2udq128
+            | $crate::Intrinsic::X86Avx512VlVcvttps2udq256
+            | $crate::Intrinsic::X86Avx512VlVcvtpd2dq128
+            | $crate::Intrinsic::X86Avx512VlVcvtpd2dq256
+            | $crate::Intrinsic::X86Avx512VlVcvtpd2udq128
+            | $crate::Intrinsic::X86Avx512VlVcvtpd2udq256
+            | $crate::Intrinsic::X86Avx512VlVcvttpd2dq128
+            | $crate::Intrinsic::X86Avx512VlVcvttpd2dq256
+            | $crate::Intrinsic::X86Avx512VlVcvttpd2udq128
+            | $crate::Intrinsic::X86Avx512VlVcvttpd2udq256
+            | $crate::Intrinsic::X86Avx512VlVcvtps2pd128
+            | $crate::Intrinsic::X86Avx512VlVcvtps2pd256
+            | $crate::Intrinsic::X86Avx512VlVcvtpd2ps128
+            | $crate::Intrinsic::X86Avx512VlVcvtpd2ps256
+            | $crate::Intrinsic::X86Avx512VlVcvtph2ps128
+            | $crate::Intrinsic::X86Avx512VlVcvtph2ps256
+            | $crate::Intrinsic::X86Avx512VlVcvtps2ph128
+            | $crate::Intrinsic::X86Avx512VlVcvtps2ph256
+    };
+    (avx512_bw_core) => {
+        $crate::Intrinsic::X86Avx512BwAddb128
             | $crate::Intrinsic::X86Avx512BwSubb128
             | $crate::Intrinsic::X86Avx512BwAddsb128
             | $crate::Intrinsic::X86Avx512BwSubsb128
@@ -7559,85 +7994,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512BwMovew512
             | $crate::Intrinsic::X86Avx512BwLoadw512
             | $crate::Intrinsic::X86Avx512BwStorew512
-            | $crate::Intrinsic::X86Avx512CdBroadcastmb128
-            | $crate::Intrinsic::X86Avx512CdBroadcastmw128
-            | $crate::Intrinsic::X86Avx512CdBroadcastmb256
-            | $crate::Intrinsic::X86Avx512CdBroadcastmw256
-            | $crate::Intrinsic::X86Avx512CdBroadcastmb512
-            | $crate::Intrinsic::X86Avx512CdBroadcastmw512
-            | $crate::Intrinsic::X86Avx512VlVfmadd132ps128
-            | $crate::Intrinsic::X86Avx512VlVfmadd132pd128
-            | $crate::Intrinsic::X86Avx512VlVfmadd213ps128
-            | $crate::Intrinsic::X86Avx512VlVfmadd213pd128
-            | $crate::Intrinsic::X86Avx512VlVfmadd231ps128
-            | $crate::Intrinsic::X86Avx512VlVfmadd231pd128
-            | $crate::Intrinsic::X86Avx512VlVfmsub132ps128
-            | $crate::Intrinsic::X86Avx512VlVfmsub132pd128
-            | $crate::Intrinsic::X86Avx512VlVfmsub213ps128
-            | $crate::Intrinsic::X86Avx512VlVfmsub213pd128
-            | $crate::Intrinsic::X86Avx512VlVfmsub231ps128
-            | $crate::Intrinsic::X86Avx512VlVfmsub231pd128
-            | $crate::Intrinsic::X86Avx512VlVfnmadd132ps128
-            | $crate::Intrinsic::X86Avx512VlVfnmadd132pd128
-            | $crate::Intrinsic::X86Avx512VlVfnmadd213ps128
-            | $crate::Intrinsic::X86Avx512VlVfnmadd213pd128
-            | $crate::Intrinsic::X86Avx512VlVfnmadd231ps128
-            | $crate::Intrinsic::X86Avx512VlVfnmadd231pd128
-            | $crate::Intrinsic::X86Avx512VlVfnmsub132ps128
-            | $crate::Intrinsic::X86Avx512VlVfnmsub132pd128
-            | $crate::Intrinsic::X86Avx512VlVfnmsub213ps128
-            | $crate::Intrinsic::X86Avx512VlVfnmsub213pd128
-            | $crate::Intrinsic::X86Avx512VlVfnmsub231ps128
-            | $crate::Intrinsic::X86Avx512VlVfnmsub231pd128
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub132ps128
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub132pd128
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub213ps128
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub213pd128
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub231ps128
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub231pd128
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd132ps128
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd132pd128
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd213ps128
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd213pd128
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd231ps128
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd231pd128
-            | $crate::Intrinsic::X86Avx512VlVfmadd132ps256
-            | $crate::Intrinsic::X86Avx512VlVfmadd132pd256
-            | $crate::Intrinsic::X86Avx512VlVfmadd213ps256
-            | $crate::Intrinsic::X86Avx512VlVfmadd213pd256
-            | $crate::Intrinsic::X86Avx512VlVfmadd231ps256
-            | $crate::Intrinsic::X86Avx512VlVfmadd231pd256
-            | $crate::Intrinsic::X86Avx512VlVfmsub132ps256
-            | $crate::Intrinsic::X86Avx512VlVfmsub132pd256
-            | $crate::Intrinsic::X86Avx512VlVfmsub213ps256
-            | $crate::Intrinsic::X86Avx512VlVfmsub213pd256
-            | $crate::Intrinsic::X86Avx512VlVfmsub231ps256
-            | $crate::Intrinsic::X86Avx512VlVfmsub231pd256
-            | $crate::Intrinsic::X86Avx512VlVfnmadd132ps256
-            | $crate::Intrinsic::X86Avx512VlVfnmadd132pd256
-            | $crate::Intrinsic::X86Avx512VlVfnmadd213ps256
-            | $crate::Intrinsic::X86Avx512VlVfnmadd213pd256
-            | $crate::Intrinsic::X86Avx512VlVfnmadd231ps256
-            | $crate::Intrinsic::X86Avx512VlVfnmadd231pd256
-            | $crate::Intrinsic::X86Avx512VlVfnmsub132ps256
-            | $crate::Intrinsic::X86Avx512VlVfnmsub132pd256
-            | $crate::Intrinsic::X86Avx512VlVfnmsub213ps256
-            | $crate::Intrinsic::X86Avx512VlVfnmsub213pd256
-            | $crate::Intrinsic::X86Avx512VlVfnmsub231ps256
-            | $crate::Intrinsic::X86Avx512VlVfnmsub231pd256
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub132ps256
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub132pd256
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub213ps256
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub213pd256
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub231ps256
-            | $crate::Intrinsic::X86Avx512VlVfmaddsub231pd256
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd132ps256
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd132pd256
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd213ps256
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd213pd256
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd231ps256
-            | $crate::Intrinsic::X86Avx512VlVfmsubadd231pd256
-            | $crate::Intrinsic::X86Avx512DqVcvtqq2pd128
+    };
+    (avx512_dq_convert) => {
+        $crate::Intrinsic::X86Avx512DqVcvtqq2pd128
             | $crate::Intrinsic::X86Avx512DqVcvtuqq2pd128
             | $crate::Intrinsic::X86Avx512DqVcvtqq2ps128
             | $crate::Intrinsic::X86Avx512DqVcvtuqq2ps128
@@ -7673,7 +8032,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512DqVcvttpd2uqq512
             | $crate::Intrinsic::X86Avx512DqVcvttps2qq512
             | $crate::Intrinsic::X86Avx512DqVcvttps2uqq512
-            | $crate::Intrinsic::X86Avx512BwCmpb128
+    };
+    (avx512_bw_mask) => {
+        $crate::Intrinsic::X86Avx512BwCmpb128
             | $crate::Intrinsic::X86Avx512BwCmpub128
             | $crate::Intrinsic::X86Avx512BwTestb128
             | $crate::Intrinsic::X86Avx512BwTestnb128
@@ -7709,7 +8070,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512BwTestnw512
             | $crate::Intrinsic::X86Avx512BwMovw2m512
             | $crate::Intrinsic::X86Avx512BwMovm2w512
-            | $crate::Intrinsic::X86Avx512DqMovd2m128
+    };
+    (avx512_dq_bridge) => {
+        $crate::Intrinsic::X86Avx512DqMovd2m128
             | $crate::Intrinsic::X86Avx512DqMovq2m128
             | $crate::Intrinsic::X86Avx512DqMovm2d128
             | $crate::Intrinsic::X86Avx512DqMovm2q128
@@ -7721,35 +8084,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512DqMovq2m512
             | $crate::Intrinsic::X86Avx512DqMovm2d512
             | $crate::Intrinsic::X86Avx512DqMovm2q512
-            | $crate::Intrinsic::X86Avx512VlGetexpps128
-            | $crate::Intrinsic::X86Avx512VlGetexppd128
-            | $crate::Intrinsic::X86Avx512VlGetmantps128
-            | $crate::Intrinsic::X86Avx512VlGetmantpd128
-            | $crate::Intrinsic::X86Avx512VlScalefps128
-            | $crate::Intrinsic::X86Avx512VlScalefpd128
-            | $crate::Intrinsic::X86Avx512VlRcp14ps128
-            | $crate::Intrinsic::X86Avx512VlRcp14pd128
-            | $crate::Intrinsic::X86Avx512VlRsqrt14ps128
-            | $crate::Intrinsic::X86Avx512VlRsqrt14pd128
-            | $crate::Intrinsic::X86Avx512VlRoundscaleps128
-            | $crate::Intrinsic::X86Avx512VlRoundscalepd128
-            | $crate::Intrinsic::X86Avx512VlFixupimmps128
-            | $crate::Intrinsic::X86Avx512VlFixupimmpd128
-            | $crate::Intrinsic::X86Avx512VlGetexpps256
-            | $crate::Intrinsic::X86Avx512VlGetexppd256
-            | $crate::Intrinsic::X86Avx512VlGetmantps256
-            | $crate::Intrinsic::X86Avx512VlGetmantpd256
-            | $crate::Intrinsic::X86Avx512VlScalefps256
-            | $crate::Intrinsic::X86Avx512VlScalefpd256
-            | $crate::Intrinsic::X86Avx512VlRcp14ps256
-            | $crate::Intrinsic::X86Avx512VlRcp14pd256
-            | $crate::Intrinsic::X86Avx512VlRsqrt14ps256
-            | $crate::Intrinsic::X86Avx512VlRsqrt14pd256
-            | $crate::Intrinsic::X86Avx512VlRoundscaleps256
-            | $crate::Intrinsic::X86Avx512VlRoundscalepd256
-            | $crate::Intrinsic::X86Avx512VlFixupimmps256
-            | $crate::Intrinsic::X86Avx512VlFixupimmpd256
-            | $crate::Intrinsic::X86Avx512BwSlliw128
+    };
+    (avx512_bw_shift) => {
+        $crate::Intrinsic::X86Avx512BwSlliw128
             | $crate::Intrinsic::X86Avx512BwSllw128
             | $crate::Intrinsic::X86Avx512BwSllvw128
             | $crate::Intrinsic::X86Avx512BwSrliw128
@@ -7776,7 +8113,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512BwSraiw512
             | $crate::Intrinsic::X86Avx512BwSraw512
             | $crate::Intrinsic::X86Avx512BwSravw512
-            | $crate::Intrinsic::X86Avx512DqBroadcasti32x2128
+    };
+    (avx512_dq_lane) => {
+        $crate::Intrinsic::X86Avx512DqBroadcasti32x2128
             | $crate::Intrinsic::X86Avx512DqBroadcastf32x2256
             | $crate::Intrinsic::X86Avx512DqBroadcastf64x2256
             | $crate::Intrinsic::X86Avx512DqBroadcasti32x2256
@@ -7799,7 +8138,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512DqInsertf64x2512
             | $crate::Intrinsic::X86Avx512DqInserti32x8512
             | $crate::Intrinsic::X86Avx512DqInserti64x2512
-            | $crate::Intrinsic::X86Avx512VlSllid128
+    };
+    (avx512_vl_shift) => {
+        $crate::Intrinsic::X86Avx512VlSllid128
             | $crate::Intrinsic::X86Avx512VlSlliq128
             | $crate::Intrinsic::X86Avx512VlSrlid128
             | $crate::Intrinsic::X86Avx512VlSrliq128
@@ -7851,7 +8192,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512VlRolvq256
             | $crate::Intrinsic::X86Avx512VlRorvd256
             | $crate::Intrinsic::X86Avx512VlRorvq256
-            | $crate::Intrinsic::X86Avx512BwMullw128
+    };
+    (avx512_bw_mul) => {
+        $crate::Intrinsic::X86Avx512BwMullw128
             | $crate::Intrinsic::X86Avx512BwMulhw128
             | $crate::Intrinsic::X86Avx512BwMulhuw128
             | $crate::Intrinsic::X86Avx512BwMulhrsw128
@@ -7875,7 +8218,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512BwMaddubsw512
             | $crate::Intrinsic::X86Avx512BwAvgb512
             | $crate::Intrinsic::X86Avx512BwAvgw512
-            | $crate::Intrinsic::X86Avx512DqRangeps128
+    };
+    (avx512_dq_special) => {
+        $crate::Intrinsic::X86Avx512DqRangeps128
             | $crate::Intrinsic::X86Avx512DqRangepd128
             | $crate::Intrinsic::X86Avx512DqReduceps128
             | $crate::Intrinsic::X86Avx512DqReducepd128
@@ -7899,73 +8244,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512DqReducesd
             | $crate::Intrinsic::X86Avx512DqFpclassss
             | $crate::Intrinsic::X86Avx512DqFpclasssd
-            | $crate::Intrinsic::X86Avx512VlVpermi2d128
-            | $crate::Intrinsic::X86Avx512VlVpermi2q128
-            | $crate::Intrinsic::X86Avx512VlVpermi2ps128
-            | $crate::Intrinsic::X86Avx512VlVpermi2pd128
-            | $crate::Intrinsic::X86Avx512VlVpermt2d128
-            | $crate::Intrinsic::X86Avx512VlVpermt2q128
-            | $crate::Intrinsic::X86Avx512VlVpermt2ps128
-            | $crate::Intrinsic::X86Avx512VlVpermt2pd128
-            | $crate::Intrinsic::X86Avx512VlVpermilps128
-            | $crate::Intrinsic::X86Avx512VlVpermilpd128
-            | $crate::Intrinsic::X86Avx512VlVpermilpsImm128
-            | $crate::Intrinsic::X86Avx512VlVpermilpdImm128
-            | $crate::Intrinsic::X86Avx512VlVshufps128
-            | $crate::Intrinsic::X86Avx512VlVshufpd128
-            | $crate::Intrinsic::X86Avx512VlVpshufd128
-            | $crate::Intrinsic::X86Avx512VlValignd128
-            | $crate::Intrinsic::X86Avx512VlValignq128
-            | $crate::Intrinsic::X86Avx512VlVpunpckldq128
-            | $crate::Intrinsic::X86Avx512VlVpunpcklqdq128
-            | $crate::Intrinsic::X86Avx512VlVunpcklps128
-            | $crate::Intrinsic::X86Avx512VlVunpcklpd128
-            | $crate::Intrinsic::X86Avx512VlVpunpckhdq128
-            | $crate::Intrinsic::X86Avx512VlVpunpckhqdq128
-            | $crate::Intrinsic::X86Avx512VlVunpckhps128
-            | $crate::Intrinsic::X86Avx512VlVunpckhpd128
-            | $crate::Intrinsic::X86Avx512VlVmovshdup128
-            | $crate::Intrinsic::X86Avx512VlVmovsldup128
-            | $crate::Intrinsic::X86Avx512VlVmovddup128
-            | $crate::Intrinsic::X86Avx512VlVpermd256
-            | $crate::Intrinsic::X86Avx512VlVpermq256
-            | $crate::Intrinsic::X86Avx512VlVpermps256
-            | $crate::Intrinsic::X86Avx512VlVpermpd256
-            | $crate::Intrinsic::X86Avx512VlVpermi2d256
-            | $crate::Intrinsic::X86Avx512VlVpermi2q256
-            | $crate::Intrinsic::X86Avx512VlVpermi2ps256
-            | $crate::Intrinsic::X86Avx512VlVpermi2pd256
-            | $crate::Intrinsic::X86Avx512VlVpermt2d256
-            | $crate::Intrinsic::X86Avx512VlVpermt2q256
-            | $crate::Intrinsic::X86Avx512VlVpermt2ps256
-            | $crate::Intrinsic::X86Avx512VlVpermt2pd256
-            | $crate::Intrinsic::X86Avx512VlVpermilps256
-            | $crate::Intrinsic::X86Avx512VlVpermilpd256
-            | $crate::Intrinsic::X86Avx512VlVpermilpsImm256
-            | $crate::Intrinsic::X86Avx512VlVpermilpdImm256
-            | $crate::Intrinsic::X86Avx512VlVpermqImm256
-            | $crate::Intrinsic::X86Avx512VlVpermpdImm256
-            | $crate::Intrinsic::X86Avx512VlVshufps256
-            | $crate::Intrinsic::X86Avx512VlVshufpd256
-            | $crate::Intrinsic::X86Avx512VlVpshufd256
-            | $crate::Intrinsic::X86Avx512VlVshufi32x4256
-            | $crate::Intrinsic::X86Avx512VlVshufi64x2256
-            | $crate::Intrinsic::X86Avx512VlVshuff32x4256
-            | $crate::Intrinsic::X86Avx512VlVshuff64x2256
-            | $crate::Intrinsic::X86Avx512VlValignd256
-            | $crate::Intrinsic::X86Avx512VlValignq256
-            | $crate::Intrinsic::X86Avx512VlVpunpckldq256
-            | $crate::Intrinsic::X86Avx512VlVpunpcklqdq256
-            | $crate::Intrinsic::X86Avx512VlVunpcklps256
-            | $crate::Intrinsic::X86Avx512VlVunpcklpd256
-            | $crate::Intrinsic::X86Avx512VlVpunpckhdq256
-            | $crate::Intrinsic::X86Avx512VlVpunpckhqdq256
-            | $crate::Intrinsic::X86Avx512VlVunpckhps256
-            | $crate::Intrinsic::X86Avx512VlVunpckhpd256
-            | $crate::Intrinsic::X86Avx512VlVmovshdup256
-            | $crate::Intrinsic::X86Avx512VlVmovsldup256
-            | $crate::Intrinsic::X86Avx512VlVmovddup256
-            | $crate::Intrinsic::X86Avx512BwPacksswb128
+    };
+    (avx512_bw_pack) => {
+        $crate::Intrinsic::X86Avx512BwPacksswb128
             | $crate::Intrinsic::X86Avx512BwPackuswb128
             | $crate::Intrinsic::X86Avx512BwPackssdw128
             | $crate::Intrinsic::X86Avx512BwPackusdw128
@@ -7989,7 +8270,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512BwUnpckhbw512
             | $crate::Intrinsic::X86Avx512BwUnpcklwd512
             | $crate::Intrinsic::X86Avx512BwUnpckhwd512
-            | $crate::Intrinsic::X86Avx512DqKandb
+    };
+    (avx512_dq_mask_alu) => {
+        $crate::Intrinsic::X86Avx512DqKandb
             | $crate::Intrinsic::X86Avx512DqKandnb
             | $crate::Intrinsic::X86Avx512DqKorb
             | $crate::Intrinsic::X86Avx512DqKxorb
@@ -8001,39 +8284,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512DqKortestb
             | $crate::Intrinsic::X86Avx512DqKaddb
             | $crate::Intrinsic::X86Avx512DqKaddw
-            | $crate::Intrinsic::X86Avx512VlCompressd128
-            | $crate::Intrinsic::X86Avx512VlExpandd128
-            | $crate::Intrinsic::X86Avx512VlCompressStored128
-            | $crate::Intrinsic::X86Avx512VlExpandLoadd128
-            | $crate::Intrinsic::X86Avx512VlCompressq128
-            | $crate::Intrinsic::X86Avx512VlExpandq128
-            | $crate::Intrinsic::X86Avx512VlCompressStoreq128
-            | $crate::Intrinsic::X86Avx512VlExpandLoadq128
-            | $crate::Intrinsic::X86Avx512VlCompressps128
-            | $crate::Intrinsic::X86Avx512VlExpandps128
-            | $crate::Intrinsic::X86Avx512VlCompressStoreps128
-            | $crate::Intrinsic::X86Avx512VlExpandLoadps128
-            | $crate::Intrinsic::X86Avx512VlCompresspd128
-            | $crate::Intrinsic::X86Avx512VlExpandpd128
-            | $crate::Intrinsic::X86Avx512VlCompressStorepd128
-            | $crate::Intrinsic::X86Avx512VlExpandLoadpd128
-            | $crate::Intrinsic::X86Avx512VlCompressd256
-            | $crate::Intrinsic::X86Avx512VlExpandd256
-            | $crate::Intrinsic::X86Avx512VlCompressStored256
-            | $crate::Intrinsic::X86Avx512VlExpandLoadd256
-            | $crate::Intrinsic::X86Avx512VlCompressq256
-            | $crate::Intrinsic::X86Avx512VlExpandq256
-            | $crate::Intrinsic::X86Avx512VlCompressStoreq256
-            | $crate::Intrinsic::X86Avx512VlExpandLoadq256
-            | $crate::Intrinsic::X86Avx512VlCompressps256
-            | $crate::Intrinsic::X86Avx512VlExpandps256
-            | $crate::Intrinsic::X86Avx512VlCompressStoreps256
-            | $crate::Intrinsic::X86Avx512VlExpandLoadps256
-            | $crate::Intrinsic::X86Avx512VlCompresspd256
-            | $crate::Intrinsic::X86Avx512VlExpandpd256
-            | $crate::Intrinsic::X86Avx512VlCompressStorepd256
-            | $crate::Intrinsic::X86Avx512VlExpandLoadpd256
-            | $crate::Intrinsic::X86Avx512BwPmovsxbw128
+    };
+    (avx512_bw_convert) => {
+        $crate::Intrinsic::X86Avx512BwPmovsxbw128
             | $crate::Intrinsic::X86Avx512BwPmovsxbwLoad128
             | $crate::Intrinsic::X86Avx512BwPmovzxbw128
             | $crate::Intrinsic::X86Avx512BwPmovzxbwLoad128
@@ -8063,39 +8316,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512BwPmovswbStore512
             | $crate::Intrinsic::X86Avx512BwPmovuswb512
             | $crate::Intrinsic::X86Avx512BwPmovuswbStore512
-            | $crate::Intrinsic::X86Avx512VlVpgatherdd128
-            | $crate::Intrinsic::X86Avx512VlVpscatterdd128
-            | $crate::Intrinsic::X86Avx512VlVgatherdps128
-            | $crate::Intrinsic::X86Avx512VlVscatterdps128
-            | $crate::Intrinsic::X86Avx512VlVpgatherdq128
-            | $crate::Intrinsic::X86Avx512VlVpscatterdq128
-            | $crate::Intrinsic::X86Avx512VlVgatherdpd128
-            | $crate::Intrinsic::X86Avx512VlVscatterdpd128
-            | $crate::Intrinsic::X86Avx512VlVpgatherqd128
-            | $crate::Intrinsic::X86Avx512VlVpscatterqd128
-            | $crate::Intrinsic::X86Avx512VlVgatherqps128
-            | $crate::Intrinsic::X86Avx512VlVscatterqps128
-            | $crate::Intrinsic::X86Avx512VlVpgatherqq128
-            | $crate::Intrinsic::X86Avx512VlVpscatterqq128
-            | $crate::Intrinsic::X86Avx512VlVgatherqpd128
-            | $crate::Intrinsic::X86Avx512VlVscatterqpd128
-            | $crate::Intrinsic::X86Avx512VlVpgatherdd256
-            | $crate::Intrinsic::X86Avx512VlVpscatterdd256
-            | $crate::Intrinsic::X86Avx512VlVgatherdps256
-            | $crate::Intrinsic::X86Avx512VlVscatterdps256
-            | $crate::Intrinsic::X86Avx512VlVpgatherdq256
-            | $crate::Intrinsic::X86Avx512VlVpscatterdq256
-            | $crate::Intrinsic::X86Avx512VlVgatherdpd256
-            | $crate::Intrinsic::X86Avx512VlVscatterdpd256
-            | $crate::Intrinsic::X86Avx512VlVpgatherqd256
-            | $crate::Intrinsic::X86Avx512VlVpscatterqd256
-            | $crate::Intrinsic::X86Avx512VlVgatherqps256
-            | $crate::Intrinsic::X86Avx512VlVscatterqps256
-            | $crate::Intrinsic::X86Avx512VlVpgatherqq256
-            | $crate::Intrinsic::X86Avx512VlVpscatterqq256
-            | $crate::Intrinsic::X86Avx512VlVgatherqpd256
-            | $crate::Intrinsic::X86Avx512VlVscatterqpd256
-            | $crate::Intrinsic::X86Avx512BwKandd
+    };
+    (avx512_bw_mask_alu) => {
+        $crate::Intrinsic::X86Avx512BwKandd
             | $crate::Intrinsic::X86Avx512BwKandnd
             | $crate::Intrinsic::X86Avx512BwKord
             | $crate::Intrinsic::X86Avx512BwKxord
@@ -8119,7 +8342,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512BwKtestq
             | $crate::Intrinsic::X86Avx512BwKortestq
             | $crate::Intrinsic::X86Avx512BwKunpckdq
-            | $crate::Intrinsic::X86Avx512BwPshufb128
+    };
+    (avx512_bw_permute) => {
+        $crate::Intrinsic::X86Avx512BwPshufb128
             | $crate::Intrinsic::X86Avx512BwPalignr128
             | $crate::Intrinsic::X86Avx512BwPshufhw128
             | $crate::Intrinsic::X86Avx512BwPshuflw128
@@ -8139,7 +8364,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512BwPermt2w512
             | $crate::Intrinsic::X86Avx512BwPslldq512
             | $crate::Intrinsic::X86Avx512BwPsrldq512
-            | $crate::Intrinsic::X86Avx512BwPabsb128
+    };
+    (avx512_bw_misc) => {
+        $crate::Intrinsic::X86Avx512BwPabsb128
             | $crate::Intrinsic::X86Avx512BwPabsw128
             | $crate::Intrinsic::X86Avx512BwBroadcastb128
             | $crate::Intrinsic::X86Avx512BwBroadcastw128
@@ -8163,7 +8390,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512BwBlendw512
             | $crate::Intrinsic::X86Avx512BwPsadbw512
             | $crate::Intrinsic::X86Avx512BwDbsad512
-            | $crate::Intrinsic::X86Avx512VlPabsd128
+    };
+    (avx512_vl_integer) => {
+        $crate::Intrinsic::X86Avx512VlPabsd128
             | $crate::Intrinsic::X86Avx512VlPabsq128
             | $crate::Intrinsic::X86Avx512VlPmuldq128
             | $crate::Intrinsic::X86Avx512VlPmuludq128
@@ -8183,7 +8412,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512VlPtestmq256
             | $crate::Intrinsic::X86Avx512VlPtestnmd256
             | $crate::Intrinsic::X86Avx512VlPtestnmq256
-            | $crate::Intrinsic::X86Avx512VlPmovdb128
+    };
+    (avx512_vl_narrow) => {
+        $crate::Intrinsic::X86Avx512VlPmovdb128
             | $crate::Intrinsic::X86Avx512VlPmovdbStore128
             | $crate::Intrinsic::X86Avx512VlPmovdw128
             | $crate::Intrinsic::X86Avx512VlPmovdwStore128
@@ -8243,7 +8474,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512VlPmovusqwStore256
             | $crate::Intrinsic::X86Avx512VlPmovusqd256
             | $crate::Intrinsic::X86Avx512VlPmovusqdStore256
-            | $crate::Intrinsic::X86Avx512VlPmovsxbd128
+    };
+    (avx512_vl_widen) => {
+        $crate::Intrinsic::X86Avx512VlPmovsxbd128
             | $crate::Intrinsic::X86Avx512VlPmovsxbq128
             | $crate::Intrinsic::X86Avx512VlPmovsxwd128
             | $crate::Intrinsic::X86Avx512VlPmovsxwq128
@@ -8263,7 +8496,9 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512VlPmovzxwd256
             | $crate::Intrinsic::X86Avx512VlPmovzxwq256
             | $crate::Intrinsic::X86Avx512VlPmovzxdq256
-            | $crate::Intrinsic::X86Avx512VlBroadcastd128
+    };
+    (avx512_vl_lane) => {
+        $crate::Intrinsic::X86Avx512VlBroadcastd128
             | $crate::Intrinsic::X86Avx512VlBroadcastq128
             | $crate::Intrinsic::X86Avx512VlBroadcastss128
             | $crate::Intrinsic::X86Avx512VlBroadcastd256

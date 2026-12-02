@@ -2,15 +2,10 @@
 use crate::abi::{self, ArgKind, ArgLoc, Slot};
 use crate::aggregate_outputs::{Plan, is_pair};
 use crate::regalloc::Loc;
-use keel_ir::{AbiParam, CallConv, Signature, Type};
+use keel_ir::Signature;
 
 pub(super) fn plan(old: &Signature, linux: bool, prefer_loads: bool) -> Option<Plan> {
-    if old.cc != CallConv::C
-        || old.variadic
-        || old.returns_twice
-        || old.x86_vector_abi.is_some()
-        || !old.params.iter().any(is_pair)
-    {
+    if !Plan::eligible(old) {
         return None;
     }
     let placement = |sig: &Signature| {
@@ -32,27 +27,14 @@ pub(super) fn plan(old: &Signature, linux: bool, prefer_loads: bool) -> Option<P
                 if matches!(regs.as_slice(), [Loc::Reg(_), Loc::Reg(_)]))
         })
         .collect();
-    if !split.contains(&true) {
-        return None;
-    }
 
-    let mut signature = old.clone();
-    signature.params.clear();
-    for (parameter, &split) in old.params.iter().zip(&split) {
-        if split {
-            signature
-                .params
-                .extend([AbiParam::new(Type::I64), AbiParam::new(Type::I64)]);
-        } else {
-            signature.params.push(parameter.clone());
-        }
-    }
-    let after = placement(&signature);
+    let plan = Plan::split_pairs(old, split, (0..old.params.len()).collect(), prefer_loads)?;
+    let after = placement(&plan.signature);
     if before.stack_bytes != after.stack_bytes || before.copy_bytes != after.copy_bytes {
         return None;
     }
     let mut offset = 0;
-    for (index, (location, &split)) in before.locations.iter().zip(&split).enumerate() {
+    for (index, (location, &split)) in before.locations.iter().zip(&plan.split).enumerate() {
         if split {
             let ArgLoc::InRegs(regs) = location else {
                 unreachable!()
@@ -76,11 +58,5 @@ pub(super) fn plan(old: &Signature, linux: bool, prefer_loads: bool) -> Option<P
             offset += 1;
         }
     }
-    let load_pairs = prefer_loads && crate::aggregate_outputs::splits_all_byval(old, &split);
-    Some(Plan {
-        load_pairs,
-        signature,
-        order: (0..old.params.len()).collect(),
-        split,
-    })
+    Some(plan)
 }

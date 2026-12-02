@@ -180,7 +180,7 @@ impl<'f> Eval<'f> {
 
     pub(crate) fn eval(&self, e: &Expr<'_>, comma: Comma) -> Option<Folded> {
         self.class.set(Class::Integer);
-        let value = fold(self, e, comma)?;
+        let value = fold::<false>(self, e, comma, 0)?;
         Some(Folded {
             value,
             class: self.class.get(),
@@ -213,16 +213,83 @@ pub fn eval_with_binding_and_layout(
         .map(|f| f.value)
 }
 
-/// Evaluate `e` in one walk. Every child is visited once, in the caller's
-/// comma mode, and only the operands C evaluates are visited.
-fn fold(cx: &Eval<'_>, e: &Expr<'_>, comma: Comma) -> Option<Const> {
+/// Whether `ty` is an integer of at most 64 bits.
+pub(crate) fn small_int(ty: &Ty, layout: CDataLayout) -> bool {
+    ty.int_kind()
+        .is_some_and(|k| k.size_with_layout(layout) <= 8)
+}
+
+/// Fold bounded integer expressions for lowering. Overflow wraps, while
+/// division traps and out-of-range shifts are left to the target.
+pub(crate) fn fold_int(e: &Expr<'_>, depth: u32, layout: CDataLayout) -> Option<i64> {
+    let cx = Eval::new(layout, &|_| false, Policy::LOWERING);
+    fold::<true>(&cx, e, Comma::Reject, depth)?.int()
+}
+
+/// Evaluate `e` in one walk. Only the operands C evaluates are visited.
+fn fold<const LOWERING: bool>(
+    cx: &Eval<'_>,
+    e: &Expr<'_>,
+    comma: Comma,
+    depth: u32,
+) -> Option<Const> {
     #[cfg(test)]
-    VISITS.with(|v| v.set(v.get() + 1));
+    if !LOWERING {
+        VISITS.with(|v| v.set(v.get() + 1));
+    }
     let (nonnull, layout, policy) = (cx.nonnull, cx.layout, cx.policy);
-    let child = |x: &Expr<'_>| fold(cx, x, comma);
-    let constant = |x: &Expr<'_>| fold(cx, x, Comma::Constant);
+    let depth = if LOWERING {
+        if !small_int(&e.ty, layout) {
+            return None;
+        }
+        depth.checked_sub(1)?
+    } else {
+        depth
+    };
+    let child = |x: &Expr<'_>| fold::<LOWERING>(cx, x, comma, depth);
+    let constant = |x: &Expr<'_>| fold::<false>(cx, x, Comma::Constant, 0);
     let value = match &e.kind {
         ExprKind::Int(v) => Const::Int(IntConst::from_literal(int_ty(&e.ty, layout), *v)),
+        // A floating literal converted directly to an integer type is an
+        // integer constant expression.
+        ExprKind::Cast(
+            inner @ Expr {
+                kind: ExprKind::Float(f),
+                ..
+            },
+        ) if !LOWERING && e.ty.is_integer() => {
+            cast(Const::Float(*f), &inner.ty, &e.ty, nonnull, layout, policy)?
+        }
+        ExprKind::Cast(inner) => {
+            if e.ty.is_ptr() {
+                cx.mark(Class::Other);
+            } else if e.ty.is_float() || e.ty.is_complex() {
+                cx.mark(Class::Arithmetic);
+            }
+            cast(child(inner)?, &inner.ty, &e.ty, nonnull, layout, policy)?
+        }
+        ExprKind::Unary(op, a) => {
+            let a = child(a)?;
+            match (op, a) {
+                (op, Const::Int(v)) => Const::Int(int_const::unary(*op, v, policy).ok()?),
+                (UnOp::Not, a) => boolean(!truthy(a, nonnull)?),
+                (UnOp::Neg, Const::Float(f)) => Const::Float(-f),
+                (UnOp::Neg, Const::Complex(r, i)) => Const::Complex(-r, -i),
+                _ => return None,
+            }
+        }
+        ExprKind::Binary(op, a, b) if !a.ty.is_complex() && !b.ty.is_complex() => {
+            binary(*op, &a.ty, &e.ty, child(a)?, child(b)?, layout, policy)?
+        }
+        ExprKind::Cond(c, a, b) => {
+            let arm = if truthy(child(c)?, nonnull)? { a } else { b };
+            if LOWERING && arm.ty != e.ty {
+                return None;
+            }
+            child(arm)?
+        }
+        // Lowering folds only the integer literal operations above.
+        _ if LOWERING => return None,
         ExprKind::Float(f) => {
             cx.mark(Class::Arithmetic);
             Const::Float(*f)
@@ -252,7 +319,7 @@ fn fold(cx: &Eval<'_>, e: &Expr<'_>, comma: Comma) -> Option<Const> {
             } else {
                 Comma::Constant
             };
-            let Const::Int(value) = fold(cx, arg, mode)? else {
+            let Const::Int(value) = fold::<false>(cx, arg, mode, 0)? else {
                 return None;
             };
             let bits = value.bits();
@@ -310,37 +377,7 @@ fn fold(cx: &Eval<'_>, e: &Expr<'_>, comma: Comma) -> Option<Const> {
             cx.mark(Class::Other);
             eval_addr(cx, inner)?
         }
-        // A floating literal converted directly to an integer type is an
-        // integer constant expression.
-        ExprKind::Cast(
-            inner @ Expr {
-                kind: ExprKind::Float(f),
-                ..
-            },
-        ) if e.ty.is_integer() => {
-            cast(Const::Float(*f), &inner.ty, &e.ty, nonnull, layout, policy)?
-        }
-        ExprKind::Cast(inner) => {
-            if e.ty.is_ptr() {
-                cx.mark(Class::Other);
-            } else if e.ty.is_float() || e.ty.is_complex() {
-                cx.mark(Class::Arithmetic);
-            }
-            cast(child(inner)?, &inner.ty, &e.ty, nonnull, layout, policy)?
-        }
-        ExprKind::Unary(op, a) => {
-            let a = child(a)?;
-            match (op, a) {
-                (UnOp::Not, a) => boolean(!truthy(a, nonnull)?),
-                (UnOp::Neg | UnOp::BitNot, Const::Int(v)) => {
-                    Const::Int(int_const::unary(*op, v, policy).ok()?)
-                }
-                (UnOp::Neg, Const::Float(f)) => Const::Float(-f),
-                (UnOp::Neg, Const::Complex(r, i)) => Const::Complex(-r, -i),
-                _ => return None,
-            }
-        }
-        ExprKind::Binary(op, a, b) if a.ty.is_complex() || b.ty.is_complex() => {
+        ExprKind::Binary(op, a, b) => {
             let (x, y) = (child(a)?, child(b)?);
             if matches!(op, BinOp::Eq | BinOp::Ne) {
                 let (Const::Complex(xr, xi), Const::Complex(yr, yi)) = (x, y) else {
@@ -399,9 +436,6 @@ fn fold(cx: &Eval<'_>, e: &Expr<'_>, comma: Comma) -> Option<Const> {
                 Const::Complex(round(r), round(i))
             }
         }
-        ExprKind::Binary(op, a, b) => {
-            binary(*op, &a.ty, &e.ty, child(a)?, child(b)?, layout, policy)?
-        }
         ExprKind::PtrAdd(p, n, size) => {
             cx.mark(Class::Other);
             let Const::Int(n) = child(n)? else {
@@ -432,13 +466,6 @@ fn fold(cx: &Eval<'_>, e: &Expr<'_>, comma: Comma) -> Option<Const> {
         }
         ExprKind::LogOr(a, b) => {
             boolean(truthy(child(a)?, nonnull)? || truthy(child(b)?, nonnull)?)
-        }
-        ExprKind::Cond(c, a, b) => {
-            if truthy(child(c)?, nonnull)? {
-                child(a)?
-            } else {
-                child(b)?
-            }
         }
         ExprKind::Comma(a, b) => match comma {
             Comma::Ignore => child(b)?,
@@ -499,7 +526,7 @@ fn eval_addr(cx: &Eval<'_>, e: &Expr<'_>) -> Option<Const> {
             Const::Int(v) => Some(int64(v.bits64().wrapping_add(*offset as i64))),
             Const::Float(_) | Const::Complex(..) => None,
         },
-        ExprKind::Deref(p) => match fold(cx, p, Comma::Constant)? {
+        ExprKind::Deref(p) => match fold::<false>(cx, p, Comma::Constant, 0)? {
             c @ (Const::Addr(..) | Const::Reloc(..) | Const::Int(_)) => Some(c),
             Const::Float(_) | Const::Complex(..) => None,
         },
@@ -610,7 +637,7 @@ fn binary(
             // Both operands, and a shift count, have the operand type.
             let ty = int_ty(operand, layout);
             let v = int_const::binary(op, x.convert(ty), y.convert(ty), policy).ok()?;
-            Some(Const::Int(v.convert(int_ty(result, layout))))
+            Some(Const::Int(v))
         }
         (Const::Float(x), Const::Float(y)) => {
             let single = *operand == Ty::Float;

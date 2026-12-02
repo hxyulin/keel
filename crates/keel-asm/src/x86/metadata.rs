@@ -1,4 +1,5 @@
 use super::{Assembler, Expr, Fix, RelocKind, Sym, SymId};
+use crate::dwarf_frame::{self, Rule};
 use keel_asm_ir::x86::{self, Modifier, RegisterClass};
 use keel_util::leb128;
 
@@ -8,11 +9,46 @@ pub(super) struct Frame {
     end: u64,
     last: u64,
     code: Vec<u8>,
-    state_depth: usize,
     cfa_offset: i128,
     saved_offsets: Vec<i128>,
     personality: Option<String>,
     lsda: Option<String>,
+}
+
+impl Frame {
+    fn advance(&mut self, at: u64) -> Result<(), String> {
+        dwarf_frame::advance(at - self.last, &mut self.code)
+            .map_err(|_| "CFI advance exceeds 32 bits")?;
+        self.last = at;
+        Ok(())
+    }
+
+    fn define_cfa(&mut self, register: Option<u8>, offset: i128) -> Result<(), String> {
+        self.cfa_offset = offset;
+        let offset = u128::try_from(offset).map_err(|_| "negative unsigned LEB128")?;
+        let rule = match register {
+            Some(register) => Rule::Cfa(register, offset),
+            None => Rule::CfaOffset(offset),
+        };
+        rule.emit(&mut self.code);
+        Ok(())
+    }
+
+    fn save(&mut self, register: u8, offset: i128) -> Result<(), String> {
+        if offset > 0 || offset % 8 != 0 {
+            return Err("CFI offset must be a nonpositive multiple of eight".into());
+        }
+        Rule::Save(register, offset.unsigned_abs() / 8).emit(&mut self.code);
+        Ok(())
+    }
+}
+
+fn active_frame(a: &mut Assembler) -> Result<&mut Frame, String> {
+    let f = a.cfi.as_mut().ok_or("CFI directive outside procedure")?;
+    if f.section != a.current {
+        return Err("CFI procedure crosses sections".into());
+    }
+    Ok(f)
 }
 pub(super) fn leb(out: &mut Vec<u8>, n: i128, signed: bool) -> Result<(), String> {
     if signed {
@@ -67,7 +103,6 @@ pub(super) fn cfi(a: &mut Assembler, op: &str, args: &str) -> Result<(), String>
             end: at,
             last: at,
             code: Vec::new(),
-            state_depth: 0,
             cfa_offset: if a.arm.is_some() { 0 } else { 8 },
             saved_offsets: Vec::new(),
             personality: None,
@@ -75,12 +110,10 @@ pub(super) fn cfi(a: &mut Assembler, op: &str, args: &str) -> Result<(), String>
         });
         return Ok(());
     }
-    let f = a.cfi.as_mut().ok_or("CFI directive outside procedure")?;
-    if f.section != a.current {
-        return Err("CFI procedure crosses sections".into());
-    }
+    let arm = a.arm.is_some();
+    let f = active_frame(a)?;
     if op == ".cfi_endproc" {
-        if !args.is_empty() || f.state_depth != 0 {
+        if !args.is_empty() || !f.saved_offsets.is_empty() {
             return Err("invalid CFI procedure end/state stack".into());
         }
         let mut f = a.cfi.take().unwrap();
@@ -88,68 +121,36 @@ pub(super) fn cfi(a: &mut Assembler, op: &str, args: &str) -> Result<(), String>
         a.frames.push(f);
         return Ok(());
     }
-    advance(f, at)?;
+    f.advance(at)?;
     let p = x86::split(args, ',');
     match op {
         ".cfi_def_cfa_offset" => {
             if p.len() != 1 {
                 return Err("invalid .cfi_def_cfa_offset".into());
             }
-            f.code.push(0x0e);
-            f.cfa_offset = x86::integer(args)?;
-            leb(&mut f.code, f.cfa_offset, false)?
+            f.define_cfa(None, x86::integer(args)?)?;
         }
         ".cfi_def_cfa_register" => {
             if p.len() != 1 {
                 return Err("invalid .cfi_def_cfa_register".into());
             }
-            f.code.push(0x0d);
-            leb(
-                &mut f.code,
-                dwarf_register(args, a.arm.is_some())?.into(),
-                false,
-            )?
+            Rule::CfaRegister(dwarf_register(args, arm)?).emit(&mut f.code);
         }
         ".cfi_def_cfa" if p.len() == 2 => {
-            f.code.push(0x0c);
-            leb(
-                &mut f.code,
-                dwarf_register(p[0], a.arm.is_some())?.into(),
-                false,
-            )?;
-            f.cfa_offset = x86::integer(p[1])?;
-            leb(&mut f.code, f.cfa_offset, false)?
+            f.define_cfa(Some(dwarf_register(p[0], arm)?), x86::integer(p[1])?)?;
         }
         ".cfi_offset" if p.len() == 2 => {
-            let reg = dwarf_register(p[0], a.arm.is_some())?;
-            let offset = x86::integer(p[1])?;
-            if offset > 0 || offset % 8 != 0 {
-                return Err("CFI offset must be a nonpositive multiple of eight".into());
-            }
-            if reg < 64 {
-                f.code.push(0x80 | reg)
-            } else {
-                f.code.push(5);
-                leb(&mut f.code, reg.into(), false)?
-            }
-            leb(&mut f.code, offset / -8, false)?
+            f.save(dwarf_register(p[0], arm)?, x86::integer(p[1])?)?;
         }
         ".cfi_restore" if p.len() == 1 => {
-            let reg = dwarf_register(args, a.arm.is_some())?;
-            if reg < 64 {
-                f.code.push(0xc0 | reg)
-            } else {
-                f.code.push(6);
-                leb(&mut f.code, reg.into(), false)?
-            }
+            Rule::Restore(dwarf_register(args, arm)?).emit(&mut f.code);
         }
         ".cfi_adjust_cfa_offset" if p.len() == 1 => {
-            f.cfa_offset = f
+            let offset = f
                 .cfa_offset
                 .checked_add(x86::integer(args)?)
                 .ok_or("CFA offset overflow")?;
-            f.code.push(0x0e);
-            leb(&mut f.code, f.cfa_offset, false)?;
+            f.define_cfa(None, offset)?;
         }
         ".cfi_personality" | ".cfi_lsda" if p.len() == 2 => {
             let personality = op == ".cfi_personality";
@@ -169,13 +170,11 @@ pub(super) fn cfi(a: &mut Assembler, op: &str, args: &str) -> Result<(), String>
         }
         ".cfi_remember_state" if args.is_empty() => {
             f.code.push(0x0a);
-            f.state_depth += 1;
             f.saved_offsets.push(f.cfa_offset);
         }
-        ".cfi_restore_state" if args.is_empty() && f.state_depth > 0 => {
+        ".cfi_restore_state" if args.is_empty() && !f.saved_offsets.is_empty() => {
             f.code.push(0x0b);
-            f.state_depth -= 1;
-            f.cfa_offset = f.saved_offsets.pop().unwrap();
+            f.cfa_offset = f.saved_offsets.pop().expect("saved CFA offset");
         }
         _ => return Err(format!("unsupported CFI directive/operands {op} {args}")),
     }
@@ -223,45 +222,30 @@ pub(super) fn finish(a: &mut Assembler) -> Result<(), String> {
                 cie
             } else {
                 let cie = a.offset();
-                let mut bytes = vec![0; 8];
-                bytes.extend([1, b'z']);
-                if f.personality.is_some() {
-                    bytes.push(b'P');
-                }
-                if f.lsda.is_some() {
-                    bytes.push(b'L');
-                }
-                bytes.extend([b'R', 0, 1, 0x78, if a.arm.is_some() { 30 } else { 16 }]);
-                bytes.push(
-                    1 + if f.personality.is_some() { 5 } else { 0 } + u8::from(f.lsda.is_some()),
+                let mut bytes = Vec::new();
+                let target = if a.arm.is_some() {
+                    dwarf_frame::Target::Aarch64Elf
+                } else {
+                    dwarf_frame::Target::X86Elf
+                };
+                let slot = dwarf_frame::append_cie(
+                    &mut bytes,
+                    target,
+                    f.personality.is_some(),
+                    f.lsda.is_some(),
                 );
-                if let Some(name) = &f.personality {
-                    bytes.push(0x9b); // indirect pcrel sdata4
+                if let Some((name, offset)) = f.personality.as_ref().zip(slot) {
                     let id = a.symbols.intern(name);
                     a.fixes.push(Fix {
                         section: a.current,
-                        offset: cie + bytes.len() as u64,
+                        offset: cie + offset as u64,
                         width: 4,
                         modifier: Modifier::None,
                         expr: Expr::symbol(id),
                         kind: RelocKind::Pc32.r_type(),
                         line: 0,
                     });
-                    bytes.extend([0; 4]);
                 }
-                if f.lsda.is_some() {
-                    bytes.push(0x1b);
-                }
-                if a.arm.is_some() {
-                    bytes.extend([0x1b, 0x0c, 31, 0]);
-                } else {
-                    bytes.extend([0x1b, 0x0c, 7, 8, 0x90, 1]);
-                }
-                while !bytes.len().is_multiple_of(8) {
-                    bytes.push(0);
-                }
-                let len = bytes.len() - 4;
-                u32_at(&mut bytes, 0, len)?;
                 a.bytes(&bytes)?;
                 cies.insert(key, cie);
                 cie
@@ -328,28 +312,6 @@ pub(super) fn finish(a: &mut Assembler) -> Result<(), String> {
     Ok(())
 }
 
-fn advance(f: &mut Frame, at: u64) -> Result<(), String> {
-    let advance = at - f.last;
-    if advance > 0 {
-        if advance < 64 {
-            f.code.push(0x40 | advance as u8)
-        } else if advance <= 255 {
-            f.code.extend([2, advance as u8])
-        } else if advance <= 65535 {
-            f.code.push(3);
-            f.code.extend((advance as u16).to_le_bytes())
-        } else {
-            f.code.push(4);
-            f.code.extend(
-                u32::try_from(advance)
-                    .map_err(|_| "CFI advance exceeds 32 bits")?
-                    .to_le_bytes(),
-            )
-        }
-        f.last = at
-    }
-    Ok(())
-}
 pub(super) fn shared_cfi(a: &mut Assembler, c: &keel_asm_ir::Cfi) -> Result<(), String> {
     use keel_asm_ir::Cfi;
     if matches!(c, Cfi::Start) {
@@ -359,51 +321,23 @@ pub(super) fn shared_cfi(a: &mut Assembler, c: &keel_asm_ir::Cfi) -> Result<(), 
         return cfi(a, ".cfi_endproc", "");
     }
     let at = a.offset();
-    let f = a.cfi.as_mut().ok_or("CFI directive outside procedure")?;
-    if f.section != a.current {
-        return Err("CFI procedure crosses sections".into());
-    }
-    advance(f, at)?;
+    let f = active_frame(a)?;
+    f.advance(at)?;
     match c {
-        Cfi::DefCfaOffset(n) => {
-            f.code.push(0x0e);
-            f.cfa_offset = (*n).into();
-            leb(&mut f.code, f.cfa_offset, false)
-        }
+        Cfi::DefCfaOffset(n) => f.define_cfa(None, (*n).into()),
         Cfi::DefCfaRegister(r) => {
-            f.code.push(0x0d);
-            leb(&mut f.code, (*r).into(), false)
+            Rule::CfaRegister(*r).emit(&mut f.code);
+            Ok(())
         }
-        Cfi::DefCfa { register, offset } => {
-            f.code.push(0x0c);
-            leb(&mut f.code, (*register).into(), false)?;
-            f.cfa_offset = (*offset).into();
-            leb(&mut f.code, f.cfa_offset, false)
-        }
+        Cfi::DefCfa { register, offset } => f.define_cfa(Some(*register), (*offset).into()),
         Cfi::Restore(register) => {
             if *register > 95 {
                 return Err("invalid CFI register".into());
             }
-            if *register < 64 {
-                f.code.push(0xc0 | *register);
-                Ok(())
-            } else {
-                f.code.push(6);
-                leb(&mut f.code, (*register).into(), false)
-            }
+            Rule::Restore(*register).emit(&mut f.code);
+            Ok(())
         }
-        Cfi::Offset { register, offset } => {
-            if *offset > 0 || offset % 8 != 0 {
-                return Err("CFI offset must be a nonpositive multiple of eight".into());
-            }
-            if *register < 64 {
-                f.code.push(0x80 | *register);
-            } else {
-                f.code.push(5);
-                leb(&mut f.code, (*register).into(), false)?;
-            }
-            leb(&mut f.code, i128::from(*offset) / -8, false)
-        }
+        Cfi::Offset { register, offset } => f.save(*register, (*offset).into()),
         _ => Err("x86 exception personality/LSDA directives are unsupported".into()),
     }
 }

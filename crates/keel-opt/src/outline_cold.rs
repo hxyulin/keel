@@ -1,27 +1,16 @@
 //! Outline bounded terminal panic records without growing their callers' frames.
-use crate::Pass;
+use crate::ir_edit::{clone_region, import_with_attrs};
+use crate::ir_match::{plain_word_or_pointer, uses_outside, word_or_pointer};
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
-    AbiParam, Block, CallArgs, CallConv, Function, FunctionAttrs, InsertPoint, InstData, Module,
-    Purpose, Type, Value, ValueDef,
+    AbiParam, Block, CallArgs, CallConv, Function, FunctionAttrs, InsertPoint, InstData, Value,
+    ValueDef,
 };
 
-pub struct OutlineCold;
-impl Pass for OutlineCold {
-    fn name(&self) -> &'static str {
-        "outline-cold"
-    }
-    fn description(&self) -> &'static str {
-        "tail-outline self-contained terminal trap blocks with stack records"
-    }
-    fn run(&self, _: &mut Function, _: &crate::OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(
-        &self,
-        module: &mut Module,
-        context: &mut crate::ModuleContext<'_>,
-    ) -> Option<bool> {
+pub(crate) static OUTLINE_COLD: crate::ModulePass = crate::ModulePass::scoped(
+    "outline-cold",
+    "tail-outline self-contained terminal trap blocks with stack records",
+    |module, context| {
         if !module.assembly.is_empty() {
             return Some(false);
         }
@@ -73,11 +62,8 @@ impl Pass for OutlineCold {
             }
         }
         Some(changed)
-    }
-}
-fn scalar(ty: Type) -> bool {
-    matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr)
-}
+    },
+);
 fn eligible(f: &Function) -> bool {
     f.sig.cc == CallConv::Fast
         && !f.sig.variadic
@@ -94,7 +80,7 @@ fn eligible(f: &Function) -> bool {
             .params
             .iter()
             .chain(&f.sig.returns)
-            .all(|p| p.purpose == Purpose::Normal && scalar(p.ty))
+            .all(plain_word_or_pointer)
         && f.num_values() <= 4096
         && f.num_insts() <= 4096
         && f.layout_insts().take(257).count() <= 256
@@ -116,20 +102,15 @@ fn eligible(f: &Function) -> bool {
 }
 fn outline(f: &mut Function, block: Block, name: String) -> Option<Function> {
     let instructions = f.block_insts(block).to_vec();
-    let mut defined = FxHashSet::default();
-    for &i in &instructions {
-        defined.extend(f.inst_results(i).iter().copied());
-    }
+    let defined = FxHashSet::from_iter(
+        instructions
+            .iter()
+            .flat_map(|&i| f.inst_results(i))
+            .copied(),
+    );
     // No definition can leave a terminal block, even through an alias or
     // unreachable user. Keep its stack objects independent of the caller.
-    if f.layout_insts().any(|(b, i)| {
-        let mut outside = false;
-        if b != block {
-            f.inst_data(i)
-                .for_each_operand(|v| outside |= defined.contains(&f.resolve(v)));
-        }
-        outside
-    }) {
+    if uses_outside(f, |b| b == block, |v| defined.contains(&v)) {
         return None;
     }
     // A tail call releases the caller frame. Never capture a pointer into
@@ -160,11 +141,10 @@ fn outline(f: &mut Function, block: Block, name: String) -> Option<Function> {
         _ => false,
     };
     let arguments: Vec<_> = external.iter().copied().filter(|&v| !literal(v)).collect();
-    if arguments.len() > 6 || arguments.iter().any(|&v| !scalar(f.value_type(v))) {
+    if arguments.len() > 6 || arguments.iter().any(|&v| !word_or_pointer(f.value_type(v))) {
         return None;
     }
-    let mut helper = f.clone();
-    helper.name = name;
+    let mut helper = clone_region(f, name, |b| b == block);
     helper.local = true;
     helper.weak_odr = false;
     helper.attrs = FunctionAttrs {
@@ -181,17 +161,13 @@ fn outline(f: &mut Function, block: Block, name: String) -> Option<Function> {
     let entry = helper
         .entry_block()
         .expect("outlined function has an entry");
-    for i in helper.block_insts(entry).to_vec() {
-        helper.remove_inst(i);
-    }
     while !helper.block_params(entry).is_empty() {
         helper.remove_block_param(entry, 0);
     }
     for &i in &instructions {
         helper.move_inst(i, InsertPoint::End(entry));
     }
-    let removed: Vec<_> = helper.blocks().filter(|&b| b != entry).collect();
-    helper.remove_blocks(&removed);
+    helper.remove_block(block);
     for &v in &external {
         let replacement = if literal(v) {
             let ValueDef::Result(i, 0) = f.value_def(v) else {
@@ -206,11 +182,8 @@ fn outline(f: &mut Function, block: Block, name: String) -> Option<Function> {
         helper.replace_all_uses(v, replacement);
     }
     // Parameters follow argument order, independently of interspersed literals.
-    let callee = f.import_function(&helper.name, helper.sig.clone());
-    f.set_callee_attrs(callee, helper.attrs.clone());
-    for i in instructions {
-        f.remove_inst(i);
-    }
+    let callee = import_with_attrs(f, &helper.name, &helper.sig, &helper.attrs);
+    f.remove_insts(block, &instructions);
     f.append_inst(
         block,
         InstData::ReturnCall {

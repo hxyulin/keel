@@ -11,6 +11,7 @@ fn explicit_provenance_roundtrips_and_clones() {
         keel_ir::verify_module(&m).unwrap();
         let cloned = m.clone();
         let text = cloned.to_string();
+        assert_eq!(text, m.to_string());
         let n = keel_ir::parse(&text).unwrap();
         keel_ir::verify_module(&n).unwrap();
         assert_eq!(text, n.to_string());

@@ -4,8 +4,8 @@ use super::{Assignment, Command, Expr, Output, Phdr, Script};
 use crate::{
     Result,
     elf::{
-        Executable, Options, PAGE, Section, Symbol, Unit, end, put16, put32, put64, reloc::x86_64,
-        shdr, string, symbol_and_section_tables, symbol_record,
+        Executable, Machine, Options, PAGE, Section, Symbol, Unit, end, reloc::x86_64, shdr,
+        string, symbol_and_section_tables, symbol_record, write_file_header, write_program_header,
     },
 };
 use object::SymbolSection;
@@ -127,13 +127,11 @@ impl Layout<'_> {
             )
             .into());
         }
-        if symbol.global() {
-            if self.definitions.contains_key(symbol.name) {
-                return self.named(symbol.name, depth + 1);
-            }
-            if let Some(&(u, s)) = self.globals.get(&symbol.name) {
-                return self.raw_symbol(u, &self.units[u].symbols[&s]);
-            }
+        if symbol.global() && self.definitions.contains_key(symbol.name) {
+            return self.named(symbol.name, depth + 1);
+        }
+        if let Some((u, s)) = symbol.global_definition(self.globals) {
+            return self.raw_symbol(u, &self.units[u].symbols[&s]);
         }
         self.raw_symbol(ui, symbol)
     }
@@ -592,6 +590,7 @@ pub(in crate::elf) fn link(
     mut sections: Vec<Section>,
     mut units: Vec<Unit>,
     globals: crate::elf::Globals<'_>,
+    commons: crate::elf::Commons<'_>,
     options: &Options,
     warnings: Vec<String>,
 ) -> Result<Executable> {
@@ -599,42 +598,25 @@ pub(in crate::elf) fn link(
     let entry_name = &options.entry;
     // Allocate common definitions before script matching, preserving input symbol IDs.
     let common_index = sections.len();
-    let mut common = Section {
-        merge: None,
-        name: ".bss.common".into(),
-        flags: 3,
-        kind: 8,
-        align: 1,
-        size: 0,
-        bss: true,
-        data: Vec::new().into(),
-        offset: 0,
-    };
-    let mut common_offsets = BTreeMap::new();
-    for unit in &units {
-        for symbol in unit
-            .symbols
-            .values()
-            .filter(|s| s.section == SymbolSection::Common)
+    let mut commons = crate::elf::selected_commons(&units, &globals, commons);
+    // A local common of the same name also contributes to script storage.
+    for symbol in units.iter().flat_map(|unit| unit.symbols.values()) {
+        if !symbol.global()
+            && symbol.section == SymbolSection::Common
+            && let Some((size, align)) = commons.get_mut(symbol.name)
         {
-            let selected = globals
-                .get(&symbol.name)
-                .is_some_and(|&(ui, si)| units[ui].symbols[&si].section == SymbolSection::Common);
-            if !selected {
-                continue;
-            }
-            let entry = common_offsets
-                .entry(symbol.name)
-                .or_insert((0u64, 1u64, 0u64));
-            entry.0 = entry.0.max(symbol.size);
-            entry.1 = entry.1.max(symbol.value.max(1));
+            *size = (*size).max(symbol.size);
+            *align = (*align).max(symbol.value.max(1));
         }
     }
-    for (size, alignment, offset) in common_offsets.values_mut() {
-        *offset = address_align(common.size, *alignment)?;
-        common.size = end(*offset, *size)?;
-        common.align = common.align.max(*alignment);
-    }
+    let mut common_offsets = BTreeMap::new();
+    sections.push(crate::elf::common_section(
+        commons,
+        address_align,
+        |name, size, offset| {
+            common_offsets.insert(name, (size, offset));
+        },
+    )?);
     for unit in &mut units {
         let synthetic = unit
             .symbols
@@ -650,7 +632,7 @@ pub(in crate::elf) fn link(
             .values_mut()
             .filter(|s| s.section == SymbolSection::Common)
         {
-            let Some(&(size, _, offset)) = common_offsets.get(&symbol.name) else {
+            let Some(&(size, offset)) = common_offsets.get(&symbol.name) else {
                 continue;
             };
             symbol.section = SymbolSection::Section(object::SectionIndex(synthetic));
@@ -658,7 +640,6 @@ pub(in crate::elf) fn link(
             symbol.size = size;
         }
     }
-    sections.push(common);
     let imports = BTreeMap::new();
     let selected = crate::elf::selected::Index::new(&units, &globals, &imports);
     let tls_plan = crate::elf::tls::Plan::prepare(&mut sections, &units, &selected, false)?;
@@ -1089,16 +1070,10 @@ fn emit(
         Ok(())
     };
     let mut locals = 1;
-    for (ui, unit) in layout.units.iter().enumerate() {
-        for symbol in unit
-            .symbols
-            .values()
-            .filter(|s| !s.global() && !s.name.is_empty())
-        {
-            if let Ok(value) = layout.raw_symbol(ui, symbol) {
-                record(symbol.name, value, symbol.size, symbol.info, symbol.other)?;
-                locals += 1;
-            }
+    for (ui, symbol) in crate::elf::local_symbols(layout.units) {
+        if let Ok(value) = layout.raw_symbol(ui, symbol) {
+            record(symbol.name, value, symbol.size, symbol.info, symbol.other)?;
+            locals += 1;
         }
     }
     for (name, (ui, si)) in crate::elf::ordered(layout.globals) {
@@ -1123,19 +1098,13 @@ fn emit(
         &[],
     )?;
     end(0, bytes.len() as u64)?;
-    bytes[..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    put16(&mut bytes, 16, 2);
-    put16(&mut bytes, 18, 62);
-    put32(&mut bytes, 20, 1);
-    put64(&mut bytes, 24, entry);
-    put64(&mut bytes, 32, 64);
-    put64(&mut bytes, 40, shoff);
-    put16(&mut bytes, 52, 64);
-    put16(&mut bytes, 54, 56);
-    put16(&mut bytes, 56, phnum as u16);
-    put16(&mut bytes, 58, 64);
-    put16(&mut bytes, 60, headers.len() as u16);
-    put16(&mut bytes, 62, (headers.len() - 1) as u16);
+    write_file_header(
+        &mut bytes,
+        Machine::X86_64,
+        0,
+        Some((entry, phnum)),
+        (shoff, headers.len()),
+    );
     for i in 0..phnum {
         let members: Vec<_> = layout
             .outputs
@@ -1173,9 +1142,6 @@ fn emit(
         } else {
             (phdrs[i].kind, phdrs[i].flags as u64)
         };
-        let at = 64 + 56 * i;
-        put32(&mut bytes, at, kind);
-        put32(&mut bytes, at + 4, flags as u32);
         if let Some(first) = members.first() {
             let file_end = members
                 .iter()
@@ -1184,20 +1150,26 @@ fn emit(
                 .max()
                 .unwrap_or(first.offset);
             let memory_end = members.iter().map(|o| o.vma + o.size).max().unwrap();
-            put64(&mut bytes, at + 8, first.offset);
-            put64(&mut bytes, at + 16, first.vma);
-            put64(&mut bytes, at + 24, first.lma);
-            put64(&mut bytes, at + 32, file_end - first.offset);
-            put64(&mut bytes, at + 40, memory_end - first.vma);
-            put64(
+            let alignment = members.iter().map(|o| o.align).max().unwrap_or(1);
+            write_program_header(
                 &mut bytes,
-                at + 48,
-                if kind == 1 {
-                    members.iter().map(|o| o.align).max().unwrap_or(1).max(page)
-                } else {
-                    members.iter().map(|o| o.align).max().unwrap_or(1)
-                },
+                i,
+                (
+                    kind,
+                    flags as u32,
+                    first.offset,
+                    file_end - first.offset,
+                    memory_end - first.vma,
+                    if kind == 1 {
+                        alignment.max(page)
+                    } else {
+                        alignment
+                    },
+                ),
+                [first.vma, first.lma],
             );
+        } else {
+            write_program_header(&mut bytes, i, (kind, flags as u32, 0, 0, 0, 0), [0, 0]);
         }
     }
     Ok(Executable { bytes, warnings })

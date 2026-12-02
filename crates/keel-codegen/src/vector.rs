@@ -571,16 +571,7 @@ impl LaneLowering<'_> {
     }
     fn bin(&mut self, op: BinaryOp, a: Value, b: Value) -> Value {
         if self.ty(a).is_vector() {
-            let op = match op {
-                BinaryOp::Iadd => V::Iadd,
-                BinaryOp::Isub => V::Isub,
-                BinaryOp::And => V::And,
-                BinaryOp::Or => V::Or,
-                BinaryOp::Xor => V::Xor,
-                BinaryOp::Ushr => V::Ushr,
-                BinaryOp::Sshr => V::Sshr,
-                _ => unreachable!("portable compound vector arithmetic"),
-            };
+            let op = V::from_scalar(op).expect("portable compound vector arithmetic");
             self.emit(InstData::VectorBinary { op, args: [a, b] })
         } else {
             self.emit(InstData::Binary { op, args: [a, b] })
@@ -697,7 +688,12 @@ impl LaneLowering<'_> {
                     self.choose(c, limit, r)
                 }
             }
-            _ => self.bin(scalar_op(op), a, b),
+            _ => self.bin(
+                op.to_scalar()
+                    .expect("compound vector operation is expanded explicitly"),
+                a,
+                b,
+            ),
         }
     }
     fn emit(&mut self, data: InstData) -> Value {
@@ -749,26 +745,5 @@ impl LaneLowering<'_> {
     fn lane(&mut self, p: Value, lane: u8, shape: VectorType) -> Value {
         let at = self.address(p, lane, shape);
         self.load(at, shape.lane_type())
-    }
-}
-fn scalar_op(op: V) -> BinaryOp {
-    match op {
-        V::Iadd => BinaryOp::Iadd,
-        V::Isub => BinaryOp::Isub,
-        V::Imul => BinaryOp::Imul,
-        V::And => BinaryOp::And,
-        V::Or => BinaryOp::Or,
-        V::Xor => BinaryOp::Xor,
-        V::Shl => BinaryOp::Shl,
-        V::Ushr => BinaryOp::Ushr,
-        V::Sshr => BinaryOp::Sshr,
-        V::Fadd => BinaryOp::Fadd,
-        V::Fsub => BinaryOp::Fsub,
-        V::Fmul => BinaryOp::Fmul,
-        V::Fdiv => BinaryOp::Fdiv,
-        V::Fmin => BinaryOp::Fmin,
-        V::Fmax => BinaryOp::Fmax,
-        V::Fcopysign => BinaryOp::Fcopysign,
-        _ => unreachable!("compound vector operation is expanded explicitly"),
     }
 }

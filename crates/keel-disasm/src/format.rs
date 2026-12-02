@@ -1,4 +1,5 @@
 use crate::EncodingMatch;
+use keel_asm_ir::aarch64::CONDITION_NAMES;
 
 fn reg(n: u32, bits: u32, sp: bool) -> String {
     match (n, bits, sp) {
@@ -16,10 +17,6 @@ fn signed(value: u32, width: u32) -> i64 {
 fn target(address: u64, delta: i64) -> String {
     format!("0x{:x}", address.wrapping_add_signed(delta))
 }
-const COND: [&str; 16] = [
-    "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv",
-];
-
 pub(super) fn assembly(e: &EncodingMatch, address: u64) -> Option<String> {
     let f = |name| e.field(name).unwrap_or(0);
     let name = e.name;
@@ -54,7 +51,7 @@ pub(super) fn assembly(e: &EncodingMatch, address: u64) -> Option<String> {
     if name == "B_only_condbranch" {
         return Some(format!(
             "b.{} {}",
-            COND[f("cond") as usize],
+            CONDITION_NAMES[f("cond") as usize],
             target(address, signed(f("imm19"), 19) * 4)
         ));
     }
@@ -253,7 +250,7 @@ pub(super) fn assembly(e: &EncodingMatch, address: u64) -> Option<String> {
     if name.ends_with("_condsel") {
         return Some(format!(
             "{op} {rd}, {rn}, {rm}, {}",
-            COND[f("cond") as usize]
+            CONDITION_NAMES[f("cond") as usize]
         ));
     }
     if name.ends_with("_bitfield") || name.ends_with("_extract") {
@@ -308,7 +305,7 @@ pub(super) fn assembly(e: &EncodingMatch, address: u64) -> Option<String> {
                 r("Rd"),
                 r("Rn"),
                 r("Rm"),
-                COND[f("cond") as usize]
+                CONDITION_NAMES[f("cond") as usize]
             ));
         }
     }

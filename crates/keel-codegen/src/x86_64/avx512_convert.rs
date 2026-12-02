@@ -1,5 +1,6 @@
 //! Raw masked conversions expose hardware rounding, indefinite results and SAE.
 use super::*;
+use keel_ir::X86Family as F;
 
 fn mnemonic(id: Intrinsic) -> EvexMnemonic {
     use Intrinsic::*;
@@ -25,52 +26,40 @@ fn mnemonic(id: Intrinsic) -> EvexMnemonic {
 }
 use keel_asm_ir::x86::evex::{EvexOpcode, Rounding};
 
-pub(super) fn validate(
+fn controls(
     func: &Function,
     id: Intrinsic,
     args: &[Value],
-    features: keel_asm_ir::x86::Features,
-) -> Result<(), &'static str> {
-    if !features.avx512f {
-        return Err("AVX512 conversion requires AVX512F");
-    }
-    if args.len() != 4
-        || args
-            .iter()
-            .zip(id.info().params)
-            .any(|(&v, &ty)| func.value_type(v) != ty)
-    {
-        return Err("AVX512 conversion signature mismatch");
-    }
-    if !iconst(func, args[3]).is_some_and(|control| id.valid_x86_avx512_convert_control(control)) {
-        return Err("invalid AVX512 conversion rounding/SAE control");
-    }
-    Ok(())
-}
-impl FunctionCompiler<'_> {
-    pub(super) fn native_avx512_convert(
-        &mut self,
-        id: Intrinsic,
-        args: &[Value],
-        result: Option<Value>,
-    ) {
-        use Intrinsic::*;
-        for (value, scratch) in [(args[2], FS1), (args[0], FS0)] {
-            let ty = self.ty(value);
-            let source = self.use_freg(value, scratch);
-            if source != scratch {
-                self.emit(
-                    movs(ty),
-                    [asm_arg(simd(scratch, ty)), asm_arg(simd(source, ty))],
-                );
-            }
+) -> (EvexMnemonic, Option<Rounding>, Option<i64>) {
+    let control = || iconst(func, args[3]).expect("validated conversion control");
+    match id.x86_family() {
+        Some(F::Avx512DqConvert) => {
+            let (name, width, _, _) = id
+                .x86_avx512_dq_convert()
+                .expect("DQ conversion descriptor");
+            let rounding = (width == 512)
+                .then(control)
+                .filter(|&bits| bits != 4)
+                .map(|bits| {
+                    if name.mnemonic().starts_with("vcvtt") {
+                        Rounding::Sae
+                    } else {
+                        avx512_mask::rounding_from_bits(bits & 3)
+                    }
+                });
+            (name, rounding, None)
         }
-        self.avx512_stage_mask(args[1]);
-        let control = iconst(self.func, args[3]).expect("validated conversion control");
-        let mut opcode = EvexOpcode::new(mnemonic(id));
-        opcode.options.mask = Some(1);
-        if control & 8 != 0 {
-            opcode.options.rounding = Some(
+        Some(F::Avx512VlConvert) => {
+            let (name, _, _, _) = id
+                .x86_avx512_vl_convert()
+                .expect("VL conversion descriptor");
+            // Bits 3..7 are ignored by the instruction, not SAE decorators.
+            (name, None, (name == EvexMnemonic::Vcvtps2ph).then(control))
+        }
+        _ => {
+            use Intrinsic::*;
+            let bits = control();
+            let rounding = (bits & 8 != 0).then(|| {
                 if matches!(
                     id,
                     X86Avx512Vcvtdq2ps
@@ -81,33 +70,41 @@ impl FunctionCompiler<'_> {
                         | X86Avx512Vcvtpd2udq
                         | X86Avx512Vcvtpd2ps
                 ) {
-                    match control & 3 {
-                        0 => Rounding::Nearest,
-                        1 => Rounding::Down,
-                        2 => Rounding::Up,
-                        _ => Rounding::Zero,
-                    }
+                    avx512_mask::rounding_from_bits(bits & 3)
                 } else {
                     Rounding::Sae
-                },
-            );
+                }
+            });
+            (
+                mnemonic(id),
+                rounding,
+                (id == X86Avx512Vcvtps2ph).then_some(bits & 7),
+            )
         }
+    }
+}
+
+impl FunctionCompiler<'_> {
+    pub(super) fn native_avx512_convert(
+        &mut self,
+        id: Intrinsic,
+        args: &[Value],
+        result: Option<Value>,
+    ) {
+        self.avx512_stage_vector(args[2], FS1);
+        self.avx512_stage_vector(args[0], FS0);
+        self.avx512_stage_mask(args[1]);
+        let (name, rounding, immediate) = controls(self.func, id, args);
+        let mut opcode = EvexOpcode::new(name);
+        opcode.options.mask = Some(1);
+        opcode.options.rounding = rounding;
         let output = self.ty(args[0]);
-        let input = self.ty(args[2]);
-        if id == X86Avx512Vcvtps2ph {
-            self.emit(
-                Opcode::Evex(opcode),
-                [
-                    asm_arg(simd(FS0, output)),
-                    asm_arg(simd(FS1, input)),
-                    asm_arg(control & 7),
-                ],
-            );
+        let dest = asm_arg(simd(FS0, output));
+        let source = asm_arg(simd(FS1, self.ty(args[2])));
+        if let Some(imm) = immediate {
+            self.emit(Opcode::Evex(opcode), [dest, source, asm_arg(imm)]);
         } else {
-            self.emit(
-                Opcode::Evex(opcode),
-                [asm_arg(simd(FS0, output)), asm_arg(simd(FS1, input))],
-            );
+            self.emit(Opcode::Evex(opcode), [dest, source]);
         }
         self.def_vector_from_fs0(result, output);
     }

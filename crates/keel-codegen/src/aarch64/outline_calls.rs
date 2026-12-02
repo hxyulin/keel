@@ -1,10 +1,11 @@
 //! Share repeated instruction sequences immediately before direct calls.
-use super::{DebugScope, Function, Output, outline_sequences};
+use super::{Function, Output, outline_sequences};
 use crate::emission::Sink;
 use crate::metadata::Sink as _;
+use crate::outlining::{self, Groups};
 use keel_asm_ir::{Cfi, Directive, SectionKind};
-use keel_ir::Module;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
+use keel_ir::{DebugScope, Module};
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -192,8 +193,13 @@ struct Group {
 
 impl Group {
     fn savings(&self) -> usize {
-        (self.length * self.sites.len().saturating_sub(1) * INSTRUCTION_BYTES)
-            .saturating_sub(INSTRUCTION_BYTES)
+        let setup = self.length * INSTRUCTION_BYTES;
+        outlining::savings(
+            setup + INSTRUCTION_BYTES,
+            INSTRUCTION_BYTES,
+            setup + INSTRUCTION_BYTES,
+            self.sites.len(),
+        )
     }
 }
 
@@ -223,8 +229,7 @@ pub(super) fn run(module: &Module, out: &mut Output, sink: &mut Sink<'_>, mut un
         .functions
         .iter()
         .map(|function| function.name.as_str())
-        .chain(module.decls.iter().map(|decl| decl.name.as_str()))
-        .chain(module.data.iter().map(|data| data.name.as_str()))
+        .chain(outlining::external_names(module))
         .collect();
     let mut claimed = FxHashSet::default();
     let mut atom_indices = FxHashMap::default();
@@ -258,18 +263,9 @@ pub(super) fn run(module: &Module, out: &mut Output, sink: &mut Sink<'_>, mut un
         if count == 0 {
             helpers.section("__TEXT", "__text", SectionKind::Data);
         }
-        let atom = loop {
-            let name = format!("keel$call_setup_{count}");
-            count += 1;
-            if !names.contains(name.as_str()) {
-                break format!("_{name}");
-            }
-        };
-        // One register-only unwind rule covers every entry and the whole atom
-        // references the same callee. Keep the default SP base for compact unwind.
-        helpers.label(atom.clone());
-        helpers.directive(Directive::Cfi(Cfi::Start));
-        helpers.directive(Directive::Cfi(Cfi::DefCfaOffset(0)));
+        let name = outlining::fresh_name(&names, "keel$call_setup_", &mut count);
+        let atom = format!("_{name}");
+        begin_helper(&mut helpers, atom.clone());
         let mut offset = 0;
         for group in groups {
             if offset >= ATOM_ENTRY_OFFSET_LIMIT {
@@ -315,27 +311,20 @@ pub(super) fn run(module: &Module, out: &mut Output, sink: &mut Sink<'_>, mut un
 
 fn collect(units: &[Unit]) -> Vec<Group> {
     let mut targets = FxHashMap::default();
-    let mut suffixes = FxHashMap::default();
-    let mut groups = Vec::<Group>::new();
+    let mut groups: Groups<_, Group> = Groups::default();
     for (unit, (_, sites)) in units.iter().enumerate() {
         for (call, site) in sites.calls.iter().enumerate() {
             let next_target = targets.len();
             let target = *targets.entry(site.target.as_str()).or_insert(next_target);
             let mut suffix = None;
             for (first_instruction, instruction) in site.setup.iter().enumerate().rev() {
-                let id = *suffixes
-                    .entry((target, suffix, instruction.word))
-                    .or_insert_with(|| {
-                        let id = groups.len();
-                        groups.push(Group {
-                            length: site.setup.len() - first_instruction,
-                            sites: vec![],
-                        });
-                        id
-                    });
+                let (id, group) = groups.intern((target, suffix, instruction.word), || Group {
+                    length: site.setup.len() - first_instruction,
+                    sites: Vec::new(),
+                });
                 suffix = Some(id);
                 if instruction.can_enter {
-                    groups[id].sites.push(Site {
+                    group.sites.push(Site {
                         unit,
                         call,
                         first_instruction,
@@ -344,7 +333,15 @@ fn collect(units: &[Unit]) -> Vec<Group> {
             }
         }
     }
-    groups
+    groups.finish()
+}
+
+// One register-only unwind rule covers the entire helper, including any
+// alternate entries. Keep SP as its base for compact unwind.
+pub(super) fn begin_helper(helpers: &mut Output, name: String) {
+    helpers.label(name);
+    helpers.directive(Directive::Cfi(Cfi::Start));
+    helpers.directive(Directive::Cfi(Cfi::DefCfaOffset(0)));
 }
 
 fn rewrite(unit: Output, edits: Edits) -> Output {

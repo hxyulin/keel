@@ -1,18 +1,74 @@
 //! Constant in-bounds fixed-stack address propagation shared by stack passes.
 //!
-//! Callers seed canonical `stack_addr` results and retain their own escape,
-//! lifetime and access checks. Propagation never follows aliased definitions,
-//! negative offsets or offsets beyond the one-past address of a fixed slot.
+//! Propagation never follows aliased definitions, negative offsets or offsets
+//! beyond the one-past address of a fixed slot. Callers decide which access
+//! types, lifetime operations and frame observers they can handle.
 
 use crate::ir_match::int_const;
-use keel_ir::fxhash::FxHashMap;
-use keel_ir::{BinaryOp, Function, Inst, InstData, StackSlot, Value};
+use keel_ir::fxhash::{FxHashMap, FxHashSet};
+use keel_ir::{BinaryOp, Function, Inst, InstData, StackSlot, Type, Value};
+
+pub(crate) type Addresses = FxHashMap<Value, (StackSlot, usize)>;
+
+pub(crate) fn seed(f: &Function, inst: Inst, slot: StackSlot, addresses: &mut Addresses) {
+    let value = f.first_result(inst);
+    if f.resolve(value) == value {
+        addresses.insert(value, (slot, 0));
+    }
+}
+
+pub(crate) fn seeds(f: &Function, insts: impl Iterator<Item = Inst>) -> Addresses {
+    let mut addresses = Addresses::default();
+    for inst in insts {
+        if let InstData::StackAddr { slot } = *f.inst_data(inst) {
+            seed(f, inst, slot, &mut addresses);
+        }
+    }
+    addresses
+}
+
+pub(crate) fn discover(
+    f: &Function,
+    insts: impl Iterator<Item = Inst> + Clone,
+    max_scans: Option<usize>,
+) -> Addresses {
+    let mut addresses = seeds(f, insts.clone());
+    propagate(f, insts, &mut addresses, max_scans);
+    addresses
+}
+
+/// Maximum access width when the pointer layout is unknown.
+pub(crate) fn max_width(ty: Type) -> usize {
+    ty.bytes().unwrap_or(8) as usize
+}
+
+pub(crate) fn access_end(
+    f: &Function,
+    slot: StackSlot,
+    offset: usize,
+    width: usize,
+) -> Option<usize> {
+    offset
+        .checked_add(width)
+        .filter(|&end| end <= f.stack_slot(slot).size as usize)
+}
+
+/// Debugger homes and aggregate `va_arg` homes can change without SSA uses.
+pub(crate) fn observable_slots(f: &Function) -> FxHashSet<StackSlot> {
+    f.debug_vars
+        .iter()
+        .map(|v| v.slot)
+        .chain(f.layout_insts().filter_map(|(_, i)| match f.inst_data(i) {
+            InstData::AggregateVaArg { home, .. } => Some(*home),
+            _ => None,
+        }))
+        .collect()
+}
 
 pub(crate) fn propagate(
     f: &Function,
     insts: impl Iterator<Item = Inst> + Clone,
-    sizes: &FxHashMap<StackSlot, usize>,
-    addresses: &mut FxHashMap<Value, (StackSlot, usize)>,
+    addresses: &mut Addresses,
     max_scans: Option<usize>,
 ) {
     let mut scans = 0;
@@ -29,7 +85,7 @@ pub(crate) fn propagate(
             } = *f.inst_data(i)
                 && let Some(&(slot, offset)) = addresses.get(&f.resolve(args[0]))
                 && let Some(n) = int_const(f, args[1]).and_then(|n| usize::try_from(n).ok())
-                && let Some(end) = offset.checked_add(n).filter(|&n| n <= sizes[&slot])
+                && let Some(end) = access_end(f, slot, offset, n)
                 && f.resolve(f.first_result(i)) == f.first_result(i)
             {
                 addresses.insert(f.first_result(i), (slot, end));
@@ -38,5 +94,73 @@ pub(crate) fn propagate(
         if addresses.len() == before {
             break;
         }
+    }
+}
+
+/// Report the type of each ordinary access or `None` for an escaping use.
+/// A recognized constant offset keeps the same slot and needs no report.
+/// `RESOLVE_OFFSET` admits offset instructions whose result was already aliased
+/// to a tracked address. It is used by the suffix cache's observation check.
+pub(crate) fn for_each_use<const RESOLVE_OFFSET: bool>(
+    f: &Function,
+    inst: Inst,
+    addresses: &Addresses,
+    may_be_address: impl Fn(Value) -> bool,
+    mut visit: impl FnMut(StackSlot, usize, Option<Type>),
+) {
+    let data = f.inst_data(inst);
+    data.for_each_operand(|v| {
+        let v = f.resolve(v);
+        if !may_be_address(v) {
+            return;
+        }
+        let Some(&(slot, offset)) = addresses.get(&v) else {
+            return;
+        };
+        let ty = match *data {
+            InstData::Load { addr, ty, flags } if !flags.volatile && f.resolve(addr) == v => {
+                Some(ty)
+            }
+            InstData::Store { addr, value, flags }
+                if !flags.volatile && f.resolve(addr) == v && f.resolve(value) != v =>
+            {
+                Some(f.value_type(value))
+            }
+            InstData::Binary {
+                op: BinaryOp::Ptradd,
+                args,
+            } if f.resolve(args[0]) == v => {
+                let result = f.first_result(inst);
+                let result = if RESOLVE_OFFSET {
+                    f.resolve(result)
+                } else {
+                    result
+                };
+                if addresses.contains_key(&result) {
+                    return;
+                }
+                None
+            }
+            _ => None,
+        };
+        visit(slot, offset, ty);
+    });
+}
+
+/// Frame observers excluded by both stack promotion passes.
+pub(crate) fn observes_frame(f: &Function, inst: Inst, allow_empty_barriers: bool) -> bool {
+    match f.inst_data(inst) {
+        InstData::Invoke { .. } | InstData::LandingPad { .. } => true,
+        InstData::InlineAsm { asm, .. } => !(allow_empty_barriers && asm.is_empty_memory_barrier()),
+        InstData::Intrinsic { id, .. } => matches!(
+            id,
+            keel_ir::Intrinsic::FrameAddress
+                | keel_ir::Intrinsic::StackSave
+                | keel_ir::Intrinsic::StackRestore
+        ),
+        InstData::Call { .. } | InstData::CallIndirect { .. } => {
+            f.call_signature(inst).is_some_and(|sig| sig.returns_twice)
+        }
+        _ => false,
     }
 }

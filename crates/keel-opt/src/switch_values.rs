@@ -7,29 +7,17 @@ use keel_ir::{
     InstData, IntCC, MemoryFlags, Module, Symbol, Type, Value, ValueDef,
 };
 
-use crate::{ModuleContext, OptimizationContext, Pass, VectorTarget};
+use crate::{ModuleContext, VectorTarget};
 
 const MAX_CASES: usize = 128;
 const MAX_TABLE_BYTES: usize = 512;
 const MISS: u8 = u8::MAX;
 const MIN_SAVINGS: usize = 8;
 
-pub(super) struct SwitchValues;
-
-impl Pass for SwitchValues {
-    fn name(&self) -> &'static str {
-        "x86-switch-values"
-    }
-
-    fn description(&self) -> &'static str {
-        "replace repeated constant switch destinations with compact byte lookups"
-    }
-
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
+pub(crate) static SWITCH_VALUES: crate::ModulePass = crate::ModulePass::scoped(
+    "x86-switch-values",
+    "replace repeated constant switch destinations with compact byte lookups",
+    |module, context| {
         if context.target != VectorTarget::X86Sse2
             || !module.assembly.is_empty()
             || !module.files.is_empty()
@@ -37,8 +25,8 @@ impl Pass for SwitchValues {
             return Some(false);
         }
         Some(run(module, context))
-    }
-}
+    },
+);
 
 #[derive(Clone, Copy)]
 struct Case {

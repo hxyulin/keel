@@ -70,7 +70,7 @@ const PUNCTS: [&str; 48] = [
 // Longest-match dispatch reads at most three bounded bytes. A punctuation
 // token never walks unrelated spellings or calls a general string comparator.
 #[inline(always)]
-fn punctuation(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn punctuation(bytes: &[u8]) -> Option<&'static str> {
     let (a, b, c) = match bytes {
         [a, b, c, ..] => (*a, *b, *c),
         [a, b] => (*a, *b, 0),
@@ -111,18 +111,11 @@ fn punctuation(bytes: &[u8]) -> Option<&'static str> {
         b'^' if b == b'=' => "^=",
         b'|' if b == b'=' => "|=",
         b'#' if b == b'#' => "##",
-        b'[' => "[",
-        b']' => "]",
-        b'(' => "(",
-        b')' => ")",
-        b'{' => "{",
-        b'}' => "}",
         b'.' => ".",
         b'&' => "&",
         b'*' => "*",
         b'+' => "+",
         b'-' => "-",
-        b'~' => "~",
         b'!' => "!",
         b'/' => "/",
         b'%' => "%",
@@ -130,25 +123,83 @@ fn punctuation(bytes: &[u8]) -> Option<&'static str> {
         b'>' => ">",
         b'^' => "^",
         b'|' => "|",
-        b'?' => "?",
-        b':' => ":",
-        b';' => ";",
         b'=' => "=",
-        b',' => ",",
         b'#' => "#",
+        _ if !SINGLE[a as usize].is_empty() => SINGLE[a as usize],
         _ => return None,
     })
 }
 
-const IDENT: [bool; 256] = {
-    let mut table = [false; 256];
+const IDENT_START: u8 = 1;
+const IDENT_CONTINUE: u8 = 2;
+const NUMBER_CONTINUE: u8 = 4;
+const NON_ASCII_BYTE: u8 = 8;
+const DOLLAR_BYTE: u8 = 16;
+
+// Raw preprocessing keeps non-ASCII bytes together. The parser retains its
+// ASCII token boundaries for text supplied by an external preprocessor.
+const BYTE_CLASS: [u8; 256] = {
+    let mut table = [0; 256];
     let mut i = 0;
-    while i < 256 {
-        table[i] = (i as u8).is_ascii_alphanumeric() || i == b'_' as usize || i == b'$' as usize;
+    while i < table.len() {
+        let b = i as u8;
+        table[i] = match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => IDENT_START | IDENT_CONTINUE | NUMBER_CONTINUE,
+            b'0'..=b'9' => IDENT_CONTINUE | NUMBER_CONTINUE,
+            b'.' => NUMBER_CONTINUE,
+            128.. => NON_ASCII_BYTE,
+            b'$' => DOLLAR_BYTE,
+            _ => 0,
+        };
         i += 1;
     }
     table
 };
+
+pub(crate) fn pp_identifier_start(byte: u8) -> bool {
+    BYTE_CLASS[byte as usize] & (IDENT_START | NON_ASCII_BYTE) != 0
+}
+
+#[inline]
+pub(crate) fn identifier_len<const RAW: bool>(bytes: &[u8]) -> usize {
+    let mask = const { IDENT_CONTINUE | if RAW { NON_ASCII_BYTE } else { DOLLAR_BYTE } };
+    bytes
+        .iter()
+        .position(|&b| BYTE_CLASS[b as usize] & mask == 0)
+        .unwrap_or(bytes.len())
+}
+
+/// `bytes` starts with a digit or a dot followed by a digit.
+#[inline]
+pub(crate) fn number_len<const NON_ASCII: bool>(bytes: &[u8]) -> usize {
+    let mask = const { NUMBER_CONTINUE | if NON_ASCII { NON_ASCII_BYTE } else { 0 } };
+    let mut end = 1;
+    while let Some(&b) = bytes.get(end) {
+        if BYTE_CLASS[b as usize] & mask == 0
+            && !(matches!(b, b'+' | b'-') && matches!(bytes[end - 1], b'e' | b'E' | b'p' | b'P'))
+        {
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
+pub(crate) fn block_comment_end(contents: &[u8]) -> Option<usize> {
+    static FINDER: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
+        std::sync::LazyLock::new(|| memchr::memmem::Finder::new(b"*/"));
+    FINDER.find(contents)
+}
+
+#[inline]
+pub(crate) fn line_end<const NUL_ENDS_INPUT: bool>(bytes: &[u8]) -> usize {
+    let end = if NUL_ENDS_INPUT {
+        memchr::memchr2(b'\n', 0, bytes)
+    } else {
+        memchr::memchr(b'\n', bytes)
+    };
+    end.unwrap_or(bytes.len())
+}
 
 /// What a token's first byte starts.
 #[derive(Clone, Copy)]
@@ -173,7 +224,7 @@ const START: [Start; 256] = {
         let c = i as u8;
         table[i] = if matches!(c, b'L' | b'u' | b'U') {
             Start::Prefix
-        } else if c.is_ascii_alphabetic() || c == b'_' || c == b'$' {
+        } else if BYTE_CLASS[i] & (IDENT_START | DOLLAR_BYTE) != 0 {
             Start::Ident
         } else if c.is_ascii_digit() {
             Start::Digit
@@ -386,19 +437,22 @@ impl<'a> Lexer<'a> {
                     self.newline();
                 }
                 b'/' if self.peek(1) == b'/' => {
-                    while !matches!(self.peek(0), b'\n' | 0) {
-                        self.pos += 1;
-                    }
+                    self.pos += line_end::<true>(&self.src[self.pos..]);
                 }
                 b'/' if self.peek(1) == b'*' => {
                     self.pos += 2;
-                    loop {
-                        match self.peek(0) {
-                            0 => return Err(self.error("unterminated comment")),
-                            b'*' if self.peek(1) == b'/' => break,
-                            b'\n' => self.newline(),
-                            _ => self.pos += 1,
-                        }
+                    let rest = &self.src[self.pos..];
+                    let end = block_comment_end(rest);
+                    let contents = &rest[..end.unwrap_or(rest.len())];
+                    let nul = memchr::memchr(0, contents);
+                    let consumed = &contents[..nul.unwrap_or(contents.len())];
+                    for at in memchr::memchr_iter(b'\n', consumed) {
+                        self.line += 1;
+                        self.line_start = self.pos + at + 1;
+                    }
+                    self.pos += consumed.len();
+                    if nul.is_some() || end.is_none() {
+                        return Err(self.error("unterminated comment"));
                     }
                     self.pos += 2;
                 }
@@ -418,9 +472,7 @@ impl<'a> Lexer<'a> {
     /// ignored.
     fn directive(&mut self, strings: &mut Strings<'a>) {
         let start = self.pos + 1;
-        while !matches!(self.peek(0), b'\n' | 0) {
-            self.pos += 1;
-        }
+        self.pos += line_end::<true>(&self.src[self.pos..]);
         let text = &self.source[start..self.pos];
         let text = text.trim_start();
         if let Some(rest) = text.strip_prefix("pragma") {
@@ -497,11 +549,7 @@ impl<'a> Lexer<'a> {
                 }
                 Start::Ident | Start::Prefix => {
                     let start = self.pos;
-                    let rest = &self.src[start..];
-                    self.pos += rest
-                        .iter()
-                        .position(|&c| !IDENT[c as usize])
-                        .unwrap_or(rest.len());
+                    self.pos += identifier_len::<false>(&self.src[start..]);
                     let spelling = &self.source[start..self.pos];
                     // GNU extension markers have no semantics; skip them before interning.
                     if spelling == "__extension__" {
@@ -534,16 +582,7 @@ impl<'a> Lexer<'a> {
     /// A preprocessing number, then its value.
     fn number(&mut self, strings: &mut Strings<'a>) -> Result<Tok<'a>, Error> {
         let start = self.pos;
-        loop {
-            let c = self.peek(0);
-            if matches!(c, b'e' | b'E' | b'p' | b'P') && matches!(self.peek(1), b'+' | b'-') {
-                self.pos += 2;
-            } else if c.is_ascii_alphanumeric() || c == b'.' || c == b'_' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
+        self.pos += number_len::<false>(&self.src[start..]);
         let text = &self.source[start..self.pos];
         // Most constants are short plain decimals, which cannot overflow.
         if text.len() < 20
@@ -785,6 +824,11 @@ fn parse_number<'a>(text: &str) -> Option<Tok<'a>> {
         };
         return Some(Tok::Float { value, single });
     }
+    parse_integer(text)
+}
+
+/// Decode an integer spelling before the caller chooses its C or #if type.
+pub(crate) fn parse_integer(text: &str) -> Option<Tok<'static>> {
     let end = text.find(['u', 'U', 'l', 'L']).unwrap_or(text.len());
     let (digits, suffix) = text.split_at(end);
     // Only the at-most-three suffix bytes need folding; numeric tokens never
@@ -805,10 +849,16 @@ fn parse_number<'a>(text: &str) -> Option<Tok<'a>> {
         b"ull" | b"llu" => (true, 2),
         _ => return None,
     };
-    let (radix, body) = if hex {
-        (16, &digits[2..])
-    } else if digits.starts_with("0b") || digits.starts_with("0B") {
-        (2, &digits[2..])
+    let (radix, body) = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        (16, hex)
+    } else if let Some(binary) = digits
+        .strip_prefix("0b")
+        .or_else(|| digits.strip_prefix("0B"))
+    {
+        (2, binary)
     } else if digits.len() > 1 && digits.starts_with('0') {
         (8, &digits[1..])
     } else {

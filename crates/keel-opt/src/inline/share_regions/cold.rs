@@ -1,4 +1,6 @@
 //! Capture SSA inputs and fixed stack objects of a terminal region.
+use crate::ir_edit::{call_and_return, clear_body, clone_region, import_with_attrs};
+use crate::ir_match::word_or_pointer;
 use std::borrow::Cow;
 
 use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
@@ -529,23 +531,14 @@ impl Region {
     pub(super) fn outline(&self, f: &mut Function, name: String) -> Function {
         f.remove_blocks(&self.dead);
         let entry = f.entry_block().expect("outlined function has an entry");
-        let mut helper = f.clone();
-        helper.name = name;
+        let mut helper = clone_region(f, name, |b| self.blocks.contains(&b));
         super::mark_helper(&mut helper);
         helper.attrs.contract = Default::default();
         helper.restrict_params.clear();
 
-        for inst in helper.block_insts(entry).to_vec() {
-            helper.remove_inst(inst);
-        }
         while !helper.block_params(entry).is_empty() {
             helper.remove_block_param(entry, 0);
         }
-        let removed: Vec<_> = helper
-            .blocks()
-            .filter(|b| *b != entry && !self.blocks.contains(b))
-            .collect();
-        helper.remove_blocks(&removed);
 
         let selector =
             (self.entries.len() == 2).then(|| helper.append_block_param(entry, Type::I8));
@@ -608,12 +601,9 @@ impl Region {
             })
             .collect();
         f.remove_blocks(&removed);
-        let callee = f.import_function(&helper.name, helper.sig.clone());
-        f.set_callee_attrs(callee, helper.attrs.clone());
+        let callee = import_with_attrs(f, &helper.name, &helper.sig, &helper.attrs);
         for (index, &block) in self.entries.iter().enumerate() {
-            for inst in f.block_insts(block).to_vec() {
-                f.remove_inst(inst);
-            }
+            clear_body(f, block);
             let mut arguments = Vec::new();
             if selector.is_some() {
                 arguments.push(
@@ -632,9 +622,7 @@ impl Region {
             for &slot in &self.slots {
                 arguments.push(f.ins(InsertPoint::End(block)).stack_addr(slot));
             }
-            let call = f.ins(InsertPoint::End(block)).call(callee, &arguments);
-            let result = f.first_result(call);
-            f.ins(InsertPoint::End(block)).return_(&[result]);
+            call_and_return(f, block, callee, arguments);
         }
         f.compact_callees();
         helper
@@ -642,10 +630,7 @@ impl Region {
 }
 
 fn scalar(ty: Type) -> bool {
-    matches!(
-        ty,
-        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr | Type::F32 | Type::F64
-    )
+    word_or_pointer(ty) || matches!(ty, Type::F32 | Type::F64)
 }
 
 fn zero(f: &mut Function, block: Block, ty: Type) -> Value {

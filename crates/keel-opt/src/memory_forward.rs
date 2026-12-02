@@ -5,137 +5,216 @@
 //! uses circular byte footprints and eligible definition-only restrict roots;
 //! no address comparison, notrap or alignment annotation proves non-aliasing.
 
-use crate::memory_alias::Address;
+use crate::memory_alias::{Address, AliasInfo};
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::{Function, InstData, Type, Value, ValueDef};
+use keel_ir::{AsmOperand, Block, Function, Inst, InstData, Type, Value, ValueDef};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Fact {
+    pub(crate) value: Value,
+    pub(crate) addr: Value,
+    pub(crate) readable: bool,
+}
+
+pub(crate) type Facts = FxHashMap<(Address, Type), Fact>;
+pub(crate) const MAX_FACTS: usize = 128;
+
+pub(crate) enum ScanMode<'a> {
+    Forward,
+    RequireReadable(Option<&'a mut Vec<Value>>),
+    AsmImmediates(&'a mut FxHashMap<Value, Value>),
+}
 
 pub fn run(func: &mut Function) -> bool {
     // Debugger edits to variable homes must remain visible to later reads.
     if !func.debug_vars.is_empty() {
         return false;
     }
-    forward(func, Forwarding::RuntimeLoads)
+    forward(func, ScanMode::Forward)
 }
 
 /// Mandatory immediate operands are compile-time constants even with debug
 /// variable homes. Resolve only those asm inputs; keep every runtime read and
 /// its SSA result intact so debugger edits remain visible to ordinary uses.
 pub(crate) fn finalize_asm_immediates(func: &mut Function) -> bool {
-    forward(func, Forwarding::AsmImmediates)
+    forward(func, ScanMode::AsmImmediates(&mut FxHashMap::default()))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Forwarding {
-    RuntimeLoads,
-    AsmImmediates,
-}
-
-fn forward(func: &mut Function, mode: Forwarding) -> bool {
-    let aliases = crate::memory_alias::AliasInfo::compute(func);
+fn forward(func: &mut Function, mut mode: ScanMode<'_>) -> bool {
+    let aliases = AliasInfo::compute(func);
     let mut changed = false;
-    let mut available: FxHashMap<(Address, Type), (Value, Value)> = FxHashMap::default();
-    let mut values: FxHashMap<Value, Value> = FxHashMap::default();
+    let mut facts = Facts::default();
     let blocks: Vec<_> = func.blocks().collect();
     for block in blocks {
-        available.clear();
-        values.clear();
-        for inst in func.block_insts(block).to_vec() {
-            match *func.inst_data(inst) {
-                InstData::Load { ty, addr, flags } if !flags.volatile => {
-                    let key = (aliases.address(func, addr), ty);
-                    let result = func.inst_results(inst)[0];
-                    // Replacements retain observable reads in layout. Their
-                    // redirected results are neither facts nor rewrite targets.
-                    if !matches!(func.value_def(result), ValueDef::Result(owner, 0) if owner == inst)
-                    {
-                        continue;
-                    }
-                    if let Some(&(value, _)) = available.get(&key) {
-                        let value = func.resolve(value);
-                        if mode == Forwarding::RuntimeLoads {
-                            func.replace_all_uses(result, value);
-                            func.remove_inst(inst);
-                            changed = true;
-                        } else {
-                            values.insert(result, value);
-                        }
-                    } else {
-                        available.insert(key, (result, addr));
-                    }
-                }
-                InstData::Store { value, addr, flags } if !flags.volatile => {
-                    let addr = func.resolve(addr);
-                    let value = func.resolve(value);
-                    let value = values.get(&value).copied().unwrap_or(value);
-                    let ty = func.value_type(value);
-                    available.retain(|&(_, other_ty), &mut (_, other)| {
-                        match (ty.bytes(), other_ty.bytes()) {
-                            (Some(bytes), Some(other_bytes)) => !aliases.may_alias(
-                                func,
-                                addr,
-                                u64::from(bytes),
-                                other,
-                                u64::from(other_bytes),
-                            ),
-                            _ => false, // target-dependent pointer widths stay conservative
-                        }
-                    });
-                    available.insert((aliases.address(func, addr), ty), (value, addr));
-                }
-                InstData::InlineAsm { ref asm, ref args } if mode == Forwarding::AsmImmediates => {
-                    let inputs: Vec<_> = asm
-                        .inputs
-                        .iter()
-                        .copied()
-                        .zip(args.iter().copied())
-                        .enumerate()
-                        .filter(|(_, (operand, _))| {
-                            matches!(
-                                operand,
-                                keel_ir::AsmOperand::Imm | keel_ir::AsmOperand::NumericImm
-                            )
-                        })
-                        .collect();
-                    let mut replacements = Vec::new();
-                    for (index, (operand, argument)) in inputs {
-                        let Some(value) =
-                            asm_constant(func, argument, inst, &mut values, 0, &mut changed)
-                        else {
-                            continue;
-                        };
-                        let numeric = matches!(
-                            crate::const_fold::constant_ref(func, value),
-                            Some(InstData::Iconst { .. })
-                        );
-                        if func.resolve(argument) != value
-                            && (numeric
-                                || operand == keel_ir::AsmOperand::Imm
-                                    && keel_ir::symbolic_immediate(func, value).is_some())
-                        {
-                            replacements.push((index, value));
-                        }
-                    }
-                    let writes = func.inst_data(inst).memory_effects().may_write();
-                    if let InstData::InlineAsm { args, .. } = func.inst_data_mut(inst) {
-                        for (index, value) in replacements {
-                            args[index] = value;
-                            changed = true;
-                        }
-                    }
-                    if writes {
-                        available.clear();
-                    }
-                }
-                // A marker writes indeterminate bytes to its slot alone.
-                InstData::Intrinsic { .. } if func.lifetime_marker_slot(inst).is_some() => {
-                    available.retain(|&(_, ty), &mut (_, other)| {
-                        aliases.marker_keeps(func, inst, other, ty.bytes())
-                    });
-                }
-                ref data if data.memory_effects().may_write() => available.clear(),
-                _ => {}
-            }
+        facts.clear();
+        if let ScanMode::AsmImmediates(values) = &mut mode {
+            values.clear();
         }
+        changed |= scan_block(func, block, &aliases, &mut facts, &mut mode);
+    }
+    changed
+}
+
+/// A retained load can have an aliased result after an earlier replacement.
+/// Such a read stays observable and cannot publish a fact or be replaced again.
+pub(crate) fn load_result(func: &Function, inst: Inst) -> Option<Value> {
+    let result = func.first_result(inst);
+    matches!(func.value_def(result), ValueDef::Result(owner, 0) if owner == inst).then_some(result)
+}
+
+pub(crate) fn scan_block(
+    func: &mut Function,
+    block: Block,
+    aliases: &AliasInfo,
+    facts: &mut Facts,
+    mode: &mut ScanMode<'_>,
+) -> bool {
+    // Resolving asm immediates can insert instructions before the current one.
+    // Runtime forwarding only removes the current load, so it can scan in place.
+    let original =
+        matches!(mode, ScanMode::AsmImmediates(_)).then(|| func.block_insts(block).to_vec());
+    let bounded = matches!(mode, ScanMode::RequireReadable(_));
+    let mut changed = false;
+    let mut i = 0;
+    while let Some(&inst) = original
+        .as_deref()
+        .unwrap_or_else(|| func.block_insts(block))
+        .get(i)
+    {
+        i += 1;
+        if let ScanMode::AsmImmediates(values) = mode
+            && matches!(func.inst_data(inst), InstData::InlineAsm { .. })
+        {
+            changed |= resolve_asm_inputs(func, inst, values);
+        }
+        match *func.inst_data(inst) {
+            InstData::Load { ty, addr, flags } if !flags.volatile => {
+                let Some(result) = load_result(func, inst) else {
+                    continue;
+                };
+                let key = (aliases.address(func, addr), ty);
+                if let Some(fact) = facts.get(&key)
+                    && (!bounded || fact.readable || flags.notrap)
+                {
+                    let value = func.resolve(fact.value);
+                    if let ScanMode::AsmImmediates(values) = mode {
+                        values.insert(result, value);
+                    } else {
+                        if let ScanMode::RequireReadable(Some(reused)) = mode {
+                            reused.push(result);
+                        }
+                        func.replace_all_uses(result, value);
+                        func.remove_inst(inst);
+                        i -= 1;
+                        changed = true;
+                    }
+                } else {
+                    record(
+                        facts,
+                        key,
+                        Fact {
+                            value: result,
+                            addr,
+                            readable: true,
+                        },
+                        bounded,
+                    );
+                }
+            }
+            InstData::Store { value, addr, flags } if !flags.volatile => {
+                let addr = if bounded { addr } else { func.resolve(addr) };
+                let value = func.resolve(value);
+                let value = if let ScanMode::AsmImmediates(values) = mode {
+                    values.get(&value).copied().unwrap_or(value)
+                } else {
+                    value
+                };
+                let ty = func.value_type(value);
+                let key = (aliases.address(func, addr), ty);
+                let readable = bounded && facts.get(&key).is_some_and(|fact| fact.readable);
+                facts.retain(
+                    |&(_, other_ty), fact| match (ty.bytes(), other_ty.bytes()) {
+                        (Some(bytes), Some(other_bytes)) => !aliases.may_alias(
+                            func,
+                            addr,
+                            u64::from(bytes),
+                            fact.addr,
+                            u64::from(other_bytes),
+                        ),
+                        _ => false, // Target-dependent pointer widths stay conservative.
+                    },
+                );
+                record(
+                    facts,
+                    key,
+                    Fact {
+                        value,
+                        addr,
+                        readable,
+                    },
+                    bounded,
+                );
+            }
+            // A marker writes indeterminate bytes to its slot alone.
+            InstData::Intrinsic { .. } if func.lifetime_marker_slot(inst).is_some() => {
+                facts.retain(|&(_, ty), fact| {
+                    aliases.marker_keeps(func, inst, fact.addr, ty.bytes())
+                });
+            }
+            ref data if data.memory_effects().may_write() => facts.clear(),
+            _ => {}
+        }
+    }
+    changed
+}
+
+fn record(facts: &mut Facts, key: (Address, Type), fact: Fact, bounded: bool) {
+    // Clearing at the cap keeps snapshot copying and store overlap checks bounded.
+    if bounded && facts.len() == MAX_FACTS {
+        facts.clear();
+    }
+    facts.insert(key, fact);
+}
+
+fn resolve_asm_inputs(
+    func: &mut Function,
+    inst: Inst,
+    values: &mut FxHashMap<Value, Value>,
+) -> bool {
+    let InstData::InlineAsm { asm, args } = func.inst_data(inst) else {
+        unreachable!("only assembly has mandatory immediates");
+    };
+    let inputs: Vec<_> = asm
+        .inputs
+        .iter()
+        .copied()
+        .zip(args.iter().copied())
+        .enumerate()
+        .filter(|(_, (operand, _))| matches!(operand, AsmOperand::Imm | AsmOperand::NumericImm))
+        .collect();
+    let mut changed = false;
+    let mut replacements = Vec::new();
+    for (index, (operand, argument)) in inputs {
+        let Some(value) = asm_constant(func, argument, inst, values, 0, &mut changed) else {
+            continue;
+        };
+        let numeric = matches!(
+            crate::const_fold::constant_ref(func, value),
+            Some(InstData::Iconst { .. })
+        );
+        if func.resolve(argument) != value
+            && (numeric
+                || operand == AsmOperand::Imm && keel_ir::symbolic_immediate(func, value).is_some())
+        {
+            replacements.push((index, value));
+        }
+    }
+    let InstData::InlineAsm { args, .. } = func.inst_data_mut(inst) else {
+        unreachable!("materializing operands retains the assembly instruction");
+    };
+    for (index, value) in replacements {
+        args[index] = value;
+        changed = true;
     }
     changed
 }

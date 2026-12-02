@@ -5,20 +5,13 @@ use super::{
     Cfi, CodeModel, Directive, Expression, Function, Output, Sink, StackAlignment, asm_arg, r32,
     r64, rip, sized, symbol_address, symbol_memory,
 };
+use crate::direct::{self, Call, bits as width};
+use crate::sysv::INT_ARGS;
 use keel_ir::{
-    ArgExt, BinaryOp, BlockCall, CallArgs, ConvertOp, EntityRef, FuncRef, InstData, IntCC,
-    Intrinsic, Purpose, Signature, Symbol, Type, UnaryOp, Value,
+    ArgExt, BinaryOp, BlockCall, CallArgs, ConvertOp, EntityRef, FuncRef, InstData, Intrinsic,
+    Signature, Symbol, Type, UnaryOp, Value,
 };
 
-fn width(ty: Type) -> Option<u32> {
-    Some(match ty {
-        Type::I8 => 8,
-        Type::I16 => 16,
-        Type::I32 => 32,
-        Type::I64 | Type::Ptr => 64,
-        _ => return None,
-    })
-}
 fn integer(ty: Type) -> bool {
     matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
 }
@@ -71,14 +64,17 @@ fn edge(
     branches: &mut Vec<(usize, usize)>,
 ) {
     let temporary = base + (func.num_values() * 8) as u32;
-    for (i, &value) in dest.args.iter().enumerate() {
-        load(out, 0, home(func, base, value));
-        store(out, 0, temporary + i as u32 * 8);
-    }
-    for (i, &value) in func.block_params(dest.block).iter().enumerate() {
-        load(out, 0, temporary + i as u32 * 8);
-        store(out, 0, home(func, base, value));
-    }
+    direct::edge_moves(
+        func.block_params(dest.block),
+        dest,
+        temporary,
+        8,
+        |value| home(func, base, value),
+        |dst, src| {
+            load(out, 0, src);
+            store(out, 0, dst);
+        },
+    );
     out.push(0xe9);
     branches.push((out.len(), dest.block.index()));
     out.extend_from_slice(&[0; 4]);
@@ -160,15 +156,9 @@ fn capture_results(
     Some(())
 }
 fn scalar_signature(sig: &Signature) -> bool {
-    !sig.variadic
-        && !sig.returns_twice
+    direct::scalar_signature(sig)
         && (sig.returns.len() <= 1 || result_registers(sig).is_some())
         && sig.x86_vector_abi.is_none()
-        && sig
-            .params
-            .iter()
-            .chain(&sig.returns)
-            .all(|p| width(p.ty).is_some() && p.purpose == Purpose::Normal)
 }
 fn arguments(
     func: &Function,
@@ -190,7 +180,7 @@ fn arguments(
         }
         // Outgoing slots are below every SSA home and edge-copy temporary.
         // rax is outside the argument bank, so argument copies cannot cycle.
-        if let Some(&reg) = [7, 6, 2, 1, 8, 9].get(index) {
+        if let Some(&reg) = INT_ARGS.get(index) {
             bytes.extend_from_slice(&[0x48 | (reg >> 3), 0x89, 0xc0 | (reg & 7)]);
         } else {
             store(bytes, 0, u32::try_from((index - 6).checked_mul(8)?).ok()?);
@@ -208,12 +198,8 @@ fn encode(
         return None;
     }
     let mut outgoing = 0usize;
-    for (_, inst) in func.layout_insts() {
-        let sig = match func.inst_data(inst) {
-            InstData::Call { func: callee, .. } => &func.callee(*callee).sig,
-            InstData::CallIndirect { sig, .. } => func.signature(*sig),
-            _ => continue,
-        };
+    for call in direct::calls(func) {
+        let Call::Abi(sig, _) = call else { continue };
         if !scalar_signature(sig) {
             return None;
         }
@@ -221,22 +207,8 @@ fn encode(
     }
     let base = u32::try_from(outgoing).ok()?;
     let entry = func.entry_block()?;
-    let extra = func
-        .blocks()
-        .map(|b| func.block_params(b).len())
-        .max()
-        .unwrap_or(0);
-    let mut used = outgoing.checked_add(func.num_values().checked_add(extra)?.checked_mul(8)?)?;
-    let mut slots = vec![0; func.num_stack_slots()];
     let alignment = stack_alignment.bytes();
-    for (slot, data) in func.stack_slots() {
-        if !data.align.is_power_of_two() || data.align as usize > alignment {
-            return None;
-        }
-        used = used.checked_add(data.align as usize - 1)? & !(data.align as usize - 1);
-        slots[slot.index()] = u32::try_from(used).ok()?;
-        used = used.checked_add(data.size as usize)?;
-    }
+    let (used, slots) = direct::stack_slots(func, outgoing, alignment)?;
     // Include the return address when rounding from the caller's boundary.
     let frame = used.checked_add(8)?.checked_next_multiple_of(alignment)? - 8;
     if frame > i32::MAX as usize / 2 {
@@ -261,7 +233,7 @@ fn encode(
     {
         // rsp+frame is the original return address; scalar stack arguments
         // begin eight bytes above it, in slots owned by the caller.
-        if let Some(&reg) = [7, 6, 2, 1, 8, 9].get(index) {
+        if let Some(&reg) = INT_ARGS.get(index) {
             bytes.extend_from_slice(&[0x48 | ((reg >> 3) << 2), 0x89, 0xc0 | ((reg & 7) << 3)]);
         } else {
             let offset = (frame as usize)
@@ -390,16 +362,10 @@ fn encode(
                     result(func, base, &mut bytes, dst?)?;
                 }
                 InstData::Convert { op, ty, arg } => {
-                    let source = width(func.value_type(*arg))?;
-                    width(*ty)?;
+                    let (source, _) = direct::conversion_bits(*op, func.value_type(*arg), *ty)?;
                     load(&mut bytes, 0, home(func, base, *arg));
-                    match op {
-                        ConvertOp::Sext => signed(&mut bytes, 0, source),
-                        ConvertOp::Uext
-                        | ConvertOp::Trunc
-                        | ConvertOp::PtrToInt
-                        | ConvertOp::IntToPtr => {}
-                        _ => return None,
+                    if *op == ConvertOp::Sext {
+                        signed(&mut bytes, 0, source);
                     }
                     result(func, base, &mut bytes, dst?)?;
                 }
@@ -408,22 +374,11 @@ fn encode(
                     let bits = width(ty)?;
                     load(&mut bytes, 0, home(func, base, args[0]));
                     load(&mut bytes, 1, home(func, base, args[1]));
-                    if matches!(cond, IntCC::Slt | IntCC::Sle | IntCC::Sgt | IntCC::Sge) {
+                    if direct::signed_comparison(*cond) {
                         signed(&mut bytes, 0, bits);
                         signed(&mut bytes, 1, bits);
                     }
-                    let condition = match cond {
-                        IntCC::Eq => 4,
-                        IntCC::Ne => 5,
-                        IntCC::Ult => 2,
-                        IntCC::Ule => 6,
-                        IntCC::Ugt => 7,
-                        IntCC::Uge => 3,
-                        IntCC::Slt => 12,
-                        IntCC::Sle => 14,
-                        IntCC::Sgt => 15,
-                        IntCC::Sge => 13,
-                    };
+                    let condition = super::condition(super::cond_code(*cond));
                     bytes.extend_from_slice(&[
                         0x48,
                         0x39,
@@ -495,51 +450,38 @@ fn encode(
                     bytes.extend_from_slice(&slots[slot.index()].to_le_bytes());
                     store(&mut bytes, 0, home(func, base, dst?));
                 }
-                InstData::Call { func: callee, args } => {
-                    let sig = &func.callee(*callee).sig;
-                    if values.len() != sig.returns.len() {
+                call @ (InstData::Call { args, .. } | InstData::CallIndirect { args, .. }) => {
+                    let sig = func.call_signature(inst)?;
+                    if values.len() != sig.returns.len()
+                        || matches!(call, InstData::CallIndirect { callee, .. }
+                            if func.value_type(*callee) != Type::Ptr)
+                    {
                         return None;
                     }
                     arguments(func, base, args, sig, &mut bytes)?;
-                    sites.push(Site {
-                        offset: bytes.len(),
-                        operation: Symbolic::Call(*callee),
-                    });
-                    // Publishing replaces exactly these five bytes with a symbolic CALL.
-                    bytes.extend_from_slice(&[0xe8, 0, 0, 0, 0]);
-                    capture_results(func, base, values, sig, &mut bytes)?;
-                }
-                InstData::CallIndirect { sig, callee, args } => {
-                    let sig = func.signature(*sig);
-                    if func.value_type(*callee) != Type::Ptr || values.len() != sig.returns.len() {
-                        return None;
-                    }
-                    arguments(func, base, args, sig, &mut bytes)?;
-                    load(&mut bytes, 10, home(func, base, *callee));
-                    bytes.extend_from_slice(&[0x41, 0xff, 0xd2]);
-                    capture_results(func, base, values, sig, &mut bytes)?;
-                }
-                InstData::Intrinsic { id, args }
-                    if matches!(
-                        id,
-                        Intrinsic::Memcpy | Intrinsic::Memmove | Intrinsic::Memset
-                    ) =>
-                {
-                    if args.len() != 3 || !values.is_empty() {
-                        return None;
-                    }
-                    for ((&value, &ty), reg) in args.iter().zip(id.info().params).zip([7, 6, 2]) {
-                        if func.value_type(value) != ty {
-                            return None;
+                    match call {
+                        InstData::Call { func: callee, .. } => {
+                            sites.push(Site {
+                                offset: bytes.len(),
+                                operation: Symbolic::Call(*callee),
+                            });
+                            // Publishing replaces these bytes with a symbolic CALL.
+                            bytes.extend_from_slice(&[0xe8, 0, 0, 0, 0]);
                         }
+                        InstData::CallIndirect { callee, .. } => {
+                            load(&mut bytes, 10, home(func, base, *callee));
+                            bytes.extend_from_slice(&[0x41, 0xff, 0xd2]);
+                        }
+                        _ => unreachable!(),
+                    }
+                    capture_results(func, base, values, sig, &mut bytes)?;
+                }
+                InstData::Intrinsic { id, args } if direct::is_memory_helper(*id) => {
+                    let name = direct::memory_helper(func, *id, args, values)?;
+                    for (&value, reg) in args.iter().zip(INT_ARGS) {
                         load(&mut bytes, 0, home(func, base, value));
                         bytes.extend_from_slice(&[0x48, 0x89, 0xc0 | reg]);
                     }
-                    let name = match id {
-                        Intrinsic::Memcpy => "memcpy",
-                        Intrinsic::Memmove => "memmove",
-                        _ => "memset",
-                    };
                     sites.push(Site {
                         offset: bytes.len(),
                         operation: Symbolic::Memory(name),
@@ -563,15 +505,12 @@ fn encode(
                     edge(func, base, &dests[1], &mut bytes, &mut branches);
                 }
                 InstData::Switch { arg, dests, cases } => {
-                    let ty = func.value_type(*arg);
-                    if !integer(ty) || dests.len() != cases.len() + 1 {
-                        return None;
-                    }
-                    let mask = u64::MAX >> (64 - width(ty)?);
+                    let (default, cases) =
+                        direct::switch_cases(func.value_type(*arg), cases, dests)?;
                     load(&mut bytes, 0, home(func, base, *arg));
-                    for (case, dest) in cases.iter().zip(&dests[1..]) {
+                    for (case, dest) in cases {
                         bytes.extend_from_slice(&[0x48, 0xb9]);
-                        bytes.extend_from_slice(&((*case as u64 & mask).to_le_bytes()));
+                        bytes.extend_from_slice(&case.to_le_bytes());
                         bytes.extend_from_slice(&[0x48, 0x39, 0xc8, 0x0f, 0x85]);
                         let next = bytes.len();
                         bytes.extend_from_slice(&[0; 4]);
@@ -579,7 +518,7 @@ fn encode(
                         let target = bytes.len();
                         displacement(&mut bytes, next, target)?;
                     }
-                    edge(func, base, &dests[0], &mut bytes, &mut branches);
+                    edge(func, base, default, &mut bytes, &mut branches);
                 }
                 InstData::Trap => bytes.extend_from_slice(&[0x0f, 0x0b]),
                 InstData::Return { args } if args.len() == func.sig.returns.len() => {
@@ -629,75 +568,67 @@ fn encode(
     })
 }
 
-fn body(
+fn emit_site(
     func: &Function,
     symbols: &crate::symbols::Symbols<'_>,
     out: &mut Output,
-    bytes: &[u8],
-    position: &mut usize,
-    end: usize,
-    sites: &mut std::iter::Peekable<std::slice::Iter<'_, Site>>,
-) {
+    operation: Symbolic,
+) -> usize {
     use keel_asm_ir::x86::{Modifier, Opcode};
-    while sites.peek().is_some_and(|site| site.offset < end) {
-        let site = sites.next().expect("peeked symbolic site");
-        out.bytes(&bytes[*position..site.offset]);
-        match site.operation {
-            Symbolic::Call(callee) => {
-                let name = &func.callee(callee).name;
-                out.branch_to_function(Opcode::Call, name, !symbols.defines(name));
-            }
-            Symbolic::Memory(name) => {
-                // Ordinary intrinsic lowering always uses the helper's PLT binding,
-                // including when a module also defines a function with that name.
-                out.branch_to_function(Opcode::Call, name, true);
-            }
-            Symbolic::Address {
-                symbol,
-                model,
-                defined,
-            } => {
-                let name = func.symbol_name(symbol);
-                match model {
-                    CodeModel::Small => out.instruction(
-                        Opcode::Mov,
-                        [
-                            asm_arg(r32(0)),
-                            asm_arg(symbol_address(name, Modifier::None)),
-                        ],
-                        false,
-                    ),
-                    CodeModel::Kernel => out.instruction(
-                        Opcode::Mov,
-                        [
-                            asm_arg(r64(0)),
-                            asm_arg(symbol_address(name, Modifier::None)),
-                        ],
-                        false,
-                    ),
-                    CodeModel::PositionIndependent if defined => out.instruction(
-                        Opcode::Lea,
-                        [
-                            asm_arg(r64(0)),
-                            asm_arg(symbol_memory(rip(), name, Modifier::None)),
-                        ],
-                        false,
-                    ),
-                    CodeModel::PositionIndependent => out.instruction(
-                        Opcode::Mov,
-                        [
-                            asm_arg(r64(0)),
-                            asm_arg(sized(symbol_memory(rip(), name, Modifier::GotPcRel), 64)),
-                        ],
-                        false,
-                    ),
-                }
+    let length = operation.length();
+    match operation {
+        Symbolic::Call(callee) => {
+            let name = &func.callee(callee).name;
+            out.branch_to_function(Opcode::Call, name, !symbols.defines(name));
+        }
+        Symbolic::Memory(name) => {
+            // Ordinary intrinsic lowering always uses the helper's PLT binding,
+            // including when a module also defines a function with that name.
+            out.branch_to_function(Opcode::Call, name, true);
+        }
+        Symbolic::Address {
+            symbol,
+            model,
+            defined,
+        } => {
+            let name = func.symbol_name(symbol);
+            match model {
+                CodeModel::Small => out.instruction(
+                    Opcode::Mov,
+                    [
+                        asm_arg(r32(0)),
+                        asm_arg(symbol_address(name, Modifier::None)),
+                    ],
+                    false,
+                ),
+                CodeModel::Kernel => out.instruction(
+                    Opcode::Mov,
+                    [
+                        asm_arg(r64(0)),
+                        asm_arg(symbol_address(name, Modifier::None)),
+                    ],
+                    false,
+                ),
+                CodeModel::PositionIndependent if defined => out.instruction(
+                    Opcode::Lea,
+                    [
+                        asm_arg(r64(0)),
+                        asm_arg(symbol_memory(rip(), name, Modifier::None)),
+                    ],
+                    false,
+                ),
+                CodeModel::PositionIndependent => out.instruction(
+                    Opcode::Mov,
+                    [
+                        asm_arg(r64(0)),
+                        asm_arg(sized(symbol_memory(rip(), name, Modifier::GotPcRel), 64)),
+                    ],
+                    false,
+                ),
             }
         }
-        *position = site.offset + site.operation.length();
     }
-    out.bytes(&bytes[*position..end]);
-    *position = end;
+    length
 }
 
 pub(super) fn emit(
@@ -729,40 +660,22 @@ pub(super) fn emit(
             offset: 8,
         }));
     }
-    out.bytes(&code.bytes[..7]);
-    if unwind {
-        out.directive(Directive::Cfi(Cfi::DefCfaOffset(u64::from(code.frame) + 8)));
-    }
-    let mut position = 7;
-    let mut sites = code.sites.iter().peekable();
-    for epilogue in code.epilogues {
-        body(
-            func,
-            symbols,
-            out,
-            &code.bytes,
-            &mut position,
-            epilogue + 7,
-            &mut sites,
-        );
-        if unwind {
-            out.directive(Directive::Cfi(Cfi::DefCfaOffset(8)));
-        }
-        out.bytes(&code.bytes[epilogue + 7..epilogue + 8]);
-        if unwind {
-            out.directive(Directive::Cfi(Cfi::DefCfaOffset(u64::from(code.frame) + 8)));
-        }
-        position = epilogue + 8;
-    }
-    body(
-        func,
-        symbols,
-        out,
-        &code.bytes,
-        &mut position,
-        code.bytes.len(),
-        &mut sites,
+    let frame_offset = u64::from(code.frame) + 8;
+    let events = std::iter::once((7, Cfi::DefCfaOffset(frame_offset))).chain(
+        code.epilogues.into_iter().flat_map(|at| {
+            [
+                (at + 7, Cfi::DefCfaOffset(8)),
+                (at + 8, Cfi::DefCfaOffset(frame_offset)),
+            ]
+        }),
     );
+    let sites = code
+        .sites
+        .into_iter()
+        .map(|site| (site.offset, site.operation));
+    direct::emit_body(out, &code.bytes, unwind, events, sites, |out, site| {
+        emit_site(func, symbols, out, site)
+    });
     out.label(format!(".L{}_end", func.name));
     if unwind {
         out.directive(Directive::Cfi(Cfi::End));

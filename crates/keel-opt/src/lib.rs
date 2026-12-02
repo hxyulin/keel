@@ -28,6 +28,7 @@ mod counted_loop;
 mod devirtualize;
 mod loop_columns;
 mod loop_matmul;
+mod loop_matrix;
 mod specialize_single_count_exit;
 mod specialize_zero_flags;
 mod wasm32;
@@ -52,10 +53,12 @@ pub use report::{InlineSite, IrCounts, OptimizationReport, PassObservation};
 mod incoming_edges;
 mod instcombine;
 mod internal_fast_calls;
+mod ir_edit;
 mod ir_match;
 mod known_bits;
 mod load_reuse;
 mod loop_dot;
+mod loop_ir;
 mod loop_rotate;
 mod loop_strength_reduce;
 mod loop_unroll;
@@ -261,12 +264,14 @@ impl ModuleContext<'_> {
 }
 
 /// A function pass with a plain kernel and its canonical-form properties.
-struct BuiltinPass {
+pub(crate) struct BuiltinPass {
     name: &'static str,
     description: &'static str,
     run: fn(&mut Function, &OptimizationContext) -> bool,
     requires_canonical: bool,
     produces_canonical: bool,
+    family: PassFamily,
+    parallel: bool,
 }
 impl BuiltinPass {
     const fn new(
@@ -280,6 +285,21 @@ impl BuiltinPass {
             run,
             requires_canonical: false,
             produces_canonical: false,
+            family: PassFamily::Other,
+            parallel: true,
+        }
+    }
+
+    const fn serial(
+        name: &'static str,
+        description: &'static str,
+        run: fn(&mut Function, &OptimizationContext) -> bool,
+        family: PassFamily,
+    ) -> Self {
+        Self {
+            family,
+            parallel: false,
+            ..Self::new(name, description, run)
         }
     }
 }
@@ -305,118 +325,99 @@ impl Pass for BuiltinPass {
     }
 
     fn parallel_function_pass(&self) -> bool {
-        true
+        self.parallel
+    }
+
+    fn family(&self) -> PassFamily {
+        self.family
     }
 }
 
-// The registry. Each pass is one named static; `PASSES` lists them in
-// `keel passes` order. Code that needs a particular pass uses its static, so
-// a pass's name decides nothing but its lookup.
-pub(crate) static FAST_MATH: &dyn Pass = &BuiltinPass::new(
-    "fast-math",
-    "simplify finite floating algebra, contract native multiply/add and refine f32 reciprocal roots",
-    fast_math::run,
-);
-pub(crate) static FAST_CFG: &dyn Pass = &fast::Cfg;
-pub(crate) static FAST_LOCAL: &dyn Pass = &fast::Local;
-pub(crate) static SMALL_MEMORY: &dyn Pass = &BuiltinPass::new(
-    "small-memory",
-    "expand ordinary constant memory intrinsics of at most 32 bytes",
-    |f, context| small_memory::run(f, small_memory::MAX_BYTES, context.scalar_memory_expansion),
-);
-pub(crate) static SHORT_RECORD_COPIES: &dyn Pass = &BuiltinPass::new(
-    "short-record-copies",
-    "expand single-record and empty paths for compact dynamic copies",
-    short_record_copies::run,
-);
-pub(crate) static SHORT_MEMCMP: &dyn Pass = &BuiltinPass::new(
-    "short-memcmp",
-    "compare four to eight bytes directly on guarded native paths",
-    short_memcmp::run,
-);
-pub(crate) static MEMORY_EXPAND: &dyn Pass = &BuiltinPass::new(
-    "memory-expand",
-    "expand ordinary constant memory intrinsics of at most 128 bytes, for tiers without inlining",
-    |f, context| {
-        small_memory::run(
-            f,
-            small_memory::LATE_MAX_BYTES,
-            context.scalar_memory_expansion,
-        )
-    },
-);
-pub(crate) static STACK_NOTRAP: &dyn Pass = &BuiltinPass::new(
-    "stack-notrap",
-    "mark loads and stores inside a fixed stack slot as unable to fault",
-    |f, _| stack_notrap::run(f),
-);
-pub(crate) static CONST_FOLD: &dyn Pass = &BuiltinPass::new(
-    "const-fold",
-    "evaluate instructions whose operands are constants",
-    |f, _| const_fold::run(f),
-);
-pub(crate) static SIMPLIFY_CFG: &dyn Pass = &BuiltinPass::new(
-    "simplify-cfg",
-    "fold constant branches, skip empty blocks, merge straight-line blocks, remove unreachable blocks",
-    |f, _| simplify_cfg::run(f),
-);
-pub(crate) static DENSE_SWITCH: &dyn Pass = &BuiltinPass::new(
-    "dense-switch",
-    "form jump-table candidates from dense equality chains",
-    |f, _| dense_switch::run(f),
-);
-pub(crate) static SWITCH_MEMBERSHIP: &dyn Pass = &BuiltinPass::new(
-    "switch-membership",
-    "replace small many-to-one switches with guarded bit tests",
-    switch_membership::run,
-);
-pub(crate) static THREAD_ENTRY_STATUS: &dyn Pass = &BuiltinPass::new(
-    "thread-entry-status",
-    "bypass a constant entry status around its shared check",
-    |f, context| {
-        context.target == VectorTarget::X86Sse2
-            && f.local
-            && f.num_blocks() >= 128
-            && f.debug_vars.is_empty()
-            && simplify_cfg::thread_entry_status(f)
-    },
-);
-pub(crate) static THREAD_CONSTANT_EDGES: &dyn Pass = &BuiltinPass::new(
-    "thread-constant-edges",
-    "route incoming constants around a shared integer status check",
-    |f, context| context.target == VectorTarget::X86Sse2 && thread_constant_edges::run(f),
-);
-pub(crate) static GVN: &dyn Pass = &BuiltinPass::new(
-    "gvn",
-    "replace equivalent pure instructions with a dominating computation",
-    |f, _| gvn::run(f),
-);
-pub(crate) static GVN_SIZE: &dyn Pass = &BuiltinPass::new(
-    "gvn-size",
-    "preserve native foldable operands during value numbering",
-    |f, context| {
-        if native_size_value_placement(f, context.target) {
-            gvn::run_size(f, context.target)
-        } else {
-            gvn::run(f)
+type ModuleTransform = fn(&mut Module, &mut ModuleContext<'_>) -> Option<bool>;
+
+enum ModuleKernel {
+    Scoped(ModuleTransform),
+    Whole(fn(&mut Module) -> bool),
+}
+
+pub(crate) struct ModulePass {
+    name: &'static str,
+    description: &'static str,
+    kernel: ModuleKernel,
+    family: PassFamily,
+    inline_budget: bool,
+    cleanup: &'static [&'static dyn Pass],
+}
+
+impl ModulePass {
+    const fn scoped(name: &'static str, description: &'static str, run: ModuleTransform) -> Self {
+        Self {
+            name,
+            description,
+            kernel: ModuleKernel::Scoped(run),
+            family: PassFamily::Other,
+            inline_budget: false,
+            cleanup: &[],
         }
-    },
-);
-pub(crate) static DCE: &dyn Pass = &BuiltinPass::new(
-    "dce",
-    "remove unused pure instructions and block parameters",
-    |f, _| dce::run(f),
-);
-pub(crate) static GCM: &dyn Pass = &BuiltinPass::new(
-    "gcm",
-    "move pure instructions out of loops and into the branches that need them; copy constants to each block using them",
-    |f, _| gcm::run(f),
-);
-pub(crate) static GCM_SIZE: &dyn Pass = &BuiltinPass::new(
-    "gcm-size",
-    "global code motion with constant branch arguments placed before adjacent comparisons",
-    |f, context| gcm::run_size_for_target(f, context.target),
-);
+    }
+
+    const fn whole(
+        name: &'static str,
+        description: &'static str,
+        run: fn(&mut Module) -> bool,
+    ) -> Self {
+        Self {
+            name,
+            description,
+            kernel: ModuleKernel::Whole(run),
+            family: PassFamily::Other,
+            inline_budget: false,
+            cleanup: &[],
+        }
+    }
+
+    const fn with_family(mut self, family: PassFamily) -> Self {
+        self.family = family;
+        self
+    }
+
+    const fn with_inline_budget(mut self) -> Self {
+        self.inline_budget = true;
+        self
+    }
+
+    const fn with_cleanup(mut self, cleanup: &'static [&'static dyn Pass]) -> Self {
+        self.cleanup = cleanup;
+        self
+    }
+}
+
+impl Pass for ModulePass {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn description(&self) -> &'static str {
+        self.description
+    }
+    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
+        false
+    }
+    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
+        match self.kernel {
+            ModuleKernel::Scoped(run) => run(module, context),
+            ModuleKernel::Whole(run) => context.whole_module(module, run),
+        }
+    }
+    fn family(&self) -> PassFamily {
+        self.family
+    }
+    fn uses_inline_budget(&self) -> bool {
+        self.inline_budget
+    }
+    fn cleanup_passes(&self) -> &'static [&'static dyn Pass] {
+        self.cleanup
+    }
+}
 
 fn native_size_value_placement(f: &Function, target: VectorTarget) -> bool {
     match target {
@@ -435,301 +436,328 @@ fn has_wide_dispatch(f: &Function) -> bool {
             matches!(f.inst_data(i), keel_ir::InstData::Switch { cases, .. } if cases.len() >= 64)
         })
 }
-pub(crate) static X86_SIZE_LOCAL: &dyn Pass = &BuiltinPass::new(
-    "x86-size-local",
-    "prepare compact x86 sums, scaled fields, read/write addresses, and null comparisons",
-    |f, context| {
-        (context.target == VectorTarget::X86Sse2
-            || context.target == VectorTarget::Portable
-                && f.attrs.x86_no_sse
-                && context.layout == Some(DataLayout::NATIVE64))
-            && gcm::run_x86_size_local(f)
-    },
-);
-pub(crate) static TERMINAL_MERGE: &dyn Pass = &BuiltinPass::new(
-    "terminal-merge",
-    "merge equivalent terminal blocks with matching external inputs",
-    |f, _| terminal_merge::run(f, false),
-);
-pub(crate) static TERMINAL_MERGE_SIZE: &dyn Pass = &BuiltinPass::new(
-    "terminal-merge-size",
-    "merge equivalent terminal blocks and parameterize profitable x86 tails",
-    |f, context| terminal_merge::run(f, context.target == VectorTarget::X86Sse2),
-);
-pub(crate) static CONSTANT_DATA: &dyn Pass = &constant_data::ConstantData;
-pub(crate) static SWITCH_VALUES: &dyn Pass = &switch_values::SwitchValues;
-pub(crate) static INSTCOMBINE: &dyn Pass = &BuiltinPass {
-    requires_canonical: true,
-    ..BuiltinPass::new(
-        "instcombine",
-        "combine integer identities, fold constants, and reduce power-of-two arithmetic",
+
+// Register each pass once, in the order shown by `keel passes`.
+macro_rules! register_passes {
+    ($($name:ident = $pass:expr),+ $(,)?) => {
+        $(pub(crate) static $name: &dyn Pass = $pass;)+
+        /// Every registered pass, in `keel passes` order.
+        pub static PASSES: &[&dyn Pass] = &[$($name),+];
+    };
+}
+
+register_passes! {
+    FAST_CFG = &fast::FAST_CFG,
+    FAST_LOCAL = &fast::FAST_LOCAL,
+    SMALL_MEMORY = &BuiltinPass::new(
+        "small-memory",
+        "expand ordinary constant memory intrinsics of at most 32 bytes",
+        |f, context| small_memory::run(f, small_memory::MAX_BYTES, context.scalar_memory_expansion),
+    ),
+    SHORT_RECORD_COPIES = &BuiltinPass::new(
+        "short-record-copies",
+        "expand single-record and empty paths for compact dynamic copies",
+        short_record_copies::run,
+    ),
+    SHORT_MEMCMP = &BuiltinPass::new(
+        "short-memcmp",
+        "compare four to eight bytes directly on guarded native paths",
+        short_memcmp::run,
+    ),
+    MEMORY_EXPAND = &BuiltinPass::new(
+        "memory-expand",
+        "expand ordinary constant memory intrinsics of at most 128 bytes, for tiers without inlining",
         |f, context| {
-            if context.canonical {
-                instcombine::run_canonical(f)
+            small_memory::run(
+                f,
+                small_memory::LATE_MAX_BYTES,
+                context.scalar_memory_expansion,
+            )
+        },
+    ),
+    STACK_NOTRAP = &BuiltinPass::new(
+        "stack-notrap",
+        "mark loads and stores inside a fixed stack slot as unable to fault",
+        |f, _| stack_notrap::run(f),
+    ),
+    CONST_FOLD = &BuiltinPass::new(
+        "const-fold",
+        "evaluate instructions whose operands are constants",
+        |f, _| const_fold::run(f),
+    ),
+    FAST_MATH = &BuiltinPass::new(
+        "fast-math",
+        "simplify finite floating algebra, contract native multiply/add and refine f32 reciprocal roots",
+        fast_math::run,
+    ),
+    SIMPLIFY_CFG = &BuiltinPass::new(
+        "simplify-cfg",
+        "fold constant branches, skip empty blocks, merge straight-line blocks, remove unreachable blocks",
+        |f, _| simplify_cfg::run(f),
+    ),
+    DENSE_SWITCH = &BuiltinPass::new(
+        "dense-switch",
+        "form jump-table candidates from dense equality chains",
+        |f, _| dense_switch::run(f),
+    ),
+    SWITCH_MEMBERSHIP = &BuiltinPass::new(
+        "switch-membership",
+        "replace small many-to-one switches with guarded bit tests",
+        switch_membership::run,
+    ),
+    THREAD_ENTRY_STATUS = &BuiltinPass::new(
+        "thread-entry-status",
+        "bypass a constant entry status around its shared check",
+        |f, context| {
+            context.target == VectorTarget::X86Sse2
+                && f.local
+                && f.num_blocks() >= 128
+                && f.debug_vars.is_empty()
+                && simplify_cfg::thread_entry_status(f)
+        },
+    ),
+    THREAD_CONSTANT_EDGES = &BuiltinPass::new(
+        "thread-constant-edges",
+        "route incoming constants around a shared integer status check",
+        |f, context| context.target == VectorTarget::X86Sse2 && thread_constant_edges::run(f),
+    ),
+    GVN = &BuiltinPass::new(
+        "gvn",
+        "replace equivalent pure instructions with a dominating computation",
+        |f, _| gvn::run(f),
+    ),
+    GVN_SIZE = &BuiltinPass::new(
+        "gvn-size",
+        "preserve native foldable operands during value numbering",
+        |f, context| {
+            if native_size_value_placement(f, context.target) {
+                gvn::run_size(f, context.target)
             } else {
-                instcombine::run(f)
+                gvn::run(f)
             }
         },
-    )
-};
-pub(crate) static PHI_SIMPLIFY: &dyn Pass = &BuiltinPass::new(
-    "phi-simplify",
-    "replace trivial block parameters with their dominating incoming value",
-    |f, _| phi_simplify::run(f),
-);
-pub(crate) static AARCH64_SIZE_ENTRY_ARGS: &dyn Pass = &BuiltinPass::new(
-    "aarch64-size-entry-args",
-    "remove block parameters that only forward one entry pointer",
-    |f, context| {
-        context.target == VectorTarget::Aarch64Neon && phi_simplify::forward_entry_pointers(f)
-    },
-);
-pub(crate) static BOUNDED_STACK_DSE: &dyn Pass = &BuiltinPass::new(
-    "bounded-stack-dse",
-    "remove overwritten notrap stores to proven private stack bytes (opt-in)",
-    |f, _| bounded_stack_dse::run(f),
-);
-pub(crate) static MEMORY_FORWARD: &dyn Pass = &BuiltinPass::new(
-    "memory-forward",
-    "forward exact-address ordinary loads and stores within a block",
-    |f, _| memory_forward::run(f),
-);
-pub(crate) static KNOWN_BITS: &dyn Pass = &BuiltinPass::new(
-    "known-bits",
-    "prove integer bits and ranges to remove redundant masks and fold comparisons",
-    |f, _| known_bits::run(f),
-);
-pub(crate) static CANONICALIZE: &dyn Pass = &BuiltinPass {
-    produces_canonical: true,
-    ..BuiltinPass::new(
-        "canonicalize",
-        "resolve operand aliases and normalize integer operand order and comparisons",
-        |f, _| canonicalize::run(f),
-    )
-};
-pub(crate) static STACK_FORWARD: &dyn Pass = &BuiltinPass::new(
-    "stack-forward",
-    "forward bytes in private fixed stack objects exposed by inlining",
-    |f, context| {
-        stack_forward::run_with_layout(
-            f,
-            context.layout,
-            context.target == VectorTarget::Aarch64Neon,
-            matches!(
-                context.target,
-                VectorTarget::X86Sse2 | VectorTarget::Aarch64Neon
-            ),
-            false,
+    ),
+    DCE = &BuiltinPass::new(
+        "dce",
+        "remove unused pure instructions and block parameters",
+        |f, _| dce::run(f),
+    ),
+    GCM = &BuiltinPass::new(
+        "gcm",
+        "move pure instructions out of loops and into the branches that need them; copy constants to each block using them",
+        |f, _| gcm::run(f),
+    ),
+    GCM_SIZE = &BuiltinPass::new(
+        "gcm-size",
+        "global code motion with constant branch arguments placed before adjacent comparisons",
+        |f, context| gcm::run_size_for_target(f, context.target),
+    ),
+    X86_SIZE_LOCAL = &BuiltinPass::new(
+        "x86-size-local",
+        "prepare compact x86 sums, scaled fields, read/write addresses, and null comparisons",
+        |f, context| {
+            (context.target == VectorTarget::X86Sse2
+                || context.target == VectorTarget::Portable
+                    && f.attrs.x86_no_sse
+                    && context.layout == Some(DataLayout::NATIVE64))
+                && gcm::run_x86_size_local(f)
+        },
+    ),
+    TERMINAL_MERGE = &BuiltinPass::new(
+        "terminal-merge",
+        "merge equivalent terminal blocks with matching external inputs",
+        |f, _| terminal_merge::run(f, false),
+    ),
+    TERMINAL_MERGE_SIZE = &BuiltinPass::new(
+        "terminal-merge-size",
+        "merge equivalent terminal blocks and parameterize profitable x86 tails",
+        |f, context| terminal_merge::run(f, context.target == VectorTarget::X86Sse2),
+    ),
+    CONSTANT_DATA = &constant_data::CONSTANT_DATA,
+    INSTCOMBINE = &BuiltinPass {
+        requires_canonical: true,
+        ..BuiltinPass::new(
+            "instcombine",
+            "combine integer identities, fold constants, and reduce power-of-two arithmetic",
+            |f, context| {
+                if context.canonical {
+                    instcombine::run_canonical(f)
+                } else {
+                    instcombine::run(f)
+                }
+            },
         )
     },
-);
-pub(crate) static CALL_CONTRACTS: &dyn Pass = &BuiltinPass::new(
-    "call-contracts",
-    "trim direct noreturn call continuations and lower direct nounwind invokes",
-    |f, _| call_contracts::run(f),
-);
-pub(crate) static STACK_PROMOTE: &dyn Pass = &BuiltinPass::new(
-    "stack-promote",
-    "promote initialized disjoint private stack fields to loop SSA",
-    |f, _| stack_promote::run(f),
-);
-pub(crate) static STACK_PROMOTE_LARGE: &dyn Pass = &BuiltinPass::new(
-    "stack-promote-large",
-    "promote initialized private fields with pruned SSA and larger CFG budgets",
-    |f, _| stack_promote::run_large(f),
-);
-pub(crate) static STACK_PROMOTE_BALANCED: &dyn Pass = &BuiltinPass::new(
-    "stack-promote-balanced",
-    "use measured native budgets for private stack-field promotion",
-    |f, context| match context.target {
-        VectorTarget::Aarch64Neon => stack_promote::run_large(f),
-        VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run(f),
+    PHI_SIMPLIFY = &BuiltinPass::new(
+        "phi-simplify",
+        "replace trivial block parameters with their dominating incoming value",
+        |f, _| phi_simplify::run(f),
+    ),
+    AARCH64_SIZE_ENTRY_ARGS = &BuiltinPass::new(
+        "aarch64-size-entry-args",
+        "remove block parameters that only forward one entry pointer",
+        |f, context| {
+            context.target == VectorTarget::Aarch64Neon && phi_simplify::forward_entry_pointers(f)
+        },
+    ),
+    MEMORY_FORWARD = &BuiltinPass::new(
+        "memory-forward",
+        "forward exact-address ordinary loads and stores within a block",
+        |f, _| memory_forward::run(f),
+    ),
+    BOUNDED_STACK_DSE = &BuiltinPass::new(
+        "bounded-stack-dse",
+        "remove overwritten notrap stores to proven private stack bytes (opt-in)",
+        |f, _| bounded_stack_dse::run(f),
+    ),
+    KNOWN_BITS = &BuiltinPass::new(
+        "known-bits",
+        "prove integer bits and ranges to remove redundant masks and fold comparisons",
+        |f, _| known_bits::run(f),
+    ),
+    CANONICALIZE = &BuiltinPass {
+        produces_canonical: true,
+        ..BuiltinPass::new(
+            "canonicalize",
+            "resolve operand aliases and normalize integer operand order and comparisons",
+            |f, _| canonicalize::run(f),
+        )
     },
-);
-pub(crate) static STACK_PROMOTE_SIZE: &dyn Pass = &BuiltinPass::new(
-    "stack-promote-size",
-    "limit call-crossing stack-field promotion on AArch64",
-    |f, context| match context.target {
-        VectorTarget::Aarch64Neon => stack_promote::run_aarch64_size(f),
-        VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run_large(f),
-    },
-);
-pub(crate) static STACK_CLEANUP_SIZE: &dyn Pass = &BuiltinPass::new(
-    "stack-cleanup-size",
-    "retry private stack promotion and forwarding after Size CFG cleanup",
-    |f, context| {
-        let with_sse = context.target == VectorTarget::X86Sse2;
-        let scalar_x86 = context.target == VectorTarget::Portable
-            && f.attrs.x86_no_sse
-            && context.layout == Some(DataLayout::NATIVE64);
-        if !(with_sse || scalar_x86) || f.num_stack_slots() == 0 {
-            return false;
-        }
-        let overwritten = bounded_stack_dse::run_entry_before_asm(f);
-        let promoted = stack_promote::run_with_empty_barriers(f);
-        let forwarded = stack_forward::run_with_layout(f, context.layout, false, with_sse, true);
-        let removed = dce::run(f);
-        let copy = small_memory::promote_stack_copy(f, context);
-        let countdown = simplify_cfg::fold_empty_countdowns(f);
-        overwritten || promoted || forwarded || removed || copy || countdown
-    },
-);
-pub(crate) static IF_CONVERT: &dyn Pass = &BuiltinPass::new(
-    "if-convert",
-    "convert bounded nontrapping scalar diamonds to selects (opt-in)",
-    |f, _| if_convert::run(f),
-);
-pub(crate) static LOAD_REUSE: &dyn Pass = &load_reuse::LoadReuse;
-pub(crate) static FAST_LOOP_DOT: &dyn Pass = &loop_dot::FastLoopDot;
-pub(crate) static AUTO_LOOP_BATCH: &dyn Pass = &loop_dot::AutoLoopBatch;
-pub(crate) static LOOP_BATCH_SCALAR: &dyn Pass = &loop_dot::LoopBatchScalar;
-pub(crate) static LOOP_BATCH: &dyn Pass = &loop_dot::LoopBatch;
-pub(crate) static LOOP_DOT: &dyn Pass = &loop_dot::LoopDot;
-pub(crate) static LOOP_ROTATE: &dyn Pass = &loop_rotate::LoopRotate;
-pub(crate) static LOOP_STRENGTH_REDUCE: &dyn Pass = &loop_strength_reduce::LoopStrengthReduce;
-pub(crate) static LOOP_UNROLL: &dyn Pass = &loop_unroll::LoopUnroll;
-pub(crate) static LOOP_UNROLL_WORDS: &dyn Pass = &loop_vectorize::LoopUnrollWords;
-pub(crate) static LOOP_UNROLL_EXACT: &dyn Pass = &loop_unroll_exact::LoopUnrollExact;
-pub(crate) static STACK_INDEX_UNROLL: &dyn Pass = &loop_unroll_exact::StackIndexUnroll;
-pub(crate) static LOOP_COPY: &dyn Pass = &loop_vectorize::LoopCopy;
-pub(crate) static LOOP_VECTORIZE: &dyn Pass = &loop_vectorize::LoopVectorize;
-pub(crate) static LOOP_REDUCE: &dyn Pass = &loop_vectorize::LoopReduce;
-pub(crate) static LOOP_REDUCE_MULTI: &dyn Pass = &loop_vectorize::MultiLoopReduce;
-pub(crate) static FAST_LOOP_REDUCE: &dyn Pass = &loop_vectorize::FastLoopReduce;
-pub(crate) static INLINE: &dyn Pass = &inline::Inline;
-pub(crate) static INLINE_NONINTERPOSABLE: &dyn Pass = &inline::InlineNoninterposable;
-pub(crate) static ADJACENT_ABS: &dyn Pass = &BuiltinPass::new(
-    "adjacent-abs",
-    "convert a private scalar absolute-value triangle without moving memory",
-    |f, _| adjacent_abs::run(f),
-);
-pub(crate) static INLINE_CHEAP_RESERVE: &dyn Pass = &inline::InlineCheapReserve;
-pub(crate) static INLINE_LATE_RECORD_COPY: &dyn Pass = &inline::InlineLateRecordCopy;
-pub(crate) static CALL_LOAD_REUSE: &dyn Pass = &call_load_reuse::CallLoadReuse;
-pub(crate) static INTERNAL_FAST_CALLS: &dyn Pass = &internal_fast_calls::InternalFastCalls;
-pub(crate) static TAIL_CALLS: &dyn Pass = &tail_calls::TailCalls;
-pub(crate) static SPECIALIZE_ZERO_FLAGS: &dyn Pass = &specialize_zero_flags::SpecializeZeroFlags;
-pub(crate) static SPECIALIZE_SINGLE_COUNT_EXIT: &dyn Pass =
-    &specialize_single_count_exit::SpecializeSingleCountExit;
-pub(crate) static CONSTANT_ARGS: &dyn Pass = &constant_args::ConstantArgs;
-pub(crate) static CONSTANT_RETURNS: &dyn Pass = &constant_returns::ConstantReturns;
-pub(crate) static BRANCH_FACTS: &dyn Pass = &BuiltinPass::new(
-    "branch-facts",
-    "fold integer comparisons known from dominating edges",
-    |f, _| branch_facts::run(f),
-);
-pub(crate) static FOLD_ZERO_BYTE_SUFFIX: &dyn Pass = &BuiltinPass::new(
-    "fold-zero-byte-suffix",
-    "shortcut a scalar xor-and-multiply recurrence over zero high bytes",
-    |f, _| fold_zero_byte_suffix::run(f),
-);
-pub(crate) static RANGE_FACTS: &dyn Pass = &BuiltinPass::new(
-    "range-facts",
-    "fold bounded signed and unsigned ranges on dominating edges",
-    |f, _| branch_facts::run_ranges(f),
-);
-pub(crate) static OUTLINE_COLD: &dyn Pass = &outline_cold::OutlineCold;
-pub(crate) static OUTLINE_DIAMONDS: &dyn Pass = &outline_diamonds::OutlineDiamonds;
-pub(crate) static EMPTY_CALLS: &dyn Pass = &module_cleanup::EmptyCalls;
-pub(crate) static INLINE_GUARDS: &dyn Pass = &inline::InlineGuards;
-pub(crate) static UNUSED_FUNCTIONS: &dyn Pass = &module_cleanup::UnusedFunctions;
-pub(crate) static COMPACT_UNUSED_FUNCTIONS: &dyn Pass = &module_cleanup::CompactUnusedFunctions;
-pub(crate) static PRIVATE_AGGREGATE_CLEANUP: &dyn Pass =
-    &private_aggregate::PrivateAggregateCleanup;
-pub(crate) static LOOP_COLUMNS: &dyn Pass = &loop_columns::LoopColumns;
-pub(crate) static LOOP_MATMUL: &dyn Pass = &loop_matmul::LoopMatmul;
-pub(crate) static DEVIRTUALIZE: &dyn Pass = &devirtualize::Devirtualize;
-pub(crate) static INLINE_SIZE: &dyn Pass = &inline::InlineSize::Main;
-pub(crate) static INLINE_SIZE_FRAMED: &dyn Pass = &inline::InlineSize::FramedCleanup;
-pub(crate) static X86_INTERRUPT_ASM: &dyn Pass = &x86_interrupt_asm::X86InterruptAsm;
-
-/// Every registered pass, in `keel passes` order.
-pub static PASSES: &[&dyn Pass] = &[
-    FAST_CFG,
-    FAST_LOCAL,
-    SMALL_MEMORY,
-    SHORT_RECORD_COPIES,
-    SHORT_MEMCMP,
-    MEMORY_EXPAND,
-    STACK_NOTRAP,
-    CONST_FOLD,
-    FAST_MATH,
-    SIMPLIFY_CFG,
-    DENSE_SWITCH,
-    SWITCH_MEMBERSHIP,
-    THREAD_ENTRY_STATUS,
-    THREAD_CONSTANT_EDGES,
-    GVN,
-    GVN_SIZE,
-    DCE,
-    GCM,
-    GCM_SIZE,
-    X86_SIZE_LOCAL,
-    TERMINAL_MERGE,
-    TERMINAL_MERGE_SIZE,
-    CONSTANT_DATA,
-    INSTCOMBINE,
-    PHI_SIMPLIFY,
-    AARCH64_SIZE_ENTRY_ARGS,
-    MEMORY_FORWARD,
-    BOUNDED_STACK_DSE,
-    KNOWN_BITS,
-    CANONICALIZE,
-    STACK_FORWARD,
-    CALL_CONTRACTS,
-    STACK_PROMOTE,
-    STACK_PROMOTE_LARGE,
-    STACK_PROMOTE_BALANCED,
-    STACK_PROMOTE_SIZE,
-    STACK_CLEANUP_SIZE,
-    IF_CONVERT,
-    LOAD_REUSE,
-    LOOP_ROTATE,
-    LOOP_STRENGTH_REDUCE,
-    LOOP_UNROLL,
-    LOOP_UNROLL_EXACT,
-    STACK_INDEX_UNROLL,
-    LOOP_UNROLL_WORDS,
-    LOOP_DOT,
-    LOOP_BATCH,
-    LOOP_BATCH_SCALAR,
-    AUTO_LOOP_BATCH,
-    FAST_LOOP_DOT,
-    LOOP_VECTORIZE,
-    LOOP_COPY,
-    LOOP_REDUCE,
-    LOOP_REDUCE_MULTI,
-    FAST_LOOP_REDUCE,
-    INLINE,
-    INLINE_NONINTERPOSABLE,
-    ADJACENT_ABS,
-    INLINE_CHEAP_RESERVE,
-    INLINE_LATE_RECORD_COPY,
-    CALL_LOAD_REUSE,
-    INTERNAL_FAST_CALLS,
-    TAIL_CALLS,
-    OUTLINE_COLD,
-    OUTLINE_DIAMONDS,
-    SWITCH_VALUES,
-    BRANCH_FACTS,
-    FOLD_ZERO_BYTE_SUFFIX,
-    RANGE_FACTS,
-    CONSTANT_ARGS,
-    CONSTANT_RETURNS,
-    SPECIALIZE_ZERO_FLAGS,
-    SPECIALIZE_SINGLE_COUNT_EXIT,
-    EMPTY_CALLS,
-    INLINE_GUARDS,
-    UNUSED_FUNCTIONS,
-    COMPACT_UNUSED_FUNCTIONS,
-    PRIVATE_AGGREGATE_CLEANUP,
-    INLINE_SIZE,
-    INLINE_SIZE_FRAMED,
-    X86_INTERRUPT_ASM,
-    DEVIRTUALIZE,
-    LOOP_MATMUL,
-    LOOP_COLUMNS,
-];
+    STACK_FORWARD = &BuiltinPass::new(
+        "stack-forward",
+        "forward bytes in private fixed stack objects exposed by inlining",
+        |f, context| {
+            stack_forward::run_with_layout(
+                f,
+                context.layout,
+                context.target == VectorTarget::Aarch64Neon,
+                matches!(
+                    context.target,
+                    VectorTarget::X86Sse2 | VectorTarget::Aarch64Neon
+                ),
+                false,
+            )
+        },
+    ),
+    CALL_CONTRACTS = &BuiltinPass::new(
+        "call-contracts",
+        "trim direct noreturn call continuations and lower direct nounwind invokes",
+        |f, _| call_contracts::run(f),
+    ),
+    STACK_PROMOTE = &BuiltinPass::new(
+        "stack-promote",
+        "promote initialized disjoint private stack fields to loop SSA",
+        |f, _| stack_promote::run(f),
+    ),
+    STACK_PROMOTE_LARGE = &BuiltinPass::new(
+        "stack-promote-large",
+        "promote initialized private fields with pruned SSA and larger CFG budgets",
+        |f, _| stack_promote::run_large(f),
+    ),
+    STACK_PROMOTE_BALANCED = &BuiltinPass::new(
+        "stack-promote-balanced",
+        "use measured native budgets for private stack-field promotion",
+        |f, context| match context.target {
+            VectorTarget::Aarch64Neon => stack_promote::run_large(f),
+            VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run(f),
+        },
+    ),
+    STACK_PROMOTE_SIZE = &BuiltinPass::new(
+        "stack-promote-size",
+        "limit call-crossing stack-field promotion on AArch64",
+        |f, context| match context.target {
+            VectorTarget::Aarch64Neon => stack_promote::run_aarch64_size(f),
+            VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run_large(f),
+        },
+    ),
+    STACK_CLEANUP_SIZE = &BuiltinPass::new(
+        "stack-cleanup-size",
+        "retry private stack promotion and forwarding after Size CFG cleanup",
+        |f, context| {
+            let with_sse = context.target == VectorTarget::X86Sse2;
+            let scalar_x86 = context.target == VectorTarget::Portable
+                && f.attrs.x86_no_sse
+                && context.layout == Some(DataLayout::NATIVE64);
+            if !(with_sse || scalar_x86) || f.num_stack_slots() == 0 {
+                return false;
+            }
+            let overwritten = bounded_stack_dse::run_entry_before_asm(f);
+            let promoted = stack_promote::run_with_empty_barriers(f);
+            let forwarded = stack_forward::run_with_layout(f, context.layout, false, with_sse, true);
+            let removed = dce::run(f);
+            let copy = small_memory::promote_stack_copy(f, context);
+            let countdown = simplify_cfg::fold_empty_countdowns(f);
+            overwritten || promoted || forwarded || removed || copy || countdown
+        },
+    ),
+    IF_CONVERT = &BuiltinPass::new(
+        "if-convert",
+        "convert bounded nontrapping scalar diamonds to selects (opt-in)",
+        |f, _| if_convert::run(f),
+    ),
+    LOAD_REUSE = &load_reuse::LOAD_REUSE,
+    LOOP_ROTATE = &loop_rotate::LOOP_ROTATE,
+    LOOP_STRENGTH_REDUCE = &loop_strength_reduce::LOOP_STRENGTH_REDUCE,
+    LOOP_UNROLL = &loop_unroll::LOOP_UNROLL,
+    LOOP_UNROLL_EXACT = &loop_unroll_exact::LOOP_UNROLL_EXACT,
+    STACK_INDEX_UNROLL = &loop_unroll_exact::STACK_INDEX_UNROLL,
+    LOOP_UNROLL_WORDS = &loop_vectorize::LOOP_UNROLL_WORDS,
+    LOOP_DOT = &loop_dot::LOOP_DOT,
+    LOOP_BATCH = &loop_dot::LOOP_BATCH,
+    LOOP_BATCH_SCALAR = &loop_dot::LOOP_BATCH_SCALAR,
+    AUTO_LOOP_BATCH = &loop_dot::AUTO_LOOP_BATCH,
+    FAST_LOOP_DOT = &loop_dot::FAST_LOOP_DOT,
+    LOOP_VECTORIZE = &loop_vectorize::LOOP_VECTORIZE,
+    LOOP_COPY = &loop_vectorize::LOOP_COPY,
+    LOOP_REDUCE = &loop_vectorize::LOOP_REDUCE,
+    LOOP_REDUCE_MULTI = &loop_vectorize::LOOP_REDUCE_MULTI,
+    FAST_LOOP_REDUCE = &loop_vectorize::FAST_LOOP_REDUCE,
+    INLINE = &inline::INLINE,
+    INLINE_NONINTERPOSABLE = &inline::INLINE_NONINTERPOSABLE,
+    ADJACENT_ABS = &BuiltinPass::new(
+        "adjacent-abs",
+        "convert a private scalar absolute-value triangle without moving memory",
+        |f, _| adjacent_abs::run(f),
+    ),
+    INLINE_CHEAP_RESERVE = &inline::INLINE_CHEAP_RESERVE,
+    INLINE_LATE_RECORD_COPY = &inline::INLINE_LATE_RECORD_COPY,
+    CALL_LOAD_REUSE = &call_load_reuse::CALL_LOAD_REUSE,
+    INTERNAL_FAST_CALLS = &internal_fast_calls::INTERNAL_FAST_CALLS,
+    TAIL_CALLS = &tail_calls::TAIL_CALLS,
+    OUTLINE_COLD = &outline_cold::OUTLINE_COLD,
+    OUTLINE_DIAMONDS = &outline_diamonds::OUTLINE_DIAMONDS,
+    SWITCH_VALUES = &switch_values::SWITCH_VALUES,
+    BRANCH_FACTS = &BuiltinPass::new(
+        "branch-facts",
+        "fold integer comparisons known from dominating edges",
+        |f, _| branch_facts::run(f),
+    ),
+    FOLD_ZERO_BYTE_SUFFIX = &BuiltinPass::new(
+        "fold-zero-byte-suffix",
+        "shortcut a scalar xor-and-multiply recurrence over zero high bytes",
+        |f, _| fold_zero_byte_suffix::run(f),
+    ),
+    RANGE_FACTS = &BuiltinPass::new(
+        "range-facts",
+        "fold bounded signed and unsigned ranges on dominating edges",
+        |f, _| branch_facts::run_ranges(f),
+    ),
+    CONSTANT_ARGS = &constant_args::CONSTANT_ARGS,
+    CONSTANT_RETURNS = &constant_returns::CONSTANT_RETURNS,
+    SPECIALIZE_ZERO_FLAGS = &specialize_zero_flags::SPECIALIZE_ZERO_FLAGS,
+    SPECIALIZE_SINGLE_COUNT_EXIT = &specialize_single_count_exit::SpecializeSingleCountExit,
+    EMPTY_CALLS = &module_cleanup::EMPTY_CALLS,
+    INLINE_GUARDS = &inline::INLINE_GUARDS,
+    UNUSED_FUNCTIONS = &module_cleanup::UNUSED_FUNCTIONS,
+    COMPACT_UNUSED_FUNCTIONS = &module_cleanup::COMPACT_UNUSED_FUNCTIONS,
+    PRIVATE_AGGREGATE_CLEANUP = &private_aggregate::PrivateAggregateCleanup,
+    INLINE_SIZE = &inline::INLINE_SIZE,
+    INLINE_SIZE_FRAMED = &inline::INLINE_SIZE_FRAMED,
+    X86_INTERRUPT_ASM = &x86_interrupt_asm::X86_INTERRUPT_ASM,
+    DEVIRTUALIZE = &devirtualize::DEVIRTUALIZE,
+    LOOP_MATMUL = &loop_matmul::LOOP_MATMUL,
+    LOOP_COLUMNS = &loop_columns::LOOP_COLUMNS,
+}
 
 /// Controls repeated checks after passes and canonical restoration only.
 /// Does not change pass correctness requirements or canonical restoration.
@@ -885,25 +913,8 @@ impl OptimizationTier {
     pub fn pipeline(self) -> &'static [&'static str] {
         match self {
             Self::None => &[],
-            Self::Fast => &[
-                "fast-cfg",
-                "fast-local",
-                "fast-cfg",
-                "memory-expand",
-                "stack-notrap",
-                "dce",
-                "fast-loop-reduce",
-            ],
-            Self::Basic => &[
-                "simplify-cfg",
-                "canonicalize",
-                "instcombine",
-                "call-contracts",
-                "simplify-cfg",
-                "memory-expand",
-                "stack-notrap",
-                "dce",
-            ],
+            Self::Fast => &FAST_PIPELINE,
+            Self::Basic => &BASIC_PIPELINE,
             Self::Balanced => BALANCED_PIPELINE,
             Self::Size => SIZE_PIPELINE,
             Self::Full => DEFAULT_PIPELINE,
@@ -911,20 +922,23 @@ impl OptimizationTier {
     }
 }
 
-/// Scalar and memory cleanup shared by the Balanced and Size rounds. The first
-/// Balanced round also expands small memory intrinsics after `gvn`.
-const fn release_round_scalar(number: &'static str) -> [&'static str; 6] {
-    [
-        "simplify-cfg",
-        "canonicalize",
-        "instcombine",
-        "call-contracts",
-        "simplify-cfg",
-        number,
-    ]
-}
-const RELEASE_ROUND_SCALAR: [&str; 6] = release_round_scalar("gvn");
-const SIZE_ROUND_SCALAR: [&str; 6] = release_round_scalar("gvn-size");
+const SCALAR_CLEANUP: [&str; 5] = [
+    "simplify-cfg",
+    "canonicalize",
+    "instcombine",
+    "call-contracts",
+    "simplify-cfg",
+];
+const MEMORY_EXPANSION: [&str; 3] = ["memory-expand", "stack-notrap", "dce"];
+const FAST_PIPELINE: [&str; 7] = concat(&[
+    &["fast-cfg", "fast-local", "fast-cfg"],
+    &MEMORY_EXPANSION,
+    &["fast-loop-reduce"],
+]);
+const BASIC_PIPELINE: [&str; 8] = concat(&[&SCALAR_CLEANUP, &MEMORY_EXPANSION]);
+
+const RELEASE_ROUND_SCALAR: [&str; 6] = concat(&[&SCALAR_CLEANUP, &["gvn"]]);
+const SIZE_ROUND_SCALAR: [&str; 6] = concat(&[&SCALAR_CLEANUP, &["gvn-size"]]);
 const fn release_round_memory(promote: &'static str) -> [&'static str; 6] {
     [
         "stack-forward",
@@ -937,6 +951,7 @@ const fn release_round_memory(promote: &'static str) -> [&'static str; 6] {
 }
 const BALANCED_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-balanced");
 const SIZE_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-size");
+const RELEASE_PROLOGUE: [&str; 3] = ["constant-data", "private-aggregate-cleanup", "known-bits"];
 /// Known-bit, call and reachability cleanup closing Balanced and Size.
 const RELEASE_EPILOGUE: [&str; 13] = [
     "constant-args",
@@ -954,23 +969,22 @@ const RELEASE_EPILOGUE: [&str; 13] = [
     "tail-calls",
 ];
 
-// `const-fold` ahead of the first inliner: frontends may leave operations on
-// literals, such as `ineg 1`, and inliner admission counts instructions.
-const BALANCED_PARTS: &[&[&str]] = &[
-    &["constant-data"],
-    &["private-aggregate-cleanup"],
-    &["known-bits"],
-    &["const-fold"],
+const BALANCED_ROUND: [&str; 13] = concat(&[
     &["inline-noninterposable"],
     &RELEASE_ROUND_SCALAR,
+    &BALANCED_ROUND_MEMORY,
+]);
+
+const BALANCED_PARTS: &[&[&str]] = &[
+    &RELEASE_PROLOGUE,
+    // Fold literal operations before the first inliner counts instructions.
+    &["const-fold", "inline-noninterposable"],
+    &RELEASE_ROUND_SCALAR,
+    // Only the first Balanced round expands small memory intrinsics.
     &["small-memory"],
     &BALANCED_ROUND_MEMORY,
-    &["inline-noninterposable"],
-    &RELEASE_ROUND_SCALAR,
-    &BALANCED_ROUND_MEMORY,
-    &["inline-noninterposable"],
-    &RELEASE_ROUND_SCALAR,
-    &BALANCED_ROUND_MEMORY,
+    &BALANCED_ROUND,
+    &BALANCED_ROUND,
     &RELEASE_EPILOGUE,
     &["terminal-merge"],
 ];
@@ -981,22 +995,16 @@ const BALANCED_PARTS: &[&[&str]] = &[
 /// balanced schedule; Full retains its separately measured pass ordering.
 pub const BALANCED_PIPELINE: &[&str] = &concat::<{ total_len(BALANCED_PARTS) }>(BALANCED_PARTS);
 
-// The first Size round cleans up before any inlining.
+const SIZE_ROUND: [&str; 13] = concat(&[&SIZE_ROUND_SCALAR, &["small-memory"], &SIZE_ROUND_MEMORY]);
+
 const SIZE_PARTS: &[&[&str]] = &[
-    &["constant-data"],
-    &["private-aggregate-cleanup"],
-    &["known-bits"],
-    &SIZE_ROUND_SCALAR,
-    &["small-memory"],
-    &SIZE_ROUND_MEMORY,
+    &RELEASE_PROLOGUE,
+    // The first Size round cleans up before any inlining.
+    &SIZE_ROUND,
     &["inline-size"],
-    &SIZE_ROUND_SCALAR,
-    &["small-memory"],
-    &SIZE_ROUND_MEMORY,
+    &SIZE_ROUND,
     &["inline-size"],
-    &SIZE_ROUND_SCALAR,
-    &["small-memory"],
-    &SIZE_ROUND_MEMORY,
+    &SIZE_ROUND,
     // Motion exposes equivalent computations for GVN. Preserve cheap local
     // producers and restore other copies after numbering.
     &["gcm-size", "gvn-size", "gcm-size", "dce"],
@@ -1029,16 +1037,11 @@ pub fn optimize_with_tier(module: &mut Module, tier: OptimizationTier) -> Result
     run_passes(module, tier.pipeline())
 }
 
-const FULL_ROUND_MEMORY: [&str; 8] = [
-    "inline-cheap-reserve",
-    "simplify-cfg",
-    "canonicalize",
-    "instcombine",
-    "call-contracts",
-    "simplify-cfg",
-    "gvn",
-    "small-memory",
-];
+const FULL_ROUND_MEMORY: [&str; 8] = concat(&[
+    &["inline-cheap-reserve"],
+    &RELEASE_ROUND_SCALAR,
+    &["small-memory"],
+]);
 
 const FULL_ROUND_CLEANUP: [&str; 10] = [
     "stack-forward",

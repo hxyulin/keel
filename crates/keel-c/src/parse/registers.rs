@@ -80,9 +80,7 @@ impl<'a> Parser<'a> {
             || spec.is_volatile
             || d.is_const
             || d.is_volatile
-            || d.sugar.is_const(&self.typedefs)
-            || d.sugar.is_volatile(&self.typedefs)
-            || d.sugar.is_restrict(&self.typedefs)
+            || d.sugar.qualifier_bits(&self.typedefs) != 0
         {
             return Err(Error::new(
                 loc,

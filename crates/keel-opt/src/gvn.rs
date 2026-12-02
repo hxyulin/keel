@@ -17,9 +17,7 @@
 use crate::VectorTarget;
 use crate::scratch::Scratch;
 use keel_ir::fxhash::{FxBuildHasher, FxHashMap};
-use keel_ir::{
-    BinaryOp, EntityRef, Function, Inst, InstData, IntCC, OverflowOp, Type, Value, ValueDef,
-};
+use keel_ir::{BinaryOp, EntityRef, Function, Inst, InstData, OverflowOp, Type, Value, ValueDef};
 use std::borrow::Cow;
 use std::hash::BuildHasher;
 
@@ -283,26 +281,11 @@ pub(crate) fn canonical<'a>(
         }
         InstData::Icmp { cond, args } if args[0].index() > args[1].index() => {
             args.swap(0, 1);
-            *cond = reverse(*cond);
+            *cond = cond.swapped();
         }
         _ => {}
     }
     Cow::Owned(key)
-}
-
-/// Swap the operands without negating the predicate. Signedness is retained.
-pub(crate) fn reverse(cond: IntCC) -> IntCC {
-    match cond {
-        IntCC::Eq | IntCC::Ne => cond,
-        IntCC::Slt => IntCC::Sgt,
-        IntCC::Sle => IntCC::Sge,
-        IntCC::Sgt => IntCC::Slt,
-        IntCC::Sge => IntCC::Sle,
-        IntCC::Ult => IntCC::Ugt,
-        IntCC::Ule => IntCC::Uge,
-        IntCC::Ugt => IntCC::Ult,
-        IntCC::Uge => IntCC::Ule,
-    }
 }
 
 pub(crate) fn is_commutative(op: BinaryOp) -> bool {

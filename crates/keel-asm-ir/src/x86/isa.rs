@@ -33,6 +33,32 @@ impl IsaOperand {
             _ => 1,
         }]
     }
+
+    /// General-purpose register width for these operand and address sizes.
+    pub fn gpr_width(self, size: u16, address: u16) -> Option<u16> {
+        Some(match self.kind {
+            "gpr8" => 8,
+            "gpr16" => 16,
+            "gpr32" => 32,
+            "gpr64" => 64,
+            "gpr16_32_64" => size,
+            "gpr32_32_64" if size == 64 => 64,
+            "gpr16_32_32" if size == 16 => 16,
+            "gpr32_32_64" | "gpr16_32_32" => 32,
+            "gpr_asz" => address,
+            _ => return None,
+        })
+    }
+
+    /// ISA register kind of a vector index in a VSIB memory operand.
+    pub fn vsib_index_kind(self) -> Option<&'static str> {
+        match self.kind {
+            "mem_vsibx" => Some("xmm"),
+            "mem_vsiby" => Some("ymm"),
+            "mem_vsibz" => Some("zmm"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

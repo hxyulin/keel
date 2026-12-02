@@ -464,7 +464,9 @@ impl Sink for Output {
                         keel_asm_ir::x86::write_expression(s, expression, Modifier::None).unwrap();
                     }
                     Directive::Align(n) => write_decimal(s, "\t.p2align\t", (*n).into()).unwrap(),
-                    Directive::Bytes(bytes) if !bytes.is_empty() => write_bytes(s, bytes),
+                    Directive::Bytes(bytes) if !bytes.is_empty() => {
+                        crate::text::write_bytes(s, bytes)
+                    }
                     _ => {
                         writeln!(s, "\t{d}").unwrap();
                         return;
@@ -482,21 +484,12 @@ impl Sink for Output {
         }
         match self {
             Self::Text(s, _) => {
-                write_bytes(s, bytes);
+                crate::text::write_bytes(s, bytes);
                 s.push('\n');
             }
             Self::Structured(p) => p.directive(Directive::Bytes(bytes.to_vec())),
             Self::Stream(s) => s.item(Item::Directive(Directive::Bytes(bytes.to_vec()))),
         }
-    }
-}
-
-/// `\t.byte\t` and the decimal bytes separated by `, `.
-fn write_bytes(out: &mut crate::text::Text, bytes: &[u8]) {
-    out.push_str("\t.byte\t");
-    for (i, &b) in bytes.iter().enumerate() {
-        let separator = if i > 0 { ", " } else { "" };
-        crate::text::write_decimal(out, separator, b.into()).unwrap();
     }
 }
 

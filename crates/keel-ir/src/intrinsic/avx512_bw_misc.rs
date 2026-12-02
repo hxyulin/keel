@@ -1,5 +1,7 @@
 //! BW absolute value, scalar broadcasts, blends and byte SAD operations.
-use super::*;
+use super::avx512_forms::{forms, masked_descriptor, masked_shape};
+use super::{Intrinsic, Type, VectorType};
+use keel_asm_ir::x86::EvexMnemonic;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum X86Avx512BwMiscKind {
     Abs,
@@ -20,206 +22,52 @@ pub struct X86Avx512BwMisc {
 }
 impl Intrinsic {
     pub fn x86_avx512_bw_misc(self) -> Option<X86Avx512BwMisc> {
+        use X86Avx512BwMiscKind::*;
         macro_rules! descriptor {
-            ($name:literal,$kind:ident,$result:ident,$byte:ident,$mask:ident,$scalar:ident,$opcode:ident) => {{
-                const R: Type = Type::Vector(VectorType::$result);
-                const B: Type = Type::Vector(VectorType::$byte);
-                const M: Type = Type::$mask;
-                const S: Type = Type::$scalar;
-                use X86Avx512BwMiscKind::*;
-                X86Avx512BwMisc {
-                    name: $name,
-                    kind: $kind,
-                    result: VectorType::$result,
-                    scalar: S,
-                    opcode: EvexMnemonic::$opcode,
-                    params: match $kind {
-                        Abs => &[R, M, R],
-                        Broadcast => &[R, M, S],
-                        Blend => &[M, R, R],
-                        Sad => &[B, B],
-                        Dbsad => &[R, M, B, B, Type::I32],
+            ($kind:ident, $name:expr, $lane:ident, $width:literal, $opcode:ident) => {
+                masked_descriptor!(
+                    X86Avx512BwMisc, $kind; $name, $lane, $width, $opcode;
+                    result = (VECTOR_SHAPE, V, M);
+                    {
+                        const B: Type = Type::Vector(masked_shape($width, Type::I8).0);
+                        match $kind {
+                            Abs => &[V, M, V],
+                            Broadcast => &[V, M, Type::$lane],
+                            Blend => &[M, V, V],
+                            Sad => &[B, B],
+                            Dbsad => &[V, M, B, B, Type::I32],
+                        }
+                    } => &[V],
+                    scalar: match $kind {
+                        Sad | Dbsad => Type::I8,
+                        _ => Type::$lane,
                     },
-                    returns: &[R],
-                }
-            }};
+                )
+            };
         }
-        Some(match self {
-            Self::X86Avx512BwPabsb128 => {
-                descriptor!("x86_avx512bw_pabsb128", Abs, I8x16, I8x16, I16, I8, Vpabsb)
+        forms!(self, descriptor, bw;
+            I8 {
+                Abs, Vpabsb, "pabsb" =>
+                    [128: X86Avx512BwPabsb128, 256: X86Avx512BwPabsb256, 512: X86Avx512BwPabsb512];
+                Broadcast, Vpbroadcastb, "broadcastb" =>
+                    [128: X86Avx512BwBroadcastb128, 256: X86Avx512BwBroadcastb256, 512: X86Avx512BwBroadcastb512];
+                Blend, Vpblendmb, "blendb" =>
+                    [128: X86Avx512BwBlendb128, 256: X86Avx512BwBlendb256, 512: X86Avx512BwBlendb512];
             }
-            Self::X86Avx512BwPabsw128 => {
-                descriptor!("x86_avx512bw_pabsw128", Abs, I16x8, I8x16, I8, I16, Vpabsw)
+            I16 {
+                Abs, Vpabsw, "pabsw" =>
+                    [128: X86Avx512BwPabsw128, 256: X86Avx512BwPabsw256, 512: X86Avx512BwPabsw512];
+                Broadcast, Vpbroadcastw, "broadcastw" =>
+                    [128: X86Avx512BwBroadcastw128, 256: X86Avx512BwBroadcastw256, 512: X86Avx512BwBroadcastw512];
+                Blend, Vpblendmw, "blendw" =>
+                    [128: X86Avx512BwBlendw128, 256: X86Avx512BwBlendw256, 512: X86Avx512BwBlendw512];
+                Dbsad, Vdbpsadbw, "dbsad" =>
+                    [128: X86Avx512BwDbsad128, 256: X86Avx512BwDbsad256, 512: X86Avx512BwDbsad512];
             }
-            Self::X86Avx512BwBroadcastb128 => descriptor!(
-                "x86_avx512bw_broadcastb128",
-                Broadcast,
-                I8x16,
-                I8x16,
-                I16,
-                I8,
-                Vpbroadcastb
-            ),
-            Self::X86Avx512BwBroadcastw128 => descriptor!(
-                "x86_avx512bw_broadcastw128",
-                Broadcast,
-                I16x8,
-                I8x16,
-                I8,
-                I16,
-                Vpbroadcastw
-            ),
-            Self::X86Avx512BwBlendb128 => descriptor!(
-                "x86_avx512bw_blendb128",
-                Blend,
-                I8x16,
-                I8x16,
-                I16,
-                I8,
-                Vpblendmb
-            ),
-            Self::X86Avx512BwBlendw128 => descriptor!(
-                "x86_avx512bw_blendw128",
-                Blend,
-                I16x8,
-                I8x16,
-                I8,
-                I16,
-                Vpblendmw
-            ),
-            Self::X86Avx512BwPsadbw128 => {
-                descriptor!("x86_avx512bw_psadbw128", Sad, I64x2, I8x16, I8, I8, Vpsadbw)
+            I64 {
+                Sad, Vpsadbw, "psadbw" =>
+                    [128: X86Avx512BwPsadbw128, 256: X86Avx512BwPsadbw256, 512: X86Avx512BwPsadbw512];
             }
-            Self::X86Avx512BwDbsad128 => descriptor!(
-                "x86_avx512bw_dbsad128",
-                Dbsad,
-                I16x8,
-                I8x16,
-                I8,
-                I8,
-                Vdbpsadbw
-            ),
-            Self::X86Avx512BwPabsb256 => {
-                descriptor!("x86_avx512bw_pabsb256", Abs, I8x32, I8x32, I32, I8, Vpabsb)
-            }
-            Self::X86Avx512BwPabsw256 => descriptor!(
-                "x86_avx512bw_pabsw256",
-                Abs,
-                I16x16,
-                I8x32,
-                I16,
-                I16,
-                Vpabsw
-            ),
-            Self::X86Avx512BwBroadcastb256 => descriptor!(
-                "x86_avx512bw_broadcastb256",
-                Broadcast,
-                I8x32,
-                I8x32,
-                I32,
-                I8,
-                Vpbroadcastb
-            ),
-            Self::X86Avx512BwBroadcastw256 => descriptor!(
-                "x86_avx512bw_broadcastw256",
-                Broadcast,
-                I16x16,
-                I8x32,
-                I16,
-                I16,
-                Vpbroadcastw
-            ),
-            Self::X86Avx512BwBlendb256 => descriptor!(
-                "x86_avx512bw_blendb256",
-                Blend,
-                I8x32,
-                I8x32,
-                I32,
-                I8,
-                Vpblendmb
-            ),
-            Self::X86Avx512BwBlendw256 => descriptor!(
-                "x86_avx512bw_blendw256",
-                Blend,
-                I16x16,
-                I8x32,
-                I16,
-                I16,
-                Vpblendmw
-            ),
-            Self::X86Avx512BwPsadbw256 => {
-                descriptor!("x86_avx512bw_psadbw256", Sad, I64x4, I8x32, I8, I8, Vpsadbw)
-            }
-            Self::X86Avx512BwDbsad256 => descriptor!(
-                "x86_avx512bw_dbsad256",
-                Dbsad,
-                I16x16,
-                I8x32,
-                I16,
-                I8,
-                Vdbpsadbw
-            ),
-            Self::X86Avx512BwPabsb512 => {
-                descriptor!("x86_avx512bw_pabsb512", Abs, I8x64, I8x64, I64, I8, Vpabsb)
-            }
-            Self::X86Avx512BwPabsw512 => descriptor!(
-                "x86_avx512bw_pabsw512",
-                Abs,
-                I16x32,
-                I8x64,
-                I32,
-                I16,
-                Vpabsw
-            ),
-            Self::X86Avx512BwBroadcastb512 => descriptor!(
-                "x86_avx512bw_broadcastb512",
-                Broadcast,
-                I8x64,
-                I8x64,
-                I64,
-                I8,
-                Vpbroadcastb
-            ),
-            Self::X86Avx512BwBroadcastw512 => descriptor!(
-                "x86_avx512bw_broadcastw512",
-                Broadcast,
-                I16x32,
-                I8x64,
-                I32,
-                I16,
-                Vpbroadcastw
-            ),
-            Self::X86Avx512BwBlendb512 => descriptor!(
-                "x86_avx512bw_blendb512",
-                Blend,
-                I8x64,
-                I8x64,
-                I64,
-                I8,
-                Vpblendmb
-            ),
-            Self::X86Avx512BwBlendw512 => descriptor!(
-                "x86_avx512bw_blendw512",
-                Blend,
-                I16x32,
-                I8x64,
-                I32,
-                I16,
-                Vpblendmw
-            ),
-            Self::X86Avx512BwPsadbw512 => {
-                descriptor!("x86_avx512bw_psadbw512", Sad, I64x8, I8x64, I8, I8, Vpsadbw)
-            }
-            Self::X86Avx512BwDbsad512 => descriptor!(
-                "x86_avx512bw_dbsad512",
-                Dbsad,
-                I16x32,
-                I8x64,
-                I32,
-                I8,
-                Vdbpsadbw
-            ),
-            _ => return None,
-        })
+        )
     }
 }

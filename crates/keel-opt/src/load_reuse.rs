@@ -14,71 +14,61 @@
 //! Exact stores also publish their value, but do not establish readability.
 //! Store-to-load forwarding requires a prior successful read of that exact
 //! field, or an explicit notrap promise on the later load. Stores stay pinned.
-use crate::memory_alias::{Address, AliasInfo};
+use crate::memory_alias::AliasInfo;
+use crate::memory_forward::{Fact, Facts, ScanMode, load_result, scan_block};
 use keel_ir::dominators::ControlFlowGraph;
-use keel_ir::fxhash::FxHashMap;
-use keel_ir::{EntityRef, Function, InstData, Type, Value, ValueDef};
+use keel_ir::{Block, EntityRef, Function, InstData, Value};
 
-pub struct LoadReuse;
-impl crate::Pass for LoadReuse {
-    fn name(&self) -> &'static str {
-        "load-reuse"
-    }
-    fn description(&self) -> &'static str {
-        "reuse successful reads and exact stored values across bounded CFG chains"
-    }
-    fn run(&self, func: &mut Function, _: &crate::OptimizationContext) -> bool {
+pub(crate) static LOAD_REUSE: crate::BuiltinPass = crate::BuiltinPass::new(
+    "load-reuse",
+    "reuse successful reads and exact stored values across bounded CFG chains",
+    |func, _| {
         let mut reused = Vec::new();
         let changed = reuse(func, Some(&mut reused), true);
         if !reused.is_empty() {
             crate::gvn::run_late(func, &reused);
         }
         changed
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-    fn parallel_function_pass(&self) -> bool {
-        true
-    }
-}
+    },
+);
 
 const MAX_EDGES: usize = 8;
-const MAX_FACTS: usize = 128;
 const MAX_PREDS: usize = 8;
-#[derive(Clone, Copy)]
-struct Fact {
-    value: Value,
-    addr: Value,
-    readable: bool,
+
+/// Merge only completed predecessor states. Missing exits, including unvisited
+/// backedges, and excessive chain depth discard the incoming facts.
+pub(crate) fn merge_predecessor_facts<M: Clone>(
+    preds: &[Block],
+    exits: &[Option<(usize, M)>],
+    join: impl Fn(&mut M, &M),
+) -> Option<(usize, M)> {
+    let (&first, others) = preds.split_first()?;
+    let mut depth = 0;
+    for pred in preds {
+        let (pred_depth, _) = exits[pred.index()].as_ref()?;
+        if *pred_depth >= MAX_EDGES {
+            return None;
+        }
+        depth = depth.max(*pred_depth);
+    }
+    let mut facts = exits[first.index()].as_ref()?.1.clone();
+    for pred in others {
+        join(&mut facts, &exits[pred.index()].as_ref()?.1);
+    }
+    Some((depth + 1, facts))
 }
-type Facts = FxHashMap<(Address, Type), Fact>;
 
 fn incoming(
     func: &Function,
     cfg: &ControlFlowGraph,
-    block: keel_ir::Block,
+    block: Block,
     exits: &[Option<(usize, Facts)>],
 ) -> (usize, Facts) {
     let preds = cfg.preds(block);
-    if Some(block) == func.entry_block() || preds.is_empty() || preds.len() > MAX_PREDS {
+    if Some(block) == func.entry_block() || preds.len() > MAX_PREDS {
         return (0, Facts::default());
     }
-    let mut depth = 0;
-    // Refuse the entire merge if any predecessor has not completed, including
-    // loop backedges. Never run a fixed point or invent phi memory values.
-    for pred in preds {
-        let Some((pred_depth, _)) = &exits[pred.index()] else {
-            return (0, Facts::default());
-        };
-        depth = depth.max(*pred_depth);
-    }
-    if depth >= MAX_EDGES {
-        return (0, Facts::default());
-    }
-    let mut facts = exits[preds[0].index()].as_ref().unwrap().1.clone();
-    for pred in &preds[1..] {
-        let other = &exits[pred.index()].as_ref().unwrap().1;
+    merge_predecessor_facts(preds, exits, |facts, other| {
         facts.retain(|key, fact| {
             if let Some(other) = other.get(key)
                 && func.resolve(fact.value) == func.resolve(other.value)
@@ -89,8 +79,8 @@ fn incoming(
                 false
             }
         });
-    }
-    (depth + 1, facts)
+    })
+    .unwrap_or_default()
 }
 
 /// A one-block loop can reuse the value written by its preceding iteration.
@@ -167,7 +157,7 @@ fn loop_incoming(
         } = *func.inst_data(i)
             && !flags.volatile
             && (aliases.address(func, addr), load_ty) == key
-            && matches!(func.value_def(func.first_result(i)), ValueDef::Result(owner, 0) if owner == i)
+            && load_result(func, i).is_some()
         {
             read = true;
         }
@@ -210,7 +200,7 @@ pub(crate) fn run_local(func: &mut Function) -> bool {
     reuse(func, None, false)
 }
 
-fn reuse(func: &mut Function, mut reused: Option<&mut Vec<Value>>, across_blocks: bool) -> bool {
+fn reuse(func: &mut Function, reused: Option<&mut Vec<Value>>, across_blocks: bool) -> bool {
     // A debugger may edit source variable homes between source locations.
     // Avoid inferring availability anywhere in functions with such homes.
     if !func.debug_vars.is_empty() {
@@ -238,6 +228,7 @@ fn reuse(func: &mut Function, mut reused: Option<&mut Vec<Value>>, across_blocks
     };
     let mut changed = false;
     let mut local_facts = Facts::default();
+    let mut mode = ScanMode::RequireReadable(reused);
     for &block in analysis.dom.rpo() {
         let (depth, mut facts) = if !across_blocks {
             (0, std::mem::take(&mut local_facts))
@@ -255,86 +246,7 @@ fn reuse(func: &mut Function, mut reused: Option<&mut Vec<Value>>, across_blocks
                 }
             }
         }
-        // Only the visited load is removed; the next one moves into its place.
-        let mut i = 0;
-        while let Some(&inst) = func.block_insts(block).get(i) {
-            i += 1;
-            match *func.inst_data(inst) {
-                InstData::Load { ty, addr, flags } if !flags.volatile => {
-                    let key = (aliases.address(func, addr), ty);
-                    let result = func.first_result(inst);
-                    // Replacements leave the observable read in layout. Its
-                    // redirected old result is neither a memory fact nor a
-                    // result that this pass may redirect again.
-                    if !matches!(func.value_def(result), ValueDef::Result(owner, 0) if owner == inst)
-                    {
-                        continue;
-                    }
-                    if let Some(fact) = facts.get(&key)
-                        && (fact.readable || flags.notrap)
-                    {
-                        if let Some(reused) = reused.as_deref_mut() {
-                            reused.push(result);
-                        }
-                        func.replace_all_uses(result, func.resolve(fact.value));
-                        func.remove_inst(inst);
-                        i -= 1;
-                        changed = true;
-                    } else {
-                        // Clearing at the cap is deterministic and keeps both
-                        // snapshot copying and each store's alias scan bounded.
-                        if facts.len() == MAX_FACTS {
-                            facts.clear();
-                        }
-                        facts.insert(
-                            key,
-                            Fact {
-                                value: result,
-                                addr,
-                                readable: true,
-                            },
-                        );
-                    }
-                }
-                InstData::Store { value, addr, flags } if !flags.volatile => {
-                    let value = func.resolve(value);
-                    let ty = func.value_type(value);
-                    let key = (aliases.address(func, addr), ty);
-                    let readable = facts.get(&key).is_some_and(|fact| fact.readable);
-                    facts.retain(
-                        |&(_, other_ty), fact| match (ty.bytes(), other_ty.bytes()) {
-                            (Some(bytes), Some(other_bytes)) => !aliases.may_alias(
-                                func,
-                                addr,
-                                u64::from(bytes),
-                                fact.addr,
-                                u64::from(other_bytes),
-                            ),
-                            _ => false,
-                        },
-                    );
-                    if facts.len() == MAX_FACTS {
-                        facts.clear();
-                    }
-                    facts.insert(
-                        key,
-                        Fact {
-                            value,
-                            addr,
-                            readable,
-                        },
-                    );
-                }
-                // A marker writes indeterminate bytes to its slot alone.
-                InstData::Intrinsic { .. } if func.lifetime_marker_slot(inst).is_some() => {
-                    facts.retain(|&(_, ty), fact| {
-                        aliases.marker_keeps(func, inst, fact.addr, ty.bytes())
-                    });
-                }
-                ref data if data.memory_effects().may_write() => facts.clear(),
-                _ => {}
-            }
-        }
+        changed |= scan_block(func, block, &aliases, &mut facts, &mut mode);
         if across_blocks {
             if remaining[block.index()] != 0 {
                 exits[block.index()] = Some((depth, facts));

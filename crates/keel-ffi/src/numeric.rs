@@ -23,9 +23,9 @@ api! {
         // SAFETY: Public pointer contract covers module and output.
         unsafe { output(module, out, |_| {
             let lane = ty(lane)?;
-            let shape = VectorType::ALL.iter().find(|v| v.lane_type() == lane && u32::from(v.lanes()) == lanes)
+            let shape = VectorType::for_lanes(lane, lanes)
                 .ok_or_else(|| invalid("unsupported vector shape"))?;
-            Ok(type_id(Type::Vector(*shape)))
+            Ok(type_id(Type::Vector(shape)))
         }) }
     }
 }

@@ -166,7 +166,7 @@ pub(crate) fn normalize(func: &Function, data: &mut InstData) {
         }
         InstData::Icmp { cond, args } if out_of_order(func, args[0], args[1]) => {
             args.swap(0, 1);
-            *cond = crate::gvn::reverse(*cond);
+            *cond = cond.swapped();
         }
         _ => {}
     }

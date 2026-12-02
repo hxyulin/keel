@@ -1,5 +1,5 @@
 use crate::*;
-use read::{Operation, Reader};
+use read::{COMPACT_UNWIND_SIZE, Operation, Reader};
 use write::u32le;
 
 const ENTRIES_PER_PAGE: usize = 511;
@@ -48,56 +48,60 @@ struct Entry {
     encoding: u32,
     lsda: u32,
 }
+impl Entry {
+    fn unencoded(start: u32, end: u32) -> Self {
+        Self {
+            start,
+            end,
+            encoding: 0,
+            lsda: 0,
+        }
+    }
+}
+
+fn compact_records(data: &[u8]) -> Result<&[[u8; COMPACT_UNWIND_SIZE]]> {
+    let (records, tail) = data.as_chunks();
+    if !tail.is_empty() {
+        return fail("compact unwind size is not a multiple of 32");
+    }
+    Ok(records)
+}
+
+fn dwarf_unwind_bytes(o: &read::Object<'_>) -> usize {
+    o.sections
+        .iter()
+        .filter(|s| s.name == "__eh_frame")
+        .map(|s| s.data.len())
+        .sum()
+}
+
 impl Linker<'_> {
-    // This bound includes one gap per pair of input records, all possible
-    // personalities and LSDA entries. It is independent of final addresses.
-    fn unwind_counts(&self) -> Result<(usize, usize, usize)> {
+    // This bound includes all possible gaps and LSDAs. The personality count
+    // depends only on symbol identities and stays fixed across layout passes.
+    pub(crate) fn unwind_bound(&self) -> Result<(usize, usize)> {
         let mut records = 0usize;
-        let mut lsdas = 0usize;
         let mut personalities = BTreeSet::new();
         for (oi, o) in self.objects.iter().enumerate() {
             records = records
                 .checked_add(o.unwind.len())
                 .ok_or("unwind record count overflow")?;
-            for u in &o.unwind {
-                lsdas += usize::from(u.lsda.is_some());
-                if let Some(si) = u.personality {
-                    personalities.insert(self.got_key(oi, si)?);
-                }
+            for si in o.unwind.iter().filter_map(|u| u.personality) {
+                personalities.insert(self.got_key(oi, si)?);
             }
-            for s in &o.sections {
-                if s.segment != "__LD" || s.name != "__compact_unwind" {
-                    continue;
-                }
-                if s.data.len() % 32 != 0 {
-                    return fail("compact unwind size is not a multiple of 32");
-                }
+            for s in o.compact_unwind_sections() {
                 records = records
-                    .checked_add(s.data.len() / 32)
+                    .checked_add(compact_records(&s.data)?.len())
                     .ok_or("unwind record count overflow")?;
-                for at in (0..s.data.len()).step_by(32) {
-                    lsdas = lsdas
-                        .checked_add(usize::from(Reader(&s.data).u32(at + 12)? & 0x40000000 != 0))
-                        .ok_or("unwind LSDA count overflow")?;
-                }
-                for rel in &s.relocs {
-                    if (rel.offset as usize) % 32 == 16 {
-                        personalities.insert(self.got_key(oi, rel.symbol as usize)?);
-                    }
+                for rel in s.compact_personalities() {
+                    personalities.insert(self.got_key(oi, rel.symbol as usize)?);
                 }
             }
         }
-        Ok((records, personalities.len(), lsdas))
-    }
-
-    pub(crate) fn unwind_bound(&self) -> Result<usize> {
-        let (records, personalities, _) = self.unwind_counts()?;
+        let count = personalities.len();
         let ranges = records
             .checked_add(records.saturating_sub(1))
             .ok_or("unwind range count overflow")?;
-        // Count every record as a potential LSDA: unusual relocations may
-        // change its flag/pointer during provisional layout.
-        Ok(Layout::new(ranges, personalities, records)?.size)
+        Ok((Layout::new(ranges, count, records)?.size, count))
     }
 
     // Reuse a successful size calculation only for ordinary pointer records.
@@ -113,10 +117,7 @@ impl Linker<'_> {
             for u in &o.unwind {
                 starts.push(self.native_unwind_start(oi, u).ok()?);
             }
-            for s in &o.sections {
-                if s.segment != "__LD" || s.name != "__compact_unwind" {
-                    continue;
-                }
+            for s in o.compact_unwind_sections() {
                 // UNSIGNED in a TLV descriptor can subtract a moving TLS
                 // template base as well as adding the symbol target.
                 if s.flags & 255 == 0x13 {
@@ -127,11 +128,11 @@ impl Linker<'_> {
                         || r.kind != 0
                         || r.pc
                         || (r.width as usize) != 8
-                        || !matches!((r.offset as usize) % 32, 0 | 16 | 24)
+                        || !matches!((r.offset as usize) % COMPACT_UNWIND_SIZE, 0 | 16 | 24)
                     {
                         return None;
                     }
-                    if r.offset.is_multiple_of(32) {
+                    if (r.offset as usize).is_multiple_of(COMPACT_UNWIND_SIZE) {
                         starts.push(self.unwind_target(oi, r).ok()?.1);
                     }
                 }
@@ -140,66 +141,41 @@ impl Linker<'_> {
         Some(starts)
     }
 
-    // Relocate only metadata into scratch payloads using the real relocation
-    // validator. Restore every original payload even on error: final relocation
-    // must apply addends exactly once, after layout has been fixed.
-    pub(crate) fn planned_unwind_size(&mut self) -> Result<usize> {
-        let mut originals = Vec::new();
-        let result = (|| {
-            for oi in 0..self.objects.len() {
-                for si in 0..self.objects[oi].sections.len() {
-                    let s = &self.objects[oi].sections[si];
-                    if s.segment == "__LD" && s.name == "__compact_unwind" {
-                        originals.push((oi, si, s.data.clone()));
-                        self.relocate_section(oi, si)?;
-                    }
+    // Preview compact unwind patches in input order with the final relocation
+    // validator. No input or output state is changed by provisional layout.
+    pub(crate) fn planned_unwind_size(&self, personalities: usize) -> Result<usize> {
+        let mut payloads = Vec::new();
+        for (oi, o) in self.objects.iter().enumerate() {
+            for (si, s) in o.sections.iter().enumerate() {
+                if s.is_compact_unwind() {
+                    payloads.push(self.preview_compact_unwind(oi, si)?);
                 }
             }
-            let (_, personalities, lsdas) = self.unwind_counts()?;
-            let mut entries = Vec::new();
-            for o in &self.objects {
-                for s in &o.sections {
-                    if s.segment == "__LD" && s.name == "__compact_unwind" {
-                        let r = Reader(&s.data);
-                        for at in (0..s.data.len()).step_by(32) {
-                            let (start, end) = function_range(r.u64(at)?, r.u32(at + 8)?)?;
-                            entries.push(Entry {
-                                start,
-                                end,
-                                encoding: 0,
-                                lsda: 0,
-                            });
-                        }
-                    }
-                }
-            }
-            for (oi, o) in self.objects.iter().enumerate() {
-                for u in &o.unwind {
-                    let (start, end) = function_range(self.native_unwind_start(oi, u)?, u.length)?;
-                    entries.push(Entry {
-                        start,
-                        end,
-                        encoding: 0,
-                        lsda: 0,
-                    });
-                }
-            }
-            Ok(Layout::new(function_ranges(entries)?.len(), personalities, lsdas)?.size)
-        })();
-        for (oi, si, data) in originals {
-            self.objects[oi].sections[si].data = data;
         }
-        result
+        // There is at most one LSDA per record, and unwind_bound checked the
+        // total record count before layout. Relocation does not resize records.
+        let mut lsdas = 0;
+        let mut entries = Vec::new();
+        for data in payloads {
+            for bytes in compact_records(&data)? {
+                let r = Reader(bytes);
+                let (start, end) = function_range(r.u64(0)?, r.u32(8)?)?;
+                entries.push(Entry::unencoded(start, end));
+                lsdas += usize::from(r.u32(12)? & 0x40000000 != 0);
+            }
+        }
+        for (oi, o) in self.objects.iter().enumerate() {
+            for u in &o.unwind {
+                let (start, end) = function_range(self.native_unwind_start(oi, u)?, u.length)?;
+                entries.push(Entry::unencoded(start, end));
+                lsdas += usize::from(u.lsda.is_some());
+            }
+        }
+        Ok(Layout::new(function_ranges(entries)?.len(), personalities, lsdas)?.size)
     }
 
     pub(crate) fn unwind(&self) -> Result<Vec<u8>> {
-        let bytes = self
-            .objects
-            .iter()
-            .flat_map(|o| &o.sections)
-            .filter(|s| s.name == "__eh_frame")
-            .map(|s| s.data.len())
-            .sum();
+        let bytes = self.objects.iter().map(dwarf_unwind_bytes).sum();
         let fdes = self.unwind_fdes(crate::parallel::workers(bytes, 64 * 1024))?;
         let (ranges, personalities) = self.unwind_entries(&fdes)?;
         let sentinel = ranges.last().map_or(0, |e| e.end);
@@ -267,13 +243,7 @@ impl Linker<'_> {
     fn unwind_fdes(&self, workers: usize) -> Result<Vec<(u64, u32)>> {
         let parts = crate::parallel::map_with_workers(
             self.objects.iter().collect(),
-            |o| {
-                o.sections
-                    .iter()
-                    .filter(|s| s.name == "__eh_frame")
-                    .map(|s| s.data.len())
-                    .sum()
-            },
+            |o| dwarf_unwind_bytes(o),
             workers,
             |o| -> Result<Vec<(u64, u32)>> {
                 let mut fdes = Vec::new();
@@ -295,16 +265,17 @@ impl Linker<'_> {
                         .collect();
                     fde_starts.sort_unstable();
                     fde_starts.dedup();
+                    const BAD_LENGTH: &str = "unsupported/malformed DWARF FDE length";
                     let mut at = 0;
+                    let r = Reader(&s.data);
                     while at < s.data.len() {
-                        let r = Reader(&s.data);
-                        let length = r.u32(at)? as usize;
+                        let length = dwarf_length(&r, at, BAD_LENGTH)?;
                         if length == 0 {
                             at += 4;
                             continue;
                         }
-                        if length == 0xffffffff || length < 4 || at + 4 + length > s.data.len() {
-                            return fail("unsupported/malformed DWARF FDE length");
+                        if at + 4 + length > s.data.len() {
+                            return fail(BAD_LENGTH);
                         }
                         let cie = r.u32(at + 4)?;
                         if cie != 0 {
@@ -317,10 +288,7 @@ impl Linker<'_> {
                                     o.name
                                 ));
                             }
-                            let cie_at = (at + 4)
-                                .checked_sub(cie as usize)
-                                .ok_or("invalid FDE CIE pointer")?;
-                            validate_cie(&s.data, cie_at)?;
+                            validate_cie(&s.data, cie_offset(at, cie)?)?;
                             if length < 21 {
                                 return fail("truncated native-width FDE");
                             }
@@ -367,21 +335,15 @@ impl Linker<'_> {
         let mut personalities = Vec::new();
         let mut entries = Vec::new();
         for (oi, o) in self.objects.iter().enumerate() {
-            for s in &o.sections {
-                if s.segment != "__LD" || s.name != "__compact_unwind" {
-                    continue;
-                }
-                if s.data.len() % 32 != 0 {
-                    return fail("compact unwind size is not a multiple of 32");
-                }
-                let r = Reader(&s.data);
+            for s in o.compact_unwind_sections() {
+                let records = compact_records(&s.data)?;
                 let mut personality_relocs = BTreeMap::new();
-                for rel in &s.relocs {
-                    if (rel.offset as usize) % 32 == 16 {
-                        personality_relocs.entry(rel.offset as usize).or_insert(rel);
-                    }
+                for rel in s.compact_personalities() {
+                    personality_relocs.entry(rel.offset as usize).or_insert(rel);
                 }
-                for at in (0..s.data.len()).step_by(32) {
+                for (index, bytes) in records.iter().enumerate() {
+                    let r = Reader(bytes);
+                    let at = index * COMPACT_UNWIND_SIZE;
                     let personality = personality_relocs.get(&(at + 16));
                     let invalid_personality = personality.is_some_and(|r| {
                         r.operation == Operation::Difference
@@ -391,12 +353,12 @@ impl Linker<'_> {
                     });
                     let raw = CompactEntry {
                         object: oi,
-                        address: r.u64(at)?,
-                        length: r.u32(at + 8)?,
-                        encoding: r.u32(at + 12)?,
+                        address: r.u64(0)?,
+                        length: r.u32(8)?,
+                        encoding: r.u32(12)?,
                         personality: personality.map(|r| r.symbol as usize),
                         invalid_personality,
-                        lsda: r.u64(at + 24)?,
+                        lsda: r.u64(24)?,
                     };
                     entries.push(self.compact_entry(raw, fdes, &mut personalities)?);
                 }
@@ -518,17 +480,26 @@ fn function_ranges(mut entries: Vec<Entry>) -> Result<Vec<Entry>> {
                 return fail("overlapping compact unwind functions");
             }
             if e.start > prev.end {
-                ranges.push(Entry {
-                    start: prev.end,
-                    end: e.start,
-                    encoding: 0,
-                    lsda: 0,
-                });
+                ranges.push(Entry::unencoded(prev.end, e.start));
             }
         }
         ranges.push(e);
     }
     Ok(ranges)
+}
+
+pub(crate) fn dwarf_length(r: &Reader<'_>, at: usize, bad_length: &'static str) -> Result<usize> {
+    let length = r.u32(at)? as usize;
+    if matches!(length, 1..=3 | 0xffffffff) {
+        return fail(bad_length);
+    }
+    Ok(length)
+}
+
+pub(crate) fn cie_offset(at: usize, id: u32) -> Result<usize> {
+    (at + 4)
+        .checked_sub(id as usize)
+        .ok_or_else(|| "invalid FDE CIE pointer".into())
 }
 
 // Keel's supported CIE contract: version 1, AArch64 LR=30, code/data

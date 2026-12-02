@@ -22,168 +22,49 @@ pub struct X86Avx512VlLane {
 }
 impl Intrinsic {
     pub fn x86_avx512_vl_lane(self) -> Option<X86Avx512VlLane> {
-        Some(match self {
-            Self::X86Avx512VlBroadcastd128 => X86Avx512VlLane {
-                name: "x86_avx512vl_broadcastd128",
-                opcode: EvexMnemonic::Vpbroadcastd,
-                kind: X86Avx512VlLaneKind::ScalarInt,
-                input: Type::I32,
-                output: VectorType::I32x4,
-                params: &[Type::Vector(VectorType::I32x4), Type::I8, Type::I32],
-                returns: &[Type::Vector(VectorType::I32x4)],
-                control: None,
-            },
-            Self::X86Avx512VlBroadcastq128 => X86Avx512VlLane {
-                name: "x86_avx512vl_broadcastq128",
-                opcode: EvexMnemonic::Vpbroadcastq,
-                kind: X86Avx512VlLaneKind::ScalarInt,
-                input: Type::I64,
-                output: VectorType::I64x2,
-                params: &[Type::Vector(VectorType::I64x2), Type::I8, Type::I64],
-                returns: &[Type::Vector(VectorType::I64x2)],
-                control: None,
-            },
-            Self::X86Avx512VlBroadcastss128 => X86Avx512VlLane {
-                name: "x86_avx512vl_broadcastss128",
-                opcode: EvexMnemonic::Vbroadcastss,
-                kind: X86Avx512VlLaneKind::ScalarFloat,
-                input: Type::F32,
-                output: VectorType::F32x4,
-                params: &[Type::Vector(VectorType::F32x4), Type::I8, Type::F32],
-                returns: &[Type::Vector(VectorType::F32x4)],
-                control: None,
-            },
-            Self::X86Avx512VlBroadcastd256 => X86Avx512VlLane {
-                name: "x86_avx512vl_broadcastd256",
-                opcode: EvexMnemonic::Vpbroadcastd,
-                kind: X86Avx512VlLaneKind::ScalarInt,
-                input: Type::I32,
-                output: VectorType::I32x8,
-                params: &[Type::Vector(VectorType::I32x8), Type::I8, Type::I32],
-                returns: &[Type::Vector(VectorType::I32x8)],
-                control: None,
-            },
-            Self::X86Avx512VlBroadcastq256 => X86Avx512VlLane {
-                name: "x86_avx512vl_broadcastq256",
-                opcode: EvexMnemonic::Vpbroadcastq,
-                kind: X86Avx512VlLaneKind::ScalarInt,
-                input: Type::I64,
-                output: VectorType::I64x4,
-                params: &[Type::Vector(VectorType::I64x4), Type::I8, Type::I64],
-                returns: &[Type::Vector(VectorType::I64x4)],
-                control: None,
-            },
-            Self::X86Avx512VlBroadcastss256 => X86Avx512VlLane {
-                name: "x86_avx512vl_broadcastss256",
-                opcode: EvexMnemonic::Vbroadcastss,
-                kind: X86Avx512VlLaneKind::ScalarFloat,
-                input: Type::F32,
-                output: VectorType::F32x8,
-                params: &[Type::Vector(VectorType::F32x8), Type::I8, Type::F32],
-                returns: &[Type::Vector(VectorType::F32x8)],
-                control: None,
-            },
-            Self::X86Avx512VlBroadcastsd256 => X86Avx512VlLane {
-                name: "x86_avx512vl_broadcastsd256",
-                opcode: EvexMnemonic::Vbroadcastsd,
-                kind: X86Avx512VlLaneKind::ScalarFloat,
-                input: Type::F64,
-                output: VectorType::F64x4,
-                params: &[Type::Vector(VectorType::F64x4), Type::I8, Type::F64],
-                returns: &[Type::Vector(VectorType::F64x4)],
-                control: None,
-            },
-            Self::X86Avx512VlBroadcasti32x4256 => X86Avx512VlLane {
-                name: "x86_avx512vl_broadcasti32x4_256",
-                opcode: EvexMnemonic::Vbroadcasti32x4,
-                kind: X86Avx512VlLaneKind::BroadcastBlock,
-                input: Type::Vector(VectorType::I32x4),
-                output: VectorType::I32x8,
-                params: &[
-                    Type::Vector(VectorType::I32x8),
-                    Type::I8,
-                    Type::Vector(VectorType::I32x4),
-                ],
-                returns: &[Type::Vector(VectorType::I32x8)],
-                control: None,
-            },
-            Self::X86Avx512VlExtracti32x4256 => X86Avx512VlLane {
-                name: "x86_avx512vl_extracti32x4_256",
-                opcode: EvexMnemonic::Vextracti32x4,
-                kind: X86Avx512VlLaneKind::ExtractBlock,
-                input: Type::Vector(VectorType::I32x8),
-                output: VectorType::I32x4,
-                params: &[
-                    Type::Vector(VectorType::I32x4),
-                    Type::I8,
-                    Type::Vector(VectorType::I32x8),
-                    Type::I32,
-                ],
-                returns: &[Type::Vector(VectorType::I32x4)],
-                control: Some(3),
-            },
-            Self::X86Avx512VlInserti32x4256 => X86Avx512VlLane {
-                name: "x86_avx512vl_inserti32x4_256",
-                opcode: EvexMnemonic::Vinserti32x4,
-                kind: X86Avx512VlLaneKind::InsertBlock,
-                input: Type::Vector(VectorType::I32x4),
-                output: VectorType::I32x8,
-                params: &[
-                    Type::Vector(VectorType::I32x8),
-                    Type::I8,
-                    Type::Vector(VectorType::I32x8),
-                    Type::Vector(VectorType::I32x4),
-                    Type::I32,
-                ],
-                returns: &[Type::Vector(VectorType::I32x8)],
-                control: Some(4),
-            },
-            Self::X86Avx512VlBroadcastf32x4256 => X86Avx512VlLane {
-                name: "x86_avx512vl_broadcastf32x4_256",
-                opcode: EvexMnemonic::Vbroadcastf32x4,
-                kind: X86Avx512VlLaneKind::BroadcastBlock,
-                input: Type::Vector(VectorType::F32x4),
-                output: VectorType::F32x8,
-                params: &[
-                    Type::Vector(VectorType::F32x8),
-                    Type::I8,
-                    Type::Vector(VectorType::F32x4),
-                ],
-                returns: &[Type::Vector(VectorType::F32x8)],
-                control: None,
-            },
-            Self::X86Avx512VlExtractf32x4256 => X86Avx512VlLane {
-                name: "x86_avx512vl_extractf32x4_256",
-                opcode: EvexMnemonic::Vextractf32x4,
-                kind: X86Avx512VlLaneKind::ExtractBlock,
-                input: Type::Vector(VectorType::F32x8),
-                output: VectorType::F32x4,
-                params: &[
-                    Type::Vector(VectorType::F32x4),
-                    Type::I8,
-                    Type::Vector(VectorType::F32x8),
-                    Type::I32,
-                ],
-                returns: &[Type::Vector(VectorType::F32x4)],
-                control: Some(3),
-            },
-            Self::X86Avx512VlInsertf32x4256 => X86Avx512VlLane {
-                name: "x86_avx512vl_insertf32x4_256",
-                opcode: EvexMnemonic::Vinsertf32x4,
-                kind: X86Avx512VlLaneKind::InsertBlock,
-                input: Type::Vector(VectorType::F32x4),
-                output: VectorType::F32x8,
-                params: &[
-                    Type::Vector(VectorType::F32x8),
-                    Type::I8,
-                    Type::Vector(VectorType::F32x8),
-                    Type::Vector(VectorType::F32x4),
-                    Type::I32,
-                ],
-                returns: &[Type::Vector(VectorType::F32x8)],
-                control: Some(4),
-            },
-            _ => return None,
-        })
+        macro_rules! transfers {
+            ($( $id:ident: $name:literal, $opcode:ident, $kind:ident, $input:expr => $output:ident; )+) => {
+                Some(match self {
+                    $(Self::$id => {
+                        use X86Avx512VlLaneKind::*;
+                        const INPUT: Type = $input;
+                        const OUTPUT: Type = Type::Vector(VectorType::$output);
+                        let (params, control): (&'static [Type], _) = match $kind {
+                            ScalarInt | ScalarFloat | BroadcastBlock => (&[OUTPUT, Type::I8, INPUT], None),
+                            ExtractBlock => (&[OUTPUT, Type::I8, INPUT, Type::I32], Some(3)),
+                            InsertBlock => (&[OUTPUT, Type::I8, OUTPUT, INPUT, Type::I32], Some(4)),
+                        };
+                        X86Avx512VlLane {
+                            name: concat!("x86_avx512vl_", $name),
+                            opcode: EvexMnemonic::$opcode,
+                            kind: $kind,
+                            input: INPUT,
+                            output: VectorType::$output,
+                            params,
+                            returns: &[OUTPUT],
+                            control,
+                        }
+                    },)+
+                    _ => return None,
+                })
+            };
+        }
+        use Type::{F32, F64, I32, I64, Vector};
+        use VectorType::{F32x4, F32x8, I32x4, I32x8};
+        transfers! {
+            X86Avx512VlBroadcastd128: "broadcastd128", Vpbroadcastd, ScalarInt, I32 => I32x4;
+            X86Avx512VlBroadcastq128: "broadcastq128", Vpbroadcastq, ScalarInt, I64 => I64x2;
+            X86Avx512VlBroadcastss128: "broadcastss128", Vbroadcastss, ScalarFloat, F32 => F32x4;
+            X86Avx512VlBroadcastd256: "broadcastd256", Vpbroadcastd, ScalarInt, I32 => I32x8;
+            X86Avx512VlBroadcastq256: "broadcastq256", Vpbroadcastq, ScalarInt, I64 => I64x4;
+            X86Avx512VlBroadcastss256: "broadcastss256", Vbroadcastss, ScalarFloat, F32 => F32x8;
+            X86Avx512VlBroadcastsd256: "broadcastsd256", Vbroadcastsd, ScalarFloat, F64 => F64x4;
+            X86Avx512VlBroadcasti32x4256: "broadcasti32x4_256", Vbroadcasti32x4, BroadcastBlock, Vector(I32x4) => I32x8;
+            X86Avx512VlExtracti32x4256: "extracti32x4_256", Vextracti32x4, ExtractBlock, Vector(I32x8) => I32x4;
+            X86Avx512VlInserti32x4256: "inserti32x4_256", Vinserti32x4, InsertBlock, Vector(I32x4) => I32x8;
+            X86Avx512VlBroadcastf32x4256: "broadcastf32x4_256", Vbroadcastf32x4, BroadcastBlock, Vector(F32x4) => F32x8;
+            X86Avx512VlExtractf32x4256: "extractf32x4_256", Vextractf32x4, ExtractBlock, Vector(F32x8) => F32x4;
+            X86Avx512VlInsertf32x4256: "insertf32x4_256", Vinsertf32x4, InsertBlock, Vector(F32x4) => F32x8;
+        }
     }
 }

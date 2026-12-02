@@ -265,6 +265,10 @@ pub enum Sugar<'a> {
 pub static PLAIN_SUGAR: Sugar<'static> = Sugar::Plain;
 
 impl<'a> Sugar<'a> {
+    const CONST: u8 = 1;
+    const VOLATILE: u8 = 2;
+    const RESTRICT: u8 = 4;
+
     /// The outer type constructor, resolving typedefs and qualifiers.
     pub fn unqualified<'s>(&'s self, defs: &'s [TypedefDef<'a>]) -> &'s Sugar<'a> {
         match self {
@@ -288,34 +292,44 @@ impl<'a> Sugar<'a> {
     }
 
     pub fn is_volatile(&self, defs: &[TypedefDef<'_>]) -> bool {
-        match self {
-            Self::Volatile(_) => true,
-            Self::Const(inner) | Self::Restrict(inner) | Self::Array(inner) => {
-                inner.is_volatile(defs)
-            }
-            Self::Typedef(i) => defs[*i].sugar.is_volatile(defs),
-            _ => false,
-        }
+        Self::find_qualifiers(self, defs, Self::VOLATILE) != 0
     }
 
     pub fn is_const(&self, defs: &[TypedefDef<'_>]) -> bool {
-        match self {
-            Self::Const(_) => true,
-            Self::Volatile(inner) | Self::Restrict(inner) | Self::Array(inner) => {
-                inner.is_const(defs)
-            }
-            Self::Typedef(i) => defs[*i].sugar.is_const(defs),
-            _ => false,
-        }
+        Self::find_qualifiers(self, defs, Self::CONST) != 0
     }
 
     pub fn is_restrict(&self, defs: &[TypedefDef<'_>]) -> bool {
-        match self {
-            Self::Restrict(_) => true,
-            Self::Const(s) | Self::Volatile(s) => s.is_restrict(defs),
-            Self::Typedef(i) => defs[*i].sugar.is_restrict(defs),
-            _ => false,
+        Self::find_qualifiers(self, defs, Self::RESTRICT) != 0
+    }
+
+    pub(crate) fn qualifier_bits(&self, defs: &[TypedefDef<'_>]) -> u8 {
+        Self::find_qualifiers(self, defs, Self::CONST | Self::VOLATILE | Self::RESTRICT)
+    }
+
+    fn find_qualifiers<'s>(
+        mut sugar: &'s Sugar<'s>,
+        defs: &'s [TypedefDef<'s>],
+        mut wanted: u8,
+    ) -> u8 {
+        let mut found = 0;
+        while wanted != 0 {
+            let (bit, inner) = match sugar {
+                Sugar::Const(inner) => (Self::CONST, *inner),
+                Sugar::Volatile(inner) => (Self::VOLATILE, *inner),
+                Sugar::Restrict(inner) => (Self::RESTRICT, *inner),
+                Sugar::Typedef(id) => (0, &defs[*id].sugar),
+                Sugar::Array(inner) => {
+                    wanted &= !Self::RESTRICT;
+                    (0, *inner)
+                }
+                _ => break,
+            };
+            found |= wanted & bit;
+            wanted &= !bit;
+            sugar = inner;
         }
+        found
     }
 
     pub fn pointee(&self, defs: &[TypedefDef<'a>]) -> Sugar<'a> {
@@ -976,44 +990,34 @@ impl<'a> Types<'a> {
         find(self, ty, &mut Vec::new())
     }
 
-    pub fn contains_vector_union(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Struct(id) => {
-                let def = &self.structs[*id];
-                (def.is_union && self.contains_vector(ty))
-                    || def
-                        .members
-                        .iter()
-                        .any(|m| self.contains_vector_union(&m.ty))
+    /// Search the object and its array and record subobjects. Pointers and
+    /// other scalar types stop the walk.
+    fn contains_subobject(&self, ty: &Ty, predicate: &impl Fn(&Ty) -> bool) -> bool {
+        predicate(ty)
+            || match ty {
+                Ty::Struct(id) => self.structs[*id]
+                    .members
+                    .iter()
+                    .any(|m| self.contains_subobject(&m.ty, predicate)),
+                Ty::Array(array) => self.contains_subobject(&array.elem, predicate),
+                _ => false,
             }
-            Ty::Array(a) => self.contains_vector_union(&a.elem),
-            _ => false,
-        }
+    }
+
+    pub fn contains_vector_union(&self, ty: &Ty) -> bool {
+        self.contains_subobject(ty, &|ty| {
+            matches!(ty, Ty::Struct(id) if self.structs[*id].is_union && self.contains_vector(ty))
+        })
     }
 
     pub fn contains_vector(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Vector(..) => true,
-            Ty::Struct(id) => self.structs[*id]
-                .members
-                .iter()
-                .any(|m| self.contains_vector(&m.ty)),
-            Ty::Array(a) => self.contains_vector(&a.elem),
-            _ => false,
-        }
+        self.contains_subobject(ty, &|ty| ty.is_vector())
     }
 
     pub fn contains_complex(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Complex(_) => true,
-            Ty::Opaque(o) => o.name == "_Complex long double",
-            Ty::Struct(id) => self.structs[*id]
-                .members
-                .iter()
-                .any(|m| self.contains_complex(&m.ty)),
-            Ty::Array(a) => self.contains_complex(&a.elem),
-            _ => false,
-        }
+        self.contains_subobject(ty, &|ty| {
+            ty.is_complex() || matches!(ty, Ty::Opaque(o) if o.name == "_Complex long double")
+        })
     }
 
     /// Exact natural layout for complex-containing call types. In particular,
@@ -1060,15 +1064,7 @@ impl<'a> Types<'a> {
     }
 
     pub fn contains_atomic(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Atomic(_) => true,
-            Ty::Struct(id) => self.structs[*id]
-                .members
-                .iter()
-                .any(|m| self.contains_atomic(&m.ty)),
-            Ty::Array(a) => self.contains_atomic(&a.elem),
-            _ => false,
-        }
+        self.contains_subobject(ty, &|ty| matches!(ty, Ty::Atomic(_)))
     }
 
     /// The float type and count if `ty` is made only of floats of one type.

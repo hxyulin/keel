@@ -3,34 +3,6 @@ use super::*;
 use keel_asm_ir::x86::evex::{EvexOpcode, Rounding};
 use keel_ir::intrinsic::X86Avx512DqSpecialKind as Kind;
 
-pub(super) fn validate(
-    func: &Function,
-    id: Intrinsic,
-    args: &[Value],
-    features: keel_asm_ir::x86::Features,
-) -> Result<(), &'static str> {
-    let d = id.x86_avx512_dq_special().expect("DQ special descriptor");
-    if !features.avx512f
-        || !features.avx512dq
-        || (!d.scalar && d.vector.bytes() < 64 && !features.avx512vl)
-    {
-        return Err("DQ floating special requires F+DQ and narrow packed forms require VL");
-    }
-    if args.len() != id.info().params.len()
-        || args
-            .iter()
-            .zip(id.info().params)
-            .any(|(&v, &ty)| func.value_type(func.resolve(v)) != ty)
-    {
-        return Err("DQ special signature mismatch");
-    }
-    for index in [Some(d.immediate), d.sae].into_iter().flatten() {
-        if !iconst(func, args[index]).is_some_and(|n| d.valid_control(index, n)) {
-            return Err("invalid DQ special immediate or SAE control");
-        }
-    }
-    Ok(())
-}
 impl FunctionCompiler<'_> {
     pub(super) fn native_avx512_dq_special(
         &mut self,
@@ -59,39 +31,15 @@ impl FunctionCompiler<'_> {
                     asm_arg(immediate),
                 ],
             );
-            let dest = self.def_reg(result);
-            self.emit(op::KMOVW, [asm_arg(r32(dest)), asm_arg(avx512_mask::k1())]);
-            self.def_done(result, dest);
+            self.avx512_mask_result(result);
             return;
         }
-        self.avx512_stage_vector(args[0], FS0);
         // Keep original a.low intact for RANGE; scalar REDUCE uses a only
         // for upper-lane passthrough and computes its low result from b.
-        self.avx512_stage_vector(args[2], FS1);
-        if d.scalar || d.kind == Kind::Range {
-            self.avx512_stage_vector(args[3], FS2);
-        }
+        let binary = d.scalar || d.kind == Kind::Range;
+        self.avx512_stage_merge(args, binary);
         self.avx512_stage_mask(args[1]);
-        if d.scalar || d.kind == Kind::Range {
-            self.emit(
-                Opcode::Evex(opcode),
-                [
-                    asm_arg(simd(FS0, ty)),
-                    asm_arg(simd(FS1, ty)),
-                    asm_arg(simd(FS2, ty)),
-                    asm_arg(immediate),
-                ],
-            );
-        } else {
-            self.emit(
-                Opcode::Evex(opcode),
-                [
-                    asm_arg(simd(FS0, ty)),
-                    asm_arg(simd(FS1, ty)),
-                    asm_arg(immediate),
-                ],
-            );
-        }
+        self.avx512_emit_vectors(Opcode::Evex(opcode), ptr(ty), binary, Some(immediate));
         self.def_vector_from_fs0(result, ty);
     }
 }

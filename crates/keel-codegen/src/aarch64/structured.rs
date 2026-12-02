@@ -2,6 +2,54 @@
 use super::*;
 use keel_ir::NeonIntrinsic;
 
+// Load then store, number of registers minus one, and log2 of the lane size.
+#[rustfmt::skip]
+const LANE_OPCODES: [[[Opcode; 4]; 4]; 2] = {
+    use Opcode::*;
+    [
+        [
+            [LD1_asisdlso_B1_1b, LD1_asisdlso_H1_1h, LD1_asisdlso_S1_1s, LD1_asisdlso_D1_1d],
+            [LD2_asisdlso_B2_2b, LD2_asisdlso_H2_2h, LD2_asisdlso_S2_2s, LD2_asisdlso_D2_2d],
+            [LD3_asisdlso_B3_3b, LD3_asisdlso_H3_3h, LD3_asisdlso_S3_3s, LD3_asisdlso_D3_3d],
+            [LD4_asisdlso_B4_4b, LD4_asisdlso_H4_4h, LD4_asisdlso_S4_4s, LD4_asisdlso_D4_4d],
+        ],
+        [
+            [ST1_asisdlso_B1_1b, ST1_asisdlso_H1_1h, ST1_asisdlso_S1_1s, ST1_asisdlso_D1_1d],
+            [ST2_asisdlso_B2_2b, ST2_asisdlso_H2_2h, ST2_asisdlso_S2_2s, ST2_asisdlso_D2_2d],
+            [ST3_asisdlso_B3_3b, ST3_asisdlso_H3_3h, ST3_asisdlso_S3_3s, ST3_asisdlso_D3_3d],
+            [ST4_asisdlso_B4_4b, ST4_asisdlso_H4_4h, ST4_asisdlso_S4_4s, ST4_asisdlso_D4_4d],
+        ],
+    ]
+};
+
+// Load then store, contiguous then interleaved, and number of registers minus one.
+#[rustfmt::skip]
+const FULL_OPCODES: [[[Opcode; 4]; 2]; 2] = {
+    use Opcode::*;
+    [
+        [
+            [LD1_asisdlse_R1_1v, LD1_asisdlse_R2_2v, LD1_asisdlse_R3_3v, LD1_asisdlse_R4_4v],
+            [LD1_asisdlse_R1_1v, LD2_asisdlse_R2, LD3_asisdlse_R3, LD4_asisdlse_R4],
+        ],
+        [
+            [ST1_asisdlse_R1_1v, ST1_asisdlse_R2_2v, ST1_asisdlse_R3_3v, ST1_asisdlse_R4_4v],
+            [ST1_asisdlse_R1_1v, ST2_asisdlse_R2, ST3_asisdlse_R3, ST4_asisdlse_R4],
+        ],
+    ]
+};
+
+const REPLICATE_OPCODES: [Opcode; 4] = {
+    use Opcode::*;
+    [
+        LD1R_asisdlso_R1,
+        LD2R_asisdlso_R2,
+        LD3R_asisdlso_R3,
+        LD4R_asisdlso_R4,
+    ]
+};
+
+const TRANSFER_NAMES: [[&str; 4]; 2] = [["ld1", "ld2", "ld3", "ld4"], ["st1", "st2", "st3", "st4"]];
+
 impl FunctionCompiler<'_> {
     pub(super) fn neon_memory(
         &mut self,
@@ -41,70 +89,19 @@ impl FunctionCompiler<'_> {
         // LD2/3/4 .1d is reserved. With one lane, interleaved order equals
         // contiguous-list order, so LD1/ST1 lists preserve the same footprint.
         let interleaved = m.interleaved && shape.lanes() != 1;
-        let (opcode, name) = if m.lane {
-            match (m.store, m.count, size) {
-                (false, 1, 0) => (Opcode::LD1_asisdlso_B1_1b, "ld1"),
-                (false, 1, 1) => (Opcode::LD1_asisdlso_H1_1h, "ld1"),
-                (false, 1, 2) => (Opcode::LD1_asisdlso_S1_1s, "ld1"),
-                (false, 1, 3) => (Opcode::LD1_asisdlso_D1_1d, "ld1"),
-                (false, 2, 0) => (Opcode::LD2_asisdlso_B2_2b, "ld2"),
-                (false, 2, 1) => (Opcode::LD2_asisdlso_H2_2h, "ld2"),
-                (false, 2, 2) => (Opcode::LD2_asisdlso_S2_2s, "ld2"),
-                (false, 2, 3) => (Opcode::LD2_asisdlso_D2_2d, "ld2"),
-                (false, 3, 0) => (Opcode::LD3_asisdlso_B3_3b, "ld3"),
-                (false, 3, 1) => (Opcode::LD3_asisdlso_H3_3h, "ld3"),
-                (false, 3, 2) => (Opcode::LD3_asisdlso_S3_3s, "ld3"),
-                (false, 3, 3) => (Opcode::LD3_asisdlso_D3_3d, "ld3"),
-                (false, 4, 0) => (Opcode::LD4_asisdlso_B4_4b, "ld4"),
-                (false, 4, 1) => (Opcode::LD4_asisdlso_H4_4h, "ld4"),
-                (false, 4, 2) => (Opcode::LD4_asisdlso_S4_4s, "ld4"),
-                (false, 4, 3) => (Opcode::LD4_asisdlso_D4_4d, "ld4"),
-                (true, 1, 0) => (Opcode::ST1_asisdlso_B1_1b, "st1"),
-                (true, 1, 1) => (Opcode::ST1_asisdlso_H1_1h, "st1"),
-                (true, 1, 2) => (Opcode::ST1_asisdlso_S1_1s, "st1"),
-                (true, 1, 3) => (Opcode::ST1_asisdlso_D1_1d, "st1"),
-                (true, 2, 0) => (Opcode::ST2_asisdlso_B2_2b, "st2"),
-                (true, 2, 1) => (Opcode::ST2_asisdlso_H2_2h, "st2"),
-                (true, 2, 2) => (Opcode::ST2_asisdlso_S2_2s, "st2"),
-                (true, 2, 3) => (Opcode::ST2_asisdlso_D2_2d, "st2"),
-                (true, 3, 0) => (Opcode::ST3_asisdlso_B3_3b, "st3"),
-                (true, 3, 1) => (Opcode::ST3_asisdlso_H3_3h, "st3"),
-                (true, 3, 2) => (Opcode::ST3_asisdlso_S3_3s, "st3"),
-                (true, 3, 3) => (Opcode::ST3_asisdlso_D3_3d, "st3"),
-                (true, 4, 0) => (Opcode::ST4_asisdlso_B4_4b, "st4"),
-                (true, 4, 1) => (Opcode::ST4_asisdlso_H4_4h, "st4"),
-                (true, 4, 2) => (Opcode::ST4_asisdlso_S4_4s, "st4"),
-                (true, 4, 3) => (Opcode::ST4_asisdlso_D4_4d, "st4"),
-                _ => unreachable!(),
-            }
+        let direction = usize::from(m.store);
+        let count = usize::from(m.count - 1);
+        let opcode = if m.lane {
+            LANE_OPCODES[direction][count][size as usize]
         } else if m.replicate {
-            match m.count {
-                1 => (Opcode::LD1R_asisdlso_R1, "ld1r"),
-                2 => (Opcode::LD2R_asisdlso_R2, "ld2r"),
-                3 => (Opcode::LD3R_asisdlso_R3, "ld3r"),
-                4 => (Opcode::LD4R_asisdlso_R4, "ld4r"),
-                _ => unreachable!(),
-            }
+            REPLICATE_OPCODES[count]
         } else {
-            match (m.store, interleaved, m.count) {
-                (false, false, 1) => (Opcode::LD1_asisdlse_R1_1v, "ld1"),
-                (false, false, 2) => (Opcode::LD1_asisdlse_R2_2v, "ld1"),
-                (false, false, 3) => (Opcode::LD1_asisdlse_R3_3v, "ld1"),
-                (false, false, 4) => (Opcode::LD1_asisdlse_R4_4v, "ld1"),
-                (false, true, 1) => (Opcode::LD1_asisdlse_R1_1v, "ld1"),
-                (false, true, 2) => (Opcode::LD2_asisdlse_R2, "ld2"),
-                (false, true, 3) => (Opcode::LD3_asisdlse_R3, "ld3"),
-                (false, true, 4) => (Opcode::LD4_asisdlse_R4, "ld4"),
-                (true, false, 1) => (Opcode::ST1_asisdlse_R1_1v, "st1"),
-                (true, false, 2) => (Opcode::ST1_asisdlse_R2_2v, "st1"),
-                (true, false, 3) => (Opcode::ST1_asisdlse_R3_3v, "st1"),
-                (true, false, 4) => (Opcode::ST1_asisdlse_R4_4v, "st1"),
-                (true, true, 1) => (Opcode::ST1_asisdlse_R1_1v, "st1"),
-                (true, true, 2) => (Opcode::ST2_asisdlse_R2, "st2"),
-                (true, true, 3) => (Opcode::ST3_asisdlse_R3, "st3"),
-                (true, true, 4) => (Opcode::ST4_asisdlse_R4, "st4"),
-                _ => unreachable!(),
-            }
+            FULL_OPCODES[direction][usize::from(interleaved)][count]
+        };
+        let name = if m.replicate {
+            super::neon::mnemonic(op)
+        } else {
+            TRANSFER_NAMES[direction][if m.lane || interleaved { count } else { 0 }]
         };
         let fields = [
             (

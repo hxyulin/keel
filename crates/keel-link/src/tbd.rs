@@ -3,7 +3,9 @@
 //! reexports are exposed.
 mod yaml;
 use crate::{Result, fail};
+use keel_util::{fxhash::FxHasher, string_table::StringTable};
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use yaml::Node;
 
@@ -121,93 +123,33 @@ impl Dylib {
 /// of names; storing them together avoids one allocation per name, and the
 /// hash table answers the linker's lookups without ordering the names.
 #[derive(Clone, Default)]
-pub struct SymbolSet {
-    text: String,
-    /// The end of each name in `text`; a name starts where the previous ends.
-    ends: Vec<usize>,
-    /// Open-addressed table of (name index plus one, high hash bits); a zero
-    /// index marks a free slot.
-    slots: Vec<(u32, u32)>,
-}
+pub struct SymbolSet(StringTable);
 
 impl SymbolSet {
     pub fn len(&self) -> usize {
-        self.ends.len()
+        self.0.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.ends.is_empty()
+        self.0.is_empty()
     }
     /// The names in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
-        (0..self.ends.len()).map(|i| self.name(i))
+        (0..self.len()).map(|i| self.0.name(i as u32))
     }
     pub fn contains(&self, name: &str) -> bool {
-        !self.slots.is_empty() && self.find(name, hash(name)).is_ok()
+        self.0.get(name, hash).is_some()
     }
     /// Add `name`; returns whether it was absent.
     pub fn insert(&mut self, name: &str) -> bool {
-        if (self.ends.len() + 1) * 2 > self.slots.len() {
-            self.grow();
-        }
-        let hash = hash(name);
-        match self.find(name, hash) {
-            Ok(_) => false,
-            Err(slot) => {
-                self.text.push_str(name);
-                self.ends.push(self.text.len());
-                let index = u32::try_from(self.ends.len()).expect("symbol set too large");
-                self.slots[slot] = (index, hash);
-                true
-            }
-        }
-    }
-    fn name(&self, index: usize) -> &str {
-        let start = if index == 0 { 0 } else { self.ends[index - 1] };
-        &self.text[start..self.ends[index]]
-    }
-    /// The index of `name`, or the free slot where it belongs.
-    fn find(&self, name: &str, tag: u32) -> std::result::Result<usize, usize> {
-        let mask = self.slots.len() - 1;
-        let mut slot = tag as usize & mask;
-        loop {
-            match self.slots[slot] {
-                (0, _) => return Err(slot),
-                (index, t) if t == tag && self.name(index as usize - 1) == name => {
-                    return Ok(index as usize - 1);
-                }
-                _ => slot = (slot + 1) & mask,
-            }
-        }
-    }
-    fn grow(&mut self) {
-        let size = (self.slots.len() * 2).max(64);
-        let old = std::mem::replace(&mut self.slots, vec![(0, 0); size]);
-        let mask = size - 1;
-        for (index, tag) in old.into_iter().filter(|&(index, _)| index != 0) {
-            // Names are distinct, and the tag holds the index bits: no comparison.
-            let mut slot = tag as usize & mask;
-            while self.slots[slot].0 != 0 {
-                slot = (slot + 1) & mask;
-            }
-            self.slots[slot] = (index, tag);
-        }
+        self.0.intern(name, hash).1
     }
 }
 
-/// FxHash over eight-byte words with a final mix. The table index comes from
-/// the low bits of the result, which each slot stores to compare and rehash.
+/// FxHash seeded with the string length, followed by a final mix for indexing.
 fn hash(name: &str) -> u32 {
-    const K: u64 = 0x517c_c1b7_2722_0a95;
-    let mut h = name.len() as u64;
-    let (words, rest) = name.as_bytes().as_chunks::<8>();
-    for word in words {
-        h = (h.rotate_left(5) ^ u64::from_le_bytes(*word)).wrapping_mul(K);
-    }
-    if !rest.is_empty() {
-        let mut word = [0; 8];
-        word[..rest.len()].copy_from_slice(rest);
-        h = (h.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(K);
-    }
+    let mut hasher = FxHasher::<0, true, false>::with_seed(name.len() as u64);
+    hasher.write(name.as_bytes());
+    let mut h = hasher.finish();
     h ^= h >> 33;
     h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
     ((h ^ (h >> 33)) >> 32) as u32

@@ -6,10 +6,73 @@ use crate::Format;
 use crate::metadata::{Directive, Expression, Sink};
 use keel_ir::{
     DebugScope, DebugType, DebugTypeData, Encoding, EntityRef, Function, Language, MemberLocation,
-    Module,
+    Module, SourceFile, SourceLoc,
 };
 
+/// Line directives and lexical scope labels for one function.
+#[derive(Default)]
+pub(crate) struct SourceLocations {
+    previous: Option<SourceLoc>,
+    prologue_end: bool,
+    scope: Option<DebugScope>,
+    pub scope_marks: Vec<(String, Option<DebugScope>)>,
+}
+
+impl SourceLocations {
+    /// Use the function's location or its first located instruction for the
+    /// prologue. The next instruction with a location ends the prologue.
+    pub fn prologue(&mut self, out: &mut impl Sink, func: &Function, prefix: &str) {
+        let first = func.debug_loc.or_else(|| {
+            func.layout_insts()
+                .find_map(|(_, inst)| func.inst_loc(inst))
+        });
+        self.emit(
+            out,
+            &func.name,
+            prefix,
+            Some(SourceLoc {
+                file: first.map_or(SourceFile::new(0), |loc| loc.file),
+                line: first.map_or(0, |loc| loc.line),
+                col: 0,
+                scope: None,
+            }),
+        );
+        self.prologue_end = true;
+    }
+
+    pub fn emit(
+        &mut self,
+        out: &mut impl Sink,
+        function: &str,
+        prefix: &str,
+        loc: Option<SourceLoc>,
+    ) {
+        let Some(loc) = loc else { return };
+        if loc.scope != self.scope {
+            let label = format!("{prefix}{function}_ds{}", self.scope_marks.len());
+            out.label(label.clone());
+            self.scope_marks.push((label, loc.scope));
+            self.scope = loc.scope;
+        }
+        if self.previous.is_some_and(|previous| {
+            (previous.file, previous.line, previous.col) == (loc.file, loc.line, loc.col)
+        }) && !self.prologue_end
+        {
+            return;
+        }
+        out.directive(Directive::Loc {
+            file: (loc.file.index() + 1) as u32,
+            line: loc.line,
+            column: loc.col,
+            prologue_end: self.prologue_end,
+        });
+        self.previous = Some(loc);
+        self.prologue_end = false;
+    }
+}
+
 /// Frame layout and debug information for a compiled function.
+#[derive(Default)]
 pub(crate) struct FrameDebug {
     pub static_bytes: usize,
     pub frame_register: Option<u8>,
@@ -18,6 +81,20 @@ pub(crate) struct FrameDebug {
     /// The labels where the code's lexical scope changes, and the new
     /// scope. The function starts in its own (`None`).
     pub scope_marks: Vec<(String, Option<DebugScope>)>,
+}
+
+/// Emit file directives when the module has source locations to describe.
+pub(crate) fn emit_files(out: &mut impl Sink, module: &Module) -> bool {
+    if module.files.is_empty() || module.functions.is_empty() {
+        return false;
+    }
+    for (i, path) in module.files.iter().enumerate() {
+        out.directive(Directive::File {
+            index: (i + 1) as u32,
+            path: path.as_bytes().to_vec(),
+        });
+    }
+    true
 }
 
 /// Emits the DWARF 4 compile unit: one subprogram per function and the
@@ -268,11 +345,11 @@ pub(crate) fn emit_debug_info<T: Sink>(
                     die(out, Abbrev::LexicalBlockRanges);
                     let list = format!("{l}debug_ranges{}", range_lists.len());
                     if elf {
-                        out.integer(4, Expression::symbol(list.to_string()));
+                        out.integer(4, Expression::symbol(list));
                     } else {
                         out.integer(
                             4,
-                            Expression::difference(list.to_string(), format!("{}debug_ranges", l)),
+                            Expression::difference(list, format!("{}debug_ranges", l)),
                         );
                     }
                     range_lists.push((format!("{l}{name}_begin"), scope_ranges.clone()));
@@ -327,20 +404,14 @@ pub(crate) fn emit_debug_info<T: Sink>(
 
             out.number(1, 10);
             out.number(1, 0x0e);
-            out.integer(
-                8,
-                Expression::symbol(format.symbol(&global.symbol).to_string()),
-            );
+            out.integer(8, Expression::symbol(format.symbol(&global.symbol)));
             out.number(1, 0x9b);
         } else {
             // Nine bytes: DW_OP_addr and the address.
 
             out.number(1, 9);
             out.number(1, 0x03);
-            out.integer(
-                8,
-                Expression::symbol(format.symbol(&global.symbol).to_string()),
-            );
+            out.integer(8, Expression::symbol(format.symbol(&global.symbol)));
         }
     }
     for (i, ty) in module.debug_types.iter().enumerate() {

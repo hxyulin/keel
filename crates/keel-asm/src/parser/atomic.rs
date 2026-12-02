@@ -1,9 +1,10 @@
 //! Scalar LSE atomics and memory barriers. Ordering and transfer width select
 //! distinct Arm encoding records; no ordering bits are inferred or discarded.
-use super::storage::{encode_named, lower, upper};
+use super::storage::{encode_named, encode_opcode, lower, upper};
 use super::{count, memory, reg, same_width, unsigned};
 use crate::FieldId;
 use crate::encode;
+use keel_asm_ir::aarch64::{atomic_opcode, parse_lse_mnemonic};
 
 pub(super) fn instruction(op: &str, args: &[&str]) -> Result<Option<u32>, String> {
     if let Some(word) = exclusive(op, args)? {
@@ -34,8 +35,8 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<Option<u32>, String
             return Err("CASP requires [base] without an offset".into());
         }
         let n = memory::atomic_base(args[4])?;
-        return encode_named(
-            format_args!("CASP{}_CP{}_comswappr", upper(order), s.bits),
+        return encode_opcode(
+            atomic_opcode("casp", order, "", s.bits).expect("checked CASP opcode"),
             &[
                 (FieldId::Rs, s.number),
                 (FieldId::Rt, t.number),
@@ -79,27 +80,13 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<Option<u32>, String
         )
         .map(Some);
     }
-    let (root, suffix, store) = if let Some((root, suffix)) = [
-        "ldadd", "ldclr", "ldset", "ldeor", "ldsmin", "ldsmax", "ldumin", "ldumax", "swp", "cas",
-    ]
-    .iter()
-    .find_map(|root| op.strip_prefix(root).map(|s| (*root, s)))
-    {
-        (root, suffix, false)
-    } else if let Some((root, suffix)) = [
-        "stadd", "stclr", "stset", "steor", "stsmin", "stsmax", "stumin", "stumax",
-    ]
-    .iter()
-    .find_map(|root| op.strip_prefix(root).map(|s| (*root, s)))
-    {
-        (root, suffix, true)
-    } else {
+    let Some((root, suffix, store)) = parse_lse_mnemonic(op) else {
         return Ok(None);
     };
     let (order, width) = match suffix {
         "" | "a" | "l" | "al" => (suffix, ""),
-        "b" | "ab" | "lb" | "alb" => (&suffix[..suffix.len() - 1], "B"),
-        "h" | "ah" | "lh" | "alh" => (&suffix[..suffix.len() - 1], "H"),
+        "b" | "ab" | "lb" | "alb" => (&suffix[..suffix.len() - 1], "b"),
+        "h" | "ah" | "lh" | "alh" => (&suffix[..suffix.len() - 1], "h"),
         _ => return Err(format!("invalid atomic ordering/width suffix in `{op}`")),
     };
     if store && !matches!(order, "" | "l") {
@@ -117,15 +104,8 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<Option<u32>, String
         return Err("byte/halfword atomics require W registers".into());
     }
     let rn = memory::atomic_base(args[if store { 1 } else { 2 }])?;
-    let name = if store {
-        format!("ld{}", &root[2..])
-    } else {
-        root.to_string()
-    };
-    let form = if root == "cas" { "comswap" } else { "memop" };
-    let tag = format!("{}{}", if root == "cas" { "C" } else { "" }, rs.bits);
-    encode_named(
-        format_args!("{}{}{width}_{tag}_{form}", upper(name), upper(order)),
+    encode_opcode(
+        atomic_opcode(root, order, width, rs.bits).expect("checked LSE opcode"),
         &[
             (FieldId::Rs, rs.number),
             (FieldId::Rt, rt.number),

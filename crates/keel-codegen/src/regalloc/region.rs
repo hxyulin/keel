@@ -1,8 +1,7 @@
 //! Temporarily displace idle scalar owners inside bounded call-free regions.
 use super::{
     Allocation, AllocationInput, AllocationTier, Constraint, ControlFlowGraph, Interval, Loc,
-    OperandKind, ValuePart, allocation_order, assign_compact_spill_slots, assign_spill_slots,
-    baseline_allocation, build_intervals, weighted,
+    OperandKind, ValuePart, allocation_order, weighted,
 };
 use keel_ir::Inst;
 use keel_ir::{EntityRef, InstData, Type};
@@ -32,32 +31,18 @@ pub(super) fn allocate(input: &AllocationInput<'_>) -> Allocation {
     };
     let cfg = ControlFlowGraph::compute(func);
     let (order, weights) = allocation_order(func, &cfg, AllocationTier::Full);
-    let intervals = build_intervals(
-        func,
-        &cfg,
-        &order,
-        input.is_call,
-        input.returns_twice,
-        input.selection,
-    );
-    let mut locs = [vec![None; func.num_values()], vec![None; func.num_values()]];
-    let mut spills = weighted::linear_scan(
-        func,
-        input.selection,
-        &order,
+    let intervals = input.intervals(&cfg, &order);
+    let (alloc, spills) = weighted::allocate(
+        input,
+        order,
         &intervals,
-        input.pools,
-        &mut locs,
         &weights,
-        false,
-        penalty,
+        weighted::ScanOptions {
+            length_penalty: penalty,
+            compact_homes: large_dispatch,
+            ..Default::default()
+        },
     );
-    let spill_slots = if large_dispatch {
-        assign_compact_spill_slots(func, &mut spills, &mut locs, &input.selection.hints)
-    } else {
-        assign_spill_slots(&mut spills, &mut locs)
-    };
-    let alloc = baseline_allocation(order, locs, spill_slots, input.pools);
     // Region repair only reloads low halves of these scalar types. Other
     // spills, including i128 halves and vector values, cannot create a segment.
     if !spills.iter().any(|iv| {
@@ -104,11 +89,7 @@ fn repair_inner(
     allow_free: bool,
 ) -> Allocation {
     let f = input.func;
-    if f.sig.returns_twice
-        || f.personality.is_some()
-        || !f.debug_vars.is_empty()
-        || f.layout_insts().any(|(_, d)| input.returns_twice(d))
-    {
+    if !input.may_repair_registers() {
         return alloc;
     }
     let mut slot = 0u32;
@@ -122,14 +103,7 @@ fn repair_inner(
         // Existing local edits own this entire block, including boundary copies.
         // Local caching flushes dirty homes at edges, so untouched blocks start
         // with stable homes and cannot overlap its resident cache segments.
-        if reserved.contains(&block)
-            || had_edits
-                && f.block_insts(block).iter().any(|&inst| {
-                    alloc.edits.instruction_index(inst).is_some()
-                        || (0..f.inst_data(inst).branch_dests().len())
-                            .any(|edge| !alloc.edits.edge(inst, edge).is_empty())
-                })
-        {
+        if reserved.contains(&block) || had_edits && alloc.has_block_edits(f, block) {
             slot += 1 + f.block_insts(block).len() as u32;
             continue;
         }

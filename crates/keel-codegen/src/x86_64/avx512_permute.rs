@@ -2,31 +2,7 @@
 use super::*;
 use keel_asm_ir::x86::evex::EvexOpcode;
 use keel_ir::X86Avx512PermuteKind as K;
-pub(super) fn validate(
-    func: &Function,
-    id: Intrinsic,
-    args: &[Value],
-    features: keel_asm_ir::x86::Features,
-) -> Result<(), &'static str> {
-    if !features.avx512f || (id.x86_avx512_vl_permute().is_some() && !features.avx512vl) {
-        return Err("AVX512 permutation requires AVX512F and narrow forms require AVX512VL");
-    }
-    if args.len() != id.info().params.len()
-        || args
-            .iter()
-            .zip(id.info().params)
-            .any(|(&v, &ty)| func.value_type(func.resolve(v)) != ty)
-    {
-        return Err("AVX512 permutation signature mismatch");
-    }
-    let (_, kind) = id.x86_avx512_permute().expect("permutation intrinsic");
-    if let Some(index) = kind.control_index()
-        && !iconst(func, args[index]).is_some_and(|control| (0..=255).contains(&control))
-    {
-        return Err("AVX512 permutation control must be iconst.i32 in 0..=255");
-    }
-    Ok(())
-}
+
 impl FunctionCompiler<'_> {
     pub(super) fn native_avx512_permute(
         &mut self,

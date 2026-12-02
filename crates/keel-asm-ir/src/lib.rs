@@ -141,6 +141,4 @@ pub struct ProgramStats {
 }
 
 /// Explicit AArch64 namespace; root exports remain compatible with existing users.
-pub mod aarch64 {
-    pub use super::{FieldId, Instruction, Opcode, PageKind, SymbolicInstruction};
-}
+pub mod aarch64;

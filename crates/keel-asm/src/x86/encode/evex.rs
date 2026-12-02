@@ -33,14 +33,9 @@ pub(super) fn encode(i: &Instruction) -> Result<Encoding<'_>, String> {
         }
     }
     let rm = rm.ok_or("AVX-512F form requires ModRM")?;
-    let pp = match f.form.prefix {
-        0x66 => 1,
-        0xf3 => 2,
-        0xf2 => 3,
-        _ => 0,
-    };
+    let pp = mandatory_prefix_bits(f.form.prefix);
     if f.form.vex {
-        out.vex_rm_bits(
+        out.vex(
             VexPrefix {
                 map: f.form.map,
                 pp,
@@ -51,47 +46,26 @@ pub(super) fn encode(i: &Instruction) -> Result<Encoding<'_>, String> {
                 force_sib: false,
             },
             f.form.byte,
-            rm,
-            op.options.address32
-                || matches!(rm, M(m) if m.base.into_iter().chain(m.index).any(|r| r.width == 32)),
+            Some(rm),
+            op.options.address32 || matches!(rm, M(m) if address32(m)),
         )?;
     } else {
-        let (b, x, v_high) = match rm {
-            R(r) => (
-                (r.number >> 3) & 1,
-                (r.number >> 4) & 1,
-                source.map_or(0, |r| r >> 4),
-            ),
-            M(m) => {
-                if let Some(segment) = m.segment {
-                    out.bytes.push(segment);
-                }
-                if op.options.address32
-                    || m.base.into_iter().chain(m.index).any(|r| {
-                        matches!(r.class, RegisterClass::Gpr | RegisterClass::Rip) && r.width == 32
-                    })
-                {
-                    out.bytes.push(0x67);
-                }
-                let vsib = f
-                    .form
+        let rm = ModRm::from_operand(rm).ok_or("EVEX r/m requires a register or memory")?;
+        let (b, mut x) = rm.extensions();
+        let mut v_high = source.map_or(0, |r| r >> 4);
+        match rm {
+            ModRm::Register(r) => x = r.number >> 4,
+            ModRm::Memory(m) => {
+                rm.address_prefix(&mut out, op.options.address32 || address32(m));
+                if f.form
                     .operands
                     .iter()
-                    .any(|s| s.kind.starts_with("mem_vsib"));
-                (
-                    m.base
-                        .filter(|r| r.class != RegisterClass::Rip)
-                        .map_or(0, |r| (r.number >> 3) & 1),
-                    m.index.map_or(0, |r| (r.number >> 3) & 1),
-                    if vsib {
-                        m.index.map_or(0, |r| r.number >> 4)
-                    } else {
-                        source.map_or(0, |r| r >> 4)
-                    },
-                )
+                    .any(|s| s.vsib_index_kind().is_some())
+                {
+                    v_high = m.index.map_or(0, |r| r.number >> 4);
+                }
             }
-            _ => return Err("EVEX r/m requires a register or memory".into()),
-        };
+        }
         let ll = op.options.rounding.map_or(
             match f.form.vector {
                 512 => 2,
@@ -115,17 +89,13 @@ pub(super) fn encode(i: &Instruction) -> Result<Encoding<'_>, String> {
                 | op.options.mask.unwrap_or(0),
             f.form.byte,
         ]);
-        match rm {
-            R(r) => out.bytes.push(0xc0 | ((field & 7) << 3) | (r.number & 7)),
-            M(m) => out.memory_scaled_address(
-                field,
-                m,
-                f.displacement_scale(op.options.broadcast != 0),
-                op.options.address32,
-                false,
-            )?,
-            _ => unreachable!(),
-        }
+        rm.emit(
+            &mut out,
+            field,
+            f.displacement_scale(op.options.broadcast != 0),
+            op.options.address32,
+            false,
+        )?;
     }
     for (spec, operand) in f.form.operands.iter().zip(&i.operands) {
         if spec.kind == "imm" {

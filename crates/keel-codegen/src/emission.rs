@@ -1,6 +1,8 @@
 //! Per-invocation code layout, address and unwind metadata policies.
+use crate::dwarf::FrameDebug;
 use crate::{CodegenError, Target, aarch64, x86_64};
-use keel_ir::Module;
+use keel_ir::fxhash::{FxHashMap, FxHashSet};
+use keel_ir::{Function, Module};
 
 /// Modules small enough to compare call setup across functions before emission.
 /// Opaque assembly can introduce symbols and change section or unwind state.
@@ -172,6 +174,107 @@ pub(crate) enum Sink<'a> {
 pub(crate) struct OutputOptions<'exec, 'a> {
     pub structured: bool,
     pub parallel: Option<&'exec crate::parallel::Execution<'exec, 'a>>,
+}
+
+pub(crate) struct FunctionOutputs<'a, O> {
+    pub destination: &'a mut O,
+    pub prepared: FxHashMap<usize, (O, FrameDebug)>,
+}
+
+impl<'module> OutputOptions<'_, 'module> {
+    /// Workers compile into private buffers and publish in module order.
+    /// Serial compilation can write directly to the destination.
+    pub(crate) fn emit_functions<O: Send + 'module, T: Default + Send + 'module>(
+        self,
+        module: &'module Module,
+        pipeline: crate::CodegenPipeline<'_>,
+        outputs: FunctionOutputs<'_, O>,
+        new_output: impl Fn() -> O + Send + Sync + 'module,
+        compile: impl Fn(
+            &Function,
+            crate::CodegenPipeline<'_>,
+            &mut O,
+        ) -> Result<(FrameDebug, T), CodegenError>
+        + Send
+        + Sync
+        + 'module,
+        mut publish: impl FnMut(&mut O, Option<O>, T) -> Result<(), CodegenError>,
+    ) -> Result<Vec<FrameDebug>, CodegenError> {
+        let FunctionOutputs {
+            destination,
+            mut prepared,
+        } = outputs;
+        let mut frames = Vec::new();
+        if let Some(parallel) = self.parallel {
+            let prepared_indices: FxHashSet<_> = prepared.keys().copied().collect();
+            crate::parallel::ordered(
+                parallel,
+                module.functions.len(),
+                move |index, pipeline| {
+                    if prepared_indices.contains(&index) {
+                        return Ok(None);
+                    }
+                    let original = &module.functions[index];
+                    let selector = FunctionSelector(pipeline.selector);
+                    let pipeline = crate::CodegenPipeline {
+                        selector: &selector,
+                        ..pipeline
+                    };
+                    let mut body = new_output();
+                    let _profile = crate::backend_profile::function(&original.name);
+                    let (frame, info) = compile(original, pipeline, &mut body)?;
+                    Ok(Some((body, frame, info)))
+                },
+                |index, result: Result<_, CodegenError>| {
+                    let (body, frame, info) = result?.unwrap_or_else(|| {
+                        let (body, frame) = prepared.remove(&index).expect("prepared function");
+                        (body, frame, T::default())
+                    });
+                    publish(destination, Some(body), info)?;
+                    frames.push(frame);
+                    Ok(())
+                },
+            )?;
+        } else {
+            for (index, original) in module.functions.iter().enumerate() {
+                let cached = prepared.remove(&index);
+                let _profile = cached
+                    .is_none()
+                    .then(|| crate::backend_profile::function(&original.name));
+                let (body, frame, info) = if let Some((body, frame)) = cached {
+                    (Some(body), frame, T::default())
+                } else {
+                    let (frame, info) = compile(original, pipeline, destination)?;
+                    (None, frame, info)
+                };
+                publish(destination, body, info)?;
+                frames.push(frame);
+            }
+        }
+        Ok(frames)
+    }
+}
+
+/// Compile to a streaming consumer and publish the final module metadata
+/// with the same consumer as the function bodies.
+pub(crate) fn chunks<'module>(
+    module: &'module Module,
+    request: &crate::Request<'module>,
+    mut sink: Sink<'_>,
+    parallel: Option<&crate::parallel::Execution<'_, 'module>>,
+) -> Result<(), CodegenError> {
+    let (structured, borrowed_sink) = match &mut sink {
+        Sink::Text(consume) => (false, Sink::Text(&mut **consume)),
+        Sink::Program(consume) => (true, Sink::Program(&mut **consume)),
+        _ => unreachable!("chunk emission needs a consumer"),
+    };
+    let last = compile_with_executor(module, request, structured, borrowed_sink, parallel)?;
+    match (sink, last) {
+        (Sink::Text(consume), Output::Text(text)) => consume(&text),
+        (Sink::Program(consume), Output::Program(program)) => consume(program),
+        _ => unreachable!("chunk output matches its consumer"),
+    }
+    Ok(())
 }
 
 pub(crate) fn compile(

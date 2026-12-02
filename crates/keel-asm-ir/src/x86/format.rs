@@ -122,6 +122,33 @@ impl fmt::Display for Address {
         self.write_to(f)
     }
 }
+const MEMORY_SIZE_PREFIXES: &[(u16, &str)] = &[
+    (8, "byte ptr "),
+    (16, "word ptr "),
+    (32, "dword ptr "),
+    (48, "fword ptr "),
+    (64, "qword ptr "),
+    (80, "tbyte ptr "),
+    (128, "xmmword ptr "),
+    (256, "ymmword ptr "),
+    (512, "zmmword ptr "),
+];
+
+/// Intel memory-size qualifier, including the separating space.
+pub fn memory_size_prefix(bits: u16) -> Option<&'static str> {
+    MEMORY_SIZE_PREFIXES
+        .iter()
+        .find_map(|&(width, prefix)| (width == bits).then_some(prefix))
+}
+
+pub(super) fn split_memory_size(s: &str, accepts: impl Fn(u16) -> bool) -> (u16, &str) {
+    MEMORY_SIZE_PREFIXES
+        .iter()
+        .filter(|(bits, _)| accepts(*bits))
+        .find_map(|&(bits, prefix)| s.strip_prefix(prefix).map(|rest| (bits, rest.trim())))
+        .unwrap_or((0, s))
+}
+
 impl Operand {
     pub fn write_to<W: Write + ?Sized>(&self, w: &mut W) -> fmt::Result {
         match self {
@@ -129,18 +156,7 @@ impl Operand {
             Operand::Immediate(a) => a.write_to(w),
             Operand::Memory(m) => {
                 if m.width != 0 {
-                    w.write_str(match m.width {
-                        8 => "byte ptr ",
-                        16 => "word ptr ",
-                        32 => "dword ptr ",
-                        64 => "qword ptr ",
-                        48 => "fword ptr ",
-                        80 => "tbyte ptr ",
-                        128 => "xmmword ptr ",
-                        256 => "ymmword ptr ",
-                        512 => "zmmword ptr ",
-                        _ => return Err(fmt::Error),
-                    })?;
+                    w.write_str(memory_size_prefix(m.width).ok_or(fmt::Error)?)?;
                 }
                 if let Some(s) = m.segment {
                     w.write_str(match s {

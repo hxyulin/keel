@@ -10,6 +10,7 @@
 //! supported, including Darwin exception personality/LSDA references.
 //! Symbol-defined subsections support linker reordering and dead stripping.
 //! Unsupported instructions/directives are errors.
+mod dwarf_frame;
 mod dwarf_line;
 mod fxhash;
 mod generated;
@@ -19,6 +20,30 @@ mod unit;
 pub mod x86;
 
 use std::fmt;
+
+/// LLVM/GNU assembler integer spellings; signs are handled by the caller.
+fn integer_radix(digits: &str) -> (&str, u32) {
+    if let Some(value) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        (value, 16)
+    } else if let Some(value) = digits
+        .strip_prefix("0b")
+        .or_else(|| digits.strip_prefix("0B"))
+    {
+        (value, 2)
+    } else if digits.len() > 1 && digits.starts_with('0') {
+        (&digits[1..], 8)
+    } else {
+        (digits, 10)
+    }
+}
+
+// Data directives accept either a signed value or the same-width unsigned bits.
+fn fits_data_integer(value: i128, bits: u32) -> bool {
+    (-(1i128 << (bits - 1))..1i128 << bits).contains(&value)
+}
 
 /// An assembly diagnostic with a one-based source line (zero for object errors).
 #[derive(Debug, Clone, PartialEq, Eq)]

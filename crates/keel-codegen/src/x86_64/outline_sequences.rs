@@ -1,18 +1,12 @@
 //! Share straight-line sequences after frame layout and call outlining.
-use super::{
-    FrameDebug, asm_arg,
-    outline_calls::{Frame, adjust_stack, non_loop_blocks, sizes_with_call_return},
-    r64, symbol_address,
-};
-use crate::CodegenGoal;
-use keel_asm_ir::x86::{Instruction, Modifier, Opcode, Operand, RegisterClass};
+use super::FrameDebug;
+use super::outline::{self, Frame, Group, Kind, Site};
+use crate::outlining::Groups;
+use keel_asm_ir::x86::{Instruction, Opcode, Operand, RegisterClass};
 use keel_asm_ir::{Cfi, Directive, Item, Program};
 use keel_ir::Module;
-use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use std::cmp::Reverse;
-use std::ops::Range;
+use keel_ir::fxhash::FxHashMap;
 
-const CALL_BYTES: usize = 5;
 const RETURN_BYTES: usize = 1;
 const MAX_SEQUENCE: usize = 16;
 const MAX_MODULE_INSTRUCTIONS: usize = 200_000;
@@ -20,53 +14,13 @@ const MAX_MODULE_INSTRUCTIONS: usize = 200_000;
 // substantially slower. Require enough work to amortize the call and return.
 const MIN_SEQUENCE_BYTES: usize = 17;
 
-struct Site {
-    function: usize,
-    items: Range<usize>,
-}
-
-#[derive(Default)]
-struct Group {
-    bytes: usize,
-    helper_bytes: usize,
-    sites: Vec<Site>,
-}
-
-impl Group {
-    fn savings(&self) -> usize {
-        (self.bytes.saturating_sub(CALL_BYTES) * self.sites.len())
-            .saturating_sub(self.helper_bytes + RETURN_BYTES)
-    }
-}
-
 pub(super) fn run(module: &Module, functions: &mut [Program], frames: &[FrameDebug]) -> Program {
     let mut count = 0;
     let mut helpers = outline(module, functions, frames, false, &mut count);
     // Keep the existing call sites and instruction choices in loops. The
     // second round can only add calls outside known loop bodies.
     helpers.append(outline(module, functions, frames, true, &mut count));
-    if helpers.items.is_empty() {
-        return helpers;
-    }
-    // Every helper has the same CFA and uses no nested calls or stack
-    // adjustments. One unwind range describes the contiguous helpers.
-    helpers.items.splice(
-        ..0,
-        [
-            Directive::ElfSection {
-                name: ".text".into(),
-                flags: 6,
-                nobits: false,
-            },
-            Directive::Cfi(Cfi::Start),
-            Directive::Cfi(Cfi::DefCfa {
-                register: 7,
-                offset: 8,
-            }),
-        ]
-        .map(Item::Directive),
-    );
-    helpers.directive(Directive::Cfi(Cfi::End));
+    outline::frame_row(&mut helpers);
     helpers
 }
 
@@ -77,117 +31,16 @@ fn outline(
     outside_loops: bool,
     count: &mut usize,
 ) -> Program {
-    let (min_group, min_module) = if outside_loops { (4, 32) } else { (64, 4096) };
-    let mut helpers = Program::new();
-    let Some(mut groups) = collect(module, functions, frames, outside_loops) else {
-        return helpers;
-    };
-    groups.retain(|group| group.savings() >= min_group);
-    groups.sort_unstable_by_key(|group| {
-        let first = &group.sites[0];
-        (
-            Reverse(group.savings()),
-            first.function,
-            first.items.start,
-            first.items.end,
-        )
-    });
-    if groups.is_empty() {
-        return helpers;
-    }
-    let labels: FxHashSet<_> = functions
-        .iter()
-        .flat_map(|program| &program.items)
-        .filter_map(|item| match item {
-            Item::Label(name) => Some(name.as_str()),
-            _ => None,
-        })
-        .chain(module.decls.iter().map(|decl| decl.name.as_str()))
-        .chain(module.data.iter().map(|data| data.name.as_str()))
-        .collect();
-    let mut occupied: Vec<_> = functions
-        .iter()
-        .map(|f| vec![false; f.items.len()])
-        .collect();
-    let mut edits = vec![Vec::new(); functions.len()];
-    let mut savings = 0;
-    for mut group in groups {
-        // The collector visits starts in order. Greedily keep disjoint
-        // occurrences of this fixed-length sequence before pricing it.
-        let mut previous = None;
-        group.sites.retain(|site| {
-            if previous
-                .is_some_and(|(function, end)| function == site.function && end > site.items.start)
-                || occupied[site.function][site.items.clone()]
-                    .iter()
-                    .any(|used| *used)
-            {
-                return false;
-            }
-            previous = Some((site.function, site.items.end));
-            true
-        });
-        if group.savings() < min_group {
-            continue;
-        }
-        savings += group.savings();
-        let label = loop {
-            let label = format!(".Lkeel_sequence_{count}");
-            *count += 1;
-            if !labels.contains(label.as_str()) {
-                break label;
-            }
-        };
-        let sample = &group.sites[0];
-        helpers.label(label.clone());
-        helpers.items.extend(
-            functions[sample.function].items[sample.items.clone()]
-                .iter()
-                .filter_map(|item| {
-                    let Item::X86Instruction(instruction) = item else {
-                        return None;
-                    };
-                    let mut instruction = instruction.clone();
-                    adjust_stack(&mut instruction);
-                    Some(Item::X86Instruction(instruction))
-                }),
-        );
-        helpers.x86_instruction(Instruction {
-            opcode: Opcode::Ret,
-            operands: Vec::new(),
-            lock: false,
-        });
-        for site in group.sites {
-            occupied[site.function][site.items.clone()].fill(true);
-            edits[site.function].push((site.items, label.clone()));
-        }
-    }
-    if savings < min_module {
+    let Some(groups) = collect(module, functions, frames, outside_loops) else {
         return Program::new();
-    }
-    drop(labels);
-    for (function, mut edits) in functions.iter_mut().zip(edits) {
-        if edits.is_empty() {
-            continue;
-        }
-        edits.sort_unstable_by_key(|(range, _)| range.start);
-        let mut items = std::mem::take(&mut function.items).into_iter();
-        let mut position = 0;
-        for (range, label) in edits {
-            function
-                .items
-                .extend(items.by_ref().take(range.start - position));
-            function.x86_instruction(Instruction {
-                opcode: Opcode::Call,
-                operands: vec![asm_arg(symbol_address(&label, Modifier::None))],
-                lock: false,
-            });
-            items.by_ref().take(range.len()).for_each(drop);
-            position = range.end;
-        }
-        function.items.extend(items);
-    }
-    helpers
+    };
+    outline::select(
+        module,
+        functions,
+        groups,
+        Kind::Sequence { outside_loops },
+        count,
+    )
 }
 
 fn collect(
@@ -196,23 +49,13 @@ fn collect(
     frames: &[FrameDebug],
     outside_loops: bool,
 ) -> Option<Vec<Group>> {
-    let mut groups = Vec::<Group>::new();
-    let mut prefixes = FxHashMap::default();
+    let mut groups: Groups<_, Group> = Groups::default();
+    let kind = Kind::Sequence { outside_loops };
     let mut sizes = FxHashMap::default();
     let mut remaining = MAX_MODULE_INSTRUCTIONS;
     let max_function_ir = if outside_loops { 12_288 } else { 3072 };
     for (function, (ir, program)) in module.functions.iter().zip(functions).enumerate() {
-        if ir.weak_odr
-            || ir.attrs.optnone
-            || ir.attrs.hot
-            || ir.personality.is_some()
-            || crate::emission::function_goal(&ir.attrs, CodegenGoal::Size) != CodegenGoal::Size
-            || crate::emission::elf_text_section(&ir.attrs, &ir.name, false) != ".text"
-            || ir.layout_insts().take(max_function_ir + 1).count() > max_function_ir
-            || (ir.num_blocks() >= 64
-                && ir
-                    .layout_insts()
-                    .any(|(_, inst)| crate::dispatch_tail::is_large_dense_switch(ir, inst)))
+        if ir.attrs.hot || ir.personality.is_some() || !outline::eligible(ir, Some(max_function_ir))
         {
             continue;
         }
@@ -221,7 +64,7 @@ fn collect(
             continue;
         }
         let block_prefix = format!(".L{}_block", ir.name);
-        let non_loop_blocks = outside_loops.then(|| non_loop_blocks(ir));
+        let non_loop_blocks = outside_loops.then(|| outline::non_loop_blocks(ir));
         let mut in_block = false;
         let mut run = Vec::new();
         // Every label, branch and unmodeled instruction ends a sequence.
@@ -241,19 +84,7 @@ fn collect(
                     if in_block
                         && (outside_loops || frame.stack_floor().is_some())
                         && let Some((bytes, helper_bytes)) =
-                            (if movable(instruction, frame.stack_floor(), outside_loops) {
-                                *sizes
-                                    .entry(instruction)
-                                    .or_insert_with(|| sizes_with_call_return(instruction))
-                            } else if outside_loops {
-                                super::late_tails::symbolic_lea_size(
-                                    instruction,
-                                    Default::default(),
-                                )
-                                .map(|size| (size, size))
-                            } else {
-                                None
-                            }) =>
+                            kind.sizes(instruction, frame.stack_floor(), &mut sizes) =>
                 {
                     remaining = remaining.checked_sub(1)?;
                     run.push((index, instruction, bytes, helper_bytes));
@@ -275,19 +106,16 @@ fn collect(
                 {
                     bytes += size;
                     helper_bytes += helper_size;
-                    let id = *prefixes.entry((prefix, instruction)).or_insert_with(|| {
-                        let id = groups.len();
-                        groups.push(Group {
-                            bytes,
-                            helper_bytes,
-                            sites: Vec::new(),
-                        });
-                        id
+                    let (id, group) = groups.intern((prefix, instruction), || Group {
+                        original: bytes,
+                        helper: helper_bytes + RETURN_BYTES,
+                        sites: Vec::new(),
                     });
                     if bytes >= MIN_SEQUENCE_BYTES {
-                        groups[id].sites.push(Site {
+                        group.sites.push(Site {
                             function,
                             items: first..last + 1,
+                            outside_loop: outside_loops,
                         });
                     }
                     prefix = Some(id);
@@ -296,7 +124,7 @@ fn collect(
             run.clear();
         }
     }
-    Some(groups)
+    Some(groups.finish())
 }
 
 fn changes_frame(instruction: &Instruction) -> bool {
@@ -309,45 +137,9 @@ fn changes_frame(instruction: &Instruction) -> bool {
     )
 }
 
-fn movable(instruction: &Instruction, floor: Option<i128>, outside_loops: bool) -> bool {
-    // CALL pushes a private return PC. RBP-relative accesses starting in
-    // the caller's allocated frame are above it. Fixed RSP displacements
-    // can reach the same address in the helper.
-    super::late_tails::can_share(instruction)
-        && instruction.operands.iter().all(|operand| match operand {
-            Operand::Register(reg) => {
-                reg.class != RegisterClass::Rip
-                    && !(reg.class == RegisterClass::Gpr && reg.number == 4)
-            }
-            Operand::Memory(memory) => {
-                if memory.segment.is_some() {
-                    return false;
-                }
-                let offset = memory.displacement.expression.constant;
-                if memory.base == Some(r64(4)) {
-                    // The helper re-encodes this displacement after CALL.
-                    return outside_loops
-                        && memory.index.is_none()
-                        && (0..=i128::from(i32::MAX) - 8).contains(&offset);
-                }
-                if instruction.opcode == Opcode::Lea && outside_loops {
-                    // LEA does not dereference its base or index.
-                    return [memory.base, memory.index]
-                        .into_iter()
-                        .flatten()
-                        .all(|reg| reg.class == RegisterClass::Gpr && reg.number != 4);
-                }
-                memory.index.is_none()
-                    && memory.base == Some(r64(5))
-                    && (instruction.opcode == Opcode::Lea
-                        || floor.is_some_and(|floor| offset >= floor))
-            }
-            Operand::Immediate(_) => true,
-        })
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::r64;
     use super::*;
     use keel_asm_ir::x86::parse_program;
 
@@ -370,7 +162,14 @@ mod tests {
             let [Item::X86Instruction(instruction)] = program.items.as_slice() else {
                 panic!("expected one instruction for {text}");
             };
-            assert_eq!(movable(instruction, Some(-32), true), expected, "{text}");
+            assert_eq!(
+                (Kind::Sequence {
+                    outside_loops: true
+                })
+                .movable(instruction, Some(-32)),
+                expected,
+                "{text}"
+            );
         }
     }
 

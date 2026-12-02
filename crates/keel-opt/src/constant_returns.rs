@@ -1,11 +1,7 @@
 //! Propagate known return values across direct calls and remove trivial calls.
 
-use crate::{ModuleContext, OptimizationContext, Pass};
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::{Function, InsertPoint, InstData, Layout, Module, Purpose, Type, Value, ValueDef};
-
-#[derive(Debug)]
-pub(crate) struct ConstantReturns;
+use keel_ir::{Function, InsertPoint, InstData, Layout, Purpose, Type, Value, ValueDef};
 
 #[derive(Clone, Copy)]
 enum Summary<A = usize> {
@@ -14,20 +10,10 @@ enum Summary<A = usize> {
     LoadByValueWord(A),
 }
 
-impl Pass for ConstantReturns {
-    fn name(&self) -> &'static str {
-        "constant-returns"
-    }
-
-    fn description(&self) -> &'static str {
-        "propagate constant and forwarded results of local calls and remove trivial calls"
-    }
-
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
+pub(crate) static CONSTANT_RETURNS: crate::ModulePass = crate::ModulePass::scoped(
+    "constant-returns",
+    "propagate constant and forwarded results of local calls and remove trivial calls",
+    |module, context| {
         let summaries: FxHashMap<_, _> = module
             .functions
             .iter()
@@ -109,8 +95,8 @@ impl Pass for ConstantReturns {
             }
         }
         Some(changed)
-    }
-}
+    },
+);
 
 fn summarize(f: &Function) -> Option<Summary> {
     let [result] = f.sig.returns.as_slice() else {

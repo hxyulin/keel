@@ -11,6 +11,7 @@ mod merge;
 mod notes;
 mod relax;
 mod reloc;
+pub(crate) use reloc::x86_64::known_width as x86_64_field_width;
 pub mod relocatable;
 mod script;
 mod selected;
@@ -19,7 +20,7 @@ mod slots;
 mod tls;
 mod unwind;
 use crate::{Input, Result, elf_selection::Selection};
-use object::read::elf::{ElfFile64, FileHeader, SectionHeader};
+use object::read::elf::SectionHeader;
 use object::{
     Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SectionFlags,
     SymbolFlags, SymbolSection,
@@ -176,15 +177,52 @@ impl Symbol<'_> {
     fn rank(&self) -> u8 {
         if self.section == SymbolSection::Undefined {
             0
-        } else if self.weak() {
-            1
-        } else if self.section == SymbolSection::Common {
-            2
         } else {
-            3
+            definition_rank(self.weak(), self.section == SymbolSection::Common)
         }
     }
+
+    fn global_definition(&self, globals: &Globals<'_>) -> Option<(usize, usize)> {
+        if self.global() {
+            globals.get(self.name).copied()
+        } else {
+            None
+        }
+    }
+
+    fn mapped_section(&self, sections: &Slots<usize>) -> Option<usize> {
+        sections.get(&self.section.index()?.0).copied()
+    }
+
+    fn rewrite_metadata_offset(
+        &mut self,
+        offset: impl Fn(u64) -> Option<u64>,
+    ) -> std::result::Result<bool, &'static str> {
+        if self.info & 15 == object::elf::STT_SECTION {
+            self.value = 0;
+            self.size = 0;
+            return Ok(true);
+        }
+        let Some(value) = offset(self.value) else {
+            return Ok(false);
+        };
+        if self.size != 0 && offset(self.value + self.size - 1) != Some(value + self.size - 1) {
+            return Err("symbol spans discarded .eh_frame records");
+        }
+        self.value = value;
+        Ok(true)
+    }
 }
+fn definition_rank(weak: bool, common: bool) -> u8 {
+    if weak {
+        1
+    } else if common {
+        2
+    } else {
+        3
+    }
+}
+
 struct Reloc {
     section: usize,
     offset: u64,
@@ -200,6 +238,16 @@ struct Unit<'a> {
     consumed_properties: BTreeSet<usize>,
     groups: BTreeMap<usize, usize>,
 }
+impl Unit<'_> {
+    fn rewrite_metadata_symbols(&mut self, section: usize, offset: impl Fn(u64) -> Option<u64>) {
+        // After GC rejects references into rewritten metadata, drop symbols
+        // whose ranges no longer have a contiguous mapping.
+        self.symbols.retain(|_, symbol| {
+            symbol.mapped_section(&self.sections) != Some(section)
+                || symbol.rewrite_metadata_offset(&offset).unwrap_or(false)
+        });
+    }
+}
 struct Segment {
     flags: u32,
     offset: u64,
@@ -210,8 +258,7 @@ fn align(n: u64, a: u64) -> Result<u64> {
     if !a.is_power_of_two() || a > LIMIT {
         return Err(format!("unsupported alignment {a}").into());
     }
-    n.checked_add(a - 1)
-        .map(|v| v & !(a - 1))
+    n.checked_next_multiple_of(a)
         .filter(|v| *v <= LIMIT)
         .ok_or("ELF image exceeds 512 MiB limit".into())
 }
@@ -366,7 +413,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let mut parsed = parse_units(inputs, arm)?;
     let (mut globals, mut commons) = resolve_globals(&parsed.units)?;
     if let Some(script) = script {
-        return link_script(script, parsed, globals, &options);
+        return link_script(script, parsed, globals, commons, &options);
     }
     let mut sframe_targets = collect(
         &mut parsed,
@@ -394,7 +441,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let bounds = bounds::symbols(&sections, &units, &globals)?;
     if !arm {
         relax::tls_general(&mut sections, &mut units, &globals)?;
-        relax::tls_local(&mut sections, &mut units)?;
+        relax::tls_local(&mut sections, &mut units);
     }
     let imports = plan_imports(&units, &globals, &bounds, libraries, arm)?;
     if options.relax_got {
@@ -486,15 +533,26 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         sframe_section.as_ref().map(|(section, _)| *section),
         &note_plan,
     )?;
-    write_headers(
+    let os_abi = if sections.iter().any(|s| s.flags & 0x200000 != 0) {
+        3
+    } else {
+        0
+    };
+    write_file_header(
         &mut bytes,
-        &sections,
-        arm,
-        entry,
-        shoff,
-        section_headers,
-        &phdrs,
+        options.machine,
+        os_abi,
+        Some((entry, phdrs.len())),
+        (shoff, section_headers),
     );
+    for (index, header) in phdrs.into_iter().enumerate() {
+        let address = if header.0 == object::elf::PT_GNU_STACK {
+            0
+        } else {
+            BASE + header.2
+        };
+        write_program_header(&mut bytes, index, header, [address, address]);
+    }
     Ok(Executable { bytes, warnings })
 }
 
@@ -610,28 +668,12 @@ impl<'a> Parsed<'a> {
             note_plan,
             ..
         } = self;
-        let file =
-            ElfFile64::<object::Endianness>::parse(input.bytes).map_err(|e| e.to_string())?;
-        if file.architecture()
-            != if arm {
-                object::Architecture::Aarch64
-            } else {
-                object::Architecture::X86_64
-            }
-            || !file.is_64()
-            || !file.is_little_endian()
-            || file.kind() != object::ObjectKind::Relocatable
-        {
-            return Err(format!(
-                "expected a little-endian {} ELF64 relocatable object",
-                if arm { "AArch64" } else { "x86-64" }
-            )
-            .into());
-        }
-        let header = file.elf_header();
-        if !matches!(header.e_ident().os_abi, 0 | 3) || header.e_flags(file.endian()) != 0 {
-            return Err("unsupported ELF OS ABI or machine flags".into());
-        }
+        let machine = if arm {
+            Machine::Aarch64
+        } else {
+            Machine::X86_64
+        };
+        let file = input::read_object(input, machine, false)?;
         let group_plan = &input.groups;
         // object ignores REL/RELA tables not linked to its chosen symbol
         // table (and sh_info=0). Validate every association before consuming
@@ -678,15 +720,8 @@ impl<'a> Parsed<'a> {
             }
             let name = section.name().map_err(|e| e.to_string())?.to_owned();
             let original_data = section.data().map_err(|e| e.to_string())?;
-            let data = group_plan
-                .frames
-                .get(&section.index().0)
-                .map_or(original_data, |f| f.data.as_slice());
-            let input_size = if group_plan.frames.contains_key(&section.index().0) {
-                data.len() as u64
-            } else {
-                section.size()
-            };
+            let (data, input_size) =
+                input.section_contents(section.index().0, original_data, section.size());
             let raw = section.elf_section_header();
             match raw.sh_type(file.endian()) {
                 object::elf::SHT_REL => {
@@ -1026,7 +1061,7 @@ impl<'a> Parsed<'a> {
                 info,
                 other,
             };
-            if let SymbolSection::Section(index) = symbol.section {
+            if let Some(index) = symbol.section.index() {
                 let section = file.section_by_index(index).map_err(|e| e.to_string())?;
                 if symbol
                     .value
@@ -1037,23 +1072,9 @@ impl<'a> Parsed<'a> {
                         format!("symbol {} extends outside its section", symbol.name).into(),
                     );
                 }
-            }
-            if let SymbolSection::Section(index) = symbol.section
-                && let Some(filtered) = group_plan.frames.get(&index.0)
-            {
-                if symbol.info & 15 == 3 {
-                    symbol.value = 0;
-                    symbol.size = 0;
-                } else if let Some(value) = filtered.offset(symbol.value) {
-                    // An addressable symbol must fit within one retained record.
-                    if symbol.size != 0
-                        && filtered.offset(symbol.value + symbol.size - 1)
-                            != Some(value + symbol.size - 1)
-                    {
-                        return Err("symbol spans discarded .eh_frame records".into());
-                    }
-                    symbol.value = value;
-                } else {
+                if let Some(filtered) = group_plan.frames.get(&index.0)
+                    && !symbol.rewrite_metadata_offset(|offset| filtered.offset(offset))?
+                {
                     continue;
                 }
             }
@@ -1111,6 +1132,7 @@ fn link_script(
     script: script::Script,
     parsed: Parsed,
     globals: Globals,
+    commons: Commons,
     options: &Options,
 ) -> Result<Executable> {
     let Parsed {
@@ -1127,7 +1149,7 @@ fn link_script(
     }
     unwind::merge(&mut sections, &mut units, &mut unwind_sections)?;
     note_plan.prepare(&mut sections, &object_properties, false)?;
-    script::link(script, sections, units, globals, options, warnings)
+    script::link(script, sections, units, globals, commons, options, warnings)
 }
 
 /// Bind SFrame functions to their original symbols, then run section GC when
@@ -1217,6 +1239,36 @@ fn allocate_commons<'a>(
 ) -> Result<(CommonLocations<'a>, BTreeMap<&'a str, u64>)> {
     let mut common_locations = BTreeMap::new();
     let mut common_sizes = BTreeMap::new();
+    let section = sections.len();
+    let common = common_section(
+        selected_commons(units, globals, commons),
+        align,
+        |name, size, offset| {
+            common_sizes.insert(name, size);
+            common_locations.insert(name, (section, offset));
+        },
+    )?;
+    sections.push(common);
+    Ok((common_locations, common_sizes))
+}
+
+fn selected_commons<'a>(
+    units: &[Unit<'a>],
+    globals: &Globals<'a>,
+    mut commons: Commons<'a>,
+) -> Commons<'a> {
+    commons.retain(|name, _| {
+        let (unit, symbol) = globals[name];
+        units[unit].symbols[&symbol].section == SymbolSection::Common
+    });
+    commons
+}
+
+fn common_section<'a>(
+    commons: Commons<'a>,
+    align_address: fn(u64, u64) -> Result<u64>,
+    mut placed: impl FnMut(&'a str, u64, u64),
+) -> Result<Section<'static>> {
     let mut common = Section {
         merge: None,
         name: ".bss.common".into(),
@@ -1229,18 +1281,12 @@ fn allocate_commons<'a>(
         offset: 0,
     };
     for (name, (size, alignment)) in commons {
-        let (u, s) = globals[&name];
-        if units[u].symbols[&s].section != SymbolSection::Common {
-            continue;
-        }
-        let offset = align(common.size, alignment)?;
-        common_sizes.insert(name, size);
-        common_locations.insert(name, (sections.len(), offset));
+        let offset = align_address(common.size, alignment)?;
+        placed(name, size, offset);
         common.size = end(offset, size)?;
         common.align = common.align.max(alignment);
     }
-    sections.push(common);
-    Ok((common_locations, common_sizes))
+    Ok(common)
 }
 
 /// Check undefined globals against the linker-defined bounds and the shared
@@ -2007,10 +2053,7 @@ impl<'a> Placed<'a> {
                 SymbolSection::Common => {
                     common_locations.get(name).map(|(i, _)| i + 1).unwrap_or(0)
                 }
-                SymbolSection::Section(i) => {
-                    units[ui].sections.get(&i.0).map(|i| i + 1).unwrap_or(0)
-                }
-                _ => 0,
+                _ => s.mapped_section(&units[ui].sections).map_or(0, |i| i + 1),
             };
             if index == 0 {
                 continue;
@@ -2066,82 +2109,52 @@ impl<'a> Placed<'a> {
         }
         if let Some(d) = dynamic {
             let (symtab, indexes) = d.extended_sections(&self.dynamic_exports()?);
-            if indexes.iter().any(|&i| i != 0) {
-                let offset = align(bytes.len() as u64, 4)?;
-                bytes.resize(offset as usize, 0);
-                for index in &indexes {
-                    bytes.extend_from_slice(&index.to_le_bytes());
-                }
-                headers.push(shdr(
-                    string(&mut names, ".dynsym_shndx"),
-                    object::elf::SHT_SYMTAB_SHNDX,
-                    0,
-                    0,
-                    offset,
-                    (indexes.len() * 4) as u64,
-                    symtab as u32,
-                    0,
-                    4,
-                    4,
-                ));
-            }
+            extended_symbol_sections(
+                bytes,
+                &mut headers,
+                &mut names,
+                &indexes,
+                symtab,
+                ".dynsym_shndx",
+            )?;
         }
         let mut strings = vec![0];
         let mut symbols = vec![0; 24];
         let mut extended = vec![0u32];
-        // Keep local names for debugger function bounds and prologue unwinding.
-        // ELF requires all local records to precede the first nonlocal record.
-        for (ui, unit) in units.iter().enumerate() {
-            for s in unit.symbols.values() {
-                if s.global() || s.name.is_empty() {
-                    continue;
+        let mut record = |ui: usize, name, s: &Symbol<'_>| -> Result<bool> {
+            // Nonallocated metadata symbols are not part of the executable image.
+            let index = match s.section {
+                SymbolSection::Absolute => 0xfff1,
+                SymbolSection::Common if s.global() => {
+                    common_locations.get(name).map(|(i, _)| i + 1).unwrap_or(0)
                 }
-                let index = match s.section {
-                    SymbolSection::Absolute => 0xfff1,
-                    SymbolSection::Section(i) => {
-                        unit.sections.get(&i.0).map(|i| i + 1).unwrap_or(0)
-                    }
-                    _ => 0,
-                };
-                if index == 0 {
-                    continue;
-                }
+                _ => s.mapped_section(&units[ui].sections).map_or(0, |i| i + 1),
+            };
+            if index != 0 {
                 symbols.extend_from_slice(&symbol_record(
-                    string(&mut strings, s.name),
+                    string(&mut strings, name),
                     s.info,
                     s.other,
                     symbol_section(index, s.section == SymbolSection::Absolute, &mut extended)?,
                     self.definition_address(ui, s)?,
-                    s.size,
+                    if s.global() {
+                        common_sizes.get(name).copied().unwrap_or(s.size)
+                    } else {
+                        s.size
+                    },
                 ));
             }
+            Ok(index != 0)
+        };
+        // Keep local names for debugger function bounds and prologue unwinding.
+        // ELF requires all local records to precede the first nonlocal record.
+        let mut locals = 1usize;
+        for (ui, symbol) in local_symbols(units) {
+            locals += usize::from(record(ui, symbol.name, symbol)?);
         }
-        let first_global =
-            u32::try_from(symbols.len() / 24).map_err(|_| "too many local symbols")?;
+        let first_global = u32::try_from(locals).map_err(|_| "too many local symbols")?;
         for &(name, (ui, si)) in *ordered {
-            let s = &units[ui].symbols[&si];
-            // Nonallocated metadata symbols are not part of the executable image.
-            let index = match s.section {
-                SymbolSection::Absolute => 0xfff1,
-                SymbolSection::Common => {
-                    common_locations.get(name).map(|(i, _)| i + 1).unwrap_or(0)
-                }
-                SymbolSection::Section(i) => {
-                    units[ui].sections.get(&i.0).map(|i| i + 1).unwrap_or(0)
-                }
-                _ => 0,
-            };
-            if index == 0 {
-                continue;
-            }
-            symbols.extend_from_slice(&symbol_record(
-                string(&mut strings, name),
-                s.info,
-                s.other,
-                symbol_section(index, s.section == SymbolSection::Absolute, &mut extended)?,
-                self.definition_address(ui, s)?,
-                common_sizes.get(name).copied().unwrap_or(s.size),
-            ));
+            record(ui, name, &units[ui].symbols[&si])?;
         }
         for (name, &(index, stop)) in *linker_symbols {
             if !units.iter().any(|u| {
@@ -2172,6 +2185,15 @@ impl<'a> Placed<'a> {
         )?;
         Ok((shoff, headers.len()))
     }
+}
+
+fn local_symbols<'a, 'b>(units: &'b [Unit<'a>]) -> impl Iterator<Item = (usize, &'b Symbol<'a>)> {
+    units.iter().enumerate().flat_map(|(ui, unit)| {
+        unit.symbols
+            .values()
+            .filter(|s| !s.global() && !s.name.is_empty())
+            .map(move |s| (ui, s))
+    })
 }
 
 /// Program headers, in file order: PHDR and INTERP for dynamic output, the LOAD
@@ -2234,76 +2256,79 @@ fn program_headers(
     }
     Ok(phdrs)
 }
-/// Write the ELF file header and the program header table.
-fn write_headers(
+/// Write an ELF64 little-endian file header. Executables supply the entry
+/// address and program header count; partial links have no program headers.
+fn write_file_header(
     bytes: &mut [u8],
-    sections: &[Section],
-    arm: bool,
-    entry: u64,
-    shoff: u64,
-    section_headers: usize,
-    phdrs: &[ProgramHeader],
+    machine: Machine,
+    os_abi: u8,
+    executable: Option<(u64, usize)>,
+    (shoff, section_count): (u64, usize),
 ) {
-    bytes[..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    if sections.iter().any(|s| s.flags & 0x200000 != 0) {
-        bytes[7] = 3;
-    }
-    put16(bytes, 16, 2);
-    put16(bytes, 18, if arm { 183 } else { 62 });
+    use object::elf::*;
+    bytes[..16].copy_from_slice(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
+    bytes[7] = os_abi;
+    let kind = if let Some((entry, count)) = executable {
+        put64(bytes, 24, entry);
+        put64(bytes, 32, 64);
+        put16(bytes, 54, 56);
+        put16(bytes, 56, count as u16);
+        ET_EXEC
+    } else {
+        ET_REL
+    };
+    put16(bytes, 16, kind);
+    put16(
+        bytes,
+        18,
+        match machine {
+            Machine::Aarch64 => EM_AARCH64,
+            Machine::X86_64 => EM_X86_64,
+        },
+    );
     put32(bytes, 20, 1);
-    put64(bytes, 24, entry);
-    put64(bytes, 32, 64);
     put64(bytes, 40, shoff);
     put16(bytes, 52, 64);
-    put16(bytes, 54, 56);
-    put16(bytes, 56, phdrs.len() as u16);
     put16(bytes, 58, 64);
+    let reserved = usize::from(SHN_LORESERVE);
+    let strings = section_count - 1;
     put16(
         bytes,
         60,
-        if section_headers >= 0xff00 {
+        if section_count >= reserved {
             0
         } else {
-            section_headers as u16
+            section_count as u16
         },
     );
     put16(
         bytes,
         62,
-        if section_headers > 0xff00 {
-            0xffff
+        if strings >= reserved {
+            SHN_XINDEX
         } else {
-            (section_headers - 1) as u16
+            strings as u16
         },
     );
-    for (i, (kind, flags, offset, filesz, memsz, alignment)) in phdrs.iter().enumerate() {
-        let at = 64 + i * 56;
-        put32(bytes, at, *kind);
-        put32(bytes, at + 4, *flags);
-        put64(bytes, at + 8, *offset);
-        put64(
-            bytes,
-            at + 16,
-            if *kind == 0x6474e551 {
-                0
-            } else {
-                BASE + offset
-            },
-        );
-        put64(
-            bytes,
-            at + 24,
-            if *kind == 0x6474e551 {
-                0
-            } else {
-                BASE + offset
-            },
-        );
-        put64(bytes, at + 32, *filesz);
-        put64(bytes, at + 40, *memsz);
-        put64(bytes, at + 48, *alignment);
-    }
 }
+
+fn write_program_header(
+    bytes: &mut [u8],
+    index: usize,
+    (kind, flags, offset, file_size, memory_size, alignment): ProgramHeader,
+    [virtual_address, physical_address]: [u64; 2],
+) {
+    let at = 64 + index * 56;
+    put32(bytes, at, kind);
+    put32(bytes, at + 4, flags);
+    put64(bytes, at + 8, offset);
+    put64(bytes, at + 16, virtual_address);
+    put64(bytes, at + 24, physical_address);
+    put64(bytes, at + 32, file_size);
+    put64(bytes, at + 40, memory_size);
+    put64(bytes, at + 48, alignment);
+}
+
 /// Append .symtab, .strtab, .shstrtab and the section header table, and
 /// return the header table offset. `symbols` starts with the null record, and
 /// its first `locals` records (null included) are the local symbols.
@@ -2347,25 +2372,14 @@ fn symbol_and_section_tables(
         1,
         0,
     ));
-    if extended.iter().any(|&index| index != 0) {
-        let offset = align(bytes.len() as u64, 4)?;
-        bytes.resize(offset as usize, 0);
-        for index in extended {
-            bytes.extend_from_slice(&index.to_le_bytes());
-        }
-        headers.push(shdr(
-            string(&mut names, ".symtab_shndx"),
-            object::elf::SHT_SYMTAB_SHNDX,
-            0,
-            0,
-            offset,
-            (extended.len() * 4) as u64,
-            sym_index as u32,
-            0,
-            4,
-            4,
-        ));
-    }
+    extended_symbol_sections(
+        bytes,
+        headers,
+        &mut names,
+        extended,
+        sym_index,
+        ".symtab_shndx",
+    )?;
     let names_name = string(&mut names, ".shstrtab");
     let names_offset = bytes.len() as u64;
     bytes.extend_from_slice(&names);
@@ -2395,6 +2409,36 @@ fn symbol_and_section_tables(
         bytes.extend_from_slice(h);
     }
     Ok(shoff)
+}
+
+fn extended_symbol_sections(
+    bytes: &mut Vec<u8>,
+    headers: &mut Vec<[u8; 64]>,
+    names: &mut Vec<u8>,
+    indexes: &[u32],
+    symbols: usize,
+    name: &str,
+) -> Result<()> {
+    if indexes.iter().any(|&index| index != 0) {
+        let offset = align(bytes.len() as u64, 4)?;
+        bytes.resize(offset as usize, 0);
+        for index in indexes {
+            bytes.extend_from_slice(&index.to_le_bytes());
+        }
+        headers.push(shdr(
+            string(names, name),
+            object::elf::SHT_SYMTAB_SHNDX,
+            0,
+            0,
+            offset,
+            (indexes.len() * 4) as u64,
+            symbols as u32,
+            0,
+            4,
+            4,
+        ));
+    }
+    Ok(())
 }
 /// One Elf64_Sym record.
 fn symbol_record(name: u32, info: u8, other: u8, section: u16, value: u64, size: u64) -> [u8; 24] {

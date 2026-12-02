@@ -10,6 +10,8 @@
 //! not invent values or speculate faults. A slot with lifetime markers is never
 //! promoted, because the cut can come before its start. Its markers are not
 //! barriers for other slots.
+use crate::ir_match::word_or_pointer;
+use crate::stack_address::{self, access_end, max_width};
 use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::loops::LoopInfo;
@@ -35,25 +37,17 @@ pub fn promote(f: &mut Function) -> bool {
         return false;
     }
     let mut has_markers = false;
-    if instructions.iter().any(|&(_, i)| match f.inst_data(i) {
-        D::Invoke { .. } | D::LandingPad { .. } | D::InlineAsm { .. } => true,
-        D::Call { func, .. } => f.callee(*func).sig.returns_twice,
-        D::CallIndirect { sig, .. } => f.signature(*sig).returns_twice,
-        D::Intrinsic { id, .. } => {
-            has_markers |= matches!(
-                id,
-                keel_ir::Intrinsic::LifetimeStart | keel_ir::Intrinsic::LifetimeEnd
-            );
-            matches!(
-                id,
-                keel_ir::Intrinsic::FrameAddress
-                    | keel_ir::Intrinsic::StackSave
-                    | keel_ir::Intrinsic::StackRestore
-                    | keel_ir::Intrinsic::StackAlloc
-                    | keel_ir::Intrinsic::Debugtrap
+    if instructions.iter().any(|&(_, i)| {
+        let data = f.inst_data(i);
+        has_markers |= data.is_lifetime_marker();
+        stack_address::observes_frame(f, i, false)
+            || matches!(
+                data,
+                D::Intrinsic {
+                    id: keel_ir::Intrinsic::StackAlloc | keel_ir::Intrinsic::Debugtrap,
+                    ..
+                }
             )
-        }
-        _ => false,
     }) {
         return false;
     }
@@ -62,29 +56,14 @@ pub fn promote(f: &mut Function) -> bool {
     if !cfg.preds(entry).is_empty() || cfg.reverse_postorder(f).len() != blocks.len() {
         return false;
     }
-    let sizes: FxHashMap<_, _> = f.stack_slots().map(|(s, d)| (s, d.size as usize)).collect();
-    let mut addresses = FxHashMap::default();
-    for &(_, i) in &instructions {
-        if let D::StackAddr { slot } = *f.inst_data(i)
-            && f.resolve(f.first_result(i)) == f.first_result(i)
-        {
-            addresses.insert(f.first_result(i), (slot, 0usize));
-        }
-    }
     // Bound address discovery rather than chasing arbitrary pointer chains.
-    crate::stack_address::propagate(
-        f,
-        instructions.iter().map(|&(_, i)| i),
-        &sizes,
-        &mut addresses,
-        Some(8),
-    );
+    let addresses = stack_address::discover(f, instructions.iter().map(|&(_, i)| i), Some(8));
     let field = |addr: Value, ty: Type| -> Option<Field> {
-        if !matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr) {
+        if !word_or_pointer(ty) {
             return None;
         }
         let &(slot, offset) = addresses.get(&f.resolve(addr))?;
-        (offset.checked_add(width(ty))? <= sizes[&slot]).then_some((slot, offset, ty))
+        access_end(f, slot, offset, max_width(ty)).map(|_| (slot, offset, ty))
     };
     let barrier = |i| match *f.inst_data(i) {
         D::Store { addr, value, flags } if !flags.volatile => {
@@ -141,61 +120,46 @@ pub fn promote(f: &mut Function) -> bool {
             break;
         }
     }
+    let mut accesses = FxHashMap::default();
+    let mut fields = Vec::new();
     for &(_, i) in &suffix {
         let d = f.inst_data(i);
         if has_markers && d.is_lifetime_marker() {
             continue;
         }
-        match *d {
+        let access = match *d {
             D::Load { addr, ty, flags } if !flags.volatile => {
-                if field(addr, ty).is_none() && !external.contains(&f.resolve(addr)) {
+                let key = field(addr, ty);
+                if key.is_none() && !external.contains(&f.resolve(addr)) {
                     return false;
                 }
+                key
             }
             D::Store { addr, value, flags } if !flags.volatile => {
-                if field(addr, f.value_type(f.resolve(value))).is_none() {
+                let Some(key) = field(addr, f.value_type(f.resolve(value))) else {
                     return false;
-                }
+                };
+                Some(key)
             }
             _ if d.memory_effects() != keel_ir::MemoryEffects::None => return false,
-            _ => {}
-        }
+            _ => None,
+        };
         // No address observations after the boundary, even in a pure
         // comparison, return, pointer store, or unsupported derivation.
         let mut observer = false;
-        d.for_each_operand(|v| {
-            let v = f.resolve(v);
-            if !addresses.contains_key(&v) {
-                return;
-            }
-            let allowed = match d {
-                D::Load { addr, .. } => f.resolve(*addr) == v,
-                D::Store { addr, value, .. } => f.resolve(*addr) == v && f.resolve(*value) != v,
-                D::Binary {
-                    op: BinaryOp::Ptradd,
-                    args,
-                } => {
-                    f.resolve(args[0]) == v && addresses.contains_key(&f.resolve(f.first_result(i)))
-                }
-                _ => false,
-            };
-            observer |= !allowed;
-        });
+        stack_address::for_each_use::<true>(
+            f,
+            i,
+            &addresses,
+            |_| true,
+            |_, _, ty| {
+                observer |= ty.is_none();
+            },
+        );
         if observer {
             return false;
         }
-    }
-    let mut accesses = FxHashMap::default();
-    let mut fields = Vec::new();
-    for &(_, i) in &suffix {
-        let key = match *f.inst_data(i) {
-            D::Load { addr, ty, flags } if !flags.volatile => field(addr, ty),
-            D::Store { addr, value, flags } if !flags.volatile => {
-                field(addr, f.value_type(f.resolve(value)))
-            }
-            _ => None,
-        };
-        if let Some(key) = key {
+        if let Some(key) = access {
             accesses.insert(i, key);
             if !fields.contains(&key) {
                 fields.push(key);
@@ -226,8 +190,8 @@ pub fn promote(f: &mut Function) -> bool {
                 && !fields.iter().any(|&(other, offset, ty)| {
                     other == s
                         && (offset, ty) != (o, t)
-                        && o < offset + width(ty)
-                        && offset < o + width(t)
+                        && o < offset + max_width(ty)
+                        && offset < o + max_width(t)
                 })
                 && !suffix.iter().any(|&(_, i)| {
                     accesses.get(&i) == Some(&(s, o, t))
@@ -311,8 +275,4 @@ pub fn promote(f: &mut Function) -> bool {
         }
     }
     true
-}
-
-fn width(ty: Type) -> usize {
-    ty.bytes().unwrap_or(8) as usize
 }

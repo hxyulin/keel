@@ -1,6 +1,7 @@
 //! Bounded block-local overwrites of private, in-bounds stack bytes (opt-in).
-use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{BinaryOp, Function, InstData};
+use crate::stack_address::{self, access_end};
+use keel_ir::fxhash::FxHashSet;
+use keel_ir::{Function, InstData, Type};
 
 const MAX_INSTS: usize = 8192;
 const MAX_PENDING: usize = 64;
@@ -46,67 +47,47 @@ fn run_scoped(f: &mut Function, entry_before_asm: bool) -> bool {
                     | keel_ir::Intrinsic::StackRestore,
                 ..
             } => true,
-            InstData::Call { func, .. } => entry_before_asm && f.callee(*func).sig.returns_twice,
-            InstData::CallIndirect { sig, .. } => {
-                entry_before_asm && f.signature(*sig).returns_twice
+            InstData::Call { .. } | InstData::CallIndirect { .. } => {
+                entry_before_asm && f.call_signature(i).is_some_and(|sig| sig.returns_twice)
             }
             _ => false,
         })
     {
         return false;
     }
-    let sizes: FxHashMap<_, _> = f.stack_slots().map(|(s, d)| (s, d.size as usize)).collect();
-    let mut addresses = FxHashMap::default();
-    for &i in &insts {
-        if let InstData::StackAddr { slot } = *f.inst_data(i) {
-            let v = f.first_result(i);
-            if f.resolve(v) == v {
-                addresses.insert(v, (slot, 0));
-            }
-        }
-    }
-    crate::stack_address::propagate(f, insts.iter().copied(), &sizes, &mut addresses, Some(8));
+    let addresses = stack_address::discover(f, insts.iter().copied(), Some(8));
     let mut escaped = FxHashSet::default();
     for &i in &insts {
         if let InstData::AggregateVaArg { home, .. } = f.inst_data(i) {
             escaped.insert(*home);
         }
-        let d = f.inst_data(i);
         if f.lifetime_marker_slot(i).is_some() {
             continue;
         }
-        d.for_each_operand(|v| {
-            let v = f.resolve(v);
-            let Some(&(slot, offset)) = addresses.get(&v) else {
-                return;
-            };
-            let allowed = match d {
-                InstData::Load { addr, ty, flags } => {
-                    !flags.volatile
-                        && f.resolve(*addr) == v
-                        && ty
-                            .bytes()
-                            .is_some_and(|n| offset + n as usize <= sizes[&slot])
+        stack_address::for_each_use::<false>(
+            f,
+            i,
+            &addresses,
+            |_| true,
+            |slot, offset, ty| {
+                if ty
+                    .and_then(Type::bytes)
+                    .and_then(|width| access_end(f, slot, offset, width as usize))
+                    .is_none()
+                {
+                    escaped.insert(slot);
                 }
-                InstData::Store { addr, value, flags } => {
-                    !flags.volatile
-                        && f.resolve(*addr) == v
-                        && f.resolve(*value) != v
-                        && f.value_type(*value)
-                            .bytes()
-                            .is_some_and(|n| offset + n as usize <= sizes[&slot])
-                }
-                InstData::Binary {
-                    op: BinaryOp::Ptradd,
-                    args,
-                } => f.resolve(args[0]) == v && addresses.contains_key(&f.first_result(i)),
-                _ => false,
-            };
-            if !allowed {
-                escaped.insert(slot);
-            }
-        });
+            },
+        );
     }
+    let private_range = |f: &Function, addr, ty: Type| {
+        let &(slot, offset) = addresses.get(&f.resolve(addr))?;
+        if escaped.contains(&slot) {
+            return None;
+        }
+        let end = access_end(f, slot, offset, ty.bytes()? as usize)?;
+        Some((slot, offset, end))
+    };
     let blocks: Vec<_> = f
         .blocks()
         .filter(|b| !entry_before_asm || Some(*b) == entry)
@@ -125,23 +106,11 @@ fn run_scoped(f: &mut Function, entry_before_asm: bool) -> bool {
             }
             match *f.inst_data(i) {
                 InstData::Store { addr, value, flags } if !flags.volatile && flags.notrap => {
-                    let Some(&(slot, offset)) = addresses.get(&f.resolve(addr)) else {
+                    let Some((slot, offset, end)) = private_range(f, addr, f.value_type(value))
+                    else {
                         pending.clear();
                         continue;
                     };
-                    if escaped.contains(&slot) {
-                        pending.clear();
-                        continue;
-                    }
-                    let Some(bytes) = f.value_type(value).bytes() else {
-                        pending.clear();
-                        continue;
-                    };
-                    let end = offset + bytes as usize;
-                    if end > sizes[&slot] {
-                        pending.clear();
-                        continue;
-                    }
                     pending.retain(|&(old, s, start, stop)| {
                         let overwritten = s == slot && offset <= start && end >= stop;
                         if overwritten {
@@ -155,19 +124,10 @@ fn run_scoped(f: &mut Function, entry_before_asm: bool) -> bool {
                     pending.push((i, slot, offset, end));
                 }
                 InstData::Load { addr, ty, flags } if !flags.volatile && flags.notrap => {
-                    let Some(&(slot, offset)) = addresses.get(&f.resolve(addr)) else {
+                    let Some((slot, offset, end)) = private_range(f, addr, ty) else {
                         pending.clear();
                         continue;
                     };
-                    let Some(bytes) = ty.bytes() else {
-                        pending.clear();
-                        continue;
-                    };
-                    let end = offset + bytes as usize;
-                    if escaped.contains(&slot) || end > sizes[&slot] {
-                        pending.clear();
-                        continue;
-                    }
                     // This read cannot fault or observe bytes in a different
                     // private object or a disjoint range of this object.
                     pending

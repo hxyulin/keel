@@ -35,14 +35,6 @@ pub(super) fn keep(func: &Function, data: &InstData, features: keel_asm_ir::x86:
         _ => false,
     }
 }
-fn k1() -> Register {
-    Register {
-        class: RegisterClass::Mask,
-        number: 1,
-        high_byte: false,
-        width: 64,
-    }
-}
 fn masked_move(double: bool) -> Opcode {
     let mut op = EvexOpcode::new(if double {
         EvexMnemonic::Vmovdqu64
@@ -53,23 +45,11 @@ fn masked_move(double: bool) -> Opcode {
     Opcode::Evex(op)
 }
 impl FunctionCompiler<'_> {
-    fn float512_stage(&mut self, value: Value, scratch: u8) {
-        let source = self.use_freg(value, scratch);
-        if source != scratch {
-            self.emit(
-                movs(self.ty(value)),
-                [
-                    asm_arg(simd_width(scratch, 512)),
-                    asm_arg(simd_width(source, 512)),
-                ],
-            );
-        }
-    }
     fn float512_compare(&mut self, mnemonic: EvexMnemonic, a: u8, b: u8, predicate: i32) {
         self.emit(
             Opcode::Evex(EvexOpcode::new(mnemonic)),
             [
-                asm_arg(k1()),
+                asm_arg(avx512_mask::k1()),
                 asm_arg(simd_width(a, 512)),
                 asm_arg(simd_width(b, 512)),
                 asm_arg(predicate),
@@ -118,7 +98,7 @@ impl FunctionCompiler<'_> {
         }
         if let InstData::VectorSelect { args } = *data {
             let double = self.ty(args[1]) == Type::Vector(VectorType::F64x8);
-            self.float512_stage(args[0], FS0);
+            self.avx512_stage_vector(args[0], FS0);
             self.float512_bits(op::VPXORD, FS1, FS1, FS1);
             self.float512_compare(
                 if double {
@@ -130,8 +110,8 @@ impl FunctionCompiler<'_> {
                 FS1,
                 4,
             );
-            self.float512_stage(args[1], FS1);
-            self.float512_stage(args[2], FS2);
+            self.avx512_stage_vector(args[1], FS1);
+            self.avx512_stage_vector(args[2], FS2);
             self.emit(
                 masked_move(double),
                 [asm_arg(simd_width(FS2, 512)), asm_arg(simd_width(FS1, 512))],
@@ -141,8 +121,8 @@ impl FunctionCompiler<'_> {
         }
         if let InstData::VectorFcmp { cond, args } = *data {
             let double = self.ty(args[0]) == Type::Vector(VectorType::F64x8);
-            self.float512_stage(args[0], FS0);
-            self.float512_stage(args[1], FS1);
+            self.avx512_stage_vector(args[0], FS0);
+            self.avx512_stage_vector(args[1], FS1);
             let predicate = match cond {
                 FloatCC::Eq => 0,
                 FloatCC::Ne => 4,
@@ -300,14 +280,7 @@ impl FunctionCompiler<'_> {
             }
             _ => unreachable!("retained floating operation"),
         }
-        let d = self.def_freg(result);
-        if d != FS0 {
-            self.emit(
-                movs(ty),
-                [asm_arg(simd_width(d, 512)), asm_arg(simd_width(FS0, 512))],
-            );
-        }
-        self.def_done(result, d);
+        self.def_vector_from_fs0(result, ty);
         true
     }
 }

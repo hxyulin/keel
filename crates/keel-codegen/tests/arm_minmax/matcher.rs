@@ -15,6 +15,9 @@ fn function(s: &str) -> Function {
     keel_ir::verify_module(&m).unwrap();
     m.functions.into_iter().next().unwrap()
 }
+fn select(f: &Function, plan: &mut Selection) -> HashMap<Inst, MinMax> {
+    super::select(&FunctionFacts::new(f), plan)
+}
 fn reject(f: &Function) {
     let mut s = Selection::default();
     assert!(select(f, &mut s).is_empty());

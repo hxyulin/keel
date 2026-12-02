@@ -5,25 +5,8 @@ use crate::encode;
 use bumpalo::{Bump, collections::Vec as BumpVec};
 
 pub(super) fn condition(text: &str) -> Result<u32, String> {
-    match lower(text).as_ref() {
-        "eq" => Ok(0),
-        "ne" => Ok(1),
-        "cs" | "hs" => Ok(2),
-        "cc" | "lo" => Ok(3),
-        "mi" => Ok(4),
-        "pl" => Ok(5),
-        "vs" => Ok(6),
-        "vc" => Ok(7),
-        "hi" => Ok(8),
-        "ls" => Ok(9),
-        "ge" => Ok(10),
-        "lt" => Ok(11),
-        "gt" => Ok(12),
-        "le" => Ok(13),
-        "al" => Ok(14),
-        "nv" => Ok(15),
-        _ => Err(format!("invalid condition `{text}`")),
-    }
+    keel_asm_ir::aarch64::parse_condition(&lower(text))
+        .ok_or_else(|| format!("invalid condition `{text}`"))
 }
 
 pub(super) struct Branch<'a> {

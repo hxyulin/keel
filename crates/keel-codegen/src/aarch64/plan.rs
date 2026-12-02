@@ -4,6 +4,7 @@
 //! allocation, and the spill area.
 use super::*;
 use crate::cover::Cover;
+use crate::stack_frame::{reserve, sized_spills};
 
 /// Rejects signatures the target cannot call or return through.
 pub(super) fn preflight(
@@ -114,16 +115,11 @@ pub(super) fn check_instructions(
 /// A tail call's arguments must all go in registers: the caller's
 /// frame, where stack arguments would go, is gone by the jump.
 pub(super) fn check_tail_calls(
-    func: &Function,
-    present: crate::kinds::InstKinds,
+    facts: &crate::kinds::FunctionFacts<'_>,
     linux: bool,
 ) -> Result<(), String> {
-    for (_, inst) in func.layout_insts().filter(|_| present.return_call) {
-        let (args, sig) = match func.inst_data(inst) {
-            InstData::ReturnCall { func: callee, args } => (args, &func.callee(*callee).sig),
-            InstData::ReturnCallIndirect { sig, args, .. } => (args, func.signature(*sig)),
-            _ => continue,
-        };
+    let func = facts.func;
+    for (inst, args, sig) in facts.tail_calls() {
         let kinds = arg_kinds(func, &sig.params, args);
         let (locs, stack) = abi::arg_locs_for(&kinds, sig.params.len(), linux);
         let in_regs = locs
@@ -172,14 +168,15 @@ impl CallArea {
         let (mut outgoing, mut copies, mut needs_sret_save) = (0, 0u64, false);
         let mut call_layouts = HashMap::default();
         for &inst in &facts.calls {
-            let (args, params) = match func.inst_data(inst) {
-                InstData::Call { func: callee, args }
-                | InstData::Invoke {
-                    func: callee, args, ..
-                } => (args, &func.callee(*callee).sig.params),
-                InstData::CallIndirect { sig, args, .. } => (args, &func.signature(*sig).params),
-                _ => continue,
-            };
+            let data = func.inst_data(inst);
+            if matches!(
+                data,
+                InstData::ReturnCall { .. } | InstData::ReturnCallIndirect { .. }
+            ) {
+                continue;
+            }
+            let (args, sig) = lowering::call_operands(func, inst).expect("recorded call");
+            let params = &sig.params;
             if !linux
                 && args
                     .iter()
@@ -208,31 +205,15 @@ impl CallArea {
         }
         let copy_base = (outgoing as usize).next_multiple_of(16);
         let mut offset = copy_base + copies as usize;
-        let sret_save = needs_sret_save.then(|| {
-            offset = offset.next_multiple_of(8) + 8;
-            offset - 8
-        });
-        let mut param_areas = Vec::new();
-        for (loc, param) in param_locs.iter().zip(&func.sig.params) {
-            param_areas.push(match loc {
-                ArgLoc::InRegs(_) | ArgLoc::SretRegs(_) => {
-                    let layout = param.layout().expect("a struct");
-                    offset = offset.next_multiple_of(layout.align().max(8) as usize);
-                    let area = offset;
-                    offset += layout.size().next_multiple_of(8) as usize;
-                    Some(area)
-                }
-                _ => None,
-            });
-        }
-        let variadic_area = if linux && func.sig.variadic {
-            offset = offset.next_multiple_of(16);
-            let area = offset;
-            offset += 192;
-            Some(area)
-        } else {
-            None
-        };
+        let sret_save = needs_sret_save.then(|| reserve(&mut offset, 8, 8));
+        let param_areas = crate::stack_frame::parameter_homes(
+            &func.sig.params,
+            param_locs
+                .iter()
+                .map(|loc| matches!(loc, ArgLoc::InRegs(_) | ArgLoc::SretRegs(_))),
+            &mut offset,
+        );
+        let variadic_area = (linux && func.sig.variadic).then(|| reserve(&mut offset, 16, 192));
         let spill_base = offset.next_multiple_of(8);
         Ok(Self {
             call_layouts,
@@ -539,22 +520,22 @@ impl Covers {
         // Each cover is anchored at an instruction kind; without one it
         // selects nothing and leaves the selection untouched.
         let absolute_values = if present.select && abs {
-            absolute::select(func, &mut selection, uses)
+            crate::absolute::select(facts, &mut selection, crate::absolute::Kind::Scalar)
         } else {
             HashMap::default()
         };
-        let absolute_differences = if present.widen_low && abs_diff {
-            absolute_diff::select(func, &mut selection)
+        let absolute_differences = if present.signed_widen_low_i64x2 && abs_diff {
+            absolute_diff::select(facts, &mut selection)
         } else {
             HashMap::default()
         };
         let packed_absolute_values = if present.vector_select && packed_abs {
-            crate::packed_absolute::select(facts, &mut selection)
+            crate::absolute::select(facts, &mut selection, crate::absolute::Kind::Packed)
         } else {
             HashMap::default()
         };
         let packed_minmax = if present.vector_icmp && minmax {
-            packed_minmax::select(func, &mut selection)
+            packed_minmax::select(facts, &mut selection)
         } else {
             HashMap::default()
         };
@@ -589,11 +570,12 @@ impl Covers {
                 },
             );
         }
-        if present.select && select_compare {
+        // Inline assembly can observe an earlier NZCV definition without a flag input.
+        if present.select && select_compare && !present.inline_asm {
             selection.fuse_aarch64_selects(func, |data| immediate_operand(data).collect(), uses);
         }
         let packed_low_loads = if present.vector_splat && low {
-            packed_load::select(facts, &mut selection)
+            crate::packed_load::select(facts, &mut selection, crate::packed_load::Target::Aarch64)
         } else {
             HashMap::default()
         };
@@ -615,7 +597,12 @@ impl Covers {
         overflow_branch::select(func, &mut selection, uses);
         let mut fused_compares = if present.compare && present.brif && compare_branch {
             backend_scope!(CompareFusion);
-            selection.fuse_aarch64_compares(func, |data| immediate_operand(data).collect(), uses)
+            selection.fuse_compares(
+                func,
+                |data| immediate_operand(data).collect(),
+                uses,
+                crate::fold::CompareSpan::Aarch64,
+            )
         } else {
             HashSet::default()
         };
@@ -677,70 +664,47 @@ pub(super) fn prefer_abi_gprs(
     if size {
         selection.hints.rank_abi_gprs();
     }
-    let hint = |selection: &mut crate::select::Selection, value: Value, loc: &ArgLoc| {
-        if let ArgLoc::Value(Slot::Reg(register)) = loc {
-            selection.prefer_abi_gpr(func, value, *register);
-        }
+    let register = |loc: &ArgLoc| match *loc {
+        ArgLoc::Value(Slot::Reg(register)) => Some(register),
+        _ => None,
     };
-    let hint_results =
-        |selection: &mut crate::select::Selection, sig: &Signature, values: &[Value]| {
-            if sig.returns.len() == 1 {
-                for &value in values {
-                    selection.prefer_abi_gpr(func, value, Loc::Reg(0));
-                }
-            } else if size
-                && sig.returns.len() > 1
-                && let Ok(locs) = abi::multi_result_locs(sig)
+    lowering::prefer_call_registers(
+        func,
+        selection,
+        param_locs.iter().map(register),
+        Loc::Reg(0),
+        |sig| size.then(|| abi::multi_result_locs(sig).ok()).flatten(),
+        |selection, inst, args, sig| {
+            // These calls only write the named X-register arguments before
+            // branching. An indirect target already outside that set can stay in
+            // its X register, even if it is part of the argument bank.
+            if size
+                && matches!(func.inst_data(inst), InstData::CallIndirect { .. })
+                && !args.has_explicit_abi()
+                && args.len() == sig.params.len()
+                && scalar_register_signature(sig)
             {
-                for (&value, loc) in values.iter().zip(locs) {
-                    selection.prefer_abi_gpr(func, value, loc);
-                }
+                selection
+                    .call_argument_gprs
+                    .insert(inst, ((1u16 << args.len()) - 1) as u8);
             }
-        };
-    if let Some(entry) = func.entry_block() {
-        for (&value, loc) in func.block_params(entry).iter().zip(param_locs) {
-            hint(selection, value, loc);
-        }
-    }
-    for (_, inst) in func.layout_insts() {
-        let (args, sig) = match func.inst_data(inst) {
-            InstData::Call { func: callee, args } | InstData::ReturnCall { func: callee, args } => {
-                (args, &func.callee(*callee).sig)
-            }
-            InstData::CallIndirect { sig, args, .. }
-            | InstData::ReturnCallIndirect { sig, args, .. } => (args, func.signature(*sig)),
-            InstData::Return { args } => {
-                hint_results(selection, &func.sig, args);
-                continue;
-            }
-            _ => continue,
-        };
-        // These calls only write the named X-register arguments before
-        // branching. An indirect target already outside that set can stay in
-        // its X register, even if it is part of the argument bank.
-        if size
-            && matches!(func.inst_data(inst), InstData::CallIndirect { .. })
-            && !args.has_explicit_abi()
-            && args.len() == sig.params.len()
-            && scalar_register_signature(sig)
-        {
-            selection
-                .call_argument_gprs
-                .insert(inst, ((1u16 << args.len()) - 1) as u8);
-        }
-        let scratch;
-        let locations = if let Some(layout) = calls.call_layouts.get(&inst) {
-            &layout.locations
-        } else {
-            scratch =
-                abi::arg_locs_for(&arg_kinds(func, &sig.params, args), sig.params.len(), linux).0;
-            &scratch
-        };
-        for (&value, loc) in args.iter().zip(locations) {
-            hint(selection, value, loc);
-        }
-        hint_results(selection, sig, func.inst_results(inst));
-    }
+            let scratch;
+            let locations = if let Some(layout) = calls.call_layouts.get(&inst) {
+                &layout.locations
+            } else {
+                scratch =
+                    abi::arg_locs_for(&arg_kinds(func, &sig.params, args), sig.params.len(), linux)
+                        .0;
+                &scratch
+            };
+            lowering::prefer_argument_registers(
+                func,
+                selection,
+                args,
+                locations.iter().map(register),
+            );
+        },
+    );
 }
 
 /// Runs the allocator and validates the result.
@@ -805,20 +769,8 @@ pub(super) struct SpillArea {
 
 impl SpillArea {
     pub fn plan(func: &Function, alloc: &Allocation, spill_base: usize) -> Self {
-        let mut vector_spills = HashMap::default();
-        let has_vectors = (0..func.num_values()).any(|i| {
-            func.value_type(Value::new(i)).is_vector() && alloc.loc(Value::new(i)).is_some()
-        });
-        if has_vectors {
-            for i in 0..func.num_values() {
-                let v = Value::new(i);
-                if func.value_type(v).is_vector()
-                    && let Some(Loc::Stack(slot)) = alloc.loc(v)
-                {
-                    vector_spills.insert(slot, func.value_type(v).bytes().unwrap());
-                }
-            }
-        }
+        let (has_vectors, mut vector_spills) =
+            sized_spills(func, alloc, |ty| ty.vector().map(|v| v.bytes()));
         let copy_temp = has_vectors.then_some(alloc.spill_slots);
         if let Some(slot) = copy_temp {
             vector_spills.insert(slot, 16);

@@ -76,6 +76,19 @@ struct CodeBinding {
     relative: u64,
 }
 
+fn check_code_range(section: &Section, pc: i128, size: u32, target: &str) -> Result<()> {
+    if section.flags & 4 == 0 {
+        return Err(".sframe: non-code relocation target".into());
+    }
+    if pc < 0 || pc + i128::from(size) > i128::from(section.size) {
+        return Err(format!(
+            ".sframe: {target} code range is outside its executable input section"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub(super) struct Bindings {
     functions: Vec<CodeBinding>,
 }
@@ -455,33 +468,20 @@ impl Table {
         for (ui, unit) in units.iter().enumerate() {
             for r in unit.relocs.iter().filter(|r| r.section == section) {
                 self.relocation(r.offset, r.kind, &mut seen)?;
+                let i = (r.offset as usize - HEADER) / INDEX;
+                let size = self.functions[i].size;
                 let symbol = unit
                     .symbols
                     .get(&r.symbol)
                     .ok_or(".sframe: invalid target symbol")?;
                 // A losing definition must not hide malformed dead metadata.
                 let original_code = symbol
-                    .section
-                    .index()
-                    .and_then(|i| unit.sections.get(&i.0))
-                    .map(|&section| (section, i128::from(symbol.value) + i128::from(r.addend)));
+                    .mapped_section(&unit.sections)
+                    .map(|section| (section, i128::from(symbol.value) + i128::from(r.addend)));
                 if validate_original && let Some((original, pc)) = original_code {
-                    let i = (r.offset as usize - HEADER) / INDEX;
-                    if sections[original].flags & 4 == 0 {
-                        return Err(".sframe: non-code relocation target".into());
-                    }
-                    if pc < 0
-                        || pc + i128::from(self.functions[i].size)
-                            > i128::from(sections[original].size)
-                    {
-                        return Err(".sframe: original target code range is outside its executable input section".into());
-                    }
+                    check_code_range(&sections[original], pc, size, "original target")?;
                 }
-                let (u, s) = if symbol.global() {
-                    globals.get(&symbol.name).copied().unwrap_or((ui, r.symbol))
-                } else {
-                    (ui, r.symbol)
-                };
+                let (u, s) = symbol.global_definition(globals).unwrap_or((ui, r.symbol));
                 let symbol = &units[u].symbols[&s];
                 if symbol.section == SymbolSection::Undefined {
                     return Err(format!(
@@ -490,37 +490,21 @@ impl Table {
                     )
                     .into());
                 }
-                let out = symbol
-                    .section
-                    .index()
-                    .and_then(|i| units[u].sections.get(&i.0))
-                    .ok_or(
-                        ".sframe: target must be retained native executable input section code",
-                    )?;
-                if sections[*out].flags & 4 == 0 {
-                    return Err(".sframe: non-code relocation target".into());
-                }
-                let i = (r.offset as usize - HEADER) / INDEX;
+                let out = symbol.mapped_section(&units[u].sections).ok_or(
+                    ".sframe: target must be retained native executable input section code",
+                )?;
                 let pc = i128::from(symbol.value) + i128::from(r.addend);
-                let finish = pc + i128::from(self.functions[i].size);
-                if pc < 0 || finish > i128::from(sections[*out].size) {
-                    return Err(
-                        ".sframe: target code range is outside its executable input section".into(),
-                    );
-                }
-                let binding = CodeBinding {
+                check_code_range(&sections[out], pc, size, "target")?;
+                targets[i] = Some(CodeBinding {
                     relocation_unit: ui,
                     relocation_symbol: r.symbol,
                     addend: r.addend,
                     original_code,
                     selected_unit: u,
                     selected_symbol: s,
-                    section: *out,
+                    section: out,
                     relative: pc as u64,
-                };
-                if targets[i].replace(binding).is_some() {
-                    return Err(".sframe: duplicate index start-address relocation".into());
-                }
+                });
             }
         }
         Ok(Bindings {

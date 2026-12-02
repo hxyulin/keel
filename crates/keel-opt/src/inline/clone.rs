@@ -1,4 +1,5 @@
 //! Copies a callee body into its caller at one call site.
+use crate::ir_edit::import_with_attrs;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
     BlockCall, DebugScope, EntityRef, Function, InsertPoint, Inst, InstData, Intrinsic, Purpose,
@@ -146,11 +147,7 @@ pub(super) fn inline_call(caller: &mut Function, call: Inst, callee: &Function) 
         let new = caller.append_block_param(continuation, caller.value_type(old));
         caller.replace_all_uses(old, new);
     }
-    let position = caller
-        .block_insts(call_block)
-        .iter()
-        .position(|&i| i == call)
-        .expect("a call is in its block");
+    let position = caller.inst_index(call);
     caller.move_insts_to_end(call_block, position + 1, continuation);
     let mut args = args;
     args.iter_mut().for_each(|v| *v = caller.resolve(*v));
@@ -191,10 +188,11 @@ pub(super) fn inline_call(caller: &mut Function, call: Inst, callee: &Function) 
     let refs: FxHashMap<_, _> = callee
         .callees()
         .map(|(r, decl)| {
-            let imported = caller.import_function(&decl.name, decl.sig.clone());
             // Keep contracts and facts on the caller's existing calls.
-            caller.set_callee_attrs(imported, decl.attrs.clone());
-            (r, imported)
+            (
+                r,
+                import_with_attrs(caller, &decl.name, &decl.sig, &decl.attrs),
+            )
         })
         .collect();
     let data: FxHashMap<_, _> = callee
@@ -294,8 +292,7 @@ pub(super) fn inline_call(caller: &mut Function, call: Inst, callee: &Function) 
                     unreachable!("a cloned stack_addr is an instruction result")
                 };
                 let block = caller.inst_block(def);
-                let insts = caller.block_insts(block);
-                let next = insts[insts.iter().position(|&i| i == def).unwrap() + 1];
+                let next = caller.block_insts(block)[caller.inst_index(def) + 1];
                 caller
                     .ins(InsertPoint::Before(next))
                     .intrinsic(Intrinsic::LifetimeStart, &[new]);

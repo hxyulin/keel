@@ -1,13 +1,10 @@
 //! Replan the System V call before passing a pair as two SSA words.
 use super::sysv::{self, ArgLoc, RegPiece, Slot};
 use crate::aggregate_outputs::{Plan, is_pair};
-use keel_ir::{AbiParam, CallConv, Signature, Type};
+use keel_ir::Signature;
 
 pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> Option<Plan> {
-    if old.cc != CallConv::C || old.variadic || old.returns_twice || old.x86_vector_abi.is_some() {
-        return None;
-    }
-    if !old.params.iter().any(is_pair) {
+    if !Plan::eligible(old) {
         return None;
     }
     let placement = |sig: &Signature| sysv::signature_arg_locs(sig, &super::param_kinds(sig));
@@ -23,9 +20,6 @@ pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> 
                         && usize::from(before.ints) == sysv::INT_ARGS.len())
         })
         .collect();
-    if !split.contains(&true) {
-        return None;
-    }
     let on_stack = |loc: &ArgLoc| matches!(loc, ArgLoc::Value(Slot::Stack(_)) | ArgLoc::OnStack(_));
     let mut order: Vec<_> = (0..old.params.len()).collect();
     // A rolled-back pair can be placed on the stack before the last GP
@@ -38,18 +32,8 @@ pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> 
     {
         order.sort_by_key(|&index| on_stack(&before.locs[index]));
     }
-    let mut signature = old.clone();
-    signature.params.clear();
-    for &index in &order {
-        if split[index] {
-            signature
-                .params
-                .extend([AbiParam::new(Type::I64), AbiParam::new(Type::I64)]);
-        } else {
-            signature.params.push(old.params[index].clone());
-        }
-    }
-    let after = placement(&signature);
+    let plan = Plan::split_pairs(old, split, order, prefer_loads)?;
+    let after = placement(&plan.signature);
     if before.stack != after.stack
         || before.stack_align(call_alignment) != after.stack_align(call_alignment)
         || before.ints != after.ints
@@ -58,10 +42,10 @@ pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> 
         return None;
     }
     let mut positions = after.locs.iter();
-    for &index in &order {
+    for &index in &plan.order {
         let loc = &before.locs[index];
         let low = positions.next()?;
-        if !split[index] {
+        if !plan.split[index] {
             if loc != low {
                 return None;
             }
@@ -97,11 +81,5 @@ pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> 
             return None;
         }
     }
-    let load_pairs = prefer_loads && crate::aggregate_outputs::splits_all_byval(old, &split);
-    Some(Plan {
-        signature,
-        split,
-        order,
-        load_pairs,
-    })
+    Some(plan)
 }

@@ -1,9 +1,227 @@
 //! Lowering shared by the native backends: allocated operand locations,
 //! block-argument edge copies, switch case plans and call classification.
 //! Each backend keeps its own instruction selection and emission.
+use crate::metadata::{Expression, Sink};
 use crate::regalloc::{Allocation, Loc, OperandKind, Transfer, ValuePart};
+use crate::select::Selection;
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::{BlockCall, Function, Inst, InstData, Intrinsic, Type, Value};
+use keel_ir::{
+    BinaryOp, BlockCall, CallArgs, Function, Inst, InstData, IntCC, Intrinsic, PhysReg, Signature,
+    Type, Value,
+};
+use std::fmt::Write;
+
+/// Render numbered operands and percent escapes. x86 supplies the expansion of `%=`.
+pub(crate) fn asm_template(
+    template: &str,
+    operands: usize,
+    unique: Option<u64>,
+    mut render: impl FnMut(&mut String, usize, Option<char>) -> Result<(), String>,
+) -> Result<String, String> {
+    let mut text = String::new();
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' || chars.next_if_eq(&'%').is_some() {
+            text.push(c);
+            continue;
+        }
+        if let Some(unique) = unique
+            && chars.next_if_eq(&'=').is_some()
+        {
+            write!(text, "{unique}").unwrap();
+            continue;
+        }
+        let modifier = chars.next_if(char::is_ascii_alphabetic);
+        let delimited = chars.next_if_eq(&'[').is_some();
+        let digits: String = std::iter::from_fn(|| chars.next_if(char::is_ascii_digit)).collect();
+        if delimited && chars.next() != Some(']') {
+            return Err(if unique.is_some() {
+                "unclosed asm operand reference".into()
+            } else {
+                "bracketed asm operand must end with `]`".into()
+            });
+        }
+        let index: usize = digits.parse().map_err(|_| {
+            if unique.is_some() {
+                "asm % requires an operand number, %% or %="
+            } else {
+                "`%` must be followed by an operand number, or be `%%`"
+            }
+        })?;
+        if index >= operands {
+            return Err(if unique.is_some() {
+                "asm operand reference out of range".into()
+            } else {
+                format!("`%{index}`: the asm has only {operands} operand(s)")
+            });
+        }
+        render(&mut text, index, modifier)?;
+    }
+    Ok(text)
+}
+
+/// Each physical register gets one initialization from the widest input assigned to it.
+pub(crate) fn asm_initializers(
+    func: &Function,
+    args: &[Value],
+    registers: &[Option<PhysReg>],
+    mut check: impl FnMut(PhysReg, usize, usize) -> Result<(), String>,
+) -> Result<Vec<(PhysReg, usize)>, String> {
+    let mut initializers: Vec<(PhysReg, usize)> = Vec::new();
+    let width = |value| func.value_type(func.resolve(value)).bytes().unwrap_or(8);
+    for (index, &arg) in args.iter().enumerate() {
+        let Some(reg) = registers[index] else {
+            continue;
+        };
+        if let Some((_, previous)) = initializers.iter_mut().find(|(r, _)| *r == reg) {
+            check(reg, *previous, index)?;
+            if width(arg) > width(args[*previous]) {
+                *previous = index;
+            }
+        } else {
+            initializers.push((reg, index));
+        }
+    }
+    Ok(initializers)
+}
+
+/// Dispatch the instruction families shared by both native backends.
+/// The caller supplies arms for forms with target-specific entry points.
+macro_rules! dispatch_instruction {
+    ($compiler:ident, $inst:ident, $result:ident, $data:expr, { $($pattern:pat => $body:expr,)* }) => {{
+        use keel_ir::InstData::*;
+        match $data {
+            $($pattern => $body,)*
+            VectorIcmp { .. } | VectorSelect { .. } | VectorBinary { .. } | VectorReduce { .. }
+            | VectorUnary { .. } | VectorSplat { .. } | VectorShuffle { .. } | VectorExtract { .. }
+            | VectorInsert { .. } | VectorFcmp { .. } => $compiler.vector_inst($inst, $result),
+            Iconst { .. } | F80const { .. } | Fconst { .. } | SymbolAddr { .. } | StackAddr { .. } =>
+                $compiler.constant_inst($inst, $result),
+            Unary { .. } | Binary { .. } | Fma { .. } | Overflow { .. } | Select { .. }
+            | Convert { .. } | Icmp { .. } | Fcmp { .. } => $compiler.scalar_inst($inst, $result),
+            Load { .. } | Store { .. } | AtomicLoad { .. } | AtomicStore { .. } | AtomicRmw { .. }
+            | AtomicCas { .. } | Fence { .. } => $compiler.memory_inst($inst, $result),
+            Call { .. } | ReturnCall { .. } | ReturnCallIndirect { .. } | CallIndirect { .. }
+            | Jump { .. } | Brif { .. } | Switch { .. } | Trap | Return { .. } =>
+                $compiler.control_inst($inst, $result),
+        }
+    }};
+}
+pub(crate) use dispatch_instruction;
+
+/// Shared ownership checks and destinations for scalar constants and addresses.
+macro_rules! lower_constant {
+    ($compiler:ident, $inst:ident, $result:ident, $materialize:ident, {
+        $($pattern:pat => $body:expr,)*
+    }) => {{
+        use keel_ir::InstData::*;
+        match *$compiler.func.inst_data($inst) {
+            StackAddr { .. } | Iconst { .. }
+                if $result.is_some_and(|r| {
+                    $compiler.folded_values.contains(&r)
+                        || matches!($compiler.defined(r), Some(crate::regalloc::Loc::Remat(_)))
+                }) => {}
+            Iconst { ty, imm } => {
+                let d = $compiler.def_reg($result);
+                $compiler.$materialize(d, imm, ty);
+                $compiler.def_done($result, d);
+            }
+            SymbolAddr { symbol } => {
+                let d = $compiler.def_reg($result);
+                $compiler.materialize_symbol(d, symbol);
+                $compiler.def_done($result, d);
+            }
+            StackAddr { slot } => {
+                let d = $compiler.def_reg($result);
+                $compiler.stack_address(d, slot);
+                $compiler.def_done($result, d);
+            }
+            $($pattern => $body,)*
+            _ => unreachable!("not a constant or address"),
+        }
+    }};
+}
+pub(crate) use lower_constant;
+
+/// Scalar instructions use the same result lifecycle on both targets.
+macro_rules! lower_scalar {
+    ($compiler:ident, $inst:ident, $result:ident, {
+        $($pattern:pat $(if $guard:expr)? => $body:expr,)*
+    }) => {{
+        use keel_ir::InstData::*;
+        match *$compiler.func.inst_data($inst) {
+            Convert { op: keel_ir::ConvertOp::IntToPtr, ty: keel_ir::Type::Ptr, .. }
+                if $result.is_some_and(|r| $compiler.rematerializes_null(r)) => {}
+            Icmp { .. } | Fcmp { .. }
+                if $result.is_some_and(|r| $compiler.fused_compares.contains(&r)) => {}
+            Unary { op, arg } => {
+                let d = if op.is_float() {
+                    let d = $compiler.def_freg($result);
+                    $compiler.float_unary($inst, op, arg, d);
+                    d
+                } else {
+                    let d = $compiler.def_reg($result);
+                    $compiler.unary(op, arg, d);
+                    d
+                };
+                $compiler.def_done($result, d);
+            }
+            Binary { op, args } if op.is_float() => {
+                let d = $compiler.def_freg($result);
+                $compiler.float_binary($inst, op, args, d);
+                $compiler.def_done($result, d);
+            }
+            $($pattern $(if $guard)? => $body,)*
+            Binary { op, args } => {
+                let d = $compiler.def_reg($result);
+                $compiler.binary($inst, op, args, d);
+                $compiler.def_done($result, d);
+            }
+            Overflow { op, args } => $compiler.overflow($inst, op, args),
+            Convert { op, ty, arg } if ty.is_float() || $compiler.ty(arg).is_float() => {
+                $compiler.float_convert($inst, op, ty, arg, $result);
+            }
+            Convert { op, ty, arg } => {
+                let d = $compiler.def_reg($result);
+                $compiler.convert_int(op, ty, arg, d);
+                $compiler.def_done($result, d);
+            }
+            Icmp { .. } | Fcmp { .. } => {
+                let d = $compiler.def_reg($result);
+                $compiler.compare_result($inst, d);
+                $compiler.def_done($result, d);
+            }
+            _ => unreachable!("not a scalar operation"),
+        }
+    }};
+}
+pub(crate) use lower_scalar;
+
+macro_rules! impl_edge_copies {
+    ($compiler:ident) => {
+        impl<'a> $crate::lowering::EdgeCopies<'a> for $compiler<'a> {
+            fn func(&self) -> &'a Function {
+                self.func
+            }
+            fn allocation(&self) -> &Allocation {
+                &self.alloc
+            }
+            fn allocation_index(&self) -> Option<usize> {
+                self.allocation_index
+            }
+            fn current_inst(&self) -> Option<Inst> {
+                self.current_inst
+            }
+            fn copy_buffer(&mut self) -> &mut Vec<(Loc, Loc)> {
+                &mut self.copies
+            }
+            fn emit_parallel_copy(&mut self, moves: &[(Loc, Loc)]) {
+                self.parallel_copy(moves);
+            }
+        }
+    };
+}
+pub(crate) use impl_edge_copies;
 
 /// Operand locations and edge copies, read from a backend's allocation.
 pub(crate) trait EdgeCopies<'a> {
@@ -17,6 +235,18 @@ pub(crate) trait EdgeCopies<'a> {
     fn copy_buffer(&mut self) -> &mut Vec<Transfer>;
     /// Emits `moves`, each `(dst, src)`, as if they all happened at once.
     fn emit_parallel_copy(&mut self, moves: &[Transfer]);
+
+    fn ty(&self, value: Value) -> Type {
+        self.func().value_type(self.func().resolve(value))
+    }
+
+    fn rematerializes_null(&self, value: Value) -> bool {
+        matches!(self.defined(value), Some(Loc::Remat(v)) if v == value)
+            && matches!(
+                crate::regalloc::remat_recipe(self.func(), value),
+                Some(crate::regalloc::RematRecipe::NullPtr)
+            )
+    }
 
     fn loc(&self, value: Value) -> Loc {
         self.allocation()
@@ -55,6 +285,39 @@ pub(crate) trait EdgeCopies<'a> {
             self.current_inst().expect("edge in a terminator"),
             successor,
         )
+    }
+
+    #[inline]
+    fn with_instruction_moves(&mut self, lower: impl FnOnce(&mut Self)) {
+        if let Some(index) = self.allocation_index() {
+            self.allocation_moves(index, true);
+        }
+        lower(self);
+        if let Some(index) = self.allocation_index() {
+            self.allocation_moves(index, false);
+        }
+    }
+
+    // Keep transfer cloning and cycle resolution out of the main lowering loop.
+    fn allocation_moves(&mut self, index: usize, before: bool) {
+        let edit = self.allocation().edits.instruction(index);
+        let moves = if before { &edit.before } else { &edit.after };
+        if !moves.is_empty() {
+            let moves = moves.clone();
+            self.emit_parallel_copy(&moves);
+        }
+    }
+
+    /// Copy several results together because their destinations can overlap the ABI registers.
+    fn copy_call_results(&mut self, inst: Inst, registers: Vec<Loc>) {
+        let moves: Vec<_> = self
+            .func()
+            .inst_results(inst)
+            .iter()
+            .zip(registers)
+            .filter_map(|(&value, src)| self.defined(value).map(|dst| (dst, src)))
+            .collect();
+        self.emit_parallel_copy(&moves);
     }
 
     /// Whether an edge can branch directly without executing any copies.
@@ -99,6 +362,248 @@ pub(crate) trait EdgeCopies<'a> {
         self.emit_parallel_copy(&moves);
         moves.clear();
         *self.copy_buffer() = moves;
+    }
+}
+
+pub(crate) fn call_operands(func: &Function, inst: Inst) -> Option<(&CallArgs, &Signature)> {
+    func.inst_data(inst)
+        .call_args()
+        .zip(func.call_signature(inst))
+}
+
+pub(crate) fn prefer_argument_registers(
+    func: &Function,
+    selection: &mut Selection,
+    args: &[Value],
+    registers: impl Iterator<Item = Option<Loc>>,
+) {
+    for (&value, register) in args.iter().zip(registers) {
+        if let Some(register) = register {
+            selection.prefer_abi_gpr(func, value, register);
+        }
+    }
+}
+
+/// Collect preferences in layout order because the first use breaks ties.
+pub(crate) fn prefer_call_registers(
+    func: &Function,
+    selection: &mut Selection,
+    entry_registers: impl Iterator<Item = Option<Loc>>,
+    result_register: Loc,
+    multiple_results: impl Fn(&Signature) -> Option<Vec<Loc>>,
+    mut call_arguments: impl FnMut(&mut Selection, Inst, &CallArgs, &Signature),
+) {
+    if let Some(entry) = func.entry_block() {
+        prefer_argument_registers(func, selection, func.block_params(entry), entry_registers);
+    }
+    for (_, inst) in func.layout_insts() {
+        let (sig, values) = match func.inst_data(inst) {
+            InstData::Return { args } => (&func.sig, args.as_slice()),
+            InstData::Invoke { .. } => continue,
+            _ => {
+                let Some((args, sig)) = call_operands(func, inst) else {
+                    continue;
+                };
+                call_arguments(selection, inst, args, sig);
+                (sig, func.inst_results(inst))
+            }
+        };
+        if sig.returns.len() == 1 {
+            for &value in values {
+                selection.prefer_abi_gpr(func, value, result_register);
+            }
+        } else if sig.returns.len() > 1
+            && let Some(locs) = multiple_results(sig)
+        {
+            for (&value, loc) in values.iter().zip(locs) {
+                selection.prefer_abi_gpr(func, value, loc);
+            }
+        }
+    }
+}
+
+pub(crate) enum BranchTarget<'a> {
+    Block(keel_ir::Block),
+    Label(&'a str),
+}
+
+pub(crate) struct SwitchTarget {
+    pub label: String,
+    pub copies: bool,
+}
+
+// Keep the edge-copy sequence identical while each backend emits its own branches.
+macro_rules! control_edges {
+    ($prefix:literal, $condition:ty) => {
+        fn jump_successor(&mut self, inst: keel_ir::Inst, dest: &keel_ir::BlockCall) {
+            self.block_args(dest, 0);
+            if !self.emit_dispatch_tail(inst) {
+                self.branch_unless_next(dest.block);
+            }
+        }
+
+        fn fused_branch_source(&self, cond: keel_ir::Value) -> Option<keel_ir::Inst> {
+            let value = self.func.resolve(cond);
+            match self.func.value_def(value) {
+                keel_ir::ValueDef::Result(inst, _) if self.fused_compares.contains(&value) => {
+                    Some(inst)
+                }
+                _ => None,
+            }
+        }
+
+        fn prepare_switch(
+            &mut self,
+            inst: keel_ir::Inst,
+            arg: keel_ir::Value,
+            cases: &[i64],
+        ) -> (keel_ir::Type, u8, crate::lowering::SwitchPlan, bool) {
+            let ty = self.ty(arg);
+            // Compare the zero-extended bits with the cases as unsigned bits.
+            let mask = u64::MAX >> (64 - 8 * ty.bytes().expect("switch integer"));
+            let register = self.use_reg(arg, S0);
+            let register = self.extend(S0, register, ty, false);
+            let mut plan = crate::lowering::SwitchPlan::new(cases, mask);
+            let bounded = self
+                .selection
+                .switch_bounds
+                .get(&inst)
+                .is_some_and(|&range| plan.bound(range));
+            (ty, register, plan, bounded)
+        }
+
+        fn block_label(&self, block: Block) -> String {
+            crate::text::block_label($prefix, &self.func.name, block)
+        }
+
+        fn local_label(
+            &self,
+            inst: impl std::fmt::Display,
+            suffix: impl std::fmt::Display,
+        ) -> String {
+            format!("{}{}_{inst}_{suffix}", $prefix, self.func.name)
+        }
+
+        fn inst_label(&self, inst: Inst, suffix: &str) -> String {
+            self.local_label(self.func.inst_name(inst), suffix)
+        }
+
+        fn brif_edges(&mut self, inst: Inst, dests: &[BlockCall; 2], condition: $condition) {
+            let (next, backedge) = (self.next_block, self.preferred_backedge);
+            let then_block = Some(dests[0].block);
+            let else_block = Some(dests[1].block);
+            let then_noop = self.block_args_noop(&dests[0], 0);
+            // Branch directly to an edge with no copies. Prefer a false
+            // fallthrough or a true loop backedge when both edges are available.
+            let direct = if then_noop
+                && (next == else_block || (backedge == then_block && next != then_block))
+            {
+                Some(0)
+            } else if self.block_args_noop(&dests[1], 1) {
+                Some(1)
+            } else {
+                then_noop.then_some(0)
+            };
+            let fallthrough = if let Some(edge) = direct {
+                self.conditional_edge(condition, edge == 0, BranchTarget::Block(dests[edge].block));
+                1 - edge
+            } else {
+                let pad = self.local_label(self.func.inst_name(inst), "else");
+                self.conditional_edge(condition, false, BranchTarget::Label(&pad));
+                self.block_args(&dests[0], 0);
+                self.jump_edge(BranchTarget::Block(dests[0].block));
+                self.out.label(pad);
+                1
+            };
+            self.block_args(&dests[fallthrough], fallthrough);
+            self.branch_unless_next(dests[fallthrough].block);
+        }
+
+        fn switch_targets(
+            &self,
+            inst: impl std::fmt::Display + Copy,
+            dests: &[BlockCall],
+        ) -> Vec<crate::lowering::SwitchTarget> {
+            dests
+                .iter()
+                .enumerate()
+                .map(|(i, dest)| {
+                    let copies = !self.block_args_noop(dest, i);
+                    let label = if copies {
+                        self.local_label(inst, format_args!("edge{i}"))
+                    } else {
+                        self.block_label(dest.block)
+                    };
+                    crate::lowering::SwitchTarget { label, copies }
+                })
+                .collect()
+        }
+
+        fn switch_default(&mut self, block: Block, targets: &[crate::lowering::SwitchTarget]) {
+            // The default can fall through only when no case pads intervene.
+            if targets.iter().any(|target| target.copies) {
+                self.jump_edge(BranchTarget::Label(&targets[0].label));
+            } else {
+                self.branch_unless_next(block);
+            }
+        }
+
+        fn switch_pads(
+            &mut self,
+            dests: &[BlockCall],
+            targets: Vec<crate::lowering::SwitchTarget>,
+            aliases: Option<&[usize]>,
+        ) {
+            for (i, (dest, target)) in dests.iter().zip(targets).enumerate() {
+                if target.copies && aliases.is_none_or(|edges| edges[i] == i) {
+                    self.out.label(target.label);
+                    self.block_args(dest, i);
+                    self.jump_edge(BranchTarget::Block(dest.block));
+                }
+            }
+        }
+    };
+}
+pub(crate) use control_edges;
+
+macro_rules! copy_abi_results {
+    ($abi:ident, $sret:ty) => {
+        fn call_results(
+            &mut self,
+            inst: keel_ir::Inst,
+            sig: &keel_ir::Signature,
+            result: Option<keel_ir::Value>,
+            sret: Option<$sret>,
+        ) {
+            if sig.returns.len() <= 1 {
+                return self.call_result(result, sret);
+            }
+            self.copy_call_results(
+                inst,
+                $abi::multi_result_locs(sig).expect("preflight checked it"),
+            );
+        }
+
+        fn copy_return_values(&mut self, args: &[keel_ir::Value]) {
+            let regs = $abi::multi_result_locs(&self.func.sig).expect("preflight checked it");
+            let moves: Vec<_> = args
+                .iter()
+                .zip(regs)
+                .map(|(&v, dst)| (dst, self.loc(v)))
+                .collect();
+            self.parallel_copy(&moves);
+        }
+    };
+}
+pub(crate) use copy_abi_results;
+
+pub(crate) fn switch_offsets<'a>(
+    out: &mut impl Sink,
+    base: &str,
+    labels: impl IntoIterator<Item = &'a str>,
+) {
+    for label in labels {
+        out.integer(4, Expression::difference(label, base));
     }
 }
 
@@ -158,6 +663,13 @@ impl SwitchPlan {
                 .map_or(0, |i| i + 1)
         })
     }
+
+    pub(crate) fn table_labels<'a>(
+        &'a self,
+        targets: &'a [SwitchTarget],
+    ) -> impl Iterator<Item = &'a str> + 'a {
+        self.table().map(|i| targets[i].label.as_str())
+    }
 }
 
 /// Assign one byte index per distinct switch target. Labels include any
@@ -186,6 +698,18 @@ pub(crate) fn is_register_move(dst: Loc, src: Loc) -> bool {
             (dst, src),
             (Loc::Reg(_) | Loc::FReg(_), Loc::Reg(_) | Loc::FReg(_))
         )
+}
+
+/// A SIMD copy temporary must preserve every lane of these moves.
+pub(crate) fn moves_use_simd<W>(moves: &[Transfer], spills: &FxHashMap<u32, W>) -> bool {
+    moves
+        .iter()
+        .flat_map(|&(dst, src)| [dst, src])
+        .any(|loc| match loc {
+            Loc::FReg(_) => true,
+            Loc::Stack(slot) => spills.contains_key(&slot),
+            _ => false,
+        })
 }
 
 /// Instructions that clobber the caller-saved registers on every target:
@@ -275,6 +799,28 @@ fn same_placement(callee: &keel_ir::Signature, caller: &keel_ir::Signature) -> b
             }))
 }
 
+/// A low-half subtraction feeding the high half provides less-than and
+/// greater-or-equal. Reverse operands for the other ordered conditions.
+pub(crate) fn wide_compare(cond: IntCC) -> (IntCC, bool) {
+    match cond {
+        IntCC::Sgt => (IntCC::Slt, true),
+        IntCC::Sle => (IntCC::Sge, true),
+        IntCC::Ugt => (IntCC::Ult, true),
+        IntCC::Ule => (IntCC::Uge, true),
+        _ => (cond, false),
+    }
+}
+
+pub(crate) fn wide_division_symbol(op: BinaryOp) -> &'static str {
+    match op {
+        BinaryOp::Udiv => "__udivti3",
+        BinaryOp::Sdiv => "__divti3",
+        BinaryOp::Urem => "__umodti3",
+        BinaryOp::Srem => "__modti3",
+        _ => unreachable!("not an integer division or remainder"),
+    }
+}
+
 /// Whether `data` is an atomic access of an `i128`.
 pub(crate) fn wide_atomic(func: &keel_ir::Function, data: &keel_ir::InstData) -> bool {
     use keel_ir::InstData;
@@ -293,6 +839,30 @@ pub(crate) fn wide_atomic(func: &keel_ir::Function, data: &keel_ir::InstData) ->
 pub(crate) enum ResultClass {
     Int,
     Float,
+}
+
+pub(crate) fn result_registers(
+    sig: &Signature,
+    classes: Vec<ResultClass>,
+    integer_bank: &[u8],
+) -> Result<Vec<Loc>, String> {
+    let mut integers = integer_bank.iter().copied().map(Loc::Reg);
+    let mut floats = (0..8).map(Loc::FReg);
+    classes
+        .into_iter()
+        .map(|class| {
+            match class {
+                ResultClass::Int => integers.next(),
+                ResultClass::Float => floats.next(),
+            }
+            .ok_or_else(|| {
+                format!(
+                    "{sig}: cc(fast) returns at most {} integer and 8 float results",
+                    integer_bank.len()
+                )
+            })
+        })
+        .collect()
 }
 
 /// The register class of each result of `sig`, which has more than one.

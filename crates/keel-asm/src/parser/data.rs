@@ -10,6 +10,16 @@ pub(super) struct Location {
     pub section: usize,
     pub offset: u64,
 }
+
+impl Location {
+    pub(super) fn at(assembly: &Assembly, section: usize) -> Self {
+        Self {
+            section,
+            offset: position(assembly, section),
+        }
+    }
+}
+
 pub(super) fn position(a: &Assembly, section: usize) -> u64 {
     if section == 0 {
         a.text.len() as u64
@@ -306,7 +316,7 @@ fn expression_with_symbols<'a>(
             return Err("missing data expression term".into());
         }
         if term.as_bytes()[0].is_ascii_digit() {
-            let (digits, radix) = super::text::integer_radix(term);
+            let (digits, radix) = crate::integer_radix(term);
             let value = i128::from_str_radix(digits, radix).map_err(|_| "invalid data integer")?;
             result.constant = result
                 .constant
@@ -345,7 +355,7 @@ impl std::ops::Deref for Value {
 }
 pub(super) fn value(constant: i128, width: u8) -> Result<Value, String> {
     let bits = u32::from(width) * 8;
-    if constant < -(1i128 << (bits - 1)) || constant >= 1i128 << bits {
+    if !crate::fits_data_integer(constant, bits) {
         return Err(format!("data value does not fit {bits} bits"));
     }
     Ok(Value {

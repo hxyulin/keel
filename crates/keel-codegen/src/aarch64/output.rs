@@ -1,5 +1,8 @@
+use keel_asm_ir::aarch64::CONDITION_NAMES;
 use keel_asm_ir::{Instruction, Item, Program, macho};
 use std::fmt::{self, Write};
+
+use super::native::{self, Arg};
 
 /// A label or branch target, written straight into text; only a structured
 /// program needs it as a string of its own.
@@ -48,10 +51,6 @@ impl Name<'_> {
         }
     }
 }
-
-const CONDITIONS: [&str; 16] = [
-    "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv",
-];
 
 pub(super) fn register_copy(dst: u8, src: u8) -> Instruction {
     use keel_asm_ir::{FieldId as F, Opcode};
@@ -160,6 +159,13 @@ impl Output {
             Self::Structured(out) => out.instruction(instruction()),
         }
     }
+
+    pub(super) fn machine(&mut self, op: &str, args: &[Arg]) {
+        self.native(
+            || native::lower(op, args),
+            |out| native::write_operation(out, op, args),
+        );
+    }
     pub(super) fn label(&mut self, label: String) {
         let macho_output = matches!(self, Self::Text(_));
         match self {
@@ -210,7 +216,7 @@ impl Output {
         match self {
             Self::Text(out) | Self::ElfText(out) => {
                 out.push_str("\tb.");
-                out.push_str(CONDITIONS[condition as usize]);
+                out.push_str(CONDITION_NAMES[condition as usize]);
                 out.push('\t');
                 target.write(out, macho_output);
                 out.push('\n');
@@ -453,7 +459,7 @@ fn write_symbolic(out: &mut crate::text::Text, s: &keel_asm_ir::SymbolicInstruct
     match s {
         S::Conditional { condition, target } => {
             out.push_str("b.");
-            out.push_str(CONDITIONS[*condition as usize]);
+            out.push_str(CONDITION_NAMES[*condition as usize]);
             out.push('\t');
             macho::write_symbol(out, target).unwrap();
         }
@@ -552,7 +558,10 @@ impl crate::metadata::Sink for Output {
             return;
         }
         match self {
-            Self::Text(text) | Self::ElfText(text) => write_bytes(text, bytes),
+            Self::Text(text) | Self::ElfText(text) => {
+                crate::text::write_bytes(text, bytes);
+                text.push('\n');
+            }
             Self::Structured(p) => p.items.push(Item::Directive(keel_asm_ir::Directive::Bytes(
                 bytes.to_vec(),
             ))),
@@ -592,7 +601,8 @@ fn write_common_directive(
         }
         D::Space(n) => write_decimal(out, "\t.space\t", (*n).into()),
         D::Bytes(bytes) if !bytes.is_empty() => {
-            write_bytes(out, bytes);
+            crate::text::write_bytes(out, bytes);
+            out.push('\n');
             return true;
         }
         D::Integer {
@@ -650,16 +660,6 @@ fn write_common_directive(
     .unwrap();
     out.push('\n');
     true
-}
-
-/// `\t.byte\t` and the decimal bytes separated by `, `, then a newline.
-fn write_bytes(out: &mut crate::text::Text, bytes: &[u8]) {
-    out.push_str("\t.byte\t");
-    for (i, &b) in bytes.iter().enumerate() {
-        let separator = if i > 0 { ", " } else { "" };
-        crate::text::write_decimal(out, separator, b.into()).unwrap();
-    }
-    out.push('\n');
 }
 
 fn write_elf_symbolic(out: &mut crate::text::Text, s: &keel_asm_ir::SymbolicInstruction) {

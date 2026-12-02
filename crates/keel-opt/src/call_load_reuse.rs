@@ -4,39 +4,22 @@
 //! cannot persist any operand, but may return it (or a value derived from it).
 //! Calls and all original successful reads stay pinned. Only later redundant
 //! reads disappear; there is no speculation, load motion, or store forwarding.
+use crate::load_reuse::merge_predecessor_facts;
+use crate::memory_forward::{MAX_FACTS, load_result};
 use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::{
-    BinaryOp, ConvertOp, EntityRef, Function, InstData, Intrinsic, Module, Purpose, Signature,
-    Type, Value, ValueDef,
-};
+use keel_ir::{EntityRef, Function, InstData, Intrinsic, Module, Purpose, Signature, Type, Value};
 
-pub struct CallLoadReuse;
-impl crate::Pass for CallLoadReuse {
-    fn name(&self) -> &'static str {
-        "call-load-reuse"
-    }
-    fn description(&self) -> &'static str {
-        "reuse successful loads across proven lifetime-preserving calls (opt-in)"
-    }
-    fn run(&self, _: &mut Function, _: &crate::OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(
-        &self,
-        module: &mut Module,
-        context: &mut crate::ModuleContext<'_>,
-    ) -> Option<bool> {
-        context.whole_module(module, run)
-    }
-}
+pub(crate) static CALL_LOAD_REUSE: crate::ModulePass = crate::ModulePass::whole(
+    "call-load-reuse",
+    "reuse successful loads across proven lifetime-preserving calls (opt-in)",
+    run,
+);
 
 // Leaves have depth zero; at most eight contained call edges may follow.
 const MAX_CALL_DEPTH: usize = 8;
 const MAX_INSTS: usize = 50_000;
 const MAX_VALUES: usize = 100_000;
-const MAX_FACTS: usize = 128;
-const MAX_EDGES: usize = 8;
 const MAX_BLOCK_INDICES: usize = 8192;
 const MAX_DESTINATIONS: usize = 16_384;
 const MAX_BLOCK_DESTINATIONS: usize = 1024;
@@ -82,29 +65,7 @@ fn eligible_caller(f: &Function) -> bool {
 // stack lifetime operations, nonlocal control, assembly and all memory.
 // Ordinary direct calls are checked separately against completed summaries.
 fn scalar(data: &InstData) -> bool {
-    matches!(
-        data,
-        InstData::Iconst { .. }
-            | InstData::Icmp { .. }
-            | InstData::Select { .. }
-            | InstData::Convert {
-                op: ConvertOp::Uext | ConvertOp::Sext | ConvertOp::Trunc,
-                ..
-            }
-            | InstData::Binary {
-                op: BinaryOp::Iadd
-                    | BinaryOp::Isub
-                    | BinaryOp::Imul
-                    | BinaryOp::And
-                    | BinaryOp::Or
-                    | BinaryOp::Xor
-                    | BinaryOp::Shl
-                    | BinaryOp::Ushr
-                    | BinaryOp::Sshr
-                    | BinaryOp::Ptradd,
-                ..
-            }
-    )
+    crate::ir_match::guard_integer(data) || matches!(data, InstData::Select { .. })
 }
 
 fn summary_candidate(f: &Function) -> bool {
@@ -205,27 +166,14 @@ fn run(module: &mut Module) -> bool {
         let cfg = ControlFlowGraph::compute(f);
         let mut exits: Vec<Option<(usize, Facts)>> = vec![None; f.num_blocks()];
         for b in cfg.reverse_postorder(f) {
-            let mut facts = Facts::default();
-            let mut depth = 0;
-            let preds = cfg.preds(b);
-            // No fixed point: missing exits (including backedges) lose all facts.
-            if Some(b) != f.entry_block()
-                && !preds.is_empty()
-                && preds.iter().all(|p| {
-                    exits[p.index()]
-                        .as_ref()
-                        .is_some_and(|(d, _)| *d < MAX_EDGES)
-                })
-            {
-                let (d, first) = exits[preds[0].index()].as_ref().unwrap();
-                depth = d + 1;
-                facts = first.clone();
-                for p in &preds[1..] {
-                    let (d, other) = exits[p.index()].as_ref().unwrap();
-                    depth = depth.max(d + 1);
+            let (depth, mut facts) = if Some(b) == f.entry_block() {
+                (0, Facts::default())
+            } else {
+                merge_predecessor_facts(cfg.preds(b), &exits, |facts, other| {
                     facts.retain(|key, value| other.get(key) == Some(value));
-                }
-            }
+                })
+                .unwrap_or_default()
+            };
             for i in f.block_insts(b).to_vec() {
                 if f.inst_loc(i).is_some() {
                     facts.clear();
@@ -234,11 +182,9 @@ fn run(module: &mut Module) -> bool {
                 match f.inst_data(i) {
                     InstData::Load { ty, addr, flags } if !flags.volatile => {
                         let key = (f.resolve(*addr), *ty);
-                        let result = f.first_result(i);
-                        if !matches!(f.value_def(result), ValueDef::Result(owner, 0) if owner == i)
-                        {
+                        let Some(result) = load_result(f, i) else {
                             continue;
-                        }
+                        };
                         if let Some(&old) = facts.get(&key) {
                             f.replace_all_uses(result, f.resolve(old));
                             f.remove_inst(i);

@@ -1,29 +1,13 @@
 //! Recognize scalar tail calls only when the entire direct-call closure is
 //! independent of stack frames. Unknown callees cannot establish this property.
-use crate::Pass;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Function, InstData, Module, Purpose, Signature, Type};
 
-pub struct TailCalls;
-
-impl Pass for TailCalls {
-    fn name(&self) -> &'static str {
-        "tail-calls"
-    }
-    fn description(&self) -> &'static str {
-        "recognize frame-independent scalar direct tail calls"
-    }
-    fn run(&self, _: &mut Function, _: &crate::OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(
-        &self,
-        module: &mut Module,
-        context: &mut crate::ModuleContext<'_>,
-    ) -> Option<bool> {
-        context.whole_module(module, run)
-    }
-}
+pub(crate) static TAIL_CALLS: crate::ModulePass = crate::ModulePass::whole(
+    "tail-calls",
+    "recognize frame-independent scalar direct tail calls",
+    run,
+);
 
 // Six single-register arguments fit both supported native ABIs, regardless of
 // their integer/FP mixture. Exclude vectors, split values and aggregate homes.

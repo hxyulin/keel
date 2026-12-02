@@ -42,11 +42,7 @@ pub(super) fn allocate(input: &AllocationInput<'_>) -> Allocation {
         || has_vectors
     {
         return allocate_tier_inner(
-            input.func,
-            input.pools,
-            input.is_call,
-            input.returns_twice,
-            input.selection,
+            input,
             if has_vectors {
                 AllocationTier::Full
             } else {

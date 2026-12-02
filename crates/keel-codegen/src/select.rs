@@ -580,99 +580,66 @@ impl Selection {
         uses: &[u8],
         has_inline_asm: bool,
     ) {
-        let mut pairs = Vec::new();
-        for block in func.blocks() {
-            let insts = func.block_insts(block);
-            for (end, &select) in insts.iter().enumerate().skip(1) {
-                let InstData::Select { args } = *func.inst_data(select) else {
-                    continue;
-                };
-                let mut compare = insts[end - 1];
-                if end >= 2
-                    && !has_inline_asm
-                    && matches!(
-                        func.inst_data(compare),
-                        InstData::Unary {
-                            op: UnaryOp::Ineg,
-                            ..
-                        }
-                    )
-                    && matches!(
-                        func.value_type(func.first_result(compare)),
-                        Type::I32 | Type::I64
-                    )
-                    && self.is_free(compare)
-                    && func.inst_loc(compare).map(|l| (l.file, l.line))
-                        == func.inst_loc(select).map(|l| (l.file, l.line))
-                    && matches!(func.inst_data(insts[end - 2]), InstData::Icmp { .. })
-                    && !self.matches.contains_key(&insts[end - 2])
-                    && func.inst_loc(insts[end - 2]).map(|l| (l.file, l.line))
-                        == func.inst_loc(select).map(|l| (l.file, l.line))
-                {
-                    // Re-emit the compare after NEG, which overwrites FLAGS.
-                    // Its SSA inputs remain live through the select via the
-                    // operand override installed by fuse_compare_pairs.
-                    compare = insts[end - 2];
-                }
-                if !matches!(
-                    func.value_type(func.resolve(args[1])),
-                    Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
-                ) {
-                    continue;
-                }
-                let scalar = match *func.inst_data(compare) {
-                    InstData::Icmp { args, .. } => {
-                        func.value_type(func.resolve(args[0])) != Type::I128
+        let candidate = |selection: &Self, insts: &[Inst], end: usize, args: [Value; 3], _| {
+            let select = insts[end];
+            let mut compare = insts[end.checked_sub(1)?];
+            if end >= 2
+                && !has_inline_asm
+                && matches!(
+                    func.inst_data(compare),
+                    InstData::Unary {
+                        op: UnaryOp::Ineg,
+                        ..
                     }
-                    InstData::Fcmp { .. } => true,
-                    _ => false,
-                };
-                // Memory-CMP address lowering can use rdx for an index.
-                // Keep it outside this staging contract, including outer tests.
-                if !scalar
-                    || matches!(
-                        self.owner(compare),
-                        Some(Cover::X86CompareMemory | Cover::ZeroTest)
-                    )
-                {
-                    continue;
-                }
-                let cond = func.resolve(args[0]);
-                if func.inst_results(compare).first() != Some(&cond) || uses[cond.index()] != 1 {
-                    continue;
-                }
-                if let Some(a) = func.inst_loc(compare)
-                    && func
-                        .inst_loc(select)
-                        .is_none_or(|b| a.file != b.file || a.line != b.line)
-                {
-                    continue;
-                }
-                pairs.push((cond, compare, select));
-            }
-        }
-        for pair in pairs {
-            if self
-                .fuse_compare_pairs(func, &folds, vec![pair], Cover::X86SelectCompare)
-                .contains(&pair.0)
+                )
+                && matches!(
+                    func.value_type(func.first_result(compare)),
+                    Type::I32 | Type::I64
+                )
+                && selection.is_free(compare)
+                && func.inst_loc(compare).map(|l| (l.file, l.line))
+                    == func.inst_loc(select).map(|l| (l.file, l.line))
+                && matches!(func.inst_data(insts[end - 2]), InstData::Icmp { .. })
+                && !selection.matches.contains_key(&insts[end - 2])
+                && func.inst_loc(insts[end - 2]).map(|l| (l.file, l.line))
+                    == func.inst_loc(select).map(|l| (l.file, l.line))
             {
-                self.select_compares.insert(pair.2, pair.1);
+                // Re-emit the compare after NEG, which overwrites FLAGS.
+                // Its SSA inputs remain live through the select via the
+                // operand override installed by fuse_compare_at.
+                compare = insts[end - 2];
             }
-        }
-    }
-
-    pub(crate) fn fuse_aarch64_compares(
-        &mut self,
-        func: &Function,
-        folds: impl Fn(&InstData) -> Vec<Value>,
-        uses: &[u8],
-    ) -> HashSet<Value> {
-        self.fuse_compare_pairs(
-            func,
-            folds,
-            crate::fold::aarch64_compare_pairs(func, uses),
-            Cover::CompareBranch,
-        )
+            if !matches!(
+                func.value_type(func.resolve(args[1])),
+                Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
+            ) {
+                return None;
+            }
+            let scalar = match *func.inst_data(compare) {
+                InstData::Icmp { args, .. } => func.value_type(func.resolve(args[0])) != Type::I128,
+                InstData::Fcmp { .. } => true,
+                _ => false,
+            };
+            // Memory-CMP address lowering can use rdx for an index.
+            // Keep it outside this staging contract, including outer tests.
+            if !scalar
+                || matches!(
+                    selection.owner(compare),
+                    Some(Cover::X86CompareMemory | Cover::ZeroTest)
+                )
+            {
+                return None;
+            }
+            if let Some(a) = func.inst_loc(compare)
+                && func
+                    .inst_loc(select)
+                    .is_none_or(|b| a.file != b.file || a.line != b.line)
+            {
+                return None;
+            }
+            Some(compare)
+        };
+        self.fuse_selects(func, folds, uses, Cover::X86SelectCompare, candidate);
     }
 
     /// Delay an integer compare to its sole select consumer. Only cross a
@@ -684,99 +651,100 @@ impl Selection {
         folds: impl Fn(&InstData) -> Vec<Value>,
         uses: &[u8],
     ) {
-        // Inline assembly can observe NZCV without declaring a flag input,
-        // including at a later block. Keep every old flag definition intact.
-        if func
-            .layout_insts()
-            .any(|(_, i)| matches!(func.inst_data(i), InstData::InlineAsm { .. }))
-        {
-            return;
-        }
+        let candidate = |selection: &Self, insts: &[Inst], end: usize, args: [Value; 3], cond| {
+            let select = insts[end];
+            let ty = func.value_type(func.resolve(args[1]));
+            if !matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
+                || func.value_type(func.resolve(args[2])) != ty
+            {
+                return None;
+            }
+            let ValueDef::Result(compare, _) = func.value_def(cond) else {
+                return None;
+            };
+            let InstData::Icmp { args: inputs, .. } = *func.inst_data(compare) else {
+                return None;
+            };
+            let input_ty = func.value_type(func.resolve(inputs[0]));
+            if !matches!(input_ty, Type::I32 | Type::I64)
+                || func.value_type(func.resolve(inputs[1])) != input_ty
+            {
+                return None;
+            }
+            let begin = end.saturating_sub(5);
+            let start = begin + insts[begin..end].iter().position(|&i| i == compare)?;
+            let location = func.inst_loc(select).map(|l| (l.file, l.line));
+            if insts[start..=end].iter().any(|&i| {
+                func.is_removed(i)
+            // An immediate-only constant may already be covered
+            // by operand folding (e.g. the 17 in balance's SUB).
+            // It has no emission or allocation boundary to move.
+            || (selection.covered(i)
+                && (i == compare
+                    || i == select
+                    || !matches!(func.inst_data(i), InstData::Iconst { .. })))
+            || selection.matches.contains_key(&i)
+            || selection.conditions.contains_key(&i)
+            || selection.has_constraint(i)
+            || func.inst_loc(i).map(|l| (l.file, l.line)) != location
+            }) {
+                return None;
+            }
+            if !insts[start + 1..end].iter().all(|&i| {
+                let small = func.inst_results(i).len() == 1
+                    && matches!(func.value_type(func.first_result(i)), Type::I32 | Type::I64);
+                small
+                    && matches!(
+                        func.inst_data(i),
+                        InstData::Iconst { .. }
+                            | InstData::Binary {
+                                op: BinaryOp::Iadd
+                                    | BinaryOp::Isub
+                                    | BinaryOp::Imul
+                                    | BinaryOp::And
+                                    | BinaryOp::Or
+                                    | BinaryOp::Xor
+                                    | BinaryOp::Shl
+                                    | BinaryOp::Ushr
+                                    | BinaryOp::Sshr,
+                                ..
+                            }
+                    )
+            }) {
+                return None;
+            }
+            Some(compare)
+        };
+        self.fuse_selects(func, folds, uses, Cover::Aarch64SelectCompare, candidate);
+    }
+
+    fn fuse_selects(
+        &mut self,
+        func: &Function,
+        folds: impl Fn(&InstData) -> Vec<Value>,
+        uses: &[u8],
+        cover: Cover,
+        candidate: impl Fn(&Self, &[Inst], usize, [Value; 3], Value) -> Option<Inst>,
+    ) {
         let mut pairs = Vec::new();
         for block in func.blocks() {
             let insts = func.block_insts(block);
-            for (end, &select) in insts.iter().enumerate() {
+            for (index, &select) in insts.iter().enumerate() {
                 let InstData::Select { args } = *func.inst_data(select) else {
                     continue;
                 };
-                let ty = func.value_type(func.resolve(args[1]));
-                if !matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
-                    || func.value_type(func.resolve(args[2])) != ty
-                {
-                    continue;
-                }
                 let cond = func.resolve(args[0]);
-                let ValueDef::Result(compare, _) = func.value_def(cond) else {
-                    continue;
-                };
-                let InstData::Icmp { args: inputs, .. } = *func.inst_data(compare) else {
-                    continue;
-                };
-                let input_ty = func.value_type(func.resolve(inputs[0]));
-                if !matches!(input_ty, Type::I32 | Type::I64)
-                    || func.value_type(func.resolve(inputs[1])) != input_ty
-                    || uses[cond.index()] != 1
-                    || func.inst_results(compare).first() != Some(&cond)
+                if uses[cond.index()] == 1
+                    && let Some(compare) = candidate(self, insts, index, args, cond)
+                    && func.inst_results(compare).first() == Some(&cond)
                 {
-                    continue;
+                    pairs.push((cond, compare, select));
                 }
-                let begin = end.saturating_sub(5);
-                let Some(start) = insts[begin..end]
-                    .iter()
-                    .position(|&i| i == compare)
-                    .map(|offset| begin + offset)
-                else {
-                    continue;
-                };
-                let location = func.inst_loc(select).map(|l| (l.file, l.line));
-                if insts[start..=end].iter().any(|&i| {
-                    func.is_removed(i)
-                        // An immediate-only constant may already be covered
-                        // by operand folding (e.g. the 17 in balance's SUB).
-                        // It has no emission or allocation boundary to move.
-                        || (self.covered(i)
-                            && (i == compare
-                                || i == select
-                                || !matches!(func.inst_data(i), InstData::Iconst { .. })))
-                        || self.matches.contains_key(&i)
-                        || self.conditions.contains_key(&i)
-                        || self.has_constraint(i)
-                        || func.inst_loc(i).map(|l| (l.file, l.line)) != location
-                }) {
-                    continue;
-                }
-                if !insts[start + 1..end].iter().all(|&i| {
-                    let small = func.inst_results(i).len() == 1
-                        && matches!(func.value_type(func.first_result(i)), Type::I32 | Type::I64);
-                    small
-                        && matches!(
-                            func.inst_data(i),
-                            InstData::Iconst { .. }
-                                | InstData::Binary {
-                                    op: BinaryOp::Iadd
-                                        | BinaryOp::Isub
-                                        | BinaryOp::Imul
-                                        | BinaryOp::And
-                                        | BinaryOp::Or
-                                        | BinaryOp::Xor
-                                        | BinaryOp::Shl
-                                        | BinaryOp::Ushr
-                                        | BinaryOp::Sshr,
-                                    ..
-                                }
-                        )
-                }) {
-                    continue;
-                }
-                pairs.push((cond, compare, select));
             }
         }
-        for pair in pairs {
-            if self
-                .fuse_compare_pairs(func, &folds, vec![pair], Cover::Aarch64SelectCompare)
-                .contains(&pair.0)
-            {
-                self.select_compares.insert(pair.2, pair.1);
+        for (cond, compare, select) in pairs {
+            if self.fuse_compare_at(func, &folds, cond, compare, select, cover) {
+                self.select_compares.insert(select, compare);
             }
         }
     }
@@ -788,35 +756,49 @@ impl Selection {
         pairs: Vec<(Value, Inst, Inst)>,
         cover: Cover,
     ) -> HashSet<Value> {
-        let mut fused = HashSet::default();
-        for (cond, compare, branch) in pairs {
-            let mut args = self.operands(func, branch);
-            let Some(i) = args.iter().position(|&v| v == cond) else {
-                continue;
-            };
-            if self.covered(compare)
-                || self.covered(branch)
-                || self.has_constraint(compare)
-                || self.has_constraint(branch)
-            {
-                continue;
-            }
-            args.remove(i);
-            let mut leaves = self.operands(func, compare);
-            let mut folded = folds(self.folded_data(func, compare));
-            self.remaining_folds(func, compare, &mut folded);
-            for value in folded {
-                if let Some(i) = leaves.iter().position(|&v| v == value) {
-                    leaves.remove(i);
-                }
-            }
-            args.extend(leaves);
-            self.claim(cover, branch);
-            self.set_operands(branch, args);
-            self.cover(compare);
-            fused.insert(cond);
+        pairs
+            .into_iter()
+            .filter_map(|(cond, compare, branch)| {
+                self.fuse_compare_at(func, &folds, cond, compare, branch, cover)
+                    .then_some(cond)
+            })
+            .collect()
+    }
+
+    fn fuse_compare_at(
+        &mut self,
+        func: &Function,
+        folds: &impl Fn(&InstData) -> Vec<Value>,
+        cond: Value,
+        compare: Inst,
+        consumer: Inst,
+        cover: Cover,
+    ) -> bool {
+        let mut args = self.operands(func, consumer);
+        let Some(i) = args.iter().position(|&v| v == cond) else {
+            return false;
+        };
+        if self.covered(compare)
+            || self.covered(consumer)
+            || self.has_constraint(compare)
+            || self.has_constraint(consumer)
+        {
+            return false;
         }
-        fused
+        args.remove(i);
+        let mut leaves = self.operands(func, compare);
+        let mut folded = folds(self.folded_data(func, compare));
+        self.remaining_folds(func, compare, &mut folded);
+        for value in folded {
+            if let Some(i) = leaves.iter().position(|&v| v == value) {
+                leaves.remove(i);
+            }
+        }
+        args.extend(leaves);
+        self.claim(cover, consumer);
+        self.set_operands(consumer, args);
+        self.cover(compare);
+        true
     }
 
     /// A compare-and-swap's flag whose only use is the `brif` right after
@@ -976,6 +958,15 @@ impl Selection {
             && self.owner(inst).is_none()
             && !self.matches.contains_key(&inst)
             && !self.has_constraint(inst)
+    }
+    /// A free instruction whose allocation still sees its original operands.
+    pub(crate) fn is_free_with_raw_operands(&self, func: &Function, inst: Inst) -> bool {
+        self.is_free(inst) && {
+            let mut raw = Vec::new();
+            func.inst_data(inst)
+                .for_each_operand(|v| raw.push(func.resolve(v)));
+            self.operands(func, inst) == raw
+        }
     }
     pub(crate) fn has_operand_override(&self, inst: Inst) -> bool {
         self.allocation_operands.get(&inst).is_some()

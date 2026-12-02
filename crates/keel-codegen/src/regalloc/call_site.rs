@@ -20,34 +20,25 @@ fn scan(
     intervals: &[Interval],
     callee_first: bool,
 ) -> Allocation {
-    let mut locs = [
-        vec![None; input.func.num_values()],
-        vec![None; input.func.num_values()],
-    ];
-    let mut spills = weighted::linear_scan(
-        input.func,
-        input.selection,
-        order,
+    weighted::allocate(
+        input,
+        order.to_vec(),
         intervals,
-        input.pools,
-        &mut locs,
         weights,
-        callee_first,
-        if tier == AllocationTier::Compact
-            && input.selection.compact_spill_repair
-            && input.selection.large_dispatch_allocation
-        {
-            weighted::LengthPenalty::SquareRoot
-        } else {
-            weighted::LengthPenalty::Linear
+        weighted::ScanOptions {
+            callee_first,
+            compact_homes: tier == AllocationTier::Compact,
+            length_penalty: if tier == AllocationTier::Compact
+                && input.selection.compact_spill_repair
+                && input.selection.large_dispatch_allocation
+            {
+                weighted::LengthPenalty::SquareRoot
+            } else {
+                weighted::LengthPenalty::Linear
+            },
         },
-    );
-    let slots = if tier == AllocationTier::Compact {
-        assign_compact_spill_slots(input.func, &mut spills, &mut locs, &input.selection.hints)
-    } else {
-        assign_spill_slots(&mut spills, &mut locs)
-    };
-    baseline_allocation(order.to_vec(), locs, slots, input.pools)
+    )
+    .0
 }
 
 // Count memory transfers, including actual sparse overrides and edge copies.
@@ -120,10 +111,7 @@ pub(crate) fn allocate(
         || f.attrs.optnone
         || f.attrs.naked
         || f.attrs.interrupt
-        || f.sig.returns_twice
-        || f.personality.is_some()
-        || !f.debug_vars.is_empty()
-        || f.layout_insts().any(|(_, inst)| input.returns_twice(inst))
+        || !input.may_repair_registers()
         || (!bank
             && !f.layout_insts().any(|(_, i)| {
                 matches!(f.inst_data(i), InstData::Call { .. })
@@ -206,14 +194,7 @@ pub(crate) fn allocate(
     if calls.is_empty() {
         return None;
     }
-    let mut intervals = build_intervals(
-        f,
-        &cfg,
-        &order,
-        input.is_call,
-        input.returns_twice,
-        input.selection,
-    );
+    let mut intervals = input.intervals(&cfg, &order);
     if bank {
         let opaque: Vec<_> = calls
             .iter()

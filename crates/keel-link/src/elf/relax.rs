@@ -1,5 +1,5 @@
 //! Opt-in, size-preserving x86-64 GOT-load relaxation before GOT planning.
-use super::{Globals, Section, Unit, dynamic, selected};
+use super::{Globals, Section, Unit, dynamic, reloc::x86_64, selected};
 use crate::Result;
 use object::{SymbolSection, elf};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +21,7 @@ pub(super) fn got_loads(
         for (ri, r) in unit.relocs.iter().enumerate() {
             fields.entry(r.section).or_default().push((
                 r.offset,
-                r.offset + super::reloc::x86_64::width(r.kind)?,
+                r.offset + x86_64::width(r.kind)?,
                 ri,
             ));
         }
@@ -86,6 +86,98 @@ fn prefix(byte: u8) -> bool {
     matches!(byte, 0x26 | 0x2e | 0x36 | 0x3e | 0x40..=0x4f | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3)
 }
 
+#[derive(Clone, Copy)]
+enum TlsModel {
+    GeneralDynamic,
+    LocalDynamic,
+}
+
+struct TlsPair {
+    start: usize,
+    call: usize,
+    resolver: usize,
+}
+
+fn tls_pair(unit: &Unit, sections: &[Section], index: usize, model: TlsModel) -> Option<TlsPair> {
+    let r = &unit.relocs[index];
+    let (setup, invoke): (&[u8], &[u8]) = match model {
+        TlsModel::GeneralDynamic => (&[0x66, 0x48, 0x8d, 0x3d], &[0x66, 0x66, 0x48, 0xe8]),
+        TlsModel::LocalDynamic => (&[0x48, 0x8d, 0x3d], &[0xe8]),
+    };
+    let section = &sections[r.section];
+    if r.addend != -4 || section.flags & u64::from(elf::SHF_EXECINSTR) == 0 {
+        return None;
+    }
+    let start = r.offset.checked_sub(setup.len() as u64)?;
+    let call_offset = r.offset + 4 + invoke.len() as u64;
+    let end = call_offset + 4;
+    let code = section.data.get(start as usize..end as usize)?;
+    if !code.starts_with(setup) || !code[setup.len() + 4..].starts_with(invoke) {
+        return None;
+    }
+    let (call, resolver) = unit.relocs.iter().enumerate().find(|(_, candidate)| {
+        candidate.section == r.section
+            && candidate.offset == call_offset
+            && candidate.addend == -4
+            && matches!(candidate.kind, elf::R_X86_64_PLT32 | elf::R_X86_64_PC32)
+            && unit.symbols.get(&candidate.symbol).is_some_and(|s| {
+                s.global() && s.name == "__tls_get_addr" && s.section == SymbolSection::Undefined
+            })
+    })?;
+    // No third relocation may touch either instruction.
+    if unit.relocs.iter().enumerate().any(|(i, other)| {
+        i != index
+            && i != call
+            && other.section == r.section
+            && other.offset < end
+            && other
+                .offset
+                .saturating_add(x86_64::width(other.kind).unwrap_or(8))
+                > start
+    }) {
+        return None;
+    }
+    Some(TlsPair {
+        start: start as usize,
+        call,
+        resolver: resolver.symbol,
+    })
+}
+
+#[derive(Clone, Default)]
+struct Consumed {
+    relocations: BTreeSet<usize>,
+    resolvers: BTreeSet<usize>,
+}
+
+impl Consumed {
+    fn call(&mut self, pair: &TlsPair) {
+        self.relocations.insert(pair.call);
+        self.resolvers.insert(pair.resolver);
+    }
+
+    fn remove(mut self, unit: &mut Unit) {
+        if self.relocations.is_empty() {
+            return;
+        }
+        let mut index = 0;
+        unit.relocs.retain(|_| {
+            let keep = !self.relocations.contains(&index);
+            index += 1;
+            keep
+        });
+        for r in &unit.relocs {
+            self.resolvers.remove(&r.symbol);
+        }
+        for resolver in self.resolvers {
+            unit.symbols.remove(&resolver);
+        }
+    }
+}
+
+// mov %fs:0,%rax
+const LOAD_THREAD_POINTER: [u8; 9] = [0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0];
+
 /// Relax the ABI's padded GD sequence without changing section sizes. Other
 /// instruction forms keep their resolver call and ordinary dynamic TLS records.
 pub(super) fn tls_general(
@@ -98,48 +190,12 @@ pub(super) fn tls_general(
     let mut edits = Vec::new();
     for (ui, unit) in units.iter().enumerate() {
         for (ri, r) in unit.relocs.iter().enumerate() {
-            if r.kind != elf::R_X86_64_TLSGD || r.addend != -4 {
+            if r.kind != elf::R_X86_64_TLSGD {
                 continue;
             }
-            let Some(start) = r.offset.checked_sub(4) else {
+            let Some(pair) = tls_pair(unit, sections, ri, TlsModel::GeneralDynamic) else {
                 continue;
             };
-            let section = &sections[r.section];
-            let Some(code) = section.data.get(start as usize..start as usize + 16) else {
-                continue;
-            };
-            if section.flags & u64::from(elf::SHF_EXECINSTR) == 0
-                || code[..4] != [0x66, 0x48, 0x8d, 0x3d]
-                || code[8..12] != [0x66, 0x66, 0x48, 0xe8]
-            {
-                continue;
-            }
-            let Some((ci, call)) = unit.relocs.iter().enumerate().find(|(_, call)| {
-                call.section == r.section
-                    && call.offset == start + 12
-                    && matches!(call.kind, elf::R_X86_64_PLT32 | elf::R_X86_64_PC32)
-                    && call.addend == -4
-                    && unit.symbols.get(&call.symbol).is_some_and(|s| {
-                        s.global()
-                            && s.name == "__tls_get_addr"
-                            && s.section == SymbolSection::Undefined
-                    })
-            }) else {
-                continue;
-            };
-            // Reject other relocations touching either instruction.
-            if unit.relocs.iter().enumerate().any(|(i, other)| {
-                i != ri
-                    && i != ci
-                    && other.section == r.section
-                    && other.offset < start + 16
-                    && other
-                        .offset
-                        .saturating_add(super::reloc::x86_64::width(other.kind).unwrap_or(8))
-                        > start
-            }) {
-                continue;
-            }
             let definition = selected.get(ui, r.symbol)?.definition;
             if definition.info & 15 != elf::STT_TLS {
                 continue;
@@ -148,28 +204,21 @@ pub(super) fn tls_general(
             if !local && definition.section != SymbolSection::Undefined {
                 continue;
             }
-            edits.push((ui, ri, ci, call.symbol, r.section, start as usize, local));
+            edits.push((ui, ri, pair, local));
         }
     }
-    let mut consumed = vec![BTreeSet::new(); units.len()];
-    for (ui, ri, ci, resolver, section, start, local) in edits {
+    let mut consumed = vec![Consumed::default(); units.len()];
+    for (ui, ri, pair, local) in edits {
         // mov %fs:0,%rax; lea tpoff(%rax),%rax (or add a TP-offset GOT load).
-        sections[section].data.to_mut()[start..start + 12].copy_from_slice(&[
-            0x64,
-            0x48,
-            0x8b,
-            0x04,
-            0x25,
-            0,
-            0,
-            0,
-            0,
-            0x48,
-            if local { 0x8d } else { 0x03 },
-            if local { 0x80 } else { 0x05 },
-        ]);
-        let unit = &mut units[ui];
-        let r = &mut unit.relocs[ri];
+        let start = pair.start;
+        let r = &mut units[ui].relocs[ri];
+        let code = &mut sections[r.section].data.to_mut()[start..start + 12];
+        code[..9].copy_from_slice(&LOAD_THREAD_POINTER);
+        code[9..].copy_from_slice(if local {
+            &[0x48, 0x8d, 0x80]
+        } else {
+            &[0x48, 0x03, 0x05]
+        });
         r.offset = start as u64 + 12;
         r.kind = if local {
             elf::R_X86_64_TPOFF32
@@ -177,99 +226,41 @@ pub(super) fn tls_general(
             elf::R_X86_64_GOTTPOFF
         };
         r.addend = if local { 0 } else { -4 };
-        // Remove consumed calls after all stable-index edits.
-        consumed[ui].insert(ci);
-        if !unit
-            .relocs
-            .iter()
-            .enumerate()
-            .any(|(i, r)| !consumed[ui].contains(&i) && r.symbol == resolver)
-        {
-            unit.symbols.remove(&resolver);
-        }
+        consumed[ui].call(&pair);
     }
     for (unit, consumed) in units.iter_mut().zip(consumed) {
-        let mut index = 0;
-        unit.relocs.retain(|_| {
-            let keep = !consumed.contains(&index);
-            index += 1;
-            keep
-        });
+        consumed.remove(unit);
     }
     Ok(())
 }
 
 /// Relax complete local-dynamic units so DTPOFF users keep a consistent base.
-pub(super) fn tls_local(sections: &mut [Section], units: &mut [Unit]) -> Result<()> {
+pub(super) fn tls_local(sections: &mut [Section], units: &mut [Unit]) {
     for unit in units {
-        let mut edits = Vec::new();
-        let mut valid = true;
-        for (ri, r) in unit.relocs.iter().enumerate() {
-            if r.kind != elf::R_X86_64_TLSLD {
-                continue;
-            }
-            let Some(start) = r.offset.checked_sub(3) else {
-                valid = false;
-                break;
-            };
-            let section = &sections[r.section];
-            let Some(code) = section.data.get(start as usize..start as usize + 12) else {
-                valid = false;
-                break;
-            };
-            let call = unit.relocs.iter().enumerate().find(|(_, c)| {
-                c.section == r.section
-                    && c.offset == start + 8
-                    && c.addend == -4
-                    && matches!(c.kind, elf::R_X86_64_PLT32 | elf::R_X86_64_PC32)
-                    && unit.symbols.get(&c.symbol).is_some_and(|s| {
-                        s.global()
-                            && s.name == "__tls_get_addr"
-                            && s.section == SymbolSection::Undefined
-                    })
-            });
-            let Some((ci, call)) = call else {
-                valid = false;
-                break;
-            };
-            if r.addend != -4
-                || section.flags & u64::from(elf::SHF_EXECINSTR) == 0
-                || code[..3] != [0x48, 0x8d, 0x3d]
-                || code[7] != 0xe8
-                || unit.relocs.iter().enumerate().any(|(i, o)| {
-                    i != ri
-                        && i != ci
-                        && o.section == r.section
-                        && o.offset < start + 12
-                        && o.offset
-                            .saturating_add(super::reloc::x86_64::width(o.kind).unwrap_or(8))
-                            > start
-                })
-            {
-                valid = false;
-                break;
-            }
-            edits.push((ri, ci, call.symbol, r.section, start as usize));
-        }
-        if !valid || edits.is_empty() {
+        let edits = unit
+            .relocs
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == elf::R_X86_64_TLSLD)
+            .map(|(index, _)| {
+                tls_pair(unit, sections, index, TlsModel::LocalDynamic).map(|pair| (index, pair))
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(edits) = edits.filter(|edits| !edits.is_empty()) else {
             continue;
-        }
-        let mut consumed = BTreeSet::new();
-        let mut resolvers = BTreeSet::new();
-        for (ri, ci, resolver, section, start) in edits {
+        };
+        let mut consumed = Consumed::default();
+        for (index, pair) in edits {
             // Padding followed by mov %fs:0,%rax leaves the thread pointer as
             // the base for the converted TPOFF relocations.
-            sections[section].data.to_mut()[start..start + 12]
-                .copy_from_slice(&[0x66, 0x66, 0x90, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0]);
-            consumed.extend([ri, ci]);
-            resolvers.insert(resolver);
+            let start = pair.start;
+            let code = &mut sections[unit.relocs[index].section].data.to_mut()[start..start + 12];
+            code[..3].copy_from_slice(&[0x66, 0x66, 0x90]);
+            code[3..].copy_from_slice(&LOAD_THREAD_POINTER);
+            consumed.relocations.insert(index);
+            consumed.call(&pair);
         }
-        let mut i = 0;
-        unit.relocs.retain(|_| {
-            let keep = !consumed.contains(&i);
-            i += 1;
-            keep
-        });
+        consumed.remove(unit);
         for r in &mut unit.relocs {
             r.kind = match r.kind {
                 elf::R_X86_64_DTPOFF32 => elf::R_X86_64_TPOFF32,
@@ -277,11 +268,5 @@ pub(super) fn tls_local(sections: &mut [Section], units: &mut [Unit]) -> Result<
                 other => other,
             };
         }
-        for resolver in resolvers {
-            if !unit.relocs.iter().any(|r| r.symbol == resolver) {
-                unit.symbols.remove(&resolver);
-            }
-        }
     }
-    Ok(())
 }

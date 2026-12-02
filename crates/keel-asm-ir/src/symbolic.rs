@@ -1,3 +1,4 @@
+use crate::aarch64::CONDITION_NAMES;
 use crate::{FieldId, Instruction, Opcode};
 use std::fmt;
 
@@ -197,14 +198,9 @@ impl fmt::Display for SymbolicInstruction {
         };
         let target = Symbol(self.target());
         match self {
-            Self::Conditional { condition, .. } => write!(
-                f,
-                "b.{}\t{target}",
-                [
-                    "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt",
-                    "le", "al", "nv"
-                ][*condition as usize]
-            ),
+            Self::Conditional { condition, .. } => {
+                write!(f, "b.{}\t{target}", CONDITION_NAMES[*condition as usize])
+            }
             Self::Compare {
                 register,
                 is64,

@@ -342,25 +342,21 @@ fn string_kind(s: &str) -> Option<(StringKind, u16)> {
 /// arbitrary memory. Parse them separately so address32 aliases do not widen
 /// the general ModRM register/address model owned by the V3 work.
 pub(super) fn parse_string(
-    s: &str,
+    name: &str,
+    args: &str,
     att: bool,
     prefix: bool,
 ) -> Option<Result<Instruction, String>> {
-    let (name, args) = s
-        .trim()
-        .split_once(char::is_whitespace)
-        .unwrap_or((s.trim(), ""));
-    let name = lowercase(name);
     let args = args.trim();
-    let (kind, mut bits) = if let Some(v) = string_kind(&name) {
+    let (kind, mut bits) = if let Some(v) = string_kind(name) {
         (Some(v.0), v.1)
-    } else if matches!(name.as_ref(), "xlat" | "xlatb") {
+    } else if matches!(name, "xlat" | "xlatb") {
         (None, 8)
     } else {
         return None;
     };
     // MOVSD/CMPSD with vector operands are the distinct existing SSE forms.
-    if matches!(name.as_ref(), "movsd" | "cmpsd") && args.to_ascii_lowercase().contains("xmm") {
+    if matches!(name, "movsd" | "cmpsd") && args.to_ascii_lowercase().contains("xmm") {
         return None;
     }
     Some((|| {
@@ -441,22 +437,9 @@ fn implicit_memory(
     source: bool,
 ) -> Result<(u16, bool, Option<u8>), String> {
     let lowered = s.to_ascii_lowercase();
-    let mut s = lowered.trim();
-    let mut bits = 0;
-    if !att {
-        for (prefix, w) in [
-            ("byte ptr ", 8),
-            ("word ptr ", 16),
-            ("dword ptr ", 32),
-            ("qword ptr ", 64),
-        ] {
-            if let Some(rest) = s.strip_prefix(prefix) {
-                bits = w;
-                s = rest.trim();
-                break;
-            }
-        }
-    }
+    let (bits, mut s) = super::format::split_memory_size(lowered.trim(), |bits| {
+        !att && matches!(bits, 8 | 16 | 32 | 64)
+    });
     let mut segment = None;
     for (name, b) in [
         ("fs", Some(0x64)),

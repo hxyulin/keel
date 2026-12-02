@@ -1,65 +1,15 @@
 //! Scalar SSA masks live in GPRs. K1 is scratch between each mask transfer and use.
 use super::*;
-use keel_asm_ir::x86::evex::EvexOpcode;
-
-pub(super) fn validate(
-    func: &Function,
-    id: Intrinsic,
-    args: &[Value],
-    features: keel_asm_ir::x86::Features,
-) -> Result<(), &'static str> {
-    if !features.avx512f
-        || (id.is_x86_avx512_vl_core()
-            || id.x86_avx512_vl_float_arithmetic().is_some()
-            || id.x86_avx512_vl_integer_move().is_some())
-            && !features.avx512vl
-    {
-        return Err(
-            "masked vector operation requires AVX512F and, for 128/256-bit packed forms, AVX512VL",
-        );
-    }
-    if id
-        .x86_avx512_dq_opcode()
-        .is_some_and(|(_, shape)| !features.avx512dq || (shape.bytes() < 64 && !features.avx512vl))
-    {
-        return Err("DQ vector operation requires AVX512DQ and narrow forms require AVX512VL");
-    }
-    if id
-        .x86_avx512_cd()
-        .is_some_and(|(_, shape)| !features.avx512cd || (shape.bytes() < 64 && !features.avx512vl))
-    {
-        return Err("CD vector operation requires AVX512CD and narrow forms require AVX512VL");
-    }
-    if args.len() != id.info().params.len()
-        || args
-            .iter()
-            .zip(id.info().params)
-            .any(|(&value, &ty)| func.value_type(func.resolve(value)) != ty)
-    {
-        return Err("AVX512 mask intrinsic signature mismatch");
-    }
-    let name = id.x86_avx512_mask_opcode().expect("masked vector opcode");
-    if name.mnemonic().starts_with("vcmp") || name.mnemonic().starts_with("vpcmp") {
-        let index = if args.len() == 3 { 2 } else { 3 };
-        let maximum = if name.mnemonic().starts_with("vpcmp") {
-            7
-        } else {
-            31
-        };
-        if !iconst(func, args[index]).is_some_and(|value| (0..=maximum).contains(&value)) {
-            return Err("AVX512 comparison requires a constant predicate in its declared range");
-        }
-        if args.len() == 5 && !matches!(iconst(func, args[4]), Some(4 | 8)) {
-            return Err("AVX512 comparison SAE control must be iconst.i32 4 or 8");
-        }
-    }
-    Ok(())
-}
+use keel_asm_ir::x86::evex::{EvexOpcode, Rounding};
 
 pub(super) fn k1() -> Register {
+    mask(1)
+}
+
+pub(super) fn mask(number: u8) -> Register {
     Register {
         class: RegisterClass::Mask,
-        number: 1,
+        number,
         high_byte: false,
         width: 64,
     }
@@ -71,6 +21,17 @@ pub(super) fn opcode(mnemonic: EvexMnemonic, masked: bool) -> Opcode {
     }
     Opcode::Evex(op)
 }
+
+pub(super) fn rounding_from_bits(bits: i64) -> Rounding {
+    match bits {
+        0 => Rounding::Nearest,
+        1 => Rounding::Down,
+        2 => Rounding::Up,
+        3 => Rounding::Zero,
+        _ => unreachable!("validated rounding"),
+    }
+}
+
 impl FunctionCompiler<'_> {
     pub(super) fn avx512_stage_vector(&mut self, value: Value, scratch: u8) {
         let source = self.use_freg(value, scratch);
@@ -87,15 +48,71 @@ impl FunctionCompiler<'_> {
         // KMOVW belongs to AVX512F and covers every mask in this family.
         self.emit(op::KMOVW, [asm_arg(k1()), asm_arg(r32(source))]);
     }
-    pub(super) fn native_avx512_mask(
-        &mut self,
-        id: Intrinsic,
-        args: &[Value],
-        result: Option<Value>,
-    ) {
-        self.native_masked_vector(id, args, result);
+
+    pub(super) fn avx512_mask_result(&mut self, result: Option<Value>) {
+        let dest = self.def_reg(result);
+        self.emit(op::KMOVW, [asm_arg(r32(dest)), asm_arg(k1())]);
+        self.def_done(result, dest);
     }
-    pub(super) fn native_masked_vector(
+
+    /// Stage a merge and its vector inputs before assigning the mask in K1.
+    /// The argument order is merge, mask, left, and optionally right.
+    pub(super) fn avx512_stage_merge(&mut self, args: &[Value], binary: bool) {
+        self.avx512_stage_vector(args[0], FS0);
+        self.avx512_stage_vector(args[2], FS1);
+        if binary {
+            self.avx512_stage_vector(args[3], FS2);
+        }
+    }
+
+    /// Emit a uniform-width vector operation using the staged FS0–FS2 operands.
+    pub(super) fn avx512_emit_vectors(
+        &mut self,
+        opcode: Opcode,
+        width: u16,
+        binary: bool,
+        immediate: Option<i64>,
+    ) {
+        let v = |r| asm_arg(simd_width(r, width));
+        let (d, a) = (v(FS0), v(FS1));
+        match (binary, immediate) {
+            (false, None) => self.emit(opcode, [d, a]),
+            (false, Some(imm)) => self.emit(opcode, [d, a, asm_arg(imm)]),
+            (true, None) => self.emit(opcode, [d, a, v(FS2)]),
+            (true, Some(imm)) => self.emit(opcode, [d, a, v(FS2), asm_arg(imm)]),
+        }
+    }
+
+    pub(super) fn avx512_move_memory(
+        &mut self,
+        opcode: Opcode,
+        width: u16,
+        address: Value,
+        store: bool,
+    ) {
+        let base = self.use_reg(address, S1);
+        let memory = asm_arg(sized(memory(r64(base), 0), width));
+        let vector = asm_arg(simd_width(FS0, width));
+        self.emit(
+            opcode,
+            if store {
+                [memory, vector]
+            } else {
+                [vector, memory]
+            },
+        );
+    }
+
+    pub(super) fn avx512_stage_xmm(&mut self, value: Value, scratch: u8) {
+        let source = self.use_freg(value, scratch);
+        if source != scratch {
+            self.emit(
+                Opcode::Movups,
+                [asm_arg(xmm(scratch)), asm_arg(xmm(source))],
+            );
+        }
+    }
+    pub(super) fn native_avx512_mask(
         &mut self,
         id: Intrinsic,
         args: &[Value],
@@ -135,9 +152,7 @@ impl FunctionCompiler<'_> {
                     asm_arg(iconst(self.func, args[index]).expect("validated predicate")),
                 ],
             );
-            let destination = self.def_reg(result);
-            self.emit(op::KMOVW, [asm_arg(r32(destination)), asm_arg(k1())]);
-            self.def_done(result, destination);
+            self.avx512_mask_result(result);
             return;
         }
         if args.len() == 1 {
@@ -151,56 +166,17 @@ impl FunctionCompiler<'_> {
         } else if info.params[0] == Type::Ptr {
             self.avx512_stage_vector(args[1], FS0);
             self.avx512_stage_mask(args[2]);
-            let base = self.use_reg(args[0], S1);
-            let address = asm_arg(sized(memory(r64(base), 0), width));
-            if info.returns.is_empty() {
-                self.emit(
-                    opcode(name, true),
-                    [address, asm_arg(simd_width(FS0, width))],
-                );
+            let store = info.returns.is_empty();
+            self.avx512_move_memory(opcode(name, true), width, args[0], store);
+            if store {
                 return;
             }
-            self.emit(
-                opcode(name, true),
-                [asm_arg(simd_width(FS0, width)), address],
-            );
         } else {
-            // Capture all sources before writing an overlapping merge destination.
-            self.avx512_stage_vector(args[0], FS0);
-            self.avx512_stage_vector(args[2], FS1);
-            if args.len() == 4 {
-                self.avx512_stage_vector(args[3], FS2);
-            }
+            let binary = args.len() == 4;
+            self.avx512_stage_merge(args, binary);
             self.avx512_stage_mask(args[1]);
-            if args.len() == 4 {
-                self.emit(
-                    opcode(name, true),
-                    [
-                        asm_arg(simd_width(FS0, width)),
-                        asm_arg(simd_width(FS1, width)),
-                        asm_arg(simd_width(FS2, width)),
-                    ],
-                );
-            } else {
-                self.emit(
-                    opcode(name, true),
-                    [
-                        asm_arg(simd_width(FS0, width)),
-                        asm_arg(simd_width(FS1, width)),
-                    ],
-                );
-            }
+            self.avx512_emit_vectors(opcode(name, true), width, binary, None);
         }
-        let destination = self.def_freg(result);
-        if destination != FS0 {
-            self.emit(
-                movs(ty),
-                [
-                    asm_arg(simd_width(destination, width)),
-                    asm_arg(simd_width(FS0, width)),
-                ],
-            );
-        }
-        self.def_done(result, destination);
+        self.def_vector_from_fs0(result, ty);
     }
 }

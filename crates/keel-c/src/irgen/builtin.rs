@@ -2,8 +2,20 @@
 
 use super::*;
 
-// CAS IR has one ordering: the success order also supplies a legally stronger
-// failure order. Runtime orders conservatively select seq_cst.
+// A runtime order uses seq_cst. A runtime failure order also needs
+// seq_cst success so the compare-exchange can legally use it.
+fn atomic_order_values(op: Builtin, args: &[Expr<'_>]) -> (i64, Option<i64>) {
+    let (success, failure) = op.atomic_order_indices(args.len());
+    let eval = |index| crate::eval::eval_int(&args[index]);
+    let failed_order = failure.and_then(eval);
+    let success_order = if failure.is_some() && failed_order.is_none() {
+        5
+    } else {
+        eval(success).unwrap_or(5)
+    };
+    (success_order, failed_order)
+}
+
 /// A compare-exchange's failure order. The frontend rejects release and
 /// acq_rel, and an order that is not a constant is seq_cst.
 fn failure_order(order: Option<i64>) -> Ordering {
@@ -190,18 +202,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 8 => Type::I64,
                 _ => Type::I128,
             };
-            let order_index = if kind == GenericAtomicOp::CompareExchange {
-                4
-            } else {
-                args.len() - 1
-            };
-            let order = if kind == GenericAtomicOp::CompareExchange
-                && crate::eval::eval_int(&args[5]).is_none()
-            {
-                5
-            } else {
-                crate::eval::eval_int(&args[order_index]).unwrap_or(5)
-            };
+            let (order, failure) = atomic_order_values(op, args);
             let ordering = atomic_order(
                 order,
                 kind == GenericAtomicOp::Load,
@@ -214,43 +215,29 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 ),
                 ..MemoryFlags::default()
             };
-            let expected_flags = flags(1);
-            let desired_flags = flags(if kind == GenericAtomicOp::CompareExchange {
-                2
-            } else {
-                1
-            });
+            let first_buffer = flags(1);
             match kind {
                 GenericAtomicOp::Load => {
                     let value = self.b.ins().atomic_load(ty, ordering, vals[0]);
-                    self.b
-                        .ins()
-                        .store_with_flags(value, vals[1], expected_flags);
+                    self.b.ins().store_with_flags(value, vals[1], first_buffer);
                 }
                 GenericAtomicOp::Store => {
-                    let value = self.b.ins().load_with_flags(ty, vals[1], desired_flags);
+                    let value = self.b.ins().load_with_flags(ty, vals[1], first_buffer);
                     self.b.ins().atomic_store(ordering, value, vals[0]);
                 }
                 GenericAtomicOp::Exchange => {
-                    let value = self.b.ins().load_with_flags(ty, vals[1], desired_flags);
+                    let value = self.b.ins().load_with_flags(ty, vals[1], first_buffer);
                     let old = self
                         .b
                         .ins()
                         .atomic_rmw(RmwOp::Xchg, ordering, vals[0], value);
-                    let flags = MemoryFlags {
-                        volatile: self.g.object_volatile(
-                            args[2].ty.pointee().unwrap(),
-                            &args[2].sugar.pointee(self.g.p.typedefs),
-                        ),
-                        ..MemoryFlags::default()
-                    };
-                    self.b.ins().store_with_flags(old, vals[2], flags);
+                    self.b.ins().store_with_flags(old, vals[2], flags(2));
                 }
                 GenericAtomicOp::CompareExchange => {
-                    let expected = self.b.ins().load_with_flags(ty, vals[1], expected_flags);
-                    let desired = self.b.ins().load_with_flags(ty, vals[2], desired_flags);
+                    let expected = self.b.ins().load_with_flags(ty, vals[1], first_buffer);
+                    let desired = self.b.ins().load_with_flags(ty, vals[2], flags(2));
                     // (ptr, expected, desired, weak, success, failure)
-                    let failure = failure_order(crate::eval::eval_int(&args[5]));
+                    let failure = failure_order(failure);
                     let weak = crate::eval::eval_int(&args[3]).is_some_and(|w| w != 0);
                     let (old, stored) =
                         self.compare_exchange(ordering, failure, weak, vals[0], expected, desired);
@@ -258,7 +245,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         old,
                         stored,
                         vals[1],
-                        expected_flags,
+                        first_buffer,
                     )));
                 }
             }
@@ -510,18 +497,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 // `__ATOMIC_RELAXED` 0 ... `__ATOMIC_SEQ_CST` 5; consume
                 // (1) is acquire. A load cannot release nor a store
                 // acquire, so those orders weaken to what applies.
-                let order_arg = if op == Builtin::AtomicCompareExchange {
-                    &args[3]
-                } else {
-                    args.last().unwrap()
-                };
-                let order = if op == Builtin::AtomicCompareExchange
-                    && crate::eval::eval_int(&args[4]).is_none()
-                {
-                    5
-                } else {
-                    crate::eval::eval_int(order_arg).unwrap_or(5)
-                };
+                let (order, failure) = atomic_order_values(op, args);
                 let load = matches!(op, Builtin::AtomicLoad);
                 let store = matches!(op, Builtin::AtomicStore);
                 let ordering = atomic_order(order, load, store);
@@ -641,7 +617,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         };
                         let expected = ins.load_with_flags(ty, vals[1], flags);
                         // (ptr, expected, desired, success, failure, weak)
-                        let failure = failure_order(crate::eval::eval_int(&args[4]));
+                        let failure = failure_order(failure);
                         let weak = args
                             .get(5)
                             .and_then(crate::eval::eval_int)

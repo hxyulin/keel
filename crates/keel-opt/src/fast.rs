@@ -6,7 +6,7 @@
 //! The IR's Vec-based removal and alias APIs still determine mutation costs;
 //! these limits are not a claim of strict linear time for arbitrary input.
 
-use crate::{Pass, instcombine, simplify_cfg};
+use crate::{instcombine, simplify_cfg};
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Block, EntityRef, Function, Inst, InstData};
 
@@ -43,15 +43,10 @@ pub(crate) fn reverse_postorder(func: &Function) -> Vec<Block> {
     order
 }
 
-pub struct Cfg;
-impl Pass for Cfg {
-    fn name(&self) -> &'static str {
-        "fast-cfg"
-    }
-    fn description(&self) -> &'static str {
-        "one CFG cleanup sweep, merging chains of at most 64 instructions"
-    }
-    fn run(&self, func: &mut Function, _: &crate::OptimizationContext) -> bool {
+pub(crate) static FAST_CFG: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "fast-cfg",
+    "one CFG cleanup sweep, merging chains of at most 64 instructions",
+    |func, _| {
         let mut changed = simplify_cfg::fold_branches(func);
         changed |= simplify_cfg::skip_forwarding_blocks(func);
         let mut reachable = vec![false; func.num_blocks()];
@@ -62,21 +57,14 @@ impl Pass for Cfg {
         func.remove_blocks(&dead);
         changed |= !dead.is_empty();
         changed | simplify_cfg::merge_small_blocks(func, MERGED_INSTRUCTIONS)
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+    },
+    crate::PassFamily::Other,
+);
 
-pub struct Local;
-impl Pass for Local {
-    fn name(&self) -> &'static str {
-        "fast-local"
-    }
-    fn description(&self) -> &'static str {
-        "one forward simplification sweep with a bounded block-local expression table"
-    }
-    fn run(&self, func: &mut Function, _: &crate::OptimizationContext) -> bool {
+pub(crate) static FAST_LOCAL: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "fast-local",
+    "one forward simplification sweep with a bounded block-local expression table",
+    |func, _| {
         let mut changed = false;
         let mut table: FxHashMap<InstData, Inst> = FxHashMap::default();
         let mut quotients = instcombine::Quotients::default();
@@ -115,8 +103,6 @@ impl Pass for Local {
             }
         }
         changed
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+    },
+    crate::PassFamily::Other,
+);

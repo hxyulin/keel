@@ -3,11 +3,14 @@ mod cold;
 
 use super::eligibility::{FrameSemantics, eligibility_reason_with_frames};
 use super::required::InlineBranchHints;
+use crate::ir_edit::{
+    call_and_return, clear_body, clone_region, edit_with_same_facts, import_with_attrs,
+};
+use crate::ir_match::plain_word_or_pointer;
 use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
-    Block, BlockCall, CallArgs, CallConv, Function, Inst, InstData, Intrinsic, Module, Purpose,
-    Type, ValueDef,
+    Block, BlockCall, CallConv, Function, Inst, InstData, Intrinsic, Module, Type, ValueDef,
 };
 
 const MIN_COPIES: usize = 4;
@@ -121,24 +124,14 @@ pub(super) fn run(
             let helper = region.outline(&mut wrapper, helper_name);
             for (index, inst) in calls {
                 let caller = &mut module.functions[index];
-                let replacement = caller.import_function(&wrapper.name, wrapper.sig.clone());
-                caller.set_callee_attrs(replacement, wrapper.attrs.clone());
-                let contract = caller.call_contract(inst).cloned();
-                let facts = caller.inst_facts(inst).copied();
-                let InstData::Call { func, .. } = caller.inst_data_mut(inst) else {
-                    unreachable!("standalone site is a direct call")
-                };
-                *func = replacement;
-                if let Some(contract) = contract {
-                    caller
-                        .set_call_contract(inst, contract)
-                        .expect("the replacement has the original ABI");
-                }
-                if let Some(facts) = facts {
-                    caller
-                        .set_inst_facts(inst, facts)
-                        .expect("the replacement has the original result");
-                }
+                let replacement =
+                    import_with_attrs(caller, &wrapper.name, &wrapper.sig, &wrapper.attrs);
+                edit_with_same_facts(caller, inst, |caller| {
+                    let InstData::Call { func, .. } = caller.inst_data_mut(inst) else {
+                        unreachable!("standalone site is a direct call")
+                    };
+                    *func = replacement;
+                });
             }
             module.functions.extend([wrapper, helper]);
         }
@@ -279,15 +272,8 @@ fn eligible(f: &Function) -> bool {
         && f.sig.x86_vector_abi.is_none()
         && !f.sig.variadic
         && f.sig.params.len() <= MAX_PARAMS
-        && f.sig.params.iter().all(|p| {
-            p.purpose == Purpose::Normal
-                && matches!(
-                    p.ty,
-                    Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
-                )
-        })
-        && matches!(f.sig.returns.as_slice(), [r]
-            if r.purpose == Purpose::Normal && matches!(r.ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr))
+        && f.sig.params.iter().all(plain_word_or_pointer)
+        && matches!(f.sig.returns.as_slice(), [r] if plain_word_or_pointer(r))
         && f.num_blocks() <= MAX_BLOCKS
         && eligibility_reason_with_frames(f, false, FrameSemantics::Preserve).is_none()
 }
@@ -446,17 +432,8 @@ fn share_body(f: &mut Function, name: String) -> Function {
     for parameter in &helper.sig.params {
         args.push(f.append_block_param(entry, parameter.ty));
     }
-    let callee = f.import_function(&helper.name, helper.sig.clone());
-    f.set_callee_attrs(callee, helper.attrs.clone());
-    let call = f.append_inst(
-        entry,
-        InstData::Call {
-            func: callee,
-            args: args.into(),
-        },
-    );
-    let args = f.inst_results(call).to_vec();
-    f.append_inst(entry, InstData::Return { args });
+    let callee = import_with_attrs(f, &helper.name, &helper.sig, &helper.attrs);
+    call_and_return(f, entry, callee, args);
     helper
 }
 
@@ -467,18 +444,8 @@ fn outline(
     name: String,
 ) -> Function {
     let entry = f.entry_block().expect("outlined function has an entry");
-    let mut helper = f.clone();
-    helper.name = name;
+    let mut helper = clone_region(f, name, |b| region.contains(&b));
     mark_helper(&mut helper);
-
-    for i in helper.block_insts(entry).to_vec() {
-        helper.remove_inst(i);
-    }
-    let removed: Vec<_> = helper
-        .blocks()
-        .filter(|b| *b != entry && !region.contains(b))
-        .collect();
-    helper.remove_blocks(&removed);
     helper.append_inst(
         entry,
         InstData::Jump {
@@ -495,15 +462,10 @@ fn outline(
         .filter(|b| *b != region_entry && region.contains(b))
         .collect();
     f.remove_blocks(&removed);
-    for i in f.block_insts(region_entry).to_vec() {
-        f.remove_inst(i);
-    }
-    let callee = f.import_function(&helper.name, helper.sig.clone());
-    f.set_callee_attrs(callee, helper.attrs.clone());
-    let args = CallArgs::from(f.block_params(entry).to_vec());
-    let call = f.append_inst(region_entry, InstData::Call { func: callee, args });
-    let args = vec![f.first_result(call)];
-    f.append_inst(region_entry, InstData::Return { args });
+    clear_body(f, region_entry);
+    let callee = import_with_attrs(f, &helper.name, &helper.sig, &helper.attrs);
+    let args = f.block_params(entry).to_vec();
+    call_and_return(f, region_entry, callee, args);
     f.compact_callees();
     helper
 }

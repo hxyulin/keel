@@ -5,18 +5,7 @@ use super::*;
 impl FunctionCompiler<'_> {
     /// Constants, and the addresses of symbols and stack slots.
     pub(super) fn constant_inst(&mut self, inst: Inst, result: Option<Value>) {
-        let func = self.func;
-        match *func.inst_data(inst) {
-            InstData::StackAddr { .. } | InstData::Iconst { .. }
-                if result.is_some_and(|r| {
-                    self.folded_values.contains(&r)
-                        || matches!(self.defined(r), Some(Loc::Remat(_)))
-                }) => {}
-            InstData::Iconst { ty, imm } => {
-                let d = self.def_reg(result);
-                self.materialize(d, imm, ty);
-                self.def_done(result, d);
-            }
+        crate::lowering::lower_constant!(self, inst, result, materialize, {
             InstData::F80const {
                 significand,
                 sign_exp,
@@ -30,20 +19,13 @@ impl FunctionCompiler<'_> {
                     self.emit(Opcode::Movq, [asm_arg(xmm(d)), asm_arg(r64(0))]);
                 }
                 self.def_done(result, d);
-            }
-            InstData::SymbolAddr { symbol } => {
-                let d = self.def_reg(result);
-                self.materialize_symbol(d, symbol);
-                self.def_done(result, d);
-            }
-            InstData::StackAddr { slot } => {
-                let d = self.def_reg(result);
-                let at = self.frame(self.stack_slot_offsets[slot.index()]);
-                self.emit(Opcode::Lea, [asm_arg(r64(d)), asm_arg(at)]);
-                self.def_done(result, d);
-            }
-            _ => unreachable!("not a constant or address"),
-        }
+            },
+        });
+    }
+
+    fn stack_address(&mut self, d: u8, slot: keel_ir::StackSlot) {
+        let at = self.frame(self.stack_slot_offsets[slot.index()]);
+        self.emit(Opcode::Lea, [asm_arg(r64(d)), asm_arg(at)]);
     }
 
     pub(super) fn materialize_symbol(&mut self, d: u8, symbol: keel_ir::Symbol) {
@@ -120,33 +102,10 @@ impl FunctionCompiler<'_> {
     /// Scalar arithmetic, selects, conversions and compares.
     pub(super) fn scalar_inst(&mut self, inst: Inst, result: Option<Value>) {
         let func = self.func;
-        match *func.inst_data(inst) {
-            InstData::Convert {
-                op: ConvertOp::IntToPtr,
-                ty: Type::Ptr,
-                ..
-            } if result.is_some_and(|r| {
-                matches!(self.defined(r), Some(Loc::Remat(v)) if v == r)
-                    && matches!(
-                        crate::regalloc::remat_recipe(self.func, r),
-                        Some(crate::regalloc::RematRecipe::NullPtr)
-                    )
-            }) => {}
-            InstData::Icmp { .. } | InstData::Fcmp { .. }
-                if result.is_some_and(|r| self.fused_compares.contains(&r)) => {}
-            InstData::Unary { op, arg } if op.is_float() => {
-                let d = self.def_freg(result);
-                self.float_unary(inst, op, arg, d);
-                self.def_done(result, d);
-            }
-            InstData::Unary { op, arg } => {
-                let d = self.def_reg(result);
-                self.unary(op, arg, d);
-                self.def_done(result, d);
-            }
+        crate::lowering::lower_scalar!(self, inst, result, {
             InstData::Fma { args } if native_fma_legal(self.ty(args[0]), self.features) => {
                 self.native_fma(args, result)
-            }
+            },
             InstData::Fma { args } => {
                 let ty = self.ty(args[0]);
                 let moves: Vec<(Loc, Loc)> = (0..3)
@@ -156,23 +115,12 @@ impl FunctionCompiler<'_> {
                 let name = if ty == Type::F32 { "fmaf" } else { "fma" };
                 self.emit(Opcode::Call, [asm_arg(symbol_address(name, Modifier::Plt))]);
                 self.call_result(result, None);
-            }
-            InstData::Overflow { op, args } => self.overflow(inst, op, args),
-            InstData::Binary { op, args } if op.is_float() => {
-                let d = self.def_freg(result);
-                self.float_binary(inst, op, args, d);
-                self.def_done(result, d);
-            }
+            },
             InstData::Binary { .. } if self.selection.division_remainders.contains_key(&inst) => {
                 let d = self.def_reg(result);
                 self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(S2))]);
                 self.def_done(result, d);
-            }
-            InstData::Binary { op, args } => {
-                let d = self.def_reg(result);
-                self.binary(inst, op, args, d);
-                self.def_done(result, d);
-            }
+            },
             InstData::Select { args }
                 if self.ty(args[1]).is_float() || self.ty(args[1]).is_vector() =>
             {
@@ -191,7 +139,7 @@ impl FunctionCompiler<'_> {
                 self.out.label(skip);
                 self.emit_move(Loc::FReg(d), Loc::FReg(FS0));
                 self.def_done(result, d);
-            }
+            },
             // The false value in rax, replaced by the true one if the
             // condition is non-zero; the moves leave the flags alone.
             InstData::Select { args } => {
@@ -218,18 +166,16 @@ impl FunctionCompiler<'_> {
                 self.emit(Opcode::Cmovcc(5), [asm_arg(r64(0)), asm_arg(r64(a))]);
                 self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(0))]);
                 self.def_done(result, d);
-            }
+            },
             InstData::Convert { op, ty, arg } if ty.is_vector() && self.ty(arg).is_vector() => {
                 self.vector_convert(op, ty, arg, result);
-            }
-            InstData::Convert { op, ty, arg } if ty.is_float() || self.ty(arg).is_float() => {
-                self.float_convert(inst, op, ty, arg, result);
-            }
+            },
             InstData::Convert {
                 op: ConvertOp::Trunc | ConvertOp::PtrToInt | ConvertOp::IntToPtr,
                 ty,
                 arg,
-            } if self.size_preset && !func.attrs.optnone => {
+            } if self.size_preset && !func.attrs.optnone
+                && !ty.is_float() && !self.ty(arg).is_float() => {
                 if let Some(dst) = result.and_then(|value| self.defined(value)) {
                     let src = self.loc(arg);
                     // These conversions need only a location copy. Truncation
@@ -243,56 +189,50 @@ impl FunctionCompiler<'_> {
                         self.emit_move(dst, src);
                     }
                 }
-            }
-            InstData::Convert { op, ty, arg } => {
-                let d = self.def_reg(result);
-                let a = self.use_reg(arg, S0);
-                let from = self.ty(arg);
-                match op {
-                    ConvertOp::Sext => match from {
-                        Type::I32 => self.emit(Opcode::Movsxd, [asm_arg(r64(d)), asm_arg(r32(a))]),
-                        _ => {
-                            self.emit(Opcode::Movsx, [asm_arg(wide(d, ty)), asm_arg(reg(a, from))])
-                        }
-                    },
-                    // Writing a 32-bit register clears the upper 32 bits.
-                    ConvertOp::Uext
-                        if self.zero_extended_narrow(arg) || self.zero_extended_i32(arg) =>
-                    {
-                        if d != a {
-                            self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(a))]);
-                        }
-                    }
-                    ConvertOp::Uext => match from {
-                        Type::I32 => self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(a))]),
-                        _ => self.emit(Opcode::Movzx, [asm_arg(r32(d)), asm_arg(reg(a, from))]),
-                    },
-                    // The low bits are already right; upper bits are
-                    // unspecified. A pointer is a 64-bit address already.
-                    ConvertOp::Trunc | ConvertOp::PtrToInt | ConvertOp::IntToPtr => {
-                        if a != d {
-                            self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(a))]);
-                        }
-                    }
-                    _ => unreachable!("float conversions are lowered by float_convert"),
+            },
+        });
+    }
+
+    fn convert_int(&mut self, op: ConvertOp, ty: Type, arg: Value, d: u8) {
+        let a = self.use_reg(arg, S0);
+        let from = self.ty(arg);
+        match op {
+            ConvertOp::Sext => match from {
+                Type::I32 => self.emit(Opcode::Movsxd, [asm_arg(r64(d)), asm_arg(r32(a))]),
+                _ => self.emit(Opcode::Movsx, [asm_arg(wide(d, ty)), asm_arg(reg(a, from))]),
+            },
+            // Writing a 32-bit register clears the upper 32 bits.
+            ConvertOp::Uext if self.zero_extended_narrow(arg) || self.zero_extended_i32(arg) => {
+                if d != a {
+                    self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(a))]);
                 }
-                self.def_done(result, d);
             }
-            InstData::Icmp { .. } | InstData::Fcmp { .. } => {
-                let d = self.def_reg(result);
-                let cc = self.compare(inst);
-                if matches!(*func.inst_data(inst), InstData::Fcmp { cond: FloatCC::Eq | FloatCC::Ne, args } if func.resolve(args[0]) != func.resolve(args[1]))
-                {
-                    // Eq/Ne already combined the two flags into canonical al.
-                    if d != S0 {
-                        self.emit(Opcode::Mov, [asm_arg(r8(d)), asm_arg(r8(S0))]);
-                    }
-                } else {
-                    self.emit(Opcode::Setcc(condition(cc)), [asm_arg(r8(d))]);
+            ConvertOp::Uext => match from {
+                Type::I32 => self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(a))]),
+                _ => self.emit(Opcode::Movzx, [asm_arg(r32(d)), asm_arg(reg(a, from))]),
+            },
+            // The low bits are already right; upper bits are
+            // unspecified. A pointer is a 64-bit address already.
+            ConvertOp::Trunc | ConvertOp::PtrToInt | ConvertOp::IntToPtr => {
+                if a != d {
+                    self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(a))]);
                 }
-                self.def_done(result, d);
             }
-            _ => unreachable!("not a scalar operation"),
+            _ => unreachable!("float conversions are lowered by float_convert"),
+        }
+    }
+
+    fn compare_result(&mut self, inst: Inst, d: u8) {
+        let func = self.func;
+        let cc = self.compare(inst);
+        if matches!(*func.inst_data(inst), InstData::Fcmp { cond: FloatCC::Eq | FloatCC::Ne, args } if func.resolve(args[0]) != func.resolve(args[1]))
+        {
+            // Eq/Ne already combined the two flags into canonical al.
+            if d != S0 {
+                self.emit(Opcode::Mov, [asm_arg(r8(d)), asm_arg(r8(S0))]);
+            }
+        } else {
+            self.emit(Opcode::Setcc(condition(cc)), [asm_arg(r8(d))]);
         }
     }
 }

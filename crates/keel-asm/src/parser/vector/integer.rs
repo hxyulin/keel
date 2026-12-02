@@ -205,8 +205,7 @@ pub(super) fn instruction(op: &str, a: &[&str]) -> Result<Option<u32>, String> {
     }
     count(a, if unary { 2 } else { 3 }, if unary { 2 } else { 3 })?;
     let d = Shape::parse(a[0])?;
-    let mut n = Shape::parse(a[1])?;
-    d.same(n)?;
+    let mut n = d.matching(a[1])?;
     let zero = !unary && a[2].starts_with('#');
     if zero && integer(a[2])? != 0 {
         return Err("SIMD immediate comparison requires zero".into());
@@ -271,8 +270,7 @@ pub(super) fn instruction(op: &str, a: &[&str]) -> Result<Option<u32>, String> {
     }
     let mut actual = root;
     let mut m = if !unary && !zero {
-        let m = Shape::parse(a[2])?;
-        d.same(m)?;
+        let m = d.matching(a[2])?;
         Some(m)
     } else {
         None

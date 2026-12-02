@@ -1,10 +1,10 @@
 //! Clone a scalar no-op guard while retaining the original slow call.
-use crate::{InlineBudget, InlineSite, Pass, PassFamily};
+use crate::{InlineBudget, InlineSite, ir_match::guard_integer};
 use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
-    BinaryOp, BlockCall, ConvertOp, Function, FunctionAttrs, InsertPoint, Inst, InstData, Module,
-    Purpose, Signature, Value, ValueDef,
+    BinaryOp, BlockCall, Function, FunctionAttrs, InsertPoint, Inst, InstData, Module, Purpose,
+    Signature, Value, ValueDef,
 };
 
 const MAX_GUARD_INSTS: usize = 8;
@@ -12,36 +12,20 @@ const MAX_MODULE_GROWTH: usize = 4096;
 const MAX_CALLER_GROWTH: usize = 1024;
 const MAX_MODULE_SITES: usize = 256;
 
-pub struct InlineGuards;
-impl Pass for InlineGuards {
-    fn name(&self) -> &'static str {
-        "inline-guards"
-    }
-    fn description(&self) -> &'static str {
-        "inline scalar guards that prove a void call does nothing"
-    }
-    fn run(&self, _: &mut Function, _: &crate::OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(
-        &self,
-        module: &mut Module,
-        context: &mut crate::ModuleContext<'_>,
-    ) -> Option<bool> {
+pub(crate) static INLINE_GUARDS: crate::ModulePass = crate::ModulePass::scoped(
+    "inline-guards",
+    "inline scalar guards that prove a void call does nothing",
+    |module, context| {
         Some(run(
             module,
             context.enabled,
             context.budget,
             context.sites.as_deref_mut(),
         ))
-    }
-    fn family(&self) -> PassFamily {
-        PassFamily::Inline
-    }
-    fn uses_inline_budget(&self) -> bool {
-        true
-    }
-}
+    },
+)
+.with_family(crate::PassFamily::Inline)
+.with_inline_budget();
 
 struct Guard {
     signature: Signature,
@@ -50,31 +34,6 @@ struct Guard {
     code: Vec<(Value, InstData)>,
     condition: Value,
     execute_when_true: bool,
-}
-
-fn scalar(data: &InstData) -> bool {
-    matches!(
-        data,
-        InstData::Iconst { .. }
-            | InstData::Icmp { .. }
-            | InstData::Convert {
-                op: ConvertOp::Trunc | ConvertOp::Uext | ConvertOp::Sext,
-                ..
-            }
-            | InstData::Binary {
-                op: BinaryOp::Iadd
-                    | BinaryOp::Isub
-                    | BinaryOp::Imul
-                    | BinaryOp::And
-                    | BinaryOp::Or
-                    | BinaryOp::Xor
-                    | BinaryOp::Shl
-                    | BinaryOp::Ushr
-                    | BinaryOp::Sshr
-                    | BinaryOp::Ptradd,
-                ..
-            }
-    )
 }
 
 fn summarize(f: &Function) -> Option<Guard> {
@@ -139,7 +98,7 @@ fn summarize(f: &Function) -> Option<Guard> {
                     return None;
                 }
             }
-            data if scalar(data) => {}
+            data if guard_integer(data) => {}
             _ => return None,
         }
     }
@@ -161,7 +120,7 @@ fn summarize(f: &Function) -> Option<Guard> {
             return None;
         };
         let data = f.inst_data(i);
-        if Some(f.inst_block(i)) != f.entry_block() || !scalar(data) {
+        if Some(f.inst_block(i)) != f.entry_block() || !guard_integer(data) {
             return None;
         }
         let mut operands = Vec::new();
@@ -231,11 +190,7 @@ impl Guard {
             values.insert(*value, f.first_result(i));
         }
         let block = f.inst_block(call);
-        let position = f
-            .block_insts(block)
-            .iter()
-            .position(|&i| i == call)
-            .unwrap();
+        let position = f.inst_index(call);
         let continuation = f.create_block();
         f.move_insts_to_end(block, position + 1, continuation);
         let slow = f.create_block();

@@ -2,13 +2,14 @@
 //!
 //! Unlike executable linking, undefined symbols, common storage and relocations
 //! remain in the output. No instruction or address relocation is applied here.
-use super::{Executable, Machine, input, put16, put32, put64};
+use super::{
+    Executable, LIMIT, Machine, definition_rank, input, shdr, symbol_and_section_tables,
+    symbol_record, write_file_header,
+};
 use crate::{Input, Result};
-use object::read::elf::{ElfFile64, FileHeader, SectionHeader};
+use object::read::elf::{FileHeader, SectionHeader};
 use object::{Object, ObjectSection, ObjectSymbol, SymbolFlags, SymbolSection};
 use std::collections::BTreeMap;
-
-const LIMIT: u64 = 512 * 1024 * 1024;
 
 struct Section {
     name: Vec<u8>,
@@ -33,12 +34,8 @@ impl Symbol {
     fn rank(&self) -> u8 {
         if self.section == 0 {
             0
-        } else if self.info >> 4 == 2 {
-            1
-        } else if self.section == object::elf::SHN_COMMON {
-            2
         } else {
-            3
+            definition_rank(self.info >> 4 == 2, self.section == object::elf::SHN_COMMON)
         }
     }
 }
@@ -47,8 +44,7 @@ fn aligned(value: u64, alignment: u64) -> Result<u64> {
         return Err(format!("invalid ELF section alignment {alignment}").into());
     }
     value
-        .checked_add(alignment - 1)
-        .map(|v| v & !(alignment - 1))
+        .checked_next_multiple_of(alignment)
         .filter(|v| *v <= LIMIT)
         .ok_or_else(|| "relocatable ELF exceeds 512 MiB limit".into())
 }
@@ -99,26 +95,8 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
     let mut files = Vec::new();
     let mut total_data = 0u64;
     for input in inputs {
-        let file =
-            ElfFile64::<object::Endianness>::parse(input.bytes).map_err(|e| e.to_string())?;
-        let architecture = match machine {
-            Machine::X86_64 => object::Architecture::X86_64,
-            Machine::Aarch64 => object::Architecture::Aarch64,
-        };
-        if file.architecture() != architecture
-            || !file.is_little_endian()
-            || file.kind() != object::ObjectKind::Relocatable
-        {
-            return Err(format!(
-                "{}: expected a little-endian {architecture:?} ELF64 relocatable object",
-                input.name
-            )
-            .into());
-        }
+        let file = input::read_object(input, machine, true)?;
         let header = file.elf_header();
-        if !matches!(header.e_ident().os_abi, 0 | 3) || header.e_flags(file.endian()) != 0 {
-            return Err(format!("{}: unsupported ELF OS ABI or machine flags", input.name).into());
-        }
         let symbol_table = file.elf_symbol_table().section().0;
         let symbol_strings = if symbol_table == 0 {
             0
@@ -183,16 +161,7 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
             let alignment = section.align().max(1);
             aligned(0, alignment)?;
             let original = section.data().map_err(|e| e.to_string())?;
-            let data = input
-                .groups
-                .frames
-                .get(&index)
-                .map_or(original, |f| f.data.as_slice());
-            let size = if input.groups.frames.contains_key(&index) {
-                data.len() as u64
-            } else {
-                section.size()
-            };
+            let (data, size) = input.section_contents(index, original, section.size());
             if size > LIMIT || (kind != object::elf::SHT_NOBITS && size != data.len() as u64) {
                 return Err("invalid partial-link section size".into());
             }
@@ -410,56 +379,25 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
         }
     }
     let mut strings = vec![0];
-    let mut symbol_data = vec![0; (symbols.len() + 1) * 24];
-    for (i, original) in order.into_iter().enumerate() {
+    let mut symbol_data = Vec::with_capacity((symbols.len() + 1) * 24);
+    symbol_data.extend_from_slice(&[0; 24]);
+    for original in order {
         let s = &symbols[original];
-        let at = (i + 1) * 24;
-        put32(&mut symbol_data, at, string(&mut strings, &s.name)?);
-        symbol_data[at + 4] = s.info;
-        symbol_data[at + 5] = s.other;
-        put16(&mut symbol_data, at + 6, s.section);
-        put64(&mut symbol_data, at + 8, s.value);
-        put64(&mut symbol_data, at + 16, s.size);
+        let name = string(&mut strings, &s.name)?;
+        symbol_data.extend_from_slice(&symbol_record(
+            name, s.info, s.other, s.section, s.value, s.size,
+        ));
     }
-    sections.push(Section {
-        name: b".symtab".to_vec(),
-        kind: object::elf::SHT_SYMTAB,
-        flags: 0,
-        alignment: 8,
-        size: symbol_data.len() as u64,
-        data: symbol_data,
-        link: symtab + 1,
-        info: first_global as u32,
-        entsize: 24,
-    });
-    sections.push(Section {
-        name: b".strtab".to_vec(),
-        kind: object::elf::SHT_STRTAB,
-        flags: 0,
-        alignment: 1,
-        size: strings.len() as u64,
-        data: strings,
-        link: 0,
-        info: 0,
-        entsize: 0,
-    });
     let mut names = vec![0];
-    let mut name_indices = Vec::new();
-    for section in &sections {
-        name_indices.push(string(&mut names, &section.name)?);
-    }
-    name_indices.push(string(&mut names, b".shstrtab")?);
-    sections.push(Section {
-        name: b".shstrtab".to_vec(),
-        kind: object::elf::SHT_STRTAB,
-        flags: 0,
-        alignment: 1,
-        size: names.len() as u64,
-        data: names,
-        link: 0,
-        info: 0,
-        entsize: 0,
-    });
+    let names_indices = sections
+        .iter()
+        .map(|section| string(&mut names, &section.name))
+        .collect::<Result<Vec<_>>>()?;
+    let last_name = names
+        .len()
+        .checked_add(b".symtab\0.strtab\0".len())
+        .and_then(|len| u32::try_from(len).ok())
+        .ok_or("ELF string table is too large")?;
     let mut cursor = 64u64;
     let mut offsets = Vec::new();
     for section in &sections {
@@ -472,44 +410,51 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
                 .ok_or("relocatable ELF exceeds 512 MiB limit")?;
         }
     }
-    let shoff = aligned(cursor, 8)?;
-    let total = shoff
-        .checked_add((sections.len() as u64 + 1) * 64)
+    let too_large = "relocatable ELF exceeds 512 MiB limit";
+    let names_end = aligned(cursor, 8)?
+        .checked_add(
+            symbol_data.len() as u64
+                + strings.len() as u64
+                + u64::from(last_name)
+                + b".shstrtab\0".len() as u64,
+        )
+        .ok_or(too_large)?;
+    let total = aligned(names_end, 8)?
+        .checked_add((sections.len() as u64 + 4) * 64)
         .filter(|v| *v <= LIMIT)
-        .ok_or("relocatable ELF exceeds 512 MiB limit")?;
-    let mut bytes = vec![0; total as usize];
-    bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-    put16(&mut bytes, 16, object::elf::ET_REL);
-    put16(
-        &mut bytes,
-        18,
-        match machine {
-            Machine::X86_64 => object::elf::EM_X86_64,
-            Machine::Aarch64 => object::elf::EM_AARCH64,
-        },
-    );
-    put32(&mut bytes, 20, 1);
-    put64(&mut bytes, 40, shoff);
-    put16(&mut bytes, 52, 64);
-    put16(&mut bytes, 58, 64);
-    put16(&mut bytes, 60, sections.len() as u16 + 1);
-    put16(&mut bytes, 62, sections.len() as u16);
-    for (i, section) in sections.iter().enumerate() {
-        let at = shoff as usize + (i + 1) * 64;
-        put32(&mut bytes, at, name_indices[i]);
-        put32(&mut bytes, at + 4, section.kind);
-        put64(&mut bytes, at + 8, section.flags);
-        put64(&mut bytes, at + 24, offsets[i]);
-        put64(&mut bytes, at + 32, section.size);
-        put32(&mut bytes, at + 40, section.link);
-        put32(&mut bytes, at + 44, section.info);
-        put64(&mut bytes, at + 48, section.alignment);
-        put64(&mut bytes, at + 56, section.entsize);
+        .ok_or(too_large)?;
+    let mut bytes = Vec::with_capacity(total as usize);
+    bytes.resize(cursor as usize, 0);
+    let mut headers = vec![[0; 64]];
+    for (i, (section, offset)) in sections.iter().zip(offsets).enumerate() {
+        headers.push(shdr(
+            names_indices[i],
+            section.kind,
+            section.flags,
+            0,
+            offset,
+            section.size,
+            section.link,
+            section.info,
+            section.alignment,
+            section.entsize,
+        ));
         if section.kind != object::elf::SHT_NOBITS {
-            bytes[offsets[i] as usize..offsets[i] as usize + section.data.len()]
+            bytes[offset as usize..offset as usize + section.data.len()]
                 .copy_from_slice(&section.data);
         }
     }
+    let shoff = symbol_and_section_tables(
+        &mut bytes,
+        &mut headers,
+        names,
+        &symbol_data,
+        &strings,
+        first_global as u32,
+        &[],
+    )?;
+    debug_assert_eq!(bytes.len(), total as usize);
+    write_file_header(&mut bytes, machine, 0, None, (shoff, headers.len()));
     Ok(Executable {
         bytes,
         warnings: Vec::new(),

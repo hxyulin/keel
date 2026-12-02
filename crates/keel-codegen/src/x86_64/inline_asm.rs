@@ -279,29 +279,20 @@ pub(super) fn plan(
             regs[i] = Some(regs[out].ok_or("asm tie requires a register output")?);
         }
     }
-    // Each physical register gets exactly one initialization. Compare with
-    // the widest input so no narrower reload can destroy required upper bits.
-    let mut initializers: Vec<(PhysReg, usize)> = Vec::new();
-    for (i, &arg) in args.iter().enumerate() {
-        let Some(r) = regs[n + i] else { continue };
-        if let Some((_, previous)) = initializers.iter_mut().find(|(reg, _)| *reg == r) {
-            if !keel_ir::asm::same_register_input(func, args[*previous], arg) {
-                return Err(format!(
-                    "asm inputs {previous} and {i} require conflicting or unproven values in {r}"
-                ));
+    let initializers = lowering::asm_initializers(
+        func,
+        args,
+        &regs[n..],
+        |reg, previous, current| {
+            if keel_ir::asm::same_register_input(func, args[previous], args[current]) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "asm inputs {previous} and {current} require conflicting or unproven values in {reg}"
+                ))
             }
-            if func.value_type(func.resolve(arg)).bytes().unwrap_or(8)
-                > func
-                    .value_type(func.resolve(args[*previous]))
-                    .bytes()
-                    .unwrap_or(8)
-            {
-                *previous = i;
-            }
-        } else {
-            initializers.push((r, i));
-        }
-    }
+        },
+    )?;
     if let Some((context, switch)) = direct.zip(next)
         && let Some(plan) = context.plan_goto(func, inst, &ops, unique, switch)
     {
@@ -574,33 +565,7 @@ fn substitute(
     unique: u64,
 ) -> Result<String, String> {
     let n = asm.outputs.len();
-    let mut text = String::new();
-    let mut chars = template.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            text.push(c);
-            continue;
-        }
-        if chars.next_if_eq(&'%').is_some() {
-            text.push('%');
-            continue;
-        }
-        if chars.next_if_eq(&'=').is_some() {
-            write!(text, "{unique}").unwrap();
-            continue;
-        }
-        let modifier = chars.next_if(|c| c.is_ascii_alphabetic());
-        let delimited = chars.next_if_eq(&'[').is_some();
-        let digits: String = std::iter::from_fn(|| chars.next_if(char::is_ascii_digit)).collect();
-        if delimited && chars.next() != Some(']') {
-            return Err("unclosed asm operand reference".into());
-        }
-        let i: usize = digits
-            .parse()
-            .map_err(|_| "asm % requires an operand number, %% or %=")?;
-        if i >= regs.len() {
-            return Err("asm operand reference out of range".into());
-        }
+    lowering::asm_template(template, regs.len(), Some(unique), |text, i, modifier| {
         if i < n && matches!(asm.outputs[i].0, Constraint::Flag(_)) {
             return Err("flag outputs cannot be referenced in an asm template".into());
         }
@@ -612,7 +577,7 @@ fn substitute(
             // into RSP. Printing the physical register is safe only while the
             // template preserves the enclosing frame bases and restores RSP.
             text.push_str("%rsp");
-            continue;
+            return Ok(());
         }
         if let Some(r) = regs[i] {
             if i >= n
@@ -625,7 +590,7 @@ fn substitute(
                     return Err("unsupported x86 asm memory modifier".into());
                 }
                 write!(text, "(%{})", r64(r.num)).unwrap();
-                continue;
+                return Ok(());
             }
             let ty = if i < n {
                 asm.outputs[i].1
@@ -647,7 +612,7 @@ fn substitute(
                     return Err("asm ZMM modifier requires a 512-bit operand".into());
                 }
                 write!(text, "%{}", simd_width(r.num, bits)).unwrap();
-                continue;
+                return Ok(());
             }
             let width = match modifier {
                 None => {
@@ -729,8 +694,8 @@ fn substitute(
                 return Err("asm immediate requires a constant".into());
             }
         }
-    }
-    Ok(text)
+        Ok(())
+    })
 }
 
 impl FunctionCompiler<'_> {

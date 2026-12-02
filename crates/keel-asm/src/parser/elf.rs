@@ -53,7 +53,7 @@ pub(crate) fn data_integer(text: &str, width: u64) -> Result<i128, String> {
     let text = text.trim().trim_start_matches('#');
     let negative = text.starts_with('-');
     let digits = text.trim_start_matches(['-', '+']);
-    let (digits, radix) = text::integer_radix(digits);
+    let (digits, radix) = crate::integer_radix(digits);
     let value = i128::from_str_radix(digits, radix).map_err(|_| "invalid data integer")?;
     let value = if negative { -value } else { value };
     if value < -(1i128 << (width * 8 - 1)) || value >= 1i128 << (width * 8) {

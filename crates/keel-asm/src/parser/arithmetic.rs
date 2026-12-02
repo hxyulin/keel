@@ -6,6 +6,7 @@ use super::{
 };
 use crate::FieldId;
 use crate::encode;
+use keel_asm_ir::aarch64::{LogicalImmediate, extension_option, logical_immediate};
 
 pub(super) fn bits_immediate(text: &str, bits: u32) -> Result<u64, String> {
     let text = text
@@ -18,7 +19,7 @@ pub(super) fn bits_immediate(text: &str, bits: u32) -> Result<u64, String> {
     } else {
         (false, text.strip_prefix('+').unwrap_or(text))
     };
-    let (digits, radix) = super::text::integer_radix(digits);
+    let (digits, radix) = crate::integer_radix(digits);
     if digits.starts_with(['-', '+']) {
         return Err(format!("invalid bit-pattern immediate `{text}`"));
     }
@@ -29,45 +30,6 @@ pub(super) fn bits_immediate(text: &str, bits: u32) -> Result<u64, String> {
         return Err(format!("immediate does not fit {bits} bits"));
     }
     Ok((value as u64) & (u64::MAX >> (64 - bits)))
-}
-
-/// Invert A64's repeated, rotated run-of-ones bitmask representation. Choose
-/// the smallest repeating element and canonical rotation, matching clang.
-fn bitmask(value: u64, bits: u32) -> Result<(u32, u32, u32), String> {
-    for size in [2, 4, 8, 16, 32, 64] {
-        if size > bits {
-            break;
-        }
-        let mask = u64::MAX >> (64 - size);
-        let element = value & mask;
-        let ones = element.count_ones();
-        if ones == 0 || ones == size {
-            continue;
-        }
-        let mut repeated = 0;
-        for offset in (0..bits).step_by(size as usize) {
-            repeated |= element << offset;
-        }
-        if repeated != value {
-            continue;
-        }
-        let run = (1u64 << ones) - 1;
-        for rotation in 0..size {
-            let rotated = if rotation == 0 {
-                run
-            } else {
-                ((run >> rotation) | (run << (size - rotation))) & mask
-            };
-            if rotated == element {
-                return Ok((
-                    u32::from(size == 64),
-                    rotation,
-                    ((-(2 * size as i32)) as u32 | (ones - 1)) & 63,
-                ));
-            }
-        }
-    }
-    Err("immediate is not an A64 logical bitmask (zero/all-ones are not encodable)".into())
 }
 
 pub(super) fn move_immediate(args: &[&str]) -> Result<u32, String> {
@@ -107,23 +69,10 @@ pub(super) fn extended(op: &str, args: &[&str]) -> Result<u32, String> {
     } else {
         count(&words, 1, 2)?;
         let kind = lower(words[0]);
-        let option = match kind.as_ref() {
-            "uxtb" => 0,
-            "uxth" => 1,
-            "uxtw" => 2,
-            "uxtx" => 3,
-            "sxtb" => 4,
-            "sxth" => 5,
-            "sxtw" => 6,
-            "sxtx" => 7,
-            "lsl" => {
-                if m.bits == 64 {
-                    3
-                } else {
-                    2
-                }
-            }
-            _ => return Err("invalid add/sub register extension".into()),
+        let option = if kind == "lsl" {
+            if m.bits == 64 { 3 } else { 2 }
+        } else {
+            extension_option(&kind).ok_or("invalid add/sub register extension")?
         };
         let amount = words
             .get(1)
@@ -188,7 +137,11 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
                 if !["and", "ands", "orr", "eor"].contains(&op) {
                     return Err("this logical instruction requires a register operand".into());
                 }
-                let (bit, immr, imms) = bitmask(bits_immediate(args[2], d.bits)?, d.bits)?;
+                let LogicalImmediate {
+                    n: bit, immr, imms, ..
+                } = logical_immediate(bits_immediate(args[2], d.bits)?, d.bits).ok_or(
+                    "immediate is not an A64 logical bitmask (zero/all-ones are not encodable)",
+                )?;
                 let mut fields = vec![
                     (FieldId::Rd, d.number),
                     (FieldId::Rn, n.number),

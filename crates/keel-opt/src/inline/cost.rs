@@ -1,9 +1,9 @@
 //! Size limits, callee profitability and the cost of inlining one callee.
 use super::clone::{byval_copy_chunks, inline_stack_slots};
+use crate::ir_match::plain_word_or_pointer;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
-    AbiParam, BinaryOp, CallConv, EntityRef, Function, Inst, InstData, Intrinsic, Purpose, Type,
-    ValueDef,
+    BinaryOp, CallConv, EntityRef, Function, Inst, InstData, Intrinsic, Purpose, Type, ValueDef,
 };
 
 /// The instructions an intrinsic in a priority or cheap-helper callee adds
@@ -988,11 +988,11 @@ pub(super) fn size_promotes_stack_arguments(caller: &Function, call: Inst, f: &F
         || f.num_blocks() != 1
         || f.num_stack_slots() != 0
         || f.sig.params.len() > 6
-        || f.sig.params.iter().any(|p| !scalar_argument(p))
+        || f.sig.params.iter().any(|p| !plain_word_or_pointer(p))
         || f.sig
             .returns
             .iter()
-            .any(|p| !scalar_argument(p) || p.ty == Type::Ptr)
+            .any(|p| !plain_word_or_pointer(p) || p.ty == Type::Ptr)
         || code_insts(f).take(13).count() > 12
     {
         return false;
@@ -1130,13 +1130,6 @@ fn tiny_memory_leaf(f: &Function) -> bool {
     let InstData::Return { args } = f.inst_data(*ret) else {
         return false;
     };
-    let scalar = |param: &keel_ir::AbiParam| {
-        param.purpose == Purpose::Normal
-            && matches!(
-                param.ty,
-                Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
-            )
-    };
     let [pointer, tail @ ..] = f.sig.params.as_slice() else {
         return false;
     };
@@ -1151,14 +1144,14 @@ fn tiny_memory_leaf(f: &Function) -> bool {
         args.as_slice(),
     ) {
         (InstData::Load { ty, addr, flags }, [], [result], [value]) => {
-            scalar(result)
+            plain_word_or_pointer(result)
                 && *ty == result.ty
                 && !flags.volatile
                 && f.resolve(*addr) == params[0]
                 && f.resolve(*value) == f.first_result(*access)
         }
         (InstData::Store { addr, value, flags }, [input], [], []) => {
-            scalar(input)
+            plain_word_or_pointer(input)
                 && !flags.volatile
                 && f.resolve(*addr) == params[0]
                 && f.resolve(*value) == params[1]
@@ -1183,7 +1176,11 @@ pub(super) fn framed_call_forwarder(f: &Function) -> bool {
             && !sig.returns_twice
             && sig.params.len() <= 6
             && sig.returns.len() <= 1
-            && sig.params.iter().chain(&sig.returns).all(scalar_argument)
+            && sig
+                .params
+                .iter()
+                .chain(&sig.returns)
+                .all(plain_word_or_pointer)
     };
     if !register_signature(&f.sig) {
         return framed_word_result_forwarder(f);
@@ -1211,14 +1208,6 @@ pub(super) fn framed_call_forwarder(f: &Function) -> bool {
     false
 }
 
-fn scalar_argument(param: &AbiParam) -> bool {
-    param.purpose == Purpose::Normal
-        && matches!(
-            param.ty,
-            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
-        )
-}
-
 /// A one-word aggregate return can use a local result slot for the nested
 /// call. This form only reloads that word and passes it to its own caller.
 fn framed_word_result_forwarder(f: &Function) -> bool {
@@ -1232,7 +1221,7 @@ fn framed_word_result_forwarder(f: &Function) -> bool {
             && sig.returns.is_empty()
             && matches!(&first.purpose, Purpose::Sret(layout) if layout.size() == 8)
             && args.len() <= 5
-            && args.iter().all(scalar_argument)
+            && args.iter().all(plain_word_or_pointer)
     };
     if !has_word_result(&f.sig) {
         return false;

@@ -7,8 +7,7 @@ pub(super) fn instruction(op: &str, a: &[&str]) -> Result<Option<u32>, String> {
     if op == "mov" && !is_lane && a.first().is_some_and(|s| s.starts_with('v')) {
         count(a, 2, 2)?;
         let d = Shape::parse(a[0])?;
-        let n = Shape::parse(a[1])?;
-        d.same(n)?;
+        let n = d.matching(a[1])?;
         return encode(
             "ORR_asimdsame_only",
             &[

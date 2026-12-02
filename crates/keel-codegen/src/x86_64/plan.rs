@@ -4,6 +4,7 @@
 //! system slots, inline assembly plans, and the frame size.
 use super::*;
 use crate::cover::Cover;
+use crate::stack_frame::{reserve, sized_spills};
 
 /// The widest vector the function handles, and what it asks of the frame.
 pub(super) struct VectorShape {
@@ -235,20 +236,12 @@ pub(super) fn preflight(
 /// the stack, so its stack arguments go where ours came in: they must fit
 /// there. Register-only single-vector wrappers also fit.
 pub(super) fn check_guaranteed_tails(
-    func: &Function,
+    facts: &crate::kinds::FunctionFacts<'_>,
     named: &sysv::Placement,
-    present: crate::kinds::InstKinds,
     call_alignment: usize,
 ) -> Result<(), String> {
-    if !present.return_call {
-        return Ok(());
-    }
-    for (_, inst) in func.layout_insts() {
-        let (args, sig) = match func.inst_data(inst) {
-            InstData::ReturnCall { func: callee, args } => (args, &func.callee(*callee).sig),
-            InstData::ReturnCallIndirect { sig, args, .. } => (args, func.signature(*sig)),
-            _ => continue,
-        };
+    let func = facts.func;
+    for (inst, args, sig) in facts.tail_calls() {
         let placement = sysv::signature_arg_locs(sig, &arg_kinds(func, sig, args));
         if placement.stack > named.stack {
             return Err(format!(
@@ -339,13 +332,10 @@ impl CallArea {
         let mut scalar_result = false;
         for &inst in &facts.calls {
             let data = func.inst_data(inst);
-            let (args, sig) = match data {
-                InstData::Call { func: callee, args } => (args, &func.callee(*callee).sig),
-                InstData::CallIndirect { sig, args, .. }
-                | InstData::ReturnCallIndirect { sig, args, .. } => (args, func.signature(*sig)),
-                InstData::ReturnCall { func: callee, args } => (args, &func.callee(*callee).sig),
-                _ => continue,
-            };
+            if matches!(data, InstData::Invoke { .. }) {
+                continue;
+            }
+            let (args, sig) = lowering::call_operands(func, inst).expect("recorded call");
             scalar_result |= matches!(data, InstData::Call { .. } | InstData::CallIndirect { .. })
                 && sysv::scalar_memory_result(sig);
             let params = &sig.params;
@@ -389,28 +379,21 @@ impl CallArea {
         }
         let outgoing = (outgoing as usize).next_multiple_of(frame_align);
         let mut offset = outgoing;
-        let slot8 = |offset: &mut usize| {
-            *offset += 8;
-            *offset - 8
-        };
-        let scalar_result = scalar_result.then(|| slot8(&mut offset));
-        let sret_save = needs_sret_save.then(|| slot8(&mut offset));
+        let scalar_result = scalar_result.then(|| reserve(&mut offset, 8, 8));
+        let sret_save = needs_sret_save.then(|| reserve(&mut offset, 8, 8));
         let sret_ptr = (named.locs.contains(&ArgLoc::SretMemory)
             || sysv::scalar_memory_result(&func.sig))
-        .then(|| slot8(&mut offset));
-        let mut param_areas = Vec::new();
-        for (loc, param) in named.locs.iter().zip(&func.sig.params) {
-            param_areas.push(match loc {
-                ArgLoc::InRegs(_) | ArgLoc::SretRegs(_) | ArgLoc::SretX87 => {
-                    let layout = param.layout().expect("a struct");
-                    offset = offset.next_multiple_of(layout.align().max(8) as usize);
-                    let area = offset;
-                    offset += layout.size().next_multiple_of(8) as usize;
-                    Some(area)
-                }
-                _ => None,
-            });
-        }
+        .then(|| reserve(&mut offset, 8, 8));
+        let param_areas = crate::stack_frame::parameter_homes(
+            &func.sig.params,
+            named.locs.iter().map(|loc| {
+                matches!(
+                    loc,
+                    ArgLoc::InRegs(_) | ArgLoc::SretRegs(_) | ArgLoc::SretX87
+                )
+            }),
+            &mut offset,
+        );
         // `movaps` stores need 16-byte alignment. GPR-only varargs
         // use just the integer portion of the System V save area.
         let reg_save = func.sig.variadic.then(|| {
@@ -419,9 +402,7 @@ impl CallArea {
             } else {
                 (16, 176)
             };
-            let base = offset.next_multiple_of(alignment);
-            offset = base + bytes;
-            base
+            reserve(&mut offset, alignment, bytes)
         });
         Self {
             outgoing,
@@ -710,7 +691,7 @@ impl Covers {
             selection.fuse_x86_selects(func, |data| folds(func, data), uses, present.inline_asm);
         }
         let packed_absolute_values = if present.vector_select && packed_abs {
-            crate::packed_absolute::select(facts, &mut selection)
+            crate::absolute::select(facts, &mut selection, crate::absolute::Kind::Packed)
         } else {
             HashMap::default()
         };
@@ -866,42 +847,27 @@ pub(super) fn prefer_abi_gprs(
     named: &sysv::Placement,
     selection: &mut crate::select::Selection,
 ) {
-    let hint = |selection: &mut crate::select::Selection, value: Value, loc: &ArgLoc| {
-        if let ArgLoc::Value(Slot::Regs(register, None)) = loc {
-            selection.prefer_abi_gpr(func, value, *register);
-        }
+    let register = |loc: &ArgLoc| match *loc {
+        ArgLoc::Value(Slot::Regs(register, None)) => Some(register),
+        _ => None,
     };
-    if let Some(entry) = func.entry_block() {
-        for (&value, loc) in func.block_params(entry).iter().zip(&named.locs) {
-            hint(selection, value, loc);
-        }
-    }
     let mut placement = sysv::Placement::default();
-    for (_, inst) in func.layout_insts() {
-        let (args, sig) = match func.inst_data(inst) {
-            InstData::Call { func: callee, args } | InstData::ReturnCall { func: callee, args } => {
-                (args, &func.callee(*callee).sig)
-            }
-            InstData::CallIndirect { sig, args, .. }
-            | InstData::ReturnCallIndirect { sig, args, .. } => (args, func.signature(*sig)),
-            InstData::Return { args } if func.sig.returns.len() == 1 => {
-                for &value in args {
-                    selection.prefer_abi_gpr(func, value, Loc::Reg(RAX));
-                }
-                continue;
-            }
-            _ => continue,
-        };
-        placement.fill_signature(sig, arg_kinds(func, sig, args));
-        for (&value, loc) in args.iter().zip(&placement.locs) {
-            hint(selection, value, loc);
-        }
-        if sig.returns.len() == 1 {
-            for &value in func.inst_results(inst) {
-                selection.prefer_abi_gpr(func, value, Loc::Reg(RAX));
-            }
-        }
-    }
+    lowering::prefer_call_registers(
+        func,
+        selection,
+        named.locs.iter().map(register),
+        Loc::Reg(RAX),
+        |_| None,
+        |selection, _, args, sig| {
+            placement.fill_signature(sig, arg_kinds(func, sig, args));
+            lowering::prefer_argument_registers(
+                func,
+                selection,
+                args,
+                placement.locs.iter().map(register),
+            );
+        },
+    );
 }
 
 #[derive(Default)]
@@ -1531,29 +1497,13 @@ impl SpillArea {
         start: usize,
         pack_scalar_homes: bool,
     ) -> Self {
-        let mut vector_spills = HashMap::default();
-        let has_vectors = shape.wrapper_bytes != 0
-            || (0..func.num_values()).any(|i| func.value_type(Value::new(i)) == Type::F80)
-            || (0..func.num_values()).any(|i| {
-                func.value_type(Value::new(i)).is_vector() && alloc.loc(Value::new(i)).is_some()
-            });
-        if has_vectors {
-            for i in 0..func.num_values() {
-                let value = Value::new(i);
-                if (func.value_type(value).is_vector() || func.value_type(value) == Type::F80)
-                    && let Some(Loc::Stack(slot)) = alloc.loc(value)
-                {
-                    vector_spills.insert(
-                        slot,
-                        if func.value_type(value) == Type::F80 {
-                            128
-                        } else {
-                            ptr(func.value_type(value))
-                        },
-                    );
-                }
-            }
-        }
+        let has_f80 = (0..func.num_values()).any(|i| func.value_type(Value::new(i)) == Type::F80);
+        let (has_wide_values, mut vector_spills) = sized_spills(func, alloc, |ty| match ty {
+            Type::F80 => Some(128),
+            Type::Vector(_) => Some(ptr(ty)),
+            _ => None,
+        });
+        let has_vectors = shape.wrapper_bytes != 0 || has_f80 || has_wide_values;
         for slot in f80_homes {
             vector_spills.insert(slot, 128);
         }
@@ -1561,7 +1511,7 @@ impl SpillArea {
         // storage conservatively; ordinary SIMD copies use reserved registers.
         let needs_copy_temp = has_vectors
             && (shape.wide_vectors
-                || (0..func.num_values()).any(|i| func.value_type(Value::new(i)) == Type::F80)
+                || has_f80
                 || func
                     .layout_insts()
                     .any(|(_, i)| matches!(func.inst_data(i), InstData::Intrinsic { .. })));
@@ -1595,9 +1545,7 @@ impl SpillArea {
             end = spill_base;
             for width in widths {
                 let bytes = usize::from(width / 8);
-                end = end.next_multiple_of(bytes);
-                packed_scalar_homes.push((end, width));
-                end += bytes;
+                packed_scalar_homes.push((reserve(&mut end, bytes, bytes), width));
             }
         }
         Self {
@@ -1718,73 +1666,42 @@ impl SystemSlots {
         func: &Function,
         present: crate::kinds::InstKinds,
         features: keel_asm_ir::x86::Features,
-        offset: usize,
+        mut offset: usize,
     ) -> Self {
-        // `present.intrinsic` also covers FLAGS regions.
-        let intrinsic = |want: fn(&InstData) -> bool| {
-            present.intrinsic && func.layout_insts().any(|(_, i)| want(func.inst_data(i)))
-        };
-        // Without SSE4.1, rounding reads MXCSR through this slot.
-        let mxcsr_save = (!features.sse41 && present.rounding).then_some(offset);
-        let offset = offset + if mxcsr_save.is_some() { 4 } else { 0 };
-        let mxcsr_access = intrinsic(|data| {
-            matches!(
-                data,
-                InstData::Intrinsic {
-                    id: Intrinsic::X86SseReadMxcsr | Intrinsic::X86SseSwapMxcsr,
-                    ..
-                }
-            )
-        })
-        .then_some(offset.next_multiple_of(4));
-        let offset = mxcsr_access.map_or(offset, |slot| slot + 8);
-        let x87_state = intrinsic(|data| {
-            matches!(
-                data,
-                InstData::Intrinsic {
-                    id: Intrinsic::X86X87ReadCwNowait
+        let (mut mxcsr, mut x87, mut cx16, mut string_io) = (false, false, false, false);
+        let mut rflags_bytes = 0;
+        if present.intrinsic || present.atomic {
+            for (_, inst) in func.layout_insts() {
+                let data = func.inst_data(inst);
+                match *data {
+                    InstData::Intrinsic { id, .. } => match id {
+                        Intrinsic::X86Cpuid
+                        | Intrinsic::X86CpuXcr0
+                        | Intrinsic::X86Cx16Cmpxchg16b => cx16 = true,
+                        Intrinsic::X86SseReadMxcsr | Intrinsic::X86SseSwapMxcsr => mxcsr = true,
+                        Intrinsic::X86X87ReadCwNowait
                         | Intrinsic::X86X87ReadSwNowait
                         | Intrinsic::X86X87ReadCwWait
                         | Intrinsic::X86X87ReadSwWait
-                        | Intrinsic::X86X87ExchangeCw,
-                    ..
-                }
-            )
-        })
-        .then_some(offset.next_multiple_of(2));
-        let offset = x87_state.map_or(offset, |slot| slot + 4);
-        let cx16_save = ((present.intrinsic || present.atomic)
-            && func.layout_insts().any(|(_, i)| {
-                matches!(
-                    func.inst_data(i),
-                    InstData::Intrinsic {
-                        id: Intrinsic::X86Cx16Cmpxchg16b
-                            | Intrinsic::X86Cpuid
-                            | Intrinsic::X86CpuXcr0,
-                        ..
+                        | Intrinsic::X86X87ExchangeCw => x87 = true,
+                        _ => string_io |= id.x86_string_port_io().is_some(),
+                    },
+                    InstData::X86RflagsRegion { ref plan, .. } => {
+                        rflags_bytes =
+                            rflags_bytes.max(8 * (1 + plan.captures.len() + plan.observations));
                     }
-                ) || crate::lowering::wide_atomic(func, func.inst_data(i))
-            }))
-        .then_some(offset.next_multiple_of(8));
-        let offset = cx16_save.map_or(offset, |slot| slot + 8);
-        let string_io_home = intrinsic(|data| {
-            matches!(data, InstData::Intrinsic { id, .. } if id.x86_string_port_io().is_some())
-        })
-        .then_some(offset.next_multiple_of(8));
-        let offset = string_io_home.map_or(offset, |home| home + string_port_io::FRAME_BYTES);
-        let rflags_bytes = (present.intrinsic.then(|| func.layout_insts()))
-            .into_iter()
-            .flatten()
-            .filter_map(|(_, i)| match func.inst_data(i) {
-                InstData::X86RflagsRegion { plan, .. } => {
-                    Some(8 * (1 + plan.captures.len() + plan.observations))
+                    _ => cx16 = cx16 || lowering::wide_atomic(func, data),
                 }
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
-        let rflags_home = (rflags_bytes != 0).then_some(offset.next_multiple_of(8));
-        let end = rflags_home.map_or(offset, |home| home + rflags_bytes);
+            }
+        }
+        // Without SSE4.1, rounding reads MXCSR through this slot.
+        let mxcsr_save = (!features.sse41 && present.rounding).then(|| reserve(&mut offset, 1, 4));
+        let mxcsr_access = mxcsr.then(|| reserve(&mut offset, 4, 8));
+        let x87_state = x87.then(|| reserve(&mut offset, 2, 4));
+        let cx16_save = cx16.then(|| reserve(&mut offset, 8, 8));
+        let string_io_home =
+            string_io.then(|| reserve(&mut offset, 8, string_port_io::FRAME_BYTES));
+        let rflags_home = (rflags_bytes != 0).then(|| reserve(&mut offset, 8, rflags_bytes));
         Self {
             mxcsr_save,
             mxcsr_access,
@@ -1792,7 +1709,7 @@ impl SystemSlots {
             cx16_save,
             string_io_home,
             rflags_home,
-            end,
+            end: offset,
         }
     }
 }

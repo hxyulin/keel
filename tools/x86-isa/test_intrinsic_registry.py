@@ -36,12 +36,20 @@ class IntrinsicRegistryTests(unittest.TestCase):
     def test_x86_pattern_matches_frozen_inventory_and_excludes_portable_entries(self):
         source = intrinsic_registry.generate(self.schema, self.families)
         pattern = source.split('macro_rules! x86_intrinsics {', 1)[1].split('\n}\n', 1)[0]
+        arms = dict(re.findall(r'^    \((\w*)\) => \{\n(.*?)^    \};$', pattern, re.M | re.S))
+        combined = re.findall(r'\$crate::x86_intrinsics!\((\w+)\)', arms.pop(''))
+        self.assertCountEqual(combined, arms.keys())
+        assigned = {}
+        for row in self.schema['intrinsics']:
+            if 'family' in row:
+                assigned.setdefault(row['family'], []).append(row['variant'])
+        actual = {family: re.findall(r'\$crate::Intrinsic::(\w+)', arm)
+                  for family, arm in arms.items()}
+        self.assertEqual(actual, assigned)
         fixture = ROOT.parents[1] / 'crates/keel-ir/tests/fixtures/intrinsic-inventory.txt'
         expected = [line.split('|')[0] for line in fixture.read_text().splitlines()
                     if not line.startswith('#') and line.startswith('X86')]
-        self.assertEqual(re.findall(r'\$crate::Intrinsic::(\w+)', pattern), expected)
-        self.assertNotIn('LifetimeStart', pattern)
-        self.assertNotIn('Memcpy', pattern)
+        self.assertCountEqual([variant for family in combined for variant in actual[family]], expected)
 
     def test_invalid_global_ids_and_inventory_fail(self):
         for field, values in [('id', [-1, 1, True, '0']),

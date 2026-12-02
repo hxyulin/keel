@@ -1,6 +1,31 @@
 //! Matchers over IR values shared by the passes.
 
-use keel_ir::{Function, Inst, InstData, Value, ValueDef};
+use keel_ir::{
+    AbiParam, BinaryOp, Block, ConvertOp, Function, Inst, InstData, Purpose, Type, Value, ValueDef,
+};
+
+/// An integer at most 64 bits wide, or a pointer.
+pub(crate) fn word_or_pointer(ty: Type) -> bool {
+    matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr)
+}
+
+pub(crate) fn plain_word_or_pointer(param: &AbiParam) -> bool {
+    param.purpose == Purpose::Normal && word_or_pointer(param.ty)
+}
+
+/// Test for escaping values through aliases, including users in unreachable blocks.
+pub(crate) fn uses_outside(
+    f: &Function,
+    inside: impl Fn(Block) -> bool,
+    tracked: impl Fn(Value) -> bool,
+) -> bool {
+    f.layout_insts().filter(|&(b, _)| !inside(b)).any(|(_, i)| {
+        let mut found = false;
+        f.inst_data(i)
+            .for_each_operand(|v| found |= tracked(f.resolve(v)));
+        found
+    })
+}
 
 /// The instruction defining `v`, looking through aliases.
 pub(crate) fn def(f: &Function, v: Value) -> Option<Inst> {
@@ -8,6 +33,14 @@ pub(crate) fn def(f: &Function, v: Value) -> Option<Inst> {
         ValueDef::Result(inst, _) => Some(inst),
         _ => None,
     }
+}
+
+pub(crate) fn binary_args(f: &Function, v: Value, op: BinaryOp) -> Option<(Inst, [Value; 2])> {
+    let inst = def(f, v)?;
+    let InstData::Binary { op: actual, args } = *f.inst_data(inst) else {
+        return None;
+    };
+    (actual == op).then(|| (inst, args.map(|v| f.resolve(v))))
 }
 
 /// The immediate of the `iconst` defining `v`, looking through aliases.
@@ -29,4 +62,31 @@ pub(crate) fn int_bits(f: &Function, v: Value) -> Option<u128> {
     let imm = int_const(f, v)?;
     let width = 8 * f.value_type(f.resolve(v)).bytes()?;
     Some(imm as i128 as u128 & (u128::MAX >> (128 - width)))
+}
+
+/// Scalar integer operations the guard can evaluate without memory access,
+/// trapping arithmetic or floating-point state.
+pub(crate) fn guard_integer(data: &InstData) -> bool {
+    matches!(
+        data,
+        InstData::Iconst { .. }
+            | InstData::Icmp { .. }
+            | InstData::Convert {
+                op: ConvertOp::Trunc | ConvertOp::Uext | ConvertOp::Sext,
+                ..
+            }
+            | InstData::Binary {
+                op: BinaryOp::Iadd
+                    | BinaryOp::Isub
+                    | BinaryOp::Imul
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Xor
+                    | BinaryOp::Shl
+                    | BinaryOp::Ushr
+                    | BinaryOp::Sshr
+                    | BinaryOp::Ptradd,
+                ..
+            }
+    )
 }

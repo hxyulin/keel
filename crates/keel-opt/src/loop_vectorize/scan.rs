@@ -84,17 +84,7 @@ fn analyze(
     // Normalize the constant to the right without depending on canonicalization.
     if int_const(f, character_args[0]).is_some() {
         character_args.swap(0, 1);
-        predicate = match predicate {
-            IntCC::Ult => IntCC::Ugt,
-            IntCC::Ugt => IntCC::Ult,
-            IntCC::Slt => IntCC::Sgt,
-            IntCC::Sgt => IntCC::Slt,
-            IntCC::Uge => IntCC::Ule,
-            IntCC::Ule => IntCC::Uge,
-            IntCC::Sge => IntCC::Sle,
-            IntCC::Sle => IntCC::Sge,
-            other => other,
-        };
+        predicate = predicate.swapped();
     }
     // Unsigned bits, so an i8 `ult 128` reads its canonical -128 as 128.
     let limit = int_bits(f, character_args[1])?;

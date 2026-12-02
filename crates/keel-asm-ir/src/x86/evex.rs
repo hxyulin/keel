@@ -159,27 +159,15 @@ impl EvexForm {
         for (spec, operand) in f.operands.iter().zip(&i.operands) {
             match operand {
                 Operand::Register(r) => {
-                    if !r.is_valid() || r.high_byte {
-                        return false;
-                    }
-                    let class = match spec.kind {
-                        "xmm" => RegisterClass::Xmm,
-                        "ymm" => RegisterClass::Ymm,
-                        "zmm" => RegisterClass::Zmm,
-                        "mask" => RegisterClass::Mask,
-                        "gpr32" | "gpr64" => RegisterClass::Gpr,
-                        _ => return false,
-                    };
-                    let width = match spec.kind {
-                        "gpr32" => 32,
-                        "gpr64" => 64,
-                        "xmm" => 128,
-                        "ymm" => 256,
-                        "zmm" => 512,
-                        "mask" => 64,
-                        _ => return false,
-                    };
-                    if r.class != class || r.width != width {
+                    if !r.is_valid()
+                        || !matches!(
+                            spec.kind,
+                            "xmm" | "ymm" | "zmm" | "mask" | "gpr32" | "gpr64"
+                        )
+                        || RegisterClass::from_isa_kind(spec.kind) != Some(r.class)
+                        || (r.class == RegisterClass::Gpr
+                            && spec.gpr_width(32, 64) != Some(r.width))
+                    {
                         return false;
                     }
                 }
@@ -222,35 +210,23 @@ impl EvexForm {
                     {
                         return false;
                     }
-                    if let Some(base) = m.base
-                        && (!base.is_valid()
-                            || !matches!(base.class, RegisterClass::Gpr | RegisterClass::Rip)
-                            || !matches!(base.width, 32 | 64))
+                    if m.base.is_some_and(|base| !base.is_valid())
+                        || m.invalid_address_base()
+                        || m.mixed_address_widths()
+                        || m.invalid_address_index()
                     {
                         return false;
                     }
-                    let vsib = match spec.kind {
-                        "mem_vsibx" => Some(RegisterClass::Xmm),
-                        "mem_vsiby" => Some(RegisterClass::Ymm),
-                        "mem_vsibz" => Some(RegisterClass::Zmm),
-                        _ => None,
-                    };
+                    let vsib = spec
+                        .vsib_index_kind()
+                        .and_then(RegisterClass::from_isa_kind);
                     match (vsib, m.index) {
                         (Some(class), Some(index)) if index.class == class && index.is_valid() => {
-                            if m.base.is_some_and(|r| r.class == RegisterClass::Rip) {
-                                return false;
-                            }
                             if f.gather && i.operands.iter().any(|o| matches!(o, Operand::Register(r) if matches!(r.class, RegisterClass::Xmm | RegisterClass::Ymm | RegisterClass::Zmm) && r.number == index.number)) { return false; }
                         }
                         (None, None) => {}
                         (None, Some(index))
-                            if index.class == RegisterClass::Gpr
-                                && index.is_valid()
-                                && matches!(index.width, 32 | 64)
-                                && index.number != 4
-                                && m.base.is_none_or(|base| {
-                                    base.class != RegisterClass::Rip && base.width == index.width
-                                }) => {}
+                            if index.class == RegisterClass::Gpr && index.is_valid() => {}
                         _ => return false,
                     }
                 }
@@ -332,44 +308,89 @@ pub(super) fn write<W: Write + ?Sized>(
         w.write_str("{evex} ")?;
     }
     w.write_str(opcode.mnemonic())?;
-    let round_at = if matches!(operands.last(), Some(Operand::Immediate(_)))
-        || matches!(operands.last(), Some(Operand::Register(r)) if r.class == RegisterClass::Gpr)
-    {
-        operands.len().saturating_sub(1)
-    } else {
-        operands.len()
+    let round_before_last = matches!(operands.last(), Some(Operand::Immediate(_)))
+        || matches!(operands.last(), Some(Operand::Register(r)) if r.class == RegisterClass::Gpr);
+    write_operands(
+        w,
+        opcode.options,
+        operands,
+        EvexOperandStyle::Assembly,
+        round_before_last,
+        |operand| matches!(operand, Operand::Memory(_)),
+        |w, operand| operand.write_to(w),
+    )
+}
+
+/// Intel operand-list conventions for instructions and decoded listings.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvexOperandStyle {
+    Assembly,
+    Disassembly,
+}
+
+/// Format an operand list with EVEX decorators using the caller's operand type.
+#[doc(hidden)]
+pub fn write_operands<W: Write + ?Sized, O>(
+    w: &mut W,
+    options: EvexOptions,
+    operands: &[O],
+    style: EvexOperandStyle,
+    round_before_last: bool,
+    is_memory: impl Fn(&O) -> bool,
+    mut write_operand: impl FnMut(&mut W, &O) -> fmt::Result,
+) -> fmt::Result {
+    let round_at = operands
+        .len()
+        .saturating_sub(usize::from(round_before_last));
+    let first = match style {
+        EvexOperandStyle::Assembly => "\t",
+        EvexOperandStyle::Disassembly => " ",
     };
-    for (n, operand) in operands.iter().enumerate() {
-        w.write_str(if n == 0 { "\t" } else { ", " })?;
-        if n == round_at
-            && let Some(round) = opcode.options.rounding
+    let mut broadcast = options.broadcast;
+    for (index, operand) in operands.iter().enumerate() {
+        w.write_str(if index == 0 { first } else { ", " })?;
+        if index == round_at
+            && let Some(round) = options.rounding
         {
             write!(w, "{{{}}}, ", round.name())?;
         }
-        operand.write_to(w)?;
-        if n == 0 {
-            if let Some(mask) = opcode.options.mask {
+        write_operand(w, operand)?;
+        if index == 0 {
+            if let Some(mask) = options.mask {
                 write!(w, "{{k{mask}}}")?;
             }
-            if opcode.options.zero {
+            if options.zero {
                 w.write_str("{z}")?;
             }
         }
-        if matches!(operand, Operand::Memory(_)) && opcode.options.broadcast != 0 {
-            write!(w, "{{1to{}}}", opcode.options.broadcast)?;
+        if broadcast != 0 && is_memory(operand) {
+            write!(w, "{{1to{broadcast}}}")?;
+            if style == EvexOperandStyle::Disassembly {
+                broadcast = 0;
+            }
         }
     }
     if round_at == operands.len()
-        && let Some(round) = opcode.options.rounding
+        && let Some(round) = options.rounding
     {
-        write!(w, ", {{{}}}", round.name())?;
+        let separator = if operands.is_empty() && style == EvexOperandStyle::Disassembly {
+            first
+        } else {
+            ", "
+        };
+        write!(w, "{separator}{{{}}}", round.name())?;
     }
     Ok(())
 }
 
 /// Remove EVEX decorators before the ordinary dialect parser, retaining their
 /// positions for validation. Quoted symbols are never interpreted as decorators.
-pub(super) fn decorated(s: &str, att: bool, prefix: bool) -> Result<Option<Instruction>, String> {
+pub(super) fn decorated(
+    s: &str,
+    syntax: Syntax,
+    prefix: bool,
+) -> Result<Option<Instruction>, String> {
     if !s.contains('{') {
         return Ok(None);
     }
@@ -387,37 +408,11 @@ pub(super) fn decorated(s: &str, att: bool, prefix: bool) -> Result<Option<Instr
         text = text[6..].trim_start();
     }
     let (name, tail) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    let mut pieces = Vec::new();
-    let (mut quote, mut depth, mut start) = (false, 0, 0);
-    let mut escape = false;
-    for (n, c) in tail.char_indices() {
-        if escape {
-            escape = false;
-            continue;
-        }
-        if quote && c == '\\' {
-            escape = true;
-            continue;
-        }
-        if c == '"' {
-            quote = !quote;
-        }
-        if !quote {
-            if c == '[' || c == '(' {
-                depth += 1;
-            }
-            if c == ']' || c == ')' {
-                depth -= 1;
-            }
-            if c == ',' && depth == 0 {
-                pieces.push(&tail[start..n]);
-                start = n + 1;
-            }
-        }
-    }
-    if !tail.trim().is_empty() {
-        pieces.push(&tail[start..]);
-    }
+    let pieces = if tail.trim().is_empty() {
+        SmallVec::new()
+    } else {
+        split_with_brackets(tail, ',', Brackets::Both)?
+    };
     let mut options = EvexOptions::default();
     let mut clean = Vec::new();
     let mut masked = None;
@@ -499,11 +494,9 @@ pub(super) fn decorated(s: &str, att: bool, prefix: bool) -> Result<Option<Instr
     if !found {
         return Ok(None);
     }
-    let mut instruction = if att {
-        super::att::parse(&format!("{name} {}", clean.join(", ")), prefix)?
-    } else {
-        Instruction::parse_intel_prefix(&format!("{name} {}", clean.join(", ")), prefix)?
-    };
+    let mut instruction =
+        parse_instruction(&format!("{name} {}", clean.join(", ")), syntax, prefix)?;
+    let att = syntax == Syntax::Att;
     let destination = if att {
         clean.len().saturating_sub(1)
     } else {

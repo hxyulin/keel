@@ -4,11 +4,12 @@
 //! Eligibility is transactional: unsupported input leaves the output untouched
 //! and uses the ordinary backend. All offsets are local to the encoded body.
 use super::{Cfi, Directive, Expression, Function, Output, Sink, Type, abi};
+use crate::direct::{self, Call, bits};
 use crate::regalloc::Loc;
 use keel_asm_ir::{PageKind, SymbolicInstruction};
 use keel_ir::{
-    ArgExt, BinaryOp, BlockCall, CallArgs, CallConv, ConvertOp, EntityRef, InstData, IntCC,
-    Intrinsic, Purpose, Signature, UnaryOp, Value,
+    ArgExt, BinaryOp, BlockCall, CallArgs, CallConv, ConvertOp, EntityRef, InstData, Intrinsic,
+    Signature, UnaryOp, Value,
 };
 use std::borrow::Cow;
 
@@ -17,6 +18,14 @@ fn word(out: &mut Vec<u8>, bits: u32) {
 }
 fn patch(out: &mut [u8], position: usize, bits: u32) {
     out[position..position + 4].copy_from_slice(&bits.to_le_bytes());
+}
+fn patch_forward_cond(out: &mut [u8], position: usize, opcode: u32) -> Option<()> {
+    let distance = (out.len() - position) / 4;
+    if distance >= 1 << 18 {
+        return None;
+    }
+    patch(out, position, opcode | (distance as u32) << 5);
+    Some(())
 }
 fn home(func: &Function, value: Value) -> u32 {
     func.resolve(value).index() as u32
@@ -70,16 +79,18 @@ fn edge(
     branches: &mut Vec<(usize, usize)>,
     home_base: u32,
 ) {
-    // Stage every source before assigning any block parameter, including cycles.
     let temporary = home_base + func.num_values() as u32;
-    for (index, &value) in dest.args.iter().enumerate() {
-        load(out, 9, home_base + home(func, value));
-        store(out, 9, temporary + index as u32);
-    }
-    for (index, &value) in func.block_params(dest.block).iter().enumerate() {
-        load(out, 9, temporary + index as u32);
-        store(out, 9, home_base + home(func, value));
-    }
+    direct::edge_moves(
+        func.block_params(dest.block),
+        dest,
+        temporary,
+        1,
+        |value| home_base + home(func, value),
+        |dst, src| {
+            load(out, 9, src);
+            store(out, 9, dst);
+        },
+    );
     branches.push((out.len(), dest.block.index()));
     word(out, 0x14000000);
 }
@@ -131,15 +142,6 @@ struct Code<'a> {
     saved_lr: Option<u32>,
     sites: Vec<(usize, Site<'a>)>,
 }
-fn bits(ty: Type) -> Option<u32> {
-    Some(match ty {
-        Type::I8 => 8,
-        Type::I16 => 16,
-        Type::I32 => 32,
-        Type::I64 | Type::Ptr => 64,
-        _ => return None,
-    })
-}
 fn normalize(out: &mut Vec<u8>, reg: u32, width: u32) {
     if width < 64 {
         word(out, 0xd3400000 | (width - 1) << 10 | reg << 5 | reg);
@@ -155,13 +157,7 @@ fn result(out: &mut Vec<u8>, dst: u32, width: u32) {
     store(out, 9, dst);
 }
 fn scalar_signature(sig: &Signature, linux: bool) -> bool {
-    !sig.variadic
-        && !sig.returns_twice
-        && sig
-            .params
-            .iter()
-            .chain(&sig.returns)
-            .all(|p| bits(p.ty).is_some() && p.purpose == Purpose::Normal)
+    direct::scalar_signature(sig)
         && (sig.returns.len() != 1
             || linux
             || sig.cc != CallConv::C
@@ -241,9 +237,6 @@ fn call_results(
     home_base: u32,
 ) -> Option<()> {
     let registers = return_registers(sig)?;
-    if values.len() != sig.returns.len() {
-        return None;
-    }
     for ((&value, result), &location) in values.iter().zip(&sig.returns).zip(registers.iter()) {
         if func.value_type(value) != result.ty {
             return None;
@@ -307,60 +300,19 @@ fn encode<'a>(
     let mut has_calls = false;
     let mut outgoing = 0;
     let mut locations = Vec::new();
-    for (_, inst) in func.layout_insts() {
-        let signature = match func.inst_data(inst) {
-            InstData::Call { func: callee, args } => {
-                if args.has_explicit_abi() {
-                    return None;
-                }
-                Some(&func.callee(*callee).sig)
-            }
-            InstData::CallIndirect { sig, args, .. } => {
-                if args.has_explicit_abi() {
-                    return None;
-                }
-                Some(func.signature(*sig))
-            }
-            InstData::Intrinsic {
-                id: Intrinsic::Memcpy | Intrinsic::Memmove | Intrinsic::Memset,
-                ..
-            } => {
-                has_calls = true;
-                None
-            }
-            _ => None,
-        };
-        if let Some(signature) = signature {
-            if !scalar_signature(signature, linux) {
+    for call in direct::calls(func) {
+        has_calls = true;
+        if let Call::Abi(signature, args) = call {
+            if args.has_explicit_abi() || !scalar_signature(signature, linux) {
                 return None;
             }
-            has_calls = true;
             outgoing = outgoing.max(placements(signature, linux, &mut locations)?);
         }
     }
     let outgoing = outgoing.checked_add(15)? & !15;
     let home_base = outgoing / 8;
     let value_home = |value| home_base + home(func, value);
-    let extra = func
-        .blocks()
-        .map(|b| func.block_params(b).len())
-        .max()
-        .unwrap_or(0);
-    let mut frame = func
-        .num_values()
-        .checked_add(extra)?
-        .checked_mul(8)?
-        .checked_add(outgoing as usize)?;
-    let mut stack = vec![0; func.num_stack_slots()];
-    for (slot, data) in func.stack_slots() {
-        let align = data.align as usize;
-        if align > 16 || !align.is_power_of_two() {
-            return None;
-        }
-        frame = frame.checked_add(align - 1)? & !(align - 1);
-        stack[slot.index()] = frame;
-        frame = frame.checked_add(data.size as usize)?;
-    }
+    let (mut frame, stack) = direct::stack_slots(func, outgoing as usize, 16)?;
     let saved_lr = if has_calls {
         frame = frame.checked_add(7)? & !7;
         let save = frame;
@@ -482,18 +434,7 @@ fn encode<'a>(
                     result(&mut bytes, dst, width);
                 }
                 InstData::Convert { op, ty, arg } => {
-                    let from = bits(func.value_type(*arg))?;
-                    let to = bits(*ty)?;
-                    if !matches!(
-                        op,
-                        ConvertOp::Sext
-                            | ConvertOp::Uext
-                            | ConvertOp::Trunc
-                            | ConvertOp::PtrToInt
-                            | ConvertOp::IntToPtr
-                    ) {
-                        return None;
-                    }
+                    let (from, to) = direct::conversion_bits(*op, func.value_type(*arg), *ty)?;
                     load(&mut bytes, 9, value_home(*arg));
                     if *op == ConvertOp::Sext {
                         signed(&mut bytes, 9, from);
@@ -502,21 +443,10 @@ fn encode<'a>(
                 }
                 InstData::Icmp { cond, args } => {
                     let width = bits(func.value_type(args[0]))?;
-                    let condition: u32 = match cond {
-                        IntCC::Eq => 0,
-                        IntCC::Ne => 1,
-                        IntCC::Ult => 3,
-                        IntCC::Ule => 9,
-                        IntCC::Ugt => 8,
-                        IntCC::Uge => 2,
-                        IntCC::Slt => 11,
-                        IntCC::Sle => 13,
-                        IntCC::Sgt => 12,
-                        IntCC::Sge => 10,
-                    };
+                    let condition = super::native::condition(super::cond_code(*cond));
                     load(&mut bytes, 9, value_home(args[0]));
                     load(&mut bytes, 10, value_home(args[1]));
-                    if matches!(cond, IntCC::Slt | IntCC::Sle | IntCC::Sgt | IntCC::Sge) {
+                    if direct::signed_comparison(*cond) {
                         signed(&mut bytes, 9, width);
                         signed(&mut bytes, 10, width);
                     }
@@ -585,28 +515,19 @@ fn encode<'a>(
                     store(&mut bytes, 9, dst);
                 }
                 InstData::StackAddr { slot } => {
-                    address(&mut bytes, 9, stack[slot.index()] as u32);
+                    address(&mut bytes, 9, stack[slot.index()]);
                     store(&mut bytes, 9, dst);
                 }
-                InstData::Intrinsic {
-                    id: id @ (Intrinsic::Memcpy | Intrinsic::Memmove | Intrinsic::Memset),
-                    args,
-                } => {
-                    let info = id.info();
-                    if args.len() != info.params.len() || !func.inst_results(inst).is_empty() {
-                        return None;
-                    }
-                    for (register, (&value, &ty)) in args.iter().zip(info.params).enumerate() {
-                        if func.value_type(value) != ty {
-                            return None;
-                        }
+                InstData::Intrinsic { id, args } if direct::is_memory_helper(*id) => {
+                    let name = direct::memory_helper(func, *id, args, func.inst_results(inst))?;
+                    for (register, &value) in args.iter().enumerate() {
                         load(&mut bytes, register as u32, value_home(value));
                     }
                     // libc memset takes int, while IR supplies an i8 bit pattern.
                     if *id == Intrinsic::Memset {
                         normalize(&mut bytes, 1, 8);
                     }
-                    sites.push((bytes.len(), Site::Call(info.name)));
+                    sites.push((bytes.len(), Site::Call(name)));
                     word(&mut bytes, 0x94000000);
                 }
                 InstData::Intrinsic {
@@ -615,26 +536,18 @@ fn encode<'a>(
                 } => {}
                 InstData::Jump { dest } => edge(func, dest, &mut bytes, &mut branches, home_base),
                 InstData::Switch { arg, dests, cases } => {
-                    let ty = func.value_type(*arg);
-                    if !ty.is_int() || dests.len() != cases.len() + 1 {
-                        return None;
-                    }
-                    let width = bits(ty)?;
-                    let mask = u64::MAX >> (64 - width);
+                    let (default, cases) =
+                        direct::switch_cases(func.value_type(*arg), cases, dests)?;
                     load(&mut bytes, 9, value_home(*arg));
-                    for (value, dest) in cases.iter().zip(&dests[1..]) {
-                        materialize(&mut bytes, 10, *value as u64 & mask);
+                    for (value, dest) in cases {
+                        materialize(&mut bytes, 10, value);
                         word(&mut bytes, 0xeb0a013f);
                         let skip = bytes.len();
                         word(&mut bytes, 0x54000001);
                         edge(func, dest, &mut bytes, &mut branches, home_base);
-                        let distance = (bytes.len() - skip) / 4;
-                        if distance >= 1 << 18 {
-                            return None;
-                        }
-                        patch(&mut bytes, skip, 0x54000001 | (distance as u32) << 5);
+                        patch_forward_cond(&mut bytes, skip, 0x54000001)?;
                     }
-                    edge(func, &dests[0], &mut bytes, &mut branches, home_base);
+                    edge(func, default, &mut bytes, &mut branches, home_base);
                 }
                 InstData::Brif { cond, dests } => {
                     bits(func.value_type(*cond))?;
@@ -642,46 +555,29 @@ fn encode<'a>(
                     let position = bytes.len();
                     word(&mut bytes, 0xb4000009);
                     edge(func, &dests[0], &mut bytes, &mut branches, home_base);
-                    let distance = (bytes.len() - position) / 4;
-                    if distance >= 1 << 18 {
-                        return None;
-                    }
-                    patch(&mut bytes, position, 0xb4000009 | (distance as u32) << 5);
+                    patch_forward_cond(&mut bytes, position, 0xb4000009)?;
                     edge(func, &dests[1], &mut bytes, &mut branches, home_base);
                 }
-                InstData::Call { func: callee, args } => {
-                    let callee = func.callee(*callee);
-                    if func.inst_results(inst).len() != callee.sig.returns.len() {
+                call @ (InstData::Call { args, .. } | InstData::CallIndirect { args, .. }) => {
+                    let signature = func.call_signature(inst)?;
+                    let values = func.inst_results(inst);
+                    if values.len() != signature.returns.len() {
                         return None;
                     }
-                    arguments(
-                        &mut bytes,
-                        func,
-                        &callee.sig,
-                        args,
-                        linux,
-                        &mut locations,
-                        home_base,
-                    )?;
-                    sites.push((bytes.len(), Site::Call(callee.name.as_str())));
-                    word(&mut bytes, 0x94000000);
-                    call_results(
-                        &mut bytes,
-                        func,
-                        &callee.sig,
-                        func.inst_results(inst),
-                        home_base,
-                    )?;
-                }
-                InstData::CallIndirect { sig, callee, args } => {
-                    // Keep the target out of x0-x7 while staging all ABI arguments.
-                    load(&mut bytes, 9, value_home(*callee));
-                    let signature = func.signature(*sig);
-                    if func.value_type(*callee) != Type::Ptr
-                        || func.inst_results(inst).len() != signature.returns.len()
-                    {
-                        return None;
-                    }
+                    let callee = match call {
+                        InstData::Call { func: callee, .. } => {
+                            Some(func.callee(*callee).name.as_str())
+                        }
+                        InstData::CallIndirect { callee, .. } => {
+                            if func.value_type(*callee) != Type::Ptr {
+                                return None;
+                            }
+                            // Keep the target out of x0–x7 while staging ABI arguments.
+                            load(&mut bytes, 9, value_home(*callee));
+                            None
+                        }
+                        _ => unreachable!(),
+                    };
                     arguments(
                         &mut bytes,
                         func,
@@ -691,14 +587,13 @@ fn encode<'a>(
                         &mut locations,
                         home_base,
                     )?;
-                    word(&mut bytes, 0xd63f0120);
-                    call_results(
-                        &mut bytes,
-                        func,
-                        signature,
-                        func.inst_results(inst),
-                        home_base,
-                    )?;
+                    if let Some(name) = callee {
+                        sites.push((bytes.len(), Site::Call(name)));
+                        word(&mut bytes, 0x94000000);
+                    } else {
+                        word(&mut bytes, 0xd63f0120);
+                    }
+                    call_results(&mut bytes, func, signature, values, home_base)?;
                 }
                 InstData::Trap => word(&mut bytes, 0xd4200020),
                 InstData::Return { args } if args.len() == func.sig.returns.len() => {
@@ -800,9 +695,6 @@ pub(super) fn emit(
     if unwind {
         out.directive(Directive::Cfi(Cfi::Start));
     }
-    // Merge zero-byte CFI events and symbolic BLs into the encoded layout.
-    // Branch patching counted each BL placeholder as four bytes, exactly as the
-    // assembler and linker will encode the symbolic call.
     let saved_lr = code.saved_lr;
     let frame = code.frame;
     let lr_rule = saved_lr.map(|save| i64::from(save) - i64::from(frame));
@@ -840,62 +732,46 @@ pub(super) fn emit(
             .into_iter()
             .flatten()
         }));
-    let mut events = events.peekable();
-    let mut sites = code.sites.into_iter().peekable();
-    let mut position = 0;
-    loop {
-        let boundary = match (events.peek(), sites.peek()) {
-            (Some((a, _)), Some((b, _))) => *a.min(b),
-            (Some((a, _)), None) => *a,
-            (None, Some((b, _))) => *b,
-            (None, None) => break,
-        };
-        out.bytes(&code.bytes[position..boundary]);
-        position = boundary;
-        while events.peek().is_some_and(|(at, _)| *at == boundary) {
-            let (_, event) = events.next().unwrap();
-            if unwind {
-                out.directive(Directive::Cfi(event));
-            }
-        }
-        if sites.peek().is_some_and(|(at, _)| *at == boundary) {
-            let (_, site) = sites.next().unwrap();
-            match site {
-                Site::Call(callee) => {
-                    out.branch_name(
-                        true,
-                        if linux {
-                            super::Name::Text(callee)
-                        } else {
-                            super::Name::Symbol(callee)
-                        },
-                    );
-                    position += 4;
-                }
-                Site::Address { target, kind } => {
-                    let target = if linux {
-                        target.to_owned()
+    direct::emit_body(
+        out,
+        &code.bytes,
+        unwind,
+        events,
+        code.sites,
+        |out, site| match site {
+            Site::Call(callee) => {
+                out.branch_name(
+                    true,
+                    if linux {
+                        super::Name::Text(callee)
                     } else {
-                        format!("_{target}")
-                    };
-                    out.symbolic(SymbolicInstruction::PageAddress {
-                        register: 9,
-                        kind,
-                        target: target.clone(),
-                    });
-                    out.symbolic(SymbolicInstruction::PageOffset {
-                        register: 9,
-                        base: 9,
-                        load: kind != PageKind::Direct,
-                        kind,
-                        target,
-                    });
-                    position += 8;
-                }
+                        super::Name::Symbol(callee)
+                    },
+                );
+                4
             }
-        }
-    }
-    out.bytes(&code.bytes[position..]);
+            Site::Address { target, kind } => {
+                let target = if linux {
+                    target.to_owned()
+                } else {
+                    format!("_{target}")
+                };
+                out.symbolic(SymbolicInstruction::PageAddress {
+                    register: 9,
+                    kind,
+                    target: target.clone(),
+                });
+                out.symbolic(SymbolicInstruction::PageOffset {
+                    register: 9,
+                    base: 9,
+                    load: kind != PageKind::Direct,
+                    kind,
+                    target,
+                });
+                8
+            }
+        },
+    );
     let end = format!(
         "{}{name}_end",
         if linux { ".L" } else { "L" },

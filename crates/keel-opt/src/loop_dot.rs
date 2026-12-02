@@ -8,104 +8,45 @@
 //! vector accumulators. Original loops handle short ranges, wrap and tails.
 use crate::counted_loop::{CountedLoop, invariant};
 use crate::ir_match::{def, int_const};
+use crate::loop_ir::{bin, cmp, emit, has_debug, integer};
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
     BinaryOp as B, Block, BlockCall, ConvertOp, Function, Inst, InstData as D, IntCC, MemoryFlags,
     Type, UnaryOp, Value, VectorBinaryOp, VectorType,
 };
 
-pub(crate) struct FastLoopDot;
-impl crate::Pass for FastLoopDot {
-    fn name(&self) -> &'static str {
-        "fast-loop-dot"
-    }
-    fn description(&self) -> &'static str {
-        "vectorize floating products, squares and squared differences in fast_math functions"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Vectorize
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
-        f.attrs.fast_math && LoopDot.run(f, context)
-    }
-}
-pub(crate) struct LoopDot;
-impl crate::Pass for LoopDot {
-    fn name(&self) -> &'static str {
-        "loop-dot"
-    }
-    fn description(&self) -> &'static str {
-        "batch floating dot products while preserving scalar addition order"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Vectorize
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
-        run(f, context, Mode::Dot)
-    }
-}
+pub(crate) static FAST_LOOP_DOT: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "fast-loop-dot",
+    "vectorize floating products, squares and squared differences in fast_math functions",
+    |f, context| f.attrs.fast_math && run(f, context, Mode::Dot),
+    crate::PassFamily::Vectorize,
+);
+pub(crate) static LOOP_DOT: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-dot",
+    "batch floating dot products while preserving scalar addition order",
+    |f, context| run(f, context, Mode::Dot),
+    crate::PassFamily::Vectorize,
+);
 
-pub(crate) struct LoopBatch;
-impl crate::Pass for LoopBatch {
-    fn name(&self) -> &'static str {
-        "loop-batch"
-    }
-    fn description(&self) -> &'static str {
-        "batch floating sums and absolute values in scalar addition order"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Vectorize
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
-        run(f, context, Mode::Packed)
-    }
-}
+pub(crate) static LOOP_BATCH: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-batch",
+    "batch floating sums and absolute values in scalar addition order",
+    |f, context| run(f, context, Mode::Packed),
+    crate::PassFamily::Vectorize,
+);
 
-pub(crate) struct LoopBatchScalar;
-impl crate::Pass for LoopBatchScalar {
-    fn name(&self) -> &'static str {
-        "loop-batch-scalar"
-    }
-    fn description(&self) -> &'static str {
-        "experiment with ordered scalar load batches"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Vectorize
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
-        run(f, context, Mode::Scalar)
-    }
-}
-pub(crate) struct AutoLoopBatch;
-impl crate::Pass for AutoLoopBatch {
-    fn name(&self) -> &'static str {
-        "auto-loop-batch"
-    }
-    fn description(&self) -> &'static str {
-        "batch floating reductions with proven long trip counts"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Vectorize
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
-        run(f, context, Mode::Automatic)
-    }
-}
+pub(crate) static LOOP_BATCH_SCALAR: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-batch-scalar",
+    "experiment with ordered scalar load batches",
+    |f, context| run(f, context, Mode::Scalar),
+    crate::PassFamily::Vectorize,
+);
+pub(crate) static AUTO_LOOP_BATCH: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "auto-loop-batch",
+    "batch floating reductions with proven long trip counts",
+    |f, context| run(f, context, Mode::Automatic),
+    crate::PassFamily::Vectorize,
+);
 #[derive(Clone, Copy)]
 enum Mode {
     Dot,
@@ -121,9 +62,7 @@ fn run(f: &mut Function, context: &crate::OptimizationContext, mode: Mode) -> bo
     let scalar = matches!(mode, Mode::Scalar | Mode::Automatic);
     if context.layout != Some(keel_ir::DataLayout::NATIVE64)
         || context.target == crate::VectorTarget::Portable
-        || f.debug_return.is_some()
-        || f.debug_loc.is_some()
-        || !f.debug_vars.is_empty()
+        || has_debug(f)
         || !f.debug_scopes.is_empty()
     {
         return false;
@@ -386,19 +325,6 @@ fn analyze(f: &Function, header: Block, batching: bool) -> Option<Candidate> {
         streams,
         product: product_kind,
     })
-}
-fn emit(f: &mut Function, block: Block, data: D) -> Value {
-    let i = f.append_inst(block, data);
-    f.first_result(i)
-}
-fn bin(f: &mut Function, block: Block, op: B, a: Value, b: Value) -> Value {
-    emit(f, block, D::Binary { op, args: [a, b] })
-}
-fn integer(f: &mut Function, block: Block, n: i64) -> Value {
-    emit(f, block, D::iconst(Type::I64, n))
-}
-fn cmp(f: &mut Function, block: Block, cond: IntCC, a: Value, b: Value) -> Value {
-    emit(f, block, D::Icmp { cond, args: [a, b] })
 }
 fn transform(f: &mut Function, c: Candidate, scalar: bool, minimum: u64, x86: bool) {
     let relaxed =

@@ -15,8 +15,10 @@ pub(super) enum Node<'a> {
     /// A quoted scalar or an unquoted string.
     Str(Cow<'a, str>),
     Seq(Vec<Node<'a>>),
-    Map(Vec<(Cow<'a, str>, Node<'a>)>),
+    Map(Vec<Entry<'a>>),
 }
+
+type Entry<'a> = (Cow<'a, str>, Node<'a>);
 
 static NULL: Node<'static> = Node::Plain("");
 
@@ -181,6 +183,13 @@ fn unsupported<T>(what: &str) -> Parse<T> {
     Err(format!("unsupported YAML {what}"))
 }
 
+fn check_key(entries: &[Entry<'_>], key: &str) -> Parse<()> {
+    if entries.iter().any(|(existing, _)| existing == key) {
+        return Err(format!("duplicate mapping key `{key}`"));
+    }
+    Ok(())
+}
+
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
@@ -311,12 +320,10 @@ impl<'a> Parser<'a> {
             if sequence {
                 return self.sequence(indent);
             }
-            if self.mapping_key()?.is_some() {
+            if self.mapping_key().is_some() {
                 return self.mapping(indent);
             }
-            let node = self.inline()?;
-            self.finish_line()?;
-            return Ok(node);
+            return self.line_value();
         }
         self.pos = line;
         Ok(Node::Plain(""))
@@ -328,7 +335,7 @@ impl<'a> Parser<'a> {
 
     /// The plain key at the current position, if the line holds `key:`.
     /// Leaves the position unchanged.
-    fn mapping_key(&self) -> Parse<Option<(&'a str, usize)>> {
+    fn mapping_key(&self) -> Option<(&'a str, usize)> {
         if matches!(
             self.peek(),
             None | Some(
@@ -350,7 +357,7 @@ impl<'a> Parser<'a> {
                     | b'?'
             )
         ) {
-            return Ok(None);
+            return None;
         }
         let mut i = self.pos;
         while let Some(&b) = self.bytes.get(i) {
@@ -363,48 +370,37 @@ impl<'a> Parser<'a> {
                 ) =>
                 {
                     let key = trim(&self.text[self.pos..i]);
-                    return Ok(Some((key, i + 1)));
+                    return Some((key, i + 1));
                 }
                 _ => i += 1,
             }
         }
-        Ok(None)
+        None
     }
 
     fn mapping(&mut self, indent: usize) -> Parse<Node<'a>> {
-        let mut entries: Vec<(Cow<'a, str>, Node<'a>)> = Vec::new();
+        let mut entries = Vec::new();
         loop {
             let key = if self.sequence_item() {
                 None
             } else {
-                self.mapping_key()?
+                self.mapping_key()
             };
             let Some((key, after)) = key else {
                 return Err("expected a mapping key".into());
             };
-            if entries.iter().any(|(k, _)| k == key) {
-                return Err(format!("duplicate mapping key `{key}`"));
-            }
+            check_key(&entries, key)?;
             self.pos = after;
             self.skip_spaces();
             let value = if matches!(self.peek(), None | Some(b'\n' | b'#')) {
                 self.finish_line()?;
                 self.block(indent as isize, true)?
             } else {
-                let value = self.inline()?;
-                self.finish_line()?;
-                value
+                self.line_value()?
             };
             entries.push((Cow::Borrowed(key), value));
-            let Some(next) = self.next_line()? else {
+            if !self.continue_block(indent, false)? {
                 break;
-            };
-            if next < indent || (next == 0 && (self.marker(b"---") || self.marker(b"..."))) {
-                self.pos -= next;
-                break;
-            }
-            if next > indent {
-                return unsupported("indentation or multi-line scalar");
             }
         }
         Ok(Node::Map(entries))
@@ -421,27 +417,43 @@ impl<'a> Parser<'a> {
                 self.block(indent as isize, false)?
             } else if self.sequence_item() {
                 return unsupported("compact nested sequence");
-            } else if self.mapping_key()?.is_some() {
+            } else if self.mapping_key().is_some() {
                 self.mapping(column)?
             } else {
-                let item = self.inline()?;
-                self.finish_line()?;
-                item
+                self.line_value()?
             };
             items.push(item);
-            let Some(next) = self.next_line()? else {
+            if !self.continue_block(indent, true)? {
                 break;
-            };
-            if next == indent && self.sequence_item() {
-                continue;
             }
-            if next > indent {
-                return unsupported("indentation or multi-line scalar");
-            }
-            self.pos -= next;
-            break;
         }
         Ok(Node::Seq(items))
+    }
+
+    /// Continue at a sibling or leave its line for the enclosing block.
+    fn continue_block(&mut self, indent: usize, sequence: bool) -> Parse<bool> {
+        let Some(next) = self.next_line()? else {
+            return Ok(false);
+        };
+        if next > indent {
+            return unsupported("indentation or multi-line scalar");
+        }
+        let sibling = next == indent
+            && if sequence {
+                self.sequence_item()
+            } else {
+                next != 0 || !(self.marker(b"---") || self.marker(b"..."))
+            };
+        if !sibling {
+            self.pos -= next;
+        }
+        Ok(sibling)
+    }
+
+    fn line_value(&mut self) -> Parse<Node<'a>> {
+        let value = self.inline()?;
+        self.finish_line()?;
+        Ok(value)
     }
 
     fn line_start(&self) -> usize {
@@ -493,119 +505,101 @@ impl<'a> Parser<'a> {
 
     fn flow(&mut self) -> Parse<Node<'a>> {
         match self.peek() {
-            Some(b'[') => {
-                self.pos += 1;
-                let mut items = Vec::new();
-                loop {
-                    self.skip_flow_space();
-                    if self.peek() == Some(b']') {
-                        self.pos += 1;
-                        return Ok(Node::Seq(items));
-                    }
-                    items.push(match self.peek() {
-                        Some(b'[' | b'{') => self.flow()?,
-                        _ => self.flow_scalar()?,
-                    });
-                    self.skip_flow_space();
-                    if self.peek() == Some(b':') {
-                        return unsupported("mapping in a flow sequence");
-                    }
-                    self.flow_separator(b']')?;
-                    if self.bytes[self.pos - 1] == b']' {
-                        return Ok(Node::Seq(items));
-                    }
-                }
-            }
-            Some(b'{') => {
-                self.pos += 1;
-                let mut entries: Vec<(Cow<'a, str>, Node<'a>)> = Vec::new();
-                loop {
-                    self.skip_flow_space();
-                    if self.peek() == Some(b'}') {
-                        self.pos += 1;
-                        return Ok(Node::Map(entries));
-                    }
-                    let key = match self.flow()? {
-                        Node::Plain(key) => Cow::Borrowed(key),
-                        Node::Str(key) => key,
-                        _ => return unsupported("collection key"),
-                    };
-                    if entries.iter().any(|(k, _)| *k == key) {
-                        return Err(format!("duplicate mapping key `{key}`"));
-                    }
-                    self.skip_flow_space();
-                    if self.peek() != Some(b':') {
-                        return Err("expected `:` in a flow mapping".into());
-                    }
-                    self.pos += 1;
-                    self.skip_flow_space();
-                    let value = if matches!(self.peek(), Some(b',' | b'}')) {
-                        Node::Plain("")
-                    } else {
-                        self.flow()?
-                    };
-                    entries.push((key, value));
-                    self.skip_flow_space();
-                    self.flow_separator(b'}')?;
-                    if self.bytes[self.pos - 1] == b'}' {
-                        return Ok(Node::Map(entries));
-                    }
-                }
-            }
+            Some(b'[') => self
+                .flow_entries(b']', |parser, _| parser.flow())
+                .map(Node::Seq),
+            Some(b'{') => self.flow_entries(b'}', Self::flow_entry).map(Node::Map),
             _ => self.flow_scalar(),
+        }
+    }
+
+    fn flow_entries<T>(
+        &mut self,
+        close: u8,
+        mut entry: impl FnMut(&mut Self, &[T]) -> Parse<T>,
+    ) -> Parse<Vec<T>> {
+        self.pos += 1;
+        let mut entries = Vec::new();
+        loop {
+            self.skip_flow_space();
+            if self.peek() == Some(close) {
+                self.pos += 1;
+                return Ok(entries);
+            }
+            entries.push(entry(self, &entries)?);
+            self.skip_flow_space();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b':') if close == b']' => return unsupported("mapping in a flow sequence"),
+                Some(b) if b == close => {
+                    self.pos += 1;
+                    return Ok(entries);
+                }
+                _ => return Err(format!("expected `,` or `{}`", close as char)),
+            }
+        }
+    }
+
+    fn flow_entry(&mut self, entries: &[Entry<'a>]) -> Parse<Entry<'a>> {
+        let key = match self.flow()? {
+            Node::Plain(key) => Cow::Borrowed(key),
+            Node::Str(key) => key,
+            _ => return unsupported("collection key"),
+        };
+        check_key(entries, &key)?;
+        self.skip_flow_space();
+        if self.peek() != Some(b':') {
+            return Err("expected `:` in a flow mapping".into());
+        }
+        self.pos += 1;
+        self.skip_flow_space();
+        let value = if matches!(self.peek(), Some(b',' | b'}')) {
+            Node::Plain("")
+        } else {
+            self.flow()?
+        };
+        Ok((key, value))
+    }
+
+    fn quoted(&mut self, quote: u8) -> Parse<Node<'a>> {
+        self.pos += 1;
+        let mut start = self.pos;
+        let mut owned: Option<String> = None;
+        loop {
+            self.pos += self.bytes[self.pos..]
+                .iter()
+                .position(|&b| b == quote || b == b'\n' || (quote == b'"' && b == b'\\'))
+                .unwrap_or(self.bytes.len() - self.pos);
+            match self.peek() {
+                Some(b'\\') if quote == b'"' => return unsupported("escape sequence"),
+                Some(b) if b == quote => {}
+                _ => return unsupported("multi-line quoted scalar"),
+            }
+            if quote == b'\'' && self.at(1) == Some(quote) {
+                // A doubled single quote keeps one quote.
+                owned
+                    .get_or_insert_with(String::new)
+                    .push_str(&self.text[start..=self.pos]);
+                self.pos += 2;
+                start = self.pos;
+                continue;
+            }
+            let rest = &self.text[start..self.pos];
+            self.pos += 1;
+            return Ok(Node::Str(match owned {
+                Some(mut text) => {
+                    text.push_str(rest);
+                    Cow::Owned(text)
+                }
+                None => Cow::Borrowed(rest),
+            }));
         }
     }
 
     /// A quoted or plain scalar inside a flow collection.
     fn flow_scalar(&mut self) -> Parse<Node<'a>> {
         match self.peek() {
-            Some(b'\'') => {
-                self.pos += 1;
-                let mut start = self.pos;
-                let mut owned: Option<String> = None;
-                loop {
-                    self.pos += self.bytes[self.pos..]
-                        .iter()
-                        .position(|&b| b == b'\'' || b == b'\n')
-                        .unwrap_or(self.bytes.len() - self.pos);
-                    if self.peek() != Some(b'\'') {
-                        return unsupported("multi-line quoted scalar");
-                    }
-                    if self.at(1) == Some(b'\'') {
-                        // `''` is an escaped quote: keep one.
-                        owned
-                            .get_or_insert_with(String::new)
-                            .push_str(&self.text[start..=self.pos]);
-                        self.pos += 2;
-                        start = self.pos;
-                        continue;
-                    }
-                    let rest = &self.text[start..self.pos];
-                    self.pos += 1;
-                    return Ok(Node::Str(match owned {
-                        Some(mut text) => {
-                            text.push_str(rest);
-                            Cow::Owned(text)
-                        }
-                        None => Cow::Borrowed(rest),
-                    }));
-                }
-            }
-            Some(b'"') => {
-                self.pos += 1;
-                let start = self.pos;
-                loop {
-                    match self.peek() {
-                        None | Some(b'\n') => return unsupported("multi-line quoted scalar"),
-                        Some(b'\\') => return unsupported("escape sequence"),
-                        Some(b'"') => {
-                            self.pos += 1;
-                            return Ok(Node::Str(Cow::Borrowed(&self.text[start..self.pos - 1])));
-                        }
-                        Some(_) => self.pos += 1,
-                    }
-                }
-            }
+            Some(quote @ (b'\'' | b'"')) => self.quoted(quote),
             Some(b'!' | b'&' | b'*' | b'|' | b'>' | b'%' | b'@' | b'`') => {
                 unsupported("anchor, alias, tag or block scalar")
             }
@@ -647,21 +641,6 @@ impl<'a> Parser<'a> {
                 }
                 Ok(plain(text))
             }
-        }
-    }
-
-    /// Consume `,` or the collection's `close` byte.
-    fn flow_separator(&mut self, close: u8) -> Parse<()> {
-        match self.peek() {
-            Some(b',') => {
-                self.pos += 1;
-                Ok(())
-            }
-            Some(b) if b == close => {
-                self.pos += 1;
-                Ok(())
-            }
-            _ => Err(format!("expected `,` or `{}`", close as char)),
         }
     }
 }

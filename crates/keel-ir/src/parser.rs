@@ -663,6 +663,59 @@ impl Parser {
         )
     }
 
+    // The caller consumes the opening delimiter. Once a separator appears,
+    // the next token must start another item, even if the list can be empty.
+    fn comma_list(
+        &mut self,
+        close: char,
+        mut item: impl FnMut(&mut Self) -> Result<(), ParseError>,
+    ) -> Result<(), ParseError> {
+        loop {
+            item(self)?;
+            if self.eat(&Tok::Punct(close)) {
+                return Ok(());
+            }
+            self.expect(Tok::Punct(','))?;
+        }
+    }
+
+    fn list<T>(
+        &mut self,
+        close: char,
+        allow_empty: bool,
+        mut item: impl FnMut(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<Vec<T>, ParseError> {
+        let mut items = Vec::new();
+        if !allow_empty || !self.eat(&Tok::Punct(close)) {
+            self.comma_list(close, |p| {
+                items.push(item(p)?);
+                Ok(())
+            })?;
+        }
+        Ok(items)
+    }
+
+    fn arrow_types<T>(
+        &mut self,
+        mut ty: impl FnMut(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<Vec<T>, ParseError> {
+        if !self.eat(&Tok::Arrow) {
+            Ok(Vec::new())
+        } else if self.eat(&Tok::Punct('(')) {
+            self.list(')', false, ty)
+        } else {
+            Ok(vec![ty(self)?])
+        }
+    }
+
+    fn range_endpoints(&mut self) -> Result<crate::IntegerRange, ParseError> {
+        let lower = self.int("a range endpoint bit pattern")? as u64;
+        self.expect(Tok::Punct(','))?;
+        let upper = self.int("a range endpoint bit pattern")? as u64;
+        self.expect(Tok::Punct(')'))?;
+        Ok(crate::IntegerRange { lower, upper })
+    }
+
     fn skip_newlines(&mut self) {
         while self.eat(&Tok::Newline) {}
     }
@@ -713,20 +766,7 @@ impl Parser {
                 self.expect(Tok::Punct(','))?;
             }
         }
-        let mut returns = Vec::new();
-        if self.eat(&Tok::Arrow) {
-            if self.eat(&Tok::Punct('(')) {
-                loop {
-                    returns.push(self.abi_param()?);
-                    if self.eat(&Tok::Punct(')')) {
-                        break;
-                    }
-                    self.expect(Tok::Punct(','))?;
-                }
-            } else {
-                returns.push(self.abi_param()?);
-            }
-        }
+        let returns = self.arrow_types(Self::abi_param)?;
         let mut cc = CallConv::C;
         if self.at(&Tok::Ident("cc".into())) {
             self.pos += 1;
@@ -739,17 +779,7 @@ impl Parser {
             };
             self.expect(Tok::Punct(')'))?;
         }
-        let mut x86_vector_abi = None;
-        if self.eat(&Tok::Ident("x86_vector_abi".into())) {
-            self.expect(Tok::Punct('('))?;
-            let (name, loc) = self.ident("an x86 vector ABI")?;
-            x86_vector_abi = Some(match name.as_str() {
-                "gnu" => crate::X86VectorAbi::Gnu,
-                "clang" => crate::X86VectorAbi::Clang,
-                _ => return Err(error(loc, format!("unknown x86 vector ABI `{name}`"))),
-            });
-            self.expect(Tok::Punct(')'))?;
-        }
+        let x86_vector_abi = self.x86_vector_abi("an x86 vector ABI")?;
         let returns_twice = self.eat(&Tok::Ident("returns_twice".into()));
         Ok(Signature {
             params,
@@ -759,6 +789,21 @@ impl Parser {
             returns_twice,
             x86_vector_abi,
         })
+    }
+
+    fn x86_vector_abi(&mut self, wanted: &str) -> Result<Option<crate::X86VectorAbi>, ParseError> {
+        if !self.eat(&Tok::Ident("x86_vector_abi".into())) {
+            return Ok(None);
+        }
+        self.expect(Tok::Punct('('))?;
+        let (name, loc) = self.ident(wanted)?;
+        let abi = match name.as_str() {
+            "gnu" => crate::X86VectorAbi::Gnu,
+            "clang" => crate::X86VectorAbi::Clang,
+            _ => return Err(error(loc, format!("unknown x86 vector ABI `{name}`"))),
+        };
+        self.expect(Tok::Punct(')'))?;
+        Ok(Some(abi))
     }
 
     /// A type with optional ABI attributes: `i8 sext`, `ptr byval {i32}`.
@@ -779,16 +824,7 @@ impl Parser {
     /// `{layout, ...}`, `[n x layout]` or a type.
     fn layout(&mut self) -> Result<Layout, ParseError> {
         if self.eat(&Tok::Punct('{')) {
-            let mut fields = Vec::new();
-            if !self.eat(&Tok::Punct('}')) {
-                loop {
-                    fields.push(self.layout()?);
-                    if self.eat(&Tok::Punct('}')) {
-                        break;
-                    }
-                    self.expect(Tok::Punct(','))?;
-                }
-            }
+            let fields = self.list('}', true, Self::layout)?;
             return Ok(Layout::Struct(fields));
         }
         if self.eat(&Tok::Punct('[')) {
@@ -851,104 +887,32 @@ impl Parser {
             }
             if self.eat(&Tok::Ident("optimize".into())) {
                 self.expect(Tok::Punct('('))?;
-                let mut options = Vec::new();
                 if self.peek() == &Tok::Punct(')') {
                     return Err(self.unexpected("an optimization option"));
                 }
-                loop {
-                    let option = if matches!(self.peek(), Tok::Str(_)) {
-                        crate::OptimizationOption::Options(self.string("an optimization option")?)
+                let options = self.list(')', false, |p| {
+                    Ok(if matches!(p.peek(), Tok::Str(_)) {
+                        crate::OptimizationOption::Options(p.string("an optimization option")?)
                     } else {
-                        crate::OptimizationOption::Level(self.u32("an optimization level")?)
-                    };
-                    options.push(option);
-                    if self.eat(&Tok::Punct(')')) {
-                        break;
-                    }
-                    self.expect(Tok::Punct(','))?;
-                }
+                        crate::OptimizationOption::Level(p.u32("an optimization level")?)
+                    })
+                })?;
                 attrs
                     .optimize
                     .append(&crate::FunctionOptimization::new(options));
                 continue;
             }
-            let mut found = false;
-            for name in [
-                "weak",
-                "constructor",
-                "used",
-                "retain",
-                "destructor",
-                "noninterposable",
-                "no_semantic_interposition",
-                "inlinehint",
-                "alwaysinline",
-                "noinline",
-                "fast_math",
-                "noreturn",
-                "nounwind",
-                "cold",
-                "hot",
-                "optnone",
-                "flatten",
-                "no_instrument_function",
-                "no_profile_instrument_function",
-                "frame_pointer",
-                "no_sibling_calls",
-                "preserve_memory_faults",
-                "conserve_stack",
-                "x86_no_sse",
-                "x86_no_x87",
-                "x86_skip_rax_setup",
-                "x86_no_loop_alignment",
-                "naked",
-                "interrupt",
-            ] {
-                if self.eat(&Tok::Ident(name.into())) {
-                    let flag = match name {
-                        "weak" => &mut attrs.weak,
-                        "constructor" => &mut attrs.constructor,
-                        "used" => &mut attrs.used,
-                        "retain" => &mut attrs.retain,
-                        "destructor" => &mut attrs.destructor,
-                        "noninterposable" => &mut attrs.noninterposable,
-                        "no_semantic_interposition" => &mut attrs.no_semantic_interposition,
-                        "inlinehint" => &mut attrs.inlinehint,
-                        "alwaysinline" => &mut attrs.alwaysinline,
-                        "noinline" => &mut attrs.noinline,
-                        "fast_math" => &mut attrs.fast_math,
-                        "noreturn" => &mut attrs.noreturn,
-                        "nounwind" => &mut attrs.nounwind,
-                        "cold" => &mut attrs.cold,
-                        "hot" => &mut attrs.hot,
-                        "optnone" => &mut attrs.optnone,
-                        "flatten" => &mut attrs.flatten,
-                        "no_instrument_function" => &mut attrs.no_instrument_function,
-                        "no_profile_instrument_function" => {
-                            &mut attrs.no_profile_instrument_function
-                        }
-                        "frame_pointer" => &mut attrs.frame_pointer,
-                        "no_sibling_calls" => &mut attrs.no_sibling_calls,
-                        "preserve_memory_faults" => &mut attrs.preserve_memory_faults,
-                        "conserve_stack" => &mut attrs.conserve_stack,
-                        "x86_no_sse" => &mut attrs.x86_no_sse,
-                        "x86_no_x87" => &mut attrs.x86_no_x87,
-                        "x86_skip_rax_setup" => &mut attrs.x86_skip_rax_setup,
-                        "x86_no_loop_alignment" => &mut attrs.x86_no_loop_alignment,
-                        "naked" => &mut attrs.naked,
-                        _ => &mut attrs.interrupt,
-                    };
-                    if *flag {
-                        return Err(self.unexpected("a non-duplicate function attribute"));
-                    }
-                    *flag = true;
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
+            let Tok::Ident(name) = self.peek() else {
                 break;
+            };
+            let Some(flag) = attrs.flag_mut(name) else {
+                break;
+            };
+            self.pos += 1;
+            if *flag {
+                return Err(self.unexpected("a non-duplicate function attribute"));
             }
+            *flag = true;
         }
         Ok(attrs)
     }
@@ -961,8 +925,8 @@ impl Parser {
         if self.eat(&Tok::Punct(')')) {
             return Ok(contract);
         }
-        loop {
-            let (property, loc) = self.ident("a contract property")?;
+        self.comma_list(')', |p| {
+            let (property, loc) = p.ident("a contract property")?;
             if !matches!(
                 property.as_str(),
                 "param" | "result" | "range_param" | "range_result"
@@ -976,30 +940,27 @@ impl Parser {
                 "nocallback" => contract.nocallback = true,
                 "preserves_access" => contract.preserves_access = true,
                 "range_param" | "range_result" => {
-                    self.expect(Tok::Punct('('))?;
-                    let index = self.u32("an integer contract position")?;
-                    self.expect(Tok::Punct(','))?;
-                    let lower = self.int("a range endpoint bit pattern")? as u64;
-                    self.expect(Tok::Punct(','))?;
-                    let upper = self.int("a range endpoint bit pattern")? as u64;
-                    self.expect(Tok::Punct(')'))?;
+                    p.expect(Tok::Punct('('))?;
+                    let index = p.u32("an integer contract position")?;
+                    p.expect(Tok::Punct(','))?;
+                    let range = p.range_endpoints()?;
                     let ranges = if property == "range_param" {
                         &mut contract.parameter_ranges
                     } else {
                         &mut contract.return_ranges
                     };
-                    ranges.push((index, crate::IntegerRange { lower, upper }));
+                    ranges.push((index, range));
                 }
                 "memory" => {
-                    self.expect(Tok::Punct('('))?;
+                    p.expect(Tok::Punct('('))?;
                     let mut regions = std::collections::BTreeSet::new();
-                    loop {
-                        let (region, loc) = self.ident("a memory region")?;
+                    p.comma_list(')', |p| {
+                        let (region, loc) = p.ident("a memory region")?;
                         if !regions.insert(region.clone()) {
                             return Err(error(loc, "duplicate memory region".into()));
                         }
-                        self.expect(Tok::Punct(':'))?;
-                        let (access, loc) = self.ident("none, read, write or readwrite")?;
+                        p.expect(Tok::Punct(':'))?;
+                        let (access, loc) = p.ident("none, read, write or readwrite")?;
                         let access = match access.as_str() {
                             "none" => crate::MemoryAccess::None,
                             "read" => crate::MemoryAccess::Read,
@@ -1013,41 +974,38 @@ impl Parser {
                             "inaccessible" => contract.memory.inaccessible = access,
                             _ => return Err(error(loc, "invalid memory region".into())),
                         }
-                        if self.eat(&Tok::Punct(')')) {
-                            break;
-                        }
-                        self.expect(Tok::Punct(','))?;
-                    }
+                        Ok(())
+                    })?;
                 }
                 "param" | "result" => {
-                    self.expect(Tok::Punct('('))?;
-                    let index = self.u32("a pointer contract position")?;
+                    p.expect(Tok::Punct('('))?;
+                    let index = p.u32("a pointer contract position")?;
                     let mut pointer = crate::PointerContract::default();
                     let mut properties = std::collections::BTreeSet::new();
-                    while !self.eat(&Tok::Punct(')')) {
-                        self.expect(Tok::Punct(','))?;
-                        let (name, loc) = self.ident("a pointer contract property")?;
+                    while !p.eat(&Tok::Punct(')')) {
+                        p.expect(Tok::Punct(','))?;
+                        let (name, loc) = p.ident("a pointer contract property")?;
                         if !properties.insert(name.clone()) {
                             return Err(error(loc, "duplicate pointer contract property".into()));
                         }
                         match name.as_str() {
-                            "align" => pointer.align = self.u32("a pointer alignment")?,
+                            "align" => pointer.align = p.u32("a pointer alignment")?,
                             "nonnull" => pointer.nonnull = true,
                             "nocapture" => pointer.capture = crate::CaptureContract::NONE,
                             "noalias" => pointer.return_noalias = true,
                             "captures" => {
-                                self.expect(Tok::Punct('('))?;
-                                self.expect(Tok::Ident("other".into()))?;
-                                let other = self.capture_components()?;
-                                self.expect(Tok::Punct(','))?;
-                                self.expect(Tok::Ident("ret".into()))?;
-                                let returned = self.capture_components()?;
-                                self.expect(Tok::Punct(')'))?;
+                                p.expect(Tok::Punct('('))?;
+                                p.expect(Tok::Ident("other".into()))?;
+                                let other = p.capture_components()?;
+                                p.expect(Tok::Punct(','))?;
+                                p.expect(Tok::Ident("ret".into()))?;
+                                let returned = p.capture_components()?;
+                                p.expect(Tok::Punct(')'))?;
                                 pointer.capture = crate::CaptureContract { other, returned };
                             }
                             "readable_or_null" => {
                                 pointer.readable_or_null_bytes =
-                                    u64::try_from(self.int("a conditional readable extent")?)
+                                    u64::try_from(p.int("a conditional readable extent")?)
                                         .map_err(|_| {
                                             error(
                                                 loc,
@@ -1058,7 +1016,7 @@ impl Parser {
                             }
                             "readable" => {
                                 pointer.readable_bytes = u64::try_from(
-                                    self.int("a readable byte extent")?,
+                                    p.int("a readable byte extent")?,
                                 )
                                 .map_err(|_| {
                                     error(
@@ -1074,7 +1032,7 @@ impl Parser {
                         }
                     }
                     if properties.contains("captures") && properties.contains("nocapture") {
-                        return Err(self.unexpected("one capture contract spelling"));
+                        return Err(p.unexpected("one capture contract spelling"));
                     }
                     let positions = if property == "param" {
                         &mut contract.parameters
@@ -1088,11 +1046,8 @@ impl Parser {
                 }
                 _ => return Err(error(loc, "unknown contract property".into())),
             }
-            if self.eat(&Tok::Punct(')')) {
-                break;
-            }
-            self.expect(Tok::Punct(','))?;
-        }
+            Ok(())
+        })?;
         Ok(contract)
     }
 
@@ -1103,8 +1058,8 @@ impl Parser {
         let mut address = false;
         let mut provenance = false;
         let mut none = false;
-        loop {
-            let (name, loc) = self.ident("a capture component")?;
+        self.comma_list(')', |p| {
+            let (name, loc) = p.ident("a capture component")?;
             match name.as_str() {
                 "none" if !none && !address && !provenance => none = true,
                 "address" | "address_is_null" if !address && !none => {
@@ -1125,11 +1080,8 @@ impl Parser {
                 }
                 _ => return Err(error(loc, "invalid or duplicate capture component".into())),
             }
-            if self.eat(&Tok::Punct(')')) {
-                break;
-            }
-            self.expect(Tok::Punct(','))?;
-        }
+            Ok(())
+        })?;
         Ok(components)
     }
 
@@ -1435,19 +1387,13 @@ impl Parser {
         }
         let align = self.u32("an alignment")?;
         self.expect(Tok::Punct('{'))?;
-        let mut items = Vec::new();
         self.skip_newlines();
-        if !self.eat(&Tok::Punct('}')) {
-            loop {
-                items.push(self.data_item()?);
-                self.skip_newlines();
-                if self.eat(&Tok::Punct('}')) {
-                    break;
-                }
-                self.expect(Tok::Punct(','))?;
-                self.skip_newlines();
-            }
-        }
+        let items = self.list('}', true, |p| {
+            p.skip_newlines();
+            let item = p.data_item()?;
+            p.skip_newlines();
+            Ok(item)
+        })?;
         self.expect(Tok::Newline)?;
         Ok(DataObject {
             name,
@@ -1546,19 +1492,16 @@ impl Parser {
         if std::mem::replace(&mut names.block_defined[block.index()], true) {
             return Err(error(loc, format!("block `{name}` is defined twice")));
         }
-        let mut params = Vec::new();
-        if self.eat(&Tok::Punct('(')) {
-            loop {
-                let (pname, ploc) = self.ident("a parameter name")?;
-                self.expect(Tok::Punct(':'))?;
-                let ty = self.ty()?;
-                params.push((names.define_value(&pname, ploc)?, ty));
-                if self.eat(&Tok::Punct(')')) {
-                    break;
-                }
-                self.expect(Tok::Punct(','))?;
-            }
-        }
+        let params = if self.eat(&Tok::Punct('(')) {
+            self.list(')', false, |p| {
+                let (name, loc) = p.ident("a parameter name")?;
+                p.expect(Tok::Punct(':'))?;
+                let ty = p.ty()?;
+                Ok((names.define_value(&name, loc)?, ty))
+            })?
+        } else {
+            Vec::new()
+        };
         self.expect(Tok::Punct(':'))?;
         self.expect(Tok::Newline)?;
 
@@ -1592,13 +1535,7 @@ impl Parser {
             self.tokens[self.pos + 1].0,
             Tok::Punct('=') | Tok::Punct(',')
         ) {
-            loop {
-                results.push(self.ident("a result name")?);
-                if self.eat(&Tok::Punct('=')) {
-                    break;
-                }
-                self.expect(Tok::Punct(','))?;
-            }
+            results = self.list('=', false, |p| p.ident("a result name"))?;
         }
         let (opcode, op_loc) = self.ident("an opcode")?;
         let (base, suffix) = match opcode.split_once('.') {
@@ -1635,41 +1572,35 @@ impl Parser {
             }
         } else if let Ok(op) = base.parse::<VectorBinaryOp>() {
             no_suffix()?;
-            let a = self.value(names)?;
-            self.expect(Tok::Punct(','))?;
             InstData::VectorBinary {
                 op,
-                args: [a, self.value(names)?],
+                args: self.fixed_values(names)?,
             }
-        } else if let Some(op) = base.strip_prefix('v').and_then(parse_unary_op) {
+        } else if let Some(op) = base.strip_prefix('v').and_then(UnaryOp::parse_name) {
             no_suffix()?;
             InstData::VectorUnary {
                 op,
                 arg: self.value(names)?,
             }
-        } else if let Some(op) = parse_unary_op(base) {
+        } else if let Some(op) = UnaryOp::parse_name(base) {
             no_suffix()?;
             InstData::Unary {
                 op,
                 arg: self.value(names)?,
             }
-        } else if let Some(op) = parse_binary_op(base) {
+        } else if let Some(op) = BinaryOp::parse_name(base) {
             no_suffix()?;
-            let a = self.value(names)?;
-            self.expect(Tok::Punct(','))?;
             InstData::Binary {
                 op,
-                args: [a, self.value(names)?],
+                args: self.fixed_values(names)?,
             }
-        } else if let Some(op) = parse_overflow_op(base) {
+        } else if let Some(op) = OverflowOp::parse_name(base) {
             no_suffix()?;
-            let a = self.value(names)?;
-            self.expect(Tok::Punct(','))?;
             InstData::Overflow {
                 op,
-                args: [a, self.value(names)?],
+                args: self.fixed_values(names)?,
             }
-        } else if let Some(op) = parse_convert_op(base) {
+        } else if let Some(op) = ConvertOp::parse_name(base) {
             InstData::Convert {
                 op,
                 ty: suffix_type("type")?,
@@ -1690,45 +1621,25 @@ impl Parser {
                 }
                 "vinsert" => {
                     no_suffix()?;
-                    let a = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
-                    let b = self.value(names)?;
+                    let args = self.fixed_values(names)?;
                     self.expect(Tok::Punct(','))?;
                     InstData::VectorInsert {
-                        args: [a, b],
+                        args,
                         lane: self.lane_index()?,
                     }
                 }
                 "vshuffle" => {
                     no_suffix()?;
-                    let a = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
-                    let b = self.value(names)?;
+                    let args = self.fixed_values(names)?;
                     self.expect(Tok::Punct(','))?;
                     self.expect(Tok::Punct('['))?;
-                    let mut lanes = Vec::new();
-                    if !self.eat(&Tok::Punct(']')) {
-                        loop {
-                            lanes.push(self.lane_index()?);
-                            if self.eat(&Tok::Punct(']')) {
-                                break;
-                            }
-                            self.expect(Tok::Punct(','))?;
-                        }
-                    }
-                    InstData::VectorShuffle {
-                        args: [a, b],
-                        lanes,
-                    }
+                    let lanes = self.list(']', true, Self::lane_index)?;
+                    InstData::VectorShuffle { args, lanes }
                 }
                 "vselect" => {
                     no_suffix()?;
-                    let a = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
-                    let b = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
                     InstData::VectorSelect {
-                        args: [a, b, self.value(names)?],
+                        args: self.fixed_values(names)?,
                     }
                 }
                 "iconst" => {
@@ -1738,12 +1649,8 @@ impl Parser {
                 }
                 "fma" => {
                     no_suffix()?;
-                    let a = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
-                    let b = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
                     InstData::Fma {
-                        args: [a, b, self.value(names)?],
+                        args: self.fixed_values(names)?,
                     }
                 }
                 "fconst" => {
@@ -1846,38 +1753,34 @@ impl Parser {
                     };
                     InstData::EhTypeid { typeinfo }
                 }
-                "return_call_indirect" => {
+                "call_indirect" | "return_call_indirect" => {
                     no_suffix()?;
                     let callee = self.value(names)?;
                     let args = self.call_arg_list(names)?;
                     self.expect(Tok::Punct(':'))?;
                     let sig = self.signature()?;
-                    InstData::ReturnCallIndirect {
-                        sig: names.signature(sig),
-                        callee,
-                        args,
-                    }
-                }
-                "call_indirect" => {
-                    no_suffix()?;
-                    let callee = self.value(names)?;
-                    let args = self.call_arg_list(names)?;
-                    self.expect(Tok::Punct(':'))?;
-                    let sig = self.signature()?;
-                    if sig.returns.len() != results.len() {
-                        return Err(error(
-                            op_loc,
-                            format!(
-                                "the signature returns {} value(s), but {} result(s) are named",
-                                sig.returns.len(),
-                                results.len()
-                            ),
-                        ));
-                    }
-                    InstData::CallIndirect {
-                        sig: names.signature(sig),
-                        callee,
-                        args,
+                    if base == "call_indirect" {
+                        if sig.returns.len() != results.len() {
+                            return Err(error(
+                                op_loc,
+                                format!(
+                                    "the signature returns {} value(s), but {} result(s) are named",
+                                    sig.returns.len(),
+                                    results.len()
+                                ),
+                            ));
+                        }
+                        InstData::CallIndirect {
+                            sig: names.signature(sig),
+                            callee,
+                            args,
+                        }
+                    } else {
+                        InstData::ReturnCallIndirect {
+                            sig: names.signature(sig),
+                            callee,
+                            args,
+                        }
                     }
                 }
                 "symbol_addr" => {
@@ -1929,20 +1832,7 @@ impl Parser {
                     let constraints_loc = self.loc();
                     let constraints = self.string("a constraint string like `\"=r,r\"`")?;
                     let args = self.arg_list(names)?;
-                    let mut types = Vec::new();
-                    if self.eat(&Tok::Arrow) {
-                        if self.eat(&Tok::Punct('(')) {
-                            loop {
-                                types.push(self.ty()?);
-                                if self.eat(&Tok::Punct(')')) {
-                                    break;
-                                }
-                                self.expect(Tok::Punct(','))?;
-                            }
-                        } else {
-                            types.push(self.ty()?);
-                        }
-                    }
+                    let types = self.arrow_types(Self::ty)?;
                     if types.len() != results.len() {
                         return Err(error(
                             op_loc,
@@ -1980,23 +1870,17 @@ impl Parser {
                 }
                 "select" => {
                     no_suffix()?;
-                    let cond = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
-                    let if_true = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
                     InstData::Select {
-                        args: [cond, if_true, self.value(names)?],
+                        args: self.fixed_values(names)?,
                     }
                 }
                 "icmp" | "vicmp" => {
                     let s = suffix.ok_or_else(|| {
                         error(op_loc, "`icmp` needs a condition like `icmp.eq`".into())
                     })?;
-                    let cond = parse_cond(s)
+                    let cond = IntCC::parse_name(s)
                         .ok_or_else(|| error(op_loc, format!("unknown condition `{s}`")))?;
-                    let a = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
-                    let args = [a, self.value(names)?];
+                    let args = self.fixed_values(names)?;
                     if base == "vicmp" {
                         InstData::VectorIcmp { cond, args }
                     } else {
@@ -2007,11 +1891,9 @@ impl Parser {
                     let s = suffix.ok_or_else(|| {
                         error(op_loc, "`fcmp` needs a condition like `fcmp.lt`".into())
                     })?;
-                    let cond = parse_float_cond(s)
+                    let cond = FloatCC::parse_name(s)
                         .ok_or_else(|| error(op_loc, format!("unknown condition `{s}`")))?;
-                    let a = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
-                    let args = [a, self.value(names)?];
+                    let args = self.fixed_values(names)?;
                     if base == "vfcmp" {
                         InstData::VectorFcmp { cond, args }
                     } else {
@@ -2029,21 +1911,7 @@ impl Parser {
                         .slots
                         .get(&slot)
                         .ok_or_else(|| error(loc, format!("unknown stack slot `{slot}`")))?;
-                    let x86_vector_abi = if self.eat(&Tok::Ident("x86_vector_abi".into())) {
-                        self.expect(Tok::Punct('('))?;
-                        let (name, loc) = self.ident("an x86 vector ABI")?;
-                        let abi = match name.as_str() {
-                            "gnu" => crate::X86VectorAbi::Gnu,
-                            "clang" => crate::X86VectorAbi::Clang,
-                            _ => {
-                                return Err(error(loc, format!("unknown x86 vector ABI `{name}`")));
-                            }
-                        };
-                        self.expect(Tok::Punct(')'))?;
-                        Some(abi)
-                    } else {
-                        None
-                    };
+                    let x86_vector_abi = self.x86_vector_abi("an x86 vector ABI")?;
                     InstData::AggregateVaArg {
                         layout,
                         list,
@@ -2054,19 +1922,7 @@ impl Parser {
                 "va_arg" => {
                     let ty = suffix_type("type")?;
                     let list = self.value(names)?;
-                    let mut x86_vector_abi = None;
-                    if self.eat(&Tok::Ident("x86_vector_abi".into())) {
-                        self.expect(Tok::Punct('('))?;
-                        let (name, loc) = self.ident("an x86 va_list producer ABI")?;
-                        x86_vector_abi = Some(match name.as_str() {
-                            "gnu" => crate::X86VectorAbi::Gnu,
-                            "clang" => crate::X86VectorAbi::Clang,
-                            _ => {
-                                return Err(error(loc, format!("unknown x86 vector ABI `{name}`")));
-                            }
-                        });
-                        self.expect(Tok::Punct(')'))?;
-                    }
+                    let x86_vector_abi = self.x86_vector_abi("an x86 va_list producer ABI")?;
                     InstData::VaArg {
                         ty,
                         list,
@@ -2101,16 +1957,14 @@ impl Parser {
                             "`atomic_rmw` needs an operation like `atomic_rmw.add`".into(),
                         )
                     })?;
-                    let op = parse_rmw_op(s).ok_or_else(|| {
+                    let op = RmwOp::parse_name(s).ok_or_else(|| {
                         error(op_loc, format!("unknown atomic_rmw operation `{s}`"))
                     })?;
                     let ordering = self.ordering()?;
-                    let addr = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
                     InstData::AtomicRmw {
                         op,
                         ordering,
-                        args: [addr, self.value(names)?],
+                        args: self.fixed_values(names)?,
                     }
                 }
                 "atomic_cas" => {
@@ -2128,15 +1982,11 @@ impl Parser {
                         ));
                     }
                     let failure = self.ordering()?;
-                    let addr = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
-                    let expected = self.value(names)?;
-                    self.expect(Tok::Punct(','))?;
                     InstData::AtomicCas {
                         success,
                         failure,
                         weak,
-                        args: [addr, expected, self.value(names)?],
+                        args: self.fixed_values(names)?,
                     }
                 }
                 "fence" => {
@@ -2182,15 +2032,12 @@ impl Parser {
                     self.expect(Tok::Punct(','))?;
                     self.expect(Tok::Punct('['))?;
                     if !self.eat(&Tok::Punct(']')) {
-                        loop {
-                            cases.push(self.int("a case value")?);
-                            self.expect(Tok::Punct(':'))?;
-                            dests.push(self.block_call(names)?);
-                            if self.eat(&Tok::Punct(']')) {
-                                break;
-                            }
-                            self.expect(Tok::Punct(','))?;
-                        }
+                        self.comma_list(']', |p| {
+                            cases.push(p.int("a case value")?);
+                            p.expect(Tok::Punct(':'))?;
+                            dests.push(p.block_call(names)?);
+                            Ok(())
+                        })?;
                     }
                     InstData::Switch {
                         arg,
@@ -2213,14 +2060,7 @@ impl Parser {
             }
         };
         let contract = if self.eat(&Tok::Ident("contract".into())) {
-            if !matches!(
-                &data,
-                InstData::Call { .. }
-                    | InstData::CallIndirect { .. }
-                    | InstData::Invoke { .. }
-                    | InstData::ReturnCall { .. }
-                    | InstData::ReturnCallIndirect { .. }
-            ) {
+            if data.call_args().is_none() {
                 return Err(error(
                     op_loc,
                     "call-site contract requires a call instruction".into(),
@@ -2316,24 +2156,20 @@ impl Parser {
         if self.eat(&Tok::Punct(')')) {
             return Ok(facts);
         }
-        loop {
-            let (name, loc) = self.ident("a result fact")?;
+        self.comma_list(')', |p| {
+            let (name, loc) = p.ident("a result fact")?;
             if !seen.insert(name.clone()) {
                 return Err(error(loc, "duplicate result fact".into()));
             }
             match name.as_str() {
                 "range" => {
-                    self.expect(Tok::Punct('('))?;
-                    let lower = self.int("a range endpoint bit pattern")? as u64;
-                    self.expect(Tok::Punct(','))?;
-                    let upper = self.int("a range endpoint bit pattern")? as u64;
-                    self.expect(Tok::Punct(')'))?;
-                    facts.range = Some(crate::IntegerRange { lower, upper });
+                    p.expect(Tok::Punct('('))?;
+                    facts.range = Some(p.range_endpoints()?);
                 }
-                "align" => facts.align = self.u32("a result pointer alignment")?,
+                "align" => facts.align = p.u32("a result pointer alignment")?,
                 "nonnull" => facts.nonnull = true,
                 "readable" | "readable_or_null" => {
-                    let extent = u64::try_from(self.int("a result readable extent")?)
+                    let extent = u64::try_from(p.int("a result readable extent")?)
                         .map_err(|_| error(loc, "readable extent must be nonnegative".into()))?;
                     if name == "readable" {
                         facts.readable_bytes = extent;
@@ -2343,11 +2179,8 @@ impl Parser {
                 }
                 _ => return Err(error(loc, "unknown result fact".into())),
             }
-            if self.eat(&Tok::Punct(')')) {
-                break;
-            }
-            self.expect(Tok::Punct(','))?;
-        }
+            Ok(())
+        })?;
         Ok(facts)
     }
 
@@ -2380,20 +2213,13 @@ impl Parser {
 
     fn ordering(&mut self) -> Result<Ordering, ParseError> {
         let (name, loc) = self.ident("an ordering like `seq_cst`")?;
-        Ok(match name.as_str() {
-            "relaxed" => Ordering::Relaxed,
-            "acquire" => Ordering::Acquire,
-            "release" => Ordering::Release,
-            "acq_rel" => Ordering::AcqRel,
-            "seq_cst" => Ordering::SeqCst,
-            _ => {
-                return Err(error(
-                    loc,
-                    format!(
-                        "expected an ordering (`relaxed`, `acquire`, `release`, `acq_rel` or `seq_cst`), found `{name}`"
-                    ),
-                ));
-            }
+        Ordering::parse_name(&name).ok_or_else(|| {
+            error(
+                loc,
+                format!(
+                    "expected an ordering (`relaxed`, `acquire`, `release`, `acq_rel` or `seq_cst`), found `{name}`"
+                ),
+            )
         })
     }
 
@@ -2429,38 +2255,21 @@ impl Parser {
 
     fn call_arg_list(&mut self, names: &mut Names) -> Result<crate::CallArgs, ParseError> {
         self.expect(Tok::Punct('('))?;
-        let mut args = Vec::new();
-        if !self.eat(&Tok::Punct(')')) {
-            loop {
-                let value = self.value(names)?;
-                let abi = if self.eat(&Tok::Punct(':')) {
-                    Some(self.abi_param()?)
-                } else {
-                    None
-                };
-                args.push((value, abi));
-                if self.eat(&Tok::Punct(')')) {
-                    break;
-                }
-                self.expect(Tok::Punct(','))?;
-            }
-        }
+        let args = self.list(')', true, |p| {
+            let value = p.value(names)?;
+            let abi = if p.eat(&Tok::Punct(':')) {
+                Some(p.abi_param()?)
+            } else {
+                None
+            };
+            Ok((value, abi))
+        })?;
         Ok(crate::CallArgs::from_optional(args))
     }
 
     fn arg_list(&mut self, names: &mut Names) -> Result<Vec<Value>, ParseError> {
         self.expect(Tok::Punct('('))?;
-        let mut args = Vec::new();
-        if !self.eat(&Tok::Punct(')')) {
-            loop {
-                args.push(self.value(names)?);
-                if self.eat(&Tok::Punct(')')) {
-                    break;
-                }
-                self.expect(Tok::Punct(','))?;
-            }
-        }
-        Ok(args)
+        self.list(')', true, |p| p.value(names))
     }
 
     fn string(&mut self, wanted: &str) -> Result<String, ParseError> {
@@ -2478,19 +2287,26 @@ impl Parser {
         Ok(names.value(&name, loc))
     }
 
+    fn fixed_values<const N: usize>(
+        &mut self,
+        names: &mut Names,
+    ) -> Result<[Value; N], ParseError> {
+        let mut values = [self.value(names)?; N];
+        for value in &mut values[1..] {
+            self.expect(Tok::Punct(','))?;
+            *value = self.value(names)?;
+        }
+        Ok(values)
+    }
+
     fn block_call(&mut self, names: &mut Names) -> Result<BlockCall, ParseError> {
         let (name, loc) = self.ident("a block name")?;
         let block = names.block(&name, loc);
-        let mut args = Vec::new();
-        if self.eat(&Tok::Punct('(')) && !self.eat(&Tok::Punct(')')) {
-            loop {
-                args.push(self.value(names)?);
-                if self.eat(&Tok::Punct(')')) {
-                    break;
-                }
-                self.expect(Tok::Punct(','))?;
-            }
-        }
+        let args = if self.eat(&Tok::Punct('(')) {
+            self.list(')', true, |p| p.value(names))?
+        } else {
+            Vec::new()
+        };
         Ok(BlockCall { block, args })
     }
 }
@@ -2824,142 +2640,6 @@ fn parse_type(s: &str) -> Option<Type> {
         "f80" => Type::F80,
         "ptr" => Type::Ptr,
         _ => Type::Vector(s.parse().ok()?),
-    })
-}
-
-fn parse_binary_op(s: &str) -> Option<BinaryOp> {
-    Some(match s {
-        "iadd" => BinaryOp::Iadd,
-        "isub" => BinaryOp::Isub,
-        "imul" => BinaryOp::Imul,
-        "udiv" => BinaryOp::Udiv,
-        "sdiv" => BinaryOp::Sdiv,
-        "urem" => BinaryOp::Urem,
-        "srem" => BinaryOp::Srem,
-        "and" => BinaryOp::And,
-        "or" => BinaryOp::Or,
-        "xor" => BinaryOp::Xor,
-        "shl" => BinaryOp::Shl,
-        "ushr" => BinaryOp::Ushr,
-        "sshr" => BinaryOp::Sshr,
-        "rotl" => BinaryOp::Rotl,
-        "rotr" => BinaryOp::Rotr,
-        "umulhi" => BinaryOp::Umulhi,
-        "smulhi" => BinaryOp::Smulhi,
-        "ptradd" => BinaryOp::Ptradd,
-        "fadd" => BinaryOp::Fadd,
-        "fsub" => BinaryOp::Fsub,
-        "fmul" => BinaryOp::Fmul,
-        "fdiv" => BinaryOp::Fdiv,
-        "fmin" => BinaryOp::Fmin,
-        "fmax" => BinaryOp::Fmax,
-        "fcopysign" => BinaryOp::Fcopysign,
-        _ => return None,
-    })
-}
-
-fn parse_unary_op(s: &str) -> Option<UnaryOp> {
-    Some(match s {
-        "ineg" => UnaryOp::Ineg,
-        "bnot" => UnaryOp::Bnot,
-        "clz" => UnaryOp::Clz,
-        "ctz" => UnaryOp::Ctz,
-        "popcnt" => UnaryOp::Popcnt,
-        "bswap" => UnaryOp::Bswap,
-        "fneg" => UnaryOp::Fneg,
-        "fabs" => UnaryOp::Fabs,
-        "fsqrt" => UnaryOp::Fsqrt,
-        "fceil" => UnaryOp::Fceil,
-        "ffloor" => UnaryOp::Ffloor,
-        "ftrunc" => UnaryOp::Ftrunc,
-        "fnearest" => UnaryOp::Fnearest,
-        _ => return None,
-    })
-}
-
-fn parse_rmw_op(s: &str) -> Option<RmwOp> {
-    Some(match s {
-        "add" => RmwOp::Add,
-        "sub" => RmwOp::Sub,
-        "and" => RmwOp::And,
-        "or" => RmwOp::Or,
-        "xor" => RmwOp::Xor,
-        "xchg" => RmwOp::Xchg,
-        "umin" => RmwOp::Umin,
-        "umax" => RmwOp::Umax,
-        "smin" => RmwOp::Smin,
-        "smax" => RmwOp::Smax,
-        _ => return None,
-    })
-}
-
-fn parse_overflow_op(s: &str) -> Option<OverflowOp> {
-    Some(match s {
-        "uadd_overflow" => OverflowOp::Uadd,
-        "sadd_overflow" => OverflowOp::Sadd,
-        "usub_overflow" => OverflowOp::Usub,
-        "ssub_overflow" => OverflowOp::Ssub,
-        "umul_overflow" => OverflowOp::Umul,
-        "smul_overflow" => OverflowOp::Smul,
-        _ => return None,
-    })
-}
-
-fn parse_convert_op(s: &str) -> Option<ConvertOp> {
-    Some(match s {
-        "sext" => ConvertOp::Sext,
-        "uext" => ConvertOp::Uext,
-        "trunc" => ConvertOp::Trunc,
-        "ptrtoint" => ConvertOp::PtrToInt,
-        "inttoptr" => ConvertOp::IntToPtr,
-        "fpext" => ConvertOp::Fpext,
-        "fptrunc" => ConvertOp::Fptrunc,
-        "fptosi" => ConvertOp::Fptosi,
-        "fptoui" => ConvertOp::Fptoui,
-        "sitofp" => ConvertOp::Sitofp,
-        "uitofp" => ConvertOp::Uitofp,
-        "bitcast" => ConvertOp::Bitcast,
-        "swiden_low" => ConvertOp::SwidenLow,
-        "uwiden_low" => ConvertOp::UwidenLow,
-        "swiden_high" => ConvertOp::SwidenHigh,
-        "uwiden_high" => ConvertOp::UwidenHigh,
-        "narrow_low" => ConvertOp::NarrowLow,
-        "spairwise_add_long" => ConvertOp::SpairwiseAddLong,
-        "upairwise_add_long" => ConvertOp::UpairwiseAddLong,
-        "snarrow_sat_low" => ConvertOp::SnarrowSatLow,
-        "unarrow_sat_low" => ConvertOp::UnarrowSatLow,
-        "sunarrow_sat_low" => ConvertOp::SunarrowSatLow,
-        _ => return None,
-    })
-}
-
-fn parse_cond(s: &str) -> Option<IntCC> {
-    Some(match s {
-        "eq" => IntCC::Eq,
-        "ne" => IntCC::Ne,
-        "slt" => IntCC::Slt,
-        "sle" => IntCC::Sle,
-        "sgt" => IntCC::Sgt,
-        "sge" => IntCC::Sge,
-        "ult" => IntCC::Ult,
-        "ule" => IntCC::Ule,
-        "ugt" => IntCC::Ugt,
-        "uge" => IntCC::Uge,
-        _ => return None,
-    })
-}
-
-fn parse_float_cond(s: &str) -> Option<FloatCC> {
-    Some(match s {
-        "eq" => FloatCC::Eq,
-        "ne" => FloatCC::Ne,
-        "lt" => FloatCC::Lt,
-        "le" => FloatCC::Le,
-        "gt" => FloatCC::Gt,
-        "ge" => FloatCC::Ge,
-        "ord" => FloatCC::Ord,
-        "uno" => FloatCC::Uno,
-        _ => return None,
     })
 }
 

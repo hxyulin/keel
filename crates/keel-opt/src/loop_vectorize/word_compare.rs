@@ -1,24 +1,15 @@
 //! Remove repeated range checks from word comparisons that can exit early.
 use super::*;
+use crate::loop_ir::{has_debug, ptr_bits, redirect};
 use keel_ir::{MemoryFlags, ValueDef};
 
-const WORD_BYTES: i64 = 8;
 const GROUP_WORDS: i64 = 4;
 
-pub(crate) struct LoopUnrollWords;
-
-impl crate::Pass for LoopUnrollWords {
-    fn name(&self) -> &'static str {
-        "loop-unroll-words"
-    }
-    fn description(&self) -> &'static str {
-        "unroll guarded word comparisons without reading past a mismatch"
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-    fn run(&self, f: &mut Function, _: &crate::OptimizationContext) -> bool {
-        if f.debug_loc.is_some() || f.debug_return.is_some() || !f.debug_vars.is_empty() {
+pub(crate) static LOOP_UNROLL_WORDS: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-unroll-words",
+    "unroll guarded word comparisons without reading past a mismatch",
+    |f, _| {
+        if has_debug(f) {
             return false;
         }
         let blocks = f.blocks().collect::<Vec<_>>();
@@ -30,8 +21,9 @@ impl crate::Pass for LoopUnrollWords {
             }
         }
         changed
-    }
-}
+    },
+    crate::PassFamily::Other,
+);
 
 struct WordLoop {
     header: Block,
@@ -42,17 +34,6 @@ struct WordLoop {
     live_out: Vec<(usize, Value)>,
     suffix: BlockCall,
     next: [Value; 2],
-}
-
-fn advance(f: &Function, next: Value, ptr: Value) -> Option<Inst> {
-    let inst = def(f, next)?;
-    match *f.inst_data(inst) {
-        D::Binary {
-            op: B::Ptradd,
-            args,
-        } if f.resolve(args[0]) == ptr && int_const(f, args[1]) == Some(WORD_BYTES) => Some(inst),
-        _ => None,
-    }
 }
 
 fn analyze(f: &Function, header: Block) -> Option<WordLoop> {
@@ -111,8 +92,8 @@ fn analyze(f: &Function, header: Block) -> Option<WordLoop> {
     if again.block != header || [header, latch, mismatch].contains(&suffix.block) {
         return None;
     }
-    let step_left = advance(f, next_left, left)?;
-    let step_right = advance(f, next_right, right)?;
+    let step_left = word_advance(f, next_left, left)?;
+    let step_right = word_advance(f, next_right, right)?;
     let compare = def(f, *cond)?;
     let D::Icmp { cond, args } = *f.inst_data(compare) else {
         return None;
@@ -159,21 +140,7 @@ fn analyze(f: &Function, header: Block) -> Option<WordLoop> {
     {
         return None;
     }
-    let preds = analysis.cfg.preds(header);
-    let [a, b] = *preds else {
-        return None;
-    };
-    let pre = if a == latch {
-        b
-    } else if b == latch {
-        a
-    } else {
-        return None;
-    };
-    let &incoming = f.block_insts(pre).last()?;
-    if !matches!(f.inst_data(incoming), D::Brif { .. } | D::Jump { .. }) {
-        return None;
-    }
+    let incoming = forward_entry(f, &analysis, header, latch)?;
 
     let values = [left, right, loaded[0], loaded[1], diff];
     let mut needed = [false; 5];
@@ -212,18 +179,6 @@ fn analyze(f: &Function, header: Block) -> Option<WordLoop> {
         suffix: suffix.clone(),
         next,
     })
-}
-
-fn ptr_bits(f: &mut Function, b: Block, v: Value) -> Value {
-    emit(
-        f,
-        b,
-        D::Convert {
-            op: ConvertOp::PtrToInt,
-            ty: Type::I64,
-            arg: v,
-        },
-    )
 }
 
 fn unroll(f: &mut Function, words: WordLoop) {
@@ -332,9 +287,5 @@ fn unroll(f: &mut Function, words: WordLoop) {
         words.suffix.block,
         suffix,
     );
-    for dest in f.inst_data_mut(words.incoming).branch_dests_mut() {
-        if dest.block == words.header {
-            dest.block = guard;
-        }
-    }
+    redirect(f, words.incoming, words.header, guard);
 }

@@ -1,31 +1,17 @@
 //! Share a zero-flags copy of a recursive interpreter's dispatch body.
 //! The original entry remains available to callers with a dynamic flag word.
 use crate::ir_match::{def, int_const};
-use crate::{ModuleContext, OptimizationContext, Pass, VectorTarget};
+use crate::{ModuleContext, VectorTarget};
 use keel_ir::{
     BinaryOp, CallConv, FuncDecl, Function, InsertPoint, Inst, InstData, Intrinsic, Module,
     Purpose, Type,
 };
 
-pub struct SpecializeZeroFlags;
-
-impl Pass for SpecializeZeroFlags {
-    fn name(&self) -> &'static str {
-        "specialize-zero-flags"
-    }
-
-    fn description(&self) -> &'static str {
-        "share a constant-zero flags version of a recursive dispatch loop"
-    }
-
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
-        Some(context.target == VectorTarget::X86Sse2 && run(module, context))
-    }
-}
+pub(crate) static SPECIALIZE_ZERO_FLAGS: crate::ModulePass = crate::ModulePass::scoped(
+    "specialize-zero-flags",
+    "share a constant-zero flags version of a recursive dispatch loop",
+    |module, context| Some(context.target == VectorTarget::X86Sse2 && run(module, context)),
+);
 
 fn recursive_dispatch(f: &Function) -> bool {
     if !f.local

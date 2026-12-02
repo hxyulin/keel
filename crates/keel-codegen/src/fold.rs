@@ -6,7 +6,7 @@
 
 #[cfg(test)]
 use keel_ir::fxhash::FxHashSet as HashSet;
-use keel_ir::{EntityRef, Function, InstData, Type, Value, ValueDef};
+use keel_ir::{EntityRef, Function, Inst, InstData, Type, Value, ValueDef, VectorType};
 
 /// The value of `v` if an `iconst` defines it.
 pub(crate) fn iconst(func: &Function, v: Value) -> Option<i64> {
@@ -17,6 +17,39 @@ pub(crate) fn iconst(func: &Function, v: Value) -> Option<i64> {
         InstData::Iconst { ty, imm } if ty != Type::I128 => Some(imm),
         _ => None,
     }
+}
+
+/// The actual producer's sole result, which cannot have been redirected.
+pub(crate) fn fresh_result(func: &Function, inst: Inst, ty: Type) -> Option<Value> {
+    let [result] = *func.inst_results(inst) else {
+        return None;
+    };
+    (func.resolve(result) == result
+        && func.value_def(result) == ValueDef::Result(inst, 0)
+        && func.value_type(result) == ty)
+        .then_some(result)
+}
+
+/// Find a literal splat, checking both producers and allowing operand aliases.
+pub(crate) fn exact_int_splat(func: &Function, value: Value, ty: VectorType) -> Option<i64> {
+    let value = func.resolve(value);
+    let ValueDef::Result(splat, 0) = func.value_def(value) else {
+        return None;
+    };
+    let InstData::VectorSplat { ty: declared, arg } = *func.inst_data(splat) else {
+        return None;
+    };
+    if declared != Type::Vector(ty) || fresh_result(func, splat, declared) != Some(value) {
+        return None;
+    }
+    let arg = func.resolve(arg);
+    let ValueDef::Result(constant, 0) = func.value_def(arg) else {
+        return None;
+    };
+    let InstData::Iconst { ty: lane, imm } = *func.inst_data(constant) else {
+        return None;
+    };
+    (lane == ty.lane_type() && fresh_result(func, constant, lane) == Some(arg)).then_some(imm)
 }
 
 /// Whether a materialized narrow value has zero bits above its IR width.
@@ -110,6 +143,34 @@ pub(crate) fn folded_values(
     selection: &crate::select::Selection,
     folds: impl Fn(&InstData, &mut Vec<Value>),
 ) -> ValueSet {
+    scan_folded_values(func, selection, folds, None)
+}
+
+/// What `folds` gave each instruction reading a `stack_addr` or `iconst`
+/// result, those it already folded removed: the instruction and the range
+/// of `values` holding them.
+#[derive(Default)]
+pub(crate) struct FoldRecord {
+    pub(crate) insts: Vec<(keel_ir::Inst, u32, u32)>,
+    pub(crate) values: Vec<Value>,
+}
+
+pub(crate) fn folded_values_recording(
+    func: &Function,
+    selection: &crate::select::Selection,
+    folds: impl Fn(&InstData, &mut Vec<Value>),
+    record: &mut FoldRecord,
+) -> ValueSet {
+    scan_folded_values(func, selection, folds, Some(record))
+}
+
+#[inline]
+fn scan_folded_values(
+    func: &Function,
+    selection: &crate::select::Selection,
+    folds: impl Fn(&InstData, &mut Vec<Value>),
+    mut record: Option<&mut FoldRecord>,
+) -> ValueSet {
     // Only these results can be folded: start with all of them, and drop each
     // as soon as some use needs it materialized.
     let mut members = vec![false; func.num_values()];
@@ -125,101 +186,39 @@ pub(crate) fn folded_values(
     if !candidates {
         return ValueSet { members };
     }
+    // Record uses of original candidates even if an earlier use needed the
+    // value materialized. Without a record, only remaining members matter.
+    let original_members = record.as_ref().map(|_| members.clone());
     let mut folded = Vec::new();
     for (_, inst) in func.layout_insts() {
         if selection.covered(inst) {
             continue;
         }
-        // Folds only decide anything for operands that are still members.
-        // Others are either materialized already or can never be folded.
-        let mut reads_member = false;
+        let candidates = original_members.as_deref().unwrap_or(&members);
+        let mut reads_candidate = false;
         selection.for_each_operand(func, inst, |v| {
-            reads_member |= members[func.resolve(v).index()];
+            reads_candidate |= candidates[func.resolve(v).index()];
         });
-        if !reads_member {
+        if !reads_candidate {
             continue;
         }
         folded.clear();
         if !selection.matches.contains_key(&inst) {
             folds(selection.folded_data(func, inst), &mut folded);
             selection.remaining_folds(func, inst, &mut folded);
+        }
+        if let Some(record) = record.as_deref_mut()
+            && !folded.is_empty()
+        {
+            let start = record.values.len() as u32;
+            record.values.extend_from_slice(&folded);
+            record.insts.push((inst, start, record.values.len() as u32));
         }
         selection.for_each_operand(func, inst, |v| {
             let v = func.resolve(v);
             // Once any use needs materialization, other occurrences cannot
             // make this value folded. Leaving its own fold entries alone
             // does not affect matching any distinct operand value.
-            if !members[v.index()] {
-                return;
-            }
-            match folded.iter().position(|&f| f == v) {
-                Some(i) => {
-                    folded.swap_remove(i);
-                }
-                None => members[v.index()] = false,
-            }
-        });
-    }
-    ValueSet { members }
-}
-
-/// What `folds` gave each instruction reading a `stack_addr` or `iconst`
-/// result, those it already folded removed: the instruction and the range
-/// of `values` holding them.
-#[derive(Default)]
-pub(crate) struct FoldRecord {
-    pub(crate) insts: Vec<(keel_ir::Inst, u32, u32)>,
-    pub(crate) values: Vec<Value>,
-}
-
-/// [`folded_values`], also recording in `record` what `folds` gives every
-/// instruction reading a `stack_addr` or `iconst` result: no other folds
-/// anything. A separate walk, so that [`folded_values`] stays as tight.
-pub(crate) fn folded_values_recording(
-    func: &Function,
-    selection: &crate::select::Selection,
-    folds: impl Fn(&InstData, &mut Vec<Value>),
-    record: &mut FoldRecord,
-) -> ValueSet {
-    let mut members = vec![false; func.num_values()];
-    for (_, inst) in func.layout_insts() {
-        if let InstData::StackAddr { .. } | InstData::Iconst { .. } = func.inst_data(inst) {
-            for &v in func.inst_results(inst) {
-                members[v.index()] = true;
-            }
-        }
-    }
-    if !members.contains(&true) {
-        return ValueSet { members };
-    }
-    // Instructions are recorded even once the results they read have
-    // dropped out of `members`.
-    let results = members.clone();
-    let mut folded = Vec::new();
-    for (_, inst) in func.layout_insts() {
-        if selection.covered(inst) {
-            continue;
-        }
-        let mut reads_result = false;
-        selection.for_each_operand(func, inst, |v| {
-            reads_result |= results[func.resolve(v).index()];
-        });
-        if !reads_result {
-            continue;
-        }
-        folded.clear();
-        if !selection.matches.contains_key(&inst) {
-            folds(selection.folded_data(func, inst), &mut folded);
-            selection.remaining_folds(func, inst, &mut folded);
-        }
-        if !folded.is_empty() {
-            let start = record.values.len() as u32;
-            record.values.extend_from_slice(&folded);
-            record.insts.push((inst, start, record.values.len() as u32));
-        }
-        // As in `folded_values`.
-        selection.for_each_operand(func, inst, |v| {
-            let v = func.resolve(v);
             if !members[v.index()] {
                 return;
             }
@@ -268,17 +267,8 @@ pub(crate) enum CompareSpan {
     Adjacent,
     StackAddr,
     LifetimeMarkers,
+    /// Delay exact-width compares over at most four tiny pure definitions.
     Aarch64,
-}
-
-/// ARM can delay an exact-width integer compare over at most four tiny pure
-/// definitions. Selection must transfer its operand occurrences to the branch;
-/// emission must generate the compare there, after all intervening lowering.
-pub(crate) fn aarch64_compare_pairs(
-    func: &Function,
-    uses: &[u8],
-) -> Vec<(Value, keel_ir::Inst, keel_ir::Inst)> {
-    fused_compare_pairs(func, uses, CompareSpan::Aarch64, |_| false)
 }
 
 /// `uses` are [`use_counts`]: only zero, one, or multiple raw IR uses matter.
@@ -595,7 +585,7 @@ block2:
     }
 
     fn aarch64_compare_pairs_of(func: &Function) -> Vec<(Value, keel_ir::Inst, keel_ir::Inst)> {
-        aarch64_compare_pairs(func, &use_counts(func))
+        fused_compare_pairs(func, &use_counts(func), CompareSpan::Aarch64, |_| false)
     }
 
     fn span_source(ty: &str, gap: &str, compare: &str, edge: &str) -> String {
@@ -620,12 +610,12 @@ block2:
             fused_compare_pairs(&func, &use_counts(&func), CompareSpan::Adjacent, |_| false)
                 .is_empty()
         );
-        let pairs = aarch64_compare_pairs(&func, &use_counts(&func));
+        let pairs = aarch64_compare_pairs_of(&func);
         assert_eq!(pairs.len(), 1);
         let (cond, compare, branch) = pairs[0];
         let mut selection = Selection::default();
         assert_eq!(
-            selection.fuse_aarch64_compares(&func, |_| vec![], &use_counts(&func)),
+            selection.fuse_compares(&func, |_| vec![], &use_counts(&func), CompareSpan::Aarch64),
             HashSet::from_iter([cond])
         );
         assert!(selection.covered(compare));
@@ -640,7 +630,12 @@ block2:
         let mut aliases = func.clone();
         aliases.replace_all_uses(leaves[2], leaves[1]);
         let mut selection = Selection::default();
-        selection.fuse_aarch64_compares(&aliases, |_| vec![], &use_counts(&aliases));
+        selection.fuse_compares(
+            &aliases,
+            |_| vec![],
+            &use_counts(&aliases),
+            CompareSpan::Aarch64,
+        );
         assert_eq!(selection.operands(&aliases, branch), vec![leaves[1]; 3]);
     }
 
@@ -675,10 +670,7 @@ block2:
             "v3 = uext.i64 v2",
         ] {
             let func = function(&span_source("i64", gap, "icmp.eq", "v0"));
-            assert!(
-                aarch64_compare_pairs(&func, &use_counts(&func)).is_empty(),
-                "{gap}"
-            );
+            assert!(aarch64_compare_pairs_of(&func).is_empty(), "{gap}");
         }
         for (ty, compare) in [
             ("i8", "icmp.eq"),
@@ -687,10 +679,7 @@ block2:
             ("f64", "fcmp.eq"),
         ] {
             let func = function(&span_source(ty, "v3 = iconst.i64 7", compare, "v0"));
-            assert!(
-                aarch64_compare_pairs(&func, &use_counts(&func)).is_empty(),
-                "{ty}"
-            );
+            assert!(aarch64_compare_pairs_of(&func).is_empty(), "{ty}");
         }
         for n in 1..=4 {
             let gap = (0..n)
@@ -719,13 +708,13 @@ block2:
         for &inst in &insts {
             func.set_inst_loc(inst, Some(loc));
         }
-        assert_eq!(aarch64_compare_pairs(&func, &use_counts(&func)).len(), 1);
+        assert_eq!(aarch64_compare_pairs_of(&func).len(), 1);
         for index in [1, 2] {
             func.set_inst_loc(insts[index], Some(SourceLoc { line: 11, ..loc }));
-            assert!(aarch64_compare_pairs(&func, &use_counts(&func)).is_empty());
+            assert!(aarch64_compare_pairs_of(&func).is_empty());
             func.set_inst_loc(insts[index], Some(loc));
         }
         func.set_inst_loc(insts[1], None);
-        assert!(aarch64_compare_pairs(&func, &use_counts(&func)).is_empty());
+        assert!(aarch64_compare_pairs_of(&func).is_empty());
     }
 }

@@ -7,6 +7,7 @@
 //! pointers cannot alias. A lifetime marker of a slot is not an escape. A
 //! start makes the slot's bytes indeterminate, so no fact on the slot crosses
 //! it. An end makes every later access undefined, so facts may cross it.
+use crate::stack_address::{self, access_end, max_width};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp, ConvertOp, DataLayout, EntityRef, Function, InsertPoint, Inst, InstData, StackSlot,
@@ -53,12 +54,7 @@ pub(crate) fn run_with_layout(
     let mut has_markers = false;
     for (_, inst) in func.layout_insts() {
         match *func.inst_data(inst) {
-            InstData::StackAddr { slot } => {
-                let value = func.first_result(inst);
-                if func.resolve(value) == value {
-                    addresses.insert(value, (slot, 0usize));
-                }
-            }
+            InstData::StackAddr { slot } => stack_address::seed(func, inst, slot, &mut addresses),
             InstData::Binary {
                 op: BinaryOp::Ptradd,
                 ..
@@ -90,23 +86,8 @@ pub(crate) fn run_with_layout(
     if addresses.is_empty() || observer || aliased_mark {
         return false;
     }
-    let sizes: FxHashMap<_, _> = func
-        .stack_slots()
-        .map(|(s, d)| (s, d.size as usize))
-        .collect();
-    crate::stack_address::propagate(func, offsets.iter().copied(), &sizes, &mut addresses, None);
-    // Debugger-visible homes may be edited at a breakpoint. Their reads
-    // must continue to observe memory even when the program never escapes
-    // the address itself.
-    let mut escaped: FxHashSet<_> = func.debug_vars.iter().map(|v| v.slot).collect();
-    // The ABI instruction writes this home without a StackAddr SSA operand.
-    escaped.extend(
-        func.layout_insts()
-            .filter_map(|(_, i)| match func.inst_data(i) {
-                InstData::AggregateVaArg { home, .. } => Some(*home),
-                _ => None,
-            }),
-    );
+    stack_address::propagate(func, offsets.iter().copied(), &mut addresses, None);
+    let mut escaped = stack_address::observable_slots(func);
     // Without marks, any restore is of an unknown stack pointer.
     if marks.is_empty() && restore {
         return false;
@@ -153,41 +134,23 @@ pub(crate) fn run_with_layout(
         is_address[v.index() / 64] |= 1 << (v.index() % 64);
     }
     for (_, inst) in func.layout_insts() {
-        let data = func.inst_data(inst);
-        if has_markers && data.is_lifetime_marker() {
+        if has_markers && func.inst_data(inst).is_lifetime_marker() {
             continue;
         }
-        data.for_each_operand(|v| {
-            let v = func.resolve(v);
-            if is_address[v.index() / 64] & (1 << (v.index() % 64)) == 0 {
-                return;
-            }
-            let Some(&(slot, offset)) = addresses.get(&v) else {
-                return;
-            };
-            let allowed = match data {
-                InstData::Load { addr, flags, ty } => {
-                    !flags.volatile
-                        && func.resolve(*addr) == v
-                        && offset + ty.bytes().unwrap_or(8) as usize <= sizes[&slot]
+        stack_address::for_each_use::<false>(
+            func,
+            inst,
+            &addresses,
+            |v| is_address[v.index() / 64] & (1 << (v.index() % 64)) != 0,
+            |slot, offset, ty| {
+                if ty
+                    .and_then(|ty| access_end(func, slot, offset, max_width(ty)))
+                    .is_none()
+                {
+                    escaped.insert(slot);
                 }
-                InstData::Store { addr, value, flags } => {
-                    !flags.volatile
-                        && func.resolve(*addr) == v
-                        && func.resolve(*value) != v
-                        && offset + func.value_type(*value).bytes().unwrap_or(8) as usize
-                            <= sizes[&slot]
-                }
-                InstData::Binary {
-                    op: BinaryOp::Ptradd,
-                    args,
-                } => func.resolve(args[0]) == v && addresses.contains_key(&func.first_result(inst)),
-                _ => false,
-            };
-            if !allowed {
-                escaped.insert(slot);
-            }
-        });
+            },
+        );
     }
     // Only accesses to a nonescaping slot are forwarded or removed.
     if addresses.values().all(|(slot, _)| escaped.contains(slot)) {
@@ -388,7 +351,7 @@ pub(crate) fn run_with_layout(
                         .or_else(|| {
                             if local_only
                                 || offset != 0
-                                || sizes[&slot] != 16
+                                || func.stack_slot(slot).size != 16
                                 || ty != Type::Vector(VectorType::I32x4)
                             {
                                 return None;
@@ -401,7 +364,7 @@ pub(crate) fn run_with_layout(
                         .or_else(|| {
                             if local_only
                                 || offset != 0
-                                || sizes[&slot] != 16
+                                || func.stack_slot(slot).size != 16
                                 || ty != Type::Vector(VectorType::I64x2)
                             {
                                 return None;
@@ -423,7 +386,7 @@ pub(crate) fn run_with_layout(
                             if !native_i64x2
                                 || local_only
                                 || offset != 0
-                                || sizes[&slot] != 16
+                                || func.stack_slot(slot).size != 16
                                 || ty != Type::Vector(VectorType::I64x2)
                                 || flags.align > func.stack_slot(slot).align
                             {

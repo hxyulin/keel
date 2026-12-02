@@ -4,6 +4,84 @@ use super::text::Trim;
 use super::{count, reg};
 use crate::FieldId;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Form {
+    Move,
+    ScalarUnary,
+    Unary,
+    UnsignedEstimate,
+    FromInteger,
+    ToInteger,
+    Precision,
+    ScalarBinary,
+    Accumulate,
+    Binary,
+    ZeroCompare,
+    Pairwise,
+    Reduction,
+    MultiplyAdd,
+    Compare,
+    ConditionalCompare,
+    Select,
+    Other,
+}
+
+impl Form {
+    pub(super) fn of(op: &str) -> Self {
+        match op {
+            "fmov" => Self::Move,
+            "fabs" | "fneg" | "fsqrt" | "frintn" | "frintm" | "frintp" | "frintz" | "frinta"
+            | "frintx" | "frinti" => Self::ScalarUnary,
+            "frecpe" | "frecpx" | "frsqrte" => Self::Unary,
+            "urecpe" | "ursqrte" => Self::UnsignedEstimate,
+            "scvtf" | "ucvtf" => Self::FromInteger,
+            "fcvtns" | "fcvtnu" | "fcvtas" | "fcvtau" | "fcvtps" | "fcvtpu" | "fcvtms"
+            | "fcvtmu" | "fcvtzs" | "fcvtzu" => Self::ToInteger,
+            "fcvt" => Self::Precision,
+            "fadd" | "fsub" | "fmul" | "fdiv" | "fmin" | "fmax" | "fminnm" | "fmaxnm" | "fnmul" => {
+                Self::ScalarBinary
+            }
+            "fmla" | "fmls" => Self::Accumulate,
+            "fmulx" | "facgt" | "facge" | "fabd" | "frecps" | "frsqrts" => Self::Binary,
+            "fcmeq" | "fcmgt" | "fcmge" | "fcmlt" | "fcmle" => Self::ZeroCompare,
+            "faddp" | "fmaxp" | "fminp" | "fmaxnmp" | "fminnmp" => Self::Pairwise,
+            "fmaxv" | "fminv" | "fmaxnmv" | "fminnmv" => Self::Reduction,
+            "fmadd" | "fmsub" | "fnmadd" | "fnmsub" => Self::MultiplyAdd,
+            "fcmp" | "fcmpe" => Self::Compare,
+            "fccmp" | "fccmpe" => Self::ConditionalCompare,
+            "fcsel" => Self::Select,
+            _ => Self::Other,
+        }
+    }
+
+    pub(super) fn unary(self) -> bool {
+        matches!(
+            self,
+            Self::ScalarUnary
+                | Self::Unary
+                | Self::UnsignedEstimate
+                | Self::FromInteger
+                | Self::ToInteger
+        )
+    }
+
+    pub(super) fn scalar(self, op: &str) -> bool {
+        match self {
+            Self::ScalarUnary => op != "frinti",
+            Self::ScalarBinary => op != "fnmul",
+            Self::Move
+            | Self::FromInteger
+            | Self::ToInteger
+            | Self::Precision
+            | Self::MultiplyAdd
+            | Self::Compare
+            | Self::ConditionalCompare
+            | Self::Select => true,
+            _ => false,
+        }
+    }
+}
+
 fn fp(text: &str) -> Result<(u32, &'static str), String> {
     let text = lower(text);
     let tag = match text.as_bytes().first() {
@@ -55,9 +133,17 @@ pub(super) fn float_immediate(value: f64) -> Result<u32, String> {
     Err("immediate is not an encodable scalar floating-point constant".into())
 }
 
-pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
-    match op {
-        "fmov" => {
+pub(super) fn fixed_scale(text: &str, width: u32, zero_error: &str) -> Result<u32, String> {
+    let bits = super::unsigned(text, i64::from(width))?;
+    if bits == 0 {
+        return Err(zero_error.into());
+    }
+    Ok(64 - bits)
+}
+
+pub(super) fn instruction(form: Form, op: &str, args: &[&str]) -> Result<u32, String> {
+    match form {
+        Form::Move => {
             count(args, 2, 2)?;
             if args[1].starts_with('#') {
                 let (d, tag) = fp(args[0])?;
@@ -102,8 +188,7 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
                 _ => Err("fmov requires a floating-point register".into()),
             }
         }
-        "fabs" | "fneg" | "fsqrt" | "frintn" | "frintp" | "frintm" | "frintz" | "frinta"
-        | "frintx" => {
+        Form::ScalarUnary => {
             count(args, 2, 2)?;
             let (r, tag) = registers(args)?;
             encode_named(
@@ -111,19 +196,16 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
                 &[(FieldId::Rd, r[0]), (FieldId::Rn, r[1])],
             )
         }
-        "fadd" | "fsub" | "fmul" | "fdiv" | "fmin" | "fmax" | "fminnm" | "fmaxnm" | "fcsel" => {
-            count(
-                args,
-                if op == "fcsel" { 4 } else { 3 },
-                if op == "fcsel" { 4 } else { 3 },
-            )?;
+        Form::ScalarBinary | Form::Select => {
+            let arity = if form == Form::Select { 4 } else { 3 };
+            count(args, arity, arity)?;
             let (r, tag) = registers(&args[..3])?;
             let mut fields = vec![
                 (FieldId::Rd, r[0]),
                 (FieldId::Rn, r[1]),
                 (FieldId::Rm, r[2]),
             ];
-            let form = if op == "fcsel" {
+            let form = if form == Form::Select {
                 fields.push((FieldId::cond, condition(args[3])?));
                 "floatsel"
             } else {
@@ -131,7 +213,7 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
             };
             encode_named(format_args!("{}_{tag}_{form}", upper(op)), &fields)
         }
-        "fmadd" | "fmsub" | "fnmadd" | "fnmsub" => {
+        Form::MultiplyAdd => {
             count(args, 4, 4)?;
             let (r, tag) = registers(args)?;
             encode_named(
@@ -144,7 +226,7 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
                 ],
             )
         }
-        "fcmp" | "fcmpe" => {
+        Form::Compare => {
             count(args, 2, 2)?;
             let (n, tag) = fp(args[0])?;
             let mut fields = vec![(FieldId::Rn, n)];
@@ -163,7 +245,7 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
             };
             encode_named(format_args!("{}_{tag}{zero}_floatcmp", upper(op)), &fields)
         }
-        "fcvt" => {
+        Form::Precision => {
             count(args, 2, 2)?;
             let d = fp(args[0])?;
             let n = fp(args[1])?;
@@ -175,7 +257,7 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
                 &[(FieldId::Rd, d.0), (FieldId::Rn, n.0)],
             )
         }
-        "fccmp" | "fccmpe" => {
+        Form::ConditionalCompare => {
             count(args, 4, 4)?;
             let n = fp(args[0])?;
             let m = fp(args[1])?;
@@ -192,55 +274,39 @@ pub(super) fn instruction(op: &str, args: &[&str]) -> Result<u32, String> {
                 ],
             )
         }
-        "scvtf" | "ucvtf" => {
+        Form::FromInteger | Form::ToInteger => {
             count(args, 2, 3)?;
-            let d = fp(args[0])?;
-            let n = reg(args[1], false, true)?;
-            if args.len() == 3 {
-                let fbits = super::unsigned(args[2], i64::from(n.bits))?;
-                if fbits == 0 {
-                    return Err("fixed-point scale must be positive".into());
-                }
-                return encode_named(
-                    format_args!("{}_{}{}_float2fix", upper(op), d.1, n.bits),
-                    &[
-                        (FieldId::Rd, d.0),
-                        (FieldId::Rn, n.number),
-                        (FieldId::scale, 64 - fbits),
-                    ],
-                );
-            }
-            encode_named(
-                format_args!("{}_{}{}_float2int", upper(op), d.1, n.bits),
-                &[(FieldId::Rd, d.0), (FieldId::Rn, n.number)],
-            )
-        }
-        "fcvtzs" | "fcvtzu" | "fcvtms" | "fcvtmu" | "fcvtns" | "fcvtnu" | "fcvtps" | "fcvtpu"
-        | "fcvtas" | "fcvtau" => {
-            count(args, 2, 3)?;
-            let d = reg(args[0], false, true)?;
-            let n = fp(args[1])?;
-            if args.len() == 3 {
-                if !matches!(op, "fcvtzs" | "fcvtzu") {
+            let to_int = form == Form::ToInteger;
+            let (rd, rn, precision, width) = if to_int {
+                let d = reg(args[0], false, true)?;
+                let (n, precision) = fp(args[1])?;
+                (d.number, n, precision, d.bits)
+            } else {
+                let (d, precision) = fp(args[0])?;
+                let n = reg(args[1], false, true)?;
+                (d, n.number, precision, n.bits)
+            };
+            let mut fields = [(FieldId::Rd, rd), (FieldId::Rn, rn), (FieldId::scale, 0)];
+            let (kind, fields) = if args.len() == 3 {
+                if to_int && !matches!(op, "fcvtzs" | "fcvtzu") {
                     return Err("fixed-point conversion requires round toward zero".into());
                 }
-                let fbits = super::unsigned(args[2], i64::from(d.bits))?;
-                if fbits == 0 {
-                    return Err("fixed-point scale must be positive".into());
-                }
-                return encode_named(
-                    format_args!("{}_{}{}_float2fix", upper(op), d.bits, n.1),
-                    &[
-                        (FieldId::Rd, d.number),
-                        (FieldId::Rn, n.0),
-                        (FieldId::scale, 64 - fbits),
-                    ],
-                );
+                fields[2].1 = fixed_scale(args[2], width, "fixed-point scale must be positive")?;
+                ("float2fix", fields.as_slice())
+            } else {
+                ("float2int", &fields[..2])
+            };
+            if to_int {
+                encode_named(
+                    format_args!("{}_{width}{precision}_{kind}", upper(op)),
+                    fields,
+                )
+            } else {
+                encode_named(
+                    format_args!("{}_{precision}{width}_{kind}", upper(op)),
+                    fields,
+                )
             }
-            encode_named(
-                format_args!("{}_{}{}_float2int", upper(op), d.bits, n.1),
-                &[(FieldId::Rd, d.number), (FieldId::Rn, n.0)],
-            )
         }
         _ => Err(format!("unsupported instruction `{op}`")),
     }

@@ -1,28 +1,13 @@
 //! Remove proven empty calls and functions made unreachable by optimization.
 
-use crate::Pass;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{CallConv, FuncDecl, Function, InstData, Module, Purpose};
 
-pub struct EmptyCalls;
-impl Pass for EmptyCalls {
-    fn name(&self) -> &'static str {
-        "empty-calls"
-    }
-    fn description(&self) -> &'static str {
-        "remove void calls to bound definitions consisting only of a return"
-    }
-    fn run(&self, _: &mut Function, _: &crate::OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(
-        &self,
-        module: &mut Module,
-        context: &mut crate::ModuleContext<'_>,
-    ) -> Option<bool> {
-        Some(remove_empty_calls(module, context.enabled))
-    }
-}
+pub(crate) static EMPTY_CALLS: crate::ModulePass = crate::ModulePass::scoped(
+    "empty-calls",
+    "remove void calls to bound definitions consisting only of a return",
+    |module, context| Some(remove_empty_calls(module, context.enabled)),
+);
 
 // Prove termination as well as absence of effects. In particular, loops, loads,
 // stack operations, assembly and recursive calls cannot inherit this proof.
@@ -77,45 +62,17 @@ fn remove_empty_calls(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) 
     changed
 }
 
-pub struct UnusedFunctions;
-impl Pass for UnusedFunctions {
-    fn name(&self) -> &'static str {
-        "unused-functions"
-    }
-    fn description(&self) -> &'static str {
-        "discard local function bodies unreachable from emitted roots"
-    }
-    fn run(&self, _: &mut Function, _: &crate::OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(
-        &self,
-        module: &mut Module,
-        context: &mut crate::ModuleContext<'_>,
-    ) -> Option<bool> {
-        Some(remove_unused_functions::<false>(module, context.enabled))
-    }
-}
+pub(crate) static UNUSED_FUNCTIONS: crate::ModulePass = crate::ModulePass::scoped(
+    "unused-functions",
+    "discard local function bodies unreachable from emitted roots",
+    |module, context| Some(remove_unused_functions::<false>(module, context.enabled)),
+);
 
-pub struct CompactUnusedFunctions;
-impl Pass for CompactUnusedFunctions {
-    fn name(&self) -> &'static str {
-        "compact-unused-functions"
-    }
-    fn description(&self) -> &'static str {
-        "compact imports and discard unreachable function bodies, including private Fast definitions"
-    }
-    fn run(&self, _: &mut Function, _: &crate::OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(
-        &self,
-        module: &mut Module,
-        context: &mut crate::ModuleContext<'_>,
-    ) -> Option<bool> {
-        Some(remove_unused_functions::<true>(module, context.enabled))
-    }
-}
+pub(crate) static COMPACT_UNUSED_FUNCTIONS: crate::ModulePass = crate::ModulePass::scoped(
+    "compact-unused-functions",
+    "compact imports and discard unreachable function bodies, including private Fast definitions",
+    |module, context| Some(remove_unused_functions::<true>(module, context.enabled)),
+);
 
 fn remove_unused_functions<const COMPACT: bool>(
     module: &mut Module,

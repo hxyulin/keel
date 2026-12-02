@@ -1,30 +1,7 @@
 //! Packed AVX512F primitives retain raw arithmetic, merge and memory contracts.
 use super::*;
 use keel_asm_ir::x86::evex::{EvexOpcode, Rounding};
-pub(super) fn validate(
-    func: &Function,
-    id: Intrinsic,
-    args: &[Value],
-    features: keel_asm_ir::x86::Features,
-) -> Result<(), &'static str> {
-    if !features.avx512f {
-        return Err("packed AVX512 operation requires AVX512F");
-    }
-    if args.len() != id.info().params.len()
-        || args
-            .iter()
-            .zip(id.info().params)
-            .any(|(&value, &ty)| func.value_type(func.resolve(value)) != ty)
-    {
-        return Err("packed AVX512 signature mismatch");
-    }
-    if let Some(index) = id.x86_avx512_packed_control()
-        && !iconst(func, args[index]).is_some_and(|value| id.valid_x86_avx512_packed_control(value))
-    {
-        return Err("invalid packed AVX512 SAE/rounding control");
-    }
-    Ok(())
-}
+
 impl FunctionCompiler<'_> {
     pub(super) fn native_avx512_packed(
         &mut self,
@@ -46,14 +23,10 @@ impl FunctionCompiler<'_> {
             } else if store {
                 self.avx512_stage_vector(args[1], FS0);
             }
-            let ptr = args[0];
-            let base = self.use_reg(ptr, S1);
-            let at = asm_arg(sized(memory(r64(base), 0), 512));
+            self.avx512_move_memory(Opcode::Evex(op), 512, args[0], store);
             if store {
-                self.emit(Opcode::Evex(op), [at, asm_arg(simd_width(FS0, 512))]);
                 return;
             }
-            self.emit(Opcode::Evex(op), [asm_arg(simd_width(FS0, 512)), at]);
         } else {
             let blend = info.params[0].is_int();
             let moved = !blend && info.params.len() == 3;
@@ -62,11 +35,8 @@ impl FunctionCompiler<'_> {
                 self.avx512_stage_vector(args[2], FS1);
                 self.avx512_stage_mask(args[0]);
             } else {
-                self.avx512_stage_vector(args[0], FS0);
-                self.avx512_stage_vector(args[2], FS1);
-                if !moved && info.params.len() > 3 && info.params[3].is_vector() {
-                    self.avx512_stage_vector(args[3], FS2);
-                }
+                let binary = !moved && info.params.get(3).is_some_and(|ty| ty.is_vector());
+                self.avx512_stage_merge(args, binary);
                 self.avx512_stage_mask(args[1]);
             }
             op.options.mask = Some(1);
@@ -79,23 +49,12 @@ impl FunctionCompiler<'_> {
                         {
                             Rounding::Sae
                         } else {
-                            match value {
-                                8 => Rounding::Nearest,
-                                9 => Rounding::Down,
-                                10 => Rounding::Up,
-                                11 => Rounding::Zero,
-                                _ => unreachable!("validated control"),
-                            }
+                            avx512_mask::rounding_from_bits(value - 8)
                         },
                     );
                 }
             }
-            if moved {
-                self.emit(
-                    Opcode::Evex(op),
-                    [asm_arg(simd_width(FS0, 512)), asm_arg(simd_width(FS1, 512))],
-                );
-            } else if blend {
+            if blend {
                 self.emit(
                     Opcode::Evex(op),
                     [
@@ -103,30 +62,12 @@ impl FunctionCompiler<'_> {
                         asm_arg(simd_width(FS0, 512)),
                         asm_arg(simd_width(FS1, 512)),
                     ],
-                );
-            } else if name.mnemonic().starts_with("vsqrt") {
-                self.emit(
-                    Opcode::Evex(op),
-                    [asm_arg(simd_width(FS0, 512)), asm_arg(simd_width(FS1, 512))],
                 );
             } else {
-                self.emit(
-                    Opcode::Evex(op),
-                    [
-                        asm_arg(simd_width(FS0, 512)),
-                        asm_arg(simd_width(FS1, 512)),
-                        asm_arg(simd_width(FS2, 512)),
-                    ],
-                );
+                let binary = !moved && !name.mnemonic().starts_with("vsqrt");
+                self.avx512_emit_vectors(Opcode::Evex(op), 512, binary, None);
             }
         }
-        let d = self.def_freg(result);
-        if d != FS0 {
-            self.emit(
-                Opcode::Vmovups,
-                [asm_arg(simd_width(d, 512)), asm_arg(simd_width(FS0, 512))],
-            );
-        }
-        self.def_done(result, d);
+        self.def_simd_from_scratch(result, FS0, Opcode::Vmovups, 512);
     }
 }

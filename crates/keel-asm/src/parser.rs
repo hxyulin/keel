@@ -140,7 +140,7 @@ fn integer(s: &str) -> Result<i64, String> {
     } else {
         (false, s.strip_prefix('+').unwrap_or(s))
     };
-    let (digits, radix) = text::integer_radix(digits);
+    let (digits, radix) = crate::integer_radix(digits);
     if digits.starts_with(['-', '+']) {
         return Err(format!("invalid integer `{s}`"));
     }
@@ -385,17 +385,17 @@ fn instruction_with_features(
         }
         "movi" => vector::move_immediate(a),
         "br" | "blr" | "brk" | "svc" => control::instruction(op, a),
-        "fmov" | "fabs" | "fneg" | "fsqrt" | "frintn" | "frintp" | "frintm" | "frintz" | "fadd"
-        | "fsub" | "fmul" | "fdiv" | "fmin" | "fmax" | "fcsel" | "fmadd" | "fmsub" | "fnmadd"
-        | "fnmsub" | "fcmp" | "fcmpe" | "fccmp" | "fccmpe" | "fcvt" | "scvtf" | "ucvtf"
-        | "fcvtzs" | "fcvtzu" | "fcvtms" | "fcvtmu" | "fcvtns" | "fcvtnu" | "fcvtps" | "fcvtpu"
-        | "fcvtas" | "fcvtau" | "frinta" | "frintx" | "fmaxnm" | "fminnm" => {
-            float::instruction(op, a)
+        _ => {
+            let form = float::Form::of(op);
+            if form.scalar(op) {
+                float::instruction(form, op, a)
+            } else {
+                match system::instruction(op, a, features)? {
+                    Some(word) => Ok(word),
+                    None => arithmetic::instruction(op, a),
+                }
+            }
         }
-        _ => match system::instruction(op, a, features)? {
-            Some(word) => Ok(word),
-            None => arithmetic::instruction(op, a),
-        },
     }
 }
 
@@ -499,6 +499,20 @@ struct DataFixup<'a> {
     right_shift: u32,
 }
 
+impl<'a> DataFixup<'a> {
+    fn emit(self, assembly: &mut Assembly, pending: &mut BumpVec<'a, Self>) -> Result<(), String> {
+        let section = self.location.section;
+        let width = self.width;
+        if self.expression.add.is_none() {
+            let value = data::shift_value(self.expression.constant, self.right_shift)?;
+            return data::append(assembly, section, &data::value(value, width)?);
+        }
+        data::bytes_mut(assembly, section)?;
+        pending.push(self);
+        data::reserve(assembly, section, u64::from(width), 0)
+    }
+}
+
 pub(super) fn assemble(
     source: &str,
     metrics: bool,
@@ -594,17 +608,208 @@ fn assemble_plain(
         previous = Some(symbol_locations);
     }
 }
-/// Return the width of the next symbolic LEB field: its previous width, or
-/// the width `needed` by its current value if that is larger.
-fn leb_width(widths: &mut Vec<u8>, index: &mut usize, needed: usize) -> usize {
-    if widths.len() == *index {
-        widths.push(1);
-    }
-    let width = &mut widths[*index];
-    *width = (*width).max(needed as u8);
-    *index += 1;
-    usize::from(*width)
+struct LebLayout<'a, 'layout> {
+    previous: Option<&'layout BTreeMap<String, data::Location>>,
+    widths: &'layout mut Vec<u8>,
+    index: usize,
+    differences: BumpVec<'a, (usize, &'a str, &'a str)>,
 }
+
+impl<'a> LebLayout<'a, '_> {
+    fn append(
+        &mut self,
+        assembly: &mut Assembly,
+        section: usize,
+        line: usize,
+        signed: bool,
+        expressions: impl IntoIterator<Item = Result<data::Expression<'a>, String>>,
+    ) -> Result<(), String> {
+        let mut bytes = Vec::new();
+        for expression in expressions {
+            let expr = expression?;
+            let value = self.value(assembly, section, line, &expr)?;
+            let start = bytes.len();
+            if signed {
+                let value = i64::try_from(value).map_err(|_| "signed LEB128 value out of range")?;
+                leb128::signed(&mut bytes, value.into());
+            } else {
+                let value =
+                    u64::try_from(value).map_err(|_| "unsigned LEB128 value out of range")?;
+                leb128::unsigned(&mut bytes, value.into());
+            }
+            if expr.add.is_some() {
+                let width = self.width(bytes.len() - start);
+                leb128::pad(&mut bytes, start, width, value < 0);
+            }
+        }
+        data::append(assembly, section, &bytes)
+    }
+
+    fn value(
+        &mut self,
+        assembly: &Assembly,
+        section: usize,
+        line: usize,
+        expr: &data::Expression<'a>,
+    ) -> Result<i128, String> {
+        let Some(add) = expr.add else {
+            return Ok(expr.constant);
+        };
+        if let Some(sub) = expr.subtract
+            && !data::is_debug(assembly, section)
+        {
+            self.differences.push((line, add, sub));
+        }
+        let Some(previous) = self.previous else {
+            return Ok(0);
+        };
+        let same_section = "LEB128 requires a same-section symbol difference";
+        let sub = expr.subtract.ok_or(same_section)?;
+        let a = previous
+            .get(add)
+            .ok_or_else(|| format!("undefined LEB128 symbol `{add}`"))?;
+        let b = previous
+            .get(sub)
+            .ok_or_else(|| format!("undefined LEB128 symbol `{sub}`"))?;
+        if a.section != b.section {
+            return Err(same_section.into());
+        }
+        expr.constant
+            .checked_add(i128::from(a.offset) - i128::from(b.offset))
+            .ok_or_else(|| "LEB128 expression overflow".into())
+    }
+
+    // Once a field widens, keep that width in later passes so layout converges.
+    fn width(&mut self, needed: usize) -> usize {
+        if self.widths.len() == self.index {
+            self.widths.push(1);
+        }
+        let width = &mut self.widths[self.index];
+        *width = (*width).max(needed as u8);
+        self.index += 1;
+        usize::from(*width)
+    }
+}
+
+type Assignments<'a> = BTreeMap<&'a str, (usize, data::Expression<'a>)>;
+
+#[derive(Default)]
+struct Global {
+    line: usize,
+    private: bool,
+}
+
+#[derive(Default)]
+struct Bindings<'a> {
+    globals: FxHashMap<&'a str, Global>,
+    // A weak definition may also be hidden.
+    weak_definitions: FxHashMap<&'a str, bool>,
+    weak_references: FxHashMap<&'a str, usize>,
+    no_dead_strip: FxHashMap<&'a str, usize>,
+    temporary_globals: bool,
+}
+
+impl<'a> Bindings<'a> {
+    fn mark(&mut self, name: &'a str, line: usize, directive: &str) -> Result<(), String> {
+        let local = name.starts_with('L');
+        match directive {
+            ".globl" | ".global" | ".private_extern" => {
+                let private = directive == ".private_extern";
+                if local && private {
+                    return Err("private extern requires a non-local symbol".into());
+                }
+                let global = self.globals.entry(name).or_default();
+                global.line = line;
+                global.private |= private;
+                self.temporary_globals |= local;
+            }
+            ".weak_definition" | ".weak_def_can_be_hidden" => {
+                if local {
+                    return Err("weak definition requires a non-local symbol".into());
+                }
+                *self.weak_definitions.entry(name).or_default() |=
+                    directive == ".weak_def_can_be_hidden";
+            }
+            ".weak_reference" => {
+                if local {
+                    return Err("weak reference requires a non-local symbol".into());
+                }
+                self.weak_references.insert(name, line);
+            }
+            ".no_dead_strip" => {
+                self.no_dead_strip.insert(name, line);
+            }
+            // LLVM MC ignores .extern; a later definition retains local binding.
+            ".extern" => {}
+            _ => unreachable!("symbol binding directive"),
+        }
+        Ok(())
+    }
+
+    fn is_temporary(&self, name: &str) -> bool {
+        name.starts_with('L') && !(self.temporary_globals && self.globals.contains_key(name))
+    }
+}
+
+struct Definitions<'a> {
+    labels: Labels<'a>,
+    order: BumpVec<'a, (&'a str, data::Location)>,
+    aliases: Assignments<'a>,
+}
+
+impl<'a> Definitions<'a> {
+    fn label(&mut self, name: &'a str, location: data::Location) -> Result<(), String> {
+        if self.labels.insert(name, location).is_some() {
+            return Err(format!("duplicate label `{name}`"));
+        }
+        self.order.push((name, location));
+        Ok(())
+    }
+
+    fn assign(
+        &mut self,
+        name: &'a str,
+        line: usize,
+        expression: data::Expression<'a>,
+    ) -> Result<(), String> {
+        if self.aliases.insert(name, (line, expression)).is_some() {
+            return Err("duplicate symbol assignment".into());
+        }
+        Ok(())
+    }
+
+    fn zero_fill(
+        &mut self,
+        result: &mut Assembly,
+        section_name: &str,
+        name: &'a str,
+        size: u64,
+        alignment: u32,
+        thread_local: bool,
+    ) -> Result<(), String> {
+        if self.labels.contains_key(name) {
+            return Err(format!("duplicate label `{name}`"));
+        }
+        let kind = if thread_local {
+            crate::SectionKind::ThreadZeroFill
+        } else {
+            crate::SectionKind::ZeroFill
+        };
+        let section = data::select(result, "__DATA", section_name, kind)?;
+        data::align(result, section, alignment)?;
+        self.label(name, data::Location::at(result, section))?;
+        data::reserve(result, section, size, 0)
+    }
+}
+
+fn instruction_position(assembly: &Assembly, section: usize) -> Result<u64, String> {
+    let offset = data::position(assembly, section);
+    if !data::is_code(assembly, section) || !offset.is_multiple_of(4) {
+        return Err("instructions require a four-byte-aligned executable section".into());
+    }
+    Ok(offset)
+}
+
 fn assemble_pass(
     source: program::Input<'_>,
     previous: Option<&BTreeMap<String, data::Location>>,
@@ -614,19 +819,30 @@ fn assemble_pass(
     leb_widths: &mut Vec<u8>,
 ) -> Result<(Assembly, bool, Vec<InstructionLocation>), Error> {
     let record_words = previous.is_some() && fixed_words.is_empty();
-    let mut leb_index = 0;
     let mut next_word = 0;
     let mut locations = Vec::new();
+    let mut record_instructions = |line, section, offset: u64, count| {
+        if metrics {
+            locations.extend((0..count).map(|i| InstructionLocation {
+                section,
+                line: line + i,
+                offset: offset as usize + 4 * i,
+            }));
+        }
+    };
     // Declare scratch first so every collection (including nested owners) drops
     // before its backing arena, on success and on every early error return.
     // Each symbolic LEB pass gets a fresh arena; `previous` is independently owned.
     let arena = Bump::new();
-    let mut symbolic_leb = false;
     let mut has_build_version = false;
-    let mut leb_differences = BumpVec::new_in(&arena);
+    let mut leb = LebLayout {
+        previous,
+        widths: leb_widths,
+        index: 0,
+        differences: BumpVec::new_in(&arena),
+    };
     let reservations = source.reservations();
     let (label_count, branch_count) = (reservations.labels, reservations.branches);
-    let mut label_order = BumpVec::with_capacity_in(label_count, &arena);
     let mut result = Assembly {
         build_version: crate::BuildVersion::default(),
         linker_optimization_hints: Vec::new(),
@@ -642,17 +858,17 @@ fn assemble_pass(
     while source.contains(&prefix) {
         prefix.push('_');
     }
-    let mut aliases = BTreeMap::new();
     let mut current = 0;
-    let mut labels: Labels = FxHashMap::default();
+    let mut definitions = Definitions {
+        labels: FxHashMap::default(),
+        order: BumpVec::with_capacity_in(label_count, &arena),
+        aliases: BTreeMap::new(),
+    };
     // Unwind tables add a label for each procedure after layout.
-    labels.reserve(label_count + reservations.frames);
-    let mut globals: FxHashMap<&str, usize> = FxHashMap::default();
-    let mut private_externs = FxHashMap::default();
-    let mut weak_references = FxHashMap::default();
-    let mut weak_definitions = FxHashMap::default();
-    let mut no_dead_strip = FxHashMap::default();
-    let mut weak_hidden = FxHashMap::default();
+    definitions
+        .labels
+        .reserve(label_count + reservations.frames);
+    let mut bindings = Bindings::default();
     let mut common = BTreeMap::new();
     let mut branches = BumpVec::with_capacity_in(branch_count, &arena);
     let mut loh = BumpVec::new_in(&arena);
@@ -683,27 +899,18 @@ fn assemble_pass(
                         name,
                         kind,
                     } => current = data::select(&mut result, segment, name, *kind).map_err(err)?,
-                    D::Global(name) => {
-                        globals.insert(name.as_str(), line);
-                    }
+                    D::Global(name) => bindings.mark(name, line, ".globl").map_err(err)?,
                     D::WeakReference(name) => {
-                        weak_references.insert(name.as_str(), line);
+                        bindings.mark(name, line, ".weak_reference").map_err(err)?
                     }
                     D::NoDeadStrip(name) => {
-                        no_dead_strip.insert(name.as_str(), line);
+                        bindings.mark(name, line, ".no_dead_strip").map_err(err)?
                     }
                     D::WeakDefinition(name) => {
-                        if name.starts_with('L') {
-                            return Err(err("weak definition requires a non-local symbol".into()));
-                        }
-                        weak_definitions.insert(name.as_str(), line);
+                        bindings.mark(name, line, ".weak_definition").map_err(err)?
                     }
                     D::PrivateExtern(name) => {
-                        if name.starts_with('L') {
-                            return Err(err("private extern requires a non-local symbol".into()));
-                        }
-                        globals.insert(name.as_str(), line);
-                        private_externs.insert(name.as_str(), line);
+                        bindings.mark(name, line, ".private_extern").map_err(err)?
                     }
                     D::SubsectionsViaSymbols => result.subsections_via_symbols = true,
                     D::Align(power) => {
@@ -715,136 +922,57 @@ fn assemble_pass(
                     }
                     D::Bytes(bytes) => data::append(&mut result, current, bytes).map_err(err)?,
                     D::Space(size) => data::reserve(&mut result, current, *size, 0).map_err(err)?,
-                    D::Set {
-                        name,
-                        expression: e,
-                    } => {
-                        if aliases
-                            .insert(name.as_str(), (line, native_expression(e)))
-                            .is_some()
-                        {
-                            return Err(err("duplicate symbol assignment".into()));
-                        }
-                    }
+                    D::Set { name, expression } => definitions
+                        .assign(name, line, native_expression(expression))
+                        .map_err(err)?,
                     D::Integer {
                         width,
-                        expression: e,
+                        expression,
                         got,
                     } => {
-                        let expr = native_expression(e);
-                        if expr.add.is_none() {
-                            if *got {
-                                return Err(err("GOT pointer requires a symbol".into()));
-                            }
-                            data::append(
-                                &mut result,
-                                current,
-                                &data::value(expr.constant, *width).map_err(err)?,
-                            )
-                            .map_err(err)?;
-                        } else {
-                            data::bytes_mut(&mut result, current).map_err(err)?;
-                            let location = data::Location {
-                                section: current,
-                                offset: data::position(&result, current),
-                            };
-                            data_fixups.push(DataFixup {
-                                line,
-                                location,
-                                width: *width,
-                                expression: expr,
-                                right_shift: 0,
-                                got: *got,
-                            });
-                            data::reserve(&mut result, current, u64::from(*width), 0)
-                                .map_err(err)?;
+                        let expression = native_expression(expression);
+                        if *got && expression.add.is_none() {
+                            return Err(err("GOT pointer requires a symbol".into()));
                         }
+                        DataFixup {
+                            line,
+                            location: data::Location::at(&result, current),
+                            width: *width,
+                            expression,
+                            right_shift: 0,
+                            got: *got,
+                        }
+                        .emit(&mut result, &mut data_fixups)
+                        .map_err(err)?;
                     }
-                    D::Leb {
-                        signed,
-                        expression: e,
-                    } => {
-                        let expr = native_expression(e);
-                        let value = if let Some(add) = expr.add {
-                            symbolic_leb = true;
-                            if let Some(sub) = expr.subtract
-                                && !data::is_debug(&result, current)
-                            {
-                                leb_differences.push((line, add, sub));
-                            }
-                            if let Some(previous) = previous {
-                                let sub = expr.subtract.ok_or_else(|| {
-                                    err("LEB128 requires a same-section symbol difference".into())
-                                })?;
-                                let a = previous.get(add).ok_or_else(|| {
-                                    err(format!("undefined LEB128 symbol `{add}`"))
-                                })?;
-                                let b = previous.get(sub).ok_or_else(|| {
-                                    err(format!("undefined LEB128 symbol `{sub}`"))
-                                })?;
-                                if a.section != b.section {
-                                    return Err(err(
-                                        "LEB128 requires a same-section symbol difference".into(),
-                                    ));
-                                }
-                                expr.constant
-                                    .checked_add(i128::from(a.offset) - i128::from(b.offset))
-                                    .ok_or_else(|| err("LEB128 expression overflow".into()))?
-                            } else {
-                                0
-                            }
-                        } else {
-                            expr.constant
-                        };
-                        let mut bytes = Vec::new();
-                        if *signed {
-                            let value = i64::try_from(value)
-                                .map_err(|_| err("signed LEB128 value out of range".into()))?;
-                            leb128::signed(&mut bytes, value.into());
-                        } else {
-                            let value = u64::try_from(value)
-                                .map_err(|_| err("unsigned LEB128 value out of range".into()))?;
-                            leb128::unsigned(&mut bytes, value.into());
-                        }
-                        if expr.add.is_some() {
-                            let width = leb_width(leb_widths, &mut leb_index, bytes.len());
-                            leb128::pad(&mut bytes, 0, width, value < 0);
-                        }
-                        data::append(&mut result, current, &bytes).map_err(err)?;
-                    }
+                    D::Leb { signed, expression } => leb
+                        .append(
+                            &mut result,
+                            current,
+                            line,
+                            *signed,
+                            [Ok(native_expression(expression))],
+                        )
+                        .map_err(err)?,
                     D::ZeroFill {
-                        symbol: name,
+                        symbol,
                         size,
                         alignment,
                         thread_local,
-                    } => {
-                        if labels.contains_key(name.as_str()) {
-                            return Err(err(format!("duplicate label `{name}`")));
-                        }
-                        let section = data::select(
+                    } => definitions
+                        .zero_fill(
                             &mut result,
-                            "__DATA",
                             if *thread_local {
                                 "__thread_bss"
                             } else {
                                 "__bss"
                             },
-                            if *thread_local {
-                                crate::SectionKind::ThreadZeroFill
-                            } else {
-                                crate::SectionKind::ZeroFill
-                            },
+                            symbol,
+                            *size,
+                            u32::from(*alignment),
+                            *thread_local,
                         )
-                        .map_err(err)?;
-                        data::align(&mut result, section, u32::from(*alignment)).map_err(err)?;
-                        let location = data::Location {
-                            section,
-                            offset: data::position(&result, section),
-                        };
-                        labels.insert(name.as_str(), location);
-                        label_order.push((name.as_str(), location));
-                        data::reserve(&mut result, section, *size, 0).map_err(err)?;
-                    }
+                        .map_err(err)?,
                     D::File { index, path } => debug.file(*index, path.clone()).map_err(err)?,
                     D::Loc {
                         file,
@@ -881,23 +1009,11 @@ fn assemble_pass(
                 use keel_asm_ir::{PageKind as P, SymbolicInstruction as S};
                 spec.validate().map_err(err)?;
                 validate_macho_symbol(spec.target()).map_err(err)?;
-                if !data::is_code(&result, current)
-                    || !data::position(&result, current).is_multiple_of(4)
-                {
-                    return Err(err(
-                        "instructions require a four-byte-aligned executable section".into(),
-                    ));
-                }
+                let offset = instruction_position(&result, current).map_err(err)?;
                 let instruction = spec.zero_instruction();
                 let word = crate::encode_instruction(&instruction, features).map_err(err)?;
-                let offset = data::position(&result, current) as usize;
-                if metrics {
-                    locations.push(InstructionLocation {
-                        line,
-                        section: current,
-                        offset,
-                    });
-                }
+                record_instructions(line, current, offset, 1);
+                let offset = offset as usize;
                 match spec {
                     S::Conditional { .. } | S::Compare { .. } | S::TestBit { .. } => {
                         let (field, width) = if matches!(spec, S::TestBit { .. }) {
@@ -967,24 +1083,12 @@ fn assemble_pass(
             }
             program::Entry::Branch(link, target) => {
                 validate_macho_symbol(target).map_err(err)?;
-                if !data::is_code(&result, current)
-                    || !data::position(&result, current).is_multiple_of(4)
-                {
-                    return Err(err(
-                        "instructions require a four-byte-aligned executable section".into(),
-                    ));
-                }
-                if metrics {
-                    locations.push(InstructionLocation {
-                        section: current,
-                        line,
-                        offset: data::position(&result, current) as usize,
-                    });
-                }
+                let offset = instruction_position(&result, current).map_err(err)?;
+                record_instructions(line, current, offset, 1);
                 branches.push(Branch {
                     section: current,
                     line,
-                    offset: data::position(&result, current) as usize,
+                    offset: offset as usize,
                     symbol: true,
                     spec: control::Branch {
                         encoding: if link {
@@ -1002,55 +1106,25 @@ fn assemble_pass(
                 continue;
             }
             program::Entry::Instruction(instruction) => {
-                if !data::is_code(&result, current)
-                    || !data::position(&result, current).is_multiple_of(4)
-                {
-                    return Err(err(
-                        "instructions require a four-byte-aligned executable section".into(),
-                    ));
-                }
+                let offset = instruction_position(&result, current).map_err(err)?;
                 let word = crate::encode_instruction(instruction, features).map_err(err)?;
-                if metrics {
-                    locations.push(InstructionLocation {
-                        section: current,
-                        line,
-                        offset: data::position(&result, current) as usize,
-                    });
-                }
+                record_instructions(line, current, offset, 1);
                 data::instruction(&mut result, current, &word.to_le_bytes()).map_err(err)?;
                 continue;
             }
             program::Entry::Words(words) => {
                 // One statement per word, from `line`. Each keeps the
                 // section and its alignment, so only the first can fail.
-                if !data::is_code(&result, current)
-                    || !data::position(&result, current).is_multiple_of(4)
-                {
-                    return Err(err(
-                        "instructions require a four-byte-aligned executable section".into(),
-                    ));
-                }
-                if metrics {
-                    let start = data::position(&result, current) as usize;
-                    locations.extend((0..words.len()).map(|i| InstructionLocation {
-                        section: current,
-                        line: line + i,
-                        offset: start + 4 * i,
-                    }));
-                }
+                let offset = instruction_position(&result, current).map_err(err)?;
+                record_instructions(line, current, offset, words.len());
                 data::instructions(&mut result, current, words, line)?;
                 continue;
             }
             program::Entry::Label(name) => {
                 validate_macho_symbol(name).map_err(err)?;
-                let location = data::Location {
-                    section: current,
-                    offset: data::position(&result, current),
-                };
-                if labels.insert(name, location).is_some() {
-                    return Err(err(format!("duplicate label `{name}`")));
-                }
-                label_order.push((name, location));
+                definitions
+                    .label(name, data::Location::at(&result, current))
+                    .map_err(err)?;
                 continue;
             }
             program::Entry::Text(raw) => raw,
@@ -1060,14 +1134,9 @@ fn assemble_pass(
             name.starts_with('"') || !name.trim_fast().contains(['"', ' ', '\t'])
         }) {
             let name = macho_symbol(name.trim_fast(), &arena).map_err(err)?;
-            let location = data::Location {
-                section: current,
-                offset: data::position(&result, current),
-            };
-            if labels.insert(name, location).is_some() {
-                return Err(err(format!("duplicate label `{name}`")));
-            }
-            label_order.push((name, location));
+            definitions
+                .label(name, data::Location::at(&result, current))
+                .map_err(err)?;
             s = rest.trim_fast();
         }
         if s.is_empty() {
@@ -1078,18 +1147,13 @@ fn assemble_pass(
             .filter(|(name, _)| name.starts_with('"') || is_symbol(name.trim_fast()))
         {
             let name = macho_symbol(name.trim_fast(), &arena).map_err(err)?;
-            if aliases
-                .insert(
+            definitions
+                .assign(
                     name,
-                    (
-                        line,
-                        data::macho_expression(expression, &arena).map_err(err)?,
-                    ),
+                    line,
+                    data::macho_expression(expression, &arena).map_err(err)?,
                 )
-                .is_some()
-            {
-                return Err(err("duplicate symbol assignment".into()));
-            }
+                .map_err(err)?;
             continue;
         }
         if !record_words
@@ -1099,20 +1163,8 @@ fn assemble_pass(
             next_word += 1;
             // Layout may have moved since encoding. Keep the same executable
             // section/alignment checks and final metric positions on replay.
-            if !data::is_code(&result, current)
-                || !data::position(&result, current).is_multiple_of(4)
-            {
-                return Err(err(
-                    "instructions require a four-byte-aligned executable section".into(),
-                ));
-            }
-            if metrics {
-                locations.push(InstructionLocation {
-                    section: current,
-                    line,
-                    offset: data::position(&result, current) as usize,
-                });
-            }
+            let offset = instruction_position(&result, current).map_err(err)?;
+            record_instructions(line, current, offset, 1);
             data::instruction(&mut result, current, &(cached as u32).to_le_bytes()).map_err(err)?;
             continue;
         }
@@ -1172,7 +1224,7 @@ fn assemble_pass(
             continue;
         }
         if op == ".ascii" || op == ".asciz" {
-            let mut bytes = debug::string(operands).map_err(err)?;
+            let mut bytes = keel_asm_ir::macho::unquote(operands).map_err(err)?;
             if op == ".asciz" {
                 bytes.push(0);
             }
@@ -1182,70 +1234,21 @@ fn assemble_pass(
         let args = memory::operands(operands).map_err(err)?;
         if op == ".uleb128" || op == ".sleb128" {
             count(&args, 1, usize::MAX).map_err(err)?;
-            let mut bytes = Vec::new();
-            for arg in args.iter().copied() {
-                let expr = data::macho_expression(arg, &arena).map_err(err)?;
-                let value = if let Some(add) = &expr.add {
-                    symbolic_leb = true;
-                    if let Some(sub) = &expr.subtract
-                        && !data::is_debug(&result, current)
-                    {
-                        leb_differences.push((line, *add, *sub));
-                    }
-                    if let Some(previous) = previous {
-                        let sub = expr.subtract.as_ref().ok_or_else(|| {
-                            err("LEB128 requires a same-section symbol difference".into())
-                        })?;
-                        let a = previous
-                            .get(*add)
-                            .ok_or_else(|| err(format!("undefined LEB128 symbol `{add}`")))?;
-                        let b = previous
-                            .get(*sub)
-                            .ok_or_else(|| err(format!("undefined LEB128 symbol `{sub}`")))?;
-                        if a.section != b.section {
-                            return Err(err(
-                                "LEB128 requires a same-section symbol difference".into()
-                            ));
-                        }
-                        expr.constant
-                            .checked_add(i128::from(a.offset) - i128::from(b.offset))
-                            .ok_or_else(|| err("LEB128 expression overflow".into()))?
-                    } else {
-                        0
-                    }
-                } else {
-                    expr.constant
-                };
-                let start = bytes.len();
-                if op == ".uleb128" {
-                    let value = u64::try_from(value)
-                        .map_err(|_| err("unsigned LEB128 value out of range".into()))?;
-                    leb128::unsigned(&mut bytes, value.into());
-                } else {
-                    let value = i64::try_from(value)
-                        .map_err(|_| err("signed LEB128 value out of range".into()))?;
-                    leb128::signed(&mut bytes, value.into());
-                }
-                if expr.add.is_some() {
-                    let width = leb_width(leb_widths, &mut leb_index, bytes.len() - start);
-                    leb128::pad(&mut bytes, start, width, value < 0);
-                }
-            }
-            data::append(&mut result, current, &bytes).map_err(err)?;
+            let expressions = args.iter().map(|arg| data::macho_expression(arg, &arena));
+            leb.append(&mut result, current, line, op == ".sleb128", expressions)
+                .map_err(err)?;
             continue;
         }
         if op == ".set" {
             count(&args, 2, 2).map_err(err)?;
             let name = macho_symbol(args[0], &arena).map_err(err)?;
-            if aliases
-                .insert(
+            definitions
+                .assign(
                     name,
-                    (line, data::macho_expression(args[1], &arena).map_err(err)?),
+                    line,
+                    data::macho_expression(args[1], &arena).map_err(err)?,
                 )
-                .is_some()
-            {
-                return Err(err("duplicate symbol assignment".into()));
-            }
+                .map_err(err)?;
             continue;
         }
         if let Some(width) = data::width(&op) {
@@ -1285,34 +1288,16 @@ fn assemble_pass(
                     } else {
                         (expression, 0)
                     };
-                let expr = data::macho_expression(expression, &arena).map_err(err)?;
-                if expr.add.is_none() {
-                    data::append(
-                        &mut result,
-                        current,
-                        &data::value(
-                            data::shift_value(expr.constant, right_shift).map_err(err)?,
-                            width,
-                        )
-                        .map_err(err)?,
-                    )
-                    .map_err(err)?;
-                } else {
-                    data::bytes_mut(&mut result, current).map_err(err)?;
-                    let location = data::Location {
-                        section: current,
-                        offset: data::position(&result, current),
-                    };
-                    data_fixups.push(DataFixup {
-                        line,
-                        location,
-                        width,
-                        expression: expr,
-                        right_shift,
-                        got,
-                    });
-                    data::reserve(&mut result, current, u64::from(width), 0).map_err(err)?;
+                DataFixup {
+                    line,
+                    location: data::Location::at(&result, current),
+                    width,
+                    expression: data::macho_expression(expression, &arena).map_err(err)?,
+                    right_shift,
+                    got,
                 }
+                .emit(&mut result, &mut data_fixups)
+                .map_err(err)?;
             }
             continue;
         }
@@ -1329,7 +1314,7 @@ fn assemble_pass(
                 if size == 0 || common.insert(name, (size, alignment)).is_some() {
                     return Err(err("empty or duplicate common definition".into()));
                 }
-                globals.insert(name, line);
+                bindings.mark(name, line, ".globl").map_err(err)?;
                 continue;
             }
             ".subsections_via_symbols" => {
@@ -1362,54 +1347,18 @@ fn assemble_pass(
                 current = data::section(&mut result, &args).map_err(err)?;
                 continue;
             }
-            ".no_dead_strip" => {
+            ".globl"
+            | ".global"
+            | ".extern"
+            | ".private_extern"
+            | ".weak_reference"
+            | ".weak_definition"
+            | ".weak_def_can_be_hidden"
+            | ".no_dead_strip" => {
                 count(&args, 1, usize::MAX).map_err(err)?;
                 for name in args.iter().copied() {
                     let name = macho_symbol(name, &arena).map_err(err)?;
-                    no_dead_strip.insert(name, line);
-                }
-                continue;
-            }
-            ".weak_reference" => {
-                count(&args, 1, usize::MAX).map_err(err)?;
-                for name in args.iter().copied() {
-                    let name = macho_symbol(name, &arena).map_err(err)?;
-                    if name.starts_with('L') {
-                        return Err(err("weak reference requires a non-local symbol".into()));
-                    }
-                    weak_references.insert(name, line);
-                }
-                continue;
-            }
-            ".weak_definition" | ".weak_def_can_be_hidden" => {
-                count(&args, 1, usize::MAX).map_err(err)?;
-                for name in args.iter().copied() {
-                    let name = macho_symbol(name, &arena).map_err(err)?;
-                    if name.starts_with('L') {
-                        return Err(err("weak definition requires a non-local symbol".into()));
-                    }
-                    weak_definitions.insert(name, line);
-                    if op == ".weak_def_can_be_hidden" {
-                        weak_hidden.insert(name, line);
-                    }
-                }
-                continue;
-            }
-            ".globl" | ".global" | ".extern" | ".private_extern" => {
-                count(&args, 1, usize::MAX).map_err(err)?;
-                for name in args.iter().copied() {
-                    let name = macho_symbol(name, &arena).map_err(err)?;
-                    if op == ".private_extern" {
-                        if name.starts_with('L') {
-                            return Err(err("private extern requires a non-local symbol".into()));
-                        }
-                        private_externs.insert(name, line);
-                    }
-                    // LLVM MC ignores .extern: undefined references are already
-                    // external, and a later definition stays local unless .globl.
-                    if op != ".extern" {
-                        globals.insert(name, line);
-                    }
+                    bindings.mark(name, line, &op).map_err(err)?;
                 }
                 continue;
             }
@@ -1453,38 +1402,15 @@ fn assemble_pass(
                 let tls = op == ".tbss";
                 let (section_name, name, size, alignment) =
                     data::allocation(&args, tls, &arena).map_err(err)?;
-                if labels.contains_key(name) {
-                    return Err(err(format!("duplicate label `{name}`")));
-                }
-                let section = data::select(
-                    &mut result,
-                    "__DATA",
-                    section_name,
-                    if tls {
-                        crate::SectionKind::ThreadZeroFill
-                    } else {
-                        crate::SectionKind::ZeroFill
-                    },
-                )
-                .map_err(err)?;
-                data::align(&mut result, section, alignment).map_err(err)?;
-                let location = data::Location {
-                    section,
-                    offset: data::position(&result, section),
-                };
-                labels.insert(name, location);
-                label_order.push((name, location));
-                data::reserve(&mut result, section, size, 0).map_err(err)?;
+                definitions
+                    .zero_fill(&mut result, section_name, name, size, alignment, tls)
+                    .map_err(err)?;
                 continue;
             }
             _ if op.starts_with('.') => return Err(err(format!("unsupported directive `{op}`"))),
             _ => {}
         }
-        if !data::is_code(&result, current) || !data::position(&result, current).is_multiple_of(4) {
-            return Err(err(
-                "instructions require a four-byte-aligned executable section".into(),
-            ));
-        }
+        let offset = instruction_position(&result, current).map_err(err)?;
         let (op, args) = if op.contains('.')
             || op == "mov"
                 && args.first().is_some_and(|s| s.starts_with(['s', 'd']))
@@ -1496,13 +1422,7 @@ fn assemble_pass(
         } else {
             (op.as_ref(), args)
         };
-        if metrics {
-            locations.push(InstructionLocation {
-                section: current,
-                line,
-                offset: data::position(&result, current) as usize,
-            });
-        }
+        record_instructions(line, current, offset, 1);
         if let Some(spec) = control::branch(op, &args, &arena).map_err(err)? {
             if !is_integer(spec.target) {
                 let expression = relocate::expression(spec.target, &arena).map_err(err)?;
@@ -1513,7 +1433,7 @@ fn assemble_pass(
             branches.push(Branch {
                 section: current,
                 line,
-                offset: data::position(&result, current) as usize,
+                offset: offset as usize,
                 symbol: false,
                 spec,
             });
@@ -1524,7 +1444,7 @@ fn assemble_pass(
             relocate::instruction(op, &args, &arena).map_err(err)?
         {
             relocation.section = current;
-            relocation.offset = data::position(&result, current)
+            relocation.offset = offset
                 .try_into()
                 .map_err(|_| err("text offset exceeds 32 bits".into()))?;
             relocation_lines.insert((current, relocation.offset), line);
@@ -1544,7 +1464,7 @@ fn assemble_pass(
                 addresses.push((
                     current,
                     line,
-                    data::position(&result, current) as usize,
+                    offset as usize,
                     reg(args[0], false, true).map_err(err)?.number,
                     expr,
                 ));
@@ -1565,26 +1485,27 @@ fn assemble_pass(
         }
         data::instruction(&mut result, current, &word.to_le_bytes()).map_err(err)?;
     }
+    let Definitions {
+        mut labels,
+        order: mut label_order,
+        aliases,
+    } = definitions;
+    let symbolic_leb = leb.index != 0;
     // Resolve assignments before instruction fixups so function aliases (including
     // Clang's TLS initialization wrapper aliases) retain their defining section.
     // Iteration admits forward/chained assignments and diagnoses unresolved cycles.
-    let (constants, alias_definitions) = resolve_assignments(
-        aliases,
-        &mut labels,
-        &mut label_order,
-        &globals,
-        &weak_definitions,
-    )?;
+    let (constants, alias_definitions) =
+        resolve_assignments(aliases, &mut labels, &mut label_order, &bindings)?;
     let mut atoms = atoms::Atoms::new(
         &arena,
         &label_order,
-        &globals,
+        &bindings,
         &mut labels,
         &prefix,
         result.subsections_via_symbols,
     );
     if result.subsections_via_symbols {
-        for (line, add, sub) in leb_differences {
+        for (line, add, sub) in leb.differences {
             if let (Some(a), Some(b)) = (labels.get(&add), labels.get(&sub))
                 && !atoms.same((add, *a), (sub, *b))
             {
@@ -1598,7 +1519,7 @@ fn assemble_pass(
     fix_branches(
         branches,
         &labels,
-        &globals,
+        &bindings,
         &atoms,
         &mut result,
         &mut relocation_lines,
@@ -1616,8 +1537,15 @@ fn assemble_pass(
     )?;
     link_hints(loh, &labels, &atoms, &mut result)?;
     if result.subsections_via_symbols {
-        atoms.rebase(&mut result, &mut labels, &globals, &prefix)?;
+        atoms.rebase(&mut result, &mut labels, &bindings, &prefix)?;
     }
+    let Bindings {
+        globals,
+        weak_definitions,
+        weak_references,
+        no_dead_strip,
+        ..
+    } = bindings;
     // A compact program's assembly goes straight to the Mach-O writer, which
     // drops temporary `L` labels that are neither global nor a relocation's
     // symbol, then orders the remaining (far fewer) symbols itself. Omit
@@ -1686,7 +1614,7 @@ fn assemble_pass(
     for name in common.keys() {
         if labels.contains_key(name) {
             return Err(Error::new(
-                globals[name],
+                globals[name].line,
                 "common symbol also has a section definition",
             ));
         }
@@ -1696,14 +1624,16 @@ fn assemble_pass(
         .map(|name| {
             let location = labels.get(&name);
             let definition = alias_definitions.get(name).copied().unwrap_or(name);
+            let global = globals.get(name);
+            let weak = weak_definitions.get(definition);
             Symbol {
                 common: common.get(name).copied(),
-                global: location.is_none() || globals.contains_key(&name),
-                private_extern: private_externs.contains_key(name),
+                global: location.is_none() || global.is_some(),
+                private_extern: global.is_some_and(|g| g.private),
                 weak_reference: location.is_none() && weak_references.contains_key(name),
-                weak_definition: weak_definitions.contains_key(definition),
+                weak_definition: weak.is_some(),
                 no_dead_strip: no_dead_strip.contains_key(name),
-                weak_can_be_hidden: weak_hidden.contains_key(definition),
+                weak_can_be_hidden: weak.copied().unwrap_or(false),
                 offset: location.map(|l| l.offset),
                 section: location.map(|l| l.section),
                 name: name.to_string(),
@@ -1718,11 +1648,10 @@ type Constants<'a> = BTreeMap<&'a str, i128>;
 /// work, into label aliases and constants. Each alias joins `label_order`
 /// beside its target. Returns the constants and each alias's defining symbol.
 fn resolve_assignments<'a>(
-    mut aliases: BTreeMap<&'a str, (usize, data::Expression<'a>)>,
+    mut aliases: Assignments<'a>,
     labels: &mut Labels<'a>,
     label_order: &mut BumpVec<'_, (&'a str, data::Location)>,
-    globals: &FxHashMap<&'a str, usize>,
-    weak_definitions: &FxHashMap<&'a str, usize>,
+    bindings: &Bindings<'a>,
 ) -> Result<(Constants<'a>, BTreeMap<&'a str, &'a str>), Error> {
     let mut constants = BTreeMap::new();
     let mut alias_definitions = BTreeMap::new();
@@ -1785,7 +1714,7 @@ fn resolve_assignments<'a>(
                     ));
                 }
             };
-            if globals.contains_key(name) || weak_definitions.contains_key(name) {
+            if bindings.globals.contains_key(name) || bindings.weak_definitions.contains_key(name) {
                 return Err(err(
                     "exported absolute symbol assignments require unsupported Mach-O N_ABS semantics",
                 ));
@@ -1808,14 +1737,12 @@ fn resolve_assignments<'a>(
 fn fix_branches<'a>(
     branches: BumpVec<'a, Branch<'a>>,
     labels: &Labels<'a>,
-    globals: &FxHashMap<&'a str, usize>,
+    bindings: &Bindings<'a>,
     atoms: &atoms::Atoms<'a>,
     result: &mut Assembly,
     relocation_lines: &mut FxHashMap<(usize, u32), usize>,
     features: crate::TargetFeatures,
 ) -> Result<(), Error> {
-    // Temporary names are rarely global: skip their lookups when none is.
-    let temporary_globals = globals.keys().any(|name| name.starts_with('L'));
     let arena = branches.bump();
     for mut branch in branches {
         let err = |message| Error::new(branch.line, message);
@@ -1833,8 +1760,7 @@ fn fix_branches<'a>(
                 relocate::expression(branch.spec.target, arena).map_err(err)?
             };
             let target = labels.get(expr.name);
-            let local = expr.name.starts_with('L')
-                && !(temporary_globals && globals.contains_key(expr.name));
+            let local = bindings.is_temporary(expr.name);
             if branch.spec.width == 26
                 && (target.is_some_and(|t| {
                     t.section != branch.section

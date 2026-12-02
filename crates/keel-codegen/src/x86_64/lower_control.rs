@@ -57,19 +57,13 @@ impl FunctionCompiler<'_> {
                 self.epilogue();
                 self.emit(Opcode::Jmp, [asm_arg(r64(R10))]);
             }
-            InstData::Jump { ref dest } => {
-                self.block_args(dest, 0);
-                if !self.emit_dispatch_tail(inst) {
-                    self.branch_unless_next(dest.block);
-                }
-            }
+            InstData::Jump { ref dest } => self.jump_successor(inst, dest),
             InstData::Brif { cond, ref dests } => {
-                let [then_dest, else_dest] = &**dests;
                 // To the else-branch when the condition is zero, or when a
                 // fused compare's condition does not hold.
                 let not = match (
                     self.selection.asm_memory_flag_branches.get(&inst).copied(),
-                    func.value_def(func.resolve(cond)),
+                    self.fused_branch_source(cond),
                 ) {
                     (Some(2), _) => "ae",
                     (Some(3), _) => "b",
@@ -91,53 +85,16 @@ impl FunctionCompiler<'_> {
                         invert_cond(self.test_call_result(value, compare))
                     }
                     // A fused compare-and-swap left ZF set when it stored.
-                    (_, ValueDef::Result(cas, _))
-                        if self.fused_compares.contains(&func.resolve(cond))
-                            && matches!(func.inst_data(cas), InstData::AtomicCas { .. }) =>
-                    {
+                    (_, Some(cas)) if matches!(func.inst_data(cas), InstData::AtomicCas { .. }) => {
                         "ne"
                     }
-                    (_, ValueDef::Result(compare, _))
-                        if self.fused_compares.contains(&func.resolve(cond)) =>
-                    {
-                        invert_cond(self.compare(compare))
-                    }
+                    (_, Some(compare)) => invert_cond(self.compare(compare)),
                     _ => {
                         self.test_value(cond);
                         "e"
                     }
                 };
-                // Branch directly to a copy-free true edge when the false
-                // successor is next or the false edge is the only one with
-                // copies. Also take a copy-free word loop backedge directly
-                // when neither successor falls through.
-                let then_noop = self.block_args_noop(then_dest, 0);
-                if then_noop
-                    && (self.next_block == Some(else_dest.block)
-                        || (self.preferred_backedge == Some(then_dest.block)
-                            && self.next_block != Some(then_dest.block))
-                        || !self.block_args_noop(else_dest, 1))
-                {
-                    self.jump_to_block(Opcode::Jcc(condition(invert_cond(not))), then_dest.block);
-                    self.block_args(else_dest, 1);
-                    self.branch_unless_next(else_dest.block);
-                } else if self.block_args_noop(else_dest, 1) {
-                    self.jump_to_block(Opcode::Jcc(condition(not)), else_dest.block);
-                    self.block_args(then_dest, 0);
-                    self.branch_unless_next(then_dest.block);
-                } else {
-                    let pad = format!(
-                        ".L{}_{inst_name}_else",
-                        func.name,
-                        inst_name = func.inst_name(inst)
-                    );
-                    self.emit(Opcode::Jcc(condition(not)), [asm_arg(&pad)]);
-                    self.block_args(then_dest, 0);
-                    self.jump_to_block(Opcode::Jmp, then_dest.block);
-                    self.out.label(pad);
-                    self.block_args(else_dest, 1);
-                    self.branch_unless_next(else_dest.block);
-                }
+                self.brif_edges(inst, dests, not);
             }
             InstData::Switch {
                 arg,
@@ -189,13 +146,7 @@ impl FunctionCompiler<'_> {
                 }
                 let forwarded = self.forwarded_returns.contains(&inst);
                 if args.len() > 1 && !forwarded {
-                    let locs = sysv::multi_result_locs(&func.sig).expect("preflight checked it");
-                    let moves: Vec<_> = args
-                        .iter()
-                        .zip(locs)
-                        .map(|(&v, dst)| (dst, self.loc(v)))
-                        .collect();
-                    self.parallel_copy(&moves);
+                    self.copy_return_values(args);
                 } else if let [value] = args.as_slice()
                     && !forwarded
                 {

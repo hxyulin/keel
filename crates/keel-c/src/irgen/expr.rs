@@ -39,11 +39,12 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         match &cond.kind {
             ExprKind::LogAnd(a, b) | ExprKind::LogOr(a, b) => {
                 let mid = self.new_block();
-                if matches!(cond.kind, ExprKind::LogAnd(..)) {
-                    self.emit_branch(a, mid, f, None, cold)?;
+                let (yes, no) = if matches!(cond.kind, ExprKind::LogAnd(..)) {
+                    (mid, f)
                 } else {
-                    self.emit_branch(a, t, mid, None, cold)?;
-                }
+                    (t, mid)
+                };
+                self.emit_branch(a, yes, no, None, cold)?;
                 self.b.seal_block(mid);
                 self.switch_to(mid);
                 self.emit_branch(b, t, f, None, cold)
@@ -61,11 +62,8 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.emit_branch(inner, t, f, ends, cold)
             }
             _ if let Some((ne, x)) = zero_test(cond) => {
-                if ne {
-                    self.emit_branch(x, t, f, ends, cold)
-                } else {
-                    self.emit_branch(x, f, t, ends, cold)
-                }
+                let (yes, no) = if ne { (t, f) } else { (f, t) };
+                self.emit_branch(x, yes, no, ends, cold)
             }
             // A literal condition (`if (sizeof(long) == 8)`): one constant.
             // Both edges stay: code built into the other block would
@@ -73,8 +71,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             // it values of its own.
             _ if let Some(v) = fold_int(cond, FOLD_DEPTH, self.g.p.c_layout) => {
                 let c = self.b.ins().iconst(Type::I8, i64::from(v != 0));
-                self.b.ins().brif(c, t, &[], f, &[]);
-                self.terminated = true;
+                self.finish_branch(c, t, f, None, None);
                 Ok(())
             }
             _ => {
@@ -312,12 +309,13 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     }
                 }
             }
-            ExprKind::Binary(op, a, b) if op.is_comparison() && a.ty.is_vector() => {
-                self.compare(*op, a, b)?
-            }
             ExprKind::Binary(op, a, b) if op.is_comparison() => {
                 let c = self.compare(*op, a, b)?;
-                self.b.ins().uext(Type::I32, c)
+                if a.ty.is_vector() {
+                    c
+                } else {
+                    self.b.ins().uext(Type::I32, c)
+                }
             }
             // `n * sizeof(char)`, `x << 0`, `0 | x` from macros: no
             // operation, and no evaluation skipped but the literal's.
@@ -335,13 +333,13 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             {
                 self.val(b)?
             }
-            ExprKind::Binary(op, a, b) if e.ty.is_complex() => {
-                let (x, y) = (self.val(a)?, self.val(b)?);
-                self.complex_arith(*op, &a.ty, &b.ty, x, y, e.loc)?
-            }
             ExprKind::Binary(op, a, b) => {
                 let (x, y) = (self.val(a)?, self.val(b)?);
-                self.arith(*op, &e.ty, x, y, e.loc)?
+                if e.ty.is_complex() {
+                    self.complex_arith(*op, &a.ty, &b.ty, x, y, e.loc)?
+                } else {
+                    self.arith(*op, &e.ty, x, y, e.loc)?
+                }
             }
             ExprKind::PtrAdd(p, n, size) => {
                 if fold_int(n, FOLD_DEPTH, self.g.p.c_layout).is_some() {
@@ -397,14 +395,15 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 // Normalize bit-fields without rereading volatile storage.
                 self.store_place(&place, v)
             }
-            ExprKind::OpAssign { op, lhs, rhs } if lhs.ty.is_complex() || rhs.ty.is_complex() => {
+            ExprKind::OpAssign { op, lhs, rhs } => {
                 let place = self.place(lhs)?.unwrap();
                 let old = self.load_place(&place);
-                let calc = crate::expr::usual_with_layout(&lhs.ty, &rhs.ty, self.g.p.c_layout);
-                let lt = match calc {
-                    Ty::Complex(elem) if !lhs.ty.is_complex() => *elem,
-                    _ => calc,
+                let calc = if lhs.ty.is_complex() || rhs.ty.is_complex() {
+                    crate::expr::usual_with_layout(&lhs.ty, &rhs.ty, self.g.p.c_layout)
+                } else {
+                    rhs.ty
                 };
+                let lt = crate::expr::arithmetic_domain(calc, lhs.ty);
                 let old = self.convert(old, &lhs.ty, &lt, e.loc)?;
                 // Freeze the old pair before evaluating a side-effecting rhs.
                 let old = if let Ty::Complex(elem) = lt {
@@ -414,18 +413,12 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     old
                 };
                 let r = self.val(rhs)?;
-                let new = self.complex_arith(*op, &lt, &rhs.ty, old, r, e.loc)?;
+                let new = if calc.is_complex() {
+                    self.complex_arith(*op, &lt, &rhs.ty, old, r, e.loc)?
+                } else {
+                    self.arith(*op, &calc, old, r, e.loc)?
+                };
                 let new = self.convert(new, &calc, &lhs.ty, e.loc)?;
-                self.store_place(&place, new)
-            }
-            ExprKind::OpAssign { op, lhs, rhs } => {
-                let ty = &rhs.ty;
-                let place = self.place(lhs)?.unwrap();
-                let old = self.load_place(&place);
-                let old = self.convert(old, &lhs.ty, ty, e.loc)?;
-                let r = self.val(rhs)?;
-                let new = self.arith(*op, ty, old, r, e.loc)?;
-                let new = self.convert(new, ty, &lhs.ty, e.loc)?;
                 self.store_place(&place, new)
             }
             ExprKind::PtrOpAssign { lhs, rhs, size } => {
@@ -501,31 +494,27 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.branch(c, t, f)?;
                 self.b.seal_block(t);
                 self.b.seal_block(f);
-                if e.ty == Ty::Void {
-                    for (block, arm) in [(t, a), (f, b)] {
-                        self.switch_to(block);
-                        self.emit(arm)?;
-                        self.jump_to(end);
-                    }
-                    self.b.seal_block(end);
-                    self.switch_to(end);
-                    return Ok(None);
-                }
-                let ir = if Self::is_aggregate(&e.ty) {
-                    Type::Ptr
-                } else {
-                    e.ty.ir_with_layout(self.g.p.c_layout)
-                };
-                let var = self.b.declare_var(ir);
+                let var = (e.ty != Ty::Void).then(|| {
+                    let ir = if Self::is_aggregate(&e.ty) {
+                        Type::Ptr
+                    } else {
+                        e.ty.ir_with_layout(self.g.p.c_layout)
+                    };
+                    self.b.declare_var(ir)
+                });
                 for (block, arm) in [(t, a), (f, b)] {
                     self.switch_to(block);
-                    let v = self.val(arm)?;
-                    self.b.def_var(var, v);
+                    if let Some(var) = var {
+                        let v = self.val(arm)?;
+                        self.b.def_var(var, v);
+                    } else {
+                        self.emit(arm)?;
+                    }
                     self.jump_to(end);
                 }
                 self.b.seal_block(end);
                 self.switch_to(end);
-                self.b.use_var(var)
+                return Ok(var.map(|var| self.b.use_var(var)));
             }
             ExprKind::Comma(a, b) => {
                 self.discard(a)?;
@@ -682,15 +671,8 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             return Ok(self.b.ins().iconst(Type::I64, k.wrapping_mul(size as i64)));
         }
         let v = self.val(n)?;
-        let v = if self.b.function().value_type(v) != Type::I64 {
-            if n.ty.is_signed() {
-                self.b.ins().sext(Type::I64, v)
-            } else {
-                self.b.ins().uext(Type::I64, v)
-            }
-        } else {
-            v
-        };
+        let from = self.b.function().value_type(v);
+        let v = self.int_cast(v, from, Type::I64, n.ty.is_signed());
         if size == 1 {
             return Ok(v);
         }
@@ -764,52 +746,43 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     }
 
     pub(super) fn arith(&mut self, op: BinOp, ty: &Ty, x: Value, y: Value, loc: Loc) -> R<Value> {
-        let ins = self.b.ins();
-        if let Ty::Vector(elem, _) = ty {
-            use keel_ir::VectorBinaryOp as V;
-            let vector_op = match op {
-                BinOp::Add if elem.is_float() => V::Fadd,
-                BinOp::Sub if elem.is_float() => V::Fsub,
-                BinOp::Mul if elem.is_float() => V::Fmul,
-                BinOp::Div if elem.is_float() => V::Fdiv,
-                BinOp::Add => V::Iadd,
-                BinOp::Sub => V::Isub,
-                BinOp::Mul => V::Imul,
-                BinOp::And => V::And,
-                BinOp::Or => V::Or,
-                BinOp::Xor => V::Xor,
-                BinOp::Shl => V::Shl,
-                BinOp::Shr if elem.is_signed() => V::Sshr,
-                BinOp::Shr => V::Ushr,
-                _ => return Err(Error::new(loc, "unsupported vector arithmetic")),
-            };
-            return Ok(ins.vector_binary(vector_op, x, y));
-        }
-        if ty.is_float() {
-            return Ok(match op {
-                BinOp::Add => ins.fadd(x, y),
-                BinOp::Sub => ins.fsub(x, y),
-                BinOp::Mul => ins.fmul(x, y),
-                BinOp::Div => ins.fdiv(x, y),
-                _ => return Err(Error::new(loc, "invalid float operation")),
-            });
-        }
-        let signed = ty.is_signed();
-        Ok(match op {
-            BinOp::Add => ins.iadd(x, y),
-            BinOp::Sub => ins.isub(x, y),
-            BinOp::Mul => ins.imul(x, y),
-            BinOp::Div if signed => ins.sdiv(x, y),
-            BinOp::Div => ins.udiv(x, y),
-            BinOp::Rem if signed => ins.srem(x, y),
-            BinOp::Rem => ins.urem(x, y),
-            BinOp::Shl => ins.shl(x, y),
-            BinOp::Shr if signed => ins.sshr(x, y),
-            BinOp::Shr => ins.ushr(x, y),
-            BinOp::And => ins.and(x, y),
-            BinOp::Or => ins.or(x, y),
-            BinOp::Xor => ins.xor(x, y),
+        use BinaryOp as B;
+        let elem = match ty {
+            Ty::Vector(elem, _) => *elem,
+            _ => ty,
+        };
+        let vector = ty.is_vector();
+        let float = elem.is_float();
+        let signed = elem.is_signed();
+        let op = match op {
+            BinOp::Add if float => B::Fadd,
+            BinOp::Sub if float => B::Fsub,
+            BinOp::Mul if float => B::Fmul,
+            BinOp::Div if float => B::Fdiv,
+            _ if float && !vector => return Err(Error::new(loc, "invalid float operation")),
+            BinOp::Add => B::Iadd,
+            BinOp::Sub => B::Isub,
+            BinOp::Mul => B::Imul,
+            BinOp::Div if signed => B::Sdiv,
+            BinOp::Div => B::Udiv,
+            BinOp::Rem if signed => B::Srem,
+            BinOp::Rem => B::Urem,
+            BinOp::Shl => B::Shl,
+            BinOp::Shr if signed => B::Sshr,
+            BinOp::Shr => B::Ushr,
+            BinOp::And => B::And,
+            BinOp::Or => B::Or,
+            BinOp::Xor => B::Xor,
+            _ if vector => return Err(Error::new(loc, "unsupported vector arithmetic")),
             _ => unreachable!("comparison in arith"),
+        };
+        let ins = self.b.ins();
+        Ok(if vector {
+            let op = keel_ir::VectorBinaryOp::from_scalar(op)
+                .ok_or_else(|| Error::new(loc, "unsupported vector arithmetic"))?;
+            ins.vector_binary(op, x, y)
+        } else {
+            ins.binary(op, x, y)
         })
     }
 
@@ -851,40 +824,35 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         let Ty::Complex(elem) = ty else {
             unreachable!()
         };
-        let (xr, xi) = if lt.is_complex() {
-            let (r, i) = self.complex_parts(x, elem);
-            (r, Some(i))
-        } else {
-            (x, None)
+        let mut parts = |ty: &Ty, value| {
+            if ty.is_complex() {
+                let (r, i) = self.complex_parts(value, elem);
+                (r, Some(i))
+            } else {
+                (value, None)
+            }
         };
-        let (yr, yi) = if rt.is_complex() {
-            let (r, i) = self.complex_parts(y, elem);
-            (r, Some(i))
-        } else {
-            (y, None)
-        };
+        let (xr, xi) = parts(lt, x);
+        let (yr, yi) = parts(rt, y);
         if matches!(op, BinOp::Mul | BinOp::Div) {
             // Real multiplication and division by a real use scalar operations,
             // avoiding spurious 0*infinity and preserving component zero signs.
-            if let (Some(i), None) = (xi, yi) {
-                let r = self.arith(op, elem, xr, yr, loc)?;
-                let i = self.arith(op, elem, i, yr, loc)?;
-                return Ok(self.complex_pair(r, i, elem));
-            }
-            if op == BinOp::Mul
-                && let (None, Some(i)) = (xi, yi)
-            {
-                let r = self.arith(op, elem, xr, yr, loc)?;
-                let i = self.arith(op, elem, xr, i, loc)?;
-                return Ok(self.complex_pair(r, i, elem));
-            }
-            let zero = self.zero(elem.ir_with_layout(self.g.p.c_layout));
-            return self.complex_runtime(
-                op,
-                elem,
-                [xr, xi.unwrap_or(zero), yr, yi.unwrap_or(zero)],
-                loc,
-            );
+            let (a, b) = match (xi, yi) {
+                (Some(i), None) => (i, yr),
+                (None, Some(i)) if op == BinOp::Mul => (xr, i),
+                _ => {
+                    let zero = self.zero(elem.ir_with_layout(self.g.p.c_layout));
+                    return self.complex_runtime(
+                        op,
+                        elem,
+                        [xr, xi.unwrap_or(zero), yr, yi.unwrap_or(zero)],
+                        loc,
+                    );
+                }
+            };
+            let r = self.arith(op, elem, xr, yr, loc)?;
+            let i = self.arith(op, elem, a, b, loc)?;
+            return Ok(self.complex_pair(r, i, elem));
         }
         let r = self.arith(op, elem, xr, yr, loc)?;
         let i = match (xi, yi) {
@@ -948,6 +916,16 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         Ok(result)
     }
 
+    fn int_cast(&mut self, v: Value, from: Type, to: Type, signed: bool) -> Value {
+        use std::cmp::Ordering;
+        match from.bytes().unwrap().cmp(&to.bytes().unwrap()) {
+            Ordering::Less if signed => self.b.ins().sext(to, v),
+            Ordering::Less => self.b.ins().uext(to, v),
+            Ordering::Greater => self.b.ins().trunc(to, v),
+            Ordering::Equal => v,
+        }
+    }
+
     /// Converts `v` from C type `from` to `to`.
     pub(super) fn convert(&mut self, v: Value, from: &Ty, to: &Ty, loc: Loc) -> R<Value> {
         if from == to || (from.is_ptr() && to.is_ptr()) || to.is_struct() {
@@ -990,20 +968,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             });
         }
         Ok(match (from, to) {
-            (Ty::Int(_), Ty::Int(_)) => {
-                let (fs, ts) = (fi.bytes().unwrap(), ti.bytes().unwrap());
-                if ts > fs {
-                    if from.is_signed() {
-                        ins.sext(ti, v)
-                    } else {
-                        ins.uext(ti, v)
-                    }
-                } else if ts < fs {
-                    ins.trunc(ti, v)
-                } else {
-                    v
-                }
-            }
+            (Ty::Int(_), Ty::Int(_)) => self.int_cast(v, fi, ti, from.is_signed()),
             (Ty::Int(k), _) if to.is_float() => {
                 if k.size_with_layout(self.g.p.c_layout) == 16 {
                     return Err(Error::new(loc, "`__int128` to float is not supported"));
@@ -1030,31 +995,16 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     Type::I32
                 };
                 let r = ins.convert(op, wide, v);
-                if wide != ti {
-                    self.b.ins().trunc(ti, r)
-                } else {
-                    r
-                }
+                self.int_cast(r, wide, ti, false)
             }
             (Ty::Float, Ty::Double) => ins.convert(ConvertOp::Fpext, ti, v),
             (Ty::Double, Ty::Float) => ins.convert(ConvertOp::Fptrunc, ti, v),
             (Ty::Ptr(_), Ty::Int(_)) => {
                 let n = ins.convert(ConvertOp::PtrToInt, Type::I64, v);
-                if ti == Type::I64 {
-                    n
-                } else if ti == Type::I128 {
-                    self.b.ins().uext(ti, n)
-                } else {
-                    self.b.ins().trunc(ti, n)
-                }
+                self.int_cast(n, Type::I64, ti, false)
             }
             (Ty::Int(k), Ty::Ptr(_)) => {
-                let n = match k.size_with_layout(self.g.p.c_layout) {
-                    8 => v,
-                    16 => ins.trunc(Type::I64, v),
-                    _ if k.signed() => ins.sext(Type::I64, v),
-                    _ => ins.uext(Type::I64, v),
-                };
+                let n = self.int_cast(v, fi, Type::I64, k.signed());
                 let n = if self.g.p.c_layout.pointer_bytes() == 4 {
                     let low = self.b.ins().trunc(Type::I32, n);
                     self.b.ins().uext(Type::I64, low)

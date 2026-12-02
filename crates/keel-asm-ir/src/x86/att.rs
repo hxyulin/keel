@@ -48,16 +48,13 @@ impl SourceParser {
         Ok(true)
     }
     pub(super) fn instruction(&self, s: &str) -> Result<Instruction, String> {
-        match self.syntax {
-            Syntax::Intel => Instruction::parse_intel_prefix(s, self.prefix),
-            Syntax::Att => parse(s, self.prefix),
-        }
+        parse_instruction(s, self.syntax, self.prefix)
     }
 }
 impl Instruction {
     /// Parse one AT&T instruction with `%`-prefixed registers.
     pub fn parse_att(s: &str) -> Result<Self, String> {
-        parse(s, true)
+        parse_instruction(s, Syntax::Att, true)
     }
 }
 
@@ -65,75 +62,9 @@ fn register(s: &str, prefix: bool) -> Option<Register> {
     intel_register(s.trim(), prefix)
 }
 
-/// Commas within base/index/scale tuples are not operand separators.
-fn operands(s: &str) -> Result<Vec<&str>, String> {
-    let (mut quoted, mut escaped, mut depth, mut start) = (false, false, 0, 0);
-    let mut out = Vec::new();
-    for (i, c) in s.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if quoted && c == '\\' {
-            escaped = true;
-            continue;
-        }
-        if c == '"' {
-            quoted = !quoted;
-        }
-        if !quoted {
-            match c {
-                '(' => {
-                    depth += 1;
-                    if depth > 64 {
-                        return Err("AT&T operand nesting exceeds 64".into());
-                    }
-                }
-                ')' => {
-                    depth -= 1;
-                    if depth < 0 {
-                        return Err("unexpected address closing parenthesis".into());
-                    }
-                }
-                ',' if depth == 0 => {
-                    out.push(s[start..i].trim());
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-    }
-    if quoted || depth != 0 {
-        return Err("unclosed AT&T operand".into());
-    }
-    out.push(s[start..].trim());
-    if out.iter().any(|s| s.is_empty()) {
-        return Err("empty AT&T operand".into());
-    }
-    Ok(out)
-}
-
 fn memory(s: &str, prefix: bool) -> Result<Operand, String> {
-    let (mut s, mut segment) = (s.trim(), None);
-    for (name, byte) in if prefix {
-        [("%fs:", 0x64), ("%gs:", 0x65)]
-    } else {
-        [("fs:", 0x64), ("gs:", 0x65)]
-    } {
-        if let Some(rest) = s.strip_prefix(name) {
-            segment = Some(byte);
-            s = rest.trim();
-            break;
-        }
-    }
-    let mut m = Memory {
-        width: 0,
-        base: None,
-        index: None,
-        scale: 1,
-        segment,
-        displacement: Address::default(),
-    };
+    let (s, segment) = segment_prefix(s.trim(), prefix);
+    let mut m = Memory::parsed(0, segment);
     // Grouped displacement expressions may precede the register tuple. Only
     // a top-level parenthesis beginning a register/comma tuple denotes it.
     let (mut quote, mut escaped, mut depth, mut tuple) = (false, false, 0, None);
@@ -200,26 +131,7 @@ fn memory(s: &str, prefix: bool) -> Result<Operand, String> {
         }
         m.displacement = address(s)?;
     }
-    if m.base.is_some_and(|r| {
-        !matches!(r.width, 32 | 64) || !matches!(r.class, RegisterClass::Gpr | RegisterClass::Rip)
-    }) {
-        return Err("addresses require 32-bit or 64-bit general base registers".into());
-    }
-    if let (Some(base), Some(index)) = (m.base, m.index)
-        && index.class == RegisterClass::Gpr
-        && base.width != index.width
-    {
-        return Err("mixed address register widths".into());
-    }
-    if m.index.is_some_and(|r| {
-        !matches!(
-            r.class,
-            RegisterClass::Xmm | RegisterClass::Ymm | RegisterClass::Zmm
-        ) && (r.class != RegisterClass::Gpr || !matches!(r.width, 32 | 64) || r.number == 4)
-    }) || (m.base.is_some_and(|r| r.class == RegisterClass::Rip) && m.index.is_some())
-    {
-        return Err("invalid address index".into());
-    }
+    m.check_parsed_address()?;
     Ok(Operand::Memory(m))
 }
 
@@ -242,65 +154,26 @@ fn width(o: &mut Operand, bits: u16) -> Result<(), String> {
     }
     Ok(())
 }
-pub(super) fn parse(s: &str, prefix: bool) -> Result<Instruction, String> {
-    if let Some(i) = evex::decorated(s, true, prefix)? {
-        return Ok(i);
-    }
+pub(super) fn parse_body(
+    mnemonic: &str,
+    args: &str,
+    prefix: bool,
+    lock: bool,
+) -> Result<Instruction, String> {
     use Opcode::*;
-    let s = s.trim();
-    if let Some(i) = super::core::parse_string(s, true, prefix) {
-        return i;
-    }
-    let (first, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
-    if first.eq_ignore_ascii_case("data16") {
-        let i = parse(rest, prefix)?;
-        return if matches!(i.opcode, Core(_)) {
-            i.core_prefix("data16")
-        } else {
-            i.x87_data16()
-        };
-    }
-    if matches!(
-        lowercase(first).as_ref(),
-        "rep" | "repe" | "repz" | "repne" | "repnz" | "fs" | "gs"
-    ) {
-        return parse(rest, prefix)?.core_prefix(&lowercase(first));
-    }
-    if first.eq_ignore_ascii_case("addr32") {
-        return parse(rest, prefix)?.core_prefix("addr32");
-    }
-    if first.eq_ignore_ascii_case("rex64") {
-        let mut i = parse(rest, prefix)?;
-        i.opcode = match i.opcode {
-            V3(v) if !i.lock => V3(v.with_rex_w().ok_or("rex64 requires a PCMP string form")?),
-            V2(v) if !i.lock => V2(v
-                .with_rex_w()
-                .ok_or("rex64 is supported only for PCMP string forms")?),
-            _ => return Err("rex64 is supported only for PCMP string forms".into()),
-        };
-        return Ok(i);
-    }
-    let (lock, s) = if first.eq_ignore_ascii_case("lock") {
-        (true, rest.trim())
-    } else {
-        (false, s)
-    };
-    let (mnemonic, args) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
     let name = lowercase(mnemonic);
     let name = name.as_ref();
     let raw = if args.trim().is_empty() {
-        Vec::new()
+        SmallVec::new()
     } else {
-        operands(args)?
+        split_with_brackets(args, ',', Brackets::Round)?
     };
     // Branch targets have their own grammar: an unadorned expression is direct;
     // '*' is mandatory for a register or memory indirect call/jump.
+    let parsed = Opcode::parse(name);
     let branch = matches!(name, "call" | "callq" | "jmp" | "jmpq")
-        || Opcode::parse(name).is_some_and(Opcode::is_direct_branch);
-    let far = matches!(
-        Opcode::parse(name),
-        Some(Core(CoreOpcode::CallFar | CoreOpcode::JmpFar))
-    );
+        || parsed.is_some_and(Opcode::is_direct_branch);
+    let far = matches!(parsed, Some(Core(CoreOpcode::CallFar | CoreOpcode::JmpFar)));
     let mut ops = Vec::with_capacity(raw.len());
     for s in raw {
         if far {
@@ -332,7 +205,7 @@ pub(super) fn parse(s: &str, prefix: bool) -> Result<Instruction, String> {
             ops.push(operand(s, prefix)?);
         }
     }
-    if !matches!(Opcode::parse(name), Some(Core(CoreOpcode::Enter { .. }))) {
+    if !matches!(parsed, Some(Core(CoreOpcode::Enter { .. }))) {
         ops.reverse();
     }
     if let Some(w) = far_width(name) {
@@ -498,7 +371,7 @@ pub(super) fn parse(s: &str, prefix: bool) -> Result<Instruction, String> {
                 if name == "sal" {
                     Shl
                 } else {
-                    Opcode::parse(name).ok_or_else(invalid)?
+                    parsed.ok_or_else(invalid)?
                 }
             }
         }

@@ -17,8 +17,7 @@
 
 use crate::ast::*;
 use crate::debug::DebugTypes;
-use crate::eval::{Base, Const, eval};
-use crate::int_const::{self, IntConst, IntTy, Policy};
+use crate::eval::{Base, Const, eval, fold_int, small_int};
 use crate::parse::Parser;
 use crate::types::*;
 use crate::{Error, Loc};

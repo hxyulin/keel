@@ -2,7 +2,11 @@
 
 use crate::Diagnostic;
 use crate::ast::{BinOp, UnOp};
+use crate::expr::{BinaryOperator, binary_operator};
 use crate::int_const::{self, IntConst, IntTy, Policy, Ub};
+use crate::lex::{
+    block_comment_end, identifier_len, line_end, number_len, pp_identifier_start, punctuation,
+};
 use bumpalo::{Bump, collections::Vec as BumpVec};
 use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
@@ -70,6 +74,15 @@ struct Dependencies {
 /// expand again, behind a thin pointer.
 type HideSet<'a> = &'a &'a [&'a str];
 static NO_HIDE: &[&str] = &[];
+// The longer alternative must precede its prefix.
+const DIGRAPHS: [(&str, &str); 6] = [
+    ("%:%:", "##"),
+    ("%:", "#"),
+    ("<:", "["),
+    (":>", "]"),
+    ("<%", "{"),
+    ("%>", "}"),
+];
 
 #[derive(Clone, Copy, Debug)]
 struct Token<'a> {
@@ -101,16 +114,14 @@ impl<'a> Token<'a> {
     }
     /// The source spelling.
     fn spelling(&self) -> &'a str {
-        if !self.digraph {
-            return self.text;
-        }
-        match self.text {
-            "##" => "%:%:",
-            "#" => "%:",
-            "[" => "<:",
-            "]" => ":>",
-            "{" => "<%",
-            _ => "%>",
+        if self.digraph {
+            DIGRAPHS
+                .iter()
+                .find(|(_, text)| *text == self.text)
+                .expect("canonical digraph token")
+                .0
+        } else {
+            self.text
         }
     }
 }
@@ -177,16 +188,7 @@ impl PreprocessCache {
         path: &str,
         options: &PreprocessOptions,
     ) -> Result<String, Diagnostic> {
-        preprocess_inner::<false>(
-            src,
-            path,
-            options,
-            &PreprocessDialect::default(),
-            Some(self),
-            STREAM_CHUNK_TOKENS,
-            None,
-        )
-        .map(|(text, _)| text)
+        preprocess_text(src, path, options, Some(self))
     }
 }
 
@@ -243,12 +245,21 @@ pub fn preprocess(
     path: &str,
     options: &PreprocessOptions,
 ) -> Result<String, Diagnostic> {
+    preprocess_text(src, path, options, None)
+}
+
+fn preprocess_text(
+    src: &str,
+    path: &str,
+    options: &PreprocessOptions,
+    cache: Option<&mut PreprocessCache>,
+) -> Result<String, Diagnostic> {
     preprocess_inner::<false>(
         src,
         path,
         options,
         &PreprocessDialect::default(),
-        None,
+        cache,
         STREAM_CHUNK_TOKENS,
         None,
     )
@@ -797,39 +808,13 @@ fn quoted_to(out: &mut String, s: &str) {
 fn ident(s: &str) -> bool {
     if s.is_ascii() {
         let b = s.as_bytes();
-        return b
-            .first()
-            .is_some_and(|&c| BYTE_CLASS[usize::from(c)] & IDENT_START != 0)
-            && b.iter()
-                .all(|&c| BYTE_CLASS[usize::from(c)] & IDENT_CONTINUE != 0);
+        return b.first().is_some_and(|&c| pp_identifier_start(c))
+            && identifier_len::<true>(b) == b.len();
     }
     let mut c = s.chars();
     c.next().is_some_and(|c| c == '_' || c.is_alphabetic())
         && c.all(|c| c == '_' || c.is_alphanumeric())
 }
-
-// Keep non-ASCII bytes in the same token, as before; semantic identifier
-// validation remains Unicode-aware. The table combines the common byte tests
-// in the identifier and preprocessing-number loops into one indexed load.
-const IDENT_START: u8 = 1;
-const IDENT_CONTINUE: u8 = 2;
-const NUMBER_CONTINUE: u8 = 4;
-const BYTE_CLASS: [u8; 256] = {
-    let mut table = [0; 256];
-    let mut i = 0;
-    while i < table.len() {
-        let b = i as u8;
-        if b.is_ascii_alphabetic() || b == b'_' || b >= 128 {
-            table[i] = IDENT_START | IDENT_CONTINUE | NUMBER_CONTINUE;
-        } else if b.is_ascii_digit() {
-            table[i] = IDENT_CONTINUE | NUMBER_CONTINUE;
-        } else if b == b'.' {
-            table[i] = NUMBER_CONTINUE;
-        }
-        i += 1;
-    }
-    table
-};
 
 /// Logical offsets where phase 2 removed bytes, and the cumulative removal.
 /// Most input can be scanned directly, without a byte-sized location table.
@@ -926,33 +911,39 @@ impl<'a> Locations<'a> {
 fn find_byte(needle: u8, bytes: &[u8]) -> Option<usize> {
     memchr::memchr(needle, bytes)
 }
-fn find_literal_end(quote: u8, bytes: &[u8]) -> Option<usize> {
-    memchr::memchr3(quote, b'\\', b'\n', bytes)
-}
-fn find_comment_end(bytes: &[u8]) -> Option<usize> {
-    // `memmem::find` builds a searcher on every call; build it once.
-    static FINDER: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
-        std::sync::LazyLock::new(|| memchr::memmem::Finder::new(b"*/"));
-    FINDER.find(bytes)
+fn after_literal(bytes: &[u8], start: usize) -> Option<usize> {
+    let quote = bytes[start];
+    let mut pos = start + 1;
+    loop {
+        pos += memchr::memchr3(quote, b'\\', b'\n', bytes.get(pos..)?)?;
+        match bytes[pos] {
+            end if end == quote => return Some(pos + 1),
+            b'\\' => pos += 2,
+            _ => return None,
+        }
+    }
 }
 
-fn punctuation_len(bytes: &[u8]) -> usize {
-    let a = bytes[0];
-    let b = bytes.get(1).copied().unwrap_or(0);
-    let c = bytes.get(2).copied().unwrap_or(0);
-    match a {
-        b'%' if bytes.starts_with(b"%:%:") => 4,
-        b'.' if b == b'.' && c == b'.' => 3,
-        b'<' | b'>' if b == a => 2 + usize::from(c == b'='),
-        b'#' if b == b'#' => 2,
-        b'-' if b == b'>' || b == b'-' || b == b'=' => 2,
-        b'+' | b'&' | b'|' if b == a || b == b'=' => 2,
-        b'<' if b == b':' || b == b'%' || b == b'=' => 2,
-        b'>' | b'=' | b'!' | b'*' | b'/' | b'^' if b == b'=' => 2,
-        b'%' if b == b'>' || b == b':' || b == b'=' => 2,
-        b':' if b == b'>' => 2,
-        _ => 1,
-    }
+fn block_comment(bytes: &[u8], start: usize) -> Option<Range<usize>> {
+    let content = start + 2;
+    Some(content..content + block_comment_end(&bytes[content..])?)
+}
+
+fn digraph(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    matches!(bytes.first(), Some(b'%' | b'<' | b':'))
+        .then(|| {
+            DIGRAPHS
+                .into_iter()
+                .find(|(raw, _)| bytes.starts_with(raw.as_bytes()))
+        })
+        .flatten()
+}
+
+fn horizontal_space_end(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .position(|&b| b == b'\n' || !b.is_ascii_whitespace())
+        .unwrap_or(bytes.len())
 }
 
 /// Phase 2 splicing precedes phase 3 comments and preprocessing tokens.
@@ -1015,10 +1006,7 @@ impl<'a> Scanner<'a> {
             // Whitespace needs no token location. Advance the cursor once for the
             // entire span; physical newlines remain explicit preprocessing tokens.
             if b[i] != b'\n' && b[i].is_ascii_whitespace() {
-                i += 1;
-                while i < b.len() && b[i] != b'\n' && b[i].is_ascii_whitespace() {
-                    i += 1;
-                }
+                i += 1 + horizontal_space_end(&b[i + 1..]);
                 space = true;
                 continue;
             }
@@ -1047,16 +1035,15 @@ impl<'a> Scanner<'a> {
                 continue;
             }
             if b.get(i..i + 2) == Some(b"//") {
-                i += find_byte(b'\n', &b[i..]).unwrap_or(b.len() - i);
+                i += line_end::<false>(&b[i..]);
                 space = true;
                 continue;
             }
             if b.get(i..i + 2) == Some(b"/*") {
-                let end = find_comment_end(&b[i + 2..])
-                    .map(|offset| i + 2 + offset)
+                let comment = block_comment(b, i)
                     .ok_or_else(|| token("", false).error("unterminated comment"))?;
-                i += 2;
-                while let Some(offset) = find_byte(b'\n', &b[i..end]) {
+                i = comment.start;
+                while let Some(offset) = find_byte(b'\n', &b[i..comment.end]) {
                     i += offset;
                     let (line, col) = locations.at(i);
                     out.push(Token {
@@ -1066,7 +1053,7 @@ impl<'a> Scanner<'a> {
                     });
                     i += 1;
                 }
-                i = end + 2;
+                i = comment.end + 2;
                 space = true;
                 continue;
             }
@@ -1081,52 +1068,19 @@ impl<'a> Scanner<'a> {
             };
             let mut normalized = None;
             if matches!(b.get(i + prefix), Some(b'"' | b'\'')) {
-                i += prefix;
-                let q = b[i];
-                i += 1;
-                loop {
-                    i += find_literal_end(q, &b[i.min(b.len())..])
-                        .unwrap_or(b.len() - i.min(b.len()));
-                    match b.get(i) {
-                        Some(c) if *c == q => break,
-                        Some(b'\\') => i += 2,
-                        _ => return Err(token("", false).error("unterminated literal")),
-                    }
-                    if i > b.len() {
-                        return Err(token("", false).error("unterminated literal"));
-                    }
-                }
-                i += 1;
+                i = after_literal(b, i + prefix)
+                    .ok_or_else(|| token("", false).error("unterminated literal"))?;
             } else if b[i].is_ascii_digit()
                 || (b[i] == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
             {
-                i += 1;
-                while i < b.len() {
-                    if BYTE_CLASS[b[i] as usize] & NUMBER_CONTINUE != 0
-                        || (matches!(b[i], b'+' | b'-')
-                            && matches!(b[i - 1], b'e' | b'E' | b'p' | b'P'))
-                    {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-            } else if BYTE_CLASS[b[i] as usize] & IDENT_START != 0 {
-                i += 1;
-                while i < b.len() && BYTE_CLASS[b[i] as usize] & IDENT_CONTINUE != 0 {
-                    i += 1;
-                }
+                i += number_len::<true>(&b[i..]);
+            } else if pp_identifier_start(b[i]) {
+                i += 1 + identifier_len::<true>(&b[i + 1..]);
+            } else if let Some((raw, canonical)) = digraph(&b[i..]) {
+                i += raw.len();
+                normalized = Some(canonical);
             } else {
-                i += punctuation_len(&b[i..]);
-                normalized = match &b[start..i] {
-                    b"%:%:" => Some("##"),
-                    b"%:" => Some("#"),
-                    b"<:" => Some("["),
-                    b":>" => Some("]"),
-                    b"<%" => Some("{"),
-                    b"%>" => Some("}"),
-                    _ => None,
-                };
+                i += punctuation(&b[i..]).map_or(1, str::len);
             }
             let raw = text
                 .get(start..i)
@@ -1159,132 +1113,95 @@ impl<'a> Scanner<'a> {
         let mut depth = 0usize;
         'lines: while i < b.len() {
             let line = i;
-            // Find the line's first token. A comment that spans lines ends
-            // this line, and its end starts the next one.
+            let mut leading = true;
             loop {
-                let directive = match b.get(i) {
-                    None => break 'lines,
-                    Some(b'\n') => {
-                        i += 1;
+                if leading {
+                    i += horizontal_space_end(&b[i..]);
+                    let marker = match b.get(i) {
+                        Some(b'#') if b.get(i + 1) != Some(&b'#') => 1,
+                        Some(b'%') if b[i..].starts_with(b"%:") && !b[i..].starts_with(b"%:%:") => {
+                            2
+                        }
+                        _ => 0,
+                    };
+                    if marker != 0 {
+                        let after_marker = i + marker;
+                        let name = after_marker + horizontal_space_end(&b[after_marker..]);
+                        let j = name + identifier_len::<true>(&b[name..]);
+                        // Other directives have no effect in an inactive group.
+                        if name < j
+                            && pp_identifier_start(b[name])
+                            && !matches!(
+                                &b[name..j],
+                                b"if" | b"ifdef" | b"ifndef" | b"elif" | b"else" | b"endif"
+                            )
+                        {
+                            i = j;
+                            leading = false;
+                            continue;
+                        }
+                        self.skipped(lazy, from..line, out);
+                        let start = out.len();
+                        let done = self.fill_line(line, out)?;
+                        from = self.i;
+                        let tokens = &out[start..];
+                        let ends = tokens.last().is_some_and(|t| t.text == "\n");
+                        let lines = tokens.iter().filter(|t| t.text == "\n").count();
+                        if lines > usize::from(ends) {
+                            return Ok(done);
+                        }
+                        match tokens.get(1).map(|t| t.text) {
+                            Some("if" | "ifdef" | "ifndef") => depth += 1,
+                            Some("elif" | "else" | "endif") if depth == 0 => return Ok(done),
+                            Some("endif") => depth -= 1,
+                            Some("elif" | "else") => {}
+                            _ => {
+                                out.truncate(start);
+                                from = line;
+                            }
+                        }
+                        if done {
+                            return Ok(true);
+                        }
+                        i = self.i;
                         continue 'lines;
                     }
-                    Some(b'#') => b.get(i + 1) != Some(&b'#'),
-                    Some(b'%') => b[i..].starts_with(b"%:") && !b[i..].starts_with(b"%:%:"),
-                    _ => false,
-                };
-                if directive {
-                    let mut j = i + if b[i] == b'#' { 1 } else { 2 };
-                    while j < b.len() && b[j] != b'\n' && b[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    let name = j;
-                    while j < b.len() && BYTE_CLASS[b[j] as usize] & IDENT_CONTINUE != 0 {
-                        j += 1;
-                    }
-                    // Other directives have no effect in an inactive group.
-                    if name < j
-                        && BYTE_CLASS[b[name] as usize] & IDENT_START != 0
-                        && !matches!(
-                            &b[name..j],
-                            b"if" | b"ifdef" | b"ifndef" | b"elif" | b"else" | b"endif"
-                        )
-                    {
-                        i = j;
-                        break;
-                    }
-                    self.skipped(lazy, from..line, out);
-                    let start = out.len();
-                    let done = self.fill_line(line, out)?;
-                    from = self.i;
-                    let tokens = &out[start..];
-                    let ends = tokens.last().is_some_and(|t| t.text == "\n");
-                    let lines = tokens.iter().filter(|t| t.text == "\n").count();
-                    if lines > usize::from(ends) {
-                        return Ok(done);
-                    }
-                    match tokens.get(1).map(|t| t.text) {
-                        Some("if" | "ifdef" | "ifndef") => depth += 1,
-                        Some("elif" | "else" | "endif") if depth == 0 => return Ok(done),
-                        Some("endif") => depth -= 1,
-                        Some("elif" | "else") => {}
-                        _ => {
-                            out.truncate(start);
-                            from = line;
-                        }
-                    }
-                    if done {
-                        return Ok(true);
-                    }
-                    i = self.i;
-                    continue 'lines;
+                } else {
+                    let rest = &b[i..];
+                    let stop = memchr::memchr3(b'\n', b'"', b'\'', rest).unwrap_or(rest.len());
+                    i += find_byte(b'/', &rest[..stop]).unwrap_or(stop);
                 }
-                match b.get(i) {
-                    None => break 'lines,
-                    Some(b'/') if b.get(i + 1) == Some(&b'/') => {
-                        i += find_byte(b'\n', &b[i..]).unwrap_or(b.len() - i);
-                    }
-                    Some(b'/') if b.get(i + 1) == Some(&b'*') => {
-                        let Some(end) = find_comment_end(&b[i + 2..]) else {
-                            self.skipped(lazy, from..line, out);
-                            return self.fill_line(line, out);
-                        };
-                        let spans = find_byte(b'\n', &b[i + 2..i + 2 + end]).is_some();
-                        i += end + 4;
-                        if spans {
-                            continue 'lines;
-                        }
-                    }
-                    Some(c) if c.is_ascii_whitespace() => i += 1,
-                    Some(_) => break,
-                }
-            }
-            // Skip the rest of the line.
-            loop {
-                let rest = &b[i..];
-                let stop = memchr::memchr3(b'\n', b'"', b'\'', rest).unwrap_or(rest.len());
-                i += find_byte(b'/', &rest[..stop]).unwrap_or(stop);
                 match b.get(i) {
                     None => break 'lines,
                     Some(b'\n') => {
                         i += 1;
                         continue 'lines;
                     }
-                    Some(b'/') if b.get(i + 1) == Some(&b'/') => {
-                        i += find_byte(b'\n', &b[i..]).unwrap_or(b.len() - i);
-                    }
+                    Some(b'/') if b.get(i + 1) == Some(&b'/') => i += line_end::<false>(&b[i..]),
                     Some(b'/') if b.get(i + 1) == Some(&b'*') => {
-                        let Some(end) = find_comment_end(&b[i + 2..]) else {
+                        let Some(comment) = block_comment(b, i) else {
                             self.skipped(lazy, from..line, out);
                             return self.fill_line(line, out);
                         };
-                        let spans = find_byte(b'\n', &b[i + 2..i + 2 + end]).is_some();
-                        i += end + 4;
-                        if spans {
+                        i = comment.end + 2;
+                        // The end of a spanning comment is a new line prefix.
+                        if find_byte(b'\n', &b[comment]).is_some() {
                             continue 'lines;
                         }
                     }
-                    Some(b'/') => i += 1,
-                    Some(&q) => {
-                        // The literal loop of `fill`.
-                        i += 1;
-                        loop {
-                            i += find_literal_end(q, &b[i.min(b.len())..])
-                                .unwrap_or(b.len() - i.min(b.len()));
-                            match b.get(i) {
-                                Some(c) if *c == q => break,
-                                Some(b'\\') => i += 2,
-                                _ => {
-                                    self.skipped(lazy, from..line, out);
-                                    return self.fill_line(line, out);
-                                }
-                            }
-                            if i > b.len() {
-                                self.skipped(lazy, from..line, out);
-                                return self.fill_line(line, out);
-                            }
-                        }
-                        i += 1;
+                    Some(b'"' | b'\'') => {
+                        let Some(end) = after_literal(b, i) else {
+                            self.skipped(lazy, from..line, out);
+                            return self.fill_line(line, out);
+                        };
+                        i = end;
+                        leading = false;
                     }
+                    Some(b'/') => {
+                        i += 1;
+                        leading = false;
+                    }
+                    Some(_) => leading = false,
                 }
             }
         }
@@ -2912,55 +2829,29 @@ impl Expression<'_, '_, '_> {
                 lhs = if lhs.is_zero() { no } else { yes }.convert(ty);
                 continue;
             }
-            let prec = match op.text {
-                "||" => 2,
-                "&&" => 3,
-                "|" => 4,
-                "^" => 5,
-                "&" => 6,
-                "==" | "!=" => 7,
-                "<" | "<=" | ">" | ">=" => 8,
-                "<<" | ">>" => 9,
-                "+" | "-" => 10,
-                "*" | "/" | "%" => 11,
-                _ => break,
+            let Some((precedence, operator)) = binary_operator(op.text) else {
+                break;
             };
+            // Leave precedence 1 for the conditional operator.
+            let prec = precedence + 1;
             if prec < min {
                 break;
             }
             self.pos += 1;
             let rhs = self.eval(
                 prec + 1,
-                live && match op.text {
-                    "&&" => !lhs.is_zero(),
-                    "||" => lhs.is_zero(),
-                    _ => true,
+                live && match operator {
+                    BinaryOperator::And => !lhs.is_zero(),
+                    BinaryOperator::Or => lhs.is_zero(),
+                    BinaryOperator::Value(_) => true,
                 },
             )?;
             let ty = common(lhs, rhs);
             let (a, b) = (lhs.convert(ty), rhs.convert(ty));
-            let value = match op.text {
-                "||" => boolean(!a.is_zero() || !b.is_zero()),
-                "&&" => boolean(!a.is_zero() && !b.is_zero()),
-                _ => {
-                    let op_kind = match op.text {
-                        "|" => BinOp::Or,
-                        "^" => BinOp::Xor,
-                        "&" => BinOp::And,
-                        "==" => BinOp::Eq,
-                        "!=" => BinOp::Ne,
-                        "<" => BinOp::Lt,
-                        "<=" => BinOp::Le,
-                        ">" => BinOp::Gt,
-                        ">=" => BinOp::Ge,
-                        "<<" => BinOp::Shl,
-                        ">>" => BinOp::Shr,
-                        "+" => BinOp::Add,
-                        "-" => BinOp::Sub,
-                        "*" => BinOp::Mul,
-                        "/" => BinOp::Div,
-                        _ => BinOp::Rem,
-                    };
+            let value = match operator {
+                BinaryOperator::Or => boolean(!a.is_zero() || !b.is_zero()),
+                BinaryOperator::And => boolean(!a.is_zero() && !b.is_zero()),
+                BinaryOperator::Value(op_kind) => {
                     // A shift has the left operand's type.
                     let (a, b) = if matches!(op_kind, BinOp::Shl | BinOp::Shr) {
                         (lhs, rhs.convert(lhs.ty()))
@@ -3009,35 +2900,18 @@ fn integer(t: &Token<'_>, character_types: crate::CharacterTypes) -> Result<Inte
         };
         return Ok(IntConst::from_literal(IntTy::INTMAX, value));
     }
-    let s = &t.text;
-    let (radix, start) = if s.starts_with("0x") || s.starts_with("0X") {
-        (16, 2)
-    } else if s.starts_with("0b") || s.starts_with("0B") {
-        (2, 2)
-    } else if s.starts_with('0') && s.len() > 1 {
-        (8, 0)
-    } else {
-        (10, 0)
-    };
-    let end = s[start..]
-        .find(|c: char| !c.is_digit(radix))
-        .map_or(s.len(), |n| n + start);
-    let suffix = s[end..].to_ascii_lowercase();
-    if !matches!(
-        suffix.as_str(),
-        "" | "u" | "l" | "ul" | "lu" | "ll" | "ull" | "llu"
-    ) {
+    let Some(crate::lex::Tok::Int {
+        value, unsigned, ..
+    }) = crate::lex::parse_integer(t.text)
+    else {
         return Err(t.error("invalid integer constant in #if"));
-    }
-    let bits = u64::from_str_radix(&s[start..end], radix)
-        .map_err(|_| t.error("invalid integer constant in #if"))?;
-    let unsigned = suffix.contains('u') || bits > i64::MAX as u64;
-    let ty = if unsigned {
+    };
+    let ty = if unsigned || value > i64::MAX as u64 {
         IntTy::UINTMAX
     } else {
         IntTy::INTMAX
     };
-    Ok(IntConst::wrap(ty, u128::from(bits)))
+    Ok(IntConst::wrap(ty, u128::from(value)))
 }
 
 #[cfg(test)]

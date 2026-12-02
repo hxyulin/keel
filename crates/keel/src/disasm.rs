@@ -3,7 +3,7 @@ use object::{Object, ObjectSection, ObjectSymbol};
 use std::fmt::Write;
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
-    let opts = super::parse_options(args, &["-o"])?;
+    let opts = super::parse_options(args, super::OptionCommand::Disasm)?;
     let input = opts
         .input
         .as_ref()

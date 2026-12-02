@@ -375,9 +375,7 @@ pub(super) fn merge(
     }
     for unit in units {
         for symbol in unit.symbols.values_mut() {
-            if let object::SymbolSection::Section(index) = symbol.section
-                && let Some(&output) = unit.sections.get(&index.0)
-            {
+            if let Some(output) = symbol.mapped_section(&unit.sections) {
                 symbol.value += bases[output];
             }
         }

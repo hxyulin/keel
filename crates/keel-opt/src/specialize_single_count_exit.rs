@@ -1,5 +1,6 @@
 //! Give the single-element path of a counted exit its own short continuation.
-use crate::ir_match::{def, int_const};
+use crate::ir_match::{def, int_const, uses_outside};
+use crate::loop_ir::{clone_inst, remap, remapped};
 use crate::{OptimizationContext, Pass, VectorTarget};
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
@@ -168,19 +169,12 @@ fn analyze(f: &Function, copy: Block) -> Option<Exit> {
     // The fast edge bypasses the original tail. Its values may reach other
     // blocks through branch arguments, but no definition can escape directly.
     let region = [copy, shared.block, resume];
-    for (block, inst) in f.layout_insts() {
-        if region.contains(&block) {
-            continue;
-        }
-        let mut escapes = false;
-        f.inst_data(inst).for_each_operand(|value| {
-            let value = f.resolve(value);
-            escapes |= value == shared_param
-                || def(f, value).is_some_and(|d| region.contains(&f.inst_block(d)));
-        });
-        if escapes {
-            return None;
-        }
+    if uses_outside(
+        f,
+        |b| region.contains(&b),
+        |v| v == shared_param || def(f, v).is_some_and(|d| region.contains(&f.inst_block(d))),
+    ) {
+        return None;
     }
     Some(Exit {
         gate,
@@ -200,21 +194,9 @@ fn clone_body(
     let insts = f.block_insts(old).to_vec();
     let (&last, body) = insts.split_last().expect("matched block has a terminator");
     for &inst in body {
-        let mut data = f.inst_data(inst).clone();
-        data.for_each_operand_mut(|v| remap(f, v, values));
-        let new = f.append_inst(dest, data);
-        if let Some(&v) = f.inst_results(inst).first() {
-            values.insert(v, f.first_result(new));
-        }
+        clone_inst(f, InsertPoint::End(dest), inst, values);
     }
-    let mut term = f.inst_data(last).clone();
-    term.for_each_operand_mut(|v| remap(f, v, values));
-    term
-}
-
-fn remap(f: &Function, value: &mut Value, values: &FxHashMap<Value, Value>) {
-    let old = f.resolve(*value);
-    *value = values.get(&old).copied().unwrap_or(old);
+    remapped(f, last, values)
 }
 
 fn specialize(f: &mut Function, exit: Exit) {
@@ -252,8 +234,7 @@ fn specialize(f: &mut Function, exit: Exit) {
     let mut values = FxHashMap::default();
     clone_body(f, exit.copy, single, &mut values);
     let shared_param = f.block_params(exit.shared.block)[0];
-    let mut arg = exit.shared.args[0];
-    remap(f, &mut arg, &values);
+    let arg = remap(f, &values, exit.shared.args[0]);
     values.insert(shared_param, arg);
     let mut term = clone_body(f, exit.shared.block, single, &mut values);
     term.branch_dests_mut()[1].block = resume;

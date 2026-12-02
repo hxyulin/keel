@@ -97,12 +97,12 @@ pub(super) fn instruction(
     {
         return Ok(None);
     }
-    let owned: Vec<_> = args.iter().map(|s| s.to_ascii_lowercase()).collect();
-    let a: Vec<_> = owned.iter().map(String::as_str).collect();
-    if let Some(word) = advanced(op, &a, features)? {
-        return Ok(Some(word));
-    }
-    half::instruction(op, &a, features)
+    super::with_lower_operands(args, |args| {
+        if let Some(word) = advanced(op, args, features)? {
+            return Ok(Some(word));
+        }
+        half::instruction(op, args, features)
+    })
 }
 
 fn advanced(op: &str, a: &[&str], features: TargetFeatures) -> Result<Option<u32>, String> {
@@ -171,8 +171,7 @@ fn advanced(op: &str, a: &[&str], features: TargetFeatures) -> Result<Option<u32
                     }
                     fields.extend(lane_fields(m)?);
                 } else {
-                    let m = Shape::parse(a[2])?;
-                    d.same(m)?;
+                    let m = d.matching(a[2])?;
                     fields.push((FieldId::Rm, m.number));
                 }
                 format!(
@@ -224,8 +223,7 @@ fn advanced(op: &str, a: &[&str], features: TargetFeatures) -> Result<Option<u32
                     ]);
                     "FCMLA_advsimd_elt".into()
                 } else {
-                    let m = Shape::parse(a[2])?;
-                    d.same(m)?;
+                    let m = d.matching(a[2])?;
                     fields.push((FieldId::Rm, m.number));
                     format!("{}_asimdsame2_C", op.to_ascii_uppercase())
                 }
@@ -247,8 +245,7 @@ fn advanced(op: &str, a: &[&str], features: TargetFeatures) -> Result<Option<u32
                         }
                         fields.extend(lane_fields(m)?);
                     } else {
-                        let m = Shape::parse(a[2])?;
-                        n.same(m)?;
+                        let m = n.matching(a[2])?;
                         fields.push((FieldId::Rm, m.number));
                     }
                     format!(
@@ -277,8 +274,7 @@ fn advanced(op: &str, a: &[&str], features: TargetFeatures) -> Result<Option<u32
                         if op == "sudot" {
                             return Err("sudot requires an indexed multiplier".into());
                         }
-                        let m = Shape::parse(a[2])?;
-                        n.same(m)?;
+                        let m = n.matching(a[2])?;
                         fields.push((FieldId::Rm, m.number));
                     }
                     let tag = if bfloat {
@@ -347,8 +343,7 @@ fn advanced(op: &str, a: &[&str], features: TargetFeatures) -> Result<Option<u32
     if matches!(op, "frint32z" | "frint32x" | "frint64z" | "frint64x") {
         count(a, 2, 2)?;
         let d = Shape::parse(a[0])?;
-        let n = Shape::parse(a[1])?;
-        d.same(n)?;
+        let n = d.matching(a[1])?;
         if d.size < 2 {
             return Err("bounded rounding requires S/D".into());
         }

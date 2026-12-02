@@ -1855,7 +1855,7 @@ pub enum Opcode {
     zero_zt_i_,
 }
 impl Opcode {
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::ABS_32_dp_1src => "ABS_32_dp_1src",
             Self::ABS_64_dp_1src => "ABS_64_dp_1src",

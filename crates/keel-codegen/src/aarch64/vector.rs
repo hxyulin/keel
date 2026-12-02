@@ -420,10 +420,7 @@ impl FunctionCompiler<'_> {
         let mut source = self.use_freg(arg, FS0);
         while shape != destination {
             let bytes = shape.lane_type().bytes().unwrap();
-            let next = VectorType::ALL_128
-                .into_iter()
-                .find(|s| s.lane_type().is_int() && s.lane_type().bytes() == Some(bytes * 2))
-                .unwrap();
+            let next = VectorType::for_integer_lane(bytes * 2, 16).unwrap();
             let high = matches!(op, ConvertOp::SwidenHigh | ConvertOp::UwidenHigh);
             let (opcode, name) = match op {
                 ConvertOp::SwidenLow => (Opcode::SSHLL_asimdshf_L, "sshll"),
@@ -507,10 +504,7 @@ impl FunctionCompiler<'_> {
         let d = self.def_freg(result);
         while shape != dest {
             let bytes = shape.lane_type().bytes().unwrap() / 2;
-            let next = VectorType::ALL_128
-                .into_iter()
-                .find(|s| s.lane_type().is_int() && s.lane_type().bytes() == Some(bytes))
-                .unwrap();
+            let next = VectorType::for_integer_lane(bytes, 16).unwrap();
             let narrow = match bytes {
                 1 => "8b",
                 2 => "4h",

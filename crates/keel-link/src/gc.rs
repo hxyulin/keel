@@ -6,6 +6,7 @@
 //! Any other section is one atom.
 use crate::{
     read::{self, Fixup, Operation, Reader, Reloc, Section},
+    unwind::{cie_offset, dwarf_length},
     *,
 };
 
@@ -562,10 +563,7 @@ impl<'a, 'data> Graph<'a, 'data> {
             && !self.records(o, sec)
         {
             let code = &linker.objects[o].sections[sec];
-            if code.segment == "__TEXT"
-                && code.flags & 0x80000400 != 0
-                && !matches!(code.flags & 255, 1 | 0x12)
-            {
+            if code.segment == "__TEXT" && code.flags & 0x80000400 != 0 && !zero_fill(code.flags) {
                 let raw = if rel.operation != Operation::Foreign {
                     rel.addend as u64
                 } else {
@@ -618,19 +616,18 @@ impl<'a, 'data> Graph<'a, 'data> {
 fn records(s: &Section, compact: bool) -> Result<Vec<Unit>> {
     let mut records = Vec::new();
     let mut at = 0;
+    let r = Reader(&s.data);
     while at < s.data.len() {
         let (end, cie) = if compact {
-            (at + 32, None)
+            (at + read::COMPACT_UNWIND_SIZE, None)
         } else {
-            let length = Reader(&s.data).u32(at)? as usize;
+            let length =
+                dwarf_length(&r, at, "dead_strip: unsupported/malformed DWARF FDE length")?;
             if length == 0 {
                 at += 4;
                 continue;
             }
-            if length == 0xffffffff || length < 4 {
-                return fail("dead_strip: unsupported/malformed DWARF FDE length");
-            }
-            let ptr = Reader(&s.data).u32(at + 4)? as usize;
+            let ptr = r.u32(at + 4)?;
             if ptr != 0 && length < 21 {
                 return fail("dead_strip: truncated native-width FDE");
             }
@@ -639,7 +636,7 @@ fn records(s: &Section, compact: bool) -> Result<Vec<Unit>> {
                 if ptr == 0 {
                     None
                 } else {
-                    Some((at + 4).checked_sub(ptr).ok_or("invalid FDE CIE pointer")?)
+                    Some(cie_offset(at, ptr)?)
                 },
             )
         };
@@ -702,7 +699,7 @@ impl Linker<'_> {
             |o| -> Result<Vec<Parts>> {
                 let mut sections = Vec::with_capacity(o.sections.len());
                 for (si, s) in o.sections.iter().enumerate() {
-                    let compact = s.segment == "__LD" && s.name == "__compact_unwind";
+                    let compact = s.is_compact_unwind();
                     if !compact && s.name != "__eh_frame" {
                         sections.push(Parts::whole(s, splits(o, s)));
                         continue;
@@ -798,7 +795,7 @@ impl Linker<'_> {
                     .ok_or("unwind range overflow")?;
                 if sec.segment != "__TEXT"
                     || sec.flags & 0x80000400 == 0
-                    || matches!(sec.flags & 255, 1 | 0x12)
+                    || zero_fill(sec.flags)
                     || u.length == 0
                     || end > sec.size as u64
                 {

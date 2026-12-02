@@ -1,20 +1,16 @@
 //! Bounded guarded rotation. Header tests are copied to the latch; the original
 //! entry guard remains, so no body access executes on an empty loop.
+use crate::loop_ir::{clone_inst, has_debug, remapped};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{Block, Function, InstData as D, Value};
 
 const MAX_FORWARD_BLOCKS: usize = 12;
 
-pub(crate) struct LoopRotate;
-impl crate::Pass for LoopRotate {
-    fn name(&self) -> &'static str {
-        "loop-rotate"
-    }
-    fn description(&self) -> &'static str {
-        "rotate small loops with early exits while retaining their entry guard"
-    }
-    fn run(&self, f: &mut Function, _: &crate::OptimizationContext) -> bool {
-        if f.debug_return.is_some() || f.debug_loc.is_some() || !f.debug_vars.is_empty() {
+pub(crate) static LOOP_ROTATE: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-rotate",
+    "rotate small loops with early exits while retaining their entry guard",
+    |f, _| {
+        if has_debug(f) {
             return false;
         }
         let headers: Vec<_> = f.blocks().collect();
@@ -23,11 +19,9 @@ impl crate::Pass for LoopRotate {
             changed |= rotate(f, h, false);
         }
         changed
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+    },
+    crate::PassFamily::Other,
+);
 /// Versioned batching creates several guarded entries to its original tail.
 /// Keep that admission local rather than changing ordinary loop rotation.
 pub(crate) fn rotate_batched_tail(f: &mut Function, h: Block) -> bool {
@@ -217,29 +211,16 @@ fn rotate(f: &mut Function, h: Block, batched: bool) -> bool {
     for b in region.iter().copied().chain(forwarded.iter().copied()) {
         let map = exit_maps.get(&b).unwrap_or(&body_map);
         for i in f.block_insts(b).to_vec() {
-            let mut d = f.inst_data(i).clone();
-            d.for_each_operand_mut(|v| {
-                *v = map.get(&f.resolve(*v)).copied().unwrap_or(f.resolve(*v));
-            });
-            *f.inst_data_mut(i) = d;
+            *f.inst_data_mut(i) = remapped(f, i, map);
         }
     }
     let back = *f.block_insts(latch).last().unwrap();
     let args = f.inst_data(back).branch_dests()[0].args.clone();
     let mut next: FxHashMap<Value, Value> = f.block_params(h).iter().copied().zip(args).collect();
     for i in tests {
-        let mut d = f.inst_data(i).clone();
-        d.for_each_operand_mut(|v| {
-            *v = next.get(&f.resolve(*v)).copied().unwrap_or(f.resolve(*v));
-        });
-        let cloned = f.insert_inst(keel_ir::InsertPoint::Before(back), d);
-        next.insert(f.first_result(i), f.first_result(cloned));
+        clone_inst(f, keel_ir::InsertPoint::Before(back), i, &mut next);
     }
-    let mut d = f.inst_data(branch).clone();
-    d.for_each_operand_mut(|v| {
-        *v = next.get(&f.resolve(*v)).copied().unwrap_or(f.resolve(*v));
-    });
-    *f.inst_data_mut(back) = d;
+    *f.inst_data_mut(back) = remapped(f, branch, &next);
     // Existing exit arguments precede the new forwarding arguments.
     for b in region
         .iter()

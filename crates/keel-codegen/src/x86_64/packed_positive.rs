@@ -29,26 +29,8 @@ pub(super) fn select(
             if chain.iter().any(|&i| func.inst_loc(i) != location) {
                 continue;
             }
-            let InstData::Load {
-                ty: Type::I64,
-                addr,
-                flags,
-            } = *func.inst_data(load)
-            else {
-                continue;
-            };
-            let InstData::VectorSplat {
-                ty: Type::Vector(VectorType::I64x2),
-                arg: l,
-            } = *func.inst_data(splat)
-            else {
-                continue;
-            };
-            let InstData::Convert {
-                op: ConvertOp::Bitcast,
-                ty: Type::Vector(VectorType::I32x4),
-                arg: s,
-            } = *func.inst_data(cast)
+            let Some((addr, VectorType::I32x4)) =
+                crate::packed_load::splat_load(func, [load, splat, cast])
             else {
                 continue;
             };
@@ -84,12 +66,9 @@ pub(super) fn select(
                 continue;
             }
             let values = [load, splat, cast, compare, and].map(|i| func.first_result(i));
-            let [lv, sv, xv, mv, pv] = values;
+            let [_, _, xv, mv, pv] = values;
             let args = args.map(|v| func.resolve(v));
-            if flags.volatile
-                || func.resolve(l) != lv
-                || func.resolve(s) != sv
-                || func.resolve(x) != xv
+            if func.resolve(x) != xv
                 || func.resolve(p) != pv
                 || !(args == [mv, xv] || args == [xv, mv])
                 || values

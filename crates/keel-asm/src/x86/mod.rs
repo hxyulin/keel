@@ -19,6 +19,7 @@ use keel_asm_ir::{
     Directive, Expression, Item, Program,
     x86::{self, Address, Modifier},
 };
+use keel_util::string_table::StringTable;
 pub use metrics::{
     BranchEncoding, EncodingRegion, EncodingReport, EncodingSection, RegionKind, RelocationField,
 };
@@ -60,6 +61,14 @@ struct Sym {
     alias: Option<Box<Expr>>,
     common: Option<(u64, u64)>,
 }
+impl Sym {
+    fn make_weak(&mut self) {
+        self.weak = true;
+        self.local = false;
+        self.global = true;
+    }
+}
+
 impl Default for Sym {
     fn default() -> Self {
         Self {
@@ -76,81 +85,18 @@ impl Default for Sym {
         }
     }
 }
-/// An interned symbol name: an index into [`Names`] and the symbol table.
+/// An interned symbol name: an index into the names and symbol tables.
 type SymId = u32;
-/// Symbol names, interned once to dense ids. The text lives in one buffer
-/// and the open-addressed index holds only ids and hash fingerprints, so
-/// layout passes compare and look up symbols as small integers rather than
-/// hashing names, and a lookup rarely touches a name it does not match.
-#[derive(Default)]
-struct Names {
-    text: String,
-    /// Start and length of each name in `text`.
-    spans: Vec<(u32, u32)>,
-    /// Zero, or a name's 32-bit [`Self::hash`] above its `id + 1`. The hash
-    /// also picks the home slot. The length is zero or a power of two.
-    slots: Vec<u64>,
-}
-impl Names {
-    fn hash(name: &str) -> u32 {
-        let mut h = FxHasher::default();
-        h.write(name.as_bytes());
-        // Fx's final multiply carries a difference in a word's high byte
-        // (the last character of an eight-byte name) only into the top
-        // bits; fold those down so slot indices see it too.
-        let h = h.finish();
-        let h = (h ^ h >> 32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        (h >> 32) as u32
-    }
-    fn len(&self) -> usize {
-        self.spans.len()
-    }
-    fn name(&self, id: SymId) -> &str {
-        let (start, len) = self.spans[id as usize];
-        &self.text[start as usize..(start + len) as usize]
-    }
-    /// The slot holding `name`, or the empty slot where it belongs.
-    fn find(&self, name: &str, hash: u32) -> usize {
-        let mask = self.slots.len() - 1;
-        let mut i = hash as usize & mask;
-        loop {
-            let slot = self.slots[i];
-            if slot == 0 || ((slot >> 32) as u32 == hash && self.name(slot as u32 - 1) == name) {
-                return i;
-            }
-            i = (i + 1) & mask;
-        }
-    }
-    fn get(&self, name: &str) -> Option<SymId> {
-        if self.slots.is_empty() {
-            return None;
-        }
-        (self.slots[self.find(name, Self::hash(name))] as u32).checked_sub(1)
-    }
-    fn intern(&mut self, name: &str) -> SymId {
-        if self.spans.len() * 2 >= self.slots.len() {
-            let n = (self.slots.len() * 2).max(64);
-            let old = std::mem::replace(&mut self.slots, vec![0; n]);
-            for slot in old.into_iter().filter(|&s| s != 0) {
-                let mut i = (slot >> 32) as usize & (n - 1);
-                while self.slots[i] != 0 {
-                    i = (i + 1) & (n - 1);
-                }
-                self.slots[i] = slot;
-            }
-        }
-        let hash = Self::hash(name);
-        let slot = self.find(name, hash);
-        if let Some(id) = (self.slots[slot] as u32).checked_sub(1) {
-            return id;
-        }
-        let id = self.spans.len() as SymId;
-        let start = u32::try_from(self.text.len()).expect("symbol names exceed 4 GiB");
-        self.text.push_str(name);
-        self.spans.push((start, name.len() as u32));
-        self.slots[slot] = u64::from(hash) << 32 | u64::from(id + 1);
-        id
-    }
+type Names = StringTable<{ u32::MAX as usize }>;
+
+fn name_hash(name: &str) -> u32 {
+    let mut h = FxHasher::default();
+    h.write(name.as_bytes());
+    // Fold the high bits into the slot index so it sees a difference in the
+    // last character of an eight-byte name.
+    let h = h.finish();
+    let h = (h ^ h >> 32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (h >> 32) as u32
 }
 /// A symbol expression over interned names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -205,7 +151,10 @@ impl Symbols {
         self.len
     }
     fn intern(&mut self, name: &str) -> SymId {
-        self.names.intern(name)
+        self.names.intern(name, name_hash).0
+    }
+    fn lookup(&self, name: &str) -> Option<SymId> {
+        self.names.get(name, name_hash)
     }
     fn name(&self, id: SymId) -> &str {
         self.names.name(id)
@@ -1512,10 +1461,8 @@ impl Items {
         }
     }
 }
-// `.octa` extends literal width without widening the shared expression model.
-// Arithmetic retains the existing checked 64-bit-magnitude expression rules.
-fn octa_value(text: &str) -> Result<u128, String> {
-    let text = text.trim();
+// Separate sign and radix without allocating diagnostics for the literal fast path.
+fn literal_parts(text: &str) -> (bool, u32, &str) {
     let (negative, digits) = if let Some(s) = text.strip_prefix('-') {
         (true, s)
     } else {
@@ -1533,6 +1480,14 @@ fn octa_value(text: &str) -> Result<u128, String> {
     } else {
         (10, digits)
     };
+    (negative, radix, digits)
+}
+
+// `.octa` extends literal width without widening the shared expression model.
+// Arithmetic retains the existing checked 64-bit-magnitude expression rules.
+fn octa_value(text: &str) -> Result<u128, String> {
+    let text = text.trim();
+    let (negative, radix, digits) = literal_parts(text);
     if !digits.starts_with(['+', '-'])
         && let Ok(value) = u128::from_str_radix(digits, radix)
     {
@@ -1581,27 +1536,8 @@ fn literal_data(text: &str) -> Option<([u8; 8], u8)> {
         ".quad" => 8,
         _ => return None,
     };
-    let args = args.trim();
-    let (negative, digits) = if let Some(s) = args.strip_prefix('-') {
-        (true, s)
-    } else {
-        (false, args.strip_prefix('+').unwrap_or(args))
-    };
-    // Match x86::integer's radix rules, but use a nonallocating failure path.
-    // Do not call integer(...).ok(): symbolic/multioperand probes would format
-    // discarded diagnostics. Additional signs and expression terms fall back.
-    let (radix, digits) = if let Some(s) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        (16, s)
-    } else if let Some(s) = digits.strip_prefix("0b") {
-        (2, s)
-    } else if digits.len() > 1 && digits.starts_with('0') {
-        (8, &digits[1..])
-    } else {
-        (10, digits)
-    };
+    // Additional signs and expressions fall back to the full parser.
+    let (negative, radix, digits) = literal_parts(args.trim());
     if digits.starts_with(['+', '-']) {
         return None;
     }
@@ -1611,11 +1547,8 @@ fn literal_data(text: &str) -> Option<([u8; 8], u8)> {
     } else {
         i128::from(magnitude)
     };
-    let bits = u32::from(width) * 8;
-    if value < -(1i128 << (bits - 1)) || value >= 1i128 << bits {
-        return None;
-    }
-    Some(((value as u64).to_le_bytes(), width))
+    crate::fits_data_integer(value, u32::from(width) * 8)
+        .then(|| ((value as u64).to_le_bytes(), width))
 }
 
 /// In-process diagnostic timings. Normal assembly compiles out stage timing.
@@ -1879,10 +1812,10 @@ fn assemble_items_inner<const PROFILE: bool>(
                         });
                     }
                     let name = x86::symbol(name)?;
-                    let id =
-                        a.symbols.names.get(&name).ok_or_else(|| {
-                            format!("undefined symbol `{name}` in space expression")
-                        })?;
+                    let id = a
+                        .symbols
+                        .lookup(&name)
+                        .ok_or_else(|| format!("undefined symbol `{name}` in space expression"))?;
                     let (section, number) = a.eval_symbol(id, 0)?;
                     Ok(x86::expression::Value { section, number })
                 })
@@ -2329,7 +2262,7 @@ impl Assembler {
     }
     /// Replace `.` with a label at the current position.
     fn capture_dot(&mut self, mut e: Expr) -> Result<Expr, String> {
-        let Some(dot) = self.symbols.names.get(".") else {
+        let Some(dot) = self.symbols.lookup(".") else {
             return Ok(e);
         };
         if e.add == Some(dot) || e.subtract == Some(dot) {
@@ -2430,10 +2363,7 @@ impl Assembler {
             }
             Directive::ElfWeak(name) => {
                 let id = self.symbols.intern(name);
-                let s = self.symbols.entry(id);
-                s.weak = true;
-                s.local = false;
-                s.global = true;
+                self.symbols.entry(id).make_weak();
                 Ok(())
             }
             Directive::ElfHidden(name) => {
@@ -2481,14 +2411,20 @@ impl Assembler {
                 line,
                 column,
                 prologue_end,
-            } => self.debug.loc(
-                self.current,
-                self.offset(),
-                &format!(
-                    "{file} {line} {column}{}",
-                    if *prologue_end { " prologue_end" } else { "" }
-                ),
-            ),
+            } => self.debug.typed_loc(crate::dwarf_line::Row {
+                section: self.current,
+                address: self.offset(),
+                file: *file,
+                line: *line,
+                column: *column,
+                flags: if *prologue_end {
+                    crate::dwarf_line::PROLOGUE_END
+                } else {
+                    0
+                },
+                isa: 0,
+                discriminator: 0,
+            }),
             Directive::Cfi(cfi) => metadata::shared_cfi(self, cfi),
             Directive::ZeroFill {
                 symbol,
@@ -2772,11 +2708,7 @@ impl Assembler {
                             s.local = true;
                         }
                         ".hidden" => s.hidden = true,
-                        ".weak" => {
-                            s.weak = true;
-                            s.local = false;
-                            s.global = true
-                        }
+                        ".weak" => s.make_weak(),
                         _ => unreachable!(),
                     }
                 }
@@ -2910,6 +2842,30 @@ impl Assembler {
             _ => Err(unsupported_directive(op)),
         }
     }
+    fn symbolic_space(
+        &mut self,
+        expr: &str,
+        line: usize,
+        element_size: u8,
+        negative_is_zero: bool,
+    ) -> Result<u64, String> {
+        let expression = x86::expression::parse(expr)?;
+        let width = self
+            .space_widths
+            .get(self.spaces.len())
+            .copied()
+            .unwrap_or(0);
+        self.spaces.push(Space {
+            section: self.current,
+            offset: self.offset(),
+            expression,
+            line,
+            element_size,
+            negative_is_zero,
+        });
+        Ok(width)
+    }
+
     /// Data emission: integers, strings, LEB128, fills and `.org`.
     fn data_directive(&mut self, op: &str, parts: &[&str], line: usize) -> Result<(), String> {
         match op {
@@ -2935,7 +2891,7 @@ impl Assembler {
                     let bits = u32::from(width) * 8;
                     if e.add.is_none()
                         && e.subtract.is_none()
-                        && (e.constant < -(1i128 << (bits - 1)) || e.constant >= 1i128 << bits)
+                        && !crate::fits_data_integer(e.constant, bits)
                     {
                         return Err(format!("out of range literal value for `{op}`"));
                     }
@@ -3015,20 +2971,7 @@ impl Assembler {
                         .ok_or("fill size exceeds 64 MiB")?;
                     return self.data_fill(total, size, value);
                 }
-                let expression = x86::expression::parse(parts[0])?;
-                let width = self
-                    .space_widths
-                    .get(self.spaces.len())
-                    .copied()
-                    .unwrap_or(0);
-                self.spaces.push(Space {
-                    section: self.current,
-                    offset: self.offset(),
-                    expression,
-                    line,
-                    element_size: size,
-                    negative_is_zero: true,
-                });
+                let width = self.symbolic_space(parts[0], line, size, true)?;
                 self.data_fill(width, size, value)
             }
             ".zero" | ".space" | ".skip" => {
@@ -3043,20 +2986,7 @@ impl Assembler {
                     }
                     return self.data_zero(n, fill);
                 }
-                let expression = x86::expression::parse(parts[0])?;
-                let width = self
-                    .space_widths
-                    .get(self.spaces.len())
-                    .copied()
-                    .unwrap_or(0);
-                self.spaces.push(Space {
-                    section: self.current,
-                    offset: self.offset(),
-                    expression,
-                    line,
-                    element_size: 1,
-                    negative_is_zero: false,
-                });
+                let width = self.symbolic_space(parts[0], line, 1, false)?;
                 self.data_zero(width, fill)
             }
             ".ascii" | ".asciz" | ".string" => {
@@ -3246,7 +3176,7 @@ impl Assembler {
         for (signature, members) in &groups {
             object.add_comdat(Comdat {
                 kind: ComdatKind::Any,
-                symbol: symbol(self.symbols.names.get(signature).unwrap()),
+                symbol: symbol(self.symbols.lookup(signature).unwrap()),
                 sections: members.iter().map(|&i| sections[i]).collect(),
             });
         }
@@ -3279,7 +3209,7 @@ impl Assembler {
         // Map each name to its first section, as a search in order would.
         let mut section_names = FxHashMap::default();
         for (i, s) in self.sections.iter().enumerate() {
-            if let Some(n) = self.symbols.names.get(&s.name) {
+            if let Some(n) = self.symbols.lookup(&s.name) {
                 section_names.entry(n).or_insert(i);
             }
         }
@@ -3336,7 +3266,7 @@ impl Assembler {
         let synthetic_signatures: BTreeSet<_> = groups
             .keys()
             .filter(|name| {
-                self.symbols.names.get(name).is_none_or(|id| {
+                self.symbols.lookup(name).is_none_or(|id| {
                     !ordinary_references.contains(&id)
                         && self.symbols.get(id).is_none_or(|s| {
                             s.section.is_none() && s.alias.is_none() && s.common.is_none()
@@ -3431,7 +3361,7 @@ impl Assembler {
         let err = |s: String| Error::new(0, s);
         let mut retained = identity.clone();
         if let Some(names) = &self.addrsig {
-            retained.extend(names.iter().filter_map(|n| self.symbols.names.get(n)));
+            retained.extend(names.iter().filter_map(|n| self.symbols.lookup(n)));
         }
         let mut symbols = vec![None; self.symbols.names.len()];
         // Temporary local labels without an ELF symbol table entry.

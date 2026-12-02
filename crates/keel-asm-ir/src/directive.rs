@@ -778,3 +778,58 @@ impl Directive {
         Ok(())
     }
 }
+
+pub(crate) fn unquote(s: &str, elf: bool) -> Result<Vec<u8>, String> {
+    let s = s.trim();
+    if !s.starts_with('"') || !s.ends_with('"') || s.len() < 2 {
+        return Err(if elf {
+            format!("expected quoted string: {s}")
+        } else {
+            "expected quoted string".into()
+        });
+    }
+    let mut out = Vec::new();
+    let mut bytes = s.as_bytes()[1..s.len() - 1].iter().copied().peekable();
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            if b == b'"' {
+                return Err(if elf {
+                    "unexpected quote inside string"
+                } else {
+                    "unexpected quote in string"
+                }
+                .into());
+            }
+            out.push(b);
+            continue;
+        }
+        let b = bytes.next().ok_or(if elf {
+            "unfinished string escape"
+        } else {
+            "unterminated string escape"
+        })?;
+        out.push(match b {
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'b' => 8,
+            b'f' => 12,
+            b'v' if elf => 11,
+            b'a' if elf => 7,
+            b'\\' | b'"' => b,
+            b'0'..=b'7' => {
+                let mut value = u16::from(b - b'0');
+                for _ in 0..2 {
+                    if let Some(b'0'..=b'7') = bytes.peek() {
+                        value = value * 8 + u16::from(bytes.next().unwrap() - b'0');
+                    } else {
+                        break;
+                    }
+                }
+                u8::try_from(value).map_err(|_| "octal escape exceeds a byte")?
+            }
+            _ => return Err("unsupported string escape".into()),
+        });
+    }
+    Ok(out)
+}

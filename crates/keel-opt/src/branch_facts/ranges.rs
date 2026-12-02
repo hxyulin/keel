@@ -257,7 +257,7 @@ impl Ranges {
             unreachable!("comparison key")
         };
         self.restrict(f, cond, args);
-        self.restrict(f, crate::gvn::reverse(cond), [args[1], args[0]]);
+        self.restrict(f, cond.swapped(), [args[1], args[0]]);
     }
     fn restrict(&mut self, f: &Function, cond: IntCC, args: [Value; 2]) {
         let value = f.resolve(args[0]);

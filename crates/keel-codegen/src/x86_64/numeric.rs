@@ -135,43 +135,47 @@ impl FunctionCompiler<'_> {
         args: &[Value],
         result: Option<Value>,
     ) {
-        let source = self.ty(args[0]);
-        let target = self.func.value_type(result.unwrap());
-        let opcode = id.x86_raw_fp_opcode().unwrap();
-        if source.is_int() {
-            let r = self.use_reg(args[0], S0);
-            self.emit(
-                Opcode::Vxorps,
-                [asm_arg(xmm(FS0)), asm_arg(xmm(FS0)), asm_arg(xmm(FS0))],
-            );
-            self.emit(
-                opcode,
-                [
-                    asm_arg(xmm(FS0)),
-                    asm_arg(xmm(FS0)),
-                    asm_arg(reg(r, source)),
-                ],
-            );
-            let d = self.def_freg(result);
-            if d != FS0 {
-                self.emit(movs(target), [asm_arg(xmm(d)), asm_arg(xmm(FS0))]);
+        let from = self.ty(args[0]);
+        let to = self.func.value_type(result.unwrap());
+        let legacy = id.x86_legacy_raw_fp_opcode();
+        let opcode = legacy.or_else(|| id.x86_raw_fp_opcode()).unwrap();
+        if from.is_int() || legacy.is_some() && !to.is_int() {
+            let source = if from.is_int() {
+                asm_arg(reg(self.use_reg(args[0], S0), from))
+            } else {
+                asm_arg(xmm(self.use_freg(args[0], FS1)))
+            };
+            let scratch = asm_arg(xmm(FS0));
+            if legacy.is_some() {
+                // Destructive SSE conversions merge into scratch.
+                self.emit(Opcode::Xorps, [scratch.clone(), scratch.clone()]);
+                self.emit(opcode, [scratch, source]);
+            } else {
+                self.emit(
+                    Opcode::Vxorps,
+                    [scratch.clone(), scratch.clone(), scratch.clone()],
+                );
+                self.emit(opcode, [scratch.clone(), scratch, source]);
             }
-            self.def_done(result, d);
-        } else if target.is_int() {
-            let r = self.use_freg(args[0], FS1);
+            self.def_vector_from_fs0(result, to);
+            return;
+        }
+
+        let r = self.use_freg(args[0], FS1);
+        let destination = if to.is_int() {
             let d = self.def_reg(result);
-            self.emit(opcode, [asm_arg(reg(d, target)), asm_arg(xmm(r))]);
-            self.def_done(result, d);
+            self.emit(opcode, [asm_arg(reg(d, to)), asm_arg(xmm(r))]);
+            d
         } else {
-            let r = self.use_freg(args[0], FS1);
             let d = self.def_freg(result);
-            if source.is_float() {
+            if from.is_float() {
                 self.emit(opcode, [asm_arg(xmm(d)), asm_arg(xmm(r)), asm_arg(xmm(r))]);
             } else {
-                self.emit(opcode, [asm_arg(simd(d, target)), asm_arg(simd(r, source))]);
+                self.emit(opcode, [asm_arg(simd(d, to)), asm_arg(simd(r, from))]);
             }
-            self.def_done(result, d);
-        }
+            d
+        };
+        self.def_done(result, destination);
     }
 }
 
@@ -278,6 +282,26 @@ impl FunctionCompiler<'_> {
 }
 
 impl FunctionCompiler<'_> {
+    pub(super) fn emit_fp_compare_flags(&mut self, opcode: Opcode, result: Option<Value>) {
+        self.emit(opcode, [asm_arg(xmm(FS1)), asm_arg(xmm(FS2))]);
+        // Snapshot carry, parity and zero before packing changes the flags.
+        for (cc, r) in [(2, S0), (10, S1), (4, S2)] {
+            self.emit(Opcode::Setcc(cc), [asm_arg(r8(r))]);
+        }
+        for r in [S0, S1, S2] {
+            self.emit(Opcode::Movzx, [asm_arg(r32(r)), asm_arg(r8(r))]);
+        }
+        self.emit(Opcode::Shl, [asm_arg(r32(S1)), asm_arg(2)]);
+        self.emit(Opcode::Shl, [asm_arg(r32(S2)), asm_arg(6)]);
+        self.emit(Opcode::Or, [asm_arg(r32(S0)), asm_arg(r32(S1))]);
+        self.emit(Opcode::Or, [asm_arg(r32(S0)), asm_arg(r32(S2))]);
+        let d = self.def_reg(result);
+        if d != S0 {
+            self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(S0))]);
+        }
+        self.def_done(result, d);
+    }
+
     pub(super) fn native_fp_misc(&mut self, id: Intrinsic, args: &[Value], result: Option<Value>) {
         let ty = self.ty(args[0]);
         let opcode = id
@@ -300,23 +324,7 @@ impl FunctionCompiler<'_> {
             opcode,
             op::VCOMISS | Opcode::Vucomiss | op::VCOMISD | Opcode::Vucomisd
         ) {
-            self.emit(opcode, [asm_arg(xmm(FS1)), asm_arg(xmm(FS2))]);
-            // Preserve all three result flags before an ALU instruction changes them.
-            for (cc, r) in [(2, S0), (10, S1), (4, S2)] {
-                self.emit(Opcode::Setcc(cc), [asm_arg(r8(r))]);
-            }
-            for r in [S0, S1, S2] {
-                self.emit(Opcode::Movzx, [asm_arg(r32(r)), asm_arg(r8(r))]);
-            }
-            self.emit(Opcode::Shl, [asm_arg(r32(S1)), asm_arg(2)]);
-            self.emit(Opcode::Shl, [asm_arg(r32(S2)), asm_arg(6)]);
-            self.emit(Opcode::Or, [asm_arg(r32(S0)), asm_arg(r32(S1))]);
-            self.emit(Opcode::Or, [asm_arg(r32(S0)), asm_arg(r32(S2))]);
-            let d = self.def_reg(result);
-            if d != S0 {
-                self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(S0))]);
-            }
-            self.def_done(result, d);
+            self.emit_fp_compare_flags(opcode, result);
             return;
         }
         let mut operands = vec![asm_arg(simd(FS0, ty))];
@@ -341,46 +349,6 @@ impl FunctionCompiler<'_> {
             _ => unreachable!(),
         }
         self.def_vector_from_fs0(result, ty);
-    }
-}
-
-impl FunctionCompiler<'_> {
-    pub(super) fn native_legacy_raw_fp_convert(
-        &mut self,
-        id: Intrinsic,
-        args: &[Value],
-        result: Option<Value>,
-    ) {
-        let source = self.ty(args[0]);
-        let target = self.func.value_type(result.unwrap());
-        let opcode = id.x86_legacy_raw_fp_opcode().unwrap();
-        if source.is_int() {
-            let r = self.use_reg(args[0], S0);
-            self.emit(Opcode::Xorps, [asm_arg(xmm(FS0)), asm_arg(xmm(FS0))]);
-            self.emit(opcode, [asm_arg(xmm(FS0)), asm_arg(reg(r, source))]);
-            let d = self.def_freg(result);
-            if d != FS0 {
-                self.emit(movs(target), [asm_arg(xmm(d)), asm_arg(xmm(FS0))]);
-            }
-            self.def_done(result, d);
-        } else if target.is_int() {
-            let r = self.use_freg(args[0], FS1);
-            let d = self.def_reg(result);
-            self.emit(opcode, [asm_arg(reg(d, target)), asm_arg(xmm(r))]);
-            self.def_done(result, d);
-        } else {
-            let r = self.use_freg(args[0], FS1);
-            // Legacy scalar conversion has a destructive merge destination. It
-            // is reserved scratch; no live source or allocated destination is
-            // overwritten while its input is being read.
-            self.emit(Opcode::Xorps, [asm_arg(xmm(FS0)), asm_arg(xmm(FS0))]);
-            self.emit(opcode, [asm_arg(xmm(FS0)), asm_arg(xmm(r))]);
-            let d = self.def_freg(result);
-            if d != FS0 {
-                self.emit(movs(target), [asm_arg(xmm(d)), asm_arg(xmm(FS0))]);
-            }
-            self.def_done(result, d);
-        }
     }
 }
 
@@ -417,22 +385,7 @@ impl FunctionCompiler<'_> {
             opcode,
             Opcode::Comiss | Opcode::Ucomiss | Opcode::Comisd | Opcode::Ucomisd
         ) {
-            self.emit(opcode, [asm_arg(xmm(FS1)), asm_arg(xmm(FS2))]);
-            for (cc, r) in [(2, S0), (10, S1), (4, S2)] {
-                self.emit(Opcode::Setcc(cc), [asm_arg(r8(r))]);
-            }
-            for r in [S0, S1, S2] {
-                self.emit(Opcode::Movzx, [asm_arg(r32(r)), asm_arg(r8(r))]);
-            }
-            self.emit(Opcode::Shl, [asm_arg(r32(S1)), asm_arg(2)]);
-            self.emit(Opcode::Shl, [asm_arg(r32(S2)), asm_arg(6)]);
-            self.emit(Opcode::Or, [asm_arg(r32(S0)), asm_arg(r32(S1))]);
-            self.emit(Opcode::Or, [asm_arg(r32(S0)), asm_arg(r32(S2))]);
-            let d = self.def_reg(result);
-            if d != S0 {
-                self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(S0))]);
-            }
-            self.def_done(result, d);
+            self.emit_fp_compare_flags(opcode, result);
             return;
         }
         // All legacy two-address operations consume only scratch copies, even

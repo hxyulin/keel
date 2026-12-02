@@ -478,31 +478,18 @@ fn validate_site(offset: u64, width: u64, size: u64) -> Result<()> {
 
 fn elf_relocation_width(kind: u32) -> Option<u64> {
     use object::elf::*;
+    if kind == R_X86_64_NONE {
+        return None;
+    }
+    // TLSDESC_CALL is a marker with no written bytes, but its instruction
+    // must still start inside the section.
+    if let Some(width) = super::elf::x86_64_field_width(kind) {
+        return Some(width.max(1));
+    }
     Some(match kind {
-        // NONE does not designate a storage site. TLSDESC_CALL is a marker,
-        // not a patch; require only that its instruction starts in-section.
-        R_X86_64_NONE => return None,
-        R_X86_64_TLSDESC_CALL => 1,
-        R_X86_64_8 | R_X86_64_PC8 => 1,
         R_X86_64_16 | R_X86_64_PC16 => 2,
-        R_X86_64_PC32
-        | R_X86_64_GOT32
-        | R_X86_64_PLT32
-        | R_X86_64_GOTPCREL
-        | R_X86_64_32
-        | R_X86_64_32S
-        | R_X86_64_TLSGD
-        | R_X86_64_TLSLD
-        | R_X86_64_DTPOFF32
-        | R_X86_64_GOTTPOFF
-        | R_X86_64_TPOFF32
-        | R_X86_64_GOTPC32
-        | R_X86_64_SIZE32
-        | R_X86_64_GOTPC32_TLSDESC
-        | R_X86_64_GOTPCRELX
-        | R_X86_64_REX_GOTPCRELX => 4,
-        R_X86_64_64 | R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT | R_X86_64_RELATIVE
-        | R_X86_64_DTPMOD64 | R_X86_64_DTPOFF64 | R_X86_64_TPOFF64 | R_X86_64_PC64
+        R_X86_64_GOT32 | R_X86_64_GOTPC32 | R_X86_64_SIZE32 => 4,
+        R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT | R_X86_64_RELATIVE | R_X86_64_DTPMOD64
         | R_X86_64_GOTOFF64 | R_X86_64_GOT64 | R_X86_64_GOTPCREL64 | R_X86_64_GOTPC64
         | R_X86_64_GOTPLT64 | R_X86_64_PLTOFF64 | R_X86_64_SIZE64 | R_X86_64_IRELATIVE
         | R_X86_64_RELATIVE64 => 8,

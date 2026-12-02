@@ -5,8 +5,64 @@
 //! slot is dead on entry, live from a start and dead after an end, along
 //! every path. Unmarked slots, and every slot of a function that has debug
 //! homes or a returns-twice call, keep bytes of their own.
-use keel_ir::{Block, EntityRef, Function, StackSlot};
+use crate::regalloc::{Allocation, Loc};
+use keel_ir::fxhash::FxHashMap;
+use keel_ir::{AbiParam, Block, EntityRef, Function, StackSlot, Type, Value};
 use std::ops::Index;
+
+/// Place an aligned region and advance to its first unused byte.
+pub(crate) fn reserve(offset: &mut usize, align: usize, bytes: usize) -> usize {
+    let start = offset.next_multiple_of(align);
+    *offset = start + bytes;
+    start
+}
+
+/// Report whether any allocated values have the requested types, and record
+/// their spill widths. Process values in handle order, which also orders
+/// writes to a spill home reused by different live ranges.
+pub(crate) fn sized_spills<W>(
+    func: &Function,
+    allocation: &Allocation,
+    width: impl Fn(Type) -> Option<W>,
+) -> (bool, FxHashMap<u32, W>) {
+    let mut present = false;
+    let mut spills = FxHashMap::default();
+    for i in 0..func.num_values() {
+        let value = Value::new(i);
+        if let Some(loc) = allocation.loc(value)
+            && let Some(width) = width(func.value_type(value))
+        {
+            present = true;
+            if let Loc::Stack(slot) = loc {
+                spills.insert(slot, width);
+            }
+        }
+    }
+    (present, spills)
+}
+
+/// Local storage for aggregates passed or returned in registers. The target
+/// decides which parameters need homes and what already occupies the frame.
+pub(crate) fn parameter_homes(
+    params: &[AbiParam],
+    in_registers: impl Iterator<Item = bool>,
+    offset: &mut usize,
+) -> Vec<Option<usize>> {
+    params
+        .iter()
+        .zip(in_registers)
+        .map(|(param, in_registers)| {
+            in_registers.then(|| {
+                let layout = param.layout().expect("a struct");
+                reserve(
+                    offset,
+                    layout.align().max(8) as usize,
+                    layout.size().next_multiple_of(8) as usize,
+                )
+            })
+        })
+        .collect()
+}
 
 /// What layout reads from the instructions, gathered by the walk of
 /// [`crate::kinds::FunctionFacts`]. Program points run in layout order: a
@@ -135,9 +191,11 @@ impl SlotOffsets {
         let mut unshared = offset;
         for (id, slot) in func.stack_slots() {
             if used(id.index()) {
-                unshared = unshared.next_multiple_of(slot.align as usize);
-                offsets[id.index()] = Some(unshared);
-                unshared += slot.size as usize;
+                offsets[id.index()] = Some(reserve(
+                    &mut unshared,
+                    slot.align as usize,
+                    slot.size as usize,
+                ));
             }
         }
         let share = !debug && !separate && !returns_twice && shareable.iter().any(|&s| s);
@@ -146,9 +204,11 @@ impl SlotOffsets {
             // Unmarked slots first, in declaration order, as without sharing.
             for (id, slot) in func.stack_slots() {
                 if used(id.index()) && !shareable[id.index()] {
-                    offset = offset.next_multiple_of(slot.align as usize);
-                    offsets[id.index()] = Some(offset);
-                    offset += slot.size as usize;
+                    offsets[id.index()] = Some(reserve(
+                        &mut offset,
+                        slot.align as usize,
+                        slot.size as usize,
+                    ));
                 }
             }
             offset = pack(func, &shareable, markers, points, offset, &mut offsets);
@@ -215,9 +275,11 @@ fn pack(
         // Too many pairs live at once to be worth sharing.
         let mut end = offset;
         for s in order {
-            end = end.next_multiple_of(data[s].align as usize);
-            offsets[s] = Some(end);
-            end += data[s].size as usize;
+            offsets[s] = Some(reserve(
+                &mut end,
+                data[s].align as usize,
+                data[s].size as usize,
+            ));
         }
         return end;
     };

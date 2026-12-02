@@ -292,32 +292,14 @@ impl<'a> Parser<'a> {
             | ExprKind::VaStart(_)
             | ExprKind::VaArg(_)
             | ExprKind::CompoundLit(..) => true,
-            ExprKind::Unary(_, value)
-            | ExprKind::Cast(value)
-            | ExprKind::UnionCast(value, _)
-            | ExprKind::Deref(value)
-            | ExprKind::Addr(value)
-            | ExprKind::Member { base: value, .. } => self.may_have_side_effects(value),
-            ExprKind::Binary(_, left, right)
-            | ExprKind::PtrAdd(left, right, _)
-            | ExprKind::PtrDiff(left, right, _)
-            | ExprKind::VectorIndex(left, right)
-            | ExprKind::LogAnd(left, right)
-            | ExprKind::LogOr(left, right)
-            | ExprKind::Comma(left, right) => {
-                self.may_have_side_effects(left) || self.may_have_side_effects(right)
-            }
-            ExprKind::Cond(cond, left, right) => {
-                self.may_have_side_effects(cond)
-                    || self.may_have_side_effects(left)
-                    || self.may_have_side_effects(right)
-            }
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Str(_)
-            | ExprKind::LabelAddr(_)
-            | ExprKind::Local(_)
-            | ExprKind::Global(_) => false,
+            _ => expr
+                .kind
+                .visit_operands(|operand, _| {
+                    (!self.may_have_side_effects(operand))
+                        .then_some(())
+                        .ok_or(())
+                })
+                .is_err(),
         }
     }
 }

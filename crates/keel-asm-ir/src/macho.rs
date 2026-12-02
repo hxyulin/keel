@@ -51,6 +51,14 @@ pub fn write_symbol(out: &mut (impl Write + ?Sized), name: &str) -> fmt::Result 
     out.write_char('"')
 }
 
+/// Decode a quoted string using Mach-O assembler escape rules.
+///
+/// # Errors
+/// Returns an error for malformed quotes or an unsupported escape.
+pub fn unquote(s: &str) -> Result<Vec<u8>, String> {
+    crate::directive::unquote(s, false)
+}
+
 /// Format a decoded symbol as an assembly token.
 #[derive(Clone, Copy, Debug)]
 pub struct Symbol<'a>(pub &'a str);

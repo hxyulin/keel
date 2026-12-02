@@ -5,8 +5,9 @@
 //! The separate loop-reduce passes handle read-only wrapping integer sums.
 //! Runtime range checks permit identical or disjoint streams, rejecting partial
 //! overlap. The original loop handles short inputs, aliasing, and the tail.
-use crate::counted_loop::{CountedLoop, TwoBlockLoop, invariant};
+use crate::counted_loop::{CountedLoop, TwoBlockLoop, forward_entry, invariant};
 use crate::ir_match::{def, int_bits, int_const};
+use crate::loop_ir::{bin, branch, cmp, emit, iconst, jump};
 use keel_ir::dominators::DominatorTree;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
@@ -15,11 +16,24 @@ use keel_ir::{
 };
 use std::collections::BTreeMap;
 mod copy;
-pub(crate) use copy::LoopCopy;
+pub(crate) use copy::LOOP_COPY;
 mod narrow;
 mod scan;
 mod word_compare;
-pub(crate) use word_compare::LoopUnrollWords;
+
+const WORD_BYTES: i64 = 8;
+
+fn word_advance(f: &Function, next: Value, base: Value) -> Option<Inst> {
+    let inst = def(f, next)?;
+    match *f.inst_data(inst) {
+        D::Binary {
+            op: B::Ptradd,
+            args,
+        } if f.resolve(args[0]) == base && int_const(f, args[1]) == Some(WORD_BYTES) => Some(inst),
+        _ => None,
+    }
+}
+pub(crate) use word_compare::LOOP_UNROLL_WORDS;
 
 /// Packed 128-bit capabilities used for vectorization profitability. Portable
 /// uses the intersection of the two supported targets, not scalar fallbacks.
@@ -32,103 +46,52 @@ pub enum VectorTarget {
 }
 impl VectorTarget {
     fn binary(self, op: B, ty: Type) -> Option<V> {
-        Some(match op {
-            B::Iadd => V::Iadd,
-            B::Isub => V::Isub,
-            B::And => V::And,
-            B::Or => V::Or,
-            B::Xor => V::Xor,
-            B::Imul
-                if ty == Type::I16
-                    || self == Self::Aarch64Neon && matches!(ty, Type::I8 | Type::I32) =>
-            {
-                V::Imul
+        let neon = self == Self::Aarch64Neon;
+        let supported = match op {
+            B::Imul => ty == Type::I16 || neon && matches!(ty, Type::I8 | Type::I32),
+            B::Shl | B::Ushr | B::Sshr => neon && ty == Type::I32,
+            B::Iadd | B::Isub | B::And | B::Or | B::Xor | B::Fadd | B::Fsub | B::Fmul | B::Fdiv => {
+                true
             }
-            B::Shl if self == Self::Aarch64Neon && ty == Type::I32 => V::Shl,
-            B::Ushr if self == Self::Aarch64Neon && ty == Type::I32 => V::Ushr,
-            B::Sshr if self == Self::Aarch64Neon && ty == Type::I32 => V::Sshr,
-            B::Fadd => V::Fadd,
-            B::Fsub => V::Fsub,
-            B::Fmul => V::Fmul,
-            B::Fdiv => V::Fdiv,
-            _ => return None,
-        })
+            _ => false,
+        };
+        if supported { V::from_scalar(op) } else { None }
     }
 }
-pub(crate) struct LoopVectorize;
-impl crate::Pass for LoopVectorize {
-    fn name(&self) -> &'static str {
-        "loop-vectorize"
-    }
-    fn description(&self) -> &'static str {
-        "vectorize contiguous counted loops with runtime alias checks and scalar tails"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Vectorize
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
-        run(f, context.target)
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+pub(crate) static LOOP_VECTORIZE: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-vectorize",
+    "vectorize contiguous counted loops with runtime alias checks and scalar tails",
+    |f, context| run(f, context.target),
+    crate::PassFamily::Vectorize,
+);
 
-pub(crate) struct LoopReduce;
-impl crate::Pass for LoopReduce {
-    fn name(&self) -> &'static str {
-        "loop-reduce"
-    }
-    fn description(&self) -> &'static str {
-        "unrolled read-only wrapping i32/i64 sum loops with independent vector accumulators"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Vectorize
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
+pub(crate) static LOOP_REDUCE: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-reduce",
+    "unrolled read-only wrapping i32/i64 sum loops with independent vector accumulators",
+    |f, context| {
         let changed = run_candidates_with_context(f, *context, true, false);
         // Conditional normalization and every other recipe retain 128-bit policy.
         normalize_conditional_loop(f, context.target, false) || changed
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+    },
+    crate::PassFamily::Vectorize,
+);
 
 /// Up to four independent read-only recurrences of a common lane width.
-pub(crate) struct MultiLoopReduce;
-impl crate::Pass for MultiLoopReduce {
-    fn name(&self) -> &'static str {
-        "loop-reduce-multi"
-    }
-    fn description(&self) -> &'static str {
-        "vectorize bounded same-width independent integer sum recurrences"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Vectorize
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
+pub(crate) static LOOP_REDUCE_MULTI: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-reduce-multi",
+    "vectorize bounded same-width independent integer sum recurrences",
+    |f, context| {
         let target = context.target;
         let changed = run_extended(f, target, true, true);
         normalize_conditional_loop(f, target, true) || changed
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+    },
+    crate::PassFamily::Vectorize,
+);
 
-pub(crate) struct FastLoopReduce;
-impl crate::Pass for FastLoopReduce {
-    fn name(&self) -> &'static str {
-        "fast-loop-reduce"
-    }
-    fn description(&self) -> &'static str {
-        "bounded small-function single-stream integer sum vectorization"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Vectorize
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
+pub(crate) static FAST_LOOP_REDUCE: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "fast-loop-reduce",
+    "bounded small-function single-stream integer sum vectorization",
+    |f, context| {
         // Bound eligibility work before constructing CFG/dominators. Large
         // functions stay on Fast's local-only path. These limits apply before
         // any transformation, not to the scalar loop retained after unrolling.
@@ -136,11 +99,9 @@ impl crate::Pass for FastLoopReduce {
             return false;
         }
         run_candidates_with_budget(f, context.target, true, true)
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+    },
+    crate::PassFamily::Vectorize,
+);
 
 struct Candidate {
     header: Block,
@@ -446,9 +407,7 @@ impl Analyze<'_> {
                 {
                     return None;
                 }
-                let predicate_shape = VectorType::ALL_128
-                    .into_iter()
-                    .find(|s| s.lane_type() == predicate_ty)?;
+                let predicate_shape = VectorType::for_lane(predicate_ty, 16)?;
                 for operand in operands {
                     self.expression_width(operand, depth + 1, predicate_shape)?;
                 }
@@ -469,9 +428,7 @@ impl Analyze<'_> {
                     return None;
                 };
                 let predicate_ty = self.f.value_type(operands[0]);
-                let predicate_shape = VectorType::ALL_128
-                    .into_iter()
-                    .find(|s| s.lane_type() == predicate_ty)?;
+                let predicate_shape = VectorType::for_lane(predicate_ty, 16)?;
                 if self.f.inst_block(compare) != self.c.body
                     || !matches!(predicate_ty, Type::I32 | Type::I64)
                     || predicate_shape != shape
@@ -522,9 +479,7 @@ impl Analyze<'_> {
                 }) =>
             {
                 let source = self.f.value_type(arg);
-                let source_shape = VectorType::ALL_128
-                    .into_iter()
-                    .find(|s| s.lane_type() == source)?;
+                let source_shape = VectorType::for_lane(source, 16)?;
                 if !matches!(source, Type::I8 | Type::I16 | Type::I32)
                     || source.bytes()? >= shape.lane_type().bytes()?
                     // Bound arithmetic/select support to i32 -> i64. Existing
@@ -565,9 +520,7 @@ impl Analyze<'_> {
                 {
                     return None;
                 }
-                let source_shape = VectorType::ALL_128
-                    .into_iter()
-                    .find(|s| s.lane_type() == self.f.value_type(input))?;
+                let source_shape = VectorType::for_lane(self.f.value_type(input), 16)?;
                 self.expression_width(input, depth + 1, source_shape)?;
                 self.allowed.insert(narrow);
                 self.c.casts.insert(
@@ -727,9 +680,7 @@ fn analyze(
             value,
         });
     }
-    let shape = VectorType::ALL_128
-        .into_iter()
-        .find(|s| s.lane_type() == f.value_type(value))?;
+    let shape = VectorType::for_lane(f.value_type(value), 16)?;
     let unsigned = |n: i64| {
         if f.value_type(iv) == Type::I32 {
             u64::from(n as u32)
@@ -906,10 +857,7 @@ fn reduction_load(
             addr,
         },
     );
-    let packed_shape = VectorType::ALL_128
-        .into_iter()
-        .find(|s| s.lane_type() == packed_ty)
-        .unwrap();
+    let packed_shape = VectorType::for_lane(packed_ty, 16).unwrap();
     let packed = emit(
         f,
         block,
@@ -984,13 +932,6 @@ fn narrow_select_arm(
         _ => None,
     }
 }
-fn emit(f: &mut Function, b: Block, d: D) -> Value {
-    let i = f.append_inst(b, d);
-    f.first_result(i)
-}
-fn iconst(f: &mut Function, b: Block, ty: Type, n: i64) -> Value {
-    emit(f, b, D::iconst(ty, n))
-}
 // Share generated literals across casts and unrolled chunks. Insert before the
 // setup jump when emission has already moved into the loop body.
 fn reduction_splat(f: &mut Function, setup: Block, shape: VectorType, n: i64) -> Value {
@@ -1018,46 +959,6 @@ fn reduction_splat(f: &mut Function, setup: Block, shape: VectorType, n: i64) ->
         },
     );
     f.first_result(splat)
-}
-fn bin(f: &mut Function, b: Block, op: B, a: Value, c: Value) -> Value {
-    emit(f, b, D::Binary { op, args: [a, c] })
-}
-fn cmp(f: &mut Function, b: Block, cond: IntCC, a: Value, c: Value) -> Value {
-    emit(f, b, D::Icmp { cond, args: [a, c] })
-}
-fn jump(f: &mut Function, b: Block, to: Block, args: Vec<Value>) {
-    f.append_inst(
-        b,
-        D::Jump {
-            dest: BlockCall { block: to, args },
-        },
-    );
-}
-fn branch(
-    f: &mut Function,
-    b: Block,
-    c: Value,
-    yes: Block,
-    ya: Vec<Value>,
-    no: Block,
-    na: Vec<Value>,
-) {
-    f.append_inst(
-        b,
-        D::Brif {
-            cond: c,
-            dests: Box::new([
-                BlockCall {
-                    block: yes,
-                    args: ya,
-                },
-                BlockCall {
-                    block: no,
-                    args: na,
-                },
-            ]),
-        },
-    );
 }
 
 // Integer min/max selects can use one packed operation. Literal arms may

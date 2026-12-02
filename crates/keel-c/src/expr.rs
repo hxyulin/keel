@@ -39,18 +39,34 @@ fn broadcast_constant(e: &Expr<'_>, layout: CDataLayout) -> Option<Const> {
     (f.class <= Class::Arithmetic).then_some(f.value)
 }
 
-fn binary_prec(p: &str) -> Option<u8> {
+pub(crate) enum BinaryOperator {
+    And,
+    Or,
+    Value(BinOp),
+}
+
+pub(crate) fn binary_operator(p: &str) -> Option<(u8, BinaryOperator)> {
+    use BinOp::*;
+    use BinaryOperator::Value;
     Some(match p {
-        "||" => 1,
-        "&&" => 2,
-        "|" => 3,
-        "^" => 4,
-        "&" => 5,
-        "==" | "!=" => 6,
-        "<" | ">" | "<=" | ">=" => 7,
-        "<<" | ">>" => 8,
-        "+" | "-" => 9,
-        "*" | "/" | "%" => 10,
+        "||" => (1, BinaryOperator::Or),
+        "&&" => (2, BinaryOperator::And),
+        "|" => (3, Value(Or)),
+        "^" => (4, Value(Xor)),
+        "&" => (5, Value(And)),
+        "==" => (6, Value(Eq)),
+        "!=" => (6, Value(Ne)),
+        "<" => (7, Value(Lt)),
+        ">" => (7, Value(Gt)),
+        "<=" => (7, Value(Le)),
+        ">=" => (7, Value(Ge)),
+        "<<" => (8, Value(Shl)),
+        ">>" => (8, Value(Shr)),
+        "+" => (9, Value(Add)),
+        "-" => (9, Value(Sub)),
+        "*" => (10, Value(Mul)),
+        "/" => (10, Value(Div)),
+        "%" => (10, Value(Rem)),
         _ => return None,
     })
 }
@@ -95,89 +111,53 @@ impl<'a> Parser<'a> {
             self.record_store_without_read(&lhs);
         }
         if let Ty::Atomic(&ty) = lhs.ty {
-            if ty.is_float() && op != "=" {
-                let bin = match op {
-                    "+=" => BinOp::Add,
-                    "-=" => BinOp::Sub,
-                    "*=" => BinOp::Mul,
-                    "/=" => BinOp::Div,
-                    _ => return Err(Error::new(loc, "invalid atomic floating arithmetic")),
+            let mut rmw = None;
+            if op != "=" {
+                let bin = bin_op(op.strip_suffix('=').unwrap());
+                let floating = ty.is_float();
+                rmw = match bin {
+                    BinOp::Add => Some(RmwOp::Add),
+                    BinOp::Sub => Some(RmwOp::Sub),
+                    BinOp::And => Some(RmwOp::And),
+                    BinOp::Or => Some(RmwOp::Or),
+                    BinOp::Xor => Some(RmwOp::Xor),
+                    _ => None,
                 };
-                let rhs = self.rvalue(rhs);
-                // Use the usual arithmetic type, then round to the object type.
-                let calc = if rhs.ty == Ty::Double || ty == Ty::Double {
-                    Ty::Double
-                } else {
-                    Ty::Float
-                };
-                let rhs = self.cast(rhs, calc);
-                let args = vec![
-                    self.address_of_atomic(lhs),
-                    rhs,
-                    mk(ExprKind::Int(5), INT, loc),
-                ];
-                return Ok(mk(
-                    ExprKind::Builtin(
-                        Builtin::AtomicFloatRmw { op: bin, new: true },
-                        self.slice(&args),
-                    ),
-                    ty,
-                    loc,
-                ));
-            }
-            if ty == Ty::Int(IntKind::Bool) && op != "=" {
-                // An integer RMW on the byte could store values other than
-                // 0 and 1, so retry the converted result with CAS.
-                let bin = match op {
-                    "+=" => BinOp::Add,
-                    "-=" => BinOp::Sub,
-                    "&=" => BinOp::And,
-                    "|=" => BinOp::Or,
-                    "^=" => BinOp::Xor,
-                    _ => {
-                        return Err(Error::new(
-                            loc,
-                            format!("`{op}` on an `_Atomic` object is not supported"),
-                        ));
+                if floating {
+                    if !matches!(bin, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
+                        return Err(Error::new(loc, "invalid atomic floating arithmetic"));
                     }
-                };
-                let rhs = self.rvalue(rhs);
-                if !rhs.ty.is_arith() || rhs.ty.is_complex() {
-                    return Err(Error::new(loc, format!("invalid operands to `{op}`")));
-                }
-                let calc = usual_with_layout(&ty, &rhs.ty, self.c_layout);
-                if matches!(bin, BinOp::And | BinOp::Or | BinOp::Xor) && !calc.is_integer() {
-                    return Err(Error::new(loc, "operation needs integers"));
-                }
-                let rhs = self.cast(rhs, calc);
-                let args = vec![
-                    self.address_of_atomic(lhs),
-                    rhs,
-                    mk(ExprKind::Int(5), INT, loc),
-                ];
-                return Ok(mk(
-                    ExprKind::Builtin(
-                        Builtin::AtomicFloatRmw { op: bin, new: true },
-                        self.slice(&args),
-                    ),
-                    ty,
-                    loc,
-                ));
-            }
-            let rmw = match op {
-                "=" => None,
-                "+=" => Some(RmwOp::Add),
-                "-=" => Some(RmwOp::Sub),
-                "&=" => Some(RmwOp::And),
-                "|=" => Some(RmwOp::Or),
-                "^=" => Some(RmwOp::Xor),
-                _ => {
+                } else if rmw.is_none() {
                     return Err(Error::new(
                         loc,
                         format!("`{op}` on an `_Atomic` object is not supported"),
                     ));
                 }
-            };
+                // Floating arithmetic and conversion back to _Bool both need CAS.
+                if floating || ty == Ty::Int(IntKind::Bool) {
+                    let rhs = self.rvalue(rhs);
+                    let calc = if floating {
+                        if rhs.ty == Ty::Double || ty == Ty::Double {
+                            Ty::Double
+                        } else {
+                            Ty::Float
+                        }
+                    } else {
+                        if !rhs.ty.is_arith() || rhs.ty.is_complex() {
+                            return Err(Error::new(loc, format!("invalid operands to `{op}`")));
+                        }
+                        let calc = usual_with_layout(&ty, &rhs.ty, self.c_layout);
+                        if matches!(bin, BinOp::And | BinOp::Or | BinOp::Xor) && !calc.is_integer()
+                        {
+                            return Err(Error::new(loc, "operation needs integers"));
+                        }
+                        calc
+                    };
+                    let rhs = self.cast(rhs, calc);
+                    let builtin = Builtin::AtomicFloatRmw { op: bin, new: true };
+                    return Ok(self.atomic_update(lhs, rhs, builtin, ty, loc));
+                }
+            }
             if rmw.is_some() && !ty.is_integer() {
                 return Err(Error::new(
                     loc,
@@ -194,33 +174,24 @@ impl<'a> Parser<'a> {
                 Some(op) => Builtin::AtomicRmw { op, new: true },
             };
             let sugar = *lhs.sugar.unqualified(&self.typedefs);
-            let args = vec![
-                self.address_of_atomic(lhs),
-                rhs,
-                mk(ExprKind::Int(5), INT, loc),
-            ];
-            return Ok(mk(ExprKind::Builtin(builtin, self.slice(&args)), ty, loc).with_sugar(sugar));
+            return Ok(self
+                .atomic_update(lhs, rhs, builtin, ty, loc)
+                .with_sugar(sugar));
         }
         let ty = lhs.ty;
         let result_sugar = *lhs.sugar.unqualified(&self.typedefs);
         if op == "=" {
             self.check_enum_conversion(rhs, self.enum_identity(result_sugar));
             let rhs = self.convert_for_assign(rhs, &ty)?;
-            let sugar = *lhs.sugar.unqualified(&self.typedefs);
             return Ok(
-                mk(ExprKind::Assign(self.node(lhs), self.node(rhs)), ty, loc).with_sugar(sugar),
+                mk(ExprKind::Assign(self.node(lhs), self.node(rhs)), ty, loc)
+                    .with_sugar(result_sugar),
             );
         }
         let rhs = self.rvalue(rhs);
         let bin = &op[..op.len() - 1];
         if ty.is_ptr() && (bin == "+" || bin == "-") && rhs.ty.is_integer() {
-            let size = self.elem_size(&ty, loc)?;
-            let mut n = self.cast(rhs, LONG);
-            let (scaled, size) = self.scale_vm_index(n, &ty, size, loc);
-            n = scaled;
-            if bin == "-" {
-                n = mk(ExprKind::Unary(UnOp::Neg, self.node(n)), LONG, loc);
-            }
+            let (n, size) = self.pointer_offset(&ty, rhs, bin == "-", loc)?;
             return Ok(mk(
                 ExprKind::PtrOpAssign {
                     lhs: self.node(lhs),
@@ -285,11 +256,7 @@ impl<'a> Parser<'a> {
                 comp
             }
         };
-        let rhs_ty = match comp {
-            Ty::Complex(elem) if !rhs.ty.is_complex() => *elem,
-            _ => comp,
-        };
-        let rhs = self.cast(rhs, rhs_ty);
+        let rhs = self.cast(rhs, arithmetic_domain(comp, rhs.ty));
         Ok(mk(
             ExprKind::OpAssign {
                 op,
@@ -437,7 +404,7 @@ impl<'a> Parser<'a> {
             let Tok::Punct(p) = self.peek() else {
                 return Ok(lhs);
             };
-            let Some(prec) = binary_prec(p) else {
+            let Some((prec, _)) = binary_operator(p) else {
                 return Ok(lhs);
             };
             if prec < min_prec {
@@ -527,39 +494,26 @@ impl<'a> Parser<'a> {
                     loc,
                 ))
             }
-            "<<" | ">>" => {
-                if !l.ty.is_integer() || !r.ty.is_integer() {
-                    return Err(Error::new(loc, "shift needs integers"));
-                }
-                let l = self.promote(l);
-                let ty = l.ty;
-                let r = self.cast(r, ty);
-                Ok(mk(
-                    ExprKind::Binary(bin_op(p), self.node(l), self.node(r)),
-                    ty,
-                    loc,
-                ))
-            }
             _ => {
                 let op = bin_op(p);
-                let ints_only = matches!(op, BinOp::Rem | BinOp::And | BinOp::Or | BinOp::Xor);
-                let ok = if ints_only {
-                    l.ty.is_integer() && r.ty.is_integer()
+                let ty = if matches!(op, BinOp::Shl | BinOp::Shr) {
+                    if !l.ty.is_integer() || !r.ty.is_integer() {
+                        return Err(Error::new(loc, "shift needs integers"));
+                    }
+                    bit_field_promoted(&l).unwrap_or_else(|| promoted(&l.ty))
                 } else {
-                    l.ty.is_arith() && r.ty.is_arith()
+                    let ok = if matches!(op, BinOp::Rem | BinOp::And | BinOp::Or | BinOp::Xor) {
+                        l.ty.is_integer() && r.ty.is_integer()
+                    } else {
+                        l.ty.is_arith() && r.ty.is_arith()
+                    };
+                    if !ok {
+                        return Err(Error::new(loc, format!("invalid operands to `{p}`")));
+                    }
+                    usual_with_layout(&l.ty, &r.ty, self.c_layout)
                 };
-                if !ok {
-                    return Err(Error::new(loc, format!("invalid operands to `{p}`")));
-                }
-                let ty = usual_with_layout(&l.ty, &r.ty, self.c_layout);
-                // Mixed real/complex addition preserves the untouched imaginary
-                // component (including its zero sign), without adding +0.
-                let domain = |t: Ty<'a>| match ty {
-                    Ty::Complex(elem) if !t.is_complex() => *elem,
-                    _ => ty,
-                };
-                let (lt, rt) = (domain(l.ty), domain(r.ty));
-                let (l, r) = (self.cast(l, lt), self.cast(r, rt));
+                let l = self.cast(l, arithmetic_domain(ty, l.ty));
+                let r = self.cast(r, arithmetic_domain(ty, r.ty));
                 Ok(mk(
                     ExprKind::Binary(op, self.node(l), self.node(r)),
                     ty,
@@ -699,13 +653,7 @@ impl<'a> Parser<'a> {
     }
 
     fn ptr_add(&mut self, ptr: Expr<'a>, n: Expr<'a>, negate: bool, loc: Loc) -> R<Expr<'a>> {
-        let size = self.elem_size(&ptr.ty, loc)?;
-        let mut n = self.cast(n, LONG);
-        let (scaled, size) = self.scale_vm_index(n, &ptr.ty, size, loc);
-        n = scaled;
-        if negate {
-            n = mk(ExprKind::Unary(UnOp::Neg, self.node(n)), LONG, loc);
-        }
+        let (n, size) = self.pointer_offset(&ptr.ty, n, negate, loc)?;
         let ty = ptr.ty;
         let sugar = *ptr.sugar.unqualified(&self.typedefs);
         Ok(mk(
@@ -758,27 +706,29 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn scale_vm_index(
+    fn pointer_offset(
         &mut self,
-        n: Expr<'a>,
         ptr: &Ty<'a>,
-        size: u64,
+        n: Expr<'a>,
+        negate: bool,
         loc: Loc,
-    ) -> (Expr<'a>, u64) {
-        if ptr.pointee().unwrap().runtime_sized() {
-            let stride = self.size_expr(ptr.pointee().unwrap(), loc);
+    ) -> R<(Expr<'a>, u64)> {
+        let size = self.elem_size(ptr, loc)?;
+        let elem = ptr.pointee().unwrap();
+        let mut n = self.cast(n, LONG);
+        if elem.runtime_sized() {
+            let stride = self.size_expr(elem, loc);
             let stride = self.cast(stride, LONG);
-            (
-                mk(
-                    ExprKind::Binary(BinOp::Mul, self.node(n), self.node(stride)),
-                    LONG,
-                    loc,
-                ),
-                1,
-            )
-        } else {
-            (n, size)
+            n = mk(
+                ExprKind::Binary(BinOp::Mul, self.node(n), self.node(stride)),
+                LONG,
+                loc,
+            );
         }
+        if negate {
+            n = mk(ExprKind::Unary(UnOp::Neg, self.node(n)), LONG, loc);
+        }
+        Ok((n, size))
     }
 
     fn capture_vm_bounds(&mut self, mark: usize, mut e: Expr<'a>) -> Expr<'a> {
@@ -1165,11 +1115,6 @@ impl<'a> Parser<'a> {
                 (false, false) => RmwOp::Sub,
             };
             let sugar = *e.sugar.unqualified(&self.typedefs);
-            let args = vec![
-                self.address_of_atomic(e),
-                step,
-                mk(ExprKind::Int(5), INT, loc),
-            ];
             let builtin = if ty.is_float() {
                 Builtin::AtomicFloatRmw {
                     op: if inc { BinOp::Add } else { BinOp::Sub },
@@ -1178,7 +1123,7 @@ impl<'a> Parser<'a> {
             } else {
                 Builtin::AtomicRmw { op, new: prefix }
             };
-            let result = mk(ExprKind::Builtin(builtin, self.slice(&args)), rmw_ty, loc);
+            let result = self.atomic_update(e, step, builtin, rmw_ty, loc);
             return Ok(self.cast(result, ty).with_sugar(sugar));
         }
         if !e.ty.is_scalar() {
@@ -1532,9 +1477,7 @@ impl<'a> Parser<'a> {
                 None => default = Some(value),
                 Some((t, sugar))
                     if t.compatible(&ty)
-                        && !sugar.is_const(&self.typedefs)
-                        && !sugar.is_volatile(&self.typedefs)
-                        && !sugar.is_restrict(&self.typedefs)
+                        && sugar.qualifier_bits(&self.typedefs) == 0
                         && self.parameter_qualifiers(t, sugar) == qualifiers =>
                 {
                     chosen = Some(value);
@@ -1631,6 +1574,22 @@ impl<'a> Parser<'a> {
         let ty = self.ptr_type(e.ty);
         let loc = e.loc;
         mk(ExprKind::Addr(self.node(e)), ty, loc)
+    }
+
+    fn atomic_update(
+        &mut self,
+        lhs: Expr<'a>,
+        rhs: Expr<'a>,
+        builtin: Builtin,
+        ty: Ty<'a>,
+        loc: Loc,
+    ) -> Expr<'a> {
+        let args = [
+            self.address_of_atomic(lhs),
+            rhs,
+            mk(ExprKind::Int(5), INT, loc),
+        ];
+        mk(ExprKind::Builtin(builtin, self.slice(&args)), ty, loc)
     }
 
     /// The address of the `va_list` object `ap` names, which `va_start`
@@ -1768,13 +1727,7 @@ impl<'a> Parser<'a> {
             let member_ty = member.ty;
             let loc = expr.loc;
             let value = self.convert_for_assign(expr, &member_ty)?;
-            let init = Init {
-                items: self.slice(&[InitItem::Expr {
-                    offset: 0,
-                    expr: self.node(value),
-                    bits: None,
-                }]),
-            };
+            let init = self.expr_init(value);
             return Ok(self.initialized_compound_literal(*ty, Sugar::Plain, loc, init));
         }
         self.convert_for_assign(expr, ty)
@@ -2059,25 +2012,10 @@ fn is_null(e: &Expr<'_>) -> bool {
 }
 
 pub(crate) fn bin_op(p: &str) -> BinOp {
-    match p {
-        "+" => BinOp::Add,
-        "-" => BinOp::Sub,
-        "*" => BinOp::Mul,
-        "/" => BinOp::Div,
-        "%" => BinOp::Rem,
-        "<<" => BinOp::Shl,
-        ">>" => BinOp::Shr,
-        "&" => BinOp::And,
-        "|" => BinOp::Or,
-        "^" => BinOp::Xor,
-        "==" => BinOp::Eq,
-        "!=" => BinOp::Ne,
-        "<" => BinOp::Lt,
-        "<=" => BinOp::Le,
-        ">" => BinOp::Gt,
-        ">=" => BinOp::Ge,
-        _ => unreachable!("{p}"),
-    }
+    let Some((_, BinaryOperator::Value(op))) = binary_operator(p) else {
+        unreachable!("{p}");
+    };
+    op
 }
 
 /// The promoted type of a bit-field value narrower than its declared type:
@@ -2115,6 +2053,14 @@ pub(crate) fn promoted<'a>(ty: &Ty<'a>) -> Ty<'a> {
         Ty::Int(k) if k.rank() < IntKind::Int.rank() => INT,
         Ty::Half => Ty::Float,
         _ => *ty,
+    }
+}
+
+/// Keep real inputs real in mixed arithmetic so lowering preserves the other component.
+pub(crate) fn arithmetic_domain<'a>(result: Ty<'a>, input: Ty<'a>) -> Ty<'a> {
+    match result {
+        Ty::Complex(elem) if !input.is_complex() => *elem,
+        _ => result,
     }
 }
 

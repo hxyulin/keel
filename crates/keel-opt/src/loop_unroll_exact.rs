@@ -2,7 +2,8 @@
 //! Both counted header/body loops and rotated one-block loops are supported.
 //! Every load stays in its original iteration; no recurrence is reassociated.
 use crate::counted_loop::CountedLoop;
-use crate::ir_match::{def, int_bits, int_const};
+use crate::ir_match::{def, int_bits, int_const, uses_outside};
+use crate::loop_ir::{clone_inst, has_debug, remap};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp as B, Block, BlockCall, ConvertOp, Function, InsertPoint, Inst, InstData as D, IntCC,
@@ -17,37 +18,17 @@ const INDEXED_STACK_MAX_CLONED: usize = 192;
 const INDEXED_STACK_MAX_BLOCKS: usize = 64;
 const INDEXED_STACK_MAX_INSTS: usize = 32_768;
 
-pub(crate) struct LoopUnrollExact;
-impl crate::Pass for LoopUnrollExact {
-    fn name(&self) -> &'static str {
-        "loop-unroll-exact"
-    }
-    fn description(&self) -> &'static str {
-        "fully unroll tiny literal-trip loops in scalar order"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Unroll
-    }
-    fn run(&self, f: &mut Function, _: &crate::OptimizationContext) -> bool {
-        run(f)
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+pub(crate) static LOOP_UNROLL_EXACT: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-unroll-exact",
+    "fully unroll tiny literal-trip loops in scalar order",
+    |f, _| run(f),
+    crate::PassFamily::Unroll,
+);
 
-pub(crate) struct StackIndexUnroll;
-impl crate::Pass for StackIndexUnroll {
-    fn name(&self) -> &'static str {
-        "stack-index-unroll"
-    }
-    fn description(&self) -> &'static str {
-        "unroll a literal-trip readback loop when stack forwarding can remove its array"
-    }
-    fn family(&self) -> crate::PassFamily {
-        crate::PassFamily::Unroll
-    }
-    fn run(&self, f: &mut Function, context: &crate::OptimizationContext) -> bool {
+pub(crate) static STACK_INDEX_UNROLL: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "stack-index-unroll",
+    "unroll a literal-trip readback loop when stack forwarding can remove its array",
+    |f, context| {
         // With SSE disabled the x86 function context keeps its native layout
         // but uses the portable vector policy.
         if context.layout.is_none()
@@ -88,11 +69,9 @@ impl crate::Pass for StackIndexUnroll {
         }
         *f = trial;
         true
-    }
-    fn deterministic(&self) -> bool {
-        true
-    }
-}
+    },
+    crate::PassFamily::Unroll,
+);
 
 fn indexed_reads(f: &Function, body: Block) -> Option<StackSlot> {
     let mut seen = FxHashSet::default();
@@ -336,17 +315,12 @@ fn analyze(f: &Function, header: Block, scope: UnrollScope) -> Option<Candidate>
     }
     // Only header parameters may be used outside the loop. Exit-edge arguments
     // are inside the region and are substituted from the final iteration.
-    for (b, i) in f.layout_insts() {
-        if !blocks.contains(&b) {
-            let mut escapes = false;
-            f.inst_data(i).for_each_operand(|v| {
-                let v = f.resolve(v);
-                escapes |= definitions.contains(&v) && !params.contains(&v);
-            });
-            if escapes {
-                return None;
-            }
-        }
+    if uses_outside(
+        f,
+        |b| blocks.contains(&b),
+        |v| definitions.contains(&v) && !params.contains(&v),
+    ) {
+        return None;
     }
     Some(c)
 }
@@ -369,22 +343,13 @@ fn clone_block(
             map.insert(original, shared);
             continue;
         }
-        let mut data = f.inst_data(i).clone();
         let invariant = matches!(
-            data,
+            f.inst_data(i),
             D::Iconst { .. } | D::SymbolAddr { .. } | D::StackAddr { .. }
         );
-        data.for_each_operand_mut(|v| {
-            let old = f.resolve(*v);
-            *v = map.get(&old).copied().unwrap_or(old);
-        });
-        let new = f.insert_inst(InsertPoint::Before(at), data);
-        if let Some(original) = original {
-            let value = f.first_result(new);
-            map.insert(original, value);
-            if invariant {
-                invariants.insert(original, value);
-            }
+        let new = clone_inst(f, InsertPoint::Before(at), i, map);
+        if invariant && let Some(original) = original {
+            invariants.insert(original, f.first_result(new));
         }
     }
 }
@@ -399,14 +364,7 @@ fn transform(f: &mut Function, c: Candidate) {
         if let Some(body) = c.body {
             clone_block(f, body, c.entry, &mut map, &mut invariants);
         }
-        current = c
-            .next
-            .iter()
-            .map(|&v| {
-                let v = f.resolve(v);
-                map.get(&v).copied().unwrap_or(v)
-            })
-            .collect();
+        current = c.next.iter().map(|&v| remap(f, &map, v)).collect();
     }
     // The counted form tests its final state before taking the exit. Rotated
     // loops take their exit directly from the last executed iteration.
@@ -416,8 +374,7 @@ fn transform(f: &mut Function, c: Candidate) {
     }
     let mut exit = c.exit;
     for v in &mut exit.args {
-        let old = f.resolve(*v);
-        *v = map.get(&old).copied().unwrap_or(old);
+        *v = remap(f, &map, *v);
     }
     *f.inst_data_mut(c.entry) = D::Jump { dest: exit };
     // Header parameters used after the loop denote its final header state.
@@ -431,9 +388,6 @@ fn transform(f: &mut Function, c: Candidate) {
         f.remove_block(body);
     }
     f.remove_block(c.header);
-}
-fn has_debug(f: &Function) -> bool {
-    f.debug_return.is_some() || f.debug_loc.is_some() || !f.debug_vars.is_empty()
 }
 
 fn run(f: &mut Function) -> bool {

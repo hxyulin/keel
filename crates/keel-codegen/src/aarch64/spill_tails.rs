@@ -1,7 +1,8 @@
 //! Share identical frame transfers that end in a branch to the same block.
 use super::Output;
+use crate::outlining::Groups;
 use keel_ir::Block;
-use keel_ir::fxhash::{FxHashMap, FxHashSet};
+use keel_ir::fxhash::FxHashSet;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -31,8 +32,7 @@ impl Group {
 #[derive(Default)]
 pub(super) struct Recorder {
     pending: VecDeque<(Range<usize>, Transfer)>,
-    suffixes: FxHashMap<(Block, Option<usize>, Transfer), usize>,
-    groups: Vec<Group>,
+    groups: Groups<(Block, Option<usize>, Transfer), Group>,
 }
 
 impl Recorder {
@@ -66,19 +66,12 @@ impl Recorder {
         {
             let mut suffix = None;
             for (index, (transfer, key)) in self.pending.iter().rev().enumerate() {
-                let id = *self
-                    .suffixes
-                    .entry((target, suffix, *key))
-                    .or_insert_with(|| {
-                        let id = self.groups.len();
-                        self.groups.push(Group {
-                            transfers: index + 1,
-                            sites: Vec::new(),
-                        });
-                        id
-                    });
+                let (id, group) = self.groups.intern((target, suffix, *key), || Group {
+                    transfers: index + 1,
+                    sites: Vec::new(),
+                });
                 suffix = Some(id);
-                self.groups[id].sites.push(transfer.start..range.end);
+                group.sites.push(transfer.start..range.end);
             }
         }
         self.pending.clear();
@@ -89,7 +82,7 @@ impl Recorder {
             Label(String),
             Branch(String),
         }
-        let mut groups = self.groups;
+        let mut groups = self.groups.finish();
         groups.retain(|group| group.savings() >= MIN_SHARED_INSTRUCTIONS);
         groups.sort_unstable_by_key(|group| {
             (

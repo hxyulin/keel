@@ -17,7 +17,6 @@ use crate::{
     DataInit, DataItem, DataLayout, DataObject, DebugScope, DebugType, DebugTypeData,
     FunctionAttrs, Module,
 };
-use keel_asm_ir::x86::EvexMnemonic;
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1109,15 +1108,9 @@ impl Verifier<'_> {
                     );
                 }
                 if let Some(range) = op.immediate_range(*result) {
-                    let imm = args.last().and_then(|&v| {
-                        let crate::ValueDef::Result(i, _) = func.value_def(func.resolve(v)) else {
-                            return None;
-                        };
-                        match *func.inst_data(i) {
-                            InstData::Iconst { ty: Type::I32, imm } => Some(imm),
-                            _ => None,
-                        }
-                    });
+                    let imm = args
+                        .last()
+                        .and_then(|&v| literal_integer(func, v, Type::I32));
                     if imm.is_none_or(|n| !range.contains(&n)) {
                         self.inst_error(
                             inst,
@@ -1468,20 +1461,7 @@ impl Verifier<'_> {
             }
             InstData::Call { func: callee, args } => {
                 let decl = func.callee(*callee);
-                let arg_types = || args.iter().map(|&a| ty(a));
-                self.call_abi(inst, &decl.sig, args);
-                if !args_match(&decl.sig, arg_types()) {
-                    let got: Vec<Type> = arg_types().collect();
-                    self.inst_error(
-                        inst,
-                        format!(
-                            "@{} takes ({}), got ({})",
-                            decl.name,
-                            param_list(&decl.sig),
-                            type_list(&got)
-                        ),
-                    );
-                }
+                self.check_call_args(inst, &decl.sig, args, Some(&decl.name));
             }
             InstData::CallIndirect { sig, callee, args } => {
                 let sig = func.signature(*sig);
@@ -1491,19 +1471,7 @@ impl Verifier<'_> {
                         format!("call_indirect callee must be ptr, got {}", ty(*callee)),
                     );
                 }
-                let arg_types = || args.iter().map(|&a| ty(a));
-                self.call_abi(inst, sig, args);
-                if !args_match(sig, arg_types()) {
-                    let got: Vec<Type> = arg_types().collect();
-                    self.inst_error(
-                        inst,
-                        format!(
-                            "the signature takes ({}), got ({})",
-                            param_list(sig),
-                            type_list(&got)
-                        ),
-                    );
-                }
+                self.check_call_args(inst, sig, args, None);
             }
             InstData::SymbolAddr {
                 symbol: crate::Symbol::Func(callee),
@@ -1534,685 +1502,13 @@ impl Verifier<'_> {
                         );
                     }
                 }
-                if id.x86_port_io().is_some_and(|(_, _, immediate)| immediate) {
-                    let port = args
-                        .first()
-                        .and_then(|&v| match func.value_def(func.resolve(v)) {
-                            ValueDef::Result(i, _) => match func.inst_data(i) {
-                                InstData::Iconst { ty: Type::I16, imm } => Some(*imm),
-                                _ => None,
-                            },
-                            _ => None,
-                        });
-                    if !port.is_some_and(|n| (0..=255).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "port I/O immediate requires iconst.i16 in0..=255".into(),
-                        );
-                    }
-                }
                 if *id == Intrinsic::VaStart && !func.sig.variadic {
                     self.inst_error(inst, "va_start in a function that is not variadic".into());
                 }
-                if id.x86_packed_search().is_some_and(|(_, _, sad)| sad) {
-                    let control =
-                        args.get(2)
-                            .and_then(|&v| match func.value_def(func.resolve(v)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..256).contains(&n)) {
-                        self.inst_error(inst, "MPSADBW requires iconst.i32 in0..255".into());
-                    }
-                }
-                if id.x86_byte_shift().is_some() {
-                    let count = args
-                        .get(1)
-                        .and_then(|&v| match func.value_def(func.resolve(v)) {
-                            ValueDef::Result(i, _) => match func.inst_data(i) {
-                                InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                _ => None,
-                            },
-                            _ => None,
-                        });
-                    if !count.is_some_and(|n| (0..256).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "packed byte shift requires iconst.i32 in0..255".into(),
-                        );
-                    }
-                }
-                if id.is_x86_fp_compare() {
-                    let mode = args
-                        .get(2)
-                        .and_then(|&a| match func.value_def(func.resolve(a)) {
-                            ValueDef::Result(i, _) => match func.inst_data(i) {
-                                InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                _ => None,
-                            },
-                            _ => None,
-                        });
-                    if !mode.is_some_and(|n| (0..32).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "AVX compare predicate must be iconst.i32 in0..=31".into(),
-                        );
-                    }
-                }
-                if id.has_x86_round_control() {
-                    let mode = args
-                        .get(1)
-                        .and_then(|&a| match func.value_def(func.resolve(a)) {
-                            ValueDef::Result(i, _) => match func.inst_data(i) {
-                                InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                _ => None,
-                            },
-                            _ => None,
-                        });
-                    if !mode.is_some_and(|n| (0..16).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "AVX round control must be iconst.i32 in0..=15".into(),
-                        );
-                    }
-                }
-                if id.is_x86_legacy_fp_compare() {
-                    let mode = args
-                        .get(2)
-                        .and_then(|&a| match func.value_def(func.resolve(a)) {
-                            ValueDef::Result(i, _) => match func.inst_data(i) {
-                                InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                _ => None,
-                            },
-                            _ => None,
-                        });
-                    if !mode.is_some_and(|n| (0..8).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "legacy SSE compare predicate must be iconst.i32 in0..=7".into(),
-                        );
-                    }
-                }
-                if *id == Intrinsic::X86Aeskeygenassist128 {
-                    let (index, limit) = (1, 256);
-                    let mode =
-                        args.get(index)
-                            .and_then(|&a| match func.value_def(func.resolve(a)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !mode.is_some_and(|n| (0..limit).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            format!(
-                                "AESKEYGENASSIST control must be iconst.i32 in0..{}",
-                                limit - 1
-                            ),
-                        );
-                    }
-                }
-                if let Some((index, limit)) = id.x86_legacy_fp_v2_control() {
-                    let mode =
-                        args.get(index)
-                            .and_then(|&a| match func.value_def(func.resolve(a)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !mode.is_some_and(|n| (0..limit).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            format!("legacy FP control must be iconst.i32 in0..{}", limit - 1),
-                        );
-                    }
-                }
-                if let Some((_, index, _)) = id.x86_string_info() {
-                    let mode =
-                        args.get(index)
-                            .and_then(|&a| match func.value_def(func.resolve(a)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !mode.is_some_and(|n| (0..256).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "packed string control must be iconst.i32 in 0..=255".into(),
-                        );
-                    }
-                }
-                if let Some((_, immediate, control)) = id.x86_avx512_special() {
-                    for index in immediate.into_iter().chain(control) {
-                        let value = args.get(index).and_then(|&arg| {
-                            match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            }
-                        });
-                        if !value
-                            .is_some_and(|value| id.valid_x86_avx512_special_control(index, value))
-                        {
-                            self.inst_error(
-                                inst,
-                                "invalid AVX512 floating immediate or SAE/rounding control".into(),
-                            );
-                        }
-                    }
-                }
-                if let Some((index, max)) = id.x86_avx512_dq_lane().and_then(|d| d.control) {
-                    let control = args.get(index).and_then(|&value| {
-                        match func.value_def(func.resolve(value)) {
-                            ValueDef::Result(i, _) => match func.inst_data(i) {
-                                InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                _ => None,
-                            },
-                            _ => None,
-                        }
-                    });
-                    if !control.is_some_and(|n| (0..=max).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "DQ lane immediate must be constant in its instruction range".into(),
-                        );
-                    }
-                }
-                if let Some(d) = id.x86_avx512_dq_special() {
-                    for index in [Some(d.immediate), d.sae].into_iter().flatten() {
-                        let control =
-                            args.get(index)
-                                .and_then(|&v| match func.value_def(func.resolve(v)) {
-                                    ValueDef::Result(i, _) => match func.inst_data(i) {
-                                        InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                        _ => None,
-                                    },
-                                    _ => None,
-                                });
-                        if !control.is_some_and(|n| d.valid_control(index, n)) {
-                            self.inst_error(
-                                inst,
-                                "invalid DQ floating-special immediate or SAE control".into(),
-                            );
-                        }
-                    }
-                }
-                if id
-                    .x86_avx512_bw_misc()
-                    .is_some_and(|d| d.kind == crate::intrinsic::X86Avx512BwMiscKind::Dbsad)
-                {
-                    let control =
-                        args.get(4)
-                            .and_then(|&v| match func.value_def(func.resolve(v)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..=255).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "BW DBSAD requires an imm8 constant in 0..=255".into(),
-                        );
-                    }
-                }
-                if let Some(d) = id.x86_avx512_vl_lane()
-                    && let Some(index) = d.control
-                {
-                    let value =
-                        args.get(index)
-                            .and_then(|&v| match func.value_def(func.resolve(v)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !value.is_some_and(|n| (0..=1).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "VL lane index must be a constant zero or one".into(),
-                        );
-                    }
-                }
-                if id
-                    .x86_avx512_bw_mask_alu()
-                    .is_some_and(|d| d.kind == crate::intrinsic::X86Avx512BwMaskAluKind::Shift)
-                {
-                    let control =
-                        args.get(1)
-                            .and_then(|&v| match func.value_def(func.resolve(v)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..=255).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "BW mask shift requires a constant in 0..=255".into(),
-                        );
-                    }
-                }
-                if id
-                    .x86_avx512_dq_mask_alu()
-                    .is_some_and(|d| d.kind == crate::intrinsic::X86Avx512DqMaskAluKind::Shift)
-                {
-                    let control =
-                        args.get(1)
-                            .and_then(|&v| match func.value_def(func.resolve(v)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..=255).contains(&n)) {
-                        self.inst_error(inst, "DQ mask shift requires a constant in0..=255".into());
-                    }
-                }
-                if let Some((index, max)) = id.x86_avx512_lane_control() {
-                    let control =
-                        args.get(index)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..=max).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "AVX512 lane control must be constant in its instruction range".into(),
-                        );
-                    }
-                }
-                if id.has_x86_avx512_mask_shift_control() {
-                    let control =
-                        args.get(1)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..256).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "word mask shift control must be iconst.i32 in 0..=255".into(),
-                        );
-                    }
-                }
-                if let Some(index) = id.x86_avx512_integer_control() {
-                    let control =
-                        args.get(index)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..256).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "AVX512 integer control must be iconst.i32 in 0..=255".into(),
-                        );
-                    }
-                }
-                if let Some(index) = id.x86_avx512_packed_control() {
-                    let value =
-                        args.get(index)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !value.is_some_and(|value| id.valid_x86_avx512_packed_control(value)) {
-                        self.inst_error(inst, "invalid packed AVX512 SAE/rounding control".into());
-                    }
-                }
-                if let Some((_, index)) = id.x86_avx512_scalar_convert() {
-                    let value =
-                        args.get(index)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !value.is_some_and(|value| id.valid_x86_avx512_scalar_convert_control(value))
-                    {
-                        self.inst_error(
-                            inst,
-                            "invalid scalar EVEX conversion/flag rounding or SAE control".into(),
-                        );
-                    }
-                }
-                if let Some((_, immediate, control)) = id.x86_avx512_scalar() {
-                    for index in immediate.into_iter().chain(control) {
-                        let value = args.get(index).and_then(|&arg| {
-                            match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            }
-                        });
-                        if !value
-                            .is_some_and(|value| id.valid_x86_avx512_scalar_control(index, value))
-                        {
-                            self.inst_error(
-                                inst,
-                                "invalid scalar EVEX immediate or SAE/rounding control".into(),
-                            );
-                        }
-                    }
-                }
-                if let Some(index) = id
-                    .x86_avx512_permute()
-                    .and_then(|(_, kind)| kind.control_index())
-                {
-                    let control =
-                        args.get(index)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..=255).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "AVX512 permutation control must be iconst.i32 in 0..=255".into(),
-                        );
-                    }
-                }
-                if (id.x86_avx512_fma_opcode().is_some() && id.x86_avx512_vl_fma().is_none())
-                    || id.x86_avx512_scalar_fma_opcode().is_some()
-                {
-                    let control =
-                        args.get(5)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| matches!(n, 4 | 8..=11)) {
-                        self.inst_error(
-                            inst,
-                            "AVX512 FMA control must be iconst.i32 4 or8..=11".into(),
-                        );
-                    }
-                }
-                if id
-                    .x86_avx512_vl_convert()
-                    .is_some_and(|(op, _, _, _)| op == EvexMnemonic::Vcvtps2ph)
-                {
-                    let control =
-                        args.get(3)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..=255).contains(&n)) {
-                        self.inst_error(inst, "AVX512VL half conversion requires an imm8".into());
-                    }
-                }
-                if id
-                    .x86_avx512_dq_convert()
-                    .is_some_and(|(_, width, _, _)| width == 512)
-                {
-                    let control =
-                        args.get(3)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| id.valid_x86_avx512_dq_convert_control(n)) {
-                        self.inst_error(
-                            inst,
-                            "invalid AVX512DQ conversion rounding/SAE control".into(),
-                        );
-                    }
-                }
-                if id.is_x86_avx512_convert() {
-                    let control =
-                        args.get(3)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| id.valid_x86_avx512_convert_control(n)) {
-                        self.inst_error(
-                            inst,
-                            "invalid AVX512 conversion rounding/SAE control".into(),
-                        );
-                    }
-                }
-                if id.is_x86_avx512_float_compare() {
-                    let control =
-                        args.get(3)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..32).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "AVX512 floating predicate must be iconst.i32 in0..=31".into(),
-                        );
-                    }
-                }
-                if matches!(
-                    id,
-                    Intrinsic::X86Avx512CmpRoundps | Intrinsic::X86Avx512CmpRoundpd
-                ) {
-                    let control =
-                        args.get(4)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !matches!(control, Some(4 | 8)) {
-                        self.inst_error(
-                            inst,
-                            "AVX512 comparison SAE control must be iconst.i32 4 or 8".into(),
-                        );
-                    }
-                }
-                if let Some(index) = id
-                    .x86_avx512_bw_permute()
-                    .and_then(|d| d.kind.control_index())
-                {
-                    let control =
-                        args.get(index)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..=255).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "BW shuffle control must be iconst.i32 in 0..=255".into(),
-                        );
-                    }
-                }
-                if id.x86_avx512_bw_shift().is_some_and(|descriptor| {
-                    descriptor.kind == crate::intrinsic::X86Avx512BwShiftKind::Immediate
-                }) || id.x86_avx512_vl_shift().is_some_and(|descriptor| {
-                    descriptor.kind == crate::intrinsic::X86Avx512VlShiftKind::Immediate
-                }) {
-                    let control =
-                        args.get(3)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|value| (0..=255).contains(&value)) {
-                        self.inst_error(
-                            inst,
-                            "AVX512 immediate shift or rotation count must be iconst.i32 in 0..=255"
-                                .into(),
-                        );
-                    }
-                }
-                if id.x86_avx512_bw_mask().is_some_and(|descriptor| {
-                    descriptor.kind == crate::intrinsic::X86Avx512BwMaskKind::Compare
-                }) {
-                    let control =
-                        args.get(3)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|value| (0..=7).contains(&value)) {
-                        self.inst_error(
-                            inst,
-                            "AVX512BW comparison predicate must be iconst.i32 in 0..=7".into(),
-                        );
-                    }
-                }
-                if id.is_x86_avx512_vl_core() && id.info().returns == [Type::I8] {
-                    let maximum = if id
-                        .x86_avx512_mask_opcode()
-                        .is_some_and(|name| name.mnemonic().starts_with("vpcmp"))
-                    {
-                        7
-                    } else {
-                        31
-                    };
-                    let control =
-                        args.get(3)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|value| (0..=maximum).contains(&value)) {
-                        self.inst_error(inst, "invalid AVX512VL comparison predicate".into());
-                    }
-                }
-                if id.is_x86_avx512_compare() {
-                    let control =
-                        args.get(2)
-                            .and_then(|&arg| match func.value_def(func.resolve(arg)) {
-                                ValueDef::Result(i, _) => match func.inst_data(i) {
-                                    InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                    _ => None,
-                                },
-                                _ => None,
-                            });
-                    if !control.is_some_and(|n| (0..8).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "AVX512 integer predicate must be iconst.i32 in0..=7".into(),
-                        );
-                    }
-                }
-                if id.is_x86_pclmul() || id.has_x86_dot_control() {
-                    let mode = args
-                        .get(2)
-                        .and_then(|&a| match func.value_def(func.resolve(a)) {
-                            ValueDef::Result(i, _) => match func.inst_data(i) {
-                                InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                _ => None,
-                            },
-                            _ => None,
-                        });
-                    if !mode.is_some_and(|n| (0..256).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            if id.is_x86_pclmul() {
-                                "PCLMULQDQ control must be iconst.i32 in 0..=255".into()
-                            } else {
-                                "AVX dot control must be iconst.i32 in 0..=255".into()
-                            },
-                        );
-                    }
-                }
-                if id.is_x86_gather() || id.is_x86_avx512_indexed() {
-                    let scale = args
-                        .get(4)
-                        .and_then(|&a| match func.value_def(func.resolve(a)) {
-                            ValueDef::Result(i, _) => match func.inst_data(i) {
-                                InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                _ => None,
-                            },
-                            _ => None,
-                        });
-                    if !scale.is_some_and(|n| matches!(n, 1 | 2 | 4 | 8)) {
-                        self.inst_error(
-                            inst,
-                            "indexed memory scale must be iconst.i32 in 1, 2, 4, 8".into(),
-                        );
-                    }
-                }
-                if id.has_f16c_rounding() {
-                    let mode = args
-                        .get(1)
-                        .and_then(|&a| match func.value_def(func.resolve(a)) {
-                            ValueDef::Result(i, _) => match func.inst_data(i) {
-                                InstData::Iconst { ty: Type::I32, imm } => Some(*imm),
-                                _ => None,
-                            },
-                            _ => None,
-                        });
-                    if !mode.is_some_and(|n| (0..=7).contains(&n)) {
-                        self.inst_error(
-                            inst,
-                            "F16C rounding control must be iconst.i32 in0..=7".into(),
-                        );
-                    }
-                }
+                id.verify_x86_controls(
+                    |index, ty| args.get(index).and_then(|&v| literal_integer(func, v, ty)),
+                    |message| self.inst_error(inst, message.into()),
+                );
                 let info = id.info();
                 if !args.iter().map(|&a| ty(a)).eq(info.params.iter().copied()) {
                     let got: Vec<Type> = args.iter().map(|&a| ty(a)).collect();
@@ -2295,20 +1591,7 @@ impl Verifier<'_> {
                 dests,
             } => {
                 let decl = func.callee(*callee);
-                let arg_types = || args.iter().map(|&a| ty(a));
-                self.call_abi(inst, &decl.sig, args);
-                if !args_match(&decl.sig, arg_types()) {
-                    let got: Vec<Type> = arg_types().collect();
-                    self.inst_error(
-                        inst,
-                        format!(
-                            "@{} takes ({}), got ({})",
-                            decl.name,
-                            param_list(&decl.sig),
-                            type_list(&got)
-                        ),
-                    );
-                }
+                self.check_call_args(inst, &decl.sig, args, Some(&decl.name));
                 // Arguments would be copied after the call returns, so
                 // the call could clobber them.
                 if dests.iter().any(|d| !d.args.is_empty()) {
@@ -2379,20 +1662,7 @@ impl Verifier<'_> {
             }
             InstData::ReturnCall { func: callee, args } => {
                 let decl = func.callee(*callee);
-                let arg_types = || args.iter().map(|&a| ty(a));
-                self.call_abi(inst, &decl.sig, args);
-                if !args_match(&decl.sig, arg_types()) {
-                    let got: Vec<Type> = arg_types().collect();
-                    self.inst_error(
-                        inst,
-                        format!(
-                            "@{} takes ({}), got ({})",
-                            decl.name,
-                            param_list(&decl.sig),
-                            type_list(&got)
-                        ),
-                    );
-                }
+                self.check_call_args(inst, &decl.sig, args, Some(&decl.name));
                 self.check_tail_returns(inst, &decl.sig);
             }
             InstData::ReturnCallIndirect { sig, callee, args } => {
@@ -2406,19 +1676,7 @@ impl Verifier<'_> {
                         ),
                     );
                 }
-                let arg_types = || args.iter().map(|&a| ty(a));
-                self.call_abi(inst, sig, args);
-                if !args_match(sig, arg_types()) {
-                    let got: Vec<Type> = arg_types().collect();
-                    self.inst_error(
-                        inst,
-                        format!(
-                            "the signature takes ({}), got ({})",
-                            param_list(sig),
-                            type_list(&got)
-                        ),
-                    );
-                }
+                self.check_call_args(inst, sig, args, None);
                 self.check_tail_returns(inst, sig);
             }
             InstData::Return { args } => {
@@ -2532,6 +1790,31 @@ impl Verifier<'_> {
         );
     }
 
+    fn check_call_args(
+        &mut self,
+        inst: Inst,
+        sig: &Signature,
+        args: &crate::CallArgs,
+        direct_callee: Option<&str>,
+    ) {
+        let func = self.func;
+        let arg_types = || args.iter().map(|&arg| func.value_type(func.resolve(arg)));
+        self.call_abi(inst, sig, args);
+        if !args_match(sig, arg_types()) {
+            let got: Vec<Type> = arg_types().collect();
+            let callee =
+                direct_callee.map_or_else(|| "the signature".into(), |name| format!("@{name}"));
+            self.inst_error(
+                inst,
+                format!(
+                    "{callee} takes ({}), got ({})",
+                    param_list(sig),
+                    type_list(&got)
+                ),
+            );
+        }
+    }
+
     fn call_abi(&mut self, inst: Inst, sig: &Signature, args: &crate::CallArgs) {
         for (i, &v) in args.iter().enumerate() {
             let Some(p) = args.abi(i) else {
@@ -2590,99 +1873,95 @@ impl Verifier<'_> {
     }
 }
 
+/// Read an integer literal of the required type, following SSA aliases.
+fn literal_integer(func: &Function, value: Value, expected: Type) -> Option<i64> {
+    let ValueDef::Result(inst, _) = func.value_def(func.resolve(value)) else {
+        return None;
+    };
+    match *func.inst_data(inst) {
+        InstData::Iconst { ty, imm } if ty == expected => Some(imm),
+        _ => None,
+    }
+}
+
 /// Checks a conversion other than `ptrtoint`/`inttoptr`; the error is the
 /// rule it breaks.
 fn check_convert(op: ConvertOp, from: Type, to: Type) -> Result<(), &'static str> {
     // Integers that float conversions take: no i128, which no target
     // converts in one instruction.
     let small_int = |t: Type| t.is_int() && t != Type::I128;
-    let ok = match op {
+    let integer_vectors = || {
+        from.vector()
+            .zip(to.vector())
+            .filter(|(f, t)| f.lane_type().is_int() && t.lane_type().is_int())
+    };
+    let integer_widths = || {
+        from.bytes()
+            .zip(to.bytes())
+            .filter(|_| from.is_int() && to.is_int())
+    };
+    let (valid, rule) = match op {
         ConvertOp::SwidenLow
         | ConvertOp::UwidenLow
         | ConvertOp::SwidenHigh
-        | ConvertOp::UwidenHigh => match (from.vector(), to.vector()) {
-            (Some(f), Some(t)) => {
-                f.lane_type().is_int()
-                    && t.lane_type().is_int()
-                    && f.lane_type().bytes() < t.lane_type().bytes()
-                    && f.lanes() >= t.lanes()
-            }
-            _ => false,
-        },
-        ConvertOp::SpairwiseAddLong | ConvertOp::UpairwiseAddLong => {
-            match (from.vector(), to.vector()) {
-                (Some(f), Some(t)) => {
-                    f.lane_type().is_int()
-                        && t.lane_type().is_int()
-                        && f.lane_type().bytes().unwrap() * 2 == t.lane_type().bytes().unwrap()
-                        && u16::from(f.lanes()) >= 2 * u16::from(t.lanes())
-                }
-                _ => false,
-            }
-        }
+        | ConvertOp::UwidenHigh => (
+            integer_vectors().is_some_and(|(f, t)| {
+                f.lane_type().bytes() < t.lane_type().bytes() && f.lanes() >= t.lanes()
+            }),
+            "needs integer vectors with wider destination lanes",
+        ),
+        ConvertOp::SpairwiseAddLong | ConvertOp::UpairwiseAddLong => (
+            integer_vectors().is_some_and(|(f, t)| {
+                f.lane_type().bytes().unwrap() * 2 == t.lane_type().bytes().unwrap()
+                    && u16::from(f.lanes()) >= 2 * u16::from(t.lanes())
+            }),
+            "needs integer vectors with exactly double-width destination lanes",
+        ),
         ConvertOp::NarrowLow
         | ConvertOp::SnarrowSatLow
         | ConvertOp::UnarrowSatLow
-        | ConvertOp::SunarrowSatLow => match (from.vector(), to.vector()) {
-            (Some(f), Some(t)) => {
-                f.lane_type().is_int()
-                    && t.lane_type().is_int()
-                    && f.lane_type().bytes() > t.lane_type().bytes()
-            }
-            _ => false,
-        },
-        ConvertOp::Sext | ConvertOp::Uext | ConvertOp::Trunc => match (from.bytes(), to.bytes()) {
-            (Some(f), Some(t)) if from.is_int() && to.is_int() => match op {
-                ConvertOp::Trunc => t < f,
-                _ => t > f,
-            },
-            _ => false,
-        },
-        ConvertOp::Fpext => from.is_float() && to.is_float() && from.bytes() < to.bytes(),
-        ConvertOp::Fptrunc => from.is_float() && to.is_float() && from.bytes() > to.bytes(),
-        ConvertOp::Fptosi | ConvertOp::Fptoui => {
-            from.is_float() && matches!(to, Type::I32 | Type::I64)
-        }
-        ConvertOp::Sitofp | ConvertOp::Uitofp => small_int(from) && to.is_float(),
-        ConvertOp::Bitcast => {
+        | ConvertOp::SunarrowSatLow => (
+            integer_vectors().is_some_and(|(f, t)| f.lane_type().bytes() > t.lane_type().bytes()),
+            "needs integer vectors with narrower destination lanes",
+        ),
+        ConvertOp::Sext | ConvertOp::Uext => (
+            integer_widths().is_some_and(|(f, t)| t > f),
+            "must convert an integer to a wider integer",
+        ),
+        ConvertOp::Trunc => (
+            integer_widths().is_some_and(|(f, t)| t < f),
+            "must convert an integer to a narrower integer",
+        ),
+        ConvertOp::Fpext => (
+            from.is_float() && to.is_float() && from.bytes() < to.bytes(),
+            "converts f32 to f64",
+        ),
+        ConvertOp::Fptrunc => (
+            from.is_float() && to.is_float() && from.bytes() > to.bytes(),
+            "converts f64 to f32",
+        ),
+        ConvertOp::Fptosi | ConvertOp::Fptoui => (
+            from.is_float() && matches!(to, Type::I32 | Type::I64),
+            "converts a float to i32 or i64",
+        ),
+        ConvertOp::Sitofp | ConvertOp::Uitofp => (
+            small_int(from) && to.is_float(),
+            "converts an integer up to i64 to a float",
+        ),
+        ConvertOp::Bitcast => (
             if from.is_vector() || to.is_vector() {
                 from.bytes() == to.bytes() && from.bytes().is_some()
             } else {
                 from.is_float() != to.is_float()
                     && (from.is_int() || to.is_int())
                     && from.bytes() == to.bytes()
-            }
-        }
-        ConvertOp::PtrToInt => (from, to) == (Type::Ptr, Type::I64),
-        ConvertOp::IntToPtr => (from, to) == (Type::I64, Type::Ptr),
+            },
+            "converts between same-size vectors/scalars, or a scalar integer and float",
+        ),
+        ConvertOp::PtrToInt => ((from, to) == (Type::Ptr, Type::I64), "converts ptr to i64"),
+        ConvertOp::IntToPtr => ((from, to) == (Type::I64, Type::Ptr), "converts i64 to ptr"),
     };
-    if ok {
-        return Ok(());
-    }
-    Err(match op {
-        ConvertOp::SwidenLow
-        | ConvertOp::UwidenLow
-        | ConvertOp::SwidenHigh
-        | ConvertOp::UwidenHigh => "needs integer vectors with wider destination lanes",
-        ConvertOp::SpairwiseAddLong | ConvertOp::UpairwiseAddLong => {
-            "needs integer vectors with exactly double-width destination lanes"
-        }
-        ConvertOp::NarrowLow
-        | ConvertOp::SnarrowSatLow
-        | ConvertOp::UnarrowSatLow
-        | ConvertOp::SunarrowSatLow => "needs integer vectors with narrower destination lanes",
-        ConvertOp::Sext | ConvertOp::Uext => "must convert an integer to a wider integer",
-        ConvertOp::Trunc => "must convert an integer to a narrower integer",
-        ConvertOp::Fpext => "converts f32 to f64",
-        ConvertOp::Fptrunc => "converts f64 to f32",
-        ConvertOp::Fptosi | ConvertOp::Fptoui => "converts a float to i32 or i64",
-        ConvertOp::Sitofp | ConvertOp::Uitofp => "converts an integer up to i64 to a float",
-        ConvertOp::Bitcast => {
-            "converts between same-size vectors/scalars, or a scalar integer and float"
-        }
-        ConvertOp::PtrToInt => "converts ptr to i64",
-        ConvertOp::IntToPtr => "converts i64 to ptr",
-    })
+    valid.then_some(()).ok_or(rule)
 }
 
 fn layout_contains_zmm(layout: &crate::Layout) -> bool {

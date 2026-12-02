@@ -1,25 +1,16 @@
 //! Fold scalar reads of bounded local immutable initializers.
-use crate::{ModuleContext, OptimizationContext, Pass};
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::{BinaryOp, DataItem, Function, InstData, Module, Symbol, Type, Value, ValueDef};
+use keel_ir::{BinaryOp, DataItem, Function, InstData, Symbol, Type, Value, ValueDef};
 
-pub struct ConstantData;
 struct Object {
     align: u32,
     bytes: Vec<u8>,
 }
 
-impl Pass for ConstantData {
-    fn name(&self) -> &'static str {
-        "constant-data"
-    }
-    fn description(&self) -> &'static str {
-        "fold scalar reads from local immutable initialized data"
-    }
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
+pub(crate) static CONSTANT_DATA: crate::ModulePass = crate::ModulePass::scoped(
+    "constant-data",
+    "fold scalar reads from local immutable initialized data",
+    |module, context| {
         let Some(layout) = context.layout else {
             return Some(false);
         };
@@ -149,8 +140,8 @@ impl Pass for ConstantData {
             changed |= dirty;
         }
         Some(changed)
-    }
-}
+    },
+);
 
 /// Recognize ELF export records and symbol linkage. Keep the module-wide
 /// barrier for code, macros and unknown sections or directives.

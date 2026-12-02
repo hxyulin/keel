@@ -18,7 +18,7 @@ mod schedule;
 mod share_regions;
 mod specialize;
 
-pub(crate) use guard::InlineGuards;
+pub(crate) use guard::INLINE_GUARDS;
 
 pub(crate) use cost::CHEAP_MODULE_GROWTH;
 pub use required::{
@@ -27,10 +27,10 @@ pub use required::{
     required_inline_asm_with_shared_regions,
 };
 
-use crate::{ModuleContext, OptimizationContext, Pass, PassFamily};
+use crate::{ModuleContext, Pass, PassFamily};
 use cost::{FULL_GROWTH_INPUT_DIVISOR, FULL_MIN_MODULE_GROWTH};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{Function, Inst, InstData, Module};
+use keel_ir::{Inst, InstData, Module};
 use schedule::{run_observed, run_observed_policy_budgeted, run_observed_policy_scoped};
 
 /// Conservative Full expansion allowance shared by one optimization pipeline.
@@ -69,31 +69,12 @@ impl InlineBudget {
     }
 }
 
-pub struct Inline;
-impl Pass for Inline {
-    fn name(&self) -> &'static str {
-        "inline"
-    }
-    fn description(&self) -> &'static str {
-        "inline bounded private direct-call functions"
-    }
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
-        run_scheduled(module, context, InlinePolicy::DEFAULT)
-    }
-    fn family(&self) -> PassFamily {
-        PassFamily::Inline
-    }
-}
-/// Inline bounded helpers to expose constants or eliminate a single local call.
-#[derive(Debug)]
-pub enum InlineSize {
-    Main,
-    FramedCleanup,
-}
-
+pub(crate) static INLINE: crate::ModulePass = crate::ModulePass::scoped(
+    "inline",
+    "inline bounded private direct-call functions",
+    |module, context| Some(run_scheduled(module, context, InlinePolicy::DEFAULT, false)),
+)
+.with_family(PassFamily::Inline);
 const SIZE_INLINE_CLEANUP: &[&dyn Pass] = &[
     crate::SIMPLIFY_CFG,
     crate::CANONICALIZE,
@@ -115,31 +96,17 @@ const SIZE_INLINE_CLEANUP: &[&dyn Pass] = &[
     crate::DCE,
 ];
 
-impl Pass for InlineSize {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Main => "inline-size",
-            Self::FramedCleanup => "inline-size-framed",
-        }
-    }
-    fn description(&self) -> &'static str {
-        match self {
-            Self::Main => "inline bounded hinted, constant-argument or single-use local helpers",
-            Self::FramedCleanup => "retry Size inlining in x86 callers that require a frame",
-        }
-    }
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
-        let policy = InlinePolicy {
-            cost: InlineCost::Size,
-            target: context.target,
-            ..InlinePolicy::NONINTERPOSABLE
-        };
-        if matches!(self, Self::Main) {
-            return run_scheduled(module, context, policy);
-        }
+pub(crate) static INLINE_SIZE: crate::ModulePass = crate::ModulePass::scoped(
+    "inline-size",
+    "inline bounded hinted, constant-argument or single-use local helpers",
+    |module, context| Some(run_scheduled(module, context, InlinePolicy::SIZE, false)),
+)
+.with_family(PassFamily::Inline);
+
+pub(crate) static INLINE_SIZE_FRAMED: crate::ModulePass = crate::ModulePass::scoped(
+    "inline-size-framed",
+    "retry Size inlining in x86 callers that require a frame",
+    |module, context| {
         if context.target != crate::VectorTarget::X86Sse2 {
             return Some(false);
         }
@@ -149,27 +116,14 @@ impl Pass for InlineSize {
             .filter(|f| context.enabled(f) && f.attrs.frame_pointer && !f.attrs.cold)
             .map(|f| f.name.clone())
             .collect::<FxHashSet<_>>();
-        if callers.is_empty() {
-            return Some(false);
-        }
-        let report = run_observed_policy_scoped(
-            module,
-            context.sites.as_deref_mut(),
-            policy,
-            Some(&callers),
-        );
-        Some(report.changed_callers(module, context.changed))
-    }
-    fn cleanup_passes(&self) -> &'static [&'static dyn Pass] {
-        match self {
-            Self::Main => &[],
-            Self::FramedCleanup => SIZE_INLINE_CLEANUP,
-        }
-    }
-    fn family(&self) -> PassFamily {
-        PassFamily::Inline
-    }
-}
+        Some(
+            !callers.is_empty()
+                && run_selected(module, context, InlinePolicy::SIZE, &callers, false),
+        )
+    },
+)
+.with_family(PassFamily::Inline)
+.with_cleanup(SIZE_INLINE_CLEANUP);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InlineCost {
@@ -196,22 +150,41 @@ impl InlinePolicy {
         admit_noninterposable: true,
         ..Self::DEFAULT
     };
+    const SIZE: Self = Self {
+        cost: InlineCost::Size,
+        ..Self::NONINTERPOSABLE
+    };
 }
 
-/// Inlines into the functions `context` enables and records the callers it changed.
+/// Inlines into the enabled callers and records the functions it changed.
 fn run_scheduled(
     module: &mut Module,
     context: &mut ModuleContext<'_>,
     policy: InlinePolicy,
-) -> Option<bool> {
+    budgeted: bool,
+) -> bool {
+    let callers = enabled_callers(module, context);
+    run_selected(module, context, policy, &callers, budgeted)
+}
+
+fn run_selected(
+    module: &mut Module,
+    context: &mut ModuleContext<'_>,
+    policy: InlinePolicy,
+    callers: &FxHashSet<String>,
+    budgeted: bool,
+) -> bool {
     let policy = InlinePolicy {
         target: context.target,
         ..policy
     };
-    let callers = enabled_callers(module, context);
-    let report =
-        run_observed_policy_scoped(module, context.sites.as_deref_mut(), policy, Some(&callers));
-    Some(report.changed_callers(module, context.changed))
+    let sites = context.sites.as_deref_mut();
+    let report = if budgeted {
+        run_observed_policy_budgeted(module, sites, policy, Some(callers), context.budget)
+    } else {
+        run_observed_policy_scoped(module, sites, policy, Some(callers))
+    };
+    report.changed_callers(module, context.changed)
 }
 
 fn enabled_callers(module: &Module, context: &ModuleContext<'_>) -> FxHashSet<String> {
@@ -226,78 +199,45 @@ fn enabled_callers(module: &Module, context: &ModuleContext<'_>) -> FxHashSet<St
 /// Binding-aware Full integration. Shares ordinary legality, growth budgets
 /// and cloning, with bounded read-only leaves and one-level SCC wrappers.
 /// Exported definitions require an exact-binding or equivalent-body promise.
-pub struct InlineNoninterposable;
-impl Pass for InlineNoninterposable {
-    fn name(&self) -> &'static str {
-        "inline-noninterposable"
-    }
-    fn description(&self) -> &'static str {
-        "inline bounded direct-call functions with exact binding or equivalent bodies"
-    }
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
-        run_scheduled(module, context, InlinePolicy::NONINTERPOSABLE)
-    }
-    fn family(&self) -> PassFamily {
-        PassFamily::Inline
-    }
-}
+pub(crate) static INLINE_NONINTERPOSABLE: crate::ModulePass = crate::ModulePass::scoped(
+    "inline-noninterposable",
+    "inline bounded direct-call functions with exact binding or equivalent bodies",
+    |module, context| {
+        Some(run_scheduled(
+            module,
+            context,
+            InlinePolicy::NONINTERPOSABLE,
+            false,
+        ))
+    },
+)
+.with_family(PassFamily::Inline);
 
 /// Full policy: share an input-scaled module allowance, then fairly retry cheap
 /// helper sites denied only by module growth. Caller and legality limits match
 /// the ordinary policy.
-pub struct InlineCheapReserve;
-impl Pass for InlineCheapReserve {
-    fn name(&self) -> &'static str {
-        "inline-cheap-reserve"
-    }
-    fn description(&self) -> &'static str {
-        "fair bounded cheap-helper reserve"
-    }
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
-        let callers = enabled_callers(module, context);
-        let report = run_observed_policy_budgeted(
+pub(crate) static INLINE_CHEAP_RESERVE: crate::ModulePass = crate::ModulePass::scoped(
+    "inline-cheap-reserve",
+    "fair bounded cheap-helper reserve",
+    |module, context| {
+        Some(run_scheduled(
             module,
-            context.sites.as_deref_mut(),
+            context,
             InlinePolicy {
                 cheap_reserve: true,
-                target: context.target,
                 ..InlinePolicy::NONINTERPOSABLE
             },
-            Some(&callers),
-            context.budget,
-        );
-        Some(report.changed_callers(module, context.changed))
-    }
-    fn uses_inline_budget(&self) -> bool {
-        true
-    }
-    fn family(&self) -> PassFamily {
-        PassFamily::Inline
-    }
-}
+            true,
+        ))
+    },
+)
+.with_family(PassFamily::Inline)
+.with_inline_budget();
 
-pub(crate) struct InlineLateRecordCopy;
-
-impl Pass for InlineLateRecordCopy {
-    fn name(&self) -> &'static str {
-        "inline-late-record-copy"
-    }
-
-    fn description(&self) -> &'static str {
-        "inline bounded local record-copy helpers after loop optimization"
-    }
-
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
+pub(crate) static INLINE_LATE_RECORD_COPY: crate::ModulePass = crate::ModulePass::scoped(
+    "inline-late-record-copy",
+    "inline bounded local record-copy helpers after loop optimization",
+    |module, context| {
         if !matches!(
             context.target,
             crate::VectorTarget::X86Sse2 | crate::VectorTarget::Aarch64Neon
@@ -305,19 +245,15 @@ impl Pass for InlineLateRecordCopy {
         {
             return Some(false);
         }
-        let callers = enabled_callers(module, context);
-        let report = run_observed_policy_budgeted(
+        let changed = run_scheduled(
             module,
-            context.sites.as_deref_mut(),
+            context,
             InlinePolicy {
                 cost: InlineCost::LateRecordCopy,
-                target: context.target,
                 ..InlinePolicy::NONINTERPOSABLE
             },
-            Some(&callers),
-            context.budget,
+            true,
         );
-        let changed = report.changed_callers(module, context.changed);
         for (function, &changed) in module.functions.iter_mut().zip(context.changed.iter()) {
             if changed {
                 crate::canonicalize::run(function);
@@ -327,16 +263,10 @@ impl Pass for InlineLateRecordCopy {
             }
         }
         Some(changed)
-    }
-
-    fn uses_inline_budget(&self) -> bool {
-        true
-    }
-
-    fn family(&self) -> PassFamily {
-        PassFamily::Inline
-    }
-}
+    },
+)
+.with_family(PassFamily::Inline)
+.with_inline_budget();
 
 /// Reasons an explicit alwaysinline request could not be honored. No stderr
 /// side effects: embedders can display this report alongside their diagnostics.

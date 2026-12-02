@@ -1,6 +1,7 @@
 //! Computed-goto dispatch tables and the expression visitors that find them.
 
 use super::*;
+use crate::ast_visit::{Visitor, walk_expr};
 
 /// A bounded fusion of `goto *constant_table[index]` into the existing
 /// shared switch. Numeric label values and ordinary table uses never change.
@@ -118,13 +119,6 @@ impl DispatchTable {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum ExprUse {
-    Value,
-    Address,
-    IndirectGoto,
-}
-
 /// Inspect evaluated expressions, including GNU statement expressions. Keep
 /// address computations distinct from value reads and identify indirect gotos
 /// for dispatch-table recognition. Returning None stops the traversal.
@@ -132,146 +126,23 @@ pub(super) fn visit_stmt_exprs(
     stmt: &Stmt<'_>,
     f: &mut impl FnMut(&Expr<'_>, ExprUse) -> Option<()>,
 ) -> Option<()> {
-    match stmt {
-        Stmt::Expr(e) | Stmt::Return(Some(e), _) => visit_exprs(e, f)?,
-        Stmt::GotoIndirect(e) => {
-            visit_exprs_as(e, ExprUse::IndirectGoto, f)?;
-        }
-        Stmt::Init(_, init, _) => visit_init_exprs(init, f)?,
-        Stmt::Asm(asm) => {
-            for (e, _) in asm.outputs {
-                visit_exprs(e, f)?;
-            }
-            for e in asm.inputs {
-                visit_exprs(e, f)?;
-            }
-        }
-        Stmt::Block(stmts) | Stmt::Scoped(_, stmts) => {
-            for stmt in stmts.iter() {
-                visit_stmt_exprs(stmt, f)?;
-            }
-        }
-        Stmt::If(e, yes, no) => {
-            visit_exprs(e, f)?;
-            visit_stmt_exprs(yes, f)?;
-            if let Some(no) = no {
-                visit_stmt_exprs(no, f)?;
-            }
-        }
-        Stmt::While(e, body) | Stmt::DoWhile(body, e) => {
-            visit_exprs(e, f)?;
-            visit_stmt_exprs(body, f)?;
-        }
-        Stmt::Switch { cond, body, .. } => {
-            visit_exprs(cond, f)?;
-            visit_stmt_exprs(body, f)?;
-        }
-        Stmt::For {
-            init,
-            cond,
-            step,
-            body,
-        } => {
-            if let Some(init) = init {
-                visit_stmt_exprs(init, f)?;
-            }
-            if let Some(cond) = cond {
-                visit_exprs(cond, f)?;
-            }
-            if let Some(step) = step {
-                visit_exprs(step, f)?;
-            }
-            visit_stmt_exprs(body, f)?;
-        }
-        Stmt::Declare(_)
-        | Stmt::Case(..)
-        | Stmt::Fallthrough
-        | Stmt::Break
-        | Stmt::Continue
-        | Stmt::Return(None, _)
-        | Stmt::Goto(_)
-        | Stmt::Label(_) => {}
-    }
-    Some(())
+    Expressions(f).statement(stmt).ok()
 }
 
 pub(super) fn visit_init_exprs(
     init: &Init<'_>,
     f: &mut impl FnMut(&Expr<'_>, ExprUse) -> Option<()>,
 ) -> Option<()> {
-    for item in init.items {
-        if let InitItem::Expr { expr, .. } = item {
-            visit_exprs(expr, f)?;
-        }
-    }
-    Some(())
+    Expressions(f).initializer(init).ok()
 }
 
-fn visit_exprs(e: &Expr<'_>, f: &mut impl FnMut(&Expr<'_>, ExprUse) -> Option<()>) -> Option<()> {
-    visit_exprs_as(e, ExprUse::Value, f)
-}
+struct Expressions<F>(F);
 
-fn visit_exprs_as(
-    e: &Expr<'_>,
-    use_: ExprUse,
-    f: &mut impl FnMut(&Expr<'_>, ExprUse) -> Option<()>,
-) -> Option<()> {
-    f(e, use_)?;
-    match &e.kind {
-        ExprKind::Unary(_, a)
-        | ExprKind::Cast(a)
-        | ExprKind::UnionCast(a, _)
-        | ExprKind::Deref(a)
-        | ExprKind::VaStart(a)
-        | ExprKind::VaArg(a)
-        | ExprKind::IncDec { lhs: a, .. } => visit_exprs(a, f)?,
-        ExprKind::Addr(a) | ExprKind::Member { base: a, .. } => {
-            visit_exprs_as(a, ExprUse::Address, f)?;
-        }
-        ExprKind::VectorIndex(a, b)
-        | ExprKind::Binary(_, a, b)
-        | ExprKind::PtrAdd(a, b, _)
-        | ExprKind::PtrDiff(a, b, _)
-        | ExprKind::LogAnd(a, b)
-        | ExprKind::LogOr(a, b)
-        | ExprKind::Assign(a, b)
-        | ExprKind::Comma(a, b)
-        | ExprKind::OpAssign { lhs: a, rhs: b, .. }
-        | ExprKind::PtrOpAssign { lhs: a, rhs: b, .. } => {
-            visit_exprs(a, f)?;
-            visit_exprs(b, f)?;
-        }
-        ExprKind::Cond(a, b, c) => {
-            visit_exprs(a, f)?;
-            visit_exprs(b, f)?;
-            visit_exprs(c, f)?;
-        }
-        ExprKind::Call(callee, args) => {
-            visit_exprs(callee, f)?;
-            for arg in args.iter() {
-                visit_exprs(arg, f)?;
-            }
-        }
-        ExprKind::Builtin(_, args) => {
-            for arg in args.iter() {
-                visit_exprs(arg, f)?;
-            }
-        }
-        ExprKind::CompoundLit(_, init) => visit_init_exprs(init, f)?,
-        ExprKind::StmtExpr { stmts, value, .. } => {
-            for stmt in stmts.iter() {
-                visit_stmt_exprs(stmt, f)?;
-            }
-            if let Some(value) = value {
-                visit_exprs(value, f)?;
-            }
-        }
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Str(_)
-        | ExprKind::LabelAddr(_)
-        | ExprKind::Local(_)
-        | ExprKind::Global(_) => {}
+impl<'a, F: FnMut(&Expr<'a>, ExprUse) -> Option<()>> Visitor<'a> for Expressions<F> {
+    type Error = ();
+
+    fn expression(&mut self, expr: &Expr<'a>, use_: ExprUse) -> Result<(), ()> {
+        (self.0)(expr, use_).ok_or(())?;
+        walk_expr(self, expr)
     }
-    Some(())
 }

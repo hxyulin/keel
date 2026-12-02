@@ -1,5 +1,7 @@
 //! Raw BW word shifts saturate counts, unlike portable IR modulo shifts.
-use super::*;
+use super::avx512_forms::{forms, masked_descriptor, shift_params};
+use super::{Intrinsic, Type, VectorType};
+use keel_asm_ir::x86::EvexMnemonic;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum X86Avx512BwShiftKind {
     Immediate,
@@ -18,109 +20,38 @@ pub struct X86Avx512BwShift {
 }
 impl Intrinsic {
     pub fn x86_avx512_bw_shift(self) -> Option<X86Avx512BwShift> {
+        use X86Avx512BwShiftKind::*;
         macro_rules! descriptor {
-            ($kind:ident,$name:literal,$vector:ident,$mask:ident,$opcode:ident) => {{
-                const V: Type = Type::Vector(VectorType::$vector);
-                const M: Type = Type::$mask;
-                use X86Avx512BwShiftKind::*;
-                X86Avx512BwShift {
-                    name: $name,
-                    kind: $kind,
-                    vector: VectorType::$vector,
+            ($kind:ident, $name:expr, $lane:ident, $width:literal, $opcode:ident) => {
+                masked_descriptor!(
+                    X86Avx512BwShift, $kind; $name, $lane, $width, $opcode;
+                    vector = (VECTOR_SHAPE, V, M);
+                    shift_params!($kind, V, M) => &[V],
                     mask: M,
-                    opcode: EvexMnemonic::$opcode,
-                    params: match $kind {
-                        Immediate => &[V, M, V, Type::I32],
-                        Shared => &[V, M, V, Type::Vector(VectorType::I64x2)],
-                        Variable => &[V, M, V, V],
-                    },
-                    returns: &[V],
-                }
-            }};
+                )
+            };
         }
-        Some(match self {
-            Self::X86Avx512BwSlliw128 => {
-                descriptor!(Immediate, "x86_avx512bw_slliw128", I16x8, I8, Vpsllw)
+        forms!(self, descriptor, bw;
+            I16 {
+                Immediate, Vpsllw, "slliw" =>
+                    [128: X86Avx512BwSlliw128, 256: X86Avx512BwSlliw256, 512: X86Avx512BwSlliw512];
+                Shared, Vpsllw, "sllw" =>
+                    [128: X86Avx512BwSllw128, 256: X86Avx512BwSllw256, 512: X86Avx512BwSllw512];
+                Variable, Vpsllvw, "sllvw" =>
+                    [128: X86Avx512BwSllvw128, 256: X86Avx512BwSllvw256, 512: X86Avx512BwSllvw512];
+                Immediate, Vpsrlw, "srliw" =>
+                    [128: X86Avx512BwSrliw128, 256: X86Avx512BwSrliw256, 512: X86Avx512BwSrliw512];
+                Shared, Vpsrlw, "srlw" =>
+                    [128: X86Avx512BwSrlw128, 256: X86Avx512BwSrlw256, 512: X86Avx512BwSrlw512];
+                Variable, Vpsrlvw, "srlvw" =>
+                    [128: X86Avx512BwSrlvw128, 256: X86Avx512BwSrlvw256, 512: X86Avx512BwSrlvw512];
+                Immediate, Vpsraw, "sraiw" =>
+                    [128: X86Avx512BwSraiw128, 256: X86Avx512BwSraiw256, 512: X86Avx512BwSraiw512];
+                Shared, Vpsraw, "sraw" =>
+                    [128: X86Avx512BwSraw128, 256: X86Avx512BwSraw256, 512: X86Avx512BwSraw512];
+                Variable, Vpsravw, "sravw" =>
+                    [128: X86Avx512BwSravw128, 256: X86Avx512BwSravw256, 512: X86Avx512BwSravw512];
             }
-            Self::X86Avx512BwSllw128 => {
-                descriptor!(Shared, "x86_avx512bw_sllw128", I16x8, I8, Vpsllw)
-            }
-            Self::X86Avx512BwSllvw128 => {
-                descriptor!(Variable, "x86_avx512bw_sllvw128", I16x8, I8, Vpsllvw)
-            }
-            Self::X86Avx512BwSrliw128 => {
-                descriptor!(Immediate, "x86_avx512bw_srliw128", I16x8, I8, Vpsrlw)
-            }
-            Self::X86Avx512BwSrlw128 => {
-                descriptor!(Shared, "x86_avx512bw_srlw128", I16x8, I8, Vpsrlw)
-            }
-            Self::X86Avx512BwSrlvw128 => {
-                descriptor!(Variable, "x86_avx512bw_srlvw128", I16x8, I8, Vpsrlvw)
-            }
-            Self::X86Avx512BwSraiw128 => {
-                descriptor!(Immediate, "x86_avx512bw_sraiw128", I16x8, I8, Vpsraw)
-            }
-            Self::X86Avx512BwSraw128 => {
-                descriptor!(Shared, "x86_avx512bw_sraw128", I16x8, I8, Vpsraw)
-            }
-            Self::X86Avx512BwSravw128 => {
-                descriptor!(Variable, "x86_avx512bw_sravw128", I16x8, I8, Vpsravw)
-            }
-            Self::X86Avx512BwSlliw256 => {
-                descriptor!(Immediate, "x86_avx512bw_slliw256", I16x16, I16, Vpsllw)
-            }
-            Self::X86Avx512BwSllw256 => {
-                descriptor!(Shared, "x86_avx512bw_sllw256", I16x16, I16, Vpsllw)
-            }
-            Self::X86Avx512BwSllvw256 => {
-                descriptor!(Variable, "x86_avx512bw_sllvw256", I16x16, I16, Vpsllvw)
-            }
-            Self::X86Avx512BwSrliw256 => {
-                descriptor!(Immediate, "x86_avx512bw_srliw256", I16x16, I16, Vpsrlw)
-            }
-            Self::X86Avx512BwSrlw256 => {
-                descriptor!(Shared, "x86_avx512bw_srlw256", I16x16, I16, Vpsrlw)
-            }
-            Self::X86Avx512BwSrlvw256 => {
-                descriptor!(Variable, "x86_avx512bw_srlvw256", I16x16, I16, Vpsrlvw)
-            }
-            Self::X86Avx512BwSraiw256 => {
-                descriptor!(Immediate, "x86_avx512bw_sraiw256", I16x16, I16, Vpsraw)
-            }
-            Self::X86Avx512BwSraw256 => {
-                descriptor!(Shared, "x86_avx512bw_sraw256", I16x16, I16, Vpsraw)
-            }
-            Self::X86Avx512BwSravw256 => {
-                descriptor!(Variable, "x86_avx512bw_sravw256", I16x16, I16, Vpsravw)
-            }
-            Self::X86Avx512BwSlliw512 => {
-                descriptor!(Immediate, "x86_avx512bw_slliw512", I16x32, I32, Vpsllw)
-            }
-            Self::X86Avx512BwSllw512 => {
-                descriptor!(Shared, "x86_avx512bw_sllw512", I16x32, I32, Vpsllw)
-            }
-            Self::X86Avx512BwSllvw512 => {
-                descriptor!(Variable, "x86_avx512bw_sllvw512", I16x32, I32, Vpsllvw)
-            }
-            Self::X86Avx512BwSrliw512 => {
-                descriptor!(Immediate, "x86_avx512bw_srliw512", I16x32, I32, Vpsrlw)
-            }
-            Self::X86Avx512BwSrlw512 => {
-                descriptor!(Shared, "x86_avx512bw_srlw512", I16x32, I32, Vpsrlw)
-            }
-            Self::X86Avx512BwSrlvw512 => {
-                descriptor!(Variable, "x86_avx512bw_srlvw512", I16x32, I32, Vpsrlvw)
-            }
-            Self::X86Avx512BwSraiw512 => {
-                descriptor!(Immediate, "x86_avx512bw_sraiw512", I16x32, I32, Vpsraw)
-            }
-            Self::X86Avx512BwSraw512 => {
-                descriptor!(Shared, "x86_avx512bw_sraw512", I16x32, I32, Vpsraw)
-            }
-            Self::X86Avx512BwSravw512 => {
-                descriptor!(Variable, "x86_avx512bw_sravw512", I16x32, I32, Vpsravw)
-            }
-            _ => return None,
-        })
+        )
     }
 }

@@ -134,6 +134,19 @@ pub struct Pools<'a> {
     pub float_callee_saved: &'a [u8],
 }
 
+impl Pools<'_> {
+    pub(crate) fn assert_subset_of(&self, registers: &Pools<'_>) {
+        let subset = |pool: &[u8], available: &[u8]| pool.iter().all(|r| available.contains(r));
+        assert!(
+            subset(self.caller_saved, registers.caller_saved)
+                && subset(self.callee_saved, registers.callee_saved)
+                && subset(self.float_caller_saved, registers.float_caller_saved)
+                && subset(self.float_callee_saved, registers.float_callee_saved),
+            "register pools must be subsets of REGISTERS"
+        );
+    }
+}
+
 #[derive(Debug)]
 pub struct Allocation {
     pub edits: AllocationEdits,
@@ -246,14 +259,7 @@ impl RegisterAllocator for AllocationTier {
         if *self == Self::Local {
             return local::allocate(input);
         }
-        allocate_tier(
-            input.func,
-            input.pools,
-            input.is_call,
-            input.returns_twice,
-            input.selection,
-            *self,
-        )
+        allocate_input(input, *self)
     }
 }
 
@@ -323,6 +329,7 @@ fn allocate_selected(
     )
 }
 
+#[cfg(test)]
 fn allocate_tier(
     func: &Function,
     pools: &Pools,
@@ -331,57 +338,96 @@ fn allocate_tier(
     selection: &crate::select::Selection,
     tier: AllocationTier,
 ) -> Allocation {
-    profiling::scope!("register-allocation", tier.name());
-    backend_scope!(Allocation);
-    allocate_tier_inner(func, pools, is_call, returns_twice, selection, tier)
+    let input = AllocationInput {
+        func,
+        pools,
+        is_call: &is_call,
+        returns_twice: &returns_twice,
+        selection,
+    };
+    allocate_input(&input, tier)
 }
 
-fn allocate_tier_inner(
-    func: &Function,
-    pools: &Pools,
-    is_call: impl Fn(&InstData) -> bool,
-    returns_twice: impl Fn(&InstData) -> bool,
-    selection: &crate::select::Selection,
-    tier: AllocationTier,
-) -> Allocation {
+fn allocate_input(input: &AllocationInput<'_>, tier: AllocationTier) -> Allocation {
+    profiling::scope!("register-allocation", tier.name());
+    backend_scope!(Allocation);
+    allocate_tier_inner(input, tier)
+}
+
+fn allocate_tier_inner(input: &AllocationInput<'_>, tier: AllocationTier) -> Allocation {
+    let func = input.func;
     let cfg = ControlFlowGraph::compute(func);
     let (order, weights) = allocation_order(func, &cfg, tier);
-    let mut locs = [vec![None; func.num_values()], vec![None; func.num_values()]];
-    let spill_slots = match tier {
+    match tier {
         AllocationTier::Bounded => unreachable!("bounded allocation has its own entry point"),
         #[cfg(feature = "experimental-regalloc")]
         AllocationTier::Local | AllocationTier::Split | AllocationTier::Adaptive => {
             unreachable!("experimental allocators have their own entry points")
         }
         AllocationTier::Fast => {
-            let intervals =
-                build_fast_intervals(func, &cfg, &order, &is_call, &returns_twice, selection);
-            let mut spilled = fast_scan(&intervals, pools, &mut locs);
-            assign_fast_spill_slots(&mut spilled, &mut locs)
+            let intervals = input.fast_intervals(&cfg, &order);
+            let mut locs = [vec![None; func.num_values()], vec![None; func.num_values()]];
+            let mut spilled = fast_scan(&intervals, input.pools, &mut locs);
+            let slots = assign_spill_slots(&mut spilled, &mut locs);
+            baseline_allocation(order, locs, slots, input.pools)
         }
         AllocationTier::Full | AllocationTier::Compact => {
-            let intervals =
-                build_intervals(func, &cfg, &order, &is_call, &returns_twice, selection);
-            let mut spilled = weighted::linear_scan(
-                func,
-                selection,
-                &order,
+            let intervals = input.intervals(&cfg, &order);
+            weighted::allocate(
+                input,
+                order,
                 &intervals,
-                pools,
-                &mut locs,
                 &weights,
-                false,
-                weighted::LengthPenalty::Linear,
-            );
-            if tier == AllocationTier::Compact {
-                assign_compact_spill_slots(func, &mut spilled, &mut locs, &selection.hints)
-            } else {
-                assign_spill_slots(&mut spilled, &mut locs)
-            }
+                weighted::ScanOptions {
+                    compact_homes: tier == AllocationTier::Compact,
+                    ..Default::default()
+                },
+            )
+            .0
         }
-    };
+    }
+}
 
-    baseline_allocation(order, locs, spill_slots, pools)
+impl AllocationInput<'_> {
+    fn intervals(&self, cfg: &ControlFlowGraph, order: &[Block]) -> Vec<Interval> {
+        build_intervals(
+            self.func,
+            cfg,
+            order,
+            self.is_call,
+            self.returns_twice,
+            self.selection,
+        )
+    }
+
+    fn fast_intervals(&self, cfg: &ControlFlowGraph, order: &[Block]) -> Vec<FastInterval> {
+        build_fast_intervals(
+            self.func,
+            cfg,
+            order,
+            self.is_call,
+            self.returns_twice,
+            self.selection,
+        )
+    }
+
+    fn may_repair_registers(&self) -> bool {
+        let f = self.func;
+        !f.sig.returns_twice
+            && f.personality.is_none()
+            && f.debug_vars.is_empty()
+            && !f.layout_insts().any(|(_, inst)| self.returns_twice(inst))
+    }
+}
+
+impl Allocation {
+    fn has_block_edits(&self, f: &Function, block: Block) -> bool {
+        f.block_insts(block).iter().any(|&inst| {
+            self.edits.instruction_index(inst).is_some()
+                || (0..f.inst_data(inst).branch_dests().len())
+                    .any(|edge| !self.edits.edge(inst, edge).is_empty())
+        })
+    }
 }
 
 /// Keep loop exits outside the fallthrough path while retaining a DFS reverse
@@ -479,43 +525,24 @@ pub(super) fn allocate_tier_remat(
     let cfg = ControlFlowGraph::compute(func);
     let order = cfg.reverse_postorder(func);
     let mut locs = [vec![None; func.num_values()], vec![None; func.num_values()]];
+    let priority = |a: Value, b: Value| (!eligible[a.index()]).cmp(&(!eligible[b.index()]));
     let spill_slots = match tier {
         AllocationTier::Fast => {
-            let intervals = build_fast_intervals(
-                func,
-                &cfg,
-                &order,
-                input.is_call,
-                input.returns_twice,
-                input.selection,
-            );
+            let intervals = input.fast_intervals(&cfg, &order);
             let mut spilled =
                 fast_scan_with_priority(&intervals, input.pools, &mut locs, |a, b| {
-                    (!eligible[a.value.index()])
-                        .cmp(&(!eligible[b.value.index()]))
-                        .then_with(|| b.end.cmp(&a.end))
+                    priority(a.value, b.value).then_with(|| b.end().cmp(&a.end()))
                 });
-            assign_fast_spill_slots(&mut spilled, &mut locs)
+            assign_spill_slots(&mut spilled, &mut locs)
         }
         AllocationTier::Full => {
-            let intervals = build_intervals(
-                func,
-                &cfg,
-                &order,
-                input.is_call,
-                input.returns_twice,
-                input.selection,
-            );
+            let intervals = input.intervals(&cfg, &order);
             let mut spilled = linear_scan_with_priority(
                 &intervals,
                 input.pools,
                 &mut locs,
                 &input.selection.hints,
-                |a, b| {
-                    (!eligible[a.value.index()])
-                        .cmp(&(!eligible[b.value.index()]))
-                        .then_with(|| b.end().cmp(&a.end()))
-                },
+                |a, b| priority(a.value, b.value).then_with(|| b.end().cmp(&a.end())),
             );
             assign_spill_slots(&mut spilled, &mut locs)
         }
@@ -563,13 +590,13 @@ fn baseline_allocation(
     }
 }
 
-#[derive(Clone, Debug)]
-struct Interval {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Interval<R = Ranges> {
     value: Value,
     /// 1 for the high half of an `i128`.
     half: usize,
     /// Sorted, disjoint `[from, to]` ranges of points where it is live.
-    ranges: Ranges,
+    ranges: R,
     crosses_call: bool,
     preserved_gprs: u64,
     /// Whether it needs an FP register rather than a general-purpose one.
@@ -623,21 +650,57 @@ impl<'a> IntoIterator for &'a Ranges {
     }
 }
 
-impl Interval {
+impl AsRef<[(u32, u32)]> for Ranges {
+    fn as_ref(&self) -> &[(u32, u32)] {
+        self
+    }
+}
+
+impl<R: AsRef<[(u32, u32)]>> Interval<R> {
     fn start(&self) -> u32 {
-        match &self.ranges {
-            Ranges::One((from, _)) => *from,
-            Ranges::Many(list) => list[0].0,
-        }
+        self.ranges.as_ref()[0].0
     }
 
     fn end(&self) -> u32 {
-        match &self.ranges {
-            Ranges::One((_, to)) => *to,
-            Ranges::Many(list) => list[list.len() - 1].1,
-        }
+        self.ranges.as_ref().last().unwrap().1
     }
+}
 
+fn push_intervals<R: Clone>(
+    intervals: &mut Vec<Interval<R>>,
+    value: Value,
+    ty: Type,
+    ranges: R,
+    crosses_call: bool,
+    preserved_gprs: u64,
+) {
+    let vector = ty.is_vector();
+    let low = Interval {
+        value,
+        half: 0,
+        ranges,
+        crosses_call,
+        preserved_gprs,
+        float: ty.is_float() || vector,
+        vector,
+        spill_units: if vector {
+            ty.bytes().unwrap().div_ceil(8)
+        } else {
+            1
+        },
+    };
+    if ty == Type::I128 {
+        let high = Interval {
+            half: 1,
+            ..low.clone()
+        };
+        intervals.extend([low, high]);
+    } else {
+        intervals.push(low);
+    }
+}
+
+impl Interval {
     /// Whether the value is live at `point`.
     #[cfg(test)]
     fn covers(&self, point: u32) -> bool {
@@ -728,20 +791,14 @@ fn call_preserves(calls: &[(u32, u64)], ranges: &[(u32, u32)]) -> u64 {
     preserved
 }
 
-/// The fast tier never materializes lifetime holes, including for spills.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FastInterval {
-    value: Value,
-    half: usize,
-    start: u32,
-    end: u32,
-    crosses_call: bool,
-    preserved_gprs: u64,
-    float: bool,
-    vector: bool,
-    /// Number of adjacent eight-byte units in the spill home.
-    spill_units: u32,
+/// Crossing a call means being live on both sides of its read point.
+fn crosses_call(points: &[u32], from: u32, to: u32) -> bool {
+    let next = points.partition_point(|&point| point <= from);
+    points.get(next).is_some_and(|&point| point < to)
 }
+
+/// The fast tier never materializes lifetime holes, including for spills.
+type FastInterval = Interval<[(u32, u32); 1]>;
 
 fn build_fast_intervals(
     func: &Function,
@@ -753,144 +810,62 @@ fn build_fast_intervals(
 ) -> Vec<FastInterval> {
     profiling::scope!("contiguous-live-intervals");
     backend_scope!(Intervals);
-    let live = with_scratch(|scratch| {
-        compute_liveness(func, cfg, order, is_call, returns_twice, selection, scratch);
-        Liveness {
-            live_in: std::mem::take(&mut scratch.live_in),
-            live_out: std::mem::take(&mut scratch.live_out),
-        }
-    });
-    let is_alias = |v: Value| matches!(func.value_def(v), ValueDef::Alias(_));
-    let mut endpoints: Vec<Option<(u32, u32)>> = vec![None; func.num_values()];
-    let mut open: Vec<Option<(u32, u32)>> = vec![None; func.num_values()];
-    let mut touched = Vec::new();
-    let mut crosses_call = vec![false; func.num_values()];
-    let mut crosses_twice = vec![false; func.num_values()];
-    let mut preserved_gprs = if selection.preserved_call_gprs.is_empty() {
-        Vec::new()
-    } else {
-        vec![u64::MAX; func.num_values()]
-    };
-    let mut calls = Vec::new();
-    let mut preserved_calls = Vec::new();
-    let mut twice = Vec::new();
-    let mut slot = 0u32;
-
-    fn extend(open: &mut [Option<(u32, u32)>], v: Value, point: u32, touched: &mut Vec<Value>) {
-        match &mut open[v.index()] {
-            Some((from, to)) => {
-                *from = (*from).min(point);
-                *to = (*to).max(point);
-            }
-            range @ None => {
-                touched.push(v);
-                *range = Some((point, point));
-            }
-        }
-    }
-    let crosses = |points: &[u32], from: u32, to: u32| {
-        let next = points.partition_point(|&c| c <= from);
-        points.get(next).is_some_and(|&c| c < to)
-    };
-    let unread = unread_entry_params(func, order, selection);
-    for &block in order {
-        let header = 2 * slot + 1;
-        slot += 1;
-        for &param in func.block_params(block) {
-            if !is_alias(param) && !unread.get(param.index()).is_some_and(|&u| u) {
-                extend(&mut open, param, header, &mut touched);
-            }
-        }
-        for &v in &live.live_in[block.index()] {
-            extend(&mut open, v, header, &mut touched);
-        }
-        for &inst in func.block_insts(block) {
-            let (read, write) = (2 * slot, 2 * slot + 1);
-            slot += 1;
-            if selection.covered(inst) {
-                continue;
-            }
-            selection.for_each_operand(func, inst, |v| extend(&mut open, v, read, &mut touched));
-            for &result in func.inst_results(inst) {
-                if !is_alias(result) && !selection.omitted_defs.contains(&result) {
-                    extend(&mut open, result, write, &mut touched);
-                }
-            }
-            let data = func.inst_data(inst);
-            if is_call(data) {
-                calls.push(read);
-                if !selection.preserved_call_gprs.is_empty() {
-                    preserved_calls.push((
-                        read,
-                        selection
-                            .preserved_call_gprs
-                            .get(&inst)
-                            .copied()
-                            .unwrap_or(0),
-                    ));
-                }
-            }
-            if returns_twice(data) {
-                twice.push(read);
-            }
-        }
-        let end = 2 * slot - 1;
-        for &v in &live.live_out[block.index()] {
-            extend(&mut open, v, end, &mut touched);
-        }
-        // Classify calls using this block's actual live range, before
-        // collapsing the function-wide envelope. Calls in holes do not
-        // restrict the register class or pin returns-twice lifetimes.
-        for v in touched.drain(..) {
-            let i = v.index();
-            let (from, to) = open[i].take().unwrap();
-            endpoints[i] = Some(match endpoints[i] {
-                Some((start, end)) => (start.min(from), end.max(to)),
-                None => (from, to),
-            });
-            crosses_call[i] |= crosses(&calls, from, to);
-            if !selection.preserved_call_gprs.is_empty() {
-                preserved_gprs[i] &= call_preserves(&preserved_calls, &[(from, to)]);
-            }
-            crosses_twice[i] |= crosses(&twice, from, to);
-        }
-        calls.clear();
-        preserved_calls.clear();
-        twice.clear();
-    }
-    let mut intervals = Vec::new();
-    for (i, endpoint) in endpoints.into_iter().enumerate() {
-        let Some((mut start, mut end)) = endpoint else {
-            continue;
+    with_scratch(|scratch| {
+        let slots = compute_liveness(func, cfg, order, is_call, returns_twice, selection, scratch);
+        let Scratch {
+            block_ranges,
+            open,
+            touched,
+            calls,
+            preserved_calls,
+            twice,
+            ..
+        } = scratch;
+        let mut endpoints: Vec<Option<(u32, u32)>> = vec![None; func.num_values()];
+        let mut across_call = vec![false; func.num_values()];
+        let mut across_twice = vec![false; func.num_values()];
+        let mut preserved = if selection.preserved_call_gprs.is_empty() {
+            Vec::new()
+        } else {
+            vec![u64::MAX; func.num_values()]
         };
-        if crosses_twice[i] {
-            (start, end) = (0, slot * 2);
+        for (k, &block) in order.iter().enumerate() {
+            for (value, (from, to)) in block_ranges.read_block(k, block, open, touched) {
+                let index = value.index();
+                endpoints[index] = Some(match endpoints[index] {
+                    Some((start, end)) => (start.min(from), end.max(to)),
+                    None => (from, to),
+                });
+                // Classify before collapsing the envelope. Calls in holes
+                // cannot restrict registers or pin a returns-twice lifetime.
+                across_call[index] |= crosses_call(calls, from, to);
+                across_twice[index] |= crosses_call(twice, from, to);
+                if let Some(mask) = preserved.get_mut(index) {
+                    *mask &= call_preserves(preserved_calls, &[(from, to)]);
+                }
+            }
         }
-        let value = Value::new(i);
-        let ty = func.value_type(value);
-        for half in 0..if ty == Type::I128 { 2 } else { 1 } {
-            intervals.push(FastInterval {
-                value,
-                half,
-                start,
-                end,
-                crosses_call: crosses_call[i],
-                preserved_gprs: if selection.preserved_call_gprs.is_empty() || crosses_twice[i] {
-                    0
+        let mut intervals = Vec::new();
+        for (index, range) in endpoints.into_iter().enumerate() {
+            if let Some(range) = range {
+                let (range, mask) = if across_twice[index] {
+                    ((0, slots * 2), 0)
                 } else {
-                    preserved_gprs[i]
-                },
-                float: ty.is_float() || ty.is_vector(),
-                vector: ty.is_vector(),
-                spill_units: if ty.is_vector() {
-                    ty.bytes().unwrap().div_ceil(8)
-                } else {
-                    1
-                },
-            });
+                    (range, preserved.get(index).copied().unwrap_or(0))
+                };
+                let value = Value::new(index);
+                push_intervals(
+                    &mut intervals,
+                    value,
+                    func.value_type(value),
+                    [range],
+                    across_call[index],
+                    mask,
+                );
+            }
         }
-    }
-    intervals
+        intervals
+    })
 }
 
 fn fast_scan<'a>(
@@ -898,7 +873,7 @@ fn fast_scan<'a>(
     pools: &Pools,
     locs: &mut [Vec<Option<Loc>>; 2],
 ) -> Vec<&'a FastInterval> {
-    fast_scan_with_priority(intervals, pools, locs, |a, b| b.end.cmp(&a.end))
+    fast_scan_with_priority(intervals, pools, locs, |a, b| b.end().cmp(&a.end()))
 }
 
 fn fast_scan_with_priority<'a>(
@@ -910,12 +885,12 @@ fn fast_scan_with_priority<'a>(
     profiling::scope!("contiguous-linear-scan");
     backend_scope!(Scan);
     let mut sorted: Vec<_> = intervals.iter().collect();
-    sorted.sort_unstable_by_key(|iv| (iv.start, iv.value, iv.half));
+    sorted.sort_unstable_by_key(|iv| (iv.start(), iv.value, iv.half));
     // With no holes, at most one live interval owns each register.
     let mut active: Vec<(&FastInterval, Loc)> = Vec::new();
     let mut spilled = Vec::new();
     for cur in sorted {
-        active.retain(|&(iv, _)| iv.end >= cur.start);
+        active.retain(|&(iv, _)| iv.end() >= cur.start());
         let (caller, callee, class): (_, _, fn(u8) -> Loc) = if cur.float {
             (
                 pools.float_caller_saved,
@@ -977,30 +952,8 @@ fn fast_scan_with_priority<'a>(
     spilled
 }
 
-fn assign_fast_spill_slots(spilled: &mut [&FastInterval], locs: &mut [Vec<Option<Loc>>; 2]) -> u32 {
-    profiling::scope!("spill-slot-assignment");
-    backend_scope!(SpillSlots);
-    spilled.sort_unstable_by_key(|iv| (iv.start, iv.value, iv.half));
-    let mut count = 0;
-    // Separate pools keep each reused home's width stable. The bitmap tracks
-    // each home regardless of its number of eight-byte units.
-    for units in [1, 2, 4, 8] {
-        let base = count;
-        let mut slots = SpillSlots::default();
-        for iv in spilled.iter().filter(|iv| iv.spill_units == units) {
-            let slot = base + units * slots.assign(iv.start, iv.end);
-            locs[iv.half][iv.value.index()] = Some(Loc::Stack(slot));
-        }
-        count += units * slots.count;
-    }
-    count
-}
-
-/// Arrays for allocating one function, kept per thread so that each
-/// function reuses the buffers of the last rather than allocating, zeroing
-/// and growing its own.
 #[derive(Default)]
-struct Scratch {
+struct BlockRanges {
     /// Per reachable block, in order: its header and end points, and the
     /// end of its segments.
     bounds: Vec<(u32, u32)>,
@@ -1008,6 +961,48 @@ struct Scratch {
     /// The points each value occupies within each block, before extending
     /// them to the block's header or end where it is live in or out.
     segments: Vec<(Value, u32, u32)>,
+    live_in: BlockSets,
+    live_out: BlockSets,
+}
+
+impl BlockRanges {
+    /// Extend recorded segments to the block boundaries where values are live.
+    fn read_block<'a>(
+        &self,
+        index: usize,
+        block: Block,
+        open: &'a mut [Option<(u32, u32)>],
+        touched: &'a mut Vec<Value>,
+    ) -> impl Iterator<Item = (Value, (u32, u32))> + 'a {
+        let (header, end) = self.bounds[index];
+        let first = if index == 0 {
+            0
+        } else {
+            self.segment_ends[index - 1] as usize
+        };
+        let last = self.segment_ends[index] as usize;
+        for &(value, from, to) in &self.segments[first..last] {
+            open[value.index()] = Some((from, to));
+            touched.push(value);
+        }
+        for &value in &self.live_in[block.index()] {
+            extend(open, value, header, touched);
+        }
+        for &value in &self.live_out[block.index()] {
+            extend(open, value, end, touched);
+        }
+        touched
+            .drain(..)
+            .map(move |value| (value, open[value.index()].take().unwrap()))
+    }
+}
+
+/// Arrays for allocating one function, kept per thread so that each
+/// function reuses the buffers of the last rather than allocating, zeroing
+/// and growing its own.
+#[derive(Default)]
+struct Scratch {
+    block_ranges: BlockRanges,
     exposed: Vec<(u32, u32)>,
     /// The block holding each value's definition.
     def_block: Vec<u32>,
@@ -1019,8 +1014,6 @@ struct Scratch {
     out_entries: Vec<(u32, Value)>,
     marks: Vec<(u32, u32)>,
     stack: Vec<u32>,
-    live_in: BlockSets,
-    live_out: BlockSets,
     open: Vec<Option<(u32, u32)>>,
     touched: Vec<Value>,
     calls: Vec<u32>,
@@ -1049,9 +1042,9 @@ impl Scratch {
         fn bytes<T>(list: &Vec<T>) -> usize {
             list.capacity() * std::mem::size_of::<T>()
         }
-        bytes(&self.bounds)
-            + bytes(&self.segment_ends)
-            + bytes(&self.segments)
+        bytes(&self.block_ranges.bounds)
+            + bytes(&self.block_ranges.segment_ends)
+            + bytes(&self.block_ranges.segments)
             + bytes(&self.exposed)
             + bytes(&self.def_block)
             + bytes(&self.reachable)
@@ -1062,10 +1055,10 @@ impl Scratch {
             + bytes(&self.out_entries)
             + bytes(&self.marks)
             + bytes(&self.stack)
-            + bytes(&self.live_in.start)
-            + bytes(&self.live_in.values)
-            + bytes(&self.live_out.start)
-            + bytes(&self.live_out.values)
+            + bytes(&self.block_ranges.live_in.start)
+            + bytes(&self.block_ranges.live_in.values)
+            + bytes(&self.block_ranges.live_out.start)
+            + bytes(&self.block_ranges.live_out.values)
             + bytes(&self.open)
             + bytes(&self.touched)
             + bytes(&self.calls)
@@ -1095,6 +1088,7 @@ fn refill<T: Clone>(list: &mut Vec<T>, len: usize, value: T) {
 }
 
 /// Live-in and live-out sets, indexed by block.
+#[cfg(test)]
 struct Liveness {
     live_in: BlockSets,
     live_out: BlockSets,
@@ -1176,47 +1170,9 @@ fn liveness(
         &mut scratch,
     );
     Liveness {
-        live_in: scratch.live_in,
-        live_out: scratch.live_out,
+        live_in: scratch.block_ranges.live_in,
+        live_out: scratch.block_ranges.live_out,
     }
-}
-
-/// Marks, by value, the entry parameters that no instruction reads. They
-/// get no interval and so no location, and the entry copy skips them. Empty
-/// when there are none, or when debug information may describe them.
-fn unread_entry_params(
-    func: &Function,
-    order: &[Block],
-    selection: &crate::select::Selection,
-) -> Vec<bool> {
-    let debug = func.debug_loc.is_some() || !func.debug_vars.is_empty();
-    let Some(entry) = func.entry_block() else {
-        return Vec::new();
-    };
-    if debug || func.block_params(entry).is_empty() {
-        return Vec::new();
-    }
-    let mut unread = vec![false; func.num_values()];
-    for &param in func.block_params(entry) {
-        unread[param.index()] = true;
-    }
-    let mut remaining = func.block_params(entry).len();
-    for &block in order {
-        for &inst in func.block_insts(block) {
-            selection.for_each_operand(func, inst, |v| {
-                if unread[v.index()] {
-                    unread[v.index()] = false;
-                    remaining -= 1;
-                }
-            });
-            // Every parameter is read. The remaining body cannot make one
-            // unread again, and an empty result means no omitted parameters.
-            if remaining == 0 {
-                return Vec::new();
-            }
-        }
-    }
-    unread
 }
 
 /// Extends `v`'s range in the current block to `point`.
@@ -1231,7 +1187,7 @@ fn extend(open: &mut [Option<(u32, u32)>], v: Value, point: u32, touched: &mut V
     });
 }
 
-/// [`liveness`] into `scratch.live_in` and `scratch.live_out`. The same walk
+/// [`liveness`] into `scratch.block_ranges`. The same walk
 /// numbers the program points (see the module docs) and records each block's
 /// bounds and segments, and the calls. Returns the number of slots.
 fn compute_liveness(
@@ -1248,9 +1204,13 @@ fn compute_liveness(
     let n = func.num_blocks();
     let num_values = func.num_values();
     let Scratch {
-        bounds,
-        segment_ends,
-        segments,
+        block_ranges:
+            BlockRanges {
+                bounds,
+                segment_ends,
+                segments,
+                ..
+            },
         exposed,
         def_block,
         reachable,
@@ -1279,8 +1239,7 @@ fn compute_liveness(
     preserved_calls.clear();
     twice.clear();
     // Every parameter gets a range at its header here. Afterwards, those of
-    // the entry block that no instruction reads lose theirs, as
-    // `unread_entry_params` describes.
+    // the entry block that no instruction reads lose theirs.
     let drop_unread = order.first().is_some_and(|&entry| {
         debug_assert_eq!(Some(entry), func.entry_block());
         func.debug_loc.is_none()
@@ -1355,8 +1314,8 @@ fn compute_liveness(
         if drop_unread {
             drop_unread_entry_params(bounds[0].0, segment_ends, segments, |_| false);
         }
-        scratch.live_in.fill(n, &[]);
-        scratch.live_out.fill(n, &[]);
+        scratch.block_ranges.live_in.fill(n, &[]);
+        scratch.block_ranges.live_out.fill(n, &[]);
         return slot;
     }
     // Group the use blocks by value (a counting sort keeps block order).
@@ -1426,8 +1385,8 @@ fn compute_liveness(
             }
         }
     }
-    scratch.live_in.fill(n, live_in);
-    scratch.live_out.fill(n, live_out);
+    scratch.block_ranges.live_in.fill(n, live_in);
+    scratch.block_ranges.live_out.fill(n, live_out);
     slot
 }
 
@@ -1486,11 +1445,7 @@ fn intervals_from_liveness(
     scratch: &mut Scratch,
 ) -> Vec<Interval> {
     let Scratch {
-        bounds,
-        segment_ends,
-        segments,
-        live_in,
-        live_out,
+        block_ranges,
         open,
         touched,
         calls,
@@ -1503,34 +1458,14 @@ fn intervals_from_liveness(
         ..
     } = scratch;
 
-    // Each value's ranges, built block by block: `open` is the range in
-    // the current block, its segment extended to the header if the value
-    // is live in and to the end if live out. Closed ranges are chained per
-    // value through `pieces`.
+    // Close ranges block by block and chain them per value through `pieces`.
     refill(chains, func.num_values(), (u32::MAX, u32::MAX));
     pieces.clear();
     let mut values = 0;
-    let mut first_segment = 0;
     for (k, &block) in order.iter().enumerate() {
-        let (header, end) = bounds[k];
-        let last_segment = segment_ends[k] as usize;
-        for &(v, from, to) in &segments[first_segment..last_segment] {
-            open[v.index()] = Some((from, to));
-            touched.push(v);
-        }
-        first_segment = last_segment;
-        for &v in &live_in[block.index()] {
-            extend(open, v, header, touched);
-        }
-        for &v in &live_out[block.index()] {
-            extend(open, v, end, touched);
-        }
-
-        // Close this block's ranges. Live out of the previous block and
-        // into this one, it continues the previous range: the only point
-        // between them is a read point no instruction owns.
-        for v in touched.drain(..) {
-            let (from, to) = open[v.index()].take().unwrap();
+        for (v, (from, to)) in block_ranges.read_block(k, block, open, touched) {
+            // A value live out of the previous block and into this one
+            // continues its range. No instruction owns the intervening point.
             let (first, last) = &mut chains[v.index()];
             match pieces.get_mut(*last as usize) {
                 Some(((_, last_to), _)) if *last_to + 2 >= from => *last_to = to,
@@ -1550,13 +1485,6 @@ fn intervals_from_liveness(
         }
     }
 
-    // Crossing a call means being live on both sides of its read point.
-    let crosses = |points: &[u32], iv: &[(u32, u32)]| {
-        iv.iter().any(|&(from, to)| {
-            let next = points.partition_point(|&c| c <= from);
-            points.get(next).is_some_and(|&c| c < to)
-        })
-    };
     // The first call after each point, so that each range tests for a call
     // with one lookup rather than a search of every call in the function.
     next_call.clear();
@@ -1566,7 +1494,7 @@ fn intervals_from_liveness(
         }
         next_call.resize(2 * slot as usize + 1, u32::MAX);
     }
-    let crosses_call = |iv: &[(u32, u32)]| {
+    let crosses_ordinary_call = |iv: &[(u32, u32)]| {
         !next_call.is_empty() && iv.iter().any(|&(from, to)| next_call[from as usize] < to)
     };
     let mut intervals = Vec::with_capacity(values);
@@ -1580,8 +1508,9 @@ fn intervals_from_liveness(
             list.push(range);
             next = after;
         }
-        let crosses_call = crosses_call(list);
-        let crosses_twice = !twice.is_empty() && crosses(twice, list);
+        let across_call = crosses_ordinary_call(list);
+        let crosses_twice =
+            !twice.is_empty() && list.iter().any(|&(from, to)| crosses_call(twice, from, to));
         let preserved_gprs = if selection.preserved_call_gprs.is_empty() || crosses_twice {
             0
         } else {
@@ -1593,34 +1522,14 @@ fn intervals_from_liveness(
             Ranges::from(&list[..])
         };
         let value = Value::new(i);
-        let ty = func.value_type(value);
-        let high_ranges = (ty == Type::I128).then(|| ranges.clone());
-        intervals.push(Interval {
+        push_intervals(
+            &mut intervals,
             value,
-            half: 0,
+            func.value_type(value),
             ranges,
-            crosses_call,
+            across_call,
             preserved_gprs,
-            float: ty.is_float() || ty.is_vector(),
-            vector: ty.is_vector(),
-            spill_units: if ty.is_vector() {
-                ty.bytes().unwrap().div_ceil(8)
-            } else {
-                1
-            },
-        });
-        if let Some(ranges) = high_ranges {
-            intervals.push(Interval {
-                value,
-                half: 1,
-                ranges,
-                crosses_call,
-                preserved_gprs,
-                float: false,
-                vector: false,
-                spill_units: 1,
-            });
-        }
+        );
     }
     intervals
 }
@@ -1959,7 +1868,10 @@ impl<'a> Held<'a> {
 /// Gives each spilled interval a stack slot, reusing the slots of intervals
 /// that have ended: linear scan again, with as many "registers" as needed.
 /// Returns the number of slots.
-fn assign_spill_slots(spilled: &mut [&Interval], locs: &mut [Vec<Option<Loc>>; 2]) -> u32 {
+fn assign_spill_slots<R: AsRef<[(u32, u32)]>>(
+    spilled: &mut [&Interval<R>],
+    locs: &mut [Vec<Option<Loc>>; 2],
+) -> u32 {
     profiling::scope!("spill-slot-assignment");
     backend_scope!(SpillSlots);
     spilled.sort_unstable_by_key(|iv| (iv.start(), iv.value, iv.half));
@@ -2449,8 +2361,7 @@ mod tests {
         let fast = intervals.each_ref().map(|iv| FastInterval {
             value: iv.value,
             half: iv.half,
-            start: iv.start(),
-            end: iv.end(),
+            ranges: [(iv.start(), iv.end())],
             crosses_call: iv.crosses_call,
             preserved_gprs: iv.preserved_gprs,
             float: iv.float,
@@ -2465,7 +2376,7 @@ mod tests {
             let spilled = fast_scan_with_priority(&fast, &pools, &mut locs, |a, b| {
                 (!eligible[a.value.index()])
                     .cmp(&(!eligible[b.value.index()]))
-                    .then_with(|| b.end.cmp(&a.end))
+                    .then_with(|| b.end().cmp(&a.end()))
             });
             let expected = usize::from(!eligible[0]);
             assert_eq!(spilled.len(), 1);
@@ -2609,7 +2520,7 @@ mod tests {
 
     #[test]
     fn spill_home_pools_preserve_widths_and_i128_halves() {
-        let intervals: Vec<_> = [
+        let intervals: Vec<Interval> = [
             (0, 0, false, 0, 4),
             (0, 1, false, 0, 4),
             (1, 0, true, 0, 1),
@@ -2634,8 +2545,7 @@ mod tests {
             .map(|iv| FastInterval {
                 value: iv.value,
                 half: iv.half,
-                start: iv.start(),
-                end: iv.end(),
+                ranges: [(iv.start(), iv.end())],
                 crosses_call: iv.crosses_call,
                 preserved_gprs: iv.preserved_gprs,
                 float: iv.float,
@@ -2648,10 +2558,7 @@ mod tests {
         let mut full_locs = [vec![None; 5], vec![None; 5]];
         let mut fast_locs = full_locs.clone();
         assert_eq!(assign_spill_slots(&mut full_spilled, &mut full_locs), 6);
-        assert_eq!(
-            assign_fast_spill_slots(&mut fast_spilled, &mut fast_locs),
-            6
-        );
+        assert_eq!(assign_spill_slots(&mut fast_spilled, &mut fast_locs), 6);
         assert_eq!(full_locs, fast_locs);
         assert_eq!(
             full_locs,
@@ -2970,7 +2877,7 @@ block4:
     }
 
     #[test]
-    fn read_parameter_scan_keeps_unused_homes() {
+    fn unread_entry_parameters_have_no_location() {
         let module = keel_ir::parse(
             "func @f(i64,i64) -> i64 {
 block0(v0: i64,v1: i64):
@@ -2980,18 +2887,29 @@ block0(v0: i64,v1: i64):
         )
         .unwrap();
         let func = &module.functions[0];
-        let cfg = ControlFlowGraph::compute(func);
-        let order = cfg.reverse_postorder(func);
-        let selection = crate::select::Selection::default();
-        let unread = unread_entry_params(func, &order, &selection);
-        assert!(!unread[0]);
-        assert!(unread[1]);
         let mut all_read = func.clone();
-        let add = all_read.block_insts(order[0])[0];
+        let add = all_read.block_insts(all_read.entry_block().unwrap())[0];
         *all_read.inst_data_mut(add) = InstData::Binary {
             op: keel_ir::BinaryOp::Iadd,
             args: [Value::new(0), Value::new(1)],
         };
-        assert!(unread_entry_params(&all_read, &order, &selection).is_empty());
+        for tier in [AllocationTier::Fast, AllocationTier::Full] {
+            let allocate = |f| {
+                allocate_tier(
+                    f,
+                    &crate::aarch64::REGISTERS,
+                    |_| false,
+                    |_| false,
+                    &crate::select::Selection::default(),
+                    tier,
+                )
+            };
+            let one_read = allocate(func);
+            assert!(one_read.loc(Value::new(0)).is_some());
+            assert!(one_read.loc(Value::new(1)).is_none());
+            let two_read = allocate(&all_read);
+            assert!(two_read.loc(Value::new(0)).is_some());
+            assert!(two_read.loc(Value::new(1)).is_some());
+        }
     }
 }

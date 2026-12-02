@@ -34,24 +34,7 @@ pub(super) fn literal_i64x2(func: &Function, value: Value) -> Option<i64> {
 
 fn sign_comparison(func: &Function, cond: IntCC, args: [Value; 2]) -> Option<(Value, bool)> {
     // Only these six predicates and their explicit operand-swapped forms.
-    for (cc, x, k) in [
-        (cond, args[0], args[1]),
-        (
-            match cond {
-                IntCC::Slt => IntCC::Sgt,
-                IntCC::Sgt => IntCC::Slt,
-                IntCC::Sge => IntCC::Sle,
-                IntCC::Sle => IntCC::Sge,
-                IntCC::Ult => IntCC::Ugt,
-                IntCC::Ugt => IntCC::Ult,
-                IntCC::Uge => IntCC::Ule,
-                IntCC::Ule => IntCC::Uge,
-                other => other,
-            },
-            args[1],
-            args[0],
-        ),
-    ] {
+    for (cc, x, k) in [(cond, args[0], args[1]), (cond.swapped(), args[1], args[0])] {
         let Some(literal) = literal_i64x2(func, k) else {
             continue;
         };

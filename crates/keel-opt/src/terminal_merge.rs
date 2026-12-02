@@ -1,5 +1,7 @@
 //! Share equivalent terminal blocks, with bounded scalar input copies on x86.
 
+use crate::ir_edit::substitute_inputs;
+use crate::ir_match::word_or_pointer;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
     Block, CallContract, EntityRef, Function, InstData, Type, Value, ValueDef, ValueFacts,
@@ -151,12 +153,9 @@ pub fn run(f: &mut Function, merge_inputs: bool) -> bool {
         if !variable.is_empty()
             && (variable.len() > 4
                 || variable.len() * 2 + 2 >= f.block_insts(*keep).len()
-                || variable.iter().any(|&i| {
-                    !matches!(
-                        f.value_type(base[i]),
-                        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
-                    )
-                }))
+                || variable
+                    .iter()
+                    .any(|&i| !word_or_pointer(f.value_type(base[i]))))
         {
             continue;
         }
@@ -191,31 +190,9 @@ pub fn run(f: &mut Function, merge_inputs: bool) -> bool {
         }
     }
     for (block, params) in merged_inputs {
+        // Matched operations and promises still describe the exact inputs.
         for inst in f.block_insts(block).to_vec() {
-            let mut data = f.inst_data(inst).clone();
-            let mut changed = false;
-            data.for_each_operand_mut(|v| {
-                if let Some((_, input)) = params.iter().find(|(old, _)| *old == f.resolve(*v)) {
-                    *v = *input;
-                    changed = true;
-                }
-            });
-            if !changed {
-                continue;
-            }
-            // The different copies matched both their operation and their
-            // promises. Substituting their exact inputs preserves those facts.
-            let contract = f.call_contract(inst).cloned();
-            let facts = f.inst_facts(inst).copied();
-            f.replace_inst(inst, data);
-            if let Some(contract) = contract {
-                f.set_call_contract(inst, contract)
-                    .expect("a shared call retains its signature");
-            }
-            if let Some(facts) = facts {
-                f.set_inst_facts(inst, facts)
-                    .expect("a shared result retains its type");
-            }
+            substitute_inputs(f, inst, &params);
         }
     }
     f.remove_blocks(&removed);

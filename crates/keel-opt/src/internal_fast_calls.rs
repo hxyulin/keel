@@ -3,32 +3,17 @@
 //! An address-taken function that is also called directly may become fast
 //! behind a local C thunk, a single `return_call`, which every address then
 //! names. `cc(fast)` makes no promise to stay callable from C.
-use crate::Pass;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     ArgExt, CallConv, DataItem, Function, InsertPoint, InstData, Module, Purpose, Signature,
     Symbol, Type, Value,
 };
 
-pub struct InternalFastCalls;
-impl Pass for InternalFastCalls {
-    fn name(&self) -> &'static str {
-        "internal-fast-calls"
-    }
-    fn description(&self) -> &'static str {
-        "use private fast transport without C-only narrow extensions"
-    }
-    fn run(&self, _: &mut Function, _: &crate::OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(
-        &self,
-        module: &mut Module,
-        context: &mut crate::ModuleContext<'_>,
-    ) -> Option<bool> {
-        context.whole_module(module, run)
-    }
-}
+pub(crate) static INTERNAL_FAST_CALLS: crate::ModulePass = crate::ModulePass::whole(
+    "internal-fast-calls",
+    "use private fast transport without C-only narrow extensions",
+    run,
+);
 
 /// Whether a C thunk for this signature can be a single `return_call` on
 /// both native ABIs: at most six single-register arguments, and results

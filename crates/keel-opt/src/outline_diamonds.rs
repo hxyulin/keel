@@ -7,32 +7,22 @@ use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp, Block, BlockCall, CallContract, CallConv, ConvertOp, EntityRef, FuncDecl, FuncRef,
-    Function, Inst, InstData, Intrinsic, Module, Purpose, Signature, Type, Value, ValueFacts,
+    Function, Inst, InstData, Intrinsic, Module, Signature, Type, Value, ValueFacts,
 };
 
-use crate::{ModuleContext, OptimizationContext, Pass, VectorTarget};
+use crate::ir_edit::import_with_attrs;
+use crate::ir_match::{plain_word_or_pointer, word_or_pointer};
+use crate::{ModuleContext, VectorTarget};
 
 const MIN_SITES: usize = 3;
 const MIN_INSTRUCTIONS: usize = 12;
 const MAX_BLOCK_INSTRUCTIONS: usize = 18;
 const MAX_INPUTS: usize = 3;
 
-pub(super) struct OutlineDiamonds;
-
-impl Pass for OutlineDiamonds {
-    fn name(&self) -> &'static str {
-        "x86-outline-diamonds"
-    }
-
-    fn description(&self) -> &'static str {
-        "outline repeated single-result branches into shared x86 helpers"
-    }
-
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
+pub(crate) static OUTLINE_DIAMONDS: crate::ModulePass = crate::ModulePass::scoped(
+    "x86-outline-diamonds",
+    "outline repeated single-result branches into shared x86 helpers",
+    |module, context| {
         if context.target != VectorTarget::X86Sse2
             || !module.assembly.is_empty()
             || !module.files.is_empty()
@@ -40,8 +30,8 @@ impl Pass for OutlineDiamonds {
             return Some(false);
         }
         Some(outline(module, context))
-    }
-}
+    },
+);
 
 #[derive(PartialEq, Eq)]
 struct Callee(FuncDecl);
@@ -86,10 +76,6 @@ impl Site {
     }
 }
 
-fn scalar(ty: Type) -> bool {
-    matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr)
-}
-
 fn eligible(f: &Function) -> bool {
     let attrs = &f.attrs;
     f.num_blocks() >= 4
@@ -125,7 +111,7 @@ fn movable(f: &Function, inst: Inst) -> bool {
     let valid_results = f
         .inst_results(inst)
         .iter()
-        .all(|&v| f.resolve(v) == v && scalar(f.value_type(v)));
+        .all(|&v| f.resolve(v) == v && word_or_pointer(f.value_type(v)));
     valid_results
         && match f.inst_data(inst) {
             InstData::Iconst { .. } => true,
@@ -144,12 +130,12 @@ fn movable(f: &Function, inst: Inst) -> bool {
             InstData::Convert { op, .. } => {
                 matches!(op, ConvertOp::Sext | ConvertOp::Uext | ConvertOp::Trunc)
             }
-            InstData::Icmp { args, .. } => scalar(f.value_type(f.resolve(args[0]))),
+            InstData::Icmp { args, .. } => word_or_pointer(f.value_type(f.resolve(args[0]))),
             InstData::Load { flags, ty, .. } => {
-                scalar(*ty) && !flags.volatile && (flags.trap_ub || flags.notrap)
+                word_or_pointer(*ty) && !flags.volatile && (flags.trap_ub || flags.notrap)
             }
             InstData::Store { flags, value, .. } => {
-                scalar(f.value_type(f.resolve(*value)))
+                word_or_pointer(f.value_type(f.resolve(*value)))
                     && !flags.volatile
                     && (flags.trap_ub || flags.notrap)
             }
@@ -165,7 +151,7 @@ fn movable(f: &Function, inst: Inst) -> bool {
                         .params
                         .iter()
                         .chain(&callee.sig.returns)
-                        .all(|p| scalar(p.ty) && p.purpose == Purpose::Normal)
+                        .all(plain_word_or_pointer)
             }
             _ => false,
         }
@@ -216,7 +202,7 @@ fn collect(f: &Function, function: usize, groups: &mut FxHashMap<Region, Vec<Sit
             || a.args.len() != 1
             || b.args.len() != 1
             || [head, arms[0], arms[1]].contains(&join)
-            || !scalar(result)
+            || !word_or_pointer(result)
             || [left_body, right_body].into_iter().any(|body| {
                 body.len() > MAX_BLOCK_INSTRUCTIONS || !body.iter().all(|&i| movable(f, i))
             })
@@ -310,7 +296,7 @@ fn normalize(
                     *v = renamed;
                 } else if !internal.contains_key(&real)
                     && args.len() < MAX_INPUTS
-                    && scalar(f.value_type(real))
+                    && word_or_pointer(f.value_type(real))
                 {
                     let renamed = Value::new(values.len());
                     values.insert(real, renamed);
@@ -371,8 +357,7 @@ fn helper(region: &Region, name: String) -> Function {
             if let (InstData::Call { func: callee, .. }, Some(Callee(decl))) =
                 (&mut data, &inst.callee)
             {
-                *callee = func.import_function(&decl.name, decl.sig.clone());
-                func.set_callee_attrs(*callee, decl.attrs.clone());
+                *callee = import_with_attrs(&mut func, &decl.name, &decl.sig, &decl.attrs);
             }
             let new = func.append_inst(block, data);
             if let Some(v) = inst.result {
@@ -474,8 +459,7 @@ fn outline(module: &mut Module, context: &mut ModuleContext<'_>) -> bool {
             let f = &mut module.functions[site.function];
             let removed = f.block_insts(site.head)[site.start..].to_vec();
             f.remove_insts(site.head, &removed);
-            let callee = f.import_function(&helper.name, helper.sig.clone());
-            f.set_callee_attrs(callee, helper.attrs.clone());
+            let callee = import_with_attrs(f, &helper.name, &helper.sig, &helper.attrs);
             let call = f.append_inst(
                 site.head,
                 InstData::Call {
@@ -484,15 +468,8 @@ fn outline(module: &mut Module, context: &mut ModuleContext<'_>) -> bool {
                 },
             );
             let value = f.first_result(call);
-            f.append_inst(
-                site.head,
-                InstData::Jump {
-                    dest: BlockCall {
-                        block: site.join,
-                        args: vec![value],
-                    },
-                },
-            );
+            f.ins(keel_ir::InsertPoint::End(site.head))
+                .jump(site.join, &[value]);
             f.remove_blocks(&site.arms);
             context.changed[site.function] = true;
         }

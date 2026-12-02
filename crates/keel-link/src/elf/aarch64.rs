@@ -1,5 +1,5 @@
 //! AArch64 ELF relocation fields. All arithmetic is checked before insertion.
-use crate::Result;
+use crate::{Result, aarch64_fields};
 
 pub(crate) fn width(kind: u32) -> Result<u64> {
     match kind {
@@ -32,14 +32,8 @@ pub(super) fn apply(kind: u32, value: i128, place: i128, field: &[u8]) -> Result
             "AArch64 relocation {kind} overflow or misalignment"
         ))
     };
-    let signed = |n: i128, bits: u32, scale: u32| -> Result<u32> {
-        if n % (1i128 << scale) != 0
-            || n < -(1i128 << (bits + scale - 1))
-            || n >= 1i128 << (bits + scale - 1)
-        {
-            return Err(overflow());
-        }
-        Ok(((n >> scale) & ((1i128 << bits) - 1)) as u32)
+    let signed = |delta, bits, scale| {
+        aarch64_fields::signed_immediate(delta, bits, scale).ok_or_else(overflow)
     };
     match kind {
         257 => {
@@ -136,13 +130,12 @@ pub(super) fn apply(kind: u32, value: i128, place: i128, field: &[u8]) -> Result
             } else {
                 value & 4095
             };
-            word = (word & !((4095 << 10) | (1 << 22)))
-                | (immediate as u32) << 10
+            word = aarch64_fields::imm12(word & !(1 << 22), immediate as u32)
                 | if kind == 549 { 1 << 22 } else { 0 };
         }
         282 | 283 => {
             instruction(word & 0xfc000000 == if kind == 283 { 0x94000000 } else { 0x14000000 })?;
-            word = (word & !0x03ffffff) | signed(value - place, 26, 2)?;
+            word = aarch64_fields::branch26(word, value - place).ok_or_else(overflow)?;
         }
         273 | 280 => {
             instruction(if kind == 273 {
@@ -169,11 +162,11 @@ pub(super) fn apply(kind: u32, value: i128, place: i128, field: &[u8]) -> Result
             } else {
                 signed(delta, 21, if page { 12 } else { 0 })?
             };
-            word = (word & !((3 << 29) | (0x7ffff << 5))) | (imm & 3) << 29 | (imm >> 2) << 5;
+            word = aarch64_fields::adr(word, imm);
         }
         277 => {
             instruction(word & 0x7fc00000 == 0x11000000)?;
-            word = (word & !(4095 << 10)) | ((value & 4095) as u32) << 10;
+            word = aarch64_fields::imm12(word, (value & 4095) as u32);
         }
         278 | 284..=286 | 299 | 312 => {
             let scale = match kind {
@@ -183,18 +176,11 @@ pub(super) fn apply(kind: u32, value: i128, place: i128, field: &[u8]) -> Result
                 299 => 4,
                 _ => 3,
             };
-            instruction(word & 0x3b000000 == 0x39000000)?;
-            let actual = if word & 0x04800000 == 0x04800000 {
-                4
-            } else {
-                word >> 30
-            };
-            instruction(actual == scale && (kind != 312 || word & 0xffc00000 == 0xf9400000))?;
-            let low = value & 4095;
-            if low % (1 << scale) != 0 {
-                return Err(overflow());
-            }
-            word = (word & !(4095 << 10)) | ((low >> scale) as u32) << 10;
+            instruction(
+                aarch64_fields::load_store_scale(word) == Some(scale)
+                    && (kind != 312 || word & 0xffc00000 == 0xf9400000),
+            )?;
+            word = aarch64_fields::scaled_low12(word, value, scale).ok_or_else(overflow)?;
         }
         _ => return Err(format!("unsupported AArch64 relocation {kind}").into()),
     }

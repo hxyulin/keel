@@ -65,9 +65,81 @@ pub(super) fn signed_word64(n: i128) -> i128 {
         n
     }
 }
+fn address32(m: &Memory) -> bool {
+    m.base.into_iter().chain(m.index).any(|r| r.width == 32)
+}
+
+fn needs_rex(r: Register) -> bool {
+    r.width == 8 && r.number >= 4 && !r.high_byte
+}
+
+fn mandatory_prefix_bits(prefix: i16) -> u8 {
+    match prefix {
+        0x66 => 1,
+        0xf3 => 2,
+        0xf2 => 3,
+        _ => 0,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ModRm<'a> {
+    Register(Register),
+    Memory(&'a Memory),
+}
+
+impl<'a> ModRm<'a> {
+    fn from_operand(operand: &'a Operand) -> Option<Self> {
+        match operand {
+            R(r) => Some(Self::Register(*r)),
+            M(m) => Some(Self::Memory(m)),
+            _ => None,
+        }
+    }
+
+    fn extensions(self) -> (u8, u8) {
+        match self {
+            Self::Register(r) => (r.number >> 3, 0),
+            Self::Memory(m) => (
+                m.base
+                    .filter(|r| r.class != RegisterClass::Rip)
+                    .map_or(0, |r| r.number >> 3),
+                m.index.map_or(0, |r| r.number >> 3),
+            ),
+        }
+    }
+
+    fn address_prefix(self, out: &mut Encoding<'a>, address32: bool) {
+        if let Self::Memory(m) = self
+            && let Some(segment) = m.segment
+        {
+            out.bytes.push(segment);
+        }
+        if address32 {
+            out.bytes.push(0x67);
+        }
+    }
+
+    fn emit(
+        self,
+        out: &mut Encoding<'a>,
+        field: u8,
+        scale: u16,
+        address32: bool,
+        force_sib: bool,
+    ) -> Result<(), String> {
+        match self {
+            Self::Register(r) => out.bytes.push(0xc0 | ((field & 7) << 3) | (r.number & 7)),
+            Self::Memory(m) => out.memory_scaled_address(field, m, scale, address32, force_sib)?,
+        }
+        Ok(())
+    }
+}
+
 struct LegacyPrefix {
     mandatory: u8,
-    bits: u16,
+    operand16: bool,
+    wide: bool,
     rex2: bool,
 }
 
@@ -97,6 +169,16 @@ impl<'a> Encoding<'a> {
         });
         self.number(n, bytes);
     }
+    fn relocation(&mut self, address: &'a Address, width: u8, kind: RelocKind) {
+        self.fixups.push(Fixup {
+            offset: self.bytes.len(),
+            width,
+            address,
+            adjust: 0,
+            kind,
+        });
+        self.number(0, width);
+    }
     fn imm(&mut self, a: &'a Address, bytes: u8, signed: bool) -> Result<(), String> {
         if let Some(n) = constant(a) {
             let n = if signed { signed_word64(n) } else { n };
@@ -118,14 +200,7 @@ impl<'a> Encoding<'a> {
                 (Modifier::DtpOff, 8, _) => RelocKind::DtpOff64,
                 _ => return Err("unsupported immediate relocation".into()),
             };
-            self.fixups.push(Fixup {
-                offset: self.bytes.len(),
-                width: bytes,
-                address: a,
-                adjust: 0,
-                kind,
-            });
-            self.number(0, bytes);
+            self.relocation(a, bytes, kind);
         }
         Ok(())
     }
@@ -133,75 +208,37 @@ impl<'a> Encoding<'a> {
         if !matches!(a.modifier, Modifier::None | Modifier::Plt) {
             return Err("invalid branch relocation modifier".into());
         }
-        self.fixups.push(Fixup {
-            offset: self.bytes.len(),
-            width,
-            address: a,
-            adjust: 0,
-            kind: if width == 1 {
-                RelocKind::Pc8
-            } else if plt || a.modifier == Modifier::Plt {
-                RelocKind::Plt32
-            } else {
-                RelocKind::Pc32
-            },
-        });
-        self.number(0, width);
+        let kind = if width == 1 {
+            RelocKind::Pc8
+        } else if plt || a.modifier == Modifier::Plt {
+            RelocKind::Plt32
+        } else {
+            RelocKind::Pc32
+        };
+        self.relocation(a, width, kind);
         Ok(())
     }
-    /// Emit legacy prefixes, REX, opcode and ModRM/SIB. `reg` is an opcode extension or register field.
-    fn rm(
+    fn legacy_opcode(
         &mut self,
         prefix: LegacyPrefix,
         opcode: &[u8],
-        field: u8,
-        rm: &'a Operand,
-        field_byte: Option<Register>,
+        [r, x, b]: [u8; 3],
+        force_rex: bool,
+        high_byte: bool,
     ) -> Result<(), String> {
-        let LegacyPrefix {
-            mandatory: prefix,
-            bits,
-            rex2,
-        } = prefix;
-        let (b, x) = match rm {
-            R(r) if r.class != RegisterClass::Rip => (r.number >> 3, 0),
-            M(m) => (
-                m.base
-                    .filter(|r| r.class != RegisterClass::Rip)
-                    .map_or(0, |r| r.number >> 3),
-                m.index.map_or(0, |r| r.number >> 3),
-            ),
-            _ => return Err("expected register or memory".into()),
-        };
-        if let M(m) = rm
-            && let Some(segment) = m.segment
-        {
-            self.bytes.push(segment)
+        if prefix.mandatory != 0 {
+            self.bytes.push(prefix.mandatory);
         }
-        if matches!(rm,M(m) if m.base.into_iter().chain(m.index).any(|r| r.width==32)) {
-            self.bytes.push(0x67);
+        if prefix.operand16 && prefix.mandatory != 0x66 {
+            self.bytes.push(0x66);
         }
-        if prefix != 0 {
-            self.bytes.push(prefix)
-        }
-        if bits == 16 && prefix != 0x66 {
-            self.bytes.push(0x66)
-        }
-        let rex = 0x40
-            | if bits == 64 { 8 } else { 0 }
-            | (((field >> 3) & 1) << 2)
-            | ((x & 1) << 1)
-            | (b & 1);
-        let byte_regs = [field_byte, if let R(r) = rm { Some(*r) } else { None }];
-        let force = byte_regs
-            .into_iter()
-            .flatten()
-            .any(|r| r.width == 8 && r.number >= 4 && !r.high_byte);
-        if rex2 || rex != 0x40 || force {
-            if byte_regs.into_iter().flatten().any(|r| r.high_byte) {
+        let rex = 0x40 | (u8::from(prefix.wide) << 3) | ((r & 1) << 2) | ((x & 1) << 1) | (b & 1);
+        let mut skip = 0;
+        if prefix.rex2 || rex != 0x40 || force_rex {
+            if high_byte {
                 return Err("high-byte register cannot be encoded with REX".into());
             }
-            if rex2 {
+            if prefix.rex2 {
                 let map1 = opcode.len() == 2 && opcode[0] == 0x0f;
                 if opcode.len() != 1 && !map1 {
                     return Err("REX2 only supports legacy opcode maps 0 and 1".into());
@@ -209,41 +246,57 @@ impl<'a> Encoding<'a> {
                 self.bytes.extend([
                     0xd5,
                     (u8::from(map1) << 7)
-                        | ((field >> 4) << 6)
+                        | ((r >> 1) << 6)
                         | ((x >> 1) << 5)
                         | ((b >> 1) << 4)
                         | (rex & 15),
                 ]);
-                self.bytes.extend_from_slice(&opcode[usize::from(map1)..]);
+                skip = usize::from(map1);
             } else {
                 self.bytes.push(rex);
-                self.bytes.extend_from_slice(opcode);
             }
-        } else {
-            self.bytes.extend_from_slice(opcode);
         }
-        match rm {
-            R(r) => self.bytes.push(0xc0 | ((field & 7) << 3) | (r.number & 7)),
-            M(m) => self.memory(field, m)?,
-            _ => unreachable!(),
-        }
+        self.bytes.extend_from_slice(&opcode[skip..]);
         Ok(())
     }
-    fn memory(&mut self, field: u8, m: &'a Memory) -> Result<(), String> {
-        self.memory_scaled(field, m, 1)
+
+    fn rm(
+        &mut self,
+        prefix: LegacyPrefix,
+        opcode: &[u8],
+        field: u8,
+        operand: &'a Operand,
+        field_byte: Option<Register>,
+    ) -> Result<(), String> {
+        let rm = ModRm::from_operand(operand)
+            .filter(|rm| !matches!(rm, ModRm::Register(r) if r.class == RegisterClass::Rip))
+            .ok_or("expected register or memory")?;
+        let address32 = matches!(rm, ModRm::Memory(m) if address32(m));
+        rm.address_prefix(self, address32);
+        let (b, x) = rm.extensions();
+        let mut registers = field_byte.into_iter().chain(match rm {
+            ModRm::Register(r) => Some(r),
+            ModRm::Memory(_) => None,
+        });
+        self.legacy_opcode(
+            prefix,
+            opcode,
+            [field >> 3, x, b],
+            registers.clone().any(needs_rex),
+            registers.any(|r| r.high_byte),
+        )?;
+        rm.emit(self, field, 1, address32, false)
     }
-    fn memory_scaled(&mut self, field: u8, m: &'a Memory, scale: u16) -> Result<(), String> {
-        self.memory_scaled_address(field, m, scale, false, false)
-    }
+
     fn memory_scaled_address(
         &mut self,
         field: u8,
         m: &'a Memory,
         scale: u16,
-        address32: bool,
+        force_address32: bool,
         force_sib: bool,
     ) -> Result<(), String> {
-        let address32 = address32 || m.base.into_iter().chain(m.index).any(|r| r.width == 32);
+        let address32 = force_address32 || address32(m);
         let a = &m.displacement;
         let symbolic = a.expression.add.is_some()
             || a.expression.subtract.is_some()
@@ -268,14 +321,7 @@ impl<'a> Encoding<'a> {
                     Modifier::GotTpOff => RelocKind::GotTpOff,
                     _ => return Err("invalid RIP-relative modifier".into()),
                 };
-                self.fixups.push(Fixup {
-                    offset: self.bytes.len(),
-                    width: 4,
-                    address: a,
-                    adjust: 0,
-                    kind,
-                });
-                self.number(0, 4);
+                self.relocation(a, 4, kind);
             } else {
                 // Numeric IP-relative displacements use the selected address size.
                 self.imm(a, 4, !address32)?;
@@ -325,11 +371,11 @@ struct VexPrefix {
 }
 
 impl<'a> Encoding<'a> {
-    fn vex_rm_bits(
+    fn vex(
         &mut self,
         prefix: VexPrefix,
         byte: u8,
-        rm: &'a Operand,
+        operand: Option<&'a Operand>,
         address32: bool,
     ) -> Result<(), String> {
         let VexPrefix {
@@ -341,27 +387,20 @@ impl<'a> Encoding<'a> {
             wide: w,
             force_sib,
         } = prefix;
-        let (b, x) = match rm {
-            R(r) => (r.number >> 3, 0),
-            M(m) => (
-                m.base
-                    .filter(|r| r.class != RegisterClass::Rip)
-                    .map_or(0, |r| r.number >> 3),
-                m.index.map_or(0, |r| r.number >> 3),
-            ),
-            _ => return Err("expected XMM register or memory".into()),
+        let rm = operand
+            .map(|o| ModRm::from_operand(o).ok_or("expected XMM register or memory"))
+            .transpose()?;
+        let (b, x) = rm.map_or((0, 0), ModRm::extensions);
+        if let Some(rm) = rm {
+            rm.address_prefix(self, address32);
+        }
+        // An absent source leaves all four encoded vvvv bits set.
+        let v = source.map_or(0x78, |r| (!r & 15) << 3) | (u8::from(l) << 2) | (u8::from(w) << 7);
+        let r = if rm.is_some() {
+            ((!field >> 3) & 1) << 7
+        } else {
+            0x80
         };
-        if let M(m) = rm
-            && let Some(segment) = m.segment
-        {
-            self.bytes.push(segment);
-        }
-        if address32 {
-            self.bytes.push(0x67);
-        }
-        // None means reserved encoded vvvv=1111, not register 15.
-        let v = source.map_or(0x78, |r| ((!r) & 15) << 3) | (u8::from(l) << 2) | (u8::from(w) << 7);
-        let r = ((!field >> 3) & 1) << 7;
         if map == 1 && b == 0 && x == 0 && !w {
             self.bytes.extend([0xc5, r | v | pp]);
         } else {
@@ -369,10 +408,8 @@ impl<'a> Encoding<'a> {
                 .extend([0xc4, r | ((!x & 1) << 6) | ((!b & 1) << 5) | map, v | pp]);
         }
         self.bytes.push(byte);
-        match rm {
-            R(r) => self.bytes.push(0xc0 | ((field & 7) << 3) | (r.number & 7)),
-            M(m) => self.memory_scaled_address(field, m, 1, address32, force_sib)?,
-            _ => unreachable!(),
+        if let Some(rm) = rm {
+            rm.emit(self, field, 1, address32, force_sib)?;
         }
         Ok(())
     }
@@ -452,7 +489,7 @@ fn validate(i: &Instruction) -> Result<(), String> {
                 {
                     return Err("invalid memory width/scale/segment".into());
                 }
-                let address32 = m.base.into_iter().chain(m.index).any(|r| r.width == 32);
+                let address32 = address32(m);
                 let features = i.opcode.required_features();
                 // VEX/VSIB encoders have their own prefix paths. Keep their
                 // existing address-size contract until those paths support 67.
@@ -464,10 +501,7 @@ fn validate(i: &Instruction) -> Result<(), String> {
                 {
                     return Err("32-bit addresses are not supported on VEX/v3 forms".into());
                 }
-                if let (Some(base), Some(index)) = (m.base, m.index)
-                    && index.class == RegisterClass::Gpr
-                    && base.width != index.width
-                {
+                if m.mixed_address_widths() {
                     return Err("mixed address register widths".into());
                 }
                 for (is_index, r) in [(false, m.base), (true, m.index)]
@@ -489,11 +523,7 @@ fn validate(i: &Instruction) -> Result<(), String> {
                         return Err("invalid address register".into());
                     }
                 }
-                if m.index.is_some_and(|r| {
-                    r.class == RegisterClass::Rip || r.class == RegisterClass::Gpr && r.number == 4
-                }) || (m.base.is_some_and(|r| r.class == RegisterClass::Rip)
-                    && m.index.is_some())
-                {
+                if m.invalid_address_index() {
                     return Err("invalid address index".into());
                 }
             }

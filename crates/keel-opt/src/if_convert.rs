@@ -2,6 +2,8 @@
 //! and nested shapes reduced from the inside out through private jump chains.
 //! Arm instructions use an explicit nontrapping scalar allowlist; memory, calls, division, floating
 //! point, exception operations and aliased definitions are never speculated.
+use crate::ir_match::{uses_outside, word_or_pointer};
+use crate::loop_ir::{remap, remapped};
 use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
@@ -159,15 +161,7 @@ pub fn run(f: &mut Function) -> bool {
                 )
             })
             .collect();
-        if f.layout_insts().any(|(b, i)| {
-            if arms.contains(&b) {
-                return false;
-            }
-            let mut outside = false;
-            f.inst_data(i)
-                .for_each_operand(|v| outside |= defs.contains(&f.resolve(v)));
-            outside
-        }) {
+        if uses_outside(f, |b| arms.contains(&b), |v| defs.contains(&v)) {
             continue;
         }
         let mut edges = [left.edge.clone(), right.edge.clone()];
@@ -222,13 +216,9 @@ pub(crate) fn fold_same_destination(f: &mut Function, term: Inst) -> bool {
 }
 
 fn canonical_params(f: &Function, b: Block) -> bool {
-    f.block_params(b).iter().all(|&v| {
-        f.resolve(v) == v
-            && matches!(
-                f.value_type(v),
-                Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
-            )
-    })
+    f.block_params(b)
+        .iter()
+        .all(|&v| f.resolve(v) == v && word_or_pointer(f.value_type(v)))
 }
 #[derive(Clone)]
 struct Path {
@@ -269,27 +259,19 @@ fn paths(f: &Function, cfg: &ControlFlowGraph, head: Block, edge: &BlockCall) ->
             break;
         }
         // Edge operands were already rewritten in the predecessor's scope.
-        // Extend only after collecting all replacements, never by repeatedly
-        // applying substitutions to operands (which breaks permutations).
-        let incoming: Vec<_> = f
-            .block_params(b)
-            .iter()
-            .copied()
-            .zip(path.edge.args.iter().map(|&v| f.resolve(v)))
-            .collect();
-        mapping.extend(incoming);
-        let rewrite = |v: Value| {
-            let v = f.resolve(v);
-            mapping.get(&v).copied().unwrap_or(v)
-        };
+        // Extend from those arguments so each substitution is simultaneous.
+        mapping.extend(
+            f.block_params(b)
+                .iter()
+                .copied()
+                .zip(path.edge.args.iter().map(|&v| f.resolve(v))),
+        );
         for &i in body {
-            let mut d = f.inst_data(i).clone();
-            d.for_each_operand_mut(|v| *v = rewrite(*v));
-            path.insts.push((i, d));
+            path.insts.push((i, remapped(f, i, &mapping)));
         }
         path.edge = dest.clone();
         for v in &mut path.edge.args {
-            *v = rewrite(*v);
+            *v = remap(f, &mapping, *v);
         }
         path.blocks.push(b);
         previous = b;

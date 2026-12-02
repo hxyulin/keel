@@ -1,7 +1,7 @@
 //! Long-mode byte decoding from the same generated forms as the assembler.
 use keel_asm_ir::x86::{
     EvexOptions, Register, RegisterClass, Rounding,
-    evex::EvexForm,
+    evex::{self, EvexForm, EvexOperandStyle},
     isa::{self, IsaForm, IsaOperand},
 };
 use std::fmt;
@@ -47,20 +47,8 @@ impl fmt::Display for Operand {
                 segment,
                 ..
             } => {
-                let width = match bits {
-                    8 => "byte",
-                    16 => "word",
-                    32 => "dword",
-                    48 => "fword",
-                    64 => "qword",
-                    80 => "tbyte",
-                    128 => "xmmword",
-                    256 => "ymmword",
-                    512 => "zmmword",
-                    _ => "",
-                };
-                if !width.is_empty() {
-                    write!(f, "{width} ptr ")?;
+                if let Some(prefix) = keel_asm_ir::x86::memory_size_prefix(*bits) {
+                    f.write_str(prefix)?;
                 }
                 if let Some(segment) = segment {
                     write!(f, "{segment}:")?;
@@ -126,61 +114,23 @@ impl fmt::Display for Instruction {
                 .unwrap_or(self.form.mnemonic)
         };
         f.write_str(mnemonic)?;
-        let rounding = self.evex.and_then(|options| options.rounding).map(|round| {
-            let before_last = match self.operands.last() {
+        let options = self.evex.unwrap_or_default();
+        let round_before_last = options.rounding.is_some()
+            && match self.operands.last() {
                 Some(Operand::Immediate(_)) => true,
                 Some(Operand::Register(name)) => Register::parse(name)
                     .is_some_and(|register| register.class == RegisterClass::Gpr),
                 _ => false,
             };
-            let index = if before_last {
-                self.operands.len().saturating_sub(1)
-            } else {
-                self.operands.len()
-            };
-            (index, round)
-        });
-        let broadcast = self
-            .evex
-            .filter(|options| options.broadcast != 0)
-            .and_then(|options| {
-                self.operands
-                    .iter()
-                    .position(|operand| matches!(operand, Operand::Memory { .. }))
-                    .map(|index| (index, options.broadcast))
-            });
-        let mut separator = " ";
-        for (index, operand) in self.operands.iter().enumerate() {
-            if let Some((at, round)) = rounding
-                && at == index
-            {
-                write!(f, "{separator}{{{}}}", round.name())?;
-                separator = ", ";
-            }
-            write!(f, "{separator}{operand}")?;
-            separator = ", ";
-            if index == 0
-                && let Some(options) = self.evex
-            {
-                if let Some(mask) = options.mask {
-                    write!(f, "{{k{mask}}}")?;
-                }
-                if options.zero {
-                    f.write_str("{z}")?;
-                }
-            }
-            if let Some((at, count)) = broadcast
-                && at == index
-            {
-                write!(f, "{{1to{count}}}")?;
-            }
-        }
-        if let Some((at, round)) = rounding
-            && at == self.operands.len()
-        {
-            write!(f, "{separator}{{{}}}", round.name())?;
-        }
-        Ok(())
+        evex::write_operands(
+            f,
+            options,
+            &self.operands,
+            EvexOperandStyle::Disassembly,
+            round_before_last,
+            |operand| matches!(operand, Operand::Memory { .. }),
+            |w, operand| write!(w, "{operand}"),
+        )
     }
 }
 
@@ -382,15 +332,10 @@ fn gpr(n: u8, bits: u16, rex: bool) -> String {
     .to_string()
 }
 fn register(spec: IsaOperand, n: u8, size: u16, p: Prefix) -> Option<String> {
+    if let Some(bits) = spec.gpr_width(size, p.address()) {
+        return Some(gpr(n, bits, spec.kind != "gpr8" || p.rex != 0 || p.vex));
+    }
     Some(match spec.kind {
-        "gpr8" => gpr(n, 8, p.rex != 0 || p.vex),
-        "gpr16" => gpr(n, 16, true),
-        "gpr32" => gpr(n, 32, true),
-        "gpr64" => gpr(n, 64, true),
-        "gpr16_32_64" => gpr(n, size, true),
-        "gpr32_32_64" => gpr(n, if size == 64 { 64 } else { 32 }, true),
-        "gpr16_32_32" => gpr(n, if size == 16 { 16 } else { 32 }, true),
-        "gpr_asz" => gpr(n, p.address(), true),
         "implicit_reg" => match spec.register {
             "osz_ax" => gpr(0, size, true),
             "asz_ax" => gpr(0, p.address(), true),
@@ -600,24 +545,15 @@ fn decode_form(
         let operand = match spec.kind {
             "mem" | "mem_vsibx" | "mem_vsiby" | "mem_vsibz" | "agen" | "agen_norel" => {
                 let mem = mem?;
-                let vsib = spec.kind.starts_with("mem_vsib");
-                let index = mem.index.filter(|n| vsib || *n != 4).map(|n| {
-                    let n = if vsib && p.evex.is_some() {
-                        n + (p.source >> 4) * 16
-                    } else {
-                        n
-                    };
-                    if vsib {
-                        format!(
-                            "{}{n}",
-                            if spec.kind == "mem_vsibx" {
-                                "xmm"
-                            } else if spec.kind == "mem_vsiby" {
-                                "ymm"
-                            } else {
-                                "zmm"
-                            }
-                        )
+                let vsib = spec.vsib_index_kind();
+                let index = mem.index.filter(|n| vsib.is_some() || *n != 4).map(|n| {
+                    if let Some(kind) = vsib {
+                        let n = n + if p.evex.is_some() {
+                            (p.source >> 4) * 16
+                        } else {
+                            0
+                        };
+                        format!("{kind}{n}")
                     } else {
                         gpr(n, p.address(), true)
                     }
@@ -672,7 +608,7 @@ fn decode_form(
         };
         operands.push(operand);
     }
-    let vsib = f.operands.iter().any(|o| o.kind.starts_with("mem_vsib"));
+    let vsib = f.operands.iter().any(|o| o.vsib_index_kind().is_some());
     if !f.operands.iter().any(|o| o.encoding == "ndsndd")
         && (p.vex || p.evex.is_some())
         && (if vsib && p.evex.is_some() {

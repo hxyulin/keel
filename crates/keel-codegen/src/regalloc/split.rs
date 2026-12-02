@@ -60,26 +60,12 @@ pub(super) fn allocate(input: &AllocationInput<'_>) -> Allocation {
         || (0..input.func.num_values())
             .any(|i| input.func.value_type(Value::new(i)).is_vector())
     {
-        return allocate_tier_inner(
-            input.func,
-            input.pools,
-            input.is_call,
-            input.returns_twice,
-            input.selection,
-            AllocationTier::Full,
-        );
+        return allocate_tier_inner(input, AllocationTier::Full);
     }
     let func = input.func;
     let cfg = ControlFlowGraph::compute(func);
     let order = cfg.reverse_postorder(func);
-    let intervals = build_intervals(
-        func,
-        &cfg,
-        &order,
-        input.is_call,
-        input.returns_twice,
-        input.selection,
-    );
+    let intervals = input.intervals(&cfg, &order);
     let mut locs = [vec![None; func.num_values()], vec![None; func.num_values()]];
     let mut spills = linear_scan(&intervals, input.pools, &mut locs, &input.selection.hints);
     let spill_slots = assign_spill_slots(&mut spills, &mut locs);
@@ -98,40 +84,14 @@ pub(super) fn allocate_adaptive(input: &AllocationInput<'_>) -> Allocation {
         .layout_insts()
         .any(|(_, i)| input.returns_twice(i))
     {
-        return allocate_tier_inner(
-            input.func,
-            input.pools,
-            input.is_call,
-            input.returns_twice,
-            input.selection,
-            AllocationTier::Full,
-        );
+        return allocate_tier_inner(input, AllocationTier::Full);
     }
     let func = input.func;
     let cfg = ControlFlowGraph::compute(func);
     let (order, weights) = allocation_order(func, &cfg, AllocationTier::Full);
-    let intervals = build_intervals(
-        func,
-        &cfg,
-        &order,
-        input.is_call,
-        input.returns_twice,
-        input.selection,
-    );
-    let mut locs = [vec![None; func.num_values()], vec![None; func.num_values()]];
-    let mut spills = weighted::linear_scan(
-        func,
-        input.selection,
-        &order,
-        &intervals,
-        input.pools,
-        &mut locs,
-        &weights,
-        false,
-        weighted::LengthPenalty::Linear,
-    );
-    let spill_slots = assign_spill_slots(&mut spills, &mut locs);
-    let alloc = baseline_allocation(order, locs, spill_slots, input.pools);
+    let intervals = input.intervals(&cfg, &order);
+    let (alloc, spills) =
+        weighted::allocate(input, order, &intervals, &weights, Default::default());
     if spills.is_empty() {
         return alloc;
     }

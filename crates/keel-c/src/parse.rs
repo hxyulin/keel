@@ -50,7 +50,7 @@ enum Sym {
     Enum(i64, IntKind, Option<usize>),
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 struct Scope<'a> {
     /// Names first bound in this scope, restored in reverse order on exit.
     names: Vec<&'a str>,
@@ -448,6 +448,23 @@ pub(crate) struct FuncState<'a> {
     pub x86_feature_error: Option<Error>,
 }
 
+struct Parameter<'a> {
+    name: Option<&'a str>,
+    id: LocalId,
+    loc: Loc,
+}
+
+/// The scope and locals of a completed function declarator, reusable by a
+/// definition. Parsing another declarator can replace this slot.
+struct ParameterList<'a> {
+    function: &'a FuncTy<'a>,
+    scope: Scope<'a>,
+    bindings: Vec<(&'a str, Sym)>,
+    state: FuncState<'a>,
+    parameters: Vec<Parameter<'a>>,
+    star: bool,
+}
+
 pub struct Parser<'a> {
     lexer: Lexer<'a>,
     /// Tokens of the file-scope declaration being parsed, and those read
@@ -494,17 +511,9 @@ pub struct Parser<'a> {
     /// Runtime bounds are admitted in automatic and parameter declarators.
     vla_allowed: bool,
     in_parameter_list: bool,
-    /// Parameters of the last parameter list parsed: those of a function
-    /// definition's declarator, when its body follows.
-    last_param_function: Option<&'a FuncTy<'a>>,
-    last_param_scope: Option<Scope<'a>>,
-    last_param_bindings: Vec<(&'a str, Sym)>,
-    last_param_state: Option<FuncState<'a>>,
-    last_param_ids: Vec<LocalId>,
-    last_param_star: bool,
+    last_parameters: Option<ParameterList<'a>>,
     parameter_arrays: Vec<(&'a ArrayTy<'a>, TypeQualifiers)>,
     parameter_star: bool,
-    last_params: Vec<(Option<&'a str>, Ty<'a>, Sugar<'a>, Loc)>,
     /// Counts names made up for static locals and compound literals.
     unique: usize,
     pub(crate) target: Target,
@@ -840,15 +849,9 @@ impl<'a> Parser<'a> {
             external_def: HashSet::default(),
             vla_allowed: false,
             in_parameter_list: false,
-            last_param_function: None,
-            last_param_scope: None,
-            last_param_bindings: Vec::new(),
-            last_param_state: None,
-            last_param_ids: Vec::new(),
-            last_param_star: false,
+            last_parameters: None,
             parameter_arrays: Vec::new(),
             parameter_star: false,
-            last_params: Vec::new(),
             unique: 0,
             target,
             language,
@@ -1204,8 +1207,13 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn pop_scope(&mut self) {
+        self.take_scope();
+    }
+
+    fn take_scope(&mut self) -> Scope<'a> {
         let depth = self.scopes.len() - 1;
-        for name in self.scopes.pop().unwrap().names.into_iter().rev() {
+        let mut scope = self.scopes.pop().unwrap();
+        for name in scope.names.drain(..).rev() {
             let key = self.name_key(name);
             let bindings = self.names.get_mut(&key).unwrap();
             debug_assert_eq!(bindings.last().unwrap().0, depth);
@@ -1214,6 +1222,7 @@ impl<'a> Parser<'a> {
                 self.names.remove(&key);
             }
         }
+        scope
     }
 
     /// Opens a block scope in a function, giving its index.
@@ -1283,6 +1292,16 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn init_node(&self, init: Init<'a>) -> &'a Init<'a> {
         self.nodes.alloc(init)
+    }
+
+    pub(crate) fn expr_init(&self, expr: Expr<'a>) -> Init<'a> {
+        Init {
+            items: self.slice(&[InitItem::Expr {
+                offset: 0,
+                expr: self.node(expr),
+                bits: None,
+            }]),
+        }
     }
 
     /// A copy of `items` (parts of the tree), with the nodes.
@@ -1501,33 +1520,14 @@ impl<'a> Parser<'a> {
         init: Init<'a>,
         is_const: bool,
     ) -> usize {
-        let align = self.align_of(&ty);
         self.globals.push(Global {
-            gnu_inline: false,
-            gnu_inline_only: false,
-            nonstring: false,
-            symbol: name,
-            name,
-            ty,
-            sugar: Sugar::Plain,
-            align,
+            align: self.align_of(&ty),
             internal: true,
             defined: true,
             compound_literal: true,
             init: Some(init),
             is_const,
-            thread_local: false,
-            returns_twice: false,
-            incompatible_return: false,
-            library_builtin_compatible: false,
-            function_attrs: keel_ir::FunctionAttrs::default(),
-            visibility: None,
-            weak: None,
-            lifecycle: None,
-            used: false,
-            retain: None,
-            section: None,
-            func: None,
+            ..Global::new(name, ty)
         });
         self.globals.len() - 1
     }
@@ -1677,7 +1677,7 @@ impl<'a> Parser<'a> {
     ) -> R<()> {
         loop {
             let loc = self.loc();
-            self.last_param_function = None;
+            self.last_parameters = None;
             let bound_start = self.vm_bound_mark();
             let mut d = if spec.infer {
                 let name = self.ident()?;
@@ -1711,19 +1711,11 @@ impl<'a> Parser<'a> {
             // Evaluate only bounds introduced here. A VM typedef reuses its
             // captured locals, even when its source variables have changed.
             let bounds = self.take_vm_bounds(bound_start);
-            for (id, bound) in bounds {
-                out.push(Stmt::Init(
-                    id,
-                    Init {
-                        items: self.slice(&[InitItem::Expr {
-                            offset: 0,
-                            expr: self.node(bound),
-                            bits: None,
-                        }]),
-                    },
-                    loc,
-                ));
-            }
+            out.extend(
+                bounds
+                    .into_iter()
+                    .map(|(id, bound)| Stmt::Init(id, self.expr_init(bound), loc)),
+            );
             let mut attrs = spec.attrs.clone();
             attrs.merge(d.attrs);
             let label = self.asm_label_and_attrs(&mut attrs)?;
@@ -1783,13 +1775,7 @@ impl<'a> Parser<'a> {
                 if spec.is_const {
                     d.sugar = Sugar::Const(self.sugar_ref(d.sugar));
                 }
-                Some(Init {
-                    items: self.slice(&[InitItem::Expr {
-                        offset: 0,
-                        expr: self.node(expr),
-                        bits: None,
-                    }]),
-                })
+                Some(self.expr_init(expr))
             } else {
                 None
             };
@@ -1871,22 +1857,23 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 if fty.form == FunctionForm::Unspecified && file_scope && self.is("{") {
-                    let direct = self
-                        .last_param_function
-                        .is_some_and(|f| std::ptr::eq(f, fty));
-                    fty = self.arena.alloc(FuncTy {
+                    let new = self.arena.alloc(FuncTy {
                         form: FunctionForm::OldStyleDefinition,
                         ..*fty
                     });
-                    if direct {
-                        self.last_param_function = Some(fty);
+                    if let Some(list) = &mut self.last_parameters
+                        && std::ptr::eq(list.function, fty)
+                    {
+                        list.function = new;
                     }
+                    fty = new;
                 }
                 if fty.form == FunctionForm::OldStyleDefinition {
                     if !file_scope
                         || !self
-                            .last_param_function
-                            .is_some_and(|f| std::ptr::eq(f, fty))
+                            .last_parameters
+                            .as_ref()
+                            .is_some_and(|list| std::ptr::eq(list.function, fty))
                     {
                         return Err(Error::new(
                             name_loc,
@@ -1926,9 +1913,8 @@ impl<'a> Parser<'a> {
                     Sugar::Func(ret) => ret.pointee(&self.typedefs),
                     _ => Sugar::Plain,
                 };
-                self.globals[g].library_builtin_compatible &= !returned.is_const(&self.typedefs)
-                    && !returned.is_volatile(&self.typedefs)
-                    && !returned.is_restrict(&self.typedefs);
+                self.globals[g].library_builtin_compatible &=
+                    returned.qualifier_bits(&self.typedefs) == 0;
                 self.globals[g].sugar = d.sugar;
                 self.symbol_attrs(g, &attrs)?;
                 if let Some(objects) = &mut self.unused_globals {
@@ -2155,31 +2141,14 @@ impl<'a> Parser<'a> {
                 self.text.intern(&symbol)
             };
             self.globals.push(Global {
-                gnu_inline: false,
-                gnu_inline_only: false,
-                nonstring: false,
-                name,
                 symbol,
-                ty: d.ty,
                 sugar: d.sugar,
                 align,
                 internal: true,
                 defined: true,
-                compound_literal: false,
-                init: None,
                 is_const,
                 thread_local: spec.thread_local,
-                returns_twice: false,
-                incompatible_return: false,
-                library_builtin_compatible: false,
-                function_attrs: keel_ir::FunctionAttrs::default(),
-                visibility: None,
-                weak: None,
-                lifecycle: None,
-                used: false,
-                retain: None,
-                section: None,
-                func: None,
+                ..Global::new(name, d.ty)
             });
             let g = self.globals.len() - 1;
             self.bind(name, Sym::Global(g));
@@ -2244,22 +2213,17 @@ impl<'a> Parser<'a> {
         label: Option<&'a str>,
         ty: Ty<'a>,
     ) -> Result<usize, &'static str> {
-        if self
+        let existing = match self
             .names
             .get(&self.name_key(name))
             .and_then(|bindings| bindings.first())
-            .is_some_and(|(depth, s)| *depth == 0 && matches!(s, Sym::StackPointer))
         {
-            return Err("stack register variable cannot be redeclared as an ordinary symbol");
-        }
-        let existing = self
-            .names
-            .get(&self.name_key(name))
-            .and_then(|bindings| bindings.first())
-            .and_then(|(depth, s)| match s {
-                Sym::Global(g) if *depth == 0 => Some(*g),
-                _ => None,
-            });
+            Some((0, Sym::StackPointer)) => {
+                return Err("stack register variable cannot be redeclared as an ordinary symbol");
+            }
+            Some((0, Sym::Global(g))) => Some(*g),
+            _ => None,
+        };
         let checked = crate::expr::checked_memory_intrinsic(name)
             .or_else(|| label.and_then(crate::expr::checked_memory_intrinsic))
             .or_else(|| {
@@ -2270,12 +2234,12 @@ impl<'a> Parser<'a> {
         {
             return Err("invalid checked memory builtin prototype");
         }
+        let library_builtin_compatible = crate::library_builtins::StandardLibraryCall::named(name)
+            .is_some_and(|operation| operation.prototype(&ty));
         let g = match existing {
             Some(g) => {
                 let global = &mut self.globals[g];
-                global.library_builtin_compatible &=
-                    crate::library_builtins::StandardLibraryCall::named(name)
-                        .is_some_and(|operation| operation.prototype(&ty));
+                global.library_builtin_compatible &= library_builtin_compatible;
                 if global.ty.numeric_redeclaration_conflict(&ty)
                     || matches!((global.ty, ty), (Ty::Func(a), Ty::Func(b))
                         if !a.parameters_compatible(b))
@@ -2302,37 +2266,12 @@ impl<'a> Parser<'a> {
                 g
             }
             None => {
+                let name = self.text.intern(name);
                 self.globals.push(Global {
-                    gnu_inline: false,
-                    gnu_inline_only: false,
-                    nonstring: false,
-                    name: self.text.intern(name),
-                    symbol: self.text.intern(name),
-                    ty,
-                    sugar: Sugar::Plain,
-                    align: 1,
-                    internal: false,
-                    defined: false,
-                    compound_literal: false,
-                    init: None,
-                    is_const: false,
-                    thread_local: false,
-                    returns_twice: false,
-                    incompatible_return: false,
-                    library_builtin_compatible:
-                        crate::library_builtins::StandardLibraryCall::named(name)
-                            .is_some_and(|operation| operation.prototype(&ty)),
-                    function_attrs: keel_ir::FunctionAttrs::default(),
-                    visibility: None,
-                    weak: None,
-                    lifecycle: None,
-                    used: false,
-                    retain: None,
-                    section: None,
-                    func: None,
+                    library_builtin_compatible,
+                    ..Global::new(name, ty)
                 });
                 let g = self.globals.len() - 1;
-                let name = self.text.intern(name);
                 self.bind_at(0, name, Sym::Global(g));
                 g
             }
@@ -2449,22 +2388,50 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Bind the declaration list in the retained definition scope. Nested
-    /// function declarators may replace `last_param_*`, so own all outer state
-    /// until the list is complete, then publish it for `function_body`.
-    fn old_style_parameters(&mut self, fty: &'a FuncTy<'a>) -> R<&'a FuncTy<'a>> {
-        let mut params = std::mem::take(&mut self.last_params);
-        let ids = std::mem::take(&mut self.last_param_ids);
-        let scope = self.last_param_scope.take().unwrap();
-        let bindings = std::mem::take(&mut self.last_param_bindings);
-        let outer = self.fs.take();
-        self.fs = self.last_param_state.take();
-        self.push_scope();
-        self.scopes.last_mut().unwrap().tags = scope.tags;
-        self.scopes.last_mut().unwrap().enums = scope.enums;
-        for (name, sym) in bindings {
+    fn save_parameter_list(
+        &mut self,
+        function: &'a FuncTy<'a>,
+        parameters: Vec<Parameter<'a>>,
+        star: bool,
+    ) {
+        let bindings = self
+            .scopes
+            .last()
+            .unwrap()
+            .names
+            .iter()
+            .map(|&name| (name, *self.lookup(name).unwrap()))
+            .collect();
+        let scope = self.take_scope();
+        let state = self.fs.take().unwrap();
+        self.last_parameters = Some(ParameterList {
+            function,
+            scope,
+            bindings,
+            state,
+            parameters,
+            star,
+        });
+    }
+
+    fn enter_parameter_list(&mut self, list: ParameterList<'a>) -> Vec<Parameter<'a>> {
+        self.fs = Some(list.state);
+        self.scopes.push(Scope {
+            local_labels: HashMap::default(),
+            ..list.scope
+        });
+        for (name, sym) in list.bindings {
             self.bind(name, sym);
         }
+        list.parameters
+    }
+
+    /// Restore the identifier-list scope while parsing the declaration list.
+    /// Nested function declarators are free to replace the saved list.
+    fn old_style_parameters(&mut self, fty: &'a FuncTy<'a>) -> R<&'a FuncTy<'a>> {
+        let outer = self.fs.take();
+        let list = self.last_parameters.take().unwrap();
+        let params = self.enter_parameter_list(list);
         let mut declared = vec![false; params.len()];
         while !self.is("{") {
             if !self.is_typename() {
@@ -2532,21 +2499,14 @@ impl<'a> Parser<'a> {
                         "new tags and enumerators in old-style parameter declarations are not supported",
                     ));
                 }
-                if let Ty::Array(a) = d.ty
-                    && !self.complete_vm_element(&a.elem)
-                {
-                    return Err(Error::new(
-                        self.loc(),
-                        "parameter array element must be a complete object type",
-                    ));
-                }
+                self.check_parameter_array(&d.ty, self.loc())?;
                 let Some((name, ploc)) = d.name else {
                     return Err(Error::new(
                         self.loc(),
                         "old-style parameter declaration needs a name",
                     ));
                 };
-                let Some(index) = params.iter().position(|p| p.0 == Some(name)) else {
+                let Some(index) = params.iter().position(|p| p.name == Some(name)) else {
                     return Err(Error::new(
                         ploc,
                         "declaration names no identifier-list parameter",
@@ -2558,33 +2518,14 @@ impl<'a> Parser<'a> {
                         "duplicate old-style parameter declaration",
                     ));
                 }
-                let mut attrs = spec.attrs.clone();
-                attrs.merge(d.attrs);
-                self.attributes(&mut attrs)?;
-                d.ty = self.apply_type_attrs(d.ty, &mut attrs)?;
-                attrs.no_symbol_attrs()?;
-                if attrs.alignment().is_some() || attrs.alignas.is_some() {
-                    return Err(Error::new(
-                        ploc,
-                        "alignment attributes on parameters are not supported",
-                    ));
-                }
+                let attrs = self.parameter_attrs(spec.attrs.clone(), &mut d, ploc)?;
                 if d.ty.variably_modified() || !self.parameter_arrays.is_empty() {
                     return Err(Error::new(
                         ploc,
                         "VM or qualified array old-style parameters are not supported",
                     ));
                 }
-                let (ty, sugar) = match d.ty {
-                    Ty::Array(a) => (
-                        Ty::Ptr(&a.elem),
-                        Sugar::Ptr(
-                            self.sugar_ref(d.sugar.array_element(&self.typedefs, self.arena)),
-                        ),
-                    ),
-                    Ty::Func(_) => (self.ptr_type(d.ty), self.wrap_sugar(d.sugar, Sugar::Ptr)),
-                    ty => (ty, d.sugar),
-                };
+                let (ty, sugar) = self.adjust_parameter(d.ty, d.sugar);
                 let supported = matches!(ty, Ty::Int(k) if k.size() <= 8)
                     || matches!(ty, Ty::Float | Ty::Double | Ty::Ptr(_));
                 if !supported || self.incomplete(&ty) {
@@ -2594,17 +2535,17 @@ impl<'a> Parser<'a> {
                     return Err(Error::new(ploc, "parameter cannot have an initializer"));
                 }
                 self.check_nonstring(ty, &attrs, ploc)?;
-                self.unused_local_declaration(ids[index], ploc, &attrs);
+                let id = params[index].id;
+                self.unused_local_declaration(id, ploc, &attrs);
                 let align = self.type_alignment(&ty, &sugar);
-                let local = &mut self.fs.as_mut().unwrap().locals[ids[index]];
+                let local = &mut self.fs.as_mut().unwrap().locals[id];
                 local.nonstring = attrs.nonstring;
                 local.ty = ty;
                 local.sugar = sugar;
                 local.align = align;
                 local.in_memory = d.is_volatile || sugar.is_volatile(&self.typedefs);
-                params[index] = (Some(name), ty, sugar, ploc);
                 declared[index] = true;
-                self.bind(name, Sym::Local(ids[index]));
+                self.bind(name, Sym::Local(id));
                 if !self.eat(",") {
                     break;
                 }
@@ -2613,34 +2554,23 @@ impl<'a> Parser<'a> {
         }
         if let Some(index) = declared.iter().position(|d| !d) {
             return Err(Error::new(
-                params[index].3,
+                params[index].loc,
                 "old-style parameter needs an explicit type declaration",
             ));
         }
-        let abi: Vec<_> = params.iter().map(|p| p.1.default_promoted()).collect();
-        let quals: Vec<_> = params
-            .iter()
-            .map(|p| self.parameter_qualifiers(p.1, p.2))
+        let locals = &self.fs.as_ref().unwrap().locals;
+        let arguments = params.iter().map(|p| &locals[p.id]);
+        let abi: Vec<_> = arguments.clone().map(|p| p.ty.default_promoted()).collect();
+        let quals: Vec<_> = arguments
+            .map(|p| self.parameter_qualifiers(p.ty, p.sugar))
             .collect();
         let fty = self.arena.alloc(FuncTy {
             params: self.arena.alloc_slice_copy(&abi),
             param_quals: self.arena.alloc_slice_copy(&quals),
             ..*fty
         });
-        let scope = self.scopes.last().unwrap().clone();
-        self.last_param_bindings = scope
-            .names
-            .iter()
-            .map(|&name| (name, *self.lookup(name).unwrap()))
-            .collect();
-        self.last_param_scope = Some(scope);
-        self.pop_scope();
-        self.last_param_state = self.fs.take();
+        self.save_parameter_list(fty, params, false);
         self.fs = outer;
-        self.last_params = params;
-        self.last_param_ids = ids;
-        self.last_param_star = false;
-        self.last_param_function = Some(fty);
         Ok(fty)
     }
 
@@ -2651,49 +2581,36 @@ impl<'a> Parser<'a> {
                 format!("`{}` is defined twice", self.globals[g].name),
             ));
         }
-        if !self
-            .last_param_function
-            .is_some_and(|f| std::ptr::eq(f, fty))
-        {
-            return Err(Error::new(
-                loc,
-                "function definition requires a direct parameter list",
-            ));
-        }
-        let params = std::mem::take(&mut self.last_params);
-        let name = self.globals[g].name;
-        if self.last_param_star {
+        let mut list = self
+            .last_parameters
+            .take_if(|list| std::ptr::eq(list.function, fty))
+            .ok_or_else(|| {
+                Error::new(loc, "function definition requires a direct parameter list")
+            })?;
+        if list.star {
             return Err(Error::new(
                 loc,
                 "VLA star bounds are only allowed in function prototypes",
             ));
         }
-        let mut state = self.last_param_state.take().ok_or_else(|| {
-            Error::new(loc, "function definition requires a direct parameter list")
-        })?;
+        let state = &mut list.state;
         state.ret = fty.ret;
         if self.language.warn_enum_conversion
             && let Sugar::Func(returned) = *self.globals[g].sugar.unqualified(&self.typedefs)
         {
             state.ret_enum = self.enum_identity(*returned);
         }
-        state.name = name;
+        state.name = self.globals[g].name;
         state.x86_features = self.function_x86_features(g, loc);
         let bounds = std::mem::take(&mut state.vla_bounds);
-        self.fs = Some(state);
-        self.push_scope();
-        let scope = self.last_param_scope.take().unwrap();
-        self.scopes.last_mut().unwrap().tags = scope.tags;
-        self.scopes.last_mut().unwrap().enums = scope.enums;
-        for (name, sym) in std::mem::take(&mut self.last_param_bindings) {
-            self.bind(name, sym);
-        }
-        let ids = std::mem::take(&mut self.last_param_ids);
-        for ((name, _, _, ploc), &id) in params.into_iter().zip(&ids) {
+        let params = self.enter_parameter_list(list);
+        let mut ids = Vec::with_capacity(params.len());
+        for Parameter { name, id, loc } in params {
             let Some(name) = name else {
-                return Err(Error::new(ploc, "parameter needs a name"));
+                return Err(Error::new(loc, "parameter needs a name"));
             };
             debug_assert_eq!(self.lookup(name), Some(&Sym::Local(id)));
+            ids.push(id);
         }
         self.expect("{")?;
         let nodes = BodyArena::new();
@@ -2707,19 +2624,11 @@ impl<'a> Parser<'a> {
                 return body;
             }
             let mut entry = Vec::with_capacity(bounds.len() + body.len());
-            for (id, bound) in bounds {
-                entry.push(Stmt::Init(
-                    id,
-                    Init {
-                        items: self.slice(&[InitItem::Expr {
-                            offset: 0,
-                            expr: self.node(bound),
-                            bits: None,
-                        }]),
-                    },
-                    loc,
-                ));
-            }
+            entry.extend(
+                bounds
+                    .into_iter()
+                    .map(|(id, bound)| Stmt::Init(id, self.expr_init(bound), loc)),
+            );
             entry.extend_from_slice(body);
             self.slice(&entry)
         });
@@ -2763,6 +2672,18 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn adjacent_string_bytes(&mut self, wide_error: Option<(Loc, &'static str)>) -> R<Vec<u8>> {
+        let mut text = Vec::new();
+        while let Tok::Str { bytes, wide } = self.peek() {
+            if wide && let Some((loc, message)) = wide_error {
+                return Err(Error::new(loc, message));
+            }
+            text.extend_from_slice(bytes);
+            self.advance();
+        }
+        Ok(text)
+    }
+
     /// `__asm("label")` and attributes after a declarator.
     fn asm_label_and_attrs(&mut self, attrs: &mut Attrs) -> R<Option<&'a str>> {
         let mut label = None;
@@ -2771,11 +2692,7 @@ impl<'a> Parser<'a> {
                 self.require_native_layout(self.loc(), "asm labels")?;
                 self.advance();
                 self.expect("(")?;
-                let mut text = Vec::new();
-                while let Tok::Str { bytes, .. } = self.peek() {
-                    text.extend_from_slice(bytes);
-                    self.advance();
-                }
+                let text = self.adjacent_string_bytes(None)?;
                 self.expect(")")?;
                 let text = String::from_utf8_lossy(&text).into_owned();
                 // Keel adds the `_` every Darwin symbol starts with; ELF
@@ -2802,6 +2719,24 @@ impl<'a> Parser<'a> {
             } else if !self.attributes(attrs)? {
                 return Ok(label);
             }
+        }
+    }
+
+    fn attribute_items(&mut self, mut item: impl FnMut(&mut Self) -> R<()>) -> R<()> {
+        loop {
+            item(self)?;
+            if self.eat(")") {
+                return Ok(());
+            }
+            self.expect(",")?;
+        }
+    }
+
+    fn require_no_attribute_args(&self) -> R<()> {
+        if self.is("(") {
+            Err(self.unexpected("an attribute without arguments"))
+        } else {
+            Ok(())
         }
     }
 
@@ -2850,11 +2785,11 @@ impl<'a> Parser<'a> {
                         attrs.function_policy.get_or_insert(loc);
                         self.expect("(")?;
                         let mut requests = Vec::new();
-                        loop {
-                            if !matches!(self.peek(), Tok::Str { .. }) {
-                                return Err(self.unexpected("an x86 target feature string"));
+                        self.attribute_items(|p| {
+                            if !matches!(p.peek(), Tok::Str { .. }) {
+                                return Err(p.unexpected("an x86 target feature string"));
                             }
-                            let source = self.asm_string()?;
+                            let source = p.asm_string()?;
                             let mut edits = Vec::new();
                             for token in source.split(',') {
                                 let token = token.trim();
@@ -2884,11 +2819,8 @@ impl<'a> Parser<'a> {
                             if !edits.is_empty() {
                                 requests.push(edits.join(","));
                             }
-                            if self.eat(")") {
-                                break;
-                            }
-                            self.expect(",")?;
-                        }
+                            Ok(())
+                        })?;
                         let requests = keel_ir::X86TargetFeatures::new(requests)
                             .map_err(|message| Error::new(loc, message))?;
                         attrs.function_attrs.target_features.append(&requests);
@@ -2900,15 +2832,13 @@ impl<'a> Parser<'a> {
                         if self.is(")") {
                             return Err(self.unexpected("an optimization option"));
                         }
-                        loop {
-                            let option = if matches!(self.peek(), Tok::Str { .. }) {
-                                keel_ir::OptimizationOption::Options(self.asm_string()?)
+                        self.attribute_items(|p| {
+                            let option = if matches!(p.peek(), Tok::Str { .. }) {
+                                keel_ir::OptimizationOption::Options(p.asm_string()?)
                             } else {
-                                let expr = self.conditional()?;
+                                let expr = p.conditional()?;
                                 let Some(n) = crate::eval::eval_constant_with_layout(
-                                    &expr,
-                                    false,
-                                    self.c_layout,
+                                    &expr, false, p.c_layout,
                                 )
                                 .and_then(crate::eval::Const::int) else {
                                     return Err(Error::new(
@@ -2922,11 +2852,8 @@ impl<'a> Parser<'a> {
                                 keel_ir::OptimizationOption::Level(n)
                             };
                             options.push(option);
-                            if self.eat(")") {
-                                break;
-                            }
-                            self.expect(",")?;
-                        }
+                            Ok(())
+                        })?;
                         attrs
                             .function_attrs
                             .optimize
@@ -2940,9 +2867,7 @@ impl<'a> Parser<'a> {
                     | "interrupt"
                     | "no_instrument_function"
                     | "no_profile_instrument_function" => {
-                        if self.is("(") {
-                            return Err(self.unexpected("an attribute without arguments"));
-                        }
+                        self.require_no_attribute_args()?;
                         attrs.function_policy.get_or_insert(loc);
                         let a = &mut attrs.function_attrs;
                         match name {
@@ -2963,9 +2888,7 @@ impl<'a> Parser<'a> {
                         if name == "malloc" && self.eat("(") {
                             self.skip_parens()?;
                         } else {
-                            if self.is("(") {
-                                return Err(self.unexpected("an attribute without arguments"));
-                            }
+                            self.require_no_attribute_args()?;
                             attrs.function_policy.get_or_insert(loc);
                             let contract = &mut attrs.function_attrs.contract;
                             match name {
@@ -3048,17 +2971,13 @@ impl<'a> Parser<'a> {
                     }
                     "section" => {
                         self.expect("(")?;
-                        let mut bytes = Vec::new();
                         if !matches!(self.peek(), Tok::Str { .. }) {
                             return Err(self.unexpected("a section string"));
                         }
-                        while let Tok::Str { bytes: part, wide } = self.peek() {
-                            if wide {
-                                return Err(Error::new(loc, "section requires a narrow string"));
-                            }
-                            bytes.extend_from_slice(part);
-                            self.advance();
-                        }
+                        let bytes = self.adjacent_string_bytes(Some((
+                            loc,
+                            "section requires a narrow string",
+                        )))?;
                         self.expect(")")?;
                         let name = std::str::from_utf8(&bytes)
                             .map_err(|_| Error::new(loc, "section requires ASCII"))?;
@@ -3070,23 +2989,22 @@ impl<'a> Parser<'a> {
                         }
                         symbol.section = Some((section, loc));
                     }
-                    "retain" => {
-                        if self.is("(") {
-                            return Err(self.unexpected("an attribute without arguments"));
+                    "retain" | "unused" | "used" | "weak" | "nonstring" | "uninitialized" => {
+                        self.require_no_attribute_args()?;
+                        match name {
+                            "retain" => {
+                                attrs.symbol.retain.get_or_insert(loc);
+                            }
+                            "used" => {
+                                attrs.symbol.used.get_or_insert(loc);
+                            }
+                            "weak" => {
+                                attrs.symbol.weak.get_or_insert(loc);
+                            }
+                            "unused" => attrs.unused = true,
+                            "nonstring" => attrs.nonstring = true,
+                            _ => attrs.uninitialized = true,
                         }
-                        attrs.symbol.retain.get_or_insert(loc);
-                    }
-                    "unused" => {
-                        if self.is("(") {
-                            return Err(self.unexpected("an attribute without arguments"));
-                        }
-                        attrs.unused = true;
-                    }
-                    "used" => {
-                        if self.is("(") {
-                            return Err(self.unexpected("an attribute without arguments"));
-                        }
-                        attrs.symbol.used.get_or_insert(loc);
                     }
                     "cleanup" => {
                         self.expect("(")?;
@@ -3109,24 +3027,12 @@ impl<'a> Parser<'a> {
                         }
                         symbol.cleanup = Some((g, loc));
                     }
-                    // Ordinary weak binding is merged over the complete translation unit.
-                    "weak" => {
-                        if self.is("(") {
-                            return Err(self.unexpected("an attribute without arguments"));
-                        }
-                        attrs.symbol.weak.get_or_insert(loc);
-                    }
                     "visibility" => {
                         self.expect("(")?;
-                        // Decode adjacent string tokens just as asm labels do.
-                        let mut visibility = Vec::new();
                         if !matches!(self.peek(), Tok::Str { .. }) {
                             return Err(self.unexpected("a visibility string"));
                         }
-                        while let Tok::Str { bytes, .. } = self.peek() {
-                            visibility.extend_from_slice(bytes);
-                            self.advance();
-                        }
+                        let visibility = self.adjacent_string_bytes(None)?;
                         self.expect(")")?;
                         let visibility = match &visibility[..] {
                             b"default" => Visibility::Default,
@@ -3177,18 +3083,6 @@ impl<'a> Parser<'a> {
                         }
                         attrs.mode = Some((mode, loc));
                     }
-                    "nonstring" => {
-                        if self.is("(") {
-                            return Err(self.unexpected("an attribute without arguments"));
-                        }
-                        attrs.nonstring = true;
-                    }
-                    "uninitialized" => {
-                        if self.is("(") {
-                            return Err(self.unexpected("an attribute without arguments"));
-                        }
-                        attrs.uninitialized = true;
-                    }
                     "aligned" if self.eat("(") => {
                         let n = self.alignment_constant(false)?;
                         attrs.aligned = Some(attrs.aligned.unwrap_or(1).max(n));
@@ -3199,29 +3093,28 @@ impl<'a> Parser<'a> {
                     name if name.starts_with("weak") => {
                         return Err(unsupported_attribute(loc, name));
                     }
-                    _ => {
+                    "returns_twice"
+                    | "noreturn"
+                    | "keel_noninterposable"
+                    | "always_inline"
+                    | "noinline"
+                    | "nothrow" => {
+                        // These diagnostics point inside the rejected argument list.
+                        if self.eat("(") {
+                            return Err(self.unexpected("an attribute without arguments"));
+                        }
                         match name {
-                            "packed" => attrs.packed = true,
                             "returns_twice" => attrs.returns_twice = true,
                             "noreturn" => attrs.noreturn = true,
                             "keel_noninterposable" => attrs.function_attrs.noninterposable = true,
                             "always_inline" => attrs.function_attrs.alwaysinline = true,
                             "noinline" => attrs.function_attrs.noinline = true,
-                            "nothrow" => attrs.function_attrs.nounwind = true,
-                            _ => {}
+                            _ => attrs.function_attrs.nounwind = true,
                         }
+                    }
+                    _ => {
+                        attrs.packed |= name == "packed";
                         if self.eat("(") {
-                            if matches!(
-                                name,
-                                "returns_twice"
-                                    | "noreturn"
-                                    | "keel_noninterposable"
-                                    | "always_inline"
-                                    | "noinline"
-                                    | "nothrow"
-                            ) {
-                                return Err(self.unexpected("an attribute without arguments"));
-                            }
                             self.skip_parens()?;
                         }
                     }
@@ -3766,15 +3659,7 @@ impl<'a> Parser<'a> {
                 Err(Error::new(loc, "unsupported vector_size element type"))
             }
             t if t.is_integer() || matches!(t, Ty::Float | Ty::Double) => {
-                let shapes: &[_] = match bytes {
-                    64 => &keel_ir::VectorType::ALL_512,
-                    32 => &keel_ir::VectorType::ALL_256,
-                    _ => &keel_ir::VectorType::ALL_128,
-                };
-                let shape = shapes
-                    .iter()
-                    .copied()
-                    .find(|shape| shape.lane_type() == t.ir())
+                let shape = keel_ir::VectorType::for_lane(t.ir(), bytes as u32)
                     .ok_or_else(|| Error::new(loc, "unsupported vector_size element type"))?;
                 Ok(Ty::Vector(self.type_ref(t), shape))
             }
@@ -4083,11 +3968,7 @@ impl<'a> Parser<'a> {
             let result = self.params(ty);
             self.in_parameter_list = outer_parameter;
             self.vla_allowed = outer;
-            let fty = result?;
-            let fty = self.arena.alloc(fty);
-            self.last_param_function = Some(fty);
-            let fty = Ty::Func(fty);
-            return Ok((fty, self.wrap_sugar(sugar, Sugar::Func)));
+            return Ok((Ty::Func(result?), self.wrap_sugar(sugar, Sugar::Func)));
         }
         if self.eat("[") {
             let mut array_attrs = Attrs::default();
@@ -4218,7 +4099,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A parameter list, after the `(`.
-    fn params(&mut self, ret: Ty<'a>) -> R<FuncTy<'a>> {
+    fn params(&mut self, ret: Ty<'a>) -> R<&'a FuncTy<'a>> {
         let outer = self.fs.take();
         let nodes = self.nodes;
         // Prototype expressions never live in an ephemeral enclosing body arena.
@@ -4245,7 +4126,8 @@ impl<'a> Parser<'a> {
         let arrays = std::mem::take(&mut self.parameter_arrays);
         let star = std::mem::replace(&mut self.parameter_star, false);
         self.push_scope();
-        let result = self.params_inner(ret).and_then(|fty| {
+        let mut parameters = Vec::new();
+        let result = self.params_inner(ret, &mut parameters).and_then(|fty| {
             if fty.form == FunctionForm::OldStyleDefinition
                 && (outer.is_some()
                     || !(self.is("{")
@@ -4262,16 +4144,14 @@ impl<'a> Parser<'a> {
                 Ok(fty)
             }
         });
-        let scope = self.scopes.last().unwrap().clone();
-        self.last_param_bindings = scope
-            .names
-            .iter()
-            .map(|&name| (name, *self.lookup(name).unwrap()))
-            .collect();
-        self.last_param_scope = Some(scope);
-        self.pop_scope();
-        self.last_param_state = self.fs.take();
-        self.last_param_star = self.parameter_star;
+        let result = result.map(|fty| {
+            let fty = &*self.arena.alloc(fty);
+            self.save_parameter_list(fty, parameters, self.parameter_star);
+            fty
+        });
+        if result.is_err() {
+            self.pop_scope();
+        }
         self.parameter_arrays = arrays;
         self.parameter_star = star;
         self.fs = outer;
@@ -4309,16 +4189,50 @@ impl<'a> Parser<'a> {
                 }
                 _ => break,
             }
-            quals.push(
-                u8::from(sugar.is_const(&self.typedefs))
-                    | (u8::from(sugar.is_volatile(&self.typedefs)) << 1)
-                    | (u8::from(sugar.is_restrict(&self.typedefs)) << 2),
-            );
+            quals.push(sugar.qualifier_bits(&self.typedefs));
         }
         self.arena.alloc_slice_copy(&quals)
     }
 
-    fn params_inner(&mut self, ret: Ty<'a>) -> R<FuncTy<'a>> {
+    fn check_parameter_array(&self, ty: &Ty<'a>, loc: Loc) -> R<()> {
+        if let Ty::Array(array) = ty
+            && !self.complete_vm_element(&array.elem)
+        {
+            return Err(Error::new(
+                loc,
+                "parameter array element must be a complete object type",
+            ));
+        }
+        Ok(())
+    }
+
+    fn parameter_attrs(&mut self, mut attrs: Attrs, d: &mut Declarator<'a>, loc: Loc) -> R<Attrs> {
+        attrs.merge(std::mem::take(&mut d.attrs));
+        self.attributes(&mut attrs)?;
+        d.ty = self.apply_type_attrs(d.ty, &mut attrs)?;
+        attrs.no_symbol_attrs()?;
+        if attrs.alignment().is_some() || attrs.alignas.is_some() {
+            return Err(Error::new(
+                loc,
+                "alignment attributes on parameters are not supported",
+            ));
+        }
+        Ok(attrs)
+    }
+
+    /// Array and function parameters are passed as pointers.
+    fn adjust_parameter(&mut self, ty: Ty<'a>, sugar: Sugar<'a>) -> (Ty<'a>, Sugar<'a>) {
+        match ty {
+            Ty::Array(array) => (
+                Ty::Ptr(&array.elem),
+                Sugar::Ptr(self.sugar_ref(sugar.array_element(&self.typedefs, self.arena))),
+            ),
+            Ty::Func(_) => (self.ptr_type(ty), self.wrap_sugar(sugar, Sugar::Ptr)),
+            _ => (ty, sugar),
+        }
+    }
+
+    fn params_inner(&mut self, ret: Ty<'a>, parameters: &mut Vec<Parameter<'a>>) -> R<FuncTy<'a>> {
         if ret.variably_modified() {
             return Err(Error::new(
                 self.loc(),
@@ -4334,11 +4248,8 @@ impl<'a> Parser<'a> {
             variadic: false,
             form: FunctionForm::Prototype,
         };
-        let mut names = Vec::new();
-        let mut ids = Vec::new();
         let mut params = Vec::new();
         let mut param_quals = Vec::new();
-        self.last_param_ids.clear();
         if self.language.error_strict_prototypes && (self.is(")") || !self.is_typename()) {
             return Err(Error::new(
                 self.loc(),
@@ -4347,13 +4258,11 @@ impl<'a> Parser<'a> {
         }
         if self.eat(")") {
             fty.form = FunctionForm::Unspecified;
-            self.last_params = names;
             return Ok(fty);
         }
         if self.is("void") && matches!(self.peek_at(1), Tok::Punct(")")) {
             self.advance();
             self.advance();
-            self.last_params = names;
             return Ok(fty);
         }
         // A typedef-name starts a prototype, even if followed by a declaration
@@ -4369,13 +4278,13 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let name = self.ident()?;
-                if names.iter().any(|(n, _, _, _)| *n == Some(name)) {
+                if parameters.iter().any(|p| p.name == Some(name)) {
                     return Err(Error::new(loc, "duplicate parameter name"));
                 }
                 // The identifier list establishes order, not visibility. A
                 // parameter enters scope only after its declaration's declarator.
                 let fs = self.fs.as_mut().unwrap();
-                ids.push(fs.locals.len());
+                let id = fs.locals.len();
                 fs.locals.push(Local {
                     asm_register: None,
                     nonstring: false,
@@ -4389,14 +4298,16 @@ impl<'a> Parser<'a> {
                     compound_literal: false,
                     cleanup: None,
                 });
-                names.push((Some(name), INT, Sugar::Plain, loc));
+                parameters.push(Parameter {
+                    name: Some(name),
+                    id,
+                    loc,
+                });
                 if !self.eat(",") {
                     break;
                 }
             }
             self.expect(")")?;
-            self.last_params = names;
-            self.last_param_ids = ids;
             return Ok(fty);
         }
         loop {
@@ -4416,14 +4327,7 @@ impl<'a> Parser<'a> {
                 return Err(Error::new(loc, "`__auto_type` cannot declare a parameter"));
             }
             let mut d = self.declarator_sugar(spec.ty, spec.sugar)?;
-            if let Ty::Array(a) = d.ty
-                && !self.complete_vm_element(&a.elem)
-            {
-                return Err(Error::new(
-                    loc,
-                    "parameter array element must be a complete object type",
-                ));
-            }
+            self.check_parameter_array(&d.ty, loc)?;
             let arrays = std::mem::take(&mut self.parameter_arrays);
             let mut array_quals = (false, false, false, false);
             for (array, quals) in arrays {
@@ -4442,47 +4346,20 @@ impl<'a> Parser<'a> {
             {
                 return Err(Error::new(loc, "invalid parameter storage class"));
             }
-            let mut attrs = spec.attrs;
-            attrs.merge(d.attrs);
-            self.attributes(&mut attrs)?;
-            d.ty = self.apply_type_attrs(d.ty, &mut attrs)?;
-            attrs.no_symbol_attrs()?;
-            if attrs.alignment().is_some() || attrs.alignas.is_some() {
-                return Err(Error::new(
-                    loc,
-                    "alignment attributes on parameters are not supported",
-                ));
-            }
+            let attrs = self.parameter_attrs(spec.attrs, &mut d, loc)?;
             if d.ty == Ty::Void {
-                if d.sugar.is_const(&self.typedefs)
-                    || d.sugar.is_volatile(&self.typedefs)
-                    || d.sugar.is_restrict(&self.typedefs)
-                {
+                if d.sugar.qualifier_bits(&self.typedefs) != 0 {
                     return Err(Error::new(
                         loc,
                         "void parameter must not have type qualifiers",
                     ));
                 }
                 if d.name.is_none() && params.is_empty() && self.eat(")") {
-                    self.last_params = names;
-                    self.last_param_ids = ids;
                     return Ok(fty);
                 }
                 return Err(Error::new(loc, "parameter cannot have void type"));
             }
-            // Arrays and functions are passed as pointers.
-            let mut sugar = match (&d.ty, d.sugar) {
-                (Ty::Func(_), s) => self.wrap_sugar(s, Sugar::Ptr),
-                (Ty::Array(_), s) => {
-                    Sugar::Ptr(self.sugar_ref(s.array_element(&self.typedefs, self.arena)))
-                }
-                (_, s) => s,
-            };
-            let ty = match d.ty {
-                Ty::Array(a) => Ty::Ptr(&a.elem),
-                Ty::Func(_) => self.ptr_type(d.ty),
-                ty => ty,
-            };
+            let (ty, mut sugar) = self.adjust_parameter(d.ty, d.sugar);
             if array_quals.0 {
                 sugar = Sugar::Const(self.sugar_ref(sugar));
             }
@@ -4512,24 +4389,26 @@ impl<'a> Parser<'a> {
                 self.unused_local_declaration(id, loc, &attrs);
             }
             self.fs.as_mut().unwrap().locals[id].nonstring = attrs.nonstring;
-            ids.push(id);
             params.push(self.parameter_signature(ty));
             param_quals.push(self.parameter_qualifiers(ty, sugar));
-            names.push((d.name.map(|(n, _)| n), ty, sugar, loc));
+            parameters.push(Parameter {
+                name: d.name.map(|(n, _)| n),
+                id,
+                loc,
+            });
             if !self.eat(",") {
                 break;
             }
         }
         self.expect(")")?;
         if self.language.warn_enum_conversion {
+            let locals = &self.fs.as_ref().unwrap().locals;
             fty.param_enums = self.arena.alloc_slice_fill_iter(
-                names
+                parameters
                     .iter()
-                    .map(|(_, _, sugar, _)| self.enum_identity(*sugar)),
+                    .map(|p| self.enum_identity(locals[p.id].sugar)),
             );
         }
-        self.last_params = names;
-        self.last_param_ids = ids;
         fty.params = self.arena.alloc_slice_copy(&params);
         fty.param_quals = self.arena.alloc_slice_copy(&param_quals);
         Ok(fty)

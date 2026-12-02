@@ -1,32 +1,19 @@
 //! Propagate literal arguments common to every direct call of a contained body.
 
-use crate::Pass;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Function, InsertPoint, InstData, Module, Purpose, Type, ValueDef};
 
-pub struct ConstantArgs;
-impl Pass for ConstantArgs {
-    fn name(&self) -> &'static str {
-        "constant-args"
-    }
-    fn description(&self) -> &'static str {
-        "propagate common literal arguments into nonescaping local definitions"
-    }
-    fn run(&self, _: &mut Function, _: &crate::OptimizationContext) -> bool {
-        false
-    }
-    fn run_module(
-        &self,
-        module: &mut Module,
-        context: &mut crate::ModuleContext<'_>,
-    ) -> Option<bool> {
+pub(crate) static CONSTANT_ARGS: crate::ModulePass = crate::ModulePass::scoped(
+    "constant-args",
+    "propagate common literal arguments into nonescaping local definitions",
+    |module, context| {
         let enabled = context.enabled;
         let result = run(module, enabled);
         let changed = module.functions.iter().map(|f| result && enabled(f));
         context.changed.extend(changed);
         Some(result)
-    }
-}
+    },
+);
 
 fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
     let roots = crate::assembly_symbols::roots(module);

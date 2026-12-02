@@ -1,8 +1,10 @@
 //! Declaration-lifetime regions for cleanup-aware C jumps.
 
 use crate::Error;
-use crate::ast::{Expr, ExprKind, FuncDef, Init, InitItem, LocalId, Stmt};
+use crate::ast::{Expr, ExprKind, ExprUse, FuncDef, LocalId, Stmt};
+use crate::ast_visit::{Visitor, walk_expr, walk_stmt};
 use keel_ir::fxhash::FxHashMap as HashMap;
+use std::convert::Infallible;
 
 #[derive(Clone, Default)]
 struct Region {
@@ -47,7 +49,7 @@ impl<'a> CleanupJumps<'a> {
             current: Region::default(),
             edges: Vec::new(),
         };
-        scan.statements(def.body);
+        scan.statements(def.body).unwrap();
         if def.has_vm && !scan.edges.is_empty() {
             return Err(Error::new(
                 def.loc,
@@ -112,30 +114,16 @@ impl<'a> Scan<'a, '_> {
             kind,
         });
     }
+}
 
-    fn statements(&mut self, statements: &[Stmt<'a>]) {
-        for stmt in statements {
-            self.statement(stmt);
-        }
-    }
+impl<'a> Visitor<'a> for Scan<'a, '_> {
+    type Error = Infallible;
+    const LOOP_BODY_FIRST: bool = true;
 
-    fn init(&mut self, init: &Init<'a>) {
-        for item in init.items {
-            if let InitItem::Expr { expr, .. } = item {
-                self.expression(expr);
-            }
-        }
-    }
-
-    fn statement(&mut self, stmt: &Stmt<'a>) {
+    fn statement(&mut self, stmt: &Stmt<'a>) -> Result<(), Infallible> {
         match stmt {
-            Stmt::Init(id, init, _) => {
-                self.init(init);
-                if self.def.locals[*id].cleanup.is_some() {
-                    self.current.cleanups.push(*id);
-                }
-            }
-            Stmt::Declare(id) => {
+            Stmt::Init(id, ..) | Stmt::Declare(id) => {
+                walk_stmt(self, stmt)?;
                 if self.def.locals[*id].cleanup.is_some() {
                     self.current.cleanups.push(*id);
                 }
@@ -145,7 +133,7 @@ impl<'a> Scan<'a, '_> {
             }
             Stmt::Goto(label) => self.edge(label, JumpKind::Direct),
             Stmt::GotoIndirect(expr) => {
-                self.expression(expr);
+                walk_stmt(self, stmt)?;
                 if let ExprKind::LabelAddr(label) = expr.kind {
                     self.edge(self.def.label_addrs[label - 1], JumpKind::Direct);
                 } else {
@@ -155,128 +143,30 @@ impl<'a> Scan<'a, '_> {
                 }
             }
             Stmt::Asm(asm) => {
-                for (expr, _) in asm.outputs {
-                    self.expression(expr);
-                }
-                for expr in asm.inputs {
-                    self.expression(expr);
-                }
+                walk_stmt(self, stmt)?;
                 for label in asm.goto_labels {
                     self.edge(label, JumpKind::Asm);
                 }
             }
-            Stmt::Expr(expr) | Stmt::Return(Some(expr), _) => self.expression(expr),
-            Stmt::Block(statements) => self.statements(statements),
-            Stmt::Scoped(_, statements) => {
+            Stmt::Scoped(..) => {
                 let depth = self.current.cleanups.len();
-                self.statements(statements);
+                walk_stmt(self, stmt)?;
                 self.current.cleanups.truncate(depth);
             }
-            Stmt::If(expr, yes, no) => {
-                self.expression(expr);
-                self.statement(yes);
-                if let Some(no) = no {
-                    self.statement(no);
-                }
-            }
-            Stmt::While(expr, body) => {
-                self.expression(expr);
-                self.statement(body);
-            }
-            Stmt::DoWhile(body, expr) => {
-                self.statement(body);
-                self.expression(expr);
-            }
-            Stmt::Switch { cond, body, .. } => {
-                self.expression(cond);
-                self.statement(body);
-            }
-            Stmt::For {
-                init,
-                cond,
-                step,
-                body,
-            } => {
-                if let Some(init) = init {
-                    self.statement(init);
-                }
-                if let Some(cond) = cond {
-                    self.expression(cond);
-                }
-                self.statement(body);
-                if let Some(step) = step {
-                    self.expression(step);
-                }
-            }
-            Stmt::Case(..)
-            | Stmt::Fallthrough
-            | Stmt::Break
-            | Stmt::Continue
-            | Stmt::Return(None, _) => {}
+            _ => return walk_stmt(self, stmt),
         }
+        Ok(())
     }
 
-    fn expression(&mut self, expr: &Expr<'a>) {
-        match &expr.kind {
-            ExprKind::StmtExpr {
-                scope,
-                stmts,
-                value,
-            } => {
-                let depth = self.current.cleanups.len();
-                self.current.statement_expressions.push(*scope);
-                self.statements(stmts);
-                if let Some(value) = value {
-                    self.expression(value);
-                }
-                self.current.cleanups.truncate(depth);
-                self.current.statement_expressions.pop();
-            }
-            ExprKind::Unary(_, a)
-            | ExprKind::Cast(a)
-            | ExprKind::UnionCast(a, _)
-            | ExprKind::Deref(a)
-            | ExprKind::VaStart(a)
-            | ExprKind::VaArg(a)
-            | ExprKind::IncDec { lhs: a, .. }
-            | ExprKind::Addr(a)
-            | ExprKind::Member { base: a, .. } => self.expression(a),
-            ExprKind::VectorIndex(a, b)
-            | ExprKind::Binary(_, a, b)
-            | ExprKind::PtrAdd(a, b, _)
-            | ExprKind::PtrDiff(a, b, _)
-            | ExprKind::LogAnd(a, b)
-            | ExprKind::LogOr(a, b)
-            | ExprKind::Assign(a, b)
-            | ExprKind::Comma(a, b)
-            | ExprKind::OpAssign { lhs: a, rhs: b, .. }
-            | ExprKind::PtrOpAssign { lhs: a, rhs: b, .. } => {
-                self.expression(a);
-                self.expression(b);
-            }
-            ExprKind::Cond(a, b, c) => {
-                self.expression(a);
-                self.expression(b);
-                self.expression(c);
-            }
-            ExprKind::Call(callee, args) => {
-                self.expression(callee);
-                for arg in *args {
-                    self.expression(arg);
-                }
-            }
-            ExprKind::Builtin(_, args) => {
-                for arg in *args {
-                    self.expression(arg);
-                }
-            }
-            ExprKind::CompoundLit(_, init) => self.init(init),
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Str(_)
-            | ExprKind::LabelAddr(_)
-            | ExprKind::Local(_)
-            | ExprKind::Global(_) => {}
-        }
+    fn expression(&mut self, expr: &Expr<'a>, _: ExprUse) -> Result<(), Infallible> {
+        let ExprKind::StmtExpr { scope, .. } = &expr.kind else {
+            return walk_expr(self, expr);
+        };
+        let depth = self.current.cleanups.len();
+        self.current.statement_expressions.push(*scope);
+        walk_expr(self, expr)?;
+        self.current.cleanups.truncate(depth);
+        self.current.statement_expressions.pop();
+        Ok(())
     }
 }

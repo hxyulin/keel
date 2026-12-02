@@ -57,14 +57,6 @@ fn selected_symbols<'a>(
     let lookups: Vec<_> = units
         .iter()
         .map(|unit| {
-            // Reuse the same bounded raw-index strategy for section mappings.
-            // Common dense inputs then avoid one tree search per symbol.
-            let sections = SymbolLookup::new(
-                unit.sections
-                    .iter()
-                    .map(|(raw, &target)| (raw, target))
-                    .collect(),
-            );
             SymbolLookup::new(
                 unit.symbols
                     .iter()
@@ -73,10 +65,7 @@ fn selected_symbols<'a>(
                         selected.push(SelectedSymbol {
                             symbol,
                             canonical: id,
-                            target: match symbol.section {
-                                SymbolSection::Section(input) => sections.get(input.0),
-                                _ => None,
-                            },
+                            target: symbol.mapped_section(&unit.sections),
                         });
                         (raw, id)
                     })
@@ -85,9 +74,7 @@ fn selected_symbols<'a>(
         })
         .collect();
     for entry in &mut selected {
-        if entry.symbol.global()
-            && let Some(&(unit, raw)) = globals.get(&entry.symbol.name)
-        {
+        if let Some((unit, raw)) = entry.symbol.global_definition(globals) {
             entry.canonical = lookups[unit].get(raw).expect("selected global symbol");
         }
     }
@@ -242,15 +229,22 @@ pub(super) fn collect(
     let mut edges = vec![Vec::<usize>::new(); sections.len()];
     let mut live = LiveSections::new(sections.len());
     let mut symbols = vec![false; selected.len()];
+    let mut mark_symbol = |id, live: &mut LiveSections| {
+        if !std::mem::replace(&mut symbols[id], true)
+            && let Some(section) = target(id)
+        {
+            live.insert(section);
+        }
+    };
     if let Some(&(u, s)) = globals.get(entry) {
-        symbols[lookups[u].get(s).expect("entry symbol")] = true;
+        mark_symbol(lookups[u].get(s).expect("entry symbol"), &mut live);
     }
     // Match the existing dynamic-export policy, including common symbols.
     if dynamic {
         for &(u, s) in globals.values() {
             let id = lookups[u].get(s).expect("export symbol");
             if matches!(selected[id].symbol.other & 3, 0 | 3) {
-                symbols[id] = true;
+                mark_symbol(id, &mut live);
             }
         }
     }
@@ -360,46 +354,28 @@ pub(super) fn collect(
                 .push(section);
         }
     }
-    let mut pending_symbols: Vec<_> = symbols
-        .iter()
-        .enumerate()
-        .filter_map(|(id, &marked)| marked.then_some(id))
-        .collect();
-    loop {
-        if let Some(key) = pending_symbols.pop() {
-            if let Some(section) = target(key) {
-                live.insert(section);
-            }
-        } else if let Some(section) = live.pending.pop() {
-            for &group in &section_groups[section] {
-                if let Some(members) = groups[group].take() {
-                    for member in members {
-                        live.insert(member);
-                    }
+    while let Some(section) = live.pending.pop() {
+        for &group in &section_groups[section] {
+            if let Some(members) = groups[group].take() {
+                for member in members {
+                    live.insert(member);
                 }
             }
-            for &key in &edges[section] {
-                if !std::mem::replace(&mut symbols[key], true) {
-                    pending_symbols.push(key);
-                }
-                let symbol = selected[key].symbol;
-                if symbol.section == SymbolSection::Undefined
-                    && let Some(group) = symbol
-                        .name
-                        .strip_prefix("__start_")
-                        .or_else(|| symbol.name.strip_prefix("__stop_"))
-                {
-                    // GNU default: a live boundary reference retains every
-                    // selected ordinary contribution with this name.
-                    if let Some(members) = boundaries.remove(group) {
-                        for member in members {
-                            live.insert(member);
-                        }
-                    }
+        }
+        for &key in &edges[section] {
+            mark_symbol(key, &mut live);
+            let symbol = selected[key].symbol;
+            if symbol.section == SymbolSection::Undefined
+                && let Some(group) = symbol
+                    .name
+                    .strip_prefix("__start_")
+                    .or_else(|| symbol.name.strip_prefix("__stop_"))
+                && let Some(members) = boundaries.remove(group)
+            {
+                for member in members {
+                    live.insert(member);
                 }
             }
-        } else {
-            break;
         }
     }
     // Keep constant-time membership through validation and compaction. Only
@@ -496,15 +472,7 @@ pub(super) fn collect(
                     false
                 }
             });
-            let mappings = &u.sections;
-            u.symbols.retain(|_,s| {
-                if !matches!(s.section, SymbolSection::Section(i) if mappings.get(&i.0) == Some(&section)) { return true; }
-                if s.info & 15 == 3 { s.value = 0; s.size = 0; return true; }
-                if let Some(at) = filtered.offset(s.value) {
-                    if s.size > 0 && filtered.offset(s.value+s.size-1) != Some(at+s.size-1) { return false; }
-                    s.value = at; true
-                } else { false }
-            });
+            u.rewrite_metadata_symbols(section, |offset| filtered.offset(offset));
         }
         sections[section].data = filtered.data.into();
         sections[section].size = sections[section].data.len() as u64;
@@ -522,11 +490,7 @@ pub(super) fn collect(
         table.reconstruct(targets, indices, *section, sections, units)?;
         live.insert(*section);
         for u in units.iter_mut() {
-            let mappings = &u.sections;
-            u.symbols.retain(|_, s| {
-                if !matches!(s.section, SymbolSection::Section(i) if mappings.get(&i.0) == Some(section)) { return true; }
-                if s.info & 15 == 3 { s.value = 0; s.size = 0; true } else { false }
-            });
+            u.rewrite_metadata_symbols(*section, |_| None);
         }
     }
     let mut remap = vec![None; sections.len()];
@@ -565,18 +529,11 @@ pub(super) fn collect(
                 false
             }
         });
-        let retained_sections = SymbolLookup::new(
-            u.sections
-                .iter()
-                .map(|(raw, &target)| (raw, target))
-                .collect(),
-        );
         u.symbols.retain(|&si, s| {
             let id = lookups[ui].get(si).expect("original symbol identity");
             let keep = match s.section {
                 SymbolSection::Section(i) => {
-                    if retained_sections.get(i.0).is_some() || u.consumed_properties.contains(&i.0)
-                    {
+                    if u.sections.contains_key(&i.0) || u.consumed_properties.contains(&i.0) {
                         true
                     } else if s.global() && symbols[id] {
                         s.section = SymbolSection::Undefined;

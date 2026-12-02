@@ -1,30 +1,7 @@
 //! FMA keeps encoded operand order and merges inactive bits independently.
 use super::*;
-use keel_asm_ir::x86::evex::{EvexOpcode, Rounding};
-pub(super) fn validate(
-    func: &Function,
-    id: Intrinsic,
-    args: &[Value],
-    features: keel_asm_ir::x86::Features,
-) -> Result<(), &'static str> {
-    if !features.avx512f || (id.x86_avx512_vl_fma().is_some() && !features.avx512vl) {
-        return Err("packed AVX512 FMA requires AVX512F and narrow forms require AVX512VL");
-    }
-    if args.len() != id.info().params.len()
-        || args
-            .iter()
-            .zip(id.info().params)
-            .any(|(&v, &ty)| func.value_type(v) != ty)
-    {
-        return Err("packed AVX512 FMA signature mismatch");
-    }
-    if id.x86_avx512_vl_fma().is_none()
-        && !iconst(func, args[5]).is_some_and(|control| matches!(control, 4 | 8..=11))
-    {
-        return Err("AVX512 FMA control must be iconst.i32 4 or8..=11");
-    }
-    Ok(())
-}
+use keel_asm_ir::x86::evex::EvexOpcode;
+
 impl FunctionCompiler<'_> {
     pub(super) fn native_avx512_fma(
         &mut self,
@@ -48,12 +25,7 @@ impl FunctionCompiler<'_> {
             iconst(self.func, args[5]).expect("validated FMA control")
         };
         if control != 4 {
-            opcode.options.rounding = Some(match control & 3 {
-                0 => Rounding::Nearest,
-                1 => Rounding::Down,
-                2 => Rounding::Up,
-                _ => Rounding::Zero,
-            });
+            opcode.options.rounding = Some(avx512_mask::rounding_from_bits(control & 3));
         }
         self.emit(
             Opcode::Evex(opcode),
@@ -87,16 +59,6 @@ impl FunctionCompiler<'_> {
                 asm_arg(simd_width(FS0, width)),
             ],
         );
-        let d = self.def_freg(result);
-        if d != FS1 {
-            self.emit(
-                movs(self.ty(args[0])),
-                [
-                    asm_arg(simd_width(d, width)),
-                    asm_arg(simd_width(FS1, width)),
-                ],
-            );
-        }
-        self.def_done(result, d);
+        self.def_vector_from_scratch(result, self.ty(args[0]), FS1);
     }
 }

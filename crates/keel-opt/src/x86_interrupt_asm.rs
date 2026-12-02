@@ -1,23 +1,11 @@
 //! Give operand-free interrupt controls their existing IR memory contract.
-use crate::{ModuleContext, OptimizationContext, Pass, VectorTarget};
-use keel_ir::{AsmClobber, Function, InstData, Intrinsic, Module};
+use crate::VectorTarget;
+use keel_ir::{AsmClobber, InstData, Intrinsic};
 
-pub(crate) struct X86InterruptAsm;
-
-impl Pass for X86InterruptAsm {
-    fn name(&self) -> &'static str {
-        "x86-interrupt-asm"
-    }
-
-    fn description(&self) -> &'static str {
-        "recognize operand-free x86 CLI and STI compiler barriers"
-    }
-
-    fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        false
-    }
-
-    fn run_module(&self, module: &mut Module, context: &mut ModuleContext<'_>) -> Option<bool> {
+pub(crate) static X86_INTERRUPT_ASM: crate::ModulePass = crate::ModulePass::scoped(
+    "x86-interrupt-asm",
+    "recognize operand-free x86 CLI and STI compiler barriers",
+    |module, context| {
         if context.target != VectorTarget::X86Sse2 {
             return Some(false);
         }
@@ -68,8 +56,8 @@ impl Pass for X86InterruptAsm {
             context.changed[index] = true;
         }
         Some(true)
-    }
-}
+    },
+);
 
 fn has_macro_source(source: &str) -> bool {
     [b".macro".as_slice(), b".include".as_slice()]

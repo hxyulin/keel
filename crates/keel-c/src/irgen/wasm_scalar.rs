@@ -1,5 +1,6 @@
 //! Bounded freestanding integer/pointer storage profile.
 use super::*;
+use crate::ast_visit::{Visitor, walk_expr, walk_stmt};
 
 fn reject(loc: Loc, family: &str) -> Error {
     Error::new(loc, format!("wasm32 freestanding profile rejects {family}"))
@@ -25,146 +26,98 @@ fn signature(fty: &FuncTy, loc: Loc) -> R<()> {
     Ok(())
 }
 
-fn expression(e: &Expr<'_>) -> R<()> {
-    expression_use(e, false)
+struct ScalarProfile<'s> {
+    sizes: &'s [u64],
 }
 
-fn expression_use(e: &Expr<'_>, storage: bool) -> R<()> {
-    let mut pointer = e.ty;
-    while let Ty::Ptr(inner) = pointer {
-        if matches!(inner, Ty::Func(_)) {
-            return Err(reject(e.loc, "function pointers"));
-        }
-        pointer = *inner;
-    }
-    if e.ty != Ty::Void && !integer(&e.ty) && !matches!(e.ty, Ty::Ptr(_)) && !storage {
-        return Err(reject(e.loc, "aggregate/unsupported values"));
-    }
-    match e.kind {
-        ExprKind::Int(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Str(_) => Ok(()),
-        ExprKind::Addr(a) => {
-            if matches!(a.ty, Ty::Func(_)) {
+impl<'a> Visitor<'a> for ScalarProfile<'_> {
+    type Error = Error;
+
+    fn expression(&mut self, e: &Expr<'a>, use_: ExprUse) -> R<()> {
+        let mut pointer = e.ty;
+        while let Ty::Ptr(inner) = pointer {
+            if matches!(inner, Ty::Func(_)) {
                 return Err(reject(e.loc, "function pointers"));
             }
-            expression_use(a, true)
+            pointer = *inner;
         }
-        ExprKind::Deref(a) => expression(a),
-        ExprKind::Member {
-            base, bits: None, ..
-        } => expression_use(base, true),
-        ExprKind::PtrAdd(a, b, _)
-        | ExprKind::PtrDiff(a, b, _)
-        | ExprKind::PtrOpAssign { lhs: a, rhs: b, .. } => {
-            expression(a)?;
-            expression(b)
+        if e.ty != Ty::Void
+            && !integer(&e.ty)
+            && !matches!(e.ty, Ty::Ptr(_))
+            && use_ != ExprUse::Address
+        {
+            return Err(reject(e.loc, "aggregate/unsupported values"));
         }
-        ExprKind::Unary(_, a) | ExprKind::Cast(a) | ExprKind::IncDec { lhs: a, .. } => {
-            expression(a)
-        }
-        ExprKind::Binary(_, a, b)
-        | ExprKind::LogAnd(a, b)
-        | ExprKind::LogOr(a, b)
-        | ExprKind::Assign(a, b)
-        | ExprKind::Comma(a, b)
-        | ExprKind::OpAssign { lhs: a, rhs: b, .. } => {
-            expression(a)?;
-            expression(b)
-        }
-        ExprKind::Cond(c, a, b) => {
-            expression(c)?;
-            expression(a)?;
-            expression(b)
-        }
-        ExprKind::Call(callee, args) => {
-            // Only the parser's direct function decay may produce a pointer.
-            let ExprKind::Addr(global) = callee.kind else {
-                return Err(reject(e.loc, "indirect calls"));
-            };
-            let (ExprKind::Global(_), Ty::Func(fty)) = (global.kind, global.ty) else {
-                return Err(reject(e.loc, "indirect calls"));
-            };
-            signature(fty, e.loc)?;
-            for arg in args {
-                expression(arg)?;
+        match e.kind {
+            ExprKind::Addr(a) if matches!(a.ty, Ty::Func(_)) => {
+                Err(reject(e.loc, "function pointers"))
             }
-            Ok(())
-        }
-        _ => Err(reject(e.loc, "unmigrated expressions/builtins")),
-    }
-}
-
-fn statement(s: &Stmt<'_>, sizes: &[u64]) -> R<()> {
-    match s {
-        Stmt::Expr(e) | Stmt::Return(Some(e), _) => expression(e),
-        Stmt::Init(id, init, loc) => {
-            if sizes[*id] > 64 {
-                return Err(reject(
-                    *loc,
-                    "local initializers above 64 bytes (memory intrinsic path)",
-                ));
-            }
-            for item in init.items {
-                match item {
-                    InitItem::Expr {
-                        expr, bits: None, ..
-                    } => expression(expr)?,
-                    InitItem::Bytes { .. } => return Err(reject(*loc, "local byte initializers")),
-                    _ => return Err(reject(*loc, "bit-field initializers")),
+            ExprKind::Int(_)
+            | ExprKind::Local(_)
+            | ExprKind::Global(_)
+            | ExprKind::Str(_)
+            | ExprKind::Addr(_)
+            | ExprKind::Deref(_)
+            | ExprKind::Member { bits: None, .. }
+            | ExprKind::PtrAdd(..)
+            | ExprKind::PtrDiff(..)
+            | ExprKind::PtrOpAssign { .. }
+            | ExprKind::Unary(..)
+            | ExprKind::Cast(_)
+            | ExprKind::IncDec { .. }
+            | ExprKind::Binary(..)
+            | ExprKind::LogAnd(..)
+            | ExprKind::LogOr(..)
+            | ExprKind::Assign(..)
+            | ExprKind::Comma(..)
+            | ExprKind::OpAssign { .. }
+            | ExprKind::Cond(..) => walk_expr(self, e),
+            ExprKind::Call(callee, args) => {
+                // Only the parser's direct function decay may produce a pointer.
+                let ExprKind::Addr(global) = callee.kind else {
+                    return Err(reject(e.loc, "indirect calls"));
+                };
+                let (ExprKind::Global(_), Ty::Func(fty)) = (global.kind, global.ty) else {
+                    return Err(reject(e.loc, "indirect calls"));
+                };
+                signature(fty, e.loc)?;
+                for arg in args {
+                    self.expr(arg)?;
                 }
+                Ok(())
             }
-            Ok(())
+            _ => Err(reject(e.loc, "unmigrated expressions/builtins")),
         }
-        Stmt::Block(ss) | Stmt::Scoped(_, ss) => statements(ss, sizes),
-        Stmt::If(e, yes, no) => {
-            expression(e)?;
-            statement(yes, sizes)?;
-            if let Some(no) = no {
-                statement(no, sizes)?;
-            }
-            Ok(())
-        }
-        Stmt::While(e, body) | Stmt::DoWhile(body, e) => {
-            expression(e)?;
-            statement(body, sizes)
-        }
-        Stmt::For {
-            init,
-            cond,
-            step,
-            body,
-        } => {
-            if let Some(init) = init {
-                statement(init, sizes)?;
-            }
-            if let Some(cond) = cond {
-                expression(cond)?;
-            }
-            if let Some(step) = step {
-                expression(step)?;
-            }
-            statement(body, sizes)
-        }
-        Stmt::Switch { cond, body, .. } => {
-            expression(cond)?;
-            statement(body, sizes)
-        }
-        Stmt::Declare(_)
-        | Stmt::Case(..)
-        | Stmt::Fallthrough
-        | Stmt::Break
-        | Stmt::Continue
-        | Stmt::Return(None, _)
-        | Stmt::Goto(_)
-        | Stmt::Label(_) => Ok(()),
-        _ => Err(reject(Loc::default(), "assembly/computed goto")),
     }
-}
 
-fn statements(ss: &[Stmt<'_>], sizes: &[u64]) -> R<()> {
-    for s in ss {
-        statement(s, sizes)?;
+    fn statement(&mut self, stmt: &Stmt<'a>) -> R<()> {
+        match stmt {
+            Stmt::Init(id, init, loc) => {
+                if self.sizes[*id] > 64 {
+                    return Err(reject(
+                        *loc,
+                        "local initializers above 64 bytes (memory intrinsic path)",
+                    ));
+                }
+                for item in init.items {
+                    match item {
+                        InitItem::Expr {
+                            expr, bits: None, ..
+                        } => self.expr(expr)?,
+                        InitItem::Bytes { .. } => {
+                            return Err(reject(*loc, "local byte initializers"));
+                        }
+                        _ => return Err(reject(*loc, "bit-field initializers")),
+                    }
+                }
+                Ok(())
+            }
+            Stmt::GotoIndirect(_) | Stmt::Asm(_) => {
+                Err(reject(Loc::default(), "assembly/computed goto"))
+            }
+            _ => walk_stmt(self, stmt),
+        }
     }
-    Ok(())
 }
 
 impl Gen<'_> {
@@ -219,7 +172,7 @@ impl Gen<'_> {
                     expr,
                     bits: None,
                 } => {
-                    expression(expr)?;
+                    ScalarProfile { sizes: &[] }.expr(expr)?;
                     let width = self.types().size(&expr.ty);
                     match crate::eval::eval_with_binding_and_layout(
                         expr,
@@ -327,7 +280,7 @@ impl Gen<'_> {
                 .iter()
                 .map(|l| self.types().size(&l.ty))
                 .collect();
-            statements(def.body, &sizes)?;
+            ScalarProfile { sizes: &sizes }.statements(def.body)?;
             // Inspect pointer pointee storage as well, including casts hidden in
             // unused expressions. Direct function decay is checked by Call.
             let mut error = None;

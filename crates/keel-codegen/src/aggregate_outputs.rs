@@ -14,17 +14,54 @@ pub(crate) struct Plan {
     pub load_pairs: bool,
 }
 
-pub(crate) fn is_pair(param: &AbiParam) -> bool {
-    matches!(&param.purpose, Purpose::ByVal(l) if crate::aggregate_results::is_integer_pair(l))
+impl Plan {
+    pub(crate) fn eligible(sig: &Signature) -> bool {
+        sig.cc == keel_ir::CallConv::C
+            && !sig.variadic
+            && !sig.returns_twice
+            && sig.x86_vector_abi.is_none()
+            && sig.params.iter().any(is_pair)
+    }
+
+    pub(crate) fn split_pairs(
+        sig: &Signature,
+        split: Vec<bool>,
+        order: Vec<usize>,
+        prefer_loads: bool,
+    ) -> Option<Self> {
+        if !split.contains(&true) {
+            return None;
+        }
+        // If another byval copy stays implicit, moving loads could change
+        // the order of potentially trapping reads.
+        let load_pairs = prefer_loads
+            && sig
+                .params
+                .iter()
+                .zip(&split)
+                .all(|(param, &split)| split || !matches!(param.purpose, Purpose::ByVal(_)));
+        let mut signature = sig.clone();
+        signature.params.clear();
+        for &index in &order {
+            if split[index] {
+                signature
+                    .params
+                    .extend([AbiParam::new(Type::I64), AbiParam::new(Type::I64)]);
+            } else {
+                signature.params.push(sig.params[index].clone());
+            }
+        }
+        Some(Self {
+            signature,
+            split,
+            order,
+            load_pairs,
+        })
+    }
 }
 
-/// If another byval copy stays implicit, moving loads could change the order
-/// of potentially trapping reads.
-pub(crate) fn splits_all_byval(sig: &Signature, split: &[bool]) -> bool {
-    sig.params
-        .iter()
-        .zip(split)
-        .all(|(parameter, &split)| split || !matches!(parameter.purpose, Purpose::ByVal(_)))
+pub(crate) fn is_pair(param: &AbiParam) -> bool {
+    matches!(&param.purpose, Purpose::ByVal(l) if crate::aggregate_results::is_integer_pair(l))
 }
 
 #[derive(Default)]

@@ -1,5 +1,6 @@
 //! Native function codegen on caller-started worker threads, with output
 //! handed to the caller in module order.
+use crate::emission::{self, Sink};
 use crate::{
     CodegenError, CodegenPipeline, InstructionSelector, Request as SerialRequest,
     regalloc::RegisterAllocator,
@@ -113,21 +114,13 @@ pub fn program_chunks<'module>(
     spawn: &dyn Fn(Job<'module>),
     sink: &mut dyn FnMut(keel_asm_ir::Program),
 ) -> Result<(), CodegenError> {
-    let request = request(options);
-    if crate::backend_profile::is_active() {
-        return request.program_chunks(module, sink);
-    }
-    match crate::emission::compile_with_executor(
+    let execution = (!crate::backend_profile::is_active()).then(|| execution(options, spawn));
+    emission::chunks(
         module,
-        &request,
-        true,
-        crate::emission::Sink::Program(sink),
-        Some(&execution(options, spawn)),
-    )? {
-        crate::emission::Output::Program(program) => sink(program),
-        _ => unreachable!("structured emission requested"),
-    }
-    Ok(())
+        &request(options),
+        Sink::Program(sink),
+        execution.as_ref(),
+    )
 }
 
 /// [`program_chunks`] for assembly text: `sink` receives the same pieces as
@@ -144,22 +137,14 @@ pub fn text_chunks<'module>(
     spawn: &dyn Fn(Job<'module>),
     sink: &mut dyn FnMut(&str),
 ) -> Result<(), CodegenError> {
-    let request = request(options);
-    if crate::backend_profile::is_active() {
-        return request.text_chunks(module, sink);
-    }
     profiling::scope!("codegen", options.target.triple());
-    match crate::emission::compile_with_executor(
+    let execution = (!crate::backend_profile::is_active()).then(|| execution(options, spawn));
+    emission::chunks(
         module,
-        &request,
-        false,
-        crate::emission::Sink::Text(sink),
-        Some(&execution(options, spawn)),
-    )? {
-        crate::emission::Output::Text(text) => sink(&text),
-        _ => unreachable!("text emission requested"),
-    }
-    Ok(())
+        &request(options),
+        Sink::Text(sink),
+        execution.as_ref(),
+    )
 }
 
 fn request(options: Options<'_>) -> SerialRequest<'_> {

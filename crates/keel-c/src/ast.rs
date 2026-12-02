@@ -122,6 +122,71 @@ pub enum ExprKind<'a> {
     CompoundLit(LocalId, &'a Init<'a>),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ExprUse {
+    Value,
+    Address,
+    IndirectGoto,
+}
+
+impl<'a> ExprKind<'a> {
+    /// Visit expression operands in order. Statement bodies and initializer
+    /// lists have separate scope and traversal rules at the call sites.
+    pub(crate) fn visit_operands<E>(
+        &self,
+        mut visit: impl FnMut(&Expr<'a>, ExprUse) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match *self {
+            Self::Unary(_, a)
+            | Self::Cast(a)
+            | Self::UnionCast(a, _)
+            | Self::Deref(a)
+            | Self::VaStart(a)
+            | Self::VaArg(a)
+            | Self::IncDec { lhs: a, .. } => visit(a, ExprUse::Value)?,
+            Self::Addr(a) | Self::Member { base: a, .. } => visit(a, ExprUse::Address)?,
+            Self::VectorIndex(a, b)
+            | Self::Binary(_, a, b)
+            | Self::PtrAdd(a, b, _)
+            | Self::PtrDiff(a, b, _)
+            | Self::LogAnd(a, b)
+            | Self::LogOr(a, b)
+            | Self::Assign(a, b)
+            | Self::Comma(a, b)
+            | Self::OpAssign { lhs: a, rhs: b, .. }
+            | Self::PtrOpAssign { lhs: a, rhs: b, .. } => {
+                visit(a, ExprUse::Value)?;
+                visit(b, ExprUse::Value)?;
+            }
+            Self::Cond(a, b, c) => {
+                visit(a, ExprUse::Value)?;
+                visit(b, ExprUse::Value)?;
+                visit(c, ExprUse::Value)?;
+            }
+            Self::Call(callee, args) => {
+                visit(callee, ExprUse::Value)?;
+                for arg in args {
+                    visit(arg, ExprUse::Value)?;
+                }
+            }
+            Self::Builtin(_, args) => {
+                for arg in args {
+                    visit(arg, ExprUse::Value)?;
+                }
+            }
+            Self::Int(_)
+            | Self::Float(_)
+            | Self::Str(_)
+            | Self::LabelAddr(_)
+            | Self::Local(_)
+            | Self::Global(_)
+            | Self::CompoundLit(..)
+            | Self::StmtExpr { .. } => {}
+        }
+        Ok(())
+    }
+}
+
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub enum UnOp {
     Neg,
@@ -272,10 +337,32 @@ pub enum Builtin {
     Fence,
 }
 
+impl Builtin {
+    pub(crate) fn atomic_order_indices(self, arg_count: usize) -> (usize, Option<usize>) {
+        match self {
+            Self::AtomicCompareExchange => (3, Some(4)),
+            Self::AtomicGeneric {
+                kind: GenericAtomicOp::CompareExchange,
+                ..
+            } => (4, Some(5)),
+            _ => (arg_count - 1, None),
+        }
+    }
+}
+
 /// An initializer, flattened: the object is zero except for these items.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Init<'a> {
     pub items: &'a [InitItem<'a>],
+}
+
+impl<'a> Init<'a> {
+    pub(crate) fn expressions(&self) -> impl Iterator<Item = &'a Expr<'a>> {
+        self.items.iter().filter_map(|item| match *item {
+            InitItem::Expr { expr, .. } => Some(expr),
+            InitItem::Bytes { .. } => None,
+        })
+    }
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -462,7 +549,37 @@ pub struct Global<'a> {
     pub func: Option<usize>,
 }
 
-impl Global<'_> {
+impl<'a> Global<'a> {
+    pub(crate) fn new(name: &'a str, ty: Ty<'a>) -> Self {
+        Self {
+            gnu_inline: false,
+            gnu_inline_only: false,
+            nonstring: false,
+            name,
+            symbol: name,
+            ty,
+            sugar: Sugar::Plain,
+            align: 1,
+            internal: false,
+            defined: false,
+            compound_literal: false,
+            init: None,
+            is_const: false,
+            thread_local: false,
+            returns_twice: false,
+            incompatible_return: false,
+            library_builtin_compatible: false,
+            function_attrs: keel_ir::FunctionAttrs::default(),
+            visibility: None,
+            weak: None,
+            lifecycle: None,
+            used: false,
+            retain: None,
+            section: None,
+            func: None,
+        }
+    }
+
     /// Emitted hidden: an explicit hidden or internal visibility on a
     /// symbol with external linkage.
     pub fn hidden(&self) -> bool {

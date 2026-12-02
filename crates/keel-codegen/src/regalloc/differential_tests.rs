@@ -249,8 +249,7 @@ fn assert_reference_equivalence(
             FastInterval {
                 value: b.value,
                 half: b.half,
-                start: b.start(),
-                end: b.end(),
+                ranges: [(b.start(), b.end())],
                 crosses_call: b.crosses_call,
                 preserved_gprs: b.preserved_gprs,
                 float: b.float,
@@ -422,7 +421,7 @@ fn call_in_a_hole_does_not_pin_or_restrict_fast_interval() {
     let iv = ivs.iter().find(|iv| iv.value == Value::new(2)).unwrap();
     assert!(!iv.crosses_call);
     assert!(
-        iv.start > 0,
+        iv.start() > 0,
         "a returns-twice call in a hole must not pin the value"
     );
     assert_reference_equivalence(&func, &selection, true);
@@ -449,7 +448,7 @@ fn returns_twice_pins_both_i128_halves_and_spill_slots() {
     let pinned: Vec<_> = ivs.iter().filter(|iv| iv.value == Value::new(0)).collect();
     assert_eq!(pinned.len(), 2);
     for iv in &pinned {
-        assert_eq!(iv.start, 0);
+        assert_eq!(iv.start(), 0);
         assert!(iv.crosses_call);
     }
     let pools = Pools {

@@ -103,7 +103,7 @@ use crate::data;
 use crate::dwarf::{self, FrameDebug};
 use crate::fold::{self, iconst};
 use crate::integer_division::{reducible_divisor, signed_reciprocal, unsigned_reciprocal};
-use crate::lowering::{self, EdgeCopies, SwitchPlan};
+use crate::lowering::{self, BranchTarget, EdgeCopies};
 use crate::metadata::{Cfi, Directive, Expression, SectionKind, Sink};
 use crate::parallel_copy::for_each_move;
 use crate::regalloc::{self, Allocation, Loc, Pools, RematRecipe};
@@ -111,12 +111,11 @@ use crate::{CodegenError, Format, loc_reg, pieces};
 use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use keel_ir::{
     AbiParam, ArgExt, AsmClobber, AsmOperand, BinaryOp, Block, BlockCall, CallConv, Clause,
-    ConvertOp, DataRef, DebugScope, EntityRef, FloatCC, Function, InlineAsm, Inst, InstData, IntCC,
-    Intrinsic, Layout, Module, Ordering, OverflowOp, PhysReg, Purpose, RmwOp, Signature,
-    SourceFile, SourceLoc, Type, UnaryOp, Value, ValueDef,
+    ConvertOp, DataRef, EntityRef, FloatCC, Function, InlineAsm, Inst, InstData, IntCC, Intrinsic,
+    Layout, Module, Ordering, OverflowOp, PhysReg, Purpose, RmwOp, Signature, Type, UnaryOp, Value,
+    ValueDef,
 };
 use std::fmt::Write;
-mod absolute;
 mod absolute_diff;
 mod aggregate_inputs;
 mod aggregate_outputs;
@@ -136,11 +135,11 @@ mod lower_scalar;
 mod lower_vector;
 mod native;
 mod neon;
+mod neon_encoding;
 mod outline_calls;
 mod outline_sequences;
 mod output;
 mod overflow_branch;
-mod packed_load;
 mod packed_minmax;
 mod plan;
 mod scalar_neon;
@@ -156,66 +155,38 @@ use output::Name;
 pub(crate) use output::Output;
 
 fn function_entry(func: &Function, out: &mut Output, linux: bool, function_sections: bool) {
-    let name = &func.name;
-    let symbol = |name: &str| {
-        if linux {
-            name.to_owned()
-        } else {
-            format!("_{name}")
-        }
-    };
     if linux {
-        out.directive(Directive::ElfSection {
-            name: crate::emission::elf_text_section(&func.attrs, name, function_sections),
-            flags: 6 | if func.attrs.retain { 0x200000 } else { 0 },
-            nobits: false,
-        });
-    } else if let Some(section) = func.attrs.section {
+        crate::metadata::elf_function_entry(out, func, function_sections, 4, false);
+        return;
+    }
+    let name = &func.name;
+    let symbol = Format::MachO.symbol(name);
+    if let Some(section) = func.attrs.section {
         let (segment, name) = section.as_str().split_once(',').unwrap();
-        out.section(
-            segment,
-            name,
-            if name == "__text" {
-                SectionKind::Data
-            } else {
-                SectionKind::Code
-            },
-        );
+        let kind = if name == "__text" {
+            SectionKind::Data
+        } else {
+            SectionKind::Code
+        };
+        out.section(segment, name, kind);
     } else {
         out.section("__TEXT", "__text", SectionKind::Data);
     }
-    if func.attrs.retain && !linux {
-        out.directive(Directive::NoDeadStrip(Format::MachO.symbol(name)));
+    if func.attrs.retain {
+        out.directive(Directive::NoDeadStrip(symbol.clone()));
     }
-    // On ELF `.weak` alone makes the symbol global; Mach-O needs `.globl`
-    // before `.weak_definition`.
-    let elf_weak = linux && (func.attrs.weak || func.weak_odr);
-    if !func.local && !elf_weak {
-        out.directive(Directive::Global(symbol(name)));
+    if !func.local {
+        out.directive(Directive::Global(symbol.clone()));
     }
     if func.hidden {
-        out.directive(if linux {
-            Directive::ElfHidden(name.clone())
-        } else {
-            Directive::PrivateExtern(["_", name].concat())
-        });
+        out.directive(Directive::PrivateExtern(symbol.clone()));
     }
     if func.attrs.weak || func.weak_odr {
-        out.directive(if linux {
-            Directive::ElfWeak(name.clone())
-        } else {
-            Directive::WeakDefinition(["_", name].concat())
-        });
+        out.directive(Directive::WeakDefinition(symbol.clone()));
     }
-    out.align(func.attrs.align.unwrap_or(4).max(4).trailing_zeros());
-    out.label(symbol(name));
-    if linux {
-        out.directive(Directive::ElfType {
-            name: name.clone(),
-            function: true,
-        });
-    }
-    out.label([if linux { ".L" } else { "L" }, name, "_begin"].concat());
+    out.align(func.attrs.align.unwrap_or_default().max(4).trailing_zeros());
+    out.label(symbol);
+    out.label(["L", name, "_begin"].concat());
 }
 
 /// The registers values are allocated to.
@@ -302,10 +273,8 @@ pub(crate) fn compile_output<'module>(
     linux: bool,
     emission: crate::EmissionOptions,
 ) -> Result<Output, CodegenError> {
-    let crate::emission::OutputOptions {
-        structured,
-        parallel,
-    } = output;
+    let structured = output.structured;
+    let parallel = output.parallel.is_some();
     crate::validate_function_entries(module)?;
     if let Some((name, _)) = module.x86_target_feature_request() {
         return Err(CodegenError {
@@ -336,26 +305,18 @@ pub(crate) fn compile_output<'module>(
     crate::reject_x86_vector_abi(module, "AArch64")?;
     crate::reject_f80(module, "AArch64")?;
     crate::validate_vector_width(module, 8, 16)?;
-    keel_ir::section::validate_module(module, target).map_err(|message| CodegenError {
-        func: String::new(),
-        message,
-    })?;
-    crate::validate_odr(module, target)?;
+    crate::validate_sections_and_linkage(module, target)?;
     backend_scope!(Module);
     pipeline.validate_target(target)?;
-    let subset = |pool: &[u8], of: &[u8]| pool.iter().all(|r| of.contains(r));
-    assert!(
-        subset(pools.caller_saved, REGISTERS.caller_saved)
-            && subset(pools.callee_saved, REGISTERS.callee_saved)
-            && subset(pools.float_caller_saved, REGISTERS.float_caller_saved)
-            && subset(pools.float_callee_saved, REGISTERS.float_callee_saved),
-        "register pools must be subsets of REGISTERS"
-    );
-    let mut out = if linux && !structured {
-        Output::ElfText(Default::default())
-    } else {
-        Output::new(structured)
+    pools.assert_subset_of(&REGISTERS);
+    let new_output = move || {
+        if linux && !structured {
+            Output::ElfText(Default::default())
+        } else {
+            Output::new(structured)
+        }
     };
+    let mut out = new_output();
     if linux {
         out.directive(Directive::ElfSection {
             name: ".text".into(),
@@ -365,17 +326,9 @@ pub(crate) fn compile_output<'module>(
     } else {
         out.section("__TEXT", "__text", SectionKind::Data);
     }
-    let debug = !module.files.is_empty() && !module.functions.is_empty();
-    if debug {
-        for (i, path) in module.files.iter().enumerate() {
-            out.directive(Directive::File {
-                index: (i + 1) as u32,
-                path: path.as_bytes().to_vec(),
-            });
-        }
-    }
+    let debug = dwarf::emit_files(&mut out, module);
     let symbols = std::sync::Arc::new(crate::symbols::Symbols::new(module));
-    let (leaf_summaries, mut prepared_leaves) =
+    let (leaf_summaries, prepared_leaves) =
         if linux || emission.backend_mode == crate::BackendMode::CompileSpeed {
             (
                 leaf_calls::Summaries::default(),
@@ -390,276 +343,114 @@ pub(crate) fn compile_output<'module>(
                 emission.unwind_tables,
             )?
         };
-    let mut frames = Vec::new();
     let outline = !linux && crate::emission::can_outline_calls(module, emission);
     let mut functions = Vec::new();
-    if parallel.is_none() {
-        for (index, original) in module.functions.iter().enumerate() {
-            if let Some((body, frame)) = prepared_leaves.remove(&index) {
-                out.append(body);
-                frames.push(frame);
-                outline_calls::finish_unit(
-                    &mut out,
-                    &mut sink,
-                    outline,
-                    &mut functions,
-                    Default::default(),
-                );
-                continue;
-            }
-            let _function_profile = crate::backend_profile::function(&original.name);
-            if emission.backend_mode == crate::BackendMode::CompileSpeed
-                && !debug
-                && let Some(static_bytes) =
-                    direct::emit(original, &symbols, &mut out, linux, emission)
-            {
-                frames.push(FrameDebug {
+    let function_symbols = std::sync::Arc::clone(&symbols);
+    let compile_function = move |original: &Function,
+                                 pipeline: crate::CodegenPipeline<'_>,
+                                 out: &mut Output|
+          -> Result<_, CodegenError> {
+        if emission.backend_mode == crate::BackendMode::CompileSpeed
+            && !debug
+            && let Some(static_bytes) =
+                direct::emit(original, &function_symbols, out, linux, emission)
+        {
+            return Ok((
+                FrameDebug {
                     static_bytes,
-                    frame_register: None,
-                    slots: Vec::new(),
-                    scope_marks: Vec::new(),
-                });
-                out.flush(&mut sink);
-                continue;
-            }
-            let promoted = crate::aggregate_results::promote(original, debug);
-            let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
-            let incoming =
-                aggregate_inputs::promote(&promoted, debug, linux, emission.pressure_schedule);
-            let promoted = crate::aggregate_outputs::promote(&incoming, debug, |sig| {
-                aggregate_outputs::plan(
-                    sig,
-                    linux,
-                    emission.goal == crate::CodegenGoal::Size && !original.attrs.optnone,
-                )
-            });
-            let lowered = vector::lower(&promoted);
-            let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
-            let request = crate::Request::new(target, *pipeline)
-                .pools(pools)
-                .emission(emission);
-            let mut compiler = FunctionCompiler::new_for_target(
-                &func,
-                &symbols,
-                &request,
-                structured,
-                &leaf_summaries,
-            )?;
-            compiler.debug = debug;
-            compiler.unwind_tables = emission.unwind_tables;
-            compiler.function_sections = emission.function_sections;
-            let (frame_register, slots) = if debug {
-                compiler.slot_frame_offsets()
-            } else {
-                (None, Vec::new())
-            };
-            let static_bytes = if emission.stack_frame_warning.is_some() {
-                compiler.static_frame_bytes()
-            } else {
-                0
-            };
-            let (scope_marks, calls) = compiler.compile(&mut out, outline);
-            frames.push(FrameDebug {
+                    ..Default::default()
+                },
+                Default::default(),
+            ));
+        }
+        let promoted = crate::aggregate_results::promote(original, debug);
+        let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
+        let incoming =
+            aggregate_inputs::promote(&promoted, debug, linux, emission.pressure_schedule);
+        let promoted = crate::aggregate_outputs::promote(&incoming, debug, |sig| {
+            aggregate_outputs::plan(
+                sig,
+                linux,
+                emission.goal == crate::CodegenGoal::Size && !original.attrs.optnone,
+            )
+        });
+        let lowered = vector::lower(&promoted);
+        let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
+        let request = crate::Request::new(target, pipeline)
+            .pools(pools)
+            .emission(emission);
+        let mut compiler = FunctionCompiler::new_for_target(
+            &func,
+            &function_symbols,
+            &request,
+            structured,
+            &leaf_summaries,
+        )?;
+        compiler.debug = debug;
+        compiler.unwind_tables = emission.unwind_tables;
+        compiler.function_sections = emission.function_sections;
+        let (frame_register, slots) = if debug {
+            compiler.slot_frame_offsets()
+        } else {
+            (None, Vec::new())
+        };
+        let static_bytes = if emission.stack_frame_warning.is_some() {
+            compiler.static_frame_bytes()
+        } else {
+            0
+        };
+        let (scope_marks, calls) = compiler.compile(out, outline);
+        Ok((
+            FrameDebug {
                 static_bytes,
                 slots,
                 scope_marks,
                 frame_register,
-            });
-            outline_calls::finish_unit(&mut out, &mut sink, outline, &mut functions, calls);
-        }
-    } else if let Some(parallel) = parallel {
-        let prepared_indices: std::collections::HashSet<_> =
-            prepared_leaves.keys().copied().collect();
-        let symbols = std::sync::Arc::clone(&symbols);
-        let leaf_summaries = std::sync::Arc::new(leaf_summaries);
-        let compile = move |index: usize, worker_pipeline: crate::CodegenPipeline<'_>| {
-            if prepared_indices.contains(&index) {
-                return Ok(None);
-            }
-            let mut out = if linux && !structured {
-                Output::ElfText(Default::default())
-            } else {
-                Output::new(structured)
-            };
-            let original = &module.functions[index];
-            let selector = crate::emission::FunctionSelector(worker_pipeline.selector);
-            let pipeline = &crate::CodegenPipeline {
-                selector: &selector,
-                allocator: worker_pipeline.allocator,
-            };
-            let _function_profile = crate::backend_profile::function(&original.name);
-            if emission.backend_mode == crate::BackendMode::CompileSpeed
-                && !debug
-                && let Some(static_bytes) =
-                    direct::emit(original, &symbols, &mut out, linux, emission)
-            {
-                return Ok(Some((
-                    out,
-                    FrameDebug {
-                        static_bytes,
-                        frame_register: None,
-                        slots: Vec::new(),
-                        scope_marks: Vec::new(),
-                    },
-                    Default::default(),
-                )));
-            }
-            let promoted = crate::aggregate_results::promote(original, debug);
-            let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
-            let incoming =
-                aggregate_inputs::promote(&promoted, debug, linux, emission.pressure_schedule);
-            let promoted = crate::aggregate_outputs::promote(&incoming, debug, |sig| {
-                aggregate_outputs::plan(
-                    sig,
-                    linux,
-                    emission.goal == crate::CodegenGoal::Size && !original.attrs.optnone,
-                )
-            });
-            let lowered = vector::lower(&promoted);
-            let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
-            let request = crate::Request::new(target, *pipeline)
-                .pools(pools)
-                .emission(emission);
-            let mut compiler = FunctionCompiler::new_for_target(
-                &func,
-                &symbols,
-                &request,
-                structured,
-                &leaf_summaries,
-            )?;
-            compiler.debug = debug;
-            compiler.unwind_tables = emission.unwind_tables;
-            compiler.function_sections = emission.function_sections;
-            let (frame_register, slots) = if debug {
-                compiler.slot_frame_offsets()
-            } else {
-                (None, Vec::new())
-            };
-            let static_bytes = if emission.stack_frame_warning.is_some() {
-                compiler.static_frame_bytes()
-            } else {
-                0
-            };
-            let (scope_marks, calls) = compiler.compile(&mut out, outline);
-            Ok(Some((
-                out,
-                FrameDebug {
-                    static_bytes,
-                    slots,
-                    scope_marks,
-                    frame_register,
-                },
-                calls,
-            )))
-        };
-        crate::parallel::ordered(
-            parallel,
-            module.functions.len(),
-            compile,
-            |index, result| {
-                let (body, frame, mut calls) = match result? {
-                    Some(result) => result,
-                    None => {
-                        let (body, frame) = prepared_leaves
-                            .remove(&index)
-                            .expect("prepared leaf retained until consumption");
-                        (body, frame, Default::default())
-                    }
-                };
-                if outline {
-                    // The first worker's body follows the module header.
+            },
+            calls,
+        ))
+    };
+    let frames = output.emit_functions(
+        module,
+        *pipeline,
+        crate::emission::FunctionOutputs {
+            destination: &mut out,
+            prepared: prepared_leaves,
+        },
+        new_output,
+        compile_function,
+        |out, body, mut calls| {
+            if let Some(body) = body {
+                if outline && parallel {
+                    // Worker-local positions start at zero.
                     calls.shift(out.position());
                 }
                 out.append(body);
-                frames.push(frame);
-                outline_calls::finish_unit(&mut out, &mut sink, outline, &mut functions, calls);
-                Ok(())
-            },
-        )?;
-    }
+            }
+            outline_calls::finish_unit(out, &mut sink, outline, &mut functions, calls);
+            Ok(())
+        },
+    )?;
     if outline {
         outline_calls::run(module, &mut out, &mut sink, functions);
     }
     if let Some(warning) = emission.stack_frame_warning {
         warning.check(module, &frames);
     }
-    for f in &module.functions {
-        if linux {
-            for (enabled, fini) in [(f.attrs.constructor, false), (f.attrs.destructor, true)] {
-                if enabled {
-                    out.directive(Directive::ElfLifecycleArray { fini });
-                    out.align(3);
-                    out.integer(8, crate::metadata::Expression::symbol(&f.name));
-                }
-            }
-            continue;
-        }
-        if f.attrs.destructor {
-            return Err(CodegenError {
-                func: f.name.clone(),
-                message: "Darwin destructor requires frontend atexit lowering".into(),
-            });
-        }
-        if f.attrs.constructor {
-            out.section("__DATA", "__mod_init_func", SectionKind::ModuleInit);
-            out.align(3);
-            out.integer(
-                8,
-                crate::metadata::Expression::symbol(Format::MachO.symbol(&f.name)),
-            );
-        }
-    }
-    for d in &module.decls {
-        if d.attrs.weak {
-            out.directive(if linux {
-                Directive::ElfWeak(d.name.clone())
+    crate::metadata::finish_module(
+        &mut out,
+        module,
+        target,
+        emission,
+        debug.then_some(&frames),
+        |out, object, init| {
+            if linux {
+                data::emit_elf(out, object, init, emission.data_sections);
             } else {
-                Directive::WeakReference(Format::MachO.symbol(&d.name))
-            });
-        }
-    }
-    for d in &module.data {
-        if d.weak && d.init.is_none() {
-            out.directive(if linux {
-                Directive::ElfWeak(d.name.clone())
-            } else {
-                Directive::WeakReference(Format::MachO.symbol(&d.name))
-            });
-        }
-    }
-    {
-        backend_scope!(Data);
-        for data in &module.data {
-            if let Some(init) = &data.init {
-                if linux {
-                    data::emit_elf(&mut out, data, init, emission.data_sections);
-                } else {
-                    data::emit_macho(&mut out, data, init, &symbols);
-                }
+                data::emit_macho(out, object, init, &symbols);
             }
-        }
-    }
-    if debug {
-        backend_scope!(Debug);
-        // x29 is DWARF register 29.
-        dwarf::emit_debug_info(
-            &mut out,
-            if linux { Format::Elf } else { Format::MachO },
-            29,
-            module,
-            &frames,
-            emission.function_sections,
-        );
-    }
-    if !linux {
-        out.directive(Directive::SubsectionsViaSymbols);
-    } else {
-        out.directive(Directive::ElfSection {
-            name: ".note.GNU-stack".into(),
-            flags: 0,
-            nobits: false,
-        });
-    }
+        },
+    )?;
     Ok(out)
 }
 
@@ -1112,40 +903,45 @@ struct FunctionCompiler<'a> {
     unwind_tables: crate::UnwindTables,
     /// Whether an ELF function gets a section of its own.
     function_sections: bool,
-    /// The location of the last `.loc`.
-    srcloc: Option<SourceLoc>,
-    /// Whether the next `.loc` ends the prologue.
-    prologue_end: bool,
-    /// The lexical scope of the code being emitted, and where it changed.
-    scope: Option<DebugScope>,
-    scope_marks: Vec<(String, Option<DebugScope>)>,
+    source_locs: dwarf::SourceLocations,
     /// The moves of a call's arguments or an edge's block arguments, kept
     /// between parallel copies rather than allocated for each.
     copies: Vec<(Loc, Loc)>,
 }
 
-impl<'a> EdgeCopies<'a> for FunctionCompiler<'a> {
-    fn func(&self) -> &'a Function {
-        self.func
-    }
-    fn allocation(&self) -> &Allocation {
-        &self.alloc
-    }
-    fn allocation_index(&self) -> Option<usize> {
-        self.allocation_index
-    }
-    fn current_inst(&self) -> Option<Inst> {
-        self.current_inst
-    }
-    fn copy_buffer(&mut self) -> &mut Vec<(Loc, Loc)> {
-        &mut self.copies
-    }
-    fn emit_parallel_copy(&mut self, moves: &[(Loc, Loc)]) {
-        self.parallel_copy(moves);
-    }
-}
+lowering::impl_edge_copies!(FunctionCompiler);
 
 impl<'a> FunctionCompiler<'a> {
+    lowering::copy_abi_results!(abi, RegisterSret<'_>);
+    lowering::control_edges!("L", BrifTest);
+
+    fn jump_edge(&mut self, target: BranchTarget<'_>) {
+        match target {
+            BranchTarget::Block(block) => self.out.branch_name(false, self.block_name(block)),
+            BranchTarget::Label(label) => self.out.branch(false, label.to_owned()),
+        }
+    }
+
+    fn conditional_edge(&mut self, test: BrifTest, truth: bool, target: BranchTarget<'_>) {
+        let name = match target {
+            BranchTarget::Block(block) => self.block_name(block),
+            BranchTarget::Label(label) => Name::Text(label),
+        };
+        self.brif_branch(&test, truth, name);
+    }
+
+    fn branch_unless_next(&mut self, target: Block) {
+        if self.next_block != Some(target) {
+            let at = self.spill_tails.is_some().then(|| self.out.position());
+            self.jump_edge(BranchTarget::Block(target));
+            if let Some(start) = at
+                && let Some(tails) = &mut self.spill_tails
+            {
+                tails.branch(target, start..self.out.position());
+            }
+        }
+    }
+
     fn cfi(&mut self, directive: Cfi) {
         if self.unwind_tables == crate::UnwindTables::All || self.func.personality.is_some() {
             self.out.directive(Directive::Cfi(directive));
@@ -1226,7 +1022,7 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             ExceptionTable::default()
         };
-        plan::check_tail_calls(func, present, linux).map_err(err)?;
+        plan::check_tail_calls(&facts, linux).map_err(err)?;
         let calls = plan::CallArea::plan(func, &facts, &param_locs, linux).map_err(err)?;
         let moves_sp = present.intrinsic
             && func.layout_insts().any(|(_, inst)| {
@@ -1522,10 +1318,7 @@ impl<'a> FunctionCompiler<'a> {
             debug: false,
             unwind_tables: crate::UnwindTables::All,
             function_sections: false,
-            srcloc: None,
-            prologue_end: false,
-            scope: None,
-            scope_marks: Vec::new(),
+            source_locs: dwarf::SourceLocations::default(),
             copies: Vec::new(),
         })
     }
@@ -1578,19 +1371,7 @@ impl<'a> FunctionCompiler<'a> {
         self.allocation_comment();
 
         if self.debug {
-            let first = func.debug_loc.or_else(|| {
-                func.layout_insts()
-                    .find_map(|(_, inst)| func.inst_loc(inst))
-            });
-            let file = first.map_or(SourceFile::new(0), |loc| loc.file);
-            let line = first.map_or(0, |loc| loc.line);
-            self.set_srcloc(Some(SourceLoc {
-                file,
-                line,
-                col: 0,
-                scope: None,
-            }));
-            self.prologue_end = true;
+            self.source_locs.prologue(&mut self.out, func, "L");
         }
         self.cfi(Cfi::Start);
         // 155 is an indirect, pc-relative 4-byte pointer (through the GOT,
@@ -1625,16 +1406,7 @@ impl<'a> FunctionCompiler<'a> {
             {
                 shortcut.emit(&mut self);
             }
-            self.native(
-                Opcode::STP_64_ldstpair_pre,
-                [
-                    (FieldId::Rt, 29),
-                    (FieldId::Rt2, 30),
-                    (FieldId::Rn, 31),
-                    (FieldId::imm7, 126),
-                ],
-                |out| out.write_str("stp\tx29, x30, [sp, #-16]!"),
-            );
+            self.frame_registers(true, 'x', &[29, 30]);
             self.native(
                 Opcode::ADD_64_addsub_imm,
                 [
@@ -1661,73 +1433,20 @@ impl<'a> FunctionCompiler<'a> {
         // Push the callee-saved registers in pairs, keeping `sp` 16-byte
         // aligned; an odd one out still takes 16 bytes. Pair `k` is at
         // `x29 - 16 * (k + 1)`, which is 16 bytes further from the CFA.
-        let pairs = self.alloc.callee_saved_used.clone();
-        let float_pairs = self.alloc.float_callee_saved_used.clone();
-        let saves =
-            (pairs.chunks(2).map(|p| (p, 'x'))).chain(float_pairs.chunks(2).map(|p| (p, 'd')));
-        for (k, (pair, class)) in saves.enumerate() {
-            let offset = 32 + 16 * k;
-            match pair {
-                [a, b] => {
-                    self.native(
-                        if class == 'x' {
-                            Opcode::STP_64_ldstpair_pre
-                        } else {
-                            Opcode::STP_D_ldstpair_pre
-                        },
-                        [
-                            (FieldId::Rt, u32::from(*a)),
-                            (FieldId::Rt2, u32::from(*b)),
-                            (FieldId::Rn, 31),
-                            (FieldId::imm7, 126),
-                        ],
-                        |out| {
-                            native::write_pieces(
-                                out,
-                                &[
-                                    Text("stp\t"),
-                                    Class(class, *a),
-                                    Text(", "),
-                                    Class(class, *b),
-                                    Text(", [sp, #-16]!"),
-                                ],
-                            )
-                        },
-                    );
-                    self.cfi(Cfi::Offset {
-                        register: *a + if class == 'd' { 64 } else { 0 },
-                        offset: -(offset as i64),
-                    });
-                    self.cfi(Cfi::Offset {
-                        register: *b + if class == 'd' { 64 } else { 0 },
-                        offset: -((offset - 8) as i64),
-                    });
-                }
-                [a] => {
-                    self.native(
-                        if class == 'x' {
-                            Opcode::STR_64_ldst_immpre
-                        } else {
-                            Opcode::STR_D_ldst_immpre
-                        },
-                        [
-                            (FieldId::Rt, u32::from(*a)),
-                            (FieldId::Rn, 31),
-                            (FieldId::imm9, 496),
-                        ],
-                        |out| {
-                            native::write_pieces(
-                                out,
-                                &[Text("str\t"), Class(class, *a), Text(", [sp, #-16]!")],
-                            )
-                        },
-                    );
-                    self.cfi(Cfi::Offset {
-                        register: *a + if class == 'd' { 64 } else { 0 },
-                        offset: -(offset as i64),
-                    });
-                }
-                _ => unreachable!(),
+        let saved = self.alloc.callee_saved_used.clone();
+        let float_saved = self.alloc.float_callee_saved_used.clone();
+        let saves = saved
+            .chunks(2)
+            .map(|pair| ('x', pair))
+            .chain(float_saved.chunks(2).map(|pair| ('d', pair)));
+        for (k, (class, pair)) in saves.enumerate() {
+            self.frame_registers(true, class, pair);
+            for (i, &register) in pair.iter().enumerate() {
+                let offset = 32 + 16 * k - 8 * i;
+                self.cfi(Cfi::Offset {
+                    register: register + if class == 'd' { 64 } else { 0 },
+                    offset: -(offset as i64),
+                });
             }
         }
         if self.frame_size > 0 {
@@ -1896,7 +1615,8 @@ impl<'a> FunctionCompiler<'a> {
                         }
                     }
                     if self.debug {
-                        self.set_srcloc(func.inst_loc(inst));
+                        self.source_locs
+                            .emit(&mut self.out, &func.name, "L", func.inst_loc(inst));
                     }
                     self.allocated_inst(inst);
                     incoming_flags_live |= flags_producer == Some(inst);
@@ -1952,42 +1672,11 @@ impl<'a> FunctionCompiler<'a> {
             };
             self.out.end_function(out);
             (
-                self.scope_marks,
+                self.source_locs.scope_marks,
                 self.call_setup
                     .map_or_else(Default::default, |setup| setup.finish(preceding_items)),
             )
         }
-    }
-
-    /// Emits a `.loc` for the code that follows, unless it would repeat
-    /// the last one. `None` keeps the last one.
-    /// A change of lexical scope is marked with a label.
-    fn set_srcloc(&mut self, loc: Option<SourceLoc>) {
-        let Some(loc) = loc else { return };
-        if loc.scope != self.scope {
-            let label = format!("L{}_ds{}", self.func.name, self.scope_marks.len());
-            self.out.label(label.clone());
-            self.scope_marks.push((label, loc.scope));
-            self.scope = loc.scope;
-        }
-        if self
-            .srcloc
-            .is_some_and(|l| (l.file, l.line, l.col) == (loc.file, loc.line, loc.col))
-            && !self.prologue_end
-        {
-            return;
-        }
-        let SourceLoc {
-            file, line, col, ..
-        } = loc;
-        self.out.directive(Directive::Loc {
-            file: (file.index() + 1) as u32,
-            line,
-            column: col,
-            prologue_end: self.prologue_end,
-        });
-        self.srcloc = Some(loc);
-        self.prologue_end = false;
     }
 
     /// A comment listing where each value lives, to make the output
@@ -2096,24 +1785,7 @@ impl<'a> FunctionCompiler<'a> {
     fn allocated_inst(&mut self, inst: Inst) {
         self.current_inst = Some(inst);
         self.allocation_index = self.alloc.edits.instruction_index(inst);
-        if let Some(i) = self.allocation_index {
-            self.allocation_moves(i, true);
-        }
-        self.inst(inst);
-        if let Some(i) = self.allocation_index {
-            self.allocation_moves(i, false);
-        }
-    }
-
-    // Keep vector copying and cycle resolution out of the default loop's
-    // inline path. Existing tiers have no instruction transfers.
-    fn allocation_moves(&mut self, index: usize, before: bool) {
-        let edit = self.alloc.edits.instruction(index);
-        let moves = if before { &edit.before } else { &edit.after };
-        if !moves.is_empty() {
-            let moves = moves.clone();
-            self.parallel_copy(&moves);
-        }
+        self.with_instruction_moves(|this| this.inst(inst));
     }
 
     /// Lowers an instruction that selection or a backend cover claimed;
@@ -2249,63 +1921,20 @@ impl<'a> FunctionCompiler<'a> {
         }
         let func = self.func;
         let result = func.inst_results(inst).first().copied();
-        if self.cover(inst, result) {
+        let data = func.inst_data(inst);
+        if self.cover(inst, result) || self.lower_i128(inst, data, result) {
             return;
         }
-        if self.lower_i128(inst, func.inst_data(inst), result) {
-            return;
-        }
-        match *func.inst_data(inst) {
-            InstData::Neon { .. }
-            | InstData::VectorIcmp { .. }
-            | InstData::VectorSelect { .. }
-            | InstData::VectorBinary { .. }
-            | InstData::VectorReduce { .. }
-            | InstData::VectorUnary { .. }
-            | InstData::VectorSplat { .. }
-            | InstData::VectorShuffle { .. }
-            | InstData::VectorExtract { .. }
-            | InstData::VectorInsert { .. }
-            | InstData::VectorFcmp { .. } => self.vector_inst(inst, result),
-            InstData::Iconst { .. }
-            | InstData::F80const { .. }
-            | InstData::Fconst { .. }
-            | InstData::SymbolAddr { .. }
-            | InstData::StackAddr { .. } => self.constant_inst(inst, result),
-            InstData::Unary { .. }
-            | InstData::Binary { .. }
-            | InstData::Fma { .. }
-            | InstData::Overflow { .. }
-            | InstData::Select { .. }
-            | InstData::Convert { .. }
-            | InstData::Icmp { .. }
-            | InstData::Fcmp { .. } => self.scalar_inst(inst, result),
-            InstData::AggregateVaArg { .. }
-            | InstData::VaArg { .. }
-            | InstData::Load { .. }
-            | InstData::Store { .. }
-            | InstData::AtomicLoad { .. }
-            | InstData::AtomicStore { .. }
-            | InstData::AtomicRmw { .. }
-            | InstData::AtomicCas { .. }
-            | InstData::Fence { .. } => self.memory_inst(inst, result),
-            InstData::Call { .. }
-            | InstData::Invoke { .. }
-            | InstData::LandingPad { .. }
-            | InstData::EhTypeid { .. }
-            | InstData::ReturnCall { .. }
-            | InstData::ReturnCallIndirect { .. }
-            | InstData::CallIndirect { .. }
-            | InstData::Jump { .. }
-            | InstData::Brif { .. }
-            | InstData::Switch { .. }
-            | InstData::Trap
-            | InstData::Return { .. } => self.control_inst(inst, result),
+        crate::lowering::dispatch_instruction!(self, inst, result, *data, {
+            InstData::Neon { .. } => self.vector_inst(inst, result),
+            InstData::VaArg { .. } | InstData::AggregateVaArg { .. } => self.memory_inst(inst, result),
+            InstData::Invoke { .. } | InstData::LandingPad { .. } | InstData::EhTypeid { .. } =>
+                self.control_inst(inst, result),
             InstData::Intrinsic { .. } => self.intrinsic(inst, result),
             InstData::X86RflagsRegion { .. } => unreachable!("rejected x86 FLAGS region"),
             InstData::InlineAsm { ref args, .. } => {
                 let plan = self.asm_plans.remove(&inst).expect("asm was planned");
-                for (i, r) in plan.initializers {
+                for (r, i) in plan.initializers {
                     self.emit_move(asm_loc(r), self.loc(args[i]));
                 }
                 self.out.inline_assembly(&plan.text);
@@ -2314,8 +1943,8 @@ impl<'a> FunctionCompiler<'a> {
                         self.emit_move(dst, asm_loc(r));
                     }
                 }
-            }
-        }
+            },
+        });
     }
 
     /// Moves call arguments into x0–x8, v0–v7 and the bottom of the frame,
@@ -2475,6 +2104,10 @@ impl<'a> FunctionCompiler<'a> {
         Address::base(Reg::x(scratch))
     }
 
+    fn word_pair(&mut self, op: &str, [lo, hi]: [u8; 2], address: Address) {
+        self.mach(op, [Reg::x(lo).into(), Reg::x(hi).into(), address.into()]);
+    }
+
     fn word_pair_address(base: Reg, offset: usize) -> Option<Address> {
         (offset.is_multiple_of(8) && offset / 8 < 64).then(|| Address::offset(base, offset))
     }
@@ -2584,6 +2217,7 @@ impl<'a> FunctionCompiler<'a> {
             InstData::Icmp { cond, args } if wide(self, args[0]) => {
                 self.operands(&args);
                 let d = self.def_reg(result);
+                let (cond, swap) = lowering::wide_compare(cond);
                 match cond {
                     IntCC::Eq | IntCC::Ne => {
                         self.mach("cmp", [(Reg::x(0)).into(), (Reg::x(2)).into()]);
@@ -2600,8 +2234,6 @@ impl<'a> FunctionCompiler<'a> {
                     // a > b is b < a, and a <= b is b >= a: compare
                     // swapped. The borrow of the low halves feeds the high.
                     _ => {
-                        let swap =
-                            matches!(cond, IntCC::Sgt | IntCC::Sle | IntCC::Ugt | IntCC::Ule);
                         let (x, y) = if swap { (2, 0) } else { (0, 2) };
                         self.mach("cmp", [(Reg::x(x)).into(), (Reg::x(y)).into()]);
                         self.mach(
@@ -2614,14 +2246,7 @@ impl<'a> FunctionCompiler<'a> {
                         );
                     }
                 }
-                let code = match cond {
-                    IntCC::Eq => "eq",
-                    IntCC::Ne => "ne",
-                    IntCC::Slt | IntCC::Sgt => "lt",
-                    IntCC::Sle | IntCC::Sge => "ge",
-                    IntCC::Ult | IntCC::Ugt => "lo",
-                    IntCC::Ule | IntCC::Uge => "hs",
-                };
+                let code = cond_code(cond);
                 self.mach("cset", [(Reg::w(d)).into(), (code).into()]);
                 self.def_done(result, d);
             }
@@ -2697,26 +2322,12 @@ impl<'a> FunctionCompiler<'a> {
                 ..
             } => {
                 let a = self.use_reg(addr, S0);
-                self.mach(
-                    "ldp",
-                    [
-                        (Reg::x(4)).into(),
-                        (Reg::x(5)).into(),
-                        Address::base(Reg::x(a)).into(),
-                    ],
-                );
+                self.word_pair("ldp", [4, 5], Address::base(Reg::x(a)));
                 self.pair_out(result, 4, 5);
             }
             InstData::Store { value, addr, .. } if wide(self, value) => {
                 self.operands(&[value, addr]);
-                self.mach(
-                    "stp",
-                    [
-                        (Reg::x(0)).into(),
-                        (Reg::x(1)).into(),
-                        Address::base(Reg::x(2)).into(),
-                    ],
-                );
+                self.word_pair("stp", [0, 1], Address::base(Reg::x(2)));
             }
             // Multiplication is rejected in `new`. The carry or borrow of
             // the low halves feeds the high; the flags then describe the
@@ -2767,14 +2378,7 @@ impl<'a> FunctionCompiler<'a> {
                         [Reg::x(6).into(), Address::base(Reg::x(a)).into()],
                     );
                 }
-                self.mach(
-                    "ldp",
-                    [
-                        Reg::x(4).into(),
-                        Reg::x(5).into(),
-                        Address::base(Reg::x(a)).into(),
-                    ],
-                );
+                self.word_pair("ldp", [4, 5], Address::base(Reg::x(a)));
                 if ordering != Ordering::Relaxed {
                     self.mach("dmb", [Arg::Barrier(9)]);
                 }
@@ -2789,14 +2393,7 @@ impl<'a> FunctionCompiler<'a> {
                 if ordering != Ordering::Relaxed {
                     self.mach("dmb", [Arg::Barrier(11)]);
                 }
-                self.mach(
-                    "stp",
-                    [
-                        Reg::x(0).into(),
-                        Reg::x(1).into(),
-                        Address::base(Reg::x(2)).into(),
-                    ],
-                );
+                self.word_pair("stp", [0, 1], Address::base(Reg::x(2)));
                 if ordering == Ordering::SeqCst {
                     self.mach("dmb", [Arg::Barrier(11)]);
                 }
@@ -2838,12 +2435,8 @@ impl<'a> FunctionCompiler<'a> {
     /// suffix.
     fn casp(&mut self, ordering: Ordering) {
         let suffix = ordering_suffix(ordering);
-        let opcode = match suffix {
-            "" => Opcode::CASP_CP64_comswappr,
-            "a" => Opcode::CASPA_CP64_comswappr,
-            "l" => Opcode::CASPL_CP64_comswappr,
-            _ => Opcode::CASPAL_CP64_comswappr,
-        };
+        let opcode =
+            keel_asm_ir::aarch64::atomic_opcode("casp", suffix, "", 64).expect("CASP ordering");
         self.native(
             opcode,
             [(FieldId::Rs, 0), (FieldId::Rt, 2), (FieldId::Rn, 4)],
@@ -2876,17 +2469,13 @@ impl<'a> FunctionCompiler<'a> {
         ];
         self.parallel_copy(&moves);
         let x = |r: u8| -> Arg { Reg::x(r).into() };
-        self.mach("ldp", [x(0), x(1), Address::base(Reg::x(4)).into()]);
+        self.word_pair("ldp", [0, 1], Address::base(Reg::x(4)));
         // `casp` never writes x2:x3, so an exchange sets them once.
         if op == RmwOp::Xchg {
             self.move_gp(2, 6, true);
             self.move_gp(3, 7, true);
         }
-        let retry = format!(
-            "L{}_{inst_name}_retry",
-            self.func.name,
-            inst_name = self.func.inst_name(inst)
-        );
+        let retry = self.inst_label(inst, "retry");
         self.out.label(retry.clone());
         self.move_gp(S0, 0, true);
         self.move_gp(S1, 1, true);
@@ -3037,11 +2626,7 @@ impl<'a> FunctionCompiler<'a> {
                 if op == BinaryOp::Sdiv {
                     // MIN / -1: the divisor's halves are both all ones and
                     // the dividend is 2^127.
-                    let ok = format!(
-                        "L{}_{inst_name}_divok",
-                        self.func.name,
-                        inst_name = self.func.inst_name(inst)
-                    );
+                    let ok = self.inst_label(inst, "divok");
                     self.mach(
                         "and",
                         [(Reg::x(S0)).into(), (Reg::x(2)).into(), (Reg::x(3)).into()],
@@ -3054,20 +2639,8 @@ impl<'a> FunctionCompiler<'a> {
                     self.conditional("eq", Name::Text(&trap));
                     self.out.label(ok.clone());
                 }
-                let function = match op {
-                    BinaryOp::Udiv => "___udivti3",
-                    BinaryOp::Sdiv => "___divti3",
-                    BinaryOp::Urem => "___umodti3",
-                    _ => "___modti3",
-                };
-                self.out.branch(
-                    true,
-                    if self.linux {
-                        function[1..].to_string()
-                    } else {
-                        function.to_string()
-                    },
-                );
+                self.out
+                    .branch(true, self.symbol(lowering::wide_division_symbol(op)));
                 return (0, 1);
             }
             _ => unreachable!("{op} on i128 is rejected or not an integer operation"),
@@ -3081,96 +2654,44 @@ impl<'a> FunctionCompiler<'a> {
     /// the other half. The bits crossing between halves are `x >> (64 - n)`,
     /// computed as `(x >> 1) >> (63 - n)` so that `n = 0` gives 0.
     fn shift_i128(&mut self, op: BinaryOp, n: u8, (ol, oh): (u8, u8), [a, b, c]: [u8; 3]) {
-        match op {
-            BinaryOp::Shl => {
-                self.mach(
-                    "lsl",
-                    [(Reg::x(a)).into(), (Reg::x(1)).into(), (Reg::x(n)).into()],
-                );
-                self.mach("mvn", [(Reg::w(b)).into(), (Reg::w(n)).into()]);
-                self.mach("lsr", [(Reg::x(c)).into(), (Reg::x(0)).into(), Arg::imm(1)]);
-                self.mach(
-                    "lsr",
-                    [(Reg::x(c)).into(), (Reg::x(c)).into(), (Reg::x(b)).into()],
-                );
-                self.mach(
-                    "orr",
-                    [(Reg::x(a)).into(), (Reg::x(a)).into(), (Reg::x(c)).into()],
-                );
-                self.mach(
-                    "lsl",
-                    [(Reg::x(c)).into(), (Reg::x(0)).into(), (Reg::x(n)).into()],
-                );
-                self.mach("tst", [(Reg::x(n)).into(), Arg::imm(64)]);
-                self.mach(
-                    "csel",
-                    [
-                        (Reg::x(oh)).into(),
-                        (Reg::x(c)).into(),
-                        (Reg::x(a)).into(),
-                        Arg::from("ne"),
-                    ],
-                );
-                self.mach(
-                    "csel",
-                    [
-                        (Reg::x(ol)).into(),
-                        (Reg::XZR).into(),
-                        (Reg::x(c)).into(),
-                        Arg::from("ne"),
-                    ],
-                );
+        let left = op == BinaryOp::Shl;
+        let (carry, other, joined, remaining, shift, reverse) = if left {
+            (0, 1, oh, ol, "lsl", "lsr")
+        } else {
+            (1, 0, ol, oh, "lsr", "lsl")
+        };
+        let [carry, other, joined, remaining, count, mixed, bits] =
+            [carry, other, joined, remaining, n, a, c].map(Reg::x);
+        self.mach(shift, [mixed, other, count].map(Arg::from));
+        self.mach("mvn", [Reg::w(b), Reg::w(n)].map(Arg::from));
+        self.mach(reverse, [bits.into(), carry.into(), Arg::imm(1)]);
+        self.mach(reverse, [bits, bits, Reg::x(b)].map(Arg::from));
+        self.mach("orr", [mixed, mixed, bits].map(Arg::from));
+        let signed = op == BinaryOp::Sshr;
+        self.mach(
+            if signed { "asr" } else { shift },
+            [bits, carry, count].map(Arg::from),
+        );
+        let fill = if left {
+            Reg::XZR
+        } else {
+            let fill = Reg::x(b);
+            if signed {
+                self.mach("asr", [fill.into(), carry.into(), Arg::imm(63)]);
+            } else {
+                self.mach("mov", [fill.into(), Arg::imm(0)]);
             }
-            _ => {
-                let shr = if op == BinaryOp::Sshr { "asr" } else { "lsr" };
-                self.mach(
-                    "lsr",
-                    [(Reg::x(a)).into(), (Reg::x(0)).into(), (Reg::x(n)).into()],
-                );
-                self.mach("mvn", [(Reg::w(b)).into(), (Reg::w(n)).into()]);
-                self.mach("lsl", [(Reg::x(c)).into(), (Reg::x(1)).into(), Arg::imm(1)]);
-                self.mach(
-                    "lsl",
-                    [(Reg::x(c)).into(), (Reg::x(c)).into(), (Reg::x(b)).into()],
-                );
-                self.mach(
-                    "orr",
-                    [(Reg::x(a)).into(), (Reg::x(a)).into(), (Reg::x(c)).into()],
-                );
-                self.mach(
-                    shr,
-                    [(Reg::x(c)).into(), (Reg::x(1)).into(), (Reg::x(n)).into()],
-                );
-                // What fills the high half once n >= 64.
-                if op == BinaryOp::Sshr {
-                    self.mach(
-                        "asr",
-                        [(Reg::x(b)).into(), (Reg::x(1)).into(), Arg::imm(63)],
-                    );
-                } else {
-                    self.mach("mov", [(Reg::x(b)).into(), Arg::imm(0)]);
-                }
-                self.mach("tst", [(Reg::x(n)).into(), Arg::imm(64)]);
-                self.mach(
-                    "csel",
-                    [
-                        (Reg::x(ol)).into(),
-                        (Reg::x(c)).into(),
-                        (Reg::x(a)).into(),
-                        Arg::from("ne"),
-                    ],
-                );
-                self.mach(
-                    "csel",
-                    [
-                        (Reg::x(oh)).into(),
-                        (Reg::x(b)).into(),
-                        (Reg::x(c)).into(),
-                        Arg::from("ne"),
-                    ],
-                );
-            }
-        }
+            fill
+        };
+        self.mach("tst", [count.into(), Arg::imm(64)]);
+        self.mach(
+            "csel",
+            [joined.into(), bits.into(), mixed.into(), "ne".into()],
+        );
+        self.mach(
+            "csel",
+            [remaining.into(), fill.into(), bits.into(), "ne".into()],
+        );
     }
 
     /// `op x0:x1` into x4:x5.
@@ -3184,46 +2705,32 @@ impl<'a> FunctionCompiler<'a> {
                 self.mach("mvn", [(Reg::x(4)).into(), (Reg::x(0)).into()]);
                 self.mach("mvn", [(Reg::x(5)).into(), (Reg::x(1)).into()]);
             }
-            // The high half's count, or 64 plus the low half's.
-            UnaryOp::Clz => {
-                self.mach("cmp", [(Reg::x(1)).into(), Arg::imm(0)]);
-                self.mach("clz", [(Reg::x(4)).into(), (Reg::x(1)).into()]);
-                self.mach("clz", [(Reg::x(5)).into(), (Reg::x(0)).into()]);
-                self.mach(
-                    "add",
-                    [(Reg::x(5)).into(), (Reg::x(5)).into(), Arg::imm(64)],
-                );
-                self.mach(
-                    "csel",
-                    [
-                        (Reg::x(4)).into(),
-                        (Reg::x(4)).into(),
-                        (Reg::x(5)).into(),
-                        Arg::from("ne"),
-                    ],
-                );
-                self.mach("mov", [(Reg::x(5)).into(), Arg::imm(0)]);
-            }
-            UnaryOp::Ctz => {
-                self.mach("cmp", [(Reg::x(0)).into(), Arg::imm(0)]);
-                self.mach("rbit", [(Reg::x(4)).into(), (Reg::x(0)).into()]);
-                self.mach("clz", [(Reg::x(4)).into(), (Reg::x(4)).into()]);
-                self.mach("rbit", [(Reg::x(5)).into(), (Reg::x(1)).into()]);
-                self.mach("clz", [(Reg::x(5)).into(), (Reg::x(5)).into()]);
-                self.mach(
-                    "add",
-                    [(Reg::x(5)).into(), (Reg::x(5)).into(), Arg::imm(64)],
-                );
+            // Count from the nearer half, or add 64 and count from the farther half.
+            UnaryOp::Clz | UnaryOp::Ctz => {
+                let trailing = op == UnaryOp::Ctz;
+                let halves = if trailing { [0, 1] } else { [1, 0] };
+                let [near, far] = halves.map(Reg::x);
+                self.mach("cmp", [near.into(), Arg::imm(0)]);
+                for (dst, src) in [(Reg::x(4), near), (Reg::x(5), far)] {
+                    let src = if trailing {
+                        self.mach("rbit", [dst, src].map(Arg::from));
+                        dst
+                    } else {
+                        src
+                    };
+                    self.mach("clz", [dst, src].map(Arg::from));
+                }
+                self.mach("add", [Reg::x(5).into(), Reg::x(5).into(), Arg::imm(64)]);
                 self.mach(
                     "csel",
                     [
-                        (Reg::x(4)).into(),
-                        (Reg::x(4)).into(),
-                        (Reg::x(5)).into(),
-                        Arg::from("ne"),
+                        Reg::x(4).into(),
+                        Reg::x(4).into(),
+                        Reg::x(5).into(),
+                        "ne".into(),
                     ],
                 );
-                self.mach("mov", [(Reg::x(5)).into(), Arg::imm(0)]);
+                self.mach("mov", [Reg::x(5).into(), Arg::imm(0)]);
             }
             UnaryOp::Popcnt => {
                 self.mach("fmov", [(Reg::d(0)).into(), (Reg::x(0)).into()]);
@@ -3262,30 +2769,6 @@ impl<'a> FunctionCompiler<'a> {
         (self.func.first_result(inst) == value).then(|| self.stack_slot_offsets[slot.index()])
     }
 
-    /// Moves a call's results to their places: [`Self::call_result`] for
-    /// at most one, and one parallel copy out of their return registers for
-    /// several, which may land in each other's registers.
-    fn call_results(
-        &mut self,
-        inst: Inst,
-        sig: &Signature,
-        result: Option<Value>,
-        sret: Option<RegisterSret<'_>>,
-    ) {
-        if sig.returns.len() <= 1 {
-            return self.call_result(result, sret);
-        }
-        let func = self.func;
-        let locs = abi::multi_result_locs(sig).expect("preflight checked it");
-        let moves: Vec<_> = func
-            .inst_results(inst)
-            .iter()
-            .zip(locs)
-            .filter_map(|(&v, src)| self.defined(v).map(|dst| (dst, src)))
-            .collect();
-        self.parallel_copy(&moves);
-    }
-
     /// Moves a call's result, if it has one, from x0 or v0 to its place,
     /// and stores a struct result that came back in registers to its
     /// `sret` address.
@@ -3314,10 +2797,7 @@ impl<'a> FunctionCompiler<'a> {
                 && let Some(offset) = stack_offset
                 && let Some(address) = Self::word_pair_address(Reg::from(self.base), offset)
             {
-                self.mach(
-                    "stp",
-                    [Reg::x(lo).into(), Reg::x(hi).into(), address.into()],
-                );
+                self.word_pair("stp", [lo, hi], address);
                 return;
             }
             if let Some(offset) = stack_offset {
@@ -3330,14 +2810,7 @@ impl<'a> FunctionCompiler<'a> {
                 );
             }
             if let Some((lo, hi)) = pair {
-                self.mach(
-                    "stp",
-                    [
-                        Reg::x(lo).into(),
-                        Reg::x(hi).into(),
-                        Address::base(Reg::x(S0)).into(),
-                    ],
-                );
+                self.word_pair("stp", [lo, hi], Address::base(Reg::x(S0)));
                 return;
             }
             match abi::classify(layout) {
@@ -3372,10 +2845,7 @@ impl<'a> FunctionCompiler<'a> {
             && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
             && let Some(address) = Self::word_pair_address(base, area)
         {
-            self.mach(
-                "stp",
-                [Reg::x(*lo).into(), Reg::x(*hi).into(), address.into()],
-            );
+            self.word_pair("stp", [*lo, *hi], address);
             return;
         }
         match abi::classify(layout) {
@@ -3415,7 +2885,7 @@ impl<'a> FunctionCompiler<'a> {
                     && count == 2
                     && let Some(address) = Self::word_pair_address(base, area)
                 {
-                    self.mach("ldp", [Reg::x(0).into(), Reg::x(1).into(), address.into()]);
+                    self.word_pair("ldp", [0, 1], address);
                     return;
                 }
                 for k in 0..count as usize {
@@ -3434,14 +2904,7 @@ impl<'a> FunctionCompiler<'a> {
             && layout.size() == 16
             && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
         {
-            self.mach(
-                "ldp",
-                [
-                    Reg::x(*lo).into(),
-                    Reg::x(*hi).into(),
-                    Address::base(Reg::x(p)).into(),
-                ],
-            );
+            self.word_pair("ldp", [*lo, *hi], Address::base(Reg::x(p)));
             return;
         }
         match abi::classify(layout) {
@@ -3469,7 +2932,7 @@ impl<'a> FunctionCompiler<'a> {
     /// Loads `n` (1 to 8) bytes at `[x<p>, #offset]` into `x<r>`, zero
     /// above them, piece by piece through x17. `r` and `p` are not x17.
     fn load_chunk(&mut self, r: u8, p: u8, offset: u64, n: u64) {
-        for (i, (at, size)) in pieces(n).into_iter().enumerate() {
+        for (i, (at, size)) in pieces(n).enumerate() {
             let (op, _) = piece_ops(size);
             let target = if i == 0 { r } else { S1 };
             let wide = if size == 8 { 'x' } else { 'w' };
@@ -3525,18 +2988,8 @@ impl<'a> FunctionCompiler<'a> {
             && !matches!(src, S1 | S2)
             && let Some(address) = Self::word_pair_address(Reg::from(base), to)
         {
-            self.mach(
-                "ldp",
-                [
-                    Reg::x(S1).into(),
-                    Reg::x(S2).into(),
-                    Address::base(Reg::x(src)).into(),
-                ],
-            );
-            self.mach(
-                "stp",
-                [Reg::x(S1).into(), Reg::x(S2).into(), address.into()],
-            );
+            self.word_pair("ldp", [S1, S2], Address::base(Reg::x(src)));
+            self.word_pair("stp", [S1, S2], address);
             return;
         }
         for (at, n) in pieces(size) {
@@ -3586,7 +3039,14 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// Lowers a conversion to, from or between floats.
-    fn float_convert(&mut self, op: ConvertOp, to: Type, arg: Value, result: Option<Value>) {
+    fn float_convert(
+        &mut self,
+        _inst: Inst,
+        op: ConvertOp,
+        to: Type,
+        arg: Value,
+        result: Option<Value>,
+    ) {
         let from = self.ty(arg);
         if to.is_float() {
             let d = self.def_freg(result);
@@ -3749,6 +3209,30 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
+    fn frame_registers(&mut self, save: bool, class: char, regs: &[u8]) {
+        let reg = |i: usize| Arg::from(Reg::scalar(class, regs[i]));
+        if save {
+            let address = Address {
+                pre: true,
+                ..Address::offset("sp", -16)
+            }
+            .into();
+            if regs.len() == 2 {
+                self.out.machine("stp", &[reg(0), reg(1), address]);
+            } else {
+                self.out.machine("str", &[reg(0), address]);
+            }
+        } else {
+            let address = Address::base("sp").into();
+            let post = Arg::imm(16);
+            if regs.len() == 2 {
+                self.out.machine("ldp", &[reg(0), reg(1), address, post]);
+            } else {
+                self.out.machine("ldr", &[reg(0), address, post]);
+            }
+        }
+    }
+
     /// Restores the callee-saved registers, `sp` and the frame pointer.
     fn epilogue(&mut self) {
         if self.frameless {
@@ -3786,100 +3270,16 @@ impl<'a> FunctionCompiler<'a> {
                 |out| write!(out, "sub\tsp, x29, #{}", 16 * pairs),
             );
         }
-        for pair in float_saved.chunks(2).rev() {
-            match pair {
-                [a, b] => self.native(
-                    Opcode::LDP_D_ldstpair_post,
-                    [
-                        (FieldId::Rt, (*a).into()),
-                        (FieldId::Rt2, (*b).into()),
-                        (FieldId::Rn, 31),
-                        (FieldId::imm7, 2),
-                    ],
-                    |out| {
-                        native::write_pieces(
-                            out,
-                            &[
-                                Text("ldp\t"),
-                                Class('d', *a),
-                                Text(", "),
-                                Class('d', *b),
-                                Text(", [sp], #16"),
-                            ],
-                        )
-                    },
-                ),
-                [a] => self.native(
-                    Opcode::LDR_D_ldst_immpost,
-                    [
-                        (FieldId::Rt, (*a).into()),
-                        (FieldId::Rn, 31),
-                        (FieldId::imm9, 16),
-                    ],
-                    |out| {
-                        native::write_pieces(
-                            out,
-                            &[Text("ldr\t"), Class('d', *a), Text(", [sp], #16")],
-                        )
-                    },
-                ),
-                _ => unreachable!(),
+        for (class, regs) in [('d', float_saved), ('x', saved)] {
+            for pair in regs.chunks(2).rev() {
+                self.frame_registers(false, class, pair);
             }
         }
-        for pair in saved.chunks(2).rev() {
-            match pair {
-                [a, b] => self.native(
-                    Opcode::LDP_64_ldstpair_post,
-                    [
-                        (FieldId::Rt, (*a).into()),
-                        (FieldId::Rt2, (*b).into()),
-                        (FieldId::Rn, 31),
-                        (FieldId::imm7, 2),
-                    ],
-                    |out| {
-                        native::write_pieces(
-                            out,
-                            &[
-                                Text("ldp\t"),
-                                Class('x', *a),
-                                Text(", "),
-                                Class('x', *b),
-                                Text(", [sp], #16"),
-                            ],
-                        )
-                    },
-                ),
-                [a] => self.native(
-                    Opcode::LDR_64_ldst_immpost,
-                    [
-                        (FieldId::Rt, (*a).into()),
-                        (FieldId::Rn, 31),
-                        (FieldId::imm9, 16),
-                    ],
-                    |out| {
-                        native::write_pieces(
-                            out,
-                            &[Text("ldr\t"), Class('x', *a), Text(", [sp], #16")],
-                        )
-                    },
-                ),
-                _ => unreachable!(),
-            }
-        }
-        self.native(
-            Opcode::LDP_64_ldstpair_post,
-            [
-                (FieldId::Rt, 29),
-                (FieldId::Rt2, 30),
-                (FieldId::Rn, 31),
-                (FieldId::imm7, 2),
-            ],
-            |out| out.write_str("ldp\tx29, x30, [sp], #16"),
-        );
+        self.frame_registers(false, 'x', &[29, 30]);
     }
 
     /// Computes `args[0] op args[1]` into `d`.
-    fn binary(&mut self, op: BinaryOp, args: [Value; 2], d: u8) {
+    fn binary(&mut self, _inst: Inst, op: BinaryOp, args: [Value; 2], d: u8) {
         let ty = self.ty(args[0]);
         let data = InstData::Binary { op, args };
         if let Some(plan) = addsub_immediate(self.func, &data, self.size_optimized) {
@@ -4590,31 +3990,16 @@ impl<'a> FunctionCompiler<'a> {
                 self.func.inst_name(site)
             ),
         };
-        let ty = self.ty(arg);
+        let (ty, x, plan, bounded) = self.prepare_switch(allocation_inst, arg, cases);
         let is64 = ty == Type::I64;
-        // Compare the zero-extended bits with the cases as unsigned bits.
-        let mask = u64::MAX >> (64 - 8 * ty.bytes().expect("integer"));
-        let x = self.use_reg(arg, S0);
-        let x = self.extend(S0, x, ty, false);
-        let mut plan = SwitchPlan::new(cases, mask);
-        let bounded = self
-            .selection
-            .switch_bounds
-            .get(&allocation_inst)
-            .is_some_and(|&range| plan.bound(range));
-        let target = |i, d: &BlockCall| match self.block_args_noop(d, i) {
-            true => self.label(d.block),
-            false => format!("L{}_{inst}_edge{i}", self.func.name),
-        };
-        let targets: Vec<_> = if site == dispatch_tail::SwitchSite::Shared {
-            vec![target(0, &dests[0])]
-        } else {
-            dests
-                .iter()
-                .enumerate()
-                .map(|(i, dest)| target(i, dest))
-                .collect()
-        };
+        let targets = self.switch_targets(
+            inst.as_str(),
+            if site == dispatch_tail::SwitchSite::Shared {
+                &dests[..1]
+            } else {
+                dests
+            },
+        );
         let (min, span) = (plan.min, plan.span);
         if plan.jump_table() {
             // idx = x - min, unsigned; anything above the span is default.
@@ -4627,14 +4012,14 @@ impl<'a> FunctionCompiler<'a> {
             };
             if !bounded {
                 self.mach("cmp", [(reg(idx, ty)).into(), Arg::imm(span)]);
-                self.conditional("hi", Name::Text(&targets[0]));
+                self.conditional("hi", Name::Text(&targets[0].label));
             }
-            let table = format!("L{}_{inst}_table", self.func.name);
+            let table = self.local_label(&inst, "table");
             let compact = (self.size_optimized
                 && !self.func.attrs.hot
                 && site == dispatch_tail::SwitchSite::Original
                 && span >= 15)
-                .then(|| lowering::index_switch_targets(plan.table().map(|i| targets[i].as_str())))
+                .then(|| lowering::index_switch_targets(plan.table_labels(&targets)))
                 .flatten()
                 .filter(|(unique, indices)| {
                     // Pay for the byte map and its two extra instructions.
@@ -4686,41 +4071,19 @@ impl<'a> FunctionCompiler<'a> {
                 self.out.bytes(&indices);
                 let offsets = format!("{table}_offsets");
                 self.out.label(offsets.clone());
-                for target in unique {
-                    self.out
-                        .integer(4, Expression::difference(target, offsets.clone()));
-                }
+                lowering::switch_offsets(&mut self.out, &offsets, unique);
             } else {
-                for i in plan.table() {
-                    self.out
-                        .integer(4, Expression::difference(targets[i].clone(), table.clone()));
-                }
+                lowering::switch_offsets(&mut self.out, &table, plan.table_labels(&targets));
             }
         } else {
             for (i, &value) in plan.values.iter().enumerate() {
                 let operand = self.operand(S1, value, is64);
                 self.mach("cmp", [(reg(x, ty)).into(), (operand)]);
-                self.conditional("eq", Name::Text(&targets[i + 1]));
+                self.conditional("eq", Name::Text(&targets[i + 1].label));
             }
-            // Case landing pads are emitted before the next IR block. The
-            // default may fall through only when none of those pads intervene.
-            if dests
-                .iter()
-                .enumerate()
-                .all(|(i, dest)| self.block_args_noop(dest, i))
-            {
-                self.branch_unless_next(dests[0].block);
-            } else {
-                self.out.branch(false, targets[0].clone());
-            }
+            self.switch_default(dests[0].block, &targets);
         }
-        for (i, (dest, target)) in dests.iter().zip(&targets).enumerate() {
-            if !self.block_args_noop(dest, i) {
-                self.out.label(target.clone());
-                self.block_args(dest, i);
-                self.out.branch_name(false, self.block_name(dest.block));
-            }
-        }
+        self.switch_pads(dests, targets, None);
     }
 
     /// Emits the compare of `icmp`/`fcmp` `inst`, returning the condition
@@ -4842,16 +4205,9 @@ impl<'a> FunctionCompiler<'a> {
             });
         // In a vector function an FP register may hold a full vector, which
         // a 64-bit x16 round trip would truncate.
-        let scalar_only = moves.iter().all(|&(dst, src)| {
-            [dst, src].iter().all(|loc| match *loc {
-                Loc::FReg(_) => false,
-                Loc::Stack(slot) => !self.vector_spills.contains_key(&slot),
-                _ => true,
-            })
-        });
         let temp = if register_only {
             Loc::FReg(FS2)
-        } else if scalar_only {
+        } else if !lowering::moves_use_simd(moves, &self.vector_spills) {
             Loc::Reg(S0)
         } else {
             self.copy_temp.map_or(Loc::Reg(S0), Loc::Stack)
@@ -4991,18 +4347,6 @@ impl<'a> FunctionCompiler<'a> {
             (Loc::Stack(d), Loc::Stack(s)) => {
                 self.spill(false, false, S1, s);
                 self.spill(true, false, S1, d);
-            }
-        }
-    }
-
-    fn branch_unless_next(&mut self, target: Block) {
-        if self.next_block != Some(target) {
-            let at = self.spill_tails.is_some().then(|| self.out.position());
-            self.out.branch_name(false, self.block_name(target));
-            if let Some(start) = at
-                && let Some(tails) = &mut self.spill_tails
-            {
-                tails.branch(target, start..self.out.position());
             }
         }
     }
@@ -5282,10 +4626,6 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    fn ty(&self, value: Value) -> Type {
-        self.func.value_type(self.func.resolve(value))
-    }
-
     /// The frame-relative location of spill slot `index`.
     fn slot(&self, index: u32) -> Address {
         Address::offset(self.base, self.spill_offset(index))
@@ -5316,10 +4656,6 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         .unwrap();
-    }
-
-    fn label(&self, block: Block) -> String {
-        crate::text::block_label("L", &self.func.name, block)
     }
 
     /// The label of `block`.
@@ -5373,32 +4709,16 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn mach<const N: usize>(&mut self, op: &str, args: [Arg; N]) {
-        let sequence_at = (outline_sequences::mnemonic(op) && self.sequence_recorder().is_some())
-            .then(|| self.out.position());
-        let mut recorded = None;
-        match &mut self.out {
-            Output::Structured(_) => {
-                let instruction = native::lower(op, &args);
-                if sequence_at.is_some() {
-                    recorded = Some(instruction.clone());
-                }
-                self.out.native(|| instruction, |_| unreachable!());
-            }
-            Output::Text(text) | Output::ElfText(text) => {
-                text.push('\t');
-                text.push_str(op);
-                for (i, a) in args.iter().enumerate() {
-                    text.push_str(if i == 0 { "\t" } else { ", " });
-                    a.write_to(text).unwrap();
-                }
-                text.push('\n');
-                if sequence_at.is_some() {
-                    recorded = Some(native::lower(op, &args));
-                }
-            }
-        }
-        if let (Some(at), Some(instruction)) = (sequence_at, recorded) {
+        if outline_sequences::mnemonic(op) && self.sequence_recorder().is_some() {
+            let at = self.out.position();
+            let instruction = native::lower(op, &args);
+            self.out.native(
+                || instruction.clone(),
+                |out| native::write_operation(out, op, &args),
+            );
             self.record_sequence(at, &instruction);
+        } else {
+            self.out.machine(op, &args);
         }
     }
 
@@ -5840,7 +5160,7 @@ fn asm_regs(
 
 /// Operand copies and rendered text validated before allocation/emission.
 struct AsmPlan {
-    initializers: Vec<(usize, PhysReg)>,
+    initializers: Vec<(PhysReg, usize)>,
     outputs: Vec<(usize, PhysReg)>,
     text: String,
 }
@@ -5850,22 +5170,11 @@ impl AsmPlan {
         let regs = asm_regs(func, asm, args)?;
         let text = asm_text(func, asm, args, &regs)?;
         let n_out = asm.outputs.len();
-        let width = |v| func.value_type(func.resolve(v)).bytes().unwrap_or(8);
-        let mut initializers: Vec<(usize, PhysReg)> = Vec::new();
-        for (i, &arg) in args.iter().enumerate() {
-            let Some(r) = regs[n_out + i] else { continue };
-            if let Some((previous, _)) = initializers.iter_mut().find(|(_, reg)| *reg == r) {
-                // The widest equivalent initializer owns the register.
-                if width(arg) > width(args[*previous]) {
-                    *previous = i;
-                }
-            } else {
-                initializers.push((i, r));
-            }
-        }
+        let mut initializers =
+            lowering::asm_initializers(func, args, &regs[n_out..], |_, _, _| Ok(()))?;
         // Vector spill addresses use x17. Stage SIMD inputs first and capture
         // GPR outputs first, before vector copies can overwrite that scratch.
-        initializers.sort_by_key(|(_, r)| !r.float);
+        initializers.sort_by_key(|(r, _)| !r.float);
         let mut outputs: Vec<_> = regs[..n_out]
             .iter()
             .enumerate()
@@ -5901,35 +5210,7 @@ fn asm_text(
     regs: &[Option<PhysReg>],
 ) -> Result<String, String> {
     let n_out = asm.outputs.len();
-    let mut out = String::new();
-    let mut chars = asm.template.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        if chars.next_if_eq(&'%').is_some() {
-            out.push('%');
-            continue;
-        }
-        let modifier = chars.next_if(|c| c.is_ascii_alphabetic());
-        let delimited = chars.next_if_eq(&'[').is_some();
-        let mut digits = String::new();
-        while let Some(d) = chars.next_if(char::is_ascii_digit) {
-            digits.push(d);
-        }
-        if delimited && chars.next() != Some(']') {
-            return Err("bracketed asm operand must end with `]`".into());
-        }
-        let n: usize = digits
-            .parse()
-            .map_err(|_| "`%` must be followed by an operand number, or be `%%`".to_string())?;
-        if n >= regs.len() {
-            return Err(format!(
-                "`%{n}`: the asm has only {} operand(s)",
-                regs.len()
-            ));
-        }
+    lowering::asm_template(&asm.template, regs.len(), None, |out, n, modifier| {
         let (op, ty) = if n < n_out {
             asm.outputs[n]
         } else {
@@ -5960,8 +5241,8 @@ fn asm_text(
             (_, Some(r), Some(m @ ('w' | 'x'))) if !r.float => write!(out, "{m}{}", r.num).unwrap(),
             _ => return Err(bad()),
         }
-    }
-    Ok(out)
+        Ok(())
+    })
 }
 
 /// The register number of an argument register.

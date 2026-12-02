@@ -1,5 +1,6 @@
 //! Route known incoming edges around a shared integer status check.
 use crate::const_fold::{constant, constant_ref, fold};
+use crate::ir_edit::substitute_inputs;
 use keel_ir::{Block, BlockCall, ConvertOp, Function, Inst, InstData, Value, ValueDef};
 
 const MAX_CHECK_INSTRUCTIONS: usize = 3;
@@ -189,7 +190,7 @@ fn thread(f: &mut Function, join: Block) -> bool {
         }
     }
     for (inst, arm) in users {
-        rewrite_uses(f, inst, &replacements[arm]);
+        substitute_inputs(f, inst, &replacements[arm]);
     }
     f.replace_inst(
         term,
@@ -211,25 +212,4 @@ fn thread(f: &mut Function, join: Block) -> bool {
         f.replace_branch_dest(source, edge, target);
     }
     true
-}
-
-fn rewrite_uses(f: &mut Function, inst: Inst, replacements: &[(Value, Value)]) {
-    let mut data = f.inst_data(inst).clone();
-    data.for_each_operand_mut(|v| {
-        if let Some((_, new)) = replacements.iter().find(|(old, _)| *old == f.resolve(*v)) {
-            *v = *new;
-        }
-    });
-    // These parameters carry the same values on each path.
-    let contract = f.call_contract(inst).cloned();
-    let facts = f.inst_facts(inst).copied();
-    f.replace_inst(inst, data);
-    if let Some(contract) = contract {
-        f.set_call_contract(inst, contract)
-            .expect("threading preserves the call signature");
-    }
-    if let Some(facts) = facts {
-        f.set_inst_facts(inst, facts)
-            .expect("threading preserves the instruction result type");
-    }
 }
