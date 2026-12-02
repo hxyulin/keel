@@ -2,8 +2,8 @@
 use crate::metadata::Sink;
 use keel_asm_ir::{Cfi, Directive};
 use keel_ir::{
-    BlockCall, CallArgs, ConvertOp, EntityRef, Function, InstData, IntCC, Intrinsic, Purpose,
-    Signature, Type, Value,
+    AbiParam, BlockCall, CallArgs, ConvertOp, EntityRef, Function, InstData, IntCC, Intrinsic,
+    Purpose, Signature, Type, Value,
 };
 
 pub(crate) fn bits(ty: Type) -> Option<u32> {
@@ -56,6 +56,21 @@ pub(crate) fn scalar_signature(sig: &Signature) -> bool {
             .iter()
             .chain(&sig.returns)
             .all(|p| bits(p.ty).is_some() && p.purpose == Purpose::Normal)
+}
+
+/// Check arity up front and check each type as the emitter consumes the pair.
+pub(crate) fn abi_pairs<'a>(
+    func: &'a Function,
+    values: &'a [Value],
+    params: &'a [AbiParam],
+) -> Option<impl Iterator<Item = Option<(Value, &'a AbiParam)>> + 'a> {
+    (values.len() == params.len()).then(|| {
+        values
+            .iter()
+            .copied()
+            .zip(params)
+            .map(|(value, param)| (func.value_type(value) == param.ty).then_some((value, param)))
+    })
 }
 
 pub(crate) enum Call<'a> {

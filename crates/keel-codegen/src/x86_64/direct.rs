@@ -18,6 +18,9 @@ fn integer(ty: Type) -> bool {
 fn home(func: &Function, base: u32, value: Value) -> u32 {
     base + (func.resolve(value).index() * 8) as u32
 }
+fn stack_arg_bytes(count: usize) -> Option<usize> {
+    count.saturating_sub(INT_ARGS.len()).checked_mul(8)
+}
 fn stack(out: &mut Vec<u8>, opcode: u8, reg: u8, offset: u32) {
     out.extend_from_slice(&[
         0x48 | ((reg >> 3) << 2),
@@ -142,10 +145,8 @@ fn capture_results(
             Some(())
         };
     }
-    for ((&value, param), reg) in values.iter().zip(&sig.returns).zip(result_registers(sig)?) {
-        if func.value_type(value) != param.ty {
-            return None;
-        }
+    for (pair, reg) in direct::abi_pairs(func, values, &sig.returns)?.zip(result_registers(sig)?) {
+        let (value, _) = pair?;
         // Capture RAX first, then normalize each other result through RAX.
         // The remaining result registers stay intact, including R8 and R9.
         if reg != 0 {
@@ -167,13 +168,11 @@ fn arguments(
     sig: &Signature,
     bytes: &mut Vec<u8>,
 ) -> Option<()> {
-    if !scalar_signature(sig) || args.has_explicit_abi() || args.len() != sig.params.len() {
+    if !scalar_signature(sig) || args.has_explicit_abi() {
         return None;
     }
-    for (index, (&value, param)) in args.iter().zip(&sig.params).enumerate() {
-        if func.value_type(value) != param.ty {
-            return None;
-        }
+    for (index, pair) in direct::abi_pairs(func, args, &sig.params)?.enumerate() {
+        let (value, param) = pair?;
         load(bytes, 0, home(func, base, value));
         if param.ext == ArgExt::Sext {
             signed(bytes, 0, width(param.ty)?);
@@ -183,7 +182,7 @@ fn arguments(
         if let Some(&reg) = INT_ARGS.get(index) {
             bytes.extend_from_slice(&[0x48 | (reg >> 3), 0x89, 0xc0 | (reg & 7)]);
         } else {
-            store(bytes, 0, u32::try_from((index - 6).checked_mul(8)?).ok()?);
+            store(bytes, 0, u32::try_from(stack_arg_bytes(index)?).ok()?);
         }
     }
     Some(())
@@ -203,7 +202,7 @@ fn encode(
         if !scalar_signature(sig) {
             return None;
         }
-        outgoing = outgoing.max(sig.params.len().saturating_sub(6).checked_mul(8)?);
+        outgoing = outgoing.max(stack_arg_bytes(sig.params.len())?);
     }
     let base = u32::try_from(outgoing).ok()?;
     let entry = func.entry_block()?;
@@ -214,7 +213,7 @@ fn encode(
     if frame > i32::MAX as usize / 2 {
         return None;
     }
-    let incoming = func.sig.params.len().saturating_sub(6).checked_mul(8)?;
+    let incoming = stack_arg_bytes(func.sig.params.len())?;
     if frame.checked_add(8)?.checked_add(incoming)? > i32::MAX as usize {
         return None;
     }
@@ -238,7 +237,7 @@ fn encode(
         } else {
             let offset = (frame as usize)
                 .checked_add(8)?
-                .checked_add((index - 6).checked_mul(8)?)?;
+                .checked_add(stack_arg_bytes(index)?)?;
             load(&mut bytes, 0, u32::try_from(offset).ok()?);
         }
         normalize(&mut bytes, 0, width(param.ty)?);
@@ -530,14 +529,10 @@ fn encode(
                             }
                         }
                     } else {
-                        for ((&arg, param), reg) in args
-                            .iter()
-                            .zip(&func.sig.returns)
+                        for (pair, reg) in direct::abi_pairs(func, args, &func.sig.returns)?
                             .zip(result_registers(&func.sig)?)
                         {
-                            if func.value_type(arg) != param.ty {
-                                return None;
-                            }
+                            let (arg, _) = pair?;
                             load(&mut bytes, reg, home(func, base, arg));
                         }
                     }

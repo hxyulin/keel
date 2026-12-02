@@ -188,14 +188,13 @@ fn arguments(
     locations: &mut Vec<abi::ArgLoc>,
     home_base: u32,
 ) -> Option<()> {
-    if !scalar_signature(sig, linux) || args.has_explicit_abi() || args.len() != sig.params.len() {
+    if !scalar_signature(sig, linux) || args.has_explicit_abi() {
         return None;
     }
+    let args = direct::abi_pairs(func, args, &sig.params)?;
     placements(sig, linux, locations)?;
-    for ((&value, param), location) in args.iter().zip(&sig.params).zip(locations.iter()) {
-        if func.value_type(value) != param.ty {
-            return None;
-        }
+    for (pair, location) in args.zip(locations.iter()) {
+        let (value, param) = pair?;
         match location {
             abi::ArgLoc::Value(abi::Slot::Reg(Loc::Reg(register))) => {
                 let register = u32::from(*register);
@@ -237,10 +236,8 @@ fn call_results(
     home_base: u32,
 ) -> Option<()> {
     let registers = return_registers(sig)?;
-    for ((&value, result), &location) in values.iter().zip(&sig.returns).zip(registers.iter()) {
-        if func.value_type(value) != result.ty {
-            return None;
-        }
+    for (pair, &location) in direct::abi_pairs(func, values, &sig.returns)?.zip(registers.iter()) {
+        let (value, result) = pair?;
         let Loc::Reg(register) = location else {
             return None;
         };
@@ -561,9 +558,6 @@ fn encode<'a>(
                 call @ (InstData::Call { args, .. } | InstData::CallIndirect { args, .. }) => {
                     let signature = func.call_signature(inst)?;
                     let values = func.inst_results(inst);
-                    if values.len() != signature.returns.len() {
-                        return None;
-                    }
                     let callee = match call {
                         InstData::Call { func: callee, .. } => {
                             Some(func.callee(*callee).name.as_str())
@@ -596,15 +590,11 @@ fn encode<'a>(
                     call_results(&mut bytes, func, signature, values, home_base)?;
                 }
                 InstData::Trap => word(&mut bytes, 0xd4200020),
-                InstData::Return { args } if args.len() == func.sig.returns.len() => {
-                    for ((&value, ret), &location) in args
-                        .iter()
-                        .zip(&func.sig.returns)
+                InstData::Return { args } => {
+                    for (pair, &location) in direct::abi_pairs(func, args, &func.sig.returns)?
                         .zip(result_registers.iter())
                     {
-                        if func.value_type(value) != ret.ty {
-                            return None;
-                        }
+                        let (value, ret) = pair?;
                         let Loc::Reg(register) = location else {
                             return None;
                         };
