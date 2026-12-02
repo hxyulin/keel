@@ -141,10 +141,10 @@ keel cc -O2 -funroll-loops input.c -o unrolled.s
 ## Size policy
 
 The Size pipeline runs two bounded helper-inlining rounds interleaved with
-scalar cleanup. It admits hinted helpers, constant-argument calls and single-use
-non-escaping local helpers, capped at 128 IR instructions for optional cases.
-Existing legality, recursion, stack and growth limits remain active. Shared
-unhinted helpers with variable arguments can remain calls. Size expands memory
+scalar cleanup. It considers hinted helpers, constant-argument calls and
+single-use private helpers. The [optimizer reference](optimizer.md#size-admission)
+owns the admission and profitability limits. Shared unhinted helpers with
+variable arguments can remain calls. Size expands memory
 intrinsics of at most 32 bytes before stack cleanup. After the last scalar
 round, GCM moves pure computations, GVN merges newly exposed equivalents,
 and GCM restores local constant and address copies to reduce register pressure.
@@ -166,32 +166,6 @@ call-padding removal, smaller epilogues and profitable return sharing.
 restoration after register allocation at both size and speed goals when the
 epilogue has at least three instructions.
 `--opt-tier` and `-p` change IR passes without resetting the preset's codegen goal.
-
-Optional Size inlining also uses a target byte estimate. It scans at most
-128 IR instructions, estimates fixed
-four-byte AArch64 instructions (including wide-constant materialization), and
-uses bounded x86 instruction allowances. The x86 estimate includes short
-integer immediates in their consuming instructions when every use can encode
-them. Duplicated bodies have a 16-byte allowance on AArch64 and a 32-byte
-allowance on x86-64. Private x86-64 helpers with an inline hint and a required
-frame pointer get 144 bytes to account for the out-of-line call and frame.
-Bound x86-64 read-only leaves that require a frame can use up to 224 estimated
-bytes and can inline without a hint. These leaves have at most 48 IR
-instructions, an acyclic CFG and no surviving stack slots. The per-caller
-and module growth limits still apply.
-Framed x86-64 callers can also inline short direct-call wrappers that require
-their own frame and disable sibling calls. The wrapper forwards scalar
-arguments and results, or copies one aggregate result word from a local slot.
-Removable single-use private bodies bypass this filter because their out-of-line code
-disappears. Empty x86 compiler barriers have zero emission cost. The estimate
-also accounts for recognized x86 memory bit tests and single-instruction
-memory subtractions with flag outputs.
-Both preserve their memory effects when inlined. Unrecognized assembly and
-intrinsics have no estimate and remain calls.
-Portable targets keep the existing IR policy. Required inlining and flatten
-retain their contracts. This admission filter can reduce text while adding
-calls and runtime cost. It does not predict final object size after selection
-and allocation.
 
 Balanced and Size fold scalar reads from bounded local immutable data before
 their cleanup rounds. Both share equivalent terminal blocks after the release

@@ -10,12 +10,15 @@ Apply the first gate that fits the change. A later gate does not replace an
 earlier one.
 
 1. **No intended change to generated code.** Refactors, cleanups and
-   compile-time work must leave every suite object byte-identical. Build the
-   base and changed compilers and run
+   compile-time work must leave the suite's generated code unchanged. Build
+   the base and changed compilers and run
    `cargo suite codegen-diff --baseline <base keel> --candidate <keel> --expect-identical`.
    It compiles every suite translation unit for AArch64 and x86-64 in the
-   `keel` and `keel-O` configurations. Identical output needs no runtime
-   measurement. Add a crate test when the corpus does not reach the code.
+   `keel` and `keel-O` configurations and compares assembly bytes.
+   For changes that touch native object emission, compile the same inputs with
+   `--emit-object` and compare the object bytes separately. Identical output
+   needs no runtime measurement. Add a crate test when the corpus does not
+   reach the code.
 2. **Compile time.** Measure retired compiler instructions and peak resident
    memory on the same corpus, with output still identical.
    `codegen-diff --icount` sums retired instructions per target and
@@ -128,5 +131,5 @@ experiment branch carries the trailer with `AB-Verdict: reject` and a sentence
 on what was tried.
 
 A compile-time `perf` commit has no trailer. Its body states the codegen-diff
-result (all objects identical) and the change in retired instructions and peak
+result (identical assembly) and the change in retired instructions and peak
 RSS.

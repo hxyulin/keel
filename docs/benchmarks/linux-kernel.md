@@ -5,7 +5,7 @@ The qualified Keel core image is 73.4% larger as a compressed `bzImage` and take
 pinned GCC image. Guest init-entry timing is similar. These measurements are
 for the minimal Linux v6.12 captured core, not a general Linux performance claim.
 
-The [integration scope](../integrations/linux-kernel.md#scope-and-limits) applies.
+The [integration scope](../../suite/integration/linux-kernel/README.md#scope-and-limits) applies.
 Every run, image hash and host record is in [linux-kernel.json](linux-kernel.json).
 
 ## Method

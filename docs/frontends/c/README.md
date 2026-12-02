@@ -245,7 +245,7 @@ Target facts come from `Options::target`. All native targets are LP64.
 Where values are rejected, `long double` is an opaque type: declarations
 parse, but values are errors. On x86-64 Linux `__float128` and
 `_Complex long double` are opaque the same way. The C frontend does not map `long double` to F80. The
-[wasm32 profile](../../targets/wasm/c-frontend.md) is ILP32.
+[wasm32 profile](../../targets/wasm/README.md#freestanding-c-frontend) is ILP32.
 
 ## Implementation notes
 
@@ -344,8 +344,8 @@ intrinsic headers are subsets. Kernel acceptance uses pinned, preprocessed
 - [Language extensions and layout](extensions.md), including [library builtin policy](extensions.md#c-library-memory-builtins).
 - [Function attributes and optimization policies](../../compiler/function-attributes.md).
 - [AArch64 inline assembly](../../targets/aarch64/c-inline-asm.md) and [x86 inline assembly](../../targets/x86_64/c-inline-asm.md).
-- [x86 intrinsics](../../targets/x86_64/intrinsics.md) and [Wasm frontend](../../targets/wasm/c-frontend.md).
-- [Linux integration](../../integrations/linux-kernel.md) and [application tests](../../../suite/README.md).
+- [x86 intrinsics](../../targets/x86_64/intrinsics.md) and [Wasm frontend](../../targets/wasm/README.md#freestanding-c-frontend).
+- [Linux integration](../../../suite/integration/linux-kernel/README.md) and [application tests](../../../suite/README.md).
 
 Tests in `crates/keel-c/tests/` define the accepted and diagnosed cases. Test
 programs use both external Clang preprocessing and Keel's native

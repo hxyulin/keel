@@ -141,7 +141,7 @@ cargo test -p keel-codegen --lib --test vector_ir --test vector_aarch64 \
 ## Target lowering
 
 The [x86-64 code generation](../targets/x86_64/codegen.md#vector-lowering-and-calling-convention)
-and [AArch64](../targets/aarch64/README.md#neon-lowering-and-calling-convention)
+and [AArch64](../targets/aarch64/codegen.md#neon-lowering-and-calling-convention)
 pages describe how each backend lowers these values and passes them in calls.
 Portable FP operations keep their numerical contract, not exact incidental
 MXCSR or FPSR exception effects; explicit architectural intrinsics expose
@@ -473,7 +473,7 @@ placement of a narrow result and high-half long arithmetic can be expressed
 with checked `vshuffle` operations.
 
 ARM architectural intrinsics, D-shape transport and structured memory
-operations are described with the [AArch64 backend](../targets/aarch64/README.md#neon-intrinsics).
+operations are described with the [AArch64 backend](../targets/aarch64/codegen.md#neon-intrinsics).
 
 ## Optimizer target context
 

@@ -1,6 +1,6 @@
 //! A C frontend for keel: preprocessing and compilation to keel IR.
 //! `Wasm32UnknownUnknown` selects a bounded freestanding ILP32 profile;
-//! see `docs/targets/wasm/c-frontend.md` for accepted storage and call contracts.
+//! see the freestanding C frontend section of `docs/targets/wasm/README.md`.
 //! `preprocess` accepts raw C; `compile` accepts its output or `clang -E` text.
 //!
 //! The pipeline is lexer (`lex.rs`) → parser, which resolves names and

@@ -1071,20 +1071,10 @@ model of a binary operation:
 
 ## Optimizer
 
-`keel-opt` runs function passes and module passes. The manager runs each pass
-over the module before the next and verifies every function the pass reports
-changed, so the IR is valid between passes and a broken pass is caught where
-it broke things. CFG, dominator and loop-depth analyses are cached while a
-function's CFG is unchanged.
-
-Pure instructions float and are placed by GCM, so GVN and loop-invariant code
-motion need no CFG surgery. Effects follow the explicit memory-effect model
-above. The tiers (None, Fast, Basic, Balanced, Size, Full) are fixed pass
-lists in `crates/keel-opt/src/lib.rs`; Full runs three bounded rounds of
-inlining, scalar and memory cleanup, code motion and loop optimization,
-followed by a memory and loop epilogue. It is not an unbounded fixed-point
-loop. See the [optimizer reference](optimizer.md) for pass contracts and
-[optimization levels](optimization-levels.md) for the tiers and flags.
+`keel-opt` transforms verified IR before code generation. Pure instructions
+can float until global code motion places them. The [optimizer reference](optimizer.md)
+owns pass execution and contracts. [Optimization levels](optimization-levels.md)
+describes which pipeline each preset selects.
 
 ## Frontend
 

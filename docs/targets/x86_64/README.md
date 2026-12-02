@@ -13,7 +13,7 @@ compiler operations and runtime qualification are separate boundaries.
 | Extended floating point | [F80 and x87](f80/README.md) |
 | Privileged and machine state | [System APIs](system/README.md) |
 | Generated instruction inventory | [Structural coverage](coverage/README.md) |
-| Linux kernel | [Integration and limits](../../integrations/linux-kernel.md) |
+| Linux kernel | [Integration and limits](../../../suite/integration/linux-kernel/README.md#scope-and-limits) |
 
 Feature permission does not configure OS state or privilege. Read an operation's
 contract before using system, raw flags, x87 or terminal-transfer APIs.

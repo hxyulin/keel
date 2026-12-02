@@ -506,19 +506,11 @@ shared inlining allowance. Binding, noinline, function policies, target features
 and caller frame restrictions remain active. An existing matching incoming guard
 prevents wrapping the retained call again. Balanced and Size keep their existing
 pipelines.
-Full fixes its module allowance from pipeline-entry IR, half of its
-instructions with a floor of 196,608, and shares conservative clone charges
-across rounds. The floor preserves the old three-round aggregate allowance; it
-does not reduce the whole pipeline to one round's allowance. A module merged
-from several inputs gets at least the sum of their allowances
-(`Pipeline::inline_allowance`).
-It schedules original call sites in caller sweeps within each priority phase. Reports include the allowance, cumulative ordinary
-and reserve charges, and each site's admission or first rejection reason.
-These are bounds on expansion work, not predictions of final machine-code size.
-The binding-aware variants also admit public definitions that carry a
-`noninterposable` or `no_semantic_interposition` promise. Limits, exclusions
-and skip reports are owned by
-[function attributes](function-attributes.md#inliner-policy-and-hard-boundaries).
+A module merged from several inputs gets at least the sum of their Full
+allowances (`Pipeline::inline_allowance`). Reports include the allowance,
+cumulative ordinary and reserve charges, and each site's admission or first
+rejection reason. The binding-aware variants also admit public definitions
+that carry a [binding promise](function-attributes.md#explicit-non-interposable-binding).
 
 Native Size can inline short integer helpers when their pointer arguments name
 distinct fixed stack slots in the caller. Whole-slot accesses and an integer
@@ -562,6 +554,110 @@ of the slot. Without one, the inliner adds a `stack_addr` before the jump into
 the copy and charges it. It ends at the head of the continuation. A slot with
 markers of its own keeps them, and debug and `aggregate_va_arg` homes get none.
 Inlining decisions do not count markers.
+
+### Admission and budgets
+
+The ordinary `inline` pass expands only private, nonrecursive definitions and
+supported direct `call` sites. Public/interposable definitions, missing
+definitions, variadics,
+`returns_twice`, exception-handling bodies/callers, dynamic-frame intrinsics,
+tail-call sites, and other preexisting unsupported operations
+remain excluded. By-value parameters larger than 128 bytes remain unsupported.
+
+A callee with inline assembly follows the ordinary cost rules when every copy
+of the template assembles and allocates as it does in the callee. Each copy
+repeats the labels its template defines, so the template may define only
+numeric local labels (`1:`) and labels made unique with `%=`, which includes
+the restoration labels of asm goto. Named labels, `name = value` and the
+`.set`, `.equ`, `.equiv`, `.eqv`, `.macro`, `.comm`, `.lcomm` and `.symver`
+directives keep the callee out of line. So do operands or clobbers that the
+caller's frame can reserve: the `rsp` operand, AArch64 x19, x86 r15, and more
+than 13 operands and register clobbers in total.
+Self and mutual direct recursion are excluded.
+
+Ordinary profitability limits are 64 instructions, 8 blocks and 512 bytes of
+referenced callee stack slots, including debug and implicit ABI homes. Unused
+slot declarations are neither charged nor cloned; by-value snapshots still
+count. `inlinehint` doubles each threshold. Native Size can expand a private
+callee with one direct call site and no retained references. Its body can
+have up to 256 instructions on x86-64 or 512 on AArch64 with at most 512 bytes of
+declared stack slots. Callers with large dispatch switches keep the ordinary
+limits. Recursion exclusions and growth budgets still apply.
+
+`alwaysinline` bypasses the soft thresholds. Legality and the hard safeguards
+still apply.
+
+- At most 128 expanded original call sites per caller per invocation.
+- At most 2,048 estimated added IR instructions per caller per invocation.
+- At most 16,384 estimated added IR instructions across the module per invocation,
+  for policies other than Full. Full shares the greater of 196,608 and one half
+  of pipeline-entry layout instructions across all its inlining rounds. A separate
+  cheap-helper reserve allows 4,096 instructions and 256 sites across those rounds.
+  `alwaysinline` sites are neither checked nor charged against this budget.
+- At most 65,536 bytes of callee stack slots, and at most 65,536 bytes of added
+  summed slot/snapshot sizes per caller per invocation (excluding backend frame
+  alignment and spills).
+
+The IR estimate includes two glue instructions and a conservative byte-based
+by-value copy allowance. A callee that costs no more than its call, five
+instructions plus one per argument and result, adds no growth and counts
+against none of the three instruction limits. Bounds cap expansion, not the
+original module's size or existing caller frame. Callsite lists are frozen at
+pass entry; cloned calls are not revisited in the same invocation. Budgets are
+consumed in module/function layout order outside the binding-aware policies.
+Those first inline tiny `alwaysinline` leaves (in Full, tiny `inlinehint`
+leaves too), then the remaining `alwaysinline` sites with callees before
+callers, using the current bodies; templates freeze before the ordinary sites.
+A tiny leaf has at most 32 instructions, 64 stack bytes and four acyclic
+blocks, and no calls; a memory intrinsic that small-memory expands counts as
+its loads and stores, and any other memory intrinsic counts as a call. Full
+takes one original site per caller per sweep within each phase.
+This is deterministic for a given input. A new pipeline execution receives a
+fresh Full allowance; repeated Full passes inside it share charges. Cleanup
+never refunds charges, and cloned IR never enlarges the allowance. Caller
+instruction, site-count and stack-growth ledgers still reset per invocation;
+the recursive caller frame check observes slots from earlier rounds.
+
+Full's `inline-cheap-reserve` has a separate allowance for cheap recursive
+wrappers in callers initially larger than 8,192 instructions. A wrapper must
+have at most eight acyclic blocks, a predicate, at most one direct slow call,
+and at most 48 lowered instructions. Each site can add at most 16 stack bytes.
+Each caller gets at most 384 added instructions and 128 stack bytes per round
+for these sites. Existing binding, legality and ordinary growth checks still
+apply. The slow call remains out of line. This bounded allowance replaces the
+1,024-byte recursive-frame check for these sites only; other recursive calls
+retain that check. Other inlining policies keep the large-caller exclusion.
+
+`keel_opt::inline_with_report` returns `InlineReport { changed, skipped }` with
+caller, callee, original instruction handle and reason for skipped explicit
+`alwaysinline` sites (unsupported callee/caller/site, recursion, unavailable
+private definition, signature mismatch, or hard safeguard). The normal pass
+interface discards this report.
+
+### Size admission
+
+For duplicated bodies, Size can estimate target bytes for at most 128 IR
+instructions. The estimate includes AArch64 wide constants and x86 short
+immediates that every use can encode. Ordinary hinted or constant-argument
+bodies get up to 20 estimated bytes on AArch64 and 32 on x86-64. AArch64 hinted
+leaf helpers that return a small aggregate through `sret` can use up to
+28 bytes.
+
+On x86-64, private hinted helpers that require a frame pointer get up to
+144 estimated bytes. Bound read-only leaves that require a frame can use up
+to 224 bytes without a hint. These leaves have at most 48 instructions, an
+acyclic CFG and no surviving stack slots. A framed caller can also inline
+short direct-call wrappers that require a frame and disable sibling calls.
+The wrapper forwards scalar arguments and results or copies one aggregate
+result word from a local slot.
+
+Removable single-use private bodies bypass the byte estimate and use the
+instruction and stack limits above. Empty x86 compiler barriers cost zero
+bytes. The estimate recognizes x86 memory bit tests and single-instruction
+memory subtractions with flag outputs, preserving their memory effects when
+inlined. Other unrecognized assembly and intrinsics have no estimate.
+Portable targets use the IR policy. These estimates bound admission and leave
+final size to instruction selection and allocation.
 
 ## Internal fast calls
 

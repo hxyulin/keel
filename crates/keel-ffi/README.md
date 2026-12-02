@@ -224,6 +224,10 @@ Experimental pressure scheduling and adaptive spill-repair policies have no C
 option; compilation retains the Rust defaults. Caller-managed parallel codegen
 jobs and executors also have no C wrapper.
 
+Function attributes are subject to the target's code-generation checks.
+Packed and over-aligned foreign records and bare-metal target profiles
+require their own ABI and target qualification.
+
 ## Link a macOS executable
 
 `keel_link_signed` accepts named object/archive byte spans and explicit `.tbd`
@@ -284,28 +288,6 @@ Run the executable on the matching Linux architecture. Use `linux-arm64` for
 AArch64 output. Tests cross-link both architectures on every supported host and
 execute only the matching Linux image. macOS tests inspect both ELF images;
 they do not establish Linux execution coverage.
-
-## Tern integration requirements
-
-[Tern's bootstrap](https://github.com/hxyulin/tern-lang/tree/54d52fedddc6bcd3e527d4a1fc3b38f749af71ae/toolchain/stage1/src)
-currently parses and resolves names. It has no type checker or code generator.
-Its Rust bootstrap can call the Rust crates directly; this C ABI is also usable
-by a later self-hosted frontend or a frontend written in another language.
-
-The [language design](https://github.com/hxyulin/tern-lang/blob/54d52fedddc6bcd3e527d4a1fc3b38f749af71ae/DESIGN.md)
-requires floats, checked arithmetic, natural C record calls/returns, varargs,
-function pointers, views, source locations and explicit volatile memory access.
-The typed API supplies those building blocks for the current native targets.
-The compiler client validates equivalent C ABI boundaries, not actual Tern
-program lowering. Tern still needs semantic analysis, type/layout lowering,
-source-aware panic paths, runtime/library integration and target qualification.
-
-The UART example cannot be qualified through these bindings today: Keel represents
-`interrupt`/`naked` function contracts but native codegen rejects their specialized
-entry/return lowering. Exposing the flags does not implement interrupt frames,
-register preservation or board startup. Packed/over-aligned foreign records and
-bare-metal target profiles also need separate ABI/target qualification. This is
-enough to start a hosted backend; it is not an end-to-end Tern support claim.
 
 ## Validation
 

@@ -316,11 +316,9 @@ sequences to screen candidates; it does not accept changes. `integration/compile
 public README measurements. Workload names such as `lua` remain unchanged;
 prepared sources and build caches remain under `target/suite/<name>/`.
 
-Freeze binaries before timing, check outputs before measuring, alternate
-baseline/candidate order and retain flags and input hashes. Write results in
-new ignored `target/` or `suite/reports/` directories. See the
-[controlled timing procedure](../docs/benchmarks/linux-timing.md) for the
-page-backing harness and the limits of small Linux timing differences.
+The [Linux timing guide](../docs/benchmarks/linux-timing.md) owns placement,
+controls and interpretation. Write results in ignored `target/` or
+`suite/reports/` directories.
 
 ## Size kernels
 
@@ -383,8 +381,8 @@ the same downloads, `prepare` commands, defines and include paths as `test` and
 `run`, with each target's `[[build.when]]` entries. The assembly goes to
 `target/keel-suite/codegen-diff/{baseline,candidate}/<target>/<config>/<suite>/`.
 
-For each object it reports identical (byte for byte) or changed. For a changed
-object it lists each function that changed, was added or was removed, with the
+For each translation unit it reports whether the assembly is byte-identical.
+When assembly differs, it lists each function that changed, was added or was removed, with the
 candidate's instruction and byte deltas from `keel asm-metrics`. A function
 whose only differences are comment lines (the IR and allocation notes) is
 listed as `comments`. Differences outside every function, such as data, appear
@@ -398,7 +396,7 @@ sides, so the deltas measure the assembly text alone.
 | `--x86-64-sysroot DIR` | Linux headers (`DIR/usr/include`), required unless this host is x86-64 Linux |
 | `--aarch64-sysroot DIR` | macOS SDK, required unless this host is an Apple silicon Mac |
 | `--icount` | Record each compile's retired instructions: `/usr/bin/time -l` on macOS, `perf stat -e instructions:u` on Linux |
-| `--expect-identical` | Exit non-zero if any object changed |
+| `--expect-identical` | Exit nonzero if assembly differs or either compiler fails |
 | `--json FILE` | Write the full report, including every changed function |
 | `--show N` | Changed functions to print per object (default 10) |
 | `--candidate-isel LIST` | Also pass `--isel LIST` to the candidate |
@@ -413,8 +411,9 @@ cargo suite codegen-diff --baseline target/release/keel --candidate target/relea
 ```
 
 Use `--expect-identical` as the gate for refactors that must not change
-generated code. Objects that both binaries fail to compile are reported and not
-compared. Retired-instruction totals are per configuration. They come from one
+generated code. The comparison covers assembly bytes. To check native object
+bytes, compile the same inputs separately with `--emit-object`. A compile
+failure on either side fails the gate. Retired-instruction totals are per configuration. They come from one
 run, so repeat the run before reading a difference under about one percent.
 
 On hybrid Linux CPUs, pin the command and its children to one idle CPU with
@@ -599,15 +598,10 @@ checks rounding-sensitive inputs, signed zero, subnormals, infinities and NaNs.
 Guard-page cases check empty inputs and batch/tail boundaries. Negative-control
 runner tests reject changed values, reassociation and overreads.
 
-Each size runs approximately `iterations * max(sizes)` elements. Four placements
-insert matching never-executed padding before function alignment. Every timed
-block shuffles variants and runs the order and its mirror. A byte-identical
-scalar executable is the control. The report retains commands, source and
-compiler hashes, assembly, raw whole-process cycles/instructions, per-placement
-ratios and their geometric means. These measurements screen kernel schedules;
-they do not replace the application acceptance gate. Short-call results include
-the common caller, startup and input checking costs. Use more rounds and inspect
-the control spread before interpreting small differences.
+Each size runs approximately `iterations * max(sizes)` elements. Short-call
+results include the common caller, startup and input checking costs. Apply the
+[placement and control guidance](../docs/benchmarks/linux-timing.md#compare-code-placements)
+when interpreting small differences.
 
 ## Column-reduction screen
 
@@ -630,12 +624,9 @@ The native hosts are AArch64 macOS (`time -l` whole-process counters) and
 x86-64 Linux (`perf stat` user cycles/instructions). Linux accepts `--cpu`
 and `--controller-cpu`, defaulting to separate CPUs 8 and 0. Each call visits
 `n*n` elements. Each timed image runs at most 100000 calls and approximately
-`--matrix-elements` elements, with at least one call. Four placements pad
-functions consistently; shuffled mirrored blocks include a copied baseline
-image as the control. Reports retain source/compiler hashes, commands,
-assembly, objects, raw samples and placement ratios. These are kernel screens,
-not the application acceptance gate. Short cases include common startup and
-oracle work; inspect control spread before interpreting small differences.
+`--matrix-elements` elements, with at least one call. Short cases include common startup and oracle work.
+Use the [application gate](../docs/development/performance.md#acceptance-rule)
+to qualify compiler changes.
 
 ## Fast-math kernel baselines
 
@@ -696,18 +687,11 @@ than the float kernels. Each timed invocation checks again before and after
 its loop, outside the measured region. These tolerances are benchmark gates,
 not a proposed compiler fast-math contract.
 
-Defaults are 4099 and 262147 elements, 1000 iterations and five rounds with
-seeded shuffled configuration order. Use `--sizes`, `--iterations` and
-`--rounds` to change them. Timing covers repeated out-of-line kernel calls;
-allocation, input preparation and oracle checks are excluded. Small sizes
-include call overhead. `report.json` records commands, compiler versions,
-source hashes, the Keel binary hash, host, raw samples, numerical error and median/min/max wall time
-per element. Reports and binaries belong under ignored `target/`. These are
-screening measurements, not the application-level performance acceptance gate.
-
-This focused runner uses numerical error checks because the ordinary suite
-runner requires byte-identical output across configurations. It is not part of
-the default application benchmark set.
+Defaults are 4099 and 262147 elements, 1000 iterations and five rounds.
+Timing covers repeated out-of-line kernel calls and excludes allocation,
+input preparation and oracle checks. Small sizes include call overhead.
+This runner uses numerical error checks and is separate from the default
+application suite.
 
 Run the numerical-gate regressions with
 `python3 -m unittest discover -s suite/c/fastmath -v`. They check a valid

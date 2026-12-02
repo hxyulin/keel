@@ -235,80 +235,8 @@ rejection checks for compiler-emitted and handwritten LLVM IR run against the
 CLI under `suite/ir/` through `cargo suite test-frontends`; see
 [the suite README](../../suite/README.md#frontend-correctness-checks).
 
-## Memory and pointer contract transport
+## Semantic contracts
 
-LLVM import retains typed function/declaration contracts and independent direct
-or indirect call-site contracts. Memory summaries distinguish argument-reachable,
-other accessible and inaccessible memory, with separate `nofree`, `nosync` and
-contextual `nocallback` promises. The instruction scheduler still treats calls
-as barriers. LLVM's `nocallback` means no reentry into the caller's module;
-import conservatively omits it for local definitions and unknown indirect sites.
-
-The LLVM 23 C API stores memory effects as two read/write bits per location,
-as defined by `llvm/Support/ModRef.h`. Parser-based tests check every mapped
-location. Errno effects widen the `other` bucket; target-state effects widen the
-`inaccessible` bucket. Unknown encoded classes produce an unknown summary.
-Export stays compatible with Apple Clang 21, which cannot name target-state
-locations. Its default access set is the union of `other` and `inaccessible`,
-with explicit argument/inaccessible overrides. This may lose precision but
-cannot create an unsupported no-access promise.
-
-Pointer alignment and non-null facts require `noundef` or a supported positive
-`dereferenceable` extent establishing definedness. Readable extents are bounded
-to i64. Address/nullness and read/write provenance capture permissions are
-retained separately for returned copies and other escapes. A poisonable `nonnull`
-argument alone supplies no concrete pointer fact. Export emits `noundef` for
-concrete pointer facts, keeps capture independent and uses
-`dereferenceable_or_null` when a native Keel readable extent lacks a separate
-non-null promise.
-
-With definedness established, `dereferenceable_or_null` also has its own
-conditional extent field. It implies neither a non-null address nor unconditional
-readability. Allocation-like return `noalias` survives at declaration, definition
-and call scopes independently of parameter restrict facts. It supplies no size,
-non-null or writable-byte promise.
-
-Integer range attributes paired with noundef at the same boundary survive for
-i8/i16/i32/i64 parameters and results, including direct and indirect call sites.
-Ranges without that definedness guarantee are omitted. Multiple simultaneous
-ranges are retained as a conjunction in Keel; LLVM export diagnoses those it
-cannot express with a single range attribute. No new optimizer consumes these
-facts. Assume/guard facts, access alias scopes and TBAA remain deferred.
-
-Scalar load-result metadata now maps to sparse instruction `ValueFacts`. Explicit
-`!noundef` is required before retaining one integer range, pointer alignment,
-non-nullness or readable/nullable-readable extents. Metadata without that boundary,
-multi-interval ranges and i1 load facts remain omitted. Export attaches the facts
-to the same scalar load and diagnoses facts on other instruction kinds. It does
-not convert result-pointer facts into memory access flags or function contracts.
-The [instruction-local contract](../../docs/frontends/llvm.md#llvm-contracts-instruction-local-result-facts)
-documents scope, mutation invalidation and remaining precision loss.
-
-LLVM parameter `noalias` maps to definition-only `restrict_params` for normal
-pointer parameters; declarations, calls, returns and aggregate ABI positions do
-not acquire that contract. The mapping preserves the modified-object access
-rule and permits legal read-only aliases and equal pointer values.
-
-Recognized direct fixed-slot lifetime markers survive as pinned `lifetime_start`
-and `lifetime_end` intrinsics. Export uses LLVM 21's size-plus-pointer form with
-size -1; LLVM 23 upgrades it to its one-pointer form. They emit no native
-instructions and remain barriers to memory facts. Derived/dynamic markers stay
-unsupported. These changes retain no overflow, poison or inbounds facts.
-
-The Rust importer accepts supported scalar `undef` and `poison` operands by
-choosing zero (positive zero for floating point, null for pointers). Scalar
-`freeze` keeps the concretized operand, preserving concrete input bits and
-consistent uses of the frozen result. This discards nondeterminism without
-introducing traps or unreachable assumptions. It does not implement full LLVM
-poison semantics or extend aggregate/global support. Differential tests must
-check permitted outcomes rather than require LLVM to make the same arbitrary
-choice. See [definedness](../../docs/frontends/llvm.md#llvm-definedness).
-
-The diagnostic exporter still has an observed memory-fault loss: LLVM may delete
-an unused ordinary load that Keel retains for its possible fault. Defined-memory
-execution tests do not establish memory-fault parity. See the
-[reproducer and boundary](../../docs/frontends/llvm.md#llvm-contracts-known-llvm-export-loss-ordinary-memory-faults).
-
-Keel's `preserves_access` call contract is not inferred from LLVM attributes or
-emitted as an LLVM attribute. It separately protects the native optimizer from
-assuming that no-freeing also excludes permission/mapping changes.
+The [LLVM import semantics guide](../../docs/frontends/llvm.md) explains
+memory and call contracts, pointer and range facts, load-result metadata,
+definedness and the exporter's known loss of ordinary memory faults.

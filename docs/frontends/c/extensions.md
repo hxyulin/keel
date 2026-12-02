@@ -889,16 +889,16 @@ accepts `mode(TC)` on complex float/double/long double, canonicalizing to comple
 Use `vector_size`, rather than a vector `mode`, for vectors.
 
 <a id="gnu-vector-mode-six-lane-shapes-at-16-or-32-bytes"></a>
-### Six lane shapes at 16 or 32 bytes
+### Vector widths and lane types
 
 Supported elements are signed/plain/unsigned char, signed/unsigned short, int,
 long and long long, and float/double. `_Bool`, `__int128`, `_Float16`, opaque
 floating types, structs, pointers, and vector elements are unsupported.
-`vector_size(16)` is supported on all targets. Bounded `vector_size(32)` is
-supported only on x86-64, using the existing AVX ABI and backend feature gates.
-Eight-byte vectors remain unsupported. The 16-byte shapes are `i8x16`, `i16x8`,
-`i32x4`, `i64x2`, `f32x4`, `f64x2`; the 32-byte shapes are `i8x32`, `i16x16`,
-`i32x8`, `i64x4`, `f32x8`, `f64x4`. C retains element signedness and nominal
+`vector_size(16)` requires the native C layout. The x86-64 Linux target
+also accepts `vector_size(32)` and `vector_size(64)`, with the
+[wide-vector ABI and ISA requirements](../../targets/x86_64/codegen.md#vector-lowering-and-calling-convention).
+The supported widths are 16, 32 and 64 bytes. Lane count is the vector width
+divided by the element width. C retains element signedness and nominal
 integer identity. Size and natural alignment equal the selected byte width.
 Lane zero is at the lowest address. Struct fields, arrays and pointer arithmetic use the complete size.
 

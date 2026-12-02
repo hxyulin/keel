@@ -1,8 +1,8 @@
 # LLVM import semantics
 
 This page states how LLVM's semantics map onto Keel IR contracts. The
-[`keel-llvm` README](../../crates/keel-llvm/README.md) owns the supported
-instruction and transport mapping. `keel-llvm-import` is the only LLVM
+[`keel-llvm` README](../../crates/keel-llvm/README.md) lists supported
+instructions and build commands. `keel-llvm-import` is the only LLVM
 importer; the native validators under `suite/ir/` run it through
 `cargo suite test-frontends` (see [the suite README](../../suite/README.md#frontend-correctness-checks)).
 
@@ -37,6 +37,10 @@ signatures.
   LLVM's `memory` attribute is location-sensitive, so its write-only form does
   not forbid internal reads, as described in
   [LLVM memory attributes](https://llvm.org/docs/LangRef.html#memory).
+  The LLVM 23 C API represents each location with two read/write bits. Import
+  uses an unknown summary for unrecognized encodings. For compatibility with
+  Apple Clang 21, export unions the other and inaccessible access sets as the
+  default and adds explicit argument and inaccessible overrides.
 - `nofree`, `nosync` and contextual `nocallback` are separate promises; the
   absence of writes establishes none of them. Import keeps `nocallback` only for
   external declarations and direct external calls.
@@ -61,13 +65,16 @@ Whole fixed-stack `lifetime_start(ptr)` and `lifetime_end(ptr)` survive import
 and export, with LLVM's meaning: a marked slot is dead until its first start.
 The optimizer treats each marker as a write of its own slot, and `dce` drops
 the markers of a slot nothing else addresses. Native lowering emits nothing
-for them, and slots whose lifetimes never overlap share frame bytes.
+for them, and slots whose lifetimes never overlap share frame bytes. Export
+uses the LLVM 21 size-plus-pointer spelling with size -1, which LLVM 23
+upgrades to the one-pointer form. Derived and dynamic markers are unsupported.
 
 ## Pointer facts
 
 Pointer facts are independent: alignment, known non-null address, readable byte
 extent and capture permissions. They bind to a parameter, return value or SSA
-value and hold at a stated point. A readable extent is not validity after later
+value and hold at a stated point. Readable extents are bounded to i64. A readable
+extent is not validity after later
 calls or lifetime changes, and readable bytes never imply writable bytes.
 
 LLVM `nonnull` without `noundef` can be poison for a null argument, while
@@ -77,7 +84,9 @@ Import therefore keeps alignment and non-null facts only with matching
 definedness, readable extents from dereferenceability, and conditional extents
 from `dereferenceable_or_null`, which imply neither non-null nor unconditional
 readability. Address and provenance capture are tracked separately for returned
-copies and other escapes, and they constrain only the passed copy.
+copies and other escapes, and they constrain only the passed copy. Export emits `noundef` for concrete pointer facts and
+uses `dereferenceable_or_null` for a readable extent without a separate
+non-null promise.
 
 Definition-only normal-pointer `noalias` maps to `restrict_params`.
 Declaration, call-site and aggregate positions do not. Return `noalias` becomes

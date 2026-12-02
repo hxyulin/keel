@@ -209,9 +209,7 @@ keel-opt also runs the program-level oracles: `-p keel-codegen --test run`,
 `-p keel-c --test run`, and the `OPTIMIZER_E2E_TARGETS` in crates/keel/tests.
 Those targets compile C or IR through optimizing pipelines and compare the
 program's behavior with an independent oracle. A selected package already runs
-all of its targets, so it gets no extra command. A warm
-`tools/test.py optimizer --quick` took 33 to 36 seconds on an Apple M5 Max.
-keel-codegen's `run` target took 18 seconds of that, and keel-c's `run` target 10.
+all of its targets, so it gets no extra command.
 
 ### Experimental codegen features
 

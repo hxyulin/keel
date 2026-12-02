@@ -95,5 +95,5 @@ Use `-T path`, `-Tpath`, `--script path` or `--script=path`; the
 concatenated in argument order within the 1 MiB total limit.
 `-z max-page-size=0x200000` sets the 2 MiB LOAD alignment that the pinned Linux
 decompressor needs; the API equivalent is `Options::max_page_size`. See
-[Linux kernel integration](../integrations/linux-kernel.md) for the kernel link
+[Linux kernel integration](../../suite/integration/linux-kernel/README.md#native-kernel-linking) for the kernel link
 commands.

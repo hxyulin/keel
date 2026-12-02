@@ -4,9 +4,7 @@
 Linux. It consumes relocatable objects from Keel, Clang or GNU as, regular
 archives (including CLI-loaded GNU thin archives) and ELF shared-library interfaces, resolves symbols and relocations,
 and writes an `ET_EXEC` image without invoking a system linker. It can
-cross-link from macOS. AArch64 uses the same dynamic metadata and TLS models;
-its instruction relocation coverage is documented in
-[ARM Linux](../targets/aarch64/README.md).
+cross-link from macOS. See [AArch64 Linux](#aarch64-linux) for the native ARM path.
 
 The default executable layout writes extended ELF section counts and
 `SHT_SYMTAB_SHNDX` companion tables for symbol section indexes at or above
@@ -532,6 +530,22 @@ failed link preserves the destination, and on Linux executes the result.
 
 Format references: [System V ELF ABI](https://gabi.xinuos.com/elf/) and
 [x86-64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI).
+
+## AArch64 Linux
+
+The native linker produces fixed-address ELF executables with 64 KiB load
+alignment and a non-executable GNU stack. It uses `_start` by default and
+accepts `-e` to select another entry symbol. The linker supports ABS64/32,
+PREL64/32, branch and literal-load relocations, ADR, ADRP, ADD low-12,
+load/store low-12 and GOT page/load references. It diagnoses overflow,
+misalignment and unsupported relocations. Branch veneers are unavailable.
+
+Dynamic links use eager GOT/PLT binding and default to
+`/lib/ld-linux-aarch64.so.1`. Dynamic initialization arrays and TLS use the
+shared ELF metadata. Native linking requires startup code. Use
+`link --system` for automatic libc and CRT startup or to retain full
+executable debug information. Native linking diagnoses omitted linker debug
+inputs. GNU properties are outside the native linker's scope.
 
 ## Thread-local storage
 

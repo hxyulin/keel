@@ -25,9 +25,7 @@ ran on an Apple M5 Max with Apple Clang 21.0.0.
 | Overall | **1.11×** | **1.13×** |
 
 Each application is the geometric mean of its workloads. The overall result
-weights each application equally. The [November 5 baseline](runtime-20261105.md)
-reported 1.37× on M5 Max and 1.35× on Zen 5. The host software and Linux
-Clang version changed between runs. QuickJS string remains the widest
+weights each application equally. QuickJS string remains the widest
 individual gap at 1.26× and 1.35×. On Linux, Keel's LZ4 compression took
 0.84× Clang's wall time. The largest identical-control deviations were 5.2%
 on M5 Max and 3.9% on Zen 5.
@@ -63,8 +61,7 @@ integers. The C-to-object Clang builds also ran the kernels as a same-source
 LLVM comparison. Against Clang `-O2` the kernel geomeans were 1.01× on macOS
 and 1.14× on Linux. The [LLVM IR exporter](../../crates/keel-llvm/README.md#explicit-limitations)
 cannot translate the full kernel set. The [Cranelift bridge](../../crates/keel-cranelift/README.md)
-compares the generated kernels. See the [November 5 compiler baseline](compiler-20261105.md)
-for the earlier compilation measurements.
+compares the generated kernels.
 
 ## Assembly and linking
 
@@ -84,10 +81,20 @@ lengths.
 
 These are medians of seven Mach-O and eleven ELF rounds, following two
 warmups. The timed commands include process startup and output file writes.
-Keel's previous result on the [Mach-O fixture](assembly-link-20261105.md)
-was 16.7 ms. ELF timings cover a small hosted fixture and each tool's
+ELF timings cover a small hosted fixture and each tool's
 default layout and feature set. The separate [Linux kernel benchmark](linux-kernel.md)
 still describes the earlier pinned KVM campaign.
+
+## Earlier measurements
+
+The November 5 application run reported 1.37× Clang wall time on the M5 Max
+and 1.35× on Zen 5. Host software and the Linux Clang version changed before
+the November 21 run. On the M5 Max, the earlier C-to-object medians were
+4.58 ms for Keel and 6.07 ms for Keel `-O`. The earlier Mach-O assembly
+median for the same fixture was 16.7 ms.
+
+Git revision `e0856828` contains the three November 5 reports and their
+samples under `docs/benchmarks/`.
 
 ## Reproduce
 

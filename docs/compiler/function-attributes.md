@@ -196,91 +196,13 @@ as their single source of truth.
 
 ## Inliner policy and hard boundaries
 
-The ordinary `inline` pass expands only private, nonrecursive definitions and
-supported direct `call` sites. Public/interposable definitions, missing
-definitions, variadics,
-`returns_twice`, exception-handling bodies/callers, dynamic-frame intrinsics,
-tail-call sites, and other preexisting unsupported operations
-remain excluded. By-value parameters larger than 128 bytes remain unsupported.
-
-A callee with inline assembly follows the ordinary cost rules when every copy
-of the template assembles and allocates as it does in the callee. Each copy
-repeats the labels its template defines, so the template may define only
-numeric local labels (`1:`) and labels made unique with `%=`, which includes
-the restoration labels of asm goto. Named labels, `name = value` and the
-`.set`, `.equ`, `.equiv`, `.eqv`, `.macro`, `.comm`, `.lcomm` and `.symver`
-directives keep the callee out of line. So do operands or clobbers that the
-caller's frame can reserve: the `rsp` operand, AArch64 x19, x86 r15, and more
-than 13 operands and register clobbers in total.
-`noinline` prohibits expanding a function; it does not prevent optimizing calls
-inside that function. Self and mutual direct recursion are excluded.
-
-Ordinary profitability limits are 64 instructions, 8 blocks and 512 bytes of
-referenced callee stack slots, including debug and implicit ABI homes. Unused
-slot declarations are neither charged nor cloned; by-value snapshots still
-count. `inlinehint` doubles each threshold. Native Size can expand a private
-callee with one direct call site and no retained references. Its body can
-have up to 256 instructions on x86-64 or 512 on AArch64 with at most 512 bytes of
-declared stack slots. Callers with large dispatch switches keep the ordinary
-limits. Recursion exclusions and growth budgets still apply.
-
-AArch64 Size allows up to 20 estimated bytes for ordinary hinted helpers and
-28 for hinted private leaf functions that return a small aggregate through
-an `sret` parameter. Inlining can remove the call and the result transfer.
-
-`alwaysinline` bypasses the soft thresholds. Legality and the hard safeguards
-still apply.
-
-- At most 128 expanded original call sites per caller per invocation.
-- At most 2,048 estimated added IR instructions per caller per invocation.
-- At most 16,384 estimated added IR instructions across the module per invocation,
-  for policies other than Full. Full shares the greater of 196,608 and one half
-  of pipeline-entry layout instructions across all its inlining rounds. A separate
-  cheap-helper reserve allows 4,096 instructions and 256 sites across those rounds.
-  `alwaysinline` sites are neither checked nor charged against this budget.
-- At most 65,536 bytes of callee stack slots, and at most 65,536 bytes of added
-  summed slot/snapshot sizes per caller per invocation (excluding backend frame
-  alignment and spills).
-
-The IR estimate includes two glue instructions and a conservative byte-based
-by-value copy allowance. A callee that costs no more than its call, five
-instructions plus one per argument and result, adds no growth and counts
-against none of the three instruction limits. Bounds cap expansion, not the
-original module's size or existing caller frame. Callsite lists are frozen at
-pass entry; cloned calls are not revisited in the same invocation. Budgets are
-consumed in module/function layout order outside the binding-aware policies.
-Those first inline tiny `alwaysinline` leaves (in Full, tiny `inlinehint`
-leaves too), then the remaining `alwaysinline` sites with callees before
-callers, using the current bodies; templates freeze before the ordinary sites.
-A tiny leaf has at most 32 instructions, 64 stack bytes and four acyclic
-blocks, and no calls; a memory intrinsic that small-memory expands counts as
-its loads and stores, and any other memory intrinsic counts as a call. Full
-takes one original site per caller per sweep within each phase.
-This is deterministic for a given input. A new pipeline execution receives a
-fresh Full allowance; repeated Full passes inside it share charges. Cleanup
-never refunds charges, and cloned IR never enlarges the allowance. Caller
-instruction, site-count and stack-growth ledgers still reset per invocation;
-the recursive caller frame check observes slots from earlier rounds.
-
-Full's `inline-cheap-reserve` has a separate allowance for cheap recursive
-wrappers in callers initially larger than 8,192 instructions. A wrapper must
-have at most eight acyclic blocks, a predicate, at most one direct slow call,
-and at most 48 lowered instructions. Each site can add at most 16 stack bytes.
-Each caller gets at most 384 added instructions and 128 stack bytes per round
-for these sites. Existing binding, legality and ordinary growth checks still
-apply. The slow call remains out of line. This bounded allowance replaces the
-1,024-byte recursive-frame check for these sites only; other recursive calls
-retain that check. Other inlining policies keep the large-caller exclusion.
-
-
-`keel_opt::inline_with_report` returns `InlineReport { changed, skipped }` with
-caller, callee, original instruction handle and reason for skipped explicit
-`alwaysinline` sites (unsupported callee/caller/site, recursion, unavailable
-private definition, signature mismatch, or hard safeguard). The normal pass
-interface discards this report. `alwaysinline` acts only in tiers that run an
-inliner, so None and Basic do not inline. Hot, cold and per-function
-optimization requests select local pipelines and optional selection; `flatten`
-requests bounded nested inlining.
+`noinline` prohibits expanding a function. Calls inside it can still be
+optimized. `inlinehint` raises the ordinary profitability limits.
+`alwaysinline` bypasses soft limits in tiers that run an inliner. None and
+Basic omit inlining.
+`flatten` requests bounded nested inlining. These attributes still require
+a legal call site. See [inliner admission and budgets](optimizer.md#admission-and-budgets)
+for eligibility, thresholds and skip reports.
 
 ## Explicit non-interposable binding
 

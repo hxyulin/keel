@@ -76,7 +76,7 @@ and [ISA status](docs/targets/README.md) for the details and limits.
 
 Keel compiles the core of a pinned minimal x86-64 Linux v6.12 kernel that boots
 and passes filesystem, memory, fork/COW and pipe tests.
-[Build and boot evidence](docs/integrations/linux-kernel.md).
+[Build and boot evidence](suite/integration/linux-kernel/README.md).
 
 ## Performance
 
