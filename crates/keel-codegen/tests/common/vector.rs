@@ -349,8 +349,7 @@ pub fn harness_for(shapes: &[VectorType]) -> String {
                 "vfnearest" => format!("nearbyint({x})"),
                 _ if comparison => {
                     let cc = op.split('.').nth(1).unwrap();
-                    let mut x = x.to_string();
-                    let mut y = y.to_string();
+                    let (mut x, mut y) = (x, y);
                     if cc.starts_with('s') {
                         x = format!("({signed}){x}");
                         y = format!("({signed}){y}");

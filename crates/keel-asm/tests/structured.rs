@@ -432,7 +432,7 @@ fn incremental_assembly_matches_whole_programs_and_diagnostics() {
             );
         }
         // An instruction after data cannot be aligned: report the same item.
-        let mut bad = program.clone();
+        let mut bad = program;
         let at = bad.items.len() / 2;
         bad.items.insert(
             at,

@@ -124,11 +124,9 @@ fn fill_widens_disjoint_ranges_and_keeps_aliasing_reads_in_the_loop() {
         assert_eq!(result, Outcome::Return(vec![Val::I64(value)]));
         let mut expected = [0xaa; 128];
         if offset == u64::MAX {
-            for chunk in expected
-                .chunks_exact_mut(8)
-                .take(length.max(1).div_ceil(8) as usize)
-            {
-                chunk.copy_from_slice(&seed.to_le_bytes());
+            let words = length.max(1).div_ceil(8) as usize;
+            for word in &mut expected.as_chunks_mut().0[..words] {
+                *word = seed.to_le_bytes();
             }
         }
         assert_eq!(interp.memory().read(base, 128).unwrap(), expected);

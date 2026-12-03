@@ -447,7 +447,7 @@ fn module_changes_and_verification_failures_preserve_plain_report_parity() {
             .options(options.clone())
             .run(&mut plain);
         let b = keel_opt::Pipeline::new(&[&pass, &Noop])
-            .options(options.clone())
+            .options(options)
             .report(&mut report)
             .run(&mut observed);
         assert_eq!(

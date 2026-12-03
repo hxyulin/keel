@@ -71,7 +71,7 @@ fn recipes() -> String {
             args.push(if mode == 3 && count == 0 {
                 "v3".to_string()
             } else {
-                count_value.clone()
+                count_value
             });
         }
         let types = id.info().returns;
@@ -596,7 +596,7 @@ fn cross_check(matrix: Vec<String>) {
             .arg(output.join(format!("literal-{}.s", id as usize)))
             .arg("-o")
             .arg(&native));
-        let mut native_bytes = bytes.clone();
+        let mut native_bytes = bytes;
         if rep && w == 16 {
             native_bytes.swap(0, 1);
         }

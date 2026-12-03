@@ -469,10 +469,10 @@ counts the roots each one claimed.
 for Apple arm64 without changing the target, ABI, ISA features or IR tier.
 With tree selection, i32 and i64 multiplication by 3, 5 or 9 uses
 `add r, r, r, lsl #k`; existing multiply-add covers and shared constants are
-kept. `tools/generate_m5_tuning.py` emits the Rust cost table from a
-calibration report: a rule applies only when the dependency-chain ratio's
-upper 95% bootstrap bound is below 1.0 and the parallel-stream median ratio is
-at most 1.0. The x86 target rejects M5 tuning.
+kept. `crates/keel-codegen/src/tuning/apple_m5.rs` holds the measured ratios: a
+rule applies only when the dependency-chain ratio's upper 95% bootstrap bound is
+below 1.0 and the parallel-stream median ratio is at most 1.0. The x86 target
+rejects M5 tuning.
 
 ```sh
 keel cc -O --isel-tier full --tune apple-m5 input.i -o output.s

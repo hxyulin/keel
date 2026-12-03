@@ -69,7 +69,7 @@ pub(crate) fn outlinable(f: &Function) -> bool {
 pub(crate) fn outlined_attrs(parent: &FunctionAttrs) -> FunctionAttrs {
     FunctionAttrs {
         target_features: parent.target_features.clone(),
-        section: parent.section.clone(),
+        section: parent.section,
         align: parent.align,
         optimize: parent.optimize.clone(),
         no_instrument_function: parent.no_instrument_function,

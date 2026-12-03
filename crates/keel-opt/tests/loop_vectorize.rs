@@ -167,7 +167,7 @@ fn vectorizes_counted_maps_preserves_scalar_tail_and_is_deterministic_and_idempo
                     |(_, i)| matches!(m.functions[0].inst_data(i),InstData::Load{ty:t,..}if *t==ty)
                 ));
                 assert_eq!(text, optimize(&src, VectorTarget::Portable).to_string());
-                let mut twice = m.clone();
+                let mut twice = m;
                 keel_opt::run_passes(&mut twice, &["loop-vectorize"]).unwrap();
                 assert_eq!(text, twice.to_string());
             }
@@ -622,7 +622,7 @@ fn vectorizes_invariant_starts_and_both_branch_orientations() {
                         let m = optimize(&variant, VectorTarget::Portable);
                         assert_eq!(packed(&m), 1, "{variant}");
                         let text = m.to_string();
-                        let mut twice = m.clone();
+                        let mut twice = m;
                         keel_opt::run_passes(&mut twice, &["loop-vectorize"]).unwrap();
                         assert_eq!(text, twice.to_string());
                     }

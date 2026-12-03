@@ -801,20 +801,14 @@ fn selected_dso_lookups_cannot_lose_consumed_executable_providers() {
         );
         // A same-named local is independent; a hidden global cannot supply DSO lookups.
         exports_prop(
-            &link(&[
-                start.clone(),
-                shared.clone(),
-                property_provider(""),
-                data.clone(),
-            ])
-            .unwrap(),
+            &link(&[start.clone(), shared.clone(), property_provider(""), data]).unwrap(),
             false,
         );
         let mut protected = property_provider(".globl prop");
         let record = symbol_location(&protected, ".symtab", "prop");
         protected[record + 5] = 3;
         assert!(
-            link(&[start.clone(), shared.clone(), protected])
+            link(&[start.clone(), shared, protected])
                 .unwrap_err()
                 .contains("reference into consumed")
         );

@@ -30,7 +30,7 @@ fn power_of_two_arithmetic_is_exhaustive_at_i8_and_covers_wide_boundaries() {
                 let source = format!(
                     "func @f({ty}) -> {ty} {{\nblock0(v0: {ty}):\n    v1 = iconst.{ty} {power}\n    v2 = {op} v0, v1\n    return v2\n}}"
                 );
-                let (original, optimized) = optimize(&source);
+                let (original, mut optimized) = optimize(&source);
                 assert!(
                     optimized.to_string().contains(expected),
                     "{ty}, {op}, {shift}"
@@ -50,7 +50,7 @@ fn power_of_two_arithmetic_is_exhaustive_at_i8_and_covers_wide_boundaries() {
                 assert!(
                     !keel_opt::find_pass("instcombine")
                         .unwrap()
-                        .run(&mut optimized.clone().functions[0], &Default::default())
+                        .run(&mut optimized.functions[0], &Default::default())
                 );
             }
         }
@@ -217,7 +217,7 @@ fn sign_zero_i32_shift_masks_exhaust_bytes_counts_and_masks() {
             let source = format!(
                 "func @f(i8) -> i32 {{\nblock0(v0: i8):\n v1 = uext.i32 v0\n v2 = iconst.i64 {count}\n v3 = sshr v1, v2\n v4 = iconst.i32 {mask}\n v5 = and v3, v4\n return v5\n}}"
             );
-            let (original, optimized) = optimize(&source);
+            let (original, mut optimized) = optimize(&source);
             keel_ir::verify_module(&optimized).unwrap();
             if possible & !mask == 0 {
                 assert!(
@@ -242,7 +242,7 @@ fn sign_zero_i32_shift_masks_exhaust_bytes_counts_and_masks() {
             assert!(
                 !keel_opt::find_pass("instcombine")
                     .unwrap()
-                    .run(&mut optimized.clone().functions[0], &Default::default())
+                    .run(&mut optimized.functions[0], &Default::default())
             );
         }
     }

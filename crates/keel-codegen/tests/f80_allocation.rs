@@ -67,8 +67,8 @@ impl RegisterAllocator for Custom {
     }
     fn allocate(&self, input: &AllocationInput<'_>) -> Allocation {
         let mut a = AllocationTier::Full.allocate(input);
-        for i in 0..input.func.num_values() {
-            a.locs[0][i] = Some(Loc::Stack(i as u32 * 2));
+        for (i, loc) in a.locs[0].iter_mut().enumerate() {
+            *loc = Some(Loc::Stack(i as u32 * 2));
         }
         a.spill_slots = match self.0 {
             Plan::Plain

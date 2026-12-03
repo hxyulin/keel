@@ -101,7 +101,7 @@ fn ordered_products_preserve_cancellation_signed_zero_and_tails() {
                 execute(&original, &left, &right, -7.0)
             );
             let text = m.to_string();
-            let mut twice = m.clone();
+            let mut twice = m;
             keel_opt::run_passes_for_target(&mut twice, &["loop-dot"], target).unwrap();
             assert_eq!(text, twice.to_string());
             assert_eq!(text, optimize(&src, target).to_string());

@@ -49,7 +49,7 @@ fn context_reaches_custom_passes_and_observation() {
         let mut report = OptimizationReport::default();
         keel_opt::Pipeline::new(&[&pass])
             .context(context)
-            .options(options.clone())
+            .options(options)
             .report(&mut report)
             .run(&mut observed)
             .unwrap();

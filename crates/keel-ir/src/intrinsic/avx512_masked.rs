@@ -409,24 +409,6 @@ pub(super) fn info(id: Intrinsic) -> IntrinsicInfo {
 }
 
 impl Intrinsic {
-    pub fn is_x86_avx512_mask(self) -> bool {
-        matches!(self, crate::x86_intrinsics!(avx512_mask))
-    }
-
-    pub fn is_x86_avx512_compare(self) -> bool {
-        form(self).is_some_and(|f| {
-            f.group == Group::Core
-                && !f.vl()
-                && matches!(
-                    f.opcode,
-                    EvexMnemonic::Vpcmpd
-                        | EvexMnemonic::Vpcmpq
-                        | EvexMnemonic::Vpcmpud
-                        | EvexMnemonic::Vpcmpuq
-                )
-        })
-    }
-
     /// Raw AVX512F floating operations with scalar lane masks.
     pub fn is_x86_avx512_float_mask(self) -> bool {
         form(self).is_some_and(|f| {

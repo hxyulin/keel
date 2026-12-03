@@ -34,25 +34,46 @@ pub struct Env {
 
 /// Builds the keel driver, in debug (with its assertions) or release.
 pub fn build_keel(root: &Path, release: bool) -> Result<PathBuf> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let mut command = Command::new(cargo);
-    command
-        .args(["build", "-q", "-p", "keel"])
-        .current_dir(root);
-    if release {
-        command.arg("--release");
-    }
     let progress = spinner(format!(
         "building keel ({})",
         if release { "release" } else { "debug" }
     ));
-    let status = command.status()?;
+    let built = cargo_build_keel(root, release, None);
     progress.finish_and_clear();
-    if !status.success() {
+    built
+}
+
+/// Builds the keel driver of the checkout `source` and returns the path Cargo
+/// reports: the environment and Cargo's configuration can move its target
+/// directory.
+pub fn cargo_build_keel(source: &Path, release: bool, target: Option<&Path>) -> Result<PathBuf> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut command = Command::new(cargo);
+    command
+        .args(["build", "-q", "-p", "keel"])
+        .arg("--message-format=json-render-diagnostics")
+        .current_dir(source)
+        .stderr(Stdio::inherit());
+    if release {
+        command.arg("--release");
+    }
+    if let Some(target) = target {
+        command.env("CARGO_TARGET_DIR", target);
+    }
+    let output = command.output()?;
+    if !output.status.success() {
         bail!("building keel failed");
     }
-    let profile = if release { "release" } else { "debug" };
-    Ok(root.join("target").join(profile).join("keel"))
+    keel_executable(&output.stdout).context("the build reported no keel executable")
+}
+
+/// The keel binary in Cargo's JSON build messages.
+fn keel_executable(messages: &[u8]) -> Option<PathBuf> {
+    messages
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "keel")
+        .find_map(|m| m["executable"].as_str().map(PathBuf::from))
 }
 
 /// A suite's downloaded and prepared compiler inputs.
@@ -156,15 +177,16 @@ fn download(work: &Path, fetch: &Fetch) -> Result<()> {
             fetch.sha256
         );
     }
+    // The marker holds the archive's hash, so a new archive replaces the old sources.
     let unpacked = work.join(format!(".{name}.unpacked"));
-    if !unpacked.exists() {
+    if fs::read_to_string(&unpacked).ok().as_ref() != Some(&digest) {
         let argv: Vec<String> = if name.ends_with(".zip") {
             ["unzip", "-q", "-o", name].map(String::from).into()
         } else {
             ["tar", "xf", name].map(String::from).into()
         };
         run_checked(&argv, work, None)?;
-        fs::write(unpacked, "")?;
+        fs::write(unpacked, digest)?;
     }
     Ok(())
 }
@@ -607,6 +629,48 @@ fn write_stamp(dir: &Path, stamp: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keel_binary_is_where_cargo_reports_it() {
+        let messages =
+            br#"{"reason":"compiler-artifact","target":{"name":"keel"},"executable":null}
+{"reason":"compiler-artifact","target":{"name":"keel"},"executable":"/elsewhere/release/keel"}
+{"reason":"build-finished","success":true}
+"#;
+        assert_eq!(
+            keel_executable(messages),
+            Some(PathBuf::from("/elsewhere/release/keel"))
+        );
+        assert_eq!(keel_executable(b""), None);
+    }
+
+    #[test]
+    fn a_new_archive_with_the_same_name_replaces_the_unpacked_sources() {
+        let dir = std::env::temp_dir().join(format!("keel-suite-unpack-{}", std::process::id()));
+        let (origin, work) = (dir.join("origin"), dir.join("work"));
+        fs::create_dir_all(&origin).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let archive = origin.join("app.tar");
+        for text in ["one", "two"] {
+            fs::write(origin.join("main.c"), text).unwrap();
+            let argv = ["tar", "cf", "app.tar", "main.c"].map(String::from);
+            run_checked(&argv, &origin, None).unwrap();
+            let fetch = Fetch {
+                url: format!("file://{}", archive.display()),
+                sha256: Sha256::digest(fs::read(&archive).unwrap())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect(),
+            };
+            if text == "two" {
+                assert!(download(&work, &fetch).is_err());
+                fs::remove_file(work.join("app.tar")).unwrap();
+            }
+            download(&work, &fetch).unwrap();
+            assert_eq!(fs::read_to_string(work.join("main.c")).unwrap(), text);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn native_inputs_get_manifest_preprocessing_flags() {

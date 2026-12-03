@@ -60,6 +60,14 @@ class FrontendValidation(unittest.TestCase):
         scripts = sorted(path.name for path in (validation.ROOT / 'suite/ir').glob('llvm_import*_validate.py'))
         self.assertEqual(sorted(script for _, script in validation.VALIDATORS), scripts)
 
+    def test_every_odr_test_module_exists(self):
+        for _, package, target, module in validation.ODR_TESTS:
+            with self.subTest(package=package):
+                tests = validation.ROOT / 'crates' / package / 'tests'
+                source = (tests / f'{target}.rs').read_text()
+                if module:
+                    self.assertIn(f'mod {module.removesuffix("::")};', source)
+
     def test_discovery_failure_cannot_be_a_successful_skip(self):
         code, report = self.run_harness(fail='rust-sysroot')
         self.assertEqual(code, 1)

@@ -245,7 +245,7 @@ fn strict_v1_parity_and_native_oracles() {
             object,
             keel_asm::x86::assemble_object_with_features(&text, features).unwrap()
         );
-        let mut chunks = program.clone();
+        let mut chunks = program;
         chunks.items.clear();
         keel_codegen::x86_64::compile_program_chunks_with_pipeline(
             &m,

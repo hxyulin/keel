@@ -132,7 +132,7 @@ impl<'p> Gen<'p> {
                     // proves a global address nonnull in a static initializer.
                     let nonnull = |g: usize| self.p.globals[g].weak.is_none();
                     let folded = Eval::new(self.p.c_layout, &nonnull, Policy::CONSTANT)
-                        .with_strings(&self.p.strings)
+                        .with_strings(self.p.strings)
                         .eval(expr, Comma::Constant);
                     let Some(Folded { value, .. }) = folded else {
                         return Err(Error::new(expr.loc, "initializer is not a constant"));

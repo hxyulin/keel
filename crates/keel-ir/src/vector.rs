@@ -157,6 +157,15 @@ text_enum! {
     /// Pure, lane-wise operations. Integer arithmetic wraps at lane width;
     /// shift counts are reduced modulo lane width independently per lane.
     /// Float operations have the corresponding scalar IEEE semantics.
+    ///
+    /// Integer-family semantics beyond ordinary wrapping arithmetic:
+    /// - min/max compare lanes with the named signedness;
+    /// - ABD computes the mathematical absolute difference and returns its low W bits;
+    /// - HADD/HSUB compute floor((a +/- b)/2) in W+1 bits, then keep W bits;
+    /// - RHADD computes floor((a+b+1)/2) in W+1 bits, then keeps W bits;
+    /// - *_sat clamps the exact mathematical result to the named W-bit range.
+    ///
+    /// These portable operations do not read or update architectural FPSR.QC.
     #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
     pub enum VectorBinaryOp {
         Iadd => "viadd",
@@ -249,23 +258,6 @@ impl VectorBinaryOp {
                 | Self::Fpadd
                 | Self::Fpmin
                 | Self::Fpmax
-        )
-    }
-}
-
-/// Integer-family semantics beyond ordinary wrapping arithmetic:
-/// - min/max compare lanes with the named signedness;
-/// - ABD computes the mathematical absolute difference and returns its low W bits;
-/// - HADD/HSUB compute floor((a +/- b)/2) in W+1 bits, then keep W bits;
-/// - RHADD computes floor((a+b+1)/2) in W+1 bits, then keeps W bits;
-/// - *_sat clamps the exact mathematical result to the named W-bit range.
-///
-/// These portable operations do not read or update architectural FPSR.QC.
-impl VectorBinaryOp {
-    pub fn is_saturating(self) -> bool {
-        matches!(
-            self,
-            Self::SaddSat | Self::UaddSat | Self::SsubSat | Self::UsubSat
         )
     }
 }

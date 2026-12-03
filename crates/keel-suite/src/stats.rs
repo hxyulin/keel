@@ -40,7 +40,8 @@ pub struct Options {
     /// Also write the totals as JSON to this file.
     #[arg(long)]
     json: Option<PathBuf>,
-    /// Where to put the outputs and reports (default: target/keel-suite/stats).
+    /// Where to put the outputs and reports, relative to the repository
+    /// (default: target/keel-suite/stats).
     #[arg(long)]
     out: Option<PathBuf>,
 }
@@ -253,12 +254,17 @@ pub fn run(root: &Path, options: Options, jobs: usize, input_mode: InputMode) ->
     for suite in &chosen {
         prepared.push((*suite, build::sources(&env, suite)?));
     }
-    let out = options
-        .out
-        .clone()
-        .unwrap_or_else(|| root.join("target/keel-suite/stats"));
-    if out.exists() {
-        fs::remove_dir_all(&out).with_context(|| out.display().to_string())?;
+    // Units compile in the suite's directory, so the path must be absolute.
+    let out = root.join(
+        options
+            .out
+            .as_deref()
+            .unwrap_or_else(|| Path::new("target/keel-suite/stats")),
+    );
+    for suite in &chosen {
+        let dir = out.join(&suite.name);
+        fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
+        remove_units(&dir)?;
     }
 
     let work = codegen_diff::units(&prepared, &[target], &config);
@@ -285,6 +291,20 @@ pub fn run(root: &Path, options: Options, jobs: usize, input_mode: InputMode) ->
     Ok(report.failed.is_empty())
 }
 
+/// Removes an earlier run's outputs from a suite's directory, and nothing else:
+/// the user names the directory.
+fn remove_units(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && entry.file_name().as_encoded_bytes().starts_with(b"unit-")
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Compiles one translation unit with `--opt-report` and reads the report.
 fn compile(
     root: &Path,
@@ -294,7 +314,6 @@ fn compile(
     job: &Job,
 ) -> Result<Unit> {
     let dir = out.join(&job.suite.name);
-    fs::create_dir_all(&dir)?;
     let stem = job.source.file_stem().unwrap().to_string_lossy();
     let output = dir.join(format!("unit-{}-{stem}.s", job.unit));
     let report = dir.join(format!("unit-{}-{stem}.json", job.unit));
@@ -750,6 +769,19 @@ mod tests {
         );
         assert_eq!((backend[1].total, backend[1].functions), (6, 2));
         assert_eq!((backend[2].total, backend[2].functions), (0, 0));
+    }
+
+    #[test]
+    fn earlier_outputs_are_removed_without_touching_other_files() {
+        let dir = std::env::temp_dir().join(format!("keel-suite-stats-{}", std::process::id()));
+        fs::create_dir_all(dir.join("unit-dir")).unwrap();
+        for name in ["unit-0-main.s", "notes.txt"] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        remove_units(&dir).unwrap();
+        assert!(!dir.join("unit-0-main.s").exists());
+        assert!(dir.join("notes.txt").exists() && dir.join("unit-dir").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

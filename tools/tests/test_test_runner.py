@@ -223,6 +223,30 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(runner.changed_packages(["crates/ir/tests/common/helper.rs"], self.packages, root),
                              {"ir", "codegen"})
 
+    def test_path_attributes_inside_a_package_do_not_match_other_packages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_sources(root, {
+                "crates/unrelated/examples/bench.rs": '#[path = "../src/parallel.rs"] mod parallel;',
+                "crates/unrelated/src/parallel.rs": "",
+                "crates/ir/src/parallel.rs": "",
+            })
+            for path, expected in [("crates/ir/src/parallel.rs", {"ir", "codegen", "cli"}),
+                                   ("crates/unrelated/src/parallel.rs", {"unrelated"})]:
+                with self.subTest(path=path):
+                    self.assertEqual(runner.changed_packages([path], self.packages, root), expected)
+
+    def test_examples_and_benches_read_sources_like_tests(self):
+        for kind in ("examples", "benches"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.write_sources(root, {
+                    f"crates/codegen/{kind}/bench.rs": '#[path = "../../unrelated/src/shared.rs"] mod shared;',
+                    "crates/unrelated/src/shared.rs": "",
+                })
+                self.assertEqual(runner.changed_packages(["crates/unrelated/src/shared.rs"], self.packages, root),
+                                 {"unrelated", "codegen"})
+
     def test_dynamic_inputs_keep_full_workspace_fallback(self):
         for expression in ['include_str!(concat!("../../ir/tests/fixtures/", name))',
                            'include_bytes!(PATH)', '#[path = module_path!()] mod helper;',
@@ -456,6 +480,13 @@ class RepositorySelectionTests(unittest.TestCase):
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(self.select(path), expected)
+        for path in ("crates/keel-asm/src/generated.rs", "crates/keel-asm-ir/src/x86/isa/op.rs",
+                     "crates/keel-ir/src/generated/intrinsic_registry.rs"):
+            with self.subTest(path=path):
+                packages, checks = self.select(path)
+                self.assertIn("generators", checks)
+                self.assertIn(path.split("/")[1], packages)
+        self.assertIn("generators", self.select("docs/targets/x86_64/coverage/coverage.json")[1])
         # keel-suite names the suite/ir group; keel-codegen's fast_cc test includes the fastcc golden.
         self.assertEqual(self.select("suite/ir/harness.py"), ({"keel-suite"}, {"suite ir"}))
         self.assertEqual(self.select("suite/ir/llvm_import_fast_fixtures/fast.keel"),

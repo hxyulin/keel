@@ -12,7 +12,6 @@ pub enum Group {
     Asm,
     Linker,
     Integration,
-    Common,
 }
 
 impl Group {
@@ -23,7 +22,6 @@ impl Group {
             Self::Asm => "suite/asm",
             Self::Linker => "suite/linker",
             Self::Integration => "suite/integration",
-            Self::Common => "suite/common",
         }
     }
 }

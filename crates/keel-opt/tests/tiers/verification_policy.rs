@@ -67,7 +67,7 @@ fn actual_invalid_pass_is_caught_only_when_policy_enables_checks() {
                 .options(options.clone())
                 .run(&mut plain);
             let b = keel_opt::Pipeline::new(&[&broken])
-                .options(options.clone())
+                .options(options)
                 .report(&mut report)
                 .run(&mut observed);
             assert_eq!(a.is_err(), policy.enabled());

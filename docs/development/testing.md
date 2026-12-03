@@ -44,7 +44,8 @@ All main-workspace crates inherit the lint policy in the root manifest.
 then the same clippy command with every workspace feature enabled except
 `profile-with-tracy`, which builds the Tracy C++ client, then
 `tools/check_docs.py`, and last the README chart check. Run it at each merge
-boundary.
+boundary. The workspace is kept clean with clippy 1.100. A newer stable release
+can add lints; fix what it reports and update this number in the same commit.
 
 `tools/check_docs.py` checks every tracked Markdown file outside code blocks.
 Relative links must name a tracked file or directory, and a `#fragment` on a
@@ -127,12 +128,13 @@ checks:
 | `suite/<group>/**` for `c`, `ir`, `asm`, `linker`, `integration` | `cargo suite check <group>` |
 | other `suite/**`, including `suite/common` | `cargo suite check` for every group |
 | other `tools/**` | the `tools/tests` unit tests |
-| `crates/<pkg>/tests/**` | `<pkg>` |
+| `crates/<pkg>/tests/**`, `examples/**`, `benches/**` | `<pkg>` |
 | other files in `crates/<pkg>` | `<pkg>` and its consumers |
 | anything else, such as root manifests and `Cargo.lock` | the entire workspace |
 
 The first matching row applies. The first six rows are the `PATH_POLICY` table
-in [the runner](../../tools/test.py).
+in [the runner](../../tools/test.py). A changed output of either generator also
+selects the `generators` checks.
 
 A Rust source that reads a changed path also selects its package. The runner
 finds readers in two ways:
@@ -140,8 +142,9 @@ finds readers in two ways:
 - Literal `include!`, `include_str!`, `include_bytes!` and `#[path]` arguments,
   with all three macro delimiters. Imports into library sources also select the
   importing package's consumers. Module path attributes use suffix matching to
-  cover inline module bases. A cross-package import of a `src/` tree counts as a
-  package dependency, which covers edits to its ordinary child modules.
+  cover inline module bases, within the importing package unless the path leaves
+  it. A cross-package import of a `src/` tree counts as a package dependency,
+  which covers edits to its ordinary child modules.
 - String literals that name a repository path, for fixtures that tests list at
   run time. Leading `..` components are dropped, so
   `join("../keel-c/tests/programs")` in keel-asm makes every file under
@@ -279,23 +282,6 @@ append one line to the file named by `KEEL_SKIP_LOG`: `<package>::<test>`, a
 tab and the reason. After the results list,
 the runner prints the skipped tests grouped by reason, and `--report` records
 them under `skips`.
-
-### C-client library layout
-
-The `keel-ffi` integration test target `c_client` links C and C++ programs
-against the static and shared libraries beside the test executable. Some
-Cargo wrappers, including `mbx`, put the executable and the libraries in
-separate directories. This can cause the test to fail with
-`library 'keel_ffi' not found` or a missing `libkeel_ffi.a`.
-
-To diagnose this layout, locate the test executable with
-`cargo test --profile test-fast -p keel-ffi --test c_client --no-run`. Locate
-the libraries in the `keel_ffi` compiler artifact from
-`cargo build --profile test-fast -p keel-ffi --message-format=json-render-diagnostics`.
-Use the same Cargo launcher and profile for both steps. Copy the test
-executable, `libkeel_ffi.a`, and the shared library (`.dylib` on macOS or
-`.so` on Linux) into one temporary directory and run the copied test
-executable.
 
 ## Native x86-64 programs on another host
 

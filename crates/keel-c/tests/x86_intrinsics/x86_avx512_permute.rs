@@ -93,13 +93,13 @@ fn sources() -> (String, String) {
                 let idx = "take_i(i)".to_owned();
                 let merge = format!("{r}(m)");
                 let mut args: Vec<String> = match kind {
-                    "Full" => vec![idx.clone(), a.clone()],
-                    "Local" => vec![a.clone(), idx.clone()],
-                    "Immediate" => vec![a.clone(), control.to_string()],
-                    "PairImmediate" => vec![a.clone(), b.clone(), control.to_string()],
-                    "Pair" => vec![a.clone(), b.clone()],
-                    "Unary" => vec![a.clone()],
-                    "Two" => vec![a.clone(), idx.clone(), b.clone()],
+                    "Full" => vec![idx, a],
+                    "Local" => vec![a, idx],
+                    "Immediate" => vec![a, control.to_string()],
+                    "PairImmediate" => vec![a, b, control.to_string()],
+                    "Pair" => vec![a, b],
+                    "Unary" => vec![a],
+                    "Two" => vec![a, idx, b],
                     _ => unreachable!(),
                 };
                 if kind == "Two" {

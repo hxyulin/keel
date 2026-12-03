@@ -1,5 +1,5 @@
 //! Compile a real C client against the exported library, then execute its output.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn execute(command: &mut Command) {
@@ -22,6 +22,26 @@ fn native_target() -> Option<&'static str> {
             None
         }
     }
+}
+
+/// The directory of the static and shared keel_ffi libraries this test links.
+/// Older Cargo releases put them beside the test executable. Newer ones give
+/// each build unit its own `<package>/<hash>/out`; take the newest library there.
+fn library_directory() -> PathBuf {
+    let exe = std::env::current_exe().expect("test executable path");
+    let beside = exe.parent().expect("test executable directory");
+    let built = |dir: &Path| dir.join("libkeel_ffi.a").metadata()?.modified();
+    if built(beside).is_ok() {
+        return beside.to_path_buf();
+    }
+    let units = beside.ancestors().nth(2).expect("package build directory");
+    std::fs::read_dir(units)
+        .expect("read package build directory")
+        .map(|unit| unit.expect("read build unit").path().join("out"))
+        .filter_map(|dir| Some((built(&dir).ok()?, dir)))
+        .max()
+        .expect("a build unit with libkeel_ffi.a")
+        .1
 }
 
 fn compile_client(cc: &std::ffi::OsStr, root: &Path, deps: &Path, source: &str, out: &Path) {
@@ -47,8 +67,7 @@ fn c_client_builds_links_and_executes_native_object() {
     };
     assert_eq!(keel_ffi::keel_abi_version(), 1);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let exe = std::env::current_exe().expect("test executable path");
-    let deps = exe.parent().expect("test dependencies directory");
+    let deps = &library_directory();
     let work = std::env::temp_dir().join(format!("keel-ffi-c-{}", std::process::id()));
     std::fs::create_dir_all(&work).expect("create C test directory");
     let client = work.join("build-function");
@@ -109,8 +128,7 @@ fn dsl_compiler_parses_source_and_executes_generated_functions() {
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let exe = std::env::current_exe().expect("test executable path");
-    let deps = exe.parent().expect("test dependencies directory");
+    let deps = &library_directory();
     let work = std::env::temp_dir().join(format!("keel-ffi-dsl-{}", std::process::id()));
     std::fs::create_dir_all(&work).expect("create DSL test directory");
     let compiler = work.join("dslc");
@@ -241,8 +259,7 @@ fn systems_api_calls_memory_and_globals_execute_before_and_after_optimization() 
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let exe = std::env::current_exe().expect("test executable path");
-    let deps = exe.parent().expect("test dependencies directory");
+    let deps = &library_directory();
     let work = std::env::temp_dir().join(format!("keel-ffi-systems-{}", std::process::id()));
     std::fs::create_dir_all(&work).expect("create systems API test directory");
     let generator = work.join("systems-client");
@@ -323,8 +340,7 @@ fn compiler_api_records_floats_varargs_and_atomics_execute() {
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let exe = std::env::current_exe().expect("test executable path");
-    let deps = exe.parent().expect("test dependencies directory");
+    let deps = &library_directory();
     let work = std::env::temp_dir().join(format!("keel-ffi-compiler-{}", std::process::id()));
     std::fs::create_dir_all(&work).expect("create compiler API directory");
     let generator = work.join("compiler-client");
@@ -380,8 +396,7 @@ fn compiler_api_records_floats_varargs_and_atomics_execute() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn c_api_links_in_memory_object_and_archive_with_sdk() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let exe = std::env::current_exe().unwrap();
-    let deps = exe.parent().unwrap();
+    let deps = &library_directory();
     let work = std::env::temp_dir().join(format!("keel-ffi-c-link-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let object = work.join("main.o");
@@ -441,7 +456,6 @@ fn c_api_links_in_memory_object_and_archive_with_sdk() {
 fn c_client_cross_links_linux_executables() {
     use object::Object;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let exe = std::env::current_exe().unwrap();
     let work = std::env::temp_dir().join(format!("keel-ffi-elf-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let client = work.join("link-elf");
@@ -449,7 +463,7 @@ fn c_client_cross_links_linux_executables() {
     compile_client(
         &cc,
         root,
-        exe.parent().unwrap(),
+        &library_directory(),
         "examples/link_elf.c",
         &client,
     );
