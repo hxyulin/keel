@@ -41,9 +41,11 @@ deep. Labels and `else if` links do not count.
 ## Preprocessing
 
 Phase 2 line splicing precedes comment removal and preprocessing
-tokenization. Macro expansion uses per-token hide sets, argument prescan,
-stringification, placemarkers for empty pasted arguments, and rescanning with
-the remaining input. C and GNU named variadics are accepted; GNU
+tokenization. Macro expansion uses argument prescan, stringification,
+placemarkers for empty pasted arguments, and rescanning with the remaining
+input. As in GCC and Clang, a macro is disabled only while its own replacement
+is rescanned, so deferred repetition macros expand once per later scan. C and
+GNU named variadics are accepted; GNU
 `, ## __VA_ARGS__` distinguishes missing and explicitly empty arguments.
 Conditional expressions use 64-bit signed and unsigned preprocessing integers
 with short-circuit evaluation. `defined` produced by macro expansion is

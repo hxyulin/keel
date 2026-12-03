@@ -10,7 +10,7 @@ use crate::lex::{
 use bumpalo::{Bump, collections::Vec as BumpVec};
 use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -70,10 +70,7 @@ struct Dependencies {
     seen: HashSet<FileId>,
     paths: Vec<PathBuf>,
 }
-/// The macro names whose expansion produced a token, which it must not
-/// expand again, behind a thin pointer.
-type HideSet<'a> = &'a &'a [&'a str];
-static NO_HIDE: &[&str] = &[];
+
 // The longer alternative must precede its prefix.
 const DIGRAPHS: [(&str, &str); 6] = [
     ("%:%:", "##"),
@@ -89,14 +86,16 @@ struct Token<'a> {
     /// The spelling, with a digraph replaced by the token it stands for.
     text: &'a str,
     file: FileName<'a>,
-    hide: HideSet<'a>,
     line: u32,
     col: u32,
     space: bool,
     /// Whether the source spelled the token as a digraph.
     digraph: bool,
+    /// Whether the token named a macro during that macro's own expansion, so
+    /// that it never expands.
+    no_expand: bool,
 }
-const _: () = assert!(std::mem::size_of::<Token<'static>>() == 48);
+const _: () = assert!(std::mem::size_of::<Token<'static>>() == 40);
 impl<'a> Token<'a> {
     fn error(&self, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
@@ -132,6 +131,18 @@ struct Macro<'a> {
     variadic: bool,
     body: &'a [Token<'a>],
     has_paste: bool,
+    /// Whether the macro's replacement is being rescanned; see [`Rescan`].
+    disabled: Cell<bool>,
+}
+
+/// A macro replacement being rescanned. The macro is disabled until the tokens
+/// of the replacement are consumed, as in GCC and Clang, so a later scan may
+/// expand it again.
+struct Rescan<'a> {
+    name: &'a str,
+    definition: &'a Macro<'a>,
+    /// The length of the input's stack below the replacement.
+    base: usize,
 }
 
 /// Caller-owned immutable header and lexical cache for sequential raw-source TUs.
@@ -228,7 +239,7 @@ impl CachedHeader {
                 file: path,
                 line: t.line,
                 col: t.col,
-                hide: &NO_HIDE,
+                no_expand: false,
             })
             .collect()
     }
@@ -366,6 +377,7 @@ fn preprocess_inner<const TRACK: bool>(
         macros: HashMap::with_capacity_and_hasher(2048, Default::default()),
         defined: NameFilter::default(),
         buffers: Vec::new(),
+        rescans: Vec::new(),
         undefined: HashSet::default(),
         search_dirs: Vec::new(),
         framework_dirs: Vec::new(),
@@ -484,6 +496,8 @@ struct Preprocessor<'a, const TRACK: bool> {
     defined: NameFilter,
     /// Empty token buffers that expansions reuse.
     buffers: Vec<Vec<Token<'a>>>,
+    /// The replacements being rescanned, innermost last.
+    rescans: Vec<Rescan<'a>>,
     undefined: HashSet<&'a str>,
     search_dirs: Vec<PathBuf>,
     framework_dirs: Vec<PathBuf>,
@@ -737,50 +751,6 @@ impl FileSource {
     }
 }
 
-fn hide_insert<'a>(arena: &'a Bump, hide: HideSet<'a>, name: &'a str) -> HideSet<'a> {
-    if hide.contains(&name) {
-        return hide;
-    }
-    let mut out = BumpVec::with_capacity_in(hide.len() + 1, arena);
-    out.extend_from_slice(hide);
-    out.push(name);
-    arena.alloc(out.into_bump_slice())
-}
-fn hide_union<'a>(arena: &'a Bump, left: HideSet<'a>, right: HideSet<'a>) -> HideSet<'a> {
-    if left.is_empty() {
-        return right;
-    }
-    if right.iter().all(|s| left.contains(s)) {
-        return left;
-    }
-    if left.iter().all(|s| right.contains(s)) {
-        return right;
-    }
-    let mut out = BumpVec::with_capacity_in(left.len() + right.len(), arena);
-    out.extend_from_slice(left);
-    for &name in right.iter() {
-        if !left.contains(&name) {
-            out.push(name);
-        }
-    }
-    arena.alloc(out.into_bump_slice())
-}
-fn hide_intersection<'a>(arena: &'a Bump, left: HideSet<'a>, right: HideSet<'a>) -> HideSet<'a> {
-    if left.is_empty() || right.is_empty() {
-        return &NO_HIDE;
-    }
-    if left.iter().all(|s| right.contains(s)) {
-        return left;
-    }
-    let mut out = BumpVec::with_capacity_in(left.len().min(right.len()), arena);
-    for &name in left.iter() {
-        if right.contains(&name) {
-            out.push(name);
-        }
-    }
-    arena.alloc(out.into_bump_slice())
-}
-
 /// Whether two file names are equal, testing first whether they are the
 /// same pointer, as for the tokens of one file.
 fn same_file(a: FileName<'_>, b: FileName<'_>) -> bool {
@@ -1019,10 +989,10 @@ impl<'a> Scanner<'a> {
                 text,
                 space,
                 digraph: false,
+                no_expand: false,
                 file,
                 line,
                 col,
-                hide: &NO_HIDE,
             };
             if b[i] == b'\n' {
                 out.push(token("\n", true));
@@ -1203,11 +1173,11 @@ impl<'a> Scanner<'a> {
         let placeholder = Token {
             text: "",
             file: self.file,
-            hide: &NO_HIDE,
             line: span.start as u32,
             col: span.end as u32,
             space: true,
             digraph: false,
+            no_expand: false,
         };
         out.extend([
             placeholder,
@@ -1381,6 +1351,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 variadic,
                 has_paste: body.iter().any(|t| t.text == "##"),
                 body,
+                disabled: Cell::new(false),
             }),
         );
         Ok(())
@@ -2372,7 +2343,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         let name = t.text;
         let first = name.as_bytes().first().copied().unwrap_or(0);
         if !(first.is_ascii_alphabetic() || first == b'_' || first >= 128)
-            || (t.hide.contains(&name) && !(self.in_condition && name == "defined"))
+            || (t.no_expand && !(self.in_condition && name == "defined"))
         {
             return None;
         }
@@ -2415,7 +2386,16 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         // a large array initializer has many tokens and no macros.
         let mut steps = 0;
         let limit = input.len().saturating_add(1_000_000);
-        while !input.is_empty() {
+        let outer = self.rescans.len();
+        loop {
+            while self.rescans.len() > outer
+                && (self.rescans.last()).is_some_and(|r| input.stack.len() <= r.base)
+            {
+                self.rescans.pop().unwrap().definition.disabled.set(false);
+            }
+            if input.is_empty() {
+                break;
+            }
             if steps > 1_000_000 || input.len().saturating_add(out.len()) > limit {
                 return Err(input[0].error("macro expansion limit exceeded"));
             }
@@ -2468,8 +2448,10 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 out.push(input.pop().unwrap());
                 continue;
             }
-            if t.hide.contains(&name) {
-                out.push(input.pop().unwrap());
+            if macro_definition.is_some_and(|m| m.disabled.get()) {
+                let mut t = input.pop().unwrap();
+                t.no_expand = true;
+                out.push(t);
                 continue;
             }
             let builtin_enabled = macro_definition.is_none() && !self.undefined.contains(name);
@@ -2568,12 +2550,13 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 out.push(input.pop().unwrap());
                 continue;
             };
-            let (end, replacement, hide) = if let Some(params) = &m.params {
+            let (end, replacement) = if let Some(params) = &m.params {
                 if !input.get(1).is_some_and(|t| t.text == "(") {
                     out.push(input.pop().unwrap());
                     continue;
                 }
                 let (mut args, end) = arguments(&input, 1)?;
+                self.leave_rescans(&mut input.stack, end, outer);
                 if params.is_empty() && args.len() == 1 && args[0].is_empty() {
                     args.clear();
                 }
@@ -2668,24 +2651,22 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 for buffer in expanded.into_iter().flatten() {
                     self.recycle(buffer);
                 }
-                let hide = hide_intersection(self.arena, t.hide, input[end - 1].hide);
-                (end, Some(self.paste(body, &operators)?), hide)
+                (end, Some(self.paste(body, &operators)?))
             } else if m.has_paste {
                 let operators: Vec<usize> = (m.body.iter().enumerate())
                     .filter_map(|(i, t)| (t.text == "##").then_some(i))
                     .collect();
-                (1, Some(self.paste(m.body.to_vec(), &operators)?), t.hide)
+                (1, Some(self.paste(m.body.to_vec(), &operators)?))
             } else {
-                (1, None, t.hide)
+                (1, None)
             };
-            let hide = hide_insert(self.arena, hide, name);
-            let arena = self.arena;
+            m.disabled.set(true);
+            self.rescans.push(Rescan {
+                name,
+                definition: m,
+                base: input.stack.len().saturating_sub(end),
+            });
             let relocate = |r: &Token<'a>| Token {
-                hide: if r.hide.is_empty() {
-                    hide
-                } else {
-                    hide_union(arena, r.hide, hide)
-                },
                 file: t.file,
                 line: t.line,
                 col: t.col,
@@ -2702,6 +2683,20 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         }
         self.recycle(input.stack);
         Ok(out)
+    }
+    /// Ends the rescans that the arguments of an invocation of `end` tokens
+    /// read past. A token that names one of their macros was read during that
+    /// macro's rescan, so it never expands.
+    fn leave_rescans(&mut self, stack: &mut [Token<'a>], end: usize, outer: usize) {
+        while self.rescans.len() > outer
+            && (self.rescans.last()).is_some_and(|r| stack.len() < r.base + end)
+        {
+            let rescan = self.rescans.pop().unwrap();
+            for t in &mut stack[rescan.base..] {
+                t.no_expand |= t.text == rescan.name;
+            }
+            rescan.definition.disabled.set(false);
+        }
     }
     /// Applies the `##` operators at the ascending `operators` indices of
     /// `body`. Only pasting creates empty placemarker tokens.
@@ -2739,7 +2734,12 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                     result.text = check[0].text;
                     result.digraph = check[0].digraph;
                 }
-                result.hide = hide_intersection(self.arena, left.hide, right.hide);
+                // A placemarker leaves the other operand as it is.
+                result.no_expand = match (left.text, right.text) {
+                    (_, "") => left.no_expand,
+                    ("", _) => right.no_expand,
+                    _ => false,
+                };
                 out.push(result);
             } else {
                 out.push(t);

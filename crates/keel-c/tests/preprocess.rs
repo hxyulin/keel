@@ -467,6 +467,83 @@ g(x+(3,4)-w) | h 5) & m(f)^m(m);
     );
 }
 
+/// A macro is disabled only while its own replacement is rescanned, so a
+/// deferred recursive call expands once for each later scan.
+#[test]
+fn deferred_recursive_macros_expand_in_later_scans() {
+    parity(
+        r#"#define EVAL0(...) __VA_ARGS__
+#define EVAL1(...) EVAL0(EVAL0(EVAL0(__VA_ARGS__)))
+#define EVAL2(...) EVAL1(EVAL1(EVAL1(__VA_ARGS__)))
+#define EVAL3(...) EVAL2(EVAL2(EVAL2(__VA_ARGS__)))
+#define EVAL4(...) EVAL3(EVAL3(EVAL3(__VA_ARGS__)))
+#define EVAL(...)  EVAL4(EVAL4(EVAL4(__VA_ARGS__)))
+#define MAP_END(...)
+#define MAP_OUT
+#define MAP_COMMA ,
+#define MAP_GET_END2() 0, MAP_END
+#define MAP_GET_END1(...) MAP_GET_END2
+#define MAP_GET_END(...) MAP_GET_END1
+#define MAP_NEXT0(test, next, ...) next MAP_OUT
+#define MAP_NEXT1(test, next) MAP_NEXT0(test, next, 0)
+#define MAP_NEXT(test, next)  MAP_NEXT1(MAP_GET_END test, next)
+#define MAP0(f, x, peek, ...) f(x) MAP_NEXT(peek, MAP1)(f, peek, __VA_ARGS__)
+#define MAP1(f, x, peek, ...) f(x) MAP_NEXT(peek, MAP0)(f, peek, __VA_ARGS__)
+#define MAP(f, ...) EVAL(MAP1(f, __VA_ARGS__, ()()(), ()()(), ()()(), 0))
+#define D(x) int x;
+MAP(D, a, b, c, d, e, f, g, h, i, j, k)
+#define REC(x) x REC2 NOTHING ()(x)
+#define NOTHING
+#define REC2() REC
+#define ID(x) x
+REC(q);
+ID(REC(q));
+ID(ID(REC(q)));
+ID(ID(ID(REC(q))));
+#define f(a) a*g
+#define g(a) f(a)
+f(2)(9);
+f(2)(f)(9);
+#define A B
+#define B A
+A B;
+#define foo(x) bar x
+foo(foo) (2);
+#define m(a) a(w)
+#define w 0,1
+m(m)(m)(3);
+#define NIL(xxx) xxx
+#define G_0(arg) NIL(G_1)(arg)
+#define G_1(arg) NIL(arg)
+G_0(42);
+#define CAT(a,b) a##b
+#define AB CAT(A,B) x
+#define xAB AB
+CAT(A,B) CAT(x,AB);
+#define ob ob + 1
+#define two(x) x ob two(x)
+two(ob) two(two(1));
+#define tail tail2
+#define tail2(x) tail x
+tail(1) (2);
+tail (tail)(3)(4);
+#define EMPTY()
+#define DEFER(id) id EMPTY()
+#define OBSTRUCT(...) __VA_ARGS__ DEFER(EMPTY)()
+#define REPEAT(n) n OBSTRUCT(REPEAT_I)()(n)
+#define REPEAT_I() REPEAT
+EVAL0(EVAL0(REPEAT(1)));
+EVAL1(REPEAT(1));
+#define self(x) #x self(x) CAT(se,lf)(x)
+self(self(1));
+#define h1(x) x h2
+#define h2(x) h1 x h3(
+#define h3(x) h1(x) h2(x)
+h1(1)(2)(3)h1))(h2)(h3(4));
+"#,
+    );
+}
+
 #[test]
 fn builtin_override_and_command_line_order() {
     parity(
