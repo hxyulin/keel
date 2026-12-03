@@ -511,11 +511,12 @@ rewritten by this pass.
 This can conservatively expand a reachable branch. Unconditional branches still
 require the assembler/linker to diagnose distances outside their range.
 
-For an ordinary i32 or i64 `brif` truth test that compare fusion does not
+For an ordinary i32, i64 or pointer `brif` truth test that compare fusion does not
 cover, the backend emits CBZ to the false destination instead of
 `cmp reg, #0` and B.cond. On i32, CBZ on the W register tests the same 32 bits;
 on i64 it tests all 64. Far branch relaxation may invert CBZ to CBNZ over B.
-i8 and i16 keep a masked TST because their upper bits are undefined, and i128
+A loaded or compared i8 or i16 uses CBZ too, because its definition clears the
+upper bits. Other narrow values keep a masked TST, and i128
 keeps ORR of both halves and CMP. A function containing inline assembly keeps
 CMP and B.cond for every `brif`, because a template can read NZCV without
 declaring it. The proof that no other generated sequence reads the removed

@@ -46,8 +46,7 @@ Lknown_bits_block1:
 	sbcs	xzr, x1, x3
 	cset	w10, lo
 	; brif v9, block2, block4
-	tst	w10, #255
-	b.eq	Lknown_bits_block4
+	cbz	w10, Lknown_bits_block4
 Lknown_bits_block2:
 	; v10 = iconst.i64 15
 	; v11 = and v0, v10
@@ -122,8 +121,7 @@ Lknown_add_block0:
 	sbcs	xzr, x1, x3
 	cset	w11, lo
 	; brif v7, block1, block2
-	tst	w11, #255
-	b.eq	Lknown_add_block2
+	cbz	w11, Lknown_add_block2
 Lknown_add_block1:
 	; v8 = trunc.i64 v5
 	; return v8
