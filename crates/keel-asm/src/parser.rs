@@ -446,6 +446,10 @@ fn symbol_separator(s: &str, separator: char) -> Result<Option<(&str, &str)>, St
 
 // Only the slower quoted path needs to look past escaped quotes.
 fn split_unquoted<'a>(s: &'a str, separator: &str) -> Result<Option<(&'a str, &'a str)>, String> {
+    // Most operands have no separator, and a string search is costly to set up.
+    if !s.as_bytes().contains(&separator.as_bytes()[0]) {
+        return Ok(None);
+    }
     let Some((head, tail)) = s.split_once(separator) else {
         return Ok(None);
     };
