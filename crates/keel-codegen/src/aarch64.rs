@@ -364,8 +364,10 @@ pub(crate) fn compile_output<'module>(
                 Default::default(),
             ));
         }
-        let promoted = crate::aggregate_results::promote(original, debug);
-        let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
+        let pieces = aggregate_inputs::register_pieces;
+        let promoted = crate::aggregate_results::promote(original, debug, pieces);
+        let promoted =
+            crate::aggregate_results::promote_exits(&promoted, debug, emission.goal, pieces);
         let incoming =
             aggregate_inputs::promote(&promoted, debug, linux, emission.pressure_schedule);
         let promoted = crate::aggregate_outputs::promote(&incoming, debug, |sig| {

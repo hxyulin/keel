@@ -1,7 +1,8 @@
 //! Replan the System V call before passing a pair as two SSA words.
 use super::sysv::{self, ArgLoc, RegPiece, Slot};
-use crate::aggregate_outputs::{Plan, is_pair};
-use keel_ir::Signature;
+use crate::aggregate_outputs::Plan;
+use crate::aggregate_results::Pieces;
+use keel_ir::{Purpose, Signature};
 
 pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> Option<Plan> {
     if !Plan::eligible(old) {
@@ -14,10 +15,14 @@ pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> 
         .iter()
         .zip(&before.locs)
         .map(|(param, loc)| {
-            is_pair(param)
-                && (matches!(loc, ArgLoc::InRegs(_))
+            let Purpose::ByVal(layout) = &param.purpose else {
+                return None;
+            };
+            Pieces::pair(layout).filter(|_| {
+                matches!(loc, ArgLoc::InRegs(_))
                     || matches!(loc, ArgLoc::OnStack(_))
-                        && usize::from(before.ints) == sysv::INT_ARGS.len())
+                        && usize::from(before.ints) == sysv::INT_ARGS.len()
+            })
         })
         .collect();
     let on_stack = |loc: &ArgLoc| matches!(loc, ArgLoc::Value(Slot::Stack(_)) | ArgLoc::OnStack(_));
@@ -28,11 +33,11 @@ pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> 
     if split
         .iter()
         .zip(&before.locs)
-        .any(|(&split, loc)| split && on_stack(loc))
+        .any(|(split, loc)| split.is_some() && on_stack(loc))
     {
         order.sort_by_key(|&index| on_stack(&before.locs[index]));
     }
-    let plan = Plan::split_pairs(old, split, order, prefer_loads)?;
+    let plan = Plan::new(old, split, order, prefer_loads)?;
     let after = placement(&plan.signature);
     if before.stack != after.stack
         || before.stack_align(call_alignment) != after.stack_align(call_alignment)
@@ -45,7 +50,7 @@ pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> 
     for &index in &plan.order {
         let loc = &before.locs[index];
         let low = positions.next()?;
-        if !plan.split[index] {
+        if plan.split[index].is_none() {
             if loc != low {
                 return None;
             }

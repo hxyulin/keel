@@ -133,6 +133,7 @@ mod x87_region;
 mod x87_state;
 mod xstate;
 
+use crate::aggregate_results::Pieces;
 use crate::dwarf::{self, FrameDebug};
 use crate::fold::{self, iconst};
 use crate::integer_division::{reducible_divisor, signed_reciprocal, unsigned_reciprocal};
@@ -327,7 +328,7 @@ fn lower_aggregate_boundary(
     // pack or split. Leave less regular aggregate wrappers to the ABI lowerer.
     if goal == crate::CodegenGoal::Size
         && let std::borrow::Cow::Owned(words) =
-            crate::aggregate_results::promote_exits(func, false, goal)
+            crate::aggregate_results::promote_exits(func, false, goal, Pieces::pair)
     {
         return Some(words);
     }
@@ -450,8 +451,9 @@ pub(crate) fn compile_output<'module>(
         };
         let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
         let func = boundary.as_ref().unwrap_or(original);
-        let promoted = crate::aggregate_results::promote(func, debug);
-        let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
+        let promoted = crate::aggregate_results::promote(func, debug, Pieces::pair);
+        let promoted =
+            crate::aggregate_results::promote_exits(&promoted, debug, emission.goal, Pieces::pair);
         let promoted_inputs = aggregate_inputs::promote(&promoted, debug, call_alignment);
         let promoted_outputs = crate::aggregate_outputs::promote(&promoted_inputs, debug, |sig| {
             aggregate_outputs::plan(
