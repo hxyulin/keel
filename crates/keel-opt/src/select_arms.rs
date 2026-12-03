@@ -4,12 +4,15 @@
 //! walks the blocks once from the last to the first, so a nested conditional
 //! becomes straight-line code before the conditional around it is considered.
 //! `if-convert` covers larger shapes and needs whole-function analyses.
-use crate::if_convert::{canonical_params, selects};
+use crate::if_convert::{canonical_params, selects, speculatable};
 use crate::scratch::Scratch;
 use keel_ir::{Block, BlockCall, EntityRef, Function, InsertPoint, Inst, InstData, Value};
 
 /// Join arguments that may differ between the arms.
 const SELECTS: usize = 2;
+/// Instructions of both arms together that now always run. Constants cost
+/// little, and a compare becomes the flags of the select that reads it.
+const WORK: usize = 1;
 
 pub(crate) fn run(f: &mut Function) -> bool {
     let mut edges = Scratch::filled(f.num_blocks(), 0u32);
@@ -34,7 +37,7 @@ pub(crate) fn run(f: &mut Function) -> bool {
             let InstData::Brif { cond, .. } = *f.inst_data(term) else {
                 unreachable!("a conditional branch")
             };
-            let position = arm_position(f, head, term, cond);
+            let position = arm_position(f, head, term, cond, [&yes, &no]);
             for arm in [&yes, &no] {
                 if let Some(block) = arm.block {
                     for &inst in &arm.body {
@@ -69,14 +72,21 @@ pub(crate) fn run(f: &mut Function) -> bool {
 }
 
 /// Where the arm instructions go. A compare stays next to its selects, so the
-/// backend can select on its flags.
-fn arm_position(f: &Function, head: Block, term: Inst, cond: Value) -> Inst {
+/// backend can select on its flags, unless an arm reads its result.
+fn arm_position(f: &Function, head: Block, term: Inst, cond: Value, arms: [&Arm; 2]) -> Inst {
+    let cond = f.resolve(cond);
+    let mut read = false;
+    for &inst in arms.iter().flat_map(|arm| &arm.body) {
+        f.inst_data(inst)
+            .for_each_operand(|v| read |= f.resolve(v) == cond);
+    }
     match *f.block_insts(head) {
         [.., compare, _]
             if matches!(
                 f.inst_data(compare),
                 InstData::Icmp { .. } | InstData::Fcmp { .. }
-            ) && f.first_result(compare) == f.resolve(cond) =>
+            ) && f.first_result(compare) == cond
+                && !read =>
         {
             compare
         }
@@ -112,6 +122,12 @@ fn find(f: &Function, head: Block, edges: &[u32]) -> Option<[Arm; 2]> {
         [_, Some(b)] if b.join.block == yes.block => [direct(yes), b],
         _ => return None,
     };
+    let work = arms.iter().flat_map(|arm| &arm.body).filter(|&&i| {
+        !matches!(
+            f.inst_data(i),
+            InstData::Iconst { .. } | InstData::Icmp { .. }
+        )
+    });
     let [a, b] = [&arms[0].join, &arms[1].join];
     let differing = a
         .args
@@ -119,7 +135,11 @@ fn find(f: &Function, head: Block, edges: &[u32]) -> Option<[Arm; 2]> {
         .zip(&b.args)
         .filter(|&(&a, &b)| f.resolve(a) != f.resolve(b))
         .count();
-    (a.block != head && differing <= SELECTS && canonical_params(f, a.block)).then_some(arms)
+    (a.block != head
+        && work.count() <= WORK
+        && differing <= SELECTS
+        && canonical_params(f, a.block))
+    .then_some(arms)
 }
 
 fn arm(f: &Function, dest: &BlockCall, edges: &[u32]) -> Option<Arm> {
@@ -131,10 +151,10 @@ fn arm(f: &Function, dest: &BlockCall, edges: &[u32]) -> Option<Arm> {
     let InstData::Jump { dest: join } = f.inst_data(term) else {
         return None;
     };
-    let cheap = body.len() <= SELECTS
+    let cheap = body.len() <= SELECTS + 2 * WORK
         && body
             .iter()
-            .all(|&i| matches!(f.inst_data(i), InstData::Iconst { .. }));
+            .all(|&i| speculatable(f, i) && f.inst_results(i).iter().all(|&v| f.resolve(v) == v));
     (cheap && join.block != block).then(|| Arm {
         block: Some(block),
         body: body.to_vec(),
@@ -170,10 +190,11 @@ mod tests {
         }";
 
     #[test]
-    fn selects_replace_constant_arms_and_agree() {
+    fn selects_replace_nested_arms_and_agree() {
         let before = keel_ir::parse(CLAMP).unwrap();
         let mut after = before.clone();
         assert!(run(&mut after.functions[0]));
+        assert_eq!(after.functions[0].blocks().count(), 1);
         keel_ir::verify_module(&after).unwrap();
         for x in [i32::MIN, -1, 0, 1, 254, 255, 256, i32::MAX] {
             let [old, new] =
@@ -197,6 +218,12 @@ mod tests {
         }";
         for (from, to, converts) in [
             ("", "", true),
+            ("v4 = iconst.i32 5", "v4 = iadd v0, v2", true),
+            (
+                "v4 = iconst.i32 5",
+                "v6 = iadd v0, v2\n v4 = imul v6, v0",
+                false,
+            ),
             ("v4 = iconst.i32 5", "v4 = load.i32 v1", false),
             ("v4 = iconst.i32 5", "v4 = sdiv v2, v0", false),
             ("block2(v0)\n", "block1\n", false),

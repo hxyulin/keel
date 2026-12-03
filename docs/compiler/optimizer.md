@@ -193,7 +193,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `tail-calls` | Replace adjacent scalar call/return pairs; see [tail calls](#tail-calls) |
 | `branch-facts` | Fold repeated or complementary integer comparisons established by dominating edges |
 | `range-checks` | Merge two successive tests of one value against constants into one comparison, as in `c >= 'a' && c <= 'z'` |
-| `select-arms` | Replace a branch whose arms only pass constants or existing values with selects |
+| `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants and comparisons |
 | `fold-zero-byte-suffix` | Replace six zero-byte steps in a guarded wrapping xor-and-multiply recurrence with one multiply |
 | `range-facts` (opt-in) | Extend branch facts with scoped constant bounds and bounded integer arithmetic |
 | `outline-cold` | Tail-outline bounded terminal panic records into private cold helpers |
