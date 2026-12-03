@@ -56,7 +56,8 @@ pub(super) fn symbols(
     for (i, s) in sections.iter().enumerate().filter(|(_, s)| ordinary(s)) {
         let span = groups.entry(&s.name).or_insert((i, i));
         let first = &sections[span.0];
-        if first.flags != s.flags || first.kind != s.kind {
+        let retain = u64::from(object::elf::SHF_GNU_RETAIN);
+        if (first.flags ^ s.flags) & !retain != 0 || first.kind != s.kind {
             return Err(format!(
                 "incompatible registration section contributions for {}",
                 s.name
