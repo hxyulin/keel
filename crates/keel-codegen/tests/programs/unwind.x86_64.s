@@ -155,13 +155,9 @@
 	addsd	xmm0, xmm14
 	# v57 = fptosi.i64 v56
 	cvttsd2si	rax, xmm0
-	movabs	r11, 4890909195324358656
-	movq	xmm14, r11
-	ucomisd	xmm0, xmm14
-	movabs	rcx, 9223372036854775807
-	cmovae	rax, rcx
-	mov	ecx, 0
-	cmovp	rax, rcx
+	cmp	rax, 1
+	jo	".Lk_through_inst54_saturate"
+.Lk_through_inst54_converted:
 	mov	rdi, rax
 	# v58 = iadd v49, v57
 	add	rsi, rdi
@@ -176,6 +172,17 @@
 	pop	rbp
 	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
+.Lk_through_inst54_saturate:
+	cvttsd2si	rax, xmm0
+	movabs	r11, 4890909195324358656
+	movq	xmm14, r11
+	ucomisd	xmm0, xmm14
+	movabs	rcx, 9223372036854775807
+	cmovae	rax, rcx
+	mov	ecx, 0
+	cmovp	rax, rcx
+	jmp	".Lk_through_inst54_converted"
 .Lk_through_end:
 	.cfi_endproc
 	.size "k_through", .-"k_through"

@@ -578,13 +578,9 @@
 	addsd	xmm0, xmm7
 	# v73 = fptosi.i64 v72
 	cvttsd2si	rax, xmm0
-	movabs	r11, 4890909195324358656
-	movq	xmm14, r11
-	ucomisd	xmm0, xmm14
-	movabs	rcx, 9223372036854775807
-	cmovae	rax, rcx
-	mov	ecx, 0
-	cmovp	rax, rcx
+	cmp	rax, 1
+	jo	".Lk_fast_inst57_saturate"
+.Lk_fast_inst57_converted:
 	mov	rdi, rax
 	# v74 = iconst.i64 1000000
 	# v75 = imul v58, v74
@@ -602,6 +598,17 @@
 	pop	rbp
 	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
+.Lk_fast_inst57_saturate:
+	cvttsd2si	rax, xmm0
+	movabs	r11, 4890909195324358656
+	movq	xmm14, r11
+	ucomisd	xmm0, xmm14
+	movabs	rcx, 9223372036854775807
+	cmovae	rax, rcx
+	mov	ecx, 0
+	cmovp	rax, rcx
+	jmp	".Lk_fast_inst57_converted"
 .Lk_fast_end:
 	.cfi_endproc
 	.size "k_fast", .-"k_fast"

@@ -920,6 +920,16 @@ enum AggregateResult<'a> {
     ScalarMemory,
 }
 
+/// A float-to-integer cast of `xmm<source>` into rax.
+#[derive(Clone, Copy)]
+struct Saturation {
+    inst: Inst,
+    signed: bool,
+    from: Type,
+    to: Type,
+    source: u8,
+}
+
 struct FunctionCompiler<'a> {
     goal: crate::CodegenGoal,
     size_preset: bool,
@@ -1031,6 +1041,8 @@ struct FunctionCompiler<'a> {
     preferred_backedge: Option<Block>,
     out: Output,
     uses_trap: bool,
+    /// Float-to-integer casts whose saturation follows the function's blocks.
+    saturations: Vec<Saturation>,
     /// Scalar magnitude/sign masks referenced by this function (f32, f64).
     float_masks: u8,
     /// The single (`true`) and double precision literals the code reads.
@@ -1581,6 +1593,7 @@ impl<'a> FunctionCompiler<'a> {
             feature_error: None,
             out: Output::new(structured),
             uses_trap: false,
+            saturations: Vec::new(),
             float_masks: 0,
             float_literals: BTreeSet::new(),
             vector_constants: Vec::new(),
@@ -1758,6 +1771,9 @@ impl<'a> FunctionCompiler<'a> {
                     }
                     self.allocated_inst(inst);
                 }
+            }
+            for saturation in std::mem::take(&mut self.saturations) {
+                self.saturate(saturation);
             }
             if self.uses_trap {
                 self.out.label(format!(".L{name}_trap"));
@@ -3430,7 +3446,7 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Unwind rows for the code after an epilogue, which still has the frame.
     fn resume_frame(&mut self) {
-        if self.next_block.is_none() && !self.uses_trap {
+        if self.next_block.is_none() && !self.uses_trap && self.saturations.is_empty() {
             return;
         }
         if self.register_only_frame {
@@ -4481,10 +4497,65 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// Float `xmm<a>` to an integer of type `to` in rax, rounding toward
-    /// zero and saturating, with NaN giving 0. `cvttsd2si` itself gives
-    /// the "integer indefinite", the minimum, for NaN and out-of-range
-    /// values, which the compares then correct.
+    /// zero and saturating, with NaN giving 0. `cvttsd2si` gives the minimum
+    /// for NaN and out-of-range values. Outside Size, one branch on such a
+    /// result leaves the saturation to [`Self::saturate`].
     fn float_to_int(&mut self, inst: Inst, signed: bool, from: Type, to: Type, a: u8) {
+        if self.goal == crate::CodegenGoal::Size {
+            self.saturating_float_to_int(inst, signed, from, to, a);
+            return;
+        }
+        let saturation = Saturation {
+            inst,
+            signed,
+            from,
+            to,
+            source: a,
+        };
+        self.saturations.push(saturation);
+        let saturate = self.inst_label(inst, "saturate");
+        // An unsigned 32-bit value is an in-range signed 64-bit one.
+        let rax = if signed { reg(S0, to) } else { r64(S0) };
+        self.emit(
+            scalar(Opcode::Cvttsd2si, from),
+            [asm_arg(rax), asm_arg(xmm(a))],
+        );
+        let cc = match (signed, to == Type::I64) {
+            // Only the minimum minus one overflows.
+            (true, _) => {
+                self.emit(Opcode::Cmp, [asm_arg(rax), asm_arg(1i128)]);
+                0
+            }
+            (false, true) => {
+                self.emit(Opcode::Test, [asm_arg(rax), asm_arg(rax)]);
+                8
+            }
+            (false, false) => {
+                self.emit(Opcode::Mov, [asm_arg(r32(S1)), asm_arg(r32(S0))]);
+                self.emit(Opcode::Cmp, [asm_arg(rax), asm_arg(r64(S1))]);
+                5
+            }
+        };
+        self.emit(Opcode::Jcc(cc), [asm_arg(&saturate)]);
+        self.out.label(self.inst_label(inst, "converted"));
+    }
+
+    /// Converts again, with saturation, and returns to the cast.
+    fn saturate(&mut self, saturation: Saturation) {
+        let Saturation {
+            inst,
+            signed,
+            from,
+            to,
+            source,
+        } = saturation;
+        self.out.label(self.inst_label(inst, "saturate"));
+        self.saturating_float_to_int(inst, signed, from, to, source);
+        self.emit(Opcode::Jmp, [asm_arg(self.inst_label(inst, "converted"))]);
+    }
+
+    /// [`Self::float_to_int`] without the branch: compares correct the result.
+    fn saturating_float_to_int(&mut self, inst: Inst, signed: bool, from: Type, to: Type, a: u8) {
         let xa = xmm(a);
         let to64 = to == Type::I64;
         // The bits of 2^n as a float of type `from`, in xmm14.

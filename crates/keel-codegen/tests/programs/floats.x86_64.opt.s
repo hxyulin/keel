@@ -868,13 +868,9 @@
 	# v2 = iconst.i64 8
 	# v3 = fptosi.i32 v0
 	cvttsd2si	eax, xmm0
-	movabs	r11, 4746794007248502784
-	movq	xmm14, r11
-	ucomisd	xmm0, xmm14
-	movabs	rcx, 2147483647
-	cmovae	eax, ecx
-	mov	ecx, 0
-	cmovp	eax, ecx
+	cmp	eax, 1
+	jo	".Lto_int_inst1_saturate"
+.Lto_int_inst1_converted:
 	mov	rdi, rax
 	# v4 = sext.i64 v3
 	movsxd	rdi, edi
@@ -884,6 +880,52 @@
 	add	rsi, 8
 	# v6 = fptosi.i64 v0
 	cvttsd2si	rax, xmm0
+	cmp	rax, 1
+	jo	".Lto_int_inst5_saturate"
+.Lto_int_inst5_converted:
+	mov	rdi, rax
+	# store v6, v5
+	mov	qword ptr [rsi], rdi
+	# v7 = ptradd v5, v2
+	add	rsi, 8
+	# v8 = fptoui.i32 v0
+	cvttsd2si	rax, xmm0
+	mov	ecx, eax
+	cmp	rax, rcx
+	jne	".Lto_int_inst8_saturate"
+.Lto_int_inst8_converted:
+	mov	rdi, rax
+	# v9 = uext.i64 v8
+	mov	edi, edi
+	# store v9, v7
+	mov	qword ptr [rsi], rdi
+	# v10 = ptradd v7, v2
+	# v11 = fptoui.i64 v0
+	cvttsd2si	rax, xmm0
+	test	rax, rax
+	js	".Lto_int_inst12_saturate"
+.Lto_int_inst12_converted:
+	mov	rdi, rax
+	# store v11, v10
+	mov	qword ptr [rsi + 8], rdi
+	# return
+	mov	rsp, rbp
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+	.cfi_def_cfa 6, 16
+.Lto_int_inst1_saturate:
+	cvttsd2si	eax, xmm0
+	movabs	r11, 4746794007248502784
+	movq	xmm14, r11
+	ucomisd	xmm0, xmm14
+	movabs	rcx, 2147483647
+	cmovae	eax, ecx
+	mov	ecx, 0
+	cmovp	eax, ecx
+	jmp	".Lto_int_inst1_converted"
+.Lto_int_inst5_saturate:
+	cvttsd2si	rax, xmm0
 	movabs	r11, 4890909195324358656
 	movq	xmm14, r11
 	ucomisd	xmm0, xmm14
@@ -891,12 +933,8 @@
 	cmovae	rax, rcx
 	mov	ecx, 0
 	cmovp	rax, rcx
-	mov	rdi, rax
-	# store v6, v5
-	mov	qword ptr [rsi], rdi
-	# v7 = ptradd v5, v2
-	add	rsi, 8
-	# v8 = fptoui.i32 v0
+	jmp	".Lto_int_inst5_converted"
+.Lto_int_inst8_saturate:
 	cvttsd2si	rax, xmm0
 	mov	ecx, 0
 	test	rax, rax
@@ -908,13 +946,8 @@
 	movq	xmm14, r11
 	ucomisd	xmm0, xmm14
 	cmovae	rax, rcx
-	mov	rdi, rax
-	# v9 = uext.i64 v8
-	mov	edi, edi
-	# store v9, v7
-	mov	qword ptr [rsi], rdi
-	# v10 = ptradd v7, v2
-	# v11 = fptoui.i64 v0
+	jmp	".Lto_int_inst8_converted"
+.Lto_int_inst12_saturate:
 	movabs	r11, 4890909195324358656
 	movq	xmm14, r11
 	ucomisd	xmm0, xmm14
@@ -935,14 +968,7 @@
 .Lto_int_inst12_max:
 	mov	rax, -1
 .Lto_int_inst12_done:
-	mov	rdi, rax
-	# store v11, v10
-	mov	qword ptr [rsi + 8], rdi
-	# return
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
-	ret
+	jmp	".Lto_int_inst12_converted"
 .Lto_int_end:
 	.cfi_endproc
 	.size "to_int", .-"to_int"
@@ -961,13 +987,9 @@
 .Lto_int32_block0:
 	# v1 = fptosi.i32 v0
 	cvttss2si	eax, xmm0
-	movabs	r11, 1325400064
-	movq	xmm14, r11
-	ucomiss	xmm0, xmm14
-	movabs	rcx, 2147483647
-	cmovae	eax, ecx
-	mov	ecx, 0
-	cmovp	eax, ecx
+	cmp	eax, 1
+	jo	".Lto_int32_inst0_saturate"
+.Lto_int32_inst0_converted:
 	mov	rsi, rax
 	# return v1
 	mov	rax, rsi
@@ -975,6 +997,17 @@
 	pop	rbp
 	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
+.Lto_int32_inst0_saturate:
+	cvttss2si	eax, xmm0
+	movabs	r11, 1325400064
+	movq	xmm14, r11
+	ucomiss	xmm0, xmm14
+	movabs	rcx, 2147483647
+	cmovae	eax, ecx
+	mov	ecx, 0
+	cmovp	eax, ecx
+	jmp	".Lto_int32_inst0_converted"
 .Lto_int32_end:
 	.cfi_endproc
 	.size "to_int32", .-"to_int32"
