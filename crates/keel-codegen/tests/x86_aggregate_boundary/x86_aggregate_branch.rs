@@ -116,6 +116,8 @@ fn branching_aggregate_keeps_native_parity_and_c_abi() {
                 };
                 let text =
                     keel_codegen::x86_64::compile_with_pipeline(&module, pools, &pipeline).unwrap();
+                // The result words go straight to rax and rdx.
+                assert!(!text.contains("i128"), "{text}");
                 let program =
                     keel_codegen::x86_64::compile_program_with_pipeline(&module, pools, &pipeline)
                         .unwrap();

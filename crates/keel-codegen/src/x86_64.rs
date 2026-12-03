@@ -325,9 +325,8 @@ fn lower_aggregate_boundary(
     }
     // Virtual result words already collected at returns need no i128
     // pack or split. Leave less regular aggregate wrappers to the ABI lowerer.
-    if goal == crate::CodegenGoal::Size
-        && let std::borrow::Cow::Owned(words) =
-            crate::aggregate_results::promote_exits(func, false, goal)
+    if let std::borrow::Cow::Owned(words) =
+        crate::aggregate_results::promote_exits(func, false, goal)
     {
         return Some(words);
     }
