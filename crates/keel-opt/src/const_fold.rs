@@ -179,7 +179,9 @@ pub(crate) fn fold<'a>(
                 ty,
                 bits: int(arg)?.bits,
             }),
-            ConvertOp::Bitcast => Folded::Int(Const::new(ty, float(arg)?.bits)),
+            // The result may also be an 8-byte vector, which has no `iconst`.
+            ConvertOp::Bitcast if ty.is_int() => Folded::Int(Const::new(ty, float(arg)?.bits)),
+            ConvertOp::Bitcast => return None,
             _ => Folded::Int(convert(op, ty, int(arg)?)?),
         },
         InstData::Icmp { cond, args } => Folded::Int(Const {
