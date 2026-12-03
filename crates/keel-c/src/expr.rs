@@ -321,6 +321,7 @@ impl<'a> Parser<'a> {
                     "`?:` without a middle operand outside a function",
                 ));
             };
+            let cond = self.promote_bit_field(cond);
             let name = self.unique_name("elvis");
             let ty = cond.ty;
             // Capture a value, not a qualified object. Keep the original
@@ -362,6 +363,11 @@ impl<'a> Parser<'a> {
                 .filter(|&id| self.expression_enum_identity(b) == Some(id))
         } else {
             None
+        };
+        let (a, b) = if a.ty.is_arith() && b.ty.is_arith() {
+            (self.promote_bit_field(a), self.promote_bit_field(b))
+        } else {
+            (a, b)
         };
         let ty = if a.ty.is_arith() && b.ty.is_arith() {
             usual_with_layout(&a.ty, &b.ty, self.c_layout)
