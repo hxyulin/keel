@@ -68,6 +68,7 @@ pub(crate) static FAST_LOCAL: crate::BuiltinPass = crate::BuiltinPass::serial(
         let mut changed = false;
         let mut table: FxHashMap<InstData, Inst> = FxHashMap::default();
         let mut quotients = instcombine::Quotients::default();
+        let mut removed = Vec::new();
         for block in reverse_postorder(func) {
             table.clear();
             quotients.clear();
@@ -76,8 +77,11 @@ pub(crate) static FAST_LOCAL: crate::BuiltinPass = crate::BuiltinPass::serial(
                     quotients.clear();
                 }
                 changed |= instcombine::reuse_quotient(func, inst, &mut quotients);
-                changed |= instcombine::simplify_once(func, inst);
-                if func.is_removed(inst) || func.inst_data(inst).is_pinned() {
+                changed |= instcombine::simplify_once(func, inst, &mut removed);
+                if func.is_removed(inst)
+                    || removed.last() == Some(&inst)
+                    || func.inst_data(inst).is_pinned()
+                {
                     continue;
                 }
                 // Keys only refer to earlier definitions in this block. The
@@ -92,7 +96,7 @@ pub(crate) static FAST_LOCAL: crate::BuiltinPass = crate::BuiltinPass::serial(
                     {
                         func.replace_all_uses(result, value);
                     }
-                    func.remove_inst(inst);
+                    removed.push(inst);
                     changed = true;
                 } else {
                     if table.len() == LOCAL_EXPRESSIONS {
@@ -101,6 +105,8 @@ pub(crate) static FAST_LOCAL: crate::BuiltinPass = crate::BuiltinPass::serial(
                     table.insert(key, inst);
                 }
             }
+            func.remove_insts(block, &removed);
+            removed.clear();
         }
         changed
     },
