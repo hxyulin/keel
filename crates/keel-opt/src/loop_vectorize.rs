@@ -8,11 +8,12 @@
 use crate::counted_loop::{CountedLoop, TwoBlockLoop, forward_entry, invariant};
 use crate::ir_match::{def, int_bits, int_const};
 use crate::loop_ir::{bin, branch, cmp, emit, iconst, jump};
+use crate::scratch::Scratch;
 use keel_ir::dominators::DominatorTree;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
-    BinaryOp as B, Block, BlockCall, ConvertOp, Function, Inst, InstData as D, IntCC, Type, Value,
-    VectorBinaryOp as V, VectorType,
+    BinaryOp as B, Block, BlockCall, ConvertOp, EntityRef, Function, Inst, InstData as D, IntCC,
+    Type, Value, ValueDef, VectorBinaryOp as V, VectorType,
 };
 use std::collections::BTreeMap;
 mod copy;
@@ -546,6 +547,65 @@ impl Analyze<'_> {
         Some(())
     }
 }
+/// Facts about the whole function, shared by its candidates. Vectorizing a loop
+/// leaves them valid for the others: it adds blocks between the preheader and
+/// the header, and moves literals from the header to the preheader.
+#[derive(Default)]
+struct Shared {
+    analysis: Option<std::rc::Rc<crate::analysis::Analysis>>,
+    escapes: Option<Escapes>,
+}
+
+/// Which values blocks use from elsewhere.
+struct Escapes {
+    /// Whether another block uses a result defined in the block.
+    results: Scratch<bool>,
+    /// A block, other than its own, that uses the block's first parameter.
+    parameter: Scratch<u32>,
+    /// Whether more than one such block does.
+    shared_parameter: Scratch<bool>,
+}
+
+impl Escapes {
+    const NONE: u32 = u32::MAX;
+
+    fn compute(f: &Function) -> Self {
+        let mut escapes = Self {
+            results: Scratch::filled(f.num_blocks(), false),
+            parameter: Scratch::filled(f.num_blocks(), Self::NONE),
+            shared_parameter: Scratch::filled(f.num_blocks(), false),
+        };
+        for (block, inst) in f.layout_insts() {
+            f.inst_data(inst)
+                .for_each_operand(|v| match f.value_def(f.resolve(v)) {
+                    ValueDef::Result(def, _) => {
+                        let home = f.inst_block(def);
+                        escapes.results[home.index()] |= home != block;
+                    }
+                    ValueDef::Param(home, 0) if home != block => {
+                        let user = block.index() as u32;
+                        let first = &mut escapes.parameter[home.index()];
+                        if *first == Self::NONE {
+                            *first = user;
+                        }
+                        escapes.shared_parameter[home.index()] |= *first != user;
+                    }
+                    _ => {}
+                });
+        }
+        escapes
+    }
+
+    /// Whether a block outside the loop uses its body's results or its
+    /// induction variable, the header's first parameter.
+    fn leave_loop(&self, header: Block, body: Block) -> bool {
+        let user = self.parameter[header.index()];
+        self.results[body.index()]
+            || self.shared_parameter[header.index()]
+            || user != Self::NONE && user != body.index() as u32
+    }
+}
+
 struct AnalysisOptions {
     affine: bool,
     casts: bool,
@@ -557,7 +617,7 @@ fn analyze(
     f: &Function,
     header: Block,
     target: VectorTarget,
-    analysis: &mut Option<std::rc::Rc<crate::analysis::Analysis>>,
+    shared: &mut Shared,
     options: AnalysisOptions,
 ) -> Option<Candidate> {
     let AnalysisOptions {
@@ -585,8 +645,9 @@ fn analyze(
         bound,
         signed,
         step,
-    } = CountedLoop::find(f, analysis, header)?;
-    let analysis = analysis
+    } = CountedLoop::find(f, &mut shared.analysis, header)?;
+    let analysis = shared
+        .analysis
         .as_deref()
         .expect("CountedLoop::find computed the analyses");
     let dom = &analysis.dom;
@@ -797,20 +858,9 @@ fn analyze(
             return None;
         }
     }
-    for (b, i) in f.layout_insts() {
-        if b == body {
-            continue;
-        }
-        let mut escapes = false;
-        f.inst_data(i).for_each_operand(|v| {
-            let v = f.resolve(v);
-            if (v == iv && b != header) || def(f, v).is_some_and(|d| f.inst_block(d) == body) {
-                escapes = true;
-            }
-        });
-        if escapes {
-            return None;
-        }
+    let escapes = shared.escapes.get_or_insert_with(|| Escapes::compute(f));
+    if escapes.leave_loop(header, body) {
+        return None;
     }
     Some(a.c)
 }
@@ -2063,9 +2113,7 @@ fn run_candidates_with_context(
     let target = context.target;
     let headers: Vec<_> = f.blocks().collect();
     let mut changed = false;
-    // Rejected candidates do not change the function. Share these whole-function
-    // analyses until a successful transformation adds blocks and redirects edges.
-    let mut analysis = None;
+    let mut shared = Shared::default();
     for header in headers {
         if f.block_params(header).len() != if reductions { 2 } else { 1 } {
             continue;
@@ -2074,7 +2122,7 @@ fn run_candidates_with_context(
             f,
             header,
             target,
-            &mut analysis,
+            &mut shared,
             AnalysisOptions {
                 affine: false,
                 casts: false,
@@ -2092,7 +2140,6 @@ fn run_candidates_with_context(
                 prefer_wide_plain_signed_sum(f, &mut c);
             }
             transform(f, c, target);
-            analysis = None;
             changed = true;
         }
     }
@@ -2106,7 +2153,7 @@ pub fn run(f: &mut Function, target: VectorTarget) -> bool {
 fn run_extended(f: &mut Function, target: VectorTarget, casts: bool, multi: bool) -> bool {
     let headers: Vec<_> = f.blocks().collect();
     let mut changed = false;
-    let mut analysis = None;
+    let mut shared = Shared::default();
     for header in headers {
         if !(2..=if multi { 5 } else { 2 }).contains(&f.block_params(header).len()) {
             continue;
@@ -2115,7 +2162,7 @@ fn run_extended(f: &mut Function, target: VectorTarget, casts: bool, multi: bool
             f,
             header,
             target,
-            &mut analysis,
+            &mut shared,
             AnalysisOptions {
                 affine: true,
                 casts,
@@ -2124,7 +2171,6 @@ fn run_extended(f: &mut Function, target: VectorTarget, casts: bool, multi: bool
             },
         ) {
             transform(f, c, target);
-            analysis = None;
             changed = true;
         }
     }
