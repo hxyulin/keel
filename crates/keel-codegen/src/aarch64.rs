@@ -1936,6 +1936,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::X86SelectCompare
                 | Cover::X86PackedPositive
                 | Cover::X86PackedSign
+                | Cover::X86PackedAndNot
                 | Cover::X86PackedLowLoad
                 | Cover::X86PackedWideLoad
                 | Cover::X86SignedByteLoad),

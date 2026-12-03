@@ -29,33 +29,24 @@ impl FunctionCompiler<'_> {
                     self.def_done(result, d);
                     return;
                 }
-                // Preserve the second source if writing d would overwrite it.
-                let dst = if d == b && a != d { FS2 } else { d };
-                if dst != a {
-                    self.emit(Opcode::Movaps, [asm_arg(xmm(dst)), asm_arg(xmm(a))]);
-                }
-                self.emit(
-                    vector::packed(op, self.ty(args[0]).vector().unwrap(), self.features)
-                        .expect("legalized packed op"),
-                    [asm_arg(xmm(dst)), asm_arg(xmm(b))],
-                );
-                if dst != d {
-                    self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(xmm(dst))]);
-                }
+                let opcode = vector::packed(op, self.ty(args[0]).vector().unwrap(), self.features)
+                    .expect("legalized packed op");
+                self.packed_two_address(opcode, d, a, b);
                 self.def_done(result, d);
             }
             InstData::VectorUnary {
-                op: UnaryOp::Fabs,
+                op: op @ (UnaryOp::Fabs | UnaryOp::Fneg),
                 arg,
             } => {
                 let d = self.def_freg(result);
                 let a = self.use_freg(arg, FS0);
                 let ty = self.ty(arg).vector().unwrap().lane_type();
-                let mask = self.float_mask(ty, false);
-                let (legacy, avx) = if ty == Type::F32 {
-                    (Opcode::Andps, Opcode::Vandps)
-                } else {
-                    (Opcode::Andpd, Opcode::Vandpd)
+                let mask = self.float_mask(ty, op == UnaryOp::Fneg);
+                let (legacy, avx) = match (ty == Type::F32, op == UnaryOp::Fneg) {
+                    (true, false) => (Opcode::Andps, Opcode::Vandps),
+                    (false, false) => (Opcode::Andpd, Opcode::Vandpd),
+                    (true, true) => (Opcode::Xorps, Opcode::Vxorps),
+                    (false, true) => (Opcode::Xorpd, Opcode::Vxorpd),
                 };
                 if self.features.avx {
                     self.emit(avx, [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(mask)]);
@@ -85,6 +76,20 @@ impl FunctionCompiler<'_> {
                 op: UnaryOp::Ineg,
                 arg,
             } => self.vector_ineg(arg, result),
+            InstData::VectorUnary {
+                op: UnaryOp::Bnot,
+                arg,
+            } => {
+                let a = self.use_freg(arg, FS0);
+                let d = self.def_freg(result);
+                self.emit(Opcode::Pcmpeqd, [asm_arg(xmm(FS1)), asm_arg(xmm(FS1))]);
+                if d != a {
+                    self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(xmm(a))]);
+                }
+                self.emit(Opcode::Xorps, [asm_arg(xmm(d)), asm_arg(xmm(FS1))]);
+                self.def_done(result, d);
+            }
+            InstData::VectorFcmp { cond, args } => self.vector_float_compare(cond, args, result),
             InstData::VectorShuffle { args, ref lanes } => self.vector_shuffle(args, lanes, result),
             InstData::VectorExtract { arg, lane } => {
                 let source = self.use_freg(arg, FS0);
@@ -124,9 +129,9 @@ impl FunctionCompiler<'_> {
                 op: keel_ir::VectorReduceOp::Add,
                 arg,
             } => self.vector_reduce_add(arg, result),
-            InstData::VectorUnary { .. }
-            | InstData::VectorReduce { .. }
-            | InstData::VectorFcmp { .. } => unreachable!("legalized vector operation"),
+            InstData::VectorUnary { .. } | InstData::VectorReduce { .. } => {
+                unreachable!("legalized vector operation")
+            }
             _ => unreachable!("not a vector instruction"),
         }
     }

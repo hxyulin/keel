@@ -189,6 +189,7 @@ mod mmx_value;
 mod mxcsr_access;
 mod numeric;
 mod output;
+mod packed_and_not;
 mod packed_load;
 mod packed_positive;
 mod packed_sign;
@@ -948,6 +949,7 @@ struct FunctionCompiler<'a> {
     packed_absolute_values: HashMap<Inst, Value>,
     packed_low_loads: HashMap<Inst, Value>,
     packed_sign_values: HashMap<Inst, packed_sign::Plan>,
+    packed_and_not: HashMap<Inst, [Value; 2]>,
     packed_positive_values: HashMap<Inst, Value>,
     /// Offset from `rsp` of each IR stack slot.
     stack_slot_offsets: crate::stack_frame::SlotOffsets,
@@ -1465,6 +1467,7 @@ impl<'a> FunctionCompiler<'a> {
             packed_absolute_values,
             packed_positive_values,
             packed_sign_values,
+            packed_and_not,
             packed_low_loads,
         } = covers;
         let dispatch_tails = crate::dispatch_tail::plan(
@@ -1500,6 +1503,7 @@ impl<'a> FunctionCompiler<'a> {
             packed_low_loads,
             packed_positive_values,
             packed_sign_values,
+            packed_and_not,
             packed_absolute_values,
             selection,
             stack_slot_offsets,
@@ -2065,6 +2069,10 @@ impl<'a> FunctionCompiler<'a> {
                     self.vector_sign_select(x, otherwise, result)
                 }
             },
+            Some(Cover::X86PackedAndNot) => {
+                let args = self.packed_and_not[&inst];
+                self.vector_and_not(args, result);
+            }
             Some(Cover::X86PackedPositive) => {
                 let addr = self.packed_positive_values[&inst];
                 self.vector_positive32(addr, result);

@@ -355,6 +355,7 @@ is used only by that branch.
 | `x86-mask-test` | backend | single-use literal `and` in a zero comparison or, in Size, a branch |
 | `x86-select-compare` | backend | Single-use scalar compare re-emitted at its select (see [scalar compare and select](#scalar-compare-and-select)) |
 | `x86-packed-positive`, `x86-packed-sign` | backend | i64x2 positive filters, clamps and sign selects |
+| `x86-packed-and-not` | backend | single-use packed complement consumed by an AND, as `pandn` |
 | `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-byte-load` | backend | Widening loads |
 
 ### LEA for multiply by three plus a constant

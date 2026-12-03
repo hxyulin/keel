@@ -1062,3 +1062,48 @@ fn coalesced_vector_bitcasts_need_no_moves() {
         assert!(!body.contains("mov"), "{text}");
     }
 }
+
+#[test]
+fn packed_complements_negations_and_float_compares_stay_in_registers() {
+    for (shape, result, body, expected) in [
+        ("i8x16", "i8x16", "v2 = vbnot v0", "xorps"),
+        ("i16x8", "i16x8", "v2 = vineg v0", "psubw"),
+        ("f32x4", "f32x4", "v2 = vfneg v0", "xorps"),
+        ("f64x2", "f64x2", "v2 = vfneg v0", "xorpd"),
+        ("f32x4", "i32x4", "v2 = vfcmp.gt v0, v1", "cmpps"),
+        ("f64x2", "i64x2", "v2 = vfcmp.uno v0, v1", "cmppd"),
+        (
+            "i32x4",
+            "i32x4",
+            "v3 = vbnot v1\n v2 = vand v0, v3",
+            "andnps",
+        ),
+        (
+            "i32x8",
+            "i32x8",
+            "v3 = vbnot v0\n v2 = vand v3, v1",
+            "vandnps",
+        ),
+    ] {
+        let source = format!(
+            "func @f({shape}, {shape}) -> {result} {{\nblock0(v0: {shape}, v1: {shape}):\n {body}\n return v2\n}}\n"
+        );
+        let wide = shape == "i32x8";
+        let (text, _) = compile(
+            &source,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            !wide,
+            Features::for_level(if wide { CpuLevel::V3 } else { CpuLevel::V1 }),
+        );
+        assert!(text.contains(&format!("\t{expected}\t")), "{text}");
+        assert!(
+            wide || !text.contains("[rbp") && !text.contains("[rsp"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("pcmpeqd") || body == "v2 = vbnot v0",
+            "{text}"
+        );
+    }
+}

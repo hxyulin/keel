@@ -77,6 +77,8 @@ covers! {
     X86PackedPositive = "x86-packed-positive", X86;
     /// An i64x2 compare consumed by a clamp or sign select.
     X86PackedSign = "x86-packed-sign", X86;
+    /// A single-use packed complement consumed by an AND, as one PANDN.
+    X86PackedAndNot = "x86-packed-and-not", X86;
     /// A load whose only use is a low-half widening, as one 8-byte load.
     X86PackedLowLoad = "x86-packed-low-load", X86;
     /// An m128 load widened to YMM, as one VPMOVSXDQ.
