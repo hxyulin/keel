@@ -58,6 +58,12 @@ fn float_lane(ty: Type, [ps, pd]: [Opcode; 2]) -> Opcode {
 fn wide(ty: Type) -> bool {
     ty.vector().is_some_and(|v| v.bytes() == 32)
 }
+/// One side of a conversion has 32 bytes and neither has 64.
+fn wide_conversion(to: Type, from: Type) -> bool {
+    to.vector()
+        .zip(from.vector())
+        .is_some_and(|(to, from)| to.bytes().max(from.bytes()) == 32)
+}
 pub(super) fn keep(f: &Function, d: &InstData, features: keel_asm_ir::x86::Features) -> bool {
     let t = |v| f.value_type(f.resolve(v));
     match d {
@@ -109,12 +115,12 @@ pub(super) fn keep(f: &Function, d: &InstData, features: keel_asm_ir::x86::Featu
                 | ConvertOp::UwidenHigh,
             ty,
             arg,
-        } => (wide(*ty) || wide(t(*arg))) && features.avx2 && t(*arg).vector().is_some(),
+        } => features.avx2 && wide_conversion(*ty, t(*arg)),
         InstData::Convert {
             op: ConvertOp::NarrowLow,
             ty,
             arg,
-        } => features.avx2 && (wide(*ty) || wide(t(*arg))) && ty.is_vector() && t(*arg).is_vector(),
+        } => features.avx2 && wide_conversion(*ty, t(*arg)),
         _ => false,
     }
 }

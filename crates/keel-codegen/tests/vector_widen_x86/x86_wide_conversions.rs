@@ -232,6 +232,58 @@ fn wide_conversion_reduction_matrix_emits_and_exports() {
         }
     }
 }
+/// AVX-512F selects only the i32/i64 pairs. The AVX2 recipes write 32 bytes at
+/// most, so every other conversion with a 64-byte side needs lane lowering.
+#[test]
+fn avx2_recipes_leave_conversions_with_a_64_byte_side_alone() {
+    let mut features = Features::for_level(CpuLevel::V3);
+    features.avx512f = true;
+    let integers = |shapes: &[VectorType]| {
+        let mut shapes = shapes.to_vec();
+        shapes.retain(|s| s.lane_type().is_int());
+        shapes
+    };
+    let mut source = String::new();
+    for wide in integers(&VectorType::ALL_512) {
+        for half in integers(&VectorType::ALL_256) {
+            for (from, to) in [(wide, half), (half, wide)] {
+                let (a, b) = (from.lane_type().bytes(), to.lane_type().bytes());
+                let ops: &[_] = if a > b {
+                    &["narrow_low"]
+                } else if a < b && from.lanes() >= to.lanes() {
+                    &["swiden_low", "swiden_high", "uwiden_low", "uwiden_high"]
+                } else {
+                    continue;
+                };
+                if a.max(b) == Some(8) && a.min(b) == Some(4) && wide.lanes() == 8 {
+                    continue;
+                }
+                for op in ops {
+                    source += &format!(
+                        "func @{op}_{from}_{to}(ptr,ptr) {{\nblock0(v0:ptr,v1:ptr):\n v2 = load.{from} align 1 v0\n v3 = {op}.{to} v2\n store align 1 v3,v1\n return\n}}\n"
+                    );
+                }
+            }
+        }
+    }
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    for selection in [SelectionTier::Baseline, SelectionTier::Full] {
+        let selector = FeatureSelector {
+            inner: &selection,
+            features,
+        };
+        let pipeline = CodegenPipeline {
+            selector: &selector,
+            allocator: &AllocationTier::Full,
+        };
+        let text = keel_codegen::x86_64::compile_with_pipeline(&module, &EMPTY, &pipeline).unwrap();
+        for recipe in ["\tvpmov", "\tvpshufb"] {
+            assert!(!text.contains(recipe), "{recipe}: {text}");
+        }
+        keel_asm::x86::assemble_object_with_features(&text, features).unwrap();
+    }
+}
 #[test]
 fn native_wide_conversion_reduction_reference() {
     if !native::active() {
