@@ -92,11 +92,7 @@ type Names = StringTable<{ u32::MAX as usize }>;
 fn name_hash(name: &str) -> u32 {
     let mut h = FxHasher::default();
     h.write(name.as_bytes());
-    // Fold the high bits into the slot index so it sees a difference in the
-    // last character of an eight-byte name.
-    let h = h.finish();
-    let h = (h ^ h >> 32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    (h >> 32) as u32
+    h.finish() as u32
 }
 /// A symbol expression over interned names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
