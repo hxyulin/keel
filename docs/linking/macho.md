@@ -191,6 +191,9 @@ signatures leave the destination unchanged and remove the temporary file.
   local PIE pointers are described by dyld bind/rebase streams, and indirect
   symbol tables describe GOT and stubs. Exports use a deterministic trie, so
   applications can look up their own symbols with `dlsym`.
+- The symbol table includes local functions and data, so backtraces name static
+  functions. Assembler labels that start with `L` or `l` are left out. `strip`
+  and `install_name_tool` accept the file.
 - Fixups use `LC_DYLD_INFO_ONLY` opcode streams rather than
   `LC_DYLD_CHAINED_FIXUPS`. Load commands include `LC_BUILD_VERSION`, `LC_MAIN`,
   a content-derived SHA-256 `LC_UUID` (current dyld refuses to launch without

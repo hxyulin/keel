@@ -422,6 +422,45 @@ fn linkedit_tables_are_contiguous_and_in_the_order_apple_tools_require() {
 }
 
 #[test]
+fn local_symbols_reach_the_symbol_table_before_the_globals() {
+    use object::{Object, ObjectSymbol};
+    let main = object(
+        ".subsections_via_symbols\n.globl _main\n_main: bl _puts\nb _leaf\n_leaf: ret\n_dead: ret\nl_private: ret\n\
+         .data\n_value: .quad 1\n",
+    );
+    for dead_strip in [false, true] {
+        let image = keel_link::link(
+            &[Input {
+                name: "main.o",
+                bytes: &main,
+            }],
+            Options {
+                dead_strip,
+                ..options()
+            },
+        )
+        .unwrap()
+        .bytes;
+        let image = object::File::parse(&*image).unwrap();
+        let symbols: Vec<_> = image
+            .symbols()
+            .map(|s| (s.name().unwrap(), s.is_local()))
+            .collect();
+        let locals: &[_] = if dead_strip {
+            &["_leaf"]
+        } else {
+            &["_dead", "_leaf", "_value"]
+        };
+        let names = symbols[..locals.len()].iter().map(|s| s.0);
+        assert!(names.eq(locals.iter().copied()), "{symbols:?}");
+        assert!(
+            symbols.iter().all(|s| s.1 == locals.contains(&s.0)),
+            "{symbols:?}"
+        );
+    }
+}
+
+#[test]
 fn extracted_archive_duplicates_keep_member_diagnostic_and_unused_inputs_are_validated() {
     let main = object(".globl _main\n_main: b _a\nb _b\n");
     let a = object(".globl _a\n_a: ret\n.globl _shared\n_shared: ret\n");

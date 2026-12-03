@@ -297,6 +297,7 @@ impl<'data> Linker<'data> {
         let mut strings = vec![0];
         let mut symbols = Vec::new();
         let debug_objects = self.debug_map(&mut symbols, &mut strings)?;
+        self.local_symbols(&mut symbols, &mut strings)?;
         let locals = (symbols.len() / 16) as u32;
         // Only GOT and stub entries need symbol indices. Both lists are
         // sorted, so a merge finds them without a lookup per global.
@@ -704,6 +705,32 @@ impl<'data> Linker<'data> {
             }
         }
         Ok(debug_objects)
+    }
+    /// Static functions and private data, so that backtraces and profilers do
+    /// not attribute their addresses to the preceding global. Assembler labels
+    /// that start with `L` or `l` stay out, as in ld64.
+    fn local_symbols(&self, symbols: &mut Vec<u8>, strings: &mut Vec<u8>) -> Result<()> {
+        for (oi, object) in self.objects.iter().enumerate() {
+            for (si, symbol) in object.symbols.iter().enumerate() {
+                if symbol.kind & 0xf != 0xe
+                    || symbol.name.is_empty()
+                    || symbol.name.starts_with(['L', 'l'])
+                    || self.discarded.contains(&(oi, symbol.section - 1))
+                {
+                    continue;
+                }
+                let section = &object.sections[symbol.section - 1];
+                let Some(out) = section.output else {
+                    continue;
+                };
+                if section.live_at((symbol.value - section.address) as usize) {
+                    let address = self.address(Target::Definition(oi, si))?;
+                    let ordinal = self.outputs[out].ordinal;
+                    nlist(symbols, strings, &symbol.name, 0xe, ordinal, 0, address);
+                }
+            }
+        }
+        Ok(())
     }
     pub(crate) fn reloc_target(&self, oi: usize, r: &Reloc) -> Result<(Option<Target>, u64)> {
         if r.external {
