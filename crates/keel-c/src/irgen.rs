@@ -1033,9 +1033,16 @@ impl<'p> Gen<'p> {
                 Storage::Var(var) => fg.b.def_var(var, value),
                 // The callee owns its copy of a struct passed by value.
                 // The debugger needs it at a fixed place in the frame, so
-                // with debug info it is copied there.
+                // with debug info it is copied there. So is a struct that the
+                // convention aligns less than its type, if its address can
+                // be seen.
                 Storage::Slot(slot) if def.locals[id].ty.is_pair_or_struct() => {
-                    if fg.g.debug {
+                    let ty = &def.locals[id].ty;
+                    let aligned = match &fg.b.function().sig.params[index].purpose {
+                        Purpose::ByVal(layout) => layout.align() >= fg.g.types().align(ty),
+                        _ => true,
+                    };
+                    if fg.g.debug || def.locals[id].in_memory && !aligned {
                         let addr = fg.b.ins().stack_addr(slot);
                         fg.copy(addr, value, &def.locals[id].ty);
                     } else {

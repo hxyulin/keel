@@ -821,8 +821,12 @@ impl Parser {
         Ok(param)
     }
 
-    /// `{layout, ...}`, `[n x layout]` or a type.
+    /// `{layout, ...}`, `packed {layout, ...}`, `[n x layout]` or a type.
     fn layout(&mut self) -> Result<Layout, ParseError> {
+        if self.eat(&Tok::Ident("packed".into())) {
+            self.expect(Tok::Punct('{'))?;
+            return Ok(Layout::Packed(self.list('}', true, Self::layout)?));
+        }
         if self.eat(&Tok::Punct('{')) {
             let fields = self.list('}', true, Self::layout)?;
             return Ok(Layout::Struct(fields));

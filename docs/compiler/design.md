@@ -484,12 +484,13 @@ Apple arm64's C convention, as implemented:
   the x registers. It is returned in x0:x1.
 - **Structs by value.** A parameter `ptr byval {i32, f64}` passes the struct
   at that address by value: the callee receives the address of its own
-  copy. `ptr sret {..}` as the first parameter (of a function returning
-  nothing) is where the callee writes a struct result. Classification
-  (`keel-codegen/src/abi.rs`), as checked against clang:
-  - one to four floats of one type, however nested (a homogeneous float
-    aggregate), go one per v register; on the stack they keep their natural
-    size and alignment;
+  copy. `packed {..}` is a struct without padding. `ptr sret {..}` as the
+  first parameter (of a function returning nothing) is where the callee writes
+  a struct result. Classification (`keel-codegen/src/abi.rs`), as checked
+  against clang:
+  - one to four floats of one type, however nested and also in unions (a
+    homogeneous float aggregate), go one per v register; on the stack they keep
+    their natural size and alignment;
   - other structs up to 16 bytes go in one or two x registers, or on the
     stack in 8-byte-aligned slots rounded up to 8;
   - a struct that does not fit in the registers left goes whole to the stack

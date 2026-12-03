@@ -869,23 +869,6 @@ fn alignment_abi_limits_are_diagnosed() {
             );
         }
     }
-    let src =
-        "struct S { char c; int x __attribute__((packed)); }; int f(struct S s) { return s.x; }";
-    let error = keel_c::compile(
-        src,
-        "test.c",
-        keel_c::Options {
-            target: keel_ir::Target::X86_64LinuxGnu,
-            ..Default::default()
-        },
-    )
-    .unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("unaligned fields passed by value on x86-64"),
-        "{error}"
-    );
 }
 
 /// Programs keel-c does not compile get an error at the right place.

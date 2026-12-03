@@ -150,7 +150,6 @@ and nonzero `_Alignas` cannot weaken natural alignment. Explicit member
 alignment overrides packing, and `#pragma pack` caps member alignment.
 Alignment-changing typedef attributes, alignment attributes on functions,
 parameters and type names, and by-value aggregates aligned above 16 bytes are
-diagnosed. On x86-64, by-value aggregates with unaligned fields are also
 diagnosed. Native packed integer bit-fields access only the bytes that contain
 the field, keep neighboring bits and keep volatile flags on each byte access.
 Other bit-fields load and store their declared unit, or a smaller one where that

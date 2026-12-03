@@ -13,6 +13,8 @@ pub enum Layout {
     Scalar(Type),
     /// Fields in order, each at its natural alignment, like a C struct.
     Struct(Vec<Layout>),
+    /// Fields in order without padding, like a packed C struct: alignment 1.
+    Packed(Vec<Layout>),
     /// `[n x elem]`
     Array(Box<Layout>, u32),
 }
@@ -43,6 +45,9 @@ impl Layout {
                 }
                 align_up(offset, self.align_with_layout(layout))
             }
+            Layout::Packed(fields) => fields.iter().try_fold(0u64, |size, field| {
+                size.checked_add(field.checked_size_with_layout(layout)?)
+            }),
             Layout::Array(elem, n) => elem
                 .checked_size_with_layout(layout)?
                 .checked_mul(u64::from(*n)),
@@ -63,6 +68,7 @@ impl Layout {
                 .map(|field| field.align_with_layout(layout))
                 .max()
                 .unwrap_or(1),
+            Layout::Packed(_) => 1,
             Layout::Array(elem, _) => elem.align_with_layout(layout),
         }
     }
@@ -79,7 +85,9 @@ impl Layout {
     pub fn for_each_leaf_type(&self, visit: &mut impl FnMut(Type)) {
         match self {
             Layout::Scalar(ty) => visit(*ty),
-            Layout::Struct(fields) => fields.iter().for_each(|f| f.for_each_leaf_type(visit)),
+            Layout::Struct(fields) | Layout::Packed(fields) => {
+                fields.iter().for_each(|f| f.for_each_leaf_type(visit));
+            }
             Layout::Array(_, 0) => {}
             Layout::Array(elem, _) => elem.for_each_leaf_type(visit),
         }
@@ -97,11 +105,17 @@ impl Layout {
     fn collect_leaves(&self, base: u64, layout: DataLayout, out: &mut Vec<(u64, Type)>) {
         match self {
             Layout::Scalar(ty) => out.push((base, *ty)),
-            Layout::Struct(fields) => {
+            Layout::Struct(fields) | Layout::Packed(fields) => {
+                let packed = matches!(self, Layout::Packed(_));
                 let mut offset: u64 = 0;
                 for field in fields {
-                    offset = align_up(offset, field.align_with_layout(layout))
-                        .expect("aggregate layout offset overflows u64");
+                    let align = if packed {
+                        1
+                    } else {
+                        field.align_with_layout(layout)
+                    };
+                    offset =
+                        align_up(offset, align).expect("aggregate layout offset overflows u64");
                     field.collect_leaves(
                         base.checked_add(offset)
                             .expect("aggregate layout offset overflows u64"),
@@ -155,7 +169,10 @@ impl fmt::Display for Layout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Layout::Scalar(ty) => write!(f, "{ty}"),
-            Layout::Struct(fields) => {
+            Layout::Struct(fields) | Layout::Packed(fields) => {
+                if matches!(self, Layout::Packed(_)) {
+                    f.write_str("packed ")?;
+                }
                 f.write_str("{")?;
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
@@ -195,5 +212,8 @@ mod tests {
         assert_eq!(l.leaves().last(), Some(&(12, Type::F32)));
         let l = s(vec![t(Type::Ptr), t(Type::I8)]);
         assert_eq!(l.size(), 16);
+        let l = Layout::Packed(vec![t(Type::I8), t(Type::F64)]);
+        assert_eq!((l.size(), l.align()), (9, 1));
+        assert_eq!(l.leaves(), [(0, Type::I8), (1, Type::F64)]);
     }
 }

@@ -827,30 +827,36 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// The layout the calling convention classifies a struct by. Only two
-    /// things matter: the size, and whether it is a homogeneous float
-    /// aggregate (one to four floats of one type). So an HFA is an array
-    /// of its float, and anything else an array of integers as wide as
-    /// its alignment, which has the same size and alignment.
+    /// The layout the Darwin calling convention classifies a struct by. Only
+    /// two things matter: the size, and whether it is a homogeneous float
+    /// aggregate (one to four floats of one type). So an HFA is an array of
+    /// its float, and anything else an array of integers as wide as its
+    /// alignment, which has the same size and alignment. Darwin packs HFAs on
+    /// the stack, whatever the alignment of the C type.
     pub fn abi_layout(&self, ty: &Ty) -> Result<Layout, &'static str> {
         assert_eq!(
             self.layout,
             CDataLayout::NATIVE_LP64,
             "native ABI layout only"
         );
-        self.abi_layout_with_alignment(ty, self.align(ty))
+        match self.hfa(ty) {
+            Some(layout) => Ok(layout),
+            None => self.integer_layout(ty, self.align(ty)),
+        }
     }
 
     /// AAPCS64 ignores an aggregate's top-level over-alignment when
-    /// allocating argument registers, while retaining member alignment.
+    /// allocating arguments, while retaining member alignment. One passed by
+    /// address is aligned for its type.
     pub fn aapcs_layout(&self, ty: &Ty) -> Result<Layout, &'static str> {
         assert_eq!(
             self.layout,
             CDataLayout::NATIVE_LP64,
             "native ABI layout only"
         );
+        let hfa = self.hfa(ty);
         let alignment = match ty {
-            Ty::Struct(id) => self.structs[*id]
+            Ty::Struct(id) if hfa.is_some() || self.size(ty) <= 16 => self.structs[*id]
                 .members
                 .iter()
                 .map(|m| m.align)
@@ -858,26 +864,18 @@ impl<'a> Types<'a> {
                 .unwrap_or(1),
             _ => self.align(ty),
         };
-        self.abi_layout_with_alignment(ty, alignment)
+        match hfa {
+            Some(layout) => Ok(over_aligned(layout, alignment)),
+            None => self.integer_layout(ty, alignment),
+        }
     }
 
-    fn abi_layout_with_alignment(&self, ty: &Ty, align: u64) -> Result<Layout, &'static str> {
-        if let Some((float, n)) = self.hfa(ty)
-            && n <= 4
-        {
-            return Ok(Layout::Array(Box::new(Layout::Scalar(float)), n as u32));
-        }
-        let unit = match align {
-            1 => Type::I8,
-            2 => Type::I16,
-            4 => Type::I32,
-            8 => Type::I64,
-            _ => Type::I128,
-        };
+    /// An array of integers with the size of `ty` and alignment `align`.
+    fn integer_layout(&self, ty: &Ty, align: u64) -> Result<Layout, &'static str> {
         let n = self.checked_size(ty)? / align;
         let n = u32::try_from(n)
             .map_err(|_| "aggregate ABI layout element count exceeds the IR limit")?;
-        Ok(Layout::Array(Box::new(Layout::Scalar(unit)), n))
+        Ok(Layout::Array(Box::new(Layout::Scalar(unit_type(align))), n))
     }
 
     /// The layout the SysV x86-64 convention classifies a struct by. The
@@ -885,12 +883,23 @@ impl<'a> Types<'a> {
     /// struct becomes one leaf group per eightbyte: `f64`/`f32` units where
     /// the C object holds only floats (SSE), integers otherwise. This keeps
     /// unions and bit-fields, which a natural IR layout cannot express.
-    /// Integer-only structs, HFAs and MEMORY structs keep [`Self::abi_layout`].
+    /// Integer-only structs, HFAs and MEMORY structs keep [`Self::abi_layout`],
+    /// with the alignment of the C type.
     pub fn sysv_layout(&self, ty: &Ty) -> Result<Layout, &'static str> {
-        let layout = self.abi_layout(ty)?;
         let (size, align) = (self.size(ty), self.align(ty));
-        if size > 16 || self.hfa(ty).is_some_and(|(_, n)| n <= 4) {
+        let layout = over_aligned(self.abi_layout(ty)?, align);
+        if size > 16 || self.hfa(ty).is_some() {
             return Ok(layout);
+        }
+        if self.has_unaligned_fields(ty, 0) {
+            // An unaligned leaf puts the record in memory. Two fields are the
+            // least such a record has.
+            let rest = Layout::Array(Box::new(Layout::Scalar(Type::I8)), size as u32 - 3);
+            return Ok(Layout::Packed(vec![
+                Layout::Scalar(Type::I8),
+                Layout::Scalar(Type::I16),
+                rest,
+            ]));
         }
         // Per eightbyte: whether any byte holds data, and whether any holds
         // an integer.
@@ -902,33 +911,34 @@ impl<'a> Types<'a> {
         }
         let unit = align.min(8);
         let mut fields = Vec::new();
-        if align == 16 {
-            // Keep the alignment without adding a leaf.
-            fields.push(Layout::Array(Box::new(Layout::Scalar(Type::I128)), 0));
-        }
         for (i, &(used, int)) in classes[..n].iter().enumerate() {
             let bytes = (size - 8 * i as u64).min(8);
             let scalar = match (used, int, unit) {
                 // Only trailing padding: alignment and size supply it.
                 (false, _, _) if i + 1 == n => continue,
                 (false, ..) => return Err("SysV aggregate with an empty leading eightbyte"),
-                (_, true, 1) => Type::I8,
-                (_, true, 2) => Type::I16,
-                (_, true, 4) => Type::I32,
-                (_, true, _) => Type::I64,
+                (_, true, _) => unit_type(unit),
                 (_, false, 4) => Type::F32,
                 (_, false, 8) => Type::F64,
-                _ => return Err("SysV aggregate with floats under 4-byte alignment"),
+                _ if bytes == 8 => Type::F64,
+                _ if bytes == 4 => Type::F32,
+                _ => return Err("SysV aggregate with floats and padding under 4-byte alignment"),
             };
-            let count = (bytes / unit) as u32;
+            let count = (bytes / Layout::Scalar(scalar).size()) as u32;
             fields.push(if count == 1 {
                 Layout::Scalar(scalar)
             } else {
                 Layout::Array(Box::new(Layout::Scalar(scalar)), count)
             });
         }
-        let layout = Layout::Struct(fields);
-        if layout.size() != size || layout.align() != align {
+        // A packed record's floats can be wider than its alignment. It gets
+        // an 8-byte aligned stack slot all the same.
+        let layout = if unit < 4 {
+            Layout::Packed(fields)
+        } else {
+            over_aligned(Layout::Struct(fields), align)
+        };
+        if layout.size() != size || unit >= 4 && layout.align() != align {
             return Err("SysV aggregate layout does not match its C layout");
         }
         Ok(layout)
@@ -974,8 +984,7 @@ impl<'a> Types<'a> {
     }
 
     /// SysV classifies aggregates with unaligned scalar fields as MEMORY.
-    /// The current IR layouts cannot express those explicit field offsets.
-    pub fn has_unaligned_fields(&self, ty: &Ty, base: u64) -> bool {
+    fn has_unaligned_fields(&self, ty: &Ty, base: u64) -> bool {
         match ty {
             Ty::Struct(id) => self.structs[*id]
                 .members
@@ -1086,37 +1095,57 @@ impl<'a> Types<'a> {
         self.contains_subobject(ty, &|ty| matches!(ty, Ty::Atomic(_)))
     }
 
+    /// The floats or short vectors of a homogeneous aggregate: one to four of
+    /// one type and nothing else.
+    fn hfa(&self, ty: &Ty) -> Option<Layout> {
+        let (float, n) = self.floats(ty)?;
+        (n <= 4).then(|| Layout::Array(Box::new(Layout::Scalar(float)), n as u32))
+    }
+
     /// The float type and count if `ty` is made only of floats of one type.
-    fn hfa(&self, ty: &Ty) -> Option<(Type, u64)> {
+    fn floats(&self, ty: &Ty) -> Option<(Type, u64)> {
         match ty {
             Ty::Vector(_, shape) => Some((Type::Vector(*shape), 1)),
-            Ty::Complex(t) => self.hfa(t).map(|(t, _)| (t, 2)),
+            Ty::Complex(t) => self.floats(t).map(|(t, _)| (t, 2)),
             Ty::Float => Some((Type::F32, 1)),
             Ty::Double | Ty::LongDouble => Some((Type::F64, 1)),
             Ty::Array(ArrayTy {
-                elem, len: Some(n), ..
+                elem,
+                len: Some(n @ 1..),
+                ..
             }) => self
-                .hfa(elem)
+                .floats(elem)
                 .and_then(|(t, k)| Some((t, k.checked_mul(*n)?))),
             Ty::Struct(id) => {
                 let def = &self.structs[*id];
-                if def.is_union {
-                    return None;
-                }
                 let mut float = None;
                 let mut count: u64 = 0;
                 for m in &def.members {
                     if m.bits.is_some() {
                         return None;
                     }
-                    let (t, k) = self.hfa(&m.ty)?;
+                    // Members of an empty record type do not count.
+                    let mut elem = &m.ty;
+                    while let Ty::Array(a) = elem
+                        && a.len != Some(0)
+                    {
+                        elem = &a.elem;
+                    }
+                    if elem.is_struct() && self.size(elem) == 0 {
+                        continue;
+                    }
+                    let (t, k) = self.floats(&m.ty)?;
                     if float.is_some_and(|f: Type| {
                         f != t && !(f.is_vector() && t.is_vector() && f.bytes() == t.bytes())
                     }) {
                         return None;
                     }
                     float = Some(t);
-                    count = count.checked_add(k)?;
+                    count = if def.is_union {
+                        count.max(k)
+                    } else {
+                        count.checked_add(k)?
+                    };
                 }
                 // No padding: the floats must be all there is.
                 let float = float?;
@@ -1126,6 +1155,32 @@ impl<'a> Types<'a> {
             _ => None,
         }
     }
+}
+
+/// The integer type of `bytes` bytes, which an alignment allows.
+fn unit_type(bytes: u64) -> Type {
+    match bytes {
+        1 => Type::I8,
+        2 => Type::I16,
+        4 => Type::I32,
+        8 => Type::I64,
+        _ => Type::I128,
+    }
+}
+
+/// `layout` with at least the alignment `align`, which adds no leaf.
+fn over_aligned(layout: Layout, align: u64) -> Layout {
+    if align <= layout.align() {
+        return layout;
+    }
+    let marker = Layout::Array(Box::new(Layout::Scalar(unit_type(align))), 0);
+    Layout::Struct(match layout {
+        Layout::Struct(mut fields) => {
+            fields.insert(0, marker);
+            fields
+        }
+        layout => vec![marker, layout],
+    })
 }
 
 pub(crate) fn stack_storage_size(size: u64, padding: u64) -> Result<u32, &'static str> {

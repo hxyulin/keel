@@ -550,7 +550,7 @@ fn validate_vector_abi(module: &Module) -> Result<(), CodegenError> {
     fn contains(l: &Layout) -> bool {
         match l {
             Layout::Scalar(t) => t.is_vector(),
-            Layout::Struct(fields) => fields.iter().any(contains),
+            Layout::Struct(fields) | Layout::Packed(fields) => fields.iter().any(contains),
             Layout::Array(elem, _) => contains(elem),
         }
     }
@@ -559,14 +559,14 @@ fn validate_vector_abi(module: &Module) -> Result<(), CodegenError> {
     fn contains_zmm(layout: &Layout) -> bool {
         match layout {
             Layout::Scalar(t) => t.vector().is_some_and(|shape| shape.bytes() == 64),
-            Layout::Struct(fields) => fields.iter().any(contains_zmm),
+            Layout::Struct(fields) | Layout::Packed(fields) => fields.iter().any(contains_zmm),
             Layout::Array(element, _) => contains_zmm(element),
         }
     }
     fn contains_f64x1(layout: &Layout) -> bool {
         match layout {
             Layout::Scalar(ty) => *ty == Type::Vector(keel_ir::VectorType::F64x1),
-            Layout::Struct(fields) => fields.iter().any(contains_f64x1),
+            Layout::Struct(fields) | Layout::Packed(fields) => fields.iter().any(contains_f64x1),
             Layout::Array(element, _) => contains_f64x1(element),
         }
     }

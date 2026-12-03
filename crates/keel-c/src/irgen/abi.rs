@@ -50,11 +50,6 @@ impl<'p> Gen<'p> {
         if self.types().align(ty) > 16 {
             return Err("aggregates aligned above 16 bytes passed by value");
         }
-        if self.p.target == keel_ir::Target::X86_64LinuxGnu
-            && self.types().has_unaligned_fields(ty, 0)
-        {
-            return Err("aggregates with unaligned fields passed by value on x86-64");
-        }
         if self.types().contains_complex(ty) {
             return self.types().complex_abi_layout(ty).ok_or(
                 "complex-containing by-value aggregate with union, bit-field or non-natural layout",

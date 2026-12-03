@@ -1967,7 +1967,9 @@ fn check_convert(op: ConvertOp, from: Type, to: Type) -> Result<(), &'static str
 fn layout_contains_zmm(layout: &crate::Layout) -> bool {
     match layout {
         crate::Layout::Scalar(t) => t.vector().is_some_and(|shape| shape.bytes() == 64),
-        crate::Layout::Struct(fields) => fields.iter().any(layout_contains_zmm),
+        crate::Layout::Struct(fields) | crate::Layout::Packed(fields) => {
+            fields.iter().any(layout_contains_zmm)
+        }
         crate::Layout::Array(elem, _) => layout_contains_zmm(elem),
     }
 }
@@ -1975,7 +1977,9 @@ fn layout_contains_zmm(layout: &crate::Layout) -> bool {
 fn layout_contains_f64x1(layout: &crate::Layout) -> bool {
     match layout {
         crate::Layout::Scalar(t) => *t == Type::Vector(crate::VectorType::F64x1),
-        crate::Layout::Struct(fields) => fields.iter().any(layout_contains_f64x1),
+        crate::Layout::Struct(fields) | crate::Layout::Packed(fields) => {
+            fields.iter().any(layout_contains_f64x1)
+        }
         crate::Layout::Array(elem, _) => layout_contains_f64x1(elem),
     }
 }

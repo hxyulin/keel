@@ -166,7 +166,7 @@ pub fn natural_d8_aggregate(layout: &Layout) -> bool {
 }
 
 /// The classes of a struct's eightbytes, or `None` for MEMORY: bigger than
-/// 16 bytes. Empty objects have no classes and consume no argument storage.
+/// 16 bytes, or with unaligned fields. Empty objects have no classes and consume no argument storage.
 pub fn classify(layout: &Layout) -> Option<Vec<Class>> {
     classify_eightbytes(layout, natural_d8_aggregate(layout))
 }
@@ -191,7 +191,11 @@ fn classify_eightbytes(layout: &Layout, natural_d8: bool) -> Option<Vec<Class>> 
         } else {
             Class::Integer
         };
-        let end = offset + Layout::Scalar(ty).size();
+        let size = Layout::Scalar(ty).size();
+        if !offset.is_multiple_of(size) {
+            return None;
+        }
+        let end = offset + size;
         for class in &mut classes[(offset / 8) as usize..end.div_ceil(8) as usize] {
             if *class != Class::Integer {
                 *class = leaf;
@@ -219,7 +223,7 @@ pub fn producer_aggregate(layout: &Layout, producer: X86VectorAbi) -> Option<Pro
     fn declares_f64x1(l: &Layout) -> bool {
         match l {
             Layout::Scalar(t) => *t == Type::Vector(VectorType::F64x1),
-            Layout::Struct(fields) => fields.iter().any(declares_f64x1),
+            Layout::Struct(fields) | Layout::Packed(fields) => fields.iter().any(declares_f64x1),
             Layout::Array(elem, _) => declares_f64x1(elem),
         }
     }
@@ -234,7 +238,7 @@ pub fn producer_aggregate(layout: &Layout, producer: X86VectorAbi) -> Option<Pro
     fn declares_512(l: &Layout) -> bool {
         match l {
             Layout::Scalar(t) => t.is_vector() && t.bytes() == Some(64),
-            Layout::Struct(fields) => fields.iter().any(declares_512),
+            Layout::Struct(fields) | Layout::Packed(fields) => fields.iter().any(declares_512),
             Layout::Array(elem, _) => declares_512(elem),
         }
     }
@@ -248,7 +252,7 @@ pub fn producer_aggregate(layout: &Layout, producer: X86VectorAbi) -> Option<Pro
     fn occupied(l: &Layout) -> bool {
         match l {
             Layout::Scalar(t) => *t == Type::Vector(VectorType::F64x1),
-            Layout::Struct(fields) => fields.iter().any(occupied),
+            Layout::Struct(fields) | Layout::Packed(fields) => fields.iter().any(occupied),
             Layout::Array(elem, n) => *n != 0 && occupied(elem),
         }
     }
