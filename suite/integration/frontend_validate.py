@@ -30,7 +30,16 @@ VALIDATORS = [
     ('llvm-memory', 'llvm_import_memory_validate.py'),
     ('llvm-odr', 'llvm_import_odr_validate.py'),
 ]
-LLVM_STAGES = [name for name, _ in VALIDATORS] + ['odr-core', 'llvm-odr-policy', 'cpp-coverage', 'cpp-odr']
+# One command per package: Cargo accepts a `--test` name that only one of several
+# selected packages has.
+ODR_TESTS = [
+    ('odr-ir', 'keel-ir', 'sections', 'weak_odr::'),
+    ('odr-opt', 'keel-opt', 'inline', 'weak_odr::'),
+    ('odr-codegen', 'keel-codegen', 'weak_odr', ''),
+    ('odr-llvm', 'keel-llvm', 'export', 'weak_odr::'),
+]
+LLVM_STAGES = ([name for name, _ in VALIDATORS] + [name for name, *_ in ODR_TESTS]
+               + ['llvm-odr-policy', 'cpp-coverage', 'cpp-odr'])
 
 
 def llvm_host(system, machine):
@@ -142,8 +151,9 @@ def main(argv=None):
                 tools = ['--libllvm', libllvm, '--keel', keel, '--importer', importer]
                 for name, script in VALIDATORS:
                     harness.run(name, [sys.executable, ROOT / 'suite/ir' / script, *tools, '--out', out / name])
-                harness.run('odr-core', [cargo, 'test', *cargo_flags, '-p', 'keel-ir',
-                    '-p', 'keel-opt', '-p', 'keel-codegen', '-p', 'keel-llvm', '--test', 'weak_odr'])
+                for name, package, target, module in ODR_TESTS:
+                    harness.run(name, [cargo, 'test', *cargo_flags, '-p', package, '--test', target,
+                                       *([module] if module else [])])
                 harness.run('llvm-odr-policy', [sys.executable, ROOT / 'suite/ir/test_llvm_import_odr.py',
                     *tools, '--verify-weak-odr', '-v'])
                 harness.run('cpp-coverage', [sys.executable, ROOT / 'suite/ir/cpp_coverage.py',
