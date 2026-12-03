@@ -266,10 +266,7 @@ fn combine_scaled_fields(func: &mut Function, uses: &[u32]) -> bool {
                 args: [input, bits],
             })
         };
-        let mask = insert(InstData::Iconst {
-            ty: Type::I32,
-            imm: i64::from(mask),
-        });
+        let mask = insert(InstData::iconst(Type::I32, i64::from(mask)));
         let arg = insert(InstData::Binary {
             op: BinaryOp::And,
             args: [field, mask],
