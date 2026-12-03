@@ -97,7 +97,7 @@ Diagnostics name both the definition and invocation lines.
 `crates/keel-asm/isa/a64.json` holds selected instruction names, conditions
 and encoding records copied from Arm's BSD-licensed AARCHMRS December 2025
 release (schema 2.7.4), with the source URL, archive SHA-256, metadata and
-license notice. The subset has 1647 instruction and alias forms. Generated
+license notice. The subset has 1674 instruction and alias forms. Generated
 requirements keep Arm's `FEAT_FP`, `FEAT_AdvSIMD`, `FEAT_LSE`, `FEAT_SVE` and
 `FEAT_SME` checks and the numeric feature predicates below; the default Apple
 arm64 target enables FP, AdvSIMD and LSE only. Encoding conditions are separate

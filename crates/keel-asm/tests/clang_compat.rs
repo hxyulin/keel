@@ -93,6 +93,10 @@ fn scalar_forms_from_clang_sources_match_clang() {
         frinta s4, s1
         frintx d2, d0
         frintx s2, s0
+        frinti d4, d1
+        frinti s4, s1
+        fnmul d0, d1, d2
+        fnmul s0, s1, s2
         fmaxnm d8, d8, d0
         fmaxnm s8, s8, s0
         fminnm d8, d8, d0

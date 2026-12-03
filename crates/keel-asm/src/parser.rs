@@ -402,7 +402,7 @@ fn instruction_with_features(
         "br" | "blr" | "brk" | "svc" => control::instruction(op, a),
         _ => {
             let form = float::Form::of(op);
-            if form.scalar(op) {
+            if form.scalar() {
                 float::instruction(form, op, a)
             } else {
                 match system::instruction(op, a, features)? {
