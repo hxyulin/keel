@@ -156,6 +156,45 @@ int main(void) {
 }
 
 #[test]
+fn text_and_objects_share_setup_that_ends_before_the_call() {
+    use keel_codegen::CodegenGoal;
+
+    let mut source = String::from("decl @callee(i64, i64) cc(c)\n");
+    for i in 0..20 {
+        source.push_str(&format!(
+            "func @caller{i}(ptr) cc(c) {{
+block0(v0:ptr):
+ v1 = load.i64 v0
+ v2 = iconst.i64 8
+ v3 = ptradd v0, v2
+ v4 = load.i64 v3
+ call @callee(v4, v1)
+ return
+}}\n"
+        ));
+    }
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let target = Target::Aarch64AppleDarwin;
+    let request = Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Compact,
+        },
+    )
+    .emission(emission);
+    let text = request.text(&module).unwrap();
+    assert_eq!(text.matches("\tbl\t_keel$call_setup_0\n").count(), 20);
+    assert_eq!(
+        keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap(),
+        keel_asm::assemble_source_for(target, &text).unwrap()
+    );
+}
+
+#[test]
 fn calls_keep_symbolic_relocations_and_text_object_unwind_parity() {
     let module = module();
     for target in [Target::Aarch64AppleDarwin, Target::Aarch64LinuxGnu] {

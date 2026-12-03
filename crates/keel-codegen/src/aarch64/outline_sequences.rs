@@ -222,11 +222,8 @@ impl Recorder {
     }
 
     pub(super) fn call_setup(&self, end: usize, max: usize) -> &[Step] {
-        if self
-            .steps
-            .last()
-            .is_none_or(|step| step.position.end != end)
-        {
+        // In text, the call's IR comment can follow the last step.
+        if self.begins_run || self.next != end {
             return &[];
         }
         let mut start = self.steps.len();
@@ -499,5 +496,9 @@ mod tests {
         assert!(!setup[1].can_enter);
         assert!(recorder.call_setup(4, 1).is_empty());
         assert!(recorder.call_setup(5, 24).is_empty());
+        recorder.begin_instruction(4, 6, false); // Only a comment intervened.
+        assert_eq!(recorder.call_setup(6, 24).len(), 2);
+        recorder.begin_instruction(7, 8, false); // So did another instruction.
+        assert!(recorder.call_setup(8, 24).is_empty());
     }
 }
