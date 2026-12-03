@@ -35,7 +35,7 @@ pub(crate) fn outline<P>(
         .functions
         .iter()
         .enumerate()
-        .filter(|(_, f)| context.enabled(f) && outlinable(f))
+        .filter(|(_, f)| context.enabled(f) && outlinable(f) && !f.attrs.x86_no_sse)
         .filter_map(|(index, f)| analyze(f).map(|plan| (index, plan)))
         .take(FUNCTION_LIMIT)
         .collect();

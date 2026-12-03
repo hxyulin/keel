@@ -1765,6 +1765,11 @@ fn execute_sequence(
             if !pass.enabled_for(func) || scope.is_some_and(|enabled| !enabled(func)) {
                 continue;
             }
+            let scalar_x86 = context.target == VectorTarget::X86Sse2 && func.attrs.x86_no_sse;
+            // The portable target below still has 128-bit vectors.
+            if scalar_x86 && pass.family() == PassFamily::Vectorize {
+                continue;
+            }
             let before = reporting.then(|| IrCounts::function(func));
             if versions.is_clean(pass, slot, index) {
                 // A skipped run's input was canonical when the pass required it.
@@ -1825,7 +1830,6 @@ fn execute_sequence(
                 instcombine::clear_hits();
             }
             let start = reporting.then(Instant::now);
-            let scalar_x86 = context.target == VectorTarget::X86Sse2 && func.attrs.x86_no_sse;
             let function_context = OptimizationContext {
                 canonical: pass.requires_canonical_form(),
                 target: if scalar_x86 {
