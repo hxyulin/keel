@@ -239,6 +239,18 @@ fn full_revisits_calls_exposed_by_earlier_inline_rounds() {
 }
 
 #[test]
+fn callees_without_debug_data_add_no_lexical_scope() {
+    let m = run(
+        "func @leaf(i32) -> i32 local {\nblock0(v0: i32):\n v1 = iadd v0, v0\n return v1\n}
+         func @f(i32) -> i32 {\nblock0(v0: i32):\n v1 = call @leaf(v0)\n return v1\n}",
+        &["inline"],
+    );
+    let f = m.functions.iter().find(|f| f.name == "f").unwrap();
+    assert_eq!(calls(&m, "leaf"), 0);
+    assert!(f.debug_scopes.is_empty());
+}
+
+#[test]
 fn remaps_debug_scopes_slots_and_callee_tables() {
     use keel_ir::{
         DebugScope, DebugTypeData, DebugVar, Encoding, EntityRef, Function, InsertPoint, Signature,
