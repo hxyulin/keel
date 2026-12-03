@@ -62,6 +62,16 @@ before other free registers. At `-Os`, each integer result of a multi-result
 call or return can also prefer its ABI register. Live ranges, scratch
 clobbers and interference still determine whether those registers are available.
 
+### Copies inside a block
+
+At `-O2`, `-O3` and `-Os`, a pass after allocation moves values that one block
+defines and finishes with. Such a value takes the register that a copy would
+move it to or from: a call argument or result, the return register, a block
+parameter, or the source of a conversion that keeps the bits. The register must
+hold nothing else between the definition and the last use. Functions that
+cannot use x0–x7 with call-site allocation keep their allocation. A value stays
+out of x0–x7 at an instruction that works in those registers.
+
 ## Linux ABI and code generation
 
 The Linux implementation follows the base

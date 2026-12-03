@@ -129,6 +129,7 @@ mod integer_neon;
 mod intrinsic;
 mod leaf_calls;
 mod linux;
+mod local_copies;
 mod loop_constants;
 mod lower_control;
 mod lower_memory;
@@ -1116,10 +1117,11 @@ impl<'a> FunctionCompiler<'a> {
                     Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
                 )
             });
+        let reusable_arguments = plan::extended_argument_bank(func, pools, has_tls_getter);
         let extended_bank = !private_bank
             && (!linux || linux_size_register_abi)
             && pipeline.allocator.call_site_base().is_some()
-            && plan::extended_argument_bank(func, pools, has_tls_getter);
+            && reusable_arguments;
         let allocation_pools =
             plan::AllocationPools::plan(pools, private_bank, extended_bank, &asm, moves_sp);
         let pools = allocation_pools.pools(pools);
@@ -1143,6 +1145,9 @@ impl<'a> FunctionCompiler<'a> {
         }
         crate::backend_profile::count_covers(&covers.selection);
         let bank = extended_bank.then(|| pipeline.allocator.call_site_base().unwrap());
+        let argument_locs = ((size_preset || request.emission.pressure_schedule)
+            && reusable_arguments)
+            .then_some((&param_locs[..], &calls.call_layouts));
         let mut alloc = plan::allocate(
             func,
             &pools,
@@ -1150,6 +1155,7 @@ impl<'a> FunctionCompiler<'a> {
             pipeline,
             bank,
             inline_copies,
+            argument_locs,
         )
         .map_err(err)?;
         let mut spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);
@@ -1180,6 +1186,7 @@ impl<'a> FunctionCompiler<'a> {
                     pipeline,
                     bank,
                     inline_copies,
+                    argument_locs,
                 )
                 .map_err(err)?;
                 spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);

@@ -708,6 +708,7 @@ pub(super) fn allocate(
     pipeline: &crate::CodegenPipeline<'_>,
     bank: Option<crate::regalloc::AllocationTier>,
     inline_copies: bool,
+    argument_locs: Option<(&[ArgLoc], &HashMap<Inst, abi::CallLayout>)>,
 ) -> Result<Allocation, String> {
     let is_call = |data: &InstData| {
         is_call(func, data) && (!inline_copies || intrinsic::inline_copy(func, data).is_none())
@@ -728,6 +729,14 @@ pub(super) fn allocate(
     };
     alloc.finish(&input);
     alloc.validate(&input)?;
+    if let Some((param_locs, call_layouts)) = argument_locs {
+        let copies = local_copies::LocalCopies {
+            input: &input,
+            param_locs,
+            call_layouts,
+        };
+        copies.remove(&mut alloc);
+    }
     Ok(alloc)
 }
 
