@@ -28,13 +28,13 @@
 	lea	rdi, [rsi + 8]
 	# v52 = iconst.i64 506381209866536711
 	movabs	r8, 506381209866536711
-	# store notrap v52, v1
+	# store notrap trap_ub v52, v1
 	mov	qword ptr [rbp + -48], r8
-	# store notrap v52, v4
+	# store notrap trap_ub v52, v4
 	mov	qword ptr [rdi], r8
 	# v57 = iconst.i64 72340172838076673
 	movabs	r8, 72340172838076673
-	# store notrap v57, v1
+	# store notrap trap_ub v57, v1
 	mov	qword ptr [rbp + -48], r8
 	# v12 = iconst.i32 0
 	xor	r8d, r8d
@@ -49,26 +49,26 @@
 	# v25 = iconst.i64 1
 	# v26 = ptradd v1, v25
 	lea	rbx, [rsi + 1]
-	# v67 = load.i32 notrap v4
+	# v67 = load.i32 notrap trap_ub v4
 	mov	r12d, dword ptr [rdi]
 	# v68 = iconst.i64 12
 	# v69 = ptradd v1, v68
-	# v70 = load.i16 notrap v69
+	# v70 = load.i16 notrap trap_ub v69
 	movzx	r13d, word ptr [rsi + 12]
 	# v71 = iconst.i64 14
 	# v72 = ptradd v1, v71
-	# v73 = load.i8 notrap v72
+	# v73 = load.i8 notrap trap_ub v72
 	movzx	r14d, byte ptr [rsi + 14]
-	# store notrap v23, v26
+	# store notrap trap_ub v23, v26
 	mov	qword ptr [rbx], r9
 	# v75 = ptradd v26, v3
-	# store notrap v67, v75
+	# store notrap trap_ub v67, v75
 	mov	dword ptr [rbx + 8], r12d
 	# v77 = ptradd v26, v68
-	# store notrap v70, v77
+	# store notrap trap_ub v70, v77
 	mov	word ptr [rbx + 12], r13w
 	# v79 = ptradd v26, v71
-	# store notrap v73, v79
+	# store notrap trap_ub v73, v79
 	mov	byte ptr [rbx + 14], r14b
 	# v28 = load.i64 notrap v1
 	mov	r9, qword ptr [rbp + -48]

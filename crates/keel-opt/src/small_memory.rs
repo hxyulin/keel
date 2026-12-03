@@ -173,10 +173,10 @@ fn expand(
             continue;
         }
         let (id, args) = (*id, args.clone());
-        // memcpy requires valid ranges. Keep that contract after expansion
-        // so a later loop transform can combine its exact accesses.
+        // The operations require valid ranges. Keep that contract after
+        // expansion so that later passes can combine the exact accesses.
         let flags = MemoryFlags {
-            trap_ub: id == Intrinsic::Memcpy && !f.attrs.preserve_memory_faults,
+            trap_ub: !f.attrs.preserve_memory_faults,
             ..MemoryFlags::default()
         };
         let Some(size) = expanded_length(f, at, limit) else {

@@ -74,10 +74,11 @@ pub(crate) fn exact_int_splat(func: &Function, value: Value, ty: VectorType) -> 
 /// Whether a materialized narrow value has zero bits above its IR width.
 /// This is a definition invariant, not a property of narrow types: arguments,
 /// block parameters (even with clean incoming edges), calls, truncations and
-/// arithmetic do not qualify. Resolve aliases before inspecting the definition.
+/// narrow arithmetic do not qualify. Resolve aliases before inspecting the definition.
 ///
 /// Plain i8/i16 loads write a zero-extended full GPR on both targets. AArch64
-/// comparisons, i32 loads and i32 logical operations write the whole W register. x86 SETcc only writes a byte.
+/// comparisons, i32 loads and i32 arithmetic other than division write the
+/// whole W register. x86 SETcc only writes a byte.
 /// Both emitters' scalar register/stack transfers, including Fast/Full spills,
 /// edge copies and experimental allocation edits, copy all 64 bits. Thus the
 /// invariant follows the value through allocation, without tracking registers.
@@ -91,6 +92,7 @@ pub(crate) fn zero_extended_narrow(
     aarch64: bool,
 ) -> bool {
     use crate::regalloc::{Loc, OperandKind, ValuePart};
+    use keel_ir::BinaryOp;
     let value = func.resolve(value);
     let ty = func.value_type(value);
     let word = aarch64 && ty == Type::I32;
@@ -124,7 +126,15 @@ pub(crate) fn zero_extended_narrow(
             func.inst_data(inst),
             InstData::Load { ty: Type::I32, .. }
                 | InstData::Binary {
-                    op: keel_ir::BinaryOp::And | keel_ir::BinaryOp::Or | keel_ir::BinaryOp::Xor,
+                    op: BinaryOp::And
+                        | BinaryOp::Or
+                        | BinaryOp::Xor
+                        | BinaryOp::Iadd
+                        | BinaryOp::Isub
+                        | BinaryOp::Imul
+                        | BinaryOp::Shl
+                        | BinaryOp::Ushr
+                        | BinaryOp::Sshr,
                     ..
                 }
         ))

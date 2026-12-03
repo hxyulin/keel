@@ -25,16 +25,16 @@ Lmain_block0:
 	movk	x11, #0x707, lsl #16
 	movk	x11, #0x707, lsl #32
 	movk	x11, #0x707, lsl #48
-	; store notrap v52, v1
+	; store notrap trap_ub v52, v1
 	str	x11, [sp, #0]
-	; store notrap v52, v4
+	; store notrap trap_ub v52, v4
 	str	x11, [x10]
 	; v57 = iconst.i64 72340172838076673
 	movz	x11, #0x101
 	movk	x11, #0x101, lsl #16
 	movk	x11, #0x101, lsl #32
 	movk	x11, #0x101, lsl #48
-	; store notrap v57, v1
+	; store notrap trap_ub v57, v1
 	str	x11, [sp, #0]
 	; v12 = iconst.i32 0
 	movz	w11, #0x0
@@ -55,26 +55,26 @@ Lmain_block0:
 	; v25 = iconst.i64 1
 	; v26 = ptradd v1, v25
 	add	x13, x9, #1
-	; v67 = load.i32 notrap v4
+	; v67 = load.i32 notrap trap_ub v4
 	ldr	w14, [x10]
 	; v68 = iconst.i64 12
 	; v69 = ptradd v1, v68
-	; v70 = load.i16 notrap v69
+	; v70 = load.i16 notrap trap_ub v69
 	ldrh	w15, [x9, #12]
 	; v71 = iconst.i64 14
 	; v72 = ptradd v1, v71
-	; v73 = load.i8 notrap v72
+	; v73 = load.i8 notrap trap_ub v72
 	ldrb	w19, [x9, #14]
-	; store notrap v23, v26
+	; store notrap trap_ub v23, v26
 	str	x12, [x13]
 	; v75 = ptradd v26, v3
-	; store notrap v67, v75
+	; store notrap trap_ub v67, v75
 	str	w14, [x13, #8]
 	; v77 = ptradd v26, v68
-	; store notrap v70, v77
+	; store notrap trap_ub v70, v77
 	strh	w15, [x13, #12]
 	; v79 = ptradd v26, v71
-	; store notrap v73, v79
+	; store notrap trap_ub v73, v79
 	strb	w19, [x13, #14]
 	; v28 = load.i64 notrap v1
 	ldr	x12, [sp, #0]

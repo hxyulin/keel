@@ -47,7 +47,6 @@ Lscalar_signed_block0:
 	; v5 = iadd v2, v4
 	add	w10, w10, w11
 	; v6 = uext.i64 v5
-	mov	w10, w10
 	; v7 = iconst.i64 2
 	; v8 = ptradd v0, v7
 	add	x9, x9, #2

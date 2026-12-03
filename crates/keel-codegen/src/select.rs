@@ -1421,10 +1421,12 @@ impl Selection {
                                         )
                             })
                         && match target {
+                            // A scaled unsigned or an unscaled signed offset.
                             Target::Aarch64 => {
-                                offset >= 0
-                                    && offset % i64::from(size) == 0
-                                    && offset / i64::from(size) < 4096
+                                (-256..256).contains(&offset)
+                                    || offset >= 0
+                                        && offset % i64::from(size) == 0
+                                        && offset / i64::from(size) < 4096
                             }
                             Target::X86 => i32::try_from(offset).is_ok(),
                         }

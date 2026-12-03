@@ -200,7 +200,9 @@ Unnamed 128-bit variadic values use the SIMD save area when available, then
 `va_arg`.
 
 A single-vector aggregate wrapper uses one XMM, YMM or ZMM register when
-registers remain available. MEMORY aggregates use byval/sret. Wide wrappers
+registers remain available. MEMORY aggregates use byval/sret. A copy of more
+than 128 bytes (48 with the Size goal) is a loop of 32-byte steps, except in
+functions without SSE. Wide wrappers
 with empty members require explicit `x86_vector_abi(gnu)` or
 `x86_vector_abi(clang)` when the producers disagree: GCC uses the vector
 register, while Clang uses MEMORY. Untagged ambiguous wrappers are rejected.

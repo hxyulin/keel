@@ -211,3 +211,69 @@ int main(void) {
         }
     }
 }
+
+#[test]
+fn large_struct_arguments_are_copied_in_a_loop() {
+    use keel_codegen::{CodegenGoal, EmissionOptions, Request, Target};
+    let module = keel_ir::parse(
+        r#"
+decl @take(i64, ptr byval [4107 x i8], ptr byval [4107 x i8], i64) -> i64 cc(c)
+func @pass(ptr, ptr, i64) -> i64 cc(c) {
+block0(v0: ptr, v1: ptr, v2: i64):
+ v3 = iconst.i64 5
+ v4 = call @take(v3, v0, v1, v2)
+ v5 = load.i8 v0
+ v6 = uext.i64 v5
+ v7 = iadd v4, v6
+ return v7
+}
+"#,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let oracle = native_oracle::PreparedOracle::new(
+        "struct-arguments",
+        r#"
+typedef struct { unsigned char c[4107]; } Large;
+long pass(Large *, Large *, long);
+long take(long a, Large x, Large y, long b) {
+    for (int i = 0; i < 4107; ++i)
+        if (x.c[i] != i % 251 || y.c[i] != i % 241) return -1;
+    x.c[0] = y.c[0] = 99;
+    return a * 100 + b;
+}
+int main(void) {
+    static Large x, y;
+    for (int i = 0; i < 4107; ++i) x.c[i] = i % 251, y.c[i] = i % 241;
+    return pass(&x, &y, 7) != 507 || x.c[0] || y.c[0];
+}
+"#,
+        &[],
+    );
+    for goal in [CodegenGoal::Speed, CodegenGoal::Size] {
+        let mut emission = EmissionOptions::default();
+        emission.goal = goal;
+        for target in [
+            Target::Aarch64AppleDarwin,
+            Target::Aarch64LinuxGnu,
+            Target::X86_64LinuxGnu,
+        ] {
+            let pipeline = CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &AllocationTier::Full,
+            };
+            let request = Request::new(target, pipeline).emission(emission);
+            let assembly = request.text(&module).unwrap();
+            assert!(assembly.lines().count() < 100, "{assembly}");
+            let object =
+                keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+            assert_eq!(
+                object,
+                keel_asm::assemble_source_for(target, &assembly).unwrap()
+            );
+            if target == Target::Aarch64AppleDarwin {
+                oracle.run(&object, "struct arguments of 4,107 bytes");
+            }
+        }
+    }
+}

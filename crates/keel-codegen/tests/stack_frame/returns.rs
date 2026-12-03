@@ -147,7 +147,7 @@ int main(void) {
                     assert!(run.status.success(), "{allocation:?}: {run:?}");
                 }
             }
-            assert_eq!(sizes[1], sizes[0], "{target:?}/{allocation:?}: {sizes:?}");
+            assert!(sizes[1] <= sizes[0], "{target:?}/{allocation:?}: {sizes:?}");
         }
     }
     std::fs::remove_dir_all(dir).unwrap();

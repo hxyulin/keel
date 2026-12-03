@@ -62,6 +62,16 @@ before other free registers. At `-Os`, each integer result of a multi-result
 call or return can also prefer its ABI register. Live ranges, scratch
 clobbers and interference still determine whether those registers are available.
 
+### Copies inside a block
+
+At `-O2`, `-O3` and `-Os`, a pass after allocation moves values that one block
+defines and finishes with. Such a value takes the register that a copy would
+move it to or from: a call argument or result, the return register, a block
+parameter, or the source of a conversion that keeps the bits. The register must
+hold nothing else between the definition and the last use. Functions that
+cannot use x0–x7 with call-site allocation keep their allocation. A value stays
+out of x0–x7 at an instruction that works in those registers.
+
 ## Linux ABI and code generation
 
 The Linux implementation follows the base
@@ -391,7 +401,8 @@ access across a marker: the loads that fuse into a consumer must sit next to it.
 Argument areas may be larger than 4,080 bytes for incoming parameters and for
 direct or indirect calls. Loads and stores use scaled immediate offsets when
 they fit and form a scratch address otherwise; aggregate copies follow the
-same rule for their final narrow pieces. Outgoing argument areas still count
+same rule for their final narrow pieces. A by-value struct of more than 128
+bytes (48 with the Size goal) is copied in a loop of 32-byte steps. Outgoing argument areas still count
 toward the allocator's 32,760-byte spill-area bound and the function's
 frame-size bound.
 
@@ -416,6 +427,10 @@ Size mode can encode a dense switch as byte indices followed by one
 register copies keep separate destinations. The saved bytes must cover
 the index load, address adjustment and padding.
 
+Loads and stores consume a single-use, same-block `ptradd` of a constant that
+is a multiple of the access size up to 4,095 units, or any offset from -256 to
+255 (`ldur` and `stur`).
+
 Scalar loads and stores can consume a single-use, same-block `ptradd` with an
 i64 register offset. A single-use i64 shift is absorbed when its masked count
 is zero or log2 of the access size, giving a register-offset address in the
@@ -428,17 +443,19 @@ lines prevent the fold. Narrow index extension is not folded. Stack offsets
 depend on the spill frame, so stack address folding is finalized after
 allocation.
 
-Size mode can pair consecutive scalar loads or stores with the same base and
-adjacent offsets. The fault flags must permit pairing, and the values must
+Size mode and pressure scheduling, which `-O2` and `-O3` select, pair
+consecutive scalar or vector loads or stores with the same base and adjacent
+offsets. The fault flags must permit pairing, and the values must
 already have registers. Paired load results occupy distinct registers. Folded
-address calculations may separate accesses in IR. Size also uses a paired
-load for a 16-byte by-value argument passed in two integer registers. It
-pairs two-word ABI transfers to and from fixed stack slots, and can copy a
-16-byte by-value argument with one paired load and one paired store. A
+address calculations may separate accesses in IR. A 16-byte by-value argument
+passed in two integer registers uses a paired load. Two-word ABI transfers to
+and from fixed stack slots are paired, and a 16-byte by-value argument is
+copied with one paired load and one paired store. A
 register-returned 16-byte struct uses a paired store directly to its fixed
 destination when the offset fits. Parallel copies can pair successive integer
-reloads from adjacent spill slots. These size rules apply outside functions
-with a large dense switch.
+reloads from adjacent spill slots. None of these rules applies in a function
+with a large dense switch. A paired load takes about four cycles longer to
+read a value that was just stored, and interpreters do that in each case.
 
 ### Covers
 

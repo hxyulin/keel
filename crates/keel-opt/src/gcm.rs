@@ -727,7 +727,7 @@ fn fixed_base(func: &Function, inst: Inst, early: &[u32]) -> bool {
 /// Whether `user` loads or stores at most 8 bytes at `address`, without
 /// storing `address` itself, and every backend folds constant offset `k` into
 /// the access. AArch64 needs a non-negative multiple of the access size, below
-/// 4096 times it.
+/// 4096 times it. It also folds -256 to 255, but splitting those saved nothing.
 fn folds_offset(func: &Function, user: Inst, address: Value, k: i64) -> bool {
     let (ty, addr) = match *func.inst_data(user) {
         InstData::Load { ty, addr, .. } => (ty, addr),

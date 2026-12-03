@@ -129,6 +129,7 @@ mod integer_neon;
 mod intrinsic;
 mod leaf_calls;
 mod linux;
+mod local_copies;
 mod loop_constants;
 mod lower_control;
 mod lower_memory;
@@ -265,6 +266,12 @@ pub fn compile_program_with_pipeline(
     request(pools, pipeline).program(module)
 }
 
+/// Orders instructions and places long constants before allocation.
+fn schedule(func: &Function, emission: crate::EmissionOptions) -> std::borrow::Cow<'_, Function> {
+    let func = crate::schedule::prepare(func, emission.pressure_schedule);
+    loop_constants::hoist(func, emission.pressure_schedule)
+}
+
 pub(crate) fn compile_output<'module>(
     module: &'module Module,
     pools: &'module Pools<'module>,
@@ -336,13 +343,10 @@ pub(crate) fn compile_output<'module>(
                 leaf_calls::Prepared::default(),
             )
         } else {
-            leaf_calls::prepare(
-                &symbols,
-                pools,
-                pipeline,
-                structured,
-                emission.unwind_tables,
-            )?
+            let request = crate::Request::new(target, *pipeline)
+                .pools(pools)
+                .emission(emission);
+            leaf_calls::prepare(&symbols, &request, structured)?
         };
     let outline = !linux && crate::emission::can_outline_calls(module, emission);
     let mut functions = Vec::new();
@@ -378,12 +382,11 @@ pub(crate) fn compile_output<'module>(
             )
         });
         let lowered = vector::lower(&promoted);
-        let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
-        let func = loop_constants::hoist(func, emission.pressure_schedule);
+        let func = schedule(&lowered, emission);
         let request = crate::Request::new(target, pipeline)
             .pools(pools)
             .emission(emission);
-        let mut compiler = FunctionCompiler::new_for_target(
+        let mut compiler = FunctionCompiler::new(
             &func,
             &function_symbols,
             &request,
@@ -864,7 +867,7 @@ struct FunctionCompiler<'a> {
     constant_shifts: HashMap<Inst, u32>,
     packed_absolute_values: HashMap<Inst, Value>,
     paired_memory_second: Option<Inst>,
-    size_memory_pairs: bool,
+    memory_pairs: bool,
     size_optimized: bool,
     bit_branches: bool,
     call_setup: Option<outline_calls::Recorder>,
@@ -1015,26 +1018,10 @@ impl<'a> FunctionCompiler<'a> {
         (register, offsets)
     }
 
-    fn new(
-        func: &'a Function,
-        symbols: &'a crate::symbols::Symbols<'a>,
-        pools: &Pools,
-        pipeline: &crate::CodegenPipeline<'_>,
-        structured: bool,
-        leaf_summaries: &leaf_calls::Summaries,
-    ) -> Result<Self, CodegenError> {
-        Self::new_for_target(
-            func,
-            symbols,
-            &crate::Request::new(crate::Target::Aarch64AppleDarwin, *pipeline).pools(pools),
-            structured,
-            leaf_summaries,
-        )
-    }
     /// Checks the function, then plans it in phases: call area, inline
     /// assembly, allocation pools, selection and covers, allocation, spill
     /// area, IR stack slots and the frame size.
-    fn new_for_target(
+    fn new(
         func: &'a Function,
         symbols: &'a crate::symbols::Symbols<'a>,
         request: &crate::Request<'_>,
@@ -1121,10 +1108,11 @@ impl<'a> FunctionCompiler<'a> {
                     Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
                 )
             });
+        let reusable_arguments = plan::extended_argument_bank(func, pools, has_tls_getter);
         let extended_bank = !private_bank
             && (!linux || linux_size_register_abi)
             && pipeline.allocator.call_site_base().is_some()
-            && plan::extended_argument_bank(func, pools, has_tls_getter);
+            && reusable_arguments;
         let allocation_pools =
             plan::AllocationPools::plan(pools, private_bank, extended_bank, &asm, moves_sp);
         let pools = allocation_pools.pools(pools);
@@ -1148,6 +1136,9 @@ impl<'a> FunctionCompiler<'a> {
         }
         crate::backend_profile::count_covers(&covers.selection);
         let bank = extended_bank.then(|| pipeline.allocator.call_site_base().unwrap());
+        let argument_locs = ((size_preset || request.emission.pressure_schedule)
+            && reusable_arguments)
+            .then_some((&param_locs[..], &calls.call_layouts));
         let mut alloc = plan::allocate(
             func,
             &pools,
@@ -1155,6 +1146,7 @@ impl<'a> FunctionCompiler<'a> {
             pipeline,
             bank,
             inline_copies,
+            argument_locs,
         )
         .map_err(err)?;
         let mut spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);
@@ -1185,6 +1177,7 @@ impl<'a> FunctionCompiler<'a> {
                     pipeline,
                     bank,
                     inline_copies,
+                    argument_locs,
                 )
                 .map_err(err)?;
                 spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);
@@ -1281,7 +1274,7 @@ impl<'a> FunctionCompiler<'a> {
             goal != crate::CodegenGoal::Size && pipeline.allocator.name() == "bounded",
         );
         // A dense dispatch executes tight, latency-sensitive case bodies.
-        let size_memory_pairs = size_preset
+        let memory_pairs = (size_preset || request.emission.pressure_schedule)
             && !func.attrs.optnone
             && !func.attrs.preserve_memory_faults
             && !(func.num_blocks() >= 64
@@ -1320,7 +1313,7 @@ impl<'a> FunctionCompiler<'a> {
             replicate_loads,
             constant_shifts,
             paired_memory_second: None,
-            size_memory_pairs,
+            memory_pairs,
             size_optimized,
             bit_branches: false,
             call_setup: None,
@@ -2879,7 +2872,7 @@ impl<'a> FunctionCompiler<'a> {
         }) = sret
         {
             let pair = match regs.as_slice() {
-                [Loc::Reg(lo), Loc::Reg(hi)] if self.size_memory_pairs && layout.size() == 16 => {
+                [Loc::Reg(lo), Loc::Reg(hi)] if self.memory_pairs && layout.size() == 16 => {
                     Some((*lo, *hi))
                 }
                 _ => None,
@@ -2930,7 +2923,7 @@ impl<'a> FunctionCompiler<'a> {
     /// fit.
     fn store_struct_regs(&mut self, regs: &[Loc], layout: &Layout, area: usize) {
         let base = Reg::from(self.base);
-        if self.size_memory_pairs
+        if self.memory_pairs
             && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
             && let Some(address) = Self::word_pair_address(base, area)
         {
@@ -2970,7 +2963,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             StructClass::Gprs { count } => {
-                if self.size_memory_pairs
+                if self.memory_pairs
                     && count == 2
                     && let Some(address) = Self::word_pair_address(base, area)
                 {
@@ -2989,7 +2982,7 @@ impl<'a> FunctionCompiler<'a> {
     /// Loads a struct at `[x<p>]` into argument registers `regs`, reading
     /// exactly its bytes (reading past its end could fault).
     fn load_struct_exact(&mut self, regs: &[Loc], layout: &Layout, p: u8) {
-        if self.size_memory_pairs
+        if self.memory_pairs
             && layout.size() == 16
             && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
         {
@@ -3070,9 +3063,10 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// Copies `size` bytes from `[x<src>]` to `[<base>, #to]` through x17.
-    fn copy_bytes(&mut self, base: &str, to: usize, src: u8, size: u64) {
-        if self.size_memory_pairs
+    /// Copies `size` bytes from `[x<src>]` to `[<base>, #to]` through the
+    /// scratch registers. A large struct takes a loop of 32-byte steps.
+    fn copy_bytes(&mut self, base: &str, mut to: usize, mut src: u8, mut size: u64) {
+        if self.memory_pairs
             && size == 16
             && !matches!(src, S1 | S2)
             && let Some(address) = Self::word_pair_address(Reg::from(base), to)
@@ -3081,12 +3075,36 @@ impl<'a> FunctionCompiler<'a> {
             self.word_pair("stp", [S1, S2], address);
             return;
         }
+        let mut dst = Reg::from(base);
+        if size > lowering::inline_copy_limit(self.size_optimized) {
+            let label = self.copy_label(to);
+            self.address(Loc::Reg(S2), base, to);
+            if src != S0 {
+                self.move_gp(S0, src, true);
+            }
+            self.materialize(S1, size & !31, true);
+            self.out.label(label.clone());
+            for (op, address) in [("ldp", S0), ("stp", S2)] {
+                self.mach(
+                    op,
+                    [
+                        Reg::q(FS0).into(),
+                        Reg::q(FS1).into(),
+                        Address::base(Reg::x(address)).into(),
+                        Arg::imm(32),
+                    ],
+                );
+            }
+            self.mach("sub", [Reg::x(S1).into(), Reg::x(S1).into(), Arg::imm(32)]);
+            self.compare_branch(Reg::x(S1), true, Name::Text(&label));
+            (dst, to, src, size) = (Reg::x(S2), 0, S0, size & 31);
+        }
         for (at, n) in pieces(size) {
             let (load, store) = piece_ops(n);
             let wide = if n == 8 { 'x' } else { 'w' };
             let address = self.stack_arg_address(Reg::x(src), at as usize, n as usize, S2);
             self.mach(load, [Reg::scalar(wide, S1).into(), address.into()]);
-            let address = self.stack_arg_address(Reg::from(base), to + at as usize, n as usize, S2);
+            let address = self.stack_arg_address(dst, to + at as usize, n as usize, S2);
             self.mach(store, [(Reg::scalar(wide, S1)).into(), address.into()]);
         }
     }
@@ -4361,7 +4379,7 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             self.copy_temp.map_or(Loc::Reg(S0), Loc::Stack)
         };
-        if !self.size_memory_pairs || moves.len() < 2 {
+        if !self.memory_pairs || moves.len() < 2 {
             for_each_move(moves, temp, |dst, src| self.emit_move(dst, src));
             return;
         }
