@@ -58,6 +58,7 @@ int main(void) {
     printf("fetch_add %td %td\n", old_item - items, h.pointer - items);
     atomic_fetch_sub_explicit(&h.pointer, calls - 3, memory_order_relaxed);
     printf("fetch_sub %td\n", h.pointer - items);
+    printf("consume %td\n", kill_dependency(atomic_load_explicit(&h.pointer, memory_order_consume)) - items);
     char *plain = bytes;
     int *words = values;
     __atomic_fetch_add(&plain, 2, __ATOMIC_SEQ_CST);

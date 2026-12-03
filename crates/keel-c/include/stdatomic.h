@@ -51,6 +51,7 @@ typedef _Atomic(uint_fast64_t) atomic_uint_fast64_t;
 #define ATOMIC_LLONG_LOCK_FREE __GCC_ATOMIC_LLONG_LOCK_FREE
 #define ATOMIC_POINTER_LOCK_FREE __GCC_ATOMIC_POINTER_LOCK_FREE
 #define ATOMIC_VAR_INIT(value) (value)
+#define kill_dependency(value) (value)
 #define atomic_init(p, value) __c11_atomic_init(p, value)
 #define atomic_is_lock_free(p) __atomic_is_lock_free(sizeof(*(p)), (p))
 #define atomic_thread_fence(order) __c11_atomic_thread_fence(order)
