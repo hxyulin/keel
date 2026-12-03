@@ -793,8 +793,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     for warning in &executable.warnings {
         eprintln!("keel link: warning: {warning}");
     }
-    let mode = if relocatable { 0o644 } else { 0o755 };
-    keel_util::fs::replace(&output, Some(mode), |file| {
+    keel_util::fs::replace(&output, !relocatable, |file| {
         use std::io::Write;
         file.write_all(&executable.bytes)
     })

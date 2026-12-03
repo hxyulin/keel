@@ -30,7 +30,7 @@ fn output_is_identical_for_every_codegen_thread_count() {
         for flags in [&["-O0"][..], &["-O2"], &["-O2", "-g"]] {
             for object in [false, true] {
                 let mut outputs = Vec::new();
-                for threads in ["1", "3", "16"] {
+                for threads in ["1", "3", "100000"] {
                     let out = format!("out-{threads}");
                     let mut args = vec!["cc", "--target", target, "--codegen-threads", threads];
                     args.extend_from_slice(flags);

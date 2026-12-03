@@ -59,7 +59,7 @@ fn run() -> Result<(), String> {
     let llvm = export(&module, target)?;
     if let Some(path) = output.filter(|s| s != "-") {
         // Only publish a complete successful translation.
-        keel_util::fs::replace(Path::new(&path), None, |file| {
+        keel_util::fs::replace(Path::new(&path), false, |file| {
             file.write_all(llvm.as_bytes())
         })
         .map_err(|e| e.to_string())?;

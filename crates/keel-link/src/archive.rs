@@ -267,7 +267,7 @@ fn append(out: &mut Vec<u8>, name: &str, bytes: &[u8], darwin: bool) -> Result<u
 pub fn write(inputs: &[Input<'_>], target: Target, output: &Path) -> Result<()> {
     use std::io::Write;
     let bytes = build(inputs, target)?;
-    keel_util::fs::replace(output, None, |file| file.write_all(&bytes))
+    keel_util::fs::replace(output, false, |file| file.write_all(&bytes))
         .map_err(|e| format!("{}: {e}", output.display()).into())
 }
 

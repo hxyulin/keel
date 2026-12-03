@@ -672,6 +672,44 @@ fn preprocessing_releases_mapped_input_before_in_place_output() {
     assert!(success(invoke(&dir, &["cc", "--emit-ir", "main.i"])).contains("@main"));
 }
 
+#[cfg(unix)]
+#[test]
+fn text_output_reaches_links_redirected_stdout_and_closed_pipes() {
+    use std::fs;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("text-output-destinations");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.c"), "int f(int x) { return x + 1; }\n").unwrap();
+    let keel = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_keel"));
+        command.current_dir(&dir).args(["cc", "a.c"]).args(args);
+        command
+    };
+    success(keel(&["-o", "plain.s"]).output().unwrap());
+    let expected = fs::read(dir.join("plain.s")).unwrap();
+
+    fs::write(dir.join("real.s"), "old").unwrap();
+    std::os::unix::fs::symlink("real.s", dir.join("link.s")).unwrap();
+    success(keel(&["-o", "link.s"]).output().unwrap());
+    assert!(dir.join("link.s").is_symlink());
+    assert_eq!(fs::read(dir.join("real.s")).unwrap(), expected);
+
+    let redirected = fs::File::create(dir.join("redirected.s")).unwrap();
+    let status = keel(&["-o", "/dev/stdout"]).stdout(redirected).status();
+    assert!(status.unwrap().success());
+    assert_eq!(fs::read(dir.join("redirected.s")).unwrap(), expected);
+
+    for kind in [&["--emit-ir"][..], &["-E"], &[]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = keel(kind).stdout(writer).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("stdout: Broken pipe"), "{stderr}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn raw_c_preprocessing_composes_with_native_object_output() {

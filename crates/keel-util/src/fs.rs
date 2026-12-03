@@ -1,8 +1,8 @@
 //! Output files that are replaced whole or not at all.
 
 use std::fs::{File, OpenOptions};
-use std::io;
-use std::path::Path;
+use std::io::{self, Seek};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Write a new file with `write` and rename it over `path`.
@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// The temporary file sits in the destination's directory, so the rename
 /// stays on one filesystem, and `create_new` keeps concurrent processes from
 /// sharing it. The file is opened for reading and writing, so `write` can
-/// read back what it wrote. On Unix, `mode` sets its permission bits; `None`
-/// keeps the default the process umask gives. After `write` returns, the file
+/// read back what it wrote. The process umask gives its mode; `executable`
+/// asks for execute permission. After `write` returns, the file
 /// is renamed over `path`, so readers see either the old or the new file.
 /// It is not flushed to disk: like other compilers and linkers, a crash can
 /// lose the new output, and on macOS a full flush doubled link wall time. Any
@@ -20,56 +20,105 @@ use std::sync::atomic::{AtomicU64, Ordering};
 ///
 /// The file is closed before the rename, so a running executable at `path`
 /// keeps its old inode.
+///
+/// A device, FIFO or standard stream at `path` is never replaced. The finished
+/// output is copied into it, and also into an existing file whose directory
+/// does not accept new files, unless `executable` is set.
 pub fn replace(
     path: &Path,
-    mode: Option<u32>,
+    executable: bool,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "output path has no file name")
+    })?;
+    let stream = open_stream(path).transpose()?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let name = path.file_name().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "output path has no file name")
-    })?;
-    let (temporary, mut file) = loop {
-        let mut temporary_name = std::ffi::OsString::from(".");
-        temporary_name.push(name);
-        temporary_name.push(format!(
-            ".{}.{}.tmp",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let temporary = parent.join(temporary_name);
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(file) => break (temporary, file),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+    let mut in_place = stream.is_some();
+    let created = if in_place {
+        Temporary::create(&std::env::temp_dir(), name, false)
+    } else {
+        match Temporary::create(parent, name, executable) {
+            // Overwriting an executable in place would change running processes.
+            Err(e)
+                if !executable
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                    )
+                    && path.is_file() =>
+            {
+                in_place = true;
+                Temporary::create(&std::env::temp_dir(), name, false)
+            }
+            created => created,
         }
     };
-    let result = (|| {
+    let (temporary, mut file) = created?;
+    write(&mut file)?;
+    if in_place {
+        file.rewind()?;
+        let mut output = match stream {
+            Some(stream) => stream,
+            None => OpenOptions::new().write(true).truncate(true).open(path)?,
+        };
+        return io::copy(&mut file, &mut output).map(drop);
+    }
+    drop(file);
+    std::fs::rename(&temporary.0, path)
+}
+
+/// Open `path` for writing in place if it is a device or FIFO, or names an open
+/// file descriptor such as `/dev/stdout`. Those are never replaced by a file.
+pub fn open_stream(path: &Path) -> Option<io::Result<File>> {
+    // A standard stream redirected to a file looks regular. Appending keeps
+    // what others wrote to it.
+    let stream = path.starts_with("/proc")
+        || path
+            .parent()
+            .is_some_and(|p| p == Path::new("/dev") || p == Path::new("/dev/fd"))
+        || std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir());
+    stream.then(|| OpenOptions::new().append(true).open(path))
+}
+
+/// A file that is removed on drop, also when `write` panics. After the rename
+/// no file has this name.
+struct Temporary(PathBuf);
+impl Temporary {
+    fn create(parent: &Path, name: &std::ffi::OsStr, executable: bool) -> io::Result<(Self, File)> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
         #[cfg(unix)]
-        if let Some(mode) = mode {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        if executable {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o777);
         }
         #[cfg(not(unix))]
-        let _ = mode;
-        write(&mut file)?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-        return result;
+        let _ = executable;
+        loop {
+            let mut temporary = std::ffi::OsString::from(".");
+            temporary.push(name);
+            temporary.push(format!(
+                ".{}.{}.tmp",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let temporary = parent.join(temporary);
+            match options.open(&temporary) {
+                Ok(file) => return Ok((Self(temporary), file)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
     }
-    Ok(())
+}
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[cfg(test)]
@@ -105,7 +154,7 @@ mod tests {
         let dir = Dir::new("replace");
         let path = dir.0.join("out.o");
         std::fs::write(&path, b"old").unwrap();
-        replace(&path, None, |file| {
+        replace(&path, false, |file| {
             file.write_all(b"new contents")?;
             file.rewind()?;
             let mut back = String::new();
@@ -123,7 +172,7 @@ mod tests {
         let dir = Dir::new("failure");
         let path = dir.0.join("out.o");
         std::fs::write(&path, b"old").unwrap();
-        let error = replace(&path, None, |file| {
+        let error = replace(&path, false, |file| {
             file.write_all(b"partial")?;
             Err(io::Error::other("write failed"))
         })
@@ -133,14 +182,47 @@ mod tests {
         assert_eq!(dir.entries(), ["out.o"]);
     }
 
+    #[test]
+    fn a_panic_removes_the_temporary() {
+        let dir = Dir::new("panic");
+        let path = dir.0.join("out.s");
+        let result = std::panic::catch_unwind(|| replace(&path, false, |_| panic!("stop")));
+        assert!(result.is_err());
+        assert_eq!(dir.entries(), [""; 0]);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn sets_requested_mode() {
+    fn executables_follow_the_umask() {
         use std::os::unix::fs::PermissionsExt;
         let dir = Dir::new("mode");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        // A directory shows the umask without changing it for other tests.
+        let expected = mode(&dir.0);
         let path = dir.0.join("a.out");
-        replace(&path, Some(0o755), |file| file.write_all(b"x")).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o755);
+        replace(&path, true, |file| file.write_all(b"x")).unwrap();
+        assert_eq!(mode(&path), expected);
+        replace(&path, false, |file| file.write_all(b"x")).unwrap();
+        assert_eq!(mode(&path), expected & 0o666);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn devices_and_files_in_closed_directories_are_written_in_place() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        replace(Path::new("/dev/null"), true, |file| file.write_all(b"x")).unwrap();
+        let null = std::fs::metadata("/dev/null").unwrap();
+        assert!(null.file_type().is_char_device());
+
+        let dir = Dir::new("closed");
+        let path = dir.0.join("out.s");
+        std::fs::write(&path, b"old contents").unwrap();
+        let permissions = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&dir.0, permissions(0o555)).unwrap();
+        let written = replace(&path, false, |file| file.write_all(b"new"));
+        std::fs::set_permissions(&dir.0, permissions(0o755)).unwrap();
+        written.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(dir.entries(), ["out.s"]);
     }
 }

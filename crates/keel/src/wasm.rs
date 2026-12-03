@@ -188,6 +188,6 @@ fn emit(opts: &DriverOptions, module: &Module) -> Result<(), String> {
 }
 
 fn publish(output: &Path, bytes: &[u8]) -> Result<(), String> {
-    keel_util::fs::replace(output, None, |file| file.write_all(bytes))
+    keel_util::fs::replace(output, false, |file| file.write_all(bytes))
         .map_err(|e| format!("{}: {e}", output.display()))
 }

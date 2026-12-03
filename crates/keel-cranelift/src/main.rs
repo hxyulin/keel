@@ -83,7 +83,7 @@ fn run() -> Result<(), String> {
     }
     // Publish through a temporary file, so an existing output survives any
     // failure.
-    keel_util::fs::replace(Path::new(&output), None, |file| file.write_all(&bytes))
+    keel_util::fs::replace(Path::new(&output), false, |file| file.write_all(&bytes))
         .map_err(|e| e.to_string())
 }
 

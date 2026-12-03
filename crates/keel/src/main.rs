@@ -1600,6 +1600,12 @@ fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
     };
     let request = keel_codegen::Request::new(target, pipeline).emission(opts.emission_options());
     let threads = codegen_threads(opts, &module);
+    // A large function at the head of the queue holds back the output;
+    // the other workers keep compiling up to this many functions ahead.
+    // On sqlite3.c at -O, object codegen took 20% longer with 64 than
+    // with 256, and 9% less with 512, but 512 doubled the live heap that
+    // codegen adds over one thread, to 15 MB.
+    let budget = std::num::NonZeroUsize::new(256).expect("nonzero");
     let parallel = keel_codegen::parallel::Options {
         target,
         pipeline: keel_codegen::parallel::Pipeline {
@@ -1608,13 +1614,9 @@ fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
         },
         emission: opts.emission_options(),
         pools: None,
-        workers: threads,
-        // A large function at the head of the queue holds back the output;
-        // the other workers keep compiling up to this many functions ahead.
-        // On sqlite3.c at -O, object codegen took 20% longer with 64 than
-        // with 256, and 9% less with 512, but 512 doubled the live heap that
-        // codegen adds over one thread, to 15 MB.
-        budget: std::num::NonZeroUsize::new(256).expect("nonzero"),
+        // More workers than that would only wait.
+        workers: threads.min(budget),
+        budget,
     };
     if opts.emit_object {
         let output = opts
@@ -1676,7 +1678,7 @@ fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
                 keel_codegen::parallel::program_chunks(
                     &module,
                     parallel,
-                    &|job| spawn_worker(scope, job),
+                    &worker_spawner(scope),
                     &mut sink,
                 )
             })
@@ -1698,7 +1700,7 @@ fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
                     keel_codegen::parallel::text_chunks(
                         &module,
                         parallel,
-                        &|job| spawn_worker(scope, job),
+                        &worker_spawner(scope),
                         sink,
                     )
                 })
@@ -1713,8 +1715,8 @@ fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
 
 /// Writes the text that `produce` hands its sink piece by piece: to stdout
 /// without `-o`, otherwise to the output file. A regular file is replaced
-/// whole, and only if `produce` succeeds. A path that exists but is not a
-/// regular file, such as `/dev/null`, is written in place.
+/// whole, and only if `produce` succeeds. A link to it stays a link, as with the
+/// other kinds of output. Devices and FIFOs are written in place.
 fn stream_output(
     output: Option<&str>,
     produce: impl FnOnce(&mut dyn FnMut(&str)) -> Result<(), String>,
@@ -1739,13 +1741,17 @@ fn stream_output(
     };
     let written = match output {
         None => write(&mut std::io::stdout().lock()),
-        Some(path) if std::fs::metadata(path).is_ok_and(|m| !m.is_file()) => {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(path)
-                .and_then(|mut file| write(&mut file))
+        Some(path) => {
+            let path = std::path::Path::new(path);
+            match keel_util::fs::open_stream(path) {
+                Some(stream) => stream.and_then(|mut file| write(&mut file)),
+                None => {
+                    let file = path.canonicalize();
+                    let file = file.as_deref().unwrap_or(path);
+                    keel_util::fs::replace(file, false, |file| write(file))
+                }
+            }
         }
-        Some(path) => keel_util::fs::replace(std::path::Path::new(path), None, |file| write(file)),
     };
     produced?;
     written.map_err(|e| match output {
@@ -1754,16 +1760,29 @@ fn stream_output(
     })
 }
 
-/// Starts a code generation worker with the 8 MiB stack of the main thread,
-/// where code generation ran before it had workers.
-fn spawn_worker<'scope>(
+/// Starts code generation workers with the 8 MiB stack of the main thread,
+/// where code generation ran before it had workers. If the system refuses a
+/// thread, the workers that did start compile the module.
+fn worker_spawner<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
-    job: keel_codegen::parallel::Job<'scope>,
-) {
-    std::thread::Builder::new()
-        .stack_size(8 << 20)
-        .spawn_scoped(scope, move || job.run())
-        .expect("start a code generation thread");
+) -> impl Fn(keel_codegen::parallel::Job<'scope>) {
+    let started = std::cell::Cell::new(false);
+    let refused = std::cell::Cell::new(false);
+    move |job| {
+        if refused.get() {
+            return;
+        }
+        let worker = std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn_scoped(scope, move || job.run());
+        match worker {
+            Ok(_) => started.set(true),
+            Err(error) if !started.get() => {
+                panic!("cannot start a code generation thread: {error}")
+            }
+            Err(_) => refused.set(true),
+        }
+    }
 }
 
 /// Code generation threads: `--codegen-threads`, otherwise one per available
@@ -2057,8 +2076,12 @@ fn write_output(opts: &Options, text: &str) -> Result<(), String> {
     match &opts.output {
         Some(path) => std::fs::write(path, text).map_err(|e| format!("{path}: {e}")),
         None => {
-            print!("{text}");
-            Ok(())
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(text.as_bytes())
+                .and_then(|()| stdout.flush())
+                .map_err(|e| format!("stdout: {e}"))
         }
     }
 }

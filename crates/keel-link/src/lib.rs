@@ -963,7 +963,7 @@ fn write_debug_objects(objects: &[DebugObject]) -> Result<()> {
 }
 
 /// Write `path` through a fresh temporary file. A signed output is an
-/// executable, so it also gets mode 0755.
+/// executable and gets that mode.
 /// `write` may return the page hashes of the image it wrote, which signing
 /// then reuses instead of reading the image back.
 fn install_output(
@@ -974,7 +974,7 @@ fn install_output(
     // Never mmap the output: Darwin can cache a signature at mmap time. The
     // helper closes this fully signed inode before it replaces the
     // destination, so a running executable keeps its previous inode intact.
-    keel_util::fs::replace(path, sign.then_some(0o755), |file| {
+    keel_util::fs::replace(path, sign, |file| {
         let pages = write(file).map_err(std::io::Error::other)?;
         if sign {
             match pages {
