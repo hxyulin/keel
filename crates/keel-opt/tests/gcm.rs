@@ -566,3 +566,32 @@ right:
         );
     }
 }
+
+/// An invoke's result exists only on its normal edge. Here that edge enters a
+/// loop directly, so the result's user has no legal place outside the loop.
+#[test]
+fn users_of_an_invoke_result_stay_after_its_normal_edge() {
+    let mut m = keel_ir::parse(
+        "decl @f() -> i64
+decl @g(i64) -> i64
+decl @personality()
+func @h() -> i64 personality @personality {
+block0:
+ v0 = invoke @f(), block1, block2
+block1:
+ v1 = iconst.i64 1
+ v2 = iadd v0, v1
+ v3 = call @g(v2)
+ brif v3, block1, block3
+block2:
+ v4, v5 = landingpad cleanup
+ trap
+block3:
+ return v3
+}",
+    )
+    .unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    keel_opt::run_passes(&mut m, &["gcm"]).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+}

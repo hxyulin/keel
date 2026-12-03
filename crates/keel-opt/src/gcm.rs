@@ -555,9 +555,11 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
             operands += 1;
             let def_block = match func.value_def(func.resolve(v)) {
                 ValueDef::Param(b, _) => b,
-                ValueDef::Result(def, _) => match early[def.index()] {
-                    NONE => func.inst_block(def),
-                    b => Block::new(b as usize),
+                ValueDef::Result(def, _) => match (early[def.index()], func.inst_data(def)) {
+                    // An invoke's results exist only once it returns normally.
+                    (NONE, InstData::Invoke { dests, .. }) => dests[0].block,
+                    (NONE, _) => func.inst_block(def),
+                    (b, _) => Block::new(b as usize),
                 },
                 ValueDef::Alias(_) => unreachable!("resolved"),
             };
