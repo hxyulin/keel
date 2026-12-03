@@ -173,14 +173,18 @@ fn assembly_texts(module: &Module) -> impl Iterator<Item = &str> {
 }
 
 /// Whether assembly `text` may use `name` as a symbol, with or without the
-/// Darwin underscore. The first word of a statement is an instruction unless
-/// it is a label or an assignment.
+/// Darwin underscore or the `$` of an AT&T immediate. The first word of a
+/// statement is an instruction unless it is a label or an assignment.
 fn may_name(text: &str, name: &str) -> bool {
     let symbol = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
     text.match_indices(name).any(|(at, _)| {
         let (before, after) = (&text[..at], &text[at + name.len()..]);
         let before = before
             .strip_suffix('_')
+            .filter(|before| !before.ends_with(symbol))
+            .unwrap_or(before);
+        let before = before
+            .strip_suffix('$')
             .filter(|before| !before.ends_with(symbol))
             .unwrap_or(before);
         if before.ends_with(symbol) || after.starts_with(symbol) {
@@ -295,7 +299,7 @@ mod tests {
         for text in ["dmb ish", "m x0, x1", "1: m x0", "b.m 1f", "call mm", "a$m"] {
             assert_eq!(names(text, text).unwrap(), ["m.0", "m.1"], "{text}");
         }
-        for text in ["call m", ".quad _m+4", "m: nop", "_m = 4", "nop; bl m"] {
+        for text in ["call m", "movq $m, %rax", ".quad _m+4", "m: nop", "_m = 4", "nop; bl m"] {
             assert_eq!(names(text, "nop").unwrap(), ["m", "m.1"], "{text}");
             assert_eq!(names("nop", text).unwrap(), ["m.0", "m"], "{text}");
             let error = names(text, text).unwrap_err();
