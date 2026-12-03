@@ -520,6 +520,41 @@ fn dynamic_metadata_imports_exports_and_writable_pointer_relocations() {
     assert_eq!(file.section_by_name(".plt").unwrap().size(), 8);
 }
 #[test]
+fn dynamic_hash_table_finds_every_symbol() {
+    let functions: String = (0..100)
+        .map(|i| format!(".globl f{i}\nf{i}: ret\n"))
+        .collect();
+    let exe = link(&[
+        object(&format!("{START}call answer\n{functions}")),
+        shared_interface(),
+    ])
+    .unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let table: Vec<_> = file
+        .section_by_name(".hash")
+        .unwrap()
+        .data()
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word) as usize)
+        .collect();
+    let buckets = table[0];
+    assert!(buckets > 50);
+    for symbol in file.dynamic_symbols() {
+        let hash = symbol.name_bytes().unwrap().iter().fold(0u32, |h, &b| {
+            let h = (h << 4) + u32::from(b);
+            (h ^ (h >> 28 << 4)) & 0x0fff_ffff
+        });
+        let mut at = table[2 + hash as usize % buckets];
+        while at != symbol.index().0 {
+            assert_ne!(at, 0, "{}", symbol.name().unwrap());
+            at = table[2 + buckets + at];
+        }
+    }
+}
+#[test]
 fn the_most_constraining_visibility_of_a_name_applies() {
     let shared = shared_interface();
     let main = |visibility: &str| {

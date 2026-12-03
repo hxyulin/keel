@@ -530,7 +530,7 @@ impl Dynamic {
             5,
             2,
             4,
-            vec![0; (3 + symbol_count) * 4],
+            vec![0; (2 + 2 * symbol_count) * 4],
             dynsym as u32 + 1,
             0,
             4,
@@ -722,16 +722,23 @@ impl Dynamic {
         }
         bytes[at(self.dynsym)..at(self.dynsym) + dynsym.len()].copy_from_slice(&dynsym);
         bytes[at(self.versym)..at(self.versym) + versym.len()].copy_from_slice(&versym);
-        // A single SysV hash bucket is sufficient for correctness. This bounded
-        // initial writer prioritizes valid lookup over hash-table performance.
+        // The SysV hash table has one bucket per symbol, because the loader
+        // searches the executable first for every symbol that it binds.
         let hash = at(self.hash);
-        put32(bytes, hash, 1);
+        put32(bytes, hash, symbol_count as u32);
         put32(bytes, hash + 4, symbol_count as u32);
-        if symbol_count > 1 {
-            put32(bytes, hash + 8, 1);
+        let mut buckets = vec![0; symbol_count];
+        let names = self
+            .imports
+            .keys()
+            .chain(self.definitions.iter().map(|d| &d.name));
+        for (i, name) in (1..).zip(names) {
+            let bucket = &mut buckets[elf_hash(name.as_bytes()) as usize % symbol_count];
+            let next = std::mem::replace(bucket, i as u32);
+            put32(bytes, hash + 8 + (symbol_count + i) * 4, next);
         }
-        for i in 1..symbol_count - 1 {
-            put32(bytes, hash + 12 + i * 4, (i + 1) as u32);
+        for (i, first) in buckets.into_iter().enumerate() {
+            put32(bytes, hash + 8 + i * 4, first);
         }
         for (name, offset) in &self.stubs {
             let start = at(self.plt) + *offset as usize;
