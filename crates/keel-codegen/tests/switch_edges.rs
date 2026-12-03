@@ -520,3 +520,52 @@ fn bounded_switches_keep_flag_definitions_for_opaque_observers() {
         }
     }
 }
+
+#[test]
+fn aarch64_elf_labels_stay_out_of_the_c_name_space() {
+    use keel_codegen::{Request, Target};
+    let cases = (0..20)
+        .map(|case| format!("{case}: block{}", 2 + case % 3))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "func @f(i32) -> i32 cc(c) {{
+block0(v0: i32):
+    switch v0, block1, [{cases}]
+block1:
+    trap
+block2:
+    v1 = iconst.i32 11
+    return v1
+block3:
+    v2 = udiv v0, v0
+    return v2
+block4:
+    brif v0, block2, block3
+}}
+func @Lf_block2(i32) -> i32 cc(c) {{
+block0(v0: i32):
+    return v0
+}}"
+    );
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    for selector in [SelectionTier::Baseline, SelectionTier::Full] {
+        let pipeline = CodegenPipeline {
+            selector: &selector,
+            allocator: &AllocationTier::Full,
+        };
+        let request = Request::new(Target::Aarch64LinuxGnu, pipeline);
+        let text = request.text(&module).unwrap();
+        let labels = text.lines().filter(|line| line.starts_with('L'));
+        assert_eq!(labels.collect::<Vec<_>>(), ["Lf_block2:"], "{text}");
+        assert_eq!(
+            keel_asm::assemble_source_for(Target::Aarch64LinuxGnu, &text).unwrap(),
+            keel_asm::assemble_program_for(
+                Target::Aarch64LinuxGnu,
+                &request.program(&module).unwrap()
+            )
+            .unwrap()
+        );
+    }
+}

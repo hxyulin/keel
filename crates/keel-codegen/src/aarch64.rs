@@ -461,11 +461,12 @@ const COND_BRANCH_RANGE: usize = 1 << 20;
 /// Makes the conditional branches of a function too big for them to be
 /// sure to reach their targets into a branch on the opposite condition
 /// over a `b`, which reaches ±128 MiB. Interpreter loops get that big.
-/// Relaxes the function whose text is `out[start..]`.
-fn relax_branches(out: &mut String, start: usize, name: &str, test_bits: bool) {
+/// Relaxes the function whose text is `out[start..]`. New labels start with
+/// `local`.
+fn relax_branches(out: &mut String, start: usize, local: &str, test_bits: bool) {
     if test_bits || std::env::var_os("KEEL_AARCH64_PRECISE_BRANCHES").is_some() {
         let mut text = out.split_off(start);
-        output::precise::relax_source(&mut text, name);
+        output::precise::relax_source(&mut text, local);
         out.push_str(&text);
         return;
     }
@@ -486,15 +487,15 @@ fn relax_branches(out: &mut String, start: usize, name: &str, test_bits: bool) {
         return;
     }
     let mut text = out.split_off(start);
-    relax_text(&mut text, name, &mut 0);
+    relax_text(&mut text, local, &mut 0);
     out.push_str(&text);
 }
-fn relax_text(out: &mut String, name: &str, n: &mut usize) {
+fn relax_text(out: &mut String, local: &str, n: &mut usize) {
     let mut relaxed = String::with_capacity(out.len() + out.len() / 8);
     for line in out.lines() {
         // The inverted branch up to its target, which skips the `b`.
         let far = |inverse: String, target: &str| {
-            let near = format!("L{name}_near{n}");
+            let near = format!("{local}_near{n}");
             let near = keel_asm_ir::macho::Symbol(&near);
             format!("\t{inverse}{near}\n\tb\t{target}\n{near}:\n")
         };
@@ -913,7 +914,17 @@ lowering::impl_edge_copies!(FunctionCompiler);
 
 impl<'a> FunctionCompiler<'a> {
     lowering::copy_abi_results!(abi, RegisterSret<'_>);
-    lowering::control_edges!("L", BrifTest);
+    lowering::control_edges!(BrifTest);
+
+    /// Starts a label that never becomes a symbol of the object. On ELF an
+    /// `L` label shares its name space with C identifiers.
+    fn local_prefix(&self) -> &'static str {
+        if self.linux {
+            Format::Elf.local()
+        } else {
+            Format::MachO.local()
+        }
+    }
 
     fn jump_edge(&mut self, target: BranchTarget<'_>) {
         match target {
@@ -1371,7 +1382,8 @@ impl<'a> FunctionCompiler<'a> {
         self.allocation_comment();
 
         if self.debug {
-            self.source_locs.prologue(&mut self.out, func, "L");
+            let prefix = self.local_prefix();
+            self.source_locs.prologue(&mut self.out, func, prefix);
         }
         self.cfi(Cfi::Start);
         // 155 is an indirect, pc-relative 4-byte pointer (through the GOT,
@@ -1622,8 +1634,10 @@ impl<'a> FunctionCompiler<'a> {
                         }
                     }
                     if self.debug {
+                        let prefix = self.local_prefix();
+                        let loc = func.inst_loc(inst);
                         self.source_locs
-                            .emit(&mut self.out, &func.name, "L", func.inst_loc(inst));
+                            .emit(&mut self.out, &func.name, prefix, loc);
                     }
                     self.allocated_inst(inst);
                     incoming_flags_live |= flags_producer == Some(inst);
@@ -1640,13 +1654,14 @@ impl<'a> FunctionCompiler<'a> {
         {
             backend_scope!(LoweringFinish);
             if self.uses_trap {
-                self.out.label(["L", name, "_trap"].concat());
+                let trap = self.trap_label();
+                self.out.label(trap);
                 self.native(Opcode::BRK_EX_exception, [(FieldId::imm16, 1)], |out| {
                     out.write_str("brk\t#1")
                 });
             }
-            self.out
-                .label([if self.linux { ".L" } else { "L" }, name, "_end"].concat());
+            let local = [self.local_prefix(), name].concat();
+            self.out.label([&local, "_end"].concat());
             if self.linux {
                 self.out.directive(Directive::Size {
                     name: name.clone(),
@@ -1656,7 +1671,7 @@ impl<'a> FunctionCompiler<'a> {
             let position = self.out.position();
             {
                 backend_scope!(Relaxation);
-                self.out.relax(name, start, self.bit_branches);
+                self.out.relax(&local, start, self.bit_branches);
             }
             if self.out.position() != position {
                 self.call_setup = None;
@@ -4474,7 +4489,7 @@ impl<'a> FunctionCompiler<'a> {
 
     fn trap_label(&mut self) -> String {
         self.uses_trap = true;
-        format!("L{}_trap", self.func.name)
+        [self.local_prefix(), &self.func.name, "_trap"].concat()
     }
 
     /// The register holding operand `value`: its own, or `scratch` after
@@ -4663,7 +4678,7 @@ impl<'a> FunctionCompiler<'a> {
 
     /// The label of `block`.
     fn block_name(&self, block: Block) -> Name<'a> {
-        Name::Block(&self.func.name, block)
+        Name::Block(self.local_prefix(), &self.func.name, block)
     }
 
     fn conditional(&mut self, condition: &str, target: Name<'_>) {

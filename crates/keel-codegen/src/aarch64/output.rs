@@ -8,8 +8,8 @@ use super::native::{self, Arg};
 /// program needs it as a string of its own.
 #[derive(Clone, Copy)]
 pub(super) enum Name<'a> {
-    /// `L{function}_block{n}`.
-    Block(&'a str, keel_ir::Block),
+    /// `{prefix}{function}_block{n}`.
+    Block(&'a str, &'a str, keel_ir::Block),
     /// `_{name}`, the symbol of a C name.
     Symbol(&'a str),
     Text(&'a str),
@@ -22,7 +22,7 @@ impl Name<'_> {
                     macho::write_symbol(out, name).unwrap();
                     return;
                 }
-                Self::Block(name, _) | Self::Symbol(name) if !macho::is_bare_symbol(name) => {
+                Self::Block(_, name, _) | Self::Symbol(name) if !macho::is_bare_symbol(name) => {
                     macho::write_symbol(out, &self.to_owned()).unwrap();
                     return;
                 }
@@ -30,9 +30,9 @@ impl Name<'_> {
             }
         }
         match self {
-            Self::Block(function, block) => {
+            Self::Block(prefix, function, block) => {
                 use keel_ir::EntityRef;
-                out.push('L');
+                out.push_str(prefix);
                 out.push_str(function);
                 crate::text::write_decimal(out, "_block", block.index() as i128).unwrap();
             }
@@ -45,7 +45,9 @@ impl Name<'_> {
     }
     fn to_owned(self) -> String {
         match self {
-            Self::Block(function, block) => crate::text::block_label("L", function, block),
+            Self::Block(prefix, function, block) => {
+                crate::text::block_label(prefix, function, block)
+            }
             Self::Symbol(name) => ["_", name].concat(),
             Self::Text(text) => text.to_owned(),
         }
@@ -363,16 +365,17 @@ impl Output {
         }
     }
     /// Relaxes the function's branches; text before `start` is not its own.
-    pub(super) fn relax(&mut self, name: &str, start: usize, test_bits: bool) {
+    /// New labels start with `local`.
+    pub(super) fn relax(&mut self, local: &str, start: usize, test_bits: bool) {
         if let Self::Text(text) | Self::ElfText(text) = self {
-            super::relax_branches(text, start, name, test_bits);
+            super::relax_branches(text, start, local, test_bits);
             return;
         }
         if test_bits || std::env::var_os("KEEL_AARCH64_PRECISE_BRANCHES").is_some() {
             let Self::Structured(program) = self else {
                 unreachable!()
             };
-            precise::relax_program(program, name);
+            precise::relax_program(program, local);
             return;
         }
         if !self.needs_relaxation() {
@@ -392,7 +395,7 @@ impl Output {
                             | keel_asm_ir::SymbolicInstruction::Compare { .. }
                     ) =>
                 {
-                    let near = format!("L{name}_near{n}");
+                    let near = format!("{local}_near{n}");
                     n += 1;
                     let inverse = s.inverted_to(near.clone()).unwrap();
                     let target = s.target().to_owned();
@@ -404,7 +407,7 @@ impl Output {
                     items.push(Item::Label(near));
                 }
                 Item::Text(mut text) => {
-                    super::relax_text(&mut text, name, &mut n);
+                    super::relax_text(&mut text, local, &mut n);
                     items.push(Item::Text(text));
                 }
                 other => items.push(other),

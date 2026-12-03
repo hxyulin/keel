@@ -1037,7 +1037,11 @@ lowering::impl_edge_copies!(FunctionCompiler);
 
 impl<'a> FunctionCompiler<'a> {
     lowering::copy_abi_results!(sysv, AggregateResult<'_>);
-    lowering::control_edges!(".L", &'static str);
+    lowering::control_edges!(&'static str);
+
+    fn local_prefix(&self) -> &'static str {
+        crate::Format::Elf.local()
+    }
 
     fn jump_edge(&mut self, target: BranchTarget<'_>) {
         self.edge_branch(Opcode::Jmp, target);

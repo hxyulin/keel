@@ -120,7 +120,7 @@ fn plan(lines: &[String], range: u64) -> Vec<bool> {
     }
 }
 
-fn rewrite(lines: &[String], long: &[bool], name: &str, n: &mut usize) -> String {
+fn rewrite(lines: &[String], long: &[bool], local: &str, n: &mut usize) -> String {
     let mut out = String::new();
     for (line, &expand) in lines.iter().zip(long) {
         if line.trim() == "; keel-inline-boundary" {
@@ -132,7 +132,7 @@ fn rewrite(lines: &[String], long: &[bool], name: &str, n: &mut usize) -> String
                 .trim()
                 .split_once(char::is_whitespace)
                 .expect("branch operands");
-            let near = format!("L{name}_near{n}");
+            let near = format!("{local}_near{n}");
             *n += 1;
             let near = macho::Symbol(&near);
             if let Some(cond) = op.strip_prefix("b.") {
@@ -157,7 +157,7 @@ fn rewrite(lines: &[String], long: &[bool], name: &str, n: &mut usize) -> String
     out
 }
 
-pub(crate) fn relax_source(text: &mut String, name: &str) {
+pub(crate) fn relax_source(text: &mut String, local: &str) {
     let lines: Vec<_> = text.lines().map(str::to_owned).collect();
     let long = plan(&lines, 1 << 20);
     if long.iter().any(|&v| v)
@@ -165,11 +165,11 @@ pub(crate) fn relax_source(text: &mut String, name: &str) {
             .iter()
             .any(|line| line.trim() == "; keel-inline-boundary")
     {
-        *text = rewrite(&lines, &long, name, &mut 0);
+        *text = rewrite(&lines, &long, local, &mut 0);
     }
 }
 
-pub(super) fn relax_program(program: &mut Program, name: &str) {
+pub(super) fn relax_program(program: &mut Program, local: &str) {
     // Only metadata and symbolic operands need formatting for layout analysis.
     let mut lines = Vec::new();
     let mut spans = Vec::new();
@@ -201,7 +201,7 @@ pub(super) fn relax_program(program: &mut Program, name: &str) {
     for (item, span) in std::mem::take(&mut program.items).into_iter().zip(spans) {
         match item {
             Item::Symbolic(s) if long[span.start] => {
-                let near = format!("L{name}_near{n}");
+                let near = format!("{local}_near{n}");
                 n += 1;
                 items.push(Item::Symbolic(
                     s.inverted_to(near.clone()).expect("conditional branch"),
@@ -215,7 +215,7 @@ pub(super) fn relax_program(program: &mut Program, name: &str) {
             Item::Text(_) => items.push(Item::Text(rewrite(
                 &lines[span.clone()],
                 &long[span],
-                name,
+                local,
                 &mut n,
             ))),
             other => items.push(other),
@@ -271,9 +271,9 @@ mod routes {
             });
             program.directive(Directive::Space(space));
             program.label("far");
-            relax_program(&mut program, "test");
+            relax_program(&mut program, "Ltest");
             let mut text = format!("\ttbnz\tx1, #63, far\n\t.space {space}\nfar:\n");
-            relax_source(&mut text, "test");
+            relax_source(&mut text, "Ltest");
             assert_eq!(text.contains("\ttbz\tx1, #63, Ltest_near0"), expands);
             assert_eq!(text.contains("\tb\tfar"), expands);
             assert_eq!(program.items.len(), if expands { 5 } else { 3 });
@@ -300,11 +300,11 @@ mod routes {
             let original = format!("\tcmp xzr, xzr\n\t{branch}\n1:\n");
             let marked = format!("\t; keel-inline-boundary\n{original}\t; keel-inline-boundary\n");
             let mut text = marked.clone();
-            relax_source(&mut text, "test");
+            relax_source(&mut text, "Ltest");
             assert_eq!(text, original, "text route: {branch}");
             let mut program = Program::new();
             program.text(&marked);
-            relax_program(&mut program, "test");
+            relax_program(&mut program, "Ltest");
             assert!(
                 matches!(&program.items[..], [Item::Text(text)] if text == &original),
                 "structured route: {branch}"
@@ -328,14 +328,14 @@ mod routes {
             nonzero: false,
             target: "far".into(),
         });
-        relax_program(&mut p, "test");
+        relax_program(&mut p, "Ltest");
         assert_eq!(p.items.len(), 6);
         assert!(matches!(
             &p.items[5],
             Item::Symbolic(S::Compare { nonzero: false, .. })
         ));
         let mut text = "\tb.eq\tfar\n\t.space 1048576\nfar:\n\tcbz\tx1, far\n".to_owned();
-        relax_source(&mut text, "test");
+        relax_source(&mut text, "Ltest");
         assert_eq!(
             text,
             "\tb.ne\tLtest_near0\n\tb\tfar\nLtest_near0:\n\t.space 1048576\nfar:\n\tcbz\tx1, far\n"

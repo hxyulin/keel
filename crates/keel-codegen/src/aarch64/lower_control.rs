@@ -86,9 +86,10 @@ impl FunctionCompiler<'_> {
                 let decl = func.callee(callee);
                 let sret = self.move_args(args, &decl.sig.params);
                 let site = format!(
-                    "L{}_{inst_name}",
+                    "{}{}_{}",
+                    self.local_prefix(),
                     func.name,
-                    inst_name = func.inst_name(inst)
+                    func.inst_name(inst)
                 );
                 self.out.label(format!("{site}_begin"));
                 self.out.branch_name(
@@ -249,7 +250,7 @@ impl FunctionCompiler<'_> {
         // Return values already occupy the ABI registers. Every ordinary
         // return has the same frame restoration, independent of its value.
         if self.share_returns && !self.debug {
-            let label = format!("L{}_return_epilogue", self.func.name);
+            let label = [self.local_prefix(), &self.func.name, "_return_epilogue"].concat();
             if self.return_epilogue_emitted {
                 self.out.branch_name(false, Name::Text(&label));
                 return;
