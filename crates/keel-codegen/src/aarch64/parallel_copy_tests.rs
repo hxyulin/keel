@@ -98,8 +98,7 @@ fn compiler(module: &Module, structured: bool) -> FunctionCompiler<'_> {
     let mut c = FunctionCompiler::new(
         &module.functions[0],
         symbols,
-        &REGISTERS,
-        &pipeline,
+        &crate::Request::new(crate::Target::Aarch64AppleDarwin, pipeline),
         structured,
         &leaf_calls::Summaries::default(),
     )

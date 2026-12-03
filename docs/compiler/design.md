@@ -754,8 +754,7 @@ order. Library callers opt in. At each position it examines at most
 reduce live-value pressure. It preserves arithmetic dependencies and memory order;
 it can complete a reduction before an ordinary call. Debug locations, function
 policies requesting None/Fast/Size, inline assembly, EH, returns-twice and opaque
-intrinsics disable it. Producer facts survive moves. Prepared private
-Fast-convention ARM call chains retain their original order.
+intrinsics disable it. Producer facts survive moves.
 
 Full runs these steps; Fast shares the first two and builds one range per
 value.

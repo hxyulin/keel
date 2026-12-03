@@ -1,4 +1,4 @@
-//! The phases of [`FunctionCompiler::new_for_target`], in the order it
+//! The phases of [`FunctionCompiler::new`], in the order it
 //! runs them: preflight checks, the call area at the bottom of the frame,
 //! inline assembly plans, the allocation pools, selection and its covers,
 //! allocation, and the spill area.

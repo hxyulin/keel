@@ -266,6 +266,12 @@ pub fn compile_program_with_pipeline(
     request(pools, pipeline).program(module)
 }
 
+/// Orders instructions and places long constants before allocation.
+fn schedule(func: &Function, emission: crate::EmissionOptions) -> std::borrow::Cow<'_, Function> {
+    let func = crate::schedule::prepare(func, emission.pressure_schedule);
+    loop_constants::hoist(func, emission.pressure_schedule)
+}
+
 pub(crate) fn compile_output<'module>(
     module: &'module Module,
     pools: &'module Pools<'module>,
@@ -337,13 +343,10 @@ pub(crate) fn compile_output<'module>(
                 leaf_calls::Prepared::default(),
             )
         } else {
-            leaf_calls::prepare(
-                &symbols,
-                pools,
-                pipeline,
-                structured,
-                emission.unwind_tables,
-            )?
+            let request = crate::Request::new(target, *pipeline)
+                .pools(pools)
+                .emission(emission);
+            leaf_calls::prepare(&symbols, &request, structured)?
         };
     let outline = !linux && crate::emission::can_outline_calls(module, emission);
     let mut functions = Vec::new();
@@ -379,12 +382,11 @@ pub(crate) fn compile_output<'module>(
             )
         });
         let lowered = vector::lower(&promoted);
-        let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
-        let func = loop_constants::hoist(func, emission.pressure_schedule);
+        let func = schedule(&lowered, emission);
         let request = crate::Request::new(target, pipeline)
             .pools(pools)
             .emission(emission);
-        let mut compiler = FunctionCompiler::new_for_target(
+        let mut compiler = FunctionCompiler::new(
             &func,
             &function_symbols,
             &request,
@@ -1011,26 +1013,10 @@ impl<'a> FunctionCompiler<'a> {
         (register, offsets)
     }
 
-    fn new(
-        func: &'a Function,
-        symbols: &'a crate::symbols::Symbols<'a>,
-        pools: &Pools,
-        pipeline: &crate::CodegenPipeline<'_>,
-        structured: bool,
-        leaf_summaries: &leaf_calls::Summaries,
-    ) -> Result<Self, CodegenError> {
-        Self::new_for_target(
-            func,
-            symbols,
-            &crate::Request::new(crate::Target::Aarch64AppleDarwin, *pipeline).pools(pools),
-            structured,
-            leaf_summaries,
-        )
-    }
     /// Checks the function, then plans it in phases: call area, inline
     /// assembly, allocation pools, selection and covers, allocation, spill
     /// area, IR stack slots and the frame size.
-    fn new_for_target(
+    fn new(
         func: &'a Function,
         symbols: &'a crate::symbols::Symbols<'a>,
         request: &crate::Request<'_>,
