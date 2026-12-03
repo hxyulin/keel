@@ -87,6 +87,7 @@ mod cpu_control;
 mod cx16;
 mod descriptor_queries;
 mod dispatch_tail;
+mod epilogue_cfi;
 mod f80;
 mod flags_state;
 mod inline_asm;
@@ -1009,6 +1010,9 @@ struct FunctionCompiler<'a> {
     frameless: bool,
     /// Callee-save pushes with an RSP-based unwind row and no local storage.
     register_only_frame: bool,
+    /// Late passes rewrite this function, so [`epilogue_cfi`] describes its
+    /// epilogues afterwards.
+    buffered: bool,
     /// The callee-saved registers pushed, in order.
     saved: Vec<u8>,
     /// The block emitted after the current one, which a branch can fall
@@ -1549,6 +1553,7 @@ impl<'a> FunctionCompiler<'a> {
                 HashSet::default()
             },
             register_only_frame,
+            buffered: false,
             saved,
             next_block: None,
             preferred_backedge: None,
@@ -1637,6 +1642,7 @@ impl<'a> FunctionCompiler<'a> {
                 .any(|&inst| matches!(func.inst_data(inst), InstData::Switch { .. }));
         let buffer_code = merge_tails || compact_moves || shorten_tables;
         let buffered_text = emit_comments || (buffer_code && matches!(out, Output::Text(..)));
+        self.buffered = buffer_code;
         if buffer_code {
             self.out = Output::new(true);
         } else {
@@ -1844,6 +1850,13 @@ impl<'a> FunctionCompiler<'a> {
                 biased_frame::shorten(program, self.frame_size + 8 * self.saved.len(), &self.saved);
             }
             jump_tables::shorten(program, &self.jump_tables);
+            if buffer_code
+                && !self.frameless
+                && !self.register_only_frame
+                && (self.unwind_tables == crate::UnwindTables::All || func.personality.is_some())
+            {
+                epilogue_cfi::add(program);
+            }
         }
         self.out.end_function(out);
         Ok(self.source_locs.scope_marks)
@@ -3346,10 +3359,12 @@ impl<'a> FunctionCompiler<'a> {
                 // RSP still points at the saved RBP. POP is the same length
                 // as LEAVE and does not copy the frame pointer to RSP.
                 self.emit(Opcode::Pop, [asm_arg(r64(5))]);
+                self.epilogue_cfa();
                 return;
             }
             if self.goal == crate::CodegenGoal::Size {
                 self.emit(Opcode::Leave, []);
+                self.epilogue_cfa();
                 return;
             }
             self.emit(Opcode::Mov, [asm_arg(r64(4)), asm_arg(r64(5))]);
@@ -3368,6 +3383,32 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         self.emit(Opcode::Pop, [asm_arg(r64(5))]);
+        self.epilogue_cfa();
+    }
+
+    /// The caller's rbp is back, so the CFA is relative to rsp.
+    fn epilogue_cfa(&mut self) {
+        if !self.buffered {
+            self.cfi(epilogue_cfi::RETURNING);
+        }
+    }
+
+    /// Unwind rows for the code after an epilogue, which still has the frame.
+    fn resume_frame(&mut self) {
+        if self.frameless || self.next_block.is_none() && !self.uses_trap {
+            return;
+        }
+        if self.register_only_frame {
+            self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset()));
+            for (k, r) in self.saved.clone().into_iter().enumerate() {
+                self.cfi(Cfi::Offset {
+                    register: dwarf_register(r),
+                    offset: -((16 + 8 * k) as i64),
+                });
+            }
+        } else if !self.buffered {
+            self.cfi(epilogue_cfi::FRAMED);
+        }
     }
 
     fn rsp_cfa_offset(&self) -> u64 {

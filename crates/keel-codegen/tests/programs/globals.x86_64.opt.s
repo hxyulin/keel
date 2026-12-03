@@ -357,6 +357,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmain_end:
 	.cfi_endproc
@@ -421,6 +422,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lchain_end:
 	.cfi_endproc
@@ -447,6 +449,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ladd_end:
 	.cfi_endproc
@@ -473,6 +476,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lsub_end:
 	.cfi_endproc
@@ -502,6 +506,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lbump_end:
 	.cfi_endproc

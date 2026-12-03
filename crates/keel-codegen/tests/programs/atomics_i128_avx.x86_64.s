@@ -28,6 +28,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_load_relaxed_end:
 	.cfi_endproc
@@ -61,6 +62,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_load_acquire_end:
 	.cfi_endproc
@@ -94,6 +96,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_load_seq_cst_end:
 	.cfi_endproc
@@ -126,6 +129,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_store_relaxed_end:
 	.cfi_endproc
@@ -158,6 +162,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_store_release_end:
 	.cfi_endproc
@@ -191,6 +196,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_store_seq_cst_end:
 	.cfi_endproc
@@ -245,6 +251,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_cas_strong_end:
 	.cfi_endproc
@@ -299,6 +306,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_cas_weak_end:
 	.cfi_endproc
@@ -353,6 +361,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_cas_release_end:
 	.cfi_endproc
@@ -407,6 +416,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_cas_acquire_end:
 	.cfi_endproc
@@ -452,6 +462,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_add_end:
 	.cfi_endproc
@@ -497,6 +508,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_sub_end:
 	.cfi_endproc
@@ -542,6 +554,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_and_end:
 	.cfi_endproc
@@ -587,6 +600,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_or_end:
 	.cfi_endproc
@@ -632,6 +646,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_xor_end:
 	.cfi_endproc
@@ -675,6 +690,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_xchg_end:
 	.cfi_endproc
@@ -723,6 +739,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_umin_end:
 	.cfi_endproc
@@ -771,6 +788,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_umax_end:
 	.cfi_endproc
@@ -819,6 +837,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_smin_end:
 	.cfi_endproc
@@ -867,6 +886,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_smax_end:
 	.cfi_endproc
@@ -972,6 +992,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_bump_end:
 	.cfi_endproc

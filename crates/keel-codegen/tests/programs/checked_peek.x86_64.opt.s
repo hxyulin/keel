@@ -48,7 +48,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lchecked_peek_block3:
 	# v15 = iconst.i8 0
 	xor	esi, esi
@@ -56,11 +58,14 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lchecked_peek_block2:
 	# return_call @checked_peek.cold.block2()
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	jmp	"checked_peek.cold.block2"
 .Lchecked_peek_end:
 	.cfi_endproc
@@ -92,6 +97,7 @@
 	movzx	eax, al
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lchecked_peek_public_end:
 	.cfi_endproc

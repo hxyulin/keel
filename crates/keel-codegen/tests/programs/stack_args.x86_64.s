@@ -223,6 +223,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_many_end:
 	.cfi_endproc
@@ -368,6 +369,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_call_many_end:
 	.cfi_endproc
@@ -396,6 +398,7 @@
 	# return v2
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_call_c_many_end:
 	.cfi_endproc
@@ -485,6 +488,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_print_end:
 	.cfi_endproc
@@ -540,6 +544,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_vsum_end:
 	.cfi_endproc
@@ -587,6 +592,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_vtail_end:
 	.cfi_endproc
@@ -644,6 +650,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_small_end:
 	.cfi_endproc
@@ -692,6 +699,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_call_small_end:
 	.cfi_endproc

@@ -59,6 +59,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lacross_end:
 	.cfi_endproc
@@ -115,6 +116,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lnested_end:
 	.cfi_endproc
@@ -179,6 +181,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lcall_loop_end:
 	.cfi_endproc
@@ -250,6 +253,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmemset_loop_end:
 	.cfi_endproc

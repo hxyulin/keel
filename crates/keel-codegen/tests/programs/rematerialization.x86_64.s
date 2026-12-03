@@ -94,6 +94,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lremat_probe_end:
 	.cfi_endproc
@@ -145,6 +146,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lremat_shift_end:
 	.cfi_endproc

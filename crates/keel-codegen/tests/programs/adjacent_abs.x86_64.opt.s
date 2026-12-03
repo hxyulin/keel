@@ -72,6 +72,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lrk_adjacent_end:
 	.cfi_endproc

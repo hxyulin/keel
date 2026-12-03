@@ -34,6 +34,7 @@
 	mov	rax, r9
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmemory_forward_end:
 	.cfi_endproc

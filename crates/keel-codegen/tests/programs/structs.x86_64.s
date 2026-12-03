@@ -24,6 +24,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_s8_end:
 	.cfi_endproc
@@ -56,6 +57,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_s16_end:
 	.cfi_endproc
@@ -88,6 +90,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_s24_end:
 	.cfi_endproc
@@ -120,6 +123,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_d2_end:
 	.cfi_endproc
@@ -152,6 +156,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_f3_end:
 	.cfi_endproc
@@ -184,6 +189,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_f4_end:
 	.cfi_endproc
@@ -216,6 +222,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_dl_end:
 	.cfi_endproc
@@ -248,6 +255,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_c3_end:
 	.cfi_endproc
@@ -277,6 +285,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_n8_end:
 	.cfi_endproc
@@ -313,6 +322,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_big_end:
 	.cfi_endproc
@@ -341,6 +351,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_s8_end:
 	.cfi_endproc
@@ -370,6 +381,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_s16_end:
 	.cfi_endproc
@@ -396,6 +408,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_s24_end:
 	.cfi_endproc
@@ -425,6 +438,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_d2_end:
 	.cfi_endproc
@@ -454,6 +468,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_f3_end:
 	.cfi_endproc
@@ -483,6 +498,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_f4_end:
 	.cfi_endproc
@@ -512,6 +528,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_dl_end:
 	.cfi_endproc
@@ -540,6 +557,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_c3_end:
 	.cfi_endproc
@@ -568,6 +586,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_n8_end:
 	.cfi_endproc
@@ -594,6 +613,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_big_end:
 	.cfi_endproc
@@ -654,6 +674,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_after7_end:
 	.cfi_endproc
@@ -680,6 +701,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_fafter_end:
 	.cfi_endproc
@@ -754,6 +776,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_after8_end:
 	.cfi_endproc
@@ -822,6 +845,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_after7_end:
 	.cfi_endproc
@@ -876,6 +900,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_fafter_end:
 	.cfi_endproc
@@ -969,6 +994,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_after8_end:
 	.cfi_endproc
@@ -1001,6 +1027,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_fstack_end:
 	.cfi_endproc
@@ -1065,6 +1092,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_fstack_end:
 	.cfi_endproc
@@ -1100,6 +1128,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_scribble_big_end:
 	.cfi_endproc
@@ -1137,6 +1166,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_scribble_s16_end:
 	.cfi_endproc
@@ -1169,6 +1199,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_k_s16_end:
 	.cfi_endproc
@@ -1212,6 +1243,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_k_big_end:
 	.cfi_endproc
@@ -1241,6 +1273,7 @@
 	mov	rdx, qword ptr [rbp + -8]
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_make_s16_end:
 	.cfi_endproc
@@ -1272,6 +1305,7 @@
 	mov	rax, qword ptr [rbp + -16]
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_make_s24_end:
 	.cfi_endproc
@@ -1301,6 +1335,7 @@
 	movsd	xmm1, qword ptr [rbp + -8]
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_make_d2_end:
 	.cfi_endproc
@@ -1330,6 +1365,7 @@
 	movsd	xmm1, qword ptr [rbp + -8]
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_make_f3_end:
 	.cfi_endproc
@@ -1358,6 +1394,7 @@
 	mov	rax, qword ptr [rbp + -16]
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_make_c3_end:
 	.cfi_endproc
@@ -1389,6 +1426,7 @@
 	mov	rax, qword ptr [rbp + -16]
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_make_big_end:
 	.cfi_endproc
@@ -1419,6 +1457,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_get_s16_end:
 	.cfi_endproc
@@ -1447,6 +1486,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_get_s24_end:
 	.cfi_endproc
@@ -1477,6 +1517,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_get_d2_end:
 	.cfi_endproc
@@ -1507,6 +1548,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_get_f3_end:
 	.cfi_endproc
@@ -1538,6 +1580,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_get_c3_end:
 	.cfi_endproc
@@ -1603,6 +1646,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_roundtrip_end:
 	.cfi_endproc

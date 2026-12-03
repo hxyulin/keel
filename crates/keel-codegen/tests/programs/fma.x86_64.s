@@ -17,6 +17,7 @@
 	# return v3
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_fma_f64_end:
 	.cfi_endproc
@@ -39,6 +40,7 @@
 	# return v3
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_fma_f32_end:
 	.cfi_endproc
@@ -64,6 +66,7 @@
 	# return v2
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_copysign_f64_end:
 	.cfi_endproc
@@ -97,6 +100,7 @@
 	# return v2
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_copysign_f32_end:
 	.cfi_endproc
@@ -136,6 +140,7 @@
 	# return v3
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_const_fma_end:
 	.cfi_endproc
@@ -170,6 +175,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_const_copysign_end:
 	.cfi_endproc
@@ -211,6 +217,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_const_copysign_f32_end:
 	.cfi_endproc

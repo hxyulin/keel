@@ -23,6 +23,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_read8_end:
 	.cfi_endproc
@@ -56,6 +57,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_write16_end:
 	.cfi_endproc
@@ -91,6 +93,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_call_end:
 	.cfi_endproc
@@ -160,6 +163,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_pressure_end:
 	.cfi_endproc
@@ -189,12 +193,15 @@
 	mov	rax, rdi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lscalar_bool_block1:
 	# return v0
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_bool_end:
 	.cfi_endproc
@@ -225,6 +232,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_bool_value_end:
 	.cfi_endproc

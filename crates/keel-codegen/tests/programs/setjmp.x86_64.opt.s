@@ -113,7 +113,9 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lk_setjmp_block1:
 	# v33 = iconst.i64 101
 	# v34 = imul v0, v33
@@ -354,7 +356,9 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lk_setjmp_swapped_block1:
 	# v33 = iconst.i64 101
 	# v34 = imul v0, v33

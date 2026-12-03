@@ -29,6 +29,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_end:
 	.cfi_endproc
@@ -72,6 +73,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pass_stack_end:
 	.cfi_endproc
@@ -96,6 +98,7 @@
 	movsx	eax, al
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_ret_s8_end:
 	.cfi_endproc
@@ -120,6 +123,7 @@
 	movzx	eax, al
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_ret_u8_end:
 	.cfi_endproc
@@ -144,6 +148,7 @@
 	movsx	eax, ax
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_ret_s16_end:
 	.cfi_endproc
@@ -168,6 +173,7 @@
 	movzx	eax, ax
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_ret_u16_end:
 	.cfi_endproc
@@ -197,6 +203,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_use_ret_end:
 	.cfi_endproc

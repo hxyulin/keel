@@ -24,6 +24,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_iadd32_end:
 	.cfi_endproc
@@ -53,6 +54,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_isub32_end:
 	.cfi_endproc
@@ -82,6 +84,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_and32_end:
 	.cfi_endproc
@@ -111,6 +114,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_or32_end:
 	.cfi_endproc
@@ -140,6 +144,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_xor32_end:
 	.cfi_endproc
@@ -169,6 +174,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_muladd32_end:
 	.cfi_endproc
@@ -200,6 +206,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_mulsub32_end:
 	.cfi_endproc
@@ -229,6 +236,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_iadd64_end:
 	.cfi_endproc
@@ -258,6 +266,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_isub64_end:
 	.cfi_endproc
@@ -287,6 +296,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_and64_end:
 	.cfi_endproc
@@ -316,6 +326,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_or64_end:
 	.cfi_endproc
@@ -345,6 +356,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_xor64_end:
 	.cfi_endproc
@@ -374,6 +386,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_muladd64_end:
 	.cfi_endproc
@@ -405,6 +418,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_mulsub64_end:
 	.cfi_endproc
@@ -443,6 +457,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_across_call_end:
 	.cfi_endproc
@@ -474,6 +489,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_shared_end:
 	.cfi_endproc
@@ -503,6 +519,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltree_constant_end:
 	.cfi_endproc

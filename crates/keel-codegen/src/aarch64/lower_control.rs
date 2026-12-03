@@ -142,6 +142,7 @@ impl FunctionCompiler<'_> {
                         Name::Symbol(&decl.name)
                     },
                 );
+                self.resume_frame();
             }
             InstData::ReturnCallIndirect {
                 sig,
@@ -155,6 +156,7 @@ impl FunctionCompiler<'_> {
                 self.move_gp(S0, target, true);
                 self.epilogue();
                 self.mach("br", [(Reg::x(S0)).into()]);
+                self.resume_frame();
             }
             InstData::CallIndirect {
                 sig,
@@ -262,5 +264,6 @@ impl FunctionCompiler<'_> {
         self.native(Opcode::RET_64R_branch_reg, [(FieldId::Rn, 30)], |out| {
             out.write_str("ret")
         });
+        self.resume_frame();
     }
 }

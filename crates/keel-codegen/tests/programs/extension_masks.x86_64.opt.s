@@ -20,6 +20,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmask_uext32_end:
 	.cfi_endproc
@@ -47,6 +48,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmask_sext32_end:
 	.cfi_endproc
@@ -75,6 +77,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmask_sign32_end:
 	.cfi_endproc
@@ -100,6 +103,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmask_wide8_end:
 	.cfi_endproc
@@ -127,6 +131,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmask_wide_sign_end:
 	.cfi_endproc

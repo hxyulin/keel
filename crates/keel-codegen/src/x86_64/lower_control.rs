@@ -45,6 +45,7 @@ impl FunctionCompiler<'_> {
                 self.move_args(args, &decl.sig, None, true);
                 self.epilogue();
                 self.call_function(Opcode::Jmp, &decl.name);
+                self.resume_frame();
             }
             // The epilogue only restores callee-saved registers and rbp,
             // so the target stays in r10.
@@ -56,6 +57,7 @@ impl FunctionCompiler<'_> {
                 self.move_args(args, func.signature(sig), Some(callee), true);
                 self.epilogue();
                 self.emit(Opcode::Jmp, [asm_arg(r64(R10))]);
+                self.resume_frame();
             }
             InstData::Jump { ref dest } => self.jump_successor(inst, dest),
             InstData::Brif { cond, ref dests } => {
@@ -194,17 +196,7 @@ impl FunctionCompiler<'_> {
                 }
                 self.epilogue();
                 self.emit(Opcode::Ret, []);
-                if self.register_only_frame {
-                    // A subsequent block starts with the callee-saved
-                    // registers on the stack. Restore that unwind row.
-                    self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset()));
-                    for (k, r) in self.saved.clone().into_iter().enumerate() {
-                        self.cfi(Cfi::Offset {
-                            register: dwarf_register(r),
-                            offset: -((16 + 8 * k) as i64),
-                        });
-                    }
-                }
+                self.resume_frame();
             }
             _ => unreachable!("not control flow"),
         }

@@ -30,6 +30,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ledge_locations_end:
 	.cfi_endproc
@@ -61,7 +62,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lempty_branch_block1:
 	# v3 = isub v1, v2
 	mov	rsi, rdi
@@ -70,6 +73,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lempty_branch_end:
 	.cfi_endproc
@@ -113,7 +117,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lempty_switch_block1:
 	# v3 = isub v1, v2
 	mov	rsi, rdi
@@ -122,6 +128,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lempty_switch_end:
 	.cfi_endproc

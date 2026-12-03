@@ -75,6 +75,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lnull_probe_end:
 	.cfi_endproc
@@ -99,6 +100,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lnull_return_end:
 	.cfi_endproc
@@ -155,6 +157,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lnull_cycle_end:
 	.cfi_endproc
@@ -187,7 +190,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lnull_branch_block1:
 	# v4 = iconst.i64 37
 	mov	esi, 37
@@ -195,6 +200,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lnull_branch_end:
 	.cfi_endproc
@@ -235,7 +241,9 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lnull_setjmp_block1:
 	# v4 = iconst.i32 1
 	mov	esi, 1
@@ -288,6 +296,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lnull_stackrestore_end:
 	.cfi_endproc

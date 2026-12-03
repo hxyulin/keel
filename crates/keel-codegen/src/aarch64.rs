@@ -1436,6 +1436,10 @@ impl<'a> FunctionCompiler<'a> {
                 shortcut.emit(&mut self);
             }
             self.frame_registers(true, 'x', &[29, 30]);
+            if self.linux {
+                self.cfi(Cfi::DefCfaOffset(16));
+                self.frame_record_cfi();
+            }
             self.native(
                 Opcode::ADD_64_addsub_imm,
                 [
@@ -1450,14 +1454,10 @@ impl<'a> FunctionCompiler<'a> {
                 register: 29,
                 offset: 16,
             });
-            self.cfi(Cfi::Offset {
-                register: 30,
-                offset: -8,
-            });
-            self.cfi(Cfi::Offset {
-                register: 29,
-                offset: -16,
-            });
+            if !self.linux {
+                // Compact unwind describes the body only.
+                self.frame_record_cfi();
+            }
         }
         // Push the callee-saved registers in pairs, keeping `sp` 16-byte
         // aligned; an odd one out still takes 16 bytes. Pair `k` is at
@@ -3311,6 +3311,38 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         self.frame_registers(false, 'x', &[29, 30]);
+        if self.linux {
+            // A signal frame overwrites the record, which is now below `sp`.
+            self.cfi(Cfi::DefCfa {
+                register: 31,
+                offset: 0,
+            });
+            self.cfi(Cfi::Restore(29));
+            self.cfi(Cfi::Restore(30));
+        }
+    }
+
+    /// Unwind rows for the code after an epilogue, which still has the frame.
+    fn resume_frame(&mut self) {
+        if self.linux && !self.frameless && (self.next_block.is_some() || self.uses_trap) {
+            self.cfi(Cfi::DefCfa {
+                register: 29,
+                offset: 16,
+            });
+            self.frame_record_cfi();
+        }
+    }
+
+    /// Where the frame record keeps x29 and x30.
+    fn frame_record_cfi(&mut self) {
+        self.cfi(Cfi::Offset {
+            register: 30,
+            offset: -8,
+        });
+        self.cfi(Cfi::Offset {
+            register: 29,
+            offset: -16,
+        });
     }
 
     /// Computes `args[0] op args[1]` into `d`.

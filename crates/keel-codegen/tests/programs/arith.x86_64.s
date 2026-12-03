@@ -27,7 +27,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Ludiv32_trap:
 	ud2
 .Ludiv32_end:
@@ -67,7 +69,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lsdiv64_trap:
 	ud2
 .Lsdiv64_end:
@@ -106,7 +110,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lsrem32_trap:
 	ud2
 .Lsrem32_end:
@@ -140,7 +146,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lurem64_trap:
 	ud2
 .Lurem64_end:
@@ -184,7 +192,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lsdiv8_trap:
 	ud2
 .Lsdiv8_end:
@@ -216,6 +226,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ladd8_end:
 	.cfi_endproc
@@ -242,6 +253,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmul32_end:
 	.cfi_endproc
@@ -274,6 +286,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lshl8_end:
 	.cfi_endproc
@@ -308,6 +321,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lushr8_end:
 	.cfi_endproc
@@ -342,6 +356,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lsshr16_end:
 	.cfi_endproc
@@ -369,6 +384,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lshl64_end:
 	.cfi_endproc
@@ -402,6 +418,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lbitops_end:
 	.cfi_endproc
@@ -433,6 +450,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lslt8_end:
 	.cfi_endproc
@@ -464,6 +482,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lult16_end:
 	.cfi_endproc
@@ -493,6 +512,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lugt64_end:
 	.cfi_endproc
@@ -518,6 +538,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lsext_low_byte_end:
 	.cfi_endproc
@@ -543,6 +564,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Luext32_end:
 	.cfi_endproc
@@ -566,6 +588,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lbig_const_end:
 	.cfi_endproc
@@ -589,6 +612,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lneg_const_end:
 	.cfi_endproc
@@ -615,6 +639,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lstore16_end:
 	.cfi_endproc
@@ -640,6 +665,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lload_u8_end:
 	.cfi_endproc
@@ -687,6 +713,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lswap_loop_end:
 	.cfi_endproc
@@ -717,6 +744,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmax64_end:
 	.cfi_endproc

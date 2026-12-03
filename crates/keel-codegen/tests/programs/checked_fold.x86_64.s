@@ -32,6 +32,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lchecked_fold_end:
 	.cfi_endproc

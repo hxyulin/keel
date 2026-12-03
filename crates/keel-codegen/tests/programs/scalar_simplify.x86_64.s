@@ -30,6 +30,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_simplify_end:
 	.cfi_endproc
@@ -64,6 +65,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_casts_end:
 	.cfi_endproc
@@ -91,6 +93,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_mixed_casts_end:
 	.cfi_endproc
@@ -127,6 +130,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_algebra_end:
 	.cfi_endproc

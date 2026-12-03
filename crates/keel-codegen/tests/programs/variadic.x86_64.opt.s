@@ -80,6 +80,7 @@
 	mov	rax, rdi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_sum_end:
 	.cfi_endproc
@@ -184,6 +185,7 @@
 	# return v20
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_pairs_end:
 	.cfi_endproc
@@ -274,6 +276,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_tail_end:
 	.cfi_endproc
@@ -308,6 +311,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_sum_three_end:
 	.cfi_endproc
