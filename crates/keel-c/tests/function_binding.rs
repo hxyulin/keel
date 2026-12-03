@@ -160,3 +160,16 @@ fn block_externs_keep_file_scope_typedefs_and_enumerators() {
         assert_eq!(count, 1, "{text}");
     }
 }
+
+#[test]
+fn static_locals_get_distinct_symbols() {
+    let source = "int a __asm__(\"_f.x\") = 1;\
+        int f(int n) { { static int x = 2; n += x++; } int (*p)(int k, int (*)[n + k]) = 0;\
+        static int x = 3; return n + x++ + !p; }";
+    let module = keel_c::compile(source, "static.c", Options::default()).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let mut names: Vec<_> = module.data.iter().map(|d| &d.name).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 3, "{module}");
+}

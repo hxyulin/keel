@@ -511,6 +511,8 @@ pub struct Parser<'a> {
     literal_ids: [HashMap<&'a [u8], usize>; 2],
     /// Globals first declared in a block, by name.
     block_externs: HashMap<&'a str, usize>,
+    /// Symbols that a static local's `function.name` could repeat.
+    dotted_symbols: HashSet<&'a str>,
     /// The weight of the constructs being parsed; see [`Parser::nested`].
     nesting: u32,
     /// Emptied statement buffers, for blocks to reuse.
@@ -858,6 +860,7 @@ impl<'a> Parser<'a> {
             aliases: HashMap::default(),
             literal_ids: [HashMap::default(), HashMap::default()],
             block_externs: HashMap::default(),
+            dotted_symbols: HashSet::default(),
             nesting: 0,
             stmt_bufs: Vec::new(),
             expr_bufs: Vec::new(),
@@ -2167,11 +2170,11 @@ impl<'a> Parser<'a> {
         let local_static = !file_scope && spec.storage == Storage::Static;
         let g = if local_static {
             let func = &self.fs.as_ref().unwrap().name;
-            let symbol = format!("{func}.{name}");
-            let symbol = if self.globals.iter().any(|g| g.symbol == symbol) {
-                self.unique_name(&symbol)
+            let symbol = self.text.intern(&format!("{func}.{name}"));
+            let symbol = if self.dotted_symbols.insert(symbol) {
+                symbol
             } else {
-                self.text.intern(&symbol)
+                self.unique_name(symbol)
             };
             self.globals.push(Global {
                 symbol,
@@ -2322,6 +2325,7 @@ impl<'a> Parser<'a> {
         };
         if let Some(label) = label {
             self.globals[g].symbol = label;
+            self.dotted_symbols.insert(label);
         }
         // A block-scope declaration is visible in its block only.
         if self.scopes.len() > 1 {
@@ -4160,12 +4164,18 @@ impl<'a> Parser<'a> {
 
     /// A parameter list, after the `(`.
     fn params(&mut self, ret: Ty<'a>) -> R<&'a FuncTy<'a>> {
-        let outer = self.fs.take();
+        let mut outer = self.fs.take();
+        // Bounds can refer to the enclosing function's locals, so those of
+        // the list follow them until it ends.
+        let locals = outer
+            .as_mut()
+            .map_or_else(Vec::new, |fs| std::mem::take(&mut fs.locals));
+        let outer_locals = locals.len();
         let nodes = self.nodes;
         // Prototype expressions never live in an ephemeral enclosing body arena.
         self.nodes = self.arena;
         self.fs = Some(FuncState {
-            locals: outer.as_ref().map_or_else(Vec::new, |fs| fs.locals.clone()),
+            locals,
             unused_objects: self.language.unused.track_locals().then(Default::default),
             unused_labels: self.language.unused.labels.then(Default::default),
             vla_bounds: Vec::new(),
@@ -4206,11 +4216,17 @@ impl<'a> Parser<'a> {
         });
         let result = result.map(|fty| {
             let fty = &*self.arena.alloc(fty);
-            self.save_parameter_list(fty, parameters, self.parameter_star);
+            if outer.is_none() {
+                self.save_parameter_list(fty, parameters, self.parameter_star);
+            }
             fty
         });
-        if result.is_err() {
+        if result.is_err() || outer.is_some() {
             self.pop_scope();
+        }
+        if let Some(outer) = &mut outer {
+            outer.locals = self.fs.take().unwrap().locals;
+            outer.locals.truncate(outer_locals);
         }
         self.parameter_arrays = arrays;
         self.parameter_star = star;
