@@ -2092,4 +2092,673 @@ Lk_rem_live_trap:
 	brk	#1
 Lk_rem_live_end:
 	.cfi_endproc
+	.section	__TEXT,__text
+	.globl	_k_wide_unsigned
+	.p2align	2
+_k_wide_unsigned:
+Lk_wide_unsigned_begin:
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x9:x12 v4=x10:x13 v5=x9:x12 v6=x11:x14 v7=x9:x12 v8=x9:x10 v9=x9:x10
+	.cfi_startproc
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	mov	x9, x0
+	mov	x10, x1
+	mov	x11, x2
+Lk_wide_unsigned_block0:
+	; v3 = uext.i128 v0
+	mov	x0, x9
+	mov	x4, x0
+	mov	x5, #0
+	mov	x9, x4
+	mov	x12, x5
+	; v4 = uext.i128 v1
+	mov	x0, x10
+	mov	x4, x0
+	mov	x5, #0
+	mov	x10, x4
+	mov	x13, x5
+	; v5 = imul v3, v4
+	mov	x0, x9
+	mov	x1, x12
+	mov	x2, x10
+	mov	x3, x13
+	mul	x4, x0, x2
+	umulh	x5, x0, x2
+	madd	x5, x0, x3, x5
+	madd	x5, x1, x2, x5
+	mov	x9, x4
+	mov	x12, x5
+	; v6 = uext.i128 v2
+	mov	x0, x11
+	mov	w4, w0
+	mov	x5, #0
+	mov	x11, x4
+	mov	x14, x5
+	; v7 = iadd v6, v5
+	mov	x0, x11
+	mov	x1, x14
+	mov	x2, x9
+	mov	x3, x12
+	adds	x4, x0, x2
+	adc	x5, x1, x3
+	mov	x9, x4
+	mov	x12, x5
+	; v8 = isub v7, v4
+	mov	x0, x9
+	mov	x1, x12
+	mov	x2, x10
+	mov	x3, x13
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x9, x4
+	mov	x10, x5
+	; v9 = imul v8, v6
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x11
+	mov	x3, x14
+	mul	x4, x0, x2
+	umulh	x5, x0, x2
+	madd	x5, x0, x3, x5
+	madd	x5, x1, x2, x5
+	mov	x9, x4
+	mov	x10, x5
+	; return v9
+	mov	x0, x9
+	mov	x1, x10
+	ldp	x29, x30, [sp], #16
+	ret
+Lk_wide_unsigned_end:
+	.cfi_endproc
+	.section	__TEXT,__text
+	.globl	_k_wide_signed
+	.p2align	2
+_k_wide_signed:
+Lk_wide_signed_begin:
+	; regalloc: v0=x9 v1=x10 v2=x9:x11 v3=x10:x12 v4=x9:x10
+	.cfi_startproc
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	mov	x9, x0
+	mov	x10, x1
+Lk_wide_signed_block0:
+	; v2 = sext.i128 v0
+	mov	x0, x9
+	mov	x4, x0
+	asr	x5, x4, #63
+	mov	x9, x4
+	mov	x11, x5
+	; v3 = sext.i128 v1
+	mov	x0, x10
+	sxtw	x4, w0
+	asr	x5, x4, #63
+	mov	x10, x4
+	mov	x12, x5
+	; v4 = imul v2, v3
+	mov	x0, x9
+	mov	x1, x11
+	mov	x2, x10
+	mov	x3, x12
+	mul	x4, x0, x2
+	umulh	x5, x0, x2
+	madd	x5, x0, x3, x5
+	madd	x5, x1, x2, x5
+	mov	x9, x4
+	mov	x10, x5
+	; return v4
+	mov	x0, x9
+	mov	x1, x10
+	ldp	x29, x30, [sp], #16
+	ret
+Lk_wide_signed_end:
+	.cfi_endproc
+	.section	__TEXT,__text
+	.globl	_k_extract
+	.p2align	2
+_k_extract:
+Lk_extract_begin:
+	; regalloc: v0=x9:x10 v1=x11:x12 v2=x11:x12 v3=x11 v4=x12:x13 v5=x12:x13 v6=x12 v7=x13:x14 v8=x9:x10 v9=x9 v10=x10 v11=x9
+	.cfi_startproc
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	mov	x9, x0
+	mov	x10, x1
+Lk_extract_block0:
+	; v1 = iconst.i128 51
+	movz	x4, #0x33
+	movz	x5, #0x0
+	mov	x11, x4
+	mov	x12, x5
+	; v2 = ushr v0, v1
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x11
+	mov	x3, x12
+	and	x2, x2, #127
+	lsr	x3, x0, x2
+	mvn	w6, w2
+	lsl	x7, x1, #1
+	lsl	x7, x7, x6
+	orr	x3, x3, x7
+	lsr	x7, x1, x2
+	mov	x6, #0
+	tst	x2, #64
+	csel	x4, x7, x3, ne
+	csel	x5, x6, x7, ne
+	mov	x11, x4
+	mov	x12, x5
+	; v3 = trunc.i64 v2
+	; v4 = iconst.i128 70
+	movz	x4, #0x46
+	movz	x5, #0x0
+	mov	x12, x4
+	mov	x13, x5
+	; v5 = sshr v0, v4
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x12
+	mov	x3, x13
+	and	x2, x2, #127
+	lsr	x3, x0, x2
+	mvn	w6, w2
+	lsl	x7, x1, #1
+	lsl	x7, x7, x6
+	orr	x3, x3, x7
+	asr	x7, x1, x2
+	asr	x6, x1, #63
+	tst	x2, #64
+	csel	x4, x7, x3, ne
+	csel	x5, x6, x7, ne
+	mov	x12, x4
+	mov	x13, x5
+	; v6 = trunc.i64 v5
+	; v7 = iconst.i128 64
+	movz	x4, #0x40
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v8 = ushr v0, v7
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	lsr	x3, x0, x2
+	mvn	w6, w2
+	lsl	x7, x1, #1
+	lsl	x7, x7, x6
+	orr	x3, x3, x7
+	lsr	x7, x1, x2
+	mov	x6, #0
+	tst	x2, #64
+	csel	x4, x7, x3, ne
+	csel	x5, x6, x7, ne
+	mov	x9, x4
+	mov	x10, x5
+	; v9 = trunc.i64 v8
+	; v10 = xor v3, v6
+	eor	x10, x11, x12
+	; v11 = xor v10, v9
+	eor	x9, x10, x9
+	; return v11
+	mov	x0, x9
+	ldp	x29, x30, [sp], #16
+	ret
+Lk_extract_end:
+	.cfi_endproc
+	.section	__TEXT,__text
+	.globl	_k_literal
+	.p2align	2
+_k_literal:
+Lk_literal_begin:
+	; regalloc: v0=x9:x10 v1=x11:x12 v2=x11:x12 v3=x13:x14 v4=x13:x14 v5=x11:x12 v6=x13:x14 v7=x13:x14 v8=x11:x12 v9=x13:x14 v10=x13:x14 v11=x11:x12 v12=x13:x14 v13=x13:x14 v14=x11:x12 v15=x13:x14 v16=x13:x14 v17=x11:x12 v18=x13:x14 v19=x13:x14 v20=x11:x12 v21=x13:x14 v22=x13:x14 v23=x11:x12 v24=x13:x14 v25=x13:x14 v26=x11:x12 v27=x13:x14 v28=x13:x14 v29=x11:x12 v30=x13:x14 v31=x13:x14 v32=x11:x12 v33=x13:x14 v34=x9:x10 v35=x9:x10
+	.cfi_startproc
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	mov	x9, x0
+	mov	x10, x1
+Lk_literal_block0:
+	; v1 = iconst.i128 13
+	movz	x4, #0xd
+	movz	x5, #0x0
+	mov	x11, x4
+	mov	x12, x5
+	; v2 = shl v0, v1
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x11
+	mov	x3, x12
+	and	x2, x2, #127
+	lsl	x3, x1, x2
+	mvn	w6, w2
+	lsr	x7, x0, #1
+	lsr	x7, x7, x6
+	orr	x3, x3, x7
+	lsl	x7, x0, x2
+	tst	x2, #64
+	csel	x5, x7, x3, ne
+	csel	x4, xzr, x7, ne
+	mov	x11, x4
+	mov	x12, x5
+	; v3 = iconst.i128 64
+	movz	x4, #0x40
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v4 = shl v0, v3
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	lsl	x3, x1, x2
+	mvn	w6, w2
+	lsr	x7, x0, #1
+	lsr	x7, x7, x6
+	orr	x3, x3, x7
+	lsl	x7, x0, x2
+	tst	x2, #64
+	csel	x5, x7, x3, ne
+	csel	x4, xzr, x7, ne
+	mov	x13, x4
+	mov	x14, x5
+	; v5 = isub v2, v4
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v6 = iconst.i128 70
+	movz	x4, #0x46
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v7 = shl v0, v6
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	lsl	x3, x1, x2
+	mvn	w6, w2
+	lsr	x7, x0, #1
+	lsr	x7, x7, x6
+	orr	x3, x3, x7
+	lsl	x7, x0, x2
+	tst	x2, #64
+	csel	x5, x7, x3, ne
+	csel	x4, xzr, x7, ne
+	mov	x13, x4
+	mov	x14, x5
+	; v8 = isub v5, v7
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v9 = iconst.i128 13
+	movz	x4, #0xd
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v10 = ushr v0, v9
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	lsr	x3, x0, x2
+	mvn	w6, w2
+	lsl	x7, x1, #1
+	lsl	x7, x7, x6
+	orr	x3, x3, x7
+	lsr	x7, x1, x2
+	mov	x6, #0
+	tst	x2, #64
+	csel	x4, x7, x3, ne
+	csel	x5, x6, x7, ne
+	mov	x13, x4
+	mov	x14, x5
+	; v11 = isub v8, v10
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v12 = iconst.i128 70
+	movz	x4, #0x46
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v13 = ushr v0, v12
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	lsr	x3, x0, x2
+	mvn	w6, w2
+	lsl	x7, x1, #1
+	lsl	x7, x7, x6
+	orr	x3, x3, x7
+	lsr	x7, x1, x2
+	mov	x6, #0
+	tst	x2, #64
+	csel	x4, x7, x3, ne
+	csel	x5, x6, x7, ne
+	mov	x13, x4
+	mov	x14, x5
+	; v14 = isub v11, v13
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v15 = iconst.i128 13
+	movz	x4, #0xd
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v16 = sshr v0, v15
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	lsr	x3, x0, x2
+	mvn	w6, w2
+	lsl	x7, x1, #1
+	lsl	x7, x7, x6
+	orr	x3, x3, x7
+	asr	x7, x1, x2
+	asr	x6, x1, #63
+	tst	x2, #64
+	csel	x4, x7, x3, ne
+	csel	x5, x6, x7, ne
+	mov	x13, x4
+	mov	x14, x5
+	; v17 = isub v14, v16
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v18 = iconst.i128 64
+	movz	x4, #0x40
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v19 = sshr v0, v18
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	lsr	x3, x0, x2
+	mvn	w6, w2
+	lsl	x7, x1, #1
+	lsl	x7, x7, x6
+	orr	x3, x3, x7
+	asr	x7, x1, x2
+	asr	x6, x1, #63
+	tst	x2, #64
+	csel	x4, x7, x3, ne
+	csel	x5, x6, x7, ne
+	mov	x13, x4
+	mov	x14, x5
+	; v20 = isub v17, v19
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v21 = iconst.i128 70
+	movz	x4, #0x46
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v22 = sshr v0, v21
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	lsr	x3, x0, x2
+	mvn	w6, w2
+	lsl	x7, x1, #1
+	lsl	x7, x7, x6
+	orr	x3, x3, x7
+	asr	x7, x1, x2
+	asr	x6, x1, #63
+	tst	x2, #64
+	csel	x4, x7, x3, ne
+	csel	x5, x6, x7, ne
+	mov	x13, x4
+	mov	x14, x5
+	; v23 = isub v20, v22
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v24 = iconst.i128 13
+	movz	x4, #0xd
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v25 = rotl v0, v24
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	neg	x3, x2
+	and	x3, x3, #127
+	lsl	x6, x1, x2
+	mvn	w7, w2
+	lsr	x8, x0, #1
+	lsr	x8, x8, x7
+	orr	x6, x6, x8
+	lsl	x8, x0, x2
+	tst	x2, #64
+	csel	x5, x8, x6, ne
+	csel	x4, xzr, x8, ne
+	lsr	x8, x0, x3
+	mvn	w16, w3
+	lsl	x17, x1, #1
+	lsl	x17, x17, x16
+	orr	x8, x8, x17
+	lsr	x17, x1, x3
+	mov	x16, #0
+	tst	x3, #64
+	csel	x6, x17, x8, ne
+	csel	x7, x16, x17, ne
+	orr	x4, x4, x6
+	orr	x5, x5, x7
+	mov	x13, x4
+	mov	x14, x5
+	; v26 = isub v23, v25
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v27 = iconst.i128 70
+	movz	x4, #0x46
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v28 = rotl v0, v27
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	neg	x3, x2
+	and	x3, x3, #127
+	lsl	x6, x1, x2
+	mvn	w7, w2
+	lsr	x8, x0, #1
+	lsr	x8, x8, x7
+	orr	x6, x6, x8
+	lsl	x8, x0, x2
+	tst	x2, #64
+	csel	x5, x8, x6, ne
+	csel	x4, xzr, x8, ne
+	lsr	x8, x0, x3
+	mvn	w16, w3
+	lsl	x17, x1, #1
+	lsl	x17, x17, x16
+	orr	x8, x8, x17
+	lsr	x17, x1, x3
+	mov	x16, #0
+	tst	x3, #64
+	csel	x6, x17, x8, ne
+	csel	x7, x16, x17, ne
+	orr	x4, x4, x6
+	orr	x5, x5, x7
+	mov	x13, x4
+	mov	x14, x5
+	; v29 = isub v26, v28
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v30 = iconst.i128 13
+	movz	x4, #0xd
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v31 = rotr v0, v30
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	neg	x3, x2
+	and	x3, x3, #127
+	lsr	x6, x0, x2
+	mvn	w7, w2
+	lsl	x8, x1, #1
+	lsl	x8, x8, x7
+	orr	x6, x6, x8
+	lsr	x8, x1, x2
+	mov	x7, #0
+	tst	x2, #64
+	csel	x4, x8, x6, ne
+	csel	x5, x7, x8, ne
+	lsl	x8, x1, x3
+	mvn	w16, w3
+	lsr	x17, x0, #1
+	lsr	x17, x17, x16
+	orr	x8, x8, x17
+	lsl	x17, x0, x3
+	tst	x3, #64
+	csel	x7, x17, x8, ne
+	csel	x6, xzr, x17, ne
+	orr	x4, x4, x6
+	orr	x5, x5, x7
+	mov	x13, x4
+	mov	x14, x5
+	; v32 = isub v29, v31
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x13
+	mov	x3, x14
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x11, x4
+	mov	x12, x5
+	; v33 = iconst.i128 64
+	movz	x4, #0x40
+	movz	x5, #0x0
+	mov	x13, x4
+	mov	x14, x5
+	; v34 = rotr v0, v33
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x13
+	mov	x3, x14
+	and	x2, x2, #127
+	neg	x3, x2
+	and	x3, x3, #127
+	lsr	x6, x0, x2
+	mvn	w7, w2
+	lsl	x8, x1, #1
+	lsl	x8, x8, x7
+	orr	x6, x6, x8
+	lsr	x8, x1, x2
+	mov	x7, #0
+	tst	x2, #64
+	csel	x4, x8, x6, ne
+	csel	x5, x7, x8, ne
+	lsl	x8, x1, x3
+	mvn	w16, w3
+	lsr	x17, x0, #1
+	lsr	x17, x17, x16
+	orr	x8, x8, x17
+	lsl	x17, x0, x3
+	tst	x3, #64
+	csel	x7, x17, x8, ne
+	csel	x6, xzr, x17, ne
+	orr	x4, x4, x6
+	orr	x5, x5, x7
+	mov	x9, x4
+	mov	x10, x5
+	; v35 = isub v32, v34
+	mov	x0, x11
+	mov	x1, x12
+	mov	x2, x9
+	mov	x3, x10
+	subs	x4, x0, x2
+	sbc	x5, x1, x3
+	mov	x9, x4
+	mov	x10, x5
+	; return v35
+	mov	x0, x9
+	mov	x1, x10
+	ldp	x29, x30, [sp], #16
+	ret
+Lk_literal_end:
+	.cfi_endproc
 	.subsections_via_symbols

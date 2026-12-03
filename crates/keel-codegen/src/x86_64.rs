@@ -198,6 +198,7 @@ mod packed_sign;
 mod raw_fma;
 mod strings;
 mod vector;
+mod wide_integer;
 pub use output::BinaryInputs;
 use output::*;
 pub(crate) use output::{Output, Stream};
@@ -867,6 +868,7 @@ fn fold_into(func: &Function, data: &InstData, out: &mut Vec<Value>) {
     .filter(|&addr| stack_slot(func, addr).is_some());
     out.extend(addr);
     out.extend(folded_imm(func, data).map(|(v, _)| v));
+    out.extend(wide_integer::literal_count(func, data).map(|(v, _)| v));
     out.extend(match *data {
         InstData::Binary { args, .. } if reducible_divisor(func, data).is_some() => {
             Some(func.resolve(args[1]))
@@ -954,6 +956,7 @@ struct FunctionCompiler<'a> {
     packed_and_not: HashMap<Inst, [Value; 2]>,
     /// The other operand and the literal of each claimed float operation.
     literal_operands: HashMap<Inst, (Value, u64)>,
+    wide_integers: wide_integer::Plans,
     packed_positive_values: HashMap<Inst, Value>,
     /// Offset from `rsp` of each IR stack slot.
     stack_slot_offsets: crate::stack_frame::SlotOffsets,
@@ -1478,6 +1481,7 @@ impl<'a> FunctionCompiler<'a> {
             packed_and_not,
             packed_low_loads,
             literal_operands,
+            wide_integers,
         } = covers;
         let dispatch_tails = crate::dispatch_tail::plan(
             func,
@@ -1514,6 +1518,7 @@ impl<'a> FunctionCompiler<'a> {
             packed_sign_values,
             packed_and_not,
             literal_operands,
+            wide_integers,
             packed_absolute_values,
             selection,
             stack_slot_offsets,
@@ -2106,6 +2111,15 @@ impl<'a> FunctionCompiler<'a> {
                 };
                 self.float_literal_binary(op, self.literal_operands[&inst], result);
             }
+            Some(Cover::X86WideExtend) => {
+                let InstData::Binary { op, args } = *func.inst_data(inst) else {
+                    unreachable!("selected i128 operation")
+                };
+                self.extended_i128(op, args, self.wide_integers.extended[&inst], result);
+            }
+            Some(Cover::X86WideExtract) => {
+                self.wide_extract(self.wide_integers.extracts[&inst], result);
+            }
             Some(Cover::X86PackedPositive) => {
                 let addr = self.packed_positive_values[&inst];
                 self.vector_positive32(addr, result);
@@ -2366,8 +2380,7 @@ impl<'a> FunctionCompiler<'a> {
                 self.pair_out(result);
             }
             InstData::Binary { op, args } if wide_result => {
-                self.binary_i128(inst, op, args);
-                self.pair_out(result);
+                self.binary_i128(inst, op, args, result);
             }
             InstData::Unary { op, arg } if wide_result => {
                 self.unary_i128(inst, op, arg);
@@ -2539,28 +2552,14 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// `args[0] op args[1]` on `i128`s into rdx:rax. A shift amount may be
-    /// narrower; only its low bits count.
-    fn binary_i128(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2]) {
+    /// `args[0] op args[1]` on `i128`s. A shift amount may be narrower; only
+    /// its low bits count.
+    fn binary_i128(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2], result: Option<Value>) {
         let [a0, a1] = self.halves(args[0]);
-        // Aggregate word packing/unpacking shifts by exactly one eightbyte.
-        // Read the needed half before overwriting either result register.
-        if matches!(op, BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr)
-            && matches!(self.func.value_def(self.func.resolve(args[1])), ValueDef::Result(i, _)
-                if matches!(self.func.inst_data(i), InstData::Iconst { imm: 64, .. }))
+        if let Some((_, count)) = wide_integer::literal_count(self.func, self.func.inst_data(inst))
         {
-            if op == BinaryOp::Shl {
-                self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(a0)]);
-                self.emit(Opcode::Xor, [asm_arg(r32(0)), asm_arg(r32(0))]);
-            } else {
-                self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(a1)]);
-                if op == BinaryOp::Sshr {
-                    self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(r64(0))]);
-                    self.emit(Opcode::Sar, [asm_arg(r64(2)), asm_arg(63i128)]);
-                } else {
-                    self.emit(Opcode::Xor, [asm_arg(r32(2)), asm_arg(r32(2))]);
-                }
-            }
+            self.shift_i128(op, [a0, a1], count);
+            self.pair_out(result);
             return;
         }
         let [b0, b1] = if self.ty(args[1]) == Type::I128 {
@@ -2577,18 +2576,11 @@ impl<'a> FunctionCompiler<'a> {
             };
             [count, asm_arg(0i128)]
         };
-        let pair = |this: &mut Self, lo: Opcode, hi: Opcode| {
-            this.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(&a0)]);
-            this.emit(lo, [asm_arg(r64(0)), asm_arg(&b0)]);
-            this.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(&a1)]);
-            this.emit(hi, [asm_arg(r64(2)), asm_arg(&b1)]);
-        };
+        if let Some(halves) = wide_integer::pair_opcodes(op) {
+            self.pair_arithmetic(halves, [a0, a1], [b0, b1], result);
+            return;
+        }
         match op {
-            BinaryOp::Iadd => pair(self, Opcode::Add, Opcode::Adc),
-            BinaryOp::Isub => pair(self, Opcode::Sub, Opcode::Sbb),
-            BinaryOp::And => pair(self, Opcode::And, Opcode::And),
-            BinaryOp::Or => pair(self, Opcode::Or, Opcode::Or),
-            BinaryOp::Xor => pair(self, Opcode::Xor, Opcode::Xor),
             // (a1:a0)(b1:b0) mod 2^128 = a0 b0 + 2^64 (a0 b1 + a1 b0); `mul`
             // gives the full 128-bit a0 b0 in rdx:rax.
             BinaryOp::Imul => {
@@ -2690,6 +2682,7 @@ impl<'a> FunctionCompiler<'a> {
             }
             _ => unreachable!("{op} on i128 is rejected or not an integer operation"),
         }
+        self.pair_out(result);
     }
 
     /// `op` on an `i128` into rdx:rax.

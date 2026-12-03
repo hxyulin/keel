@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
-    BinaryOp, ConvertOp, EntityRef, Function, Inst, InstData, Intrinsic, OverflowOp, UnaryOp,
+    BinaryOp, ConvertOp, EntityRef, Function, Inst, InstData, Intrinsic, OverflowOp, Type, UnaryOp,
     Value, VectorType,
 };
 
@@ -35,6 +35,8 @@ pub(crate) struct InstKinds {
     /// Any atomic load, store, read-modify-write or compare-and-swap.
     pub atomic: bool,
     pub float_constant: bool,
+    /// An extension to `i128`, or a truncation from it.
+    pub wide_convert: bool,
     /// `fnearest`, `ffloor`, `fceil` or `ftrunc`.
     pub rounding: bool,
     pub vector_splat: bool,
@@ -162,8 +164,14 @@ fn visit(
         } => {
             kinds.widen_low = true;
             kinds.signed_widen_low_i64x2 |=
-                *op == ConvertOp::SwidenLow && *ty == keel_ir::Type::Vector(VectorType::I64x2);
+                *op == ConvertOp::SwidenLow && *ty == Type::Vector(VectorType::I64x2);
         }
+        InstData::Convert { ty: Type::I128, .. } => kinds.wide_convert = true,
+        InstData::Convert {
+            op: ConvertOp::Trunc,
+            arg,
+            ..
+        } => kinds.wide_convert |= func.value_type(func.resolve(*arg)) == Type::I128,
         InstData::Fma { .. } => kinds.fma = true,
         InstData::Fconst { .. } => kinds.float_constant = true,
         _ => {}

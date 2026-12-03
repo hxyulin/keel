@@ -102,34 +102,23 @@
 	.cfi_offset 3, -24
 	push	r12
 	.cfi_offset 12, -32
-	push	r13
-	.cfi_offset 13, -40
-	sub	rsp, 8
 	mov	rbx, rdi
 	mov	r12, rsi
 .Lremat_shift_block0:
 	# v1 = iconst.i64 7
-	mov	r13d, 7
 	# call @clobber()
 	call	"clobber"@PLT
 	# v2 = shl v0, v1
-	mov	rcx, r13
 	mov	rax, rbx
 	mov	rdx, r12
-	shld	rdx, rax, cl
-	shl	rax, cl
-	test	cl, 64
-	je	".Lremat_shift_inst2_shifted"
-	mov	rdx, rax
-	xor	eax, eax
-.Lremat_shift_inst2_shifted:
+	shld	rdx, rax, 7
+	shl	rax, 7
 	mov	rbx, rax
 	mov	r12, rdx
 	# return v2
 	mov	rax, rbx
 	mov	rdx, r12
-	lea	rsp, [rbp + -24]
-	pop	r13
+	lea	rsp, [rbp + -16]
 	pop	r12
 	pop	rbx
 	pop	rbp

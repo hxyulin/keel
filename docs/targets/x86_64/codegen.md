@@ -365,6 +365,8 @@ is used only by that branch.
 | `x86-packed-positive`, `x86-packed-sign` | backend | i64x2 positive filters, clamps and sign selects |
 | `x86-packed-and-not` | backend | single-use packed complement consumed by an AND, as `pandn` |
 | `x86-float-literal` | backend | Single-use float constant as the memory operand of `fadd`, `fsub`, `fmul` or `fdiv` |
+| `x86-wide-extend` | backend | `i128` add, subtract, multiply or logic that reads a `uext` operand before its extension. A 64 by 64-bit product is one `mul`, or one `imul` for `sext` |
+| `x86-wide-extract` | backend | `trunc` of an `i128` right shift by a literal |
 | `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-byte-load` | backend | Widening loads |
 
 ### LEA for multiply by three plus a constant

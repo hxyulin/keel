@@ -401,3 +401,82 @@ block0(v0: i128, v1: i128, v2: i64):
     v7 = iadd v5, v6
     return v7
 }
+
+; A product of zero-extended words, with a word added and one subtracted.
+func @k_wide_unsigned(i64, i64, i32) -> i128 {
+block0(v0: i64, v1: i64, v2: i32):
+    v3 = uext.i128 v0
+    v4 = uext.i128 v1
+    v5 = imul v3, v4
+    v6 = uext.i128 v2
+    v7 = iadd v6, v5
+    v8 = isub v7, v4
+    v9 = imul v8, v6
+    return v9
+}
+
+func @k_wide_signed(i64, i32) -> i128 {
+block0(v0: i64, v1: i32):
+    v2 = sext.i128 v0
+    v3 = sext.i128 v1
+    v4 = imul v2, v3
+    return v4
+}
+
+; The low words of right shifts by literals.
+func @k_extract(i128) -> i64 {
+block0(v0: i128):
+    v1 = iconst.i128 51
+    v2 = ushr v0, v1
+    v3 = trunc.i64 v2
+    v4 = iconst.i128 70
+    v5 = sshr v0, v4
+    v6 = trunc.i64 v5
+    v7 = iconst.i128 64
+    v8 = ushr v0, v7
+    v9 = trunc.i64 v8
+    v10 = xor v3, v6
+    v11 = xor v10, v9
+    return v11
+}
+
+; Each shift and rotation by literals on both sides of 64.
+func @k_literal(i128) -> i128 {
+block0(v0: i128):
+    v1 = iconst.i128 13
+    v2 = shl v0, v1
+    v3 = iconst.i128 64
+    v4 = shl v0, v3
+    v5 = isub v2, v4
+    v6 = iconst.i128 70
+    v7 = shl v0, v6
+    v8 = isub v5, v7
+    v9 = iconst.i128 13
+    v10 = ushr v0, v9
+    v11 = isub v8, v10
+    v12 = iconst.i128 70
+    v13 = ushr v0, v12
+    v14 = isub v11, v13
+    v15 = iconst.i128 13
+    v16 = sshr v0, v15
+    v17 = isub v14, v16
+    v18 = iconst.i128 64
+    v19 = sshr v0, v18
+    v20 = isub v17, v19
+    v21 = iconst.i128 70
+    v22 = sshr v0, v21
+    v23 = isub v20, v22
+    v24 = iconst.i128 13
+    v25 = rotl v0, v24
+    v26 = isub v23, v25
+    v27 = iconst.i128 70
+    v28 = rotl v0, v27
+    v29 = isub v26, v28
+    v30 = iconst.i128 13
+    v31 = rotr v0, v30
+    v32 = isub v29, v31
+    v33 = iconst.i128 64
+    v34 = rotr v0, v33
+    v35 = isub v32, v34
+    return v35
+}

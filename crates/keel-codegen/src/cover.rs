@@ -54,6 +54,10 @@ covers! {
     X86CompareMemory = "x86-compare-memory", X86;
     /// A single-use float constant encoded as an arithmetic memory operand.
     X86FloatLiteral = "x86-float-literal", X86;
+    /// An `i128` operation that reads its operands before their extension.
+    X86WideExtend = "x86-wide-extend", X86;
+    /// The low part of an `i128` shifted right by a literal.
+    X86WideExtract = "x86-wide-extract", X86;
     /// A shifted low-bit mask as one UBFX.
     Aarch64Ubfx = "aarch64-ubfx", AARCH64;
     /// A multiply by a tuned constant as shift and add.

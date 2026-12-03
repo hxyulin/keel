@@ -944,22 +944,18 @@
 	.cfi_offset 12, -32
 	push	r13
 	.cfi_offset 13, -40
-	push	r14
-	.cfi_offset 14, -48
-	push	r15
-	.cfi_offset 15, -56
 	sub	rsp, 8
 	mov	rsi, rdi
 .Lk_bump_block0:
 	# v1 = atomic_load.i128 relaxed v0
 	mov	r11, rsi
-	mov	qword ptr [rbp + -48], rbx
+	mov	qword ptr [rbp + -32], rbx
 	xor	eax, eax
 	xor	edx, edx
 	xor	ecx, ecx
 	xor	ebx, ebx
 	lock cmpxchg16b	xmmword ptr [r11]
-	mov	rbx, qword ptr [rbp + -48]
+	mov	rbx, qword ptr [rbp + -32]
 	mov	rdi, rax
 	mov	r8, rdx
 	# jump block1(v1)
@@ -977,10 +973,6 @@
 	mov	r9, rax
 	mov	rbx, rdx
 	# v5 = iconst.i128 64
-	mov	eax, 64
-	xor	edx, edx
-	mov	r12, rax
-	mov	r13, rdx
 	# v6 = shl v4, v5
 	mov	rdx, r9
 	xor	eax, eax
@@ -996,38 +988,32 @@
 	mov	rdx, rbx
 	not	rax
 	not	rdx
-	mov	r14, rax
-	mov	r15, rdx
+	mov	r12, rax
+	mov	r13, rdx
 	# v9 = shl v8, v5
-	mov	rdx, r14
+	mov	rdx, r12
 	xor	eax, eax
-	mov	r14, rax
-	mov	r15, rdx
+	mov	r12, rax
+	mov	r13, rdx
 	# v10 = or v7, v9
-	mov	rax, r9
-	or	rax, r14
-	mov	rdx, rbx
-	or	rdx, r15
-	mov	r9, rax
-	mov	rbx, rdx
+	or	r9, r12
+	or	rbx, r13
 	# v11, v12 = atomic_cas weak acq_rel relaxed v0, v2, v10
 	mov	r11, rsi
-	mov	qword ptr [rbp + -48], rbx
+	mov	qword ptr [rbp + -32], rbx
 	mov	rax, rdi
 	mov	rdx, r8
 	mov	rcx, rbx
 	mov	rbx, r9
 	lock cmpxchg16b	xmmword ptr [r11]
-	mov	rbx, qword ptr [rbp + -48]
+	mov	rbx, qword ptr [rbp + -32]
 	mov	rdi, rax
 	mov	r8, rdx
 	# brif v12, block2, block1(v11)
 	jne	".Lk_bump_block1"
 .Lk_bump_block2:
 	# return
-	lea	rsp, [rbp + -40]
-	pop	r15
-	pop	r14
+	lea	rsp, [rbp + -24]
 	pop	r13
 	pop	r12
 	pop	rbx

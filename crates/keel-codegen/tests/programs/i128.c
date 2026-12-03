@@ -52,6 +52,10 @@ i128 k_pow(i128, int64_t);
 i128 k_tail16(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
               i128);
 i128 k_rem_live(i128, i128, int64_t);
+i128 k_wide_unsigned(int64_t, int64_t, int32_t);
+i128 k_wide_signed(int64_t, int32_t);
+int64_t k_extract(i128);
+i128 k_literal(i128);
 
 /* Replaces compiler-rt's, which may happen to leave x9-x15 alone, with one
  * that clobbers them as any call may. Long division, since `%` on u128 would
@@ -134,6 +138,10 @@ int main(void) {
         CHECK(k_call_c(a), c_args(1, a, 2) + c_tail(1, 2, 3, 4, 5, 6, 7, a, -5) + (u128)a);
         CHECK(k_tail16(1, 2, 3, 4, 5, 6, 7, 8, (int64_t)a, a),
               (i128)(int64_t)(36 + 3 * (uint64_t)a) + (u128)a * 1000);
+        CHECK(k_extract(a), (int64_t)(u >> 51) ^ (int64_t)(a >> 70) ^ (int64_t)(u >> 64));
+        CHECK(k_literal(a), (u << 13) - (u << 64) - (u << 70) - ((u >> 13)) -
+                                ((u >> 70)) - ((u128)(a >> 13)) - ((u128)(a >> 64)) - ((u128)(a >> 70)) -
+                                (rotl128(u, 13)) - (rotl128(u, 70)) - (rotl128(u, 128 - 13)) - (rotl128(u, 128 - 64)));
         CHECK(k_pow(a, i), ({ u128 p = 1; for (int j = 0; j < i; j++) p *= u; p; }));
         for (int s = 0; s < 128; s++) {
             CHECK(k_shl(a, s), u << s);
@@ -164,6 +172,9 @@ int main(void) {
                     CHECK(k_srem(a, b), a % b);
                 }
             }
+            CHECK(k_wide_unsigned((int64_t)a, (int64_t)b, (int32_t)a),
+                  ((u128)(uint64_t)a * (uint64_t)b + (uint32_t)a - (uint64_t)b) * (uint32_t)a);
+            CHECK(k_wide_signed((int64_t)a, (int32_t)b), (i128)(int64_t)a * (int32_t)b);
             CHECK(k_eq(a, b), a == b);
             CHECK(k_ne(a, b), a != b);
             CHECK(k_slt(a, b), a < b);

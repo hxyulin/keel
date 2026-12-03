@@ -559,6 +559,7 @@ pub(super) struct Covers {
     pub packed_and_not: HashMap<Inst, [Value; 2]>,
     pub packed_low_loads: HashMap<Inst, Value>,
     pub literal_operands: HashMap<Inst, (Value, u64)>,
+    pub wide_integers: wide_integer::Plans,
 }
 
 impl Covers {
@@ -741,6 +742,7 @@ impl Covers {
         } else {
             HashMap::default()
         };
+        let wide_integers = wide_integer::select(facts, &mut selection);
         Self {
             selection,
             compact_flags,
@@ -751,6 +753,7 @@ impl Covers {
             packed_and_not,
             packed_low_loads,
             literal_operands,
+            wide_integers,
         }
     }
 }

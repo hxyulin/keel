@@ -1924,6 +1924,8 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::X86MemoryIncrement
                 | Cover::X86BinaryMemory
                 | Cover::X86FloatLiteral
+                | Cover::X86WideExtend
+                | Cover::X86WideExtract
                 | Cover::X86CompareMemory
                 | Cover::X86MaskTest
                 | Cover::X86SelectCompare
