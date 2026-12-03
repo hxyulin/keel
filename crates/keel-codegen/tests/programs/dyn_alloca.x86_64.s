@@ -124,6 +124,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_vla_end:
 	.cfi_endproc
@@ -183,6 +184,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_loop_end:
 	.cfi_endproc
@@ -218,6 +220,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_outer_end:
 	.cfi_endproc

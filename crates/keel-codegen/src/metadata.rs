@@ -43,6 +43,12 @@ fn elf_nonexecutable_stack(out: &mut impl Sink) {
     });
 }
 
+/// Whether [`elf_function_entry`] puts `func` outside the common `.text`.
+pub(crate) fn leaves_elf_text(func: &Function, own_section: bool, x86: bool) -> bool {
+    x86 && func.weak_odr
+        || crate::emission::elf_text_section(&func.attrs, &func.name, own_section) != ".text"
+}
+
 pub(crate) fn elf_function_entry(
     out: &mut impl Sink,
     func: &Function,
@@ -105,12 +111,13 @@ pub(crate) fn elf_function_entry(
 
 pub(crate) fn finish_module<O: Sink>(
     out: &mut O,
-    module: &Module,
+    symbols: &crate::symbols::Symbols<'_>,
     target: Target,
     emission: EmissionOptions,
     debug_frames: Option<&[dwarf::FrameDebug]>,
     mut emit_data: impl FnMut(&mut O, &DataObject, &DataInit),
 ) -> Result<(), CodegenError> {
+    let module = symbols.module;
     let format = if target == Target::Aarch64AppleDarwin {
         Format::MachO
     } else {
@@ -157,7 +164,7 @@ pub(crate) fn finish_module<O: Sink>(
             out,
             format,
             frame_register,
-            module,
+            symbols,
             frames,
             emission.function_sections,
         );

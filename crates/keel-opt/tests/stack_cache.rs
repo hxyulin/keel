@@ -134,3 +134,44 @@ block3:
         |(b, i)| b == entry && matches!(f.inst_data(i), D::Load { flags, .. } if flags.notrap)
     ));
 }
+
+/// The first instruction after the initializer call may itself be a load the
+/// pass removes. Every cached field still gets its initial load.
+#[test]
+fn fields_are_read_before_the_first_cached_access_is_removed() {
+    let source = "decl @init(ptr,ptr)
+func @f(i64) -> i64 {
+ ss0 = stack_slot 8, align 8
+ ss1 = stack_slot 8, align 8
+block0(v0: i64):
+ v1 = stack_addr ss0
+ v2 = stack_addr ss1
+ call @init(v1,v2)
+ v3 = load.i64 v1
+ jump block1(v3)
+block1(v4: i64):
+ v5 = icmp.ult v4,v0
+ brif v5,block2,block3
+block2:
+ v6 = load.i64 v1
+ v7 = load.i64 v2
+ v8 = iadd v6,v7
+ store v7,v1
+ store v8,v2
+ v9 = iadd v4,v8
+ jump block1(v9)
+block3:
+ return v4
+}";
+    let mut m = keel_ir::parse(source).unwrap();
+    keel_opt::run_passes(&mut m, &["stack-promote", "phi-simplify", "dce"]).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let f = &m.functions[0];
+    let entry = f.entry_block().unwrap();
+    let loads: Vec<_> = f
+        .layout_insts()
+        .filter(|&(_, i)| matches!(f.inst_data(i), D::Load { .. }))
+        .map(|(b, _)| b)
+        .collect();
+    assert_eq!(loads, [entry, entry], "{m}");
+}

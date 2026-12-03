@@ -52,6 +52,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lsum_end:
 	.cfi_endproc

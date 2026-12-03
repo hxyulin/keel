@@ -41,7 +41,7 @@ pub(crate) static STACK_INDEX_UNROLL: crate::BuiltinPass = crate::BuiltinPass::s
             return false;
         }
         let Some((candidate, slot)) = f.blocks().find_map(|header| {
-            let candidate = analyze(f, header, UnrollScope::StackReadback)?;
+            let candidate = analyze(f, header, UnrollScope::StackReadback, usize::MAX)?;
             let slot = indexed_reads(f, candidate.body?)?;
             (candidate.trips >= 2).then_some((candidate, slot))
         }) else {
@@ -138,7 +138,8 @@ fn trips(f: &Function, start: Value, bound: Value, signed: bool, rotated: bool) 
     }
     Some(n as usize)
 }
-fn analyze(f: &Function, header: Block, scope: UnrollScope) -> Option<Candidate> {
+/// The loop at `header`, if unrolling it clones at most `budget` instructions.
+fn analyze(f: &Function, header: Block, scope: UnrollScope, budget: usize) -> Option<Candidate> {
     if f.block_params(header).is_empty() || f.block_params(header).len() > 4 {
         return None;
     }
@@ -310,7 +311,7 @@ fn analyze(f: &Function, header: Block, scope: UnrollScope) -> Option<Candidate>
         UnrollScope::General => MAX_CLONED,
         UnrollScope::StackReadback => INDEXED_STACK_MAX_CLONED,
     };
-    if c.cost > cloned_limit {
+    if c.cost > cloned_limit.min(budget) {
         return None;
     }
     // Only header parameters may be used outside the loop. Exit-edge arguments
@@ -401,9 +402,7 @@ fn run(f: &mut Function) -> bool {
         if !f.is_block_inserted(header) {
             continue;
         }
-        if let Some(c) = analyze(f, header, UnrollScope::General)
-            && c.cost <= budget
-        {
+        if let Some(c) = analyze(f, header, UnrollScope::General, budget) {
             budget -= c.cost;
             transform(f, c);
             changed = true;

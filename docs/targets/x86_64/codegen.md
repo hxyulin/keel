@@ -32,7 +32,8 @@ roles and the frame layout. The rules that differ from AArch64:
   independent. Defined symbols are `rip`-relative, and others go through the
   GOT (`@GOTPCREL`) and the PLT for calls. The `small` and `kernel` models use
   absolute addresses instead. Thread-locals use local-exec (`fs:` + `@tpoff`)
-  when defined in the module, and initial-exec (`@gottpoff`) otherwise.
+  when defined in the module, and initial-exec (`@gottpoff`) otherwise. Code for
+  a shared library (`EmissionOptions::shared_library`) uses initial-exec for all.
 - The default CPU level is v1; `--cpu-level` and `--target-features` select
   more. Traps are `ud2`.
 - Not supported: exceptions, i128↔float conversions, i128 overflow multiply
@@ -84,7 +85,9 @@ keeps the integer-register sign-bit sequence instead of adding mask data.
 Functions that use 256-bit vectors emit VZEROUPPER before each call and each
 return, except when a 256-bit value is passed as an argument or returned in
 YMM. Functions limited to 128-bit VEX instructions do not dirty upper YMM state
-and get no VZEROUPPER.
+and get no VZEROUPPER. Functions with 256-bit values use the VEX form of every
+SSE instruction that has one, because some cores charge for each switch between
+legacy SSE and VEX code while the upper halves are dirty.
 
 When AVX is enabled without AVX2, 256-bit transport (moves, loads and stores)
 stays legal, while integer widening to a 256-bit result goes through the shared
@@ -172,9 +175,11 @@ lane legalizer, and 64-bit vectors keep their existing path.
 
 With AVX2, equal-operand `i32x8` and `f32x8` shuffles whose 128-bit halves use
 the same four-dword control select `vpshufd ymm, ymm, imm8`; for example
-`[3,2,1,0,7,6,5,4]` selects immediate 27. Cross-half masks, different half
-controls, distinct sources and other element widths use the general `vpshufb`
-path. AVX without AVX2 uses the lane fallback.
+`[3,2,1,0,7,6,5,4]` selects immediate 27. Other 256-bit masks select one
+`vpblendd`, unpack, `vshufps`, `vshufpd`, `vpalignr`, `vperm2i128` or `vpermq`
+when it gives the same bytes, and the general `vpshufb` path otherwise. AVX
+without AVX2 uses the lane fallback. The path's masks and the other 256-bit
+constants follow the function that uses them.
 
 ## Vector lowering and calling convention
 
@@ -354,6 +359,7 @@ is used only by that branch.
 | `x86-mask-test` | backend | single-use literal `and` in a zero comparison or, in Size, a branch |
 | `x86-select-compare` | backend | Single-use scalar compare re-emitted at its select (see [scalar compare and select](#scalar-compare-and-select)) |
 | `x86-packed-positive`, `x86-packed-sign` | backend | i64x2 positive filters, clamps and sign selects |
+| `x86-packed-and-not` | backend | single-use packed complement consumed by an AND, as `pandn` |
 | `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-byte-load` | backend | Widening loads |
 
 ### LEA for multiply by three plus a constant

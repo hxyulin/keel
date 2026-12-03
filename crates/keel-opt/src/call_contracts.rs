@@ -37,27 +37,7 @@ pub fn run(func: &mut Function) -> bool {
         };
         let block = func.inst_block(inst);
         let normal = dests[0].clone();
-        let analysis = crate::analysis::get(func);
-        let dom = &analysis.dom;
-        if !dom.is_reachable(block) {
-            continue;
-        }
-        // The verifier permits invoke results wherever the normal destination
-        // dominates. A shared normal destination need not be dominated by the
-        // invoke itself; a call result would be invalid in that case.
-        let mut dominates_uses = true;
-        for (use_block, use_inst) in func.layout_insts() {
-            if !dom.is_reachable(use_block) {
-                continue;
-            }
-            func.inst_data(use_inst).for_each_operand(|v| {
-                if matches!(func.value_def(func.resolve(v)), ValueDef::Result(def, _) if def == inst)
-                    && !dom.dominates(block, use_block) {
-                    dominates_uses = false;
-                }
-            });
-        }
-        if !dominates_uses {
+        if !crate::analysis::get(func).dom.is_reachable(block) {
             continue;
         }
         let Some(dead) = deletion_plan(func, block, Some(normal.block), &[]) else {
@@ -107,7 +87,7 @@ pub fn run(func: &mut Function) -> bool {
 }
 
 /// Plan the complete cut before mutating. Merely truncating a block can remove
-/// definitions used on surviving paths (notably invoke results used in joins).
+/// definitions used on surviving paths.
 /// EH type IDs also require a retained matching catch clause, even when no SSA
 /// operand refers to the pad. Skip such cuts rather than invent values/clauses.
 fn deletion_plan(

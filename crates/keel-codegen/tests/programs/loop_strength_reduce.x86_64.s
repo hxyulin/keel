@@ -52,6 +52,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lhot32p_end:
 	.cfi_endproc
@@ -109,6 +110,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lhot32m_end:
 	.cfi_endproc
@@ -166,6 +168,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lhot32z_end:
 	.cfi_endproc
@@ -223,6 +226,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lhot64p_end:
 	.cfi_endproc
@@ -280,6 +284,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lhot64m_end:
 	.cfi_endproc
@@ -337,6 +342,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lhot64z_end:
 	.cfi_endproc
@@ -400,6 +406,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Loffset32_end:
 	.cfi_endproc
@@ -461,6 +468,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Loffset64_end:
 	.cfi_endproc

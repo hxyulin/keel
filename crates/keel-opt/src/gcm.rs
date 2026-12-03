@@ -266,10 +266,7 @@ fn combine_scaled_fields(func: &mut Function, uses: &[u32]) -> bool {
                 args: [input, bits],
             })
         };
-        let mask = insert(InstData::Iconst {
-            ty: Type::I32,
-            imm: i64::from(mask),
-        });
+        let mask = insert(InstData::iconst(Type::I32, i64::from(mask)));
         let arg = insert(InstData::Binary {
             op: BinaryOp::And,
             args: [field, mask],
@@ -456,9 +453,25 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
 
     // Depth of each block in the dominator tree; the entry is 0.
     let mut dom_depth = Scratch::filled(func.num_blocks(), 0u32);
+    // The nearest dominator of each loop block that is in fewer loops. The
+    // idom chain inside a loop can be as long as the loop.
+    let mut shallower = Scratch::filled(func.num_blocks(), NONE);
     for &block in &domtree.rpo()[1..] {
-        let idom = domtree.idom(block).expect("reachable non-entry block");
+        let mut idom = domtree.idom(block).expect("reachable non-entry block");
         dom_depth[block.index()] = dom_depth[idom.index()] + 1;
+        let depth = loops.depth(block);
+        if depth != 0 {
+            while loops.depth(idom) >= depth {
+                match shallower[idom.index()] {
+                    // Only a loop around the entry has no such block.
+                    NONE => break,
+                    up => idom = Block::new(up as usize),
+                }
+            }
+            if loops.depth(idom) < depth {
+                shallower[block.index()] = idom.index() as u32;
+            }
+        }
     }
     // Preorder interval of each dominator subtree: `a` dominates `b` when
     // `pre[a] <= pre[b] < end[a]`. `common_dominator` walks one idom at a
@@ -555,9 +568,11 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
             operands += 1;
             let def_block = match func.value_def(func.resolve(v)) {
                 ValueDef::Param(b, _) => b,
-                ValueDef::Result(def, _) => match early[def.index()] {
-                    NONE => func.inst_block(def),
-                    b => Block::new(b as usize),
+                ValueDef::Result(def, _) => match (early[def.index()], func.inst_data(def)) {
+                    // An invoke's results exist only once it returns normally.
+                    (NONE, InstData::Invoke { dests, .. }) => dests[0].block,
+                    (NONE, _) => func.inst_block(def),
+                    (b, _) => Block::new(b as usize),
                 },
                 ValueDef::Alias(_) => unreachable!("resolved"),
             };
@@ -642,16 +657,15 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         let early = Block::new(early[inst.index()] as usize);
 
         let mut best = late;
-        let mut block = late;
-        // Only a strictly shallower block replaces `best`, so the walk can
-        // stop once `best` is outside every loop. A constant offset stays in
-        // its users' loops. Native Size also keeps other expressions at their
-        // latest common dominator to reduce cross-iteration live ranges.
-        while !native_size && offset.is_none() && block != early && loops.depth(best) != 0 {
-            block = domtree.idom(block).expect("early dominates late");
-            if loops.depth(block) < loops.depth(best) {
-                best = block;
+        // Only a strictly shallower block replaces `best`. A constant offset
+        // stays in its users' loops. Native Size also keeps other expressions at
+        // their latest common dominator to reduce cross-iteration live ranges.
+        while !native_size && offset.is_none() && shallower[best.index()] != NONE {
+            let up = Block::new(shallower[best.index()] as usize);
+            if dom_depth[up.index()] < dom_depth[early.index()] {
+                break;
             }
+            best = up;
         }
 
         if best == func.inst_block(inst) {

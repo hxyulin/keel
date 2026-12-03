@@ -36,6 +36,7 @@
 	movaps	xmm0, xmm1
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lpoly_end:
 	.cfi_endproc
@@ -77,6 +78,7 @@
 	movaps	xmm0, xmm1
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lpoly32_end:
 	.cfi_endproc
@@ -135,6 +137,7 @@
 	movaps	xmm0, xmm2
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmixed_end:
 	.cfi_endproc
@@ -191,6 +194,7 @@
 	# return v8
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lcall_c_end:
 	.cfi_endproc
@@ -506,6 +510,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lunary_end:
 	.cfi_endproc
@@ -626,6 +631,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lunary32_end:
 	.cfi_endproc
@@ -682,6 +688,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lminmax_end:
 	.cfi_endproc
@@ -796,6 +803,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lcompare_end:
 	.cfi_endproc
@@ -832,6 +840,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lcompare32_end:
 	.cfi_endproc
@@ -926,6 +935,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lto_int_end:
 	.cfi_endproc
@@ -957,6 +967,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lto_int32_end:
 	.cfi_endproc
@@ -1043,6 +1054,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lfrom_int_end:
 	.cfi_endproc
@@ -1066,6 +1078,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lbits_end:
 	.cfi_endproc
@@ -1089,6 +1102,7 @@
 	# return v1
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lfrom_bits32_end:
 	.cfi_endproc
@@ -1111,6 +1125,7 @@
 	# return v1
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lnarrow_end:
 	.cfi_endproc
@@ -1134,6 +1149,7 @@
 	# return v0
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lneg_zero_end:
 	.cfi_endproc
@@ -1157,6 +1173,7 @@
 	# return v0
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lsnan_end:
 	.cfi_endproc
@@ -1180,6 +1197,7 @@
 	# return v0
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltiny_end:
 	.cfi_endproc
@@ -1203,6 +1221,7 @@
 	# return v0
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ltenth32_end:
 	.cfi_endproc
@@ -1231,6 +1250,7 @@
 	# return v3
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lselect_f_end:
 	.cfi_endproc
@@ -1279,6 +1299,7 @@
 	# return v17
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lharmonic_end:
 	.cfi_endproc
@@ -1330,6 +1351,7 @@
 	# return v12
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lswaps_end:
 	.cfi_endproc
@@ -1492,6 +1514,7 @@
 	# return v39
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lpressure_end:
 	.cfi_endproc
@@ -1578,6 +1601,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lconsts_end:
 	.cfi_endproc

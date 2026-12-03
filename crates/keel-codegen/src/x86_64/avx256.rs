@@ -58,6 +58,12 @@ fn float_lane(ty: Type, [ps, pd]: [Opcode; 2]) -> Opcode {
 fn wide(ty: Type) -> bool {
     ty.vector().is_some_and(|v| v.bytes() == 32)
 }
+/// One side of a conversion has 32 bytes and neither has 64.
+fn wide_conversion(to: Type, from: Type) -> bool {
+    to.vector()
+        .zip(from.vector())
+        .is_some_and(|(to, from)| to.bytes().max(from.bytes()) == 32)
+}
 pub(super) fn keep(f: &Function, d: &InstData, features: keel_asm_ir::x86::Features) -> bool {
     let t = |v| f.value_type(f.resolve(v));
     match d {
@@ -109,12 +115,12 @@ pub(super) fn keep(f: &Function, d: &InstData, features: keel_asm_ir::x86::Featu
                 | ConvertOp::UwidenHigh,
             ty,
             arg,
-        } => (wide(*ty) || wide(t(*arg))) && features.avx2 && t(*arg).vector().is_some(),
+        } => features.avx2 && wide_conversion(*ty, t(*arg)),
         InstData::Convert {
             op: ConvertOp::NarrowLow,
             ty,
             arg,
-        } => features.avx2 && (wide(*ty) || wide(t(*arg))) && ty.is_vector() && t(*arg).is_vector(),
+        } => features.avx2 && wide_conversion(*ty, t(*arg)),
         _ => false,
     }
 }
@@ -158,22 +164,16 @@ impl FunctionCompiler<'_> {
     fn wi(&mut self, opcode: Opcode, d: u8, a: u8, imm: i64) {
         self.emit(opcode, [asm_arg(y(d)), asm_arg(y(a)), asm_arg(imm)]);
     }
-    /// Parallel-copy temporary is dead between IR instructions and has32 bytes.
-    /// Constants use memory operands, leaving all four SIMD scratch views usable.
+    /// A constant kept with the current function, as the memory operand that
+    /// leaves all four SIMD scratch views usable.
     fn wc(&mut self, bytes: [u8; 32]) -> Memory {
-        let at = self.copy_slot(self.copy_temp.expect("wide SIMD temporary"));
-        for (i, b) in bytes.as_chunks::<8>().0.iter().enumerate() {
-            let n = u64::from_le_bytes(*b);
-            self.emit(Opcode::Movabs, [asm_arg(r64(S0)), asm_arg(n)]);
-            self.emit(
-                Opcode::Mov,
-                [
-                    asm_arg(sized(offset_memory(&at, (i * 8) as i128), 64)),
-                    asm_arg(r64(S0)),
-                ],
-            );
-        }
-        at
+        let found = self.vector_constants.iter().position(|b| *b == bytes);
+        let index = found.unwrap_or_else(|| {
+            self.vector_constants.push(bytes);
+            self.vector_constants.len() - 1
+        });
+        let label = format!(".L{}_vector{index}", self.func.name);
+        sized(symbol_memory(rip(), &label, Modifier::None), 256)
     }
     fn wk(&mut self, ty: Type, k: u64) -> Memory {
         let n = ty.vector().unwrap().lane_type().bytes().unwrap() as usize;
@@ -347,35 +347,67 @@ impl FunctionCompiler<'_> {
             self.wi(op::VPSHUFD, FS0, FS1, i64::from(imm));
             return;
         }
+        let width = ty.vector().unwrap().lane_type().bytes().unwrap() as usize;
+        let same = self.func.resolve(args[0]) == self.func.resolve(args[1]);
+        let bytes: [u8; 32] = std::array::from_fn(|i| {
+            let byte = usize::from(lanes[i / width]) * width + i % width;
+            (if same { byte % 32 } else { byte }) as u8
+        });
+        if let Some(recipe) = avx256_shuffle::recipe(&bytes) {
+            let a = self.use_freg(args[recipe.inputs[0]], FS1);
+            match recipe.imm {
+                Some(imm) if recipe.opcode == op::VPERMQ => {
+                    self.wi(recipe.opcode, FS0, a, imm.into());
+                }
+                imm => {
+                    let b = self.use_freg(args[recipe.inputs[1]], FS2);
+                    match imm {
+                        Some(imm) => self.emit(
+                            recipe.opcode,
+                            [asm_arg(y(FS0)), asm_arg(y(a)), asm_arg(y(b)), asm_arg(imm)],
+                        ),
+                        None => self.w3(recipe.opcode, FS0, a, b),
+                    }
+                }
+            }
+            return;
+        }
         self.wstage(args[0], FS1);
         self.wstage(args[1], FS2);
-        self.w3(Opcode::Vxorps, FS0, FS0, FS0);
-        let width = ty.vector().unwrap().lane_type().bytes().unwrap() as usize;
-        for input in 0..2 {
-            for half in 0..2 {
-                let mask = std::array::from_fn(|byte| {
-                    let src = usize::from(lanes[byte / width]) * width + byte % width;
-                    if src / 32 == input && src % 32 / 16 == half {
-                        (src % 16) as u8
-                    } else {
-                        0x80
-                    }
-                });
-                if mask.iter().all(|&b| b == 0x80) {
+        // FS0 takes the first part and W each later one.
+        let mut d = FS0;
+        for (input, source) in [FS1, FS2].into_iter().enumerate() {
+            let uses = |i: usize| usize::from(bytes[i]) / 32 == input;
+            let half = |i: usize| usize::from(bytes[i]) % 32 / 16;
+            // VPSHUFB selects bytes within each half; only other bytes need
+            // their half moved first.
+            let in_place = (0..32).all(|i| !uses(i) || half(i) == i / 16);
+            for from in 0..if in_place { 1 } else { 2 } {
+                let selected = |i| uses(i) && (in_place || half(i) == from);
+                if !(0..32).any(selected) {
                     continue;
                 }
-                self.emit(
-                    op::VPERM2I128,
-                    [
-                        asm_arg(y(W)),
-                        asm_arg(y(if input == 0 { FS1 } else { FS2 })),
-                        asm_arg(y(if input == 0 { FS1 } else { FS2 })),
-                        asm_arg(if half == 0 { 0 } else { 0x11 }),
-                    ],
-                );
-                let m = self.wc(mask);
-                self.emit(op::VPSHUFB, [asm_arg(y(W)), asm_arg(y(W)), asm_arg(m)]);
-                self.w3(op::VPOR, FS0, FS0, W);
+                let mut a = source;
+                if !in_place {
+                    self.emit(
+                        op::VPERM2I128,
+                        [
+                            asm_arg(y(d)),
+                            asm_arg(y(a)),
+                            asm_arg(y(a)),
+                            asm_arg(if from == 0 { 0 } else { 0x11 }),
+                        ],
+                    );
+                    a = d;
+                }
+                let m = self.wc(std::array::from_fn(|i| {
+                    if selected(i) { bytes[i] % 16 } else { 0x80 }
+                }));
+                self.emit(op::VPSHUFB, [asm_arg(y(d)), asm_arg(y(a)), asm_arg(m)]);
+                if d != FS0 {
+                    self.w3(op::VPOR, FS0, FS0, d);
+                }
+                d = W;
             }
         }
     }
@@ -800,7 +832,15 @@ impl FunctionCompiler<'_> {
                 op: ConvertOp::Bitcast,
                 arg,
                 ..
-            } => self.wstage(*arg, FS0),
+            } => {
+                let a = self.use_freg(*arg, FS0);
+                let d = self.def_freg(result);
+                if d != a {
+                    self.emit(Opcode::Vmovups, [asm_arg(y(d)), asm_arg(y(a))]);
+                }
+                self.def_done(result, d);
+                return true;
+            }
             InstData::VectorReduce { op: operation, arg } => {
                 let ty = self.ty(*arg);
                 self.wstage(*arg, FS0);

@@ -51,6 +51,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_linkage_end:
 	.cfi_endproc
@@ -519,6 +520,30 @@
 	.byte 46
 	.byte 24
 	.byte 0
+	.byte 0
+	.byte 0
+	.byte 47
+	.byte 17
+	.byte 1
+	.byte 37
+	.byte 8
+	.byte 3
+	.byte 8
+	.byte 27
+	.byte 8
+	.byte 0
+	.byte 0
+	.byte 48
+	.byte 17
+	.byte 1
+	.byte 37
+	.byte 8
+	.byte 19
+	.byte 5
+	.byte 3
+	.byte 8
+	.byte 27
+	.byte 8
 	.byte 0
 	.byte 0
 	.byte 0

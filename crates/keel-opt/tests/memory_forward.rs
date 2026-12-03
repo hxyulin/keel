@@ -431,3 +431,18 @@ block0(v0: ptr, v1: i128):
     );
     assert_eq!(loads(&m), 2);
 }
+
+#[test]
+fn unreachable_store_of_a_later_load_is_kept() {
+    let m = optimize(
+        "func @f(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+ return v1
+block1:
+ store v3, v0
+ v3 = load.i64 v0
+ return v3
+}",
+    );
+    assert_eq!(loads(&m), 1);
+}

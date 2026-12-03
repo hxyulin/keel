@@ -68,6 +68,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lweigh_end:
 	.cfi_endproc
@@ -106,6 +107,7 @@
 	mov	rax, r9
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmixed_end:
 	.cfi_endproc
@@ -131,6 +133,7 @@
 	# return
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lpoke_end:
 	.cfi_endproc
@@ -271,6 +274,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lmain_end:
 	.cfi_endproc

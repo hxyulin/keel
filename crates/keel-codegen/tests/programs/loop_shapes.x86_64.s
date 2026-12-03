@@ -99,6 +99,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_isort_end:
 	.cfi_endproc
@@ -237,6 +238,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_matmul_end:
 	.cfi_endproc
@@ -308,6 +310,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lsigned_dot32_end:
 	.cfi_endproc
@@ -378,6 +381,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lsigned_dot64_end:
 	.cfi_endproc
@@ -454,7 +458,9 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Ldiv_loop_trap:
 	ud2
 .Ldiv_loop_end:

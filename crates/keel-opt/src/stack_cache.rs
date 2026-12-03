@@ -209,7 +209,9 @@ pub fn promote(f: &mut Function) -> bool {
     if selected.is_empty() {
         return false;
     }
-    for key @ (slot, offset, ty) in selected {
+    // Read every field before rewriting any: `anchor` may be one of the accesses.
+    let mut initial = Vec::with_capacity(selected.len());
+    for &(slot, offset, ty) in &selected {
         let addr_inst = f.insert_inst(InsertPoint::Before(anchor), D::StackAddr { slot });
         let mut addr = f.first_result(addr_inst);
         if offset != 0 {
@@ -237,7 +239,10 @@ pub fn promote(f: &mut Function) -> bool {
                 },
             },
         );
-        let initial = f.first_result(init);
+        initial.push(f.first_result(init));
+    }
+    for (key, initial) in selected.into_iter().zip(initial) {
+        let ty = key.2;
         let mut incoming = vec![None; f.num_blocks()];
         let mut outgoing = vec![None; f.num_blocks()];
         for &b in &blocks {

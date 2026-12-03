@@ -556,6 +556,7 @@ pub(super) struct Covers {
     pub packed_absolute_values: HashMap<Inst, Value>,
     pub packed_positive_values: HashMap<Inst, Value>,
     pub packed_sign_values: HashMap<Inst, packed_sign::Plan>,
+    pub packed_and_not: HashMap<Inst, [Value; 2]>,
     pub packed_low_loads: HashMap<Inst, Value>,
 }
 
@@ -619,6 +620,7 @@ impl Covers {
             packed_abs,
             positive,
             sign,
+            and_not,
             low,
             wide,
         ] = [
@@ -628,6 +630,7 @@ impl Covers {
             Cover::PackedAbs,
             Cover::X86PackedPositive,
             Cover::X86PackedSign,
+            Cover::X86PackedAndNot,
             Cover::X86PackedLowLoad,
             Cover::X86PackedWideLoad,
         ]
@@ -705,6 +708,11 @@ impl Covers {
         } else {
             HashMap::default()
         };
+        let packed_and_not = if and_not {
+            packed_and_not::select(facts, &mut selection)
+        } else {
+            HashMap::default()
+        };
         let mut packed_low_loads = if present.vector_splat && low {
             packed_load::select(
                 facts,
@@ -731,6 +739,7 @@ impl Covers {
             packed_absolute_values,
             packed_positive_values,
             packed_sign_values,
+            packed_and_not,
             packed_low_loads,
         }
     }
@@ -1717,7 +1726,7 @@ impl SystemSlots {
 /// Plans each inline assembly statement. Only inline assembly needs the
 /// module index; most functions have none.
 pub(super) fn plan_inline_asm(
-    module: &keel_ir::Module,
+    symbols: &crate::symbols::Symbols<'_>,
     func: &Function,
     present: crate::kinds::InstKinds,
     shape: &VectorShape,
@@ -1737,14 +1746,12 @@ pub(super) fn plan_inline_asm(
                 continue;
             }
             let function_index = *function_index.get_or_insert_with(|| {
-                module
-                    .functions
-                    .iter()
-                    .position(|f| f.name == func.name)
+                symbols
+                    .function_index(&func.name)
                     .expect("lowered function keeps its module identity") as u64
             });
             let plan = inline_asm::plan(
-                module,
+                symbols,
                 func,
                 inst,
                 shape,

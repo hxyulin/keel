@@ -58,7 +58,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lchecked_peek_block6:
 	# v20 = stack_addr ss1
 	lea	rsi, [rbp + -96]
@@ -77,7 +79,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lchecked_peek_block2:
 	# v13 = stack_addr ss0
 	lea	rsi, [rbp + -160]
@@ -119,6 +123,7 @@
 	movzx	eax, al
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lchecked_peek_public_end:
 	.cfi_endproc

@@ -260,12 +260,9 @@ pub(super) fn lower(func: &Function, features: keel_asm_ir::x86::Features) -> Co
             InstData::VectorIcmp { cond, args } => {
                 packed_compare(*cond, func.value_type(args[0]).vector().unwrap()).is_some()
             }
-            InstData::VectorUnary {
-                op: UnaryOp::Ineg,
-                arg,
-            } => func.value_type(*arg) == Type::Vector(VectorType::I64x2),
-            InstData::VectorUnary {
-                op: UnaryOp::Fsqrt | UnaryOp::Fabs,
+            InstData::VectorFcmp { .. }
+            | InstData::VectorUnary {
+                op: UnaryOp::Bnot | UnaryOp::Ineg | UnaryOp::Fneg | UnaryOp::Fabs | UnaryOp::Fsqrt,
                 ..
             } => true,
             _ => false,
@@ -515,7 +512,11 @@ impl FunctionCompiler<'_> {
     pub(super) fn vector_ineg(&mut self, value: Value, result: Option<Value>) {
         self.vector_stage(value, FS1);
         self.emit(Opcode::Xorps, [asm_arg(xmm(FS0)), asm_arg(xmm(FS0))]);
-        self.emit(Opcode::Psubq, [asm_arg(xmm(FS0)), asm_arg(xmm(FS1))]);
+        let shape = self.ty(value).vector().unwrap();
+        self.emit(
+            packed(V::Isub, shape, self.features).unwrap(),
+            [asm_arg(xmm(FS0)), asm_arg(xmm(FS1))],
+        );
         self.vector_publish(result);
     }
     fn vector_publish(&mut self, result: Option<Value>) {
@@ -549,35 +550,42 @@ impl FunctionCompiler<'_> {
             self.def_done(result, d);
             return;
         }
+        if op == ConvertOp::Bitcast {
+            // movaps is a bitwise register move for every vector shape,
+            // including FP NaNs and signed zero.
+            let a = self.use_freg(arg, FS0);
+            let d = self.def_freg(result);
+            if d != a {
+                self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(xmm(a))]);
+            }
+            self.def_done(result, d);
+            return;
+        }
         // Stage before defining the result. FS0/FS1 are reserved, so no
         // allocated source (including one live after this instruction) changes.
         // A spilled source and result may each use FS0 at different times.
         self.vector_stage(arg, FS0);
-        if op != ConvertOp::Bitcast {
-            let mut width = self.ty(arg).vector().unwrap().lane_type().bytes().unwrap();
-            let target = to.vector().unwrap().lane_type().bytes().unwrap();
-            if op == ConvertOp::UwidenLow {
-                self.emit(Opcode::Xorps, [asm_arg(xmm(FS1)), asm_arg(xmm(FS1))]);
-            }
-            while width < target {
-                let (unpack, compare) = match width {
-                    1 => (Opcode::Punpcklbw, Opcode::Pcmpgtb),
-                    2 => (Opcode::Punpcklwd, Opcode::Pcmpgtw),
-                    4 => (Opcode::Punpckldq, Opcode::Pcmpgtd),
-                    _ => unreachable!("invalid integer widening width"),
-                };
-                if op == ConvertOp::SwidenLow {
-                    // 0 > lane produces its sign extension, then low unpack
-                    // interleaves each original lane with those high bits.
-                    self.emit(Opcode::Xorps, [asm_arg(xmm(FS1)), asm_arg(xmm(FS1))]);
-                    self.emit(compare, [asm_arg(xmm(FS1)), asm_arg(xmm(FS0))]);
-                }
-                self.emit(unpack, [asm_arg(xmm(FS0)), asm_arg(xmm(FS1))]);
-                width *= 2;
-            }
+        let mut width = self.ty(arg).vector().unwrap().lane_type().bytes().unwrap();
+        let target = to.vector().unwrap().lane_type().bytes().unwrap();
+        if op == ConvertOp::UwidenLow {
+            self.emit(Opcode::Xorps, [asm_arg(xmm(FS1)), asm_arg(xmm(FS1))]);
         }
-        // movaps is a bitwise register move for every vector shape, including
-        // FP NaNs and signed zero. Memory traffic remains in the load/store IR.
+        while width < target {
+            let (unpack, compare) = match width {
+                1 => (Opcode::Punpcklbw, Opcode::Pcmpgtb),
+                2 => (Opcode::Punpcklwd, Opcode::Pcmpgtw),
+                4 => (Opcode::Punpckldq, Opcode::Pcmpgtd),
+                _ => unreachable!("invalid integer widening width"),
+            };
+            if op == ConvertOp::SwidenLow {
+                // 0 > lane produces its sign extension, then low unpack
+                // interleaves each original lane with those high bits.
+                self.emit(Opcode::Xorps, [asm_arg(xmm(FS1)), asm_arg(xmm(FS1))]);
+                self.emit(compare, [asm_arg(xmm(FS1)), asm_arg(xmm(FS0))]);
+            }
+            self.emit(unpack, [asm_arg(xmm(FS0)), asm_arg(xmm(FS1))]);
+            width *= 2;
+        }
         self.vector_publish(result);
     }
     pub(super) fn vector_splat(&mut self, ty: Type, arg: Value, result: Option<Value>) {
@@ -722,6 +730,45 @@ impl FunctionCompiler<'_> {
             self.emit(Opcode::Pcmpeqd, [asm_arg(xmm(FS1)), asm_arg(xmm(FS1))]);
             self.emit(Opcode::Xorps, [asm_arg(xmm(dst)), asm_arg(xmm(FS1))]);
         }
+        if dst != d {
+            self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(xmm(dst))]);
+        }
+        self.def_done(result, d);
+    }
+    pub(super) fn vector_float_compare(
+        &mut self,
+        cond: FloatCC,
+        args: [Value; 2],
+        result: Option<Value>,
+    ) {
+        let opcode = if self.ty(args[0]) == Type::Vector(VectorType::F32x4) {
+            Opcode::Cmpps
+        } else {
+            Opcode::Cmppd
+        };
+        // SSE has no greater-than predicate.
+        let (predicate, swap) = match cond {
+            FloatCC::Eq => (0, false),
+            FloatCC::Lt => (1, false),
+            FloatCC::Le => (2, false),
+            FloatCC::Uno => (3, false),
+            FloatCC::Ne => (4, false),
+            FloatCC::Ord => (7, false),
+            FloatCC::Gt => (1, true),
+            FloatCC::Ge => (2, true),
+        };
+        let a = self.use_freg(args[usize::from(swap)], FS0);
+        let b = self.use_freg(args[usize::from(!swap)], FS1);
+        let d = self.def_freg(result);
+        // Preserve the second source if writing d would overwrite it.
+        let dst = if d == b && a != d { FS2 } else { d };
+        if dst != a {
+            self.emit(Opcode::Movaps, [asm_arg(xmm(dst)), asm_arg(xmm(a))]);
+        }
+        self.emit(
+            opcode,
+            [asm_arg(xmm(dst)), asm_arg(xmm(b)), asm_arg(predicate)],
+        );
         if dst != d {
             self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(xmm(dst))]);
         }

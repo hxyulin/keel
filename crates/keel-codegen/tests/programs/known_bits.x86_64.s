@@ -69,7 +69,9 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lknown_bits_block4:
 	# trap
 	ud2
@@ -130,7 +132,9 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lknown_add_block2:
 	# trap
 	ud2

@@ -1,5 +1,5 @@
 //! Outline bounded terminal panic records without growing their callers' frames.
-use crate::ir_edit::{clone_region, import_with_attrs};
+use crate::ir_edit::{clone_region, import_with_attrs, outlinable, outlined_attrs};
 use crate::ir_match::{plain_word_or_pointer, uses_outside, word_or_pointer};
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
@@ -16,6 +16,7 @@ pub(crate) static OUTLINE_COLD: crate::ModulePass = crate::ModulePass::scoped(
         }
         let initial = module.functions.len();
         let mut changed = false;
+        let mut taken = None;
         for index in 0..initial {
             let f = &module.functions[index];
             if !(context.enabled)(f) || !eligible(f) {
@@ -38,20 +39,11 @@ pub(crate) static OUTLINE_COLD: crate::ModulePass = crate::ModulePass::scoped(
                 .collect();
             for block in candidates {
                 let name = format!("{}.cold.{}", module.functions[index].name, block);
-                if module.has_symbol(&name)
-                    || module.functions.iter().any(|f| {
-                        f.callees().any(|(_, d)| d.name == name)
-                            || f.data_symbols().any(|(_, symbol)| symbol == name)
-                    })
-                    || module
-                        .data
-                        .iter()
-                        .filter_map(|d| d.init.as_ref())
-                        .flat_map(|init| &init.items)
-                        .any(|item| {
-                            matches!(item, keel_ir::DataItem::Ptr { symbol, .. }
-                            | keel_ir::DataItem::RttiName { symbol } if symbol == &name)
-                        })
+                // Helpers have distinct names and refer only to what their
+                // callers did, so the first answer lasts.
+                if taken
+                    .get_or_insert_with(|| cold_names(module))
+                    .contains(&name)
                 {
                     continue;
                 }
@@ -64,16 +56,39 @@ pub(crate) static OUTLINE_COLD: crate::ModulePass = crate::ModulePass::scoped(
         Some(changed)
     },
 );
+
+/// Every name in the module that a helper could have.
+fn cold_names(module: &keel_ir::Module) -> FxHashSet<String> {
+    let functions = module.functions.iter().flat_map(|f| {
+        let callees = f.callees().map(|(_, d)| d.name.as_str());
+        let data = f.data_symbols().map(|(_, symbol)| symbol);
+        std::iter::once(f.name.as_str()).chain(callees).chain(data)
+    });
+    let pointers = module
+        .data
+        .iter()
+        .filter_map(|d| d.init.as_ref())
+        .flat_map(|init| &init.items)
+        .filter_map(|item| match item {
+            keel_ir::DataItem::Ptr { symbol, .. } | keel_ir::DataItem::RttiName { symbol } => {
+                Some(symbol.as_str())
+            }
+            _ => None,
+        });
+    functions
+        .chain(module.decls.iter().map(|d| d.name.as_str()))
+        .chain(module.data.iter().map(|d| d.name.as_str()))
+        .chain(pointers)
+        .filter(|name| name.contains(".cold."))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn eligible(f: &Function) -> bool {
     f.sig.cc == CallConv::Fast
+        && outlinable(f)
         && !f.sig.variadic
-        && !f.sig.returns_twice
-        && !f.attrs.alwaysinline
-        && !f.attrs.optnone
         && !f.attrs.cold
-        && !f.attrs.naked
-        && !f.attrs.interrupt
-        && f.personality.is_none()
         && f.debug_loc.is_none()
         && f.debug_vars.is_empty()
         && f.sig
@@ -149,11 +164,11 @@ fn outline(f: &mut Function, block: Block, name: String) -> Option<Function> {
     helper.weak_odr = false;
     helper.attrs = FunctionAttrs {
         cold: true,
-        noinline: true,
         noreturn: true,
-        target_features: f.attrs.target_features.clone(),
-        ..FunctionAttrs::default()
+        ..outlined_attrs(&f.attrs)
     };
+    // They name the parent's parameters.
+    helper.restrict_params.clear();
     helper.sig.params = arguments
         .iter()
         .map(|&v| AbiParam::new(f.value_type(v)))

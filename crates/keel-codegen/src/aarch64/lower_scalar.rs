@@ -134,7 +134,6 @@ impl FunctionCompiler<'_> {
 
     /// Scalar arithmetic, selects, conversions and compares.
     pub(super) fn scalar_inst(&mut self, inst: Inst, result: Option<Value>) {
-        let func = self.func;
         crate::lowering::lower_scalar!(self, inst, result, {
             InstData::Fma { args } if self.ty(args[0]).is_vector() => {
                 self.neon(
@@ -162,11 +161,7 @@ impl FunctionCompiler<'_> {
                 self.test_value(args[0]);
                 let a = self.use_freg(args[1], FS1);
                 let b = self.use_freg(args[2], FS2);
-                let skip = format!(
-                    "L{}_{inst_name}_vselect",
-                    func.name,
-                    inst_name = func.inst_name(inst)
-                );
+                let skip = self.inst_label(inst, "vselect");
                 self.move_vector(FS0, b);
                 self.conditional("eq", Name::Text(&skip));
                 self.move_vector(FS0, a);

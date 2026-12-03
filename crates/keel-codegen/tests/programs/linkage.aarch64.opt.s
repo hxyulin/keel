@@ -520,6 +520,30 @@ _tls_count:
 	.byte	0
 	.byte	0
 	.byte	0
+	.byte	47
+	.byte	17
+	.byte	1
+	.byte	37
+	.byte	8
+	.byte	3
+	.byte	8
+	.byte	27
+	.byte	8
+	.byte	0
+	.byte	0
+	.byte	48
+	.byte	17
+	.byte	1
+	.byte	37
+	.byte	8
+	.byte	19
+	.byte	5
+	.byte	3
+	.byte	8
+	.byte	27
+	.byte	8
+	.byte	0
+	.byte	0
 	.byte	0
 	.section	__DWARF,__debug_info,regular,debug
 Ldebug_cu:

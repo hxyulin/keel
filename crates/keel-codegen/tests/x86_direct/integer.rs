@@ -77,7 +77,8 @@ pub(super) fn execute_count(name: &str, source: &str, oracle: &str, expected: Op
                     line = format!("_{name}:");
                 }
             }
-            writeln!(assembly, "{line}").unwrap();
+            // CFI cannot cross a symbol in Mach-O, where only L names are local.
+            writeln!(assembly, "{}", line.replace(".L", "L")).unwrap();
         }
         let dir = keel_test_support::TempDir::new("x86-direct-integer-rosetta");
         fs::write(dir.join("input.s"), assembly).unwrap();

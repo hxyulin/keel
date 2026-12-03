@@ -1040,3 +1040,107 @@ fn packed_absolute_uses_one_mask_operation_with_live_sources_and_spills() {
         }
     }
 }
+
+#[test]
+fn coalesced_vector_bitcasts_need_no_moves() {
+    for (outer, inner, level) in [
+        ("i64x2", "i32x4", CpuLevel::V1),
+        ("i64x4", "i32x8", CpuLevel::V3),
+    ] {
+        let source = format!(
+            "func @cast({outer}, {outer}) -> {outer} {{\nblock0(v0: {outer}, v1: {outer}):\n v2 = bitcast.{inner} v0\n v3 = bitcast.{inner} v1\n v4 = viadd v2, v3\n v5 = bitcast.{outer} v4\n return v5\n}}\n"
+        );
+        let (text, _) = compile(
+            &source,
+            SelectionTier::Baseline,
+            AllocationTier::Full,
+            false,
+            Features::for_level(level),
+        );
+        let body = text.split_once("bitcast").unwrap().1;
+        let body = body.split_once("return v5").unwrap().0;
+        assert!(!body.contains("mov"), "{text}");
+    }
+}
+
+#[test]
+fn packed_complements_negations_and_float_compares_stay_in_registers() {
+    for (shape, result, body, expected) in [
+        ("i8x16", "i8x16", "v2 = vbnot v0", "xorps"),
+        ("i16x8", "i16x8", "v2 = vineg v0", "psubw"),
+        ("f32x4", "f32x4", "v2 = vfneg v0", "xorps"),
+        ("f64x2", "f64x2", "v2 = vfneg v0", "xorpd"),
+        ("f32x4", "i32x4", "v2 = vfcmp.gt v0, v1", "cmpps"),
+        ("f64x2", "i64x2", "v2 = vfcmp.uno v0, v1", "cmppd"),
+        (
+            "i32x4",
+            "i32x4",
+            "v3 = vbnot v1\n v2 = vand v0, v3",
+            "andnps",
+        ),
+        (
+            "i32x8",
+            "i32x8",
+            "v3 = vbnot v0\n v2 = vand v3, v1",
+            "vandnps",
+        ),
+    ] {
+        let source = format!(
+            "func @f({shape}, {shape}) -> {result} {{\nblock0(v0: {shape}, v1: {shape}):\n {body}\n return v2\n}}\n"
+        );
+        let wide = shape == "i32x8";
+        let (text, _) = compile(
+            &source,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            !wide,
+            Features::for_level(if wide { CpuLevel::V3 } else { CpuLevel::V1 }),
+        );
+        assert!(text.contains(&format!("\t{expected}\t")), "{text}");
+        assert!(
+            wide || !text.contains("[rbp") && !text.contains("[rsp"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("pcmpeqd") || body == "v2 = vbnot v0",
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn wide_constants_are_not_built_on_the_stack() {
+    for body in [
+        "v2 = vicmp.ugt v0, v1",
+        "v2 = vshuffle v0, v1, [0, 9, 3, 12, 7, 1, 2, 15]",
+        "v2 = vpopcnt v0",
+    ] {
+        let source = format!(
+            "func @f(i32x8, i32x8) -> i32x8 {{\nblock0(v0: i32x8, v1: i32x8):\n {body}\n return v2\n}}\n"
+        );
+        let (text, _) = compile(
+            &source,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            false,
+            Features::for_level(CpuLevel::V3),
+        );
+        assert!(!text.contains("movabs"), "{text}");
+        assert!(text.contains(".Lf_vector0\"]"), "{text}");
+    }
+}
+
+#[test]
+fn functions_with_wide_values_use_no_legacy_sse_encodings() {
+    let source = "func @f(i32x8, ptr, f64, f32x4, i64) -> f64 {\nblock0(v0: i32x8, v1: ptr, v2: f64, v3: f32x4, v4: i64):\n store align 1 v0, v1\n v5 = load.f64 v1\n v6 = fdiv v5, v2\n v7 = fneg v6\n v8 = sitofp.f64 v4\n v9 = fadd v7, v8\n v10 = vshuffle v3, v3, [1, 0, 3, 2]\n v11 = vfcmp.lt v10, v3\n v12 = bitcast.f32x4 v11\n store align 1 v12, v1\n v13 = fsqrt v9\n return v13\n}\n";
+    let (text, _) = compile(
+        source,
+        SelectionTier::Full,
+        AllocationTier::Full,
+        false,
+        Features::for_level(CpuLevel::V3),
+    );
+    for line in text.lines().filter(|line| line.contains("xmm")) {
+        assert!(line.starts_with("\tv"), "{line}\n{text}");
+    }
+}

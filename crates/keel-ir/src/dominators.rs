@@ -204,6 +204,10 @@ fn index_u32(index: usize) -> u32 {
     u32::try_from(index).expect("CFG edge count overflow")
 }
 
+/// Above this many predecessors, finding the common dominator marks the blocks
+/// it passes.
+const FEW_PREDS: usize = 4;
+
 #[derive(Debug)]
 pub struct DominatorTree {
     /// Reachable blocks in reverse postorder; the entry block comes first.
@@ -236,27 +240,45 @@ impl DominatorTree {
         // Without a retreating edge every predecessor precedes its block in
         // RPO, so the first pass is already the fixed point.
         let mut retreating = true;
+        let mut marks = Vec::new();
+        let mut mark = 0;
         while changed && retreating {
             changed = false;
             retreating = false;
             for &block in &tree.rpo[1..] {
                 let number = tree.rpo_number[block.index()];
-                let mut new_idom = None;
-                for &pred in cfg.preds(block) {
-                    retreating |= tree.rpo_number[pred.index()] >= number;
-                    if tree.idom[pred.index()].is_none() {
-                        continue; // unreachable, or not processed yet
+                let preds = cfg.preds(block);
+                let new_idom = if preds.len() > FEW_PREDS {
+                    retreating |= preds
+                        .iter()
+                        .any(|pred| tree.rpo_number[pred.index()] >= number);
+                    if marks.is_empty() {
+                        marks = filled(words, n, 0);
                     }
-                    new_idom = Some(match new_idom {
-                        None => pred,
-                        Some(current) => tree.intersect(current, pred),
-                    });
-                }
+                    mark += 1;
+                    tree.intersect_all(preds, &mut marks, mark)
+                } else {
+                    let mut common = None;
+                    for &pred in preds {
+                        retreating |= tree.rpo_number[pred.index()] >= number;
+                        if tree.idom[pred.index()].is_none() {
+                            continue; // unreachable, or not processed yet
+                        }
+                        common = Some(match common {
+                            None => pred,
+                            Some(current) => tree.intersect(current, pred),
+                        });
+                    }
+                    common
+                };
                 if new_idom != tree.idom[block.index()] {
                     tree.idom[block.index()] = new_idom;
                     changed = true;
                 }
             }
+        }
+        if !marks.is_empty() {
+            give(words, marks);
         }
         tree.idom[entry.index()] = None;
         tree
@@ -279,6 +301,36 @@ impl DominatorTree {
             }
         }
         a
+    }
+
+    /// The deepest block dominating all of `preds` that have an immediate
+    /// dominator so far. A walk stops where an earlier one passed, so each
+    /// block is visited once even when many predecessors share a long chain.
+    /// `marks` holds no `mark` yet.
+    fn intersect_all(&self, preds: &[Block], marks: &mut [u32], mark: u32) -> Option<Block> {
+        let mut common: Option<Block> = None;
+        for &pred in preds {
+            if self.idom[pred.index()].is_none() {
+                continue;
+            }
+            let Some(top) = &mut common else {
+                marks[pred.index()] = mark;
+                common = Some(pred);
+                continue;
+            };
+            let mut block = pred;
+            while marks[block.index()] != mark {
+                let up = |b: Block| self.idom[b.index()].expect("processed block has an idom");
+                if self.rpo_number[block.index()] > self.rpo_number[top.index()] {
+                    marks[block.index()] = mark;
+                    block = up(block);
+                } else {
+                    *top = up(*top);
+                    marks[top.index()] = mark;
+                }
+            }
+        }
+        common
     }
 
     /// The deepest block dominating both `a` and `b`, which must be
@@ -393,6 +445,48 @@ mod tests {
         assert_eq!(dom.rpo(), expected);
         assert_eq!(dom.idom(Block::new(3)), Some(Block::new(0)));
         assert!(!dom.is_reachable(Block::new(4)));
+    }
+
+    /// Dominance is what its definition says: removing `a` cuts `b` off from
+    /// the entry. The graphs mix long chains, shared exits and back edges.
+    #[test]
+    fn dominators_match_reachability() {
+        use std::fmt::Write;
+        let mut state = 0x9e37_79b9_u32;
+        let mut random = |n: usize| {
+            state = state.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+            (state >> 16) as usize % n
+        };
+        for n in [6, 12, 24, 24, 24, 40, 40] {
+            let mut source =
+                "func @f(i8) {\nblock0(v0: i8):\n brif v0, block1, block2\n".to_owned();
+            for b in 1..n {
+                // Most blocks continue the chain and leave for a shared exit.
+                let next = if b + 1 < n { b + 1 } else { 1 };
+                let other = match random(8) {
+                    0 => 1 + random(n - 1),
+                    k => n - 1 - k % 3,
+                };
+                writeln!(source, "block{b}:\n brif v0, block{next}, block{other}").unwrap();
+            }
+            source.push_str("}\n");
+            let module = crate::parse(&source).unwrap();
+            let f = &module.functions[0];
+            let cfg = ControlFlowGraph::compute(f);
+            let dom = DominatorTree::compute(f, &cfg);
+            for a in f.blocks() {
+                let mut seen = vec![false; n];
+                let mut work = vec![f.entry_block().unwrap()];
+                while let Some(b) = work.pop() {
+                    if b != a && !std::mem::replace(&mut seen[b.index()], true) {
+                        work.extend(cfg.succs(b));
+                    }
+                }
+                for b in f.blocks().filter(|&b| dom.is_reachable(b)) {
+                    assert_eq!(dom.dominates(a, b), !seen[b.index()], "{a} {b}\n{source}");
+                }
+            }
+        }
     }
 
     /// The packed edge lists hold exactly what per-block lists built the

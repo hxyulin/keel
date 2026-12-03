@@ -924,6 +924,19 @@ impl InstData {
         }
     }
 
+    /// The declaration a direct call names or a symbol address takes.
+    pub fn func_ref(&self) -> Option<FuncRef> {
+        match self {
+            Self::Call { func, .. }
+            | Self::Invoke { func, .. }
+            | Self::ReturnCall { func, .. }
+            | Self::SymbolAddr {
+                symbol: Symbol::Func(func),
+            } => Some(*func),
+            _ => None,
+        }
+    }
+
     /// ABI-bearing operands for all call forms, including guaranteed tails.
     pub fn call_args(&self) -> Option<&crate::CallArgs> {
         match self {

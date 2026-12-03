@@ -16,12 +16,14 @@ pub(crate) static INLINE_GUARDS: crate::ModulePass = crate::ModulePass::scoped(
     "inline-guards",
     "inline scalar guards that prove a void call does nothing",
     |module, context| {
-        Some(run(
+        run(
             module,
             context.enabled,
             context.budget,
             context.sites.as_deref_mut(),
-        ))
+            context.changed,
+        );
+        Some(context.changed.contains(&true))
     },
 )
 .with_family(crate::PassFamily::Inline)
@@ -224,18 +226,20 @@ fn run(
     enabled: &dyn Fn(&Function) -> bool,
     budget: &mut InlineBudget,
     mut sites: Option<&mut Vec<InlineSite>>,
-) -> bool {
+    changed: &mut Vec<bool>,
+) {
+    changed.resize(module.functions.len(), false);
     let summaries: FxHashMap<_, _> = module
         .functions
         .iter()
         .filter_map(|f| summarize(f).map(|guard| (f.name.clone(), guard)))
         .collect();
     if summaries.is_empty() {
-        return false;
+        return;
     }
     let mut growth = 0;
     let mut count = 0;
-    for f in &mut module.functions {
+    for (f, changed) in module.functions.iter_mut().zip(changed) {
         if !enabled(f)
             || f.sig.returns_twice
             || f.personality.is_some()
@@ -297,6 +301,7 @@ fn run(
                 continue;
             }
             guard.apply(f, call, &arguments);
+            *changed = true;
             if let Some(sites) = sites.as_deref_mut() {
                 sites.push(InlineSite::new(
                     f,
@@ -312,5 +317,4 @@ fn run(
             count += 1;
         }
     }
-    growth != 0
 }

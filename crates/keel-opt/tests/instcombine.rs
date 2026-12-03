@@ -519,3 +519,22 @@ block3(v6: i64):
         }
     }
 }
+
+/// An 8-byte vector has no `iconst`, so a constant's bitcast to one stays.
+#[test]
+fn float_constant_to_vector_bitcast_is_not_folded() {
+    for (ty, count) in [("i64", 0), ("i64x1", 1), ("i8x8", 1)] {
+        let mut m = keel_ir::parse(&format!(
+            "func @f() -> {ty} {{
+block0:
+ v0 = fconst.f64 1.5
+ v1 = bitcast.{ty} v0
+ return v1
+}}"
+        ))
+        .unwrap();
+        keel_opt::run_passes(&mut m, &["instcombine", "known-bits", "dce"]).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        assert_eq!(m.to_string().matches("bitcast").count(), count, "{m}");
+    }
+}

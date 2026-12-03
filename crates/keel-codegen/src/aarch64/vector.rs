@@ -193,7 +193,8 @@ pub(super) fn lower(func: &Function) -> Cow<'_, Function> {
             } => ty.is_vector() && f.value_type(*arg).is_vector(),
             InstData::VectorSplat { .. }
             | InstData::VectorSelect { .. }
-            | InstData::VectorIcmp { .. } => true,
+            | InstData::VectorIcmp { .. }
+            | InstData::VectorFcmp { .. } => true,
             _ => false,
         }
     })
@@ -315,8 +316,7 @@ impl FunctionCompiler<'_> {
                 }
             }
         }
-        // A contiguous lane window is one EXT for every shape. Otherwise build
-        // in reserved FS2, so allocated destinations may alias either input.
+        // A contiguous lane window is one EXT for every shape.
         let first = lanes[0];
         if !lanes
             .iter()
@@ -324,14 +324,91 @@ impl FunctionCompiler<'_> {
             .all(|(i, n)| usize::from(*n) == usize::from(first) + i)
             || first >= shape.lanes()
         {
-            for (i, lane) in lanes.iter().copied().enumerate() {
-                let source = if lane < shape.lanes() { a } else { b };
-                self.vector_insert_lane(FS2, i as u8, source, lane % shape.lanes(), shape);
+            if !self.vector_permute(d, a, b, lanes, shape) {
+                self.vector_build_shuffle(d, a, b, lanes, shape);
             }
-            self.move_vector(d, FS2);
             self.def_done(result, d);
             return;
         }
+        self.vector_ext(d, a, b, first, shape);
+        self.def_done(result, d);
+    }
+
+    /// Copies, broadcasts, rotations and reversals of one input.
+    fn vector_permute(&mut self, d: u8, a: u8, b: u8, lanes: &[u8], shape: VectorType) -> bool {
+        let n = shape.lanes();
+        let source = if a == b || lanes.iter().all(|&lane| lane < n) {
+            a
+        } else if lanes.iter().all(|&lane| lane >= n) {
+            b
+        } else {
+            return false;
+        };
+        let matches = |expected: &dyn Fn(u8) -> u8| {
+            (0..n)
+                .zip(lanes)
+                .all(|(i, &lane)| lane % n == expected(i) % n)
+        };
+        let first = lanes[0] % n;
+        // Lanes in one doubleword, which REV64 reverses.
+        let half = 8 / shape.lane_type().bytes().unwrap() as u8;
+        if matches(&|i| i) {
+            self.move_vector(d, source);
+        } else if matches(&|_| first) {
+            self.vector_dup_lane(d, source, first, shape);
+        } else if matches(&|i| first + i) {
+            self.vector_ext(d, source, source, first, shape);
+        } else if half > 1 && matches(&|i| i - i % half + (half - 1 - i % half)) {
+            self.vector_rev64(d, source, shape);
+        } else if half > 1 && matches(&|i| n - 1 - i) {
+            self.vector_rev64(d, source, shape);
+            self.vector_ext(d, d, d, half, shape);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Builds a shuffle in reserved FS2, so `d` may alias either input. The
+    /// first write covers the whole register: an insertion there would depend
+    /// on its old contents.
+    fn vector_build_shuffle(&mut self, d: u8, a: u8, b: u8, lanes: &[u8], shape: VectorType) {
+        let n = shape.lanes();
+        let count = |placed: &dyn Fn(u8, u8) -> bool| {
+            (0..n)
+                .zip(lanes)
+                .filter(|&(i, &lane)| placed(i, lane))
+                .count()
+        };
+        let inputs = [0, n].map(|base| (count(&|i, lane| lane == base + i), base));
+        let repeated = lanes
+            .iter()
+            .map(|&lane| (count(&|_, other| other == lane), lane))
+            .max_by_key(|&(count, _)| count)
+            .unwrap();
+        let input = inputs.into_iter().max_by_key(|&(count, _)| count).unwrap();
+        let copy = input.0 >= repeated.0;
+        if copy {
+            self.move_vector(FS2, if input.1 == 0 { a } else { b });
+        } else {
+            let source = if repeated.1 < n { a } else { b };
+            self.vector_dup_lane(FS2, source, repeated.1 % n, shape);
+        }
+        for (i, &lane) in (0..n).zip(lanes) {
+            let placed = if copy {
+                lane == input.1 + i
+            } else {
+                lane == repeated.1
+            };
+            if !placed {
+                let source = if lane < n { a } else { b };
+                self.vector_insert_lane(FS2, i, source, lane % n, shape);
+            }
+        }
+        self.move_vector(d, FS2);
+    }
+
+    fn vector_ext(&mut self, d: u8, a: u8, b: u8, first: u8, shape: VectorType) {
         let offset = u32::from(first) * shape.lane_type().bytes().unwrap();
         self.native(
             Opcode::EXT_asimdext_only,
@@ -347,7 +424,44 @@ impl FunctionCompiler<'_> {
                 write!(out, "ext\tv{d}.{arr}, v{a}.{arr}, v{b}.{arr}, #{offset}")
             },
         );
-        self.def_done(result, d);
+    }
+
+    fn vector_rev64(&mut self, d: u8, source: u8, shape: VectorType) {
+        let arr = arrangement(shape);
+        self.native(
+            Opcode::REV64_asimdmisc_R,
+            [
+                (FieldId::Q, u32::from(shape.bytes() == 16)),
+                (
+                    FieldId::size,
+                    shape.lane_type().bytes().unwrap().trailing_zeros(),
+                ),
+                (FieldId::Rn, source.into()),
+                (FieldId::Rd, d.into()),
+            ],
+            |out| write!(out, "rev64\tv{d}.{arr}, v{source}.{arr}"),
+        );
+    }
+
+    fn vector_dup_lane(&mut self, d: u8, source: u8, lane: u8, shape: VectorType) {
+        let bytes = shape.lane_type().bytes().unwrap();
+        let element = ["b", "h", "s", "d"][bytes.trailing_zeros() as usize];
+        self.native(
+            Opcode::DUP_asimdins_DV_v,
+            [
+                (FieldId::Q, u32::from(shape.bytes() == 16)),
+                (FieldId::imm5, bytes | (u32::from(lane) * bytes * 2)),
+                (FieldId::Rn, source.into()),
+                (FieldId::Rd, d.into()),
+            ],
+            |out| {
+                write!(
+                    out,
+                    "dup\tv{d}.{}, v{source}.{element}[{lane}]",
+                    arrangement(shape)
+                )
+            },
+        );
     }
 
     pub(super) fn vector_widening_add(&mut self, add: WideningAdd, result: Option<Value>) {
@@ -1095,6 +1209,70 @@ impl FunctionCompiler<'_> {
             },
         );
         if cond == IntCC::Ne {
+            self.native(
+                Opcode::NOT_asimdmisc_R,
+                [
+                    (FieldId::Q, 1),
+                    (FieldId::Rd, d.into()),
+                    (FieldId::Rn, d.into()),
+                ],
+                |out| write!(out, "mvn\tv{d}.16b, v{d}.16b"),
+            );
+        }
+        self.def_done(result, d);
+    }
+    pub(super) fn vector_float_compare(
+        &mut self,
+        cond: FloatCC,
+        args: [Value; 2],
+        result: Option<Value>,
+    ) {
+        let double = self.ty(args[0]) == Type::Vector(VectorType::F64x2);
+        let a = self.use_freg(args[0], FS0);
+        let b = self.use_freg(args[1], FS1);
+        let d = self.def_freg(result);
+        let arr = if double { "2d" } else { "4s" };
+        let compare = |this: &mut Self, opcode, name, d: u8, a: u8, b: u8| {
+            this.native(
+                opcode,
+                [
+                    (FieldId::Q, 1),
+                    (FieldId::sz, double.into()),
+                    (FieldId::Rd, d.into()),
+                    (FieldId::Rn, a.into()),
+                    (FieldId::Rm, b.into()),
+                ],
+                |out| write!(out, "{name}\tv{d}.{arr}, v{a}.{arr}, v{b}.{arr}"),
+            );
+        };
+        let (eq, ge, gt) = (
+            Opcode::FCMEQ_asimdsame_only,
+            Opcode::FCMGE_asimdsame_only,
+            Opcode::FCMGT_asimdsame_only,
+        );
+        match cond {
+            FloatCC::Eq | FloatCC::Ne => compare(self, eq, "fcmeq", d, a, b),
+            FloatCC::Gt => compare(self, gt, "fcmgt", d, a, b),
+            FloatCC::Ge => compare(self, ge, "fcmge", d, a, b),
+            FloatCC::Lt => compare(self, gt, "fcmgt", d, b, a),
+            FloatCC::Le => compare(self, ge, "fcmge", d, b, a),
+            // Ordered operands are equal, greater or less.
+            FloatCC::Ord | FloatCC::Uno => {
+                compare(self, ge, "fcmge", FS2, a, b);
+                compare(self, gt, "fcmgt", d, b, a);
+                self.native(
+                    Opcode::ORR_asimdsame_only,
+                    [
+                        (FieldId::Q, 1),
+                        (FieldId::Rd, d.into()),
+                        (FieldId::Rn, d.into()),
+                        (FieldId::Rm, FS2.into()),
+                    ],
+                    |out| write!(out, "orr\tv{d}.16b, v{d}.16b, v{FS2}.16b"),
+                );
+            }
+        }
+        if matches!(cond, FloatCC::Ne | FloatCC::Uno) {
             self.native(
                 Opcode::NOT_asimdmisc_R,
                 [

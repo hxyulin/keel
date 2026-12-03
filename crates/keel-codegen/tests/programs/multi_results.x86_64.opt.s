@@ -20,6 +20,7 @@
 	mov	rdx, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_swap_end:
 	.cfi_endproc
@@ -46,6 +47,7 @@
 	mov	rdx, rdi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_narrow_end:
 	.cfi_endproc
@@ -74,6 +76,7 @@
 	mov	rdx, rdi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_padded_end:
 	.cfi_endproc
@@ -100,6 +103,7 @@
 	movaps	xmm1, xmm2
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_floats_end:
 	.cfi_endproc
@@ -123,6 +127,7 @@
 	mov	rdx, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_twice_end:
 	.cfi_endproc
@@ -182,6 +187,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_call_end:
 	.cfi_endproc
@@ -220,6 +226,7 @@
 	mov	rax, rdi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_call_sized_end:
 	.cfi_endproc
@@ -249,6 +256,7 @@
 	# return v6
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_call_floats_end:
 	.cfi_endproc
@@ -285,6 +293,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_indirect_end:
 	.cfi_endproc
@@ -320,6 +329,7 @@
 	# return_call @c_pair(v1, v0)
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	jmp	"c_pair"@PLT
 .Lk_forward_swapped_end:
 	.cfi_endproc
@@ -377,6 +387,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lfast_many_end:
 	.cfi_endproc
@@ -588,6 +599,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_fast_end:
 	.cfi_endproc

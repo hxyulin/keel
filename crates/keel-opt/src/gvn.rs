@@ -103,6 +103,7 @@ fn number(
     // (block, whether visited, condition fact to restore on leaving)
     let mut stack = vec![(entry, false, None)];
     let mut changed = false;
+    let mut removed: Scratch<Inst> = Scratch::new();
     while let Some((block, visited, restore)) = stack.pop() {
         if visited {
             open[block.index()] = false;
@@ -127,8 +128,8 @@ fn number(
             None
         };
         stack.push((block, true, restore));
-        let mut i = 0;
-        while let Some(&inst) = func.block_insts(block).get(i) {
+        for i in 0..func.block_insts(block).len() {
+            let inst = func.block_insts(block)[i];
             let data = func.inst_data(inst);
             let branch_affected = affected.as_ref().is_none_or(
                 |flags| matches!(data, InstData::Brif {cond,..} if flags[cond.index()]),
@@ -140,7 +141,6 @@ fn number(
                 let dest = dests[usize::from(!taken)].clone();
                 *func.inst_data_mut(inst) = InstData::Jump { dest };
                 changed = true;
-                i += 1;
                 continue;
             }
             let mut has_operand = false;
@@ -171,7 +171,6 @@ fn number(
                             }
                         )))
             {
-                i += 1;
                 continue;
             }
             // Only computations depending on reads removed by this invocation
@@ -205,7 +204,6 @@ fn number(
             match existing {
                 Some(existing) if open[func.inst_block(existing).index()] => {
                     if !can_merge {
-                        i += 1;
                         continue;
                     }
                     // Selection can fold a local constant offset into its
@@ -220,7 +218,6 @@ fn number(
                         && let ValueDef::Result(offset, _) = func.value_def(func.resolve(args[1]))
                         && matches!(func.inst_data(offset), InstData::Iconst { .. })
                     {
-                        i += 1;
                         continue;
                     }
                     let n = func.inst_results(inst).len();
@@ -229,16 +226,14 @@ fn number(
                         let existing = func.inst_results(existing)[k];
                         func.replace_all_uses(result, existing);
                     }
-                    // The next instruction moves into position `i`.
-                    func.remove_inst(inst);
+                    removed.push(inst);
                     changed = true;
                 }
-                _ => {
-                    table[slot] = (tag, inst);
-                    i += 1;
-                }
+                _ => table[slot] = (tag, inst),
             }
         }
+        func.remove_insts(block, &removed);
+        removed.clear();
         for &child in children[block].iter().rev() {
             stack.push((child, false, None));
         }

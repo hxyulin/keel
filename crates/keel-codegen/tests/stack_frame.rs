@@ -566,6 +566,34 @@ block0(v0: ptr, v1: ptr):
 }
 
 #[test]
+fn aarch64_save_areas_above_large_copies_assemble() {
+    assemble_aarch64(
+        "decl @sink(ptr byval [4200 x i64]) -> i64 cc(c)
+decl @pair(ptr sret {i64, i64}, i64) cc(c)
+func @result(ptr, ptr byval [4200 x i64]) cc(c) {
+block0(v0: ptr, v1: ptr):
+ v2 = call @sink(v1)
+ call @pair(v0, v2)
+ return
+}",
+    );
+    // Linux saves the argument registers of a variadic function in its frame.
+    let module = keel_ir::parse(
+        "decl @sink(ptr byval [4200 x i64]) -> i64 cc(c)
+func @variadic(ptr, ptr, ...) -> i64 cc(c) {
+block0(v0: ptr, v1: ptr):
+ intrinsic va_start(v1)
+ v2 = call @sink(v0)
+ return v2
+}",
+    )
+    .unwrap();
+    let target = Target::Aarch64LinuxGnu;
+    let asm = keel_codegen::compile(&module, target).unwrap();
+    keel_asm::assemble_source_for(target, &asm).unwrap_or_else(|error| panic!("{error}\n{asm}"));
+}
+
+#[test]
 fn aarch64_epilogue_resets_sp_only_when_the_frame_moved_it() {
     let module = keel_ir::parse(
         "decl @g(i64) -> i64

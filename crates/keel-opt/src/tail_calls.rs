@@ -3,10 +3,10 @@
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Function, InstData, Module, Purpose, Signature, Type};
 
-pub(crate) static TAIL_CALLS: crate::ModulePass = crate::ModulePass::whole(
+pub(crate) static TAIL_CALLS: crate::ModulePass = crate::ModulePass::scoped(
     "tail-calls",
     "recognize frame-independent scalar direct tail calls",
-    run,
+    |module, context| Some(run(module, context.enabled)),
 );
 
 // Six single-register arguments fit both supported native ABIs, regardless of
@@ -68,7 +68,7 @@ fn frame_independent_body(f: &Function) -> bool {
         })
 }
 
-fn run(module: &mut Module) -> bool {
+fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
     let definitions: FxHashMap<_, _> = module
         .functions
         .iter()
@@ -119,7 +119,7 @@ fn run(module: &mut Module) -> bool {
     }
     let mut changed = false;
     for (index, f) in module.functions.iter_mut().enumerate() {
-        if !safe[index] || f.attrs.no_sibling_calls {
+        if !safe[index] || f.attrs.no_sibling_calls || !enabled(f) {
             continue;
         }
         let mut uses = FxHashMap::default();

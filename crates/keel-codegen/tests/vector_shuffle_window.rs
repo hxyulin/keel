@@ -715,3 +715,40 @@ fn arm_narrow_custom_boundary_edits() {
         }
     }
 }
+
+#[test]
+fn arm_shuffles_and_float_compares_write_whole_registers_first() {
+    for (operation, expected) in [
+        ("vshuffle v0,v1,[1,1,1,1]", &["dup"][..]),
+        ("vshuffle v0,v1,[7,4,5,6]", &["ext"]),
+        ("vshuffle v0,v1,[3,2,1,0]", &["rev64", "ext"]),
+        ("vshuffle v0,v1,[0,1,2,6]", &["mov", "ins", "mov"]),
+        ("vshuffle v0,v1,[2,2,2,5]", &["dup", "ins", "mov"]),
+        ("vfcmp.le v0,v1", &["fcmge"]),
+        ("vfcmp.ne v0,v1", &["fcmeq", "mvn"]),
+    ] {
+        let result = if operation.starts_with("vfcmp") {
+            "i32x4"
+        } else {
+            "f32x4"
+        };
+        let source = format!(
+            "func @f(f32x4,f32x4) -> {result} {{\nblock0(v0: f32x4,v1: f32x4):\n v2 = {operation}\n return v2\n}}\n"
+        );
+        let (text, _) = compile(
+            true,
+            &source,
+            SelectionTier::Full,
+            &AllocationTier::Full,
+            false,
+        );
+        let body: Vec<_> = text
+            .lines()
+            .skip_while(|line| !line.contains("; v2 = "))
+            .skip(1)
+            .take_while(|line| !line.contains("; return"))
+            .filter_map(|line| line.trim().split('\t').next())
+            .collect();
+        assert_eq!(body, expected, "{text}");
+    }
+}

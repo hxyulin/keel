@@ -102,7 +102,11 @@ fn elf_debug_ranges_cover_function_sections_and_hot_cold_sections() {
     use keel_ir::{EntityRef, SourceFile, SourceLoc};
     use object::{Object, ObjectSection};
     for target in [Target::Aarch64LinuxGnu, Target::X86_64LinuxGnu] {
-        for (function_sections, second_attrs) in [(true, ""), (false, "cold")] {
+        for (function_sections, second_attrs) in [(true, ""), (false, "cold"), (false, "weak_odr")]
+        {
+            if second_attrs == "weak_odr" && target != Target::X86_64LinuxGnu {
+                continue; // Only x86-64 puts these in a COMDAT section.
+            }
             let mut module = keel_ir::parse(&format!(
                 "func @a() {{\nblock0:\n return\n}}\nfunc @b() {second_attrs} {{\nblock0:\n return\n}}\n"
             )).unwrap();
@@ -147,5 +151,34 @@ fn elf_debug_ranges_cover_function_sections_and_hot_cold_sections() {
                 "each function gets its own base address relocation"
             );
         }
+    }
+}
+
+#[test]
+fn shared_libraries_reach_their_own_thread_locals_through_the_got() {
+    let module = keel_ir::parse(
+        "data @e = local thread_local align 4 { i32 3 }
+func @f() -> ptr cc(c) {
+block0:
+ v0 = symbol_addr @e
+ return v0
+}",
+    )
+    .unwrap();
+    for shared in [false, true] {
+        let mut options = EmissionOptions::default();
+        options.shared_library = shared;
+        let text = keel_codegen::Request::new(
+            Target::X86_64LinuxGnu,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &AllocationTier::Full,
+            },
+        )
+        .emission(options)
+        .text(&module)
+        .unwrap();
+        assert_eq!(text.contains("@GOTTPOFF"), shared, "{text}");
+        assert_eq!(text.contains("@TPOFF"), !shared, "{text}");
     }
 }

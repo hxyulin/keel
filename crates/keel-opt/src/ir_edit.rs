@@ -52,6 +52,41 @@ pub(crate) fn clone_region(f: &Function, name: String, keep: impl Fn(Block) -> b
     helper
 }
 
+/// Whether part of `f` may move to a new function: nothing ties its code to
+/// its own frame, entry or callers.
+pub(crate) fn outlinable(f: &Function) -> bool {
+    !f.attrs.alwaysinline
+        && !f.attrs.optnone
+        && !f.attrs.naked
+        && !f.attrs.interrupt
+        && !f.sig.returns_twice
+        && f.personality.is_none()
+}
+
+/// The attributes of a new private function that runs code of a function with
+/// `parent`'s: everything that states where and how that code is compiled.
+/// Promises to callers, inlining hints and symbol properties stay behind.
+pub(crate) fn outlined_attrs(parent: &FunctionAttrs) -> FunctionAttrs {
+    FunctionAttrs {
+        target_features: parent.target_features.clone(),
+        section: parent.section.clone(),
+        align: parent.align,
+        optimize: parent.optimize.clone(),
+        no_instrument_function: parent.no_instrument_function,
+        no_profile_instrument_function: parent.no_profile_instrument_function,
+        frame_pointer: parent.frame_pointer,
+        no_sibling_calls: parent.no_sibling_calls,
+        preserve_memory_faults: parent.preserve_memory_faults,
+        conserve_stack: parent.conserve_stack,
+        x86_no_sse: parent.x86_no_sse,
+        x86_no_x87: parent.x86_no_x87,
+        x86_skip_rax_setup: parent.x86_skip_rax_setup,
+        x86_no_loop_alignment: parent.x86_no_loop_alignment,
+        noinline: true,
+        ..FunctionAttrs::default()
+    }
+}
+
 pub(crate) fn import_with_attrs(
     f: &mut Function,
     name: &str,

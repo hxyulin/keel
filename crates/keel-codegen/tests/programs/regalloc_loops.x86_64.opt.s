@@ -53,6 +53,7 @@
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lrotate3_end:
 	.cfi_endproc
@@ -324,6 +325,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lrotate_many_end:
 	.cfi_endproc
@@ -394,6 +396,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Linvariant_end:
 	.cfi_endproc

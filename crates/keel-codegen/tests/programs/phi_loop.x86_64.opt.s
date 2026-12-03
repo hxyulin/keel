@@ -34,6 +34,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lphi_loop_end:
 	.cfi_endproc
@@ -104,6 +105,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Ledge_transfers_end:
 	.cfi_endproc

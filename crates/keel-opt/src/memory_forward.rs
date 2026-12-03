@@ -6,7 +6,7 @@
 //! no address comparison, notrap or alignment annotation proves non-aliasing.
 
 use crate::memory_alias::{Address, AliasInfo};
-use keel_ir::fxhash::FxHashMap;
+use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{AsmOperand, Block, Function, Inst, InstData, Type, Value, ValueDef};
 
 #[derive(Clone, Copy)]
@@ -97,6 +97,11 @@ pub(crate) fn scan_block(
                     && (!bounded || fact.readable || flags.notrap)
                 {
                     let value = func.resolve(fact.value);
+                    // In an unreachable block a store may precede the load
+                    // that defines its value.
+                    if value == result {
+                        continue;
+                    }
                     if let ScanMode::AsmImmediates(values) = mode {
                         values.insert(result, value);
                     } else {
@@ -195,7 +200,7 @@ fn resolve_asm_inputs(
     let mut changed = false;
     let mut replacements = Vec::new();
     for (index, (operand, argument)) in inputs {
-        let Some(value) = asm_constant(func, argument, inst, values, 0, &mut changed) else {
+        let Some(value) = asm_constant(func, argument, inst, values, &mut changed) else {
             continue;
         };
         let numeric = matches!(
@@ -221,47 +226,81 @@ fn resolve_asm_inputs(
 
 /// Rematerialize only pure compile-time expressions consumed by a mandatory
 /// immediate. The original instructions and ordinary uses remain unchanged.
+/// Each value of the expression is decided once, after its operands.
 fn asm_constant(
     func: &mut Function,
     value: Value,
-    before: keel_ir::Inst,
+    before: Inst,
     values: &mut FxHashMap<Value, Value>,
-    depth: usize,
     changed: &mut bool,
 ) -> Option<Value> {
-    let value = func.resolve(value);
+    let mut runtime = FxHashSet::default();
+    let mut visited = FxHashSet::default();
+    let mut work = vec![func.resolve(value)];
+    while let Some(&value) = work.last() {
+        if known_constant(func, value, values).is_some() || runtime.contains(&value) {
+            work.pop();
+            continue;
+        }
+        let first_visit = visited.insert(value);
+        let known = values.get(&value).copied().unwrap_or(value);
+        let constant = if let ValueDef::Result(def, 0) = func.value_def(known)
+            && let data @ (InstData::Binary { .. }
+            | InstData::Unary { .. }
+            | InstData::Convert { .. }) = func.inst_data(def)
+        {
+            let mut data = data.clone();
+            let height = work.len();
+            let mut complete = true;
+            data.for_each_operand_mut(|operand| {
+                let v = func.resolve(*operand);
+                match known_constant(func, v, values) {
+                    Some(constant) => *operand = constant,
+                    None if runtime.contains(&v) => complete = false,
+                    None => work.push(v),
+                }
+            });
+            let undecided = work.len() > height;
+            if undecided && complete && first_visit {
+                continue;
+            }
+            work.truncate(height);
+            // An operand undecided on the second visit depends on the value
+            // itself, which only unreachable code can do.
+            (complete && !undecided)
+                .then(|| materialize(func, def, data, before))
+                .flatten()
+        } else {
+            None
+        };
+        if let Some(constant) = constant {
+            *changed = true;
+            values.insert(value, constant);
+        } else {
+            runtime.insert(value);
+        }
+        work.pop();
+    }
+    known_constant(func, func.resolve(value), values)
+}
+
+/// The compile-time constant that `value` is known to hold.
+fn known_constant(
+    func: &Function,
+    value: Value,
+    values: &FxHashMap<Value, Value>,
+) -> Option<Value> {
     let known = values.get(&value).copied().unwrap_or(value);
-    if matches!(
+    let constant = matches!(
         crate::const_fold::constant_ref(func, known),
         Some(InstData::Iconst { .. })
-    ) || keel_ir::symbolic_immediate(func, known).is_some()
-    {
-        return Some(known);
-    }
-    if depth == 64 {
-        return None;
-    }
-    let ValueDef::Result(def, 0) = func.value_def(known) else {
-        return None;
-    };
-    let mut data = func.inst_data(def).clone();
-    if !matches!(
-        data,
-        InstData::Binary { .. } | InstData::Unary { .. } | InstData::Convert { .. }
-    ) {
-        return None;
-    }
-    let mut complete = true;
-    data.for_each_operand_mut(|operand| {
-        if let Some(constant) = asm_constant(func, *operand, before, values, depth + 1, changed) {
-            *operand = constant;
-        } else {
-            complete = false;
-        }
-    });
-    if !complete {
-        return None;
-    }
+    ) || keel_ir::symbolic_immediate(func, known).is_some();
+    constant.then_some(known)
+}
+
+/// Inserts the constant that `data`, a copy of `def` with constant operands,
+/// computes.
+fn materialize(func: &mut Function, def: Inst, data: InstData, before: Inst) -> Option<Value> {
     let data = if let Some(constant @ InstData::Iconst { .. }) =
         crate::const_fold::fold(&data, |v| crate::const_fold::constant_ref(func, v))
     {
@@ -281,18 +320,12 @@ fn asm_constant(
         return None;
     };
     let materialized = func.insert_inst(keel_ir::InsertPoint::Before(before), data);
-    *changed = true;
     func.set_inst_loc(materialized, func.inst_loc(def));
     let constant = func.first_result(materialized);
-    if !matches!(
-        crate::const_fold::constant_ref(func, constant),
-        Some(InstData::Iconst { .. })
-    ) && keel_ir::symbolic_immediate(func, constant).is_none()
-    {
+    if known_constant(func, constant, &FxHashMap::default()).is_none() {
         func.remove_inst(materialized);
         return None;
     }
-    values.insert(value, constant);
     Some(constant)
 }
 
@@ -355,6 +388,22 @@ block0:
         assert!(!run(function));
         assert!(!finalize_asm_immediates(function));
         keel_ir::verify_module(&module).unwrap();
+    }
+
+    /// The operand is a chain of `x += x`. Each value is decided once, so a
+    /// chain from a parameter is rejected and one from a constant is folded.
+    #[test]
+    fn long_asm_constant_chains_take_linear_time() {
+        for (leaf, folds) in [("iconst.i64 1", true), ("load.i64 v0", false)] {
+            let mut source = format!("func @f(ptr) -> i64 {{\nblock0(v0: ptr):\n v1 = {leaf}\n");
+            for n in 2..=200 {
+                source += &format!(" v{n} = iadd v{0}, v{0}\n", n - 1);
+            }
+            source += " v201 = asm \"movq %1,%0\", \"=r,n\"(v200) -> i64\n return v201\n}";
+            let mut module = keel_ir::parse(&source).unwrap();
+            assert_eq!(finalize_asm_immediates(&mut module.functions[0]), folds);
+            assert_eq!(keel_ir::verify_module(&module).is_ok(), folds);
+        }
     }
 
     #[test]

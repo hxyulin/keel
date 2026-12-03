@@ -22,6 +22,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_mixed_end:
 	.cfi_endproc
@@ -44,6 +45,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_narrow_float_end:
 	.cfi_endproc
@@ -64,6 +66,7 @@
 	# return v0, v1
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_two_sse_end:
 	.cfi_endproc
@@ -101,6 +104,7 @@
 	movaps	xmm0, xmm1
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_call_mixed_end:
 	.cfi_endproc

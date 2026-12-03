@@ -32,12 +32,15 @@
 	mov	rsi, r11
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	jmp	"k_sum"
+	.cfi_def_cfa 6, 16
 .Lk_sum_block1:
 	# return v1
 	mov	rax, rdi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_sum_end:
 	.cfi_endproc
@@ -69,7 +72,9 @@
 	mov	rdi, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	jmp	"k_odd"
+	.cfi_def_cfa 6, 16
 .Lk_even_block1:
 	# v3 = iconst.i32 1
 	mov	esi, 1
@@ -77,6 +82,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_even_end:
 	.cfi_endproc
@@ -108,7 +114,9 @@
 	mov	rdi, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	jmp	"k_even"
+	.cfi_def_cfa 6, 16
 .Lk_odd_block1:
 	# v3 = iconst.i32 0
 	xor	esi, esi
@@ -116,6 +124,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_odd_end:
 	.cfi_endproc
@@ -152,7 +161,9 @@
 	mov	rsi, r11
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	jmp	r10
+	.cfi_def_cfa 6, 16
 .Lk_indirect_block1:
 	# v4 = iconst.i64 77
 	mov	esi, 77
@@ -160,6 +171,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_indirect_end:
 	.cfi_endproc
@@ -231,6 +243,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	jmp	"c_sum8"@PLT
 .Lk_to_c_end:
 	.cfi_endproc
@@ -275,6 +288,7 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	jmp	r10
 .Lk_to_c_indirect_end:
 	.cfi_endproc
@@ -312,6 +326,7 @@
 	movsx	eax, al
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lk_negate_end:
 	.cfi_endproc

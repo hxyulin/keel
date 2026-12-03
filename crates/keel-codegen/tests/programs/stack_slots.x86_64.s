@@ -208,7 +208,9 @@
 	pop	r12
 	pop	rbx
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
 .Lmain_block2:
 	# v5 = iconst.i64 4
 	# v6 = imul v2, v5

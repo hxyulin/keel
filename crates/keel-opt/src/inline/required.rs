@@ -1,5 +1,5 @@
 //! Mandatory inlining of C always_inline calls and inline-asm finalization.
-use super::clone::{inline_call, two_functions};
+use super::clone::{inline_call_before, two_functions};
 use super::eligibility::{FrameSemantics, body_eligibility_reason, eligibility_reason_with_frames};
 use super::recursive_definitions;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
@@ -119,15 +119,21 @@ fn required_inline(
     // This frontend phase runs before Pipeline. Reuse callee analyses across
     // inline sites, and release them on success, diagnostics and unwind.
     let _analyses = crate::analysis::Session::new();
+    let mut functions = FxHashMap::default();
+    let mut bodies: FxHashSet<&str> = FxHashSet::default();
+    if !definitions.is_empty() {
+        functions = functions_by_name(&module.functions);
+        bodies.extend(inline_only);
+    }
     for name in definitions {
-        let Some(function) = module.functions.iter().find(|f| f.name == *name) else {
+        let Some(function) = functions.get(name) else {
             return Err(format!("C-owned mandatory definition @{name} is missing"));
         };
         if function.local
             || function.attrs.weak
             || function.weak_odr
             || !function.attrs.alwaysinline
-            || inline_only.contains(name)
+            || bodies.contains(name)
         {
             return Err(format!(
                 "C-owned mandatory definition @{name} is not a strong public alwaysinline body"
@@ -268,20 +274,26 @@ fn discard_unused(module: &mut Module) {
     module.sync_function_attrs();
 }
 
+fn functions_by_name(functions: &[Function]) -> FxHashMap<&str, &Function> {
+    functions.iter().map(|f| (f.name.as_str(), f)).collect()
+}
+
 /// Drops GNU inline-only bodies after expansion and keeps their external
 /// ABI declarations.
 fn discard_inline_only(module: &mut Module, inline_only: &[&str]) -> Result<(), String> {
     if inline_only.is_empty() {
         return Ok(());
     }
+    let functions = functions_by_name(&module.functions);
+    let mut declared: FxHashSet<String> = module.decls.iter().map(|d| d.name.clone()).collect();
     for name in inline_only {
-        if let Some(function) = module.functions.iter().find(|f| f.name == *name) {
+        if let Some(function) = functions.get(name) {
             if !function.local || function.attrs.weak || function.weak_odr {
                 return Err(format!(
                     "GNU inline implementation @{name} is not a local strong body"
                 ));
             }
-            if !module.decls.iter().any(|decl| decl.name == *name) {
+            if declared.insert((*name).to_owned()) {
                 module.decls.push(keel_ir::FuncDecl {
                     name: (*name).to_owned(),
                     sig: function.sig.clone(),
@@ -290,9 +302,10 @@ fn discard_inline_only(module: &mut Module, inline_only: &[&str]) -> Result<(), 
             }
         }
     }
+    let inline_only: FxHashSet<&str> = inline_only.iter().copied().collect();
     module
         .functions
-        .retain(|function| !inline_only.contains(&function.name.as_str()));
+        .retain(|function| !inline_only.contains(function.name.as_str()));
     for decl in &mut module.decls {
         if inline_only.contains(&decl.name.as_str()) {
             decl.attrs.alwaysinline = false;
@@ -369,7 +382,7 @@ fn has_unresolved_immediate(f: &Function) -> bool {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum RequiredCleanup {
     PerCall,
     PerCaller,
@@ -427,6 +440,10 @@ fn expand_required_calls(
     }
     for first in 0..module.functions.len() {
         let mut dirty = false;
+        // What follows a site in its block, up to and including the next site.
+        // Each inlined call splits its block; detaching the parts first keeps
+        // a long block from moving its whole tail at every site.
+        let mut tails: FxHashMap<Inst, Vec<Inst>> = FxHashMap::default();
         // Layout blocks before `resume` have no mandatory sites left.
         // Inlining appends the continuation and callee blocks to the layout
         // and leaves earlier blocks without sites, so the next site is never
@@ -534,8 +551,32 @@ fn expand_required_calls(
             {
                 originals.push((first, module.functions[first].clone()));
             }
+            if cleanup == RequiredCleanup::PerCaller && !tails.contains_key(&call) {
+                let caller = &module.functions[first];
+                let insts = caller.block_insts(caller.inst_block(call));
+                let start = caller.inst_index(call);
+                let sites: Vec<_> = (start..insts.len())
+                    .filter(|&at| {
+                        let InstData::Call { func, .. } = caller.inst_data(insts[at]) else {
+                            return false;
+                        };
+                        let decl = caller.callee(*func);
+                        decl.attrs.alwaysinline
+                            || index_of
+                                .get(decl.name.as_str())
+                                .is_some_and(|&i| module.functions[i].attrs.alwaysinline)
+                    })
+                    .map(|at| (at, insts[at]))
+                    .collect();
+                let caller = &mut module.functions[first];
+                let block = caller.inst_block(call);
+                for &(at, site) in sites.iter().rev() {
+                    tails.insert(site, caller.detach_insts(block, at + 1));
+                }
+            }
             let (caller, callee) = two_functions(&mut module.functions, first, target);
-            inline_call(caller, call, callee);
+            let rest = tails.remove(&call).unwrap_or_default();
+            inline_call_before(caller, call, callee, &rest);
             match cleanup {
                 RequiredCleanup::PerCall => {
                     crate::phi_simplify::run(caller);

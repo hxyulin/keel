@@ -20,6 +20,7 @@ const BLOCK_BUDGET: usize = 8;
 /// exactly its value and a jump, with no parameters or other predecessors.
 pub(crate) fn fold_count_guards(f: &mut Function) -> bool {
     let mut changed = false;
+    let mut cfg = None;
     for head in f.blocks().collect::<Vec<_>>() {
         let Some(&term) = f.block_insts(head).last() else {
             continue;
@@ -87,9 +88,10 @@ pub(crate) fn fold_count_guards(f: &mut Function) -> bool {
         {
             continue;
         }
-        // Check predecessors last: the CFG is rebuilt per candidate, because
-        // each rewrite changes it, and most blocks fail the cheaper tests.
-        let cfg = ControlFlowGraph::compute(f);
+        // Check predecessors last, since most blocks fail the cheaper tests. A
+        // rewrite removes only the edges to its own arms, and adds one to a
+        // block with a parameter, so later arms keep their predecessors.
+        let cfg = cfg.get_or_insert_with(|| ControlFlowGraph::compute(f));
         if arms.iter().any(|&b| cfg.preds(b) != [head]) {
             continue;
         }

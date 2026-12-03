@@ -154,6 +154,7 @@ fn keep_used_markers(
         live_inst[marker.index()] = true;
         // The operand is a `stack_addr`, which has no operands of its own.
         uses_except_branch_args(func, marker, |value| {
+            let value = func.resolve(value);
             live_value[value.index()] = true;
             if let ValueDef::Result(address, _) = func.value_def(value) {
                 live_inst[address.index()] = true;

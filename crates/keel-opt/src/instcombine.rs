@@ -1560,8 +1560,9 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
 
 /// One visit, with no user graph, reassociation, reciprocal division expansion,
 /// recursive known-bit rules, or consumer requeue. Used by the bounded Fast
-/// pipeline.
-pub(crate) fn simplify_once(func: &mut Function, inst: Inst) -> bool {
+/// pipeline. An instruction replaced by another value joins `removed`, and the
+/// caller takes it out of its block.
+pub(crate) fn simplify_once(func: &mut Function, inst: Inst, removed: &mut Vec<Inst>) -> bool {
     if func.inst_results(inst).is_empty() {
         return false;
     }
@@ -1576,7 +1577,7 @@ pub(crate) fn simplify_once(func: &mut Function, inst: Inst) -> bool {
                 return false;
             }
             func.replace_all_uses(result, value);
-            func.remove_inst(inst);
+            removed.push(inst);
         }
         Fold::Data(data) => {
             if *func.inst_data(inst) == data {

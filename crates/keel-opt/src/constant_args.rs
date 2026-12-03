@@ -7,15 +7,12 @@ pub(crate) static CONSTANT_ARGS: crate::ModulePass = crate::ModulePass::scoped(
     "constant-args",
     "propagate common literal arguments into nonescaping local definitions",
     |module, context| {
-        let enabled = context.enabled;
-        let result = run(module, enabled);
-        let changed = module.functions.iter().map(|f| result && enabled(f));
-        context.changed.extend(changed);
-        Some(result)
+        run(module, context.enabled, context.changed);
+        Some(context.changed.contains(&true))
     },
 );
 
-fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
+fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool, changed: &mut Vec<bool>) {
     let roots = crate::assembly_symbols::roots(module);
     let candidates: FxHashMap<_, _> = module
         .functions
@@ -79,8 +76,8 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
                 .or_insert(constants);
         }
     }
-    let mut changed = false;
-    for f in &mut module.functions {
+    changed.resize(module.functions.len(), false);
+    for (f, changed) in module.functions.iter_mut().zip(changed) {
         let Some(constants) = common.get(&f.name) else {
             continue;
         };
@@ -107,8 +104,7 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
             }
             let literal = f.insert_inst(InsertPoint::Before(first), constant.clone());
             f.replace_all_uses(param, f.first_result(literal));
-            changed = true;
+            *changed = true;
         }
     }
-    changed
 }

@@ -80,3 +80,75 @@ fn caller_frame_addresses_cannot_escape_through_a_tail_outlined_helper() {
     assert_eq!(m.functions.len(), 1);
     assert!(!m.to_string().contains("return_call"));
 }
+
+/// The helper compiles the parent's code, so it keeps the parent's placement
+/// and register limits. Its parameters are new, so `restrict` indices are not.
+#[test]
+fn the_helper_inherits_codegen_limits_but_not_parameter_promises() {
+    let source = SOURCE
+        .replace(
+            "@f(i64, i64) -> i64 cc(fast) local",
+            "@f(ptr, i64) -> i64 cc(fast) x86_no_sse section \".boot.text\" restrict_params(0) local",
+        )
+        .replace("v0: i64", "v0: ptr")
+        .replace("return v0", "return v1")
+        .replace("icmp.ult v0, v1", "icmp.ult v1, v2")
+        .replace("call @panic(v4, v1, v0)", "v5 = load.i64 v0\n call @panic(v4, v5, v1)");
+    let m = apply(&source);
+    let [f, helper] = m.functions.as_slice() else {
+        panic!("{m}");
+    };
+    assert_eq!(f.restrict_params, [0]);
+    assert!(helper.restrict_params.is_empty());
+    assert!(helper.attrs.x86_no_sse);
+    assert_eq!(helper.attrs.section, f.attrs.section);
+}
+
+#[test]
+fn shared_branches_stay_in_their_functions_section() {
+    let mut source = String::new();
+    for (section, names) in [("", "abc"), (" section \".boot.text\"", "def")] {
+        for name in names.chars() {
+            source += &format!(
+                "func @{name}(ptr, i64) -> i64{section} {{
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i64 100
+ v3 = icmp.ult v1, v2
+ brif v3, block1, block2
+block1:
+ v4 = iconst.i64 3
+ v5 = shl v1, v4
+ v6 = ptradd v0, v5
+ v7 = iconst.i64 17
+ store notrap v7, v6
+ v8 = iadd v5, v7
+ jump block3(v8)
+block2:
+ v9 = iconst.i64 5
+ v10 = xor v1, v9
+ v11 = iconst.i64 9
+ v12 = iadd v10, v11
+ jump block3(v12)
+block3(v13: i64):
+ return v13
+}}
+"
+            );
+        }
+    }
+    let mut m = parse(&source).unwrap();
+    verify_module(&m).unwrap();
+    keel_opt::run_passes_for_target(
+        &mut m,
+        &["x86-outline-diamonds"],
+        keel_opt::VectorTarget::X86Sse2,
+    )
+    .unwrap();
+    verify_module(&m).unwrap();
+    assert_eq!(m.functions.len(), 8, "{m}");
+    for f in &m.functions[..6] {
+        let callee = f.callees().next().expect("a shared branch").1;
+        let helper = m.functions.iter().find(|h| h.name == callee.name).unwrap();
+        assert_eq!(helper.attrs.section, f.attrs.section, "{m}");
+    }
+}

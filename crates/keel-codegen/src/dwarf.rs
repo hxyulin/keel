@@ -124,9 +124,10 @@ pub(crate) struct FrameDebug {
     pub scope_marks: Vec<(String, Option<DebugScope>)>,
 }
 
-/// Emit file directives when the module has source locations to describe.
+/// Emit file directives when the module has source locations or variables
+/// to describe.
 pub(crate) fn emit_files(out: &mut impl Sink, module: &Module) -> bool {
-    if module.files.is_empty() || module.functions.is_empty() {
+    if module.files.is_empty() || (module.functions.is_empty() && module.debug_globals.is_empty()) {
         return false;
     }
     for (i, path) in module.files.iter().enumerate() {
@@ -151,17 +152,19 @@ pub(crate) fn emit_debug_info<T: Sink>(
     out: &mut T,
     format: Format,
     frame_reg: u8,
-    module: &Module,
+    symbols: &crate::symbols::Symbols<'_>,
     frames: &[FrameDebug],
     function_sections: bool,
 ) {
+    let module = symbols.module;
     let l = format.local();
     let elf = format == Format::Elf;
-    // A compile-unit span cannot subtract addresses in different ELF sections.
-    let split_code = (elf && function_sections)
-        || module.functions.iter().any(|f| {
-            f.attrs.section.is_some() || (elf && (f.attrs.retain || f.attrs.cold || f.attrs.hot))
-        });
+    // A compile-unit span cannot subtract addresses in different sections.
+    let x86 = frame_reg != 29;
+    let split_code = module.functions.iter().any(|f| {
+        f.attrs.section.is_some()
+            || elf && crate::metadata::leaves_elf_text(f, function_sections, x86)
+    });
 
     out.debug_section(format, "abbrev");
 
@@ -185,8 +188,6 @@ pub(crate) fn emit_debug_info<T: Sink>(
     out.number(1, 0);
 
     let comp_dir = std::env::current_dir().map_or(String::new(), |d| d.display().to_string());
-    let first = &module.functions[0].name;
-    let last = &module.functions[module.functions.len() - 1].name;
 
     out.debug_section(format, "info");
 
@@ -221,7 +222,11 @@ pub(crate) fn emit_debug_info<T: Sink>(
 
     out.number(1, 8);
 
+    // A unit of data has neither code addresses nor a line table.
+    let has_code = !module.functions.is_empty();
     let abbrev = match (module.debug_language, split_code) {
+        (Some(_), _) if !has_code => Abbrev::CompileUnitLanguageData,
+        (None, _) if !has_code => Abbrev::CompileUnitData,
         (Some(_), true) => Abbrev::CompileUnitLanguageRanges,
         (None, true) => Abbrev::CompileUnitRanges,
         (Some(_), false) => Abbrev::CompileUnitLanguage,
@@ -249,10 +254,12 @@ pub(crate) fn emit_debug_info<T: Sink>(
 
     // The assembler's line table is all of `__debug_line`; on ELF it
     // starts at a label in `.debug_line`, added below.
-    if elf {
-        out.integer(4, Expression::symbol(format!("{}debug_line", l)));
-    } else {
-        out.number(4, 0);
+    if has_code {
+        if elf {
+            out.integer(4, Expression::symbol(format!("{}debug_line", l)));
+        } else {
+            out.number(4, 0);
+        }
     }
     if split_code {
         if elf {
@@ -263,7 +270,9 @@ pub(crate) fn emit_debug_info<T: Sink>(
                 Expression::difference(format!("{l}debug_cu_ranges"), format!("{l}debug_ranges")),
             );
         }
-    } else {
+    } else if let [first, ..] = module.functions.as_slice() {
+        let first = &first.name;
+        let last = &module.functions[module.functions.len() - 1].name;
         // The unit's size spans several functions, which `.subsections_via_
         // symbols` makes separate atoms: written directly, the difference
         // becomes a relocation pair dsymutil does not support ("unsupported
@@ -295,7 +304,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
         out.leb(false, Expression::constant((n) as i128));
     };
     let static_var = |out: &mut T, global: &keel_ir::DebugGlobal| {
-        let Some(data) = module.data_object(&global.symbol) else {
+        let Some(data) = symbols.data_object(&global.symbol) else {
             return;
         };
         die(
@@ -402,31 +411,30 @@ pub(crate) fn emit_debug_info<T: Sink>(
             }
             out.bytes(&bytes);
         };
-        // Parameters first, as debuggers list them in order; then the
-        // scopes, each with its variables and the scopes in it.
-        let in_scope = |scope: Option<DebugScope>| {
-            let vars = func.debug_vars.iter().filter(move |v| v.scope == scope);
-            vars.clone()
-                .filter(|v| v.param)
-                .chain(vars.filter(|v| !v.param))
-        };
         let static_vars = |out: &mut T, scope: Option<DebugScope>| {
             for global in statics.get(&(name.as_str(), scope)).into_iter().flatten() {
                 static_var(out, global);
             }
         };
-        for v in in_scope(None) {
+        // The variables and nested scopes of the function itself (entry 0)
+        // and of each scope. Parameters first, as debuggers list them in order.
+        let entry = |scope: Option<DebugScope>| scope.map_or(0, |s| s.index() + 1);
+        let mut scope_vars = vec![Vec::new(); func.debug_scopes.len() + 1];
+        for param in [true, false] {
+            for v in func.debug_vars.iter().filter(|v| v.param == param) {
+                scope_vars[entry(v.scope)].push(v);
+            }
+        }
+        let mut children = vec![Vec::new(); func.debug_scopes.len() + 1];
+        for (i, &parent) in func.debug_scopes.iter().enumerate().rev() {
+            children[entry(parent)].push((DebugScope::new(i), false));
+        }
+        for v in &scope_vars[0] {
             var(out, v);
         }
         static_vars(out, None);
         // A stack of (scope, whether its children are next), depth first.
-        let children = |parent: Option<DebugScope>| {
-            (0..func.debug_scopes.len())
-                .rev()
-                .map(DebugScope::new)
-                .filter(move |s| func.debug_scopes[s.index()] == parent)
-        };
-        let mut stack: Vec<(DebugScope, bool)> = children(None).map(|s| (s, false)).collect();
+        let mut stack = std::mem::take(&mut children[0]);
         while let Some((scope, opened)) = stack.pop() {
             if opened {
                 out.number(1, 0);
@@ -460,12 +468,12 @@ pub(crate) fn emit_debug_info<T: Sink>(
                     range_lists.push((format!("{l}{name}_begin"), scope_ranges.clone()));
                 }
             }
-            for v in in_scope(Some(scope)) {
+            for v in &scope_vars[entry(Some(scope))] {
                 var(out, v);
             }
             static_vars(out, Some(scope));
             stack.push((scope, true));
-            stack.extend(children(Some(scope)).map(|s| (s, false)));
+            stack.append(&mut children[entry(Some(scope))]);
         }
 
         out.number(1, 0);
@@ -718,7 +726,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
             out.number(8, 0);
         }
     }
-    if elf {
+    if elf && has_code {
         out.debug_section(format, "line");
         out.label(format!("{}debug_line", l));
     }
@@ -800,6 +808,8 @@ enum Abbrev {
     TypedFunctionParams,
     ParamType,
     MoreParams,
+    CompileUnitData,
+    CompileUnitLanguageData,
 }
 
 // DWARF attributes and forms.
@@ -965,5 +975,20 @@ const ABBREVS: &[AbbrevDecl] = {
         (0x15, true, &[PROTOTYPED, TYPE]),
         (0x05, false, &[TYPE]), // DW_TAG_formal_parameter
         (0x18, false, &[]),     // DW_TAG_unspecified_parameters
+        (
+            0x11,
+            true,
+            &[(AT_PRODUCER, FORM_STRING), NAME, (AT_COMP_DIR, FORM_STRING)],
+        ),
+        (
+            0x11,
+            true,
+            &[
+                (AT_PRODUCER, FORM_STRING),
+                (AT_LANGUAGE, FORM_DATA2),
+                NAME,
+                (AT_COMP_DIR, FORM_STRING),
+            ],
+        ),
     ]
 };

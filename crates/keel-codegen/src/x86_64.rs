@@ -87,6 +87,7 @@ mod cpu_control;
 mod cx16;
 mod descriptor_queries;
 mod dispatch_tail;
+mod epilogue_cfi;
 mod f80;
 mod flags_state;
 mod inline_asm;
@@ -153,6 +154,7 @@ use keel_ir::{
 };
 use std::fmt::Write;
 mod avx256;
+mod avx256_shuffle;
 mod avx512;
 mod avx512_bw;
 mod avx512_bw_binary;
@@ -188,6 +190,7 @@ mod mmx_value;
 mod mxcsr_access;
 mod numeric;
 mod output;
+mod packed_and_not;
 mod packed_load;
 mod packed_positive;
 mod packed_sign;
@@ -407,7 +410,8 @@ pub(crate) fn compile_output<'module>(
     let mut validated_items = 0;
     out.module_assembly(&module.assembly, pipeline.selector.x86_features());
     out.validate_sources(&mut source_validator, &mut validated_items)?;
-    let symbols = crate::symbols::Symbols::new(module);
+    let symbols = std::sync::Arc::new(crate::symbols::Symbols::new(module));
+    let function_symbols = std::sync::Arc::clone(&symbols);
     let mut deferred = (code_model != CodeModel::Kernel
         && crate::emission::can_outline_calls(module, emission))
     .then(Vec::new);
@@ -426,7 +430,7 @@ pub(crate) fn compile_output<'module>(
         )?;
         if emission.backend_mode == crate::BackendMode::CompileSpeed
             && !debug
-            && let Some(static_bytes) = direct::emit(original, &symbols, out, emission)
+            && let Some(static_bytes) = direct::emit(original, &function_symbols, out, emission)
         {
             return Ok((
                 FrameDebug {
@@ -460,7 +464,7 @@ pub(crate) fn compile_output<'module>(
         let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
         let mut compiler = FunctionCompiler::new(
             &func,
-            &symbols,
+            &function_symbols,
             pools,
             &local_pipeline,
             structured,
@@ -468,6 +472,7 @@ pub(crate) fn compile_output<'module>(
         )?;
         compiler.debug = debug;
         compiler.code_model = code_model;
+        compiler.shared_library = emission.shared_library;
         compiler.unwind_tables = emission.unwind_tables;
         compiler.function_sections = emission.function_sections;
         let slots = if debug {
@@ -531,7 +536,7 @@ pub(crate) fn compile_output<'module>(
     }
     crate::metadata::finish_module(
         &mut out,
-        module,
+        &symbols,
         crate::Target::X86_64LinuxGnu,
         emission,
         debug.then_some(&frames),
@@ -929,6 +934,7 @@ struct FunctionCompiler<'a> {
     /// One return site owns the epilogue when sharing beats even near jumps.
     shared_return: Option<Inst>,
     code_model: CodeModel,
+    shared_library: bool,
     features: keel_asm_ir::x86::Features,
     feature_error: Option<String>,
     func: &'a Function,
@@ -944,6 +950,7 @@ struct FunctionCompiler<'a> {
     packed_absolute_values: HashMap<Inst, Value>,
     packed_low_loads: HashMap<Inst, Value>,
     packed_sign_values: HashMap<Inst, packed_sign::Plan>,
+    packed_and_not: HashMap<Inst, [Value; 2]>,
     packed_positive_values: HashMap<Inst, Value>,
     /// Offset from `rsp` of each IR stack slot.
     stack_slot_offsets: crate::stack_frame::SlotOffsets,
@@ -1007,6 +1014,9 @@ struct FunctionCompiler<'a> {
     frameless: bool,
     /// Callee-save pushes with an RSP-based unwind row and no local storage.
     register_only_frame: bool,
+    /// Late passes rewrite this function, so [`epilogue_cfi`] describes its
+    /// epilogues afterwards.
+    buffered: bool,
     /// The callee-saved registers pushed, in order.
     saved: Vec<u8>,
     /// The block emitted after the current one, which a branch can fall
@@ -1017,6 +1027,8 @@ struct FunctionCompiler<'a> {
     uses_trap: bool,
     /// Scalar magnitude/sign masks referenced by this function (f32, f64).
     float_masks: u8,
+    /// 256-bit constants emitted after the function.
+    vector_constants: Vec<[u8; 32]>,
     /// Whether to emit `.loc` directives.
     debug: bool,
     unwind_tables: crate::UnwindTables,
@@ -1037,7 +1049,11 @@ lowering::impl_edge_copies!(FunctionCompiler);
 
 impl<'a> FunctionCompiler<'a> {
     lowering::copy_abi_results!(sysv, AggregateResult<'_>);
-    lowering::control_edges!(".L", &'static str);
+    lowering::control_edges!(&'static str);
+
+    fn local_prefix(&self) -> &'static str {
+        crate::Format::Elf.local()
+    }
 
     fn jump_edge(&mut self, target: BranchTarget<'_>) {
         self.edge_branch(Opcode::Jmp, target);
@@ -1328,7 +1344,7 @@ impl<'a> FunctionCompiler<'a> {
                 selection: &covers.selection,
             });
         let inline_asm_plans = plan::plan_inline_asm(
-            module,
+            symbols,
             func,
             present,
             &shape,
@@ -1454,6 +1470,7 @@ impl<'a> FunctionCompiler<'a> {
             packed_absolute_values,
             packed_positive_values,
             packed_sign_values,
+            packed_and_not,
             packed_low_loads,
         } = covers;
         let dispatch_tails = crate::dispatch_tail::plan(
@@ -1476,6 +1493,7 @@ impl<'a> FunctionCompiler<'a> {
             scalar_leaf_copy_scratch: compact_leaf.then_some(if add_rdx { S1 } else { S2 }),
             shared_return,
             code_model: CodeModel::default(),
+            shared_library: false,
             func,
             symbols,
             alloc,
@@ -1488,6 +1506,7 @@ impl<'a> FunctionCompiler<'a> {
             packed_low_loads,
             packed_positive_values,
             packed_sign_values,
+            packed_and_not,
             packed_absolute_values,
             selection,
             stack_slot_offsets,
@@ -1542,6 +1561,7 @@ impl<'a> FunctionCompiler<'a> {
                 HashSet::default()
             },
             register_only_frame,
+            buffered: false,
             saved,
             next_block: None,
             preferred_backedge: None,
@@ -1550,6 +1570,7 @@ impl<'a> FunctionCompiler<'a> {
             out: Output::new(structured),
             uses_trap: false,
             float_masks: 0,
+            vector_constants: Vec::new(),
             debug: false,
             unwind_tables: crate::UnwindTables::All,
             function_sections: false,
@@ -1619,8 +1640,18 @@ impl<'a> FunctionCompiler<'a> {
                     _ => !crate::lowering::returns_twice(func, data),
                 }
             });
-        let buffer_code = merge_tails || compact_moves;
+        // Jump tables shrink in the finished function, whatever the output is.
+        let shorten_tables = self.size_preset
+            && !func.attrs.optnone
+            && !self.debug
+            && !self.has_inline_asm
+            && func
+                .blocks()
+                .filter_map(|block| func.block_insts(block).last())
+                .any(|&inst| matches!(func.inst_data(inst), InstData::Switch { .. }));
+        let buffer_code = merge_tails || compact_moves || shorten_tables;
         let buffered_text = emit_comments || (buffer_code && matches!(out, Output::Text(..)));
+        self.buffered = buffer_code;
         if buffer_code {
             self.out = Output::new(true);
         } else {
@@ -1741,6 +1772,11 @@ impl<'a> FunctionCompiler<'a> {
                 self.out.bytes(&bits.to_le_bytes());
             }
         }
+        for (i, bytes) in self.vector_constants.iter().enumerate() {
+            self.out.align(5);
+            self.out.label(format!(".L{name}_vector{i}"));
+            self.out.bytes(bytes);
+        }
         if let Some(message) = self.feature_error {
             return Err(CodegenError {
                 func: name.clone(),
@@ -1828,6 +1864,13 @@ impl<'a> FunctionCompiler<'a> {
                 biased_frame::shorten(program, self.frame_size + 8 * self.saved.len(), &self.saved);
             }
             jump_tables::shorten(program, &self.jump_tables);
+            if buffer_code
+                && !self.frameless
+                && !self.register_only_frame
+                && (self.unwind_tables == crate::UnwindTables::All || func.personality.is_some())
+            {
+                epilogue_cfi::add(program);
+            }
         }
         self.out.end_function(out);
         Ok(self.source_locs.scope_marks)
@@ -2035,6 +2078,10 @@ impl<'a> FunctionCompiler<'a> {
                     self.vector_sign_select(x, otherwise, result)
                 }
             },
+            Some(Cover::X86PackedAndNot) => {
+                let args = self.packed_and_not[&inst];
+                self.vector_and_not(args, result);
+            }
             Some(Cover::X86PackedPositive) => {
                 let addr = self.packed_positive_values[&inst];
                 self.vector_positive32(addr, result);
@@ -3330,10 +3377,12 @@ impl<'a> FunctionCompiler<'a> {
                 // RSP still points at the saved RBP. POP is the same length
                 // as LEAVE and does not copy the frame pointer to RSP.
                 self.emit(Opcode::Pop, [asm_arg(r64(5))]);
+                self.epilogue_cfa();
                 return;
             }
             if self.goal == crate::CodegenGoal::Size {
                 self.emit(Opcode::Leave, []);
+                self.epilogue_cfa();
                 return;
             }
             self.emit(Opcode::Mov, [asm_arg(r64(4)), asm_arg(r64(5))]);
@@ -3352,6 +3401,32 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         self.emit(Opcode::Pop, [asm_arg(r64(5))]);
+        self.epilogue_cfa();
+    }
+
+    /// The caller's rbp is back, so the CFA is relative to rsp.
+    fn epilogue_cfa(&mut self) {
+        if !self.buffered {
+            self.cfi(epilogue_cfi::RETURNING);
+        }
+    }
+
+    /// Unwind rows for the code after an epilogue, which still has the frame.
+    fn resume_frame(&mut self) {
+        if self.frameless || self.next_block.is_none() && !self.uses_trap {
+            return;
+        }
+        if self.register_only_frame {
+            self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset()));
+            for (k, r) in self.saved.clone().into_iter().enumerate() {
+                self.cfi(Cfi::Offset {
+                    register: dwarf_register(r),
+                    offset: -((16 + 8 * k) as i64),
+                });
+            }
+        } else if !self.buffered {
+            self.cfi(epilogue_cfi::FRAMED);
+        }
     }
 
     fn rsp_cfa_offset(&self) -> u64 {
@@ -5413,6 +5488,33 @@ impl<'a> FunctionCompiler<'a> {
         self.emit_instruction(opcode, operands, true);
     }
     fn emit_instruction<const N: usize>(
+        &mut self,
+        opcode: Opcode,
+        operands: [AsmOperand; N],
+        lock: bool,
+    ) {
+        // A legacy SSE instruction between 256-bit ones costs a state
+        // transition on some cores, or merges with the dirty upper half.
+        if self.wide_vectors
+            && let Some((opcode, repeat)) = keel_asm_ir::x86::vex_form(opcode, &operands)
+        {
+            match (repeat, &operands[..]) {
+                (false, _) => self.emit_encoded(opcode, operands, lock),
+                (true, [d, s]) => {
+                    self.emit_encoded(opcode, [d.clone(), d.clone(), s.clone()], lock);
+                }
+                (true, [d, s, control]) => self.emit_encoded(
+                    opcode,
+                    [d.clone(), d.clone(), s.clone(), control.clone()],
+                    lock,
+                ),
+                _ => unreachable!("SSE instruction with {N} operands"),
+            }
+            return;
+        }
+        self.emit_encoded(opcode, operands, lock);
+    }
+    fn emit_encoded<const N: usize>(
         &mut self,
         opcode: Opcode,
         mut operands: [AsmOperand; N],

@@ -25,6 +25,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lcanonical_constants_end:
 	.cfi_endproc
@@ -64,6 +65,7 @@
 	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lcanonical_compare_end:
 	.cfi_endproc

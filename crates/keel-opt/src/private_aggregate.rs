@@ -36,7 +36,7 @@ impl crate::Pass for PrivateAggregateCleanup {
         module: &mut Module,
         context: &mut crate::ModuleContext<'_>,
     ) -> Option<bool> {
-        context.whole_module(module, |module| run(module) != 0)
+        Some(run_scoped(module, context.enabled) != 0)
     }
 }
 
@@ -227,6 +227,10 @@ fn flags() -> MemoryFlags {
 /// parameter order, with the low word read before the high word. Normal scalar
 /// arguments may still span registers/stack; sret is not a byval source read.
 pub fn run(m: &mut Module) -> usize {
+    run_scoped(m, &|_| true)
+}
+
+fn run_scoped(m: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> usize {
     if !m.files.is_empty() || !m.debug_types.is_empty() || !m.debug_globals.is_empty() {
         return 0;
     }
@@ -251,6 +255,11 @@ pub fn run(m: &mut Module) -> usize {
         }
         if let Some(p) = &f.personality {
             blocked.insert(p.clone());
+        }
+        // Leave the function alone, and the signature of what it names.
+        if !enabled(f) {
+            blocked.insert(f.name.clone());
+            blocked.extend(f.callees().map(|(_, callee)| callee.name.clone()));
         }
         let mut n = 0;
         for (_, i) in f.layout_insts() {

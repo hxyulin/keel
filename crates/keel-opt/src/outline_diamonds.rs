@@ -2,15 +2,16 @@
 
 use std::cmp::Reverse;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp, Block, BlockCall, CallContract, CallConv, ConvertOp, EntityRef, FuncDecl, FuncRef,
-    Function, Inst, InstData, Intrinsic, Module, Signature, Type, Value, ValueFacts,
+    Function, FunctionAttrs, Inst, InstData, Intrinsic, Module, Signature, Type, Value, ValueFacts,
 };
 
-use crate::ir_edit::import_with_attrs;
+use crate::ir_edit::{import_with_attrs, outlinable, outlined_attrs};
 use crate::ir_match::{plain_word_or_pointer, word_or_pointer};
 use crate::{ModuleContext, VectorTarget};
 
@@ -54,11 +55,21 @@ struct Instruction {
     facts: Option<ValueFacts>,
 }
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq)]
 struct Region {
     blocks: [Vec<Instruction>; 3],
     inputs: Vec<(Value, Type)>,
     result: Type,
+    /// What the helper inherits. Only functions that agree may share one.
+    attrs: Rc<FunctionAttrs>,
+}
+
+impl Hash for Region {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.blocks.hash(state);
+        self.inputs.hash(state);
+        self.result.hash(state);
+    }
 }
 
 struct Site {
@@ -79,18 +90,13 @@ impl Site {
 fn eligible(f: &Function) -> bool {
     let attrs = &f.attrs;
     f.num_blocks() >= 4
-        && !attrs.alwaysinline
-        && !attrs.optnone
-        && !attrs.naked
-        && !attrs.interrupt
+        && outlinable(f)
         && !attrs.preserve_memory_faults
         && !attrs.conserve_stack
         && !attrs.x86_no_sse
         && !attrs.x86_no_x87
         && attrs.target_features.is_empty()
         && !f.weak_odr
-        && !f.sig.returns_twice
-        && f.personality.is_none()
         && f.debug_loc.is_none()
         && f.debug_vars.is_empty()
         && f.layout_insts().all(|(_, inst)| {
@@ -159,6 +165,7 @@ fn movable(f: &Function, inst: Inst) -> bool {
 
 fn collect(f: &Function, function: usize, groups: &mut FxHashMap<Region, Vec<Site>>) {
     let cfg = ControlFlowGraph::compute(f);
+    let attrs = Rc::new(outlined_attrs(&f.attrs));
     let mut uses = vec![0usize; f.num_values()];
     for (_, inst) in f.layout_insts() {
         f.inst_data(inst).for_each_operand(|v| {
@@ -221,7 +228,7 @@ fn collect(f: &Function, function: usize, groups: &mut FxHashMap<Region, Vec<Sit
             if parts.iter().map(|part| part.len()).sum::<usize>() < MIN_INSTRUCTIONS {
                 continue;
             }
-            let Some((region, args)) = normalize(f, parts, result, &uses) else {
+            let Some((region, args)) = normalize(f, parts, result, &uses, &attrs) else {
                 continue;
             };
             groups.entry(region).or_default().push(Site {
@@ -241,6 +248,7 @@ fn normalize(
     parts: [&[Inst]; 3],
     result: Type,
     uses: &[usize],
+    attrs: &Rc<FunctionAttrs>,
 ) -> Option<(Region, Vec<Value>)> {
     let mut internal = FxHashMap::default();
     for &i in parts.iter().flat_map(|part| part.iter()) {
@@ -265,6 +273,7 @@ fn normalize(
         blocks: Default::default(),
         inputs: Vec::new(),
         result,
+        attrs: attrs.clone(),
     };
     let mut args = Vec::new();
     let mut values = FxHashMap::default();
@@ -344,7 +353,7 @@ fn helper(region: &Region, name: String) -> Function {
     sig.cc = CallConv::Fast;
     let mut func = Function::new(name, sig);
     func.local = true;
-    func.attrs.noinline = true;
+    func.attrs = (*region.attrs).clone();
     let blocks = std::array::from_fn::<_, 3, _>(|_| func.create_block());
     let mut values = FxHashMap::default();
     for &(v, ty) in &region.inputs {

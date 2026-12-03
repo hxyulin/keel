@@ -39,6 +39,7 @@ pub(crate) struct InstKinds {
     pub vector_splat: bool,
     pub vector_icmp: bool,
     pub vector_select: bool,
+    pub vector_bnot: bool,
     /// `swiden_low` or `uwiden_low`.
     pub widen_low: bool,
     pub signed_widen_low_i64x2: bool,
@@ -150,6 +151,9 @@ fn visit(
         InstData::VectorSplat { .. } => kinds.vector_splat = true,
         InstData::VectorIcmp { .. } => kinds.vector_icmp = true,
         InstData::VectorSelect { .. } => kinds.vector_select = true,
+        InstData::VectorUnary {
+            op: UnaryOp::Bnot, ..
+        } => kinds.vector_bnot = true,
         InstData::Convert {
             op: op @ (ConvertOp::SwidenLow | ConvertOp::UwidenLow),
             ty,

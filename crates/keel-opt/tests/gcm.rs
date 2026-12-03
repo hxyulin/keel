@@ -112,6 +112,8 @@ fn x86_size_extracts_scaled_fields_in_i32_when_they_fit() {
         ("right", 7, 255, 4),
         ("left", 3, 255, 4),
         ("same", 4, 255, 4),
+        // The combined mask sets the sign bit of the i32 constant.
+        ("high", 4, -1, 4),
         ("wide", 3, -1, 4),
         ("lea", 7, 255, 3),
     ] {
@@ -136,7 +138,7 @@ block0(v0: i32):
         .unwrap();
     keel_ir::verify_module(&m).unwrap();
     for (i, f) in m.functions.iter().enumerate() {
-        assert_eq!(f.to_string().contains("v7 = uext.i64"), i < 3, "{f}");
+        assert_eq!(f.to_string().contains("v7 = uext.i64"), i < 4, "{f}");
         for x in [0, 0x1357_9bdf, 0x8000_0000, 0xffff_ffff] {
             assert_eq!(execute(f, &[x]), execute(&original.functions[i], &[x]));
         }
@@ -565,4 +567,33 @@ right:
             expected
         );
     }
+}
+
+/// An invoke's result exists only on its normal edge. Here that edge enters a
+/// loop directly, so the result's user has no legal place outside the loop.
+#[test]
+fn users_of_an_invoke_result_stay_after_its_normal_edge() {
+    let mut m = keel_ir::parse(
+        "decl @f() -> i64
+decl @g(i64) -> i64
+decl @personality()
+func @h() -> i64 personality @personality {
+block0:
+ v0 = invoke @f(), block1, block2
+block1:
+ v1 = iconst.i64 1
+ v2 = iadd v0, v1
+ v3 = call @g(v2)
+ brif v3, block1, block3
+block2:
+ v4, v5 = landingpad cleanup
+ trap
+block3:
+ return v3
+}",
+    )
+    .unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    keel_opt::run_passes(&mut m, &["gcm"]).unwrap();
+    keel_ir::verify_module(&m).unwrap();
 }

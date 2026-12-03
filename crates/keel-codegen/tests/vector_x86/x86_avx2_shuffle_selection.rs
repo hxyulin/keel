@@ -101,7 +101,13 @@ fn assert_fixture_selection(text: &str) {
                     assert!(!body.contains("vpshufb"), "{name}");
                 } else {
                     assert!(selected.is_empty(), "{name}");
-                    assert!(body.contains("vpshufb"), "{name}");
+                    // Alternating lanes of distinct sources are one blend.
+                    let expected = if (mode, index) == (0, 4) {
+                        "vpblendd"
+                    } else {
+                        "vpshufb"
+                    };
+                    assert!(body.contains(expected), "{name}");
                 }
             }
         }

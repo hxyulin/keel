@@ -56,6 +56,34 @@ fn frame_size_warning_reports_layout_once_per_function() {
     }
 }
 
+/// No optimization level may vectorize a loop when SSE is off.
+#[test]
+fn loops_stay_scalar_without_sse() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("scalar-loops");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("loops.c"),
+        "int sum(const int *b, long n) { int s = 0; for (long i = 0; i < n; i++) s += b[i]; return s; }
+         void map(int *a, const int *b, long n) { for (long i = 0; i < n; i++) a[i] = b[i] + 1; }
+         const unsigned char *scan(const unsigned char *p, const unsigned char *e) {
+             while (p < e && *p < 128) p++;
+             return p;
+         }
+         void copy(long *d, const long *s, long *e) { do *d++ = *s++; while (d < e); }",
+    )
+    .unwrap();
+    for level in ["-O1", "-O2", "-O3", "-Os"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_keel"))
+            .current_dir(&dir)
+            .args(["cc", "--target=x86_64-linux-gnu", "-mno-sse", level])
+            .args(["-ftree-loop-vectorize", "-c", "loops.c", "-o", "loops.o"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{level}: {stderr}");
+    }
+}
+
 #[test]
 fn kernel_function_flags_survive_ir_round_trip() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("kernel-function-flags");

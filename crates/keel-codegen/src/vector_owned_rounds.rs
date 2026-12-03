@@ -83,6 +83,7 @@ fn hash(s: &str) -> u64 {
 fn compound_rounds_preserve_ir_and_current_ir_callback_order() {
     let module = compound();
     let mut results = Vec::new();
+    let mut snapshots = String::new();
     for policy in 0..3 {
         let trace = RefCell::new(String::new());
         let mut lowered = String::new();
@@ -115,16 +116,25 @@ fn compound_rounds_preserve_ir_and_current_ir_callback_order() {
                 Cow::Borrowed(_)
             ));
         }
-        results.push((hash(&lowered), hash(&trace.into_inner())));
+        let trace = trace.into_inner();
+        results.push((hash(&lowered), hash(&trace)));
+        let trace = trace.replace(';', "\n");
+        writeln!(snapshots, "policy {policy}\n{lowered}\n{trace}").unwrap();
     }
     // Updated only for an intentional change in legalization, including callback order.
+    let expected = [
+        (12886462691823731048, 7454847585204559076),
+        (16625842418772809980, 14656814968899380797),
+        (3323899452263261746, 15704128218566998812),
+    ];
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../target/vector-rounds.txt"
+    );
+    let _ = std::fs::write(path, snapshots); // Only a failure needs it.
     assert_eq!(
-        results,
-        vec![
-            (12886462691823731048, 7454847585204559076),
-            (16625842418772809980, 14656814968899380797),
-            (3323899452263261746, 15704128218566998812)
-        ]
+        results, expected,
+        "compare {path} with the one this test writes on the previous commit"
     );
 }
 

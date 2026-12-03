@@ -439,7 +439,7 @@ pub(crate) fn compile_output<'module>(
     }
     crate::metadata::finish_module(
         &mut out,
-        module,
+        &symbols,
         target,
         emission,
         debug.then_some(&frames),
@@ -461,11 +461,14 @@ const COND_BRANCH_RANGE: usize = 1 << 20;
 /// Makes the conditional branches of a function too big for them to be
 /// sure to reach their targets into a branch on the opposite condition
 /// over a `b`, which reaches ±128 MiB. Interpreter loops get that big.
-/// Relaxes the function whose text is `out[start..]`.
-fn relax_branches(out: &mut String, start: usize, name: &str, test_bits: bool) {
+/// `adr` has the same range and becomes `adrp` and `add`: a shared dispatch
+/// tail can be far from the table it loads.
+/// Relaxes the function whose text is `out[start..]`. New labels start with
+/// `local`.
+fn relax_branches(out: &mut String, start: usize, local: &str, test_bits: bool) {
     if test_bits || std::env::var_os("KEEL_AARCH64_PRECISE_BRANCHES").is_some() {
         let mut text = out.split_off(start);
-        output::precise::relax_source(&mut text, name);
+        output::precise::relax_source(&mut text, local);
         out.push_str(&text);
         return;
     }
@@ -486,15 +489,15 @@ fn relax_branches(out: &mut String, start: usize, name: &str, test_bits: bool) {
         return;
     }
     let mut text = out.split_off(start);
-    relax_text(&mut text, name, &mut 0);
+    relax_text(&mut text, local, &mut 0);
     out.push_str(&text);
 }
-fn relax_text(out: &mut String, name: &str, n: &mut usize) {
+fn relax_text(out: &mut String, local: &str, n: &mut usize) {
     let mut relaxed = String::with_capacity(out.len() + out.len() / 8);
     for line in out.lines() {
         // The inverted branch up to its target, which skips the `b`.
         let far = |inverse: String, target: &str| {
-            let near = format!("L{name}_near{n}");
+            let near = format!("{local}_near{n}");
             let near = keel_asm_ir::macho::Symbol(&near);
             format!("\t{inverse}{near}\n\tb\t{target}\n{near}:\n")
         };
@@ -510,6 +513,12 @@ fn relax_text(out: &mut String, name: &str, n: &mut usize) {
         {
             let (reg, target) = rest.split_once(", ").expect("cbz reg, label");
             Some(far(format!("{op}\t{reg}, "), target))
+        } else if let Some((reg, target)) = line
+            .strip_prefix("\tadr\t")
+            .and_then(|rest| rest.split_once(", "))
+            .filter(|(_, target)| target.trim_matches('"').starts_with(local))
+        {
+            Some(page_address(reg, target, local))
         } else {
             None
         };
@@ -525,6 +534,15 @@ fn relax_text(out: &mut String, name: &str, n: &mut usize) {
         }
     }
     *out = relaxed;
+}
+
+/// `adr reg, target` for a target anywhere in the section.
+fn page_address(reg: &str, target: &str, local: &str) -> String {
+    if local.starts_with(Format::Elf.local()) {
+        format!("\tadrp\t{reg}, {target}\n\tadd\t{reg}, {reg}, :lo12:{target}\n")
+    } else {
+        format!("\tadrp\t{reg}, {target}@PAGE\n\tadd\t{reg}, {reg}, {target}@PAGEOFF\n")
+    }
 }
 
 /// The condition code that holds when `cond` does not.
@@ -913,7 +931,17 @@ lowering::impl_edge_copies!(FunctionCompiler);
 
 impl<'a> FunctionCompiler<'a> {
     lowering::copy_abi_results!(abi, RegisterSret<'_>);
-    lowering::control_edges!("L", BrifTest);
+    lowering::control_edges!(BrifTest);
+
+    /// Starts a label that never becomes a symbol of the object. On ELF an
+    /// `L` label shares its name space with C identifiers.
+    fn local_prefix(&self) -> &'static str {
+        if self.linux {
+            Format::Elf.local()
+        } else {
+            Format::MachO.local()
+        }
+    }
 
     fn jump_edge(&mut self, target: BranchTarget<'_>) {
         match target {
@@ -1371,7 +1399,8 @@ impl<'a> FunctionCompiler<'a> {
         self.allocation_comment();
 
         if self.debug {
-            self.source_locs.prologue(&mut self.out, func, "L");
+            let prefix = self.local_prefix();
+            self.source_locs.prologue(&mut self.out, func, prefix);
         }
         self.cfi(Cfi::Start);
         // 155 is an indirect, pc-relative 4-byte pointer (through the GOT,
@@ -1407,6 +1436,10 @@ impl<'a> FunctionCompiler<'a> {
                 shortcut.emit(&mut self);
             }
             self.frame_registers(true, 'x', &[29, 30]);
+            if self.linux {
+                self.cfi(Cfi::DefCfaOffset(16));
+                self.frame_record_cfi();
+            }
             self.native(
                 Opcode::ADD_64_addsub_imm,
                 [
@@ -1421,14 +1454,10 @@ impl<'a> FunctionCompiler<'a> {
                 register: 29,
                 offset: 16,
             });
-            self.cfi(Cfi::Offset {
-                register: 30,
-                offset: -8,
-            });
-            self.cfi(Cfi::Offset {
-                register: 29,
-                offset: -16,
-            });
+            if !self.linux {
+                // Compact unwind describes the body only.
+                self.frame_record_cfi();
+            }
         }
         // Push the callee-saved registers in pairs, keeping `sp` 16-byte
         // aligned; an odd one out still takes 16 bytes. Pair `k` is at
@@ -1483,19 +1512,26 @@ impl<'a> FunctionCompiler<'a> {
             self.mach("mov", [(self.base).into(), (Reg::SP).into()]);
         }
         if let Some(area) = self.variadic_area {
+            // x16 is free here; see below.
+            let (base, area) = if area + 56 > MAX_SLOT_OFFSET {
+                self.address(Loc::Reg(S0), self.base, area);
+                (Reg::x(S0), 0)
+            } else {
+                (Reg::from(self.base), area)
+            };
             for r in 0..8 {
                 self.mach(
                     "str",
                     [
                         Reg::x(r).into(),
-                        Address::offset(self.base, area + r as usize * 8).into(),
+                        Address::offset(base, area + r as usize * 8).into(),
                     ],
                 );
                 self.mach(
                     "str",
                     [
                         Reg::q(r).into(),
-                        Address::offset(self.base, area + 64 + r as usize * 16).into(),
+                        Address::offset(base, area + 64 + r as usize * 16).into(),
                     ],
                 );
             }
@@ -1615,8 +1651,10 @@ impl<'a> FunctionCompiler<'a> {
                         }
                     }
                     if self.debug {
+                        let prefix = self.local_prefix();
+                        let loc = func.inst_loc(inst);
                         self.source_locs
-                            .emit(&mut self.out, &func.name, "L", func.inst_loc(inst));
+                            .emit(&mut self.out, &func.name, prefix, loc);
                     }
                     self.allocated_inst(inst);
                     incoming_flags_live |= flags_producer == Some(inst);
@@ -1633,13 +1671,14 @@ impl<'a> FunctionCompiler<'a> {
         {
             backend_scope!(LoweringFinish);
             if self.uses_trap {
-                self.out.label(["L", name, "_trap"].concat());
+                let trap = self.trap_label();
+                self.out.label(trap);
                 self.native(Opcode::BRK_EX_exception, [(FieldId::imm16, 1)], |out| {
                     out.write_str("brk\t#1")
                 });
             }
-            self.out
-                .label([if self.linux { ".L" } else { "L" }, name, "_end"].concat());
+            let local = [self.local_prefix(), name].concat();
+            self.out.label([&local, "_end"].concat());
             if self.linux {
                 self.out.directive(Directive::Size {
                     name: name.clone(),
@@ -1649,7 +1688,7 @@ impl<'a> FunctionCompiler<'a> {
             let position = self.out.position();
             {
                 backend_scope!(Relaxation);
-                self.out.relax(name, start, self.bit_branches);
+                self.out.relax(&local, start, self.bit_branches);
             }
             if self.out.position() != position {
                 self.call_setup = None;
@@ -1897,6 +1936,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::X86SelectCompare
                 | Cover::X86PackedPositive
                 | Cover::X86PackedSign
+                | Cover::X86PackedAndNot
                 | Cover::X86PackedLowLoad
                 | Cover::X86PackedWideLoad
                 | Cover::X86SignedByteLoad),
@@ -2037,10 +2077,8 @@ impl<'a> FunctionCompiler<'a> {
                     if stack_offset.is_none() {
                         let p = self.use_reg(arg, S0);
                         let save = self.sret_save.expect("planned");
-                        self.mach(
-                            "str",
-                            [(Reg::x(p)).into(), Address::offset(self.base, save).into()],
-                        );
+                        let address = self.stack_arg_address(Reg::from(self.base), save, 8, S1);
+                        self.mach("str", [(Reg::x(p)).into(), address.into()]);
                     }
                     sret = Some(RegisterSret {
                         regs,
@@ -2804,10 +2842,8 @@ impl<'a> FunctionCompiler<'a> {
                 self.address(Loc::Reg(S0), self.base, offset);
             } else {
                 let save = self.sret_save.expect("planned");
-                self.mach(
-                    "ldr",
-                    [(Reg::x(S0)).into(), Address::offset(self.base, save).into()],
-                );
+                let address = self.stack_arg_address(Reg::from(self.base), save, 8, S0);
+                self.mach("ldr", [(Reg::x(S0)).into(), address.into()]);
             }
             if let Some((lo, hi)) = pair {
                 self.word_pair("stp", [lo, hi], Address::base(Reg::x(S0)));
@@ -3276,6 +3312,38 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         self.frame_registers(false, 'x', &[29, 30]);
+        if self.linux {
+            // A signal frame overwrites the record, which is now below `sp`.
+            self.cfi(Cfi::DefCfa {
+                register: 31,
+                offset: 0,
+            });
+            self.cfi(Cfi::Restore(29));
+            self.cfi(Cfi::Restore(30));
+        }
+    }
+
+    /// Unwind rows for the code after an epilogue, which still has the frame.
+    fn resume_frame(&mut self) {
+        if self.linux && !self.frameless && (self.next_block.is_some() || self.uses_trap) {
+            self.cfi(Cfi::DefCfa {
+                register: 29,
+                offset: 16,
+            });
+            self.frame_record_cfi();
+        }
+    }
+
+    /// Where the frame record keeps x29 and x30.
+    fn frame_record_cfi(&mut self) {
+        self.cfi(Cfi::Offset {
+            register: 30,
+            offset: -8,
+        });
+        self.cfi(Cfi::Offset {
+            register: 29,
+            offset: -16,
+        });
     }
 
     /// Computes `args[0] op args[1]` into `d`.
@@ -4471,7 +4539,7 @@ impl<'a> FunctionCompiler<'a> {
 
     fn trap_label(&mut self) -> String {
         self.uses_trap = true;
-        format!("L{}_trap", self.func.name)
+        [self.local_prefix(), &self.func.name, "_trap"].concat()
     }
 
     /// The register holding operand `value`: its own, or `scratch` after
@@ -4660,7 +4728,7 @@ impl<'a> FunctionCompiler<'a> {
 
     /// The label of `block`.
     fn block_name(&self, block: Block) -> Name<'a> {
-        Name::Block(&self.func.name, block)
+        Name::Block(self.local_prefix(), &self.func.name, block)
     }
 
     fn conditional(&mut self, condition: &str, target: Name<'_>) {
@@ -5027,6 +5095,30 @@ fn check_call_signature(
             "{}: i8/i16 arguments to external code need `sext` or `uext`",
             what()
         ));
+    }
+    Ok(())
+}
+
+/// Checks the declarations `func` still uses. Inlining leaves the ones whose
+/// calls it removed, and those may name functions that no longer exist.
+fn check_callees(
+    func: &Function,
+    symbols: &crate::symbols::Symbols<'_>,
+    linux: bool,
+) -> Result<(), String> {
+    for (id, callee) in func.callees() {
+        let checked = check_call_signature(
+            || format!("call to @{}", callee.name),
+            &callee.sig,
+            !linux && symbols.is_external(&callee.name),
+        );
+        if checked.is_err()
+            && func
+                .layout_insts()
+                .any(|(_, inst)| func.inst_data(inst).func_ref() == Some(id))
+        {
+            return checked;
+        }
     }
     Ok(())
 }

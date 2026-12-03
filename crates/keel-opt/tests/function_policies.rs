@@ -250,7 +250,7 @@ fn scopes_do_not_hide_recursion_edges_from_inlining_legality() {
     keel_opt::optimize(&mut module).unwrap();
     keel_ir::verify_module(&module).unwrap();
     let b = module.functions.iter().find(|f| f.name == "b").unwrap();
-    assert!(b.layout_insts().any(|(_, i)| matches!(b.inst_data(i), keel_ir::InstData::Call { func, .. } if b.callee(*func).name == "a")), "{module}");
+    assert!(b.to_string().contains("call @a("), "{module}");
 }
 
 #[test]
@@ -315,6 +315,62 @@ fn optional_and_required_inlining_preserve_target_permissions() {
             result.unwrap();
         } else {
             assert!(result.unwrap_err().contains("target feature mismatch"));
+        }
+    }
+}
+
+/// A restricted function limits only itself and the functions it names. The
+/// other private functions still get the fast convention, in either order.
+#[test]
+fn restricted_functions_do_not_stop_module_passes_for_others() {
+    let fib = "func @fib(i8 sext, i32) -> i32 local noinline {
+block0(v0: i8, v1: i32):
+ v2 = sext.i32 v0
+ v3 = icmp.slt v2, v1
+ brif v3, block1, block2
+block1:
+ v4 = iconst.i32 1
+ v5 = iadd v2, v4
+ v6 = trunc.i8 v5
+ v7 = call @fib(v6, v1)
+ v8 = iadd v7, v2
+ return v8
+block2:
+ return v1
+}
+func @entry(i8 sext, i32) -> i32 {
+block0(v0: i8, v1: i32):
+ v2 = call @fib(v0, v1)
+ return v2
+}
+"
+    .replace("local noinline", "noinline local");
+    let named = "func @named(i8 sext) -> i8 sext noinline local {
+block0(v0: i8):
+ return v0
+}
+";
+    for attribute in ["optnone", "optimize(\"no-unroll-loops\")"] {
+        let restricted = format!(
+            "func @tiny(i8 sext) -> i8 sext {attribute} {{
+block0(v0: i8):
+ v1 = call @named(v0)
+ return v1
+}}
+"
+        );
+        for source in [
+            format!("{restricted}{fib}{named}"),
+            format!("{fib}{restricted}{named}"),
+        ] {
+            let mut module = keel_ir::parse(&source).unwrap();
+            let tiny = body(&module, "tiny");
+            keel_opt::run_passes(&mut module, OptimizationTier::Full.pipeline()).unwrap();
+            keel_ir::verify_module(&module).unwrap();
+            assert!(body(&module, "fib").contains("cc(fast)"), "{module}");
+            if attribute == "optnone" {
+                assert_eq!(body(&module, "tiny"), tiny);
+            }
         }
     }
 }

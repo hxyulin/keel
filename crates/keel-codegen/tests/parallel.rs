@@ -652,3 +652,50 @@ fn dropped_jobs_and_worker_panics_propagate() {
         assert_eq!(chunks, 0, "nothing reaches the sink before the failure");
     }
 }
+
+#[test]
+fn size_jump_tables_beside_module_assembly_match_across_outputs() {
+    let cases: Vec<_> = (0..8)
+        .map(|case| format!("{case}: block{}", case + 2))
+        .collect();
+    let mut source = format!(
+        "module_asm \".set COUNT, 0\"
+decl @side(i64) -> i64 cc(c)
+func @dispatch(i64) -> i64 cc(c) {{
+block0(v0: i64):
+ switch v0, block1, [{}]
+block1:
+ return v0
+",
+        cases.join(", ")
+    );
+    for case in 0..8 {
+        let value = 2 * case + 1;
+        source += &format!(
+            "block{}:\n v{value} = iconst.i64 {}\n v{} = call @side(v{value})\n return v{}\n",
+            case + 2,
+            100 * case + 7,
+            value + 1,
+            value + 1
+        );
+    }
+    let module = keel_ir::parse(&(source + "}\n")).unwrap();
+    let target = Target::X86_64LinuxGnu;
+    let mut emission = keel_codegen::EmissionOptions::default();
+    emission.goal = keel_codegen::CodegenGoal::Size;
+    compare_policy(&module, target, emission, AllocationTier::Full);
+    let request = keel_codegen::Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(emission);
+    let text = request.text(&module).unwrap();
+    assert!(text.contains(".short"), "{text}");
+    assert_eq!(
+        keel_asm::assemble_source_for(target, &text),
+        keel_asm::assemble_program_for(target, &request.program(&module).unwrap())
+    );
+}

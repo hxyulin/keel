@@ -178,3 +178,80 @@ fn required_exception_frames_are_retained() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// The CFA is correct at each return, between the return and the next block,
+/// and between an AArch64 prologue's first two instructions.
+#[test]
+fn unwind_rows_cover_prologues_and_epilogues() {
+    let source = "decl @external(i64) -> i64 cc(c)
+func @root(i64) -> i64 cc(c) frame_pointer {
+block0(v0: i64):
+ v1 = call @external(v0)
+ brif v1, block1, block2
+block1:
+ v2 = call @external(v1)
+ v3 = iadd v1, v2
+ return v3
+block2:
+ v4 = call @external(v0)
+ brif v4, block3, block4
+block3:
+ return v0
+block4:
+ trap
+}
+";
+    let module = keel_ir::parse(source).unwrap();
+    for (target, restored, returned) in [
+        (
+            Target::X86_64LinuxGnu,
+            "\t.cfi_def_cfa 7, 8",
+            "\t.cfi_def_cfa 6, 16",
+        ),
+        (
+            Target::Aarch64LinuxGnu,
+            "\t.cfi_def_cfa 31, 0",
+            "\t.cfi_def_cfa x29, 16",
+        ),
+    ] {
+        let mut resumed = 0;
+        for goal in [
+            keel_codegen::CodegenGoal::Speed,
+            keel_codegen::CodegenGoal::Size,
+        ] {
+            let mut options = EmissionOptions::default();
+            options.goal = goal;
+            let request = keel_codegen::Request::new(
+                target,
+                CodegenPipeline {
+                    selector: &SelectionTier::Full,
+                    allocator: &AllocationTier::Full,
+                },
+            )
+            .emission(options);
+            let text = request.text(&module).unwrap();
+            assert_eq!(
+                keel_asm::assemble_source_for(target, &text).unwrap(),
+                assemble(&request.program(&module).unwrap(), target)
+            );
+            let lines: Vec<_> = text
+                .lines()
+                .filter(|line| !line.starts_with("\t#") && !line.starts_with("\t//"))
+                .collect();
+            for (at, line) in lines.iter().enumerate() {
+                let code = line.trim_start();
+                if code == "leave" || code == "pop\trbp" || code.starts_with("ldp\tx29, x30") {
+                    assert_eq!(lines[at + 1], restored, "{text}");
+                }
+                if code == "ret" && !lines[at + 1].ends_with("_end:") {
+                    resumed += 1;
+                    assert_eq!(lines[at + 1], returned, "{text}");
+                }
+                if code.starts_with("stp\tx29, x30") {
+                    assert_eq!(lines[at + 1], "\t.cfi_def_cfa_offset 16", "{text}");
+                }
+            }
+        }
+        assert_ne!(resumed, 0, "{target:?}");
+    }
+}

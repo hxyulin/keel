@@ -3,16 +3,17 @@
 //! An address-taken function that is also called directly may become fast
 //! behind a local C thunk, a single `return_call`, which every address then
 //! names. `cc(fast)` makes no promise to stay callable from C.
+use crate::ir_edit::{import_with_attrs, outlined_attrs};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
-    ArgExt, CallConv, DataItem, Function, InsertPoint, InstData, Module, Purpose, Signature,
-    Symbol, Type, Value,
+    ArgExt, CallConv, DataItem, Function, FunctionAttrs, InsertPoint, InstData, Module, Purpose,
+    Signature, Symbol, Type, Value,
 };
 
-pub(crate) static INTERNAL_FAST_CALLS: crate::ModulePass = crate::ModulePass::whole(
+pub(crate) static INTERNAL_FAST_CALLS: crate::ModulePass = crate::ModulePass::scoped(
     "internal-fast-calls",
     "use private fast transport without C-only narrow extensions",
-    run,
+    |module, context| Some(run(module, context.enabled)),
 );
 
 /// Whether a C thunk for this signature can be a single `return_call` on
@@ -33,7 +34,36 @@ fn thunkable(sig: &Signature) -> bool {
             .all(|r| register(r) && r.ext == ArgExt::None)
 }
 
-fn run(module: &mut Module) -> bool {
+/// A C function that tail-calls `name`, which `sig` and `attrs` describe.
+fn build_thunk(
+    thunk: String,
+    c_sig: Signature,
+    name: &str,
+    sig: &Signature,
+    attrs: FunctionAttrs,
+) -> Function {
+    let mut f = Function::new(thunk, c_sig);
+    f.local = true;
+    f.attrs = FunctionAttrs {
+        noinline: false,
+        ..outlined_attrs(&attrs)
+    };
+    let block = f.create_block();
+    let params = f.sig.param_types();
+    let args: Vec<Value> = params
+        .into_iter()
+        .map(|ty| f.append_block_param(block, ty))
+        .collect();
+    // A callee entry carries its definition's attributes.
+    let func = import_with_attrs(&mut f, name, sig, &attrs);
+    f.ins(InsertPoint::End(block)).build(InstData::ReturnCall {
+        func,
+        args: args.into(),
+    });
+    f
+}
+
+fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
     let mut blocked = FxHashSet::default();
     // Functions whose address is taken only by `symbol_addr` or a data
     // pointer with no addend. They may become fast behind a C thunk.
@@ -57,6 +87,11 @@ fn run(module: &mut Module) -> bool {
     for f in &module.functions {
         if let Some(personality) = &f.personality {
             blocked.insert(personality.clone());
+        }
+        // Leave the function alone, and the convention of what it names.
+        if !enabled(f) {
+            blocked.insert(f.name.clone());
+            blocked.extend(f.callees().map(|(_, callee)| callee.name.clone()));
         }
         for (_, i) in f.layout_insts() {
             match f.inst_data(i) {
@@ -162,19 +197,26 @@ fn run(module: &mut Module) -> bool {
     if thunks.is_empty() {
         return !signatures.is_empty();
     }
+    let thunks: Vec<(String, Function)> = thunks
+        .into_iter()
+        .map(|(name, attrs, sig, thunk)| {
+            let thunk = build_thunk(thunk, sig, &name, &signatures[&name], attrs);
+            (name, thunk)
+        })
+        .collect();
     // Every address now names the thunk, so addresses stay equal to each
     // other and every indirect caller sees the C convention.
-    let redirect: FxHashMap<&str, (&Signature, &str)> = thunks
+    let redirect: FxHashMap<&str, &Function> = thunks
         .iter()
-        .map(|(name, _, sig, thunk)| (name.as_str(), (sig, thunk.as_str())))
+        .map(|(name, thunk)| (name.as_str(), thunk))
         .collect();
     for object in &mut module.data {
         if let Some(init) = &mut object.init {
             for item in &mut init.items {
                 if let DataItem::Ptr { symbol, addend: 0 } = item
-                    && let Some((_, thunk)) = redirect.get(symbol.as_str())
+                    && let Some(thunk) = redirect.get(symbol.as_str())
                 {
-                    *symbol = (*thunk).to_owned();
+                    symbol.clone_from(&thunk.name);
                 }
             }
         }
@@ -191,30 +233,15 @@ fn run(module: &mut Module) -> bool {
                 _ => None,
             })
             .collect();
-        for (i, (sig, thunk)) in sites {
-            let callee = f.import_function(thunk, sig.clone());
+        for (i, thunk) in sites {
+            let callee = import_with_attrs(f, &thunk.name, &thunk.sig, &thunk.attrs);
             *f.inst_data_mut(i) = InstData::SymbolAddr {
                 symbol: Symbol::Func(callee),
             };
         }
     }
-    for (name, attrs, sig, thunk) in thunks {
-        let mut f = Function::new(thunk, sig.clone());
-        f.local = true;
-        let block = f.create_block();
-        let args: Vec<Value> = sig
-            .params
-            .iter()
-            .map(|p| f.append_block_param(block, p.ty))
-            .collect();
-        let callee = f.import_function(&name, signatures[&name].clone());
-        // A callee entry carries its definition's attributes.
-        f.callee_mut(callee).attrs = attrs;
-        f.ins(InsertPoint::End(block)).build(InstData::ReturnCall {
-            func: callee,
-            args: args.into(),
-        });
-        module.functions.push(f);
-    }
+    module
+        .functions
+        .extend(thunks.into_iter().map(|(_, thunk)| thunk));
     true
 }

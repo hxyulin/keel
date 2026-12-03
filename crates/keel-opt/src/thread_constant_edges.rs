@@ -5,6 +5,11 @@ use keel_ir::{Block, BlockCall, ConvertOp, Function, Inst, InstData, Value, Valu
 
 const MAX_CHECK_INSTRUCTIONS: usize = 3;
 
+/// Work for one run. A join costs the function's instructions, to find its users
+/// and renew the analyses, and more for each edge that goes around it.
+const MAX_WORK: usize = 1 << 21;
+const EDGE_WORK: usize = 32;
+
 pub(crate) fn run(f: &mut Function) -> bool {
     if f.attrs.optnone
         || f.attrs.naked
@@ -40,8 +45,10 @@ pub(crate) fn run(f: &mut Function) -> bool {
     }
 
     let mut changed = false;
+    let instructions = f.blocks().map(|block| f.block_insts(block).len()).sum();
+    let mut work = MAX_WORK;
     for join in joins {
-        changed |= thread(f, join);
+        changed |= thread(f, join, instructions, &mut work);
     }
     if changed {
         crate::simplify_cfg::run(f);
@@ -90,7 +97,7 @@ fn destination_index(
     constant(f, cond).map(|c| usize::from(c.is_zero()))
 }
 
-fn thread(f: &mut Function, join: Block) -> bool {
+fn thread(f: &mut Function, join: Block, instructions: usize, work: &mut usize) -> bool {
     let Some((&term, body)) = f.block_insts(join).split_last() else {
         return false;
     };
@@ -141,6 +148,10 @@ fn thread(f: &mut Function, join: Block) -> bool {
     if edges.is_empty() {
         return false;
     }
+    let Some(left) = work.checked_sub(instructions + EDGE_WORK * edges.len()) else {
+        return false;
+    };
+    *work = left;
 
     // A bypass would remove the join's dominance. Carry escaping parameters
     // through successors that already dominate their uses and whose only

@@ -13,6 +13,7 @@ use keel_ir::{
     BinaryOp, ConvertOp, DataLayout, EntityRef, Function, InsertPoint, Inst, InstData, StackSlot,
     Type, Value, ValueDef, VectorType,
 };
+use std::collections::BTreeMap;
 
 /// Forwarding without a pointer layout.
 pub fn run(func: &mut Function) -> bool {
@@ -271,8 +272,10 @@ pub(crate) fn run_with_layout(
     let mut remaining_loads = FxHashSet::default();
     // Per-block state and the block's instruction snapshot, reused.
     let mut bytes: FxHashMap<(StackSlot, usize), (Value, usize)> = FxHashMap::default();
-    let mut exact: FxHashMap<(StackSlot, usize, Type), Value> = FxHashMap::default();
+    // Facts never overlap, so one slot offset starts at most one of them.
+    let mut exact: BTreeMap<(StackSlot, usize), (Type, Value)> = BTreeMap::new();
     let mut insts = Vec::new();
+    let mut removed = Vec::new();
     for block in func.blocks().collect::<Vec<_>>() {
         bytes.clear();
         exact.clear();
@@ -290,12 +293,14 @@ pub(crate) fn run_with_layout(
                     let value = func.resolve(value);
                     let ty = func.value_type(value);
                     let width = ty.bytes().unwrap_or(8) as usize;
-                    exact.retain(|&(s, o, t), _| {
-                        s != slot
-                            || o + t.bytes().unwrap_or(8) as usize <= offset
-                            || offset + width <= o
-                    });
-                    exact.insert((slot, offset, ty), value);
+                    // Drop the overlapped facts, last to first.
+                    while let Some((&key, &(t, _))) =
+                        exact.range((slot, 0)..(slot, offset + width)).next_back()
+                        && key.1 + t.bytes().unwrap_or(8) as usize > offset
+                    {
+                        exact.remove(&key);
+                    }
+                    exact.insert((slot, offset), (ty, value));
                     for n in 0..width {
                         bytes.remove(&(slot, offset + n));
                     }
@@ -317,8 +322,12 @@ pub(crate) fn run_with_layout(
                         remaining_loads.insert(slot);
                         continue;
                     }
+                    let exact_value = |offset, ty| {
+                        let &(stored, value) = exact.get(&(slot, offset))?;
+                        (stored == ty).then_some(value)
+                    };
                     let known_value = |source| {
-                        exact.get(&(slot, offset, source)).copied().or_else(|| {
+                        exact_value(offset, source).or_else(|| {
                             let &(store_block, store_position, value) =
                                 unique.get(&(slot, offset, source))?;
                             reaches(slot, (store_block, store_position), (block, position))
@@ -394,8 +403,8 @@ pub(crate) fn run_with_layout(
                             }
                             // The exact facts cover both lanes in this block.
                             // Packing them avoids a wider reload after two stores.
-                            let low = *exact.get(&(slot, 0, Type::I64))?;
-                            let high = *exact.get(&(slot, 8, Type::I64))?;
+                            let low = exact_value(0, Type::I64)?;
+                            let high = exact_value(8, Type::I64)?;
                             let at = InsertPoint::Before(inst);
                             let loc = func.inst_loc(inst);
                             let vector = func.ins(at).loc(loc).vsplat(ty, low);
@@ -421,7 +430,7 @@ pub(crate) fn run_with_layout(
                         });
                     if let Some(value) = forwarded {
                         func.replace_all_uses(func.first_result(inst), value);
-                        func.remove_inst(inst);
+                        removed.push(inst);
                         changed = true;
                     } else {
                         remaining_loads.insert(slot);
@@ -442,24 +451,27 @@ pub(crate) fn run_with_layout(
                 } => {
                     let slot = func.lifetime_marker_slot(inst).expect("verified marker");
                     bytes.retain(|&(s, _), _| s != slot);
-                    exact.retain(|&(s, _, _), _| s != slot);
+                    exact.retain(|&(s, _), _| s != slot);
                 }
                 _ => {}
             }
         }
+        func.remove_insts(block, &removed);
+        removed.clear();
     }
     // Discard private stores only when every read of that object has
     // disappeared, across all blocks. Debug homes were excluded above.
-    for (_, inst) in func.layout_insts().collect::<Vec<_>>() {
-        if let InstData::Store { addr, .. } = *func.inst_data(inst)
-            && let Some(&(slot, _)) = addresses.get(&func.resolve(addr))
-            && !local_only
-            && !escaped.contains(&slot)
-            && !remaining_loads.contains(&slot)
-        {
-            func.remove_inst(inst);
-            changed = true;
-        }
+    for block in func.blocks().collect::<Vec<_>>() {
+        removed.extend(func.block_insts(block).iter().filter(|&&inst| {
+            matches!(*func.inst_data(inst), InstData::Store { addr, .. }
+            if !local_only
+                && addresses.get(&func.resolve(addr)).is_some_and(|(slot, _)| {
+                    !escaped.contains(slot) && !remaining_loads.contains(slot)
+                }))
+        }));
+        changed |= !removed.is_empty();
+        func.remove_insts(block, &removed);
+        removed.clear();
     }
     changed
 }

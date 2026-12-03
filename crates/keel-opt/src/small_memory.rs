@@ -1,7 +1,7 @@
 //! Bounded expansion of ordinary memory intrinsics before register allocation.
 use crate::ir_match::int_const;
 use keel_ir::{
-    BinaryOp, Block, ConvertOp, Function, InsertPoint, Inst, InstData, IntCC, Intrinsic,
+    BinaryOp, Block, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, IntCC, Intrinsic,
     MemoryFlags, StackSlot, Type, Value, ValueDef, VectorType,
 };
 
@@ -160,6 +160,7 @@ fn expand(
     scalar_word: i64,
 ) -> bool {
     let mut changed = false;
+    let mut equality = None;
     for at in work {
         let InstData::Intrinsic { id, args } = f.inst_data(at) else {
             continue;
@@ -168,7 +169,7 @@ fn expand(
         // recognize an ordinary call by its linker symbol.
         if *id == Intrinsic::Memcmp {
             let args = args.clone();
-            changed |= expand_memcmp_equality(f, at, &args);
+            changed |= expand_memcmp_equality(f, at, &args, &mut equality);
             continue;
         }
         let (id, args) = (*id, args.clone());
@@ -301,9 +302,50 @@ fn address(f: &mut Function, at: Inst, base: Value, offset: i64) -> Value {
     }
 }
 
+/// For each value, whether every use observes only zero/nonzero, or `None`
+/// when nothing uses it.
+type EqualityUses = Vec<Option<bool>>;
+
+fn equality_uses(f: &Function) -> EqualityUses {
+    let mut uses = vec![None; f.num_values()];
+    for (_, i) in f.layout_insts() {
+        let data = f.inst_data(i);
+        data.for_each_operand(|v| {
+            let v = f.resolve(v);
+            let equality_only = match data {
+                InstData::Icmp {
+                    cond: IntCC::Eq | IntCC::Ne,
+                    args,
+                } => {
+                    (f.resolve(args[0]) == v && int_const(f, args[1]) == Some(0))
+                        || (f.resolve(args[1]) == v && int_const(f, args[0]) == Some(0))
+                }
+                InstData::Brif { cond, dests } => {
+                    f.resolve(*cond) == v
+                        && dests
+                            .iter()
+                            .flat_map(|dest| &dest.args)
+                            .all(|&arg| f.resolve(arg) != v)
+                }
+                _ => false,
+            };
+            let all = uses[v.index()].get_or_insert(true);
+            *all &= equality_only;
+        });
+    }
+    uses
+}
+
 /// Expand only a semantically proven memcmp whose complete use set observes
 /// zero/nonzero. The caller supplies builtin provenance, never a symbol match.
-fn expand_memcmp_equality(f: &mut Function, at: Inst, args: &[Value]) -> bool {
+/// An expansion adds no use of another memcmp's result, so `uses` serves all
+/// the expansions of one run.
+fn expand_memcmp_equality(
+    f: &mut Function,
+    at: Inst,
+    args: &[Value],
+    uses: &mut Option<EqualityUses>,
+) -> bool {
     let Some(&result) = f.inst_results(at).first() else {
         return false;
     };
@@ -316,37 +358,7 @@ fn expand_memcmp_equality(f: &mut Function, at: Inst, args: &[Value]) -> bool {
     if !(0..=MAX_BYTES).contains(&size) {
         return false;
     }
-    let mut used = false;
-    for (_, i) in f.layout_insts() {
-        let data = f.inst_data(i);
-        let mut observes = false;
-        data.for_each_operand(|v| observes |= f.resolve(v) == result);
-        if !observes {
-            continue;
-        }
-        let equality_only = match data {
-            InstData::Icmp {
-                cond: IntCC::Eq | IntCC::Ne,
-                args,
-            } => {
-                (f.resolve(args[0]) == result && int_const(f, args[1]) == Some(0))
-                    || (f.resolve(args[1]) == result && int_const(f, args[0]) == Some(0))
-            }
-            InstData::Brif { cond, dests } => {
-                f.resolve(*cond) == result
-                    && dests
-                        .iter()
-                        .flat_map(|dest| &dest.args)
-                        .all(|&arg| f.resolve(arg) != result)
-            }
-            _ => false,
-        };
-        if !equality_only {
-            return false;
-        }
-        used = true;
-    }
-    if !used {
+    if uses.get_or_insert_with(|| equality_uses(f))[result.index()] != Some(true) {
         return false;
     }
     // Keep loads at the original operation, including across intervening
@@ -425,7 +437,7 @@ mod memcmp_tests {
                 _ => None,
             })
             .unwrap();
-        expand_memcmp_equality(f, at, &args)
+        expand_memcmp_equality(f, at, &args, &mut None)
     }
 
     #[test]

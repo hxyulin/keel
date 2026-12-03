@@ -1771,9 +1771,17 @@ impl Verifier<'_> {
                 // An invoke's results exist only once it returns normally.
                 if let InstData::Invoke { dests, .. } = func.inst_data(def_inst) {
                     let normal = dests[0].block;
-                    let (_, domtree) = self.dom();
+                    let (cfg, domtree) = self.dom();
+                    // Dominance of the normal destination is not enough when
+                    // another path also enters it.
                     let ok = !domtree.is_reachable(use_block)
-                        || domtree.dominates(normal, use_block) && def_block != use_block;
+                        || domtree.dominates(normal, use_block)
+                            && def_block != use_block
+                            && cfg.preds(normal).iter().all(|&pred| {
+                                pred == def_block
+                                    || !domtree.is_reachable(pred)
+                                    || domtree.dominates(normal, pred)
+                            });
                     if !ok {
                         self.dominance_error(inst, value);
                     }

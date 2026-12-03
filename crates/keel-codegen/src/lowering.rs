@@ -434,7 +434,7 @@ pub(crate) struct SwitchTarget {
 
 // Keep the edge-copy sequence identical while each backend emits its own branches.
 macro_rules! control_edges {
-    ($prefix:literal, $condition:ty) => {
+    ($condition:ty) => {
         fn jump_successor(&mut self, inst: keel_ir::Inst, dest: &keel_ir::BlockCall) {
             self.block_args(dest, 0);
             if self.emit_dispatch_tail(inst) {
@@ -478,7 +478,7 @@ macro_rules! control_edges {
         }
 
         fn block_label(&self, block: Block) -> String {
-            crate::text::block_label($prefix, &self.func.name, block)
+            crate::text::block_label(self.local_prefix(), &self.func.name, block)
         }
 
         fn local_label(
@@ -486,7 +486,7 @@ macro_rules! control_edges {
             inst: impl std::fmt::Display,
             suffix: impl std::fmt::Display,
         ) -> String {
-            format!("{}{}_{inst}_{suffix}", $prefix, self.func.name)
+            format!("{}{}_{inst}_{suffix}", self.local_prefix(), self.func.name)
         }
 
         fn inst_label(&self, inst: Inst, suffix: &str) -> String {

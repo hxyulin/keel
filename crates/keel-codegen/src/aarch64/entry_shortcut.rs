@@ -104,7 +104,7 @@ impl TaggedConversion {
     }
 
     pub(super) fn emit(self, fc: &mut FunctionCompiler<'_>) {
-        let label = format!("L{}_framed_entry", fc.func.name);
+        let label = [fc.local_prefix(), &fc.func.name, "_framed_entry"].concat();
         // A single compact unwind entry cannot describe both ranges.
         // Emit both CFA states so that the assembler keeps DWARF unwind CFI.
         fc.cfi(Cfi::DefCfaOffset(0));

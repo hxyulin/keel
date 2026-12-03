@@ -161,7 +161,7 @@ fn addresses(m: &keel_ir::Module) -> Vec<String> {
 
 #[test]
 fn address_taken_helpers_become_fast_behind_a_c_thunk() {
-    let mut m = parse(ADDRESSED).unwrap();
+    let mut m = parse(&ADDRESSED.replacen(" local {", " align 256 local {", 1)).unwrap();
     verify_module(&m).unwrap();
     let c_sig = m.functions[0].sig.clone();
     keel_opt::run_passes(&mut m, &["internal-fast-calls"]).unwrap();
@@ -170,6 +170,7 @@ fn address_taken_helpers_become_fast_behind_a_c_thunk() {
     assert_eq!(helper.sig.cc, CallConv::Fast);
     let thunk = m.functions.iter().find(|f| f.name == "helper.c").unwrap();
     assert!(thunk.local);
+    assert_eq!(thunk.attrs.align, Some(256), "addresses name the thunk");
     assert_eq!(thunk.sig, c_sig);
     let body: Vec<_> = thunk
         .layout_insts()

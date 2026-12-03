@@ -37,6 +37,7 @@
 	mov	rax, rdi
 	mov	rsp, rbp
 	pop	rbp
+	.cfi_def_cfa 7, 8
 	ret
 .Lcompare_end:
 	.cfi_endproc
