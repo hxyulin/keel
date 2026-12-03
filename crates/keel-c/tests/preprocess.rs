@@ -223,6 +223,48 @@ fn splicing_comments_multiline_and_locations() {
     parity("%:define X 7\nX <: 1 :> <% 2 %>\n");
 }
 
+/// A comment that spans lines is one space, so it ends no directive, in
+/// active and in skipped groups.
+#[test]
+fn comments_that_span_lines_continue_directives() {
+    parity(
+        r#"#define A /* x
+ y */ 42
+int x = A;
+#if 1 /* a
+b */ && 0
+int y;
+#endif
+#define M(a) /* doc
+*/ \
+ (a+1)
+int z = M(3);
+/* lead
+*/ #define B 7
+int b = B; /* one
+two */ int l = __LINE__;
+#if 0
+text /* q
+*/ #else
+#define Q /* r
+*/ #endif
+never
+/* s
+*/ #else /* t
+u */
+int taken = __LINE__;
+#endif
+#undef A /* x
+*/
+int A;
+/**/ # /**/ define /* a
+b */ C(x) x /* c
+*/ + 1
+int c = C(4);
+"#,
+    );
+}
+
 #[test]
 fn short_line_gaps_use_newlines_instead_of_markers() {
     let src = "int a;\n\nint b;\n#define F(x) x\nint c = F(1\n);\n\n\n\n\n\n\n\n\nint d;\n\n\n\n\n\n\n\n\n\nint e;\n";
@@ -789,7 +831,7 @@ fn directory_canonicalization_preserves_symlink_dotdot_and_spelling() {
 fn skipped_inactive_lines_match_scanned_ones() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-skip-inactive");
     std::fs::create_dir_all(&dir).unwrap();
-    let valid = "#ifndef SKIP_H\n#define SKIP_H\n#if 0\nit's /* don't */ \"a 'b\" 'c' // e's\nx /* spans\n#endif inside a comment */ still skipped\n#define BAD /* spans\n*/ #if 1\nnested\n# else\n#endif\ny /* one */ # define Z\n## not a directive\n%:%: nor this\n#define S \"#endif\"\n#  include <missing.h>\n#\n# 7 \"line.c\"\n#elif 1\n%:if 0\ntaken_not\n%:else\ntaken __LINE__\n%:endif\n#endif\n#ifdef UNDEFINED\n#if 1\n#else\n#endif\na /*\n*/ #else\nb __LINE__\n#endif\nafter __LINE__\n#endif\n";
+    let valid = "#ifndef SKIP_H\n#define SKIP_H\n#if 0\nit's /* don't */ \"a 'b\" 'c' // e's\nx /* spans\n#endif inside a comment */ still skipped\n#define BAD /* spans\n*/ #else\n#if 1\nnested\n# else\n#endif\ny /* one */ # define Z\n## not a directive\n%:%: nor this\n#define S \"#endif\"\n#  include <missing.h>\n#\n# 7 \"line.c\"\n#elif 1\n%:if 0\ntaken_not\n%:else\ntaken __LINE__\n%:endif\n#endif\n#ifdef UNDEFINED\n#if 1\n#else\n#endif\na /*\n*/ #else\n/*\n*/ #else\nb __LINE__\n#endif\nafter __LINE__\n#endif\n";
     let errors = [
         "#ifndef E\n#define E\n#if 0\nit's\n#endif\n#endif\n",
         "#ifndef E\n#define E\n#if 0\nx \"open\n#endif\n#endif\n",
@@ -821,7 +863,7 @@ fn skipped_inactive_lines_match_scanned_ones() {
         .filter(|line| !line.starts_with('#'))
         .flat_map(str::split_whitespace)
         .collect();
-    assert_eq!(got, ["taken", "23", "b", "32", "after", "34"]);
+    assert_eq!(got, ["taken", "24", "b", "35", "after", "37"]);
 }
 
 #[test]

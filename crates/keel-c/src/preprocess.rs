@@ -1040,19 +1040,10 @@ impl<'a> Scanner<'a> {
                 continue;
             }
             if b.get(i..i + 2) == Some(b"/*") {
+                // A comment is one space, even if it spans lines: it ends
+                // neither a directive nor a line of text.
                 let comment = block_comment(b, i)
                     .ok_or_else(|| token("", false).error("unterminated comment"))?;
-                i = comment.start;
-                while let Some(offset) = find_byte(b'\n', &b[i..comment.end]) {
-                    i += offset;
-                    let (line, col) = locations.at(i);
-                    out.push(Token {
-                        line,
-                        col,
-                        ..token("\n", true)
-                    });
-                    i += 1;
-                }
                 i = comment.end + 2;
                 space = true;
                 continue;
@@ -1102,8 +1093,7 @@ impl<'a> Scanner<'a> {
     /// comments are scanned as `fill` scans them, and the conditional
     /// directive lines of nested groups are scanned and kept. A line that
     /// might hold a lexical error is scanned with `fill` instead, which
-    /// reports it, and so is the line after a directive with a comment that
-    /// spans lines. With `lazy`, a placeholder token, followed by a newline,
+    /// reports it. With `lazy`, a placeholder token, followed by a newline,
     /// stands for each run of skipped lines; see [`Kept`].
     fn skip(&mut self, out: &mut Vec<Token<'a>>, lazy: bool) -> Result<bool, Diagnostic> {
         let b = self.text.as_bytes();
@@ -1144,13 +1134,7 @@ impl<'a> Scanner<'a> {
                         let start = out.len();
                         let done = self.fill_line(line, out)?;
                         from = self.i;
-                        let tokens = &out[start..];
-                        let ends = tokens.last().is_some_and(|t| t.text == "\n");
-                        let lines = tokens.iter().filter(|t| t.text == "\n").count();
-                        if lines > usize::from(ends) {
-                            return Ok(done);
-                        }
-                        match tokens.get(1).map(|t| t.text) {
+                        match out.get(start + 1).map(|t| t.text) {
                             Some("if" | "ifdef" | "ifndef") => depth += 1,
                             Some("elif" | "else" | "endif") if depth == 0 => return Ok(done),
                             Some("endif") => depth -= 1,
@@ -1184,10 +1168,6 @@ impl<'a> Scanner<'a> {
                             return self.fill_line(line, out);
                         };
                         i = comment.end + 2;
-                        // The end of a spanning comment is a new line prefix.
-                        if find_byte(b'\n', &b[comment]).is_some() {
-                            continue 'lines;
-                        }
                     }
                     Some(b'"' | b'\'') => {
                         let Some(end) = after_literal(b, i) else {
@@ -3189,7 +3169,6 @@ mod scanner_tests {
             actual,
             [
                 ("abcd", 1, 1),
-                ("\n", 2, 14),
                 ("efgh", 3, 9),
                 ("\n", 4, 3),
                 ("__LINE__", 5, 1)
