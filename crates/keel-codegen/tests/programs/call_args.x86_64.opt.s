@@ -222,9 +222,8 @@
 	mov	edi, 2
 	# v18 = select v16, v17, v13
 	test	sil, sil
-	mov	rax, r14
-	cmovne	rax, rdi
-	mov	rbx, rax
+	mov	rbx, r14
+	cmovne	rbx, rdi
 	# v19 = stack_addr ss0
 	lea	r12, [rbp + -56]
 	# v20 = iconst.i64 1000
@@ -254,17 +253,14 @@
 	mov	edi, 4
 	# v28 = select v26, v27, v18
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, rbx
+	cmovne	rsi, rdi
 	# v30 = iconst.i32 5
 	mov	edi, 5
 	# v31 = select v11, v30, v28
 	mov	rax, qword ptr [rbp + -64]
 	test	al, al
-	mov	rax, rsi
-	cmovne	rax, rdi
-	mov	rsi, rax
+	cmovne	rsi, rdi
 	# return v31
 	mov	rax, rsi
 	lea	rsp, [rbp + -40]

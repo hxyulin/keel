@@ -60,9 +60,8 @@
 	mov	edi, 1
 	# v12 = select v10, v11, v0
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, rbx
+	cmovne	rsi, rdi
 	# v13 = load.i64 v4
 	mov	rax, qword ptr [rbp + -88]
 	mov	rdi, qword ptr [rax]
@@ -75,9 +74,8 @@
 	mov	r8d, 2
 	# v17 = select v15, v16, v12
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	r14, rax
+	mov	r14, rsi
+	cmovne	r14, r8
 	# intrinsic memcpy(v2, v1, v5)
 	mov	rdi, r13
 	mov	rsi, r12
@@ -94,9 +92,8 @@
 	mov	edi, 3
 	# v22 = select v20, v21, v17
 	test	sil, sil
-	mov	rax, r14
-	cmovne	rax, rdi
-	mov	rbx, rax
+	mov	rbx, r14
+	cmovne	rbx, rdi
 	# v23 = iconst.i64 506097522914230528
 	movabs	rsi, 506097522914230528
 	# store v23, v1
@@ -127,9 +124,8 @@
 	mov	edi, 4
 	# v32 = select v30, v31, v22
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, rbx
+	cmovne	rsi, rdi
 	# v33 = load.i64 v4
 	mov	rax, qword ptr [rbp + -88]
 	mov	rdi, qword ptr [rax]
@@ -142,9 +138,7 @@
 	mov	r9d, 5
 	# v37 = select v35, v36, v32
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r9
-	mov	rsi, rax
+	cmovne	rsi, r9
 	# v38 = ptrtoint.i64 v1
 	mov	rdi, r12
 	# v39 = ptrtoint.i64 v4
@@ -159,9 +153,7 @@
 	mov	ebx, 6
 	# v43 = select v41, v42, v37
 	test	r9b, r9b
-	mov	rax, rsi
-	cmovne	rax, rbx
-	mov	rsi, rax
+	cmovne	rsi, rbx
 	# v44 = iadd v38, v3
 	add	rdi, 8
 	# v45 = inttoptr.ptr v44
@@ -174,9 +166,7 @@
 	mov	r8d, 7
 	# v49 = select v47, v48, v43
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# return v49
 	mov	rax, rsi
 	lea	rsp, [rbp + -40]

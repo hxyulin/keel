@@ -18,9 +18,8 @@
 .Ledge_locations_block0:
 	# v5 = select v0, v1, v2
 	test	rsi, rsi
-	mov	rax, r8
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, r8
+	cmovne	rsi, rdi
 	# v4 = iadd v1, v5
 	add	rdi, rsi
 	# return v4

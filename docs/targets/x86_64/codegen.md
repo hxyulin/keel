@@ -271,7 +271,8 @@ or an integer comparison may cross one i32/i64 negation. The latter covers
 absolute-value selects and keeps the comparison inputs live until the select.
 It does not cross memory accesses, source-location or allocation constraints,
 and is disabled in functions with inline assembly. Memory-operand comparisons
-keep their existing staging boundary.
+keep their Boolean result. The result register holds one arm and CMOV replaces
+it with the other; reading either arm preserves the flags.
 
 With Bounded allocation in speed mode, an i32 or i64 comparison used only by
 its branch can also cross one stack-address definition in code without debug

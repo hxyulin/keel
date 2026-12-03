@@ -34,9 +34,7 @@
 	mov	r8d, 1
 	# v9 = select v7, v8, v0
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v10 = iconst.i64 -6502179613573254144
 	movabs	rdi, 11944564460136297472
 	# v11 = trunc.i8 v10
@@ -57,9 +55,7 @@
 	mov	r8d, 2
 	# v18 = select v16, v17, v9
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v19 = iconst.i64 -6502179613573254144
 	movabs	rdi, 11944564460136297472
 	# v20 = trunc.i8 v19
@@ -80,9 +76,7 @@
 	mov	r8d, 3
 	# v27 = select v25, v26, v18
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v28 = iconst.i64 -6502179613573254144
 	movabs	rdi, 11944564460136297472
 	# v29 = trunc.i8 v28
@@ -103,9 +97,7 @@
 	mov	r8d, 4
 	# v36 = select v34, v35, v27
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v37 = iconst.i64 -6502179613573254144
 	movabs	rdi, 11944564460136297472
 	# v38 = trunc.i8 v37
@@ -126,9 +118,7 @@
 	mov	r8d, 5
 	# v45 = select v43, v44, v36
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v46 = iconst.i64 -6502179613573254144
 	movabs	rdi, 11944564460136297472
 	# v47 = trunc.i8 v46
@@ -149,9 +139,7 @@
 	mov	r8d, 6
 	# v54 = select v52, v53, v45
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v55 = iconst.i64 -6502179613573254144
 	movabs	rdi, 11944564460136297472
 	# v56 = trunc.i8 v55
@@ -172,9 +160,7 @@
 	mov	r8d, 7
 	# v63 = select v61, v62, v54
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v64 = iconst.i64 -6502179613573254144
 	movabs	rdi, 11944564460136297472
 	# v65 = trunc.i8 v64
@@ -195,9 +181,7 @@
 	mov	r8d, 8
 	# v72 = select v70, v71, v63
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v73 = iconst.i64 -6502179613573254143
 	movabs	rdi, 11944564460136297473
 	# v74 = trunc.i8 v73
@@ -218,9 +202,7 @@
 	mov	r8d, 9
 	# v81 = select v79, v80, v72
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v82 = iconst.i64 -6502179613573254143
 	movabs	rdi, 11944564460136297473
 	# v83 = trunc.i8 v82
@@ -241,9 +223,7 @@
 	mov	r8d, 10
 	# v90 = select v88, v89, v81
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v91 = iconst.i64 -6502179613573254143
 	movabs	rdi, 11944564460136297473
 	# v92 = trunc.i8 v91
@@ -264,9 +244,7 @@
 	mov	r8d, 11
 	# v99 = select v97, v98, v90
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v100 = iconst.i64 -6502179613573254143
 	movabs	rdi, 11944564460136297473
 	# v101 = trunc.i8 v100
@@ -287,9 +265,7 @@
 	mov	r8d, 12
 	# v108 = select v106, v107, v99
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v109 = iconst.i64 -6502179613573254143
 	movabs	rdi, 11944564460136297473
 	# v110 = trunc.i8 v109
@@ -310,9 +286,7 @@
 	mov	r8d, 13
 	# v117 = select v115, v116, v108
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v118 = iconst.i64 -6502179613573254143
 	movabs	rdi, 11944564460136297473
 	# v119 = trunc.i8 v118
@@ -333,9 +307,7 @@
 	mov	r8d, 14
 	# v126 = select v124, v125, v117
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v127 = iconst.i64 -6502179613573254143
 	movabs	rdi, 11944564460136297473
 	# v128 = trunc.i8 v127
@@ -356,9 +328,7 @@
 	mov	r8d, 15
 	# v135 = select v133, v134, v126
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v136 = iconst.i64 -6502179613573254143
 	movabs	rdi, 11944564460136297473
 	# v137 = trunc.i8 v136
@@ -379,9 +349,7 @@
 	mov	r8d, 16
 	# v144 = select v142, v143, v135
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v145 = iconst.i64 -6502179613573254142
 	movabs	rdi, 11944564460136297474
 	# v146 = trunc.i8 v145
@@ -402,9 +370,7 @@
 	mov	r8d, 17
 	# v153 = select v151, v152, v144
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v154 = iconst.i64 -6502179613573254142
 	movabs	rdi, 11944564460136297474
 	# v155 = trunc.i8 v154
@@ -425,9 +391,7 @@
 	mov	r8d, 18
 	# v162 = select v160, v161, v153
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v163 = iconst.i64 -6502179613573254142
 	movabs	rdi, 11944564460136297474
 	# v164 = trunc.i8 v163
@@ -448,9 +412,7 @@
 	mov	r8d, 19
 	# v171 = select v169, v170, v162
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v172 = iconst.i64 -6502179613573254142
 	movabs	rdi, 11944564460136297474
 	# v173 = trunc.i8 v172
@@ -471,9 +433,7 @@
 	mov	r8d, 20
 	# v180 = select v178, v179, v171
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v181 = iconst.i64 -6502179613573254142
 	movabs	rdi, 11944564460136297474
 	# v182 = trunc.i8 v181
@@ -494,9 +454,7 @@
 	mov	r8d, 21
 	# v189 = select v187, v188, v180
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v190 = iconst.i64 -6502179613573254142
 	movabs	rdi, 11944564460136297474
 	# v191 = trunc.i8 v190
@@ -517,9 +475,7 @@
 	mov	r8d, 22
 	# v198 = select v196, v197, v189
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v199 = iconst.i64 -6502179613573254142
 	movabs	rdi, 11944564460136297474
 	# v200 = trunc.i8 v199
@@ -540,9 +496,7 @@
 	mov	r8d, 23
 	# v207 = select v205, v206, v198
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v208 = iconst.i64 -6502179613573254142
 	movabs	rdi, 11944564460136297474
 	# v209 = trunc.i8 v208
@@ -563,9 +517,7 @@
 	mov	r8d, 24
 	# v216 = select v214, v215, v207
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v217 = iconst.i64 -6502179613573253889
 	movabs	rdi, 11944564460136297727
 	# v218 = trunc.i8 v217
@@ -586,9 +538,7 @@
 	mov	r8d, 25
 	# v225 = select v223, v224, v216
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v226 = iconst.i64 -6502179613573253889
 	movabs	rdi, 11944564460136297727
 	# v227 = trunc.i8 v226
@@ -609,9 +559,7 @@
 	mov	r8d, 26
 	# v234 = select v232, v233, v225
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v235 = iconst.i64 -6502179613573253889
 	movabs	rdi, 11944564460136297727
 	# v236 = trunc.i8 v235
@@ -632,9 +580,7 @@
 	mov	r8d, 27
 	# v243 = select v241, v242, v234
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v244 = iconst.i64 -6502179613573253889
 	movabs	rdi, 11944564460136297727
 	# v245 = trunc.i8 v244
@@ -655,9 +601,7 @@
 	mov	r8d, 28
 	# v252 = select v250, v251, v243
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v253 = iconst.i64 -6502179613573253889
 	movabs	rdi, 11944564460136297727
 	# v254 = trunc.i8 v253
@@ -678,9 +622,7 @@
 	mov	r8d, 29
 	# v261 = select v259, v260, v252
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v262 = iconst.i64 -6502179613573253889
 	movabs	rdi, 11944564460136297727
 	# v263 = trunc.i8 v262
@@ -701,9 +643,7 @@
 	mov	r8d, 30
 	# v270 = select v268, v269, v261
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v271 = iconst.i64 -6502179613573253889
 	movabs	rdi, 11944564460136297727
 	# v272 = trunc.i8 v271
@@ -724,9 +664,7 @@
 	mov	r8d, 31
 	# v279 = select v277, v278, v270
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v280 = iconst.i64 -6502179613573253889
 	movabs	rdi, 11944564460136297727
 	# v281 = trunc.i8 v280
@@ -747,9 +685,7 @@
 	mov	r8d, 32
 	# v288 = select v286, v287, v279
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v289 = iconst.i64 -6502179613573254016
 	movabs	rdi, 11944564460136297600
 	# v290 = trunc.i8 v289
@@ -770,9 +706,7 @@
 	mov	r8d, 33
 	# v297 = select v295, v296, v288
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v298 = iconst.i64 -6502179613573254016
 	movabs	rdi, 11944564460136297600
 	# v299 = trunc.i8 v298
@@ -793,9 +727,7 @@
 	mov	r8d, 34
 	# v306 = select v304, v305, v297
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v307 = iconst.i64 -6502179613573254016
 	movabs	rdi, 11944564460136297600
 	# v308 = trunc.i8 v307
@@ -816,9 +748,7 @@
 	mov	r8d, 35
 	# v315 = select v313, v314, v306
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v316 = iconst.i64 -6502179613573254016
 	movabs	rdi, 11944564460136297600
 	# v317 = trunc.i8 v316
@@ -839,9 +769,7 @@
 	mov	r8d, 36
 	# v324 = select v322, v323, v315
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v325 = iconst.i64 -6502179613573254016
 	movabs	rdi, 11944564460136297600
 	# v326 = trunc.i8 v325
@@ -862,9 +790,7 @@
 	mov	r8d, 37
 	# v333 = select v331, v332, v324
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v334 = iconst.i64 -6502179613573254016
 	movabs	rdi, 11944564460136297600
 	# v335 = trunc.i8 v334
@@ -885,9 +811,7 @@
 	mov	r8d, 38
 	# v342 = select v340, v341, v333
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v343 = iconst.i64 -6502179613573254016
 	movabs	rdi, 11944564460136297600
 	# v344 = trunc.i8 v343
@@ -908,9 +832,7 @@
 	mov	r8d, 39
 	# v351 = select v349, v350, v342
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v352 = iconst.i64 -6502179613573254016
 	movabs	rdi, 11944564460136297600
 	# v353 = trunc.i8 v352
@@ -931,9 +853,7 @@
 	mov	r8d, 40
 	# v360 = select v358, v359, v351
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v361 = iconst.i64 -6502179613573254017
 	movabs	rdi, 11944564460136297599
 	# v362 = trunc.i8 v361
@@ -954,9 +874,7 @@
 	mov	r8d, 41
 	# v369 = select v367, v368, v360
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v370 = iconst.i64 -6502179613573254017
 	movabs	rdi, 11944564460136297599
 	# v371 = trunc.i8 v370
@@ -977,9 +895,7 @@
 	mov	r8d, 42
 	# v378 = select v376, v377, v369
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v379 = iconst.i64 -6502179613573254017
 	movabs	rdi, 11944564460136297599
 	# v380 = trunc.i8 v379
@@ -1000,9 +916,7 @@
 	mov	r8d, 43
 	# v387 = select v385, v386, v378
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v388 = iconst.i64 -6502179613573254017
 	movabs	rdi, 11944564460136297599
 	# v389 = trunc.i8 v388
@@ -1023,9 +937,7 @@
 	mov	r8d, 44
 	# v396 = select v394, v395, v387
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v397 = iconst.i64 -6502179613573254017
 	movabs	rdi, 11944564460136297599
 	# v398 = trunc.i8 v397
@@ -1046,9 +958,7 @@
 	mov	r8d, 45
 	# v405 = select v403, v404, v396
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v406 = iconst.i64 -6502179613573254017
 	movabs	rdi, 11944564460136297599
 	# v407 = trunc.i8 v406
@@ -1069,9 +979,7 @@
 	mov	r8d, 46
 	# v414 = select v412, v413, v405
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v415 = iconst.i64 -6502179613573254017
 	movabs	rdi, 11944564460136297599
 	# v416 = trunc.i8 v415
@@ -1092,9 +1000,7 @@
 	mov	r8d, 47
 	# v423 = select v421, v422, v414
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v424 = iconst.i64 -6502179613573254017
 	movabs	rdi, 11944564460136297599
 	# v425 = trunc.i8 v424
@@ -1115,9 +1021,7 @@
 	mov	r8d, 48
 	# v432 = select v430, v431, v423
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v433 = iconst.i64 -6502179613573254054
 	movabs	rdi, 11944564460136297562
 	# v434 = trunc.i8 v433
@@ -1138,9 +1042,7 @@
 	mov	r8d, 49
 	# v441 = select v439, v440, v432
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v442 = iconst.i64 -6502179613573254054
 	movabs	rdi, 11944564460136297562
 	# v443 = trunc.i8 v442
@@ -1161,9 +1063,7 @@
 	mov	r8d, 50
 	# v450 = select v448, v449, v441
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v451 = iconst.i64 -6502179613573254054
 	movabs	rdi, 11944564460136297562
 	# v452 = trunc.i8 v451
@@ -1184,9 +1084,7 @@
 	mov	r8d, 51
 	# v459 = select v457, v458, v450
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v460 = iconst.i64 -6502179613573254054
 	movabs	rdi, 11944564460136297562
 	# v461 = trunc.i8 v460
@@ -1207,9 +1105,7 @@
 	mov	r8d, 52
 	# v468 = select v466, v467, v459
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v469 = iconst.i64 -6502179613573254054
 	movabs	rdi, 11944564460136297562
 	# v470 = trunc.i8 v469
@@ -1230,9 +1126,7 @@
 	mov	r8d, 53
 	# v477 = select v475, v476, v468
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v478 = iconst.i64 -6502179613573254054
 	movabs	rdi, 11944564460136297562
 	# v479 = trunc.i8 v478
@@ -1253,9 +1147,7 @@
 	mov	r8d, 54
 	# v486 = select v484, v485, v477
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v487 = iconst.i64 -6502179613573254054
 	movabs	rdi, 11944564460136297562
 	# v488 = trunc.i8 v487
@@ -1276,9 +1168,7 @@
 	mov	r8d, 55
 	# v495 = select v493, v494, v486
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v496 = iconst.i64 -6502179613573254054
 	movabs	rdi, 11944564460136297562
 	# v497 = trunc.i8 v496
@@ -1299,9 +1189,7 @@
 	mov	r8d, 56
 	# v504 = select v502, v503, v495
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v505 = iconst.i64 -6502179613573316608
 	movabs	rdi, 11944564460136235008
 	# v506 = trunc.i16 v505
@@ -1322,9 +1210,7 @@
 	mov	r8d, 57
 	# v513 = select v511, v512, v504
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v514 = iconst.i64 -6502179613573316608
 	movabs	rdi, 11944564460136235008
 	# v515 = trunc.i16 v514
@@ -1345,9 +1231,7 @@
 	mov	r8d, 58
 	# v522 = select v520, v521, v513
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v523 = iconst.i64 -6502179613573316608
 	movabs	rdi, 11944564460136235008
 	# v524 = trunc.i16 v523
@@ -1368,9 +1252,7 @@
 	mov	r8d, 59
 	# v531 = select v529, v530, v522
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v532 = iconst.i64 -6502179613573316608
 	movabs	rdi, 11944564460136235008
 	# v533 = trunc.i16 v532
@@ -1391,9 +1273,7 @@
 	mov	r8d, 60
 	# v540 = select v538, v539, v531
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v541 = iconst.i64 -6502179613573316608
 	movabs	rdi, 11944564460136235008
 	# v542 = trunc.i16 v541
@@ -1414,9 +1294,7 @@
 	mov	r8d, 61
 	# v549 = select v547, v548, v540
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v550 = iconst.i64 -6502179613573316608
 	movabs	rdi, 11944564460136235008
 	# v551 = trunc.i16 v550
@@ -1437,9 +1315,7 @@
 	mov	r8d, 62
 	# v558 = select v556, v557, v549
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v559 = iconst.i64 -6502179613573316608
 	movabs	rdi, 11944564460136235008
 	# v560 = trunc.i16 v559
@@ -1460,9 +1336,7 @@
 	mov	r8d, 63
 	# v567 = select v565, v566, v558
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v568 = iconst.i64 -6502179613573316608
 	movabs	rdi, 11944564460136235008
 	# v569 = trunc.i16 v568
@@ -1483,9 +1357,7 @@
 	mov	r8d, 64
 	# v576 = select v574, v575, v567
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v577 = iconst.i64 -6502179613573316607
 	movabs	rdi, 11944564460136235009
 	# v578 = trunc.i16 v577
@@ -1506,9 +1378,7 @@
 	mov	r8d, 65
 	# v585 = select v583, v584, v576
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v586 = iconst.i64 -6502179613573316607
 	movabs	rdi, 11944564460136235009
 	# v587 = trunc.i16 v586
@@ -1529,9 +1399,7 @@
 	mov	r8d, 66
 	# v594 = select v592, v593, v585
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v595 = iconst.i64 -6502179613573316607
 	movabs	rdi, 11944564460136235009
 	# v596 = trunc.i16 v595
@@ -1552,9 +1420,7 @@
 	mov	r8d, 67
 	# v603 = select v601, v602, v594
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v604 = iconst.i64 -6502179613573316607
 	movabs	rdi, 11944564460136235009
 	# v605 = trunc.i16 v604
@@ -1575,9 +1441,7 @@
 	mov	r8d, 68
 	# v612 = select v610, v611, v603
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v613 = iconst.i64 -6502179613573316607
 	movabs	rdi, 11944564460136235009
 	# v614 = trunc.i16 v613
@@ -1598,9 +1462,7 @@
 	mov	r8d, 69
 	# v621 = select v619, v620, v612
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v622 = iconst.i64 -6502179613573316607
 	movabs	rdi, 11944564460136235009
 	# v623 = trunc.i16 v622
@@ -1621,9 +1483,7 @@
 	mov	r8d, 70
 	# v630 = select v628, v629, v621
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v631 = iconst.i64 -6502179613573316607
 	movabs	rdi, 11944564460136235009
 	# v632 = trunc.i16 v631
@@ -1644,9 +1504,7 @@
 	mov	r8d, 71
 	# v639 = select v637, v638, v630
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v640 = iconst.i64 -6502179613573316607
 	movabs	rdi, 11944564460136235009
 	# v641 = trunc.i16 v640
@@ -1667,9 +1525,7 @@
 	mov	r8d, 72
 	# v648 = select v646, v647, v639
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v649 = iconst.i64 -6502179613573316606
 	movabs	rdi, 11944564460136235010
 	# v650 = trunc.i16 v649
@@ -1690,9 +1546,7 @@
 	mov	r8d, 73
 	# v657 = select v655, v656, v648
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v658 = iconst.i64 -6502179613573316606
 	movabs	rdi, 11944564460136235010
 	# v659 = trunc.i16 v658
@@ -1713,9 +1567,7 @@
 	mov	r8d, 74
 	# v666 = select v664, v665, v657
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v667 = iconst.i64 -6502179613573316606
 	movabs	rdi, 11944564460136235010
 	# v668 = trunc.i16 v667
@@ -1736,9 +1588,7 @@
 	mov	r8d, 75
 	# v675 = select v673, v674, v666
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v676 = iconst.i64 -6502179613573316606
 	movabs	rdi, 11944564460136235010
 	# v677 = trunc.i16 v676
@@ -1759,9 +1609,7 @@
 	mov	r8d, 76
 	# v684 = select v682, v683, v675
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v685 = iconst.i64 -6502179613573316606
 	movabs	rdi, 11944564460136235010
 	# v686 = trunc.i16 v685
@@ -1782,9 +1630,7 @@
 	mov	r8d, 77
 	# v693 = select v691, v692, v684
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v694 = iconst.i64 -6502179613573316606
 	movabs	rdi, 11944564460136235010
 	# v695 = trunc.i16 v694
@@ -1805,9 +1651,7 @@
 	mov	r8d, 78
 	# v702 = select v700, v701, v693
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v703 = iconst.i64 -6502179613573316606
 	movabs	rdi, 11944564460136235010
 	# v704 = trunc.i16 v703
@@ -1828,9 +1672,7 @@
 	mov	r8d, 79
 	# v711 = select v709, v710, v702
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v712 = iconst.i64 -6502179613573316606
 	movabs	rdi, 11944564460136235010
 	# v713 = trunc.i16 v712
@@ -1851,9 +1693,7 @@
 	mov	r8d, 80
 	# v720 = select v718, v719, v711
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v721 = iconst.i64 -6502179613573251073
 	movabs	rdi, 11944564460136300543
 	# v722 = trunc.i16 v721
@@ -1874,9 +1714,7 @@
 	mov	r8d, 81
 	# v729 = select v727, v728, v720
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v730 = iconst.i64 -6502179613573251073
 	movabs	rdi, 11944564460136300543
 	# v731 = trunc.i16 v730
@@ -1897,9 +1735,7 @@
 	mov	r8d, 82
 	# v738 = select v736, v737, v729
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v739 = iconst.i64 -6502179613573251073
 	movabs	rdi, 11944564460136300543
 	# v740 = trunc.i16 v739
@@ -1920,9 +1756,7 @@
 	mov	r8d, 83
 	# v747 = select v745, v746, v738
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v748 = iconst.i64 -6502179613573251073
 	movabs	rdi, 11944564460136300543
 	# v749 = trunc.i16 v748
@@ -1943,9 +1777,7 @@
 	mov	r8d, 84
 	# v756 = select v754, v755, v747
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v757 = iconst.i64 -6502179613573251073
 	movabs	rdi, 11944564460136300543
 	# v758 = trunc.i16 v757
@@ -1966,9 +1798,7 @@
 	mov	r8d, 85
 	# v765 = select v763, v764, v756
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v766 = iconst.i64 -6502179613573251073
 	movabs	rdi, 11944564460136300543
 	# v767 = trunc.i16 v766
@@ -1989,9 +1819,7 @@
 	mov	r8d, 86
 	# v774 = select v772, v773, v765
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v775 = iconst.i64 -6502179613573251073
 	movabs	rdi, 11944564460136300543
 	# v776 = trunc.i16 v775
@@ -2012,9 +1840,7 @@
 	mov	r8d, 87
 	# v783 = select v781, v782, v774
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v784 = iconst.i64 -6502179613573251073
 	movabs	rdi, 11944564460136300543
 	# v785 = trunc.i16 v784
@@ -2035,9 +1861,7 @@
 	mov	r8d, 88
 	# v792 = select v790, v791, v783
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v793 = iconst.i64 -6502179613573283840
 	movabs	rdi, 11944564460136267776
 	# v794 = trunc.i16 v793
@@ -2058,9 +1882,7 @@
 	mov	r8d, 89
 	# v801 = select v799, v800, v792
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v802 = iconst.i64 -6502179613573283840
 	movabs	rdi, 11944564460136267776
 	# v803 = trunc.i16 v802
@@ -2081,9 +1903,7 @@
 	mov	r8d, 90
 	# v810 = select v808, v809, v801
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v811 = iconst.i64 -6502179613573283840
 	movabs	rdi, 11944564460136267776
 	# v812 = trunc.i16 v811
@@ -2104,9 +1924,7 @@
 	mov	r8d, 91
 	# v819 = select v817, v818, v810
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v820 = iconst.i64 -6502179613573283840
 	movabs	rdi, 11944564460136267776
 	# v821 = trunc.i16 v820
@@ -2127,9 +1945,7 @@
 	mov	r8d, 92
 	# v828 = select v826, v827, v819
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v829 = iconst.i64 -6502179613573283840
 	movabs	rdi, 11944564460136267776
 	# v830 = trunc.i16 v829
@@ -2150,9 +1966,7 @@
 	mov	r8d, 93
 	# v837 = select v835, v836, v828
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v838 = iconst.i64 -6502179613573283840
 	movabs	rdi, 11944564460136267776
 	# v839 = trunc.i16 v838
@@ -2173,9 +1987,7 @@
 	mov	r8d, 94
 	# v846 = select v844, v845, v837
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v847 = iconst.i64 -6502179613573283840
 	movabs	rdi, 11944564460136267776
 	# v848 = trunc.i16 v847
@@ -2196,9 +2008,7 @@
 	mov	r8d, 95
 	# v855 = select v853, v854, v846
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v856 = iconst.i64 -6502179613573283840
 	movabs	rdi, 11944564460136267776
 	# v857 = trunc.i16 v856
@@ -2219,9 +2029,7 @@
 	mov	r8d, 96
 	# v864 = select v862, v863, v855
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v865 = iconst.i64 -6502179613573283841
 	movabs	rdi, 11944564460136267775
 	# v866 = trunc.i16 v865
@@ -2242,9 +2050,7 @@
 	mov	r8d, 97
 	# v873 = select v871, v872, v864
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v874 = iconst.i64 -6502179613573283841
 	movabs	rdi, 11944564460136267775
 	# v875 = trunc.i16 v874
@@ -2265,9 +2071,7 @@
 	mov	r8d, 98
 	# v882 = select v880, v881, v873
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v883 = iconst.i64 -6502179613573283841
 	movabs	rdi, 11944564460136267775
 	# v884 = trunc.i16 v883
@@ -2288,9 +2092,7 @@
 	mov	r8d, 99
 	# v891 = select v889, v890, v882
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v892 = iconst.i64 -6502179613573283841
 	movabs	rdi, 11944564460136267775
 	# v893 = trunc.i16 v892
@@ -2311,9 +2113,7 @@
 	mov	r8d, 100
 	# v900 = select v898, v899, v891
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v901 = iconst.i64 -6502179613573283841
 	movabs	rdi, 11944564460136267775
 	# v902 = trunc.i16 v901
@@ -2334,9 +2134,7 @@
 	mov	r8d, 101
 	# v909 = select v907, v908, v900
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v910 = iconst.i64 -6502179613573283841
 	movabs	rdi, 11944564460136267775
 	# v911 = trunc.i16 v910
@@ -2357,9 +2155,7 @@
 	mov	r8d, 102
 	# v918 = select v916, v917, v909
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v919 = iconst.i64 -6502179613573283841
 	movabs	rdi, 11944564460136267775
 	# v920 = trunc.i16 v919
@@ -2380,9 +2176,7 @@
 	mov	r8d, 103
 	# v927 = select v925, v926, v918
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v928 = iconst.i64 -6502179613573283841
 	movabs	rdi, 11944564460136267775
 	# v929 = trunc.i16 v928
@@ -2403,9 +2197,7 @@
 	mov	r8d, 104
 	# v936 = select v934, v935, v927
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v937 = iconst.i64 -6502179613573293478
 	movabs	rdi, 11944564460136258138
 	# v938 = trunc.i16 v937
@@ -2426,9 +2218,7 @@
 	mov	r8d, 105
 	# v945 = select v943, v944, v936
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v946 = iconst.i64 -6502179613573293478
 	movabs	rdi, 11944564460136258138
 	# v947 = trunc.i16 v946
@@ -2449,9 +2239,7 @@
 	mov	r8d, 106
 	# v954 = select v952, v953, v945
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v955 = iconst.i64 -6502179613573293478
 	movabs	rdi, 11944564460136258138
 	# v956 = trunc.i16 v955
@@ -2472,9 +2260,7 @@
 	mov	r8d, 107
 	# v963 = select v961, v962, v954
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v964 = iconst.i64 -6502179613573293478
 	movabs	rdi, 11944564460136258138
 	# v965 = trunc.i16 v964
@@ -2495,9 +2281,7 @@
 	mov	r8d, 108
 	# v972 = select v970, v971, v963
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v973 = iconst.i64 -6502179613573293478
 	movabs	rdi, 11944564460136258138
 	# v974 = trunc.i16 v973
@@ -2518,9 +2302,7 @@
 	mov	r8d, 109
 	# v981 = select v979, v980, v972
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v982 = iconst.i64 -6502179613573293478
 	movabs	rdi, 11944564460136258138
 	# v983 = trunc.i16 v982
@@ -2541,9 +2323,7 @@
 	mov	r8d, 110
 	# v990 = select v988, v989, v981
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v991 = iconst.i64 -6502179613573293478
 	movabs	rdi, 11944564460136258138
 	# v992 = trunc.i16 v991
@@ -2564,9 +2344,7 @@
 	mov	r8d, 111
 	# v999 = select v997, v998, v990
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1000 = iconst.i64 -6502179613573293478
 	movabs	rdi, 11944564460136258138
 	# v1001 = trunc.i16 v1000
@@ -2587,9 +2365,7 @@
 	mov	r8d, 112
 	# v1008 = select v1006, v1007, v999
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1009 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
 	# v1010 = trunc.i32 v1009
@@ -2608,9 +2384,7 @@
 	mov	r8d, 113
 	# v1017 = select v1015, v1016, v1008
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1018 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
 	# v1019 = trunc.i32 v1018
@@ -2629,9 +2403,7 @@
 	mov	r8d, 114
 	# v1026 = select v1024, v1025, v1017
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1027 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
 	# v1028 = trunc.i32 v1027
@@ -2650,9 +2422,7 @@
 	mov	r8d, 115
 	# v1035 = select v1033, v1034, v1026
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1036 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
 	# v1037 = trunc.i32 v1036
@@ -2671,9 +2441,7 @@
 	mov	r8d, 116
 	# v1044 = select v1042, v1043, v1035
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1045 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
 	# v1046 = trunc.i32 v1045
@@ -2692,9 +2460,7 @@
 	mov	r8d, 117
 	# v1053 = select v1051, v1052, v1044
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1054 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
 	# v1055 = trunc.i32 v1054
@@ -2713,9 +2479,7 @@
 	mov	r8d, 118
 	# v1062 = select v1060, v1061, v1053
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1063 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
 	# v1064 = trunc.i32 v1063
@@ -2734,9 +2498,7 @@
 	mov	r8d, 119
 	# v1071 = select v1069, v1070, v1062
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1072 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
 	# v1073 = trunc.i32 v1072
@@ -2755,9 +2517,7 @@
 	mov	r8d, 120
 	# v1080 = select v1078, v1079, v1071
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1081 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
 	# v1082 = trunc.i32 v1081
@@ -2776,9 +2536,7 @@
 	mov	r8d, 121
 	# v1089 = select v1087, v1088, v1080
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1090 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
 	# v1091 = trunc.i32 v1090
@@ -2797,9 +2555,7 @@
 	mov	r8d, 122
 	# v1098 = select v1096, v1097, v1089
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1099 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
 	# v1100 = trunc.i32 v1099
@@ -2818,9 +2574,7 @@
 	mov	r8d, 123
 	# v1107 = select v1105, v1106, v1098
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1108 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
 	# v1109 = trunc.i32 v1108
@@ -2839,9 +2593,7 @@
 	mov	r8d, 124
 	# v1116 = select v1114, v1115, v1107
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1117 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
 	# v1118 = trunc.i32 v1117
@@ -2860,9 +2612,7 @@
 	mov	r8d, 125
 	# v1125 = select v1123, v1124, v1116
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1126 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
 	# v1127 = trunc.i32 v1126
@@ -2881,9 +2631,7 @@
 	mov	r8d, 126
 	# v1134 = select v1132, v1133, v1125
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1135 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
 	# v1136 = trunc.i32 v1135
@@ -2902,9 +2650,7 @@
 	mov	r8d, 127
 	# v1143 = select v1141, v1142, v1134
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1144 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
 	# v1145 = trunc.i32 v1144
@@ -2923,9 +2669,7 @@
 	mov	r8d, 128
 	# v1152 = select v1150, v1151, v1143
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1153 = iconst.i64 -6502179615371427838
 	movabs	rdi, 11944564458338123778
 	# v1154 = trunc.i32 v1153
@@ -2944,9 +2688,7 @@
 	mov	r8d, 129
 	# v1161 = select v1159, v1160, v1152
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1162 = iconst.i64 -6502179615371427838
 	movabs	rdi, 11944564458338123778
 	# v1163 = trunc.i32 v1162
@@ -2965,9 +2707,7 @@
 	mov	r8d, 130
 	# v1170 = select v1168, v1169, v1161
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1171 = iconst.i64 -6502179615371427838
 	movabs	rdi, 11944564458338123778
 	# v1172 = trunc.i32 v1171
@@ -2986,9 +2726,7 @@
 	mov	r8d, 131
 	# v1179 = select v1177, v1178, v1170
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1180 = iconst.i64 -6502179615371427838
 	movabs	rdi, 11944564458338123778
 	# v1181 = trunc.i32 v1180
@@ -3007,9 +2745,7 @@
 	mov	r8d, 132
 	# v1188 = select v1186, v1187, v1179
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1189 = iconst.i64 -6502179615371427838
 	movabs	rdi, 11944564458338123778
 	# v1190 = trunc.i32 v1189
@@ -3028,9 +2764,7 @@
 	mov	r8d, 133
 	# v1197 = select v1195, v1196, v1188
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1198 = iconst.i64 -6502179615371427838
 	movabs	rdi, 11944564458338123778
 	# v1199 = trunc.i32 v1198
@@ -3049,9 +2783,7 @@
 	mov	r8d, 134
 	# v1206 = select v1204, v1205, v1197
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1207 = iconst.i64 -6502179615371427838
 	movabs	rdi, 11944564458338123778
 	# v1208 = trunc.i32 v1207
@@ -3070,9 +2802,7 @@
 	mov	r8d, 135
 	# v1215 = select v1213, v1214, v1206
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1216 = iconst.i64 -6502179615371427838
 	movabs	rdi, 11944564458338123778
 	# v1217 = trunc.i32 v1216
@@ -3091,9 +2821,7 @@
 	mov	r8d, 136
 	# v1224 = select v1222, v1223, v1215
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1225 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
 	# v1226 = trunc.i32 v1225
@@ -3112,9 +2840,7 @@
 	mov	r8d, 137
 	# v1233 = select v1231, v1232, v1224
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1234 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
 	# v1235 = trunc.i32 v1234
@@ -3133,9 +2859,7 @@
 	mov	r8d, 138
 	# v1242 = select v1240, v1241, v1233
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1243 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
 	# v1244 = trunc.i32 v1243
@@ -3154,9 +2878,7 @@
 	mov	r8d, 139
 	# v1251 = select v1249, v1250, v1242
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1252 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
 	# v1253 = trunc.i32 v1252
@@ -3175,9 +2897,7 @@
 	mov	r8d, 140
 	# v1260 = select v1258, v1259, v1251
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1261 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
 	# v1262 = trunc.i32 v1261
@@ -3196,9 +2916,7 @@
 	mov	r8d, 141
 	# v1269 = select v1267, v1268, v1260
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1270 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
 	# v1271 = trunc.i32 v1270
@@ -3217,9 +2935,7 @@
 	mov	r8d, 142
 	# v1278 = select v1276, v1277, v1269
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1279 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
 	# v1280 = trunc.i32 v1279
@@ -3238,9 +2954,7 @@
 	mov	r8d, 143
 	# v1287 = select v1285, v1286, v1278
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1288 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
 	# v1289 = trunc.i32 v1288
@@ -3259,9 +2973,7 @@
 	mov	r8d, 144
 	# v1296 = select v1294, v1295, v1287
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1297 = iconst.i64 -6502179613223944192
 	movabs	rdi, 11944564460485607424
 	# v1298 = trunc.i32 v1297
@@ -3280,9 +2992,7 @@
 	mov	r8d, 145
 	# v1305 = select v1303, v1304, v1296
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1306 = iconst.i64 -6502179613223944192
 	movabs	rdi, 11944564460485607424
 	# v1307 = trunc.i32 v1306
@@ -3301,9 +3011,7 @@
 	mov	r8d, 146
 	# v1314 = select v1312, v1313, v1305
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1315 = iconst.i64 -6502179613223944192
 	movabs	rdi, 11944564460485607424
 	# v1316 = trunc.i32 v1315
@@ -3322,9 +3030,7 @@
 	mov	r8d, 147
 	# v1323 = select v1321, v1322, v1314
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1324 = iconst.i64 -6502179613223944192
 	movabs	rdi, 11944564460485607424
 	# v1325 = trunc.i32 v1324
@@ -3343,9 +3049,7 @@
 	mov	r8d, 148
 	# v1332 = select v1330, v1331, v1323
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1333 = iconst.i64 -6502179613223944192
 	movabs	rdi, 11944564460485607424
 	# v1334 = trunc.i32 v1333
@@ -3364,9 +3068,7 @@
 	mov	r8d, 149
 	# v1341 = select v1339, v1340, v1332
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1342 = iconst.i64 -6502179613223944192
 	movabs	rdi, 11944564460485607424
 	# v1343 = trunc.i32 v1342
@@ -3385,9 +3087,7 @@
 	mov	r8d, 150
 	# v1350 = select v1348, v1349, v1341
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1351 = iconst.i64 -6502179613223944192
 	movabs	rdi, 11944564460485607424
 	# v1352 = trunc.i32 v1351
@@ -3406,9 +3106,7 @@
 	mov	r8d, 151
 	# v1359 = select v1357, v1358, v1350
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1360 = iconst.i64 -6502179613223944192
 	movabs	rdi, 11944564460485607424
 	# v1361 = trunc.i32 v1360
@@ -3427,9 +3125,7 @@
 	mov	r8d, 152
 	# v1368 = select v1366, v1367, v1359
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1369 = iconst.i64 -6502179613223944193
 	movabs	rdi, 11944564460485607423
 	# v1370 = trunc.i32 v1369
@@ -3448,9 +3144,7 @@
 	mov	r8d, 153
 	# v1377 = select v1375, v1376, v1368
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1378 = iconst.i64 -6502179613223944193
 	movabs	rdi, 11944564460485607423
 	# v1379 = trunc.i32 v1378
@@ -3469,9 +3163,7 @@
 	mov	r8d, 154
 	# v1386 = select v1384, v1385, v1377
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1387 = iconst.i64 -6502179613223944193
 	movabs	rdi, 11944564460485607423
 	# v1388 = trunc.i32 v1387
@@ -3490,9 +3182,7 @@
 	mov	r8d, 155
 	# v1395 = select v1393, v1394, v1386
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1396 = iconst.i64 -6502179613223944193
 	movabs	rdi, 11944564460485607423
 	# v1397 = trunc.i32 v1396
@@ -3511,9 +3201,7 @@
 	mov	r8d, 156
 	# v1404 = select v1402, v1403, v1395
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1405 = iconst.i64 -6502179613223944193
 	movabs	rdi, 11944564460485607423
 	# v1406 = trunc.i32 v1405
@@ -3532,9 +3220,7 @@
 	mov	r8d, 157
 	# v1413 = select v1411, v1412, v1404
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1414 = iconst.i64 -6502179613223944193
 	movabs	rdi, 11944564460485607423
 	# v1415 = trunc.i32 v1414
@@ -3553,9 +3239,7 @@
 	mov	r8d, 158
 	# v1422 = select v1420, v1421, v1413
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1423 = iconst.i64 -6502179613223944193
 	movabs	rdi, 11944564460485607423
 	# v1424 = trunc.i32 v1423
@@ -3574,9 +3258,7 @@
 	mov	r8d, 159
 	# v1431 = select v1429, v1430, v1422
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1432 = iconst.i64 -6502179613223944193
 	movabs	rdi, 11944564460485607423
 	# v1433 = trunc.i32 v1432
@@ -3595,9 +3277,7 @@
 	mov	r8d, 160
 	# v1440 = select v1438, v1439, v1431
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1441 = iconst.i64 -6502179613855557030
 	movabs	rdi, 11944564459853994586
 	# v1442 = trunc.i32 v1441
@@ -3616,9 +3296,7 @@
 	mov	r8d, 161
 	# v1449 = select v1447, v1448, v1440
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1450 = iconst.i64 -6502179613855557030
 	movabs	rdi, 11944564459853994586
 	# v1451 = trunc.i32 v1450
@@ -3637,9 +3315,7 @@
 	mov	r8d, 162
 	# v1458 = select v1456, v1457, v1449
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1459 = iconst.i64 -6502179613855557030
 	movabs	rdi, 11944564459853994586
 	# v1460 = trunc.i32 v1459
@@ -3658,9 +3334,7 @@
 	mov	r8d, 163
 	# v1467 = select v1465, v1466, v1458
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1468 = iconst.i64 -6502179613855557030
 	movabs	rdi, 11944564459853994586
 	# v1469 = trunc.i32 v1468
@@ -3679,9 +3353,7 @@
 	mov	r8d, 164
 	# v1476 = select v1474, v1475, v1467
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1477 = iconst.i64 -6502179613855557030
 	movabs	rdi, 11944564459853994586
 	# v1478 = trunc.i32 v1477
@@ -3700,9 +3372,7 @@
 	mov	r8d, 165
 	# v1485 = select v1483, v1484, v1476
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1486 = iconst.i64 -6502179613855557030
 	movabs	rdi, 11944564459853994586
 	# v1487 = trunc.i32 v1486
@@ -3721,9 +3391,7 @@
 	mov	r8d, 166
 	# v1494 = select v1492, v1493, v1485
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1495 = iconst.i64 -6502179613855557030
 	movabs	rdi, 11944564459853994586
 	# v1496 = trunc.i32 v1495
@@ -3742,9 +3410,7 @@
 	mov	r8d, 167
 	# v1503 = select v1501, v1502, v1494
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1504 = iconst.i64 -6502179613855557030
 	movabs	rdi, 11944564459853994586
 	# v1505 = trunc.i32 v1504
@@ -3763,9 +3429,7 @@
 	mov	r8d, 168
 	# v1512 = select v1510, v1511, v1503
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1513 = iconst.i64 0
 	xor	edi, edi
 	# v1514 = iconst.i64 -1
@@ -3782,9 +3446,7 @@
 	mov	r8d, 169
 	# v1519 = select v1517, v1518, v1512
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1520 = iconst.i64 0
 	xor	edi, edi
 	# v1521 = iconst.i64 -1
@@ -3801,9 +3463,7 @@
 	mov	r8d, 170
 	# v1526 = select v1524, v1525, v1519
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1527 = iconst.i64 0
 	xor	edi, edi
 	# v1528 = iconst.i64 -9223372036854775808
@@ -3820,9 +3480,7 @@
 	mov	r8d, 171
 	# v1533 = select v1531, v1532, v1526
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1534 = iconst.i64 0
 	xor	edi, edi
 	# v1535 = iconst.i64 -9223372036854775808
@@ -3839,9 +3497,7 @@
 	mov	r8d, 172
 	# v1540 = select v1538, v1539, v1533
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1541 = iconst.i64 0
 	xor	edi, edi
 	# v1542 = iconst.i64 3
@@ -3858,9 +3514,7 @@
 	mov	r8d, 173
 	# v1547 = select v1545, v1546, v1540
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1548 = iconst.i64 0
 	xor	edi, edi
 	# v1549 = iconst.i64 3
@@ -3877,9 +3531,7 @@
 	mov	r8d, 174
 	# v1554 = select v1552, v1553, v1547
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1555 = iconst.i64 0
 	xor	edi, edi
 	# v1556 = iconst.i64 9223372036854775807
@@ -3896,9 +3548,7 @@
 	mov	r8d, 175
 	# v1561 = select v1559, v1560, v1554
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1562 = iconst.i64 0
 	xor	edi, edi
 	# v1563 = iconst.i64 9223372036854775807
@@ -3915,9 +3565,7 @@
 	mov	r8d, 176
 	# v1568 = select v1566, v1567, v1561
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1569 = iconst.i64 1
 	mov	edi, 1
 	# v1570 = iconst.i64 -1
@@ -3934,9 +3582,7 @@
 	mov	r8d, 177
 	# v1575 = select v1573, v1574, v1568
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1576 = iconst.i64 1
 	mov	edi, 1
 	# v1577 = iconst.i64 -1
@@ -3953,9 +3599,7 @@
 	mov	r8d, 178
 	# v1582 = select v1580, v1581, v1575
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1583 = iconst.i64 1
 	mov	edi, 1
 	# v1584 = iconst.i64 -9223372036854775808
@@ -3972,9 +3616,7 @@
 	mov	r8d, 179
 	# v1589 = select v1587, v1588, v1582
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1590 = iconst.i64 1
 	mov	edi, 1
 	# v1591 = iconst.i64 -9223372036854775808
@@ -3991,9 +3633,7 @@
 	mov	r8d, 180
 	# v1596 = select v1594, v1595, v1589
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1597 = iconst.i64 1
 	mov	edi, 1
 	# v1598 = iconst.i64 3
@@ -4010,9 +3650,7 @@
 	mov	r8d, 181
 	# v1603 = select v1601, v1602, v1596
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1604 = iconst.i64 1
 	mov	edi, 1
 	# v1605 = iconst.i64 3
@@ -4029,9 +3667,7 @@
 	mov	r8d, 182
 	# v1610 = select v1608, v1609, v1603
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1611 = iconst.i64 1
 	mov	edi, 1
 	# v1612 = iconst.i64 9223372036854775807
@@ -4048,9 +3684,7 @@
 	mov	r8d, 183
 	# v1617 = select v1615, v1616, v1610
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1618 = iconst.i64 1
 	mov	edi, 1
 	# v1619 = iconst.i64 9223372036854775807
@@ -4067,9 +3701,7 @@
 	mov	r8d, 184
 	# v1624 = select v1622, v1623, v1617
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1625 = iconst.i64 2
 	mov	edi, 2
 	# v1626 = iconst.i64 -1
@@ -4086,9 +3718,7 @@
 	mov	r8d, 185
 	# v1631 = select v1629, v1630, v1624
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1632 = iconst.i64 2
 	mov	edi, 2
 	# v1633 = iconst.i64 -1
@@ -4105,9 +3735,7 @@
 	mov	r8d, 186
 	# v1638 = select v1636, v1637, v1631
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1639 = iconst.i64 2
 	mov	edi, 2
 	# v1640 = iconst.i64 -9223372036854775808
@@ -4124,9 +3752,7 @@
 	mov	r8d, 187
 	# v1645 = select v1643, v1644, v1638
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1646 = iconst.i64 2
 	mov	edi, 2
 	# v1647 = iconst.i64 -9223372036854775808
@@ -4143,9 +3769,7 @@
 	mov	r8d, 188
 	# v1652 = select v1650, v1651, v1645
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1653 = iconst.i64 2
 	mov	edi, 2
 	# v1654 = iconst.i64 3
@@ -4162,9 +3786,7 @@
 	mov	r8d, 189
 	# v1659 = select v1657, v1658, v1652
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1660 = iconst.i64 2
 	mov	edi, 2
 	# v1661 = iconst.i64 3
@@ -4181,9 +3803,7 @@
 	mov	r8d, 190
 	# v1666 = select v1664, v1665, v1659
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1667 = iconst.i64 2
 	mov	edi, 2
 	# v1668 = iconst.i64 9223372036854775807
@@ -4200,9 +3820,7 @@
 	mov	r8d, 191
 	# v1673 = select v1671, v1672, v1666
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1674 = iconst.i64 2
 	mov	edi, 2
 	# v1675 = iconst.i64 9223372036854775807
@@ -4219,9 +3837,7 @@
 	mov	r8d, 192
 	# v1680 = select v1678, v1679, v1673
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1681 = iconst.i64 -1
 	mov	rdi, -1
 	# v1682 = iconst.i64 -1
@@ -4238,9 +3854,7 @@
 	mov	r8d, 193
 	# v1687 = select v1685, v1686, v1680
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1688 = iconst.i64 -1
 	mov	rdi, -1
 	# v1689 = iconst.i64 -1
@@ -4257,9 +3871,7 @@
 	mov	r8d, 194
 	# v1694 = select v1692, v1693, v1687
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1695 = iconst.i64 -1
 	mov	rdi, -1
 	# v1696 = iconst.i64 -9223372036854775808
@@ -4277,9 +3889,7 @@
 	mov	r8d, 195
 	# v1701 = select v1699, v1700, v1694
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1702 = iconst.i64 -1
 	mov	rdi, -1
 	# v1703 = iconst.i64 -9223372036854775808
@@ -4296,9 +3906,7 @@
 	mov	r8d, 196
 	# v1708 = select v1706, v1707, v1701
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1709 = iconst.i64 -1
 	mov	rdi, -1
 	# v1710 = iconst.i64 3
@@ -4315,9 +3923,7 @@
 	mov	r8d, 197
 	# v1715 = select v1713, v1714, v1708
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1716 = iconst.i64 -1
 	mov	rdi, -1
 	# v1717 = iconst.i64 3
@@ -4334,9 +3940,7 @@
 	mov	r8d, 198
 	# v1722 = select v1720, v1721, v1715
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1723 = iconst.i64 -1
 	mov	rdi, -1
 	# v1724 = iconst.i64 9223372036854775807
@@ -4354,9 +3958,7 @@
 	mov	r8d, 199
 	# v1729 = select v1727, v1728, v1722
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1730 = iconst.i64 -1
 	mov	rdi, -1
 	# v1731 = iconst.i64 9223372036854775807
@@ -4373,9 +3975,7 @@
 	mov	r8d, 200
 	# v1736 = select v1734, v1735, v1729
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1737 = iconst.i64 -9223372036854775808
 	movabs	rdi, 9223372036854775808
 	# v1738 = iconst.i64 -1
@@ -4393,9 +3993,7 @@
 	mov	r8d, 201
 	# v1743 = select v1741, v1742, v1736
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1744 = iconst.i64 -9223372036854775808
 	movabs	rdi, 9223372036854775808
 	# v1745 = iconst.i64 -1
@@ -4412,9 +4010,7 @@
 	mov	r8d, 202
 	# v1750 = select v1748, v1749, v1743
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1751 = iconst.i64 -9223372036854775808
 	movabs	rdi, 9223372036854775808
 	# v1752 = iconst.i64 -9223372036854775808
@@ -4432,9 +4028,7 @@
 	mov	r8d, 203
 	# v1757 = select v1755, v1756, v1750
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1758 = iconst.i64 -9223372036854775808
 	movabs	rdi, 9223372036854775808
 	# v1759 = iconst.i64 -9223372036854775808
@@ -4452,9 +4046,7 @@
 	mov	r8d, 204
 	# v1764 = select v1762, v1763, v1757
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1765 = iconst.i64 -9223372036854775808
 	movabs	rdi, 9223372036854775808
 	# v1766 = iconst.i64 3
@@ -4471,9 +4063,7 @@
 	mov	r8d, 205
 	# v1771 = select v1769, v1770, v1764
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1772 = iconst.i64 -9223372036854775808
 	movabs	rdi, 9223372036854775808
 	# v1773 = iconst.i64 3
@@ -4490,9 +4080,7 @@
 	mov	r8d, 206
 	# v1778 = select v1776, v1777, v1771
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1779 = iconst.i64 -9223372036854775808
 	movabs	rdi, 9223372036854775808
 	# v1780 = iconst.i64 9223372036854775807
@@ -4510,9 +4098,7 @@
 	mov	r8d, 207
 	# v1785 = select v1783, v1784, v1778
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1786 = iconst.i64 -9223372036854775808
 	movabs	rdi, 9223372036854775808
 	# v1787 = iconst.i64 9223372036854775807
@@ -4530,9 +4116,7 @@
 	mov	r8d, 208
 	# v1792 = select v1790, v1791, v1785
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1793 = iconst.i64 9223372036854775807
 	movabs	rdi, 9223372036854775807
 	# v1794 = iconst.i64 -1
@@ -4550,9 +4134,7 @@
 	mov	r8d, 209
 	# v1799 = select v1797, v1798, v1792
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1800 = iconst.i64 9223372036854775807
 	movabs	rdi, 9223372036854775807
 	# v1801 = iconst.i64 -1
@@ -4569,9 +4151,7 @@
 	mov	r8d, 210
 	# v1806 = select v1804, v1805, v1799
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1807 = iconst.i64 9223372036854775807
 	movabs	rdi, 9223372036854775807
 	# v1808 = iconst.i64 -9223372036854775808
@@ -4589,9 +4169,7 @@
 	mov	r8d, 211
 	# v1813 = select v1811, v1812, v1806
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1814 = iconst.i64 9223372036854775807
 	movabs	rdi, 9223372036854775807
 	# v1815 = iconst.i64 -9223372036854775808
@@ -4609,9 +4187,7 @@
 	mov	r8d, 212
 	# v1820 = select v1818, v1819, v1813
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1821 = iconst.i64 9223372036854775807
 	movabs	rdi, 9223372036854775807
 	# v1822 = iconst.i64 3
@@ -4628,9 +4204,7 @@
 	mov	r8d, 213
 	# v1827 = select v1825, v1826, v1820
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1828 = iconst.i64 9223372036854775807
 	movabs	rdi, 9223372036854775807
 	# v1829 = iconst.i64 3
@@ -4647,9 +4221,7 @@
 	mov	r8d, 214
 	# v1834 = select v1832, v1833, v1827
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1835 = iconst.i64 9223372036854775807
 	movabs	rdi, 9223372036854775807
 	# v1836 = iconst.i64 9223372036854775807
@@ -4667,9 +4239,7 @@
 	mov	r8d, 215
 	# v1841 = select v1839, v1840, v1834
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1842 = iconst.i64 9223372036854775807
 	movabs	rdi, 9223372036854775807
 	# v1843 = iconst.i64 9223372036854775807
@@ -4687,9 +4257,7 @@
 	mov	r8d, 216
 	# v1848 = select v1846, v1847, v1841
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1849 = iconst.i64 6510615555426900570
 	movabs	rdi, 6510615555426900570
 	# v1850 = iconst.i64 -1
@@ -4707,9 +4275,7 @@
 	mov	r8d, 217
 	# v1855 = select v1853, v1854, v1848
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1856 = iconst.i64 6510615555426900570
 	movabs	rdi, 6510615555426900570
 	# v1857 = iconst.i64 -1
@@ -4726,9 +4292,7 @@
 	mov	r8d, 218
 	# v1862 = select v1860, v1861, v1855
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1863 = iconst.i64 6510615555426900570
 	movabs	rdi, 6510615555426900570
 	# v1864 = iconst.i64 -9223372036854775808
@@ -4746,9 +4310,7 @@
 	mov	r8d, 219
 	# v1869 = select v1867, v1868, v1862
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1870 = iconst.i64 6510615555426900570
 	movabs	rdi, 6510615555426900570
 	# v1871 = iconst.i64 -9223372036854775808
@@ -4766,9 +4328,7 @@
 	mov	r8d, 220
 	# v1876 = select v1874, v1875, v1869
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1877 = iconst.i64 6510615555426900570
 	movabs	rdi, 6510615555426900570
 	# v1878 = iconst.i64 3
@@ -4785,9 +4345,7 @@
 	mov	r8d, 221
 	# v1883 = select v1881, v1882, v1876
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1884 = iconst.i64 6510615555426900570
 	movabs	rdi, 6510615555426900570
 	# v1885 = iconst.i64 3
@@ -4804,9 +4362,7 @@
 	mov	r8d, 222
 	# v1890 = select v1888, v1889, v1883
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1891 = iconst.i64 6510615555426900570
 	movabs	rdi, 6510615555426900570
 	# v1892 = iconst.i64 9223372036854775807
@@ -4824,9 +4380,7 @@
 	mov	r8d, 223
 	# v1897 = select v1895, v1896, v1890
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v1898 = iconst.i64 6510615555426900570
 	movabs	rdi, 6510615555426900570
 	# v1899 = iconst.i64 9223372036854775807
@@ -4844,9 +4398,7 @@
 	mov	r8d, 224
 	# v1904 = select v1902, v1903, v1897
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# return v1904
 	mov	rax, rsi
 	mov	rsp, rbp

@@ -35,9 +35,8 @@
 	setl	bl
 	# v6 = select v5, v4, v2
 	test	bl, bl
-	mov	rax, r13
-	cmovne	rax, r14
-	mov	r12, rax
+	mov	r12, r13
+	cmovne	r12, r14
 	# v7 = call @null_observe(v4, v6, v4, v4, v4, v4, v4, v4, v4, v4)
 	mov	qword ptr [rsp], r14
 	mov	qword ptr [rsp + 8], r14
@@ -53,14 +52,12 @@
 	mov	rsi, rax
 	# v14 = select v5, v4, v6
 	test	bl, bl
-	mov	rax, r12
-	cmovne	rax, r14
-	mov	rdi, rax
+	mov	rdi, r12
+	cmovne	rdi, r14
 	# v15 = select v5, v6, v4
 	test	bl, bl
-	mov	rax, r14
-	cmovne	rax, r12
-	mov	r8, rax
+	mov	r8, r14
+	cmovne	r8, r12
 	# v10 = ptrtoint.i64 v14
 	# v11 = ptrtoint.i64 v15
 	# v12 = iadd v10, v11

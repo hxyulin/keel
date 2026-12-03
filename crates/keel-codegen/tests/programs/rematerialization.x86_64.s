@@ -46,11 +46,9 @@
 	# v8 = select v0, v2, v1
 	mov	rax, qword ptr [rbp + -80]
 	test	rax, rax
-	mov	rcx, qword ptr [rbp + -64]
-	mov	rdx, qword ptr [rbp + -72]
-	mov	rax, rdx
-	cmovne	rax, rcx
-	mov	rsi, rax
+	mov	rsi, qword ptr [rbp + -72]
+	mov	rdx, qword ptr [rbp + -64]
+	cmovne	rsi, rdx
 	# v9 = call @remat_sum(v8, v3, v4, v5, v6, v2, v3, v4, v5, v6)
 	mov	qword ptr [rsp], r14
 	mov	qword ptr [rsp + 8], r15

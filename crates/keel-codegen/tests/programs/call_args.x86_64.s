@@ -213,10 +213,8 @@
 	mov	edi, 1
 	# v13 = select v11, v12, v0
 	test	sil, sil
-	mov	rdx, qword ptr [rbp + -112]
-	mov	rax, rdx
-	cmovne	rax, rdi
-	mov	r15, rax
+	mov	r15, qword ptr [rbp + -112]
+	cmovne	r15, rdi
 	# v14 = call @weigh(v8, v7, v6, v5, v4, v3, v2, v1)
 	mov	rax, qword ptr [rbp + -96]
 	mov	qword ptr [rsp], rax
@@ -238,9 +236,8 @@
 	mov	edi, 2
 	# v18 = select v16, v17, v13
 	test	sil, sil
-	mov	rax, r15
-	cmovne	rax, rdi
-	mov	rbx, rax
+	mov	rbx, r15
+	cmovne	rbx, rdi
 	# v19 = stack_addr ss0
 	lea	r12, [rbp + -56]
 	# v20 = iconst.i64 1000
@@ -270,9 +267,8 @@
 	mov	edi, 4
 	# v28 = select v26, v27, v18
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, rbx
+	cmovne	rsi, rdi
 	# v29 = icmp.ne v9, v10
 	mov	rax, qword ptr [rbp + -72]
 	cmp	rax, 204
@@ -281,9 +277,7 @@
 	mov	r8d, 5
 	# v31 = select v29, v30, v28
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# return v31
 	mov	rax, rsi
 	lea	rsp, [rbp + -40]

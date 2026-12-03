@@ -35,9 +35,8 @@
 	setl	bl
 	# v6 = select v5, v4, v2
 	test	bl, bl
-	mov	rax, r13
-	cmovne	rax, r14
-	mov	r12, rax
+	mov	r12, r13
+	cmovne	r12, r14
 	# v7 = call @null_observe(v4, v6, v4, v4, v4, v4, v4, v4, v4, v4)
 	mov	qword ptr [rsp], r14
 	mov	qword ptr [rsp + 8], r14

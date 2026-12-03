@@ -140,31 +140,28 @@ impl FunctionCompiler<'_> {
                 self.emit_move(Loc::FReg(d), Loc::FReg(FS0));
                 self.def_done(result, d);
             },
-            // The false value in rax, replaced by the true one if the
-            // condition is non-zero; the moves leave the flags alone.
+            // The result register starts as one arm, and the other replaces it.
+            // Reading an arm leaves the flags alone, so no arm has to survive
+            // the compare in a scratch register.
             InstData::Select { args } => {
                 let d = self.def_reg(result);
-                if let Some(&compare) = self.selection.select_compares.get(&inst) {
-                    // Stage arms outside the compare's rax/rcx scratch. It
-                    // preserves these
-                    // two reserved registers even when every operand spills.
-                    self.emit_move(Loc::Reg(S2), self.loc(args[2]));
-                    self.emit_move(Loc::Reg(S3), self.loc(args[1]));
-                    let cc = self.compare(compare);
-                    self.emit(
-                        Opcode::Cmovcc(condition(cc)),
-                        [asm_arg(r64(S2)), asm_arg(r64(S3))],
-                    );
-                    self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(S2))]);
-                    self.def_done(result, d);
-                    return;
-                }
-                self.test_value(args[0]);
-                let a = self.use_reg(args[1], S1);
-                let b = self.use_reg(args[2], S2);
-                self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(b))]);
-                self.emit(Opcode::Cmovcc(5), [asm_arg(r64(0)), asm_arg(r64(a))]);
-                self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(0))]);
+                let cc = if let Some(&compare) = self.selection.select_compares.get(&inst) {
+                    self.compare(compare)
+                } else {
+                    self.test_value(args[0]);
+                    "ne"
+                };
+                let (first, second, cc) = if self.loc(args[1]) == Loc::Reg(d) {
+                    (args[1], args[2], invert_cond(cc))
+                } else {
+                    (args[2], args[1], cc)
+                };
+                self.emit_move(Loc::Reg(d), self.loc(first));
+                let other = self.use_reg(second, S2);
+                self.emit(
+                    Opcode::Cmovcc(condition(cc)),
+                    [asm_arg(r64(d)), asm_arg(r64(other))],
+                );
                 self.def_done(result, d);
             },
             InstData::Convert { op, ty, arg } if ty.is_vector() && self.ty(arg).is_vector() => {

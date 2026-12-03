@@ -81,9 +81,7 @@
 	mov	ebx, 4
 	# v32 = select v30, v31, v12
 	test	r9b, r9b
-	mov	rax, r8
-	cmovne	rax, rbx
-	mov	r8, rax
+	cmovne	r8, rbx
 	# v33 = load.i64 notrap v4
 	mov	r9, qword ptr [rdi]
 	# v34 = iconst.i64 1012478732780767239
@@ -95,9 +93,7 @@
 	mov	r12d, 5
 	# v37 = select v35, v36, v32
 	test	r9b, r9b
-	mov	rax, r8
-	cmovne	rax, r12
-	mov	r8, rax
+	cmovne	r8, r12
 	# v38 = ptrtoint.i64 v1
 	# v39 = ptrtoint.i64 v4
 	# v40 = isub v39, v38
@@ -109,9 +105,8 @@
 	mov	r9d, 6
 	# v43 = select v41, v42, v37
 	test	dil, dil
-	mov	rax, r8
-	cmovne	rax, r9
-	mov	rdi, rax
+	mov	rdi, r8
+	cmovne	rdi, r9
 	# v44 = iadd v38, v3
 	add	rsi, 8
 	# v45 = inttoptr.ptr v44
@@ -124,9 +119,8 @@
 	mov	r8d, 7
 	# v49 = select v47, v48, v43
 	test	sil, sil
-	mov	rax, rdi
-	cmovne	rax, r8
-	mov	rsi, rax
+	mov	rsi, rdi
+	cmovne	rsi, r8
 	# return v49
 	mov	rax, rsi
 	lea	rsp, [rbp + -32]

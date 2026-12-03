@@ -85,9 +85,7 @@
 	mov	ebx, 2
 	# v38 = select v35, v37, v29
 	test	r9, r9
-	mov	rax, rsi
-	cmovne	rax, rbx
-	mov	rsi, rax
+	cmovne	rsi, rbx
 	# v39 = ptrtoint.i64 v31
 	mov	r9, r8
 	# v40 = iconst.i64 15
@@ -97,9 +95,7 @@
 	mov	ebx, 3
 	# v44 = select v41, v43, v38
 	test	r9, r9
-	mov	rax, rsi
-	cmovne	rax, rbx
-	mov	rsi, rax
+	cmovne	rsi, rbx
 	# v45 = iconst.i32 287454020
 	# store notrap v45, v30
 	mov	dword ptr [rbp + -48], 287454020
@@ -113,9 +109,7 @@
 	mov	ebx, 4
 	# v50 = select v48, v49, v44
 	test	r9b, r9b
-	mov	rax, rsi
-	cmovne	rax, rbx
-	mov	rsi, rax
+	cmovne	rsi, rbx
 	# v51 = iconst.i64 2
 	# v52 = ptradd v30, v51
 	# v53 = load.i16 notrap v52
@@ -128,9 +122,7 @@
 	mov	r9d, 5
 	# v57 = select v55, v56, v50
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r9
-	mov	rsi, rax
+	cmovne	rsi, r9
 	# v60 = iconst.i64 -1
 	# store notrap v60, v30
 	mov	qword ptr [rbp + -48], -1
@@ -161,9 +153,7 @@
 	mov	r8d, 8
 	# v84 = select v82, v83, v57
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# return v84
 	mov	rax, rsi
 	lea	rsp, [rbp + -8]

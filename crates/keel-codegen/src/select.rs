@@ -620,8 +620,7 @@ impl Selection {
                 InstData::Fcmp { .. } => true,
                 _ => false,
             };
-            // Memory-CMP address lowering can use rdx for an index.
-            // Keep it outside this staging contract, including outer tests.
+            // A memory compare keeps its position and its Boolean result.
             if !scalar
                 || matches!(
                     selection.owner(compare),

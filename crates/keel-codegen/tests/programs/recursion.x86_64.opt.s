@@ -42,9 +42,7 @@
 	mov	edi, 2
 	# v12 = select v10, v11, v6
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmovne	rbx, rdi
 	# v14 = call @fact(v7)
 	mov	rdi, r12
 	call	"fact"
@@ -58,9 +56,8 @@
 	mov	edi, 3
 	# v18 = select v16, v17, v12
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, rbx
+	cmovne	rsi, rdi
 	# return v18
 	mov	rax, rsi
 	lea	rsp, [rbp + -16]

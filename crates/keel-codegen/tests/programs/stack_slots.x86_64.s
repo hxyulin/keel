@@ -64,9 +64,7 @@
 	mov	r8d, 1
 	# v29 = select v27, v28, v25
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v30 = stack_addr ss3
 	lea	rdi, [rbp + -40]
 	# v31 = stack_addr ss4
@@ -84,9 +82,7 @@
 	mov	r12d, 2
 	# v38 = select v36, v37, v29
 	test	bl, bl
-	mov	rax, rsi
-	cmovne	rax, r12
-	mov	rsi, rax
+	cmovne	rsi, r12
 	# v39 = ptrtoint.i64 v31
 	# v40 = iconst.i64 15
 	# v41 = and v39, v40
@@ -98,9 +94,7 @@
 	mov	r9d, 3
 	# v44 = select v42, v43, v38
 	test	r8b, r8b
-	mov	rax, rsi
-	cmovne	rax, r9
-	mov	rsi, rax
+	cmovne	rsi, r9
 	# v45 = iconst.i32 287454020
 	# store v45, v30
 	mov	dword ptr [rbp + -40], 287454020
@@ -114,9 +108,7 @@
 	mov	r9d, 4
 	# v50 = select v48, v49, v44
 	test	r8b, r8b
-	mov	rax, rsi
-	cmovne	rax, r9
-	mov	rsi, rax
+	cmovne	rsi, r9
 	# v51 = iconst.i64 2
 	# v52 = ptradd v30, v51
 	lea	r8, [rdi + 2]
@@ -130,9 +122,7 @@
 	mov	r9d, 5
 	# v57 = select v55, v56, v50
 	test	r8b, r8b
-	mov	rax, rsi
-	cmovne	rax, r9
-	mov	rsi, rax
+	cmovne	rsi, r9
 	# v58 = iconst.i8 127
 	# v59 = stack_addr ss2
 	# store v58, v59
@@ -158,9 +148,7 @@
 	mov	r8d, 6
 	# v67 = select v65, v66, v57
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v68 = stack_addr ss0
 	lea	rdi, [rbp + -5088]
 	# v69 = iconst.i64 4992
@@ -178,9 +166,7 @@
 	mov	r8d, 7
 	# v75 = select v73, v74, v67
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# v76 = stack_addr ss0
 	lea	rdi, [rbp + -5088]
 	# v77 = stack_addr ss1
@@ -199,9 +185,7 @@
 	mov	r8d, 8
 	# v84 = select v82, v83, v75
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmovne	rsi, r8
 	# return v84
 	mov	rax, rsi
 	lea	rsp, [rbp + -16]

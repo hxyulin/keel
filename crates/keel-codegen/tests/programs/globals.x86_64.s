@@ -68,9 +68,7 @@
 	mov	edi, 3
 	# v16 = select v14, v15, v0
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmovne	rbx, rdi
 	# v17 = symbol_addr @ops
 	lea	rax, [rip + "ops"]
 	mov	qword ptr [rbp + -56], rax
@@ -101,9 +99,7 @@
 	mov	edi, 4
 	# v27 = select v25, v26, v16
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmovne	rbx, rdi
 	# v28 = load.ptr v17
 	mov	rax, qword ptr [rbp + -56]
 	mov	rsi, qword ptr [rax]
@@ -121,9 +117,8 @@
 	mov	edi, 5
 	# v33 = select v31, v32, v27
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, rbx
+	cmovne	rsi, rdi
 	# v34 = symbol_addr @c_counter
 	mov	rdi, qword ptr [rip + "c_counter"@GOTPCREL]
 	# v35 = load.i64 v34
@@ -135,9 +130,8 @@
 	mov	r9d, 6
 	# v38 = select v36, v37, v33
 	test	r8b, r8b
-	mov	rax, rsi
-	cmovne	rax, r9
-	mov	rbx, rax
+	mov	rbx, rsi
+	cmovne	rbx, r9
 	# store v18, v34
 	mov	qword ptr [rdi], 8
 	# v39 = call @c_read_c_counter()
@@ -150,9 +144,7 @@
 	mov	edi, 7
 	# v42 = select v40, v41, v38
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmovne	rbx, rdi
 	# v43 = symbol_addr @c_double
 	mov	rsi, qword ptr [rip + "c_double"@GOTPCREL]
 	# v44 = iconst.i64 21
@@ -168,9 +160,7 @@
 	mov	edi, 8
 	# v48 = select v46, v47, v42
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmovne	rbx, rdi
 	# v49 = symbol_addr @add
 	lea	r12, [rip + "add"]
 	# v50 = iconst.i64 40
@@ -188,9 +178,7 @@
 	mov	edi, 9
 	# v54 = select v52, v53, v48
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmovne	rbx, rdi
 	# v55 = call @c_get_mul()
 	call	"c_get_mul"@PLT
 	mov	rsi, rax
@@ -208,9 +196,8 @@
 	mov	edi, 10
 	# v60 = select v58, v59, v54
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, rbx
+	cmovne	rsi, rdi
 	# v61 = symbol_addr @scratch
 	lea	rdi, [rip + "scratch"]
 	# v62 = iconst.i64 56
@@ -232,9 +219,8 @@
 	mov	r8d, 11
 	# v70 = select v68, v69, v60
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rbx, rax
+	mov	rbx, rsi
+	cmovne	rbx, r8
 	# v71 = call @c_check_mixed()
 	call	"c_check_mixed"@PLT
 	mov	rsi, rax
@@ -246,9 +232,8 @@
 	mov	edi, 12
 	# v75 = select v73, v74, v70
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, rbx
+	cmovne	rsi, rdi
 	# v76 = symbol_addr @mixed
 	lea	rdi, [rip + "mixed"]
 	# v77 = ptradd v76, v10
@@ -265,9 +250,7 @@
 	mov	r9d, 13
 	# v83 = select v81, v82, v75
 	test	r8b, r8b
-	mov	rax, rsi
-	cmovne	rax, r9
-	mov	rsi, rax
+	cmovne	rsi, r9
 	# v84 = iconst.i64 4
 	# v85 = ptradd v76, v84
 	add	rdi, 4
@@ -283,9 +266,8 @@
 	mov	r8d, 14
 	# v91 = select v89, v90, v83
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rbx, rax
+	mov	rbx, rsi
+	cmovne	rbx, r8
 	# v92 = symbol_addr @fp
 	lea	r15, [rip + "fp"]
 	# v93 = load.ptr v92
@@ -304,9 +286,7 @@
 	mov	edi, 15
 	# v98 = select v96, v97, v91
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmovne	rbx, rdi
 	# store v49, v92
 	mov	qword ptr [r15], r12
 	# v99 = load.ptr v92
@@ -324,9 +304,7 @@
 	mov	edi, 16
 	# v103 = select v101, v102, v98
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmovne	rbx, rdi
 	# v104 = symbol_addr @bump
 	lea	rsi, [rip + "bump"]
 	# call_indirect v104() : () cc(c)
@@ -343,9 +321,7 @@
 	mov	edi, 17
 	# v109 = select v107, v108, v103
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmovne	rbx, rdi
 	# v110 = call @chain(v17)
 	mov	rdi, qword ptr [rbp + -56]
 	call	"chain"
@@ -358,9 +334,8 @@
 	mov	edi, 18
 	# v114 = select v112, v113, v109
 	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, rbx
+	cmovne	rsi, rdi
 	# return v114
 	mov	rax, rsi
 	lea	rsp, [rbp + -40]

@@ -59,6 +59,42 @@ fn adjacent_single_use_compare_selects_keep_flags_without_boolean() {
     }
 }
 #[test]
+fn select_replaces_one_arm_in_the_result_register() {
+    // Both orders: the loop value is the true arm or the false arm.
+    for (arms, jump) in [("v7, v4", "l"), ("v4, v7", "ge")] {
+        let src = format!(
+            "func @f(ptr, i64, i64) -> i64 cc(c) {{
+block0(v0: ptr, v1: i64, v2: i64):
+ jump block1(v1, v2)
+block1(v3: i64, v4: i64):
+ v5 = iconst.i64 8
+ v6 = ptradd v0, v3
+ v7 = load.i64 v6
+ v8 = icmp.slt v4, v7
+ v9 = select v8, {arms}
+ v10 = isub v3, v5
+ brif v10, block1(v10, v9), block2
+block2:
+ return v9
+}}"
+        );
+        let (text, _) = compile(
+            &src,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            &keel_codegen::x86_64::REGISTERS,
+        );
+        let (_, after) = text.split_once("\tcmp\t").expect("a compare");
+        let after: Vec<_> = after
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|l| !l.starts_with('#'))
+            .collect();
+        assert!(after[0].starts_with(&format!("cmov{jump}\t")), "{text}");
+    }
+}
+#[test]
 fn compare_select_crosses_integer_negation_without_materializing_boolean() {
     for ty in ["i32", "i64"] {
         let src = format!(
@@ -76,7 +112,7 @@ block0(v0: {ty}):
             &[&SPILLED, &ONE, &keel_codegen::x86_64::REGISTERS],
         ) {
             let (text, _) = compile(&src, sel, alloc, pools);
-            assert!(text.contains("\tcmovl\t"), "{text}");
+            assert!(text.contains("\tcmov"), "{text}");
             assert!(!text.contains("\tsetl\t"), "{text}");
             assert!(!text.contains("\ttest\t"), "{text}");
         }

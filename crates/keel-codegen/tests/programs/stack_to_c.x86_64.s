@@ -83,9 +83,8 @@
 	xor	r8d, r8d
 	# v27 = select v24, v25, v26
 	test	sil, sil
-	mov	rax, r8
-	cmovne	rax, rdi
-	mov	rsi, rax
+	mov	rsi, r8
+	cmovne	rsi, rdi
 	# return v27
 	mov	rax, rsi
 	lea	rsp, [rbp + -16]

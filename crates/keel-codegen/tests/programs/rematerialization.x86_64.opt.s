@@ -41,11 +41,9 @@
 	# v8 = select v0, v2, v1
 	mov	rax, qword ptr [rbp + -64]
 	test	rax, rax
-	mov	rcx, qword ptr [rbp + -48]
-	mov	rdx, qword ptr [rbp + -56]
-	mov	rax, rdx
-	cmovne	rax, rcx
-	mov	r13, rax
+	mov	r13, qword ptr [rbp + -56]
+	mov	rdx, qword ptr [rbp + -48]
+	cmovne	r13, rdx
 	# v9 = call @remat_sum(v8, v3, v4, v5, v6, v2, v3, v4, v5, v6)
 	mov	qword ptr [rsp], r14
 	mov	qword ptr [rsp + 8], r15
@@ -62,9 +60,8 @@
 	# v18 = select v0, v3, v4
 	mov	rax, qword ptr [rbp + -64]
 	test	rax, rax
-	mov	rax, r15
-	cmovne	rax, r14
-	mov	rdi, rax
+	mov	rdi, r15
+	cmovne	rdi, r14
 	# v14 = iadd v8, v9
 	add	r13, rsi
 	# v15 = iadd v14, v18
