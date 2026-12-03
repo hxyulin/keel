@@ -2440,7 +2440,7 @@ impl<'a> FunctionCompiler<'a> {
                     self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(c0)]);
                     self.emit(Opcode::Or, [asm_arg(r64(0)), asm_arg(c1)]);
                 } else {
-                    self.test_value(args[0]);
+                    self.test_condition(inst, args[0]);
                 }
                 let [t0, t1] = self.halves(args[1]);
                 let [f0, f1] = self.halves(args[2]);
@@ -5070,8 +5070,6 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// Sets flags so that `ne` means `value` is non-zero, at its width; an
-    /// `i128` is non-zero if either half is.
     fn emit_memory_compare_immediate(&mut self, inst: Inst) -> bool {
         let Some(&(addr, ty, imm)) = self.selection.compare_memory_immediate.get(&inst) else {
             return false;
@@ -5081,6 +5079,15 @@ impl<'a> FunctionCompiler<'a> {
         true
     }
 
+    /// Like [`Self::test_value`] for `value`, the condition of the select `inst`.
+    fn test_condition(&mut self, inst: Inst, value: Value) {
+        if !self.emit_mask_test(inst) {
+            self.test_value(value);
+        }
+    }
+
+    /// Sets flags so that `ne` means `value` is non-zero, at its width; an
+    /// `i128` is non-zero if either half is.
     fn test_value(&mut self, value: Value) {
         let ty = self.ty(value);
         if ty == Type::I128 {

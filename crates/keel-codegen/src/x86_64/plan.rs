@@ -456,9 +456,6 @@ fn prefers_dispatch_allocation(func: &Function) -> bool {
 }
 
 pub(super) fn mask_test_type(ty: Type, mask: i64, goal: crate::CodegenGoal) -> Option<Type> {
-    if goal != crate::CodegenGoal::Size {
-        return (ty == Type::I32).then_some(Type::I32);
-    }
     let bits = if ty == Type::I32 {
         u64::from(mask as u32)
     } else {
@@ -468,7 +465,8 @@ pub(super) fn mask_test_type(ty: Type, mask: i64, goal: crate::CodegenGoal) -> O
     // no set bits above that width. A 64-bit TEST sign-extends its imm32.
     if u8::try_from(bits).is_ok() {
         Some(Type::I8)
-    } else if u16::try_from(bits).is_ok() {
+    } else if goal == crate::CodegenGoal::Size && u16::try_from(bits).is_ok() {
+        // An imm16 stalls the instruction decoder.
         Some(Type::I16)
     } else if u32::try_from(bits).is_ok() {
         Some(Type::I32)
@@ -638,7 +636,6 @@ impl Covers {
         ]
         .map(on);
         let signed_byte = on(Cover::X86SignedByteLoad);
-        let branch_masks = size_preset && present.brif;
         let compact_flags = size_preset
             && !present.inline_asm
             && (!present.intrinsic
@@ -661,12 +658,13 @@ impl Covers {
         if compact_zero_compare && selection.enabled(Cover::X86CompareMemory) {
             fold_memory_compare_immediates(func, uses, &mut selection);
         }
-        if mask_tests && (present.compare || branch_masks) {
+        if mask_tests && (present.compare || present.brif || present.select) {
             selection.fold_mask_tests(
                 func,
                 uses,
                 Cover::X86MaskTest,
-                branch_masks,
+                present.brif,
+                present.select,
                 |ty, mask, _| mask_test_type(ty, mask, goal).is_some(),
             );
         }

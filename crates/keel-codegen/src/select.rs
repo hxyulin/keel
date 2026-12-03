@@ -325,6 +325,7 @@ impl Selection {
         uses: &[u8],
         cover: Cover,
         branch_masks: bool,
+        select_masks: bool,
         valid: impl Fn(Type, i64, bool) -> bool,
     ) {
         // Debug locations retain their existing materialized-value contract.
@@ -350,6 +351,11 @@ impl Selection {
                         if branch_masks && !self.has_operand_override(root) =>
                     {
                         (cond, None)
+                    }
+                    InstData::Select { args }
+                        if select_masks && !self.has_operand_override(root) =>
+                    {
+                        (args[0], None)
                     }
                     _ => continue,
                 };
@@ -407,7 +413,7 @@ impl Selection {
                         // the source leaf if it is the same value.
                         self.allocation_folds.insert(root, vec![zero]);
                     } else {
-                        // Brif lists its condition before the successor arguments.
+                        // The condition is the first operand.
                         let mut operands = self.operands(func, root);
                         if cover == Cover::X86MaskTest
                             && let ValueDef::Result(load, 0) = func.value_def(source)

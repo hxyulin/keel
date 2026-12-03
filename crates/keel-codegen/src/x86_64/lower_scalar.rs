@@ -138,7 +138,7 @@ impl FunctionCompiler<'_> {
                     func.name,
                     inst_name = func.inst_name(inst)
                 );
-                self.test_value(args[0]);
+                self.test_condition(inst, args[0]);
                 let a = self.use_freg(args[1], FS1);
                 let b = self.use_freg(args[2], FS2);
                 self.emit_move(Loc::FReg(FS0), Loc::FReg(b));
@@ -167,7 +167,7 @@ impl FunctionCompiler<'_> {
                     self.def_done(result, d);
                     return;
                 }
-                self.test_value(args[0]);
+                self.test_condition(inst, args[0]);
                 let a = self.use_reg(args[1], S1);
                 let b = self.use_reg(args[2], S2);
                 self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(b))]);

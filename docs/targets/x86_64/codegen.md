@@ -318,10 +318,10 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   `load.i32x4; swiden_low.i64x4` cover uses the same address as one m128
   `vpmovsxdq`. Other vector shapes, 256-bit loads, stores, `i128` (two m64
   accesses) and indexed vector addresses are excluded.
-- **Mask tests.** An i32 `and` with a literal mask whose only use is an Eq or
-  Ne compare against zero in the same block becomes `test r32, imm32`, feeding
-  SETcc, Jcc or CMOV. Size also accepts i64 masks and branches on the AND result
-  directly. It uses the narrowest TEST that preserves the zero result.
+- **Mask tests.** An i32 or i64 `and` with a literal mask becomes TEST when its
+  only use, in the same block, is a branch, a select, or an Eq or Ne compare
+  against zero. TEST has the narrowest width that preserves the zero result. Only
+  Size uses 16 bits, because an imm16 stalls the instruction decoder.
   A single-use ordinary load may feed a branch's TEST memory operand when it
   is adjacent apart from constants and the immediate fits the load's width.
   The memory operand reads the full original width.
@@ -360,7 +360,7 @@ is used only by that branch.
 | `x86-division-remainder` | selection | `x - (x / y) * y` reads the division's remainder |
 | `x86-lea-mul3` | selection | `x * 3 + c` as one LEA (see below) |
 | `x86-binary-memory`, `x86-compare-memory` | selection | Adjacent load as the memory RHS (see [memory operand folding](#memory-operand-folding)) |
-| `x86-mask-test` | backend | single-use literal `and` in a zero comparison or, in Size, a branch |
+| `x86-mask-test` | backend | single-use literal `and` in a zero comparison, branch or select |
 | `x86-select-compare` | backend | Single-use scalar compare re-emitted at its select (see [scalar compare and select](#scalar-compare-and-select)) |
 | `x86-packed-positive`, `x86-packed-sign` | backend | i64x2 positive filters, clamps and sign selects |
 | `x86-packed-and-not` | backend | single-use packed complement consumed by an AND, as `pandn` |

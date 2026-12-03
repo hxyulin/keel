@@ -551,6 +551,7 @@ impl Covers {
                 uses,
                 Cover::Aarch64MaskTest,
                 branch_masks,
+                false,
                 |ty, mask, branch| {
                     if branch {
                         mask_bit(ty, mask).is_some()
