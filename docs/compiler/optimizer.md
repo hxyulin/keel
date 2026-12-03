@@ -278,11 +278,12 @@ becomes constant. Rules include:
   and shifts and decides comparisons against type or mask bounds;
 - constant shift pairs, equality through invertible wrapping operations,
   zero-test selects and grouping of single-use offsets;
-- adjacent byte loads assembled as a little-endian i32/i64 value, replaced by
-  one unaligned i16 load and zero extension. Both reads and their extension/
-  shift chain must have one use, and both reads must be `trap_ub` or both
-  `notrap`. A bounded same-block window admits only that chain, literal
-  constants and pointer additions. Other reads, effects, source locations,
+- loads of 2, 4 or 8 consecutive bytes assembled into one integer, and stores
+  of that many consecutive bytes of one value, replaced by one unaligned access
+  of exactly those bytes, with a `bswap` for the reverse order. The assembly
+  must have no other uses, and the accesses must all be `trap_ub` or all
+  `notrap`. A bounded same-block window admits only instructions without
+  effects and, between loads, other movable loads. Effects, source locations,
   volatile accesses and observable faults retain the original byte operations.
 
 `simplify-cfg` folds a `brif` whose two edges reach the same non-self block
@@ -717,8 +718,8 @@ Alignment, `notrap` and `trap_ub` never establish alias freedom.
 Strict floating maps admit lane-wise add, subtract, multiply, divide and absolute
 value without reassociation. Absolute-value maps use the existing range and
 alias guards, including the scalar fallback for partial overlap.
-The `instcombine` byte-load rule may combine two such reads over their exact
-byte footprint; it neither reads extra bytes nor crosses another memory access.
+The `instcombine` byte rules may combine such accesses over their exact byte
+footprint; they neither touch extra bytes nor cross a possible write.
 Fixed-size `memcpy` expansion retains the intrinsic's requirement for valid
 source and destination ranges as `trap_ub` on its loads and stores. Full on
 AArch64 and x86-64 specializes two kinds of dynamic `memcpy` in large functions. It
