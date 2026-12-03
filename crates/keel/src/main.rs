@@ -2659,10 +2659,10 @@ mod tests {
                     }
                     assert_eq!(
                         invoke(&["--opt-tier", "full"]),
-                        invoke(&["--isel-tier", "covers", "-O"]),
+                        invoke(&["--opt-tier", "full", "--isel-tier", "covers"]),
                         "{command} {target} object={object}: default selection"
                     );
-                    let baseline = invoke(&["--opt-tier", "full", "--isel-tier", "baseline"]);
+                    let baseline = invoke(&["-O", "--isel-tier", "baseline"]);
                     for flags in [
                         vec!["--isel", "none", "-O"],
                         vec!["-O", "--isel", "none"],
