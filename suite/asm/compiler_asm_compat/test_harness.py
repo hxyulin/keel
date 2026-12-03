@@ -56,6 +56,16 @@ class HarnessTests(unittest.TestCase):
         r['recompare_hashes'] = {'keel.o': False}
         self.assertEqual(harness.verdict(r), 'artifact-hash-mismatch')
 
+    def test_rejected_and_missing_cases_fail_the_run(self):
+        def result(case, rc=0, **fields):
+            r = {**self.result(), **fields}
+            return {**r, 'case': {**r['case'], 'id': case}, 'keel': dict(rc=rc)}
+        results = [result('equal'), result('differs', structure=dict(all_equal=False)), result('rejected', rc=1),
+                   result('wrong', runtime=dict(ref_ok=True, match=False))]
+        selected = [dict(id=name) for name in ('equal', 'differs', 'rejected', 'wrong', 'dead')]
+        self.assertEqual(harness.failed_cases(selected, results),
+                         [('rejected', 'keel-rejected'), ('wrong', 'RUNTIME-MISMATCH'), ('dead', 'no-result')])
+
     def test_metadata_and_runtime_are_independent(self):
         r = self.result(debug=True, target='a64')
         r['runtime'] = dict(ref_ok=True, match=True,

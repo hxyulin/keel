@@ -16,6 +16,9 @@ Example:
         --no-timing --chain-limit 0
 Rerun aggregation only: add --report-only.
 
+The exit status is 1 when Keel rejects a case, a program behaves differently or
+a case could not be compared. Object differences are reported, not failures.
+
 Rejected inputs keep the raw stderr, the first unsupported source line, and an
 optional diagnostic error chain built from a scratch copy with failing lines
 blanked. Chain objects are never compared or executed; they only rank work.
@@ -515,6 +518,19 @@ def verdict(r):
     return ('structure-differs' if s else 'accepted-uncompared') + suffix
 
 
+# Cases that compare nothing, or whose program behaves differently, fail the run.
+# Object differences are census data.
+FAILED_VERDICTS = {'no-result', 'generate-failed', 'artifact-hash-mismatch', 'source-changed', 'keel-rejected',
+                   'reference-rejected', 'reference-runtime-failed', 'RUNTIME-MISMATCH', 'structure-parse-error'}
+
+
+def failed_cases(selected, results):
+    """(case id, verdict) of every selected case that fails the run."""
+    verdicts = {r['case']['id']: verdict(r) for r in results}
+    labelled = [(c['id'], verdicts.get(c['id'], 'no-result')) for c in selected]
+    return [(case, label) for case, label in labelled if label in FAILED_VERDICTS]
+
+
 # Chain categories -> candidate fix units. `cascade` marks errors produced only because an earlier
 # diagnostic blanking moved data (e.g. a dropped `.section` line spills DWARF bytes into __bss).
 FIX_GROUPS = [
@@ -579,7 +595,7 @@ def greedy_unblock(results, target):
     return steps, len(needs)
 
 
-def report(out, results, vers, args):
+def report(out, results, vers, args, failed):
     L = []
     w = L.append
     w('Keel assembler compatibility with real rustc / clang++ assembly output')
@@ -626,6 +642,9 @@ def report(out, results, vers, args):
         verdicts.setdefault(verdict(r), []).append(r['case']['id'])
     for v, ids in sorted(verdicts.items(), key=lambda kv: -len(kv[1])):
         w(f'  {v:40s} {len(ids)}')
+    w(f'  failed cases: {len(failed)}')
+    for case, label in failed:
+        w(f'    {case}: {label}')
     w('  debug metadata: ' + ', '.join(f'{status}={sum(metadata_status(r) == status for r in results)}'
                                     for status in ('equal', 'differs', 'failed', 'unchecked', 'not-requested')))
     w('')
@@ -821,7 +840,7 @@ def main():
     if args.one:
         res = one(args.one)
         Path(json.loads(Path(args.one).read_text())['dir'], 'result.json').write_text(json.dumps(res, indent=1))
-        return
+        return 0
     keel = args.keel.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
     selected = [c for c in cases() if args.only in c['id']]
@@ -867,9 +886,11 @@ def main():
             res['versions'] = None
             results.append(res)
     (args.out / 'results.json').write_text(json.dumps(dict(versions=vers, results=results), indent=1))
-    report(args.out, results, vers, args)
-    print(f'wrote {args.out / "REPORT.txt"}')
+    failed = failed_cases(selected, results)
+    report(args.out, results, vers, args, failed)
+    print(f'wrote {args.out / "REPORT.txt"}; {len(failed)} of {len(selected)} cases failed')
+    return int(bool(failed) or not selected)
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
