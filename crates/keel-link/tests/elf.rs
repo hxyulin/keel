@@ -88,6 +88,17 @@ fn layout_relocations_got_bss_and_determinism() {
     assert_eq!(file.section_by_name(".bss").unwrap().size(), 96);
 }
 #[test]
+fn alignment_above_the_image_base_applies_to_addresses() {
+    let exe = link(&[object(&format!(
+        "{START}.data\n.byte 1\n.p2align 23\n.globl big\nbig: .quad 1\n.bss\n.p2align 25\n.globl zero\nzero: .zero 64\n.comm shared,8,16777216\n"
+    ))])
+    .unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert_eq!(value(&file, "big") % (1 << 23), 0);
+    assert_eq!(value(&file, "zero") % (1 << 25), 0);
+    assert_eq!(value(&file, "shared") % (1 << 24), 0);
+}
+#[test]
 fn common_merges_and_strong_overrides_weak_in_both_orders() {
     let a = object(".comm shared,16,16\n.text\n.weak answer\nanswer:\nret\n");
     let b = object(".comm shared,64,32\n.text\n.globl answer\nanswer:\nmov eax,42\nret\n");

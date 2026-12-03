@@ -262,6 +262,14 @@ fn align(n: u64, a: u64) -> Result<u64> {
         .filter(|v| *v <= LIMIT)
         .ok_or("ELF image exceeds 512 MiB limit".into())
 }
+/// The first image offset from `cursor` whose address is a multiple of `a`.
+/// Offsets and addresses differ by `BASE`, which is only 4 MiB aligned.
+fn align_mapped(cursor: u64, a: u64) -> Result<u64> {
+    align(0, a)?;
+    Some((BASE + cursor).next_multiple_of(a) - BASE)
+        .filter(|v| *v <= LIMIT)
+        .ok_or("ELF image exceeds 512 MiB limit".into())
+}
 fn end(n: u64, size: u64) -> Result<u64> {
     n.checked_add(size)
         .filter(|v| *v <= LIMIT)
@@ -1625,11 +1633,11 @@ fn layout(sections: &mut [Section], page: u64) -> Result<Vec<Segment>> {
                 if is_tls(section) && first_tls {
                     // Align the template base to every TLS contribution.
                     if !bss || !has_tdata {
-                        cursor = align(cursor, tls_align)?;
+                        cursor = align_mapped(cursor, tls_align)?;
                     }
                     first_tls = false;
                 }
-                cursor = align(
+                cursor = align_mapped(
                     cursor,
                     registration_alignments
                         .get(&index)
