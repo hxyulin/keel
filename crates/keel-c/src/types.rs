@@ -412,6 +412,8 @@ pub struct EnumDef<'a> {
     pub tag: Option<&'a str>,
     /// The selected integer storage representation.
     pub ty: Ty<'a>,
+    /// Whether the definition names its underlying type.
+    pub fixed: bool,
     pub values: Vec<(&'a str, i64)>,
 }
 

@@ -4538,6 +4538,18 @@ impl<'a> Parser<'a> {
                 };
                 self.attributes(&mut member_attrs)?;
                 ty = self.apply_type_attrs(ty, &mut member_attrs)?;
+                // Clang and GCC make an enum without negative enumerators
+                // unsigned. Ordinary enum objects are `int` here, but a
+                // bit-field must hold every enumerator that fits its width.
+                if width.is_some()
+                    && ty == INT
+                    && self.enum_identity(sugar).is_some_and(|id| {
+                        let def = &self.enums[id];
+                        !def.fixed && def.values.iter().all(|&(_, value)| value >= 0)
+                    })
+                {
+                    ty = UINT;
+                }
                 if let Some(width) = width
                     && (!ty.is_integer() || u64::from(width) > self.size_of(&ty) * 8)
                 {
@@ -4683,6 +4695,7 @@ impl<'a> Parser<'a> {
         self.enums.push(EnumDef {
             tag,
             ty: INT,
+            fixed: fixed.is_some(),
             values: Vec::new(),
         });
         let mut next = 0_i128;
@@ -4837,7 +4850,12 @@ impl<'a> Parser<'a> {
                 );
             }
         }
-        self.enums[id] = EnumDef { tag, ty, values };
+        self.enums[id] = EnumDef {
+            tag,
+            ty,
+            fixed: fixed.is_some(),
+            values,
+        };
         if let Some(tag) = tag {
             let scope = self.scopes.last_mut().unwrap();
             scope.tags.insert(tag, None);

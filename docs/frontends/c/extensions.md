@@ -308,8 +308,11 @@ constants retain the selected underlying integer type after the definition.
 C23 fixed underlying types retain their declared representation even with
 `packed`, and reject out-of-range values.
 
-Enum type identity is not separate from its integer representation. Ordinary
-small enums use `int`. Explicit enum alignment, fixed-type forward declarations
+Enum type identity is not separate from its integer representation, except that
+`_Generic` associations for different enum types do not match each other.
+Ordinary small enums use `int`. A bit-field of such an enum is unsigned when the
+enum has no negative enumerator, as in GCC and Clang. Explicit enum alignment,
+fixed-type forward declarations
 and enum representations wider than 64 bits reject. Existing ordinary
 incomplete-enum extensions use `int`; a later definition that would change
 that representation rejects rather than changing previously emitted types.
