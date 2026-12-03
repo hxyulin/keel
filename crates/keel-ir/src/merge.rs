@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 /// name, a strong one replaces weak ones and the first weak one wins among
 /// them; two strong ones are an error. Declarations of defined names go.
 ///
-/// Modules with debug info are rejected, as are renames of a symbol that
-/// assembly text may name.
+/// Assembly text keeps the names it uses, so a local symbol that assembly may
+/// name is not renamed. Modules with debug info are rejected, as are programs
+/// where two such modules use one name.
 pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
     if modules
         .iter()
@@ -19,6 +20,16 @@ pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
         return Err("merging modules with debug info is not supported".into());
     }
     let mentions: Vec<HashSet<String>> = modules.iter().map(mentioned).collect();
+    // What `mentions` holds only because of a local that can take another name.
+    let renamable: Vec<HashSet<String>> = modules
+        .iter()
+        .map(|module| {
+            locals(module)
+                .filter(|name| !assembly_texts(module).any(|text| may_name(text, name)))
+                .map(str::to_string)
+                .collect()
+        })
+        .collect();
     let mut taken: HashSet<String> = mentions.iter().flatten().cloned().collect();
     let mut merged = Module::default();
     let mut functions: HashMap<String, usize> = HashMap::new();
@@ -31,21 +42,15 @@ pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
                 .enumerate()
                 .any(|(j, names)| j != index && names.contains(name))
         };
-        let locals = module
-            .functions
-            .iter()
-            .filter(|f| f.local)
-            .map(|f| f.name.as_str())
-            .chain(
-                module
-                    .data
-                    .iter()
-                    .filter(|d| d.local)
-                    .map(|d| d.name.as_str()),
-            );
         let mut renames = HashMap::new();
-        for name in locals.filter(|name| elsewhere(name)) {
-            if assembly_texts(&module).any(|text| text.contains(name)) {
+        for name in locals(&module).filter(|name| elsewhere(name)) {
+            if !renamable[index].contains(name) {
+                let free = (0..mentions.len()).all(|j| {
+                    j == index || !mentions[j].contains(name) || renamable[j].contains(name)
+                });
+                if free {
+                    continue;
+                }
                 return Err(format!(
                     "cannot rename local `{name}` of module {index}: assembly may name it"
                 ));
@@ -167,6 +172,38 @@ fn assembly_texts(module: &Module) -> impl Iterator<Item = &str> {
     module.assembly.iter().map(String::as_str).chain(inline)
 }
 
+/// Whether assembly `text` may use `name` as a symbol, with or without the
+/// Darwin underscore. The first word of a statement is an instruction unless
+/// it is a label or an assignment.
+fn may_name(text: &str, name: &str) -> bool {
+    let symbol = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+    text.match_indices(name).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + name.len()..]);
+        let before = before
+            .strip_suffix('_')
+            .filter(|before| !before.ends_with(symbol))
+            .unwrap_or(before);
+        if before.ends_with(symbol) || after.starts_with(symbol) {
+            return false;
+        }
+        let statement = before.rsplit(['\n', ';']).next().unwrap_or(before);
+        let statement = match statement.split_once(':') {
+            Some((label, rest)) if label.trim().chars().all(symbol) => rest,
+            _ => statement,
+        };
+        !statement.trim().is_empty() || after.trim_start().starts_with([':', '='])
+    })
+}
+
+/// The names of a module's local definitions.
+fn locals(module: &Module) -> impl Iterator<Item = &str> {
+    let functions = module.functions.iter().filter(|f| f.local);
+    let data = module.data.iter().filter(|d| d.local);
+    functions
+        .map(|f| f.name.as_str())
+        .chain(data.map(|d| d.name.as_str()))
+}
+
 /// Every symbol name a module defines or refers to.
 fn mentioned(module: &Module) -> HashSet<String> {
     let mut names = HashSet::new();
@@ -242,6 +279,31 @@ mod tests {
         assert_eq!(callees(3), ["helper.1"]);
         crate::verify_module(&m).unwrap();
         assert_eq!(parse(&m.to_string()).unwrap().to_string(), m.to_string());
+    }
+
+    #[test]
+    fn assembly_keeps_the_names_it_uses() {
+        let module = |asm: &str| {
+            format!(
+                "module_asm \"{asm}\"\n\nfunc @m() -> i32 local {{\nblock0:\n    v0 = iconst.i32 1\n    return v0\n}}\n"
+            )
+        };
+        let names = |a: &str, b: &str| {
+            merge(&[&module(a), &module(b)])
+                .map(|m| m.functions.into_iter().map(|f| f.name).collect::<Vec<_>>())
+        };
+        for text in ["dmb ish", "m x0, x1", "1: m x0", "b.m 1f", "call mm", "a$m"] {
+            assert_eq!(names(text, text).unwrap(), ["m.0", "m.1"], "{text}");
+        }
+        for text in ["call m", ".quad _m+4", "m: nop", "_m = 4", "nop; bl m"] {
+            assert_eq!(names(text, "nop").unwrap(), ["m", "m.1"], "{text}");
+            assert_eq!(names("nop", text).unwrap(), ["m.0", "m"], "{text}");
+            let error = names(text, text).unwrap_err();
+            assert!(
+                error.contains("cannot rename local `m` of module 0"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
