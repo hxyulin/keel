@@ -60,6 +60,8 @@ pub(super) struct Script {
 }
 struct Parser {
     tokens: Vec<String>,
+    /// Whether each token directly follows the one before it.
+    adjacent: Vec<bool>,
     at: usize,
     expression_nodes: usize,
 }
@@ -246,9 +248,9 @@ impl Parser {
                 self.expect("(")?;
             }
             let mut pattern = self.take()?;
-            // Wildcards and '+' are separate expression tokens. Join only
-            // adjacent tokens (the lexer records whitespace as pattern breaks).
-            while self.eat("@join") {
+            // Wildcards and '+' are separate expression tokens. Whitespace
+            // separates patterns, so join only adjacent tokens.
+            while self.adjacent.get(self.at) == Some(&true) && !matches!(self.peek(), "(" | ")") {
                 pattern.push_str(&self.take()?);
             }
             if !pattern
@@ -348,12 +350,13 @@ impl Parser {
 
 impl Script {
     pub fn parse(text: &str) -> Result<Self> {
+        let (tokens, adjacent) = lex(text)?;
         let mut p = Parser {
-            tokens: lex(text)?,
+            tokens,
+            adjacent,
             at: 0,
             expression_nodes: 0,
         };
-        // The lexer preserves wildcard adjacency only inside input selectors.
         let mut script = Self {
             entry: None,
             commands: Vec::new(),
@@ -428,14 +431,15 @@ impl Script {
     }
 }
 
-fn lex(text: &str) -> Result<Vec<String>> {
+/// The tokens, and whether each one directly follows the one before it.
+fn lex(text: &str) -> Result<(Vec<String>, Vec<bool>)> {
     if !text.is_ascii() || text.len() > 1024 * 1024 {
         return Err("linker scripts require ASCII text of at most 1 MiB".into());
     }
     let bytes = text.as_bytes();
     let mut at = 0;
     let mut tokens: Vec<String> = Vec::new();
-    let mut selector_depth = None;
+    let mut adjacency = Vec::new();
     let mut depth = 0usize;
     let mut adjacent = false;
     while at < bytes.len() {
@@ -487,32 +491,17 @@ fn lex(text: &str) -> Result<Vec<String>> {
         }
         let token = &text[start..at];
         if token == "(" {
-            if tokens.last().is_some_and(|s| s == "*") {
-                selector_depth = Some(depth + 1);
-            }
             depth += 1;
-        }
-        if selector_depth.is_some()
-            && adjacent
-            && !matches!(token, "(" | ")")
-            && tokens
-                .last()
-                .is_some_and(|s| !matches!(s.as_str(), "(" | ")"))
-        {
-            tokens.push("@join".into());
-        }
-        tokens.push(token.to_owned());
-        if token == ")" {
-            if selector_depth == Some(depth) {
-                selector_depth = None;
-            }
+        } else if token == ")" {
             depth = depth
                 .checked_sub(1)
                 .ok_or("unbalanced script parentheses")?;
         }
+        tokens.push(token.to_owned());
+        adjacency.push(adjacent);
         adjacent = true;
     }
-    Ok(tokens)
+    Ok((tokens, adjacency))
 }
 
 #[cfg(test)]
@@ -527,6 +516,18 @@ mod tests {
             "SECTIONS { .text : { *(EXCLUDE_FILE(foo) .text) } }",
         ] {
             assert!(Script::parse(text).is_err(), "{text}");
+        }
+    }
+    #[test]
+    fn products_of_parenthesized_operands_are_not_selectors() {
+        for expr in [
+            "2 * (a+1)",
+            "2*(a<<1)",
+            "(1)*(2-a)*(3)",
+            "2 * (a+(b*(c-1)))",
+        ] {
+            let text = format!("x = {expr}; SECTIONS {{ .text : {{ y = {expr}; *(.text*) }} }}");
+            assert!(Script::parse(&text).is_ok(), "{text}");
         }
     }
     #[test]
