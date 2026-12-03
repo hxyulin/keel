@@ -437,7 +437,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         let size = if elem.runtime_sized() {
                             self.runtime_size(elem)?
                         } else {
-                            let size = self.size(elem).max(1);
+                            let size = self.size(elem);
                             self.b.ins().iconst(Type::I64, size as i64)
                         };
                         let d = if *inc { size } else { self.b.ins().ineg(size) };

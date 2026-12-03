@@ -58,5 +58,11 @@ int main(void) {
            KIND(total ? (void *)(1 - 1) : arr), KIND(total ? arr : 'a' - 'a'),
            KIND(total ? NONE : arr));
     printf("%d %d\n", KIND(total ? (void *)(long)total : arr), KIND(total ? (void *)(total, 0) : arr));
+    /* Elements of size 0 do not move a pointer. */
+    struct empty {} empties[4], *e = empties;
+    e++;
+    ++e;
+    e += 2;
+    printf("%d\n", (int)((char *)e - (char *)empties));
     return 0;
 }
