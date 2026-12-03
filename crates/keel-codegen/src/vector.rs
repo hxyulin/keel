@@ -18,7 +18,7 @@ pub(crate) fn canonical_mask(func: &Function, mut value: Value) -> bool {
             return false;
         };
         match *func.inst_data(inst) {
-            InstData::VectorIcmp { .. } => return true,
+            InstData::VectorIcmp { .. } | InstData::VectorFcmp { .. } => return true,
             InstData::Convert {
                 op: ConvertOp::SwidenLow,
                 arg,

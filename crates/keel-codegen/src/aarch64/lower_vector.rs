@@ -26,9 +26,7 @@ impl FunctionCompiler<'_> {
             }
             InstData::VectorExtract { arg, lane } => self.vector_extract(arg, lane, result),
             InstData::VectorInsert { args, lane } => self.vector_insert(args, lane, result),
-            InstData::VectorFcmp { .. } => {
-                unreachable!("legalized vector operation")
-            }
+            InstData::VectorFcmp { cond, args } => self.vector_float_compare(cond, args, result),
             _ => unreachable!("not a vector instruction"),
         }
     }
