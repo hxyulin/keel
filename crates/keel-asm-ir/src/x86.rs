@@ -732,7 +732,7 @@ pub use v2::{V2Form, V2Opcode, V2Spec};
 mod core;
 pub use core::{CoreOpcode, LoopKind, Repeat, StringKind};
 mod v3;
-pub use v3::{V3_FORMS, V3Form, V3Opcode, V3Operand};
+pub use v3::{V3_FORMS, V3Form, V3Opcode, V3Operand, vex_form};
 
 /// Includes operand-specific requirements (e.g. AVX2 register broadcasts).
 ///

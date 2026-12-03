@@ -1,6 +1,6 @@
 //! Stable Keel v3 identities and matching API. Encoding forms are generated
 //! from the shared pinned ISA catalogue by tools/x86-isa/generate.py.
-use super::{Features, Opcode, Operand, RegisterClass};
+use super::{ExtensionOpcode, Features, Opcode, Operand, RegisterClass};
 include!("isa/v3_opcodes.rs");
 impl V3Opcode {
     pub fn required_features(self) -> Features {
@@ -87,5 +87,39 @@ pub(super) fn form(opcode: Opcode, operands: &[Operand]) -> Option<&'static V3Fo
         .iter()
         .filter(|f| f.matches_operands(&i))
         .min_by_key(|f| (u8::from(f.w), f.map))
+}
+/// The AVX form of a legacy SSE instruction, and whether it names the
+/// destination again as its first source.
+pub fn vex_form(opcode: Opcode, operands: &[Operand]) -> Option<(Opcode, bool)> {
+    let class = |o: &Operand, class| matches!(o, Operand::Register(r) if r.class == class);
+    if !operands.iter().any(|o| class(o, RegisterClass::Xmm))
+        || operands.iter().any(|o| class(o, RegisterClass::Mmx))
+        || super::isa::opcode_features(opcode).avx
+        || matches!(opcode, Opcode::Evex(_))
+    {
+        return None;
+    }
+    let vex = Opcode::parse(&format!("v{opcode}"))?;
+    let repeat = match vex {
+        Opcode::Evex(_) => return None,
+        Opcode::V3(_) if form(vex, operands).is_some() => false,
+        Opcode::V3(_) => {
+            let first = operands.first()?;
+            let repeated: Vec<_> = std::iter::once(first).chain(operands).cloned().collect();
+            form(vex, &repeated)?;
+            true
+        }
+        Opcode::Vmovaps
+        | Opcode::Vmovups
+        | Opcode::Vmovapd
+        | Opcode::Vmovupd
+        | Opcode::Vucomiss
+        | Opcode::Vucomisd
+        | Opcode::Extension(ExtensionOpcode::Vaesimc | ExtensionOpcode::Vaeskeygenassist) => false,
+        // A register move merges into the first source; a load or store does not.
+        Opcode::Vmovss | Opcode::Vmovsd => operands.iter().all(|o| class(o, RegisterClass::Xmm)),
+        _ => true,
+    };
+    Some((vex, repeat))
 }
 pub use super::isa::V3_FORMS;

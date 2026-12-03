@@ -85,7 +85,9 @@ keeps the integer-register sign-bit sequence instead of adding mask data.
 Functions that use 256-bit vectors emit VZEROUPPER before each call and each
 return, except when a 256-bit value is passed as an argument or returned in
 YMM. Functions limited to 128-bit VEX instructions do not dirty upper YMM state
-and get no VZEROUPPER.
+and get no VZEROUPPER. Functions with 256-bit values use the VEX form of every
+SSE instruction that has one, because some cores charge for each switch between
+legacy SSE and VEX code while the upper halves are dirty.
 
 When AVX is enabled without AVX2, 256-bit transport (moves, loads and stores)
 stays legal, while integer widening to a 256-bit result goes through the shared

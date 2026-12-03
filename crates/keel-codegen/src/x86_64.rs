@@ -5490,6 +5490,33 @@ impl<'a> FunctionCompiler<'a> {
     fn emit_instruction<const N: usize>(
         &mut self,
         opcode: Opcode,
+        operands: [AsmOperand; N],
+        lock: bool,
+    ) {
+        // A legacy SSE instruction between 256-bit ones costs a state
+        // transition on some cores, or merges with the dirty upper half.
+        if self.wide_vectors
+            && let Some((opcode, repeat)) = keel_asm_ir::x86::vex_form(opcode, &operands)
+        {
+            match (repeat, &operands[..]) {
+                (false, _) => self.emit_encoded(opcode, operands, lock),
+                (true, [d, s]) => {
+                    self.emit_encoded(opcode, [d.clone(), d.clone(), s.clone()], lock);
+                }
+                (true, [d, s, control]) => self.emit_encoded(
+                    opcode,
+                    [d.clone(), d.clone(), s.clone(), control.clone()],
+                    lock,
+                ),
+                _ => unreachable!("SSE instruction with {N} operands"),
+            }
+            return;
+        }
+        self.emit_encoded(opcode, operands, lock);
+    }
+    fn emit_encoded<const N: usize>(
+        &mut self,
+        opcode: Opcode,
         mut operands: [AsmOperand; N],
         lock: bool,
     ) {

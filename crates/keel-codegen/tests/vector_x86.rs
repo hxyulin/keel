@@ -1129,3 +1129,18 @@ fn wide_constants_are_not_built_on_the_stack() {
         assert!(text.contains(".Lf_vector0\"]"), "{text}");
     }
 }
+
+#[test]
+fn functions_with_wide_values_use_no_legacy_sse_encodings() {
+    let source = "func @f(i32x8, ptr, f64, f32x4, i64) -> f64 {\nblock0(v0: i32x8, v1: ptr, v2: f64, v3: f32x4, v4: i64):\n store align 1 v0, v1\n v5 = load.f64 v1\n v6 = fdiv v5, v2\n v7 = fneg v6\n v8 = sitofp.f64 v4\n v9 = fadd v7, v8\n v10 = vshuffle v3, v3, [1, 0, 3, 2]\n v11 = vfcmp.lt v10, v3\n v12 = bitcast.f32x4 v11\n store align 1 v12, v1\n v13 = fsqrt v9\n return v13\n}\n";
+    let (text, _) = compile(
+        source,
+        SelectionTier::Full,
+        AllocationTier::Full,
+        false,
+        Features::for_level(CpuLevel::V3),
+    );
+    for line in text.lines().filter(|line| line.contains("xmm")) {
+        assert!(line.starts_with("\tv"), "{line}\n{text}");
+    }
+}
