@@ -457,7 +457,7 @@ counts the roots each one claimed.
 | `aarch64-abs`, `packed-abs` | backend | Scalar CMP and CSNEG; packed absolute value |
 | `aarch64-abs-diff` | backend | Widened absolute difference accumulated as SABAL |
 | `aarch64-packed-minmax` | backend | Packed compare and select as min or max |
-| `aarch64-extended-add` | backend | Pointer plus extended, shifted i32 index as one ADD |
+| `aarch64-extended-add` | backend | Pointer plus or minus a shifted index, also one extended from i32, as one ADD or SUB |
 | `aarch64-packed-low-load` | backend | Load used only by a low-half widening, as one 8-byte load |
 | `aarch64-replicate-load` | backend | Load splatted to every lane, as LD1R |
 | `aarch64-vector-immediate` | backend | Zero splats and shifts by a splatted constant as immediates |

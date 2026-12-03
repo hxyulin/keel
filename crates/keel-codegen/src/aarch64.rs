@@ -1835,13 +1835,18 @@ impl<'a> FunctionCompiler<'a> {
                 let a = self.use_reg(p.base, S0);
                 let b = self.use_reg(p.index, S1);
                 let d = self.def_reg(result);
+                let b = if p.extend == "lsl" {
+                    Reg::x(b)
+                } else {
+                    Reg::w(b)
+                };
                 self.mach(
-                    "add",
+                    if p.subtract { "sub" } else { "add" },
                     [
                         Reg::x(d).into(),
                         Reg::x(a).into(),
-                        Reg::w(b).into(),
-                        Arg::shift(if p.signed { "sxtw" } else { "uxtw" }, p.shift),
+                        b.into(),
+                        Arg::shift(p.extend, p.shift),
                     ],
                 );
                 self.def_done(result, d);
