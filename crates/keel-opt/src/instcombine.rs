@@ -79,6 +79,7 @@ rules! {
     QuotientReuse = "quotient-reuse",
     ComplementIndex = "complement-index",
     NarrowAnd = "narrow-and",
+    HighMultiply = "high-multiply",
 }
 
 impl Rule {
@@ -886,6 +887,57 @@ fn select(func: &Function, cond: Value, a: Value, b: Value, ty: Type, full: bool
     None
 }
 
+/// The high word of a 64 by 64-bit product, if `value` is an otherwise unused
+/// `i128` right shift of one by at least 64.
+fn high_product(func: &mut Function, inst: Inst, value: Value, uses: Uses) -> Option<InstData> {
+    if func.value_type(value) != Type::I128 || !uses.single(func, value) {
+        return None;
+    }
+    let (BinaryOp::Ushr, [product, shift]) = binary(func, value)? else {
+        return None;
+    };
+    let shift = count(func, shift, 128)?.checked_sub(64)?;
+    let (BinaryOp::Imul, factors) = binary(func, product)? else {
+        return None;
+    };
+    if !uses.single(func, product) {
+        return None;
+    }
+    let word = |factor: Value| match func.value_def(factor) {
+        ValueDef::Result(i, 0) => match *func.inst_data(i) {
+            InstData::Convert {
+                op: ConvertOp::Uext,
+                arg,
+                ..
+            } if func.value_type(func.resolve(arg)) == Type::I64 => Some(func.resolve(arg)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let args = match factors.map(word) {
+        [Some(a), Some(b)] => [a, b],
+        [Some(a), None] => {
+            let b = int_bits(func, factors[1]).filter(|&b| b <= mask(Type::I64))?;
+            [a, literal(func, inst, Type::I64, b)?]
+        }
+        _ => return None,
+    };
+    let high = InstData::Binary {
+        op: BinaryOp::Umulhi,
+        args,
+    };
+    if shift == 0 {
+        return Some(high);
+    }
+    let high = func.insert_inst(InsertPoint::Before(inst), high);
+    func.set_inst_loc(high, func.inst_loc(inst));
+    let shift = literal(func, inst, Type::I64, u128::from(shift))?;
+    Some(InstData::Binary {
+        op: BinaryOp::Ushr,
+        args: [func.first_result(high), shift],
+    })
+}
+
 /// Whether `simplify` has rules for the opcode of `data`, or `simplify_branch`
 /// for a terminator's.
 fn has_rules(data: &InstData) -> bool {
@@ -1206,6 +1258,13 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
                     Rule::TruncateBitwise,
                     Fold::Data(InstData::Convert { op, ty, arg: x }),
                 ));
+            }
+            if op == ConvertOp::Trunc
+                && ty == Type::I64
+                && full
+                && let Some(data) = high_product(func, inst, arg, uses)
+            {
+                return Some((Rule::HighMultiply, Fold::Data(data)));
             }
             if op == ConvertOp::PtrToInt
                 && let Some((BinaryOp::Ptradd, [base, offset])) = binary(func, arg)

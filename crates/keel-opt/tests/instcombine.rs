@@ -538,3 +538,43 @@ block0:
         assert_eq!(m.to_string().matches("bitcast").count(), count, "{m}");
     }
 }
+
+#[test]
+fn the_high_word_of_a_wide_product_is_one_operation() {
+    for (factor, shift, expected) in [
+        ("uext.i128 v1", 64, true),
+        ("uext.i128 v1", 67, true),
+        ("iconst.i128 8198552921648689607", 64, true),
+        ("iconst.i128 -3", 64, false),
+        ("sext.i128 v1", 64, false),
+        ("uext.i128 v1", 63, false),
+    ] {
+        let source = format!(
+            "func @f(i64, i64) -> i64 {{
+block0(v0: i64, v1: i64):
+    v2 = uext.i128 v0
+    v3 = {factor}
+    v4 = imul v2, v3
+    v5 = iconst.i128 {shift}
+    v6 = ushr v4, v5
+    v7 = trunc.i64 v6
+    return v7
+}}"
+        );
+        let (original, optimized) = optimize(&source);
+        assert_eq!(
+            optimized.to_string().contains("umulhi"),
+            expected,
+            "{factor}, {shift}"
+        );
+        for a in [0, 1, 3, u64::MAX, 1 << 63] {
+            for b in [0, 1, 5, u64::MAX, (1 << 63) + 1] {
+                assert_eq!(
+                    execute(&original.functions[0], &[a, b]),
+                    execute(&optimized.functions[0], &[a, b]),
+                    "{factor}, {shift}, {a}, {b}"
+                );
+            }
+        }
+    }
+}
