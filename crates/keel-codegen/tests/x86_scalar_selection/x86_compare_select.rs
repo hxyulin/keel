@@ -151,6 +151,37 @@ block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: ptr):
     assert!(split.contains("\tsetl\t"), "{split}");
 }
 #[test]
+fn float_selects_use_min_max_or_a_mask() {
+    for (ty, suffix) in [("f32", "ss"), ("f64", "sd")] {
+        for (cond, arms, expected) in [
+            ("lt", "v0, v1", "min"),
+            ("gt", "v1, v0", "min"),
+            ("gt", "v0, v1", "max"),
+            ("lt", "v1, v0", "max"),
+            // These pick another operand for equal zeros or a NaN.
+            ("le", "v0, v1", "cmp"),
+            ("ge", "v1, v0", "cmp"),
+            ("eq", "v0, v1", "cmp"),
+            ("lt", "v0, v2", "cmp"),
+        ] {
+            let source = format!(
+                "func @f({ty}, {ty}, {ty}) -> {ty} cc(c) {{
+block0(v0: {ty}, v1: {ty}, v2: {ty}):
+ v3 = fcmp.{cond} v0, v1
+ v4 = select v3, {arms}
+ return v4
+}}"
+            );
+            for pools in [&SPILLED, &keel_codegen::x86_64::REGISTERS] {
+                let (text, _) = compile(&source, SelectionTier::Full, AllocationTier::Full, pools);
+                assert!(text.contains(&format!("\t{expected}{suffix}\t")), "{text}");
+                assert!(!text.contains("\tj"), "{text}");
+                assert!(!text.contains("\tucomis"), "{text}");
+            }
+        }
+    }
+}
+#[test]
 fn compare_select_does_not_cross_effects_or_consume_shared_negated_condition() {
     for middle in ["v9 = load.i64 v4", "v9 = ineg v0"] {
         let shared = middle.contains("ineg");

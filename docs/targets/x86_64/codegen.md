@@ -276,6 +276,11 @@ reads it and only ordinary loads and stores stand between them. The result
 register holds one arm and CMOV replaces it with the other; reading either arm
 preserves the flags.
 
+A float select takes a comparison of its own type the same way. `a < b ? a : b`
+and `a > b ? a : b` are MINSD and MAXSD, with their results for NaNs and signed
+zeros. Other comparisons build a mask with CMPSD and blend the arms. Without
+such a comparison a float select branches around a move.
+
 With Bounded allocation in speed mode, an i32 or i64 comparison used only by
 its branch can also cross one stack-address definition in code without debug
 locations. The backend keeps the operands live until it emits the branch.

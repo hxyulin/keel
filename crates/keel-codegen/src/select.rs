@@ -611,10 +611,22 @@ impl Selection {
                 // operand override installed by fuse_compare_at.
                 compare = insts[end - 2];
             }
-            if !matches!(
-                func.value_type(func.resolve(args[1])),
-                Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
-            ) {
+            let ty = func.value_type(func.resolve(args[1]));
+            if matches!(ty, Type::F32 | Type::F64) {
+                // A compare of the same type becomes the mask of the select.
+                let ValueDef::Result(def, _) = func.value_def(cond) else {
+                    return None;
+                };
+                let InstData::Fcmp { args, .. } = *func.inst_data(def) else {
+                    return None;
+                };
+                return (uses[cond.index()] == 1
+                    && !func.attrs.x86_no_sse
+                    && func.value_type(func.resolve(args[0])) == ty)
+                    .then(|| selection.delayed_compare(func, insts, end, cond))
+                    .flatten();
+            }
+            if !matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr) {
                 return None;
             }
             let scalar = match *func.inst_data(compare) {

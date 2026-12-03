@@ -5837,6 +5837,7 @@ fn scalar(op: Opcode, ty: Type) -> Opcode {
         Opcode::Sqrtsd => Opcode::Sqrtss,
         Opcode::Roundsd => Opcode::Roundss,
         Opcode::Ucomisd => Opcode::Ucomiss,
+        Opcode::Cmpsd => Opcode::Cmpss,
         Opcode::Minsd => Opcode::Minss,
         Opcode::Maxsd => Opcode::Maxss,
         Opcode::Cvtsi2sd => Opcode::Cvtsi2ss,
