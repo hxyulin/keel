@@ -152,6 +152,7 @@ use keel_ir::{
     FloatCC, Function, Inst, InstData, IntCC, Intrinsic, Layout, Module, Ordering, OverflowOp,
     Purpose, RmwOp, Type, UnaryOp, Value, ValueDef,
 };
+use std::collections::BTreeSet;
 use std::fmt::Write;
 mod avx256;
 mod avx256_shuffle;
@@ -951,6 +952,8 @@ struct FunctionCompiler<'a> {
     packed_low_loads: HashMap<Inst, Value>,
     packed_sign_values: HashMap<Inst, packed_sign::Plan>,
     packed_and_not: HashMap<Inst, [Value; 2]>,
+    /// The other operand and the literal of each claimed float operation.
+    literal_operands: HashMap<Inst, (Value, u64)>,
     packed_positive_values: HashMap<Inst, Value>,
     /// Offset from `rsp` of each IR stack slot.
     stack_slot_offsets: crate::stack_frame::SlotOffsets,
@@ -1027,6 +1030,8 @@ struct FunctionCompiler<'a> {
     uses_trap: bool,
     /// Scalar magnitude/sign masks referenced by this function (f32, f64).
     float_masks: u8,
+    /// The single (`true`) and double precision literals the code reads.
+    float_literals: BTreeSet<(bool, u64)>,
     /// 256-bit constants emitted after the function.
     vector_constants: Vec<[u8; 32]>,
     /// Whether to emit `.loc` directives.
@@ -1472,6 +1477,7 @@ impl<'a> FunctionCompiler<'a> {
             packed_sign_values,
             packed_and_not,
             packed_low_loads,
+            literal_operands,
         } = covers;
         let dispatch_tails = crate::dispatch_tail::plan(
             func,
@@ -1507,6 +1513,7 @@ impl<'a> FunctionCompiler<'a> {
             packed_positive_values,
             packed_sign_values,
             packed_and_not,
+            literal_operands,
             packed_absolute_values,
             selection,
             stack_slot_offsets,
@@ -1570,6 +1577,7 @@ impl<'a> FunctionCompiler<'a> {
             out: Output::new(structured),
             uses_trap: false,
             float_masks: 0,
+            float_literals: BTreeSet::new(),
             vector_constants: Vec::new(),
             debug: false,
             unwind_tables: crate::UnwindTables::All,
@@ -1771,6 +1779,16 @@ impl<'a> FunctionCompiler<'a> {
                 self.out.bytes(&bits.to_le_bytes());
                 self.out.bytes(&bits.to_le_bytes());
             }
+        }
+        let mut align = 0;
+        for &(single, bits) in &self.float_literals {
+            let bytes = &bits.to_le_bytes()[..if single { 4 } else { 8 }];
+            if align != bytes.len() {
+                align = bytes.len();
+                self.out.align(align.trailing_zeros());
+            }
+            self.out.label(float_literal_label(name, single, bits));
+            self.out.bytes(bytes);
         }
         for (i, bytes) in self.vector_constants.iter().enumerate() {
             self.out.align(5);
@@ -2081,6 +2099,12 @@ impl<'a> FunctionCompiler<'a> {
             Some(Cover::X86PackedAndNot) => {
                 let args = self.packed_and_not[&inst];
                 self.vector_and_not(args, result);
+            }
+            Some(Cover::X86FloatLiteral) => {
+                let InstData::Binary { op, .. } = *func.inst_data(inst) else {
+                    unreachable!("selected float arithmetic")
+                };
+                self.float_literal_binary(op, self.literal_operands[&inst], result);
             }
             Some(Cover::X86PackedPositive) => {
                 let addr = self.packed_positive_values[&inst];
@@ -4134,6 +4158,16 @@ impl<'a> FunctionCompiler<'a> {
         sized(symbol_memory(rip(), &label, Modifier::None), 128)
     }
 
+    /// The literal `bits` of scalar type `ty`, kept with the function like the
+    /// masks above.
+    fn float_literal(&mut self, ty: Type, bits: u64) -> Memory {
+        let single = ty == Type::F32;
+        self.float_literals.insert((single, bits));
+        let label = float_literal_label(&self.func.name, single, bits);
+        let width = if single { 32 } else { 64 };
+        sized(symbol_memory(rip(), &label, Modifier::None), width)
+    }
+
     /// Float negation, absolute value and copysign flip or clear the sign
     /// bit; the rest are SSE instructions (`roundsd` is SSE4.1).
     fn float_unary(&mut self, inst: Inst, op: UnaryOp, arg: Value, d: u8) {
@@ -4208,27 +4242,40 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
+    /// Arithmetic of `other` with a literal as the second source.
+    fn float_literal_binary(
+        &mut self,
+        op: BinaryOp,
+        (other, bits): (Value, u64),
+        result: Option<Value>,
+    ) {
+        let ty = self.ty(other);
+        let d = self.def_freg(result);
+        let a = self.use_freg(other, FS0);
+        let literal = self.float_literal(ty, bits);
+        let (legacy, avx) = float_arithmetic(op, ty).expect("selected float arithmetic");
+        if self.features.avx {
+            self.emit(avx, [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(literal)]);
+        } else {
+            if d != a {
+                self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(xmm(a))]);
+            }
+            self.emit(legacy, [asm_arg(xmm(d)), asm_arg(literal)]);
+        }
+        self.def_done(result, d);
+    }
+
     fn float_binary(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2], d: u8) {
         let ty = self.ty(args[0]);
+        let arithmetic = float_arithmetic(op, ty);
         let a = self.use_freg(args[0], FS0);
         let b = self.use_freg(args[1], FS1);
 
-        if self.features.avx {
-            let opcode = match (op, ty == Type::F32) {
-                (BinaryOp::Fadd, true) => Some(Opcode::Vaddss),
-                (BinaryOp::Fadd, false) => Some(Opcode::Vaddsd),
-                (BinaryOp::Fsub, true) => Some(Opcode::Vsubss),
-                (BinaryOp::Fsub, false) => Some(Opcode::Vsubsd),
-                (BinaryOp::Fmul, true) => Some(Opcode::Vmulss),
-                (BinaryOp::Fmul, false) => Some(Opcode::Vmulsd),
-                (BinaryOp::Fdiv, true) => Some(Opcode::Vdivss),
-                (BinaryOp::Fdiv, false) => Some(Opcode::Vdivsd),
-                _ => None,
-            };
-            if let Some(opcode) = opcode {
-                self.emit(opcode, [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(xmm(b))]);
-                return;
-            }
+        if self.features.avx
+            && let Some((_, opcode)) = arithmetic
+        {
+            self.emit(opcode, [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(xmm(b))]);
+            return;
         }
 
         if op == BinaryOp::Fcopysign && self.goal != crate::CodegenGoal::Size {
@@ -4265,13 +4312,8 @@ impl<'a> FunctionCompiler<'a> {
         }
         match op {
             BinaryOp::Fadd | BinaryOp::Fsub | BinaryOp::Fmul | BinaryOp::Fdiv => {
-                let mnemonic = match op {
-                    BinaryOp::Fadd => Opcode::Add,
-                    BinaryOp::Fsub => Opcode::Sub,
-                    BinaryOp::Fmul => Opcode::Mul,
-                    _ => Opcode::Div,
-                };
-                self.emit(scalar(mnemonic, ty), [asm_arg(xd), asm_arg(xb)]);
+                let (opcode, _) = arithmetic.expect("float arithmetic");
+                self.emit(opcode, [asm_arg(xd), asm_arg(xb)]);
             }
             // `minsd`/`maxsd` give the second operand for a NaN or two
             // zeros. IEEE minimum wants NaN, and -0 below +0: for equal
@@ -5814,6 +5856,25 @@ fn condition(cc: &str) -> u8 {
         "g" => 15,
         _ => unreachable!("compiler condition {cc}"),
     }
+}
+
+/// The legacy and VEX opcodes of scalar float arithmetic.
+fn float_arithmetic(op: BinaryOp, ty: Type) -> Option<(Opcode, Opcode)> {
+    Some(match (op, ty == Type::F32) {
+        (BinaryOp::Fadd, true) => (Opcode::Addss, Opcode::Vaddss),
+        (BinaryOp::Fadd, false) => (Opcode::Addsd, Opcode::Vaddsd),
+        (BinaryOp::Fsub, true) => (Opcode::Subss, Opcode::Vsubss),
+        (BinaryOp::Fsub, false) => (Opcode::Subsd, Opcode::Vsubsd),
+        (BinaryOp::Fmul, true) => (Opcode::Mulss, Opcode::Vmulss),
+        (BinaryOp::Fmul, false) => (Opcode::Mulsd, Opcode::Vmulsd),
+        (BinaryOp::Fdiv, true) => (Opcode::Divss, Opcode::Vdivss),
+        (BinaryOp::Fdiv, false) => (Opcode::Divsd, Opcode::Vdivsd),
+        _ => return None,
+    })
+}
+
+fn float_literal_label(function: &str, single: bool, bits: u64) -> String {
+    format!(".L{function}_f{}_{bits:x}", if single { 32 } else { 64 })
 }
 
 fn scalar(op: Opcode, ty: Type) -> Opcode {

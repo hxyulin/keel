@@ -558,6 +558,7 @@ pub(super) struct Covers {
     pub packed_sign_values: HashMap<Inst, packed_sign::Plan>,
     pub packed_and_not: HashMap<Inst, [Value; 2]>,
     pub packed_low_loads: HashMap<Inst, Value>,
+    pub literal_operands: HashMap<Inst, (Value, u64)>,
 }
 
 impl Covers {
@@ -732,6 +733,14 @@ impl Covers {
         if signed_byte {
             selection.fold_signed_byte_loads(func, uses);
         }
+        let literal_operands = if present.float_constant
+            && goal != crate::CodegenGoal::Size
+            && selection.enabled(Cover::X86FloatLiteral)
+        {
+            fold_float_literals(func, uses, &mut selection)
+        } else {
+            HashMap::default()
+        };
         Self {
             selection,
             compact_flags,
@@ -741,8 +750,53 @@ impl Covers {
             packed_sign_values,
             packed_and_not,
             packed_low_loads,
+            literal_operands,
         }
     }
+}
+
+/// Reads a float constant with one use from memory at its arithmetic. Both
+/// operand orders of an addition or multiplication give the same value.
+fn fold_float_literals(
+    func: &Function,
+    uses: &[u8],
+    selection: &mut crate::select::Selection,
+) -> HashMap<Inst, (Value, u64)> {
+    let mut literals = HashMap::default();
+    for (_, inst) in func.layout_insts() {
+        let InstData::Binary { op, args } = *func.inst_data(inst) else {
+            continue;
+        };
+        let commutes = match op {
+            BinaryOp::Fadd | BinaryOp::Fmul => true,
+            BinaryOp::Fsub | BinaryOp::Fdiv => false,
+            _ => continue,
+        };
+        let args = args.map(|v| func.resolve(v));
+        for [other, literal] in [args, [args[1], args[0]]]
+            .into_iter()
+            .take(1 + usize::from(commutes))
+        {
+            let ValueDef::Result(fconst, _) = func.value_def(literal) else {
+                continue;
+            };
+            let InstData::Fconst { bits, .. } = *func.inst_data(fconst) else {
+                continue;
+            };
+            if bits != 0
+                && uses[literal.index()] == 1
+                && selection.is_free(inst)
+                && selection.is_free(fconst)
+            {
+                selection.claim(Cover::X86FloatLiteral, inst);
+                selection.cover(fconst);
+                selection.set_operands(inst, vec![other]);
+                literals.insert(inst, (other, bits));
+                break;
+            }
+        }
+    }
+    literals
 }
 
 fn fold_memory_compare_immediates(

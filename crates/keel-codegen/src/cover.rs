@@ -52,6 +52,8 @@ covers! {
     X86BinaryMemory = "x86-binary-memory", X86;
     /// An adjacent load encoded as an integer compare's memory RHS.
     X86CompareMemory = "x86-compare-memory", X86;
+    /// A single-use float constant encoded as an arithmetic memory operand.
+    X86FloatLiteral = "x86-float-literal", X86;
     /// A shifted low-bit mask as one UBFX.
     Aarch64Ubfx = "aarch64-ubfx", AARCH64;
     /// A multiply by a tuned constant as shift and add.

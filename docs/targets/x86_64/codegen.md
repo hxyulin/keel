@@ -336,6 +336,10 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   `load.i64; vsplat.i64x2; bitcast.i32x4; swiden_low.i64x2` with single-use
   intermediates becomes `pmovsxdq xmm, m64`.
 
+Outside Size, the other nonzero scalar float constants are also read from
+memory. A function's literals follow its code, like its sign masks. Size builds
+them in a general register.
+
 ## Covers
 
 Every cover is off at Baseline selection and on at Covers (the `-O0`
@@ -360,6 +364,7 @@ is used only by that branch.
 | `x86-select-compare` | backend | Single-use scalar compare re-emitted at its select (see [scalar compare and select](#scalar-compare-and-select)) |
 | `x86-packed-positive`, `x86-packed-sign` | backend | i64x2 positive filters, clamps and sign selects |
 | `x86-packed-and-not` | backend | single-use packed complement consumed by an AND, as `pandn` |
+| `x86-float-literal` | backend | Single-use float constant as the memory operand of `fadd`, `fsub`, `fmul` or `fdiv` |
 | `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-byte-load` | backend | Widening loads |
 
 ### LEA for multiply by three plus a constant

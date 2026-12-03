@@ -62,60 +62,44 @@
 	# v22 = iadd v1, v21
 	lea	r15, [rdi + 10]
 	# v23 = fconst.f64 1.5
-	movabs	rax, 4609434218613702656
-	movq	xmm1, rax
 	# v24 = fadd v2, v23
 	movaps	xmm13, xmm0
-	addsd	xmm13, xmm1
+	addsd	xmm13, qword ptr [rip + ".Lk_through_f64_3ff8000000000000"]
 	movsd	qword ptr [rbp + -104], xmm13
 	# v25 = fconst.f64 2.5
-	movabs	rax, 4612811918334230528
-	movq	xmm1, rax
 	# v26 = fadd v2, v25
 	movaps	xmm13, xmm0
-	addsd	xmm13, xmm1
+	addsd	xmm13, qword ptr [rip + ".Lk_through_f64_4004000000000000"]
 	movsd	qword ptr [rbp + -96], xmm13
 	# v27 = fconst.f64 3.5
-	movabs	rax, 4615063718147915776
-	movq	xmm1, rax
 	# v28 = fadd v2, v27
 	movaps	xmm13, xmm0
-	addsd	xmm13, xmm1
+	addsd	xmm13, qword ptr [rip + ".Lk_through_f64_400c000000000000"]
 	movsd	qword ptr [rbp + -88], xmm13
 	# v29 = fconst.f64 4.5
-	movabs	rax, 4616752568008179712
-	movq	xmm1, rax
 	# v30 = fadd v2, v29
 	movaps	xmm13, xmm0
-	addsd	xmm13, xmm1
+	addsd	xmm13, qword ptr [rip + ".Lk_through_f64_4012000000000000"]
 	movsd	qword ptr [rbp + -80], xmm13
 	# v31 = fconst.f64 5.5
-	movabs	rax, 4617878467915022336
-	movq	xmm1, rax
 	# v32 = fadd v2, v31
 	movaps	xmm13, xmm0
-	addsd	xmm13, xmm1
+	addsd	xmm13, qword ptr [rip + ".Lk_through_f64_4016000000000000"]
 	movsd	qword ptr [rbp + -72], xmm13
 	# v33 = fconst.f64 6.5
-	movabs	rax, 4619004367821864960
-	movq	xmm1, rax
 	# v34 = fadd v2, v33
 	movaps	xmm13, xmm0
-	addsd	xmm13, xmm1
+	addsd	xmm13, qword ptr [rip + ".Lk_through_f64_401a000000000000"]
 	movsd	qword ptr [rbp + -64], xmm13
 	# v35 = fconst.f64 7.5
-	movabs	rax, 4620130267728707584
-	movq	xmm1, rax
 	# v36 = fadd v2, v35
 	movaps	xmm13, xmm0
-	addsd	xmm13, xmm1
+	addsd	xmm13, qword ptr [rip + ".Lk_through_f64_401e000000000000"]
 	movsd	qword ptr [rbp + -56], xmm13
 	# v37 = fconst.f64 8.5
-	movabs	rax, 4620974692658839552
-	movq	xmm1, rax
 	# v38 = fadd v2, v37
 	movaps	xmm13, xmm0
-	addsd	xmm13, xmm1
+	addsd	xmm13, qword ptr [rip + ".Lk_through_f64_4021000000000000"]
 	movsd	qword ptr [rbp + -48], xmm13
 	# v39 = call_indirect v0(v1) : (i64) -> i64 cc(c)
 	mov	r10, rsi
@@ -195,4 +179,21 @@
 .Lk_through_end:
 	.cfi_endproc
 	.size "k_through", .-"k_through"
+	.p2align	3
+.Lk_through_f64_3ff8000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 248, 63
+.Lk_through_f64_4004000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 4, 64
+.Lk_through_f64_400c000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 12, 64
+.Lk_through_f64_4012000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 18, 64
+.Lk_through_f64_4016000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 22, 64
+.Lk_through_f64_401a000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 26, 64
+.Lk_through_f64_401e000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 30, 64
+.Lk_through_f64_4021000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 33, 64
 	.section	".note.GNU-stack","",@progbits

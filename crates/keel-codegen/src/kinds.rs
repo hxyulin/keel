@@ -34,6 +34,7 @@ pub(crate) struct InstKinds {
     pub atomic_cas: bool,
     /// Any atomic load, store, read-modify-write or compare-and-swap.
     pub atomic: bool,
+    pub float_constant: bool,
     /// `fnearest`, `ffloor`, `fceil` or `ftrunc`.
     pub rounding: bool,
     pub vector_splat: bool,
@@ -164,6 +165,7 @@ fn visit(
                 *op == ConvertOp::SwidenLow && *ty == keel_ir::Type::Vector(VectorType::I64x2);
         }
         InstData::Fma { .. } => kinds.fma = true,
+        InstData::Fconst { .. } => kinds.float_constant = true,
         _ => {}
     }
 }

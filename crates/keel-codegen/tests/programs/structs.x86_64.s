@@ -866,29 +866,21 @@
 	mov	rsi, rdi
 .Lk_pass_fafter_block0:
 	# v1 = fconst.f64 1.0
-	movabs	rax, 4607182418800017408
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lk_pass_fafter_f64_3ff0000000000000"]
 	# v2 = fconst.f64 2.0
-	movabs	rax, 4611686018427387904
-	movq	xmm1, rax
+	movsd	xmm1, qword ptr [rip + ".Lk_pass_fafter_f64_4000000000000000"]
 	# v3 = fconst.f64 3.0
-	movabs	rax, 4613937818241073152
-	movq	xmm2, rax
+	movsd	xmm2, qword ptr [rip + ".Lk_pass_fafter_f64_4008000000000000"]
 	# v4 = fconst.f64 4.0
-	movabs	rax, 4616189618054758400
-	movq	xmm3, rax
+	movsd	xmm3, qword ptr [rip + ".Lk_pass_fafter_f64_4010000000000000"]
 	# v5 = fconst.f64 5.0
-	movabs	rax, 4617315517961601024
-	movq	xmm4, rax
+	movsd	xmm4, qword ptr [rip + ".Lk_pass_fafter_f64_4014000000000000"]
 	# v6 = fconst.f64 6.0
-	movabs	rax, 4618441417868443648
-	movq	xmm5, rax
+	movsd	xmm5, qword ptr [rip + ".Lk_pass_fafter_f64_4018000000000000"]
 	# v7 = fconst.f64 7.0
-	movabs	rax, 4619567317775286272
-	movq	xmm6, rax
+	movsd	xmm6, qword ptr [rip + ".Lk_pass_fafter_f64_401c000000000000"]
 	# v8 = fconst.f32 0.5
-	movabs	rax, 1056964608
-	movq	xmm7, rax
+	movss	xmm7, dword ptr [rip + ".Lk_pass_fafter_f32_3f000000"]
 	# v9 = call @c_fafter(v1, v2, v3, v4, v5, v6, v7, v0, v8)
 	mov	rax, qword ptr [rsi]
 	mov	qword ptr [rsp], rax
@@ -905,6 +897,24 @@
 .Lk_pass_fafter_end:
 	.cfi_endproc
 	.size "k_pass_fafter", .-"k_pass_fafter"
+	.p2align	3
+.Lk_pass_fafter_f64_3ff0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 240, 63
+.Lk_pass_fafter_f64_4000000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 0, 64
+.Lk_pass_fafter_f64_4008000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 8, 64
+.Lk_pass_fafter_f64_4010000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 16, 64
+.Lk_pass_fafter_f64_4014000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 20, 64
+.Lk_pass_fafter_f64_4018000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 24, 64
+.Lk_pass_fafter_f64_401c000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 28, 64
+	.p2align	2
+.Lk_pass_fafter_f32_3f000000:
+	.byte	0, 0, 0, 63
 	.section	".text","ax",@progbits
 	.globl "k_pass_after8"
 	.p2align	4
@@ -1050,32 +1060,23 @@
 	mov	rdi, r11
 .Lk_pass_fstack_block0:
 	# v2 = fconst.f64 1.0
-	movabs	rax, 4607182418800017408
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lk_pass_fstack_f64_3ff0000000000000"]
 	# v3 = fconst.f64 2.0
-	movabs	rax, 4611686018427387904
-	movq	xmm1, rax
+	movsd	xmm1, qword ptr [rip + ".Lk_pass_fstack_f64_4000000000000000"]
 	# v4 = fconst.f64 3.0
-	movabs	rax, 4613937818241073152
-	movq	xmm2, rax
+	movsd	xmm2, qword ptr [rip + ".Lk_pass_fstack_f64_4008000000000000"]
 	# v5 = fconst.f64 4.0
-	movabs	rax, 4616189618054758400
-	movq	xmm3, rax
+	movsd	xmm3, qword ptr [rip + ".Lk_pass_fstack_f64_4010000000000000"]
 	# v6 = fconst.f64 5.0
-	movabs	rax, 4617315517961601024
-	movq	xmm4, rax
+	movsd	xmm4, qword ptr [rip + ".Lk_pass_fstack_f64_4014000000000000"]
 	# v7 = fconst.f64 6.0
-	movabs	rax, 4618441417868443648
-	movq	xmm5, rax
+	movsd	xmm5, qword ptr [rip + ".Lk_pass_fstack_f64_4018000000000000"]
 	# v8 = fconst.f64 7.0
-	movabs	rax, 4619567317775286272
-	movq	xmm6, rax
+	movsd	xmm6, qword ptr [rip + ".Lk_pass_fstack_f64_401c000000000000"]
 	# v9 = fconst.f64 8.0
-	movabs	rax, 4620693217682128896
-	movq	xmm7, rax
+	movsd	xmm7, qword ptr [rip + ".Lk_pass_fstack_f64_4020000000000000"]
 	# v10 = fconst.f32 0.75
-	movabs	rax, 1061158912
-	movq	xmm8, rax
+	movss	xmm8, dword ptr [rip + ".Lk_pass_fstack_f32_3f400000"]
 	# v11 = call @c_fstack(v2, v3, v4, v5, v6, v7, v8, v9, v0, v10, v1)
 	mov	rax, qword ptr [rsi]
 	mov	qword ptr [rsp], rax
@@ -1097,6 +1098,26 @@
 .Lk_pass_fstack_end:
 	.cfi_endproc
 	.size "k_pass_fstack", .-"k_pass_fstack"
+	.p2align	3
+.Lk_pass_fstack_f64_3ff0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 240, 63
+.Lk_pass_fstack_f64_4000000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 0, 64
+.Lk_pass_fstack_f64_4008000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 8, 64
+.Lk_pass_fstack_f64_4010000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 16, 64
+.Lk_pass_fstack_f64_4014000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 20, 64
+.Lk_pass_fstack_f64_4018000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 24, 64
+.Lk_pass_fstack_f64_401c000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 28, 64
+.Lk_pass_fstack_f64_4020000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 32, 64
+	.p2align	2
+.Lk_pass_fstack_f32_3f400000:
+	.byte	0, 0, 64, 63
 	.section	".text","ax",@progbits
 	.globl "k_scribble_big"
 	.p2align	4

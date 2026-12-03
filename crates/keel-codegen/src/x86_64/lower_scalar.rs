@@ -10,10 +10,18 @@ impl FunctionCompiler<'_> {
                 significand,
                 sign_exp,
             } => self.f80_constant(result, significand, sign_exp),
-            InstData::Fconst { bits, .. } => {
+            InstData::Fconst { ty, bits } => {
                 let d = self.def_freg(result);
                 if bits == 0 {
                     self.emit(Opcode::Xorps, [asm_arg(xmm(d)), asm_arg(xmm(d))]);
+                } else if self.goal != crate::CodegenGoal::Size {
+                    let literal = self.float_literal(ty, bits);
+                    let load = if ty == Type::F32 {
+                        Opcode::Movss
+                    } else {
+                        Opcode::Movsd
+                    };
+                    self.emit(load, [asm_arg(xmm(d)), asm_arg(literal)]);
                 } else {
                     self.emit(Opcode::Movabs, [asm_arg(r64(0)), asm_arg(bits)]);
                     self.emit(Opcode::Movq, [asm_arg(xmm(d)), asm_arg(r64(0))]);
