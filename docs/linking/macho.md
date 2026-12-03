@@ -345,8 +345,9 @@ extensions are outside the tested contract.
 
 Raw assembler names `section$start$SEG$SECT` and `section$end$SEG$SECT` resolve
 to the start and one past the end of an ordinary merged regular or zerofill
-section. C callers can use these exact names through assembler labels (no extra
-underscore). Boundaries include inter-contribution padding but not padding after
+section. Assembly and objects from Clang, whose asm labels accept these exact
+names, can refer to them. `keel cc` rejects such a label because it has no leading
+underscore. Boundaries include inter-contribution padding but not padding after
 the final contribution. They are private-extern, resolved after layout, and
 have no dyld export, import or stub; GOT slots and pointer rebases work
 normally. Selected input definitions (including weak and common) take
