@@ -299,7 +299,14 @@ mod tests {
         for text in ["dmb ish", "m x0, x1", "1: m x0", "b.m 1f", "call mm", "a$m"] {
             assert_eq!(names(text, text).unwrap(), ["m.0", "m.1"], "{text}");
         }
-        for text in ["call m", "movq $m, %rax", ".quad _m+4", "m: nop", "_m = 4", "nop; bl m"] {
+        for text in [
+            "call m",
+            "movq $m, %rax",
+            ".quad _m+4",
+            "m: nop",
+            "_m = 4",
+            "nop; bl m",
+        ] {
             assert_eq!(names(text, "nop").unwrap(), ["m", "m.1"], "{text}");
             assert_eq!(names("nop", text).unwrap(), ["m.0", "m"], "{text}");
             let error = names(text, text).unwrap_err();
