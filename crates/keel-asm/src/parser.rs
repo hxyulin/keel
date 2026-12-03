@@ -1676,6 +1676,9 @@ fn resolve_assignments<'a>(
 ) -> Result<(Constants<'a>, BTreeMap<&'a str, &'a str>), Error> {
     let mut constants = BTreeMap::new();
     let mut alias_definitions = BTreeMap::new();
+    // Each alias with the one before it of the same target, and the last of each target.
+    let mut names = Vec::new();
+    let mut newest = FxHashMap::default();
     while !aliases.is_empty() {
         let mut resolved = Vec::new();
         for (&name, (line, expr)) in &aliases {
@@ -1697,14 +1700,8 @@ fn resolve_assignments<'a>(
                 // replacing annotations on the alias itself. Keep this identity
                 // separate from locations, visibility and linker-atom ownership.
                 alias_definitions.insert(name, alias_definitions.get(add).copied().unwrap_or(add));
-                // Source order is significant for temporary labels at atom ends.
-                // Keep aliases beside their target, rather than assigning them
-                // to whichever function happened to be parsed last.
-                let position = label_order
-                    .iter()
-                    .position(|(label, _)| *label == add)
-                    .ok_or_else(|| err("symbol alias has no source definition"))?;
-                label_order.insert(position + 1, (name, target));
+                let older = newest.insert(add, names.len());
+                names.push((name, older));
                 resolved.push(name);
                 continue;
             }
@@ -1750,6 +1747,25 @@ fn resolve_assignments<'a>(
         for name in resolved {
             aliases.remove(name);
         }
+    }
+    // Source order is significant for temporary labels at atom ends. Keep aliases
+    // beside their target, rather than assigning them to whichever function
+    // happened to be parsed last.
+    if !names.is_empty() {
+        let bump = label_order.bump();
+        let mut order = BumpVec::with_capacity_in(label_order.len() + names.len(), bump);
+        let mut pending = Vec::<usize>::new();
+        for &(label, location) in &*label_order {
+            order.push((label, location));
+            pending.extend(newest.get(label));
+            while let Some(index) = pending.pop() {
+                let (name, older) = names[index];
+                order.push((name, location));
+                pending.extend(older);
+                pending.extend(newest.get(name));
+            }
+        }
+        *label_order = order;
     }
     Ok((constants, alias_definitions))
 }
