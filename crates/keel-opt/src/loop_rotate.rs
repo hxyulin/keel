@@ -1,8 +1,9 @@
 //! Bounded guarded rotation. Header tests are copied to the latch; the original
 //! entry guard remains, so no body access executes on an empty loop.
 use crate::loop_ir::{clone_inst, has_debug, remapped};
+use crate::scratch::Scratch;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{Block, Function, InstData as D, Value};
+use keel_ir::{Block, EntityRef, Function, InstData as D, Value};
 
 const MAX_FORWARD_BLOCKS: usize = 12;
 
@@ -142,10 +143,18 @@ fn rotate(f: &mut Function, h: Block, batched: bool) -> bool {
     // same scan also discovers blocks needing forwarded values.
     let mut used = 0u16;
     let mut work = Vec::new();
+    // Testing each block's dominance would walk the whole dominator chain.
+    let mut dominated = Scratch::filled(f.num_blocks(), false);
+    dominated[h.index()] = true;
+    for &b in dom.rpo() {
+        if let Some(idom) = dom.idom(b) {
+            dominated[b.index()] |= dominated[idom.index()];
+        }
+    }
     for b in f.blocks() {
         // The verifier enforces dominance for reachable uses. Keep scanning
         // unreachable blocks, whose uses can still rule out rotation.
-        if b == h || (dom.is_reachable(b) && !dom.dominates(h, b)) {
+        if b == h || (dom.is_reachable(b) && !dominated[b.index()]) {
             continue;
         }
         let mut uses_header = false;
