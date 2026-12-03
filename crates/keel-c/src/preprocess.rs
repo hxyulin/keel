@@ -433,7 +433,7 @@ fn preprocess_inner<const TRACK: bool>(
             pp.undefined.insert(arena.alloc_str(name));
         }
     }
-    let canonical = pp.canonical_path(Path::new(path));
+    let canonical = pp.canonical_path(Path::new(path), false);
     if let Some(deps) = &mut pp.dependencies {
         deps.seen.insert(canonical);
     }
@@ -447,6 +447,7 @@ fn preprocess_inner<const TRACK: bool>(
             let include = if header.is_file() {
                 Some(Include {
                     path: header.clone(),
+                    plain: false,
                     origin: None,
                     contents: None,
                 })
@@ -720,7 +721,7 @@ impl<'a> GuardScan<'a> {
 impl FileSource {
     fn open(path: &Path) -> std::io::Result<Self> {
         use std::io::Read;
-        let mut file = std::fs::File::open(path)?;
+        let file = std::fs::File::open(path)?;
         let metadata = file.metadata()?;
         const MAP_HEADERS: bool = true;
         if MAP_HEADERS && metadata.is_file() && metadata.len() >= 64 * 1024 {
@@ -733,7 +734,8 @@ impl FileSource {
             }
         }
         let mut text = String::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-        file.read_to_string(&mut text)?;
+        // `File::read_to_string` would ask for the size and position again.
+        file.take(u64::MAX).read_to_string(&mut text)?;
         Ok(Self::Read(text))
     }
     fn text(&self) -> std::io::Result<&str> {
@@ -1879,7 +1881,9 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         };
         self.lines(&tokens, state)
     }
-    fn canonical_path(&mut self, path: &Path) -> FileId {
+    /// The file at `path`. `plain` says that it is known to be an ordinary
+    /// file and not a symlink.
+    fn canonical_path(&mut self, path: &Path, plain: bool) -> FileId {
         if let Some(&id) = self.canonical_paths.get(path) {
             return id;
         }
@@ -1892,8 +1896,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             .parent()
             .zip(path.file_name())
             .and_then(|(dir, name)| {
-                let metadata = std::fs::symlink_metadata(path).ok()?;
-                if !metadata.is_file() {
+                if !plain && !std::fs::symlink_metadata(path).ok()?.is_file() {
                     return None;
                 }
                 let canonical_dir = if let Some(dir) = self.canonical_dirs.get(dir) {
@@ -1929,7 +1932,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         if TRACK {
             self.stats.include_requests += 1;
         }
-        let canonical = self.canonical_path(&include.path);
+        let canonical = self.canonical_path(&include.path, include.plain);
         if self.once.contains(&canonical) {
             if TRACK {
                 self.stats.once_skips += 1;
@@ -2007,7 +2010,8 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
     fn find_header(&mut self, name: &str, quoted: bool, next: bool) -> Option<Include> {
         let &(path, origin) = self.include_stack.last()?;
         let context = HeaderContext {
-            including_file: (quoted && !next).then_some(path),
+            including_dir: (quoted && !next)
+                .then(|| &path[..path.rfind('/').map_or(0, |slash| slash + 1)]),
             origin: if next { origin } else { None },
             next,
         };
@@ -2037,9 +2041,10 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join(name);
-            if path.is_file() {
+            if let Some(plain) = file_at(&path) {
                 return Some(Include {
                     path,
+                    plain,
                     origin: None,
                     contents: None,
                 });
@@ -2057,13 +2062,19 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 None
             };
             let path = dir.join(name);
-            if contents.is_some()
-                || ((i != builtin_index
-                    || self.options.target != keel_ir::Target::Wasm32UnknownUnknown)
-                    && path.is_file())
+            let plain = if contents.is_some() {
+                Some(false)
+            } else if i == builtin_index
+                && self.options.target == keel_ir::Target::Wasm32UnknownUnknown
             {
+                None
+            } else {
+                file_at(&path)
+            };
+            if let Some(plain) = plain {
                 return Some(Include {
                     path,
+                    plain,
                     origin: Some(i),
                     contents,
                 });
@@ -2074,9 +2085,10 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 let i = i + self.search_dirs.len();
                 if !next || origin.is_none_or(|origin| i > origin) {
                     let path = dir.join(format!("{framework}.framework/Headers/{rest}"));
-                    if path.is_file() {
+                    if let Some(plain) = file_at(&path) {
                         return Some(Include {
                             path,
+                            plain,
                             origin: Some(i),
                             contents: None,
                         });
@@ -2111,13 +2123,21 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
 }
 #[derive(Hash, PartialEq, Eq)]
 struct HeaderContext<'a> {
-    including_file: Option<&'a str>,
+    including_dir: Option<&'a str>,
     origin: Option<usize>,
     next: bool,
+}
+/// Whether the file at `path`, if there is one, is an ordinary file and not a
+/// symlink to one.
+fn file_at(path: &Path) -> Option<bool> {
+    let kind = std::fs::symlink_metadata(path).ok()?.file_type();
+    (kind.is_file() || kind.is_symlink() && path.is_file()).then_some(kind.is_file())
 }
 #[derive(Clone)]
 struct Include {
     path: PathBuf,
+    /// Known to be an ordinary file and not a symlink.
+    plain: bool,
     origin: Option<usize>,
     contents: Option<&'static str>,
 }
