@@ -1034,11 +1034,7 @@ impl<'a> Parser<'a> {
             };
             let void_ptr = Ty::Ptr(&Ty::Void);
             self.structs.push(StructDef {
-                transparent_union: false,
-                designated_init: false,
                 tag: Some("__va_list_tag"),
-                is_union: false,
-                const_member: false,
                 members: if self.target == Target::Aarch64LinuxGnu {
                     vec![
                         member("__stack", void_ptr, 0),
@@ -1062,6 +1058,7 @@ impl<'a> Parser<'a> {
                 },
                 align: 8,
                 complete: true,
+                ..StructDef::default()
             });
             self.structs.len() - 1
         });
@@ -1876,7 +1873,7 @@ impl<'a> Parser<'a> {
                 || *elem == spec.ty
                 || ((elem.is_arith() || elem.is_vector())
                     && (spec.ty.is_arith() || spec.ty.is_vector()));
-            if let Some(what) = self.types().unsupported_value(&d.ty)
+            if let Some(what) = self.types().contents(&d.ty).unsupported
                 && spec.storage != Storage::Typedef
                 && (spec.storage != Storage::Extern || self.is("="))
             {
@@ -4582,15 +4579,10 @@ impl<'a> Parser<'a> {
         };
         let new_struct = |p: &mut Parser<'a>, tag: Option<&'a str>| {
             p.structs.push(StructDef {
-                transparent_union: false,
-                designated_init: false,
                 tag,
                 is_union,
-                const_member: false,
-                members: Vec::new(),
-                size: 0,
                 align: 1,
-                complete: false,
+                ..StructDef::default()
             });
             p.structs.len() - 1
         };
@@ -4790,11 +4782,13 @@ impl<'a> Parser<'a> {
             m.sugar.is_const(&self.typedefs)
                 || matches!(ty, Ty::Struct(id) if self.structs[*id].const_member)
         });
+        let contents = self.types().record_contents(is_union, &members);
         let def = &mut self.structs[id];
         if def.complete {
             return Err(Error::new(loc, "a record is defined inside itself"));
         }
         def.const_member = const_member;
+        def.contents = contents;
         def.members = members;
         def.size = size;
         def.align = align;

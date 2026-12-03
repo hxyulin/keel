@@ -417,7 +417,20 @@ pub struct EnumDef<'a> {
     pub values: Vec<(&'a str, i64)>,
 }
 
-#[derive(Clone, Debug)]
+/// What an object contains, itself included. Array elements and record
+/// members count, what pointers point to does not.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Contents {
+    pub atomic: bool,
+    pub vector: bool,
+    /// A union with a vector in it.
+    pub vector_union: bool,
+    pub complex: bool,
+    /// The name of a type whose values keel cannot use.
+    pub unsupported: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct StructDef<'a> {
     /// Pointer-only GNU transparent union, passed using its first member ABI.
     pub transparent_union: bool,
@@ -430,6 +443,7 @@ pub struct StructDef<'a> {
     pub size: u64,
     pub align: u64,
     pub complete: bool,
+    pub contents: Contents,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1001,57 +1015,47 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Unsupported values contained in an object, stopping at pointers and
-    /// function types. Declarations/layout queries do not materialize values.
-    pub fn unsupported_value(&self, ty: &Ty) -> Option<&'static str> {
-        fn find(types: &Types<'_>, ty: &Ty, seen: &mut Vec<usize>) -> Option<&'static str> {
-            if let Some(name) = ty.unusable() {
-                return Some(name);
-            }
-            match ty {
-                Ty::Struct(id) if !seen.contains(id) => {
-                    seen.push(*id);
-                    types.structs[*id]
-                        .members
-                        .iter()
-                        .find_map(|m| find(types, &m.ty, seen))
-                }
-                Ty::Array(a) => find(types, &a.elem, seen),
-                Ty::Atomic(t) | Ty::Complex(t) => find(types, t, seen),
-                _ => None,
-            }
+    pub fn contents(&self, ty: &Ty) -> Contents {
+        let unsupported = ty.unusable();
+        match ty {
+            Ty::Struct(id) => self.structs[*id].contents,
+            Ty::Array(array) => self.contents(&array.elem),
+            Ty::Atomic(value) => Contents {
+                atomic: true,
+                unsupported: self.contents(value).unsupported,
+                ..Contents::default()
+            },
+            Ty::Complex(part) => Contents {
+                complex: true,
+                unsupported: part.unusable(),
+                ..Contents::default()
+            },
+            Ty::Opaque(o) => Contents {
+                complex: o.name == "_Complex long double",
+                unsupported,
+                ..Contents::default()
+            },
+            _ => Contents {
+                vector: ty.is_vector(),
+                unsupported,
+                ..Contents::default()
+            },
         }
-        find(self, ty, &mut Vec::new())
     }
 
-    /// Search the object and its array and record subobjects. Pointers and
-    /// other scalar types stop the walk.
-    fn contains_subobject(&self, ty: &Ty, predicate: &impl Fn(&Ty) -> bool) -> bool {
-        predicate(ty)
-            || match ty {
-                Ty::Struct(id) => self.structs[*id]
-                    .members
-                    .iter()
-                    .any(|m| self.contains_subobject(&m.ty, predicate)),
-                Ty::Array(array) => self.contains_subobject(&array.elem, predicate),
-                _ => false,
-            }
-    }
-
-    pub fn contains_vector_union(&self, ty: &Ty) -> bool {
-        self.contains_subobject(ty, &|ty| {
-            matches!(ty, Ty::Struct(id) if self.structs[*id].is_union && self.contains_vector(ty))
-        })
-    }
-
-    pub fn contains_vector(&self, ty: &Ty) -> bool {
-        self.contains_subobject(ty, &|ty| ty.is_vector())
-    }
-
-    pub fn contains_complex(&self, ty: &Ty) -> bool {
-        self.contains_subobject(ty, &|ty| {
-            ty.is_complex() || matches!(ty, Ty::Opaque(o) if o.name == "_Complex long double")
-        })
+    /// The contents of a record with these members.
+    pub fn record_contents(&self, is_union: bool, members: &[Member]) -> Contents {
+        let mut all = Contents::default();
+        for member in members {
+            let contents = self.contents(&member.ty);
+            all.atomic |= contents.atomic;
+            all.vector |= contents.vector;
+            all.vector_union |= contents.vector_union;
+            all.complex |= contents.complex;
+            all.unsupported = all.unsupported.or(contents.unsupported);
+        }
+        all.vector_union |= is_union && all.vector;
+        all
     }
 
     /// Exact natural layout for complex-containing call types. In particular,
@@ -1095,10 +1099,6 @@ impl<'a> Types<'a> {
             _ => return None,
         };
         (layout.size() == self.size(ty) && layout.align() == self.align(ty)).then_some(layout)
-    }
-
-    pub fn contains_atomic(&self, ty: &Ty) -> bool {
-        self.contains_subobject(ty, &|ty| matches!(ty, Ty::Atomic(_)))
     }
 
     /// The floats or short vectors of a homogeneous aggregate: one to four of
@@ -1347,7 +1347,7 @@ pub fn layout_struct<'a>(
     set_bit_field_units(&mut members[run.0..], run.1, size);
     for m in &members {
         let natural = types.align(&m.ty);
-        if types.contains_atomic(&m.ty) && (m.align < natural || !m.offset.is_multiple_of(natural))
+        if types.contents(&m.ty).atomic && (m.align < natural || !m.offset.is_multiple_of(natural))
         {
             return Err("unaligned atomic members are not supported");
         }
@@ -1510,15 +1510,11 @@ mod layout_tests {
             );
             assert_eq!((size, align), (3 * p, p));
             let record = StructDef {
-                transparent_union: false,
-                designated_init: false,
-                tag: None,
-                is_union: false,
-                const_member: false,
                 members,
                 size,
                 align,
                 complete: true,
+                ..StructDef::default()
             };
             let defs = [record];
             let types = Types::new(&defs, layout);
@@ -1614,15 +1610,11 @@ mod layout_tests {
             );
             assert_eq!((size, align), expected);
             let defs = [StructDef {
-                transparent_union: false,
-                designated_init: false,
-                tag: None,
-                is_union: false,
-                const_member: false,
                 members,
                 size,
                 align,
                 complete: true,
+                ..StructDef::default()
             }];
             let types = Types::new(&defs, layout);
             let records = Ty::Array(&ArrayTy {
@@ -1635,7 +1627,7 @@ mod layout_tests {
                 (2 * size, 16)
             );
             assert!(!types.has_unaligned_fields(&records, 0));
-            assert_eq!(types.unsupported_value(&Ty::Struct(0)), None);
+            assert_eq!(types.contents(&Ty::Struct(0)).unsupported, None);
         }
     }
 

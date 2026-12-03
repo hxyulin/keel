@@ -6,7 +6,7 @@ impl<'p> Gen<'p> {
     /// How a value of C type `ty` crosses a call; the name of the type if
     /// keel cannot pass it.
     fn abi_param(&self, ty: &Ty) -> Result<AbiParam, &'static str> {
-        if let Some(name) = self.types().unsupported_value(ty) {
+        if let Some(name) = self.types().contents(ty).unsupported {
             return Err(name);
         }
         if self.p.c_layout != CDataLayout::NATIVE_LP64 {
@@ -33,16 +33,17 @@ impl<'p> Gen<'p> {
     }
 
     pub(super) fn aggregate_layout(&self, ty: &Ty) -> Result<keel_ir::Layout, &'static str> {
-        if let Some(name) = self.types().unsupported_value(ty) {
+        let contents = self.types().contents(ty);
+        if let Some(name) = contents.unsupported {
             return Err(name);
         }
         if self.types().size(ty) == 0 {
             return Err("zero-size aggregate ABI value");
         }
-        if self.types().contains_vector_union(ty) {
+        if contents.vector_union {
             return Err("unions containing vectors passed by value");
         }
-        if self.p.target == keel_ir::Target::X86_64LinuxGnu && self.types().contains_vector(ty) {
+        if self.p.target == keel_ir::Target::X86_64LinuxGnu && contents.vector {
             return Err(
                 "vector fields in by-value x86-64 aggregates require unsupported SSEUP classification",
             );
@@ -50,7 +51,7 @@ impl<'p> Gen<'p> {
         if self.types().align(ty) > 16 {
             return Err("aggregates aligned above 16 bytes passed by value");
         }
-        if self.types().contains_complex(ty) {
+        if contents.complex {
             return self.types().complex_abi_layout(ty).ok_or(
                 "complex-containing by-value aggregate with union, bit-field or non-natural layout",
             );
@@ -71,7 +72,7 @@ impl<'p> Gen<'p> {
         let record = &self.p.structs[*id];
         self.p.target == keel_ir::Target::X86_64LinuxGnu
             && self.p.c_layout == CDataLayout::NATIVE_LP64
-            && self.types().unsupported_value(ty).is_none()
+            && self.types().contents(ty).unsupported.is_none()
             && record.complete
             && record.size == 0
             && record.align == 1

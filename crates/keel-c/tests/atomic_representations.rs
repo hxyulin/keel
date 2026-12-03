@@ -52,6 +52,20 @@ fn unsupported_representations() {
         );
     }
 }
+/// Each level has two members of the one before, so a walk over the members
+/// would take 2^60 steps.
+#[test]
+fn atomic_members_are_found_in_deeply_nested_records() {
+    for (bottom, aligned) in [("int", true), ("_Atomic int", false)] {
+        let mut source = format!("union U0 {{ {bottom} x; }};");
+        for i in 0..60 {
+            source += &format!("union U{} {{ union U{i} a, b; }};", i + 1);
+        }
+        source += "struct __attribute__((packed)) S { char c; union U60 u; };";
+        let result = keel_c::compile(&source, "nested.c", Default::default());
+        assert_eq!(result.is_ok(), aligned, "{bottom}");
+    }
+}
 #[test]
 fn floating_operands_do_not_become_integers_first() {
     // 1 + -0.5 becomes 0, and 1 + (int)-0.5 is 1.

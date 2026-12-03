@@ -752,7 +752,7 @@ impl<'p> Gen<'p> {
     }
 
     fn check_value_type(&self, ty: &Ty, loc: Loc) -> R<()> {
-        if let Some(name) = self.types().unsupported_value(ty) {
+        if let Some(name) = self.types().contents(ty).unsupported {
             return Err(Error::new(
                 loc,
                 format!("values containing `{name}` are not supported"),
