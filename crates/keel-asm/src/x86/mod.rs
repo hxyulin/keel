@@ -1174,7 +1174,10 @@ impl Items {
             let mut input_error = None;
             parser
                 .parse_with(&source, |_, item| match item {
-                    x86::SourceItem::Instruction(i) => self.x86_instruction(&i, line),
+                    x86::SourceItem::Instruction(mut i) => {
+                        self.capture_dot(&mut i, line);
+                        self.x86_instruction(&i, line);
+                    }
                     x86::SourceItem::Label(name) => {
                         let sym = self.symbols.intern(&name);
                         self.push(Entry::Label {
@@ -1194,6 +1197,27 @@ impl Items {
         self.parser = parser;
         self.preprocessor = preprocessor;
         result
+    }
+    /// Replace `.` in the operands with a label before the instruction.
+    fn capture_dot(&mut self, i: &mut x86::Instruction, line: usize) {
+        let mut label = None;
+        for operand in &mut i.operands {
+            let expression = match operand {
+                x86::Operand::Immediate(address) => &mut address.expression,
+                x86::Operand::Memory(memory) => &mut memory.displacement.expression,
+                _ => continue,
+            };
+            for name in [&mut expression.add, &mut expression.subtract] {
+                if name.as_deref() == Some(".") {
+                    let label = label
+                        .get_or_insert_with(|| format!(".Lkeel.operand.{}", self.entries.len()));
+                    *name = Some(label.clone());
+                }
+            }
+        }
+        if let Some(label) = label {
+            self.item(Item::Label(label), line);
+        }
     }
     /// Collect a source directive, resolving `.incbin`.
     fn directive(

@@ -964,6 +964,27 @@ fn intel_symbols_are_memory_unless_offset_or_constant() {
 }
 
 #[test]
+fn dot_in_an_operand_is_the_address_of_the_instruction() {
+    for (dot, label) in [
+        ("jmp .", "1: jmp 1b"),
+        ("jne .+4\nnop\nnop", "1: jne 1b+4\nnop\nnop"),
+        ("call .-1", "1: call 1b-1"),
+        ("jmp .+200\n.zero 200", "1: jmp 1b+200\n.zero 200"),
+        ("lea rax, [rip+.+8]", "1: lea rax, [rip+1b+8]"),
+        ("a: nop\nmov eax, .-a", "a: nop\n1: mov eax, 1b-a"),
+    ] {
+        for before in ["", "nop\njmp .\n"] {
+            assert_eq!(
+                text(&format!("{before}{dot}")),
+                text(&format!("{before}{label}")),
+                "{dot}"
+            );
+        }
+    }
+    assert_eq!(text("nop\njmp ."), [0x90, 0xeb, 0xfe]);
+}
+
+#[test]
 fn layout_dependent_absolute_operands_are_reencoded() {
     // The first branch widening changes an already-defined absolute alias from
     // 127 to 130: PUSH must switch from imm8 to imm32 on the next pass.
