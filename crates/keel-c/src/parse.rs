@@ -434,7 +434,9 @@ pub(crate) struct SwitchCtx<'a> {
 pub(crate) struct FuncState<'a> {
     pub locals: Vec<Local<'a>>,
     unused_objects: Option<unused::Objects>,
-    unused_labels: Option<unused::Labels<'a>>,
+    labels: unused::Labels<'a>,
+    /// How many loop bodies enclose the statement being parsed.
+    loops: usize,
     /// Pending captures, consumed by the declaration or type-name expression.
     pub vla_bounds: Vec<(LocalId, Expr<'a>)>,
     pub has_vm: bool,
@@ -2687,9 +2689,8 @@ impl<'a> Parser<'a> {
         if let Some(objects) = fs.unused_objects {
             objects.local_warnings(self.language.unused, &ids, &fs.locals, &mut self.warnings);
         }
-        if let Some(labels) = fs.unused_labels {
-            labels.emit(&mut self.warnings);
-        }
+        fs.labels
+            .check(self.language.unused.labels, &mut self.warnings)?;
         if fs.locals.iter().any(|l| l.cleanup.is_some())
             && let Some((loc, kind)) = fs.cleanup_unsupported_exit
         {
@@ -4177,7 +4178,8 @@ impl<'a> Parser<'a> {
         self.fs = Some(FuncState {
             locals,
             unused_objects: self.language.unused.track_locals().then(Default::default),
-            unused_labels: self.language.unused.labels.then(Default::default),
+            labels: Default::default(),
+            loops: 0,
             vla_bounds: Vec::new(),
             has_vm: false,
             cleanup_unsupported_exit: None,
@@ -5084,12 +5086,12 @@ impl<'a> Parser<'a> {
                     self.expect("(")?;
                     let cond = self.condition()?;
                     self.expect(")")?;
-                    let body = self.statement()?;
+                    let body = self.loop_body()?;
                     return Ok(Stmt::While(cond, self.stmt_node(body)));
                 }
                 "do" => {
                     self.advance();
-                    let body = self.statement()?;
+                    let body = self.loop_body()?;
                     self.expect("while")?;
                     self.expect("(")?;
                     let cond = self.condition()?;
@@ -5135,7 +5137,7 @@ impl<'a> Parser<'a> {
                         }
                     };
                     self.expect(")")?;
-                    let body = self.statement()?;
+                    let body = self.loop_body()?;
                     self.pop_block();
                     let for_ = Stmt::For {
                         init,
@@ -5182,11 +5184,19 @@ impl<'a> Parser<'a> {
                 "break" | "continue" => {
                     self.advance();
                     self.expect(";")?;
-                    return Ok(if word == "break" {
-                        Stmt::Break
+                    let state = self.fs.as_ref().unwrap();
+                    return if word == "break" && state.loops + state.switches.len() > 0 {
+                        Ok(Stmt::Break)
+                    } else if word == "continue" && state.loops > 0 {
+                        Ok(Stmt::Continue)
                     } else {
-                        Stmt::Continue
-                    });
+                        let places = if word == "break" {
+                            "loop or switch"
+                        } else {
+                            "loop"
+                        };
+                        Err(Error::new(loc, format!("`{word}` outside a {places}")))
+                    };
                 }
                 "return" => {
                     self.advance();
@@ -5229,11 +5239,10 @@ impl<'a> Parser<'a> {
                         self.expect(";")?;
                         return Ok(Stmt::GotoIndirect(e));
                     }
+                    let loc = self.loc();
                     let label = self.ident()?;
                     self.expect(";")?;
-                    let label = self.resolve_label(label);
-                    self.reference_label(label);
-                    return Ok(Stmt::Goto(label));
+                    return Ok(Stmt::Goto(self.reference_label(label, loc)));
                 }
                 "asm" | "__asm" | "__asm__" => {
                     self.require_native_layout(loc, "inline assembly")?;
@@ -5261,6 +5270,13 @@ impl<'a> Parser<'a> {
         } else {
             self.discarded(e)
         }))
+    }
+
+    fn loop_body(&mut self) -> R<Stmt<'a>> {
+        self.fs.as_mut().unwrap().loops += 1;
+        let body = self.statement()?;
+        self.fs.as_mut().unwrap().loops -= 1;
+        Ok(body)
     }
 
     fn bad_return(&mut self, loc: Loc, message: &str) -> R<()> {
@@ -5313,13 +5329,8 @@ impl<'a> Parser<'a> {
             }
             let attrs = self.ignored_attributes()?;
             let label = self.resolve_label(word);
-            if !attrs.unused
-                && let Some(labels) = self
-                    .fs
-                    .as_mut()
-                    .and_then(|state| state.unused_labels.as_mut())
-            {
-                labels.declaration(word, label, loc);
+            if let Some(state) = &mut self.fs {
+                state.labels.declaration(word, label, loc, attrs.unused);
             }
             return Ok(Some(Stmt::Label(label)));
         }

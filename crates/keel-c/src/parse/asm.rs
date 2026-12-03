@@ -603,11 +603,8 @@ impl<'a> Parser<'a> {
         InlineAsm::new(&template, &constraints, &types).map_err(|e| Error::new(loc, e))?;
         let goto_labels: Vec<_> = goto_labels
             .into_iter()
-            .map(|label| self.resolve_label(label))
+            .map(|label| self.reference_label(label, loc))
             .collect();
-        for &label in &goto_labels {
-            self.reference_label(label);
-        }
         Ok(Stmt::Asm(self.nodes.alloc(AsmStmt {
             template: self.text.intern(&template),
             constraints: self.text.intern(&constraints),

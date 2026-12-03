@@ -1109,6 +1109,30 @@ fn rejected() {
             "error: array element size is not a multiple of its alignment",
         ),
         (
+            "int f(int c) { if (c) goto missing; return 7; }",
+            "1:28: error: undefined label `missing`",
+        ),
+        (
+            "void *f(void) { { __label__ a; a:; } return &&a; }",
+            "1:45: error: undefined label `a`",
+        ),
+        (
+            "void f(void) { a:; a:; }",
+            "1:20: error: duplicate label `a`",
+        ),
+        (
+            "int f(void) { goto a; return sizeof(({ a: 1; })); }",
+            "error: goto enters an unevaluated operand",
+        ),
+        (
+            "void f(void) { break; }",
+            "error: `break` outside a loop or switch",
+        ),
+        (
+            "void f(void) { for (;;) ; switch (1) { continue; } }",
+            "error: `continue` outside a loop",
+        ),
+        (
             "struct S { _Alignas(16) unsigned x:3; };",
             "error: `_Alignas` cannot apply to a bit-field",
         ),

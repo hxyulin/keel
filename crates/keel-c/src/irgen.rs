@@ -906,7 +906,6 @@ impl<'p> Gen<'p> {
             breaks: Vec::new(),
             continues: Vec::new(),
             labels: HashMap::default(),
-            asm_goto_targets: Vec::new(),
             callees: HashMap::default(),
             dispatch: None,
             dispatch_table,
@@ -1074,13 +1073,14 @@ impl<'p> Gen<'p> {
         if !fg.terminated {
             fg.return_default()?;
         }
-        for &(label, loc) in &fg.asm_goto_targets {
-            if fg.b.function().block_insts(fg.labels[label]).is_empty() {
-                return Err(Error::new(
-                    loc,
-                    format!("asm goto references undefined label `{label}`"),
-                ));
-            }
+        // The parser checked that labels exist, but one in an unevaluated
+        // operand is never lowered.
+        if fg
+            .labels
+            .values()
+            .any(|&block| fg.b.function().block_insts(block).is_empty())
+        {
+            return Err(Error::new(def.loc, "goto enters an unevaluated operand"));
         }
         fg.emit_dispatch();
         fg.b.seal_all_blocks();
@@ -1200,7 +1200,6 @@ struct FnGen<'g, 'p, 'f> {
     has_cleanup: bool,
     cleanup_jumps: crate::cleanup_jumps::CleanupJumps<'p>,
     labels: HashMap<&'p str, Block>,
-    asm_goto_targets: Vec<(&'p str, Loc)>,
     /// Functions already imported, by global: their signatures are fixed
     /// by a prototype or definition.
     callees: HashMap<usize, keel_ir::FuncRef>,

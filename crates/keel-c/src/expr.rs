@@ -998,8 +998,7 @@ impl<'a> Parser<'a> {
                 // dispatch tables need.
                 self.advance();
                 let name = self.ident()?;
-                let name = self.resolve_label(name);
-                self.reference_label(name);
+                let name = self.reference_label(name, loc);
                 let Some(fs) = self.fs.as_mut() else {
                     return Err(Error::new(loc, "`&&label` outside a function"));
                 };

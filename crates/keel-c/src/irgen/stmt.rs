@@ -82,10 +82,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         .goto_labels
                         .iter()
                         .enumerate()
-                        .map(|(i, &label)| {
-                            self.asm_goto_targets.push((label, asm.loc));
-                            (i as i64 + 1, call(self.label_block(label)))
-                        })
+                        .map(|(i, &label)| (i as i64 + 1, call(self.label_block(label))))
                         .collect();
                     self.b.ins().switch(values[0], call(fallthrough), cases);
                     self.switch_to(fallthrough);

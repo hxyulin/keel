@@ -121,30 +121,49 @@ impl Objects {
     }
 }
 
+/// The labels of a function: names in the source, unique names, locations.
 #[derive(Default)]
 pub(super) struct Labels<'a> {
-    declarations: Vec<(&'a str, &'a str, Loc)>,
-    references: HashSet<&'a str>,
+    /// The last part says whether `unused` silences the warning.
+    declarations: Vec<(&'a str, &'a str, Loc, bool)>,
+    references: Vec<(&'a str, &'a str, Loc)>,
 }
 
 impl<'a> Labels<'a> {
-    pub(super) fn reference(&mut self, resolved: &'a str) {
-        self.references.insert(resolved);
+    pub(super) fn declaration(
+        &mut self,
+        source: &'a str,
+        resolved: &'a str,
+        loc: Loc,
+        unused: bool,
+    ) {
+        self.declarations.push((source, resolved, loc, unused));
     }
 
-    pub(super) fn declaration(&mut self, source: &'a str, resolved: &'a str, loc: Loc) {
-        self.declarations.push((source, resolved, loc));
-    }
-
-    pub(super) fn emit(self, warnings: &mut Vec<Error>) {
-        for (source, resolved, loc) in self.declarations {
-            if !self.references.contains(resolved) {
-                warnings.push(Error::new(
-                    loc,
-                    format!("unused label `{source}` [-Wunused-label]"),
-                ));
+    pub(super) fn check(self, warn_unused: bool, warnings: &mut Vec<Error>) -> Result<(), Error> {
+        let mut declared = HashSet::default();
+        for &(source, resolved, loc, _) in &self.declarations {
+            if !declared.insert(resolved) {
+                return Err(Error::new(loc, format!("duplicate label `{source}`")));
             }
         }
+        for &(source, resolved, loc) in &self.references {
+            if !declared.contains(resolved) {
+                return Err(Error::new(loc, format!("undefined label `{source}`")));
+            }
+        }
+        if warn_unused {
+            let referenced: HashSet<_> = self.references.iter().map(|r| r.1).collect();
+            for (source, resolved, loc, unused) in self.declarations {
+                if !unused && !referenced.contains(resolved) {
+                    warnings.push(Error::new(
+                        loc,
+                        format!("unused label `{source}` [-Wunused-label]"),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -200,14 +219,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn reference_label(&mut self, label: &'a str) {
-        if let Some(labels) = self
-            .fs
-            .as_mut()
-            .and_then(|state| state.unused_labels.as_mut())
-        {
-            labels.reference(label);
+    /// Records a use of the label `name` and returns its unique name.
+    pub(crate) fn reference_label(&mut self, name: &'a str, loc: Loc) -> &'a str {
+        let resolved = self.resolve_label(name);
+        if let Some(state) = &mut self.fs {
+            state.labels.references.push((name, resolved, loc));
         }
+        resolved
     }
 
     pub(crate) fn discarded_statement_items(&mut self, items: &[Stmt<'a>]) {
