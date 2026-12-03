@@ -430,7 +430,8 @@ assembly or an object.
 `lock cmpxchg`, `lock xadd` and `xchg` are full barriers on x86, so only a
 seq_cst store (`xchg`) and a seq_cst fence (`mfence`) depend on the
 ordering. A compare-and-swap's flag is `sete` on the ZF that `lock cmpxchg`
-leaves, or a fused `jne`.
+leaves, or a fused `jne`. An add, sub, and, or or xor whose old value nothing
+reads is one locked instruction.
 
 i128 atomics need CX16 (`--cpu-level v2` or `--target-features cx16`, or a
 function's own `target_features`); without it they are rejected. Every

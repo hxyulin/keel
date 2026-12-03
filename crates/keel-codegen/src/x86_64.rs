@@ -4704,7 +4704,8 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// `lock xadd` adds and gives the old value; `xchg` exchanges. The
+    /// Without a use of the old value, one locked instruction does most
+    /// operations. `lock xadd` adds and gives the old value; `xchg` exchanges. The
     /// other operations have no instruction that gives the old value, so
     /// they loop: compute the new value from the old one in rax, and
     /// `lock cmpxchg` it in if memory still holds the old one (else rax
@@ -4714,6 +4715,21 @@ impl<'a> FunctionCompiler<'a> {
         let a = self.use_reg(args[0], S2);
         let v = self.use_reg(args[1], S3);
         let at = sized(memory(r64(a), 0), ptr(ty));
+        let old = result.and_then(|r| self.defined(r));
+        let locked = match op {
+            RmwOp::Add => Some(Opcode::Add),
+            RmwOp::Sub => Some(Opcode::Sub),
+            RmwOp::And => Some(Opcode::And),
+            RmwOp::Or => Some(Opcode::Or),
+            RmwOp::Xor => Some(Opcode::Xor),
+            _ => None,
+        };
+        if old.is_none()
+            && let Some(opcode) = locked
+        {
+            self.emit_locked(opcode, [asm_arg(at), asm_arg(reg(v, ty))]);
+            return;
+        }
         match op {
             RmwOp::Add | RmwOp::Sub | RmwOp::Xchg => {
                 self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(v))]);
@@ -4762,7 +4778,7 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Opcode::Jcc(5), [asm_arg(retry)]);
             }
         }
-        if let Some(loc) = result.and_then(|r| self.defined(r)) {
+        if let Some(loc) = old {
             self.emit_move(loc, Loc::Reg(S0));
         }
     }

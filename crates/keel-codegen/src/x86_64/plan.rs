@@ -612,6 +612,9 @@ impl Covers {
             }
         }
         selection.omitted_defs = crate::kinds::unused_cas_flags(facts);
+        if present.atomic {
+            selection.omitted_defs.extend(unused_rmw_results(facts));
+        }
         selection.large_dispatch_allocation = prefers_dispatch_allocation(func);
         selection.compact_spill_repair = size_preset && !func.attrs.optnone;
         let on = |cover| selection.enabled(cover);
@@ -757,6 +760,23 @@ impl Covers {
             wide_integers,
         }
     }
+}
+
+/// The old values of atomic operations that nothing reads. They get no
+/// location, which lets the operation be one locked instruction.
+fn unused_rmw_results<'a>(
+    facts: &'a crate::kinds::FunctionFacts<'_>,
+) -> impl Iterator<Item = Value> + 'a {
+    let func = facts.func;
+    func.layout_insts().filter_map(move |(_, inst)| {
+        let InstData::AtomicRmw { args, .. } = *func.inst_data(inst) else {
+            return None;
+        };
+        let result = func.first_result(inst);
+        (func.value_type(func.resolve(args[1])) != Type::I128
+            && facts.machine_uses[result.index()] == 0)
+            .then_some(result)
+    })
 }
 
 /// Reads a float constant with one use from memory at its arithmetic. Both

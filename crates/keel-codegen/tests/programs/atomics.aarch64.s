@@ -1538,4 +1538,64 @@ Lk_unlock_block0:
 	ret
 Lk_unlock_end:
 	.cfi_endproc
+	.section	__TEXT,__text
+	.globl	_k_drop
+	.p2align	2
+_k_drop:
+Lk_drop_begin:
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x14 v6=x15 v7=x19 v8=x20 v9=x14 v10=x9 v11=x9 v12=x9 v13=x9 v14=x9 v15=x9
+	.cfi_startproc
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	stp	x19, x20, [sp, #-16]!
+	.cfi_offset x19, -32
+	.cfi_offset x20, -24
+	mov	x9, x0
+	mov	x10, x1
+Lk_drop_block0:
+	; v2 = trunc.i8 v1
+	mov	x11, x10
+	; v3 = trunc.i16 v1
+	mov	x12, x10
+	; v4 = trunc.i32 v1
+	mov	x13, x10
+	; v5 = iconst.i64 8
+	; v6 = ptradd v0, v5
+	add	x15, x9, #8
+	; v7 = ptradd v6, v5
+	add	x19, x15, #8
+	; v8 = ptradd v7, v5
+	add	x20, x19, #8
+	; v9 = ptradd v8, v5
+	add	x14, x20, #8
+	; v10 = atomic_rmw.add relaxed v0, v2
+	ldaddb	w11, w8, [x9]
+	mov	x9, x8
+	; v11 = atomic_rmw.sub acquire v6, v3
+	neg	w17, w12
+	ldaddah	w17, w8, [x15]
+	mov	x9, x8
+	; v12 = atomic_rmw.and release v7, v4
+	mvn	w17, w13
+	ldclrl	w17, w8, [x19]
+	mov	x9, x8
+	; v13 = atomic_rmw.or acq_rel v8, v1
+	ldsetal	x10, x8, [x20]
+	mov	x9, x8
+	; v14 = atomic_rmw.xor seq_cst v9, v2
+	ldeoralb	w11, w8, [x14]
+	mov	x9, x8
+	; v15 = atomic_rmw.umax seq_cst v9, v3
+	ldumaxalh	w12, w8, [x14]
+	mov	x9, x8
+	; return
+	sub	sp, x29, #16
+	ldp	x19, x20, [sp], #16
+	ldp	x29, x30, [sp], #16
+	ret
+Lk_drop_end:
+	.cfi_endproc
 	.subsections_via_symbols
