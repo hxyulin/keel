@@ -118,6 +118,11 @@ struct Candidate {
     addresses: FxHashMap<Value, Value>,
     vectors: FxHashSet<Value>,
     offsets: FxHashMap<Value, Value>,
+    /// Literal element offsets of scalar stream addresses.
+    displacements: FxHashMap<Value, i64>,
+    /// Invariant instructions of the body, operands first. `transform` moves
+    /// them to the preheader.
+    hoisted: Vec<Inst>,
     casts: FxHashMap<Value, NarrowRoundTrip>,
     extra_sums: Vec<Reduction>,
     // All streams use this scalar memory width. Accumulator lanes may be wider.
@@ -205,6 +210,12 @@ fn header_literal(f: &Function, header: Block, v: Value) -> bool {
     def(f, v)
         .is_some_and(|i| f.inst_block(i) == header && matches!(f.inst_data(i), D::Iconst { .. }))
 }
+/// What a stream index adds to the induction variable.
+#[derive(Default, PartialEq)]
+struct IndexOffset {
+    value: Option<Value>,
+    literal: i64,
+}
 struct Analyze<'a> {
     f: &'a Function,
     dom: &'a DominatorTree,
@@ -219,10 +230,52 @@ impl Analyze<'_> {
     fn invariant(&self, v: Value) -> bool {
         invariant(self.f, self.dom, self.c.pre, v) || header_literal(self.f, self.c.header, v)
     }
-    fn index(&mut self, v: Value) -> Option<Option<Value>> {
+    /// Accept an invariant base pointer. GCM leaves symbol and stack addresses
+    /// and constant pointer offsets in the body, next to their uses.
+    fn base(&mut self, v: Value) -> Option<()> {
+        if self.invariant(v) {
+            return Some(());
+        }
+        let i = def(self.f, v)?;
+        match *self.f.inst_data(i) {
+            D::SymbolAddr { .. } | D::StackAddr { .. } => {}
+            D::Binary {
+                op: B::Ptradd,
+                args: [base, offset],
+            } if int_const(self.f, offset).is_some() => {
+                // Constant offsets are combined, so look through only one.
+                if !self.invariant(base) {
+                    let base = def(self.f, base)?;
+                    if !matches!(
+                        self.f.inst_data(base),
+                        D::SymbolAddr { .. } | D::StackAddr { .. }
+                    ) {
+                        return None;
+                    }
+                    self.hoist(base)?;
+                }
+                if !self.invariant(offset) {
+                    self.hoist(def(self.f, offset)?)?;
+                }
+            }
+            _ => return None,
+        }
+        self.hoist(i)
+    }
+    fn hoist(&mut self, i: Inst) -> Option<()> {
+        if self.f.inst_block(i) != self.c.body {
+            return None;
+        }
+        if !self.c.hoisted.contains(&i) {
+            self.c.hoisted.push(i);
+            self.allowed.insert(i);
+        }
+        Some(())
+    }
+    fn index(&mut self, v: Value) -> Option<IndexOffset> {
         let v = self.f.resolve(v);
         if v == self.c.iv {
-            return Some(None);
+            return Some(IndexOffset::default());
         }
         let i = def(self.f, v)?;
         match self.f.inst_data(i) {
@@ -237,13 +290,22 @@ impl Analyze<'_> {
                     return None;
                 }
                 self.allowed.insert(i);
-                Some(None)
+                Some(IndexOffset::default())
             }
-            D::Binary { op: B::Iadd, args } if self.affine && self.f.value_type(v) == Type::I64 => {
+            D::Binary {
+                op: op @ (B::Iadd | B::Isub),
+                args,
+            } if self.affine && self.f.value_type(v) == Type::I64 => {
                 // Only addition at address width: never reassociate a narrow
-                // wrapping add through an extension. The guard checks this sum.
+                // wrapping add through an extension. The guard checks the sum
+                // with an unknown offset.
                 for (index, offset) in [(args[0], args[1]), (args[1], args[0])] {
-                    if self.invariant(offset)
+                    let literal = int_const(self.f, offset);
+                    let fixed = match op {
+                        B::Iadd => literal.is_some() || self.invariant(offset),
+                        _ => literal.is_some() && offset == args[1],
+                    };
+                    if fixed
                         && (self.f.resolve(index) == self.c.iv
                             || matches!(
                                 def(self.f, index).map(|i| self.f.inst_data(i)),
@@ -252,10 +314,19 @@ impl Analyze<'_> {
                                     ..
                                 })
                             ))
-                        && self.index(index)?.is_none()
+                        && self.index(index)? == IndexOffset::default()
                     {
                         self.allowed.insert(i);
-                        return Some(Some(self.f.resolve(offset)));
+                        return Some(match literal {
+                            Some(n) => IndexOffset {
+                                value: None,
+                                literal: if *op == B::Iadd { n } else { n.wrapping_neg() },
+                            },
+                            None => IndexOffset {
+                                value: Some(self.f.resolve(offset)),
+                                literal: 0,
+                            },
+                        });
                     }
                 }
                 None
@@ -276,9 +347,7 @@ impl Analyze<'_> {
         else {
             return None;
         };
-        if !self.invariant(base) {
-            return None;
-        }
+        self.base(base)?;
         let bytes = self.c.stream_bytes;
         let offset = self.f.resolve(offset);
         let invariant_offset = if bytes == 1 {
@@ -307,8 +376,11 @@ impl Analyze<'_> {
             }
             invariant_offset
         };
-        if let Some(offset) = invariant_offset {
+        if let Some(offset) = invariant_offset.value {
             self.c.offsets.insert(v, offset);
+        }
+        if invariant_offset.literal != 0 {
+            self.c.displacements.insert(v, invariant_offset.literal);
         }
         self.allowed.insert(i);
         self.c.addresses.insert(v, self.f.resolve(base));
@@ -779,6 +851,8 @@ fn analyze(
         addresses: FxHashMap::default(),
         vectors: FxHashSet::default(),
         offsets: FxHashMap::default(),
+        displacements: FxHashMap::default(),
+        hoisted: Vec::new(),
         casts: FxHashMap::default(),
         extra_sums,
         stream_bytes: shape.lane_type().bytes()?,
@@ -841,8 +915,8 @@ fn analyze(
     }
     if a.c
         .addresses
-        .values()
-        .copied()
+        .iter()
+        .map(|(v, &base)| (base, a.c.displacements.get(v)))
         .collect::<FxHashSet<_>>()
         .len()
         > 4
@@ -1711,9 +1785,11 @@ fn reduce_body(
 
 fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
     // Keep rejected candidates untouched. Only accepted loops move their pure
-    // header literals, preserving SSA identities for scalar tails and exits.
+    // header literals and body addresses, preserving SSA identities for scalar
+    // tails and exits.
     let header = f.block_insts(c.header);
-    let literals = header[..header.len() - 2].to_vec();
+    let mut literals = header[..header.len() - 2].to_vec();
+    literals.append(&mut c.hoisted);
     let pre_jump = *f.block_insts(c.pre).last().unwrap();
     for literal in literals {
         f.move_inst(literal, keel_ir::InsertPoint::Before(pre_jump));
@@ -1829,6 +1905,19 @@ fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
     // original address-width addition and scaling do not wrap anywhere in
     // the vector range. Rejecting valid wrapping inputs is fine: scalar
     // fallback retains their exact address arithmetic and first fault.
+    let mut displacements: Vec<_> = c.displacements.iter().map(|(&a, &n)| (a, n)).collect();
+    displacements.sort();
+    let mut displaced = FxHashMap::default();
+    for (address, n) in displacements {
+        // Pointer arithmetic is modular, so moving a literal to the base keeps
+        // every address. The range check below covers the moved base.
+        let base = c.addresses[&address];
+        let moved = *displaced.entry((base, n)).or_insert_with(|| {
+            let offset = iconst(f, guard, Type::I64, n.wrapping_mul(i64::from(bytes)));
+            bin(f, guard, B::Ptradd, base, offset)
+        });
+        c.addresses.insert(address, moved);
+    }
     let mut offsets: Vec<_> = c.offsets.iter().map(|(&a, &o)| (a, o)).collect();
     offsets.sort();
     for (address, offset) in offsets {
