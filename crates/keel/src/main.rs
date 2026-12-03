@@ -298,6 +298,11 @@ impl Options {
         emission.unwind_tables = self.unwind.policy();
         emission.x86_code_model = self.x86_code_model;
         emission.x86_stack_alignment = self.x86_stack_alignment;
+        emission.shared_library = match self.link_intent {
+            Some(CLinkIntent::Shared) => true,
+            Some(CLinkIntent::Executable) => false,
+            None => self.pic,
+        };
         emission.function_sections = self.function_sections;
         emission.data_sections = self.data_sections;
         emission.stack_frame_warning =
@@ -2104,6 +2109,22 @@ mod tests {
             assert_eq!(options.x86_stack_alignment, Some(StackAlignment::Align16));
             assert!(parse(x86, &["-mstack-alignment=32"]).is_err());
             assert!(parse(x86, &["-mpreferred-stack-boundary=2"]).is_err());
+        }
+    }
+
+    #[test]
+    fn pic_and_link_intent_decide_whether_code_may_be_shared() {
+        for (args, shared) in [
+            (&[][..], false),
+            (&["-fPIC"], true),
+            (&["--link-intent", "shared"], true),
+            (&["-fPIC", "--link-intent", "executable"], false),
+        ] {
+            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            let emission = parse_options(&args, OptionCommand::Cc)
+                .unwrap()
+                .emission_options();
+            assert_eq!(emission.shared_library, shared, "{args:?}");
         }
     }
 

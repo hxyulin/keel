@@ -37,8 +37,8 @@ impl FunctionCompiler<'_> {
         // A thread's copies of the thread-locals are at fixed
         // offsets from its thread pointer, the base of fs, whose
         // first word points to itself. An executable knows the
-        // offsets of its own at link time (local-exec); others come
-        // from the GOT (initial-exec).
+        // offsets of its own at link time (local-exec); others, and all
+        // of a shared library's, come from the GOT (initial-exec).
         let defined = self.symbols.defines(name);
         // Intel operand syntax reserves names such as `offset`, `ptr`
         // and register names. Quoting keeps C symbols unambiguous.
@@ -56,7 +56,7 @@ impl FunctionCompiler<'_> {
                     asm_arg(symbol_address(&name, Modifier::None)),
                 ],
             );
-        } else if thread_local && defined {
+        } else if thread_local && defined && !self.shared_library {
             self.emit(
                 Opcode::Mov,
                 [asm_arg(r64(d)), asm_arg(sized(fs_zero(), 64))],

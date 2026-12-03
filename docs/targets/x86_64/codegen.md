@@ -32,7 +32,8 @@ roles and the frame layout. The rules that differ from AArch64:
   independent. Defined symbols are `rip`-relative, and others go through the
   GOT (`@GOTPCREL`) and the PLT for calls. The `small` and `kernel` models use
   absolute addresses instead. Thread-locals use local-exec (`fs:` + `@tpoff`)
-  when defined in the module, and initial-exec (`@gottpoff`) otherwise.
+  when defined in the module, and initial-exec (`@gottpoff`) otherwise. Code for
+  a shared library (`EmissionOptions::shared_library`) uses initial-exec for all.
 - The default CPU level is v1; `--cpu-level` and `--target-features` select
   more. Traps are `ud2`.
 - Not supported: exceptions, i128↔float conversions, i128 overflow multiply

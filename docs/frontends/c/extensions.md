@@ -551,7 +551,8 @@ TLS, and `.data`, `.bss`, `.text` and `.rodata` reject TLS.
   `SHF_GNU_RETAIN` when retained. Unplaced retained TLS uses
   `.tdata.keel.retain.<symbol>` or `.tbss.keel.retain.<symbol>`. Defined
   accesses use local-exec `R_X86_64_TPOFF32` and imports use initial-exec
-  `R_X86_64_GOTTPOFF`. The native ELF linker rejects TLS, including TLS in a
+  `R_X86_64_GOTTPOFF`. With `--link-intent shared` or `-fPIC`, defined accesses
+  use initial-exec too, which a shared library needs. The native ELF linker rejects TLS, including TLS in a
   losing COMDAT group, and asks for an external ELF linker.
 - Darwin templates require `__DATA` and get `S_THREAD_LOCAL_REGULAR` (`0x11`)
   or `S_THREAD_LOCAL_ZEROFILL` (`0x12`). `__thread_data` and `__thread_bss`

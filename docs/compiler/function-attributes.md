@@ -294,6 +294,7 @@ privatization or inference of alias, capture or memory contracts.
 `keel cc --link-intent executable` declares that the compiled code will go into
 an executable. It selects `-fno-semantic-interposition` behavior by default.
 `--link-intent shared` retains semantic interposition for public definitions.
+On x86-64 ELF it also reaches thread-locals through the GOT.
 Without either intent, reusable C outputs retain the conservative default.
 An explicit `-fsemantic-interposition` or `-fno-semantic-interposition` overrides
 the intent's default regardless of argument order. Repeated intent flags use

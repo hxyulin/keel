@@ -82,6 +82,10 @@ pub struct EmissionOptions {
     pub x86_code_model: Option<x86_64::CodeModel>,
     /// Explicit x86-64 call boundary. Defaults to the 16-byte System V boundary.
     pub x86_stack_alignment: Option<x86_64::StackAlignment>,
+    /// The code may go into a shared library. On x86-64 ELF, the module's own
+    /// thread-locals then take their offsets from the GOT (initial-exec).
+    /// Other targets always do that.
+    pub shared_library: bool,
     /// On ELF, put each function in its own section, `.text.<name>`, so a
     /// linker's section garbage collection removes functions one by one.
     /// Mach-O linkers split sections at symbols already, so Mach-O ignores

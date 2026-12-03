@@ -468,6 +468,7 @@ pub(crate) fn compile_output<'module>(
         )?;
         compiler.debug = debug;
         compiler.code_model = code_model;
+        compiler.shared_library = emission.shared_library;
         compiler.unwind_tables = emission.unwind_tables;
         compiler.function_sections = emission.function_sections;
         let slots = if debug {
@@ -929,6 +930,7 @@ struct FunctionCompiler<'a> {
     /// One return site owns the epilogue when sharing beats even near jumps.
     shared_return: Option<Inst>,
     code_model: CodeModel,
+    shared_library: bool,
     features: keel_asm_ir::x86::Features,
     feature_error: Option<String>,
     func: &'a Function,
@@ -1480,6 +1482,7 @@ impl<'a> FunctionCompiler<'a> {
             scalar_leaf_copy_scratch: compact_leaf.then_some(if add_rdx { S1 } else { S2 }),
             shared_return,
             code_model: CodeModel::default(),
+            shared_library: false,
             func,
             symbols,
             alloc,
