@@ -321,3 +321,36 @@ block0(v0: ptr, v1: i32, v2: i32):
         .count();
     assert_eq!(cases, 3);
 }
+
+/// A marker may name a `stack_addr` that an earlier pass merged into another.
+/// The address it resolves to stays with the marker.
+#[test]
+fn markers_keep_the_address_their_alias_resolves_to() {
+    let source = "func @f(ptr) -> i64 {
+    ss0 = stack_slot 8, align 8
+block0(v0: ptr):
+    v1 = stack_addr ss0
+    v2 = stack_addr ss0
+    v3 = stack_addr ss0
+    v4 = load.i64 v0
+    store v4, v3
+    v5 = load.i64 v3
+    intrinsic lifetime_end(v2)
+    return v5
+}";
+    let mut module = keel_ir::parse(source).unwrap();
+    let f = &mut module.functions[0];
+    let addresses: Vec<_> = f
+        .layout_insts()
+        .filter(|&(_, i)| matches!(f.inst_data(i), InstData::StackAddr { .. }))
+        .map(|(_, i)| i)
+        .collect();
+    let [first, merged] = [0, 1].map(|n| f.first_result(addresses[n]));
+    f.replace_all_uses(merged, first);
+    f.remove_inst(addresses[1]);
+    keel_opt::find_pass("dce")
+        .unwrap()
+        .run(f, &Default::default());
+    keel_ir::verify(f).unwrap();
+    assert!(f.to_string().contains("lifetime_end"), "{f}");
+}
