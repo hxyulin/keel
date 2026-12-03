@@ -32,7 +32,6 @@ impl<T> Slots<T> {
     pub fn get(&self, key: &usize) -> Option<&T> {
         self.slots.get(*key).and_then(Option::as_ref)
     }
-    #[cfg(test)]
     pub fn get_mut(&mut self, key: &usize) -> Option<&mut T> {
         self.slots.get_mut(*key).and_then(Option::as_mut)
     }

@@ -87,7 +87,8 @@ For bounded GNU script final linking through the library API, see
 - Local, global, absolute, common and weak symbols. Strong definitions override
   commons and weak definitions; commons combine maximum size and alignment; the
   first weak definition wins. Undefined weak references resolve to zero. Strong
-  duplicate and unresolved definitions are errors. Same-named locals in
+  duplicate definitions and unresolved references are errors. The most
+  constraining visibility among all symbols of a name applies. Same-named locals in
   different objects keep distinct identities.
 - RELA relocations: `R_X86_64_NONE`, `64`, `PC32`, `PLT32`, `GOTPCREL`, `32`,
   `32S`, `PC8`, `PC64`, `GOTPCRELX` and `REX_GOTPCRELX`. Static calls bind directly;
@@ -191,7 +192,7 @@ relocations into read-only sections are diagnosed. Lazy binding and
   A library without a SONAME is named by its input basename. Transitive
   dependencies are left to the runtime loader.
 - An absent weak reference stays a weak dynamic lookup when shared libraries
-  are present. On x86-64, an absent weak non-TLS symbol referenced with
+  are present, unless it is hidden: then it is zero. On x86-64, an absent weak non-TLS symbol referenced with
   `R_X86_64_32`, `R_X86_64_32S` or `R_X86_64_PC32` instead binds to zero
   throughout the executable, including GOT references to the same symbol.
   This supports optional callbacks in non-PIC CRT objects. A DSO-provided

@@ -223,6 +223,16 @@ fn definition_rank(weak: bool, common: bool) -> u8 {
     }
 }
 
+/// The more constraining `st_other` visibility: internal, hidden, protected,
+/// then default.
+fn merge_visibility(a: u8, b: u8) -> u8 {
+    // Nonzero values are numbered from the most constraining one.
+    match (a & 3, b & 3) {
+        (0, v) | (v, 0) => v,
+        (a, b) => a.min(b),
+    }
+}
+
 struct Reloc {
     section: usize,
     offset: u64,
@@ -419,7 +429,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         return Err("scripts currently require static x86-64 output without --gc-sections".into());
     }
     let mut parsed = parse_units(inputs, arm)?;
-    let (mut globals, mut commons) = resolve_globals(&parsed.units)?;
+    let (mut globals, mut commons) = resolve_globals(&mut parsed.units)?;
     if let Some(script) = script {
         return link_script(script, parsed, globals, commons, &options);
     }
@@ -1093,13 +1103,22 @@ impl<'a> Parsed<'a> {
 }
 
 /// Choose the definition each global name binds to, as `(unit, symbol)`, and
-/// the largest size and alignment requested for each common symbol.
-fn resolve_globals<'a>(units: &[Unit<'a>]) -> Result<(Globals<'a>, Commons<'a>)> {
+/// the largest size and alignment requested for each common symbol. The chosen
+/// definition gets the most constraining visibility of all symbols of its name.
+fn resolve_globals<'a>(units: &mut [Unit<'a>]) -> Result<(Globals<'a>, Commons<'a>)> {
     let mut globals = Globals::default();
     let mut commons: Commons = BTreeMap::new();
+    let mut visibility: crate::fx::Map<&str, u8> = Default::default();
     for (ui, u) in units.iter().enumerate() {
         for (si, s) in u.symbols.iter() {
-            if !s.global() || s.rank() == 0 {
+            if !s.global() {
+                continue;
+            }
+            if s.other & 3 != 0 {
+                let merged = visibility.entry(s.name).or_default();
+                *merged = merge_visibility(*merged, s.other);
+            }
+            if s.rank() == 0 {
                 continue;
             }
             if linker_owned(s.name) {
@@ -1129,6 +1148,12 @@ fn resolve_globals<'a>(units: &[Unit<'a>]) -> Result<(Globals<'a>, Commons<'a>)>
                 }
             }
             globals.insert(s.name, (ui, si));
+        }
+    }
+    for (name, visibility) in visibility {
+        if let Some((ui, si)) = globals.get(name) {
+            let definition = units[*ui].symbols.get_mut(si).expect("selected definition");
+            definition.other = definition.other & !3 | visibility;
         }
     }
     Ok((globals, commons))
@@ -1311,8 +1336,15 @@ fn plan_imports(
     // ld. Bind the whole symbol consistently, including any GOT references in
     // other units; PIC-only weak references keep their runtime lookup.
     let mut direct_weak = BTreeSet::new();
-    if !arm {
-        for unit in units {
+    // A hidden reference never looks beyond the executable.
+    let mut hidden = BTreeSet::new();
+    for unit in units {
+        for s in unit.symbols.values() {
+            if s.global() && s.section == SymbolSection::Undefined && s.other & 3 != 0 {
+                hidden.insert(s.name);
+            }
+        }
+        if !arm {
             for r in &unit.relocs {
                 if matches!(
                     r.kind,
@@ -1332,7 +1364,13 @@ fn plan_imports(
     }
     let mut imports: BTreeMap<String, dynamic::Import> = BTreeMap::new();
     for u in units {
-        for s in u.symbols.values() {
+        let relocated = std::cell::OnceCell::new();
+        let referenced = |si: usize| {
+            relocated
+                .get_or_init(|| u.relocs.iter().map(|r| r.symbol).collect::<BTreeSet<_>>())
+                .contains(&si)
+        };
+        for (si, s) in u.symbols.iter() {
             if !s.global() || s.section != SymbolSection::Undefined || globals.contains_key(&s.name)
             {
                 continue;
@@ -1341,7 +1379,7 @@ fn plan_imports(
                 continue;
             }
             if linker_owned(s.name) {
-                if s.name == "_DYNAMIC" && libraries.is_empty() && !s.weak() {
+                if s.name == "_DYNAMIC" && libraries.is_empty() && !s.weak() && referenced(si) {
                     return Err(format!(
                         "{}: `_DYNAMIC` requires dynamically linked output",
                         u.name
@@ -1355,14 +1393,19 @@ fn plan_imports(
                 .enumerate()
                 .find_map(|(i, l)| l.exports.get(s.name).map(|e| (i, e)));
             if export.is_none() && !s.weak() {
+                // A declaration that nothing uses needs no definition.
+                if !referenced(si) {
+                    continue;
+                }
                 return Err(format!("{}: undefined symbol `{}`", u.name, s.name).into());
             }
             if libraries.is_empty()
                 || (export.is_none() && s.weak() && direct_weak.contains(s.name))
+                || (s.weak() && hidden.contains(s.name))
             {
                 continue;
             }
-            if s.other & 3 != 0 {
+            if hidden.contains(s.name) {
                 return Err(format!(
                     "{}: non-default visibility undefined symbol `{}` cannot be imported",
                     u.name, s.name

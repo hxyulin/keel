@@ -520,6 +520,48 @@ fn dynamic_metadata_imports_exports_and_writable_pointer_relocations() {
     assert_eq!(file.section_by_name(".plt").unwrap().size(), 8);
 }
 #[test]
+fn the_most_constraining_visibility_of_a_name_applies() {
+    let shared = shared_interface();
+    let main = |visibility: &str| {
+        object(&format!(
+            "{START}{visibility} value\nmov eax, dword ptr [rip+value]\n"
+        ))
+    };
+    let definition = object(".data\n.globl value\nvalue: .quad 4\n");
+    for (visibility, exported) in [(".globl", true), (".hidden", false)] {
+        let exe = link(&[main(visibility), definition.clone(), shared.clone()]).unwrap();
+        let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+        assert_eq!(
+            file.dynamic_symbols().any(|s| s.name().unwrap() == "value"),
+            exported,
+            "{visibility}"
+        );
+    }
+    // A hidden reference binds inside the executable. A weak one is zero even
+    // when a shared library or another reference could provide a lookup.
+    let optional = object(
+        ".data\n.globl field\nfield: .quad optional, value\n.weak optional, value\n.hidden optional, value\n",
+    );
+    let plain = object(".data\n.quad optional\n.weak optional\n");
+    let exe = link(&[object(START), optional, plain, shared.clone()]).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let field = value(&file, "field");
+    assert_eq!(word(&exe.bytes, field), 0);
+    assert_eq!(word(&exe.bytes, field + 8), 0);
+    assert!(!file.dynamic_symbols().any(|s| s.is_undefined()));
+    assert!(
+        link(&[main(".hidden"), shared])
+            .unwrap_err()
+            .contains("non-default visibility undefined symbol `value`")
+    );
+}
+#[test]
+fn undefined_symbols_without_references_need_no_definition() {
+    let exe = link(&[object(&format!("{START}.globl nowhere, _DYNAMIC\n"))]).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert!(file.symbols().all(|s| s.name().unwrap() != "nowhere"));
+}
+#[test]
 fn imported_data_needs_pic_and_readonly_pointers_are_rejected() {
     let shared = shared_interface();
     let direct = object(".text\n.globl _start\n_start:\nmov eax,dword ptr [rip+value]\nret\n");

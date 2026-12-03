@@ -3,8 +3,8 @@
 //! Unlike executable linking, undefined symbols, common storage and relocations
 //! remain in the output. No instruction or address relocation is applied here.
 use super::{
-    Executable, LIMIT, Machine, definition_rank, input, shdr, symbol_and_section_tables,
-    symbol_record, write_file_header,
+    Executable, LIMIT, Machine, definition_rank, input, merge_visibility, shdr,
+    symbol_and_section_tables, symbol_record, write_file_header,
 };
 use crate::{Input, Result};
 use object::read::elf::{FileHeader, SectionHeader};
@@ -244,18 +244,7 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
                         )
                         .into());
                     }
-                    let visibility_rank = |v: u8| match v & 3 {
-                        1 => 3,
-                        2 => 2,
-                        3 => 1,
-                        _ => 0,
-                    };
-                    let visibility =
-                        if visibility_rank(existing.other) > visibility_rank(candidate.other) {
-                            existing.other & 3
-                        } else {
-                            candidate.other & 3
-                        };
+                    let visibility = merge_visibility(existing.other, candidate.other);
                     if candidate.rank() > existing.rank() {
                         *existing = candidate;
                     } else if candidate.section == object::elf::SHN_COMMON
