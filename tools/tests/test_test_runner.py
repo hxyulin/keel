@@ -223,6 +223,30 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(runner.changed_packages(["crates/ir/tests/common/helper.rs"], self.packages, root),
                              {"ir", "codegen"})
 
+    def test_path_attributes_inside_a_package_do_not_match_other_packages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_sources(root, {
+                "crates/unrelated/examples/bench.rs": '#[path = "../src/parallel.rs"] mod parallel;',
+                "crates/unrelated/src/parallel.rs": "",
+                "crates/ir/src/parallel.rs": "",
+            })
+            for path, expected in [("crates/ir/src/parallel.rs", {"ir", "codegen", "cli"}),
+                                   ("crates/unrelated/src/parallel.rs", {"unrelated"})]:
+                with self.subTest(path=path):
+                    self.assertEqual(runner.changed_packages([path], self.packages, root), expected)
+
+    def test_examples_and_benches_read_sources_like_tests(self):
+        for kind in ("examples", "benches"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.write_sources(root, {
+                    f"crates/codegen/{kind}/bench.rs": '#[path = "../../unrelated/src/shared.rs"] mod shared;',
+                    "crates/unrelated/src/shared.rs": "",
+                })
+                self.assertEqual(runner.changed_packages(["crates/unrelated/src/shared.rs"], self.packages, root),
+                                 {"unrelated", "codegen"})
+
     def test_dynamic_inputs_keep_full_workspace_fallback(self):
         for expression in ['include_str!(concat!("../../ir/tests/fixtures/", name))',
                            'include_bytes!(PATH)', '#[path = module_path!()] mod helper;',

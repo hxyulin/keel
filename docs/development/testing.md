@@ -127,7 +127,7 @@ checks:
 | `suite/<group>/**` for `c`, `ir`, `asm`, `linker`, `integration` | `cargo suite check <group>` |
 | other `suite/**`, including `suite/common` | `cargo suite check` for every group |
 | other `tools/**` | the `tools/tests` unit tests |
-| `crates/<pkg>/tests/**` | `<pkg>` |
+| `crates/<pkg>/tests/**`, `examples/**`, `benches/**` | `<pkg>` |
 | other files in `crates/<pkg>` | `<pkg>` and its consumers |
 | anything else, such as root manifests and `Cargo.lock` | the entire workspace |
 
@@ -140,8 +140,9 @@ finds readers in two ways:
 - Literal `include!`, `include_str!`, `include_bytes!` and `#[path]` arguments,
   with all three macro delimiters. Imports into library sources also select the
   importing package's consumers. Module path attributes use suffix matching to
-  cover inline module bases. A cross-package import of a `src/` tree counts as a
-  package dependency, which covers edits to its ordinary child modules.
+  cover inline module bases, within the importing package unless the path leaves
+  it. A cross-package import of a `src/` tree counts as a package dependency,
+  which covers edits to its ordinary child modules.
 - String literals that name a repository path, for fixtures that tests list at
   run time. Leading `..` components are dropped, so
   `join("../keel-c/tests/programs")` in keel-asm makes every file under

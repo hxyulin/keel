@@ -150,12 +150,13 @@ def path_mention(value: str, directories: dict[str, str]) -> str | None:
     return "/".join(parts)
 
 
-def static_inputs(packages: dict, root: Path) -> tuple[dict[str, set[str]], list[tuple[str, str]],
+def static_inputs(packages: dict, root: Path) -> tuple[dict[str, set[str]], list[tuple[str, str, str]],
                                                        list[tuple[str, str]], bool]:
     """Index source inputs; unresolved expressions require conservative selection.
 
-    Returns include and module edges, module path suffixes, literal path
-    mentions and whether any input expression is unresolved."""
+    Returns include and module edges, module path suffixes with the directory
+    they apply to, literal path mentions and whether any input expression is
+    unresolved."""
     root = root.resolve()
     edges: dict[str, set[str]] = {}
     module_suffixes = []
@@ -212,15 +213,23 @@ def static_inputs(packages: dict, root: Path) -> tuple[dict[str, set[str]], list
                     if pattern is _PATH:
                         # Inline modules change the relative attribute base. A
                         # suffix match includes those possible readers as well.
+                        # They only deepen the base, so a path that stays in its
+                        # package from the file's directory never leaves it.
                         suffix = os.path.normpath(value).replace(os.sep, "/")
                         while suffix.startswith("../"):
                             suffix = suffix[3:]
-                        module_suffixes.append((suffix, importer))
-    for suffix, importer in module_suffixes:
+                        scope = directory + "/" if target.startswith(directory + "/") else ""
+                        module_suffixes.append((suffix, importer, scope))
+    for suffix, importer, scope in module_suffixes:
         for source in sources:
-            if source == suffix or source.endswith("/" + suffix):
+            if module_match(source, suffix, scope):
                 edges.setdefault(source, set()).add(importer)
     return edges, module_suffixes, mentions, unresolved
+
+
+def module_match(path: str, suffix: str, scope: str) -> bool:
+    """Whether a `#[path]` suffix may name path, within the scope directory."""
+    return path.startswith(scope) and (path == suffix or path.endswith("/" + suffix))
 
 
 def path_policy(path: str) -> tuple[bool, str | None]:
@@ -230,6 +239,11 @@ def path_policy(path: str) -> tuple[bool, str | None]:
         if match:
             return True, check.format(**match.groupdict()) if check else None
     return False, None
+
+
+def in_dev_target(path: str, package: dict) -> bool:
+    """Whether path belongs to targets that no dependent package builds."""
+    return path.startswith(tuple(f"{package['directory']}/{kind}/" for kind in ("tests", "examples", "benches")))
 
 
 def changed_selection(paths: list[str], packages: dict, root: Path = ROOT) -> tuple[set[str], set[str]]:
@@ -267,7 +281,7 @@ def changed_selection(paths: list[str], packages: dict, root: Path = ROOT) -> tu
         for importer in importers:
             reader = package_of(importer)
             if reader is not None and reader != dependency:
-                kind = "dev" if importer.startswith(packages[reader]["directory"] + "/tests/") else None
+                kind = "dev" if in_dev_target(importer, packages[reader]) else None
                 source_packages[reader]["dependencies"].append({"name": dependency, "kind": kind})
     selected = set()
     for path in paths:
@@ -282,8 +296,8 @@ def changed_selection(paths: list[str], packages: dict, root: Path = ROOT) -> tu
                 continue
             reached.add(current)
             readers = edges.get(current, set()) | {
-                importer for suffix, importer in module_suffixes
-                if current == suffix or current.endswith("/" + suffix)
+                importer for suffix, importer, scope in module_suffixes
+                if module_match(current, suffix, scope)
             } | {
                 importer for prefix, importer in mentions
                 if current == prefix.rstrip("/") or current.startswith(prefix.rstrip("/") + "/")
@@ -301,7 +315,7 @@ def changed_selection(paths: list[str], packages: dict, root: Path = ROOT) -> tu
                 return set(packages), checks
             # Tests, fixtures and test helpers belong to their package alone;
             # other packages that read them are found as readers above.
-            if current[len(packages[reader]["directory"]) + 1:].startswith("tests/"):
+            if in_dev_target(current, packages[reader]):
                 selected.add(reader)
             else:
                 closure = consumers({reader}, source_packages)
