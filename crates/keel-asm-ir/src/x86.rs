@@ -590,14 +590,13 @@ fn vector_comparison(name: &str) -> Option<(String, usize)> {
     const INTEGER: [&str; 7] = ["eq", "lt", "le", "", "neq", "nlt", "nle"];
     let (stem, rest, shapes): (_, _, &[&str]) = if let Some(rest) = name.strip_prefix("vcmp") {
         ("vcmp", rest, &["ps", "pd", "ss", "sd"])
-    } else if let Some(rest) = name.strip_prefix("vpcmp") {
+    } else {
+        let rest = name.strip_prefix("vpcmp")?;
         // `vpcmpeqb` and the like are instructions of their own.
         if Opcode::parse(name).is_some() {
             return None;
         }
         ("vpcmp", rest, &["ub", "uw", "ud", "uq", "b", "w", "d", "q"])
-    } else {
-        return None;
     };
     let (predicate, shape) = shapes
         .iter()
