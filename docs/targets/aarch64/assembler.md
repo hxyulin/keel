@@ -445,8 +445,8 @@ duplicate or malformed operands, NUL in paths or source, paths ending in `/`
 or starting with `//`, and gaps in file numbers.
 
 Clang's verbose assembly can put non-UTF-8 bytes in comments. When strict
-decoding fails, `keel asm` accepts input whose invalid bytes all lie in `;` or
-`//` comments outside quotes.
+decoding fails, `keel asm` accepts input whose invalid bytes all lie in line
+comments outside quotes: `//`, and `;` in Mach-O source.
 
 ## Tests
 

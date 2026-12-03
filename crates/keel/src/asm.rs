@@ -198,12 +198,18 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let src = Source::open(input).map_err(|e| format!("{}: {e}", input.display()))?;
         let text = match src.text() {
             Ok(text) => std::borrow::Cow::Borrowed(text),
-            Err(e) if opts.target != Target::X86_64LinuxGnu => std::fs::read(input)
-                .ok()
-                .and_then(|bytes| comment_lossy(&bytes))
-                .map(std::borrow::Cow::Owned)
-                .ok_or_else(|| format!("{}: {e}", input.display()))?,
-            Err(e) => return Err(format!("{}: {e}", input.display())),
+            Err(e) => {
+                let marker = match opts.target {
+                    Target::X86_64LinuxGnu => Some(b'#'),
+                    Target::Aarch64AppleDarwin => Some(b';'),
+                    _ => None,
+                };
+                std::fs::read(input)
+                    .ok()
+                    .and_then(|bytes| comment_lossy(&bytes, marker))
+                    .map(std::borrow::Cow::Owned)
+                    .ok_or_else(|| format!("{}: {e}", input.display()))?
+            }
         };
         let object = match opts.target {
             Target::X86_64LinuxGnu => keel_asm::x86::Request::new(opts.x86_features)
@@ -225,13 +231,14 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Clang's verbose AArch64 assembly prints DWARF data bytes as raw characters
-/// in `;` comments (such as `DW_OP_implicit_value` operands in DWARF 5
+/// Clang's verbose assembly prints DWARF data bytes as raw characters in
+/// comments (such as `DW_OP_implicit_value` operands in DWARF 5
 /// `__debug_loclists`), which need not be UTF-8. Only after strict decoding
-/// fails, accept input whose invalid bytes all lie in `;` or `//` line
-/// comments outside quotes, replacing them. Anything else (including invalid
-/// bytes in strings, code, or block comments) still fails.
-fn comment_lossy(bytes: &[u8]) -> Option<String> {
+/// fails, accept input whose invalid bytes all lie in `//` line comments, or
+/// those that the target's `marker` starts, outside quotes, replacing them.
+/// Anything else (including invalid bytes in strings, code, or block
+/// comments) still fails.
+fn comment_lossy(bytes: &[u8], marker: Option<u8>) -> Option<String> {
     let mut out = String::with_capacity(bytes.len());
     for line in bytes.split_inclusive(|&b| b == b'\n') {
         if let Ok(line) = std::str::from_utf8(line) {
@@ -244,7 +251,7 @@ fn comment_lossy(bytes: &[u8]) -> Option<String> {
                 _ if escaped => escaped = false,
                 b'\\' if quoted => escaped = true,
                 b'"' => quoted = !quoted,
-                b';' if !quoted => comment = Some(i),
+                _ if Some(b) == marker && !quoted => comment = Some(i),
                 b'/' if !quoted && line.get(i + 1) == Some(&b'/') => comment = Some(i),
                 b'/' if !quoted && line.get(i + 1) == Some(&b'*') => return None,
                 _ => {}
@@ -453,10 +460,16 @@ mod tests {
 
     #[test]
     fn invalid_utf8_is_accepted_only_inside_line_comments() {
-        let fixed = comment_lossy(b".byte 228 ; \xe4\n.byte 1 // \xff\xfe\r\nret\n").unwrap();
+        let source = b".byte 228 ; \xe4\n.byte 1 // \xff\xfe\r\nret\n";
         assert_eq!(
-            fixed,
+            comment_lossy(source, Some(b';')).unwrap(),
             ".byte 228 ; \u{fffd}\n.byte 1 // \u{fffd}\u{fffd}\r\nret\n"
+        );
+        assert_eq!(comment_lossy(source, Some(b'#')), None);
+        assert_eq!(comment_lossy(source, None), None);
+        assert_eq!(
+            comment_lossy(b"retq # \xe4\n", Some(b'#')).unwrap(),
+            "retq # \u{fffd}\n"
         );
         for bad in [
             &b".ascii \"\xe4\"\n"[..],
@@ -466,9 +479,17 @@ mod tests {
             b"nop /* \xe4 */\n",
             b"nop # \xe4\n",
         ] {
-            assert_eq!(comment_lossy(bad), None, "{}", String::from_utf8_lossy(bad));
+            let text = String::from_utf8_lossy(bad);
+            assert_eq!(comment_lossy(bad, Some(b';')), None, "{text}");
         }
         let temp = Temp::new();
+        std::fs::write(temp.0.join("x86.s"), b"f:\n\tretq # \xe4\n").unwrap();
+        let target = ["--target", "x86_64-unknown-linux-gnu"];
+        temp.invoke(
+            &["x86.s"],
+            &[&["--x86-syntax", "att"], &target[..]].concat(),
+        )
+        .unwrap();
         let input = temp.0.join("raw.s");
         let mut source = b".data\n.byte 228 ; ".to_vec();
         source.extend([0xe4, b'\n']);
