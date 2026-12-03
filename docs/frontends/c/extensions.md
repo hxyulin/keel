@@ -12,6 +12,11 @@ Hosted native C compilation recognizes direct calls to canonical external
 `abs`, `labs` and `llabs` become integer compare/negate/select operations;
 `fabs`, `fabsf` and `fabsl` become the IR `fabs` operation.
 `copysign`, `copysignf` and `copysignl` become the IR `fcopysign` operation.
+`fmin` and `fmax` become comparisons and selects. On AArch64, `floor`, `ceil`,
+`trunc`, `round` and `fma` become the IR rounding and fused operations; baseline
+x86-64 has no such instructions, so there they stay calls. `lround` and `llround`
+become a rounding conversion where the library's `errno` effect need not be kept.
+Each has its `f` and `l` forms too. `strlen` of a string literal is a constant.
 The library
 API's `compile` and `compile_with_binding` entry points use this hosted policy.
 `compile_with_policies` accepts `LibraryBuiltins` for explicit control. The bounded
@@ -26,7 +31,7 @@ enable this transformation through `LibraryBuiltins`.
 Recognition uses declaration identity and types after parsing the complete
 translation unit. All declarations must retain the canonical native LP64
 prototype, including pointer qualifiers and `unsigned long` size. `sqrtl`, `fabsl` and `copysignl` are
-recognized only on Darwin, where `long double` is `double`. Typedef aliases
+recognized only on Darwin, where `long double` is `double`, like the other `l` forms. Typedef aliases
 and top-level parameter `restrict` do not prevent recognition. Definitions,
 static or weak bindings, renamed linker symbols, multiple C names for one linker
 symbol, incompatible declarations and missing prototypes retain ordinary call
@@ -39,13 +44,9 @@ or parameters, and casts that change the function prototype or obscure the
 designator, retain their ordinary call form.
 Taking a function's address still produces the library function's address.
 
-`-fno-builtin` disables ordinary-call recognition. The bounded per-function forms
-are `-fno-builtin-memcmp`, `-fno-builtin-memcpy`, `-fno-builtin-memmove`, `-fno-builtin-memset`,
-`-fno-builtin-sqrt`, `-fno-builtin-sqrtf`, `-fno-builtin-sqrtl`,
-`-fno-builtin-abs`, `-fno-builtin-labs`, `-fno-builtin-llabs`,
-`-fno-builtin-fabs`, `-fno-builtin-fabsf`, `-fno-builtin-fabsl`,
-`-fno-builtin-copysign`, `-fno-builtin-copysignf`,
-`-fno-builtin-copysignl` and `-fno-builtin-snprintf`.
+`-fno-builtin` disables ordinary-call recognition, and `-fno-builtin-NAME`
+disables it for one of the functions above, such as `-fno-builtin-memcpy`,
+`-fno-builtin-sqrtf` or `-fno-builtin-snprintf`.
 `-ffreestanding` sets `__STDC_HOSTED__` to zero and disables ordinary recognition;
 `-fhosted` restores hosted preprocessing and global recognition. `-fbuiltin`
 reenables global recognition without changing `__STDC_HOSTED__`. Later global

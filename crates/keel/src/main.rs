@@ -196,7 +196,7 @@ struct Options {
     dump_macros: bool,
     freestanding: bool,
     no_builtin: bool,
-    disabled_library_builtins: u16,
+    disabled_library_builtins: u64,
     no_decimal_snprintf: bool,
     sysroot: Option<std::path::PathBuf>,
     system_include_dirs: Vec<std::path::PathBuf>,
@@ -770,8 +770,10 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
                     .iter()
                     .position(|builtin| builtin.name() == name)
                 else {
+                    let names = keel_c::LibraryBuiltin::ALL.map(keel_c::LibraryBuiltin::name);
                     return Err(format!(
-                        "unsupported builtin opt-out `{raw}`; expected abs, labs, llabs, fabs, fabsf, fabsl, memcmp, memcpy, memmove, memset, snprintf, sqrt, sqrtf or sqrtl"
+                        "unsupported builtin opt-out `{raw}`; expected snprintf, {}",
+                        names.join(", ")
                     ));
                 };
                 opts.disabled_library_builtins |= 1 << index;
@@ -3211,7 +3213,7 @@ int width(char *p, int x) { return snprintf(p, 16, "%03d", x); }
     fn unsupported_builtin_names_and_non_c_options_are_diagnosed() {
         for flag in [
             "-fno-builtin-",
-            "-fno-builtin-strlen",
+            "-fno-builtin-strcpy",
             "-fno-builtin-__builtin_memcpy",
         ] {
             let error = run(vec!["cc".into(), flag.into()]).unwrap_err();
