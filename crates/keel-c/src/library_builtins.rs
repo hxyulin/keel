@@ -108,12 +108,13 @@ impl LibraryBuiltin {
             return false;
         };
         if self.intrinsic().is_none() {
-            // `long double` has the `double` format exactly where it is `Ty::Double`.
             let scalar = match self {
                 Self::Abs => Ty::Int(IntKind::Int),
                 Self::Labs => Ty::Int(IntKind::Long),
                 Self::Llabs => Ty::Int(IntKind::LLong),
                 Self::Fabsf | Self::Sqrtf | Self::Copysignf => Ty::Float,
+                // A type of its own exactly where it has the `double` format.
+                Self::Fabsl | Self::Sqrtl | Self::Copysignl => Ty::LongDouble,
                 _ => Ty::Double,
             };
             let arity = if matches!(self, Self::Copysign | Self::Copysignf | Self::Copysignl) {

@@ -28,6 +28,8 @@ pub enum Tok<'a> {
         value: f64,
         /// `f` suffix: the value is already rounded to `f32`.
         single: bool,
+        /// `l` suffix.
+        long: bool,
     },
     /// GNU floating imaginary constant, with a positive-zero real component.
     Imaginary {
@@ -791,7 +793,7 @@ fn parse_number<'a>(text: &str) -> Option<Tok<'a>> {
             return None;
         }
         return match parse_number(&body)? {
-            Tok::Float { value, single } => Some(Tok::Imaginary { value, single }),
+            Tok::Float { value, single, .. } => Some(Tok::Imaginary { value, single }),
             _ => None,
         };
     }
@@ -822,7 +824,11 @@ fn parse_number<'a>(text: &str) -> Option<Tok<'a>> {
         } else {
             value
         };
-        return Some(Tok::Float { value, single });
+        return Some(Tok::Float {
+            value,
+            single,
+            long: text.ends_with(['l', 'L']),
+        });
     }
     parse_integer(text)
 }
@@ -1022,7 +1028,11 @@ mod tests {
             } else {
                 value
             };
-            return Some(Tok::Float { value, single });
+            return Some(Tok::Float {
+                value,
+                single,
+                long: lower.ends_with('l'),
+            });
         }
         let digits_end = lower.find(['u', 'l']).unwrap_or(lower.len());
         let (digits, suffix) = lower.split_at(digits_end);

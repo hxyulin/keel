@@ -593,9 +593,9 @@ fn cast(
             c
         }
         (Const::Int(v), Ty::Float) => Const::Float(f64::from(int_const::to_f32(v))),
-        (Const::Int(v), Ty::Double) => Const::Float(int_const::to_f64(v)),
+        (Const::Int(v), Ty::Double | Ty::LongDouble) => Const::Float(int_const::to_f64(v)),
         (Const::Float(f), Ty::Float) => Const::Float(f64::from(f as f32)),
-        (Const::Float(f), Ty::Double) => Const::Float(f),
+        (Const::Float(f), Ty::Double | Ty::LongDouble) => Const::Float(f),
         (Const::Int(v), Ty::Ptr(_)) => Const::Int(v.convert(int_ty(to, layout))),
         (Const::Addr(..) | Const::Reloc(..), Ty::Ptr(_)) => c,
         _ => return None,

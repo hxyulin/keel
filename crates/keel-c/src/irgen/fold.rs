@@ -53,7 +53,7 @@ pub(super) fn same_truth<'e, 'a>(e: &'e Expr<'a>, layout: CDataLayout) -> Option
     match &e.kind {
         ExprKind::Cast(a) => {
             let to_bool = e.ty == Ty::Int(IntKind::Bool)
-                && (a.ty.is_integer() || a.ty.is_ptr() || matches!(a.ty, Ty::Float | Ty::Double));
+                && (a.ty.is_integer() || a.ty.is_ptr() || a.ty.is_real_float());
             let keeps = to_bool
                 || e.ty.is_ptr() && a.ty.is_ptr()
                 || matches!((e.ty.int_kind(), a.ty.int_kind()),

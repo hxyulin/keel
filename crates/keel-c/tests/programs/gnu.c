@@ -53,6 +53,7 @@ static int classify(int c) {
 static int calls;
 static int next(void) { return ++calls; }
 
+#define FLOAT_NAME(x) _Generic((x), float: "float", double: "double", long double: "long double")
 #define TYPE_NAME(x) _Generic((x), int: "int", unsigned long: "unsigned long", double: "double", char *: "char *", default: "other")
 
 struct counted { int n; atomic_int refs; };
@@ -80,6 +81,13 @@ int main(void) {
     char buf[2];
     printf("generic %s %s %s %s %s\n", TYPE_NAME(1), TYPE_NAME(ul), TYPE_NAME(1.5), TYPE_NAME(buf),
            TYPE_NAME('c' + 0L));
+    /* Distinct types with one representation select their own association. */
+    printf("float identity %s %s %d\n", FLOAT_NAME(1.5), FLOAT_NAME(1.5f + 1.0),
+           __builtin_types_compatible_p(double, long double));
+    enum first { FIRST } first = FIRST;
+    enum second { SECOND } second = SECOND;
+    printf("enum identity %d %d\n", _Generic(first, enum first: 1, enum second: 2),
+           _Generic(second, enum first: 1, enum second: 2));
     printf("compatible %d %d\n", __builtin_types_compatible_p(int, int),
            __builtin_types_compatible_p(int, long));
     printf("choose %d\n", __builtin_choose_expr(sizeof(int) == 4, 1, 2.0));

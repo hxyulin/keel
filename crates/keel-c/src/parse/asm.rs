@@ -828,7 +828,7 @@ fn asm_register_type(code: &str, ty: Ty<'_>, loc: Loc) -> R<()> {
         | "{rsi}" | "{rdi}" => matches!(ty, Ty::Int(k) if k.size() <= 8) || ty.is_ptr(),
         code if asm_fixed_register(code).is_some() => asm_gpr_type(ty),
         "w" | "x" | "v" => {
-            matches!(ty, Ty::Float | Ty::Double)
+            ty.is_real_float()
                 || matches!(ty, Ty::Vector(_, shape) if matches!(shape.bytes(), 8 | 16 | 32 | 64))
         }
         _ => false,

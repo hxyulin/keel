@@ -113,7 +113,7 @@ impl DebugTypes {
     fn plain(&mut self, module: &mut Module, p: &Unit<'_>, ty: &Ty) -> Option<DebugType> {
         Some(match ty {
             Ty::Void => return None,
-            Ty::Int(_) | Ty::Float | Ty::Double | Ty::Half => {
+            Ty::Int(_) | Ty::Float | Ty::Double | Ty::LongDouble | Ty::Half => {
                 let (name, encoding, size) = base(ty);
                 *self.bases.entry(name).or_insert_with(|| {
                     push(
@@ -228,6 +228,7 @@ fn base(ty: &Ty) -> (&'static str, Encoding, u32) {
         return match ty {
             Ty::Float => ("float", Float, 4),
             Ty::Double => ("double", Float, 8),
+            Ty::LongDouble => ("long double", Float, 8),
             _ => ("_Float16", Float, 2),
         };
     };

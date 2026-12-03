@@ -8,20 +8,20 @@ impl<'a> Parser<'a> {
         let n = usize::from(base.starts_with("nan"));
         self.builtin_args(n, loc)?;
         let value = if n == 1 { f64::NAN } else { f64::INFINITY };
-        let ty = if base.ends_with('f') {
-            Ty::Float
-        } else {
-            Ty::Double
+        let ty = match base {
+            "inff" | "huge_valf" | "nanf" => Ty::Float,
+            "infl" | "huge_vall" | "nanl" => self.long_double_value(),
+            _ => Ty::Double,
         };
         Ok(mk(ExprKind::Float(value), ty, loc))
     }
 
     /// `__builtin_fabs` in each width.
     pub(super) fn fabs(&mut self, base: &str, loc: Loc) -> R<Expr<'a>> {
-        let ty = if base == "fabsf" {
-            Ty::Float
-        } else {
-            Ty::Double
+        let ty = match base {
+            "fabsf" => Ty::Float,
+            "fabsl" => self.long_double_value(),
+            _ => Ty::Double,
         };
         self.builtin_call(Builtin::Fabs, std::slice::from_ref(&ty), ty, loc)
     }

@@ -333,7 +333,7 @@ impl<'a> Parser<'a> {
         let Some(ty) = args[0].ty.pointee().map(|t| *t.unatomic()) else {
             return Err(Error::new(loc, format!("`{name}` needs a pointer")));
         };
-        if !(ty.is_integer() || ty.is_ptr() || matches!(ty, Ty::Float | Ty::Double))
+        if !(ty.is_integer() || ty.is_ptr() || ty.is_real_float())
             || !matches!(self.types().size(&ty), 1 | 2 | 4 | 8 | 16)
         {
             return Err(Error::new(

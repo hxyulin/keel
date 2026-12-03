@@ -1403,7 +1403,11 @@ impl<'a> Parser<'a> {
 
     /// Whether the next token starts a type name or declaration.
     pub(crate) fn is_typename(&self) -> bool {
-        match self.peek() {
+        self.names_type(self.peek())
+    }
+
+    fn names_type(&self, tok: Tok<'a>) -> bool {
+        match tok {
             Tok::Ident(s) => {
                 is_type_keyword(s)
                     || self.is_typedef(s)
@@ -2526,8 +2530,8 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let (ty, sugar) = self.adjust_parameter(d.ty, d.sugar);
-                let supported = matches!(ty, Ty::Int(k) if k.size() <= 8)
-                    || matches!(ty, Ty::Float | Ty::Double | Ty::Ptr(_));
+                let supported =
+                    matches!(ty, Ty::Int(k) if k.size() <= 8) || ty.is_real_float() || ty.is_ptr();
                 if !supported || self.incomplete(&ty) {
                     return Err(Error::new(ploc, "unsupported old-style parameter type"));
                 }
@@ -3480,7 +3484,7 @@ impl<'a> Parser<'a> {
                     self.require_native_layout(loc, "long double declarations")?;
                 }
                 match self.target {
-                    Target::Aarch64AppleDarwin => Ty::Double,
+                    Target::Aarch64AppleDarwin => Ty::LongDouble,
                     Target::X86_64LinuxGnu
                     | Target::Aarch64LinuxGnu
                     | Target::Wasm32UnknownUnknown => Ty::Opaque(&OpaqueTy {
@@ -3658,7 +3662,7 @@ impl<'a> Parser<'a> {
             Ty::Int(IntKind::Bool | IntKind::Int128 | IntKind::UInt128) => {
                 Err(Error::new(loc, "unsupported vector_size element type"))
             }
-            t if t.is_integer() || matches!(t, Ty::Float | Ty::Double) => {
+            t if t.is_integer() || t.is_real_float() => {
                 let shape = keel_ir::VectorType::for_lane(t.ir(), bytes as u32)
                     .ok_or_else(|| Error::new(loc, "unsupported vector_size element type"))?;
                 Ok(Ty::Vector(self.type_ref(t), shape))
@@ -3741,7 +3745,7 @@ impl<'a> Parser<'a> {
         }
         match ty {
             Ty::Atomic(_) => Ok(ty),
-            ty if (ty.is_integer() || ty.is_ptr() || matches!(ty, Ty::Float | Ty::Double))
+            ty if (ty.is_integer() || ty.is_ptr() || ty.is_real_float())
                 && self
                     .types()
                     .atomic_size(&ty, self.types().align(&ty))
@@ -4618,7 +4622,9 @@ impl<'a> Parser<'a> {
         if let Some(loc) = attrs.transparent_union {
             return Err(Error::new(loc, "transparent_union requires a union type"));
         }
-        let fixed = if self.eat(":") {
+        // Not the colon of a `_Generic` association or an unnamed bit-field.
+        let fixed = if self.is(":") && self.names_type(self.peek_at(1)) {
+            self.advance();
             let ty = self.type_name()?;
             if !ty.is_integer() || self.size_of(&ty) > 8 {
                 return Err(Error::new(

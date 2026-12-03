@@ -122,8 +122,10 @@ pub enum Ty<'a> {
     Complex(&'a Ty<'a>),
     /// GNU fixed vector: C lane identity and the supported IR shape.
     Vector(&'a Ty<'a>, VectorType),
-    /// `double` and `long double`.
     Double,
+    /// `long double` where it has the `double` format: a distinct type with the
+    /// same representation.
+    LongDouble,
     /// `_Float16`: only so headers declaring functions with it parse.
     Half,
     /// A type keel only knows the declaration layout of, so headers declaring functions
@@ -456,7 +458,7 @@ pub const ULONG: Ty<'static> = Ty::Int(IntKind::ULong);
 pub const CHAR: Ty<'static> = Ty::Int(IntKind::Char);
 
 /// Scalar nodes, shared by every compilation.
-static SCALAR_NODES: [Ty<'static>; IntKind::UPlainChar as usize + 5] = [
+static SCALAR_NODES: [Ty<'static>; IntKind::UPlainChar as usize + 6] = [
     Ty::Void,
     Ty::Int(IntKind::Bool),
     Ty::Int(IntKind::Char),
@@ -475,6 +477,7 @@ static SCALAR_NODES: [Ty<'static>; IntKind::UPlainChar as usize + 5] = [
     Ty::Int(IntKind::UPlainChar),
     Ty::Float,
     Ty::Double,
+    Ty::LongDouble,
     Ty::Half,
 ];
 
@@ -500,7 +503,8 @@ impl<'a> TypeNodes<'a> {
             Ty::Int(kind) => &SCALAR_NODES[1 + kind as usize],
             Ty::Float => &SCALAR_NODES[IntKind::UPlainChar as usize + 2],
             Ty::Double => &SCALAR_NODES[IntKind::UPlainChar as usize + 3],
-            Ty::Half => &SCALAR_NODES[IntKind::UPlainChar as usize + 4],
+            Ty::LongDouble => &SCALAR_NODES[IntKind::UPlainChar as usize + 4],
+            Ty::Half => &SCALAR_NODES[IntKind::UPlainChar as usize + 5],
             Ty::Struct(id) => {
                 if self.structs.len() <= id {
                     self.structs.resize(id + 1, None);
@@ -611,7 +615,17 @@ impl<'a> Ty<'a> {
     }
 
     pub fn is_float(&self) -> bool {
-        matches!(self, Ty::Float | Ty::Double | Ty::Half)
+        self.is_real_float() || *self == Ty::Half
+    }
+
+    /// The real floating types keel has values of.
+    pub fn is_real_float(&self) -> bool {
+        *self == Ty::Float || self.is_double()
+    }
+
+    /// `double`, or a `long double` of the same format.
+    pub fn is_double(&self) -> bool {
+        matches!(self, Ty::Double | Ty::LongDouble)
     }
 
     pub fn is_complex(&self) -> bool {
@@ -686,7 +700,7 @@ impl<'a> Ty<'a> {
             },
             Ty::Vector(_, shape) => Type::Vector(*shape),
             Ty::Float => Type::F32,
-            Ty::Double => Type::F64,
+            Ty::Double | Ty::LongDouble => Type::F64,
             Ty::Ptr(_) => Type::Ptr,
             _ => panic!("{self:?} is not a scalar"),
         }
@@ -765,7 +779,7 @@ impl<'a> Types<'a> {
                 .checked_mul(2)
                 .ok_or("type size overflow")?,
             Ty::Float => 4,
-            Ty::Double => 8,
+            Ty::Double | Ty::LongDouble => 8,
             Ty::Ptr(_) => self.layout.pointer_bytes(),
             Ty::Half => 2,
             Ty::Opaque(o) => o.size,
@@ -949,7 +963,9 @@ impl<'a> Types<'a> {
                 }
             }
             Ty::Atomic(t) => self.sysv_mark(t, base, classes),
-            Ty::Float | Ty::Double => mark(classes, base, base + self.size(ty), false),
+            Ty::Float | Ty::Double | Ty::LongDouble => {
+                mark(classes, base, base + self.size(ty), false)
+            }
             _ => mark(classes, base, base + self.size(ty), true),
         }
     }
@@ -1055,7 +1071,7 @@ impl<'a> Types<'a> {
                 Box::new(self.complex_abi_layout(&a.elem)?),
                 a.len?.try_into().ok()?,
             ),
-            Ty::Int(_) | Ty::Ptr(_) | Ty::Float | Ty::Double | Ty::Vector(..) => {
+            Ty::Int(_) | Ty::Ptr(_) | Ty::Float | Ty::Double | Ty::LongDouble | Ty::Vector(..) => {
                 Layout::Scalar(ty.ir())
             }
             _ => return None,
@@ -1073,7 +1089,7 @@ impl<'a> Types<'a> {
             Ty::Vector(_, shape) => Some((Type::Vector(*shape), 1)),
             Ty::Complex(t) => self.hfa(t).map(|(t, _)| (t, 2)),
             Ty::Float => Some((Type::F32, 1)),
-            Ty::Double => Some((Type::F64, 1)),
+            Ty::Double | Ty::LongDouble => Some((Type::F64, 1)),
             Ty::Array(ArrayTy {
                 elem, len: Some(n), ..
             }) => self
@@ -1269,6 +1285,7 @@ mod node_tests {
             Ty::Int(IntKind::UPlainChar),
             Ty::Float,
             Ty::Double,
+            Ty::LongDouble,
             Ty::Half,
             Ty::Struct(2),
             Ty::Struct(100),

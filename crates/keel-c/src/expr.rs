@@ -137,7 +137,7 @@ impl<'a> Parser<'a> {
                 if floating || ty == Ty::Int(IntKind::Bool) {
                     let rhs = self.rvalue(rhs);
                     let calc = if floating {
-                        if rhs.ty == Ty::Double || ty == Ty::Double {
+                        if rhs.ty.is_double() || ty.is_double() {
                             Ty::Double
                         } else {
                             Ty::Float
@@ -631,10 +631,12 @@ impl<'a> Parser<'a> {
                     })
             }
             _ => match (scalar.ty, *elem) {
-                (Ty::Float, Ty::Float | Ty::Double) | (Ty::Double, Ty::Double) => true,
-                (Ty::Double, Ty::Float) => broadcast_constant(&scalar, self.c_layout).is_some_and(
-                    |c| matches!(c, Const::Float(f) if f.is_finite() && (f as f32) as f64 == f),
-                ),
+                (Ty::Float, to) if to.is_real_float() => true,
+                (from, to) if from.is_double() && to.is_double() => true,
+                (from, Ty::Float) if from.is_double() => broadcast_constant(&scalar, self.c_layout)
+                    .is_some_and(
+                        |c| matches!(c, Const::Float(f) if f.is_finite() && (f as f32) as f64 == f),
+                    ),
                 _ => false,
             },
         };
@@ -1308,6 +1310,16 @@ impl<'a> Parser<'a> {
         self.promote(e)
     }
 
+    /// The type of `l`-suffixed constants and builtins: `double` where keel
+    /// has no values of the target's `long double`.
+    pub(crate) fn long_double_value(&self) -> Ty<'a> {
+        if self.target == Target::Aarch64AppleDarwin {
+            Ty::LongDouble
+        } else {
+            Ty::Double
+        }
+    }
+
     fn primary(&mut self) -> R<Expr<'a>> {
         let loc = self.loc();
         if matches!(self.peek(), Tok::Eof | Tok::Punct(_)) && !self.is("(") {
@@ -1336,9 +1348,19 @@ impl<'a> Parser<'a> {
                     loc,
                 ))
             }
-            Tok::Float { value, single } => Ok(mk(
+            Tok::Float {
+                value,
+                single,
+                long,
+            } => Ok(mk(
                 ExprKind::Float(value),
-                if single { Ty::Float } else { Ty::Double },
+                if single {
+                    Ty::Float
+                } else if long {
+                    self.long_double_value()
+                } else {
+                    Ty::Double
+                },
                 loc,
             )),
             Tok::BadNumber(text) => Err(Error::new(loc, format!("invalid number `{text}`"))),
@@ -1457,6 +1479,7 @@ impl<'a> Parser<'a> {
         let e = self.rvalue(e);
         let ty = *e.ty.unatomic();
         let qualifiers = self.parameter_qualifiers(ty, e.sugar);
+        let enumeration = self.enum_identity(e.sugar);
         if ty.variably_modified() {
             return Err(Error::new(
                 loc,
@@ -1478,9 +1501,16 @@ impl<'a> Parser<'a> {
                 Some((t, sugar))
                     if t.compatible(&ty)
                         && sugar.qualifier_bits(&self.typedefs) == 0
-                        && self.parameter_qualifiers(t, sugar) == qualifiers =>
+                        && self.parameter_qualifiers(t, sugar) == qualifiers
+                        && !matches!((enumeration, self.enum_identity(sugar)),
+                            (Some(a), Some(b)) if a != b) =>
                 {
-                    chosen = Some(value);
+                    if chosen.replace(value).is_some() {
+                        return Err(Error::new(
+                            loc,
+                            "more than one `_Generic` association matches",
+                        ));
+                    }
                 }
                 Some(_) => {}
             }
@@ -2071,14 +2101,16 @@ pub(crate) fn usual_with_layout<'a>(a: &Ty<'a>, b: &Ty<'a>, layout: CDataLayout)
             Ty::Complex(e) => **e,
             _ => *t,
         };
-        return if component(a) == Ty::Double || component(b) == Ty::Double {
+        return if component(a).is_double() || component(b).is_double() {
             Ty::Complex(&Ty::Double)
         } else {
             Ty::Complex(&Ty::Float)
         };
     }
-    if *a == Ty::Double || *b == Ty::Double {
-        return Ty::Double;
+    for wide in [Ty::LongDouble, Ty::Double] {
+        if *a == wide || *b == wide {
+            return wide;
+        }
     }
     if a.is_float() || b.is_float() {
         return Ty::Float;

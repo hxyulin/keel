@@ -443,7 +443,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         let d = if *inc { size } else { self.b.ins().ineg(size) };
                         self.b.ins().ptradd(old, d)
                     }
-                    Ty::Float | Ty::Double => {
+                    Ty::Float | Ty::Double | Ty::LongDouble => {
                         let one = if lhs.ty == Ty::Float {
                             self.b.ins().f32const(1.0)
                         } else {
@@ -608,7 +608,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 }
                 // `x > 0` with a floating `x`: the converted constant,
                 // rounded once to nearest as the conversion rounds.
-                if matches!(e.ty, Ty::Float | Ty::Double)
+                if e.ty.is_real_float()
                     && let Some(n) = fold_int(inner, FOLD_DEPTH, self.g.p.c_layout)
                 {
                     let signed = inner.ty.is_signed();
@@ -997,8 +997,9 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 let r = ins.convert(op, wide, v);
                 self.int_cast(r, wide, ti, false)
             }
-            (Ty::Float, Ty::Double) => ins.convert(ConvertOp::Fpext, ti, v),
-            (Ty::Double, Ty::Float) => ins.convert(ConvertOp::Fptrunc, ti, v),
+            (Ty::Double | Ty::LongDouble, Ty::Double | Ty::LongDouble) => v,
+            (Ty::Float, Ty::Double | Ty::LongDouble) => ins.convert(ConvertOp::Fpext, ti, v),
+            (Ty::Double | Ty::LongDouble, Ty::Float) => ins.convert(ConvertOp::Fptrunc, ti, v),
             (Ty::Ptr(_), Ty::Int(_)) => {
                 let n = ins.convert(ConvertOp::PtrToInt, Type::I64, v);
                 self.int_cast(n, Type::I64, ti, false)
