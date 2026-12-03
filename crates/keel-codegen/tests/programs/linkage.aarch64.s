@@ -370,6 +370,8 @@ _tls_count:
 	.byte	27
 	.byte	21
 	.byte	0
+	.byte	39
+	.byte	25
 	.byte	0
 	.byte	0
 	.byte	28
@@ -490,6 +492,55 @@ _tls_count:
 	.byte	23
 	.byte	85
 	.byte	23
+	.byte	0
+	.byte	0
+	.byte	40
+	.byte	21
+	.byte	0
+	.byte	39
+	.byte	25
+	.byte	73
+	.byte	19
+	.byte	0
+	.byte	0
+	.byte	41
+	.byte	21
+	.byte	1
+	.byte	0
+	.byte	0
+	.byte	42
+	.byte	21
+	.byte	1
+	.byte	73
+	.byte	19
+	.byte	0
+	.byte	0
+	.byte	43
+	.byte	21
+	.byte	1
+	.byte	39
+	.byte	25
+	.byte	0
+	.byte	0
+	.byte	44
+	.byte	21
+	.byte	1
+	.byte	39
+	.byte	25
+	.byte	73
+	.byte	19
+	.byte	0
+	.byte	0
+	.byte	45
+	.byte	5
+	.byte	0
+	.byte	73
+	.byte	19
+	.byte	0
+	.byte	0
+	.byte	46
+	.byte	24
+	.byte	0
 	.byte	0
 	.byte	0
 	.byte	0
