@@ -913,6 +913,26 @@ fn rejected() {
             "1:20: error: initializer is not a constant",
         ),
         (
+            "struct E {}; struct E e[3]; long n = &e[2] - &e[0];",
+            "error: initializer is not a constant",
+        ),
+        (
+            "int a[2][0]; enum { N = &a[1] - &a[0] };",
+            "error: expected an integer constant enumerator",
+        ),
+        (
+            "int a, b; int c = &a < &b;",
+            "error: initializer is not a constant",
+        ),
+        (
+            "int c = \"abc\"[4];",
+            "error: initializer is not a constant",
+        ),
+        (
+            "extern int w __attribute__((weak)); int c = &w != 0;",
+            "error: initializer is not a constant",
+        ),
+        (
             "int a[2] = { 1, 2, 3 };",
             "1:20: error: too many initializers",
         ),

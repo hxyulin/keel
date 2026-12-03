@@ -1,6 +1,8 @@
 //! Static data: the bytes and relocations of objects with static storage.
 
 use super::*;
+use crate::eval::{Comma, Eval, Folded};
+use crate::int_const::Policy;
 
 fn write_le(bytes: &mut [u8], v: u128) {
     for (i, b) in bytes.iter_mut().enumerate() {
@@ -105,13 +107,11 @@ impl<'p> Gen<'p> {
                     let offset = *offset as usize;
                     // All declarations have merged: only final strong binding
                     // proves a global address nonnull in a static initializer.
-                    let value = crate::eval::eval_constant_with_binding_and_layout(
-                        expr,
-                        true,
-                        &|g| self.p.globals[g].weak.is_none(),
-                        self.p.c_layout,
-                    );
-                    let Some(value) = value else {
+                    let nonnull = |g: usize| self.p.globals[g].weak.is_none();
+                    let folded = Eval::new(self.p.c_layout, &nonnull, Policy::CONSTANT)
+                        .with_strings(&self.p.strings)
+                        .eval(expr, Comma::Constant);
+                    let Some(Folded { value, .. }) = folded else {
                         return Err(Error::new(expr.loc, "initializer is not a constant"));
                     };
                     let width = self.types().size(&expr.ty) as usize;

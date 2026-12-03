@@ -35,7 +35,18 @@ static int other_next_id(void) {
     return id++;
 }
 
+/* Comparisons of addresses, and elements of string literals. */
+int triple[3];
+int known[] = {
+    &triple != 0, 0 == triple, &triple[1] == triple + 1, &triple[2] > &triple[0],
+    triple >= &triple[1], "abc"[1], *"abc", !"x", (&triple[1] != 0) + "\xff"[0],
+};
+int wide_char = L"\x1234z"[0];
+
 int main(void) {
+    for (int i = 0; i < (int)(sizeof known / sizeof *known); i++)
+        printf("%d ", known[i]);
+    printf("%d\n", wide_char);
     counter += hidden;
     per_thread++;
     printf("%d %g %s %zu\n", counter, scale, message, sizeof longs / sizeof longs[0]);

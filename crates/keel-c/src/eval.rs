@@ -4,6 +4,7 @@
 
 use crate::ast::{BinOp, Builtin, Expr, ExprKind, UnOp};
 use crate::int_const::{self, IntConst, IntTy, Policy};
+use crate::parse::StrLit;
 use crate::types::{CDataLayout, IntKind, Ty};
 
 /// What an address constant points into.
@@ -103,22 +104,12 @@ pub fn eval_constant_with_layout(
     allow_comma: bool,
     layout: CDataLayout,
 ) -> Option<Const> {
-    eval_constant_with_binding_and_layout(e, allow_comma, &|_| false, layout)
-}
-
-/// Prove evaluated operands constant while using final declaration binding.
-pub(crate) fn eval_constant_with_binding_and_layout(
-    e: &Expr<'_>,
-    allow_comma: bool,
-    nonnull: &dyn Fn(usize) -> bool,
-    layout: CDataLayout,
-) -> Option<Const> {
     let comma = if allow_comma {
         Comma::Constant
     } else {
         Comma::Reject
     };
-    Eval::new(layout, nonnull, Policy::CONSTANT)
+    Eval::new(layout, &|_| false, Policy::CONSTANT)
         .eval(e, comma)
         .map(|f| f.value)
 }
@@ -161,6 +152,7 @@ pub(crate) struct Eval<'f> {
     layout: CDataLayout,
     nonnull: &'f dyn Fn(usize) -> bool,
     policy: Policy,
+    strings: &'f [StrLit<'f>],
     class: std::cell::Cell<Class>,
 }
 
@@ -174,8 +166,14 @@ impl<'f> Eval<'f> {
             layout,
             nonnull,
             policy,
+            strings: &[],
             class: std::cell::Cell::new(Class::Integer),
         }
+    }
+
+    /// Allows reads of these string literals.
+    pub(crate) fn with_strings(self, strings: &'f [StrLit<'f>]) -> Self {
+        Eval { strings, ..self }
     }
 
     pub(crate) fn eval(&self, e: &Expr<'_>, comma: Comma) -> Option<Folded> {
@@ -279,7 +277,11 @@ fn fold<const LOWERING: bool>(
             }
         }
         ExprKind::Binary(op, a, b) if !a.ty.is_complex() && !b.ty.is_complex() => {
-            binary(*op, &a.ty, &e.ty, child(a)?, child(b)?, layout, policy)?
+            let (x, y) = (child(a)?, child(b)?);
+            match compare_addresses(*op, x, y, nonnull) {
+                Some(result) => boolean(result),
+                None => binary(*op, &a.ty, &e.ty, x, y, layout, policy)?,
+            }
         }
         ExprKind::Cond(c, a, b) => {
             let arm = if truthy(child(c)?, nonnull)? { a } else { b };
@@ -457,9 +459,25 @@ fn fold<const LOWERING: bool>(
                 Const::Float(_) | Const::Complex(..) => return None,
             }
         }
+        // An element of a string literal.
+        ExprKind::Deref(p) if !cx.strings.is_empty() => {
+            cx.mark(Class::Other);
+            let Const::Addr(Base::Str(string), offset) = child(p)? else {
+                return None;
+            };
+            let string = &cx.strings[string];
+            let unit = e.ty.int_kind()?.size_with_layout(layout);
+            if unit != u64::from(string.unit) {
+                return None;
+            }
+            let start = usize::try_from(offset).ok()?;
+            let bytes = string.bytes.get(start..start.checked_add(unit as usize)?)?;
+            let bits = bytes.iter().rev().fold(0, |v, &b| v << 8 | i64::from(b));
+            Const::Int(IntConst::from_literal(int_ty(&e.ty, layout), bits))
+        }
         ExprKind::PtrDiff(a, b, size) => {
             cx.mark(Class::Other);
-            ptr_diff(child(a)?, child(b)?, *size, layout)?
+            ptr_diff(child(a)?, child(b)?, *size)?
         }
         ExprKind::LogAnd(a, b) => {
             boolean(truthy(child(a)?, nonnull)? && truthy(child(b)?, nonnull)?)
@@ -484,24 +502,49 @@ fn fold<const LOWERING: bool>(
     })
 }
 
-/// `a - b` for pointers to elements of `size` bytes.
-fn ptr_diff(a: Const, b: Const, size: u64, layout: CDataLayout) -> Option<Const> {
-    Some(match (a, b) {
-        (Const::Addr(x, i), Const::Addr(y, j)) if x == y => int64(if layout.pointer_bytes() == 4 {
-            i.checked_sub(j)?.checked_div(i64::try_from(size).ok()?)?
-        } else {
-            (i - j) / size as i64
-        }),
-        (Const::Int(i), Const::Int(j)) => int64({
-            let (i, j) = (i.bits64(), j.bits64());
-            if layout.pointer_bytes() == 4 {
-                i.wrapping_sub(j).checked_div(i64::try_from(size).ok()?)?
-            } else {
-                i.wrapping_sub(j) / size as i64
-            }
-        }),
+/// A comparison of two addresses in one object, or of an address with null.
+fn compare_addresses(
+    op: BinOp,
+    a: Const,
+    b: Const,
+    nonnull: &dyn Fn(usize) -> bool,
+) -> Option<bool> {
+    let order = match (a, b) {
+        (Const::Addr(x, i) | Const::Reloc(x, i), Const::Addr(y, j) | Const::Reloc(y, j))
+            if x == y =>
+        {
+            i.cmp(&j)
+        }
+        (address @ Const::Addr(..), Const::Int(zero))
+        | (Const::Int(zero), address @ Const::Addr(..))
+            if zero.is_zero()
+                && matches!(op, BinOp::Eq | BinOp::Ne)
+                && truthy(address, nonnull)? =>
+        {
+            std::cmp::Ordering::Greater
+        }
+        _ => return None,
+    };
+    Some(match op {
+        BinOp::Eq => order.is_eq(),
+        BinOp::Ne => order.is_ne(),
+        BinOp::Lt => order.is_lt(),
+        BinOp::Le => order.is_le(),
+        BinOp::Gt => order.is_gt(),
+        BinOp::Ge => order.is_ge(),
         _ => return None,
     })
+}
+
+/// `a - b` for pointers to elements of `size` bytes. Elements without a size
+/// have no difference.
+fn ptr_diff(a: Const, b: Const, size: u64) -> Option<Const> {
+    let bytes = match (a, b) {
+        (Const::Addr(x, i), Const::Addr(y, j)) if x == y => i.checked_sub(j)?,
+        (Const::Int(i), Const::Int(j)) => i.bits64().wrapping_sub(j.bits64()),
+        _ => return None,
+    };
+    Some(int64(bytes.checked_div(i64::try_from(size).ok()?)?))
 }
 
 /// The address of an lvalue with static storage.
