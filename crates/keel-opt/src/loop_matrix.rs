@@ -1,5 +1,6 @@
 //! Shared recognition and helper construction for guarded matrix loops.
 use crate::ModuleContext;
+use crate::ir_edit::{outlinable, outlined_attrs};
 use crate::ir_match::{def, int_const};
 use crate::loop_ir::{
     bin, branch_to, cmp, edge, guarded_void_call, iconst, ptr_bits, ranges_disjoint,
@@ -34,7 +35,7 @@ pub(crate) fn outline<P>(
         .functions
         .iter()
         .enumerate()
-        .filter(|(_, f)| context.enabled(f))
+        .filter(|(_, f)| context.enabled(f) && outlinable(f))
         .filter_map(|(index, f)| analyze(f).map(|plan| (index, plan)))
         .take(FUNCTION_LIMIT)
         .collect();
@@ -61,8 +62,7 @@ pub(crate) fn outline<P>(
             .expect("available matrix helper name");
         let f = &mut module.functions[index];
         let mut helper = recipe(&f.sig, &name, &plan);
-        helper.attrs.optimize = f.attrs.optimize.clone();
-        helper.attrs.target_features = f.attrs.target_features.clone();
+        helper.attrs = outlined_attrs(&f.attrs);
         guard(f, &helper, &plan);
         context.changed[index] = true;
         module.functions.push(helper);
@@ -75,12 +75,8 @@ pub(crate) fn normalize(f: &Function, arity: usize, limit: usize) -> Option<Func
     if f.sig.params.len() != arity
         || !f.sig.returns.is_empty()
         || f.sig.variadic
-        || f.sig.returns_twice
         || f.sig.x86_vector_abi.is_some()
         || f.sig.params.iter().any(|p| p.purpose != Purpose::Normal)
-        || f.attrs.optnone
-        || f.attrs.naked
-        || f.attrs.interrupt
         || f.stack_slots().next().is_some()
         || f.layout_insts().take(limit + 1).count() > limit
         || f.layout_insts().any(|(_, i)| f.inst_loc(i).is_some())
@@ -99,7 +95,6 @@ pub(crate) fn helper(mut sig: Signature, name: &str) -> Function {
     sig.cc = CallConv::Fast;
     let mut f = Function::new(name, sig);
     f.local = true;
-    f.attrs.noinline = true;
     f
 }
 

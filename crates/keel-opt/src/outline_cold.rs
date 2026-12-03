@@ -1,5 +1,5 @@
 //! Outline bounded terminal panic records without growing their callers' frames.
-use crate::ir_edit::{clone_region, import_with_attrs};
+use crate::ir_edit::{clone_region, import_with_attrs, outlinable, outlined_attrs};
 use crate::ir_match::{plain_word_or_pointer, uses_outside, word_or_pointer};
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
@@ -66,14 +66,9 @@ pub(crate) static OUTLINE_COLD: crate::ModulePass = crate::ModulePass::scoped(
 );
 fn eligible(f: &Function) -> bool {
     f.sig.cc == CallConv::Fast
+        && outlinable(f)
         && !f.sig.variadic
-        && !f.sig.returns_twice
-        && !f.attrs.alwaysinline
-        && !f.attrs.optnone
         && !f.attrs.cold
-        && !f.attrs.naked
-        && !f.attrs.interrupt
-        && f.personality.is_none()
         && f.debug_loc.is_none()
         && f.debug_vars.is_empty()
         && f.sig
@@ -149,11 +144,11 @@ fn outline(f: &mut Function, block: Block, name: String) -> Option<Function> {
     helper.weak_odr = false;
     helper.attrs = FunctionAttrs {
         cold: true,
-        noinline: true,
         noreturn: true,
-        target_features: f.attrs.target_features.clone(),
-        ..FunctionAttrs::default()
+        ..outlined_attrs(&f.attrs)
     };
+    // They name the parent's parameters.
+    helper.restrict_params.clear();
     helper.sig.params = arguments
         .iter()
         .map(|&v| AbiParam::new(f.value_type(v)))

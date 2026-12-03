@@ -11,8 +11,10 @@ fn apply(m: &mut Module, target: VectorTarget) {
 #[test]
 fn tiled_matrix_keeps_wrapping_arithmetic_and_alias_order() {
     let mut m = parse(SOURCE).unwrap();
+    m.functions[0].attrs.section = Some(keel_ir::SectionName::new(".boot.text").unwrap());
     apply(&mut m, VectorTarget::Aarch64Neon);
     assert_eq!(m.functions.len(), 2, "{m}");
+    assert_eq!(m.functions[1].attrs.section, m.functions[0].attrs.section);
     let once = m.to_string();
     apply(&mut m, VectorTarget::Aarch64Neon);
     assert_eq!(once, m.to_string());

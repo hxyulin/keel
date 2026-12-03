@@ -371,6 +371,7 @@ smaller code in every block or function.
 `x86-outline-diamonds` shares repeated branches whose two private paths
 converge with one scalar result. The helper receives the original scalar
 inputs and preserves the paths' memory operations and call contracts.
+Only functions with the same section and codegen attributes share a helper.
 Every use of an outlined definition must stay inside the region or pass
 through the join parameter.
 
@@ -1240,8 +1241,10 @@ The trap block is limited to 128 instructions. Debug locations, exception edges,
 inline assembly, intrinsics, returns-twice behavior and alwaysinline functions
 prevent outlining. Stack addresses and opaque calls outside the selected block
 also prevent it: tail-calling must not invalidate a captured caller-frame address.
-The helper retains target feature permissions and call declarations, but starts
-with conservative semantic contracts. New helpers are not reconsidered in the
+The helper retains the parent's section, target feature permissions, frame and
+register limits, and call declarations, but starts with conservative semantic
+contracts. Every pass that moves code to a new function builds its attributes
+the same way. New helpers are not reconsidered in the
 same invocation, and the pass is idempotent.
 
 This isolates cold records rather than implementing general shrink wrapping.
