@@ -229,7 +229,8 @@ fn flatten_inlines_large_helpers_and_nested_calls_but_preserves_noinline_and_opt
             function
                 .layout_insts()
                 .filter_map(|(_, i)| match function.inst_data(i) {
-                    keel_ir::InstData::Call { func, .. } => {
+                    keel_ir::InstData::Call { func, .. }
+                    | keel_ir::InstData::ReturnCall { func, .. } => {
                         Some(function.callee(*func).name.clone())
                     }
                     _ => None,
