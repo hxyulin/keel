@@ -7,6 +7,8 @@ mod format;
 mod generated;
 pub mod x86;
 
+use std::sync::LazyLock;
+
 struct Field {
     name: &'static str,
     start: u8,
@@ -75,11 +77,28 @@ impl Instruction {
     }
 }
 
+/// The opcode bits that select an entry of [`CANDIDATES`].
+const KEY_SHIFT: u32 = 21;
+const KEY_BITS: u32 = 8;
+
+/// The encodings that match each opcode key, in table order.
+static CANDIDATES: LazyLock<Vec<Vec<&Encoding>>> = LazyLock::new(|| {
+    (0..1 << KEY_BITS)
+        .map(|key: u32| {
+            let key_mask = ((1 << KEY_BITS) - 1) << KEY_SHIFT;
+            generated::ENCODINGS
+                .iter()
+                .filter(|e| ((key << KEY_SHIFT) ^ e.base) & e.mask & key_mask == 0)
+                .collect()
+        })
+        .collect()
+});
+
 /// Decode exactly one word. The caller retains responsibility for alignment and
 /// for distinguishing code from literal pools or other embedded data.
 pub fn decode_word(bytes: [u8; 4], address: u64) -> Instruction {
     let word = u32::from_le_bytes(bytes);
-    let mut matches = generated::ENCODINGS
+    let mut matches = CANDIDATES[(word >> KEY_SHIFT) as usize % (1 << KEY_BITS)]
         .iter()
         .filter(|e| word & e.mask == e.base && (e.predicate)(word))
         .map(|e| EncodingMatch {
@@ -114,6 +133,18 @@ pub fn decode_word(bytes: [u8; 4], address: u64) -> Instruction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidates_hold_every_encoding() {
+        for e in generated::ENCODINGS {
+            // Every assignment of the key bits that the encoding leaves open.
+            for key in 0..1u32 << KEY_BITS {
+                let word = e.base | (key << KEY_SHIFT) & !e.mask;
+                let key = (word >> KEY_SHIFT) as usize % (1 << KEY_BITS);
+                assert!(CANDIDATES[key].iter().any(|c| c.name == e.name));
+            }
+        }
+    }
 
     #[test]
     fn predicates_disambiguate_all_mask_overlaps() {
