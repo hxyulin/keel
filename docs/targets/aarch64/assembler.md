@@ -57,6 +57,14 @@ octal. `x31` and `w31` are rejected: SP and ZR must be named and are checked
 against their operand roles. `fp` and `lr` name x29 and x30. Numeric local
 labels (`1:`, `1f`, `1b`) are not supported.
 
+That describes Darwin source. Linux source uses the same instruction parser
+with the statements, directives, macros and numeric labels of the
+[GNU x86-64 assembler](../x86_64/gnu-assembly-language.md): `;` separates
+statements, and `#` starts a comment only at the start of one. `.word` holds
+four bytes, and `.align` takes a power of two. Operands accept `:lo12:`,
+`:got:`, `:got_lo12:`, `:gottprel:` and `:gottprel_lo12:`. The rest of this
+section covers Darwin source.
+
 Directives include `.text`, `.section __TEXT,__text` (optionally with
 `,regular,pure_instructions`), `.globl`/`.global` and `.p2align N` for
 0 <= N <= 16, with optional fill and maximum operands. `.globl` declares

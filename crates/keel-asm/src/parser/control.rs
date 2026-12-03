@@ -16,6 +16,42 @@ pub(super) struct Branch<'a> {
     pub fields: BumpVec<'a, (FieldId, u32)>,
     pub target: &'a str,
 }
+impl Branch<'_> {
+    pub fn encode(mut self, delta: i64, features: crate::TargetFeatures) -> Result<u32, String> {
+        let bound = 1i64 << (self.width + 1);
+        if delta % 4 != 0 || !(-bound..bound).contains(&delta) {
+            return Err(format!(
+                "{} displacement must be 4-byte aligned and in {}..={} bytes",
+                Kind(self.encoding),
+                -bound,
+                bound - 4
+            ));
+        }
+        let immediate = (delta / 4) as u32 & ((1 << self.width) - 1);
+        self.fields.push((self.field, immediate));
+        crate::encode_instruction(
+            &keel_asm_ir::Instruction::new(self.encoding, self.fields),
+            features,
+        )
+    }
+}
+
+/// A branch's description in diagnostics, named only when one is reported.
+pub(super) struct Kind(pub keel_asm_ir::Opcode);
+impl Kind {
+    pub fn literal_load(&self) -> bool {
+        self.0.name().ends_with("_loadlit")
+    }
+}
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.literal_load() {
+            "literal load"
+        } else {
+            "branch"
+        })
+    }
+}
 
 pub(super) fn branch<'a>(
     op: &str,

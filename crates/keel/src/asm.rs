@@ -216,9 +216,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 .syntax(opts.x86_syntax.unwrap_or_default())
                 .binary_inputs(&mut crate::input::binary_input)
                 .assemble(&text),
-            Target::Aarch64LinuxGnu => {
-                keel_asm::assemble_elf_object_with_features(&text, opts.features)
-            }
+            Target::Aarch64LinuxGnu => keel_asm::assemble_elf_object_with_binary_inputs(
+                &text,
+                opts.features,
+                &mut crate::input::binary_input,
+            ),
             Target::Aarch64AppleDarwin => {
                 keel_asm::assemble_object_with_features(&text, opts.features)
             }

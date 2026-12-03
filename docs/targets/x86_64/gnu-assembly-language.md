@@ -1,11 +1,12 @@
 # GNU x86-64 assembly language
 
-The x86 ELF object path feeds GNU statements through the shared assembly
-preprocessor that the AArch64 parser also uses. Its lexer handles `#`, `//`
-and block comments, quoted strings and semicolon statement separators. Line
-comments may hold bytes that are not UTF-8. Macro
-definitions and invocation numbers persist across text fragments within one
-object. `.code16`, `.code32` and `.code16gcc` are errors.
+The ELF object path feeds GNU statements through the assembly preprocessor
+that the Darwin AArch64 parser also uses.
+[AArch64 Linux source](../aarch64/assembler.md#source-syntax) takes the same
+path. The x86 lexer handles `#`, `//` and block comments, quoted strings and
+semicolon statement separators. Line comments may hold bytes that are not
+UTF-8. Macro definitions and invocation numbers persist across text fragments
+within one object. `.code16`, `.code32` and `.code16gcc` are errors.
 
 ## Labels and expressions
 

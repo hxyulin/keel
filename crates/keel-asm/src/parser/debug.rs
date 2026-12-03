@@ -41,7 +41,9 @@ struct Frame<'a> {
     personality: Option<&'a str>,
     lsda: Option<&'a str>,
 }
-fn reg(s: &str) -> Result<u8, String> {
+/// The DWARF number of an AArch64 register name or number.
+pub(crate) fn dwarf_register(s: &str) -> Result<u8, String> {
+    let s = &*super::storage::lower(s);
     if matches!(s, "sp" | "wsp") {
         return Ok(31);
     }
@@ -451,11 +453,11 @@ impl<'a> Debug<'a> {
                 })
             }
             (".cfi_def_cfa", [r, n]) => Some(C::DefCfa {
-                register: reg(r)?,
+                register: dwarf_register(r)?,
                 offset: n.parse().map_err(|_| "invalid CFA offset")?,
             }),
             (".cfi_offset", [r, n]) => Some(C::Offset {
-                register: reg(r)?,
+                register: dwarf_register(r)?,
                 offset: n.parse().map_err(|_| "invalid saved-register offset")?,
             }),
             _ => None,
@@ -475,7 +477,7 @@ impl<'a> Debug<'a> {
         let mut rule = Rule::Other;
         match (op, args.as_slice()) {
             (".cfi_def_cfa_register", [r]) => {
-                FrameRule::CfaRegister(reg(r)?).emit(&mut bytes);
+                FrameRule::CfaRegister(dwarf_register(r)?).emit(&mut bytes);
             }
             (".cfi_def_cfa_offset", [n]) => {
                 let n: u64 = n.parse().map_err(|_| "invalid CFA offset")?;
@@ -483,15 +485,15 @@ impl<'a> Debug<'a> {
                 rule = Rule::CfaOffset(n);
             }
             (".cfi_restore", [r]) => {
-                FrameRule::Restore(reg(r)?).emit(&mut bytes);
+                FrameRule::Restore(dwarf_register(r)?).emit(&mut bytes);
             }
             (".cfi_same_value", [r]) => {
                 bytes.push(0x08);
-                leb128::unsigned(&mut bytes, u128::from(reg(r)?));
+                leb128::unsigned(&mut bytes, u128::from(dwarf_register(r)?));
             }
             (".cfi_undefined", [r]) => {
                 bytes.push(0x07);
-                leb128::unsigned(&mut bytes, u128::from(reg(r)?));
+                leb128::unsigned(&mut bytes, u128::from(dwarf_register(r)?));
             }
             (".cfi_negate_ra_state", []) => {
                 // DW_CFA_AARCH64_negate_ra_state. Rule::Other keeps the

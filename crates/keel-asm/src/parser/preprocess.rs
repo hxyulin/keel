@@ -5,6 +5,7 @@
 //! integer expressions. AArch64 retains its existing restricted macro grammar.
 //! Expansion never assumes values for unresolved symbols or layout positions.
 use super::{Error, scanning};
+use crate::x86::source::{Machine, statements};
 use keel_asm_ir::x86::Syntax;
 use std::{borrow::Cow, collections::BTreeMap, num::NonZeroUsize};
 
@@ -102,6 +103,7 @@ pub(crate) struct Processor {
     macros: BTreeMap<String, Macro>,
     constants: BTreeMap<String, i128>,
     gnu: bool,
+    machine: Machine,
     /// The x86 dialect at the current line.
     syntax: Syntax,
     steps: usize,
@@ -260,14 +262,16 @@ impl Processor {
     pub(crate) fn set_syntax(&mut self, syntax: Syntax) {
         self.syntax = syntax;
     }
-    // The x86 lexer supplies statements because GNU x86 uses semicolons as
-    // separators and # as comments, unlike the shared AArch64 scanner.
+    // The GNU lexer supplies statements: GNU sources use semicolons as
+    // separators, unlike the Darwin scanner.
     pub(crate) fn expand_statements<'s>(
         &mut self,
         lines: &[Line<'s>],
+        machine: Machine,
         out: Output<'_, 's>,
     ) -> Result<(), Error> {
         self.gnu = true;
+        self.machine = machine;
         self.run(lines, 0, out)
     }
     fn syntax_directive(&mut self, op: &str) {
@@ -350,7 +354,9 @@ impl Processor {
             self.constants.remove(name);
             return Ok(line.with_text(format!(".set {name}, {text}")));
         }
-        if !names_constant(args, &self.constants) {
+        if self.machine == Machine::Aarch64 && !op.starts_with('.')
+            || !names_constant(args, &self.constants)
+        {
             return Ok(line.clone());
         }
         // Only operand expressions are substituted. Names in labels, section
@@ -366,6 +372,9 @@ impl Processor {
                         | ".long"
                         | ".int"
                         | ".quad"
+                        | ".hword"
+                        | ".xword"
+                        | ".dword"
                         | ".octa"
                         | ".4byte"
                         | ".8byte"
@@ -458,7 +467,7 @@ impl Processor {
         let mut out = Vec::new();
         for line in lines {
             let statements =
-                crate::x86::source::statements(&line.text).map_err(|e| line.error(e.message))?;
+                statements(&line.text, self.machine).map_err(|e| line.error(e.message))?;
             for statement in statements {
                 out.push(line.with_text(statement.text.into_owned()));
             }

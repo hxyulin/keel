@@ -14,6 +14,7 @@ mod symbolic;
 use crate::Error;
 use crate::fxhash::{FxHashMap, FxHashSet, FxHasher};
 pub use inputs::BinaryInputResolver;
+pub(crate) use inputs::unavailable as unavailable_input;
 pub use keel_asm_ir::x86::{CpuLevel, Features, Syntax};
 use keel_asm_ir::{
     Directive, Expression, Item, Program,
@@ -861,13 +862,7 @@ impl ProgramAssembler {
         let line = self.next_line;
         self.next_line += 1;
         let result = match item {
-            Item::Text(source) => {
-                if items.arm.is_some() {
-                    arm::parse(items, &source, line)
-                } else {
-                    items.parse(&source, line, resolver)
-                }
-            }
+            Item::Text(source) => items.parse(&source, line, resolver),
             Item::X86Source(source) => items.scoped_source(&source, line, resolver),
             Item::X86Instruction(i) => {
                 items.x86_instruction(&i, line);
@@ -1144,7 +1139,12 @@ impl Items {
         first: usize,
         resolver: &mut BinaryInputResolver<'_>,
     ) -> Result<(), Error> {
-        let mut statements = source::statements(source).map_err(|mut e| {
+        let machine = if self.arm.is_some() {
+            source::Machine::Aarch64
+        } else {
+            source::Machine::X86
+        };
+        let mut statements = source::statements(source, machine).map_err(|mut e| {
             e.line += first - 1;
             e
         })?;
@@ -1154,12 +1154,16 @@ impl Items {
         // Move syntax state out while the callback collects directly into self.
         let mut parser = std::mem::take(&mut self.parser);
         let mut preprocessor = std::mem::take(&mut self.preprocessor);
-        let result = preprocessor.expand_statements(&statements, &mut |statement| {
+        let result = preprocessor.expand_statements(&statements, machine, &mut |statement| {
             if statement.text.is_empty() {
                 return Ok(());
             }
             let line = statement.line;
             let source = self.locals.rewrite(&statement.text, line)?;
+            if let Some(features) = self.arm {
+                return arm::statement(self, &source, features, line, resolver)
+                    .map_err(|e| statement.error(e));
+            }
             let Some(source) = self
                 .register_aliases
                 .rewrite(&source)
@@ -1179,35 +1183,9 @@ impl Items {
                         })
                     }
                     x86::SourceItem::Text(text) => {
-                        // Binary contents do not carry instruction permissions.
-                        // Resolution and range validation belong to object assembly.
-                        if self.source_validation
-                            && text.split_whitespace().next() == Some(".incbin")
-                        {
-                            return;
+                        if let Err(error) = self.directive(text, line, resolver) {
+                            input_error = Some(Error::new(line, error));
                         }
-                        match self.binary_inputs.include(text, resolver) {
-                            Ok(Some(bytes)) => {
-                                self.item(Item::Directive(Directive::Bytes(bytes)), line);
-                                return;
-                            }
-                            Ok(None) => {}
-                            Err(error) => {
-                                input_error = Some(Error::new(line, error));
-                                return;
-                            }
-                        }
-                        let line = line32(line);
-                        let entry = if let Some((bytes, width)) = literal_data(text) {
-                            Entry::LiteralData { bytes, width, line }
-                        } else {
-                            self.texts.push(text.into());
-                            Entry::Text {
-                                index: index32(self.texts.len() - 1),
-                                line,
-                            }
-                        };
-                        self.push(entry);
                     }
                 })
                 .map_err(|e| statement.error(e.strip_prefix("line 1: ").unwrap_or(&e)))?;
@@ -1216,6 +1194,35 @@ impl Items {
         self.parser = parser;
         self.preprocessor = preprocessor;
         result
+    }
+    /// Collect a source directive, resolving `.incbin`.
+    fn directive(
+        &mut self,
+        text: &str,
+        line: usize,
+        resolver: &mut BinaryInputResolver<'_>,
+    ) -> Result<(), String> {
+        // Binary contents do not carry instruction permissions.
+        // Resolution and range validation belong to object assembly.
+        if self.source_validation && text.split_whitespace().next() == Some(".incbin") {
+            return Ok(());
+        }
+        if let Some(bytes) = self.binary_inputs.include(text, resolver)? {
+            self.item(Item::Directive(Directive::Bytes(bytes)), line);
+            return Ok(());
+        }
+        let line = line32(line);
+        let entry = if let Some((bytes, width)) = literal_data(text) {
+            Entry::LiteralData { bytes, width, line }
+        } else {
+            self.texts.push(text.into());
+            Entry::Text {
+                index: index32(self.texts.len() - 1),
+                line,
+            }
+        };
+        self.push(entry);
+        Ok(())
     }
     fn push(&mut self, entry: Entry) {
         self.parsed += 1;

@@ -44,6 +44,7 @@ mod float;
 mod memory;
 pub(crate) mod preprocess;
 mod program;
+pub(crate) use debug::dwarf_register;
 pub(crate) use program::Compact;
 mod relocate;
 mod scalable;
@@ -201,6 +202,20 @@ fn move_wide_opcode(op: &str, bits: u32) -> Opcode {
     }
 }
 
+/// Encode an instruction without a symbolic operand.
+fn concrete_instruction(
+    op: &str,
+    args: &[&str],
+    features: crate::TargetFeatures,
+) -> Result<u32, String> {
+    if let Some(word) = scalable::instruction(op, args, features)? {
+        return Ok(word);
+    }
+    match vector::numeric(op, args, features)? {
+        Some(word) => Ok(word),
+        None => instruction_with_features(op, args, features),
+    }
+}
 fn instruction(op: &str, a: &[&str]) -> Result<u32, String> {
     instruction_with_features(op, a, crate::TargetFeatures::default())
 }
@@ -480,18 +495,6 @@ struct Branch<'a> {
     /// A decoded structured target, which can be used directly.
     symbol: bool,
     spec: control::Branch<'a>,
-}
-
-/// A branch's description in diagnostics, named only when one is reported.
-struct BranchKind(keel_asm_ir::Opcode);
-impl std::fmt::Display for BranchKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.name().ends_with("_loadlit") {
-            "literal load"
-        } else {
-            "branch"
-        })
-    }
 }
 
 struct DataFixup<'a> {
@@ -1477,13 +1480,7 @@ fn assemble_pass(
             data::instruction(&mut result, current, &word.to_le_bytes()).map_err(err)?;
             continue;
         }
-        let word = match scalable::instruction(op, &args, features).map_err(err)? {
-            Some(word) => word,
-            None => match vector::numeric(op, &args, features).map_err(err)? {
-                Some(word) => word,
-                None => instruction_with_features(op, &args, features).map_err(err)?,
-            },
-        };
+        let word = concrete_instruction(op, &args, features).map_err(err)?;
         if record_words && let Ok(statement) = u32::try_from(statement) {
             fixed_words.push((u64::from(statement) << 32) | u64::from(word));
         }
@@ -1748,9 +1745,9 @@ fn fix_branches<'a>(
     features: crate::TargetFeatures,
 ) -> Result<(), Error> {
     let arena = branches.bump();
-    for mut branch in branches {
+    for branch in branches {
         let err = |message| Error::new(branch.line, message);
-        let kind = BranchKind(branch.spec.encoding);
+        let kind = control::Kind(branch.spec.encoding);
         let delta = if !branch.symbol && is_integer(branch.spec.target) {
             integer(branch.spec.target).map_err(err)?
         } else {
@@ -1820,21 +1817,7 @@ fn fix_branches<'a>(
                 target.offset as i64 + expr.addend - branch.offset as i64
             }
         };
-        let bound = 1i64 << (branch.spec.width + 1);
-        if delta % 4 != 0 || !(-bound..bound).contains(&delta) {
-            return Err(err(format!(
-                "{kind} displacement must be 4-byte aligned and in {}..={} bytes",
-                -bound,
-                bound - 4
-            )));
-        }
-        branch.spec.fields.push((
-            branch.spec.field,
-            ((delta / 4) as u32) & ((1 << branch.spec.width) - 1),
-        ));
-        let instruction =
-            keel_asm_ir::Instruction::new(branch.spec.encoding, branch.spec.fields.iter().copied());
-        let word = crate::encode_instruction(&instruction, features).map_err(err)?;
+        let word = branch.spec.encode(delta, features).map_err(err)?;
         data::bytes_mut(result, branch.section).map_err(err)?[branch.offset..branch.offset + 4]
             .copy_from_slice(&word.to_le_bytes());
     }

@@ -12,7 +12,7 @@ const MAX_INCBIN_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Cache(BTreeMap<String, Vec<u8>>);
 
-pub(super) fn unavailable(name: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn unavailable(name: &str) -> Result<Vec<u8>, String> {
     Err(format!(
         ".incbin `{name}` requires an explicit binary-input resolver"
     ))

@@ -61,26 +61,7 @@ pub(super) fn leb(out: &mut Vec<u8>, n: i128, signed: bool) -> Result<(), String
 }
 fn dwarf_register(s: &str, arm: bool) -> Result<u8, String> {
     if arm {
-        if s == "sp" {
-            return Ok(31);
-        }
-        if let Some(n) = s
-            .strip_prefix('x')
-            .and_then(|s| s.parse::<u8>().ok())
-            .filter(|n| *n <= 30)
-        {
-            return Ok(n);
-        }
-        if let Some(n) = s
-            .strip_prefix('d')
-            .and_then(|s| s.parse::<u8>().ok())
-            .filter(|n| *n <= 31)
-        {
-            return Ok(n + 64);
-        }
-        return s
-            .parse::<u8>()
-            .map_err(|_| "invalid AArch64 DWARF register".into());
+        return crate::parser::dwarf_register(s);
     }
     let s = s.strip_prefix('%').unwrap_or(s);
     if let Some(r) = x86::Register::parse(s) {

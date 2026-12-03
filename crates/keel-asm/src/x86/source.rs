@@ -5,8 +5,17 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+/// Whose instructions a source holds. They share GNU statements, directives
+/// and macros.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Machine {
+    #[default]
+    X86,
+    Aarch64,
+}
+
 /// Preserve physical lines while removing comments and separating statements.
-pub(crate) fn statements(source: &str) -> Result<Vec<Line<'_>>, Error> {
+pub(crate) fn statements(source: &str, machine: Machine) -> Result<Vec<Line<'_>>, Error> {
     let bytes = source.as_bytes();
     let newline = |at: usize| 1 + usize::from(bytes[at..].starts_with(b"\r\n"));
     let mut result = Vec::new();
@@ -51,6 +60,9 @@ pub(crate) fn statements(source: &str) -> Result<Vec<Line<'_>>, Error> {
                 from = at;
                 continue;
             }
+            // In A64 operands, a hash introduces an immediate.
+            b'#' if machine == Machine::Aarch64
+                && !(text.trim().is_empty() && source[from..at].trim().is_empty()) => {}
             b'#' | b'/' if c == b'#' || bytes.get(at + 1) == Some(&b'/') => {
                 append(&mut text, &source[from..at]);
                 at = memchr::memchr2(b'\n', b'\r', &bytes[at..]).map_or(bytes.len(), |n| at + n);
