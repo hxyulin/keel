@@ -50,5 +50,13 @@ int main(void) {
     int total = 0;
     for (struct node *n = &n1; n; n = n->next) total = total * 10 + n->value;
     printf("%d\n", total);
+    /* Any integer constant expression with value 0 is a null pointer constant. */
+    enum { NONE };
+#define IS_CONSTEXPR(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
+#define KIND(e) _Generic(e, int *: 1, void *: 2)
+    printf("%d %d %d %d %d\n", IS_CONSTEXPR(sizeof total + 3), IS_CONSTEXPR(total),
+           KIND(total ? (void *)(1 - 1) : arr), KIND(total ? arr : 'a' - 'a'),
+           KIND(total ? NONE : arr));
+    printf("%d %d\n", KIND(total ? (void *)(long)total : arr), KIND(total ? (void *)(total, 0) : arr));
     return 0;
 }

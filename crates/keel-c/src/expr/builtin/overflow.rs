@@ -52,7 +52,7 @@ impl<'a> Parser<'a> {
                 "overflow operands must be arithmetic values",
             ));
         }
-        if !args[2].ty.is_ptr() && !is_null(&args[2]) {
+        if !args[2].ty.is_ptr() && !self.is_null(&args[2]) {
             return Err(Error::new(loc, "overflow result must be a pointer"));
         }
         if let Some(result_ty) = args[2].ty.pointee()

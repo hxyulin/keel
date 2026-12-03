@@ -371,9 +371,9 @@ impl<'a> Parser<'a> {
         };
         let ty = if a.ty.is_arith() && b.ty.is_arith() {
             usual_with_layout(&a.ty, &b.ty, self.c_layout)
-        } else if a.ty.is_ptr() && is_null(&b) {
+        } else if a.ty.is_ptr() && self.is_null(&b) {
             a.ty
-        } else if b.ty.is_ptr() && is_null(&a) {
+        } else if b.ty.is_ptr() && self.is_null(&a) {
             b.ty
         } else if a.ty.is_ptr() && b.ty.is_ptr() {
             if a.ty.pointee() == Some(&Ty::Void) {
@@ -1718,6 +1718,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether `e` is a null pointer constant (C11 6.3.2.3p3): an integer
+    /// constant expression with value 0, or one cast to `void *`.
+    fn is_null(&self, e: &Expr<'_>) -> bool {
+        if let ExprKind::Cast(inner) = &e.kind
+            && e.ty.pointee() == Some(&Ty::Void)
+        {
+            return self.is_null(inner);
+        }
+        e.ty.is_integer()
+            && Eval::new(self.c_layout, &|_| false, Policy::CONSTANT)
+                .eval(e, Comma::Reject)
+                .is_some_and(|f| f.class == Class::Integer && f.value.int() == Some(0))
+    }
+
     /// Converts `e` to `ty`; integer constants are converted right away.
     pub(crate) fn cast(&mut self, e: Expr<'a>, ty: Ty<'a>) -> Expr<'a> {
         if e.ty == ty {
@@ -2046,11 +2060,6 @@ fn offset_member_follows(p: &mut Parser, first: bool) -> bool {
         return matches!(p.peek(), Tok::Ident(_));
     }
     p.eat(".")
-}
-
-fn is_null(e: &Expr<'_>) -> bool {
-    matches!(e.kind, ExprKind::Int(0)) && e.ty.is_integer()
-        || matches!(&e.kind, ExprKind::Cast(inner) if is_null(inner) && e.ty.pointee() == Some(&Ty::Void))
 }
 
 pub(crate) fn bin_op(p: &str) -> BinOp {

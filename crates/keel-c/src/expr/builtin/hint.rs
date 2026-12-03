@@ -12,7 +12,7 @@ impl<'a> Parser<'a> {
                 "`__builtin_prefetch` takes 1 to 3 arguments",
             ));
         }
-        if !args[0].ty.is_ptr() && !is_null(&args[0]) {
+        if !args[0].ty.is_ptr() && !self.is_null(&args[0]) {
             return Err(Error::new(loc, "prefetch address must be a pointer"));
         }
         for (arg, (name, max)) in args[1..].iter().zip([("rw", 2), ("locality", 3)]) {
@@ -67,7 +67,7 @@ impl<'a> Parser<'a> {
                 "`__builtin_assume_aligned` takes 2 or 3 arguments",
             ));
         }
-        if !args[0].ty.is_ptr() && !is_null(&args[0]) {
+        if !args[0].ty.is_ptr() && !self.is_null(&args[0]) {
             return Err(Error::new(loc, "alignment hint needs a pointer"));
         }
         if !args[1].ty.is_integer() {
