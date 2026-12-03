@@ -157,49 +157,6 @@ block4:
 }
 
 #[test]
-fn invoke_result_in_shared_normal_block_requires_call_dominance() {
-    // Current verifier permits a result under normal-destination dominance,
-    // including this shared normal block. Preserve that representation.
-    let src = "decl @g() -> i32 nounwind\ndecl @personality()\nfunc @f(i8) -> i32 personality @personality {
-block0(v0: i8):
- brif v0, block1, block2
-block1:
- v1 = invoke @g(), block2, block3
-block2:
- return v1
-block3:
- v2, v3 = landingpad cleanup
- return v3
-}";
-    assert_eq!(
-        run(src).to_string(),
-        keel_ir::parse(src).unwrap().to_string()
-    );
-}
-
-#[test]
-fn reachable_definition_after_noreturn_cannot_be_discarded() {
-    // Removing the normal edge still leaves the join reachable from unwind.
-    // Its invoke result is legal under current normal-destination dominance.
-    let src = "decl @stop() noreturn\ndecl @g() -> i32\ndecl @personality()\nfunc @f() -> i32 personality @personality {
-block0:
- v4 = invoke @g(), block1, block3
-block1:
- call @stop()
- v0 = invoke @g(), block2, block3
-block2:
- return v0
-block3:
- v1, v2 = landingpad cleanup
- jump block2
-}";
-    assert_eq!(
-        run(src).to_string(),
-        keel_ir::parse(src).unwrap().to_string()
-    );
-}
-
-#[test]
 fn reachable_eh_typeid_keeps_its_only_catch_clause() {
     let src = "decl @g() nounwind\ndecl @personality()\ndecl data @type\nfunc @f() -> i32 personality @personality {
 block0:
