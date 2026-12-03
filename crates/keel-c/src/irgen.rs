@@ -932,11 +932,7 @@ impl<'p> Gen<'p> {
         for local in &def.locals {
             let storage = if local.ty.runtime_sized() {
                 Storage::Var(fg.b.declare_var(Type::Ptr))
-            } else if !fg.g.debug
-                && !local.in_memory
-                && local.ty.is_scalar()
-                && !local.ty.is_complex()
-            {
+            } else if !fg.g.debug && !local.in_memory && local.ty.fits_value() {
                 Storage::Var(fg.b.declare_var(local.ty.ir_with_layout(fg.g.p.c_layout)))
             } else {
                 let types = fg.g.types();
@@ -1594,12 +1590,77 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         }
     }
 
+    /// A vector from the initializers of its lanes. Lanes without one are zero.
+    fn vector_lanes(&mut self, ty: &Ty<'p>, items: &[InitItem<'p>]) -> R<Value> {
+        let vector = ty.ir_with_layout(self.g.p.c_layout);
+        let Type::Vector(shape) = vector else {
+            unreachable!("a vector initializer")
+        };
+        let lane_ty = shape.lane_type();
+        let width = u64::from(lane_ty.bytes().unwrap());
+        let mut lanes = vec![None; usize::from(shape.lanes())];
+        for item in items {
+            let InitItem::Expr { offset, expr, .. } = item else {
+                unreachable!("lanes are scalars")
+            };
+            lanes[(offset / width) as usize] = Some(self.val(expr)?);
+        }
+        let zero = lanes.contains(&None).then(|| self.zero(lane_ty));
+        let lanes: Vec<_> = lanes
+            .into_iter()
+            .map(|lane| lane.or(zero).unwrap())
+            .collect();
+        let f = self.b.function();
+        let constants: Option<Vec<u64>> = (lanes.iter())
+            .map(|&lane| match f.value_def(f.resolve(lane)) {
+                ValueDef::Result(inst, _) => match *f.inst_data(inst) {
+                    InstData::Iconst { imm, .. } => Some(imm as u64),
+                    InstData::Fconst { bits, .. } => Some(bits),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let uniform = match &constants {
+            Some(bits) => bits.iter().all(|&b| b == bits[0]),
+            None => lanes
+                .iter()
+                .all(|&lane| f.resolve(lane) == f.resolve(lanes[0])),
+        };
+        if uniform {
+            return Ok(self.b.ins().vsplat(vector, lanes[0]));
+        }
+        if let Some(bits) = constants {
+            let bytes: Vec<u8> = (bits.iter())
+                .flat_map(|lane| lane.to_le_bytes().into_iter().take(width as usize))
+                .collect();
+            let name = self.g.anon_data(&bytes);
+            let data = self.b.import_data(&name);
+            let addr = self.b.ins().symbol_addr(Symbol::Data(data));
+            return Ok(self.b.ins().load(vector, addr));
+        }
+        // `stack-forward` turns these stores into packed operations.
+        let slot = self
+            .b
+            .create_stack_slot(shape.bytes(), shape.bytes().min(16));
+        let base = self.b.ins().stack_addr(slot);
+        for (n, lane) in lanes.into_iter().enumerate() {
+            let addr = self.offset(base, n as u64 * width);
+            self.b.ins().store(lane, addr);
+        }
+        Ok(self.b.ins().load(vector, base))
+    }
+
     /// Runs a local's initializer.
     fn init_local(&mut self, id: LocalId, init: &Init<'p>) -> R<()> {
         let ty = self.def.locals[id].ty;
         let flags = self.object_flags(&ty, &self.def.locals[id].sugar);
         if let Storage::Var(var) = self.locals[id] {
             let v = match init.items.first() {
+                Some(InitItem::Expr { expr, .. }) if expr.ty == ty => self.val(expr)?,
+                Some(InitItem::Expr { .. }) if ty.is_vector() => {
+                    self.vector_lanes(&ty, init.items)?
+                }
                 Some(InitItem::Expr { expr, .. }) => self.val(expr)?,
                 _ => self.zero(ty.ir_with_layout(self.g.p.c_layout)),
             };

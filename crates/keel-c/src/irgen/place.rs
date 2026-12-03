@@ -59,6 +59,12 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         {
             return Ok(Some(Place::Var(var)));
         }
+        if let ExprKind::CompoundLit(id, init) = e.kind
+            && let Storage::Var(var) = self.locals[id]
+        {
+            self.init_local(id, init)?;
+            return Ok(Some(Place::Var(var)));
+        }
         if let ExprKind::Member {
             base,
             offset,

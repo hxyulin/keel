@@ -194,9 +194,9 @@ Group membership is limited to Keel's implemented diagnostics.
   the parser keeps scopes, type-checks as it goes and builds a typed tree in
   which every implicit conversion is an explicit `Cast`. IR generation follows
   the tree.
-- **Locals.** A scalar local whose address is never taken and that is not
-  `volatile` becomes an SSA builder variable; everything else gets a stack
-  slot. A declaration without an initializer starts a new value each time it
+- **Locals.** A scalar or vector local whose address is never taken and that is
+  not `volatile` becomes an SSA builder variable; everything else gets a stack
+  slot. Assigning one lane of a vector counts as taking its address. A declaration without an initializer starts a new value each time it
   is reached, so a local declared in a loop does not carry its value round the
   loop. Loops seal their header after the back edge, and labels are sealed at
   the end of the function. With `-g` every named local gets a stack slot.
