@@ -85,6 +85,36 @@ fn all_predicates_widths_results_and_spills_use_original_flags() {
     }
 }
 #[test]
+fn pointer_and_float_compares_fuse_and_later_selects_reuse_the_flags() {
+    for (ty, compare, result, select) in [
+        ("ptr", "icmp.ult", "i32", "csel"),
+        ("f32", "fcmp.eq", "i64", "csel"),
+        ("f64", "fcmp.lt", "ptr", "csel"),
+        ("i32", "icmp.slt", "f32", "fcsel"),
+        ("f64", "fcmp.ne", "f64", "fcsel"),
+    ] {
+        let src = format!(
+            "func @f({ty},{ty},{result},{result},ptr) cc(c) {{
+block0(v0:{ty},v1:{ty},v2:{result},v3:{result},v4:ptr):
+ v5 = {compare} v0,v1
+ v6 = select v5,v2,v3
+ store v6,v4
+ v7 = select v5,v3,v2
+ store v7,v4
+ return
+}}"
+        );
+        let (text, _, _) = compile(&src, SelectionTier::Full, AllocationTier::Full, &EMPTY);
+        assert_eq!(text.matches(&format!("\t{select}\t")).count(), 2, "{text}");
+        assert_eq!(text.matches("cmp\t").count(), 1, "{text}");
+        assert!(!text.contains("\tcset\t"), "{text}");
+        // A use outside the two selects needs the Boolean.
+        let src = src.replace(" return", " store v5,v4\n return");
+        let (text, _, _) = compile(&src, SelectionTier::Full, AllocationTier::Full, &EMPTY);
+        assert!(text.contains("\tcset\t"), "{text}");
+    }
+}
+#[test]
 fn balance_window_constants_and_aliases_publish_original_operands() {
     for sel in [SelectionTier::Trees, SelectionTier::Full] {
         for alloc in [AllocationTier::Fast, AllocationTier::Full] {
@@ -174,7 +204,6 @@ fn barriers_shared_conditions_narrow_types_and_window_bound_stay_materialized() 
     for src in [
         source("i8", "i64", "slt", ""),
         source("i16", "i64", "slt", ""),
-        source("i64", "i16", "slt", "").replace("->i16 cc(c)", "->i16 uext cc(c)"),
     ] {
         assert!(
             compile(&src, SelectionTier::Full, AllocationTier::Full, &EMPTY)

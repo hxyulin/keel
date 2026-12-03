@@ -30,6 +30,9 @@ impl Pass for ScopedPass<'_> {
     fn cleanup_passes(&self) -> &'static [&'static dyn Pass] {
         self.pass.cleanup_passes()
     }
+    fn arranges_values(&self) -> bool {
+        self.pass.arranges_values()
+    }
     fn deterministic(&self) -> bool {
         self.pass.deterministic()
     }

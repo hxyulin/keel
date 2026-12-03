@@ -1336,9 +1336,7 @@
 	# v3 = select v0, v1, v2
 	mov	rax, rsi
 	or	rax, rdi
-	mov	rax, r9
-	cmovne	rax, r8
-	mov	r8, rax
+	cmove	r8, r9
 	# brif v0, block1, block2
 	mov	rax, rsi
 	or	rax, rdi

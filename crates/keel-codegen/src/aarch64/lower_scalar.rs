@@ -172,25 +172,20 @@ impl FunctionCompiler<'_> {
             InstData::Select { args } if self.ty(args[1]).is_float() => {
                 let ty = self.ty(args[1]);
                 let d = self.def_freg(result);
-                self.test_value(args[0]);
+                let cc = self.select_test(inst, args[0]);
                 let a = self.use_freg(args[1], FS1);
                 let b = self.use_freg(args[2], FS2);
                 let (a, b, fd) = (freg(a, ty), freg(b, ty), freg(d, ty));
                 self.mach(
                     "fcsel",
-                    [(fd).into(), (a).into(), (b).into(), Arg::from("ne")],
+                    [(fd).into(), (a).into(), (b).into(), Arg::from(cc)],
                 );
                 self.def_done(result, d);
             },
             InstData::Select { args } => {
                 let d = self.def_reg(result);
                 let ty = self.ty(args[1]);
-                let cc = if let Some(&compare) = self.selection.select_compares.get(&inst) {
-                    self.compare(compare)
-                } else {
-                    self.test_value(args[0]);
-                    "ne"
-                };
+                let cc = self.select_test(inst, args[0]);
                 // CMP uses S0/S1 before either arm is staged. use_reg only
                 // loads, moves wide constants, or computes a stack address;
                 // all preserve NZCV and the other arm's reserved scratch.
@@ -229,6 +224,20 @@ impl FunctionCompiler<'_> {
                 self.vector_bitcast(arg, result);
             },
         });
+    }
+
+    /// Sets the flags for a select unless an earlier one left them, and
+    /// returns the condition that takes the true arm.
+    fn select_test(&mut self, select: Inst, cond: Value) -> &'static str {
+        if self.selection.select_flags.contains(&select) {
+            return self.select_condition;
+        }
+        if let Some(&compare) = self.selection.select_compares.get(&select) {
+            self.select_condition = self.compare(compare);
+            return self.select_condition;
+        }
+        self.test_value(cond);
+        "ne"
     }
 
     fn convert_int(&mut self, op: ConvertOp, ty: Type, arg: Value, d: u8) {

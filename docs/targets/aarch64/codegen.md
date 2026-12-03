@@ -453,11 +453,11 @@ counts the roots each one claimed.
 | `aarch64-multiply-shift` | selection | Multiply by a tuned constant as shift and add (see [M5 tuning](#apple-m5-tuning)) |
 | `compare-branch` | backend | Single-use compare re-emitted at its branch; a compare-and-swap flag used only by the next `brif` becomes a branch on the flags the `cas` compare or the LL/SC loop leaves |
 | `aarch64-mask-test` | backend | Adjacent single-use i32/i64 AND and equality test against zero as TST with a logical immediate |
-| `aarch64-select-compare` | backend | Single-use integer compare delayed to its select |
+| `aarch64-select-compare` | backend | Integer, pointer or float compare delayed to the one to three selects that use it |
 | `aarch64-abs`, `packed-abs` | backend | Scalar CMP and CSNEG; packed absolute value |
 | `aarch64-abs-diff` | backend | Widened absolute difference accumulated as SABAL |
 | `aarch64-packed-minmax` | backend | Packed compare and select as min or max |
-| `aarch64-extended-add` | backend | Pointer plus extended, shifted i32 index as one ADD |
+| `aarch64-extended-add` | backend | Pointer plus or minus a shifted index, also one extended from i32, as one ADD or SUB |
 | `aarch64-packed-low-load` | backend | Load used only by a low-half widening, as one 8-byte load |
 | `aarch64-replicate-load` | backend | Load splatted to every lane, as LD1R |
 | `aarch64-vector-immediate` | backend | Zero splats and shifts by a splatted constant as immediates |
@@ -511,11 +511,12 @@ rewritten by this pass.
 This can conservatively expand a reachable branch. Unconditional branches still
 require the assembler/linker to diagnose distances outside their range.
 
-For an ordinary i32 or i64 `brif` truth test that compare fusion does not
+For an ordinary i32, i64 or pointer `brif` truth test that compare fusion does not
 cover, the backend emits CBZ to the false destination instead of
 `cmp reg, #0` and B.cond. On i32, CBZ on the W register tests the same 32 bits;
 on i64 it tests all 64. Far branch relaxation may invert CBZ to CBNZ over B.
-i8 and i16 keep a masked TST because their upper bits are undefined, and i128
+A loaded or compared i8 or i16 uses CBZ too, because its definition clears the
+upper bits. Other narrow values keep a masked TST, and i128
 keeps ORR of both halves and CMP. A function containing inline assembly keeps
 CMP and B.cond for every `brif`, because a template can read NZCV without
 declaring it. The proof that no other generated sequence reads the removed

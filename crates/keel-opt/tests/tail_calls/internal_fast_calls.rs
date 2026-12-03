@@ -70,25 +70,17 @@ fn promotes_word_helpers_without_extensions_too() {
 #[test]
 fn full_finalizes_private_transport_after_cleanup_and_fast_retains_its_schedule() {
     use keel_opt::{OptimizationTier, optimize_with_tier};
-    let pipeline = OptimizationTier::Full
-        .pipeline()
-        .strip_suffix(&[
-            "branch-facts",
-            "fold-zero-byte-suffix",
-            "outline-cold",
-            "loop-unroll-words",
-            "specialize-single-count-exit",
-            "thread-entry-status",
-        ])
-        .unwrap();
-    assert!(pipeline.ends_with(&[
+    let pipeline = OptimizationTier::Full.pipeline();
+    let closing = [
         "dce",
         "unused-functions",
         "private-aggregate-cleanup",
         "fast-math",
         "internal-fast-calls",
         "tail-calls",
-    ]));
+        "branch-facts",
+    ];
+    assert!(pipeline.windows(7).any(|passes| passes == closing));
     assert_eq!(
         pipeline
             .iter()

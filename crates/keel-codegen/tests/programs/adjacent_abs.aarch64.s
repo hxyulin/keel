@@ -4,7 +4,7 @@
 	.p2align	2
 _rk_adjacent:
 Lrk_adjacent_begin:
-	; regalloc: v0=x9 v3=x10 v4=x11 v5=x12 v7=x11 v8=x12 v9=x13 v10=x14 v11=x14 v12=x14 v13=x14 v14=x15 v15=x15 v16=x13 v17=x13 v18=x13 v19=x13 v20=x13 v21=x14 v23=x9 v24=x13 v25=x13 v26=x12 v27=x13 v28=x11
+	; regalloc: v0=x9 v3=x10 v4=x11 v5=x12 v7=x11 v8=x12 v9=x13 v11=x13 v12=x13 v13=x13 v14=x14 v15=x14 v17=x14 v18=x14 v19=x14 v20=x13 v21=x14 v23=x9 v24=x13 v25=x13 v26=x12 v27=x13 v28=x11
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -34,26 +34,24 @@ Lrk_adjacent_inst4_else:
 Lrk_adjacent_block2:
 	; v9 = iconst.i64 2
 	; v10 = shl v7, v9
-	lsl	x14, x11, #2
 	; v11 = ptradd v0, v10
-	add	x14, x9, x14
+	add	x13, x9, x11, lsl #2
 	; v12 = load.i32 v11
-	ldr	w14, [x14]
+	ldr	w13, [x13]
 	; v13 = sext.i64 v12
-	sxtw	x14, w14
+	sxtw	x13, w13
 	; v14 = iconst.i64 1
 	; v15 = isub v7, v14
-	sub	x15, x11, #1
+	sub	x14, x11, #1
 	; v16 = shl v15, v9
-	lsl	x13, x15, #2
 	; v17 = ptradd v0, v16
-	add	x13, x9, x13
+	add	x14, x9, x14, lsl #2
 	; v18 = load.i32 v17
-	ldr	w13, [x13]
+	ldr	w14, [x14]
 	; v19 = sext.i64 v18
-	sxtw	x13, w13
+	sxtw	x14, w14
 	; v20 = isub v13, v19
-	sub	x13, x14, x13
+	sub	x13, x13, x14
 	; v21 = iconst.i64 0
 	; v22 = icmp.slt v20, v21
 	; brif v22, block4, block5(v20)

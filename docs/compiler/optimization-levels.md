@@ -35,7 +35,7 @@ runtime performance for every program. Existing `-O1` and `-Os` remain available
 |---|---|---|---|---|
 | `-O0` | None | Covers | Full | Inspect unoptimized IR and debug. |
 | `-O1` | Fast | Trees | Fast | Short builds with bounded cleanup. |
-| `-O2` | Balanced | Full | Bounded + caller saves | Three bounded inlining rounds and scalar/memory optimization, without GCM. |
+| `-O2` | Balanced | Full | Bounded + caller saves | Three bounded inlining rounds, scalar/memory optimization and loop rotation, without GCM. |
 | `-O3`, `-O` | Full | Full | Bounded | Three inlining rounds and guarded loop transformations. |
 | `-Os` | Size | Full | Compact + caller saves | Scalar cleanup and bounded helper inlining, without loop expansion. |
 

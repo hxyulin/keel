@@ -1278,7 +1278,7 @@
 	cmp	rsi, 1
 	jl	".Lharmonic_block3"
 .Lharmonic_block2:
-	# v6 = sitofp.f64 v14
+	# v6 = sitofp.f64 v13
 	xorps	xmm1, xmm1
 	cvtsi2sd	xmm1, rdi
 	# v7 = fconst.f64 1.0
@@ -1286,17 +1286,17 @@
 	movq	xmm2, rax
 	# v8 = fdiv v7, v6
 	divsd	xmm2, xmm1
-	# v9 = fadd v15, v8
+	# v9 = fadd v14, v8
 	addsd	xmm0, xmm2
-	# v13 = iconst.i64 1
-	# v10 = iadd v14, v13
+	# v12 = iconst.i64 1
+	# v10 = iadd v13, v12
 	add	rdi, 1
-	# v18 = icmp.sge v0, v10
-	# brif v18, block2(v10, v9), block3(v9)
+	# v17 = icmp.sge v0, v10
+	# brif v17, block2(v10, v9), block3(v9)
 	cmp	rsi, rdi
 	jge	".Lharmonic_block2"
 .Lharmonic_block3:
-	# return v17
+	# return v16
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8

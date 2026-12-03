@@ -4,7 +4,7 @@
 	.p2align	2
 _k_isort:
 Lk_isort_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v8=x12 v20=x11 v22=x14 v26=x15 v43=x13 v44=x13
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v8=x12 v20=x11 v22=x14 v26=x15 v38=x13 v39=x13
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -39,27 +39,27 @@ Lk_isort_inst12_else:
 	mov	x13, x11
 	b	Lk_isort_block6
 Lk_isort_block7:
-	; v41 = iconst.i64 1
-	; v22 = isub v43, v41
+	; v36 = iconst.i64 1
+	; v22 = isub v38, v36
 	sub	x14, x13, #1
-	; v38 = iconst.i64 2
-	; v24 = shl v22, v38
+	; v33 = iconst.i64 2
+	; v24 = shl v22, v33
 	; v25 = ptradd v0, v24
 	; v26 = load.i32 v25
 	ldr	w15, [x9, x14, lsl #2]
 	; v27 = icmp.slt v8, v26
-	; brif v27, block5, block6(v43)
+	; brif v27, block5, block6(v38)
 	cmp	w12, w15
 	b.ge	Lk_isort_block6
 Lk_isort_block5:
-	; v40 = iconst.i64 2
-	; v13 = shl v43, v40
+	; v35 = iconst.i64 2
+	; v13 = shl v38, v35
 	; v14 = ptradd v0, v13
 	; store v26, v14
 	str	w15, [x9, x13, lsl #2]
-	; v45 = iconst.i64 0
-	; v46 = icmp.ne v22, v45
-	; brif v46, block7(v22), block6(v22)
+	; v40 = iconst.i64 0
+	; v41 = icmp.ne v22, v40
+	; brif v41, block7(v22), block6(v22)
 	cmp	x14, #0
 	b.eq	Lk_isort_inst18_else
 	mov	x13, x14
@@ -67,13 +67,13 @@ Lk_isort_block5:
 Lk_isort_inst18_else:
 	mov	x13, x14
 Lk_isort_block6:
-	; v39 = iconst.i64 2
-	; v17 = shl v44, v39
+	; v34 = iconst.i64 2
+	; v17 = shl v39, v34
 	; v18 = ptradd v0, v17
 	; store v8, v18
 	str	w12, [x9, x13, lsl #2]
-	; v42 = iconst.i64 1
-	; v20 = iadd v3, v42
+	; v37 = iconst.i64 1
+	; v20 = iadd v3, v37
 	add	x11, x11, #1
 	; jump block1(v20)
 	b	Lk_isort_block1
@@ -88,7 +88,7 @@ Lk_isort_end:
 	.p2align	2
 _k_matmul:
 Lk_matmul_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x13 v7=x14 v10=x13 v11=x15 v17=x22 v18=x22 v22=x22 v25=x23 v28=x23 v30=x20 v32=x19 v33=x19 v34=x19 v39=x15 v44=x15 v45=x19 v50=x21 v56=x21 v59=x23 v60=x23 v64=x23 v65=x24 v68=x24 v70=x20 v72=x19 v73=x22 v74=x23 v75=x23 v79=x23 v80=x24 v83=x24 v85=x21 v87=x19 v88=x22 v89=x20 v90=x20 v91=x19 v92=x20 v93=x21 v95=x20 v98=x19 v99=x20 v100=x21 v101=x22 v102=x19 v103=x20 v104=x21 v105=x22 v106=x23
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x13 v7=x14 v10=x13 v11=x15 v17=x22 v18=x22 v22=x22 v25=x23 v28=x23 v30=x20 v32=x19 v33=x19 v34=x19 v39=x15 v42=x15 v43=x19 v48=x21 v54=x21 v57=x23 v58=x23 v62=x23 v63=x24 v66=x24 v68=x20 v70=x19 v71=x22 v72=x23 v73=x23 v77=x23 v78=x24 v81=x24 v83=x21 v85=x19 v86=x22 v87=x20 v88=x20 v89=x19 v90=x20 v91=x21 v93=x20 v96=x19 v97=x20 v98=x21 v99=x22 v100=x19 v101=x20 v102=x21 v103=x22 v104=x23
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -120,99 +120,99 @@ Lk_matmul_block1:
 Lk_matmul_block2:
 	; v7 = imul v3, v5
 	mul	w14, w12, w13
-	; v44 = iconst.i32 0
+	; v42 = iconst.i32 0
 	movz	w15, #0x0
-	; jump block5(v44)
+	; jump block5(v42)
 Lk_matmul_block5:
 	; v12 = icmp.sgt v3, v11
 	; brif v12, block6, block3
 	cmp	w12, w15
 	b.le	Lk_matmul_block3
 Lk_matmul_block6:
-	; v45 = iconst.i32 0
+	; v43 = iconst.i32 0
 	movz	w19, #0x0
-	; v90 = iconst.i32 0
+	; v88 = iconst.i32 0
 	movz	w20, #0x0
-	; v56 = isub v3, v45
+	; v54 = isub v3, v43
 	sub	w21, w12, #0
-	; v57 = iconst.i32 2
-	; v58 = icmp.sge v56, v57
-	; brif v58, block11(v45, v45, v90, v11), block12(v45, v45, v90, v11)
+	; v55 = iconst.i32 2
+	; v56 = icmp.sge v54, v55
+	; brif v56, block11(v43, v43, v88, v11), block12(v43, v43, v88, v11)
 	cmp	w21, #2
-	b.lt	Lk_matmul_inst57_else
+	b.lt	Lk_matmul_inst55_else
 	mov	x21, x20
 	mov	x20, x19
 	mov	x22, x15
 	b	Lk_matmul_block11
-Lk_matmul_inst57_else:
+Lk_matmul_inst55_else:
 	mov	x21, x20
 	mov	x20, x19
 	mov	x22, x15
 	b	Lk_matmul_block12
 Lk_matmul_block11:
-	; v59 = iadd v7, v98
+	; v57 = iadd v7, v96
 	add	w23, w14, w19
-	; v60 = sext.i64 v59
+	; v58 = sext.i64 v57
 	sxtw	x23, w23
-	; v61 = iconst.i64 2
-	; v62 = shl v60, v61
-	; v63 = ptradd v0, v62
-	; v64 = load.i32 v63
+	; v59 = iconst.i64 2
+	; v60 = shl v58, v59
+	; v61 = ptradd v0, v60
+	; v62 = load.i32 v61
 	ldr	w23, [x9, x23, lsl #2]
-	; v65 = sext.i64 v101
+	; v63 = sext.i64 v99
 	sxtw	x24, w22
-	; v66 = shl v65, v61
-	; v67 = ptradd v1, v66
-	; v68 = load.i32 v67
+	; v64 = shl v63, v59
+	; v65 = ptradd v1, v64
+	; v66 = load.i32 v65
 	ldr	w24, [x10, x24, lsl #2]
-	; v69 = imul v64, v68
-	; v70 = iadd v99, v69
+	; v67 = imul v62, v66
+	; v68 = iadd v97, v67
 	madd	w20, w23, w24, w20
-	; v71 = iconst.i32 1
-	; v72 = iadd v98, v71
+	; v69 = iconst.i32 1
+	; v70 = iadd v96, v69
 	add	w19, w19, #1
-	; v73 = iadd v3, v101
+	; v71 = iadd v3, v99
 	add	w22, w12, w22
-	; v74 = iadd v7, v72
+	; v72 = iadd v7, v70
 	add	w23, w14, w19
-	; v75 = sext.i64 v74
+	; v73 = sext.i64 v72
 	sxtw	x23, w23
-	; v76 = iconst.i64 2
-	; v77 = shl v75, v76
-	; v78 = ptradd v0, v77
-	; v79 = load.i32 v78
+	; v74 = iconst.i64 2
+	; v75 = shl v73, v74
+	; v76 = ptradd v0, v75
+	; v77 = load.i32 v76
 	ldr	w23, [x9, x23, lsl #2]
-	; v80 = sext.i64 v73
+	; v78 = sext.i64 v71
 	sxtw	x24, w22
-	; v81 = shl v80, v76
-	; v82 = ptradd v1, v81
-	; v83 = load.i32 v82
+	; v79 = shl v78, v74
+	; v80 = ptradd v1, v79
+	; v81 = load.i32 v80
 	ldr	w24, [x10, x24, lsl #2]
-	; v84 = imul v79, v83
-	; v85 = iadd v100, v84
+	; v82 = imul v77, v81
+	; v83 = iadd v98, v82
 	madd	w21, w23, w24, w21
-	; v86 = iconst.i32 1
-	; v87 = iadd v72, v86
+	; v84 = iconst.i32 1
+	; v85 = iadd v70, v84
 	add	w19, w19, #1
-	; v88 = iadd v3, v73
+	; v86 = iadd v3, v71
 	add	w22, w12, w22
-	; v106 = isub v3, v87
+	; v104 = isub v3, v85
 	sub	w23, w12, w19
-	; v107 = iconst.i32 2
-	; v108 = icmp.sge v106, v107
-	; brif v108, block11(v87, v70, v85, v88), block12(v87, v70, v85, v88)
+	; v105 = iconst.i32 2
+	; v106 = icmp.sge v104, v105
+	; brif v106, block11(v85, v68, v83, v86), block12(v85, v68, v83, v86)
 	cmp	w23, #2
 	b.ge	Lk_matmul_block11
 Lk_matmul_block12:
-	; v89 = iadd v103, v104
+	; v87 = iadd v101, v102
 	add	w20, w20, w21
-	; v16 = icmp.sgt v3, v102
-	; brif v16, block8(v102, v89, v105), block9(v89)
+	; v16 = icmp.sgt v3, v100
+	; brif v16, block8(v100, v87, v103), block9(v87)
 	cmp	w12, w19
 	b.le	Lk_matmul_block9
 	mov	x21, x22
 Lk_matmul_block8:
-	; v17 = iadd v7, v91
+	; v17 = iadd v7, v89
 	add	w22, w14, w19
 	; v18 = sext.i64 v17
 	sxtw	x22, w22
@@ -221,22 +221,22 @@ Lk_matmul_block8:
 	; v21 = ptradd v0, v20
 	; v22 = load.i32 v21
 	ldr	w22, [x9, x22, lsl #2]
-	; v25 = sext.i64 v93
+	; v25 = sext.i64 v91
 	sxtw	x23, w21
 	; v26 = shl v25, v19
 	; v27 = ptradd v1, v26
 	; v28 = load.i32 v27
 	ldr	w23, [x10, x23, lsl #2]
 	; v29 = imul v22, v28
-	; v30 = iadd v92, v29
+	; v30 = iadd v90, v29
 	madd	w20, w22, w23, w20
 	; v31 = iconst.i32 1
-	; v32 = iadd v91, v31
+	; v32 = iadd v89, v31
 	add	w19, w19, #1
-	; v50 = iadd v3, v93
+	; v48 = iadd v3, v91
 	add	w21, w12, w21
-	; v97 = icmp.sgt v3, v32
-	; brif v97, block8(v32, v30, v50), block9(v30)
+	; v95 = icmp.sgt v3, v32
+	; brif v95, block8(v32, v30, v48), block9(v30)
 	cmp	w12, w19
 	b.gt	Lk_matmul_block8
 Lk_matmul_block9:
@@ -247,7 +247,7 @@ Lk_matmul_block9:
 	; v35 = iconst.i64 2
 	; v36 = shl v34, v35
 	; v37 = ptradd v2, v36
-	; store v95, v37
+	; store v93, v37
 	str	w20, [x11, x19, lsl #2]
 	; v38 = iconst.i32 1
 	; v39 = iadd v11, v38

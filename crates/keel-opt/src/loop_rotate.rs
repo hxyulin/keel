@@ -10,19 +10,40 @@ const MAX_FORWARD_BLOCKS: usize = 12;
 pub(crate) static LOOP_ROTATE: crate::BuiltinPass = crate::BuiltinPass::serial(
     "loop-rotate",
     "rotate small loops with early exits while retaining their entry guard",
+    |f, _| run(f),
+    crate::PassFamily::Other,
+);
+
+/// A rotated loop can become a single block, where `load-reuse` keeps a
+/// repeatedly stored field in a register. Other functions skip the cleanup.
+pub(crate) static LOOP_ROTATE_REUSE: crate::BuiltinPass = crate::BuiltinPass::serial(
+    "loop-rotate-reuse",
+    "rotate loops, then reuse loads in the functions that changed",
     |f, _| {
-        if has_debug(f) {
+        if !run(f) {
             return false;
         }
-        let headers: Vec<_> = f.blocks().collect();
-        let mut changed = false;
-        for h in headers {
-            changed |= rotate(f, h, false);
-        }
-        changed
+        crate::simplify_cfg::run(f);
+        crate::load_reuse::run_with_gvn(f);
+        crate::phi_simplify::run(f);
+        crate::dce::run(f);
+        true
     },
     crate::PassFamily::Other,
 );
+
+fn run(f: &mut Function) -> bool {
+    if has_debug(f) {
+        return false;
+    }
+    let headers: Vec<_> = f.blocks().collect();
+    let mut changed = false;
+    for h in headers {
+        changed |= rotate(f, h, false);
+    }
+    changed
+}
+
 /// Versioned batching creates several guarded entries to its original tail.
 /// Keep that admission local rather than changing ordinary loop rotation.
 pub(crate) fn rotate_batched_tail(f: &mut Function, h: Block) -> bool {

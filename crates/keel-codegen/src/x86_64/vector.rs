@@ -446,7 +446,7 @@ impl FunctionCompiler<'_> {
 
     // Always stage before defining the result: all operands may spill, alias,
     // or remain live, and a spilled result itself uses FS0.
-    fn vector_stage(&mut self, value: Value, scratch: u8) {
+    pub(super) fn vector_stage(&mut self, value: Value, scratch: u8) {
         let r = self.use_freg(value, scratch);
         if r != scratch {
             self.emit(Opcode::Movaps, [asm_arg(xmm(scratch)), asm_arg(xmm(r))]);

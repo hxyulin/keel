@@ -44,9 +44,9 @@ Lscalar_write16_block0:
 	; v3 = ptradd v0, v2
 	; store v1, v3
 	strh	w10, [x9, #14]
-	; v12 = iconst.i64 14
-	; v13 = ptradd v0, v12
-	; v6 = load.i16 v13
+	; v10 = iconst.i64 14
+	; v11 = ptradd v0, v10
+	; v6 = load.i16 v11
 	ldrh	w9, [x9, #14]
 	; v7 = uext.i64 v6
 	; return v7

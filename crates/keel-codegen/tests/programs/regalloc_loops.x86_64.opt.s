@@ -185,8 +185,8 @@
 	# v64 = icmp.eq v62, v2
 	cmp	r15, 0
 	sete	r14b
-	# v111 = iconst.i64 1
-	# v66 = isub v62, v111
+	# v110 = iconst.i64 1
+	# v66 = isub v62, v110
 	sub	r15, 1
 	# brif v64, block2, block1(v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v42, v66)
 	test	r14b, r14b
@@ -360,8 +360,8 @@
 	xor	r9d, r9d
 	# jump block1(v1, v6)
 .Linvariant_block1:
-	# v25 = iconst.i64 0
-	# v10 = icmp.eq v7, v25
+	# v24 = iconst.i64 0
+	# v10 = icmp.eq v7, v24
 	# brif v10, block3, block2
 	cmp	rdi, 0
 	je	".Linvariant_block3"

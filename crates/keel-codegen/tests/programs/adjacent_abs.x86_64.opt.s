@@ -52,11 +52,8 @@
 	mov	r12, rbx
 	neg	r12
 	# v33 = select v22, v24, v20
-	mov	rdx, rbx
-	mov	r11, r12
 	cmp	rbx, 0
-	cmovl	rdx, r11
-	mov	rbx, rdx
+	cmovl	rbx, r12
 	# v26 = iadd v8, v33
 	add	r8, rbx
 	# v28 = iadd v7, v36

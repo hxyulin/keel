@@ -48,8 +48,7 @@ Lnull_probe_block0:
 	bl	_null_observe
 	mov	x9, x0
 	; brif v5, block1(v4, v6), block1(v6, v4)
-	tst	w19, #255
-	b.eq	Lnull_probe_inst6_else
+	cbz	w19, Lnull_probe_inst6_else
 	mov	x10, x22
 	mov	x11, x20
 	b	Lnull_probe_block1

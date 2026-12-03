@@ -20,26 +20,26 @@
 	# jump block2(v1)
 .Lmain_block2:
 	# v85 = iconst.i64 2
-	# v6 = shl v95, v85
+	# v6 = shl v93, v85
 	# v90 = stack_addr ss1
 	lea	rdi, [rbp + -88]
 	# v7 = ptradd v90, v6
 	# v8 = iconst.i64 3
-	# v9 = imul v95, v8
+	# v9 = imul v93, v8
 	imul	r8, rsi, 3
 	# v10 = trunc.i32 v9
 	# store v10, v7
 	mov	dword ptr [rdi + rsi * 4], r8d
 	# v11 = iconst.i64 1
-	# v12 = iadd v95, v11
+	# v12 = iadd v93, v11
 	add	rsi, 1
-	# v96 = iconst.i64 10
-	# v97 = icmp.ult v12, v96
+	# v94 = iconst.i64 10
+	# v95 = icmp.ult v12, v94
 	cmp	rsi, 10
 	setb	dil
-	# v98 = iconst.i64 0
+	# v96 = iconst.i64 0
 	xor	r8d, r8d
-	# brif v97, block2(v12), block3(v98, v98)
+	# brif v95, block2(v12), block3(v96, v96)
 	test	dil, dil
 	jne	".Lmain_block2"
 	mov	rsi, r8
@@ -47,7 +47,7 @@
 	# jump block4(v13, v14)
 .Lmain_block4:
 	# v86 = iconst.i64 2
-	# v18 = shl v99, v86
+	# v18 = shl v97, v86
 	# v89 = stack_addr ss1
 	lea	rdi, [rbp + -88]
 	# v19 = ptradd v89, v18
@@ -55,19 +55,19 @@
 	mov	edi, dword ptr [rdi + r8 * 4]
 	# v21 = sext.i64 v20
 	movsxd	rdi, edi
-	# v22 = iadd v100, v21
+	# v22 = iadd v98, v21
 	add	rsi, rdi
 	# v23 = iconst.i64 1
-	# v24 = iadd v99, v23
+	# v24 = iadd v97, v23
 	add	r8, 1
-	# v103 = iconst.i64 10
-	# v104 = icmp.ult v24, v103
-	# brif v104, block4(v24, v22), block5(v22)
+	# v101 = iconst.i64 10
+	# v102 = icmp.ult v24, v101
+	# brif v102, block4(v24, v22), block5(v22)
 	cmp	r8, 10
 	jb	".Lmain_block4"
 .Lmain_block5:
 	# v26 = iconst.i64 135
-	# v27 = icmp.ne v102, v26
+	# v27 = icmp.ne v100, v26
 	cmp	rsi, 135
 	setne	sil
 	# v29 = uext.i32 v27
@@ -85,9 +85,7 @@
 	mov	ebx, 2
 	# v38 = select v35, v37, v29
 	test	r9, r9
-	mov	rax, rsi
-	cmovne	rax, rbx
-	mov	rsi, rax
+	cmovne	rsi, rbx
 	# v39 = ptrtoint.i64 v31
 	mov	r9, r8
 	# v40 = iconst.i64 15
@@ -97,9 +95,7 @@
 	mov	ebx, 3
 	# v44 = select v41, v43, v38
 	test	r9, r9
-	mov	rax, rsi
-	cmovne	rax, rbx
-	mov	rsi, rax
+	cmovne	rsi, rbx
 	# v45 = iconst.i32 287454020
 	# store notrap v45, v30
 	mov	dword ptr [rbp + -48], 287454020
@@ -113,9 +109,7 @@
 	mov	ebx, 4
 	# v50 = select v48, v49, v44
 	test	r9b, r9b
-	mov	rax, rsi
-	cmovne	rax, rbx
-	mov	rsi, rax
+	cmovne	rsi, rbx
 	# v51 = iconst.i64 2
 	# v52 = ptradd v30, v51
 	# v53 = load.i16 notrap v52
@@ -128,9 +122,7 @@
 	mov	r9d, 5
 	# v57 = select v55, v56, v50
 	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r9
-	mov	rsi, rax
+	cmovne	rsi, r9
 	# v60 = iconst.i64 -1
 	# store notrap v60, v30
 	mov	qword ptr [rbp + -48], -1
@@ -155,15 +147,11 @@
 	sub	r8, rdi
 	# v81 = iconst.i64 5000
 	# v82 = icmp.ult v80, v81
-	cmp	r8, 5000
-	setb	dil
 	# v83 = iconst.i32 8
-	mov	r8d, 8
+	mov	edi, 8
 	# v84 = select v82, v83, v57
-	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmp	r8, 5000
+	cmovb	rsi, rdi
 	# return v84
 	mov	rax, rsi
 	lea	rsp, [rbp + -8]

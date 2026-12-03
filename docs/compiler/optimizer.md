@@ -37,7 +37,7 @@ entry. `OptimizationContext::new` gives the native vector targets
 receives a `ModuleContext`. It names the functions the pass may change, collects
 inline sites for a report and records which functions the pass changed.
 Behavior comes from pass properties, never from pass names:
-`requires_canonical_form`, `produces_canonical_form`, `deterministic`,
+`requires_canonical_form`, `produces_canonical_form`, `deterministic`, `arranges_values`,
 `uses_inline_budget` (Full's shared inlining allowance) and `family`, which
 names the function policy (inlining, unrolling or vectorization) that adds the
 pass to or removes it from a function's schedule.
@@ -53,6 +53,12 @@ unchanged, so it hashes a function again only after a reported change.
 `Function::fingerprint` lists the state it covers. Clean-cache
 entries belong to pass instances, so a repeated unchanged instance stays
 skipped until its function changes.
+
+`gvn`, `gcm` and `canonicalize` have the property `arranges_values`. They undo
+part of each other's work in every round, so functions never look unchanged to
+that cache. Where a pipeline repeats a round of passes, the manager therefore
+skips the second one for each function that only these passes changed in the
+first.
 
 `OptimizeOptions` also carries debugging controls. `disabled` skips passes by
 name wherever they appear, including function-attribute schedules.
@@ -139,6 +145,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `simplify-cfg` | Fold constant `brif` and `switch`, compose arguments through jump-only blocks, merge a block into its only predecessor, drop unreachable blocks |
 | `dense-switch` (opt-in) | Re-form dense equality chains as switches over one SSA value or unchanged, nontrapping reads of a fixed stack slot |
 | `switch-membership` | In Size, replace small switches with identical case edges by a guarded bit test |
+| `switch-tables` | In Balanced and Full, replace a dense switch of at least five cases that only picks one constant or data address with a load from a constant table |
 | `x86-switch-values` | Replace constant switch arguments, returns, and paired stores and returns with compact byte lookups when their estimated combined code and data size shrinks |
 | `const-fold` | Evaluate instructions on constants with the machine's semantics; trapping divisions stay. Balanced and Full run it once, before the first inliner, whose admission counts instructions |
 | `instcombine` | Worklist combining; see [scalar simplification](#scalar-simplification) |
@@ -175,6 +182,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `loop-unroll-exact` | Fully unroll tiny literal-trip loops in scalar operation order |
 | `stack-index-unroll` | Expose fixed stack offsets in short readback loops whose arrays can be eliminated |
 | `loop-rotate` | Guarded rotation that copies header tests to the latch and keeps the entry guard |
+| `loop-rotate-reuse` | `loop-rotate`, then CFG cleanup and load reuse in the functions it changed |
 | `loop-unroll-words` | Check the range once per four scalar word comparisons and exit at the first mismatch |
 | `adjacent-abs` | Convert private scalar absolute-value triangles before vectorization |
 | `if-convert` (opt-in) | Bounded scalar if-conversion |
@@ -191,6 +199,8 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `internal-fast-calls` | Final private transport for contained direct calls; see [internal fast calls](#internal-fast-calls) |
 | `tail-calls` | Replace adjacent scalar call/return pairs; see [tail calls](#tail-calls) |
 | `branch-facts` | Fold repeated or complementary integer comparisons established by dominating edges |
+| `range-checks` | Merge two successive tests of one value against constants into one comparison, as in `c >= 'a' && c <= 'z'` |
+| `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants and comparisons; joins of floats convert on AArch64, and on x86-64 after a float comparison |
 | `fold-zero-byte-suffix` | Replace six zero-byte steps in a guarded wrapping xor-and-multiply recurrence with one multiply |
 | `range-facts` (opt-in) | Extend branch facts with scoped constant bounds and bounded integer arithmetic |
 | `outline-cold` | Tail-outline bounded terminal panic records into private cold helpers |
@@ -275,11 +285,12 @@ becomes constant. Rules include:
   and shifts and decides comparisons against type or mask bounds;
 - constant shift pairs, equality through invertible wrapping operations,
   zero-test selects and grouping of single-use offsets;
-- adjacent byte loads assembled as a little-endian i32/i64 value, replaced by
-  one unaligned i16 load and zero extension. Both reads and their extension/
-  shift chain must have one use, and both reads must be `trap_ub` or both
-  `notrap`. A bounded same-block window admits only that chain, literal
-  constants and pointer additions. Other reads, effects, source locations,
+- loads of 2, 4 or 8 consecutive bytes assembled into one integer, and stores
+  of that many consecutive bytes of one value, replaced by one unaligned access
+  of exactly those bytes, with a `bswap` for the reverse order. The assembly
+  must have no other uses, and the accesses must all be `trap_ub` or all
+  `notrap`. A bounded same-block window admits only instructions without
+  effects and, between loads, other movable loads. Effects, source locations,
   volatile accesses and observable faults retain the original byte operations.
 
 `simplify-cfg` folds a `brif` whose two edges reach the same non-self block
@@ -714,8 +725,8 @@ Alignment, `notrap` and `trap_ub` never establish alias freedom.
 Strict floating maps admit lane-wise add, subtract, multiply, divide and absolute
 value without reassociation. Absolute-value maps use the existing range and
 alias guards, including the scalar fallback for partial overlap.
-The `instcombine` byte-load rule may combine two such reads over their exact
-byte footprint; it neither reads extra bytes nor crosses another memory access.
+The `instcombine` byte rules may combine such accesses over their exact byte
+footprint; they neither touch extra bytes nor cross a possible write.
 Fixed-size `memcpy` expansion retains the intrinsic's requirement for valid
 source and destination ranges as `trap_ub` on its loads and stores. Full on
 AArch64 and x86-64 specializes two kinds of dynamic `memcpy` in large functions. It
@@ -1135,6 +1146,9 @@ twelve downstream blocks dominated by the original header. Existing edge
 arguments still reach shared tails. Calls in the loop, source locations in
 the loop, debugger variable homes and cyclic bodies reject rotation. Empty
 lexical scopes alone allow rotation.
+
+Balanced runs `loop-rotate-reuse` after its epilogue. A rotated loop can become
+one block, where `load-reuse` keeps a repeatedly stored field in a register.
 
 ### loop-unroll-exact
 

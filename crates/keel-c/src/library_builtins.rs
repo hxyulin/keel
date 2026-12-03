@@ -2,93 +2,139 @@
 use crate::types::{IntKind, Ty, ULONG};
 use keel_ir::Intrinsic;
 
-/// A standard-library operation that ordinary direct calls may use as a builtin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LibraryBuiltin {
+macro_rules! library_builtins {
+    ($($(#[$doc:meta])* $operation:ident = $name:literal,)*) => {
+        /// A standard-library operation that ordinary direct calls may use as a builtin.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum LibraryBuiltin {
+            $($(#[$doc])* $operation,)*
+        }
+
+        impl LibraryBuiltin {
+            /// Every operation, in the order of their `-fno-builtin-` names.
+            pub const ALL: [Self; [$($name,)*].len()] = [$(Self::$operation,)*];
+
+            /// The library function's name.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$operation => $name,)*
+                }
+            }
+
+            pub(crate) fn named(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$operation),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+library_builtins! {
     /// Absolute value of an `int`.
-    Abs,
+    Abs = "abs",
     /// Absolute value of a `long`.
-    Labs,
+    Labs = "labs",
     /// Absolute value of a `long long`.
-    Llabs,
+    Llabs = "llabs",
     /// Absolute value of a `double`.
-    Fabs,
+    Fabs = "fabs",
     /// Absolute value of a `float`.
-    Fabsf,
+    Fabsf = "fabsf",
     /// Absolute value of a `long double` with the `double` format.
-    Fabsl,
+    Fabsl = "fabsl",
     /// Copy the sign of a `double`.
-    Copysign,
+    Copysign = "copysign",
     /// Copy the sign of a `float`.
-    Copysignf,
+    Copysignf = "copysignf",
     /// Copy the sign of a `long double` with the `double` format.
-    Copysignl,
+    Copysignl = "copysignl",
     /// Copy bytes between nonoverlapping regions.
-    Memcpy,
+    Memcpy = "memcpy",
     /// Copy bytes while allowing overlap.
-    Memmove,
+    Memmove = "memmove",
     /// Fill bytes with a converted unsigned character.
-    Memset,
+    Memset = "memset",
     /// Square root of a `double`.
-    Sqrt,
+    Sqrt = "sqrt",
     /// Square root of a `float`.
-    Sqrtf,
+    Sqrtf = "sqrtf",
     /// Square root of a `long double`, where it has the `double` format.
-    Sqrtl,
+    Sqrtl = "sqrtl",
     /// Compare the object representations of two memory regions.
-    Memcmp,
+    Memcmp = "memcmp",
+    /// The largest integral `double` not above the argument.
+    Floor = "floor",
+    /// The largest integral `float` not above the argument.
+    Floorf = "floorf",
+    /// The largest integral `long double` not above the argument.
+    Floorl = "floorl",
+    /// The smallest integral `double` not below the argument.
+    Ceil = "ceil",
+    /// The smallest integral `float` not below the argument.
+    Ceilf = "ceilf",
+    /// The smallest integral `long double` not below the argument.
+    Ceill = "ceill",
+    /// A `double` rounded toward zero.
+    Trunc = "trunc",
+    /// A `float` rounded toward zero.
+    Truncf = "truncf",
+    /// A `long double` rounded toward zero.
+    Truncl = "truncl",
+    /// A `double` rounded to the nearest integral value, halfway cases away from zero.
+    Round = "round",
+    /// A `float` rounded to the nearest integral value, halfway cases away from zero.
+    Roundf = "roundf",
+    /// A `long double` rounded to the nearest integral value, halfway cases away from zero.
+    Roundl = "roundl",
+    /// The smaller `double`; a NaN counts as missing.
+    Fmin = "fmin",
+    /// The smaller `float`; a NaN counts as missing.
+    Fminf = "fminf",
+    /// The smaller `long double`; a NaN counts as missing.
+    Fminl = "fminl",
+    /// The larger `double`; a NaN counts as missing.
+    Fmax = "fmax",
+    /// The larger `float`; a NaN counts as missing.
+    Fmaxf = "fmaxf",
+    /// The larger `long double`; a NaN counts as missing.
+    Fmaxl = "fmaxl",
+    /// The sum of a `double` product and a third value, rounded once.
+    Fma = "fma",
+    /// The sum of a `float` product and a third value, rounded once.
+    Fmaf = "fmaf",
+    /// The sum of a `long double` product and a third value, rounded once.
+    Fmal = "fmal",
+    /// A `double` rounded like `round`, as a `long`.
+    Lround = "lround",
+    /// A `float` rounded like `round`, as a `long`.
+    Lroundf = "lroundf",
+    /// A `long double` rounded like `round`, as a `long`.
+    Lroundl = "lroundl",
+    /// A `double` rounded like `round`, as a `long long`.
+    Llround = "llround",
+    /// A `float` rounded like `round`, as a `long long`.
+    Llroundf = "llroundf",
+    /// A `long double` rounded like `round`, as a `long long`.
+    Llroundl = "llroundl",
+    /// The length of a string.
+    Strlen = "strlen",
 }
 
 impl LibraryBuiltin {
-    /// Every operation, in the order of their `-fno-builtin-` names.
-    pub const ALL: [Self; 16] = [
-        Self::Abs,
-        Self::Labs,
-        Self::Llabs,
-        Self::Fabs,
-        Self::Fabsf,
-        Self::Fabsl,
-        Self::Copysign,
-        Self::Copysignf,
-        Self::Copysignl,
-        Self::Memcpy,
-        Self::Memmove,
-        Self::Memset,
-        Self::Sqrt,
-        Self::Sqrtf,
-        Self::Sqrtl,
-        Self::Memcmp,
-    ];
-
-    /// The library function's name.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Abs => "abs",
-            Self::Labs => "labs",
-            Self::Llabs => "llabs",
-            Self::Fabs => "fabs",
-            Self::Fabsf => "fabsf",
-            Self::Fabsl => "fabsl",
-            Self::Copysign => "copysign",
-            Self::Copysignf => "copysignf",
-            Self::Copysignl => "copysignl",
-            Self::Memcpy => "memcpy",
-            Self::Memmove => "memmove",
-            Self::Memset => "memset",
-            Self::Sqrt => "sqrt",
-            Self::Sqrtf => "sqrtf",
-            Self::Sqrtl => "sqrtl",
-            Self::Memcmp => "memcmp",
+    /// The type a floating-point operation works on: the suffixes `f` and `l`
+    /// select `float` and `long double`.
+    fn float(self) -> Ty<'static> {
+        match self.name().as_bytes() {
+            [.., b'f'] => Ty::Float,
+            // A type of its own exactly where it has the `double` format.
+            [.., b'l'] if self != Self::Ceil => Ty::LongDouble,
+            _ => Ty::Double,
         }
     }
 
-    pub(crate) fn named(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|operation| operation.name() == name)
-    }
-
-    const fn bit(self) -> u32 {
+    const fn bit(self) -> u64 {
         1 << self as u8
     }
 
@@ -107,27 +153,37 @@ impl LibraryBuiltin {
         let Ty::Func(f) = ty else {
             return false;
         };
+        let plain = f.has_prototype() && !f.variadic && !f.microsoft_x64;
+        if self == Self::Strlen {
+            return plain
+                && f.ret == ULONG
+                && matches!(f.params, [Ty::Ptr(p)]
+                    if matches!(**p, Ty::Int(IntKind::Char | IntKind::UPlainChar)))
+                && f.param_quals == [&[1]];
+        }
         if self.intrinsic().is_none() {
-            let scalar = match self {
-                Self::Abs => Ty::Int(IntKind::Int),
-                Self::Labs => Ty::Int(IntKind::Long),
-                Self::Llabs => Ty::Int(IntKind::LLong),
-                Self::Fabsf | Self::Sqrtf | Self::Copysignf => Ty::Float,
-                // A type of its own exactly where it has the `double` format.
-                Self::Fabsl | Self::Sqrtl | Self::Copysignl => Ty::LongDouble,
-                _ => Ty::Double,
+            let (ret, param, arity) = match self {
+                Self::Abs => (Ty::Int(IntKind::Int), Ty::Int(IntKind::Int), 1),
+                Self::Labs => (Ty::Int(IntKind::Long), Ty::Int(IntKind::Long), 1),
+                Self::Llabs => (Ty::Int(IntKind::LLong), Ty::Int(IntKind::LLong), 1),
+                Self::Lround | Self::Lroundf | Self::Lroundl => {
+                    (Ty::Int(IntKind::Long), self.float(), 1)
+                }
+                Self::Llround | Self::Llroundf | Self::Llroundl => {
+                    (Ty::Int(IntKind::LLong), self.float(), 1)
+                }
+                Self::Copysign | Self::Copysignf | Self::Copysignl => {
+                    (self.float(), self.float(), 2)
+                }
+                Self::Fmin | Self::Fminf | Self::Fminl => (self.float(), self.float(), 2),
+                Self::Fmax | Self::Fmaxf | Self::Fmaxl => (self.float(), self.float(), 2),
+                Self::Fma | Self::Fmaf | Self::Fmal => (self.float(), self.float(), 3),
+                _ => (self.float(), self.float(), 1),
             };
-            let arity = if matches!(self, Self::Copysign | Self::Copysignf | Self::Copysignl) {
-                2
-            } else {
-                1
-            };
-            return f.has_prototype()
-                && !f.variadic
-                && !f.microsoft_x64
-                && f.ret == scalar
+            return plain
+                && f.ret == ret
                 && f.params.len() == arity
-                && f.params.iter().all(|ty| *ty == scalar)
+                && f.params.iter().all(|ty| *ty == param)
                 && f.param_quals.len() == arity
                 && f.param_quals.iter().all(|q| q.is_empty());
         }
@@ -186,10 +242,8 @@ impl StandardLibraryCall {
         match self {
             Self::Builtin(operation) => {
                 policy.allows(operation)
-                    && (!matches!(
-                        operation,
-                        LibraryBuiltin::Sqrtl | LibraryBuiltin::Fabsl | LibraryBuiltin::Copysignl
-                    ) || target == keel_ir::Target::Aarch64AppleDarwin)
+                    && (operation.float() != Ty::LongDouble
+                        || target == keel_ir::Target::Aarch64AppleDarwin)
             }
             Self::DecimalSnprintf => policy.decimal_snprintf,
         }
@@ -222,7 +276,7 @@ impl StandardLibraryCall {
 /// retain their semantics regardless of this policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LibraryBuiltins {
-    enabled: u32,
+    enabled: u64,
     math_errno: bool,
     decimal_snprintf: bool,
 }

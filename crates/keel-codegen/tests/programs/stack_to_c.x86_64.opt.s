@@ -30,22 +30,22 @@
 	mov	rdi, rsi
 .Lmain_block2:
 	# v28 = iconst.i64 2
-	# v7 = shl v35, v28
-	# v34 = stack_addr ss0
+	# v7 = shl v33, v28
+	# v32 = stack_addr ss0
 	lea	r8, [rbp + -64]
-	# v8 = ptradd v34, v7
+	# v8 = ptradd v32, v7
 	# v9 = load.i32 v8
 	mov	r8d, dword ptr [r8 + rsi * 4]
 	# v10 = sext.i64 v9
 	movsxd	r8, r8d
-	# v11 = iadd v36, v10
+	# v11 = iadd v34, v10
 	add	rdi, r8
 	# v12 = iconst.i64 1
-	# v13 = iadd v35, v12
+	# v13 = iadd v33, v12
 	add	rsi, 1
-	# v39 = iconst.i64 10
-	# v40 = icmp.ult v13, v39
-	# brif v40, block2(v13, v11), block3(v11)
+	# v37 = iconst.i64 10
+	# v38 = icmp.ult v13, v37
+	# brif v38, block2(v13, v11), block3(v11)
 	cmp	rsi, 10
 	jb	".Lmain_block2"
 	mov	rbx, rdi
@@ -70,7 +70,7 @@
 	call	"puts"@PLT
 	mov	rsi, rax
 	# v23 = iconst.i64 285
-	# v24 = icmp.ne v38, v23
+	# v24 = icmp.ne v36, v23
 	cmp	rbx, 285
 	setne	sil
 	# v27 = uext.i32 v24

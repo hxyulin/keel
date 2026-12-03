@@ -244,8 +244,10 @@ pub(crate) fn fused_compares(func: &Function) -> HashSet<Value> {
         .collect()
 }
 
-/// Machine-relevant IR operand occurrences, saturated at 2: selection only
-/// distinguishes a single use from none or several. Lifetime-marker addresses
+/// Where use counts saturate: selection needs exact counts below it.
+pub(crate) const MAX_USES: u8 = 4;
+
+/// Machine-relevant IR operand occurrences, saturated at [`MAX_USES`]. Lifetime-marker addresses
 /// require no machine value and do not prevent address folding.
 /// Targets count them while finding [`crate::kinds::InstKinds`].
 pub(crate) fn use_counts(func: &Function) -> Vec<u8> {
@@ -256,7 +258,7 @@ pub(crate) fn use_counts(func: &Function) -> Vec<u8> {
         }
         func.inst_data(inst).for_each_operand(|v| {
             let count = &mut uses[func.resolve(v).index()];
-            *count = (*count + 1).min(2);
+            *count = (*count + 1).min(MAX_USES);
         });
     }
     uses

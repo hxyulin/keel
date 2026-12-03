@@ -18,9 +18,7 @@
 .Lforward_block0:
 	# v11 = select v2, v1, v0
 	test	r8b, r8b
-	mov	rax, rsi
-	cmovne	rax, rdi
-	mov	rdi, rax
+	cmove	rdi, rsi
 	# v9 = imul v11, v11
 	imul	rdi, rdi
 	# v10 = iadd v0, v9

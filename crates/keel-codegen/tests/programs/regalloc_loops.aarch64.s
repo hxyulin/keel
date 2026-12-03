@@ -26,8 +26,7 @@ Lrotate3_block1:
 	; v11 = isub v7, v10
 	sub	x12, x12, #1
 	; brif v9, block2, block1(v5, v6, v4, v11)
-	tst	w13, #255
-	b.ne	Lrotate3_block2
+	cbnz	w13, Lrotate3_block2
 	mov	x16, x9
 	mov	x9, x10
 	mov	x10, x11
@@ -179,8 +178,7 @@ Lrotate_many_block1:
 	; v66 = isub v62, v65
 	sub	x26, x28, #1
 	; brif v64, block2, block1(v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v42, v66)
-	tst	w27, #255
-	b.ne	Lrotate_many_block2
+	cbnz	w27, Lrotate_many_block2
 	mov	x28, x26
 	mov	x16, x9
 	mov	x9, x10

@@ -850,6 +850,8 @@ struct FunctionCompiler<'a> {
     current_inst: Option<Inst>,
     allocation_index: Option<usize>,
     selection: crate::select::Selection,
+    /// The condition of the last fused select, for `Selection::select_flags`.
+    select_condition: &'static str,
     replicate_loads: HashMap<Inst, Value>,
     /// Vector shifts by a splatted constant, with the count.
     constant_shifts: HashMap<Inst, u32>,
@@ -1302,6 +1304,7 @@ impl<'a> FunctionCompiler<'a> {
             current_inst: None,
             allocation_index: None,
             folded_values,
+            select_condition: "ne",
             fused_compares,
             has_inline_asm,
             asm_plans,
@@ -1832,13 +1835,18 @@ impl<'a> FunctionCompiler<'a> {
                 let a = self.use_reg(p.base, S0);
                 let b = self.use_reg(p.index, S1);
                 let d = self.def_reg(result);
+                let b = if p.extend == "lsl" {
+                    Reg::x(b)
+                } else {
+                    Reg::w(b)
+                };
                 self.mach(
-                    "add",
+                    if p.subtract { "sub" } else { "add" },
                     [
                         Reg::x(d).into(),
                         Reg::x(a).into(),
-                        Reg::w(b).into(),
-                        Arg::shift(if p.signed { "sxtw" } else { "uxtw" }, p.shift),
+                        b.into(),
+                        Arg::shift(p.extend, p.shift),
                     ],
                 );
                 self.def_done(result, d);

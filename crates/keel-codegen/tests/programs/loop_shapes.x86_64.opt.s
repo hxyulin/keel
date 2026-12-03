@@ -47,28 +47,28 @@
 	mov	rbx, r8
 	jmp	".Lk_isort_block6"
 .Lk_isort_block7:
-	# v41 = iconst.i64 1
-	# v22 = isub v43, v41
+	# v36 = iconst.i64 1
+	# v22 = isub v38, v36
 	mov	r12, rbx
 	sub	r12, 1
-	# v38 = iconst.i64 2
-	# v24 = shl v22, v38
+	# v33 = iconst.i64 2
+	# v24 = shl v22, v33
 	# v25 = ptradd v0, v24
 	# v26 = load.i32 v25
 	mov	r13d, dword ptr [rsi + r12 * 4]
 	# v27 = icmp.slt v8, v26
-	# brif v27, block5, block6(v43)
+	# brif v27, block5, block6(v38)
 	cmp	r9d, r13d
 	jge	".Lk_isort_block6"
 .Lk_isort_block5:
-	# v40 = iconst.i64 2
-	# v13 = shl v43, v40
+	# v35 = iconst.i64 2
+	# v13 = shl v38, v35
 	# v14 = ptradd v0, v13
 	# store v26, v14
 	mov	dword ptr [rsi + rbx * 4], r13d
-	# v45 = iconst.i64 0
-	# v46 = icmp.ne v22, v45
-	# brif v46, block7(v22), block6(v22)
+	# v40 = iconst.i64 0
+	# v41 = icmp.ne v22, v40
+	# brif v41, block7(v22), block6(v22)
 	cmp	r12, 0
 	je	".Lk_isort_inst18_else"
 	mov	rbx, r12
@@ -76,13 +76,13 @@
 .Lk_isort_inst18_else:
 	mov	rbx, r12
 .Lk_isort_block6:
-	# v39 = iconst.i64 2
-	# v17 = shl v44, v39
+	# v34 = iconst.i64 2
+	# v17 = shl v39, v34
 	# v18 = ptradd v0, v17
 	# store v8, v18
 	mov	dword ptr [rsi + rbx * 4], r9d
-	# v42 = iconst.i64 1
-	# v20 = iadd v3, v42
+	# v37 = iconst.i64 1
+	# v20 = iadd v3, v37
 	add	r8, 1
 	# jump block1(v20)
 	jmp	".Lk_isort_block1"
@@ -141,9 +141,9 @@
 	mov	rcx, qword ptr [rbp + -64]
 	mov	r12, r9
 	imul	r12d, ecx
-	# v44 = iconst.i32 0
+	# v42 = iconst.i32 0
 	xor	r13d, r13d
-	# jump block5(v44)
+	# jump block5(v42)
 	mov	qword ptr [rbp + -56], r13
 .Lk_matmul_block5:
 	# v12 = icmp.sgt v3, v11
@@ -152,92 +152,92 @@
 	cmp	r9d, ecx
 	jle	".Lk_matmul_block3"
 .Lk_matmul_block6:
-	# v45 = iconst.i32 0
+	# v43 = iconst.i32 0
 	xor	r14d, r14d
-	# v90 = iconst.i32 0
+	# v88 = iconst.i32 0
 	xor	r15d, r15d
-	# v56 = isub v3, v45
+	# v54 = isub v3, v43
 	mov	rbx, r9
 	sub	ebx, 0
-	# v57 = iconst.i32 2
-	# v58 = icmp.sge v56, v57
-	# brif v58, block11(v45, v45, v90, v11), block12(v45, v45, v90, v11)
+	# v55 = iconst.i32 2
+	# v56 = icmp.sge v54, v55
+	# brif v56, block11(v43, v43, v88, v11), block12(v43, v43, v88, v11)
 	cmp	ebx, 2
-	jl	".Lk_matmul_inst57_else"
+	jl	".Lk_matmul_inst55_else"
 	mov	rbx, r14
 	mov	r8, qword ptr [rbp + -56]
 	jmp	".Lk_matmul_block11"
-.Lk_matmul_inst57_else:
+.Lk_matmul_inst55_else:
 	mov	rdi, r14
 	mov	r8, qword ptr [rbp + -56]
 	jmp	".Lk_matmul_block12"
 .Lk_matmul_block11:
-	# v59 = iadd v7, v98
+	# v57 = iadd v7, v96
 	lea	r13d, [r12 + r14 * 1]
-	# v60 = sext.i64 v59
+	# v58 = sext.i64 v57
 	movsxd	r13, r13d
-	# v61 = iconst.i64 2
-	# v62 = shl v60, v61
-	# v63 = ptradd v0, v62
-	# v64 = load.i32 v63
+	# v59 = iconst.i64 2
+	# v60 = shl v58, v59
+	# v61 = ptradd v0, v60
+	# v62 = load.i32 v61
 	mov	r13d, dword ptr [rsi + r13 * 4]
-	# v65 = sext.i64 v101
+	# v63 = sext.i64 v99
 	movsxd	rdi, r8d
-	# v66 = shl v65, v61
-	# v67 = ptradd v1, v66
-	# v68 = load.i32 v67
-	# v69 = imul v64, v68
+	# v64 = shl v63, v59
+	# v65 = ptradd v1, v64
+	# v66 = load.i32 v65
+	# v67 = imul v62, v66
 	mov	rcx, qword ptr [rbp + -80]
 	imul	r13d, dword ptr [rcx + rdi * 4]
-	# v70 = iadd v99, v69
+	# v68 = iadd v97, v67
 	add	ebx, r13d
-	# v71 = iconst.i32 1
-	# v72 = iadd v98, v71
+	# v69 = iconst.i32 1
+	# v70 = iadd v96, v69
 	add	r14d, 1
-	# v73 = iadd v3, v101
+	# v71 = iadd v3, v99
 	lea	edi, [r9 + r8 * 1]
-	# v74 = iadd v7, v72
+	# v72 = iadd v7, v70
 	lea	r8d, [r12 + r14 * 1]
-	# v75 = sext.i64 v74
+	# v73 = sext.i64 v72
 	movsxd	r8, r8d
-	# v76 = iconst.i64 2
-	# v77 = shl v75, v76
-	# v78 = ptradd v0, v77
-	# v79 = load.i32 v78
+	# v74 = iconst.i64 2
+	# v75 = shl v73, v74
+	# v76 = ptradd v0, v75
+	# v77 = load.i32 v76
 	mov	r8d, dword ptr [rsi + r8 * 4]
-	# v80 = sext.i64 v73
+	# v78 = sext.i64 v71
 	movsxd	r13, edi
-	# v81 = shl v80, v76
-	# v82 = ptradd v1, v81
-	# v83 = load.i32 v82
-	# v84 = imul v79, v83
+	# v79 = shl v78, v74
+	# v80 = ptradd v1, v79
+	# v81 = load.i32 v80
+	# v82 = imul v77, v81
 	mov	rcx, qword ptr [rbp + -80]
 	imul	r8d, dword ptr [rcx + r13 * 4]
-	# v85 = iadd v100, v84
+	# v83 = iadd v98, v82
 	add	r15d, r8d
-	# v86 = iconst.i32 1
-	# v87 = iadd v72, v86
+	# v84 = iconst.i32 1
+	# v85 = iadd v70, v84
 	add	r14d, 1
-	# v88 = iadd v3, v73
+	# v86 = iadd v3, v71
 	add	edi, r9d
-	# v106 = isub v3, v87
+	# v104 = isub v3, v85
 	mov	r8, r9
 	sub	r8d, r14d
-	# v107 = iconst.i32 2
-	# v108 = icmp.sge v106, v107
-	# brif v108, block11(v87, v70, v85, v88), block12(v87, v70, v85, v88)
+	# v105 = iconst.i32 2
+	# v106 = icmp.sge v104, v105
+	# brif v106, block11(v85, v68, v83, v86), block12(v85, v68, v83, v86)
 	cmp	r8d, 2
-	jl	".Lk_matmul_inst88_else"
+	jl	".Lk_matmul_inst86_else"
 	mov	r8, rdi
 	jmp	".Lk_matmul_block11"
-.Lk_matmul_inst88_else:
+.Lk_matmul_inst86_else:
 	mov	r8, rdi
 	mov	rdi, rbx
 .Lk_matmul_block12:
-	# v89 = iadd v103, v104
+	# v87 = iadd v101, v102
 	add	edi, r15d
-	# v16 = icmp.sgt v3, v102
-	# brif v16, block8(v102, v89, v105), block9(v89)
+	# v16 = icmp.sgt v3, v100
+	# brif v16, block8(v100, v87, v103), block9(v87)
 	cmp	r9d, r14d
 	jle	".Lk_matmul_inst16_else"
 	mov	rbx, r8
@@ -248,7 +248,7 @@
 	mov	r8, rdi
 	jmp	".Lk_matmul_block9"
 .Lk_matmul_block8:
-	# v17 = iadd v7, v91
+	# v17 = iadd v7, v89
 	lea	r13d, [r12 + rdi * 1]
 	# v18 = sext.i64 v17
 	movsxd	r13, r13d
@@ -257,7 +257,7 @@
 	# v21 = ptradd v0, v20
 	# v22 = load.i32 v21
 	mov	r13d, dword ptr [rsi + r13 * 4]
-	# v25 = sext.i64 v93
+	# v25 = sext.i64 v91
 	movsxd	r14, ebx
 	# v26 = shl v25, v19
 	# v27 = ptradd v1, v26
@@ -265,15 +265,15 @@
 	# v29 = imul v22, v28
 	mov	rcx, qword ptr [rbp + -80]
 	imul	r13d, dword ptr [rcx + r14 * 4]
-	# v30 = iadd v92, v29
+	# v30 = iadd v90, v29
 	add	r8d, r13d
 	# v31 = iconst.i32 1
-	# v32 = iadd v91, v31
+	# v32 = iadd v89, v31
 	add	edi, 1
-	# v50 = iadd v3, v93
+	# v48 = iadd v3, v91
 	add	ebx, r9d
-	# v97 = icmp.sgt v3, v32
-	# brif v97, block8(v32, v30, v50), block9(v30)
+	# v95 = icmp.sgt v3, v32
+	# brif v95, block8(v32, v30, v48), block9(v30)
 	cmp	r9d, edi
 	jg	".Lk_matmul_block8"
 .Lk_matmul_block9:
@@ -285,7 +285,7 @@
 	# v35 = iconst.i64 2
 	# v36 = shl v34, v35
 	# v37 = ptradd v2, v36
-	# store v95, v37
+	# store v93, v37
 	mov	rcx, qword ptr [rbp + -72]
 	mov	dword ptr [rcx + rdi * 4], r8d
 	# v38 = iconst.i32 1

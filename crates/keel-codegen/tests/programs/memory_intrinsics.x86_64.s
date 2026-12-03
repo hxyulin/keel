@@ -36,12 +36,12 @@
 	lea	rax, [r12 + 8]
 	mov	qword ptr [rbp + -88], rax
 	# v5 = iconst.i64 16
-	mov	r15d, 16
+	mov	r14d, 16
 	# v6 = iconst.i8 7
 	mov	esi, 7
 	# intrinsic memset(v1, v6, v5)
 	mov	rdi, r12
-	mov	rdx, r15
+	mov	rdx, r14
 	call	"memset"@PLT
 	# v7 = iconst.i8 1
 	mov	esi, 1
@@ -54,49 +54,40 @@
 	# v9 = iconst.i64 72340172838076673
 	movabs	rdi, 72340172838076673
 	# v10 = icmp.ne v8, v9
-	cmp	rsi, rdi
-	setne	sil
 	# v11 = iconst.i32 1
-	mov	edi, 1
+	mov	r8d, 1
 	# v12 = select v10, v11, v0
-	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	cmp	rsi, rdi
+	mov	rsi, rbx
+	cmovne	rsi, r8
 	# v13 = load.i64 v4
 	mov	rax, qword ptr [rbp + -88]
 	mov	rdi, qword ptr [rax]
 	# v14 = iconst.i64 506381209866536711
 	movabs	rbx, 506381209866536711
 	# v15 = icmp.ne v13, v14
-	cmp	rdi, rbx
-	setne	dil
 	# v16 = iconst.i32 2
 	mov	r8d, 2
 	# v17 = select v15, v16, v12
-	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	r14, rax
+	cmp	rdi, rbx
+	mov	r15, rsi
+	cmovne	r15, r8
 	# intrinsic memcpy(v2, v1, v5)
 	mov	rdi, r13
 	mov	rsi, r12
-	mov	rdx, r15
+	mov	rdx, r14
 	call	"memcpy"@PLT
 	# v18 = ptradd v2, v3
 	lea	rsi, [r13 + 8]
 	# v19 = load.i64 v18
 	mov	rsi, qword ptr [rsi]
 	# v20 = icmp.ne v19, v14
-	cmp	rsi, rbx
-	setne	sil
 	# v21 = iconst.i32 3
 	mov	edi, 3
 	# v22 = select v20, v21, v17
-	test	sil, sil
-	mov	rax, r14
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmp	rsi, rbx
+	mov	rbx, r15
+	cmovne	rbx, rdi
 	# v23 = iconst.i64 506097522914230528
 	movabs	rsi, 506097522914230528
 	# store v23, v1
@@ -121,30 +112,23 @@
 	# v29 = iconst.i64 433757350076153856
 	movabs	rdi, 433757350076153856
 	# v30 = icmp.ne v28, v29
-	cmp	rsi, rdi
-	setne	sil
 	# v31 = iconst.i32 4
-	mov	edi, 4
+	mov	r8d, 4
 	# v32 = select v30, v31, v22
-	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	cmp	rsi, rdi
+	mov	rsi, rbx
+	cmovne	rsi, r8
 	# v33 = load.i64 v4
 	mov	rax, qword ptr [rbp + -88]
 	mov	rdi, qword ptr [rax]
 	# v34 = iconst.i64 1012478732780767239
 	movabs	r8, 1012478732780767239
 	# v35 = icmp.ne v33, v34
-	cmp	rdi, r8
-	setne	dil
 	# v36 = iconst.i32 5
 	mov	r9d, 5
 	# v37 = select v35, v36, v32
-	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r9
-	mov	rsi, rax
+	cmp	rdi, r8
+	cmovne	rsi, r9
 	# v38 = ptrtoint.i64 v1
 	mov	rdi, r12
 	# v39 = ptrtoint.i64 v4
@@ -153,30 +137,22 @@
 	# v40 = isub v39, v38
 	sub	r9, rdi
 	# v41 = icmp.ne v40, v3
-	cmp	r9, 8
-	setne	r9b
 	# v42 = iconst.i32 6
 	mov	ebx, 6
 	# v43 = select v41, v42, v37
-	test	r9b, r9b
-	mov	rax, rsi
-	cmovne	rax, rbx
-	mov	rsi, rax
+	cmp	r9, 8
+	cmovne	rsi, rbx
 	# v44 = iadd v38, v3
 	add	rdi, 8
 	# v45 = inttoptr.ptr v44
 	# v46 = load.i64 v45
 	mov	rdi, qword ptr [rdi]
 	# v47 = icmp.ne v46, v34
-	cmp	rdi, r8
-	setne	dil
 	# v48 = iconst.i32 7
-	mov	r8d, 7
+	mov	r9d, 7
 	# v49 = select v47, v48, v43
-	test	dil, dil
-	mov	rax, rsi
-	cmovne	rax, r8
-	mov	rsi, rax
+	cmp	rdi, r8
+	cmovne	rsi, r9
 	# return v49
 	mov	rax, rsi
 	lea	rsp, [rbp + -40]

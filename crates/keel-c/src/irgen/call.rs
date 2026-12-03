@@ -1,7 +1,10 @@
 //! Calls, including library builtins, overflow builtins and checked memory builtins.
 
 use super::*;
-use crate::library_builtins::StandardLibraryCall;
+use crate::int_const::IntTy;
+use crate::library_builtins::{LibraryBuiltin, StandardLibraryCall};
+use keel_ir::UnaryOp;
+use std::ops::RangeInclusive;
 
 impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     /// The signature to call global function `g` with.
@@ -169,27 +172,9 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         }
                     }
                     StandardLibraryCall::Builtin(operation) => {
-                        return match operation.intrinsic() {
-                            Some(id) => self.builtin(Builtin::Memory(id), args, e),
-                            None => match operation {
-                                crate::LibraryBuiltin::Abs
-                                | crate::LibraryBuiltin::Labs
-                                | crate::LibraryBuiltin::Llabs => {
-                                    self.builtin(Builtin::Abs, args, e)
-                                }
-                                crate::LibraryBuiltin::Fabs
-                                | crate::LibraryBuiltin::Fabsf
-                                | crate::LibraryBuiltin::Fabsl => {
-                                    self.builtin(Builtin::Fabs, args, e)
-                                }
-                                crate::LibraryBuiltin::Copysign
-                                | crate::LibraryBuiltin::Copysignf
-                                | crate::LibraryBuiltin::Copysignl => {
-                                    self.builtin(Builtin::Copysign, args, e)
-                                }
-                                _ => self.library_sqrt(index, fty, &args[0], e.loc).map(Some),
-                            },
-                        };
+                        if let Some(value) = self.library_builtin(operation, index, fty, args, e)? {
+                            return Ok(Some(value));
+                        }
                     }
                 }
             }
@@ -341,6 +326,132 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         Ok(self.b.function().inst_results(inst).first().copied())
     }
 
+    /// The value of a recognized library call, or `None` where only the library
+    /// can compute it.
+    fn library_builtin(
+        &mut self,
+        operation: LibraryBuiltin,
+        g: usize,
+        fty: &FuncTy,
+        args: &[Expr<'p>],
+        e: &Expr<'p>,
+    ) -> R<Option<Value>> {
+        use LibraryBuiltin as L;
+        let darwin = self.g.p.target == keel_ir::Target::Aarch64AppleDarwin;
+        let op = match operation {
+            L::Memcpy | L::Memmove | L::Memset | L::Memcmp => {
+                return self.builtin(Builtin::Memory(operation.intrinsic().unwrap()), args, e);
+            }
+            L::Abs | L::Labs | L::Llabs => return self.builtin(Builtin::Abs, args, e),
+            L::Fabs | L::Fabsf | L::Fabsl => return self.builtin(Builtin::Fabs, args, e),
+            L::Copysign | L::Copysignf | L::Copysignl => {
+                return self.builtin(Builtin::Copysign, args, e);
+            }
+            L::Sqrt | L::Sqrtf | L::Sqrtl => {
+                return self.library_sqrt(g, fty, &args[0], e.loc).map(Some);
+            }
+            L::Strlen => {
+                let string =
+                    crate::eval::eval_constant_with_layout(&args[0], false, self.g.p.c_layout);
+                let Some(Const::Addr(Base::Str(string), offset)) = string else {
+                    return Ok(None);
+                };
+                let string = &self.g.p.strings[string];
+                let bytes = usize::try_from(offset)
+                    .ok()
+                    .filter(|_| string.unit == 1)
+                    .and_then(|offset| string.bytes.get(offset..));
+                let Some(length) = bytes.and_then(|bytes| bytes.iter().position(|&b| b == 0))
+                else {
+                    return Ok(None);
+                };
+                return Ok(Some(self.b.ins().iconst(Type::I64, length as i64)));
+            }
+            // Baseline x86-64 has neither rounding nor fused instructions, and
+            // its library selects the ones the CPU has.
+            L::Floor
+            | L::Floorf
+            | L::Floorl
+            | L::Ceil
+            | L::Ceilf
+            | L::Ceill
+            | L::Trunc
+            | L::Truncf
+            | L::Truncl
+            | L::Round
+            | L::Roundf
+            | L::Roundl
+            | L::Fma
+            | L::Fmaf
+            | L::Fmal
+                if self.g.p.target == keel_ir::Target::X86_64LinuxGnu =>
+            {
+                return Ok(None);
+            }
+            L::Lround | L::Lroundf | L::Lroundl | L::Llround | L::Llroundf | L::Llroundl
+                if !darwin && self.math_errno(e.loc)? =>
+            {
+                return Ok(None);
+            }
+            L::Floor | L::Floorf | L::Floorl => Some(UnaryOp::Ffloor),
+            L::Ceil | L::Ceilf | L::Ceill => Some(UnaryOp::Fceil),
+            L::Trunc | L::Truncf | L::Truncl => Some(UnaryOp::Ftrunc),
+            _ => None,
+        };
+        let vals = args
+            .iter()
+            .map(|arg| self.val(arg))
+            .collect::<R<Vec<_>>>()?;
+        self.set_loc(e.loc);
+        if let Some(op) = op {
+            return Ok(Some(self.b.ins().unary(op, vals[0])));
+        }
+        Ok(Some(match (operation, &vals[..]) {
+            (_, &[a, b, c]) => self.b.ins().fma(a, b, c),
+            (_, &[a, b]) => {
+                // Choose a NaN only where both operands are.
+                let cc = match operation {
+                    L::Fmin | L::Fminf | L::Fminl => FloatCC::Lt,
+                    _ => FloatCC::Gt,
+                };
+                let other = self.b.ins().fcmp(cc, b, a);
+                let chosen = self.b.ins().select(other, b, a);
+                let missing = self.b.ins().fcmp(FloatCC::Ne, a, a);
+                self.b.ins().select(missing, b, chosen)
+            }
+            (_, &[mut x]) => {
+                // Adding the largest value below one half carries exactly the
+                // values that round up.
+                let integer = fty.ret.is_integer();
+                if integer && self.b.function().value_type(x) == Type::F32 {
+                    x = self.b.ins().convert(ConvertOp::Fpext, Type::F64, x);
+                }
+                let half = if self.b.function().value_type(x) == Type::F32 {
+                    self.b.ins().f32const(0.5f32.next_down())
+                } else {
+                    self.b.ins().f64const(0.5f64.next_down())
+                };
+                let half = self.b.ins().fcopysign(half, x);
+                let sum = self.b.ins().fadd(x, half);
+                if integer {
+                    self.b.ins().convert(ConvertOp::Fptosi, Type::I64, sum)
+                } else {
+                    self.b.ins().unary(UnaryOp::Ftrunc, sum)
+                }
+            }
+            _ => unreachable!("the prototype was checked"),
+        }))
+    }
+
+    /// Whether library math functions must keep their `errno` effects here.
+    fn math_errno(&self, loc: Loc) -> R<bool> {
+        let policy = keel_ir::FunctionPolicy::resolve(&self.b.function().attrs)
+            .map_err(|message| Error::new(loc, message))?;
+        Ok(policy
+            .math_errno
+            .unwrap_or(self.g.library_builtins.preserves_math_errno()))
+    }
+
     /// A recognized `sqrt`, `sqrtf` or `sqrtl` call. Darwin's libm never sets
     /// `errno`, so it is just `fsqrt`. Linux libm sets `errno` for negative
     /// inputs, so those and NaNs still call the library when preserving errno.
@@ -348,11 +459,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     fn library_sqrt(&mut self, g: usize, fty: &FuncTy, arg: &Expr<'p>, loc: Loc) -> R<Value> {
         let x = self.val(arg)?;
         self.set_loc(loc);
-        let policy = keel_ir::FunctionPolicy::resolve(&self.b.function().attrs)
-            .map_err(|message| Error::new(loc, message))?;
-        let math_errno = policy
-            .math_errno
-            .unwrap_or(self.g.library_builtins.preserves_math_errno());
+        let math_errno = self.math_errno(loc)?;
         if self.g.p.target == keel_ir::Target::Aarch64AppleDarwin || !math_errno {
             return Ok(self.b.ins().fsqrt(x));
         }
@@ -385,8 +492,8 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         Ok(result)
     }
 
-    /// Compute using unsigned magnitudes, retaining a carry beyond 128 bits.
-    /// This avoids both signed overflow and an IR integer wider than i128.
+    /// The exact operation on the operands' values, stored in the type `args[2]`
+    /// points to, and whether that type cannot hold it.
     pub(super) fn generic_overflow(
         &mut self,
         op: OverflowOp,
@@ -395,18 +502,111 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         loc: Loc,
     ) -> R<Value> {
         let result_ty = args[2].ty.pointee().unwrap();
-        let max_size = args[..2]
-            .iter()
-            .map(|a| a.ty.int_kind().unwrap().size())
-            .chain([result_ty.int_kind().unwrap().size()])
-            .max()
-            .unwrap();
-        let wide_ty = Ty::Int(if max_size <= 4 {
-            IntKind::ULong
+        let (value, overflow) = self.overflow_value(op, args, vals, result_ty, loc)?;
+        let flags = self.object_flags(result_ty, &args[2].sugar.pointee(self.g.p.typedefs));
+        self.b.ins().store_with_flags(value, vals[2], flags);
+        Ok(overflow)
+    }
+
+    fn overflow_value(
+        &mut self,
+        op: OverflowOp,
+        args: &[Expr<'p>],
+        vals: &[Value],
+        result_ty: &Ty<'p>,
+        loc: Loc,
+    ) -> R<(Value, Value)> {
+        let layout = self.g.p.c_layout;
+        let int = |ty: &Ty| IntTy::of(ty, layout).unwrap();
+        // Values of `ty`; only those an i128 can also hold.
+        let limits = |ty: IntTy| {
+            let min = ty.min().to_i128().unwrap();
+            min..=ty.max().to_i128().unwrap_or(i128::MAX)
+        };
+        // Values the operand can have, unless some exceed i128.
+        let range = |arg: &Expr| match crate::eval::eval_constant_with_layout(arg, false, layout) {
+            Some(crate::eval::Const::Int(value)) => value.to_i128().map(|v| v..=v),
+            _ => int(&arg.ty).max().to_i128().map(|_| limits(int(&arg.ty))),
+        };
+        let within = |inner: &RangeInclusive<i128>, outer: &RangeInclusive<i128>| {
+            outer.contains(inner.start()) && outer.contains(inner.end())
+        };
+        let result = int(result_ty);
+        let ranges = [range(&args[0]), range(&args[1])];
+        let fits = |i: usize| {
+            int(&args[i].ty) == result
+                || ranges[i]
+                    .as_ref()
+                    .is_some_and(|r| within(r, &limits(result)))
+        };
+        if fits(0) && fits(1) && !(op == OverflowOp::Umul && result.width() == 128) {
+            let a = self.convert(vals[0], &args[0].ty, result_ty, loc)?;
+            let b = self.convert(vals[1], &args[1].ty, result_ty, loc)?;
+            let op = match op {
+                OverflowOp::Uadd if result.signed() => OverflowOp::Sadd,
+                OverflowOp::Usub if result.signed() => OverflowOp::Ssub,
+                OverflowOp::Umul if result.signed() => OverflowOp::Smul,
+                op => op,
+            };
+            return Ok(self.b.ins().overflow(op, a, b));
+        }
+        // The operation is monotonic in each operand, so its extreme values
+        // are at the ends of their ranges.
+        let exact = if let [Some(a), Some(b)] = &ranges {
+            let apply = match op {
+                OverflowOp::Uadd => i128::checked_add,
+                OverflowOp::Usub => i128::checked_sub,
+                _ => i128::checked_mul,
+            };
+            [a.start(), a.end()]
+                .into_iter()
+                .flat_map(|&a| [b.start(), b.end()].map(|&b| apply(a, b)))
+                .collect::<Option<Vec<_>>>()
         } else {
-            IntKind::UInt128
-        });
-        let wide = wide_ty.ir_with_layout(self.g.p.c_layout);
+            None
+        };
+        if let Some(exact) = exact
+            && let Some(wide) = [IntKind::Int, IntKind::LLong, IntKind::Int128]
+                .map(Ty::Int)
+                .into_iter()
+                .find(|wide| {
+                    let limits = limits(int(wide));
+                    int(wide).width() >= result.width() && exact.iter().all(|v| limits.contains(v))
+                })
+        {
+            let a = self.convert(vals[0], &args[0].ty, &wide, loc)?;
+            let b = self.convert(vals[1], &args[1].ty, &wide, loc)?;
+            let op = match op {
+                OverflowOp::Uadd => BinaryOp::Iadd,
+                OverflowOp::Usub => BinaryOp::Isub,
+                _ => BinaryOp::Imul,
+            };
+            let exact = self.b.ins().binary(op, a, b);
+            let value = self.convert(exact, &wide, result_ty, loc)?;
+            let overflow = if int(&wide).width() == result.width() && !result.signed() {
+                let zero = self.zero(wide.ir_with_layout(layout));
+                self.b.ins().icmp(IntCC::Slt, exact, zero)
+            } else {
+                let held = self.convert(value, result_ty, &wide, loc)?;
+                self.b.ins().icmp(IntCC::Ne, held, exact)
+            };
+            return Ok((value, overflow));
+        }
+        self.magnitude_overflow(op, args, vals, result_ty, loc)
+    }
+
+    /// Compute using unsigned magnitudes, retaining a carry beyond 128 bits.
+    /// This avoids both signed overflow and an IR integer wider than i128.
+    fn magnitude_overflow(
+        &mut self,
+        op: OverflowOp,
+        args: &[Expr<'p>],
+        vals: &[Value],
+        result_ty: &Ty<'p>,
+        loc: Loc,
+    ) -> R<(Value, Value)> {
+        let wide_ty = Ty::Int(IntKind::UInt128);
+        let wide = Type::I128;
         let a = self.convert(vals[0], &args[0].ty, &wide_ty, loc)?;
         let b = self.convert(vals[1], &args[1].ty, &wide_ty, loc)?;
         let zero = self.b.ins().iconst(wide, 0);
@@ -516,9 +716,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         let negated = self.b.ins().ineg(magnitude);
         let wrapped = self.b.ins().select(negative, negated, magnitude);
         let value = self.convert(wrapped, &wide_ty, result_ty, loc)?;
-        let flags = self.object_flags(result_ty, &args[2].sugar.pointee(self.g.p.typedefs));
-        self.b.ins().store_with_flags(value, vals[2], flags);
-        Ok(overflow)
+        Ok((value, overflow))
     }
 
     /// Checked memory builtins carry a canonical C prototype even when a

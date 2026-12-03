@@ -202,8 +202,11 @@ impl FunctionCompiler<'_> {
                         Some(compare) => self
                             .compare_bit_test(compare)
                             .unwrap_or_else(|| BrifTest::Flags(invert_cond(self.compare(compare)))),
+                        // CBZ reads the whole register, so a narrow value
+                        // needs known zero bits above its width.
                         _ if !self.has_inline_asm
-                            && matches!(self.ty(cond), Type::I32 | Type::I64) =>
+                            && (matches!(self.ty(cond), Type::I32 | Type::I64 | Type::Ptr)
+                                || self.zero_extended_narrow(cond)) =>
                         {
                             let c = self.use_reg(cond, S0);
                             BrifTest::Zero(reg(c, self.ty(cond)))

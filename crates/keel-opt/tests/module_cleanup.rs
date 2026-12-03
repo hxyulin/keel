@@ -107,6 +107,105 @@ fn switch_value_tables_preserve_packed_stores_and_returns() {
 }
 
 #[test]
+fn switch_tables_load_constants_and_addresses() {
+    use keel_ir_interp::{Interpreter, Val};
+    use std::fmt::Write;
+
+    // Two copies of one switch with a hole that takes the default's value, and
+    // a switch whose hole leads elsewhere.
+    let switch = |name: &str, values: [&str; 6], missing: &str| {
+        let mut source = format!(
+            "func @{name}(i32, i32) -> i32 {{\nblock0(v0: i32, v1: i32):\n switch v0, block1, ["
+        );
+        for i in 0..5 {
+            write!(source, "{}: block{}, ", [-2, -1, 0, 1, 3][i], i + 2).unwrap();
+        }
+        source.truncate(source.len() - 2);
+        writeln!(source, "]\nblock1:\n v9 = {}\n {missing}", values[5]).unwrap();
+        for (i, value) in values[..5].iter().enumerate() {
+            let v = i + 10;
+            writeln!(
+                source,
+                "block{}:\n v{v} = {value}\n jump block8(v1, v{v})",
+                i + 2
+            )
+            .unwrap();
+        }
+        source + "block8(v30: i32, v31: i32):\n v32 = isub v31, v30\n return v32\n}\n"
+    };
+    let values = [
+        "iconst.i32 7",
+        "iconst.i32 -1",
+        "iconst.i32 70000",
+        "iconst.i32 2",
+        "iconst.i32 0",
+        "iconst.i32 5",
+    ];
+    let source = switch("f", values, "jump block8(v1, v9)")
+        + &switch("g", values, "jump block8(v1, v9)")
+        + &switch("h", values, "return v9");
+    let base = parse(&source).unwrap();
+    let mut candidate = base.clone();
+    let pass = ["switch-tables"];
+    for target in [
+        keel_opt::VectorTarget::X86Sse2,
+        keel_opt::VectorTarget::Aarch64Neon,
+    ] {
+        candidate = base.clone();
+        keel_opt::run_passes_for_target(&mut candidate, &pass, target).unwrap();
+        verify_module(&candidate).unwrap();
+        assert_eq!(candidate.data.len(), 1, "{candidate}");
+    }
+    let switches = |f: &keel_ir::Function| {
+        f.layout_insts()
+            .filter(|(_, i)| matches!(f.inst_data(*i), keel_ir::InstData::Switch { .. }))
+            .count()
+    };
+    assert_eq!(
+        candidate.functions.iter().map(switches).collect::<Vec<_>>(),
+        [0, 0, 1]
+    );
+    for input in (-4..=5).chain([i32::MIN, i32::MAX]) {
+        for name in ["f", "g", "h"] {
+            let args = [Val::I32(input as u32), Val::I32(11)];
+            assert_eq!(
+                Interpreter::new(&candidate).call(name, &args),
+                Interpreter::new(&base).call(name, &args),
+                "{name} {input}"
+            );
+        }
+    }
+
+    let mut source = String::new();
+    for i in 0..5 {
+        writeln!(source, "data @s{i} = local const align 1 {{ i8 {i} }}").unwrap();
+    }
+    source.push_str("func @p(i64) -> ptr {\nblock0(v0: i64):\n switch v0, block9, [0: block1, 1: block2, 2: block3, 3: block4, 4: block5]\n");
+    for i in 0..5 {
+        writeln!(
+            source,
+            "block{}:\n v{} = symbol_addr @s{i}\n return v{}",
+            i + 1,
+            i + 1,
+            i + 1
+        )
+        .unwrap();
+    }
+    source.push_str("block9:\n v9 = iconst.i64 0\n v10 = inttoptr.ptr v9\n return v10\n}\n");
+    let mut module = parse(&source).unwrap();
+    keel_opt::run_passes_for_target(&mut module, &pass, keel_opt::VectorTarget::X86Sse2).unwrap();
+    verify_module(&module).unwrap();
+    let table = module.data.last().unwrap().init.as_ref().unwrap();
+    assert_eq!((table.align, table.items.len()), (8, 5), "{module}");
+    assert!(
+        table
+            .items
+            .iter()
+            .all(|item| matches!(item, keel_ir::DataItem::Ptr { .. }))
+    );
+}
+
+#[test]
 fn outlines_matching_diamonds_and_preserves_call_site_contracts() {
     use keel_ir::{CallContract, InstData, IntegerRange, ValueFacts};
 
