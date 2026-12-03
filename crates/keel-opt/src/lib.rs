@@ -120,6 +120,7 @@ mod parallel;
 mod phi_simplify;
 mod range_checks;
 mod scratch;
+mod select_arms;
 mod short_memcmp;
 mod short_record_copies;
 mod simplify_cfg;
@@ -696,6 +697,11 @@ register_passes! {
         "convert bounded nontrapping scalar diamonds to selects (opt-in)",
         |f, _| if_convert::run(f),
     ),
+    SELECT_ARMS = &BuiltinPass::new(
+        "select-arms",
+        "replace branches around cheap arms with selects",
+        |f, _| select_arms::run(f),
+    ),
     LOAD_REUSE = &load_reuse::LOAD_REUSE,
     LOOP_ROTATE = &loop_rotate::LOOP_ROTATE,
     LOOP_ROTATE_REUSE = &loop_rotate::LOOP_ROTATE_REUSE,
@@ -993,7 +999,12 @@ const BALANCED_PARTS: &[&[&str]] = &[
     &BALANCED_ROUND,
     &BALANCED_ROUND,
     &RELEASE_EPILOGUE,
-    &["range-checks", "loop-rotate-reuse", "terminal-merge"],
+    &[
+        "range-checks",
+        "select-arms",
+        "loop-rotate-reuse",
+        "terminal-merge",
+    ],
 ];
 
 /// Balanced release pipeline: three rounds of binding-aware inlining and
@@ -1066,7 +1077,7 @@ const FULL_ROUND_CLEANUP: [&str; 10] = [
 
 const FULL_ROUND: [&str; 18] = concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP]);
 
-const FULL_EPILOGUE: [&str; 42] = [
+const FULL_EPILOGUE: [&str; 43] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1112,6 +1123,7 @@ const FULL_EPILOGUE: [&str; 42] = [
     "specialize-single-count-exit",
     "thread-entry-status",
     "range-checks",
+    "select-arms",
 ];
 
 // Inlining freezes its templates at each invocation. Cleanup exposes smaller

@@ -217,7 +217,7 @@ pub(crate) fn fold_same_destination(f: &mut Function, term: Inst) -> bool {
     true
 }
 
-fn canonical_params(f: &Function, b: Block) -> bool {
+pub(crate) fn canonical_params(f: &Function, b: Block) -> bool {
     f.block_params(b)
         .iter()
         .all(|&v| f.resolve(v) == v && word_or_pointer(f.value_type(v)))
@@ -281,7 +281,7 @@ fn paths(f: &Function, cfg: &ControlFlowGraph, head: Block, edge: &BlockCall) ->
     }
     result
 }
-fn speculatable(f: &Function, i: Inst) -> bool {
+pub(crate) fn speculatable(f: &Function, i: Inst) -> bool {
     // Keep the scalar subset explicit instead of equating "pure" with safe
     // speculation, so newly added IR operations cannot silently enter it.
     if f.inst_results(i).iter().any(|&v| {
@@ -323,7 +323,13 @@ fn speculatable(f: &Function, i: Inst) -> bool {
         _ => false,
     }
 }
-fn selects(f: &mut Function, at: Inst, cond: Value, yes: &[Value], no: &[Value]) -> Vec<Value> {
+pub(crate) fn selects(
+    f: &mut Function,
+    at: Inst,
+    cond: Value,
+    yes: &[Value],
+    no: &[Value],
+) -> Vec<Value> {
     let cond = f.resolve(cond);
     yes.iter()
         .zip(no)

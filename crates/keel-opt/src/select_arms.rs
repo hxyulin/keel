@@ -1,0 +1,209 @@
+//! Replace a branch around cheap arms with selects.
+//!
+//! An arm is a private block that only computes join arguments. The pass
+//! walks the blocks once from the last to the first, so a nested conditional
+//! becomes straight-line code before the conditional around it is considered.
+//! `if-convert` covers larger shapes and needs whole-function analyses.
+use crate::if_convert::{canonical_params, selects};
+use crate::scratch::Scratch;
+use keel_ir::{Block, BlockCall, EntityRef, Function, InsertPoint, Inst, InstData, Value};
+
+/// Join arguments that may differ between the arms.
+const SELECTS: usize = 2;
+
+pub(crate) fn run(f: &mut Function) -> bool {
+    let mut edges = Scratch::filled(f.num_blocks(), 0u32);
+    if let Some(entry) = f.entry_block() {
+        edges[entry.index()] = 1;
+    }
+    for block in f.blocks() {
+        if let Some(&term) = f.block_insts(block).last() {
+            for dest in f.inst_data(term).branch_dests() {
+                edges[dest.block.index()] += 1;
+            }
+        }
+    }
+    let mut blocks: Scratch<Block> = Scratch::new();
+    blocks.extend(f.blocks());
+    // Emptied blocks leave the layout together at the end.
+    let mut dead: Scratch<Block> = Scratch::new();
+    let mut changed = false;
+    for &head in blocks.iter().rev() {
+        while let Some([yes, no]) = find(f, head, &edges) {
+            let &term = f.block_insts(head).last().expect("a branch");
+            let InstData::Brif { cond, .. } = *f.inst_data(term) else {
+                unreachable!("a conditional branch")
+            };
+            let position = arm_position(f, head, term, cond);
+            for arm in [&yes, &no] {
+                if let Some(block) = arm.block {
+                    for &inst in &arm.body {
+                        f.move_inst(inst, InsertPoint::Before(position));
+                    }
+                    dead.push(block);
+                    edges[block.index()] = 0;
+                }
+            }
+            let args = selects(f, term, cond, &yes.join.args, &no.join.args);
+            let join = yes.join.block;
+            // Only an unreachable loop passes the join its own parameter.
+            let own = |arg| f.block_params(join).contains(arg);
+            if edges[join.index()] == 2 && !args.iter().any(own) {
+                for (&param, &arg) in f.block_params(join).to_vec().iter().zip(&args) {
+                    f.replace_all_uses(param, arg);
+                }
+                f.remove_inst(term);
+                f.move_insts_to_end(join, 0, head);
+                edges[join.index()] = 0;
+                dead.push(join);
+            } else {
+                let dest = BlockCall { block: join, args };
+                f.replace_inst(term, InstData::Jump { dest });
+                edges[join.index()] -= 1;
+            }
+            changed = true;
+        }
+    }
+    f.remove_blocks(&dead);
+    changed
+}
+
+/// Where the arm instructions go. A compare stays next to its selects, so the
+/// backend can select on its flags.
+fn arm_position(f: &Function, head: Block, term: Inst, cond: Value) -> Inst {
+    match *f.block_insts(head) {
+        [.., compare, _]
+            if matches!(
+                f.inst_data(compare),
+                InstData::Icmp { .. } | InstData::Fcmp { .. }
+            ) && f.first_result(compare) == f.resolve(cond) =>
+        {
+            compare
+        }
+        _ => term,
+    }
+}
+
+struct Arm {
+    /// The block to remove, or `None` for an edge straight to the join.
+    block: Option<Block>,
+    body: Vec<Inst>,
+    join: BlockCall,
+}
+
+/// The arms of the branch at the end of `head`, when selects can replace it.
+fn find(f: &Function, head: Block, edges: &[u32]) -> Option<[Arm; 2]> {
+    let &term = f.block_insts(head).last()?;
+    let InstData::Brif { dests, .. } = f.inst_data(term) else {
+        return None;
+    };
+    let [yes, no] = &**dests;
+    if yes.block == no.block {
+        return None;
+    }
+    let direct = |dest: &BlockCall| Arm {
+        block: None,
+        body: Vec::new(),
+        join: dest.clone(),
+    };
+    let arms = match [yes, no].map(|dest| arm(f, dest, edges)) {
+        [Some(a), Some(b)] if a.join.block == b.join.block => [a, b],
+        [Some(a), _] if a.join.block == no.block => [a, direct(no)],
+        [_, Some(b)] if b.join.block == yes.block => [direct(yes), b],
+        _ => return None,
+    };
+    let [a, b] = [&arms[0].join, &arms[1].join];
+    let differing = a
+        .args
+        .iter()
+        .zip(&b.args)
+        .filter(|&(&a, &b)| f.resolve(a) != f.resolve(b))
+        .count();
+    (a.block != head && differing <= SELECTS && canonical_params(f, a.block)).then_some(arms)
+}
+
+fn arm(f: &Function, dest: &BlockCall, edges: &[u32]) -> Option<Arm> {
+    let block = dest.block;
+    if edges[block.index()] != 1 || !f.block_params(block).is_empty() {
+        return None;
+    }
+    let (&term, body) = f.block_insts(block).split_last()?;
+    let InstData::Jump { dest: join } = f.inst_data(term) else {
+        return None;
+    };
+    let cheap = body.len() <= SELECTS
+        && body
+            .iter()
+            .all(|&i| matches!(f.inst_data(i), InstData::Iconst { .. }));
+    (cheap && join.block != block).then(|| Arm {
+        block: Some(block),
+        body: body.to_vec(),
+        join: join.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keel_ir_interp::{Interpreter, Val};
+
+    /// Clamps its argument to 0..=255 in two steps, the second nested.
+    const CLAMP: &str = "func @run(i32) -> i32 {
+        block0(v0: i32):
+            v1 = iconst.i32 0
+            v2 = icmp.slt v0, v1
+            brif v2, block1, block2
+        block1:
+            v3 = iconst.i32 0
+            jump block5(v3)
+        block2:
+            v4 = iconst.i32 255
+            v5 = icmp.sgt v0, v4
+            brif v5, block3, block4(v0)
+        block3:
+            v6 = iconst.i32 255
+            jump block4(v6)
+        block4(v7: i32):
+            jump block5(v7)
+        block5(v8: i32):
+            return v8
+        }";
+
+    #[test]
+    fn selects_replace_constant_arms_and_agree() {
+        let before = keel_ir::parse(CLAMP).unwrap();
+        let mut after = before.clone();
+        assert!(run(&mut after.functions[0]));
+        keel_ir::verify_module(&after).unwrap();
+        for x in [i32::MIN, -1, 0, 1, 254, 255, 256, i32::MAX] {
+            let [old, new] =
+                [&before, &after].map(|m| Interpreter::new(m).call("run", &[Val::I32(x as _)]));
+            assert_eq!(old, new, "{x}");
+        }
+    }
+
+    #[test]
+    fn work_and_shared_arms_stay_branches() {
+        let source = "func @run(i32, ptr) -> i32 {
+        block0(v0: i32, v1: ptr):
+            v2 = iconst.i32 7
+            v3 = icmp.slt v0, v2
+            brif v3, block1, block2(v0)
+        block1:
+            v4 = iconst.i32 5
+            jump block2(v4)
+        block2(v5: i32):
+            return v5
+        }";
+        for (from, to, converts) in [
+            ("", "", true),
+            ("v4 = iconst.i32 5", "v4 = load.i32 v1", false),
+            ("v4 = iconst.i32 5", "v4 = sdiv v2, v0", false),
+            ("block2(v0)\n", "block1\n", false),
+        ] {
+            let mut module = keel_ir::parse(&source.replacen(from, to, 1)).unwrap();
+            assert_eq!(run(&mut module.functions[0]), converts, "{to}");
+            keel_ir::verify_module(&module).unwrap();
+        }
+    }
+}
