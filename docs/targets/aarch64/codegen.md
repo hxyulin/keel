@@ -391,7 +391,8 @@ access across a marker: the loads that fuse into a consumer must sit next to it.
 Argument areas may be larger than 4,080 bytes for incoming parameters and for
 direct or indirect calls. Loads and stores use scaled immediate offsets when
 they fit and form a scratch address otherwise; aggregate copies follow the
-same rule for their final narrow pieces. Outgoing argument areas still count
+same rule for their final narrow pieces. A by-value struct of more than 128
+bytes (48 with the Size goal) is copied in a loop of 32-byte steps. Outgoing argument areas still count
 toward the allocator's 32,760-byte spill-area bound and the function's
 frame-size bound.
 

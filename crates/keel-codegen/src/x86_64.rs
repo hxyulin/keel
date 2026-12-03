@@ -3256,12 +3256,35 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// Copies `size` bytes from `[src]` to `[to]` through rax.
+    /// Copies `size` bytes from `[src]` to `[to]` through rax. A large struct
+    /// takes a loop of 32-byte steps, with rax as its index.
     fn copy_bytes(&mut self, to: &Memory, src: u8, size: u64) {
-        for (at, size) in pieces(size) {
+        let mut copied = 0;
+        let limit = lowering::inline_copy_limit(self.goal == crate::CodegenGoal::Size);
+        if size > limit && !self.func.attrs.x86_no_sse {
+            copied = size & !31;
+            let vector = Type::Vector(keel_ir::VectorType::I8x16);
+            let label = self.copy_label(to.displacement.expression.constant);
+            self.emit(Opcode::Mov, [asm_arg(r32(RAX)), asm_arg(copied)]);
+            self.out.label(label.clone());
+            let chunk = |m: &Memory, offset: i128| {
+                let mut m = offset_memory(m, offset - 32);
+                m.index = Some(r64(RAX));
+                asm_arg(sized(m, 128))
+            };
+            for offset in [0, 16] {
+                let data = || asm_arg(simd(FS0, vector));
+                let source = chunk(&memory(r64(src), 0), offset);
+                self.emit(movs(vector), [data(), source]);
+                self.emit(movs(vector), [chunk(to, offset), data()]);
+            }
+            self.emit(Opcode::Sub, [asm_arg(r64(RAX)), asm_arg(32)]);
+            self.emit(Opcode::Jcc(5), [asm_arg(&label)]);
+        }
+        for (at, size) in pieces(size - copied) {
             let bits = (8 * size) as u16;
             let rax = gpr(RAX, bits);
-            let at = i128::from(at);
+            let at = i128::from(copied + at);
             let source = sized(memory(r64(src), at), bits);
             let dest = sized(offset_memory(to, at), bits);
             self.emit(Opcode::Mov, [asm_arg(rax), asm_arg(source)]);

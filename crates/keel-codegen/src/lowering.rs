@@ -493,6 +493,12 @@ macro_rules! control_edges {
             self.local_label(self.func.inst_name(inst), suffix)
         }
 
+        /// The loop of the current call's struct copy to frame offset `to`.
+        fn copy_label(&self, to: impl std::fmt::Display) -> String {
+            let inst = self.current_inst.expect("a struct copy belongs to a call");
+            self.inst_label(inst, &format!("copy{to}"))
+        }
+
         fn brif_edges(&mut self, inst: Inst, dests: &[BlockCall; 2], condition: $condition) {
             let (next, backedge) = (self.next_block, self.preferred_backedge);
             let then_block = Some(dests[0].block);
@@ -802,6 +808,12 @@ fn same_placement(callee: &keel_ir::Signature, caller: &keel_ir::Signature) -> b
             && callee.params.iter().zip(&caller.params).all(|(c, p)| {
                 scalar(c) && c.ty == p.ty && (c.ext == ArgExt::None || c.ext == p.ext)
             }))
+}
+
+/// The largest by-value struct copied without a loop. A loop is seven
+/// instructions, and a step of eight bytes is two.
+pub(crate) fn inline_copy_limit(size_optimized: bool) -> u64 {
+    if size_optimized { 48 } else { 128 }
 }
 
 /// A low-half subtraction feeding the high half provides less-than and

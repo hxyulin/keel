@@ -3013,8 +3013,9 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// Copies `size` bytes from `[x<src>]` to `[<base>, #to]` through x17.
-    fn copy_bytes(&mut self, base: &str, to: usize, src: u8, size: u64) {
+    /// Copies `size` bytes from `[x<src>]` to `[<base>, #to]` through the
+    /// scratch registers. A large struct takes a loop of 32-byte steps.
+    fn copy_bytes(&mut self, base: &str, mut to: usize, mut src: u8, mut size: u64) {
         if self.memory_pairs
             && size == 16
             && !matches!(src, S1 | S2)
@@ -3024,12 +3025,36 @@ impl<'a> FunctionCompiler<'a> {
             self.word_pair("stp", [S1, S2], address);
             return;
         }
+        let mut dst = Reg::from(base);
+        if size > lowering::inline_copy_limit(self.size_optimized) {
+            let label = self.copy_label(to);
+            self.address(Loc::Reg(S2), base, to);
+            if src != S0 {
+                self.move_gp(S0, src, true);
+            }
+            self.materialize(S1, size & !31, true);
+            self.out.label(label.clone());
+            for (op, address) in [("ldp", S0), ("stp", S2)] {
+                self.mach(
+                    op,
+                    [
+                        Reg::q(FS0).into(),
+                        Reg::q(FS1).into(),
+                        Address::base(Reg::x(address)).into(),
+                        Arg::imm(32),
+                    ],
+                );
+            }
+            self.mach("sub", [Reg::x(S1).into(), Reg::x(S1).into(), Arg::imm(32)]);
+            self.compare_branch(Reg::x(S1), true, Name::Text(&label));
+            (dst, to, src, size) = (Reg::x(S2), 0, S0, size & 31);
+        }
         for (at, n) in pieces(size) {
             let (load, store) = piece_ops(n);
             let wide = if n == 8 { 'x' } else { 'w' };
             let address = self.stack_arg_address(Reg::x(src), at as usize, n as usize, S2);
             self.mach(load, [Reg::scalar(wide, S1).into(), address.into()]);
-            let address = self.stack_arg_address(Reg::from(base), to + at as usize, n as usize, S2);
+            let address = self.stack_arg_address(dst, to + at as usize, n as usize, S2);
             self.mach(store, [(Reg::scalar(wide, S1)).into(), address.into()]);
         }
     }
