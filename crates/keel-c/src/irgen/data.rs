@@ -3,6 +3,7 @@
 use super::*;
 use crate::eval::{Comma, Eval, Folded};
 use crate::int_const::Policy;
+use std::collections::BTreeMap;
 
 fn write_le(bytes: &mut [u8], v: u128) {
     for (i, b) in bytes.iter_mut().enumerate() {
@@ -96,8 +97,30 @@ impl<'p> Gen<'p> {
         let pointer_bytes = self.p.c_layout.pointer_bytes() as usize;
         // The zeros after the last initializer need no image.
         let mut bytes = vec![0u8; initialized as usize];
-        let mut relocs: Vec<(usize, String, i64)> = Vec::new();
+        let mut relocs: BTreeMap<usize, (String, i64)> = BTreeMap::new();
         for item in items {
+            // A later initializer replaces the addresses in its place.
+            let (start, end) = match item {
+                InitItem::Bytes { offset, bytes } => (*offset, *offset + bytes.len() as u64),
+                InitItem::Expr {
+                    offset,
+                    expr,
+                    bits: None,
+                } => (*offset, *offset + self.types().size(&expr.ty)),
+                InitItem::Expr {
+                    offset,
+                    bits: Some(field),
+                    ..
+                } => (
+                    offset + u64::from(field.shift / 8),
+                    offset + u64::from(field.shift + field.width).div_ceil(8),
+                ),
+            };
+            while let Some((&old, _)) = relocs.range(..end as usize).next_back()
+                && old + pointer_bytes > start as usize
+            {
+                relocs.remove(&old);
+            }
             match item {
                 InitItem::Bytes { offset, bytes: b } => {
                     let start = *offset as usize;
@@ -182,16 +205,15 @@ impl<'p> Gen<'p> {
                                     }
                                 }
                             };
-                            relocs.push((offset, symbol, addend));
+                            relocs.insert(offset, (symbol, addend));
                         }
                     }
                 }
             }
         }
-        relocs.sort_by_key(|r| r.0);
         let mut items = Vec::new();
         let mut pos = 0;
-        for (offset, symbol, addend) in relocs {
+        for (offset, (symbol, addend)) in relocs {
             if offset < pos
                 || offset
                     .checked_add(pointer_bytes)

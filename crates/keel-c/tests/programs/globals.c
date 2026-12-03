@@ -37,6 +37,9 @@ static int other_next_id(void) {
 
 /* Comparisons of addresses, and elements of string literals. */
 int triple[3];
+/* A later designator replaces an address. */
+int *picked[8] = { [0 ... 6] = &triple[0], [2] = 0, [5] = &triple[1] };
+union { int *address; long number; } replaced = { .address = triple, .number = 3 };
 int known[] = {
     &triple != 0, 0 == triple, &triple[1] == triple + 1, &triple[2] > &triple[0],
     triple >= &triple[1], "abc"[1], *"abc", !"x", (&triple[1] != 0) + "\xff"[0],
@@ -69,6 +72,9 @@ int main(void) {
     for (int i = 0; i < (int)(sizeof known / sizeof *known); i++)
         printf("%d ", known[i]);
     printf("%d\n", wide_char);
+    for (int i = 0; i < 8; i++)
+        printf("%d ", picked[i] ? (int)(picked[i] - triple) : -1);
+    printf("%ld\n", replaced.number);
     counter += hidden;
     per_thread++;
     printf("%d %g %s %zu\n", counter, scale, message, sizeof longs / sizeof longs[0]);
