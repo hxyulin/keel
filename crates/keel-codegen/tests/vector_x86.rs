@@ -1040,3 +1040,25 @@ fn packed_absolute_uses_one_mask_operation_with_live_sources_and_spills() {
         }
     }
 }
+
+#[test]
+fn coalesced_vector_bitcasts_need_no_moves() {
+    for (outer, inner, level) in [
+        ("i64x2", "i32x4", CpuLevel::V1),
+        ("i64x4", "i32x8", CpuLevel::V3),
+    ] {
+        let source = format!(
+            "func @cast({outer}, {outer}) -> {outer} {{\nblock0(v0: {outer}, v1: {outer}):\n v2 = bitcast.{inner} v0\n v3 = bitcast.{inner} v1\n v4 = viadd v2, v3\n v5 = bitcast.{outer} v4\n return v5\n}}\n"
+        );
+        let (text, _) = compile(
+            &source,
+            SelectionTier::Baseline,
+            AllocationTier::Full,
+            false,
+            Features::for_level(level),
+        );
+        let body = text.split_once("bitcast").unwrap().1;
+        let body = body.split_once("return v5").unwrap().0;
+        assert!(!body.contains("mov"), "{text}");
+    }
+}

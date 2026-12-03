@@ -806,7 +806,15 @@ impl FunctionCompiler<'_> {
                 op: ConvertOp::Bitcast,
                 arg,
                 ..
-            } => self.wstage(*arg, FS0),
+            } => {
+                let a = self.use_freg(*arg, FS0);
+                let d = self.def_freg(result);
+                if d != a {
+                    self.emit(Opcode::Vmovups, [asm_arg(y(d)), asm_arg(y(a))]);
+                }
+                self.def_done(result, d);
+                return true;
+            }
             InstData::VectorReduce { op: operation, arg } => {
                 let ty = self.ty(*arg);
                 self.wstage(*arg, FS0);
