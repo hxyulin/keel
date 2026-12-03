@@ -248,6 +248,8 @@ resolve to libSystem.
 
 BSD/Darwin archives use demand extraction to a fixed point, ignoring the archive
 symbol index. Every member is validated in input order, including unused ones.
+A name that only commons define also extracts the first member that defines it
+in a section without instructions, as Apple's linker does.
 Extraction keeps symbol and section summaries while borrowing member bytes;
 only selected members receive owned section payloads, relocation arrays and
 debug snapshots. Extraction is whole-member. Thin and GNU long-name archives,

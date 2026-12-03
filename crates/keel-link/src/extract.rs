@@ -6,12 +6,26 @@ fn definition(s: &Symbol) -> bool {
     s.kind & 1 != 0 && s.kind & 0xe != 0
 }
 
+/// A definition in a section without instructions. Like ld64, only these
+/// replace a tentative (common) definition from an archive.
+fn data_definition(o: &Object, s: &Symbol) -> bool {
+    definition(s)
+        && s.kind & 0xe == 0xe
+        && o.sections
+            .get(s.section.wrapping_sub(1))
+            .is_some_and(|section| section.flags & 0x8000_0400 == 0)
+}
+
 #[derive(Default)]
 struct Resolution<'a> {
     defined: BTreeSet<&'a str>,
     needed: BTreeSet<&'a str>,
+    /// Names that only commons define so far.
+    tentative: BTreeSet<&'a str>,
     providers: BTreeMap<&'a str, usize>,
     ready: BTreeSet<usize>,
+    data_providers: BTreeMap<&'a str, usize>,
+    ready_data: BTreeSet<usize>,
 }
 
 impl<'a> Resolution<'a> {
@@ -30,12 +44,35 @@ impl<'a> Resolution<'a> {
         // here; their precedence and duplicate diagnostics belong to prepare.
         for s in &object.symbols {
             if s.kind & 1 != 0 && (s.kind & 0xe != 0 || s.value != 0) {
-                self.defined.insert(&s.name);
+                let new = self.defined.insert(&s.name);
                 self.needed.remove(s.name.as_str());
+                if s.kind & 0xe != 0 {
+                    self.tentative.remove(s.name.as_str());
+                } else if new {
+                    self.tentative.insert(&s.name);
+                    if let Some(&index) = self.data_providers.get(s.name.as_str()) {
+                        self.ready_data.insert(index);
+                    }
+                }
             } else if s.kind & 0xe == 0 && s.value == 0 {
                 self.need(&s.name);
             }
         }
+    }
+
+    fn wants(&self, member: &Object) -> bool {
+        member
+            .symbols
+            .iter()
+            .any(|s| definition(s) && self.needed.contains(s.name.as_str()))
+    }
+
+    fn wants_data(&self, member: &Object) -> bool {
+        !self.tentative.is_empty()
+            && member
+                .symbols
+                .iter()
+                .any(|s| self.tentative.contains(s.name.as_str()) && data_definition(member, s))
     }
 }
 
@@ -45,17 +82,13 @@ fn selection(objects: &[Object], members: &[Object]) -> Vec<usize> {
     for object in objects {
         resolution.include(object);
     }
-    if resolution.needed.is_empty() {
+    if resolution.needed.is_empty() && resolution.tentative.is_empty() {
         return Vec::new();
     }
     if members.len() == 1 {
         // With no remaining members, newly introduced needs cannot pull anything
         // else. The selected object still reaches prepare, including its errors.
-        return if members[0]
-            .symbols
-            .iter()
-            .any(|s| definition(s) && resolution.needed.contains(s.name.as_str()))
-        {
+        return if resolution.wants(&members[0]) || resolution.wants_data(&members[0]) {
             vec![0]
         } else {
             Vec::new()
@@ -70,6 +103,9 @@ fn selection(objects: &[Object], members: &[Object]) -> Vec<usize> {
     for (index, member) in members.iter().enumerate() {
         for s in member.symbols.iter().filter(|s| definition(s)) {
             resolution.providers.entry(&s.name).or_insert(index);
+            if data_definition(member, s) {
+                resolution.data_providers.entry(&s.name).or_insert(index);
+            }
         }
     }
     for name in &resolution.needed {
@@ -77,20 +113,34 @@ fn selection(objects: &[Object], members: &[Object]) -> Vec<usize> {
             resolution.ready.insert(index);
         }
     }
+    for name in &resolution.tentative {
+        if let Some(&index) = resolution.data_providers.get(name) {
+            resolution.ready_data.insert(index);
+        }
+    }
     let mut selected = Vec::new();
     let mut included = vec![false; members.len()];
-    while let Some(index) = resolution.ready.pop_first() {
+    loop {
+        // Undefined names come first. A common may then find its definition in
+        // a member that was needed anyway.
+        let (index, data) = if let Some(index) = resolution.ready.pop_first() {
+            (index, false)
+        } else if let Some(index) = resolution.ready_data.pop_first() {
+            (index, true)
+        } else {
+            break;
+        };
         let member = &members[index];
         // A newly included object can satisfy other pending candidates. Recheck
         // them and always choose the earliest still-needed unselected member,
         // including when a later member introduces a dependency on an earlier
         // archive. This is the original ordered fixed point, not a FIFO queue.
-        if included[index]
-            || !member
-                .symbols
-                .iter()
-                .any(|s| definition(s) && resolution.needed.contains(s.name.as_str()))
-        {
+        let wanted = if data {
+            resolution.wants_data(member)
+        } else {
+            resolution.wants(member)
+        };
+        if included[index] || !wanted {
             continue;
         }
         included[index] = true;

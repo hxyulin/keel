@@ -343,6 +343,45 @@ fn archive_commons_satisfy_names_but_cannot_trigger_extraction() {
 }
 
 #[test]
+fn a_common_extracts_the_member_with_its_data_definition() {
+    let main = object(
+        ".globl _main\n_main: adrp x0, _v@PAGE\nadd x0, x0, _v@PAGEOFF\nret\n.comm _v,4,2\n",
+    );
+    let code = object(".globl _v\n_v: ret\n");
+    let data = object(".data\n.globl _v\n_v: .long 5\n");
+    let later = object(".data\n.globl _v\n_v: .long 7\n");
+    // One member, then several: the first data definition wins over code.
+    let one = archive(&[("data.o", data.clone())]);
+    let many = archive(&[
+        ("code.o", code),
+        ("data.o", data.clone()),
+        ("later.o", later),
+    ]);
+    for ar in [&one, &many] {
+        assert_archive_image(
+            &[("main", &main), ("lib.a", ar)],
+            &[("main", &main), ("data", &data)],
+        );
+    }
+    // The common may itself come from a member that a reference extracts, and
+    // a member needed for another name supplies the definition first.
+    let caller = object(".globl _main\n_main: b _a\n");
+    let common = object(".globl _a\n_a: ret\n.comm _v,4,2\n");
+    let ar = archive(&[("data.o", data.clone()), ("common.o", common.clone())]);
+    assert_archive_image(
+        &[("main", &caller), ("lib.a", &ar)],
+        &[("main", &caller), ("common", &common), ("data", &data)],
+    );
+    let wanted = object(".globl _a\n_a: ret\n.data\n.globl _v\n_v: .long 9\n");
+    let both = object(".globl _main\n_main: b _a\n.comm _v,4,2\n");
+    let ar = archive(&[("data.o", data), ("wanted.o", wanted.clone())]);
+    assert_archive_image(
+        &[("main", &both), ("lib.a", &ar)],
+        &[("main", &both), ("wanted", &wanted)],
+    );
+}
+
+#[test]
 fn extracted_archive_duplicates_keep_member_diagnostic_and_unused_inputs_are_validated() {
     let main = object(".globl _main\n_main: b _a\nb _b\n");
     let a = object(".globl _a\n_a: ret\n.globl _shared\n_shared: ret\n");
