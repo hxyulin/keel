@@ -37,6 +37,9 @@ CHECK_SCOPES = ("lint", "generators", "charts", "cranelift")
 LINT_SKIPPED_FEATURES = {"profile-with-tracy"}
 # Each directory holds a generate.py with --check and its test_*.py unit tests.
 GENERATOR_DIRECTORIES = ("tools/x86-isa", "crates/keel-asm/tools")
+# Their outputs. A change selects the generators check besides the Rust tests.
+GENERATED_FILES = re.compile(r"crates/.*/generated(?:\.rs|/.*)|crates/keel-asm-ir/src/x86/isa/.*"
+                             r"|crates/keel-asm/src/x86/encode/mnemonics\.rs|docs/targets/x86_64/coverage/.*")
 # Checks that the README charts match their sources and benchmark evidence.
 CHART_CHECK = ("docs/assets/readme-render-charts.py", "--check", "--verify-evidence")
 # keel-cranelift is a separate workspace. Its sources are indexed as readers of
@@ -252,7 +255,7 @@ def changed_selection(paths: list[str], packages: dict, root: Path = ROOT) -> tu
     Unknown paths broaden to the workspace rather than silently skipping tests."""
     if not paths:
         return set(), set()
-    checks = set()
+    checks = {"generators"} if any(map(GENERATED_FILES.fullmatch, paths)) else set()
     policy = {}
     for path in paths:
         covered, check = path_policy(path)

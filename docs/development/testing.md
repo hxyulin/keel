@@ -133,7 +133,8 @@ checks:
 | anything else, such as root manifests and `Cargo.lock` | the entire workspace |
 
 The first matching row applies. The first six rows are the `PATH_POLICY` table
-in [the runner](../../tools/test.py).
+in [the runner](../../tools/test.py). A changed output of either generator also
+selects the `generators` checks.
 
 A Rust source that reads a changed path also selects its package. The runner
 finds readers in two ways:

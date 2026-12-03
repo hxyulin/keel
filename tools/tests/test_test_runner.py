@@ -480,6 +480,13 @@ class RepositorySelectionTests(unittest.TestCase):
         for path, expected in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(self.select(path), expected)
+        for path in ("crates/keel-asm/src/generated.rs", "crates/keel-asm-ir/src/x86/isa/op.rs",
+                     "crates/keel-ir/src/generated/intrinsic_registry.rs"):
+            with self.subTest(path=path):
+                packages, checks = self.select(path)
+                self.assertIn("generators", checks)
+                self.assertIn(path.split("/")[1], packages)
+        self.assertIn("generators", self.select("docs/targets/x86_64/coverage/coverage.json")[1])
         # keel-suite names the suite/ir group; keel-codegen's fast_cc test includes the fastcc golden.
         self.assertEqual(self.select("suite/ir/harness.py"), ({"keel-suite"}, {"suite ir"}))
         self.assertEqual(self.select("suite/ir/llvm_import_fast_fixtures/fast.keel"),
