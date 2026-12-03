@@ -38,12 +38,16 @@ fn link(objects: &[Vec<u8>], enabled: bool) -> elf::Executable {
 
 #[test]
 fn got_loads_of_selected_definitions_become_direct_addresses_without_slots() {
-    for reg in ["rax", "r11"] {
+    for (reg, kind) in [
+        ("rax", object::elf::R_X86_64_REX_GOTPCRELX),
+        ("r11", object::elf::R_X86_64_REX_GOTPCRELX),
+        ("rax", object::elf::R_X86_64_GOTPCREL),
+    ] {
         let source = got_object(
             &format!(
                 ".text\n.globl _start\n_start: mov {reg},qword ptr [rip+answer@GOTPCREL]\nret\n"
             ),
-            object::elf::R_X86_64_REX_GOTPCRELX,
+            kind,
         );
         for definition in [
             ".data\n.globl answer\nanswer: .quad 42\n",
@@ -74,9 +78,9 @@ fn got_loads_of_selected_definitions_become_direct_addresses_without_slots() {
 }
 
 #[test]
-fn ordinary_got_relocations_and_noncanonical_forms_keep_the_got() {
+fn noncanonical_forms_keep_the_got() {
     for (instruction, kind) in [
-        ("mov rax,qword ptr [rip+answer@GOTPCREL]", 9),
+        ("add rax,qword ptr [rip+answer@GOTPCREL]", 9),
         ("mov rax,qword ptr [rip+answer@GOTPCREL]", 41),
         ("mov eax,dword ptr [rip+answer@GOTPCREL]", 42),
         (".byte 0x67\nmov rax,qword ptr [rip+answer@GOTPCREL]", 42),

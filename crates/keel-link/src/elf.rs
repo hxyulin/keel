@@ -67,7 +67,7 @@ impl Machine {
 
 #[derive(Debug)]
 pub struct Options {
-    /// Relax eligible x86-64 GOTPCRELX address loads. Disabled by default.
+    /// Relax eligible x86-64 GOT address loads. Disabled by default.
     pub relax_got: bool,
     /// Deduplicate eligible ELF merge records and exact strings. Disabled by default.
     pub merge_constants: bool,

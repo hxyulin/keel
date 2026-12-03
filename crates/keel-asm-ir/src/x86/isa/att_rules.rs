@@ -19,7 +19,7 @@ fn packed_bits(name: u8) -> Option<u16> {
 
 fn scalar(op: Opcode) -> bool {
     if let Opcode::Extension(op) = op { return op.scalar_suffix(); }
-    matches!(op, Opcode::Mov | Opcode::Movabs | Opcode::Lea | Opcode::Push | Opcode::Pop | Opcode::Ret | Opcode::Leave | Opcode::Nop | Opcode::Add | Opcode::Or | Opcode::Adc | Opcode::Sbb | Opcode::And | Opcode::Sub | Opcode::Xor | Opcode::Cmp | Opcode::Test | Opcode::Neg | Opcode::Not | Opcode::Inc | Opcode::Dec | Opcode::Mul | Opcode::Imul | Opcode::Div | Opcode::Idiv | Opcode::Shl | Opcode::Shr | Opcode::Sar | Opcode::Rol | Opcode::Ror | Opcode::Shld | Opcode::Shrd | Opcode::Bsf | Opcode::Bsr | Opcode::Bswap | Opcode::Popcnt | Opcode::Andn | Opcode::Bextr | Opcode::Blsi | Opcode::Blsmsk | Opcode::Blsr | Opcode::Tzcnt | Opcode::Shlx | Opcode::Shrx | Opcode::Sarx | Opcode::Rorx | Opcode::Bzhi | Opcode::Pext | Opcode::Pdep | Opcode::Mulx | Opcode::Bt | Opcode::Bts | Opcode::Btr | Opcode::Btc | Opcode::Xchg | Opcode::Xadd | Opcode::Cmpxchg | Opcode::Call | Opcode::Jmp | Opcode::Core(CoreOpcode::Rcl) | Opcode::Core(CoreOpcode::Rcr) | Opcode::V3(V3Opcode::Lzcnt) | Opcode::V3(V3Opcode::Movbe) | Opcode::Cmovcc(_) | Opcode::Setcc(_))
+    matches!(op, Opcode::Mov | Opcode::Movabs | Opcode::Lea | Opcode::Push | Opcode::Pop | Opcode::Ret | Opcode::Leave | Opcode::Nop | Opcode::Add | Opcode::Or | Opcode::Adc | Opcode::Sbb | Opcode::And | Opcode::Sub | Opcode::Xor | Opcode::Cmp | Opcode::Test | Opcode::Neg | Opcode::Not | Opcode::Inc | Opcode::Dec | Opcode::Mul | Opcode::Imul | Opcode::Div | Opcode::Idiv | Opcode::Shl | Opcode::Shr | Opcode::Sar | Opcode::Rol | Opcode::Ror | Opcode::Shld | Opcode::Shrd | Opcode::Bsf | Opcode::Bsr | Opcode::Bswap | Opcode::Popcnt | Opcode::Andn | Opcode::Bextr | Opcode::Blsi | Opcode::Blsmsk | Opcode::Blsr | Opcode::Tzcnt | Opcode::Shlx | Opcode::Shrx | Opcode::Sarx | Opcode::Rorx | Opcode::Bzhi | Opcode::Pext | Opcode::Pdep | Opcode::Mulx | Opcode::Bt | Opcode::Bts | Opcode::Btr | Opcode::Btc | Opcode::Xchg | Opcode::Xadd | Opcode::Cmpxchg | Opcode::Movnti | Opcode::Call | Opcode::Jmp | Opcode::Core(CoreOpcode::Rcl) | Opcode::Core(CoreOpcode::Rcr) | Opcode::V3(V3Opcode::Lzcnt) | Opcode::V3(V3Opcode::Movbe) | Opcode::Cmovcc(_) | Opcode::Setcc(_))
 }
 
 fn far_width(name: &str) -> Option<u16> {
@@ -63,12 +63,15 @@ fn legacy_x87_memory(name: &str) -> Option<(Opcode, u16)> {
         "filds" => Some((Opcode::Fild, 16)),
         "fildl" => Some((Opcode::Fild, 32)),
         "fildll" => Some((Opcode::Fild, 64)),
+        "fildq" => Some((Opcode::Fild, 64)),
         "fisttps" => Some((Opcode::V2(V2Opcode::Fisttp), 16)),
         "fisttpl" => Some((Opcode::V2(V2Opcode::Fisttp), 32)),
         "fisttpll" => Some((Opcode::V2(V2Opcode::Fisttp), 64)),
+        "fisttpq" => Some((Opcode::V2(V2Opcode::Fisttp), 64)),
         "fistps" => Some((Opcode::Fistp, 16)),
         "fistpl" => Some((Opcode::Fistp, 32)),
         "fistpll" => Some((Opcode::Fistp, 64)),
+        "fistpq" => Some((Opcode::Fistp, 64)),
         "fldcw" => Some((Opcode::Fldcw, 16)),
         "fnstcw" => Some((Opcode::Fnstcw, 16)),
         _ => None,

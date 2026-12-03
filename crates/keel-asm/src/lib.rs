@@ -953,7 +953,7 @@ mod tests {
 }
 
 /// Assemble GNU AArch64 syntax into a little-endian Linux ELF relocatable.
-/// Unsupported ELF directives (including CFI/TLS) are diagnosed.
+/// Unsupported ELF directives are diagnosed.
 pub fn assemble_elf_object(source: &str) -> Result<Vec<u8>, Error> {
     assemble_elf_object_with_features(source, TargetFeatures::default())
 }
@@ -962,10 +962,23 @@ pub fn assemble_elf_object_with_features(
     source: &str,
     features: TargetFeatures,
 ) -> Result<Vec<u8>, Error> {
+    assemble_elf_object_with_binary_inputs(source, features, &mut x86::unavailable_input)
+}
+
+/// [`assemble_elf_object_with_features`], with `resolver` supplying the bytes
+/// that `.incbin` names.
+///
+/// # Errors
+/// Returns an error for unresolved inputs or invalid assembly.
+pub fn assemble_elf_object_with_binary_inputs(
+    source: &str,
+    features: TargetFeatures,
+    resolver: &mut x86::BinaryInputResolver<'_>,
+) -> Result<Vec<u8>, Error> {
     let mut assembler = ElfProgramAssembler::new(features);
     let mut program = keel_asm_ir::Program::new();
     program.text(source);
-    assembler.push(program);
+    assembler.push_with_binary_inputs(program, resolver);
     assembler.finish()
 }
 
@@ -978,6 +991,14 @@ impl ElfProgramAssembler {
     }
     pub fn push(&mut self, program: keel_asm_ir::Program) {
         self.0.push(program);
+    }
+    /// Push a chunk whose `.incbin` names `resolver` resolves.
+    pub fn push_with_binary_inputs(
+        &mut self,
+        program: keel_asm_ir::Program,
+        resolver: &mut x86::BinaryInputResolver<'_>,
+    ) {
+        self.0.push_with_binary_inputs(program, resolver);
     }
     pub fn finish(self) -> Result<Vec<u8>, Error> {
         self.0.finish()
@@ -1054,8 +1075,8 @@ impl ObjectAssembler {
         }
     }
 
-    /// Push a chunk whose `.incbin` names `resolver` resolves. Only x86-64
-    /// assembly consults the resolver; AArch64 pushes as [`Self::push`].
+    /// Push a chunk whose `.incbin` names `resolver` resolves. Only ELF
+    /// assembly consults the resolver; Mach-O pushes as [`Self::push`].
     pub fn push_with_binary_inputs(
         &mut self,
         program: keel_asm_ir::Program,
@@ -1065,7 +1086,10 @@ impl ObjectAssembler {
             ObjectBackend::X86Elf(assembler) => {
                 assembler.push_with_binary_inputs(program, resolver)
             }
-            _ => self.push(program),
+            ObjectBackend::Aarch64Elf(assembler) => {
+                assembler.push_with_binary_inputs(program, resolver)
+            }
+            ObjectBackend::MachO(assembler) => assembler.push(program),
         }
     }
 

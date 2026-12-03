@@ -414,9 +414,11 @@ pub(super) fn parse_body(
     if matches!(opcode, Shld | Shrd) && ops.len() == 2 {
         ops.push(Operand::Register(Register::parse("cl").unwrap()));
     }
-    // Unsuffixed cvtsi2s{s,d} memory operands default to a 32-bit integer.
-    if matches!(opcode, Cvtsi2ss | Cvtsi2sd)
-        && let Some(Operand::Memory(m)) = ops.get_mut(1)
+    // Unsuffixed (v)cvtsi2s{s,d} memory operands default to a 32-bit integer.
+    if matches!(
+        opcode,
+        Cvtsi2ss | Cvtsi2sd | V3(V3Opcode::Vcvtsi2ss | V3Opcode::Vcvtsi2sd)
+    ) && let Some(Operand::Memory(m)) = ops.last_mut()
         && m.width == 0
     {
         m.width = 32;

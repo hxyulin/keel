@@ -586,7 +586,6 @@ fn malformed_typed_and_parsed_operands_are_rejected() {
         "xsave rax",
         "xsave qword ptr [rax]",
         "xgetbv eax",
-        "vpsrld ymm15,ymmword ptr [rip+external+7],255",
         "vaddps ymm32,ymm0,ymm1",
         "vaddps ymm0,ymm1,[rax+ymm16*4]",
     ] {

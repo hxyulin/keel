@@ -14,6 +14,7 @@ mod symbolic;
 use crate::Error;
 use crate::fxhash::{FxHashMap, FxHashSet, FxHasher};
 pub use inputs::BinaryInputResolver;
+pub(crate) use inputs::unavailable as unavailable_input;
 pub use keel_asm_ir::x86::{CpuLevel, Features, Syntax};
 use keel_asm_ir::{
     Directive, Expression, Item, Program,
@@ -92,11 +93,7 @@ type Names = StringTable<{ u32::MAX as usize }>;
 fn name_hash(name: &str) -> u32 {
     let mut h = FxHasher::default();
     h.write(name.as_bytes());
-    // Fold the high bits into the slot index so it sees a difference in the
-    // last character of an eight-byte name.
-    let h = h.finish();
-    let h = (h ^ h >> 32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    (h >> 32) as u32
+    h.finish() as u32
 }
 /// A symbol expression over interned names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -354,9 +351,9 @@ impl Hash for Concrete {
 }
 /// Value boundaries of the encoder's choices: `int3`, the implicit 1 of
 /// shifts, zero and 8-bit displacements, signed and unsigned immediate
-/// widths, full byte patterns, 64-bit words read as signed (from 2^63) and
-/// 32-bit addresses read as signed (from 2^31).
-const CLASS_BOUNDS: [i128; 25] = [
+/// widths, full byte patterns, words read as signed and 32-bit addresses read
+/// as signed (from 2^31).
+const CLASS_BOUNDS: [i128; 26] = [
     -(1 << 63),
     -(1 << 31),
     -(1 << 15),
@@ -370,6 +367,7 @@ const CLASS_BOUNDS: [i128; 25] = [
     128,
     256,
     1 << 15,
+    (1 << 16) - 128,
     1 << 16,
     1 << 31,
     (1 << 32) - 128,
@@ -651,6 +649,7 @@ impl<'r, 'a> Request<'r, 'a> {
         let mut items = Items::new(self.features);
         items.parser = x86::SourceParser::new(self.syntax);
         items.register_aliases = source::RegisterAliases::new(self.syntax == Syntax::Att);
+        items.preprocessor.set_syntax(self.syntax);
         items.metrics = metrics.then(Vec::new);
         let mut unavailable = inputs::unavailable;
         fill(&mut items, self.resolver.unwrap_or(&mut unavailable))?;
@@ -863,13 +862,7 @@ impl ProgramAssembler {
         let line = self.next_line;
         self.next_line += 1;
         let result = match item {
-            Item::Text(source) => {
-                if items.arm.is_some() {
-                    arm::parse(items, &source, line)
-                } else {
-                    items.parse(&source, line, resolver)
-                }
-            }
+            Item::Text(source) => items.parse(&source, line, resolver),
             Item::X86Source(source) => items.scoped_source(&source, line, resolver),
             Item::X86Instruction(i) => {
                 items.x86_instruction(&i, line);
@@ -1146,85 +1139,90 @@ impl Items {
         first: usize,
         resolver: &mut BinaryInputResolver<'_>,
     ) -> Result<(), Error> {
+        let machine = if self.arm.is_some() {
+            source::Machine::Aarch64
+        } else {
+            source::Machine::X86
+        };
+        let mut statements = source::statements(source, machine).map_err(|mut e| {
+            e.line += first - 1;
+            e
+        })?;
+        for statement in &mut statements {
+            statement.line += first - 1;
+        }
         // Move syntax state out while the callback collects directly into self.
-        let statements = source::statements(source)
-            .map_err(|mut e| {
-                e.line += first - 1;
-                e
-            })?
-            .into_iter()
-            .map(|(line, text)| (line + first - 1, text))
-            .collect();
-        let expanded =
-            crate::parser::preprocess::expand_statements(&mut self.preprocessor, statements)?;
         let mut parser = std::mem::take(&mut self.parser);
-        let result = expanded
-            .source
-            .lines()
-            .enumerate()
-            .try_for_each(|(index, source)| {
-                let line = expanded.original_line(index + 1);
-                let source = self.locals.rewrite(source, line)?;
-                let Some(source) = self
-                    .register_aliases
-                    .rewrite(&source)
-                    .map_err(|e| Error::new(line, e))?
-                else {
-                    return Ok(());
-                };
-                let mut input_error = None;
-                parser
-                    .parse_with(&source, |_, item| match item {
-                        x86::SourceItem::Instruction(i) => self.x86_instruction(&i, line),
-                        x86::SourceItem::Label(name) => {
-                            let sym = self.symbols.intern(&name);
-                            self.push(Entry::Label {
-                                sym,
-                                line: line32(line),
-                            })
+        let mut preprocessor = std::mem::take(&mut self.preprocessor);
+        let result = preprocessor.expand_statements(&statements, machine, &mut |statement| {
+            if statement.text.is_empty() {
+                return Ok(());
+            }
+            let line = statement.line;
+            let source = self.locals.rewrite(&statement.text, line)?;
+            if let Some(features) = self.arm {
+                return arm::statement(self, &source, features, line, resolver)
+                    .map_err(|e| statement.error(e));
+            }
+            let Some(source) = self
+                .register_aliases
+                .rewrite(&source)
+                .map_err(|e| Error::new(line, e))?
+            else {
+                return Ok(());
+            };
+            let mut input_error = None;
+            parser
+                .parse_with(&source, |_, item| match item {
+                    x86::SourceItem::Instruction(i) => self.x86_instruction(&i, line),
+                    x86::SourceItem::Label(name) => {
+                        let sym = self.symbols.intern(&name);
+                        self.push(Entry::Label {
+                            sym,
+                            line: line32(line),
+                        })
+                    }
+                    x86::SourceItem::Text(text) => {
+                        if let Err(error) = self.directive(text, line, resolver) {
+                            input_error = Some(Error::new(line, error));
                         }
-                        x86::SourceItem::Text(text) => {
-                            // Binary contents do not carry instruction permissions.
-                            // Resolution and range validation belong to object assembly.
-                            if self.source_validation
-                                && text.split_whitespace().next() == Some(".incbin")
-                            {
-                                return;
-                            }
-                            match self.binary_inputs.include(text, resolver) {
-                                Ok(Some(bytes)) => {
-                                    self.item(Item::Directive(Directive::Bytes(bytes)), line);
-                                    return;
-                                }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    input_error = Some(Error::new(line, error));
-                                    return;
-                                }
-                            }
-                            let line = line32(line);
-                            let entry = if let Some((bytes, width)) = literal_data(text) {
-                                Entry::LiteralData { bytes, width, line }
-                            } else {
-                                self.texts.push(text.into());
-                                Entry::Text {
-                                    index: index32(self.texts.len() - 1),
-                                    line,
-                                }
-                            };
-                            self.push(entry);
-                        }
-                    })
-                    .map_err(|e| {
-                        expanded.remap(Error::new(
-                            index + 1,
-                            e.strip_prefix("line 1: ").unwrap_or(&e),
-                        ))
-                    })?;
-                input_error.map_or(Ok(()), Err)
-            });
+                    }
+                })
+                .map_err(|e| statement.error(e.strip_prefix("line 1: ").unwrap_or(&e)))?;
+            input_error.map_or(Ok(()), Err)
+        });
         self.parser = parser;
+        self.preprocessor = preprocessor;
         result
+    }
+    /// Collect a source directive, resolving `.incbin`.
+    fn directive(
+        &mut self,
+        text: &str,
+        line: usize,
+        resolver: &mut BinaryInputResolver<'_>,
+    ) -> Result<(), String> {
+        // Binary contents do not carry instruction permissions.
+        // Resolution and range validation belong to object assembly.
+        if self.source_validation && text.split_whitespace().next() == Some(".incbin") {
+            return Ok(());
+        }
+        if let Some(bytes) = self.binary_inputs.include(text, resolver)? {
+            self.item(Item::Directive(Directive::Bytes(bytes)), line);
+            return Ok(());
+        }
+        let line = line32(line);
+        let entry = if let Some((bytes, width)) = literal_data(text) {
+            Entry::LiteralData { bytes, width, line }
+        } else {
+            self.texts.push(text.into());
+            Entry::Text {
+                index: index32(self.texts.len() - 1),
+                line,
+            }
+        };
+        self.push(entry);
+        Ok(())
     }
     fn push(&mut self, entry: Entry) {
         self.parsed += 1;
@@ -2563,15 +2561,18 @@ impl Assembler {
         Ok(())
     }
     fn set(&mut self, id: SymId, e: Expr) -> Result<(), String> {
-        let depends = |e: &Expr| e.add == Some(id) || e.subtract == Some(id);
-        let referenced = self.fixes.iter().any(|f| depends(&f.expr))
-            || self.symbols.iter().any(|(_, s)| {
-                s.alias.as_deref().is_some_and(depends) || s.size.as_deref().is_some_and(depends)
-            });
-        let sym = self.symbols.entry(id);
-        if sym.alias.is_some() && referenced {
-            return Err("cannot redefine an alias referenced by a deferred expression".into());
+        if self.symbols.entry(id).alias.is_some() {
+            let depends = |e: &Expr| e.add == Some(id) || e.subtract == Some(id);
+            if self.fixes.iter().any(|f| depends(&f.expr))
+                || self.symbols.iter().any(|(_, s)| {
+                    s.alias.as_deref().is_some_and(depends)
+                        || s.size.as_deref().is_some_and(depends)
+                })
+            {
+                return Err("cannot redefine an alias referenced by a deferred expression".into());
+            }
         }
+        let sym = self.symbols.entry(id);
         if sym.section.is_some()
             || sym
                 .alias
@@ -3543,7 +3544,7 @@ impl Assembler {
                 let value = if self.arm.is_none() {
                     relocation_addend(value).map_or(value, i128::from)
                 } else if kind == elf::R_X86_64_32S {
-                    encode::signed_word64(value)
+                    encode::signed_word(value, 64)
                 } else {
                     value
                 };

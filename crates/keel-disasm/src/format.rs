@@ -283,6 +283,7 @@ pub(super) fn assembly(e: &EncodingMatch, address: u64) -> Option<String> {
                     | "frintz"
                     | "frinta"
                     | "frintx"
+                    | "frinti"
             )
         {
             return Some(format!("{op} {}, {}", r("Rd"), r("Rn")));

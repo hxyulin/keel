@@ -29,7 +29,11 @@ pub(super) fn got_loads(
             ranges.sort_unstable();
         }
         for (ri, r) in unit.relocs.iter().enumerate() {
-            if r.kind != elf::R_X86_64_REX_GOTPCRELX || r.addend != -4 {
+            // Keel's assembler and older ones emit plain GOTPCREL. The checks
+            // of the instruction below hold for it as well.
+            if !matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_REX_GOTPCRELX)
+                || r.addend != -4
+            {
                 continue;
             }
             let selection = selected.get(ui, r.symbol)?;

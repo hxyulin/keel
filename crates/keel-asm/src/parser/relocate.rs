@@ -80,6 +80,17 @@ pub(super) fn expression<'a>(text: &'a str, arena: &'a Bump) -> Result<Expressio
         addend: value,
     })
 }
+/// The displacement in an immediate target, or in `.` with an addend.
+pub(super) fn displacement(text: &str) -> Result<Option<i64>, String> {
+    if is_integer(text) {
+        return integer(text).map(Some);
+    }
+    match text.strip_prefix('.').map(str::trim_start) {
+        Some("") => Ok(Some(0)),
+        Some(tail) if tail.starts_with(['+', '-']) => addend(tail).map(Some),
+        _ => Ok(None),
+    }
+}
 fn relocation(expr: Expression<'_>, kind: RelocationKind) -> Result<Relocation, String> {
     if !kind.accepts_addend() && expr.addend != 0 {
         return Err("GOT/TLVP relocations do not support addends".into());

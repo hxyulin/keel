@@ -12,7 +12,7 @@ Ambiguous}`. Unique matches expose the Arm inventory name and named bit fields.
 lossless `.inst 0x12345678` directive. Callers handle alignment and partial words;
 the CLI prints trailing bytes as `.byte`.
 
-The generated table contains all 1,670 records in `keel-asm/isa/a64.json`.
+The generated table contains all 1,674 records in `keel-asm/isa/a64.json`.
 Regenerate it with `python3 crates/keel-asm/tools/generate.py`; use `--check` to
 check freshness. Arm-derived data retains its BSD license in `LICENSE-ARM`.
 All stored Boolean field predicates are evaluated. Feature predicates assume

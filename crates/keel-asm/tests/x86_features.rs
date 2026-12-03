@@ -337,7 +337,7 @@ fn invalid_lock_vector_widths_and_controls_stay_explicit() {
         }
     }
     for &op in CONTROL.iter().chain(SHIFTS) {
-        for control in ["-1", "256", "external", "al"] {
+        for control in ["-1", "256", "offset external", "al"] {
             let source = format!(
                 "{op} xmm0,{}",
                 if SHIFTS.contains(&op) {

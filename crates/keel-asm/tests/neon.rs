@@ -620,6 +620,56 @@ fn every_baseline_neon_encoding_matches_clang() {
 }
 
 #[test]
+fn every_baseline_neon_encoding_has_an_apple_spelling() {
+    let cases = include_str!("neon-cases.txt")
+        .lines()
+        .filter(|s| !s.starts_with('#'))
+        .map(|line| line.split_once('\t').unwrap().1)
+        // Apple writes these three with both arrangements.
+        .filter(|s| {
+            !["fcvtl", "fcvtn ", "fcvtxn"]
+                .iter()
+                .any(|op| s.starts_with(op))
+        });
+    let mut standard = String::new();
+    let mut apple = String::new();
+    for case in cases {
+        // Move the first qualifier to the mnemonic and drop the others.
+        let (op, operands) = case.split_once(' ').unwrap();
+        let mut parts = operands.split('.');
+        let mut bare = parts.next().unwrap().to_owned();
+        let mut suffix = None;
+        for part in parts {
+            let end = part
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .unwrap_or(part.len());
+            let (qualifier, rest) = part.split_at(end);
+            if qualifier.ends_with(['b', 'h', 's', 'd']) {
+                suffix.get_or_insert(qualifier);
+            } else {
+                bare.push('.');
+                bare.push_str(qualifier);
+            }
+            bare.push_str(rest);
+        }
+        if let Some(suffix) = suffix {
+            standard.push_str(&format!("{case}\n"));
+            apple.push_str(&format!("{op}.{suffix} {bare}\n"));
+        }
+    }
+    let standard = assemble(&standard).unwrap().text;
+    let apple_text = assemble(&apple).unwrap().text;
+    for ((expected, actual), line) in standard
+        .chunks(4)
+        .zip(apple_text.chunks(4))
+        .zip(apple.lines())
+    {
+        assert_eq!(expected, actual, "{line}");
+    }
+    assert_eq!(standard.len(), apple_text.len());
+}
+
+#[test]
 fn invalid_fp_indexed_and_structure_operands_are_rejected() {
     for s in [
         "fmaxv d0,v1.2d",

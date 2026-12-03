@@ -129,6 +129,7 @@ fn unsupported_constructs_and_malformed_blocks_are_errors() {
         (".macro x p=1\n.endm", "plain names"),
         (".macro x p:vararg\n.endm", "plain names"),
         (".macro x p,p\n.endm", "plain names"),
+        (".macro x p\u{a0}q\n.endm", "plain names"),
         (".macro x p\n.endm\nx", "expects 1 arguments"),
         (".macro x\n.endm\nx 1", "expects 0 arguments"),
         (".macro x\n.endm\n.macro x\n.endm", "already defined"),

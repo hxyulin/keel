@@ -270,6 +270,31 @@ fn comments_conditionals_and_expanded_error_lines() {
 }
 
 #[test]
+fn directives_take_the_current_value_of_a_reassigned_constant() {
+    let repeat = |directive: &str, first: &str, second: &str| {
+        let source = format!(
+            ".att_syntax\n.text\nf: .cfi_startproc\n.set i, {first}\n{directive}\n.set i, {second}\n{directive}\n.cfi_endproc"
+        );
+        assemble_object(&source).unwrap_or_else(|e| panic!("{directive}: {e}"))
+    };
+    for directive in [
+        ".short i",
+        ".value i",
+        ".cfi_def_cfa_offset i",
+        ".cfi_adjust_cfa_offset i",
+        ".cfi_def_cfa %rbp, i",
+        ".cfi_offset %rbx, -i",
+    ] {
+        repeat(directive, "8", "i+8");
+    }
+    assert!(assemble_object(".set i,8\n.comm a,i,i\n.set i,16\n.comm b,i,i").is_ok());
+    let object = repeat(".value i", "8", "i+8");
+    let file = object::File::parse(&*object).unwrap();
+    let text = file.section_by_name(".text").unwrap().data().unwrap();
+    assert_eq!(text, [8, 0, 16, 0]);
+}
+
+#[test]
 fn symbol_assignment_does_not_bound_top_level_source() {
     // An assignment sends the whole file through the expander. Its step and
     // size limits apply to expanded text only, not to the input's own lines.

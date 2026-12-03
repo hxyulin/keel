@@ -64,13 +64,15 @@ pub(super) fn extended(op: &str, args: &[&str]) -> Result<u32, String> {
     same_width(d, n)?;
     let m = reg(args[2], false, true)?;
     let words = Operands::collect(args.get(3).copied().unwrap_or("").split_whitespace());
+    // Without an extension, `m` is as wide as the result.
+    let lsl = if d.bits == 64 { 3 } else { 2 };
     let (option, amount) = if words.is_empty() {
-        (if m.bits == 64 { 3 } else { 2 }, 0)
+        (lsl, 0)
     } else {
         count(&words, 1, 2)?;
         let kind = lower(words[0]);
         let option = if kind == "lsl" {
-            if m.bits == 64 { 3 } else { 2 }
+            lsl
         } else {
             extension_option(&kind).ok_or("invalid add/sub register extension")?
         };

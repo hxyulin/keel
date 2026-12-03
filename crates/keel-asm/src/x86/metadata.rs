@@ -61,33 +61,19 @@ pub(super) fn leb(out: &mut Vec<u8>, n: i128, signed: bool) -> Result<(), String
 }
 fn dwarf_register(s: &str, arm: bool) -> Result<u8, String> {
     if arm {
-        if s == "sp" {
-            return Ok(31);
-        }
-        if let Some(n) = s
-            .strip_prefix('x')
-            .and_then(|s| s.parse::<u8>().ok())
-            .filter(|n| *n <= 30)
-        {
-            return Ok(n);
-        }
-        if let Some(n) = s
-            .strip_prefix('d')
-            .and_then(|s| s.parse::<u8>().ok())
-            .filter(|n| *n <= 31)
-        {
-            return Ok(n + 64);
-        }
-        return s
-            .parse::<u8>()
-            .map_err(|_| "invalid AArch64 DWARF register".into());
+        return crate::parser::dwarf_register(s);
     }
     let s = s.strip_prefix('%').unwrap_or(s);
     if let Some(r) = x86::Register::parse(s) {
         if r.class != RegisterClass::Gpr {
             return Err("CFI requires general registers or DWARF numbers".into());
         }
-        return Ok([0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15][r.number as usize]);
+        return Ok(match r.number {
+            n @ 0..8 => [0, 2, 1, 3, 7, 6, 4, 5][usize::from(n)],
+            n @ 8..16 => n,
+            // The APX registers follow the AVX-512 ones.
+            n => n - 16 + 130,
+        });
     }
     u8::try_from(x86::integer(s)?).map_err(|_| "invalid DWARF register".into())
 }

@@ -37,6 +37,41 @@ fn rex_sib_displacements_and_immediates() {
 }
 
 #[test]
+fn unsigned_immediates_take_the_sign_extended_byte_form() {
+    for (unsigned, signed) in [
+        ("and esi, 0xffffff80", "and esi, -128"),
+        ("and si, 0xff80", "and si, -128"),
+        ("add dword ptr [rax], 0xffffffff", "add dword ptr [rax], -1"),
+        ("imul ax, cx, 0xffff", "imul ax, cx, -1"),
+        ("and esi, 0xffffff7f", "and esi, -129"),
+    ] {
+        // The earlier instruction caches an encoding for its class of constants.
+        for before in ["", "and esi, 0xffffff70\nand si, 0xff70\n"] {
+            assert_eq!(
+                text(&format!("{before}{unsigned}")),
+                text(&format!("{before}{signed}")),
+                "{unsigned}"
+            );
+        }
+    }
+    assert_eq!(text("and esi, 0xffffff80"), [0x83, 0xe6, 0x80]);
+}
+
+#[test]
+fn unencodable_operands_are_reported_as_source() {
+    for (source, message) in [
+        (
+            "add [rax], 1",
+            "no encoding for `add [rax], 1`; write an explicit memory operand width",
+        ),
+        ("add eax, rbx", "no encoding for `add eax, rbx`"),
+    ] {
+        let error = assemble_object(source).unwrap_err();
+        assert!(error.to_string().ends_with(message), "{error}");
+    }
+}
+
+#[test]
 fn movhlps_encodes_register_only_and_extended_registers() {
     assert_eq!(
         text("movhlps xmm1,xmm2; movhlps xmm14,xmm15"),
@@ -180,6 +215,17 @@ fn cfi_and_line_tables_are_present() {
     let line = f.section_by_name(".debug_line").unwrap();
     assert_eq!(line.relocations().count(), 1);
     assert!(line.size() > 40);
+}
+
+#[test]
+fn cfi_names_extended_registers() {
+    for (name, number) in [("r15", 15), ("r16", 130), ("r31", 145)] {
+        let frame = |register: &str| {
+            let source = format!(".cfi_startproc\n.cfi_offset {register},-24\n.cfi_endproc");
+            assemble_object(&source).unwrap()
+        };
+        assert_eq!(frame(name), frame(&number.to_string()), "{name}");
+    }
 }
 
 /// Runs Clang and GNU as once each over every case, one section per case,
@@ -373,6 +419,8 @@ jmp forward_absolute
 test rax,offset external
 call external@PLT
 jmp external@PLT
+jmp external
+jne external
 mov r9,[rip+external@GOTPCREL+8]
 mov r10,[rip+tls@gottpoff]
 lea rax,[rax+tls@tpoff]
@@ -888,17 +936,45 @@ fn branch_layout_matches_clang_and_gnu_with_aliases_and_alignment() {
 }
 
 #[test]
+fn intel_symbols_are_memory_unless_offset_or_constant() {
+    for (bare, explicit) in [
+        ("mov eax, foo", "mov eax, [foo]"),
+        ("add rax, foo+4", "add rax, [foo+4]"),
+        ("mov foo, eax", "mov [foo], eax"),
+        ("push foo", "push qword ptr [foo]"),
+        ("mov rax, foo@tpoff", "mov rax, [foo@tpoff]"),
+        ("mov eax, OFFSET foo", "mov eax, offset foo"),
+        ("call foo", "call offset foo"),
+    ] {
+        let object = assemble_object(bare).unwrap();
+        assert_eq!(object, assemble_object(explicit).unwrap(), "{bare}");
+    }
+    assert_eq!(text("mov eax, foo")[..3], [0x8b, 0x04, 0x25]);
+    for (source, expected) in [
+        // A constant assigned earlier is an immediate, except in brackets.
+        (".set n,7\nmov eax, n+1", "mov eax, 8"),
+        ("n=7\nmov eax, offset n", "mov eax, 7"),
+        (".set n,7\nmov eax, [n]", "mov eax, [7]"),
+        ("mov eax, n\n.set n,7", "mov eax, [7]"),
+        // So is a difference.
+        ("a: nop\nb: mov eax, b-a", "nop\nmov eax, 1"),
+    ] {
+        assert_eq!(text(source), text(expected), "{source}");
+    }
+}
+
+#[test]
 fn layout_dependent_absolute_operands_are_reencoded() {
     // The first branch widening changes an already-defined absolute alias from
     // 127 to 130: PUSH must switch from imm8 to imm32 on the next pass.
     let code = text(
-        "start: jmp far\n.zero 125\nend: .set distance,end-start\npush distance\n.zero 128\nfar: ret",
+        "start: jmp far\n.zero 125\nend: .set distance,end-start\npush offset distance\n.zero 128\nfar: ret",
     );
     assert_eq!(code[0], 0xe9);
     assert_eq!(&code[130..135], &[0x68, 130, 0, 0, 0]);
     // A later alias remains a symbolic immediate, even when its final value
     // fits an imm8. This is the before-definition versus forward-alias rule.
-    let code = text("push forward\n.set forward,1\n");
+    let code = text("push offset forward\n.set forward,1\n");
     assert_eq!(code, [0x68, 1, 0, 0, 0]);
 }
 

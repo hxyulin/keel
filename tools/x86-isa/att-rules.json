@@ -64,6 +64,7 @@
       "Xchg",
       "Xadd",
       "Cmpxchg",
+      "Movnti",
       "Call",
       "Jmp"
     ],
@@ -242,6 +243,11 @@
       "width": 64
     },
     {
+      "name": "fildq",
+      "opcode": "Fild",
+      "width": 64
+    },
+    {
       "name": "fisttps",
       "opcode": "Fisttp",
       "width": 16,
@@ -260,6 +266,12 @@
       "group": "v2"
     },
     {
+      "name": "fisttpq",
+      "opcode": "Fisttp",
+      "width": 64,
+      "group": "v2"
+    },
+    {
       "name": "fistps",
       "opcode": "Fistp",
       "width": 16
@@ -271,6 +283,11 @@
     },
     {
       "name": "fistpll",
+      "opcode": "Fistp",
+      "width": 64
+    },
+    {
+      "name": "fistpq",
       "opcode": "Fistp",
       "width": 64
     },

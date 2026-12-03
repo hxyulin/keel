@@ -30,6 +30,10 @@ pub struct Instruction {
     pub operands: Vec<Operand>,
     pub lock: bool,
     pub repeat: u8,
+    /// Segment override of a memory operand that the operand list leaves out.
+    pub segment: Option<&'static str>,
+    /// Whether an operand that the list leaves out uses a 32-bit address.
+    pub address32: bool,
     pub evex: Option<EvexOptions>,
 }
 impl fmt::Display for Operand {
@@ -89,6 +93,12 @@ impl fmt::Display for Instruction {
                 f.write_str("addr32 ")?;
             }
             f.write_str("{evex} ")?;
+        }
+        if let Some(segment) = self.segment {
+            write!(f, "{segment} ")?;
+        }
+        if self.address32 {
+            f.write_str("addr32 ")?;
         }
         if self.lock {
             f.write_str("lock ")?;
@@ -387,6 +397,20 @@ fn memory(r: &mut Reader<'_>, m: u8, p: Prefix) -> Option<Memory> {
     Some(out)
 }
 
+/// Whether a form reads memory it does not list as an operand through a segment
+/// that a prefix can replace, and whether the address size changes the form.
+fn implicit_memory(f: &IsaForm) -> (bool, bool) {
+    match (f.map, f.byte) {
+        // movs, cmps, lods, outs and xlat
+        (0, 0xa4..=0xa7 | 0xac | 0xad | 0x6e | 0x6f | 0xd7) => (true, true),
+        // stos, scas and ins always use es; loop counts in ecx or rcx
+        (0, 0xaa | 0xab | 0xae | 0xaf | 0x6c | 0x6d | 0xe0..=0xe2) => (false, true),
+        // maskmovq, maskmovdqu and vmaskmovdqu
+        (1, 0xf7) => (true, true),
+        _ => (false, false),
+    }
+}
+
 fn decode_form(
     mut r: Reader<'_>,
     p: Prefix,
@@ -460,6 +484,11 @@ fn decode_form(
         || f.prefix == 0xf3 && p.rep != 0xf3
         || f.prefix == -2 && p.rep == 0xf3
     {
+        return None;
+    }
+    // In the two- and three-byte maps, F2 and F3 select the instruction even
+    // when 66 is also present.
+    if f.prefix == 0x66 && p.map != 0 && p.rep != 0 {
         return None;
     }
     if p.lock && !f.lock {
@@ -648,6 +677,7 @@ fn decode_form(
                 .wrapping_add_signed(delta as i64),
         );
     }
+    let (implicit_source, implicit_address) = implicit_memory(f);
     Some(Instruction {
         address,
         bytes: r.bytes[..r.pos].to_vec(),
@@ -655,6 +685,10 @@ fn decode_form(
         operand_size: size,
         operands,
         lock: p.lock,
+        segment: p
+            .segment
+            .filter(|segment| implicit_source && matches!(*segment, "fs" | "gs")),
+        address32: p.address32 && implicit_address,
         evex: evex_options,
         repeat: if (p.rep == 0xf3 && f.rep) || (p.rep == 0xf2 && f.repne) {
             p.rep
@@ -681,6 +715,10 @@ pub fn decode(bytes: &[u8], address: u64) -> Option<Instruction> {
             byte = r.byte()?;
         }
     }
+    // The imported forms have no wbnoinvd, which would decode as wbinvd.
+    if (p.map, byte, p.rep) == (1, 0x09, 0xf3) {
+        return None;
+    }
     if p.evex.is_some() {
         for ef in isa::evex_decode_forms(p.map, byte) {
             if let Some(instruction) = decode_form(r, p, byte, &ef.form, Some(ef), address) {
@@ -695,7 +733,12 @@ pub fn decode(bytes: &[u8], address: u64) -> Option<Instruction> {
             continue;
         }
         if let Some(instruction) = decode_form(r, p, byte, f, None, address) {
-            let score = u8::from(f.prefix > 0) * 2 + u8::from(f.prefix == 0);
+            let score = match f.prefix {
+                // The tables also list rdssp and endbr encodings as NOPs.
+                1.. => 2 + u8::from(f.mnemonic != "nop"),
+                0 => 1,
+                _ => 0,
+            };
             if best.as_ref().is_none_or(|(old, _)| score > *old) {
                 best = Some((score, instruction));
             }

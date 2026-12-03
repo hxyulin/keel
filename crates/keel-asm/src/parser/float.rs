@@ -65,20 +65,20 @@ impl Form {
         )
     }
 
-    pub(super) fn scalar(self, op: &str) -> bool {
-        match self {
-            Self::ScalarUnary => op != "frinti",
-            Self::ScalarBinary => op != "fnmul",
+    pub(super) fn scalar(self) -> bool {
+        matches!(
+            self,
             Self::Move
-            | Self::FromInteger
-            | Self::ToInteger
-            | Self::Precision
-            | Self::MultiplyAdd
-            | Self::Compare
-            | Self::ConditionalCompare
-            | Self::Select => true,
-            _ => false,
-        }
+                | Self::ScalarUnary
+                | Self::FromInteger
+                | Self::ToInteger
+                | Self::Precision
+                | Self::ScalarBinary
+                | Self::MultiplyAdd
+                | Self::Compare
+                | Self::ConditionalCompare
+                | Self::Select
+        )
     }
 }
 

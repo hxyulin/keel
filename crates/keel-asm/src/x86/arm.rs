@@ -48,13 +48,16 @@ pub(super) fn word(
     {
         return Err("AArch64 instruction requires aligned executable PROGBITS data".into());
     }
+    let section = &mut a.sections[a.current];
+    section.align = section.align.max(4);
     if let Some((kind, name, addend)) = &w.relocation {
-        let id = a.symbols.intern(name);
-        let expr = Expr {
-            add: Some(id),
-            subtract: None,
-            constant: *addend as i128,
+        let mut expr = Expr {
+            constant: i128::from(*addend),
+            ..Expr::symbol(a.symbols.intern(name))
         };
+        if name == "." {
+            expr = a.capture_dot(expr)?;
+        }
         a.fixes.push(Fix {
             section: a.current,
             offset: a.offset(),
@@ -126,113 +129,38 @@ pub(super) fn item(a: &mut Assembler, item: &Item, line: usize) -> Result<(), St
         line,
     )
 }
-pub(super) fn parse(items: &mut Items, source: &str, first: usize) -> Result<(), Error> {
-    let mut block = false;
-    for (index, raw) in source.lines().enumerate() {
-        let line = first + index;
-        let mut text = String::new();
-        let (mut quoted, mut escaped) = (false, false);
-        let mut chars = raw.chars().peekable();
-        while let Some(c) = chars.next() {
-            if block {
-                if c == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    block = false;
-                    text.push(' ');
-                }
-                continue;
-            }
-            if !quoted && c == '/' {
-                if chars.peek() == Some(&'/') {
-                    break;
-                }
-                if chars.peek() == Some(&'*') {
-                    chars.next();
-                    block = true;
-                    text.push(' ');
-                    continue;
-                }
-            }
-            if c == '"' && !escaped {
-                quoted = !quoted;
-            }
-            text.push(c);
-            escaped = quoted && c == '\\' && !escaped;
-        }
-        let (mut quoted, mut escaped, mut start) = (false, false, 0);
-        let mut statements = Vec::new();
-        for (i, c) in text.char_indices() {
-            if c == '"' && !escaped {
-                quoted = !quoted;
-            }
-            if c == ';' && !quoted {
-                statements.push(&text[start..i]);
-                start = i + 1;
-            }
-            escaped = quoted && c == '\\' && !escaped;
-        }
-        statements.push(&text[start..]);
-        for statement in statements {
-            let result = (|| -> Result<(), String> {
-                let mut text = statement.trim();
-                if text.is_empty() {
-                    return Ok(());
-                }
-                if let Some(i) = text.find(':')
-                    && !text[..i].contains(char::is_whitespace)
-                {
-                    let label = x86::symbol(&text[..i])?;
-                    items.item(Item::Label(label), line);
-                    text = text[i + 1..].trim();
-                    if text.is_empty() {
-                        return Ok(());
-                    }
-                }
-                let (op, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-                if op.starts_with('.') {
-                    let width = match op {
-                        ".byte" => Some(1),
-                        ".hword" | ".short" => Some(2),
-                        ".word" | ".long" => Some(4),
-                        ".xword" | ".quad" => Some(8),
-                        _ => None,
-                    };
-                    if let Some(width) = width {
-                        for arg in x86::split(rest, ',') {
-                            if arg
-                                .trim_start_matches(['#', '-', '+'])
-                                .starts_with(|c: char| c.is_ascii_digit())
-                            {
-                                crate::parser::elf::data_integer(arg, width)?;
-                            }
-                        }
-                    }
-                    let op = match op {
-                        ".word" => ".long",
-                        ".hword" => ".short",
-                        ".xword" => ".quad",
-                        ".align" => ".p2align",
-                        _ => op,
-                    };
-                    items
-                        .parse(&format!("{op} {rest}"), line, &mut inputs::unavailable)
-                        .map_err(|e| e.message)?;
-                } else {
-                    let word = crate::parser::elf::instruction(text, items.arm.unwrap())?;
-                    let index = index32(items.arm_words.len());
-                    items.arm_words.push(word);
-                    items.push(Entry::ArmWord {
-                        index,
-                        line: line32(line),
-                    });
-                }
-                Ok(())
-            })();
-            result.map_err(|e| Error::new(line, e))?;
-        }
+/// Collect one expanded source statement: a label, directive or instruction.
+pub(super) fn statement(
+    items: &mut Items,
+    text: &str,
+    features: crate::TargetFeatures,
+    line: usize,
+    resolver: &mut BinaryInputResolver<'_>,
+) -> Result<(), String> {
+    let text = text.trim();
+    if let Some(label) = text.strip_suffix(':') {
+        items.item(Item::Label(x86::symbol(label)?), line);
+        return Ok(());
     }
-    if block {
-        return Err(Error::new(first, "unterminated block comment"));
+    if !text.starts_with('.') {
+        let index = index32(items.arm_words.len());
+        items
+            .arm_words
+            .push(crate::parser::elf::instruction(text, features)?);
+        items.push(Entry::ArmWord {
+            index,
+            line: line32(line),
+        });
+        return Ok(());
     }
-    Ok(())
+    // The shared directives use the x86 widths of these names.
+    let (op, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let op = match op {
+        ".word" => ".long",
+        ".hword" => ".short",
+        ".xword" | ".dword" => ".quad",
+        ".align" => ".p2align",
+        _ => return items.directive(text, line, resolver),
+    };
+    items.directive(&format!("{op} {args}"), line, resolver)
 }

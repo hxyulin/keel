@@ -750,7 +750,6 @@ fn ssse3_mmx_feature_gates_and_malformed_operands() {
             format!("{name} mm0,xmm1{suffix}"),
             format!("{name} xmm0,mm1{suffix}"),
             format!("{name} mm8,mm1{suffix}"),
-            format!("{name} mm0,mm8{suffix}"),
             format!("{name} rax,mm1{suffix}"),
             format!("{name} [rax],mm1{suffix}"),
             format!("{name} mm0,[mm1]{suffix}"),

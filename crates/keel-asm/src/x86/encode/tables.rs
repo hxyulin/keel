@@ -328,11 +328,7 @@ fn matches_operand(spec: IsaOperand, o: &Operand, size: u16, address: u16) -> bo
             match constant(a) {
                 None => bytes >= 4,
                 Some(n) => {
-                    let n = if signed && size == 64 {
-                        signed_word64(n)
-                    } else {
-                        n
-                    };
+                    let n = if signed { signed_word(n, size) } else { n };
                     full_byte_pattern(n, bytes, size)
                         || (n >= -(1i128 << (bytes * 8 - 1))
                             && n < (1i128 << (bytes * 8 - u16::from(signed))))
@@ -347,6 +343,11 @@ fn matches_operand(spec: IsaOperand, o: &Operand, size: u16, address: u16) -> bo
 // their strict signed range instead.
 fn full_byte_pattern(n: i128, bytes: u16, size: u16) -> bool {
     bytes == 1 && size == 8 && (-256..=255).contains(&n)
+}
+
+/// Whether source may name the XMM0 operand that this instruction implies.
+fn implicit_xmm0(name: &str) -> bool {
+    matches!(name, "blendvps" | "blendvpd" | "pblendvb" | "sha256rnds2")
 }
 
 const REGISTER: u8 = 1;
@@ -691,7 +692,7 @@ fn match_form<'a>(
             return None;
         }
     }
-    if matches!(name, "blendvps" | "blendvpd" | "pblendvb") {
+    if implicit_xmm0(name) {
         if used + 1 == i.operands.len()
             && matches!(i.operands.last(),Some(R(r)) if r.class==RegisterClass::Xmm&&r.number==0)
         {
@@ -843,24 +844,19 @@ fn emit<'a>(
             let Some(I(a)) = op else {
                 return Err("branch requires target".into());
             };
-            e.branch(
-                a,
-                matches!(i.opcode, Call | Jmp),
-                spec.bytes(choice.size) as u8,
-            )?;
+            e.branch(a, spec.bytes(choice.size) as u8)?;
         } else if matches!(spec.kind, "imm" | "abs") {
             if let Some(I(a)) = op {
-                if let Some(n) = constant(a)
-                    && full_byte_pattern(n, spec.bytes(choice.size), choice.size)
-                {
-                    e.operand_constant(a, n, 1);
-                } else {
-                    e.imm(
-                        a,
-                        spec.bytes(choice.size) as u8,
-                        spec.encoding.starts_with('s')
-                            && (spec.bytes(choice.size) * 8 < choice.size),
-                    )?;
+                let bytes = spec.bytes(choice.size);
+                let signed = spec.encoding.starts_with('s') && bytes * 8 < choice.size;
+                match constant(a) {
+                    Some(n) if full_byte_pattern(n, bytes, choice.size) => {
+                        e.operand_constant(a, n, 1);
+                    }
+                    Some(n) if signed => {
+                        e.operand_constant(a, signed_word(n, choice.size), bytes as u8);
+                    }
+                    _ => e.imm(a, bytes as u8, signed)?,
                 }
             } else {
                 e.number(
@@ -907,7 +903,8 @@ fn emit<'a>(
 
 pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, String> {
     let d = dialect(i);
-    let unsized_memory = || i.operands.iter().any(|o| matches!(o, M(m) if m.width == 0));
+    let unsized_operand = |o: &Operand| matches!(o, M(m) if m.width == 0);
+    let unsized_memory = || i.operands.iter().any(unsized_operand);
     if matches!(i.opcode, Core(CoreOpcode::PushRm | CoreOpcode::PopRm)) && unsized_memory() {
         return Err("exact r/m stack form needs a width".into());
     }
@@ -940,6 +937,16 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
     {
         return Err("loop requires a plain symbol target".into());
     }
+    if matches!(i.opcode, Bswap) && i.operands.iter().any(|o| width(o) == 16) {
+        return Err("the result of a 16-bit BSWAP is undefined".into());
+    }
+    let tile = |o: &Operand| matches!(o, R(r) if r.class == RegisterClass::Tile);
+    if let [a, b, c] = i.operands.as_slice()
+        && tile(a)
+        && (a == b || a == c || b == c)
+    {
+        return Err("tile operands must be distinct registers".into());
+    }
     if matches!(i.opcode, Mov)
         && matches!(i.operands.first(),Some(R(r)) if r.class==RegisterClass::Segment&&r.number==1)
     {
@@ -969,17 +976,19 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
     };
     let mut best: Option<((usize, u16, bool), Encoding<'_>)> = None;
     let has16 = d.size == Some(16) || i.operands.iter().any(|o| width(o) == 16);
-    let has64 = d.size == Some(64) || i.operands.iter().any(|o| width(o) == 64);
+    let infer = unsized_memory();
+    let has64 = infer || d.size == Some(64) || i.operands.iter().any(|o| width(o) == 64);
+    // The memory bytes that the forms matched so far read or write.
+    let mut inferred = None;
     if i.operands.iter().any(|o|matches!(o,I(a) if constant(a).is_some_and(|n|n<0)))
         && (i.opcode.required_features().avx||i.opcode.required_features().bmi2||matches!(i.opcode,V2(_)|Core(CoreOpcode::RetFar{..}|CoreOpcode::Rcl|CoreOpcode::Rcr|CoreOpcode::RclImm|CoreOpcode::RcrImm|CoreOpcode::Enter{..}|CoreOpcode::Int|CoreOpcode::IntImm|CoreOpcode::In|CoreOpcode::Out))
             || i.operands.iter().any(|o|matches!(o,R(r) if matches!(r.class,RegisterClass::Xmm|RegisterClass::Mmx|RegisterClass::Ymm)))){return Err("control requires an unsigned immediate".into());}
     // Validate the name once; form matching compares it many times.
     let name = d.name.as_str();
-    // `int3` matches before its operands, and the blend forms' implicit
-    // XMM0 operand has no form operand, so neither can be filtered.
+    // `int3` matches before its operands, and an explicit implicit XMM0 has
+    // no form operand, so neither can be filtered.
     let classes: SmallVec<[u8; 4]> = i.operands.iter().map(class).collect();
-    let filter = !matches!(i.opcode, Core(CoreOpcode::Int))
-        && !matches!(name, "blendvps" | "blendvpd" | "pblendvb");
+    let filter = !matches!(i.opcode, Core(CoreOpcode::Int)) && !implicit_xmm0(name);
     for f in mnemonics::forms(i.opcode, name) {
         if filter && !may_match(f, &classes) {
             continue;
@@ -1020,6 +1029,18 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
                 let Ok(encoded) = emit(&choice, i, &d, address) else {
                     continue;
                 };
+                // A register can match forms of several memory widths, as
+                // the count of `shl [rax], cl` does.
+                if infer
+                    && let Some((spec, _)) = f
+                        .operands
+                        .iter()
+                        .zip(&choice.operands)
+                        .find(|(_, o)| o.is_some_and(unsized_operand))
+                    && *inferred.get_or_insert(spec.bytes(size)) != spec.bytes(size)
+                {
+                    return Err("ambiguous memory operand size; write an explicit width".into());
+                }
                 let immediate = f
                     .operands
                     .iter()
@@ -1034,10 +1055,19 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
         }
     }
     best.map(|(_, e)| e).ok_or_else(|| {
-        format!(
-            "unsupported generated operands for {:?}: {:?}",
-            i.opcode, i.operands
-        )
+        use std::fmt::Write;
+        let mut text = String::new();
+        if write!(text, "{i}").is_err() {
+            // A typed instruction with invalid fields has no spelling.
+            text = format!("{:?}", i.opcode);
+        }
+        let text = text.replace('\t', " ");
+        let hint = if unsized_memory() && !i.operands.iter().any(|o| matches!(o, R(_))) {
+            "; write an explicit memory operand width"
+        } else {
+            ""
+        };
+        format!("no encoding for `{text}`{hint}")
     })
 }
 

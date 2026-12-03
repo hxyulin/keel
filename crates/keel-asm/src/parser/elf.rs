@@ -1,173 +1,119 @@
 //! GNU AArch64 instruction parsing for the shared ELF assembler.
 use super::*;
+use keel_asm_ir::x86::{self, Modifier};
+use object::elf::*;
 
-fn expression(text: &str) -> Result<(String, i64), String> {
-    let text = text.trim().trim_start_matches('#');
-    let split = text
-        .char_indices()
-        .skip(1)
-        .find(|(_, c)| matches!(c, '+' | '-'))
-        .map(|(i, _)| i);
-    let (name, addend) = match split {
-        Some(i) => (&text[..i], integer(text[i..].trim())?),
-        None => (text, 0),
-    };
-    symbol(name.trim())?;
-    Ok((name.trim().into(), addend))
-}
-fn operands(text: &str) -> Result<Vec<&str>, String> {
-    if text.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (mut quoted, mut escaped, mut depth, mut start) = (false, false, 0, 0);
-    let mut args = Vec::new();
-    for (i, c) in text.char_indices() {
-        if c == '"' && !escaped {
-            quoted = !quoted;
-        }
-        if !quoted {
-            match c {
-                '[' | '{' => depth += 1,
-                ']' | '}' => {
-                    depth -= 1;
-                    if depth < 0 {
-                        return Err("unbalanced operands".into());
-                    }
-                }
-                ',' if depth == 0 => {
-                    args.push(text[start..i].trim());
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        escaped = quoted && c == '\\' && !escaped;
-    }
-    if quoted || depth != 0 {
-        return Err("unterminated string or operand".into());
-    }
-    args.push(text[start..].trim());
-    Ok(args)
-}
-pub(crate) fn data_integer(text: &str, width: u64) -> Result<i128, String> {
-    let text = text.trim().trim_start_matches('#');
-    let negative = text.starts_with('-');
-    let digits = text.trim_start_matches(['-', '+']);
-    let (digits, radix) = crate::integer_radix(digits);
-    let value = i128::from_str_radix(digits, radix).map_err(|_| "invalid data integer")?;
-    let value = if negative { -value } else { value };
-    if value < -(1i128 << (width * 8 - 1)) || value >= 1i128 << (width * 8) {
-        return Err("data integer out of range".into());
-    }
-    Ok(value)
-}
 /// One A64 instruction plus an optional ELF RELA reference.
 pub(crate) struct Word {
     pub word: u32,
     pub relocation: Option<(u32, String, i64)>,
 }
+impl From<u32> for Word {
+    fn from(word: u32) -> Self {
+        Self {
+            word,
+            relocation: None,
+        }
+    }
+}
+
+fn reference(kind: u32, text: &str) -> Result<Option<(u32, String, i64)>, String> {
+    if is_symbol(text) {
+        return Ok(Some((kind, text.into(), 0)));
+    }
+    let address = x86::address(text)?;
+    let expression = address.expression;
+    match (expression.add, i64::try_from(expression.constant)) {
+        (Some(name), Ok(addend))
+            if expression.subtract.is_none() && address.modifier == Modifier::None =>
+        {
+            Ok(Some((kind, name, addend)))
+        }
+        _ => Err(format!("expected a symbol and an addend, got `{text}`")),
+    }
+}
+
 pub(crate) fn instruction(text: &str, features: crate::TargetFeatures) -> Result<Word, String> {
-    let (op, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    let op = op.to_ascii_lowercase();
-    let args = operands(rest.trim())?;
     let arena = Bump::new();
-    let (word, relocation) = if let Some(branch) = control::branch(&op, &args, &arena)? {
-        let (name, addend) = expression(branch.target)?;
-        let mut fields = branch.fields.to_vec();
-        fields.push((branch.field, 0));
+    let (op, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let op = lower(op);
+    let args = memory::operands(rest.trim_fast())?;
+    let (op, args) = vector::apple_syntax(&op, args, &arena)?;
+    if let Some(branch) = control::branch(op, &args, &arena)? {
+        if is_integer(branch.target) {
+            let delta = integer(branch.target)?;
+            return Ok(branch.encode(delta, features)?.into());
+        }
         let kind = match branch.width {
-            26 => {
-                if op == "bl" {
-                    283
-                } else {
-                    282
-                }
-            }
-            19 => {
-                if op.starts_with("ldr") {
-                    273
-                } else {
-                    280
-                }
-            }
-            14 => 279,
-            _ => return Err("unsupported branch relocation".into()),
+            26 if op == "bl" => R_AARCH64_CALL26,
+            26 => R_AARCH64_JUMP26,
+            14 => R_AARCH64_TSTBR14,
+            _ if control::Kind(branch.encoding).literal_load() => R_AARCH64_LD_PREL_LO19,
+            _ => R_AARCH64_CONDBR19,
         };
-        (
-            crate::encode_record(
-                &crate::generated::ENCODINGS[branch.encoding.index()],
-                &fields,
-                features,
-            )?,
-            Some((kind, name, addend)),
-        )
-    } else if op == "adr" || op == "adrp" {
+        return Ok(Word {
+            relocation: reference(kind, branch.target)?,
+            word: branch.encode(0, features)?,
+        });
+    }
+    if op == "adr" || op == "adrp" {
         count(&args, 2, 2)?;
-        let r = reg(args[0], false, false)?;
-        if r.bits != 64 {
-            return Err("ADR/ADRP requires an X register".into());
+        let target = args[1].strip_prefix('#').unwrap_or(args[1]);
+        if is_integer(target) {
+            return Ok(relocate::address_word(op, args[0], integer(target)?)?.into());
         }
         let (kind, target) = if op == "adr" {
-            (274, args[1])
-        } else if let Some(s) = args[1].strip_prefix(":gottprel:") {
-            (541, s)
-        } else if let Some(s) = args[1].strip_prefix(":got:") {
-            (311, s)
+            (R_AARCH64_ADR_PREL_LO21, target)
+        } else if let Some(target) = target.strip_prefix(":gottprel:") {
+            (R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, target)
+        } else if let Some(target) = target.strip_prefix(":got:") {
+            (R_AARCH64_ADR_GOT_PAGE, target)
         } else {
-            (275, args[1])
+            (R_AARCH64_ADR_PREL_PG_HI21, target)
         };
-        let (name, addend) = expression(target)?;
-        (
-            (if op == "adr" { 0x10000000 } else { 0x90000000 }) | r.number,
-            Some((kind, name, addend)),
-        )
-    } else if let Some((i, operand)) = args.iter().enumerate().find(|(_, s)| {
-        s.contains(":lo12:") || s.contains(":got_lo12:") || s.contains(":gottprel_lo12:")
-    }) {
-        let tls = operand.contains(":gottprel_lo12:");
-        let got = operand.contains(":got_lo12:") || tls;
-        let marker = if tls {
-            ":gottprel_lo12:"
-        } else if got {
-            ":got_lo12:"
-        } else {
-            ":lo12:"
-        };
-        let start = operand.find(marker).unwrap();
-        let tail = &operand[start + marker.len()..];
-        let target = tail.trim_end_matches(']').trim();
-        let (name, addend) = expression(target)?;
-        let replacement = format!(
-            "{}#0{}",
-            &operand[..start],
-            if operand.ends_with(']') { "]" } else { "" }
-        );
-        let mut patched: Vec<&str> = args.to_vec();
-        patched[i] = &replacement;
-        let word = instruction_with_features(&op, &patched, features)?;
-        let kind = if op == "add" && !got {
-            277
-        } else if op.starts_with("ldr") || op.starts_with("str") {
-            if got {
-                if word & 0xffc00000 != 0xf9400000 {
-                    return Err("GOT load requires ldr X register".into());
-                }
-                if tls { 542 } else { 312 }
-            } else {
-                match (word >> 30, word & 0x04800000 == 0x04800000) {
-                    (_, true) => 299,
-                    (0, _) => 278,
-                    (1, _) => 284,
-                    (2, _) => 285,
-                    _ => 286,
-                }
-            }
-        } else {
-            return Err("unsupported low-12 relocation instruction".into());
-        };
-        (word, Some((kind, name, addend)))
-    } else {
-        (instruction_with_features(&op, &args, features)?, None)
+        return Ok(Word {
+            relocation: reference(kind, target)?,
+            word: relocate::address_word(op, args[0], 0)?,
+        });
+    }
+    let modified = args.iter().enumerate().find_map(|(index, operand)| {
+        let (prefix, rest) = operand.split_once(':')?;
+        let (modifier, target) = rest.split_once(':')?;
+        Some((index, prefix, modifier, target))
+    });
+    let Some((index, prefix, modifier, target)) = modified else {
+        return Ok(concrete_instruction(op, &args, features)?.into());
     };
-    Ok(Word { word, relocation })
+    // Encode the instruction with a zero immediate for the linker to fill.
+    let prefix = prefix.strip_suffix('#').unwrap_or(prefix);
+    let (target, close) = match target.strip_suffix(']') {
+        Some(target) => (target, "]"),
+        None => (target, ""),
+    };
+    let operand = format!("{prefix}#0{close}");
+    let mut patched = args.to_vec();
+    patched[index] = &operand;
+    let word = concrete_instruction(op, &patched, features)?;
+    let memory = op.starts_with("ldr") || op.starts_with("str") || op == "prfm";
+    let kind = match modifier {
+        "lo12" if op == "add" => R_AARCH64_ADD_ABS_LO12_NC,
+        "lo12" if memory && word & 0x04800000 == 0x04800000 => R_AARCH64_LDST128_ABS_LO12_NC,
+        "lo12" if memory => match word >> 30 {
+            0 => R_AARCH64_LDST8_ABS_LO12_NC,
+            1 => R_AARCH64_LDST16_ABS_LO12_NC,
+            2 => R_AARCH64_LDST32_ABS_LO12_NC,
+            _ => R_AARCH64_LDST64_ABS_LO12_NC,
+        },
+        "lo12" => return Err("unsupported low-12 relocation instruction".into()),
+        "got_lo12" | "gottprel_lo12" if word & 0xffc00000 != 0xf9400000 => {
+            return Err("GOT load requires ldr X register".into());
+        }
+        "got_lo12" => R_AARCH64_LD64_GOT_LO12_NC,
+        "gottprel_lo12" => R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC,
+        _ => return Err(format!("unsupported relocation modifier `:{modifier}:`")),
+    };
+    Ok(Word {
+        word,
+        relocation: reference(kind, target)?,
+    })
 }

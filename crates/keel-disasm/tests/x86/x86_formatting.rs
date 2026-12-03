@@ -9,6 +9,8 @@ fn instruction(operands: Vec<Operand>) -> Instruction {
         operand_size: 64,
         operands,
         lock: false,
+        segment: None,
+        address32: false,
         repeat: 0,
         evex: None,
     }

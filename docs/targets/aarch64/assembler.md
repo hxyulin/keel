@@ -53,9 +53,17 @@ immediates in operands. A block comment acts as whitespace, even inside an
 operand across lines; diagnostics keep physical line numbers. Mnemonics,
 registers and shift names are case-insensitive; labels are case-sensitive.
 Integers may be decimal, hexadecimal (`0x`), binary (`0b`) or leading-zero
-octal. `x31` and `w31` are rejected: SP and ZR must be named and are checked
-against their operand roles. `fp` and `lr` name x29 and x30. Numeric local
+octal. SP and ZR are checked against their operand roles; `x31` and `w31` name
+ZR. `fp` and `lr` name x29 and x30. Numeric local
 labels (`1:`, `1f`, `1b`) are not supported.
+
+That describes Darwin source. Linux source uses the same instruction parser
+with the statements, directives, macros and numeric labels of the
+[GNU x86-64 assembler](../x86_64/gnu-assembly-language.md): `;` separates
+statements, and `#` starts a comment only at the start of one. `.word` holds
+four bytes, and `.align` takes a power of two. Operands accept `:lo12:`,
+`:got:`, `:got_lo12:`, `:gottprel:` and `:gottprel_lo12:`. The rest of this
+section covers Darwin source.
 
 Directives include `.text`, `.section __TEXT,__text` (optionally with
 `,regular,pure_instructions`), `.globl`/`.global` and `.p2align N` for
@@ -89,7 +97,7 @@ Diagnostics name both the definition and invocation lines.
 `crates/keel-asm/isa/a64.json` holds selected instruction names, conditions
 and encoding records copied from Arm's BSD-licensed AARCHMRS December 2025
 release (schema 2.7.4), with the source URL, archive SHA-256, metadata and
-license notice. The subset has 1647 instruction and alias forms. Generated
+license notice. The subset has 1674 instruction and alias forms. Generated
 requirements keep Arm's `FEAT_FP`, `FEAT_AdvSIMD`, `FEAT_LSE`, `FEAT_SVE` and
 `FEAT_SME` checks and the numeric feature predicates below; the default Apple
 arm64 target enables FP, AdvSIMD and LSE only. Encoding conditions are separate
@@ -308,8 +316,9 @@ require `ldr Xt, [base, symbol@GOTPAGEOFF]` or `@TLVPPAGEOFF`. Symbolic memory
 operands have no writeback or unscaled form.
 
 Expressions take one symbol and integer addends (`symbol+8`, `symbol@PAGE+8`,
-`symbol+8@PAGE`), which must fit signed 24 bits. Nonzero PAGE, PAGEOFF and
-external branch addends use `ARM64_RELOC_ADDEND` before the matching
+`symbol+8@PAGE`), which must fit signed 24 bits. In branch, `adr` and data
+operands, `.` is the current location. Nonzero PAGE, PAGEOFF and external
+branch addends use `ARM64_RELOC_ADDEND` before the matching
 relocation. GOT and TLVP addends are rejected, and branch addends must be
 4-byte aligned. Undefined `b`/`bl` targets produce `ARM64_RELOC_BRANCH26`.
 Page references produce PAGE21/PAGEOFF12, GOT_LOAD_* or TLVP_LOAD_* entries
@@ -445,8 +454,8 @@ duplicate or malformed operands, NUL in paths or source, paths ending in `/`
 or starting with `//`, and gaps in file numbers.
 
 Clang's verbose assembly can put non-UTF-8 bytes in comments. When strict
-decoding fails, `keel asm` accepts input whose invalid bytes all lie in `;` or
-`//` comments outside quotes.
+decoding fails, `keel asm` accepts input whose invalid bytes all lie in line
+comments outside quotes: `//`, and `;` in Mach-O source.
 
 ## Tests
 

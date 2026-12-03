@@ -56,11 +56,11 @@ fn constant(a: &Address) -> Option<i128> {
         None
     }
 }
-/// Interpret an unsigned 64-bit spelling of a machine-word bit pattern.
-/// Values outside that word are left intact so range checks still reject them.
-pub(super) fn signed_word64(n: i128) -> i128 {
-    if (1i128 << 63..=i128::from(u64::MAX)).contains(&n) {
-        n - (1i128 << 64)
+/// Interpret an unsigned spelling of a `bits`-wide bit pattern. Values outside
+/// that width are left intact so range checks still reject them.
+pub(super) fn signed_word(n: i128, bits: u16) -> i128 {
+    if (1i128 << (bits - 1)..1i128 << bits).contains(&n) {
+        n - (1i128 << bits)
     } else {
         n
     }
@@ -181,7 +181,7 @@ impl<'a> Encoding<'a> {
     }
     fn imm(&mut self, a: &'a Address, bytes: u8, signed: bool) -> Result<(), String> {
         if let Some(n) = constant(a) {
-            let n = if signed { signed_word64(n) } else { n };
+            let n = if signed { signed_word(n, 64) } else { n };
             let bits = 8 * u32::from(bytes);
             if n < -(1i128 << (bits - 1)) || n >= (1i128 << (bits - u32::from(signed))) {
                 return Err(format!(
@@ -204,16 +204,16 @@ impl<'a> Encoding<'a> {
         }
         Ok(())
     }
-    fn branch(&mut self, a: &'a Address, plt: bool, width: u8) -> Result<(), String> {
+    fn branch(&mut self, a: &'a Address, width: u8) -> Result<(), String> {
         if !matches!(a.modifier, Modifier::None | Modifier::Plt) {
             return Err("invalid branch relocation modifier".into());
         }
         let kind = if width == 1 {
             RelocKind::Pc8
-        } else if plt || a.modifier == Modifier::Plt {
-            RelocKind::Plt32
         } else {
-            RelocKind::Pc32
+            // A linker may route any branch to an external symbol through
+            // the PLT, which PC32 does not permit in a shared object.
+            RelocKind::Plt32
         };
         self.relocation(a, width, kind);
         Ok(())

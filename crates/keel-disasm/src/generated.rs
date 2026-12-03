@@ -25316,9 +25316,103 @@ pub(super) static ENCODINGS: &[Encoding] = &[
         ],
     },
     Encoding {
+        name: "FNMUL_D_floatdp2",
+        mask: 4292934656,
+        base: 509642752,
+        predicate_mask: 0,
+        predicate: |word| {
+            let _ = word;
+            true
+        },
+        fields: &[
+            Field {
+                name: "M",
+                start: 31,
+                width: 1,
+            },
+            Field {
+                name: "S",
+                start: 29,
+                width: 1,
+            },
+            Field {
+                name: "ftype",
+                start: 22,
+                width: 2,
+            },
+            Field {
+                name: "Rm",
+                start: 16,
+                width: 5,
+            },
+            Field {
+                name: "op",
+                start: 15,
+                width: 1,
+            },
+            Field {
+                name: "Rn",
+                start: 5,
+                width: 5,
+            },
+            Field {
+                name: "Rd",
+                start: 0,
+                width: 5,
+            },
+        ],
+    },
+    Encoding {
         name: "FNMUL_H_floatdp2",
         mask: 4292934656,
         base: 518031360,
+        predicate_mask: 0,
+        predicate: |word| {
+            let _ = word;
+            true
+        },
+        fields: &[
+            Field {
+                name: "M",
+                start: 31,
+                width: 1,
+            },
+            Field {
+                name: "S",
+                start: 29,
+                width: 1,
+            },
+            Field {
+                name: "ftype",
+                start: 22,
+                width: 2,
+            },
+            Field {
+                name: "Rm",
+                start: 16,
+                width: 5,
+            },
+            Field {
+                name: "op",
+                start: 15,
+                width: 1,
+            },
+            Field {
+                name: "Rn",
+                start: 5,
+                width: 5,
+            },
+            Field {
+                name: "Rd",
+                start: 0,
+                width: 5,
+            },
+        ],
+    },
+    Encoding {
+        name: "FNMUL_S_floatdp2",
+        mask: 4292934656,
+        base: 505448448,
         predicate_mask: 0,
         predicate: |word| {
             let _ = word;
@@ -26512,9 +26606,93 @@ pub(super) static ENCODINGS: &[Encoding] = &[
         ],
     },
     Encoding {
+        name: "FRINTI_D_floatdp1",
+        mask: 4294966272,
+        base: 510115840,
+        predicate_mask: 0,
+        predicate: |word| {
+            let _ = word;
+            true
+        },
+        fields: &[
+            Field {
+                name: "M",
+                start: 31,
+                width: 1,
+            },
+            Field {
+                name: "S",
+                start: 29,
+                width: 1,
+            },
+            Field {
+                name: "ftype",
+                start: 22,
+                width: 2,
+            },
+            Field {
+                name: "rmode",
+                start: 15,
+                width: 3,
+            },
+            Field {
+                name: "Rn",
+                start: 5,
+                width: 5,
+            },
+            Field {
+                name: "Rd",
+                start: 0,
+                width: 5,
+            },
+        ],
+    },
+    Encoding {
         name: "FRINTI_H_floatdp1",
         mask: 4294966272,
         base: 518504448,
+        predicate_mask: 0,
+        predicate: |word| {
+            let _ = word;
+            true
+        },
+        fields: &[
+            Field {
+                name: "M",
+                start: 31,
+                width: 1,
+            },
+            Field {
+                name: "S",
+                start: 29,
+                width: 1,
+            },
+            Field {
+                name: "ftype",
+                start: 22,
+                width: 2,
+            },
+            Field {
+                name: "rmode",
+                start: 15,
+                width: 3,
+            },
+            Field {
+                name: "Rn",
+                start: 5,
+                width: 5,
+            },
+            Field {
+                name: "Rd",
+                start: 0,
+                width: 5,
+            },
+        ],
+    },
+    Encoding {
+        name: "FRINTI_S_floatdp1",
+        mask: 4294966272,
+        base: 505921536,
         predicate_mask: 0,
         predicate: |word| {
             let _ = word;

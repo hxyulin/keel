@@ -44,6 +44,7 @@ mod float;
 mod memory;
 pub(crate) mod preprocess;
 mod program;
+pub(crate) use debug::dwarf_register;
 pub(crate) use program::Compact;
 mod relocate;
 mod scalable;
@@ -201,6 +202,20 @@ fn move_wide_opcode(op: &str, bits: u32) -> Opcode {
     }
 }
 
+/// Encode an instruction without a symbolic operand.
+fn concrete_instruction(
+    op: &str,
+    args: &[&str],
+    features: crate::TargetFeatures,
+) -> Result<u32, String> {
+    if let Some(word) = scalable::instruction(op, args, features)? {
+        return Ok(word);
+    }
+    match vector::numeric(op, args, features)? {
+        Some(word) => Ok(word),
+        None => instruction_with_features(op, args, features),
+    }
+}
 fn instruction(op: &str, a: &[&str]) -> Result<u32, String> {
     instruction_with_features(op, a, crate::TargetFeatures::default())
 }
@@ -387,7 +402,7 @@ fn instruction_with_features(
         "br" | "blr" | "brk" | "svc" => control::instruction(op, a),
         _ => {
             let form = float::Form::of(op);
-            if form.scalar(op) {
+            if form.scalar() {
                 float::instruction(form, op, a)
             } else {
                 match system::instruction(op, a, features)? {
@@ -400,7 +415,8 @@ fn instruction_with_features(
 }
 
 fn symbol(s: &str) -> Result<(), String> {
-    if is_symbol(s) {
+    // `.` is the current location.
+    if is_symbol(s) && s != "." {
         Ok(())
     } else {
         Err(format!("invalid symbol `{s}`"))
@@ -446,6 +462,10 @@ fn symbol_separator(s: &str, separator: char) -> Result<Option<(&str, &str)>, St
 
 // Only the slower quoted path needs to look past escaped quotes.
 fn split_unquoted<'a>(s: &'a str, separator: &str) -> Result<Option<(&'a str, &'a str)>, String> {
+    // Most operands have no separator, and a string search is costly to set up.
+    if !s.as_bytes().contains(&separator.as_bytes()[0]) {
+        return Ok(None);
+    }
     let Some((head, tail)) = s.split_once(separator) else {
         return Ok(None);
     };
@@ -476,18 +496,6 @@ struct Branch<'a> {
     /// A decoded structured target, which can be used directly.
     symbol: bool,
     spec: control::Branch<'a>,
-}
-
-/// A branch's description in diagnostics, named only when one is reported.
-struct BranchKind(keel_asm_ir::Opcode);
-impl std::fmt::Display for BranchKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.name().ends_with("_loadlit") {
-            "literal load"
-        } else {
-            "branch"
-        })
-    }
 }
 
 struct DataFixup<'a> {
@@ -622,25 +630,20 @@ impl<'a> LebLayout<'a, '_> {
         section: usize,
         line: usize,
         signed: bool,
-        expressions: impl IntoIterator<Item = Result<data::Expression<'a>, String>>,
+        expression: &data::Expression<'a>,
     ) -> Result<(), String> {
         let mut bytes = Vec::new();
-        for expression in expressions {
-            let expr = expression?;
-            let value = self.value(assembly, section, line, &expr)?;
-            let start = bytes.len();
-            if signed {
-                let value = i64::try_from(value).map_err(|_| "signed LEB128 value out of range")?;
-                leb128::signed(&mut bytes, value.into());
-            } else {
-                let value =
-                    u64::try_from(value).map_err(|_| "unsigned LEB128 value out of range")?;
-                leb128::unsigned(&mut bytes, value.into());
-            }
-            if expr.add.is_some() {
-                let width = self.width(bytes.len() - start);
-                leb128::pad(&mut bytes, start, width, value < 0);
-            }
+        let value = self.value(assembly, section, line, expression)?;
+        if signed {
+            let value = i64::try_from(value).map_err(|_| "signed LEB128 value out of range")?;
+            leb128::signed(&mut bytes, value.into());
+        } else {
+            let value = u64::try_from(value).map_err(|_| "unsigned LEB128 value out of range")?;
+            leb128::unsigned(&mut bytes, value.into());
+        }
+        if expression.add.is_some() {
+            let width = self.width(bytes.len());
+            leb128::pad(&mut bytes, 0, width, value < 0);
         }
         data::append(assembly, section, &bytes)
     }
@@ -752,12 +755,32 @@ impl<'a> Bindings<'a> {
 }
 
 struct Definitions<'a> {
+    /// Starts the names of generated labels. No source name contains it.
+    prefix: &'a str,
     labels: Labels<'a>,
     order: BumpVec<'a, (&'a str, data::Location)>,
     aliases: Assignments<'a>,
 }
 
 impl<'a> Definitions<'a> {
+    /// Parse an expression, in which `.` is a temporary label at `location`.
+    fn expression(
+        &mut self,
+        text: &'a str,
+        location: data::Location,
+    ) -> Result<data::Expression<'a>, String> {
+        let arena = self.order.bump();
+        data::expression_with_symbols(text, |name| {
+            if name != "." {
+                return macho_symbol(name, arena);
+            }
+            let name = bumpalo::format!(in arena, "{}dot{}", self.prefix, self.order.len());
+            let name = name.into_bump_str();
+            self.label(name, location)?;
+            Ok(name)
+        })
+    }
+
     fn label(&mut self, name: &'a str, location: data::Location) -> Result<(), String> {
         if self.labels.insert(name, location).is_some() {
             return Err(format!("duplicate label `{name}`"));
@@ -858,8 +881,10 @@ fn assemble_pass(
     while source.contains(&prefix) {
         prefix.push('_');
     }
+    let prefix: &str = arena.alloc_str(&prefix);
     let mut current = 0;
     let mut definitions = Definitions {
+        prefix,
         labels: FxHashMap::default(),
         order: BumpVec::with_capacity_in(label_count, &arena),
         aliases: BTreeMap::new(),
@@ -951,7 +976,7 @@ fn assemble_pass(
                             current,
                             line,
                             *signed,
-                            [Ok(native_expression(expression))],
+                            &native_expression(expression),
                         )
                         .map_err(err)?,
                     D::ZeroFill {
@@ -1147,13 +1172,10 @@ fn assemble_pass(
             .filter(|(name, _)| name.starts_with('"') || is_symbol(name.trim_fast()))
         {
             let name = macho_symbol(name.trim_fast(), &arena).map_err(err)?;
-            definitions
-                .assign(
-                    name,
-                    line,
-                    data::macho_expression(expression, &arena).map_err(err)?,
-                )
+            let expression = definitions
+                .expression(expression, data::Location::at(&result, current))
                 .map_err(err)?;
+            definitions.assign(name, line, expression).map_err(err)?;
             continue;
         }
         if !record_words
@@ -1234,21 +1256,22 @@ fn assemble_pass(
         let args = memory::operands(operands).map_err(err)?;
         if op == ".uleb128" || op == ".sleb128" {
             count(&args, 1, usize::MAX).map_err(err)?;
-            let expressions = args.iter().map(|arg| data::macho_expression(arg, &arena));
-            leb.append(&mut result, current, line, op == ".sleb128", expressions)
-                .map_err(err)?;
+            for arg in args.iter() {
+                let expression = definitions
+                    .expression(arg, data::Location::at(&result, current))
+                    .map_err(err)?;
+                leb.append(&mut result, current, line, op == ".sleb128", &expression)
+                    .map_err(err)?;
+            }
             continue;
         }
         if op == ".set" {
             count(&args, 2, 2).map_err(err)?;
             let name = macho_symbol(args[0], &arena).map_err(err)?;
-            definitions
-                .assign(
-                    name,
-                    line,
-                    data::macho_expression(args[1], &arena).map_err(err)?,
-                )
+            let expression = definitions
+                .expression(args[1], data::Location::at(&result, current))
                 .map_err(err)?;
+            definitions.assign(name, line, expression).map_err(err)?;
             continue;
         }
         if let Some(width) = data::width(&op) {
@@ -1288,11 +1311,12 @@ fn assemble_pass(
                     } else {
                         (expression, 0)
                     };
+                let location = data::Location::at(&result, current);
                 DataFixup {
                     line,
-                    location: data::Location::at(&result, current),
+                    location,
                     width,
-                    expression: data::macho_expression(expression, &arena).map_err(err)?,
+                    expression: definitions.expression(expression, location).map_err(err)?,
                     right_shift,
                     got,
                 }
@@ -1413,7 +1437,9 @@ fn assemble_pass(
         let offset = instruction_position(&result, current).map_err(err)?;
         let (op, args) = if op.contains('.')
             || op == "mov"
-                && args.first().is_some_and(|s| s.starts_with(['s', 'd']))
+                && args
+                    .first()
+                    .is_some_and(|s| s.starts_with(['b', 'h', 's', 'd']))
                 && args
                     .get(1)
                     .is_some_and(|s| s.contains('[') && !s.contains('.'))
@@ -1424,7 +1450,7 @@ fn assemble_pass(
         };
         record_instructions(line, current, offset, 1);
         if let Some(spec) = control::branch(op, &args, &arena).map_err(err)? {
-            if !is_integer(spec.target) {
+            if relocate::displacement(spec.target).map_err(err)?.is_none() {
                 let expression = relocate::expression(spec.target, &arena).map_err(err)?;
                 if expression.modifier.is_some() {
                     return Err(err("branch targets do not accept symbol modifiers".into()));
@@ -1454,8 +1480,8 @@ fn assemble_pass(
         }
         if op == "adr" || op == "adrp" {
             count(&args, 2, 2).map_err(err)?;
-            let word = if is_integer(args[1]) {
-                relocate::address_word(op, args[0], integer(args[1]).map_err(err)?).map_err(err)?
+            let word = if let Some(delta) = relocate::displacement(args[1]).map_err(err)? {
+                relocate::address_word(op, args[0], delta).map_err(err)?
             } else {
                 let expr = relocate::expression(args[1], &arena).map_err(err)?;
                 if expr.modifier.is_some() {
@@ -1473,19 +1499,14 @@ fn assemble_pass(
             data::instruction(&mut result, current, &word.to_le_bytes()).map_err(err)?;
             continue;
         }
-        let word = match scalable::instruction(op, &args, features).map_err(err)? {
-            Some(word) => word,
-            None => match vector::numeric(op, &args, features).map_err(err)? {
-                Some(word) => word,
-                None => instruction_with_features(op, &args, features).map_err(err)?,
-            },
-        };
+        let word = concrete_instruction(op, &args, features).map_err(err)?;
         if record_words && let Ok(statement) = u32::try_from(statement) {
             fixed_words.push((u64::from(statement) << 32) | u64::from(word));
         }
         data::instruction(&mut result, current, &word.to_le_bytes()).map_err(err)?;
     }
     let Definitions {
+        prefix: _,
         mut labels,
         order: mut label_order,
         aliases,
@@ -1501,7 +1522,7 @@ fn assemble_pass(
         &label_order,
         &bindings,
         &mut labels,
-        &prefix,
+        prefix,
         result.subsections_via_symbols,
     );
     if result.subsections_via_symbols {
@@ -1526,7 +1547,7 @@ fn assemble_pass(
         features,
     )?;
     fix_addresses(addresses, &labels, &atoms, &mut result)?;
-    debug.finish(&mut result, &mut labels, &prefix)?;
+    debug.finish(&mut result, &mut labels, prefix)?;
     fix_data(
         data_fixups,
         &constants,
@@ -1537,7 +1558,7 @@ fn assemble_pass(
     )?;
     link_hints(loh, &labels, &atoms, &mut result)?;
     if result.subsections_via_symbols {
-        atoms.rebase(&mut result, &mut labels, &bindings, &prefix)?;
+        atoms.rebase(&mut result, &mut labels, &bindings, prefix)?;
     }
     let Bindings {
         globals,
@@ -1655,6 +1676,9 @@ fn resolve_assignments<'a>(
 ) -> Result<(Constants<'a>, BTreeMap<&'a str, &'a str>), Error> {
     let mut constants = BTreeMap::new();
     let mut alias_definitions = BTreeMap::new();
+    // Each alias with the one before it of the same target, and the last of each target.
+    let mut names = Vec::new();
+    let mut newest = FxHashMap::default();
     while !aliases.is_empty() {
         let mut resolved = Vec::new();
         for (&name, (line, expr)) in &aliases {
@@ -1676,14 +1700,8 @@ fn resolve_assignments<'a>(
                 // replacing annotations on the alias itself. Keep this identity
                 // separate from locations, visibility and linker-atom ownership.
                 alias_definitions.insert(name, alias_definitions.get(add).copied().unwrap_or(add));
-                // Source order is significant for temporary labels at atom ends.
-                // Keep aliases beside their target, rather than assigning them
-                // to whichever function happened to be parsed last.
-                let position = label_order
-                    .iter()
-                    .position(|(label, _)| *label == add)
-                    .ok_or_else(|| err("symbol alias has no source definition"))?;
-                label_order.insert(position + 1, (name, target));
+                let older = newest.insert(add, names.len());
+                names.push((name, older));
                 resolved.push(name);
                 continue;
             }
@@ -1730,6 +1748,25 @@ fn resolve_assignments<'a>(
             aliases.remove(name);
         }
     }
+    // Source order is significant for temporary labels at atom ends. Keep aliases
+    // beside their target, rather than assigning them to whichever function
+    // happened to be parsed last.
+    if !names.is_empty() {
+        let bump = label_order.bump();
+        let mut order = BumpVec::with_capacity_in(label_order.len() + names.len(), bump);
+        let mut pending = Vec::<usize>::new();
+        for &(label, location) in &*label_order {
+            order.push((label, location));
+            pending.extend(newest.get(label));
+            while let Some(index) = pending.pop() {
+                let (name, older) = names[index];
+                order.push((name, location));
+                pending.extend(older);
+                pending.extend(newest.get(name));
+            }
+        }
+        *label_order = order;
+    }
     Ok((constants, alias_definitions))
 }
 /// Encode each branch and literal load against a local target, or record a
@@ -1744,11 +1781,16 @@ fn fix_branches<'a>(
     features: crate::TargetFeatures,
 ) -> Result<(), Error> {
     let arena = branches.bump();
-    for mut branch in branches {
+    for branch in branches {
         let err = |message| Error::new(branch.line, message);
-        let kind = BranchKind(branch.spec.encoding);
-        let delta = if !branch.symbol && is_integer(branch.spec.target) {
-            integer(branch.spec.target).map_err(err)?
+        let kind = control::Kind(branch.spec.encoding);
+        let displacement = if branch.symbol {
+            None
+        } else {
+            relocate::displacement(branch.spec.target).map_err(err)?
+        };
+        let delta = if let Some(delta) = displacement {
+            delta
         } else {
             let expr = if branch.symbol {
                 relocate::Expression {
@@ -1816,21 +1858,7 @@ fn fix_branches<'a>(
                 target.offset as i64 + expr.addend - branch.offset as i64
             }
         };
-        let bound = 1i64 << (branch.spec.width + 1);
-        if delta % 4 != 0 || !(-bound..bound).contains(&delta) {
-            return Err(err(format!(
-                "{kind} displacement must be 4-byte aligned and in {}..={} bytes",
-                -bound,
-                bound - 4
-            )));
-        }
-        branch.spec.fields.push((
-            branch.spec.field,
-            ((delta / 4) as u32) & ((1 << branch.spec.width) - 1),
-        ));
-        let instruction =
-            keel_asm_ir::Instruction::new(branch.spec.encoding, branch.spec.fields.iter().copied());
-        let word = crate::encode_instruction(&instruction, features).map_err(err)?;
+        let word = branch.spec.encode(delta, features).map_err(err)?;
         data::bytes_mut(result, branch.section).map_err(err)?[branch.offset..branch.offset + 4]
             .copy_from_slice(&word.to_le_bytes());
     }
@@ -1941,46 +1969,42 @@ fn fix_data<'a>(
             });
             continue;
         }
-        if let Some(value) = expr.add.as_ref().and_then(|s| constants.get(s)) {
-            if expr.subtract.is_some() {
+        let overflow = || Error::new(fixup.line, "data expression overflow");
+        for (symbol, sign) in [(&mut expr.add, 1), (&mut expr.subtract, -1)] {
+            if let Some(value) = symbol.and_then(|name| constants.get(name)) {
+                *symbol = None;
+                expr.constant = value
+                    .checked_mul(sign)
+                    .and_then(|value| expr.constant.checked_add(value))
+                    .ok_or_else(overflow)?;
+            }
+        }
+        let resolved = match (expr.add, expr.subtract) {
+            (None, None) => true,
+            (None, Some(_)) => {
                 return Err(Error::new(
                     fixup.line,
                     "constant assignment cannot be combined with a symbol difference",
                 ));
             }
-            let value = expr
-                .constant
-                .checked_add(*value)
-                .ok_or_else(|| Error::new(fixup.line, "data expression overflow"))?;
-            let bytes = data::value(value, fixup.width).map_err(|e| Error::new(fixup.line, e))?;
-            let out = data::bytes_mut(result, fixup.location.section)
-                .map_err(|e| Error::new(fixup.line, e))?;
-            let offset = fixup.location.offset as usize;
-            out[offset..offset + usize::from(fixup.width)].copy_from_slice(&bytes);
-            continue;
-        }
-        let expr = &mut expr;
-        let add = expr.add.take().unwrap();
-        let mut constant = expr.constant;
-        let resolved = if expr.subtract == Some(add) {
-            true
-        } else if let Some(subtract) = &expr.subtract {
-            match (labels.get(&add), labels.get(subtract)) {
+            (Some(_), None) => false,
+            (Some(add), Some(subtract)) if add == subtract => true,
+            (Some(add), Some(subtract)) => match (labels.get(add), labels.get(subtract)) {
                 (Some(a), Some(b))
                     if a.section == b.section
                         && (!result.subsections_via_symbols
                             || atoms.same((add, *a), (subtract, *b))) =>
                 {
-                    constant = constant
+                    expr.constant = expr
+                        .constant
                         .checked_add(i128::from(a.offset) - i128::from(b.offset))
-                        .ok_or_else(|| Error::new(fixup.line, "data expression overflow"))?;
+                        .ok_or_else(overflow)?;
                     true
                 }
                 _ => false,
-            }
-        } else {
-            false
+            },
         };
+        let constant = expr.constant;
         if resolved {
             let bytes = data::value(
                 data::shift_value(constant, fixup.right_shift)
@@ -2011,9 +2035,9 @@ fn fix_data<'a>(
             result.relocations.push(crate::Relocation {
                 section: fixup.location.section,
                 size: fixup.width,
-                subtract_symbol: expr.subtract.take().map(str::to_string),
+                subtract_symbol: expr.subtract.map(str::to_string),
                 offset,
-                symbol: add.to_string(),
+                symbol: expr.add.unwrap().to_string(),
                 kind: crate::RelocationKind::Unsigned,
                 addend: constant as i64,
             });

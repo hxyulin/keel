@@ -59,8 +59,8 @@ CONTROL_NAMES = ["BR_64_branch_reg", "BLR_64_branch_reg", "BRK_EX_exception", "S
 CONTROL_NAMES += [f"{op}_{bits}_compbranch" for op in ("CBZ", "CBNZ") for bits in (32, 64)]
 FP_NAMES = []
 for tag in ("S", "D"):
-    FP_NAMES += [f"{op}_{tag}_floatdp1" for op in ("FMOV", "FABS", "FNEG", "FSQRT", "FRINTN", "FRINTP", "FRINTM", "FRINTZ", "FRINTA", "FRINTX")]
-    FP_NAMES += [f"{op}_{tag}_floatdp2" for op in ("FADD", "FSUB", "FMUL", "FDIV", "FMIN", "FMAX", "FMINNM", "FMAXNM")]
+    FP_NAMES += [f"{op}_{tag}_floatdp1" for op in ("FMOV", "FABS", "FNEG", "FSQRT", "FRINTN", "FRINTP", "FRINTM", "FRINTZ", "FRINTA", "FRINTX", "FRINTI")]
+    FP_NAMES += [f"{op}_{tag}_floatdp2" for op in ("FADD", "FSUB", "FMUL", "FDIV", "FMIN", "FMAX", "FMINNM", "FMAXNM", "FNMUL")]
     FP_NAMES += [f"{op}_{tag}_floatdp3" for op in ("FMADD", "FMSUB", "FNMADD", "FNMSUB")]
     FP_NAMES += [f"{op}_{tag}{zero}_floatcmp" for op in ("FCMP", "FCMPE") for zero in ("", "Z")]
     FP_NAMES += [f"FCSEL_{tag}_floatsel", f"FMOV_{tag}_floatimm"]

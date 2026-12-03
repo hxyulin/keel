@@ -134,6 +134,26 @@ fn differences_and_section_switches_match_clang() {
 }
 
 #[test]
+fn assigned_constants_in_data_match_clang() {
+    compare(
+        "Lvalue = 16\n.set Lother, 3\n.data\n.globl _data\n.p2align 3\n_data: .long (Lvalue)>>2\n.short (Lvalue-4)>>1, Lvalue-Lother\n.quad (Lvalue-32)>>4, _data-Lvalue, _external-Lother+8\n",
+    );
+}
+
+#[test]
+fn current_location_matches_clang() {
+    for atoms in ["", ".quad _code-.\n.subsections_via_symbols\n"] {
+        compare(&format!(
+            ".text\n.globl _code, _data\n_code: b .\nb . + 8\nb.eq .-4\ncbz x0, .\nldr x0, .+4\nadr x0, .\nadr x1, .+4\n.long .-_code\n.data\n.p2align 3\n_data: .quad _data-., .-_data\nLsize = . - _data\n.long Lsize\n.uleb128 .-_data, .-_data\n{atoms}"
+        ));
+    }
+    compare(".data\n.globl _data\n.p2align 3\n_data: .quad 1, ., .+8\n.subsections_via_symbols\n");
+    for source in [".globl .", ". = 8", ".:", "adrp x0, .@PAGE", "b .+1"] {
+        assert!(assemble(source).is_err(), "{source}");
+    }
+}
+
+#[test]
 fn zero_fill_uses_virtual_space_and_correct_symbol_sections() {
     let source = ".globl _small, _large, _value\n.zerofill __DATA,__bss,_small,3,0\n.zerofill __DATA,__bss,_large,1048576,4\n.data\n_value: .quad 42\n";
     compare(source);

@@ -93,6 +93,10 @@ fn scalar_forms_from_clang_sources_match_clang() {
         frinta s4, s1
         frintx d2, d0
         frintx s2, s0
+        frinti d4, d1
+        frinti s4, s1
+        fnmul d0, d1, d2
+        fnmul s0, s1, s2
         fmaxnm d8, d8, d0
         fmaxnm s8, s8, s0
         fminnm d8, d8, d0
@@ -134,10 +138,10 @@ fn malformed_apple_suffix_operands_are_diagnosed() {
         ("saddw.8b v0, v1, v2", "invalid widening suffix"),
         ("umull2.8b v0, v1, v2", "invalid widening suffix"),
         ("udot.8h v0, v1, v2", "invalid dot-product suffix"),
-        (
-            "sqadd.4s v0, v1, v2",
-            "unsupported Apple SIMD mnemonic suffix",
-        ),
+        ("sqadd.1d v0, v1, v2", "invalid vector arrangement"),
+        ("fcvtl.4s v0, v1", ""),
+        ("fmla.s s0, s1, s2", "requires a vector lane"),
+        ("sdot.4s v0, v1, v2[1]", ""),
         ("add.4s v0, v1[0], v2", ""),
         ("mov.h v0[8], w1", ""),
         ("umov.h x0, v2[0]", ""),

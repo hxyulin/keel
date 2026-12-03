@@ -404,10 +404,10 @@ fn immediate_fields(imm: u32) -> Vec<(FieldId, u32)> {
     .collect()
 }
 
-/// Apple's mnemonic-suffix syntax carries the destination arrangement. Source
-/// arrangements for widening, narrowing, dot products, element duplicates and
-/// tables are derived per `apple_role`, not copied. The rewritten standard
-/// spelling then goes through ordinary operand and feature validation.
+/// Apple's mnemonic-suffix syntax names one arrangement, or the element size of
+/// the lanes. `apple_role` gives the arrangements of the other operands. The
+/// rewritten standard spelling then goes through ordinary operand and feature
+/// validation.
 pub(super) fn apple_syntax<'a, 'b>(
     op: &'b str,
     args: super::storage::Operands<'a>,
@@ -445,17 +445,24 @@ pub(super) fn apple_syntax<'a, 'b>(
         }
         return Ok((root, result));
     }
-    let element = op.split_once('.').filter(|(root, size)| {
-        matches!(*root, "mov" | "umov" | "smov" | "ins") && matches!(*size, "b" | "h" | "s" | "d")
-    });
+    let element = op
+        .split_once('.')
+        .filter(|(_, size)| matches!(*size, "b" | "h" | "s" | "d"));
     if element.is_some()
         || op == "mov"
-            && args.first().is_some_and(|s| s.starts_with(['s', 'd']))
+            && args
+                .first()
+                .is_some_and(|s| s.starts_with(['b', 'h', 's', 'd']))
             && args
                 .get(1)
                 .is_some_and(|s| s.starts_with('v') && s.contains('[') && !s.contains('.'))
     {
-        count(&args, 2, 2)?;
+        if !args
+            .iter()
+            .any(|arg| arg.starts_with('v') && arg.contains('['))
+        {
+            return Err("Apple element suffix requires a vector lane".into());
+        }
         let size = match element {
             Some((_, size)) => size,
             None => &args[0][..1],
@@ -478,12 +485,12 @@ pub(super) fn apple_syntax<'a, 'b>(
     let Some((root, shape)) = op.split_once('.').filter(|(_, shape)| {
         matches!(
             *shape,
-            "8b" | "16b" | "4h" | "8h" | "2s" | "4s" | "1d" | "2d"
+            "8b" | "16b" | "4h" | "8h" | "2s" | "4s" | "1d" | "2d" | "1q"
         )
     }) else {
         return Ok((op, args));
     };
-    let role = apple_role(root).ok_or("unsupported Apple SIMD mnemonic suffix")?;
+    let role = apple_role(root);
     let upper = root.ends_with('2');
     let mut result = super::storage::Operands::new();
     let mut vectors = 0;
@@ -496,6 +503,20 @@ pub(super) fn apple_syntax<'a, 'b>(
                 _ => return Err("invalid dot-product suffix".into()),
             },
             Apple::Long => half(shape, upper)?,
+            Apple::Pairwise => match shape {
+                "4h" => "8b",
+                "8h" => "16b",
+                "2s" => "4h",
+                "4s" => "8h",
+                "1d" => "2s",
+                "2d" => "4s",
+                _ => return Err("invalid pairwise widening suffix".into()),
+            },
+            Apple::Fp16 => match shape {
+                "2s" => "2h",
+                "4s" => "4h",
+                _ => return Err("invalid FP16 widening suffix".into()),
+            },
             Apple::Wide if index == 2 => half(shape, upper)?,
             Apple::Narrow => match (shape, upper) {
                 ("8b", false) | ("16b", true) => "8h",
@@ -509,34 +530,18 @@ pub(super) fn apple_syntax<'a, 'b>(
         };
         let arg = arg.trim();
         let text = if let Some(number) = arg.strip_prefix(['v', 'V']) {
-            if let Some((number, lane)) = number.split_once('[').filter(|_| {
-                role == Apple::Dup
-                    || index == 2
-                        && matches!(
-                            root.trim_end_matches('2'),
-                            "fmla"
-                                | "fmls"
-                                | "fmul"
-                                | "fmulx"
-                                | "mul"
-                                | "mla"
-                                | "mls"
-                                | "smull"
-                                | "umull"
-                                | "smlal"
-                                | "umlal"
-                                | "smlsl"
-                                | "umlsl"
-                                | "sqdmull"
-                                | "sqdmlal"
-                                | "sqdmlsl"
-                        )
-            }) {
+            if let Some((number, lane)) = number
+                .split_once('[')
+                .filter(|_| role == Apple::Dup || index == 2)
+            {
                 // Duplicate and indexed arithmetic forms name a single element,
                 // while the other vector operands use the full arrangement.
                 // Ordinary lane parsing retains index/register validation.
                 register_number(number)?;
-                let element = &arg_shape[arg_shape.len() - 1..];
+                let element = match root {
+                    "bfdot" => "2h",
+                    _ => &arg_shape[arg_shape.len() - 1..],
+                };
                 vectors += 1;
                 bumpalo::format!(in arena, "v{number}.{element}[{lane}",).into_bump_str() as &str
             } else {
@@ -578,18 +583,21 @@ pub(super) fn apple_syntax<'a, 'b>(
 }
 
 /// How Apple's suffix maps to each operand, following the `|` (Apple) asm
-/// variants of LLVM's AArch64InstrFormats.td. The suffix always names the
-/// destination arrangement; only these listed mnemonics are rewritten.
+/// variants of LLVM's AArch64InstrFormats.td.
 #[derive(Clone, Copy, PartialEq)]
 enum Apple {
     /// Every vector operand uses the suffix (also across-lane sources).
     Same,
     /// Sources are the half-width arrangement (lower or `2` upper half).
     Long,
+    /// FP16 sources have as many elements, for the `2` upper half too.
+    Fp16,
     /// The second source alone is half width.
     Wide,
     /// Sources are the double-width arrangement.
     Narrow,
+    /// Sources have twice as many elements of half the size.
+    Pairwise,
     Dot,
     /// `dup` from a general register or from a `vN[i]` element.
     Dup,
@@ -598,29 +606,27 @@ enum Apple {
     /// `tbl`/`tbx`: the table list is 16B; destination and index use the suffix.
     Table,
 }
-fn apple_role(root: &str) -> Option<Apple> {
-    Some(match root {
-        "movi" | "mvni" | "mov" | "fmov" | "add" | "sub" | "mul" | "mla" | "mls" | "neg"
-        | "and" | "orr" | "orn" | "eor" | "bic" | "bit" | "bif" | "bsl" | "cmeq" | "cmge"
-        | "cmgt" | "cmhi" | "cmhs" | "cmle" | "cmlt" | "cmtst" | "umax" | "umin" | "smax"
-        | "smin" | "ushl" | "sshl" | "ushr" | "sshr" | "shl" | "sli" | "sri" | "ext" | "uzp1"
-        | "uzp2" | "zip1" | "zip2" | "trn1" | "trn2" | "rev16" | "rev32" | "rev64" | "ucvtf"
-        | "scvtf" | "fdiv" | "fmul" | "fmulx" | "fmla" | "fmls" | "fadd" | "fsub" | "fneg"
-        | "cnt" | "addv" | "saddlv" | "uaddlv" | "addp" | "umaxv" | "uminv" | "smaxv" | "sminv"
-        | "fcmeq" | "fcmgt" | "fcmge" | "fcmlt" | "fcmle" | "facge" | "facgt" => Apple::Same,
-        "ushll" | "ushll2" | "sshll" | "sshll2" | "umull" | "umull2" | "smull" | "smull2"
-        | "smlal" | "smlal2" | "umlal" | "umlal2" | "smlsl" | "smlsl2" | "umlsl" | "umlsl2"
-        | "sqdmull" | "sqdmull2" | "sqdmlal" | "sqdmlal2" | "sqdmlsl" | "sqdmlsl2" => Apple::Long,
-        "saddw" | "saddw2" | "ssubw" | "ssubw2" | "uaddw" | "uaddw2" | "usubw" | "usubw2" => {
-            Apple::Wide
-        }
-        "xtn" | "xtn2" | "shrn" | "shrn2" => Apple::Narrow,
-        "sdot" | "udot" => Apple::Dot,
+fn apple_role(root: &str) -> Apple {
+    if root.starts_with("ld") || root.starts_with("st") {
+        return Apple::List;
+    }
+    match root.strip_suffix('2').unwrap_or(root) {
         "dup" => Apple::Dup,
-        "ld1r" | "ld1" | "ld2" | "ld3" | "ld4" | "st1" | "st2" | "st3" | "st4" => Apple::List,
         "tbl" | "tbx" => Apple::Table,
-        _ => return None,
-    })
+        "sdot" | "udot" | "usdot" => Apple::Dot,
+        "saddlp" | "uaddlp" | "sadalp" | "uadalp" | "bfdot" | "bfmmla" | "bfmlalb" | "bfmlalt" => {
+            Apple::Pairwise
+        }
+        "fmlal" | "fmlsl" => Apple::Fp16,
+        "saddw" | "ssubw" | "uaddw" | "usubw" => Apple::Wide,
+        "sabal" | "uabal" | "sabdl" | "uabdl" | "saddl" | "uaddl" | "ssubl" | "usubl" | "sshll"
+        | "ushll" | "shll" | "smull" | "umull" | "pmull" | "smlal" | "umlal" | "smlsl"
+        | "umlsl" | "sqdmull" | "sqdmlal" | "sqdmlsl" => Apple::Long,
+        "xtn" | "sqxtn" | "sqxtun" | "uqxtn" | "shrn" | "rshrn" | "sqshrn" | "sqrshrn"
+        | "sqshrun" | "sqrshrun" | "uqshrn" | "uqrshrn" | "addhn" | "raddhn" | "subhn"
+        | "rsubhn" | "bfcvtn" => Apple::Narrow,
+        _ => Apple::Same,
+    }
 }
 fn half(shape: &str, upper: bool) -> Result<&'static str, String> {
     Ok(match (shape, upper) {
@@ -630,6 +636,8 @@ fn half(shape: &str, upper: bool) -> Result<&'static str, String> {
         ("4s", true) => "8h",
         ("2d", false) => "2s",
         ("2d", true) => "4s",
+        ("1q", false) => "1d",
+        ("1q", true) => "2d",
         _ => return Err("invalid widening suffix".into()),
     })
 }

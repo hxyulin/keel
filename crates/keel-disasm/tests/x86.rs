@@ -97,6 +97,19 @@ fn literal_legacy_vex_and_system_witnesses() {
         (&[0xff, 0x18][..], "callf fword ptr [rax]"),
         (&[0xd9, 0xe8][..], "fld1"),
         (&[0xc3][..], "ret"),
+        // F2 and F3 take priority over 66 outside the one-byte map.
+        (
+            &[0x66, 0xf2, 0x0f, 0x70, 0xc0, 1][..],
+            "pshuflw xmm0, xmm0, 1",
+        ),
+        (&[0xf3, 0x66, 0x0f, 0x58, 0xc1][..], "addss xmm0, xmm1"),
+        (&[0x66, 0xf2, 0x0f, 0x38, 0xf1, 0xc1][..], "crc32 eax, cx"),
+        (&[0x65, 0xa4][..], "gs movsb"),
+        (&[0x64, 0x67, 0xf3, 0xa4][..], "fs addr32 rep movsb"),
+        (&[0x65, 0xaa][..], "stosb"),
+        (&[0x67, 0xaa][..], "addr32 stosb"),
+        (&[0xf3, 0x48, 0x0f, 0x1e, 0xc8][..], "rdsspq rax"),
+        (&[0x0f, 0x09][..], "wbinvd"),
     ] {
         let instruction = decode(bytes, 0x1000).unwrap_or_else(|| panic!("{bytes:02x?}"));
         assert_eq!(instruction.bytes, bytes);
@@ -107,6 +120,14 @@ fn literal_legacy_vex_and_system_witnesses() {
                 "truncated {bytes:02x?} at {length}"
             );
         }
+    }
+}
+
+#[test]
+fn prefixes_that_select_missing_instructions_are_not_ignored() {
+    // wbnoinvd, and pshufb with a prefix that makes it undefined
+    for bytes in [&[0xf3, 0x0f, 0x09][..], &[0x66, 0xf2, 0x0f, 0x38, 0, 0xc1]] {
+        assert!(decode(bytes, 0).is_none(), "{bytes:02x?}");
     }
 }
 

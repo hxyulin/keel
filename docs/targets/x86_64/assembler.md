@@ -16,7 +16,9 @@ keel asm --target x86_64-unknown-linux-gnu a.s b.s --out-dir objects
 
 Use destination-first operands, unprefixed registers, `[base + index*scale +
 displacement]`, and explicit `byte/word/dword/qword/xmmword ptr` when a memory
-width cannot be inferred. `#` and `//` introduce comments; semicolons separate
+width cannot be inferred. Outside a branch, `foo` reads or writes the memory at
+`foo` and `offset foo` is its address. A name that an earlier assignment makes a
+number is an immediate. `#` and `//` introduce comments; semicolons separate
 statements. Quote symbols that collide with register names or contain punctuation.
 AArch64 remains the standalone command's default target. AT&T input is
 described [below](#att-syntax).
@@ -391,9 +393,8 @@ global/weak/hidden symbols, undefined symbols, TLS symbols, GOT/TLS references
 and absolute symbols requiring PC-relative linker relocations retain their
 identity. Referenced merge-section targets and COMDAT signatures retain identity
 as well. Absolute constants used only in resolved data are omitted too.
-Executable alignment uses single-byte NOPs unless a fill byte is explicit;
-data alignment uses zeros. Explicit fills preserve their low byte. Tuned
-multi-byte NOP sequences are not generated.
+Executable alignment uses NOPs of up to ten bytes unless a fill byte is
+explicit; data alignment uses zeros. Explicit fills preserve their low byte.
 Native suite configurations are opt-in: `keel-native`, `keel-O-native`,
 `keel-g-native` and `keel-O-select-native`.
 
