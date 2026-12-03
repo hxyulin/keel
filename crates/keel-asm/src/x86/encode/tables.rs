@@ -328,11 +328,7 @@ fn matches_operand(spec: IsaOperand, o: &Operand, size: u16, address: u16) -> bo
             match constant(a) {
                 None => bytes >= 4,
                 Some(n) => {
-                    let n = if signed && size == 64 {
-                        signed_word64(n)
-                    } else {
-                        n
-                    };
+                    let n = if signed { signed_word(n, size) } else { n };
                     full_byte_pattern(n, bytes, size)
                         || (n >= -(1i128 << (bytes * 8 - 1))
                             && n < (1i128 << (bytes * 8 - u16::from(signed))))
@@ -851,17 +847,16 @@ fn emit<'a>(
             e.branch(a, spec.bytes(choice.size) as u8)?;
         } else if matches!(spec.kind, "imm" | "abs") {
             if let Some(I(a)) = op {
-                if let Some(n) = constant(a)
-                    && full_byte_pattern(n, spec.bytes(choice.size), choice.size)
-                {
-                    e.operand_constant(a, n, 1);
-                } else {
-                    e.imm(
-                        a,
-                        spec.bytes(choice.size) as u8,
-                        spec.encoding.starts_with('s')
-                            && (spec.bytes(choice.size) * 8 < choice.size),
-                    )?;
+                let bytes = spec.bytes(choice.size);
+                let signed = spec.encoding.starts_with('s') && bytes * 8 < choice.size;
+                match constant(a) {
+                    Some(n) if full_byte_pattern(n, bytes, choice.size) => {
+                        e.operand_constant(a, n, 1);
+                    }
+                    Some(n) if signed => {
+                        e.operand_constant(a, signed_word(n, choice.size), bytes as u8);
+                    }
+                    _ => e.imm(a, bytes as u8, signed)?,
                 }
             } else {
                 e.number(

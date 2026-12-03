@@ -37,6 +37,27 @@ fn rex_sib_displacements_and_immediates() {
 }
 
 #[test]
+fn unsigned_immediates_take_the_sign_extended_byte_form() {
+    for (unsigned, signed) in [
+        ("and esi, 0xffffff80", "and esi, -128"),
+        ("and si, 0xff80", "and si, -128"),
+        ("add dword ptr [rax], 0xffffffff", "add dword ptr [rax], -1"),
+        ("imul ax, cx, 0xffff", "imul ax, cx, -1"),
+        ("and esi, 0xffffff7f", "and esi, -129"),
+    ] {
+        // The earlier instruction caches an encoding for its class of constants.
+        for before in ["", "and esi, 0xffffff70\nand si, 0xff70\n"] {
+            assert_eq!(
+                text(&format!("{before}{unsigned}")),
+                text(&format!("{before}{signed}")),
+                "{unsigned}"
+            );
+        }
+    }
+    assert_eq!(text("and esi, 0xffffff80"), [0x83, 0xe6, 0x80]);
+}
+
+#[test]
 fn movhlps_encodes_register_only_and_extended_registers() {
     assert_eq!(
         text("movhlps xmm1,xmm2; movhlps xmm14,xmm15"),

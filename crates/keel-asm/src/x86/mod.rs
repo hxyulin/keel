@@ -350,9 +350,9 @@ impl Hash for Concrete {
 }
 /// Value boundaries of the encoder's choices: `int3`, the implicit 1 of
 /// shifts, zero and 8-bit displacements, signed and unsigned immediate
-/// widths, full byte patterns, 64-bit words read as signed (from 2^63) and
-/// 32-bit addresses read as signed (from 2^31).
-const CLASS_BOUNDS: [i128; 25] = [
+/// widths, full byte patterns, words read as signed and 32-bit addresses read
+/// as signed (from 2^31).
+const CLASS_BOUNDS: [i128; 26] = [
     -(1 << 63),
     -(1 << 31),
     -(1 << 15),
@@ -366,6 +366,7 @@ const CLASS_BOUNDS: [i128; 25] = [
     128,
     256,
     1 << 15,
+    (1 << 16) - 128,
     1 << 16,
     1 << 31,
     (1 << 32) - 128,
@@ -3536,7 +3537,7 @@ impl Assembler {
                 let value = if self.arm.is_none() {
                     relocation_addend(value).map_or(value, i128::from)
                 } else if kind == elf::R_X86_64_32S {
-                    encode::signed_word64(value)
+                    encode::signed_word(value, 64)
                 } else {
                     value
                 };
