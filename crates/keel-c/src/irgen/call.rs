@@ -1,7 +1,9 @@
 //! Calls, including library builtins, overflow builtins and checked memory builtins.
 
 use super::*;
+use crate::int_const::IntTy;
 use crate::library_builtins::StandardLibraryCall;
+use std::ops::RangeInclusive;
 
 impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     /// The signature to call global function `g` with.
@@ -385,8 +387,8 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         Ok(result)
     }
 
-    /// Compute using unsigned magnitudes, retaining a carry beyond 128 bits.
-    /// This avoids both signed overflow and an IR integer wider than i128.
+    /// The exact operation on the operands' values, stored in the type `args[2]`
+    /// points to, and whether that type cannot hold it.
     pub(super) fn generic_overflow(
         &mut self,
         op: OverflowOp,
@@ -395,18 +397,111 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         loc: Loc,
     ) -> R<Value> {
         let result_ty = args[2].ty.pointee().unwrap();
-        let max_size = args[..2]
-            .iter()
-            .map(|a| a.ty.int_kind().unwrap().size())
-            .chain([result_ty.int_kind().unwrap().size()])
-            .max()
-            .unwrap();
-        let wide_ty = Ty::Int(if max_size <= 4 {
-            IntKind::ULong
+        let (value, overflow) = self.overflow_value(op, args, vals, result_ty, loc)?;
+        let flags = self.object_flags(result_ty, &args[2].sugar.pointee(self.g.p.typedefs));
+        self.b.ins().store_with_flags(value, vals[2], flags);
+        Ok(overflow)
+    }
+
+    fn overflow_value(
+        &mut self,
+        op: OverflowOp,
+        args: &[Expr<'p>],
+        vals: &[Value],
+        result_ty: &Ty<'p>,
+        loc: Loc,
+    ) -> R<(Value, Value)> {
+        let layout = self.g.p.c_layout;
+        let int = |ty: &Ty| IntTy::of(ty, layout).unwrap();
+        // Values of `ty`; only those an i128 can also hold.
+        let limits = |ty: IntTy| {
+            let min = ty.min().to_i128().unwrap();
+            min..=ty.max().to_i128().unwrap_or(i128::MAX)
+        };
+        // Values the operand can have, unless some exceed i128.
+        let range = |arg: &Expr| match crate::eval::eval_constant_with_layout(arg, false, layout) {
+            Some(crate::eval::Const::Int(value)) => value.to_i128().map(|v| v..=v),
+            _ => int(&arg.ty).max().to_i128().map(|_| limits(int(&arg.ty))),
+        };
+        let within = |inner: &RangeInclusive<i128>, outer: &RangeInclusive<i128>| {
+            outer.contains(inner.start()) && outer.contains(inner.end())
+        };
+        let result = int(result_ty);
+        let ranges = [range(&args[0]), range(&args[1])];
+        let fits = |i: usize| {
+            int(&args[i].ty) == result
+                || ranges[i]
+                    .as_ref()
+                    .is_some_and(|r| within(r, &limits(result)))
+        };
+        if fits(0) && fits(1) && !(op == OverflowOp::Umul && result.width() == 128) {
+            let a = self.convert(vals[0], &args[0].ty, result_ty, loc)?;
+            let b = self.convert(vals[1], &args[1].ty, result_ty, loc)?;
+            let op = match op {
+                OverflowOp::Uadd if result.signed() => OverflowOp::Sadd,
+                OverflowOp::Usub if result.signed() => OverflowOp::Ssub,
+                OverflowOp::Umul if result.signed() => OverflowOp::Smul,
+                op => op,
+            };
+            return Ok(self.b.ins().overflow(op, a, b));
+        }
+        // The operation is monotonic in each operand, so its extreme values
+        // are at the ends of their ranges.
+        let exact = if let [Some(a), Some(b)] = &ranges {
+            let apply = match op {
+                OverflowOp::Uadd => i128::checked_add,
+                OverflowOp::Usub => i128::checked_sub,
+                _ => i128::checked_mul,
+            };
+            [a.start(), a.end()]
+                .into_iter()
+                .flat_map(|&a| [b.start(), b.end()].map(|&b| apply(a, b)))
+                .collect::<Option<Vec<_>>>()
         } else {
-            IntKind::UInt128
-        });
-        let wide = wide_ty.ir_with_layout(self.g.p.c_layout);
+            None
+        };
+        if let Some(exact) = exact
+            && let Some(wide) = [IntKind::Int, IntKind::LLong, IntKind::Int128]
+                .map(Ty::Int)
+                .into_iter()
+                .find(|wide| {
+                    let limits = limits(int(wide));
+                    int(wide).width() >= result.width() && exact.iter().all(|v| limits.contains(v))
+                })
+        {
+            let a = self.convert(vals[0], &args[0].ty, &wide, loc)?;
+            let b = self.convert(vals[1], &args[1].ty, &wide, loc)?;
+            let op = match op {
+                OverflowOp::Uadd => BinaryOp::Iadd,
+                OverflowOp::Usub => BinaryOp::Isub,
+                _ => BinaryOp::Imul,
+            };
+            let exact = self.b.ins().binary(op, a, b);
+            let value = self.convert(exact, &wide, result_ty, loc)?;
+            let overflow = if int(&wide).width() == result.width() && !result.signed() {
+                let zero = self.zero(wide.ir_with_layout(layout));
+                self.b.ins().icmp(IntCC::Slt, exact, zero)
+            } else {
+                let held = self.convert(value, result_ty, &wide, loc)?;
+                self.b.ins().icmp(IntCC::Ne, held, exact)
+            };
+            return Ok((value, overflow));
+        }
+        self.magnitude_overflow(op, args, vals, result_ty, loc)
+    }
+
+    /// Compute using unsigned magnitudes, retaining a carry beyond 128 bits.
+    /// This avoids both signed overflow and an IR integer wider than i128.
+    fn magnitude_overflow(
+        &mut self,
+        op: OverflowOp,
+        args: &[Expr<'p>],
+        vals: &[Value],
+        result_ty: &Ty<'p>,
+        loc: Loc,
+    ) -> R<(Value, Value)> {
+        let wide_ty = Ty::Int(IntKind::UInt128);
+        let wide = Type::I128;
         let a = self.convert(vals[0], &args[0].ty, &wide_ty, loc)?;
         let b = self.convert(vals[1], &args[1].ty, &wide_ty, loc)?;
         let zero = self.b.ins().iconst(wide, 0);
@@ -516,9 +611,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         let negated = self.b.ins().ineg(magnitude);
         let wrapped = self.b.ins().select(negative, negated, magnitude);
         let value = self.convert(wrapped, &wide_ty, result_ty, loc)?;
-        let flags = self.object_flags(result_ty, &args[2].sugar.pointee(self.g.p.typedefs));
-        self.b.ins().store_with_flags(value, vals[2], flags);
-        Ok(overflow)
+        Ok((value, overflow))
     }
 
     /// Checked memory builtins carry a canonical C prototype even when a

@@ -848,10 +848,12 @@ and lowering.
 The operands and the destination expression are evaluated once each, in
 frontend order, before the store, and the store happens even when the result
 is unused. A destination that aliases an operand sees the operand values
-captured before the store. The lowering computes sign and unsigned magnitude
-in an i64 or i128 work type, splits i128 multiplication into 64-bit limbs, and
-compares the magnitude with the destination's range; it needs no wider IR type
-or runtime helper.
+captured before the store. When the result type holds every value both
+operands can have, the operation is the IR overflow operation of that type.
+Otherwise it is computed exactly in a wider type, up to `__int128`, and checked
+against the result type. Operations that need more bits compute sign and
+unsigned magnitude and split i128 multiplication into 64-bit limbs; none of
+them needs a wider IR type or a runtime helper.
 
 <a id="gnu-vector-mode-gnu-c-integer-modes-and-vectors"></a>
 ## GNU C integer modes and vectors
