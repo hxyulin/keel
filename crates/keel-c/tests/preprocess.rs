@@ -355,6 +355,36 @@ fn raw_c_compiles_and_preserves_diagnostics_and_pack() {
     keel_c::compile(&pp, "pack.c", Default::default()).unwrap();
 }
 
+/// Sizes are Clang's for `struct { char c; int n; }` after each sequence.
+#[test]
+fn pragma_pack_expands_operands_and_keeps_the_limit_apart_from_the_stack() {
+    for (pragmas, size) in [
+        ("#define N 1\n#pragma pack(push, N)", 5),
+        ("#define N 1\n_Pragma(\"pack(N)\")", 5),
+        (
+            "#pragma pack(push, 1)\n#pragma pack()\n#pragma pack(pop)",
+            8,
+        ),
+        ("#pragma pack(1)\n#pragma pack(push, name, 2)", 6),
+        (
+            "#pragma pack(push, name, 2)\n#pragma pack(push, 1)\n#pragma pack(pop, name)",
+            8,
+        ),
+        ("#pragma pack(push, 1)\n#pragma pack(pop, 2)", 6),
+        ("#pragma pack(push, 0x1)", 5),
+        ("#pragma pack(1)\n#pragma pack(0)", 8),
+        ("#pragma pack(1)\n#pragma pack(3)", 5),
+        ("#pragma pack 1\n#pragma packed(1)", 8),
+    ] {
+        let src = format!(
+            "{pragmas}\nstruct S {{ char c; int n; }};\n_Static_assert(sizeof(struct S) == {size}, \"size\");\n"
+        );
+        let pp = preprocess(&src, "pack.c", &PreprocessOptions::default()).unwrap();
+        keel_c::compile(&pp, "pack.c", Default::default())
+            .unwrap_or_else(|e| panic!("{pragmas}: {e}"));
+    }
+}
+
 #[test]
 fn standard_rescan_example() {
     parity(

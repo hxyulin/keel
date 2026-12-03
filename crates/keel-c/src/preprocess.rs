@@ -1819,8 +1819,9 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 if args.first().is_some_and(|t| t.text == "once") {
                     self.once.insert(state.canonical);
                 } else {
+                    let pragma = self.pragma(args, 0)?;
                     self.output.push_str("#pragma ");
-                    self.output.push_str(&spelling(args));
+                    self.output.push_str(&pragma);
                     self.output.push('\n');
                     self.output_next = None;
                 }
@@ -1850,6 +1851,16 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             }
         }
         Ok(())
+    }
+
+    /// The text of a forwarded pragma. As in Clang, the operands of `pack`
+    /// may be macros.
+    fn pragma(&mut self, tokens: &[Token<'a>], depth: usize) -> Result<String, Diagnostic> {
+        let Some((pack, operands)) = tokens.split_first().filter(|(t, _)| t.text == "pack") else {
+            return Ok(spelling(tokens));
+        };
+        let operands = self.expand(operands, depth)?;
+        Ok(spelling(std::iter::once(pack).chain(&operands)))
     }
 
     // GNU permits conditional directives within a macro's arguments. Keep
@@ -2538,6 +2549,8 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                     None
                 }
                 .ok_or_else(|| t.error("expected string literal in _Pragma"))?;
+                let pragma = scan(self.arena.alloc_str(&value), t.file, self.arena)?;
+                let value = self.pragma(&pragma, depth + 1)?;
                 // Keep pragmas in the output stream, in token order.
                 input.replace(
                     end,

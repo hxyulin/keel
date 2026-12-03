@@ -307,8 +307,10 @@ pub struct Lexer<'a> {
     /// it.
     pub files: Vec<&'a str>,
     file_ids: HashMap<&'a str, u32>,
-    /// `#pragma pack` limits: the last is in force, `None` for none.
-    pack: Vec<Option<u64>>,
+    /// The `#pragma pack` limit in force, `None` for none.
+    pack: Option<u64>,
+    /// Labels and limits that `#pragma pack(push, ..)` saved.
+    pack_saved: Vec<(&'a str, Option<u64>)>,
     /// Each limit put in force, the first none; tokens index it.
     pack_limits: Vec<Option<u64>>,
     /// A string literal's bytes, as they are decoded.
@@ -330,7 +332,8 @@ impl<'a> Lexer<'a> {
             file: 0,
             files: vec![path],
             file_ids,
-            pack: Vec::new(),
+            pack: None,
+            pack_saved: Vec::new(),
             pack_limits: vec![None],
             scratch: Vec::new(),
             character_types: crate::CharacterTypes::default(),
@@ -507,30 +510,65 @@ impl<'a> Lexer<'a> {
         self.line = line;
     }
 
-    /// `#pragma pack(push, 4)`, `pack(4)`, `pack(pop)`, `pack()`.
-    fn pragma(&mut self, text: &str) {
-        let Some(args) = text.trim().strip_prefix("pack") else {
+    /// `#pragma pack([push | pop][, label][, limit])`. A malformed one has no
+    /// effect, as in Clang.
+    fn pragma(&mut self, text: &'a str) {
+        let Some(args) = text
+            .trim_start()
+            .strip_prefix("pack")
+            .and_then(|rest| rest.trim_start().strip_prefix('('))
+            .and_then(|rest| rest.split_once(')'))
+        else {
             return;
         };
-        let args = args.trim().trim_start_matches('(').trim_end_matches(')');
-        let parts: Vec<&str> = args.split(',').map(str::trim).collect();
-        let current = self.pack.last().copied().flatten();
-        match parts.as_slice() {
-            ["pop", ..] => {
-                self.pack.pop();
-            }
-            ["push"] => self.pack.push(current),
-            ["push", n] => self.pack.push(n.parse().ok()),
-            [""] => self.pack.push(None),
-            [n] => {
-                self.pack.pop();
-                self.pack.push(n.parse().ok());
-            }
-            _ => {}
+        let mut args = args.0.split(',').map(str::trim);
+        let mut next = args.next().unwrap_or_default();
+        let action = matches!(next, "push" | "pop").then(|| {
+            let action = next;
+            next = args.next().unwrap_or_default();
+            action
+        });
+        let mut label = "";
+        if action.is_some() && next.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            label = next;
+            next = args.next().unwrap_or_default();
         }
-        let limit = self.pack.last().copied().flatten();
-        if self.pack_limits.last() != Some(&limit) {
-            self.pack_limits.push(limit);
+        let limit = if next.is_empty() {
+            None
+        } else {
+            match parse_integer(next) {
+                Some(Tok::Int { value: 0, .. }) => Some(None),
+                Some(Tok::Int {
+                    value: value @ (1 | 2 | 4 | 8 | 16),
+                    ..
+                }) => Some(Some(value)),
+                _ => return,
+            }
+        };
+        if args.next().is_some() {
+            return;
+        }
+        match action {
+            Some("push") => self.pack_saved.push((label, self.pack)),
+            Some(_) => {
+                let saved = if label.is_empty() {
+                    self.pack_saved.len().checked_sub(1)
+                } else {
+                    self.pack_saved.iter().rposition(|(name, _)| *name == label)
+                };
+                if let Some(index) = saved {
+                    self.pack = self.pack_saved[index].1;
+                    self.pack_saved.truncate(index);
+                }
+            }
+            None if limit.is_none() => self.pack = None,
+            None => {}
+        }
+        if let Some(limit) = limit {
+            self.pack = limit;
+        }
+        if self.pack_limits.last() != Some(&self.pack) {
+            self.pack_limits.push(self.pack);
         }
     }
 
