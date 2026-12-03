@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn predicates_disambiguate_all_mask_overlaps() {
-        assert_eq!(generated::ENCODINGS.len(), 1670);
+        assert_eq!(generated::ENCODINGS.len(), 1674);
         let mut pairs = 0;
         for (i, a) in generated::ENCODINGS.iter().enumerate() {
             for b in &generated::ENCODINGS[i + 1..] {
