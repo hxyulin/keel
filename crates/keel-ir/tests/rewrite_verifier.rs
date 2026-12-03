@@ -493,6 +493,43 @@ fn holey_positions_preserve_cross_block_and_invoke_dominance() {
 }
 
 #[test]
+fn invoke_results_are_undefined_when_another_edge_enters_the_normal_block() {
+    let source = |entry: &str, exit: &str| {
+        format!(
+            "decl @g() -> i32
+             decl @personality()
+             func @f(i32) -> i32 cc(c) personality @personality {{
+             block0(v0: i32):
+                 {entry}
+             block1:
+                 v1 = invoke @g(), block2, block3
+             block2:
+                 {exit}
+             block3:
+                 v2, v3 = landingpad cleanup
+                 trap
+             }}"
+        )
+    };
+    let verify = |entry, exit| {
+        keel_ir::verify(&keel_ir::parse(&source(entry, exit)).unwrap().functions[0])
+            .map_err(|errors| format!("{errors:?}"))
+    };
+    verify("jump block1", "return v1").unwrap();
+    // A loop back to the normal destination passes it again.
+    verify(
+        "jump block1",
+        "brif v0, block2, block4\nblock4:\n return v1",
+    )
+    .unwrap();
+    let error = verify("brif v0, block1, block2", "return v1").unwrap_err();
+    assert!(
+        error.contains("use of v1 is not dominated by its definition"),
+        "{error}"
+    );
+}
+
+#[test]
 fn holey_arenas_preserve_all_golden_verifier_outcomes() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let mut paths: Vec<_> = std::fs::read_dir(dir)
