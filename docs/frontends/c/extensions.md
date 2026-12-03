@@ -169,7 +169,8 @@ A direct jump may retain a prefix of its source regions. It calls callbacks for
 the remaining suffix in reverse declaration order before branching. A backward
 jump across a declaration therefore cleans up the old object before executing
 its declaration again. A jump forward over a cleanup declaration is rejected,
-as is entry from a sibling block into a cleanup lifetime. This follows Clang's
+as is entry from a sibling block into a cleanup lifetime. The same holds for the
+jump from a `switch` to its labels. This follows Clang's
 checked entry rules. Entry into uninitialized cleanup objects is outside this
 contract. No runtime initialized flags suppress callbacks.
 
