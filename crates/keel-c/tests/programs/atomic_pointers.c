@@ -1,4 +1,5 @@
 /* Atomic pointer increments: result values, scaling and single evaluation. */
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -51,5 +52,16 @@ int main(void) {
     _Atomic(int (*)[3]) array = arrays + 3;
     int (*old_array)[3] = array++;
     printf("array %td %td\n", old_array - arrays, array - arrays);
+
+    /* <stdatomic.h> counts elements; GCC's builtins count bytes. */
+    old_item = atomic_fetch_add(&h.pointer, 2);
+    printf("fetch_add %td %td\n", old_item - items, h.pointer - items);
+    atomic_fetch_sub_explicit(&h.pointer, calls - 3, memory_order_relaxed);
+    printf("fetch_sub %td\n", h.pointer - items);
+    char *plain = bytes;
+    int *words = values;
+    __atomic_fetch_add(&plain, 2, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&words, 8, __ATOMIC_SEQ_CST);
+    printf("bytes %td %td\n", plain - bytes, words - values);
     return 0;
 }

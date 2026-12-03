@@ -356,7 +356,7 @@ impl<'a> Parser<'a> {
         if builtin == Builtin::AtomicCompareExchange {
             self.atomic_writable(&args[1], loc)?;
         }
-        // Arithmetic on a pointer is on its address, in bytes.
+        // GCC's builtins do arithmetic on a pointer's address, in bytes.
         let arith = matches!(builtin, Builtin::AtomicRmw { op, .. } if op != RmwOp::Xchg);
         if arith && ty.is_float() {
             return Err(Error::new(
@@ -378,6 +378,12 @@ impl<'a> Parser<'a> {
             Builtin::AtomicCompareExchange => 2..3,
             _ => 1..2,
         };
+        if arith && ty.is_ptr() && name.starts_with("__c11_atomic_") {
+            // C11 pointer arithmetic counts elements.
+            let (count, size) = self.pointer_offset(&ty, args[1], false, loc)?;
+            let size = mk(ExprKind::Int(size as i64), LONG, loc);
+            args[1] = self.binop("*", count, size, loc)?;
+        }
         for i in value_args {
             let v = args[i];
             args[i] = self.convert_for_assign(v, &value_ty)?;
