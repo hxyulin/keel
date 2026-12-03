@@ -814,47 +814,40 @@ fn build_fast_intervals(
     profiling::scope!("contiguous-live-intervals");
     backend_scope!(Intervals);
     with_scratch(|scratch| {
-        let slots = compute_liveness(func, cfg, order, is_call, returns_twice, selection, scratch);
+        let slots = compute_liveness(func, order, is_call, returns_twice, selection, scratch);
         let Scratch {
-            block_ranges,
-            open,
-            touched,
+            lifetimes,
             calls,
             preserved_calls,
             twice,
             ..
         } = scratch;
-        let mut endpoints: Vec<Option<(u32, u32)>> = vec![None; func.num_values()];
-        let mut across_call = vec![false; func.num_values()];
-        let mut across_twice = vec![false; func.num_values()];
-        let mut preserved = if selection.preserved_call_gprs.is_empty() {
-            Vec::new()
-        } else {
-            vec![u64::MAX; func.num_values()]
-        };
-        for (k, &block) in order.iter().enumerate() {
-            for (value, (from, to)) in block_ranges.read_block(k, block, open, touched) {
-                let index = value.index();
-                endpoints[index] = Some(match endpoints[index] {
-                    Some((start, end)) => (start.min(from), end.max(to)),
-                    None => (from, to),
-                });
+        let mut intervals = Vec::new();
+        for index in 0..func.num_values() {
+            let mut range: Option<(u32, u32)> = None;
+            let mut across_call = false;
+            let mut across_twice = false;
+            let mut preserved = if selection.preserved_call_gprs.is_empty() {
+                0
+            } else {
+                u64::MAX
+            };
+            lifetimes.for_each_range(index, cfg, order, |from, to| {
+                let (start, _) = *range.get_or_insert((from, to));
+                range = Some((start, to));
                 // Classify before collapsing the envelope. Calls in holes
                 // cannot restrict registers or pin a returns-twice lifetime.
-                across_call[index] |= crosses_call(calls, from, to);
-                across_twice[index] |= crosses_call(twice, from, to);
-                if let Some(mask) = preserved.get_mut(index) {
-                    *mask &= call_preserves(preserved_calls, &[(from, to)]);
+                across_call |= crosses_call(calls, from, to);
+                across_twice |= crosses_call(twice, from, to);
+                if preserved != 0 {
+                    preserved &= call_preserves(preserved_calls, &[(from, to)]);
                 }
-            }
-        }
-        let mut intervals = Vec::new();
-        for (index, range) in endpoints.into_iter().enumerate() {
+            });
             if let Some(range) = range {
-                let (range, mask) = if across_twice[index] {
+                let (range, mask) = if across_twice {
                     ((0, slots * 2), 0)
                 } else {
-                    (range, preserved.get(index).copied().unwrap_or(0))
+                    (range, preserved)
                 };
                 let value = Value::new(index);
                 push_intervals(
@@ -862,7 +855,7 @@ fn build_fast_intervals(
                     value,
                     func.value_type(value),
                     [range],
-                    across_call[index],
+                    across_call,
                     mask,
                 );
             }
@@ -955,48 +948,141 @@ fn fast_scan_with_priority<'a>(
     spilled
 }
 
-#[derive(Default)]
-struct BlockRanges {
-    /// Per reachable block, in order: its header and end points, and the
-    /// end of its segments.
-    bounds: Vec<(u32, u32)>,
-    segment_ends: Vec<u32>,
-    /// The points each value occupies within each block, before extending
-    /// them to the block's header or end where it is live in or out.
-    segments: Vec<(Value, u32, u32)>,
-    live_in: BlockSets,
-    live_out: BlockSets,
+/// The end of a list of segments.
+const NO_SEGMENT: u32 = u32::MAX;
+
+/// The points a value occupies within one block, before extending them to the
+/// block's header or end where the value is live in or out. Reads have even
+/// points, so a segment that starts with one reads a value live into the block.
+struct Segment {
+    /// The block's position in the allocation order.
+    block: u32,
+    from: u32,
+    to: u32,
+    /// The value's segment in a later block.
+    next: u32,
 }
 
-impl BlockRanges {
-    /// Extend recorded segments to the block boundaries where values are live.
-    fn read_block<'a>(
-        &self,
-        index: usize,
-        block: Block,
-        open: &'a mut [Option<(u32, u32)>],
-        touched: &'a mut Vec<Value>,
-    ) -> impl Iterator<Item = (Value, (u32, u32))> + 'a {
-        let (header, end) = self.bounds[index];
-        let first = if index == 0 {
-            0
+/// Where each value is live. Sets of live values for every block would grow
+/// with the product of blocks and values, so [`Self::for_each_range`] finds one
+/// value's blocks at a time.
+#[derive(Default)]
+struct Lifetimes {
+    /// Per reachable block, in order: its header and end points.
+    bounds: Vec<(u32, u32)>,
+    /// Each block's position in the order, `u32::MAX` if it is unreachable.
+    position: Vec<u32>,
+    segments: Vec<Segment>,
+    /// Each value's first and last segment.
+    chains: Vec<(u32, u32)>,
+    /// The position of the block holding each value's (non-covered) definition.
+    def_block: Vec<u32>,
+    /// The last value found live into, and out of, the block at each position.
+    marks: Vec<(u32, u32)>,
+    stack: Vec<u32>,
+    /// The positions of the blocks the last value is live into or out of.
+    live: Vec<u32>,
+}
+
+impl Lifetimes {
+    /// Visits the points `value` occupies in each block, in block order.
+    ///
+    /// A value is live into exactly the blocks from which a use is reachable
+    /// without passing its definition, so this walks backwards from its
+    /// upward-exposed uses. Block arguments are ordinary operands of the
+    /// predecessor's terminator, and parameters are definitions, so block
+    /// arguments need no special case (phi nodes would).
+    fn for_each_range(
+        &mut self,
+        value: usize,
+        cfg: &ControlFlowGraph,
+        order: &[Block],
+        mut visit: impl FnMut(u32, u32),
+    ) {
+        let Self {
+            bounds,
+            position,
+            segments,
+            chains,
+            def_block,
+            marks,
+            stack,
+            live,
+        } = self;
+        let mark = value as u32;
+        live.clear();
+        let mut next = chains[value].0;
+        while let Some(segment) = segments.get(next as usize) {
+            // Most values never leave their block.
+            if segment.next == NO_SEGMENT && live.is_empty() && segment.from % 2 == 1 {
+                visit(segment.from, segment.to);
+                return;
+            }
+            if segment.from % 2 == 0 {
+                marks[segment.block as usize].0 = mark;
+                live.push(segment.block);
+                stack.push(segment.block);
+            }
+            next = segment.next;
+        }
+        while let Some(block) = stack.pop() {
+            for pred in cfg.preds(order[block as usize]) {
+                let pred = position[pred.index()];
+                let Some((live_in, live_out)) = marks.get_mut(pred as usize) else {
+                    continue;
+                };
+                if *live_out != mark {
+                    *live_out = mark;
+                    if *live_in != mark {
+                        live.push(pred);
+                    }
+                }
+                if def_block[value] != pred && *live_in != mark {
+                    *live_in = mark;
+                    stack.push(pred);
+                }
+            }
+        }
+        if live.len() >= marks.len() / 8 {
+            // The marks already have them in order.
+            live.clear();
+            let marked = |&block: &u32| {
+                let (live_in, live_out) = marks[block as usize];
+                live_in == mark || live_out == mark
+            };
+            live.extend((0..marks.len() as u32).filter(marked));
         } else {
-            self.segment_ends[index - 1] as usize
-        };
-        let last = self.segment_ends[index] as usize;
-        for &(value, from, to) in &self.segments[first..last] {
-            open[value.index()] = Some((from, to));
-            touched.push(value);
+            live.sort_unstable();
         }
-        for &value in &self.live_in[block.index()] {
-            extend(open, value, header, touched);
+        let mut live = live.iter().copied().peekable();
+        let mut next = chains[value].0;
+        loop {
+            let segment = segments.get(next as usize);
+            let block = match (segment, live.peek()) {
+                (Some(segment), Some(&block)) => block.min(segment.block),
+                (Some(segment), None) => segment.block,
+                (None, Some(&block)) => block,
+                (None, None) => return,
+            };
+            let (mut from, mut to) = (u32::MAX, 0);
+            if let Some(segment) = segment.filter(|segment| segment.block == block) {
+                (from, to) = (segment.from, segment.to);
+                next = segment.next;
+            }
+            if live.next_if_eq(&block).is_some() {
+                let (header, end) = bounds[block as usize];
+                let (live_in, live_out) = marks[block as usize];
+                if live_in == mark {
+                    from = header;
+                    to = to.max(header);
+                }
+                if live_out == mark {
+                    from = from.min(end);
+                    to = end;
+                }
+            }
+            visit(from, to);
         }
-        for &value in &self.live_out[block.index()] {
-            extend(open, value, end, touched);
-        }
-        touched
-            .drain(..)
-            .map(move |value| (value, open[value.index()].take().unwrap()))
     }
 }
 
@@ -1005,18 +1091,7 @@ impl BlockRanges {
 /// and growing its own.
 #[derive(Default)]
 struct Scratch {
-    block_ranges: BlockRanges,
-    exposed: Vec<(u32, u32)>,
-    /// The block holding each value's definition.
-    def_block: Vec<u32>,
-    reachable: Vec<bool>,
-    start: Vec<u32>,
-    fill: Vec<u32>,
-    use_blocks: Vec<u32>,
-    in_entries: Vec<(u32, Value)>,
-    out_entries: Vec<(u32, Value)>,
-    marks: Vec<(u32, u32)>,
-    stack: Vec<u32>,
+    lifetimes: Lifetimes,
     open: Vec<Option<(u32, u32)>>,
     touched: Vec<Value>,
     calls: Vec<u32>,
@@ -1024,10 +1099,6 @@ struct Scratch {
     next_call: Vec<u32>,
     preserved_calls: Vec<(u32, u64)>,
     twice: Vec<u32>,
-    /// Closed ranges with the index of the value's next, and each value's
-    /// first and last range.
-    pieces: Vec<((u32, u32), u32)>,
-    chains: Vec<(u32, u32)>,
     list: Vec<(u32, u32)>,
 }
 
@@ -1045,31 +1116,20 @@ impl Scratch {
         fn bytes<T>(list: &Vec<T>) -> usize {
             list.capacity() * std::mem::size_of::<T>()
         }
-        bytes(&self.block_ranges.bounds)
-            + bytes(&self.block_ranges.segment_ends)
-            + bytes(&self.block_ranges.segments)
-            + bytes(&self.exposed)
-            + bytes(&self.def_block)
-            + bytes(&self.reachable)
-            + bytes(&self.start)
-            + bytes(&self.fill)
-            + bytes(&self.use_blocks)
-            + bytes(&self.in_entries)
-            + bytes(&self.out_entries)
-            + bytes(&self.marks)
-            + bytes(&self.stack)
-            + bytes(&self.block_ranges.live_in.start)
-            + bytes(&self.block_ranges.live_in.values)
-            + bytes(&self.block_ranges.live_out.start)
-            + bytes(&self.block_ranges.live_out.values)
+        bytes(&self.lifetimes.bounds)
+            + bytes(&self.lifetimes.position)
+            + bytes(&self.lifetimes.segments)
+            + bytes(&self.lifetimes.chains)
+            + bytes(&self.lifetimes.def_block)
+            + bytes(&self.lifetimes.marks)
+            + bytes(&self.lifetimes.stack)
+            + bytes(&self.lifetimes.live)
             + bytes(&self.open)
             + bytes(&self.touched)
             + bytes(&self.calls)
             + bytes(&self.next_call)
             + bytes(&self.preserved_calls)
             + bytes(&self.twice)
-            + bytes(&self.pieces)
-            + bytes(&self.chains)
             + bytes(&self.list)
     }
 }
@@ -1093,68 +1153,10 @@ fn refill<T: Clone>(list: &mut Vec<T>, len: usize, value: T) {
 /// Live-in and live-out sets, indexed by block.
 #[cfg(test)]
 struct Liveness {
-    live_in: BlockSets,
-    live_out: BlockSets,
+    live_in: Vec<Vec<Value>>,
+    live_out: Vec<Vec<Value>>,
 }
 
-/// Sorted value sets for every block, packed into one array.
-#[derive(Default)]
-struct BlockSets {
-    start: Vec<u32>,
-    values: Vec<Value>,
-}
-
-impl BlockSets {
-    /// Groups `(block, value)` entries by block, keeping their order.
-    fn fill(&mut self, blocks: usize, entries: &[(u32, Value)]) {
-        let start = &mut self.start;
-        refill(start, blocks + 1, 0);
-        for &(b, _) in entries {
-            start[b as usize + 1] += 1;
-        }
-        for b in 0..blocks {
-            start[b + 1] += start[b];
-        }
-        let values = &mut self.values;
-        refill(values, entries.len(), Value::new(0));
-        // Fill each block's run from its end down, walking the entries
-        // backwards, so the starts are left as they are.
-        for &(b, v) in entries.iter().rev() {
-            let slot = &mut start[b as usize + 1];
-            *slot -= 1;
-            values[*slot as usize] = v;
-        }
-        // Each start now holds the previous block's: shift them back up.
-        start.rotate_left(1);
-        start[blocks] = entries.len() as u32;
-    }
-}
-
-impl std::ops::Index<usize> for BlockSets {
-    type Output = [Value];
-
-    fn index(&self, block: usize) -> &[Value] {
-        &self.values[self.start[block] as usize..self.start[block + 1] as usize]
-    }
-}
-
-/// The least solution of the classic backward dataflow:
-///
-/// ```text
-/// live_out(B) = union of live_in(S) over successors S
-/// live_in(B)  = uses(B) + (live_out(B) - defs(B))
-/// ```
-///
-/// `uses(B)` are values read in `B` before any definition in `B`; `defs(B)`
-/// are `B`'s parameters and results. Block arguments are ordinary operands
-/// of the predecessor's terminator, and parameters are definitions, so
-/// block arguments need no special case (phi nodes would).
-///
-/// Rather than iterating set unions to a fixed point, each value is walked
-/// backwards from its upward-exposed uses until its definition: a value is
-/// live into exactly the blocks from which a use is reachable without passing
-/// its definition. Every set entry is produced once, and visiting values in
-/// increasing order leaves each set sorted without merging.
 #[cfg(test)]
 fn liveness(
     func: &Function,
@@ -1163,19 +1165,26 @@ fn liveness(
     selection: &crate::select::Selection,
 ) -> Liveness {
     let mut scratch = Scratch::default();
-    compute_liveness(
-        func,
-        cfg,
-        order,
-        &|_| false,
-        &|_| false,
-        selection,
-        &mut scratch,
-    );
-    Liveness {
-        live_in: scratch.block_ranges.live_in,
-        live_out: scratch.block_ranges.live_out,
+    compute_liveness(func, order, &|_| false, &|_| false, selection, &mut scratch);
+    let lifetimes = &mut scratch.lifetimes;
+    let mut sets = Liveness {
+        live_in: vec![Vec::new(); func.num_blocks()],
+        live_out: vec![Vec::new(); func.num_blocks()],
+    };
+    for value in 0..func.num_values() {
+        lifetimes.for_each_range(value, cfg, order, |_, _| ());
+        for &position in &lifetimes.live {
+            let block = order[position as usize].index();
+            let (live_in, live_out) = lifetimes.marks[position as usize];
+            if live_in == value as u32 {
+                sets.live_in[block].push(Value::new(value));
+            }
+            if live_out == value as u32 {
+                sets.live_out[block].push(Value::new(value));
+            }
+        }
     }
+    sets
 }
 
 /// Extends `v`'s range in the current block to `point`.
@@ -1190,12 +1199,11 @@ fn extend(open: &mut [Option<(u32, u32)>], v: Value, point: u32, touched: &mut V
     });
 }
 
-/// [`liveness`] into `scratch.block_ranges`. The same walk
-/// numbers the program points (see the module docs) and records each block's
-/// bounds and segments, and the calls. Returns the number of slots.
+/// Numbers the program points (see the module docs) and records each block's
+/// bounds and segments in `scratch.lifetimes`, and the calls. Returns the
+/// number of slots.
 fn compute_liveness(
     func: &Function,
-    cfg: &ControlFlowGraph,
     order: &[Block],
     is_call: &dyn Fn(&InstData) -> bool,
     returns_twice: &dyn Fn(&InstData) -> bool,
@@ -1207,16 +1215,16 @@ fn compute_liveness(
     let n = func.num_blocks();
     let num_values = func.num_values();
     let Scratch {
-        block_ranges:
-            BlockRanges {
+        lifetimes:
+            Lifetimes {
                 bounds,
-                segment_ends,
+                position,
                 segments,
+                chains,
+                def_block,
+                marks,
                 ..
             },
-        exposed,
-        def_block,
-        reachable,
         open,
         touched,
         calls,
@@ -1226,14 +1234,11 @@ fn compute_liveness(
     } = scratch;
     let is_alias = |v: Value| matches!(func.value_def(v), ValueDef::Alias(_));
     bounds.clear();
-    segment_ends.clear();
     segments.clear();
-    // Upward-exposed uses as (value, block) occurrences, at most one per
-    // pair: reads of values not yet seen in the block.
-    exposed.clear();
-    // The reachable block holding each value's (non-covered) definition.
+    refill(chains, num_values, (NO_SEGMENT, NO_SEGMENT));
     refill(def_block, num_values, u32::MAX);
-    refill(reachable, n, false);
+    refill(position, n, u32::MAX);
+    refill(marks, order.len(), (u32::MAX, u32::MAX));
     refill(open, num_values, None);
     touched.clear();
     // Read points of calls, and of calls that return twice, in increasing
@@ -1251,9 +1256,8 @@ fn compute_liveness(
     });
     // Slot `k` owns the read point 2k and the write point 2k + 1.
     let mut slot = 0u32;
-    for &block in order {
-        let b = block.index() as u32;
-        reachable[block.index()] = true;
+    for (b, &block) in (0..).zip(order) {
+        position[block.index()] = b;
         let header = 2 * slot + 1;
         slot += 1;
         for &param in func.block_params(block) {
@@ -1268,12 +1272,7 @@ fn compute_liveness(
             if selection.covered(inst) {
                 continue;
             }
-            selection.for_each_operand(func, inst, |v| {
-                if open[v.index()].is_none() {
-                    exposed.push((v.index() as u32, b));
-                }
-                extend(open, v, read, touched);
-            });
+            selection.for_each_operand(func, inst, |v| extend(open, v, read, touched));
             for &result in func.inst_results(inst) {
                 def_block[result.index()] = b;
                 // An alias's instruction is dead; its result goes nowhere,
@@ -1305,121 +1304,33 @@ fn compute_liveness(
         bounds.push((header, 2 * slot - 1));
         for v in touched.drain(..) {
             let (from, to) = open[v.index()].take().unwrap();
-            segments.push((v, from, to));
+            let index = segments.len() as u32;
+            segments.push(Segment {
+                block: b,
+                from,
+                to,
+                next: NO_SEGMENT,
+            });
+            let (first, last) = &mut chains[v.index()];
+            match segments.get_mut(*last as usize) {
+                Some(segment) => segment.next = index,
+                None => *first = index,
+            }
+            *last = index;
         }
-        segment_ends.push(segments.len() as u32);
-    }
-    // In verified SSA, every operand in the only reachable block is defined
-    // there (parameters included). Even a self edge introduces no live-in
-    // value: edge arguments are explicit reads and parameters are definitions.
-    // The exact fixed point is empty.
-    if order.len() <= 1 {
-        if drop_unread {
-            drop_unread_entry_params(bounds[0].0, segment_ends, segments, |_| false);
-        }
-        scratch.block_ranges.live_in.fill(n, &[]);
-        scratch.block_ranges.live_out.fill(n, &[]);
-        return slot;
-    }
-    // Group the use blocks by value (a counting sort keeps block order).
-    let start = &mut scratch.start;
-    refill(start, num_values + 1, 0);
-    for &(v, _) in exposed.iter() {
-        start[v as usize + 1] += 1;
-    }
-    for i in 0..num_values {
-        start[i + 1] += start[i];
     }
     if drop_unread {
-        drop_unread_entry_params(bounds[0].0, segment_ends, segments, |v| {
-            start[v.index() + 1] != start[v.index()]
-        });
-    }
-    let fill = &mut scratch.fill;
-    fill.clear();
-    fill.extend_from_slice(start);
-    let use_blocks = &mut scratch.use_blocks;
-    refill(use_blocks, exposed.len(), 0);
-    for &(v, b) in exposed.iter() {
-        let slot = &mut fill[v as usize];
-        use_blocks[*slot as usize] = b;
-        *slot += 1;
-    }
-
-    // (block, value) entries, produced in increasing value order.
-    let live_in = &mut scratch.in_entries;
-    let live_out = &mut scratch.out_entries;
-    live_in.clear();
-    live_out.clear();
-    // The last value entered into each block's live-in and live-out set.
-    let marks = &mut scratch.marks;
-    refill(marks, n, (u32::MAX, u32::MAX));
-    let stack = &mut scratch.stack;
-    for v in 0..num_values {
-        let blocks = &use_blocks[start[v] as usize..start[v + 1] as usize];
-        if blocks.is_empty() {
-            continue;
-        }
-        let value = Value::new(v);
-        let mark = v as u32;
-        for &b in blocks {
-            if marks[b as usize].0 != mark {
-                marks[b as usize].0 = mark;
-                live_in.push((b, value));
-                stack.push(b);
-            }
-        }
-        while let Some(b) = stack.pop() {
-            for &pred in cfg.preds(Block::new(b as usize)) {
-                let p = pred.index();
-                if !reachable[p] {
-                    continue;
-                }
-                let (in_mark, out_mark) = &mut marks[p];
-                if *out_mark != mark {
-                    *out_mark = mark;
-                    live_out.push((p as u32, value));
-                }
-                if def_block[v] != p as u32 && *in_mark != mark {
-                    *in_mark = mark;
-                    live_in.push((p as u32, value));
-                    stack.push(p as u32);
-                }
+        let header = bounds[0].0;
+        for param in func.block_params(order[0]) {
+            let chain = &mut chains[param.index()];
+            if segments.get(chain.0 as usize).is_some_and(|segment| {
+                segment.from == header && segment.to == header && segment.next == NO_SEGMENT
+            }) {
+                *chain = (NO_SEGMENT, NO_SEGMENT);
             }
         }
     }
-    scratch.block_ranges.live_in.fill(n, live_in);
-    scratch.block_ranges.live_out.fill(n, live_out);
     slot
-}
-
-/// Removes the entry block's segments of parameters that no instruction
-/// reads. In the entry block, only parameters start at its `header`; one
-/// that also ends there is not read in the entry block, and `read_later`
-/// says whether a later block reads it.
-fn drop_unread_entry_params(
-    header: u32,
-    segment_ends: &mut [u32],
-    segments: &mut Vec<(Value, u32, u32)>,
-    read_later: impl Fn(Value) -> bool,
-) {
-    let end = segment_ends[0] as usize;
-    let mut kept = 0;
-    for i in 0..end {
-        let (v, from, to) = segments[i];
-        if from == header && to == header && !read_later(v) {
-            continue;
-        }
-        segments[kept] = segments[i];
-        kept += 1;
-    }
-    if kept < end {
-        segments.drain(kept..end);
-        let removed = (end - kept) as u32;
-        for e in segment_ends.iter_mut() {
-            *e -= removed;
-        }
-    }
 }
 
 /// Builds one interval per defined value: the program points of each
@@ -1435,58 +1346,28 @@ fn build_intervals(
     profiling::scope!("live-intervals");
     backend_scope!(Intervals);
     with_scratch(|scratch| {
-        let slot = compute_liveness(func, cfg, order, is_call, returns_twice, selection, scratch);
-        intervals_from_liveness(func, order, selection, slot, scratch)
+        let slot = compute_liveness(func, order, is_call, returns_twice, selection, scratch);
+        intervals_from_liveness(func, cfg, order, selection, slot, scratch)
     })
 }
 
 fn intervals_from_liveness(
     func: &Function,
+    cfg: &ControlFlowGraph,
     order: &[Block],
     selection: &crate::select::Selection,
     slot: u32,
     scratch: &mut Scratch,
 ) -> Vec<Interval> {
     let Scratch {
-        block_ranges,
-        open,
-        touched,
+        lifetimes,
         calls,
         next_call,
         preserved_calls,
         twice,
-        pieces,
-        chains,
         list,
         ..
     } = scratch;
-
-    // Close ranges block by block and chain them per value through `pieces`.
-    refill(chains, func.num_values(), (u32::MAX, u32::MAX));
-    pieces.clear();
-    let mut values = 0;
-    for (k, &block) in order.iter().enumerate() {
-        for (v, (from, to)) in block_ranges.read_block(k, block, open, touched) {
-            // A value live out of the previous block and into this one
-            // continues its range. No instruction owns the intervening point.
-            let (first, last) = &mut chains[v.index()];
-            match pieces.get_mut(*last as usize) {
-                Some(((_, last_to), _)) if *last_to + 2 >= from => *last_to = to,
-                _ => {
-                    let index = pieces.len() as u32;
-                    pieces.push(((from, to), u32::MAX));
-                    match pieces.get_mut(*last as usize) {
-                        Some((_, next)) => *next = index,
-                        None => {
-                            *first = index;
-                            values += 1;
-                        }
-                    }
-                    *last = index;
-                }
-            }
-        }
-    }
 
     // The first call after each point, so that each range tests for a call
     // with one lookup rather than a search of every call in the function.
@@ -1500,16 +1381,17 @@ fn intervals_from_liveness(
     let crosses_ordinary_call = |iv: &[(u32, u32)]| {
         !next_call.is_empty() && iv.iter().any(|&(from, to)| next_call[from as usize] < to)
     };
-    let mut intervals = Vec::with_capacity(values);
-    for (i, &(first, _)) in chains.iter().enumerate() {
-        if first == u32::MAX {
-            continue;
-        }
+    let mut intervals = Vec::new();
+    for i in 0..func.num_values() {
         list.clear();
-        let mut next = first;
-        while let Some(&(range, after)) = pieces.get(next as usize) {
-            list.push(range);
-            next = after;
+        lifetimes.for_each_range(i, cfg, order, |from, to| match list.last_mut() {
+            // A value live out of the previous block and into this one
+            // continues its range. No instruction owns the intervening point.
+            Some((_, last_to)) if *last_to + 2 >= from => *last_to = to,
+            _ => list.push((from, to)),
+        });
+        if list.is_empty() {
+            continue;
         }
         let across_call = crosses_ordinary_call(list);
         let crosses_twice =
