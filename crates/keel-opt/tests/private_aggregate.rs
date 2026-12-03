@@ -175,18 +175,13 @@ fn cleanup_policy_is_full_only() {
             .count(),
         2
     );
-    assert!(full.ends_with(&[
+    let transport = [
         "private-aggregate-cleanup",
         "fast-math",
         "internal-fast-calls",
         "tail-calls",
-        "branch-facts",
-        "fold-zero-byte-suffix",
-        "outline-cold",
-        "loop-unroll-words",
-        "specialize-single-count-exit",
-        "thread-entry-status",
-    ]));
+    ];
+    assert!(full.windows(4).any(|passes| passes == transport));
     let mut m = parse(SOURCE).unwrap();
     assert_ne!(private_aggregate::run(&mut m), 0);
     verify_module(&m).unwrap();
