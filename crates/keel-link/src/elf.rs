@@ -503,6 +503,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         linker_symbols.insert("_DYNAMIC".into(), (d.table, false));
     }
     let placed = Placed {
+        tls: tls_header(&sections),
         sections: &sections,
         units: &units,
         globals: &globals,
@@ -1733,6 +1734,8 @@ struct SectionJob<'b> {
 
 /// Read-only view of the laid-out link, shared by the phases that write bytes.
 struct Placed<'a> {
+    /// The `PT_TLS` template.
+    tls: Option<ProgramHeader>,
     sections: &'a [Section<'a>],
     units: &'a [Unit<'a>],
     globals: &'a Globals<'a>,
@@ -1775,7 +1778,7 @@ impl<'a> Placed<'a> {
                     )
                 })?;
                 if s.info & 15 == object::elf::STT_TLS {
-                    let tls = tls_header(sections).ok_or("TLS symbol without template")?;
+                    let tls = self.tls.ok_or("TLS symbol without template")?;
                     Ok(sections[*out].offset - tls.2 + s.value)
                 } else {
                     Ok(BASE + sections[*out].offset + s.value)
@@ -2043,7 +2046,7 @@ impl<'a> Placed<'a> {
                 if selection.definition.info & 15 != object::elf::STT_TLS || import.is_some() {
                     return Err("TLS relocation requires a defined TLS symbol".into());
                 }
-                let tls = tls_header(sections).ok_or("TLS relocation without template")?;
+                let tls = self.tls.ok_or("TLS relocation without template")?;
                 if arm && matches!(r.kind, 544..=559 | 570 | 571) {
                     value += i128::from(align(16, tls.5)?);
                 } else if matches!(r.kind, 18 | 23) {
@@ -2084,7 +2087,7 @@ impl<'a> Placed<'a> {
                 let selection = self.selected.get(ui, si)?;
                 let value = self.address(ui, si)?;
                 if selection.definition.info & 15 == object::elf::STT_TLS {
-                    let tls = tls_header(sections).ok_or("TLS GOT without template")?;
+                    let tls = self.tls.ok_or("TLS GOT without template")?;
                     value.wrapping_sub(align(tls.4, tls.5)?)
                 } else {
                     value

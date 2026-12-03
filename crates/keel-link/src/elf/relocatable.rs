@@ -9,7 +9,7 @@ use super::{
 use crate::{Input, Result};
 use object::read::elf::{FileHeader, SectionHeader};
 use object::{Object, ObjectSection, ObjectSymbol, SymbolFlags, SymbolSection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Clang's list of address-significant symbols. Its symbol indexes do not
 /// survive a merge.
@@ -116,6 +116,13 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
                 "extended input section-name indices are unsupported in partial links".into(),
             );
         }
+        let discarded_groups: BTreeSet<_> = input
+            .groups
+            .membership
+            .iter()
+            .filter(|(member, _)| input.groups.discarded.contains(member))
+            .map(|(_, &group)| group)
+            .collect();
         let mut map = BTreeMap::new();
         for section in file.sections() {
             let index = section.index().0;
@@ -124,11 +131,7 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
             }
             let raw = section.elf_section_header();
             let kind = raw.sh_type(file.endian());
-            if kind == object::elf::SHT_GROUP
-                && input.groups.membership.iter().any(|(member, group)| {
-                    *group == index && input.groups.discarded.contains(member)
-                })
-            {
+            if kind == object::elf::SHT_GROUP && discarded_groups.contains(&index) {
                 continue;
             }
             if kind == object::elf::SHT_REL {
