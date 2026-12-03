@@ -92,8 +92,9 @@ For bounded GNU script final linking through the library API, see
 - RELA relocations: `R_X86_64_NONE`, `64`, `PC32`, `PLT32`, `GOTPCREL`, `32`,
   `32S`, `PC8`, `PC64`, `GOTPCRELX` and `REX_GOTPCRELX`. Static calls bind directly;
   GOT loads use resolved read-only GOT slots by default. With `--relax-got`,
-  canonical `REX_GOTPCRELX` 64-bit RIP-relative MOV address loads for selected
-  section or common definitions become LEA, and no longer need those slots.
+  canonical 64-bit RIP-relative MOV address loads (`REX_GOTPCRELX` or `GOTPCREL`)
+  for selected section or common definitions become LEA, and no longer need those
+  slots.
   Imports, undefined weak and absolute symbols, nonstandard addends/prefixes,
   overlapping relocation fields and other instruction forms keep GOT loads.
   Relaxation requires the default x86-64 final layout; scripts, AArch64 and
