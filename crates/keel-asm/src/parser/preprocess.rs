@@ -5,6 +5,7 @@
 //! integer expressions. AArch64 retains its existing restricted macro grammar.
 //! Expansion never assumes values for unresolved symbols or layout positions.
 use super::{Error, scanning};
+use keel_asm_ir::x86::Syntax;
 use std::collections::BTreeMap;
 
 const MAX_DEPTH: usize = 64;
@@ -83,6 +84,8 @@ pub(crate) struct Processor {
     macros: BTreeMap<String, Macro>,
     constants: BTreeMap<String, i128>,
     gnu: bool,
+    /// The x86 dialect at the current line.
+    syntax: Syntax,
     output: String,
     origins: Vec<Line>,
     steps: usize,
@@ -156,6 +159,7 @@ pub(crate) fn expand_statements(
         // Ordinary inputs have no expansion budget and need no macro lookup.
         let mut source = String::new();
         for line in &lines {
+            processor.syntax_directive(parts(&line.text).0);
             source.push_str(&line.text);
             source.push('\n');
         }
@@ -293,7 +297,26 @@ fn arguments(text: &str, line: &Line, declaration: bool, gnu: bool) -> Result<Ve
     Ok(result)
 }
 
+/// Which names in an operand list [`replace_constants`] substitutes.
+#[derive(Clone, Copy)]
+enum Names {
+    All,
+    /// Those of immediate operands. A memory operand keeps the identity of an
+    /// absolute symbol.
+    Immediates(Syntax),
+}
+
 impl Processor {
+    pub(crate) fn set_syntax(&mut self, syntax: Syntax) {
+        self.syntax = syntax;
+    }
+    fn syntax_directive(&mut self, op: &str) {
+        match op {
+            ".att_syntax" => self.syntax = Syntax::Att,
+            ".intel_syntax" => self.syntax = Syntax::Intel,
+            _ => {}
+        }
+    }
     fn number(&self, text: &str, line: &Line) -> Result<i128, Error> {
         if !self.gnu {
             return literal(text, line).map(i128::from);
@@ -348,6 +371,7 @@ impl Processor {
     }
     fn gnu_line(&mut self, line: &Line) -> Result<Line, Error> {
         let (op, args) = parts(&line.text);
+        self.syntax_directive(op);
         let assignment = if matches!(op, ".set" | ".equ") {
             args.split_once(',')
         } else {
@@ -358,7 +382,7 @@ impl Processor {
         if let Some((name, expr)) = assignment {
             let name = name.trim();
             keel_asm_ir::x86::symbol(name).map_err(|e| line.error(e))?;
-            let text = replace_constants(expr, &self.constants, false);
+            let text = replace_constants(expr, &self.constants, Names::All);
             if let Ok(value) = keel_asm_ir::x86::integer(&text) {
                 self.constants.insert(name.into(), value);
                 return Ok(Line {
@@ -409,19 +433,27 @@ impl Processor {
                 // through the public linear expression model.
                 let protected: Vec<_> = keel_asm_ir::x86::split_inline(args, ',')
                     .iter()
-                    .filter_map(|arg| arg.trim().strip_prefix('$'))
+                    .filter_map(|arg| match self.syntax {
+                        Syntax::Att => arg.strip_prefix('$'),
+                        Syntax::Intel => Some(keel_asm_ir::x86::strip_offset(arg).unwrap_or(arg)),
+                    })
                     .filter_map(|arg| keel_asm_ir::x86::address(arg).ok())
                     .filter(|a| a.expression.add.is_some() && a.expression.subtract.is_some())
                     .flat_map(|a| [a.expression.add.unwrap(), a.expression.subtract.unwrap()])
                     .collect();
-                if protected.is_empty() {
-                    replace_constants(args, &self.constants, true)
+                let names = Names::Immediates(self.syntax);
+                if self.syntax == Syntax::Intel
+                    && keel_asm_ir::x86::Opcode::parse(op).is_some_and(|op| op.is_direct_branch())
+                {
+                    args.to_owned()
+                } else if protected.is_empty() {
+                    replace_constants(args, &self.constants, names)
                 } else {
                     let mut constants = self.constants.clone();
                     for name in protected {
                         constants.remove(&name);
                     }
-                    replace_constants(args, &constants, true)
+                    replace_constants(args, &constants, names)
                 }
             } else {
                 keel_asm_ir::x86::split_inline(args, ',')
@@ -432,7 +464,7 @@ impl Processor {
                         }) {
                             (*arg).to_owned()
                         } else {
-                            replace_constants(arg, &self.constants, false)
+                            replace_constants(arg, &self.constants, Names::All)
                         }
                     })
                     .collect::<Vec<_>>()
@@ -935,15 +967,11 @@ fn substitute(
 
 // Quoted strings and relocation names are opaque. Parentheses protect negative
 // values and preserve precedence when a named absolute constant is substituted.
-fn replace_constants(
-    text: &str,
-    constants: &BTreeMap<String, i128>,
-    immediates_only: bool,
-) -> String {
+fn replace_constants(text: &str, constants: &BTreeMap<String, i128>, names: Names) -> String {
     let mut out = String::new();
     let mut chars = text.char_indices().peekable();
     let (mut quoted, mut escaped) = (false, false);
-    let (mut immediate, mut depth) = (false, 0usize);
+    let (mut immediate, mut depth, mut brackets) = (false, 0usize, 0i32);
     while let Some((start, c)) = chars.next() {
         if escaped {
             out.push(c);
@@ -961,6 +989,12 @@ fn replace_constants(
         if !quoted {
             if c == '$' {
                 immediate = true;
+            }
+            if c == '[' {
+                brackets += 1;
+            }
+            if c == ']' {
+                brackets -= 1;
             }
             if c == '(' {
                 depth += 1;
@@ -982,7 +1016,13 @@ fn replace_constants(
                 end = i + c.len_utf8();
             }
             let name = &text[start..end];
-            if (immediates_only && !immediate) || text.as_bytes().get(end) == Some(&b'@') {
+            let selected = match names {
+                Names::All => true,
+                Names::Immediates(Syntax::Att) => immediate,
+                // Brackets are an address; parentheses only group.
+                Names::Immediates(Syntax::Intel) => brackets == 0,
+            };
+            if !selected || text.as_bytes().get(end) == Some(&b'@') {
                 out.push_str(name);
             } else if let Some(n) = constants.get(name) {
                 out.push_str(&format!("({n})"));

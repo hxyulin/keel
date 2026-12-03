@@ -225,7 +225,7 @@ fn layout_dependent_operands_stay_symbolic() {
     // be reencoded, even though the surrounding runs are encoded once.
     let mut source = String::from("start: jmp far\n");
     source.push_str(&"mov eax, 1\n".repeat(25));
-    source.push_str("end: .set distance,end-start\npush distance\nnop\n");
+    source.push_str("end: .set distance,end-start\npush offset distance\nnop\n");
     source.push_str(&"nop\n".repeat(127));
     source.push_str("far: ret\n");
     let code = section(&assert_paths_agree(&source), ".text");

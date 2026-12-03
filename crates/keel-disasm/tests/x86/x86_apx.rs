@@ -124,7 +124,7 @@ fn rex2_requires_feature_and_rejects_unimplemented_encodings() {
         "crc32 r16,rax",
         "vaddps xmm0,xmm1,[r16]",
         "add r16,r17,r18",
-        "mov r32,rax",
+        "mov [r32*2],rax",
     ] {
         assert!(
             keel_asm::x86::assemble_object_with_features(source, Features::all_known()).is_err(),

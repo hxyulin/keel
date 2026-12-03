@@ -651,6 +651,7 @@ impl<'r, 'a> Request<'r, 'a> {
         let mut items = Items::new(self.features);
         items.parser = x86::SourceParser::new(self.syntax);
         items.register_aliases = source::RegisterAliases::new(self.syntax == Syntax::Att);
+        items.preprocessor.set_syntax(self.syntax);
         items.metrics = metrics.then(Vec::new);
         let mut unavailable = inputs::unavailable;
         fill(&mut items, self.resolver.unwrap_or(&mut unavailable))?;

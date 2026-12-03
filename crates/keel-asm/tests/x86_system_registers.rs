@@ -93,7 +93,14 @@ fn system_register_literals_roundtrip_and_reject_invalid_operands() {
             Instruction::parse_intel(intel).unwrap()
         );
     }
-    for att in ["movl %cr0,%eax", "movw %ax,%dr0", "movb %dr0,%al"] {
+    for att in [
+        "movl %cr0,%eax",
+        "movw %ax,%dr0",
+        "movb %dr0,%al",
+        "movq %rax,%cr1",
+        "movq %rax,%cr9",
+        "movq %rax,%dr8",
+    ] {
         assert!(Instruction::parse_att(att).is_err(), "{att}");
     }
     for source in [
@@ -105,9 +112,6 @@ fn system_register_literals_roundtrip_and_reject_invalid_operands() {
         "mov cr0,[rax]",
         "mov xmm0,dr0",
         "mov dr0,cr0",
-        "mov cr1,rax",
-        "mov cr9,rax",
-        "mov dr8,rax",
         "lock mov cr0,rax",
         "mov rax,[cr0]",
         "mov rax,[rax+dr0*2]",

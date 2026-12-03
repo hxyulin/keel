@@ -353,7 +353,15 @@ fn segment_prefix(s: &str, prefix: bool) -> (&str, Option<u8>) {
     }
     (s, None)
 }
-fn operand(s: &str, prefix: bool) -> Result<Operand, String> {
+/// The operand of a leading Intel `offset` operator, which takes a symbol's
+/// address.
+pub fn strip_offset(s: &str) -> Option<&str> {
+    let (operator, address) = s.split_once(char::is_whitespace)?;
+    operator
+        .eq_ignore_ascii_case("offset")
+        .then(|| address.trim_start())
+}
+fn operand(s: &str, prefix: bool, branch: bool) -> Result<Operand, String> {
     if let Some(reg) = intel_register(s, prefix) {
         return Ok(Operand::Register(reg));
     }
@@ -470,9 +478,18 @@ fn operand(s: &str, prefix: bool) -> Result<Operand, String> {
         mem.check_parsed_address()?;
         return Ok(Operand::Memory(mem));
     }
-    Ok(Operand::Immediate(address(
-        s.strip_prefix("offset ").unwrap_or(s),
-    )?))
+    if let Some(s) = strip_offset(s) {
+        return Ok(Operand::Immediate(address(s)?));
+    }
+    let a = address(s)?;
+    // A symbol names its memory unless `offset` precedes it or it is a branch
+    // target. A symbol difference is a number.
+    if !branch && a.expression.add.is_some() && a.expression.subtract.is_none() {
+        let mut memory = Memory::parsed(0, None);
+        memory.displacement = a;
+        return Ok(Operand::Memory(memory));
+    }
+    Ok(Operand::Immediate(a))
 }
 fn parse_instruction(s: &str, syntax: Syntax, prefix: bool) -> Result<Instruction, String> {
     let s = s.trim();
@@ -542,12 +559,14 @@ impl Instruction {
         let name = lowercase(mnemonic);
         let opcode = Opcode::parse(&name)
             .ok_or_else(|| format!("unsupported x86 instruction `{mnemonic}`"))?;
+        let branch = opcode.is_direct_branch()
+            || matches!(opcode, Opcode::Extension(ExtensionOpcode::Jmpabs));
         let operands = if operands.trim().is_empty() {
             Vec::new()
         } else {
             split_inline(operands, ',')
                 .into_iter()
-                .map(|s| operand(s, prefix))
+                .map(|s| operand(s, prefix, branch))
                 .collect::<Result<_, _>>()?
         };
         if matches!(opcode, Opcode::X87(op) if op.environment())

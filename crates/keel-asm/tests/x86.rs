@@ -888,17 +888,45 @@ fn branch_layout_matches_clang_and_gnu_with_aliases_and_alignment() {
 }
 
 #[test]
+fn intel_symbols_are_memory_unless_offset_or_constant() {
+    for (bare, explicit) in [
+        ("mov eax, foo", "mov eax, [foo]"),
+        ("add rax, foo+4", "add rax, [foo+4]"),
+        ("mov foo, eax", "mov [foo], eax"),
+        ("push foo", "push qword ptr [foo]"),
+        ("mov rax, foo@tpoff", "mov rax, [foo@tpoff]"),
+        ("mov eax, OFFSET foo", "mov eax, offset foo"),
+        ("call foo", "call offset foo"),
+    ] {
+        let object = assemble_object(bare).unwrap();
+        assert_eq!(object, assemble_object(explicit).unwrap(), "{bare}");
+    }
+    assert_eq!(text("mov eax, foo")[..3], [0x8b, 0x04, 0x25]);
+    for (source, expected) in [
+        // A constant assigned earlier is an immediate, except in brackets.
+        (".set n,7\nmov eax, n+1", "mov eax, 8"),
+        ("n=7\nmov eax, offset n", "mov eax, 7"),
+        (".set n,7\nmov eax, [n]", "mov eax, [7]"),
+        ("mov eax, n\n.set n,7", "mov eax, [7]"),
+        // So is a difference.
+        ("a: nop\nb: mov eax, b-a", "nop\nmov eax, 1"),
+    ] {
+        assert_eq!(text(source), text(expected), "{source}");
+    }
+}
+
+#[test]
 fn layout_dependent_absolute_operands_are_reencoded() {
     // The first branch widening changes an already-defined absolute alias from
     // 127 to 130: PUSH must switch from imm8 to imm32 on the next pass.
     let code = text(
-        "start: jmp far\n.zero 125\nend: .set distance,end-start\npush distance\n.zero 128\nfar: ret",
+        "start: jmp far\n.zero 125\nend: .set distance,end-start\npush offset distance\n.zero 128\nfar: ret",
     );
     assert_eq!(code[0], 0xe9);
     assert_eq!(&code[130..135], &[0x68, 130, 0, 0, 0]);
     // A later alias remains a symbolic immediate, even when its final value
     // fits an imm8. This is the before-definition versus forward-alias rule.
-    let code = text("push forward\n.set forward,1\n");
+    let code = text("push offset forward\n.set forward,1\n");
     assert_eq!(code, [0x68, 1, 0, 0, 0]);
 }
 
