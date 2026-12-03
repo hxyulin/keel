@@ -35,9 +35,8 @@
 	lea	r8, [rbp + -64]
 	# v8 = ptradd v34, v7
 	# v9 = load.i32 v8
-	mov	r8d, dword ptr [r8 + rsi * 4]
 	# v10 = sext.i64 v9
-	movsxd	r8, r8d
+	movsxd	r8, dword ptr [r8 + rsi * 4]
 	# v11 = iadd v36, v10
 	add	rdi, r8
 	# v12 = iconst.i64 1

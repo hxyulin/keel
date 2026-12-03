@@ -89,9 +89,9 @@ covers! {
     X86PackedLowLoad = "x86-packed-low-load", X86;
     /// An m128 load widened to YMM, as one VPMOVSXDQ.
     X86PackedWideLoad = "x86-packed-wide-load", X86;
-    /// An i8 load sign-extended to i32, as one MOVSX.
     X86MemoryIncrement = "x86-memory-increment", X86;
-    X86SignedByteLoad = "x86-signed-byte-load", X86;
+    /// An integer load sign-extended to i32 or i64, as one MOVSX or MOVSXD.
+    X86SignedLoad = "x86-signed-load", X86;
     /// Scalar absolute value as CMP and CSNEG.
     Aarch64Abs = "aarch64-abs", AARCH64;
     /// A widened absolute difference accumulated as SABAL.

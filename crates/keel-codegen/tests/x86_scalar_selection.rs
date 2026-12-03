@@ -22,8 +22,8 @@ mod x86_mask_test;
 mod x86_memory_cmp;
 #[path = "x86_scalar_selection/x86_memory_rhs.rs"]
 mod x86_memory_rhs;
-#[path = "x86_scalar_selection/x86_signed_byte_load.rs"]
-mod x86_signed_byte_load;
+#[path = "x86_scalar_selection/x86_signed_load.rs"]
+mod x86_signed_load;
 #[path = "x86_scalar_selection/x86_size.rs"]
 mod x86_size;
 #[path = "x86_scalar_selection/x86_size_constants.rs"]

@@ -2140,9 +2140,9 @@ impl<'a> FunctionCompiler<'a> {
                 let addr = self.packed_positive_values[&inst];
                 self.vector_positive32(addr, result);
             }
-            Some(Cover::X86SignedByteLoad) => {
-                let addr = self.selection.signed_byte_memory[&inst];
-                self.signed_byte_load(addr, result);
+            Some(Cover::X86SignedLoad) => {
+                let (addr, ty) = self.selection.signed_loads[&inst];
+                self.signed_load(addr, ty, result);
             }
             Some(Cover::X86PackedWideLoad) => {
                 // Materialize every address leaf before writing the allocated
@@ -5368,11 +5368,17 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// Resolve every address leaf before the destination write, including
-    /// an address/result register alias. Complete the ordinary i32 spill home.
-    fn signed_byte_load(&mut self, addr: Value, result: Option<Value>) {
-        let at = self.mem(addr, S0, Type::I8);
+    /// an address/result register alias. Complete the ordinary spill home.
+    fn signed_load(&mut self, addr: Value, from: Type, result: Option<Value>) {
+        let at = self.mem(addr, S0, from);
         let d = self.def_reg(result);
-        self.emit(Opcode::Movsx, [asm_arg(r32(d)), asm_arg(at)]);
+        let to = reg(d, result.map_or(Type::I32, |v| self.ty(v)));
+        let op = if from == Type::I32 {
+            Opcode::Movsxd
+        } else {
+            Opcode::Movsx
+        };
+        self.emit(op, [asm_arg(to), asm_arg(at)]);
         self.def_done(result, d);
     }
 

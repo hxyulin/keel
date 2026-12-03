@@ -52,9 +52,8 @@
 	lea	rdi, [rbp + -88]
 	# v19 = ptradd v89, v18
 	# v20 = load.i32 v19
-	mov	edi, dword ptr [rdi + r8 * 4]
 	# v21 = sext.i64 v20
-	movsxd	rdi, edi
+	movsxd	rdi, dword ptr [rdi + r8 * 4]
 	# v22 = iadd v100, v21
 	add	rsi, rdi
 	# v23 = iconst.i64 1
@@ -80,11 +79,10 @@
 	mov	r9, rdi
 	# v34 = iconst.i64 7
 	# v35 = and v33, v34
-	and	r9, 7
 	# v37 = iconst.i32 2
 	mov	ebx, 2
 	# v38 = select v35, v37, v29
-	test	r9, r9
+	test	r9b, 7
 	mov	rax, rsi
 	cmovne	rax, rbx
 	mov	rsi, rax
@@ -92,11 +90,10 @@
 	mov	r9, r8
 	# v40 = iconst.i64 15
 	# v41 = and v39, v40
-	and	r9, 15
 	# v43 = iconst.i32 3
 	mov	ebx, 3
 	# v44 = select v41, v43, v38
-	test	r9, r9
+	test	r9b, 15
 	mov	rax, rsi
 	cmovne	rax, rbx
 	mov	rsi, rax

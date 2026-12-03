@@ -1935,7 +1935,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::X86PackedAndNot
                 | Cover::X86PackedLowLoad
                 | Cover::X86PackedWideLoad
-                | Cover::X86SignedByteLoad),
+                | Cover::X86SignedLoad),
             ) => unreachable!("x86 cover {} on AArch64", cover.name()),
             // Generated tree rules and custom selectors.
             None => {

@@ -292,7 +292,7 @@ the separate load. Selection without trees and AArch64 are unchanged. Each fold 
 a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
 `x86-compare-memory`, `x86-binary-memory`, `indexed-address`,
 `offset-address`, `x86-packed-wide-load`, `x86-mask-test`,
-`x86-signed-byte-load` and `x86-packed-low-load`, in the order listed below.
+`x86-signed-load` and `x86-packed-low-load`, in the order listed below.
 
 - **Integer compare RHS.** An adjacent single-use i8, i16, i32 or i64 load that
   is the right operand of an integer comparison becomes
@@ -328,10 +328,10 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   Only constants may sit between AND and its sole user. Selection runs before
   compare/branch/select fusion. Shared AND results and masks that need a
   register keep the AND.
-- **Signed byte loads.** An ordinary `load.i8` followed by `sext.i32`, with one
-  use of the byte and identical source locations, becomes
-  `movsx r32, byte ptr [address]`. The address is read before the destination
-  is written, so they may alias.
+- **Signed loads.** An ordinary i8, i16 or i32 load followed by a sign extension
+  to i32 or i64, with one use of the loaded value and identical source locations,
+  becomes one `movsx` or `movsxd` with a memory operand. The address is read
+  before the destination is written, so they may alias.
 - **Signed dword widening loads.** With SSE4.1, the adjacent chain
   `load.i64; vsplat.i64x2; bitcast.i32x4; swiden_low.i64x2` with single-use
   intermediates becomes `pmovsxdq xmm, m64`.
@@ -367,7 +367,7 @@ is used only by that branch.
 | `x86-float-literal` | backend | Single-use float constant as the memory operand of `fadd`, `fsub`, `fmul` or `fdiv` |
 | `x86-wide-extend` | backend | `i128` add, subtract, multiply or logic that reads a `uext` operand before its extension. A 64 by 64-bit product is one `mul`, or one `imul` for `sext` |
 | `x86-wide-extract` | backend | `trunc` of an `i128` right shift by a literal |
-| `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-byte-load` | backend | Widening loads |
+| `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-load` | backend | Widening loads |
 
 ### LEA for multiply by three plus a constant
 

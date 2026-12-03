@@ -202,8 +202,8 @@ pub struct Selection {
     pub(crate) division_remainders: HashMap<Inst, Inst>,
     /// Scalar compare consumed directly by a select.
     pub(crate) select_compares: HashMap<Inst, Inst>,
-    /// Exact adjacent ordinary i8 load consumed by sext.i32.
-    pub(crate) signed_byte_memory: HashMap<Inst, Value>,
+    /// Address and type of the adjacent ordinary load that a sext consumes.
+    pub(crate) signed_loads: HashMap<Inst, (Value, Type)>,
     allocation_operands: OperandTable,
     // Operand occurrences removed by fold_operands, so later target folding
     // (including addresses known only after allocation) does not remove them twice.
@@ -1628,9 +1628,9 @@ impl Selection {
         plan
     }
 
-    /// Preserve the byte access position; only inert constants may separate
+    /// Preserve the access position; only inert constants may separate
     /// the load and conversion. Run after address selection and before allocation.
-    pub(crate) fn fold_signed_byte_loads(&mut self, func: &Function, uses: &[u8]) {
+    pub(crate) fn fold_signed_loads(&mut self, func: &Function, uses: &[u8]) {
         for block in func.blocks() {
             let mut previous = None;
             for &consumer in func.block_insts(block) {
@@ -1650,7 +1650,7 @@ impl Selection {
                 previous = Some(consumer);
                 let Some(load) = candidate else { continue };
                 let InstData::Load {
-                    ty: Type::I8,
+                    ty: ty @ (Type::I8 | Type::I16 | Type::I32),
                     addr,
                     flags,
                 } = *func.inst_data(load)
@@ -1659,7 +1659,7 @@ impl Selection {
                 };
                 let InstData::Convert {
                     op: ConvertOp::Sext,
-                    ty: Type::I32,
+                    ty: Type::I32 | Type::I64,
                     arg,
                 } = *func.inst_data(consumer)
                 else {
@@ -1681,9 +1681,9 @@ impl Selection {
                 // Transfer all selected leaves, including indexed and symbolic
                 // addresses. Never resurrect the covered address's SSA result.
                 let operands = self.operands(func, load);
-                self.claim(Cover::X86SignedByteLoad, consumer);
+                self.claim(Cover::X86SignedLoad, consumer);
                 self.set_operands(consumer, operands);
-                self.signed_byte_memory.insert(consumer, func.resolve(addr));
+                self.signed_loads.insert(consumer, (func.resolve(addr), ty));
                 self.cover(load);
             }
         }
@@ -1914,7 +1914,7 @@ impl Selection {
 }
 
 #[cfg(test)]
-mod signed_byte_tests {
+mod signed_load_tests {
     use super::*;
     const SOURCE: &str = "func @f(ptr,i64,i8,i32) {\nblock0(v0:ptr,v1:i64,v2:i8,v3:i32):\n v4 = load.i8 v0\n v5 = sext.i32 v4\n return\n}\n";
     #[test]
@@ -1955,8 +1955,8 @@ mod signed_byte_tests {
                         }),
                     ),
                 }
-                s.fold_signed_byte_loads(f, &crate::fold::use_counts(f));
-                assert!(s.signed_byte_memory.is_empty(), "{at} {boundary}");
+                s.fold_signed_loads(f, &crate::fold::use_counts(f));
+                assert!(s.signed_loads.is_empty(), "{at} {boundary}");
             }
         }
         let m = keel_ir::parse(SOURCE).unwrap();
@@ -1965,7 +1965,7 @@ mod signed_byte_tests {
         let mut s = Selection::default();
         let leaves = vec![Value::new(0), Value::new(1)];
         s.set_operands(pair[0], leaves.clone());
-        s.fold_signed_byte_loads(f, &crate::fold::use_counts(f));
+        s.fold_signed_loads(f, &crate::fold::use_counts(f));
         assert!(s.covered(pair[0]));
         assert_eq!(s.operands(f, pair[1]), leaves);
     }

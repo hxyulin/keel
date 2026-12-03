@@ -635,7 +635,7 @@ impl Covers {
             Cover::X86PackedWideLoad,
         ]
         .map(on);
-        let signed_byte = on(Cover::X86SignedByteLoad);
+        let signed_load = on(Cover::X86SignedLoad);
         let compact_flags = size_preset
             && !present.inline_asm
             && (!present.intrinsic
@@ -729,8 +729,8 @@ impl Covers {
                 pipeline.selector.x86_features(),
             ));
         }
-        if signed_byte {
-            selection.fold_signed_byte_loads(func, uses);
+        if signed_load {
+            selection.fold_signed_loads(func, uses);
         }
         let literal_operands = if present.float_constant
             && goal != crate::CodegenGoal::Size

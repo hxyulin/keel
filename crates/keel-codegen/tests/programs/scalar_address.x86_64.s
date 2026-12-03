@@ -17,9 +17,8 @@
 	# v2 = ptradd v0, v1
 	add	rsi, 8
 	# v3 = load.i8 v2
-	movzx	esi, byte ptr [rsi]
 	# v4 = sext.i64 v3
-	movsx	rsi, sil
+	movsx	rsi, byte ptr [rsi]
 	# return v4
 	mov	rax, rsi
 	mov	rsp, rbp
@@ -89,9 +88,8 @@
 	mov	rdi, rsi
 	call	"scalar_touch"@PLT
 	# v3 = load.i8 v2
-	movzx	esi, byte ptr [rbx]
 	# v4 = sext.i64 v3
-	movsx	rsi, sil
+	movsx	rsi, byte ptr [rbx]
 	# return v4
 	mov	rax, rsi
 	lea	rsp, [rbp + -8]
@@ -244,7 +242,7 @@
 	# v2 = and v0, v1
 	# v3 = iconst.i32 0
 	# v4 = icmp.eq v2, v3
-	test	esi, 15
+	test	sil, 15
 	sete	sil
 	# v5 = uext.i32 v4
 	movzx	esi, sil
