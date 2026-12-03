@@ -233,8 +233,10 @@ fn sha256_rounds_preserve_pinned_ymm0_zmm0_and_every_third_input_alias() {
                 keel_codegen::x86_64::compile_with_pipeline(&module, &pools, &pipeline).unwrap();
             let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(
-                normalized.contains("movdqu xmm15, xmm0")
-                    && normalized.contains("movdqu xmm0, xmm15"),
+                ["y", "z"].iter().all(|w| {
+                    normalized.contains(&format!("vmovups {w}mm15, {w}mm0"))
+                        && normalized.contains(&format!("vmovups {w}mm0, {w}mm15"))
+                }),
                 "{text}"
             );
             let program =

@@ -11,11 +11,23 @@ impl FunctionCompiler<'_> {
             }
         }
         let rounds = id == Intrinsic::X86Sha256rnds2;
+        // VEX moves clear the upper lanes, so wide functions save all of them.
+        let save = if self.wide_vectors {
+            Opcode::Vmovups
+        } else {
+            Opcode::Movdqu
+        };
+        let width = self.simd_bits;
         if rounds {
             // XMM0 can hold either explicit source or an unrelated live value.
-            // Stage explicit sources first, then preserve its low 128 bits. Legacy
-            // moves leave its upper YMM/ZMM lanes intact.
-            self.emit(Opcode::Movdqu, [asm_arg(xmm(FS2)), asm_arg(xmm(0))]);
+            // Stage explicit sources first, then preserve the whole register.
+            self.emit(
+                save,
+                [
+                    asm_arg(simd_width(FS2, width)),
+                    asm_arg(simd_width(0, width)),
+                ],
+            );
             let source = self.use_freg(args[2], 0);
             if source != 0 {
                 self.emit(Opcode::Movdqu, [asm_arg(xmm(0)), asm_arg(xmm(source))]);
@@ -29,7 +41,13 @@ impl FunctionCompiler<'_> {
         };
         self.emit(op, [asm_arg(xmm(FS0)), asm_arg(xmm(FS1))]);
         if rounds {
-            self.emit(Opcode::Movdqu, [asm_arg(xmm(0)), asm_arg(xmm(FS2))]);
+            self.emit(
+                save,
+                [
+                    asm_arg(simd_width(0, width)),
+                    asm_arg(simd_width(FS2, width)),
+                ],
+            );
         }
         let d = self.def_freg(result);
         if d != FS0 {
