@@ -341,8 +341,7 @@ Linvariant_block1:
 	; v9 = iconst.i64 0
 	; v10 = icmp.eq v7, v9
 	; brif v10, block3, block2
-	cmp	x10, #0
-	b.eq	Linvariant_block3
+	cbz	x10, Linvariant_block3
 Linvariant_block2:
 	; v11 = iadd v8, v3
 	add	x12, x12, x11

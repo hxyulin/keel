@@ -223,8 +223,7 @@ Lscalar_bool_block0:
 	; v4 = iconst.i32 0
 	; v5 = icmp.eq v3, v4
 	; brif v5, block1, block2
-	cmp	w11, #0
-	b.eq	Lscalar_bool_block1
+	cbz	w11, Lscalar_bool_block1
 Lscalar_bool_block2:
 	; return v1
 	mov	x0, x10

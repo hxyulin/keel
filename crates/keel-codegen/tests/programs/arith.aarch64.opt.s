@@ -574,8 +574,7 @@ Lswap_loop_block1:
 	; v6 = iconst.i64 0
 	; v7 = icmp.eq v5, v6
 	; brif v7, block3, block2
-	cmp	x11, #0
-	b.eq	Lswap_loop_block3
+	cbz	x11, Lswap_loop_block3
 Lswap_loop_block2:
 	; v8 = iconst.i64 1
 	; v9 = isub v5, v8

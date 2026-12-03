@@ -157,8 +157,7 @@ Lnull_branch_block0:
 	; v2 = inttoptr.ptr v1
 	; v3 = icmp.eq v0, v2
 	; brif v3, block1, block2
-	cmp	x9, #0
-	b.eq	Lnull_branch_block1
+	cbz	x9, Lnull_branch_block1
 Lnull_branch_block2:
 	; v5 = iconst.i64 91
 	movz	x9, #0x5b

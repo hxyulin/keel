@@ -1306,8 +1306,7 @@ Lk_lock_block1:
 	mov	x10, x8
 	; v5 = icmp.eq v3, v1
 	; brif v5, block2, block1
-	cmp	w10, #0
-	b.ne	Lk_lock_block1
+	cbnz	w10, Lk_lock_block1
 Lk_lock_block2:
 	; return
 	ldp	x29, x30, [sp], #16

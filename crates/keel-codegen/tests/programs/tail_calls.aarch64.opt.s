@@ -17,8 +17,7 @@ Lk_sum_block0:
 	; v2 = iconst.i64 0
 	; v3 = icmp.eq v0, v2
 	; brif v3, block1, block2
-	cmp	x9, #0
-	b.eq	Lk_sum_block1
+	cbz	x9, Lk_sum_block1
 Lk_sum_block2:
 	; v4 = iadd v0, v1
 	add	x10, x9, x10
@@ -54,8 +53,7 @@ Lk_even_block0:
 	; v1 = iconst.i64 0
 	; v2 = icmp.eq v0, v1
 	; brif v2, block1, block2
-	cmp	x9, #0
-	b.eq	Lk_even_block1
+	cbz	x9, Lk_even_block1
 Lk_even_block2:
 	; v4 = iconst.i64 1
 	; v5 = isub v0, v4
@@ -90,8 +88,7 @@ Lk_odd_block0:
 	; v1 = iconst.i64 0
 	; v2 = icmp.eq v0, v1
 	; brif v2, block1, block2
-	cmp	x9, #0
-	b.eq	Lk_odd_block1
+	cbz	x9, Lk_odd_block1
 Lk_odd_block2:
 	; v4 = iconst.i64 1
 	; v5 = isub v0, v4
@@ -127,8 +124,7 @@ Lk_indirect_block0:
 	; v2 = iconst.i64 0
 	; v3 = icmp.eq v1, v2
 	; brif v3, block1, block2
-	cmp	x10, #0
-	b.eq	Lk_indirect_block1
+	cbz	x10, Lk_indirect_block1
 Lk_indirect_block2:
 	; v5 = iconst.i64 1
 	; v6 = isub v1, v5

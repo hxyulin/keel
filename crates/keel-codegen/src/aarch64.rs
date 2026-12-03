@@ -819,6 +819,7 @@ const MAX_FRAME_SIZE: usize = (1 << 24) - 16;
 enum BrifTest {
     Flags(&'static str),
     Zero(Reg),
+    Nonzero(Reg),
     Bit { register: u8, bit: u8, set: bool },
 }
 
@@ -4816,6 +4817,7 @@ impl<'a> FunctionCompiler<'a> {
                 );
             }
             BrifTest::Zero(register) => self.compare_branch(register, truth, target),
+            BrifTest::Nonzero(register) => self.compare_branch(register, !truth, target),
             BrifTest::Bit { register, bit, set } => {
                 self.bit_branches = true;
                 self.out
