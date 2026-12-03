@@ -37,7 +37,7 @@ entry. `OptimizationContext::new` gives the native vector targets
 receives a `ModuleContext`. It names the functions the pass may change, collects
 inline sites for a report and records which functions the pass changed.
 Behavior comes from pass properties, never from pass names:
-`requires_canonical_form`, `produces_canonical_form`, `deterministic`,
+`requires_canonical_form`, `produces_canonical_form`, `deterministic`, `arranges_values`,
 `uses_inline_budget` (Full's shared inlining allowance) and `family`, which
 names the function policy (inlining, unrolling or vectorization) that adds the
 pass to or removes it from a function's schedule.
@@ -53,6 +53,12 @@ unchanged, so it hashes a function again only after a reported change.
 `Function::fingerprint` lists the state it covers. Clean-cache
 entries belong to pass instances, so a repeated unchanged instance stays
 skipped until its function changes.
+
+`gvn`, `gcm` and `canonicalize` have the property `arranges_values`. They undo
+part of each other's work in every round, so functions never look unchanged to
+that cache. Where a pipeline repeats a round of passes, the manager therefore
+skips the second one for each function that only these passes changed in the
+first.
 
 `OptimizeOptions` also carries debugging controls. `disabled` skips passes by
 name wherever they appear, including function-attribute schedules.

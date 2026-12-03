@@ -293,7 +293,7 @@ Lnarrow_end:
 	.p2align	2
 _machine:
 Lmachine_begin:
-	; regalloc: v0=x9 v1=x10 v2=x10 v3=x11 v4=x12 v7=x10 v10=x12 v13=x11 v14=x12 v15=x11 v18=x12 v22=x9 v23=x12 v28=x11 v29=x11
+	; regalloc: v0=x9 v1=x10 v2=x10 v3=x11 v4=x12 v7=x10 v10=x12 v13=x11 v14=x12 v15=x11 v18=x12 v22=x9 v23=x12 v26=x11 v27=x11
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -327,9 +327,9 @@ Lmachine_block2:
 Lmachine_block5:
 	; v18 = isub v4, v7
 	sub	x12, x12, x10
-	; v29 = iconst.i64 0
+	; v27 = iconst.i64 0
 	movz	x11, #0x0
-	; jump block1(v7, v29, v18)
+	; jump block1(v7, v27, v18)
 	b	Lmachine_block1
 Lmachine_block4:
 	; v13 = iconst.i64 3
@@ -341,11 +341,11 @@ Lmachine_block4:
 	; jump block1(v7, v15, v14)
 	b	Lmachine_block1
 Lmachine_block3:
-	; v28 = iconst.i64 1
+	; v26 = iconst.i64 1
 	movz	x11, #0x1
-	; v10 = iadd v4, v28
+	; v10 = iadd v4, v26
 	add	x12, x12, #1
-	; jump block1(v7, v28, v10)
+	; jump block1(v7, v26, v10)
 	b	Lmachine_block1
 Lmachine_block6:
 	; v22 = iconst.i64 -1

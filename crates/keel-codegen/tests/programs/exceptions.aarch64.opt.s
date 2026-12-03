@@ -318,7 +318,7 @@ Lk_two_ttbase:
 	.p2align	2
 _k_invoke_storage:
 Lk_invoke_storage_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x13 v6=x14 v7=x15 v8=x19 v9=x20 v10=x21 v11=x22 v12=x23 v13=x9 v14=x9 v15=x10 v16=x9 v17=x9 v22=x9 v23=x9
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x13 v6=x14 v7=x15 v8=x19 v9=x20 v10=x21 v11=x22 v12=x23 v13=x9 v14=x9 v15=x10 v16=x9 v17=x9 v20=x9 v21=x9
 	.cfi_startproc
 	.cfi_personality 155, ___gxx_personality_v0
 	.cfi_lsda 16, Lk_invoke_storage_lsda
@@ -399,8 +399,8 @@ Lk_invoke_storage_block2:
 	mov	x9, x0
 	; call @__cxa_end_catch()
 	bl	___cxa_end_catch
-	; v22 = stack_addr ss0
-	; v17 = load.i64 notrap v22
+	; v20 = stack_addr ss0
+	; v17 = load.i64 notrap v20
 	ldr	x9, [sp, #64]
 	; return v17
 	mov	x0, x9
@@ -411,8 +411,8 @@ Lk_invoke_storage_block2:
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_invoke_storage_block1:
-	; v23 = stack_addr ss0
-	; v13 = load.i64 notrap v23
+	; v21 = stack_addr ss0
+	; v13 = load.i64 notrap v21
 	ldr	x9, [sp, #64]
 	; return v13
 	mov	x0, x9
@@ -456,7 +456,7 @@ Lk_invoke_storage_ttbase:
 	.p2align	2
 _k_slot_pad:
 Lk_slot_pad_begin:
-	; regalloc: v0=x9 v1=x10 v2=x9 v3=x9 v4=x9 v5=x10 v6=x9 v7=x10 v8=x10 v9=x9 v10=x9 v15=x10
+	; regalloc: v0=x9 v1=x10 v2=x9 v3=x9 v4=x9 v5=x10 v6=x9 v7=x10 v8=x10 v9=x9 v10=x9 v13=x10
 	.cfi_startproc
 	.cfi_personality 155, ___gxx_personality_v0
 	.cfi_lsda 16, Lk_slot_pad_lsda
@@ -495,13 +495,13 @@ Lk_slot_pad_block2:
 	movz	w10, #0x63
 	; store volatile v7, v2
 	str	w10, [sp, #4]
-	; v15 = stack_addr ss0
-	; v8 = load.i32 volatile v15
+	; v13 = stack_addr ss0
+	; v8 = load.i32 volatile v13
 	ldr	w10, [sp, #0]
 	; v9 = load.i32 volatile v2
 	ldr	w9, [sp, #4]
 	; intrinsic lifetime_end(v2)
-	; intrinsic lifetime_end(v15)
+	; intrinsic lifetime_end(v13)
 	; v10 = iadd v8, v9
 	add	w9, w10, w9
 	; return v10
@@ -510,8 +510,8 @@ Lk_slot_pad_block2:
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_slot_pad_block1:
-	; v16 = stack_addr ss0
-	; intrinsic lifetime_end(v16)
+	; v14 = stack_addr ss0
+	; intrinsic lifetime_end(v14)
 	; return v3
 	mov	x0, x9
 	mov	sp, x29

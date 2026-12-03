@@ -24,7 +24,8 @@ impl Pass for Observer {
 }
 
 /// Reports a change to @g only; reporting more than changed is allowed.
-struct TouchG;
+/// The flag says that the change only arranges values.
+struct TouchG(bool);
 impl Pass for TouchG {
     fn name(&self) -> &'static str {
         "touch-g"
@@ -34,6 +35,9 @@ impl Pass for TouchG {
     }
     fn run(&self, f: &mut Function, _: &keel_opt::OptimizationContext) -> bool {
         f.name == "g"
+    }
+    fn arranges_values(&self) -> bool {
+        self.0
     }
 }
 
@@ -87,12 +91,27 @@ fn deterministic_passes_skip_only_functions_unchanged_since_a_clean_run() {
     let det = Observer(AtomicUsize::new(0), true);
     assert_eq!(runs(&[&det, &det, &det], &det), 2);
     // A reported change renews only that function.
-    assert_eq!(runs(&[&det, &TouchG, &det], &det), 3);
+    assert_eq!(runs(&[&det, &TouchG(false), &det], &det), 3);
     // Default module tracking renews every function only on a change.
     assert_eq!(runs(&[&det, &ModuleNoop(true), &det], &det), 4);
     assert_eq!(runs(&[&det, &ModuleNoop(false), &det], &det), 2);
     let plain = Observer(AtomicUsize::new(0), false);
     assert_eq!(runs(&[&plain, &plain, &plain], &plain), 6);
+}
+
+#[test]
+fn a_repeated_round_skips_functions_whose_values_were_only_rearranged() {
+    let det = Observer(AtomicUsize::new(0), true);
+    for (arranges, module_change, expected) in
+        [(true, false, 2), (false, false, 3), (true, true, 4)]
+    {
+        let (touch, module) = (TouchG(arranges), ModuleNoop(module_change));
+        let round: [&dyn Pass; 3] = [&module, &det, &touch];
+        assert_eq!(runs(&[round, round].concat(), &det), expected);
+    }
+    // The next passes are no round, so they run.
+    let touch = TouchG(true);
+    assert_eq!(runs(&[&det, &touch, &det], &det), 3);
 }
 
 /// Edits a function with `edit` and reports no change.
@@ -168,7 +187,7 @@ fn run_verified(source: &str, passes: &[&dyn Pass]) {
 #[test]
 fn honest_unchanged_passes_pass_the_audit() {
     let det = Observer(AtomicUsize::new(0), true);
-    run_verified(IR, &[&det, &ModuleNoop(false), &TouchG, &det]);
+    run_verified(IR, &[&det, &ModuleNoop(false), &TouchG(false), &det]);
 }
 
 #[test]

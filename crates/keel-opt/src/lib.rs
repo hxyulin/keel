@@ -178,6 +178,13 @@ pub trait Pass: Sync {
         false
     }
 
+    /// Whether this pass only merges, reorders and places equal values. Where
+    /// a round of passes changed a function in no other way, the manager skips
+    /// an identical round that follows.
+    fn arranges_values(&self) -> bool {
+        false
+    }
+
     /// Whether this deterministic function pass can run independently on each
     /// function, in any cross-function order. A batch skips the module hook,
     /// so an eligible pass must always use the default module hook.
@@ -273,6 +280,7 @@ pub(crate) struct BuiltinPass {
     run: fn(&mut Function, &OptimizationContext) -> bool,
     requires_canonical: bool,
     produces_canonical: bool,
+    arranges_values: bool,
     family: PassFamily,
     parallel: bool,
 }
@@ -288,6 +296,7 @@ impl BuiltinPass {
             run,
             requires_canonical: false,
             produces_canonical: false,
+            arranges_values: false,
             family: PassFamily::Other,
             parallel: true,
         }
@@ -322,6 +331,9 @@ impl Pass for BuiltinPass {
     }
     fn produces_canonical_form(&self) -> bool {
         self.produces_canonical
+    }
+    fn arranges_values(&self) -> bool {
+        self.arranges_values
     }
     fn deterministic(&self) -> bool {
         true
@@ -524,11 +536,14 @@ register_passes! {
         "route incoming constants around a shared integer status check",
         |f, context| context.target == VectorTarget::X86Sse2 && thread_constant_edges::run(f),
     ),
-    GVN = &BuiltinPass::new(
-        "gvn",
-        "replace equivalent pure instructions with a dominating computation",
-        |f, _| gvn::run(f),
-    ),
+    GVN = &BuiltinPass {
+        arranges_values: true,
+        ..BuiltinPass::new(
+            "gvn",
+            "replace equivalent pure instructions with a dominating computation",
+            |f, _| gvn::run(f),
+        )
+    },
     GVN_SIZE = &BuiltinPass::new(
         "gvn-size",
         "preserve native foldable operands during value numbering",
@@ -545,11 +560,14 @@ register_passes! {
         "remove unused pure instructions and block parameters",
         |f, _| dce::run(f),
     ),
-    GCM = &BuiltinPass::new(
-        "gcm",
-        "move pure instructions out of loops and into the branches that need them; copy constants to each block using them",
-        |f, _| gcm::run(f),
-    ),
+    GCM = &BuiltinPass {
+        arranges_values: true,
+        ..BuiltinPass::new(
+            "gcm",
+            "move pure instructions out of loops and into the branches that need them; copy constants to each block using them",
+            |f, _| gcm::run(f),
+        )
+    },
     GCM_SIZE = &BuiltinPass::new(
         "gcm-size",
         "global code motion with constant branch arguments placed before adjacent comparisons",
@@ -620,6 +638,7 @@ register_passes! {
     ),
     CANONICALIZE = &BuiltinPass {
         produces_canonical: true,
+        arranges_values: true,
         ..BuiltinPass::new(
             "canonicalize",
             "resolve operand aliases and normalize integer operand order and comparisons",
@@ -1444,6 +1463,10 @@ pub fn run_pipeline(module: &mut Module, passes: &[&dyn Pass]) -> Result<(), Opt
 /// records that version and is skipped while it still holds.
 struct Versions<'a> {
     version: Vec<u64>,
+    /// Like `version`, but unaffected by passes that only arrange values.
+    content: Vec<u64>,
+    /// `content` before the round that [`repeated_round`] repeats.
+    round: Vec<u64>,
     next: u64,
     /// Per pass instance, the version each function was left clean at, or
     /// [`NOT_CLEAN`]; dense, since most passes visit every function.
@@ -1457,6 +1480,8 @@ impl<'a> Versions<'a> {
     fn new(functions: usize) -> Self {
         Self {
             version: (0..functions as u64).collect(),
+            content: (0..functions as u64).collect(),
+            round: Vec::new(),
             next: functions as u64,
             clean: Vec::new(),
             changed: Vec::new(),
@@ -1479,6 +1504,11 @@ impl<'a> Versions<'a> {
     }
 
     fn renew(&mut self, index: usize) {
+        self.content[index] = self.next;
+        self.rearrange(index);
+    }
+
+    fn rearrange(&mut self, index: usize) {
         self.version[index] = self.next;
         self.next += 1;
     }
@@ -1489,6 +1519,7 @@ impl<'a> Versions<'a> {
         canonical.resize(functions, false);
         let old = self.version.len();
         self.version.resize(functions, 0);
+        self.content.resize(functions, 0);
         for (index, is_canonical) in canonical.iter_mut().enumerate() {
             if self.changed[index] || index >= old {
                 self.renew(index);
@@ -1501,8 +1532,16 @@ impl<'a> Versions<'a> {
         pass.deterministic() && self.clean[slot].1.get(index) == Some(&self.version[index])
     }
 
+    /// Whether the previous round only arranged values. Meaningful only in
+    /// the round that repeats it.
+    fn is_settled(&self, index: usize) -> bool {
+        self.round.get(index) == Some(&self.content[index])
+    }
+
     fn record(&mut self, pass: &dyn Pass, slot: usize, index: usize, changed: bool) {
-        if changed {
+        if changed && pass.arranges_values() {
+            self.rearrange(index);
+        } else if changed {
             self.renew(index);
         } else if pass.deterministic() {
             let clean = &mut self.clean[slot].1;
@@ -1512,6 +1551,22 @@ impl<'a> Versions<'a> {
             clean[index] = self.version[index];
         }
     }
+}
+
+/// The longest run of passes that the same passes precede, or an empty range.
+fn repeated_round(passes: &[&dyn Pass]) -> std::ops::Range<usize> {
+    for length in (2..=passes.len() / 2).rev() {
+        for start in length..=passes.len() - length {
+            let round = start..start + length;
+            if round
+                .clone()
+                .all(|i| std::ptr::eq(passes[i], passes[i - length]))
+            {
+                return round;
+            }
+        }
+    }
+    0..0
 }
 
 /// Panics, naming the pass, when a pass that reported no change modified
@@ -1627,9 +1682,15 @@ fn execute_sequence(
         && !options.traces()
         && !cfg!(feature = "profile-with-tracy")
         && target != VectorTarget::X86Sse2;
+    let repeated = repeated_round(passes);
+    let first_round = repeated.start - repeated.len();
     let mut remaining = passes.iter().copied().enumerate().peekable();
     while let Some((index, pass)) = remaining.next() {
         let pipeline_index = parent_index.unwrap_or(index);
+        if index == first_round && !repeated.is_empty() {
+            versions.round.clone_from(&versions.content);
+        }
+        let repeats = repeated.contains(&index);
         if trace.exhausted() {
             break;
         }
@@ -1642,9 +1703,10 @@ fn execute_sequence(
         {
             let mut batch = vec![pass];
             while batch.len() < parallel::MAX_PASSES
-                && remaining
-                    .peek()
-                    .is_some_and(|(_, pass)| pass.parallel_function_pass())
+                && remaining.peek().is_some_and(|(next, pass)| {
+                    pass.parallel_function_pass()
+                        && ![first_round, repeated.start, repeated.end].contains(next)
+                })
             {
                 let (_, pass) = remaining.next().expect("batch lookahead succeeded");
                 if !options.disabled.iter().any(|name| name == pass.name()) {
@@ -1658,6 +1720,7 @@ fn execute_sequence(
                 &batch,
                 context,
                 parallel_workers,
+                repeats,
             );
             continue;
         }
@@ -1796,10 +1859,13 @@ fn execute_sequence(
                 continue;
             }
             let before = reporting.then(|| IrCounts::function(func));
-            if versions.is_clean(pass, slot, index) {
+            let clean = versions.is_clean(pass, slot, index);
+            if clean {
                 // A skipped run's input was canonical when the pass required it.
                 canonical[index] |= pass.requires_canonical_form();
                 canonical[index] |= pass.produces_canonical_form();
+            }
+            if clean || repeats && pass.deterministic() && versions.is_settled(index) {
                 if let Some(report) = report.as_deref_mut() {
                     let before = before.expect("reporting captured function counts");
                     report.invocations.push(PassObservation {
@@ -1834,7 +1900,7 @@ fn execute_sequence(
                 let start = reporting.then(Instant::now);
                 let restored = canonicalize::run(func);
                 if restored {
-                    versions.renew(index);
+                    versions.rearrange(index);
                     trace.changed("canonicalize", func);
                     before_run = audit_unchanged.then(|| func.fingerprint());
                 } else if let Some(before) = before_run {
