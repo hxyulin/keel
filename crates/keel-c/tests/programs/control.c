@@ -92,5 +92,21 @@ int main(void) {
             } while (--n > 0);
     }
     printf("%s\n", out);
+    /* Selection and iteration statements and their bodies are blocks. */
+    struct tag { char c; };
+    if (sizeof(struct tag { int i; }) == 1)
+        n = sizeof(struct tag { int i[2]; });
+    else if (sizeof(struct tag { int i[3]; }) == sizeof(struct tag))
+        n = sizeof(struct tag { int i[4]; });
+    do
+        n += sizeof(struct tag { int i[5]; });
+    while (sizeof(struct tag { int i[6]; }) == 1);
+    while (sizeof(enum tag { one = 1 }) == 1)
+        n++;
+    switch (sizeof(struct tag { int i[7]; }))
+    default:
+        n += sizeof(struct tag { int i[8]; });
+    enum { one = 100 };
+    printf("%d %zu\n", n + one, sizeof(struct tag));
     return 0;
 }
