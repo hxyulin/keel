@@ -79,6 +79,7 @@ fn full_finalizes_private_transport_after_cleanup_and_fast_retains_its_schedule(
             "loop-unroll-words",
             "specialize-single-count-exit",
             "thread-entry-status",
+            "loop-addresses",
         ])
         .unwrap();
     assert!(pipeline.ends_with(&[

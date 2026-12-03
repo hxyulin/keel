@@ -26,6 +26,7 @@ mod constant_args;
 mod constant_data;
 mod counted_loop;
 mod devirtualize;
+mod loop_addresses;
 mod loop_columns;
 mod loop_matmul;
 mod loop_matrix;
@@ -574,6 +575,7 @@ register_passes! {
         |f, context| terminal_merge::run(f, context.target == VectorTarget::X86Sse2),
     ),
     CONSTANT_DATA = &constant_data::CONSTANT_DATA,
+    LOOP_ADDRESSES = &loop_addresses::LOOP_ADDRESSES,
     INSTCOMBINE = &BuiltinPass {
         requires_canonical: true,
         ..BuiltinPass::new(
@@ -986,7 +988,7 @@ const BALANCED_PARTS: &[&[&str]] = &[
     &BALANCED_ROUND,
     &BALANCED_ROUND,
     &RELEASE_EPILOGUE,
-    &["terminal-merge"],
+    &["terminal-merge", "loop-addresses"],
 ];
 
 /// Balanced release pipeline: three rounds of binding-aware inlining and
@@ -1058,7 +1060,7 @@ const FULL_ROUND_CLEANUP: [&str; 10] = [
 
 const FULL_ROUND: [&str; 18] = concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP]);
 
-const FULL_EPILOGUE: [&str; 41] = [
+const FULL_EPILOGUE: [&str; 42] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1103,6 +1105,7 @@ const FULL_EPILOGUE: [&str; 41] = [
     "loop-unroll-words",
     "specialize-single-count-exit",
     "thread-entry-status",
+    "loop-addresses",
 ];
 
 // Inlining freezes its templates at each invocation. Cleanup exposes smaller

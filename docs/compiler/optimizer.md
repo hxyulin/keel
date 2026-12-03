@@ -153,6 +153,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `gvn`, `gvn-size` | Number pure values over the dominator tree. Native Size keeps constant-offset addresses local to their blocks. On x86, it keeps signed-byte literals of type `i8`, `i16`, or `i32` separate for folding and matches expressions that use equal literals. |
 | `dce` | Mark from pinned instructions; dead block parameters die with their arguments; lifetime markers stay only while another needed instruction addresses their slot |
 | `gcm`, `gcm-size` | Global code motion; Size preserves adjacent compare/branch pairs when rematerializing branch arguments |
+| `loop-addresses` | Compute thread-local addresses outside loops |
 | `x86-size-local` | Shorten wrapping sums, scaled fields, read/write addresses, and null comparisons before x86 instruction selection |
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
 | `terminal-merge`, `terminal-merge-size` | Share equivalent terminal blocks with nonescaping local definitions. Size can pass a few varying scalar inputs on x86 |
@@ -435,6 +436,10 @@ In x86-64 functions with wide dispatches, code motion splits accesses only
 when the offset fits a signed byte, so repeated accesses can share a longer
 displacement. On x86-64, code motion keeps `i64` literals shared across blocks
 when materializing them in a register would require a full-width `movabs`.
+
+A thread-local address can be a call rather than an instruction or two.
+Balanced and Full end with `loop-addresses`, which moves these addresses out of
+loops again.
 
 Repeating GVN and GCM to a fixed point would undo this placement, so GCM runs
 last in each Full round. Size runs `gcm-size,gvn-size,gcm-size,dce` after its last

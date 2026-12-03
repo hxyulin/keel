@@ -841,8 +841,17 @@ struct Groups {
 /// edge argument. Operand-free materialization can precede either instruction;
 /// inserting it between them forces selection to materialize the boolean.
 fn rematerialization_point(func: &Function, user: Inst, preserve_branches: bool) -> InsertPoint {
-    if preserve_branches
-        && let InstData::Brif { cond, .. } = *func.inst_data(user)
+    if preserve_branches {
+        before_branch(func, user)
+    } else {
+        InsertPoint::Before(user)
+    }
+}
+
+/// Before `user`, or before the comparison a branch `user` decides on when
+/// the two are adjacent.
+pub(crate) fn before_branch(func: &Function, user: Inst) -> InsertPoint {
+    if let InstData::Brif { cond, .. } = *func.inst_data(user)
         && let ValueDef::Result(compare, _) = func.value_def(func.resolve(cond))
         && matches!(
             func.inst_data(compare),

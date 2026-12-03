@@ -186,6 +186,7 @@ fn cleanup_policy_is_full_only() {
         "loop-unroll-words",
         "specialize-single-count-exit",
         "thread-entry-status",
+        "loop-addresses",
     ]));
     let mut m = parse(SOURCE).unwrap();
     assert_ne!(private_aggregate::run(&mut m), 0);

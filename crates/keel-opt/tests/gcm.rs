@@ -597,3 +597,53 @@ block3:
     keel_opt::run_passes(&mut m, &["gcm"]).unwrap();
     keel_ir::verify_module(&m).unwrap();
 }
+
+#[test]
+fn thread_local_addresses_leave_loops_after_code_motion() {
+    // The same loop for a thread-local and an ordinary counter.
+    let function = |name: &str| {
+        format!(
+            "func @f_{name}(i64) {{
+block0(v0: i64):
+    v1 = iconst.i64 0
+    jump block1(v1)
+block1(v2: i64):
+    v3 = icmp.slt v2, v0
+    brif v3, block2, block3
+block2:
+    v4 = symbol_addr @{name}
+    v5 = load.i64 v4
+    v6 = iadd v5, v2
+    store v6, v4
+    v7 = symbol_addr @{name}
+    store v2, v7
+    v8 = iconst.i64 1
+    v9 = iadd v2, v8
+    jump block1(v9)
+block3:
+    return
+}}
+"
+        )
+    };
+    let mut module = keel_ir::parse(&format!(
+        "data @tls = thread_local align 8 {{ i64 0 }}
+data @plain = align 8 {{ i64 0 }}
+{}{}",
+        function("tls"),
+        function("plain")
+    ))
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    keel_opt::run_passes(&mut module, &["gcm", "loop-addresses"]).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let addresses = |f: &Function| {
+        let blocks: Vec<_> = f.blocks().collect();
+        f.layout_insts()
+            .filter(|&(_, i)| matches!(f.inst_data(i), keel_ir::InstData::SymbolAddr { .. }))
+            .map(|(b, _)| blocks.iter().position(|&other| other == b).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(addresses(&module.functions[0]), [0]);
+    assert_eq!(addresses(&module.functions[1]), [2, 2]);
+}
