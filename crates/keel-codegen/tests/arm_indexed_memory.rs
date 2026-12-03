@@ -181,6 +181,44 @@ block0(v0: ptr,v1: {shape}):
     }
 }
 
+/// A store and a load, each at its own address `offset` bytes after the pointer.
+fn constant_offset(name: &str, ty: &str, offset: i64) -> String {
+    format!(
+        "func @{name}(ptr, {ty}) -> {ty}{} cc(c) {{
+block0(v0: ptr, v1: {ty}):
+ v2 = iconst.i64 {offset}
+ v3 = ptradd v0, v2
+ store v1, v3
+ v4 = ptradd v0, v2
+ v5 = load.{ty} v4
+ return v5
+}}\n",
+        if matches!(ty, "i8" | "i16") {
+            " uext"
+        } else {
+            ""
+        }
+    )
+}
+
+#[test]
+fn signed_nine_bit_offsets_fold_for_every_width() {
+    for ty in ["i8", "i16", "i32", "i64", "ptr", "f32", "f64", "i8x16"] {
+        for (offset, folds) in [(-257, false), (-256, true), (-1, true), (255, true)] {
+            for pools in [&SPILLED, &keel_codegen::aarch64::REGISTERS] {
+                let (text, _) = compile(
+                    &constant_offset("f", ty, offset),
+                    SelectionOptions::ALL,
+                    AllocationTier::Full,
+                    pools,
+                );
+                let folded = text.matches(&format!(", #{offset}]")).count();
+                assert_eq!(folded, if folds { 2 } else { 0 }, "{ty} {offset}\n{text}");
+            }
+        }
+    }
+}
+
 fn source(ty: &str, shift: i64) -> String {
     format!(
         "func @f(ptr, i64, {ty}) -> {ty}{} cc(c) {{
@@ -376,12 +414,14 @@ fn native_load_store_oracle_including_spilled_address_and_value() {
         src.push_str(&ir);
         src.push('\n');
         c.push_str(&format!("extern {cty} {name}(void*, int64_t, {cty});\n"));
+        src.push_str(&constant_offset(&format!("near_{ty}"), ty, -3));
+        c.push_str(&format!("extern {cty} near_{ty}(void*, {cty});\n"));
         let value = match ty {
             "ptr" => "(void*)&a[0]",
             "f32" | "f64" => "(i * 1.25 - 80.5)",
             _ => "(UINT64_C(0xfedcba9876543210) ^ ((uint64_t)i * 123456789))",
         };
-        body.push_str(&format!("{{ {cty} a[257]; memset(a, 0x55, sizeof(a)); for (int i=-128;i<=128;i++) {{ {cty} v=({cty}){value}; {cty} got={name}(&a[128], i, v); if (memcmp(&got,&v,sizeof(v)) || memcmp(&a[i+128],&v,sizeof(v))) return 1; }} }}\n"));
+        body.push_str(&format!("{{ {cty} a[257]; memset(a, 0x55, sizeof(a)); for (int i=-128;i<=128;i++) {{ {cty} v=({cty}){value}; {cty} got={name}(&a[128], i, v); if (memcmp(&got,&v,sizeof(v)) || memcmp(&a[i+128],&v,sizeof(v))) return 1; got=near_{ty}(&a[128], v); if (memcmp(&got,&v,sizeof(v)) || memcmp((char*)&a[128]-3,&v,sizeof(v))) return 3; }} }}\n"));
     }
     body.push_str("return 0; }\n");
     c.push_str(&body);

@@ -427,6 +427,10 @@ Size mode can encode a dense switch as byte indices followed by one
 register copies keep separate destinations. The saved bytes must cover
 the index load, address adjustment and padding.
 
+Loads and stores consume a single-use, same-block `ptradd` of a constant that
+is a multiple of the access size up to 4,095 units, or any offset from -256 to
+255 (`ldur` and `stur`).
+
 Scalar loads and stores can consume a single-use, same-block `ptradd` with an
 i64 register offset. A single-use i64 shift is absorbed when its masked count
 is zero or log2 of the access size, giving a register-offset address in the
