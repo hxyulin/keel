@@ -509,3 +509,33 @@ int main(void) {
         }
     }
 }
+
+#[test]
+fn a_narrow_callee_without_an_extension_matters_only_while_it_is_used() {
+    let source = |call: &str| {
+        format!(
+            "decl @helper(i8) -> i32 cc(c)
+func @entry(i8 uext) -> i32 cc(c) {{
+block0(v0: i8):
+ v1 = {call}
+ return v1
+}}"
+        )
+    };
+    // Inlining removes the call and leaves the declaration behind.
+    let mut inlined = keel_ir::parse(&source("uext.i32 v0")).unwrap();
+    let sig = inlined.decls[0].sig.clone();
+    inlined.decls.clear();
+    inlined.functions[0].import_function("helper", sig);
+    let called = keel_ir::parse(&source("call @helper(v0)")).unwrap();
+    for selector in [SelectionTier::Baseline, SelectionTier::Full] {
+        let pipeline = CodegenPipeline {
+            selector: &selector,
+            allocator: &AllocationTier::Fast,
+        };
+        let request = keel_codegen::Request::new(Target::Aarch64AppleDarwin, pipeline);
+        request.text(&inlined).unwrap();
+        let error = request.text(&called).unwrap_err();
+        assert!(error.message.contains("call to @helper"), "{error}");
+    }
+}

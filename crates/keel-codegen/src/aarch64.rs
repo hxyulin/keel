@@ -5034,6 +5034,30 @@ fn check_call_signature(
     Ok(())
 }
 
+/// Checks the declarations `func` still uses. Inlining leaves the ones whose
+/// calls it removed, and those may name functions that no longer exist.
+fn check_callees(
+    func: &Function,
+    symbols: &crate::symbols::Symbols<'_>,
+    linux: bool,
+) -> Result<(), String> {
+    for (id, callee) in func.callees() {
+        let checked = check_call_signature(
+            || format!("call to @{}", callee.name),
+            &callee.sig,
+            !linux && symbols.is_external(&callee.name),
+        );
+        if checked.is_err()
+            && func
+                .layout_insts()
+                .any(|(_, inst)| func.inst_data(inst).func_ref() == Some(id))
+        {
+            return checked;
+        }
+    }
+    Ok(())
+}
+
 /// The convention's view of a function's own parameters.
 fn param_kinds(params: &[AbiParam]) -> Vec<ArgKind<'_>> {
     params

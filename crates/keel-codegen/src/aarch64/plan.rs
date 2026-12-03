@@ -60,14 +60,7 @@ pub(super) fn preflight(
             abi::multi_result_locs(&func.sig)?;
         }
     }
-    for (_, callee) in func.callees() {
-        let what = || format!("call to @{}", callee.name);
-        check_call_signature(
-            what,
-            &callee.sig,
-            !linux && symbols.is_external(&callee.name),
-        )?;
-    }
+    check_callees(func, symbols, linux)?;
     // The target of an indirect call may be an external function.
     for (_, sig) in func.signatures() {
         check_call_signature(|| format!("indirect call {sig}"), sig, !linux)?;

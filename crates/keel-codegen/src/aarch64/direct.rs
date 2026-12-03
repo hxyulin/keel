@@ -663,17 +663,7 @@ pub(super) fn emit(
     // Keep the ordinary ABI rejection contract: external Darwin C calls need
     // explicit extension attributes on narrow arguments. Indirect calls can
     // target external code too, including signatures retained after IR edits.
-    for (_, callee) in func.callees() {
-        if super::check_call_signature(
-            || format!("call to @{}", callee.name),
-            &callee.sig,
-            !linux && symbols.is_external(&callee.name),
-        )
-        .is_err()
-        {
-            return None;
-        }
-    }
+    super::check_callees(func, symbols, linux).ok()?;
     for (_, signature) in func.signatures() {
         if super::check_call_signature(|| "indirect call".into(), signature, !linux).is_err() {
             return None;

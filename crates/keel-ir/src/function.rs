@@ -894,16 +894,7 @@ impl Function {
         }
         let mut used = vec![false; self.callees.len()];
         for (_, inst) in self.layout_insts() {
-            let reference = match self.inst_data(inst) {
-                InstData::Call { func, .. }
-                | InstData::Invoke { func, .. }
-                | InstData::ReturnCall { func, .. }
-                | InstData::SymbolAddr {
-                    symbol: Symbol::Func(func),
-                } => Some(*func),
-                _ => None,
-            };
-            if let Some(reference) = reference {
+            if let Some(reference) = self.inst_data(inst).func_ref() {
                 used[reference.index()] = true;
             }
         }

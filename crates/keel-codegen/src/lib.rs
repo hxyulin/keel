@@ -672,15 +672,8 @@ pub(crate) fn validate_vector_width_per_function(
     fn referenced(function: &keel_ir::Function) -> keel_ir::fxhash::FxHashSet<&str> {
         function
             .layout_insts()
-            .filter_map(|(_, instruction)| match function.inst_data(instruction) {
-                InstData::Call { func, .. }
-                | InstData::ReturnCall { func, .. }
-                | InstData::Invoke { func, .. }
-                | InstData::SymbolAddr {
-                    symbol: keel_ir::Symbol::Func(func),
-                } => Some(function.callee(*func).name.as_str()),
-                _ => None,
-            })
+            .filter_map(|(_, instruction)| function.inst_data(instruction).func_ref())
+            .map(|func| function.callee(func).name.as_str())
             .collect()
     }
     // Only `alwaysinline` declarations and callees consult the reference sets.
