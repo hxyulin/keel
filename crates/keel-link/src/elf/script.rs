@@ -127,9 +127,13 @@ impl Parser {
             self.expect(")")?;
             e
         } else if token.starts_with(|c: char| c.is_ascii_digit()) {
-            let (digits, radix) = token
-                .strip_prefix("0x")
-                .map_or((token.as_str(), 10), |s| (s, 16));
+            let (digits, radix) = if let Some(hex) = token.strip_prefix("0x") {
+                (hex, 16)
+            } else if token.starts_with('0') {
+                (token.as_str(), 8)
+            } else {
+                (token.as_str(), 10)
+            };
             Expr::Number(
                 u64::from_str_radix(digits, radix).map_err(|_| self.error("invalid integer"))?,
             )
