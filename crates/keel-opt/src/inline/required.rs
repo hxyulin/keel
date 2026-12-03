@@ -1,5 +1,5 @@
 //! Mandatory inlining of C always_inline calls and inline-asm finalization.
-use super::clone::{inline_call, two_functions};
+use super::clone::{inline_call_before, two_functions};
 use super::eligibility::{FrameSemantics, body_eligibility_reason, eligibility_reason_with_frames};
 use super::recursive_definitions;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
@@ -369,7 +369,7 @@ fn has_unresolved_immediate(f: &Function) -> bool {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum RequiredCleanup {
     PerCall,
     PerCaller,
@@ -427,6 +427,10 @@ fn expand_required_calls(
     }
     for first in 0..module.functions.len() {
         let mut dirty = false;
+        // What follows a site in its block, up to and including the next site.
+        // Each inlined call splits its block; detaching the parts first keeps
+        // a long block from moving its whole tail at every site.
+        let mut tails: FxHashMap<Inst, Vec<Inst>> = FxHashMap::default();
         // Layout blocks before `resume` have no mandatory sites left.
         // Inlining appends the continuation and callee blocks to the layout
         // and leaves earlier blocks without sites, so the next site is never
@@ -534,8 +538,32 @@ fn expand_required_calls(
             {
                 originals.push((first, module.functions[first].clone()));
             }
+            if cleanup == RequiredCleanup::PerCaller && !tails.contains_key(&call) {
+                let caller = &module.functions[first];
+                let insts = caller.block_insts(caller.inst_block(call));
+                let start = caller.inst_index(call);
+                let sites: Vec<_> = (start..insts.len())
+                    .filter(|&at| {
+                        let InstData::Call { func, .. } = caller.inst_data(insts[at]) else {
+                            return false;
+                        };
+                        let decl = caller.callee(*func);
+                        decl.attrs.alwaysinline
+                            || index_of
+                                .get(decl.name.as_str())
+                                .is_some_and(|&i| module.functions[i].attrs.alwaysinline)
+                    })
+                    .map(|at| (at, insts[at]))
+                    .collect();
+                let caller = &mut module.functions[first];
+                let block = caller.inst_block(call);
+                for &(at, site) in sites.iter().rev() {
+                    tails.insert(site, caller.detach_insts(block, at + 1));
+                }
+            }
             let (caller, callee) = two_functions(&mut module.functions, first, target);
-            inline_call(caller, call, callee);
+            let rest = tails.remove(&call).unwrap_or_default();
+            inline_call_before(caller, call, callee, &rest);
             match cleanup {
                 RequiredCleanup::PerCall => {
                     crate::phi_simplify::run(caller);

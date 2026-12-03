@@ -135,6 +135,16 @@ pub(super) fn two_functions(
 }
 
 pub(super) fn inline_call(caller: &mut Function, call: Inst, callee: &Function) {
+    inline_call_before(caller, call, callee, &[]);
+}
+
+/// [`inline_call`] for a call whose block continues with the detached `rest`.
+pub(super) fn inline_call_before(
+    caller: &mut Function,
+    call: Inst,
+    callee: &Function,
+    rest: &[Inst],
+) {
     caller.attrs.preserve_memory_faults |= callee.attrs.preserve_memory_faults;
     let InstData::Call { args, .. } = caller.inst_data(call).clone() else {
         unreachable!()
@@ -149,6 +159,7 @@ pub(super) fn inline_call(caller: &mut Function, call: Inst, callee: &Function) 
     }
     let position = caller.inst_index(call);
     caller.move_insts_to_end(call_block, position + 1, continuation);
+    caller.attach_insts(continuation, rest);
     let mut args = args;
     args.iter_mut().for_each(|v| *v = caller.resolve(*v));
     // Each new slot lives from just before its first write until control

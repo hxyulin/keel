@@ -1220,7 +1220,7 @@ impl Function {
                 let node = &mut self.insts[inst];
                 node.block = block.index() as u32;
                 node.pos = index;
-                self.compact_insts_if_wasteful();
+                self.compact_insts_if_wasteful(block);
                 return;
             }
             InsertPoint::Before(before) => {
@@ -1239,21 +1239,25 @@ impl Function {
         let node = &mut self.insts[inst];
         node.block = block.index() as u32;
         node.pos = index as u32;
-        self.compact_insts_if_wasteful();
+        self.compact_insts_if_wasteful(block);
     }
 
     /// Passes that insert and remove many instructions leave rooms in the
-    /// pool that no block uses; drop them once they are most of it.
+    /// pool that no block uses; drop them once they are most of it. The list
+    /// of the `growing` block goes last, where its next growth is in place.
+    /// Anywhere else, a block with most of the instructions would move when
+    /// it next grows, and its old room would make the pool wasteful again.
     #[inline]
-    fn compact_insts_if_wasteful(&mut self) {
+    fn compact_insts_if_wasteful(&mut self, growing: Block) {
         if self.block_insts.buffer_len() > 2 * self.layout_len + 256 {
-            // SAFETY: block data holds every instruction list.
+            let mut last = std::mem::take(&mut self.blocks[growing].insts);
+            let lists = self.blocks.values_mut().map(|b| &mut b.insts);
+            // SAFETY: block data and `last` hold every instruction list.
             unsafe {
-                self.block_insts.compact(
-                    self.layout_len,
-                    self.blocks.values_mut().map(|b| &mut b.insts),
-                )
+                self.block_insts
+                    .compact(self.layout_len, lists.chain([&mut last]))
             };
+            self.blocks[growing].insts = last;
         }
     }
 
@@ -1405,7 +1409,31 @@ impl Function {
         self.layout_len += if self.blocks[to].in_layout { moved } else { 0 };
         // The last instruction of `from` moved.
         self.cfg_stamp.changed();
-        self.compact_insts_if_wasteful();
+        self.compact_insts_if_wasteful(to);
+    }
+
+    /// Takes the instructions of `block`, from index `start` on, out of the
+    /// layout until [`Function::attach_insts`] appends them to a block. A pass
+    /// that splits one block many times can then move each part once.
+    pub fn detach_insts(&mut self, block: Block, start: usize) -> Vec<Inst> {
+        let detached = self.block_insts(block)[start..].to_vec();
+        for inst in &detached {
+            self.inst_facts.remove(inst);
+            self.insts[*inst].block = NO_BLOCK;
+        }
+        let data = &mut self.blocks[block];
+        self.block_insts.truncate(&mut data.insts, start);
+        data.valid = data.valid.min(start as u32);
+        self.layout_len -= if data.in_layout { detached.len() } else { 0 };
+        self.cfg_stamp.changed();
+        detached
+    }
+
+    /// Appends instructions from [`Function::detach_insts`] to `block`.
+    pub fn attach_insts(&mut self, block: Block, detached: &[Inst]) {
+        for &inst in detached {
+            self.place(inst, InsertPoint::End(block));
+        }
     }
 
     /// Frees the spare room in the function's arenas and lists: growth
@@ -3137,7 +3165,7 @@ mod tests {
         for step in 0..4000 {
             let placed: Vec<Inst> = func.layout_insts().map(|(_, i)| i).collect();
             let block = blocks[next(blocks.len())];
-            match next(8) {
+            match next(9) {
                 _ if placed.is_empty() => {
                     func.append_inst(block, konst.clone());
                 }
@@ -3172,6 +3200,13 @@ mod tests {
                     if to != block {
                         func.move_insts_to_end(block, next(len + 1), to);
                     }
+                }
+                7 => {
+                    let start = next(func.block_insts(block).len() + 1);
+                    let detached = func.detach_insts(block, start);
+                    assert!(detached.iter().all(|&inst| func.is_removed(inst)));
+                    func.attach_insts(blocks[next(blocks.len())], &detached);
+                    assert_eq!(func.layout_insts().count(), placed.len());
                 }
                 _ => {
                     let inst = placed[next(placed.len())];
