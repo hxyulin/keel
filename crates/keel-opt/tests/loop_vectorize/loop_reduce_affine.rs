@@ -120,7 +120,11 @@ fn literals_and_addresses_in_the_loop_body_are_invariant() {
         )
     );
     for src in [displaced, &symbol] {
-        assert!(packed(&run(src, "loop-reduce-multi", VectorTarget::Portable)));
+        assert!(packed(&run(
+            src,
+            "loop-reduce-multi",
+            VectorTarget::Portable
+        )));
         // Only the extended pass accepts an offset index.
         assert!(!packed(&run(src, "loop-reduce", VectorTarget::Portable)));
         let direct = src.replace("isub v5,v9", "or v5,v5");
