@@ -745,16 +745,13 @@ Lk_smax_end:
 	.p2align	2
 _k_bump:
 Lk_bump_begin:
-	; regalloc: v0=x9 v1=x10:x11 v2=x10:x11 v3=x12:x13 v4=x12:x13 v5=x14:x15 v6=x12:x13 v7=x12:x13 v8=x19:x20 v9=x14:x15 v10=x12:x13 v11=x10:x11
+	; regalloc: v0=x9 v1=x10:x11 v2=x10:x11 v3=x12:x13 v4=x12:x13 v6=x12:x13 v7=x12:x13 v8=x14:x15 v9=x14:x15 v10=x12:x13 v11=x10:x11
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
 	mov	x9, x0
 Lk_bump_block0:
 	; v1 = atomic_load.i128 relaxed v0
@@ -778,43 +775,18 @@ Lk_bump_block1:
 	mov	x12, x4
 	mov	x13, x5
 	; v5 = iconst.i128 64
-	movz	x4, #0x40
-	movz	x5, #0x0
-	mov	x14, x4
-	mov	x15, x5
 	; v6 = shl v4, v5
 	mov	x0, x12
 	mov	x1, x13
-	mov	x2, x14
-	mov	x3, x15
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	lsl	x5, x0, #0
+	mov	x4, #0
 	mov	x12, x4
 	mov	x13, x5
 	; v7 = ushr v6, v5
 	mov	x0, x12
 	mov	x1, x13
-	mov	x2, x14
-	mov	x3, x15
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	lsr	x7, x1, x2
-	mov	x6, #0
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	lsr	x4, x1, #0
+	mov	x5, #0
 	mov	x12, x4
 	mov	x13, x5
 	; v8 = bnot v7
@@ -822,23 +794,13 @@ Lk_bump_block1:
 	mov	x1, x13
 	mvn	x4, x0
 	mvn	x5, x1
-	mov	x19, x4
-	mov	x20, x5
+	mov	x14, x4
+	mov	x15, x5
 	; v9 = shl v8, v5
-	mov	x0, x19
-	mov	x1, x20
-	mov	x2, x14
-	mov	x3, x15
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	mov	x0, x14
+	mov	x1, x15
+	lsl	x5, x0, #0
+	mov	x4, #0
 	mov	x14, x4
 	mov	x15, x5
 	; v10 = or v7, v9
@@ -867,8 +829,6 @@ Lk_bump_block1:
 	b.ne	Lk_bump_block1
 Lk_bump_block2:
 	; return
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_bump_end:

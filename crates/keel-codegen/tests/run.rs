@@ -720,7 +720,7 @@ fn long_branches() {
     let n = 300_000;
     let mut src = String::from(
         "func @main(i32) -> i32 {\n    ss0 = stack_slot 4, align 4\nblock0(v0: i32):\n    \
-         v1 = stack_addr ss0\n    v2 = iconst.i32 2\n    store v2, v1\n    jump block1\n\
+         v1 = stack_addr ss0\n    v2 = iconst.i32 3\n    store v2, v1\n    jump block1\n\
          block1:\n",
     );
     for i in 0..n {
@@ -730,7 +730,7 @@ fn long_branches() {
     let v = n + 3;
     src.push_str(&format!(
         "    v{v} = load.i32 v1\n    v{} = iconst.i32 1\n    v{} = isub v{v}, v{}\n    \
-         store v{}, v1\n    v{} = iconst.i32 0\n    v{} = icmp.eq v{}, v{}\n    \
+         store v{}, v1\n    v{} = iconst.i32 1\n    v{} = icmp.eq v{}, v{}\n    \
          brif v{}, block2, block1\nblock2:\n    v{} = iconst.i32 7\n    return v{}\n}}\n",
         v + 1,
         v + 2,

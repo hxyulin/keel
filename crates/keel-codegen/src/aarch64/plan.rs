@@ -462,6 +462,7 @@ impl Covers {
                 &|data| {
                     immediate_operand(data)
                         .chain(folded_divisor(func, data))
+                        .chain(lowering::wide_shift_count(func, data).map(|(v, _)| v))
                         .chain(
                             inline_copies
                                 .then(|| intrinsic::inline_copy(func, data))
@@ -550,6 +551,7 @@ impl Covers {
                 uses,
                 Cover::Aarch64MaskTest,
                 branch_masks,
+                false,
                 |ty, mask, branch| {
                     if branch {
                         mask_bit(ty, mask).is_some()
@@ -601,6 +603,9 @@ impl Covers {
         };
         if present.atomic_cas && present.brif && compare_branch {
             fused_compares.extend(selection.fuse_cas_branches(func, uses));
+        }
+        if selection.enabled(Cover::Aarch64SignedLoad) {
+            selection.fold_signed_loads(func, uses, Cover::Aarch64SignedLoad);
         }
         for &inst in facts.calls.iter().filter(|_| !leaf_summaries.is_empty()) {
             if let InstData::Call { func: callee, .. } = func.inst_data(inst) {

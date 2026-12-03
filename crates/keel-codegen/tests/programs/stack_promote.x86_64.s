@@ -57,7 +57,7 @@
 	# v17 = iconst.i64 0
 	# v18 = icmp.slt v16, v17
 	# brif v18, block5, block4
-	cmp	r9, 0
+	test	r9, r9
 	jl	".Lprivate_acc_block5"
 .Lprivate_acc_block4:
 	# v32 = iconst.i64 8

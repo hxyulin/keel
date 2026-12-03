@@ -4,7 +4,7 @@
 	.p2align	2
 _main:
 Lmain_begin:
-	; regalloc: v0=x9 v1=x10 v2=x9 v9=x11 v10=x11 v11=x10 v13=x9 v14=x9 v15=x10 v18=x10 v22=x9 v24=x9 v27=x9 v32=x11 v33=x9 v34=x10 v36=x19
+	; regalloc: v0=x9 v1=x10 v2=x9 v10=x11 v11=x10 v13=x9 v14=x9 v15=x10 v18=x10 v22=x9 v24=x9 v27=x9 v32=x11 v33=x9 v34=x10 v36=x19
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -34,9 +34,8 @@ Lmain_block2:
 	add	x11, sp, #0
 	; v8 = ptradd v32, v7
 	; v9 = load.i32 v8
-	ldr	w11, [x11, x9, lsl #2]
 	; v10 = sext.i64 v9
-	sxtw	x11, w11
+	ldrsw	x11, [x11, x9, lsl #2]
 	; v11 = iadd v34, v10
 	add	x10, x10, x11
 	; v12 = iconst.i64 1

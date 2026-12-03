@@ -263,10 +263,11 @@ impl RegisterAllocator for AllocationTier {
     }
 }
 
-/// Compare whole-value spilling with explicit GPR saves at clobber sites.
-/// The base tier retains its spill-home and bounded-repair policies. Float and
-/// vector allocation keeps the base tier's call restrictions. Unsupported base
-/// tiers delegate directly; this adapter does not change the library default.
+/// Compare whole-value spilling with explicit saves at clobber sites.
+/// The base tier retains its spill-home and bounded-repair policies. Vectors,
+/// and floats when the ABI has callee-saved FP registers, keep the base tier's
+/// call restrictions. Unsupported base tiers delegate directly; this adapter
+/// does not change the library default.
 #[derive(Debug)]
 pub struct CallSiteAllocator {
     pub base: AllocationTier,

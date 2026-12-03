@@ -204,8 +204,8 @@ pub struct Selection {
     pub(crate) select_compares: HashMap<Inst, Inst>,
     /// Selects that read the flags of an earlier select's compare.
     pub(crate) select_flags: HashSet<Inst>,
-    /// Exact adjacent ordinary i8 load consumed by sext.i32.
-    pub(crate) signed_byte_memory: HashMap<Inst, Value>,
+    /// Address and type of the adjacent ordinary load that a sext consumes.
+    pub(crate) signed_loads: HashMap<Inst, (Value, Type)>,
     allocation_operands: OperandTable,
     // Operand occurrences removed by fold_operands, so later target folding
     // (including addresses known only after allocation) does not remove them twice.
@@ -327,6 +327,7 @@ impl Selection {
         uses: &[u8],
         cover: Cover,
         branch_masks: bool,
+        select_masks: bool,
         valid: impl Fn(Type, i64, bool) -> bool,
     ) {
         // Debug locations retain their existing materialized-value contract.
@@ -352,6 +353,11 @@ impl Selection {
                         if branch_masks && !self.has_operand_override(root) =>
                     {
                         (cond, None)
+                    }
+                    InstData::Select { args }
+                        if select_masks && !self.has_operand_override(root) =>
+                    {
+                        (args[0], None)
                     }
                     _ => continue,
                 };
@@ -409,7 +415,7 @@ impl Selection {
                         // the source leaf if it is the same value.
                         self.allocation_folds.insert(root, vec![zero]);
                     } else {
-                        // Brif lists its condition before the successor arguments.
+                        // The condition is the first operand.
                         let mut operands = self.operands(func, root);
                         if cover == Cover::X86MaskTest
                             && let ValueDef::Result(load, 0) = func.value_def(source)
@@ -1098,7 +1104,7 @@ impl Selection {
     /// Remove operands encoded as immediates/addresses from the allocation
     /// graph. A value used elsewhere remains materialized for those uses.
     ///
-    /// `folds` names only `stack_addr` and `iconst` results, as for
+    /// `folds` names only `stack_addr`, `iconst` and null pointer results, as for
     /// `crate::fold::folded_values`, which also gives each instruction's.
     pub fn fold_operands(&mut self, func: &Function, folds: impl Fn(&InstData) -> Vec<Value>) {
         let mut record = crate::fold::FoldRecord::default();
@@ -1108,8 +1114,7 @@ impl Selection {
             |data, out| out.extend(folds(data)),
             &mut record,
         );
-        // Elided results are defined by instructions without operands, which
-        // fold nothing themselves.
+        // Elided results are defined by instructions without register operands.
         for (_, inst) in func.layout_insts() {
             if func
                 .inst_results(inst)
@@ -1718,9 +1723,9 @@ impl Selection {
         plan
     }
 
-    /// Preserve the byte access position; only inert constants may separate
+    /// Preserve the access position; only inert constants may separate
     /// the load and conversion. Run after address selection and before allocation.
-    pub(crate) fn fold_signed_byte_loads(&mut self, func: &Function, uses: &[u8]) {
+    pub(crate) fn fold_signed_loads(&mut self, func: &Function, uses: &[u8], cover: Cover) {
         for block in func.blocks() {
             let mut previous = None;
             for &consumer in func.block_insts(block) {
@@ -1740,7 +1745,7 @@ impl Selection {
                 previous = Some(consumer);
                 let Some(load) = candidate else { continue };
                 let InstData::Load {
-                    ty: Type::I8,
+                    ty: ty @ (Type::I8 | Type::I16 | Type::I32),
                     addr,
                     flags,
                 } = *func.inst_data(load)
@@ -1749,7 +1754,7 @@ impl Selection {
                 };
                 let InstData::Convert {
                     op: ConvertOp::Sext,
-                    ty: Type::I32,
+                    ty: Type::I32 | Type::I64,
                     arg,
                 } = *func.inst_data(consumer)
                 else {
@@ -1771,9 +1776,9 @@ impl Selection {
                 // Transfer all selected leaves, including indexed and symbolic
                 // addresses. Never resurrect the covered address's SSA result.
                 let operands = self.operands(func, load);
-                self.claim(Cover::X86SignedByteLoad, consumer);
+                self.claim(cover, consumer);
                 self.set_operands(consumer, operands);
-                self.signed_byte_memory.insert(consumer, func.resolve(addr));
+                self.signed_loads.insert(consumer, (func.resolve(addr), ty));
                 self.cover(load);
             }
         }
@@ -2004,7 +2009,7 @@ impl Selection {
 }
 
 #[cfg(test)]
-mod signed_byte_tests {
+mod signed_load_tests {
     use super::*;
     const SOURCE: &str = "func @f(ptr,i64,i8,i32) {\nblock0(v0:ptr,v1:i64,v2:i8,v3:i32):\n v4 = load.i8 v0\n v5 = sext.i32 v4\n return\n}\n";
     #[test]
@@ -2045,8 +2050,8 @@ mod signed_byte_tests {
                         }),
                     ),
                 }
-                s.fold_signed_byte_loads(f, &crate::fold::use_counts(f));
-                assert!(s.signed_byte_memory.is_empty(), "{at} {boundary}");
+                s.fold_signed_loads(f, &crate::fold::use_counts(f), Cover::X86SignedLoad);
+                assert!(s.signed_loads.is_empty(), "{at} {boundary}");
             }
         }
         let m = keel_ir::parse(SOURCE).unwrap();
@@ -2055,7 +2060,7 @@ mod signed_byte_tests {
         let mut s = Selection::default();
         let leaves = vec![Value::new(0), Value::new(1)];
         s.set_operands(pair[0], leaves.clone());
-        s.fold_signed_byte_loads(f, &crate::fold::use_counts(f));
+        s.fold_signed_loads(f, &crate::fold::use_counts(f), Cover::X86SignedLoad);
         assert!(s.covered(pair[0]));
         assert_eq!(s.operands(f, pair[1]), leaves);
     }

@@ -46,8 +46,8 @@
 
 use crate::scratch::Scratch;
 use keel_ir::{
-    BinaryOp, Block, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, IntCC, Type,
-    Value, ValueDef,
+    BinaryOp, Block, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, Type, Value,
+    ValueDef,
 };
 
 /// No instruction or block, in the dense per-instruction arrays below.
@@ -122,66 +122,7 @@ pub(crate) fn run_x86_size_local(func: &mut Function) -> bool {
     let reassociated = reassociate_size_adds(func, &uses);
     let split = split_read_write_offsets(func, &uses);
     let scaled = combine_scaled_fields(func, &uses);
-    let null_compares = compact_null_compares(func);
-    reassociated || split || scaled || null_compares
-}
-
-/// Let x86 fold integer zero into a compare without keeping a null pointer
-/// live in a register. Native pointers have the same bits as their i64 casts.
-fn compact_null_compares(func: &mut Function) -> bool {
-    let null = |value| {
-        let def = crate::ir_match::def(func, value)?;
-        let InstData::Convert {
-            op: ConvertOp::IntToPtr,
-            ty: Type::Ptr,
-            arg,
-        } = *func.inst_data(def)
-        else {
-            return None;
-        };
-        (crate::ir_match::int_const(func, arg) == Some(0)).then(|| func.resolve(arg))
-    };
-    let candidates: Vec<_> = func
-        .layout_insts()
-        .filter_map(|(_, inst)| {
-            let InstData::Icmp {
-                cond: cond @ (IntCC::Eq | IntCC::Ne),
-                args: [lhs, rhs],
-            } = *func.inst_data(inst)
-            else {
-                return None;
-            };
-            let (pointer, zero) = match (null(lhs), null(rhs)) {
-                (None, Some(zero)) => (lhs, zero),
-                (Some(zero), None) => (rhs, zero),
-                _ => return None,
-            };
-            Some((inst, cond, func.resolve(pointer), zero))
-        })
-        .collect();
-    if candidates.is_empty() {
-        return false;
-    }
-    for (inst, cond, pointer, zero) in candidates {
-        let cast = func.insert_inst(
-            InsertPoint::Before(inst),
-            InstData::Convert {
-                op: ConvertOp::PtrToInt,
-                ty: Type::I64,
-                arg: pointer,
-            },
-        );
-        func.set_inst_loc(cast, func.inst_loc(inst));
-        func.replace_inst(
-            inst,
-            InstData::Icmp {
-                cond,
-                args: [func.first_result(cast), zero],
-            },
-        );
-    }
-    crate::dce::run(func);
-    true
+    reassociated || split || scaled
 }
 
 /// Move a scaled unsigned field extraction to i32 when the mask keeps the

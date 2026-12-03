@@ -130,7 +130,7 @@ pub(super) fn spill_costs(
     spill_costs_with_weights(func, selection, order, intervals, &weights)
 }
 
-fn spill_costs_with_weights(
+pub(super) fn spill_costs_with_weights(
     func: &Function,
     selection: &crate::select::Selection,
     order: &[Block],

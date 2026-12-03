@@ -964,12 +964,8 @@
 	mov	r12, rax
 	mov	r13, rdx
 	# v10 = or v7, v9
-	mov	rax, r9
-	or	rax, r12
-	mov	rdx, rbx
-	or	rdx, r13
-	mov	r9, rax
-	mov	rbx, rdx
+	or	r9, r12
+	or	rbx, r13
 	# v11, v12 = atomic_cas weak acq_rel relaxed v0, v2, v10
 	mov	r11, rsi
 	mov	qword ptr [rbp + -48], rbx

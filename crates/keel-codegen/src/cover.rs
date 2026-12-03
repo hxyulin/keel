@@ -52,6 +52,12 @@ covers! {
     X86BinaryMemory = "x86-binary-memory", X86;
     /// An adjacent load encoded as an integer compare's memory RHS.
     X86CompareMemory = "x86-compare-memory", X86;
+    /// A single-use float constant encoded as an arithmetic memory operand.
+    X86FloatLiteral = "x86-float-literal", X86;
+    /// An `i128` operation that reads its operands before their extension.
+    X86WideExtend = "x86-wide-extend", X86;
+    /// The low part of an `i128` shifted right by a literal.
+    X86WideExtract = "x86-wide-extract", X86;
     /// A shifted low-bit mask as one UBFX.
     Aarch64Ubfx = "aarch64-ubfx", AARCH64;
     /// A multiply by a tuned constant as shift and add.
@@ -83,9 +89,9 @@ covers! {
     X86PackedLowLoad = "x86-packed-low-load", X86;
     /// An m128 load widened to YMM, as one VPMOVSXDQ.
     X86PackedWideLoad = "x86-packed-wide-load", X86;
-    /// An i8 load sign-extended to i32, as one MOVSX.
     X86MemoryIncrement = "x86-memory-increment", X86;
-    X86SignedByteLoad = "x86-signed-byte-load", X86;
+    /// An integer load sign-extended to i32 or i64, as one MOVSX or MOVSXD.
+    X86SignedLoad = "x86-signed-load", X86;
     /// Scalar absolute value as CMP and CSNEG.
     Aarch64Abs = "aarch64-abs", AARCH64;
     /// A widened absolute difference accumulated as SABAL.
@@ -98,6 +104,8 @@ covers! {
     Aarch64SelectCompare = "aarch64-select-compare", AARCH64;
     /// A load whose only use is a low-half widening, as one 8-byte load.
     Aarch64PackedLowLoad = "aarch64-packed-low-load", AARCH64;
+    /// An integer load sign-extended to i32 or i64, as one LDRSB, LDRSH or LDRSW.
+    Aarch64SignedLoad = "aarch64-signed-load", AARCH64;
     /// A load splatted to every lane, as one LD1R.
     Aarch64ReplicateLoad = "aarch64-replicate-load", AARCH64;
     /// Zero splats and shifts by a splatted constant, as immediates.

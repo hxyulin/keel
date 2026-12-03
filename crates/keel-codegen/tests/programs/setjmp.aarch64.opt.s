@@ -38,8 +38,7 @@ Lk_setjmp_block0:
 	; v31 = iconst.i32 0
 	; v32 = icmp.ne v30, v31
 	; brif v32, block2, block1
-	cmp	w9, #0
-	b.eq	Lk_setjmp_block1
+	cbz	w9, Lk_setjmp_block1
 Lk_setjmp_block2:
 	; v3 = iconst.i64 5
 	movz	x9, #0x5
@@ -272,8 +271,7 @@ Lk_setjmp_swapped_block0:
 	; v31 = iconst.i32 0
 	; v32 = icmp.eq v30, v31
 	; brif v32, block1, block2
-	cmp	w9, #0
-	b.eq	Lk_setjmp_swapped_block1
+	cbz	w9, Lk_setjmp_swapped_block1
 Lk_setjmp_swapped_block2:
 	; v3 = iconst.i64 5
 	movz	x9, #0x5

@@ -14,10 +14,8 @@
 	mov	rsi, rdi
 .Lk_mixed_block0:
 	# v2 = fconst.f64 0.5
-	movabs	rax, 4602678819172646912
-	movq	xmm1, rax
 	# v3 = fadd v1, v2
-	addsd	xmm0, xmm1
+	addsd	xmm0, qword ptr [rip + ".Lk_mixed_f64_3fe0000000000000"]
 	# return v3, v0
 	mov	rax, rsi
 	mov	rsp, rbp
@@ -27,6 +25,9 @@
 .Lk_mixed_end:
 	.cfi_endproc
 	.size "k_mixed", .-"k_mixed"
+	.p2align	3
+.Lk_mixed_f64_3fe0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 224, 63
 	.section	".text","ax",@progbits
 	.globl "k_narrow_float"
 	.p2align	4
@@ -96,9 +97,7 @@
 	xorps	xmm1, xmm1
 	cvtsi2sd	xmm1, rsi
 	# v5 = fadd v4, v3
-	movaps	xmm13, xmm1
-	addsd	xmm13, xmm0
-	movaps	xmm0, xmm13
+	addsd	xmm0, xmm1
 	# v6 = fadd v5, v1
 	movsd	xmm14, qword ptr [rbp + -16]
 	addsd	xmm0, xmm14

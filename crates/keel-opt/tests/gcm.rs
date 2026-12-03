@@ -146,51 +146,6 @@ block0(v0: i32):
 }
 
 #[test]
-fn x86_size_compares_pointers_with_integer_zero() {
-    let source = r#"
-func @f(ptr) -> i8 {
-block0(v0: ptr):
-    v1 = iconst.i64 0
-    v2 = inttoptr.ptr v1
-    v3 = icmp.eq v2, v0
-    v4 = icmp.ne v0, v2
-    v5 = shl v4, v4
-    v6 = iadd v3, v5
-    return v6
-}
-func @other(ptr, i64) -> i8 {
-block0(v0: ptr, v1: i64):
-    v2 = inttoptr.ptr v1
-    v3 = icmp.eq v0, v2
-    return v3
-}
-"#;
-    let original = keel_ir::parse(source).unwrap();
-    let mut module = original.clone();
-    keel_opt::run_passes_for_target(
-        &mut module,
-        &["x86-size-local"],
-        keel_opt::VectorTarget::X86Sse2,
-    )
-    .unwrap();
-    keel_ir::verify_module(&module).unwrap();
-    let f = &module.functions[0];
-    let ir = f.to_string();
-    assert!(!ir.contains("inttoptr"), "{ir}");
-    assert_eq!(ir.matches("ptrtoint.i64").count(), 2, "{ir}");
-    for pointer in [0, 1, 1 << 63, u64::MAX] {
-        assert_eq!(
-            execute(f, &[pointer]),
-            execute(&original.functions[0], &[pointer])
-        );
-    }
-    assert_eq!(
-        module.functions[1].to_string(),
-        original.functions[1].to_string()
-    );
-}
-
-#[test]
 fn rematerialized_branch_arguments_preserve_comparisons_and_locations() {
     use keel_ir::{InstData, ValueDef};
     let mut module = keel_ir::parse(include_str!("golden/srclocs.keel")).unwrap();

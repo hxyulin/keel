@@ -43,9 +43,8 @@
 	# v19 = ptradd v0, v18
 	add	r9, rsi
 	# v20 = load.i32 v19
-	mov	r9d, dword ptr [r9]
 	# v21 = sext.i64 v20
-	movsxd	r9, r9d
+	movsxd	r9, dword ptr [r9]
 	# v22 = iadd v14, v21
 	add	r8, r9
 	# v23 = iconst.i64 1
@@ -72,22 +71,24 @@
 	mov	r9, rdi
 	# v34 = iconst.i64 7
 	# v35 = and v33, v34
-	and	r9, 7
 	# v36 = icmp.ne v35, v32
+	test	r9b, 7
+	setne	r9b
 	# v37 = iconst.i32 2
 	mov	ebx, 2
 	# v38 = select v36, v37, v29
-	cmp	r9, 0
+	test	r9b, r9b
 	cmovne	rsi, rbx
 	# v39 = ptrtoint.i64 v31
 	# v40 = iconst.i64 15
 	# v41 = and v39, v40
-	and	r8, 15
 	# v42 = icmp.ne v41, v32
+	test	r8b, 15
+	setne	r8b
 	# v43 = iconst.i32 3
 	mov	r9d, 3
 	# v44 = select v42, v43, v38
-	cmp	r8, 0
+	test	r8b, r8b
 	cmovne	rsi, r9
 	# v45 = iconst.i32 287454020
 	# store v45, v30

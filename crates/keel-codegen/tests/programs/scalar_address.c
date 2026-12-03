@@ -3,6 +3,7 @@
 extern uint32_t scalar_bool_value(uint32_t);
 extern int64_t scalar_bool(int64_t, int64_t);
 extern int64_t scalar_read8(void *);
+extern int64_t scalar_signed(void *);
 extern uint16_t scalar_write16(void *, uint16_t);
 extern int64_t scalar_call(void *);
 extern int64_t scalar_pressure(void *, void *, void *, void *, void *, void *);
@@ -13,6 +14,12 @@ int main(void) {
   memset(data, 0, sizeof(data));
   for (unsigned i = 0; i < 4096; ++i) {
     rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+    int16_t half; int32_t word; int8_t parts[8];
+    memcpy(parts, &rng, 8); memcpy(data[1], &rng, 8);
+    memcpy(&half, parts, 2);
+    int64_t total = (uint32_t)(parts[0] + half);
+    memcpy(&half, parts + 2, 2); memcpy(&word, parts + 2, 4);
+    if (scalar_signed(data[1]) != total + half - word) return 10;
     if (scalar_bool_value((uint32_t)rng) != ((rng & 15) != 0)) return 9;
     int64_t a = (int64_t)rng, b = (int64_t)(rng << 1);
     if (scalar_bool(a, b) != (a < b ? b : a)) return 6;

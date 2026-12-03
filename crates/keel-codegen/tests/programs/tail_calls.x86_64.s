@@ -18,7 +18,7 @@
 	# v2 = iconst.i64 0
 	# v3 = icmp.eq v0, v2
 	# brif v3, block1, block2
-	cmp	rsi, 0
+	test	rsi, rsi
 	je	".Lk_sum_block1"
 .Lk_sum_block2:
 	# v4 = iadd v1, v0
@@ -62,7 +62,7 @@
 	# v1 = iconst.i64 0
 	# v2 = icmp.eq v0, v1
 	# brif v2, block1, block2
-	cmp	rsi, 0
+	test	rsi, rsi
 	je	".Lk_even_block1"
 .Lk_even_block2:
 	# v4 = iconst.i64 1
@@ -104,7 +104,7 @@
 	# v1 = iconst.i64 0
 	# v2 = icmp.eq v0, v1
 	# brif v2, block1, block2
-	cmp	rsi, 0
+	test	rsi, rsi
 	je	".Lk_odd_block1"
 .Lk_odd_block2:
 	# v4 = iconst.i64 1
@@ -148,7 +148,7 @@
 	# v2 = iconst.i64 0
 	# v3 = icmp.eq v1, v2
 	# brif v3, block1, block2
-	cmp	rdi, 0
+	test	rdi, rdi
 	je	".Lk_indirect_block1"
 .Lk_indirect_block2:
 	# v5 = iconst.i64 1

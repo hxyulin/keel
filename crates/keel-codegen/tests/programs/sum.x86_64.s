@@ -36,9 +36,8 @@
 	# v8 = ptradd v0, v7
 	add	rbx, rsi
 	# v9 = load.i32 v8
-	mov	ebx, dword ptr [rbx]
 	# v10 = sext.i64 v9
-	movsxd	rbx, ebx
+	movsxd	rbx, dword ptr [rbx]
 	# v11 = iadd v4, v10
 	add	r9, rbx
 	# v12 = iconst.i64 1

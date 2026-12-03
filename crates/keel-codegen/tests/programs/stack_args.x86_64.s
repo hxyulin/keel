@@ -84,125 +84,88 @@
 	xorps	xmm10, xmm10
 	cvtsi2sd	xmm10, rsi
 	# v46 = fconst.f64 11.0
-	movabs	rax, 4622382067542392832
-	movq	xmm11, rax
 	# v47 = fmul v8, v46
-	mulsd	xmm0, xmm11
+	mulsd	xmm0, qword ptr [rip + ".Lk_many_f64_4026000000000000"]
 	# v48 = fconst.f64 12.0
-	movabs	rax, 4622945017495814144
-	movq	xmm11, rax
 	# v49 = fmul v9, v48
-	mulsd	xmm1, xmm11
+	mulsd	xmm1, qword ptr [rip + ".Lk_many_f64_4028000000000000"]
 	# v50 = fadd v47, v49
 	addsd	xmm0, xmm1
 	# v51 = fconst.f64 13.0
-	movabs	rax, 4623507967449235456
-	movq	xmm1, rax
 	# v52 = fmul v10, v51
-	movaps	xmm13, xmm2
-	mulsd	xmm13, xmm1
-	movaps	xmm1, xmm13
+	movaps	xmm1, xmm2
+	mulsd	xmm1, qword ptr [rip + ".Lk_many_f64_402a000000000000"]
 	# v53 = fadd v50, v52
 	addsd	xmm0, xmm1
 	# v54 = fconst.f64 14.0
-	movabs	rax, 4624070917402656768
-	movq	xmm1, rax
 	# v55 = fmul v11, v54
-	movaps	xmm13, xmm3
-	mulsd	xmm13, xmm1
-	movaps	xmm1, xmm13
+	movaps	xmm1, xmm3
+	mulsd	xmm1, qword ptr [rip + ".Lk_many_f64_402c000000000000"]
 	# v56 = fadd v53, v55
 	addsd	xmm0, xmm1
 	# v57 = fconst.f64 15.0
-	movabs	rax, 4624633867356078080
-	movq	xmm1, rax
 	# v58 = fmul v12, v57
-	movaps	xmm13, xmm4
-	mulsd	xmm13, xmm1
-	movaps	xmm1, xmm13
+	movaps	xmm1, xmm4
+	mulsd	xmm1, qword ptr [rip + ".Lk_many_f64_402e000000000000"]
 	# v59 = fadd v56, v58
 	addsd	xmm0, xmm1
 	# v60 = fconst.f64 16.0
-	movabs	rax, 4625196817309499392
-	movq	xmm1, rax
 	# v61 = fmul v13, v60
-	movaps	xmm13, xmm5
-	mulsd	xmm13, xmm1
-	movaps	xmm1, xmm13
+	movaps	xmm1, xmm5
+	mulsd	xmm1, qword ptr [rip + ".Lk_many_f64_4030000000000000"]
 	# v62 = fadd v59, v61
 	addsd	xmm0, xmm1
 	# v63 = fconst.f64 17.0
-	movabs	rax, 4625478292286210048
-	movq	xmm1, rax
 	# v64 = fmul v14, v63
-	movaps	xmm13, xmm6
-	mulsd	xmm13, xmm1
-	movaps	xmm1, xmm13
+	movaps	xmm1, xmm6
+	mulsd	xmm1, qword ptr [rip + ".Lk_many_f64_4031000000000000"]
 	# v65 = fadd v62, v64
 	addsd	xmm0, xmm1
 	# v66 = fconst.f64 18.0
-	movabs	rax, 4625759767262920704
-	movq	xmm1, rax
 	# v67 = fmul v15, v66
-	movaps	xmm13, xmm7
-	mulsd	xmm13, xmm1
-	movaps	xmm1, xmm13
+	movaps	xmm1, xmm7
+	mulsd	xmm1, qword ptr [rip + ".Lk_many_f64_4032000000000000"]
 	# v68 = fadd v65, v67
 	addsd	xmm0, xmm1
 	# v69 = fadd v45, v68
-	movaps	xmm13, xmm10
-	addsd	xmm13, xmm0
-	movaps	xmm0, xmm13
+	addsd	xmm0, xmm10
 	# v70 = sitofp.f64 v16
 	mov	rax, qword ptr [rbp + -80]
 	xorps	xmm1, xmm1
 	cvtsi2sd	xmm1, eax
 	# v71 = fconst.f64 101.0
-	movabs	rax, 4636807660098813952
-	movq	xmm2, rax
 	# v72 = fmul v70, v71
-	mulsd	xmm1, xmm2
+	mulsd	xmm1, qword ptr [rip + ".Lk_many_f64_4059400000000000"]
 	# v73 = sitofp.f64 v17
 	mov	rax, qword ptr [rbp + -72]
 	xorps	xmm2, xmm2
 	cvtsi2sd	xmm2, rax
 	# v74 = fconst.f64 103.0
-	movabs	rax, 4636948397587169280
-	movq	xmm3, rax
 	# v75 = fmul v73, v74
-	mulsd	xmm2, xmm3
+	mulsd	xmm2, qword ptr [rip + ".Lk_many_f64_4059c00000000000"]
 	# v76 = sitofp.f64 v18
 	mov	rax, qword ptr [rbp + -64]
 	xorps	xmm3, xmm3
 	cvtsi2sd	xmm3, eax
 	# v77 = fconst.f64 107.0
-	movabs	rax, 4637229872563879936
-	movq	xmm4, rax
 	# v78 = fmul v76, v77
-	mulsd	xmm3, xmm4
+	mulsd	xmm3, qword ptr [rip + ".Lk_many_f64_405ac00000000000"]
 	# v79 = fpext.f64 v19
 	cvtss2sd	xmm4, xmm8
 	# v80 = fconst.f64 109.0
-	movabs	rax, 4637370610052235264
-	movq	xmm5, rax
 	# v81 = fmul v79, v80
-	mulsd	xmm4, xmm5
+	mulsd	xmm4, qword ptr [rip + ".Lk_many_f64_405b400000000000"]
 	# v82 = fconst.f64 113.0
-	movabs	rax, 4637652085028945920
-	movq	xmm5, rax
 	# v83 = fmul v20, v82
-	movaps	xmm13, xmm9
-	mulsd	xmm13, xmm5
-	movaps	xmm5, xmm13
+	movaps	xmm5, xmm9
+	mulsd	xmm5, qword ptr [rip + ".Lk_many_f64_405c400000000000"]
 	# v84 = sitofp.f64 v21
 	mov	rax, qword ptr [rbp + -56]
 	xorps	xmm6, xmm6
 	cvtsi2sd	xmm6, eax
 	# v85 = fconst.f64 127.0
-	movabs	rax, 4638637247447433216
-	movq	xmm7, rax
 	# v86 = fmul v84, v85
-	mulsd	xmm6, xmm7
+	mulsd	xmm6, qword ptr [rip + ".Lk_many_f64_405fc00000000000"]
 	# v87 = fadd v69, v72
 	addsd	xmm0, xmm1
 	# v88 = fadd v87, v75
@@ -228,6 +191,35 @@
 .Lk_many_end:
 	.cfi_endproc
 	.size "k_many", .-"k_many"
+	.p2align	3
+.Lk_many_f64_4026000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 38, 64
+.Lk_many_f64_4028000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 40, 64
+.Lk_many_f64_402a000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 42, 64
+.Lk_many_f64_402c000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 44, 64
+.Lk_many_f64_402e000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 46, 64
+.Lk_many_f64_4030000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 48, 64
+.Lk_many_f64_4031000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 49, 64
+.Lk_many_f64_4032000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 50, 64
+.Lk_many_f64_4059400000000000:
+	.byte	0, 0, 0, 0, 0, 64, 89, 64
+.Lk_many_f64_4059c00000000000:
+	.byte	0, 0, 0, 0, 0, 192, 89, 64
+.Lk_many_f64_405ac00000000000:
+	.byte	0, 0, 0, 0, 0, 192, 90, 64
+.Lk_many_f64_405b400000000000:
+	.byte	0, 0, 0, 0, 0, 64, 91, 64
+.Lk_many_f64_405c400000000000:
+	.byte	0, 0, 0, 0, 0, 64, 92, 64
+.Lk_many_f64_405fc00000000000:
+	.byte	0, 0, 0, 0, 0, 192, 95, 64
 	.section	".text","ax",@progbits
 	.globl "k_call_many"
 	.p2align	4
@@ -280,12 +272,9 @@
 	xorps	xmm0, xmm0
 	cvtsi2sd	xmm0, rsi
 	# v11 = fconst.f64 0.25
-	movabs	rax, 4598175219545276416
-	movq	xmm1, rax
 	# v12 = fmul v10, v11
-	movaps	xmm13, xmm0
-	mulsd	xmm13, xmm1
-	movaps	xmm1, xmm13
+	movaps	xmm1, xmm0
+	mulsd	xmm1, qword ptr [rip + ".Lk_call_many_f64_3fd0000000000000"]
 	# v13 = fadd v12, v12
 	movaps	xmm2, xmm1
 	addsd	xmm2, xmm1
@@ -323,15 +312,11 @@
 	# v26 = fptrunc.f32 v10
 	cvtsd2ss	xmm9, xmm0
 	# v27 = fconst.f32 0.125
-	movabs	rax, 1040187392
-	movq	xmm10, rax
 	# v28 = fmul v26, v27
-	mulss	xmm9, xmm10
+	mulss	xmm9, dword ptr [rip + ".Lk_call_many_f32_3e000000"]
 	# v29 = fconst.f64 1.5
-	movabs	rax, 4609434218613702656
-	movq	xmm10, rax
 	# v30 = fmul v10, v29
-	mulsd	xmm0, xmm10
+	mulsd	xmm0, qword ptr [rip + ".Lk_call_many_f64_3ff8000000000000"]
 	# v31 = iconst.i32 1000
 	# v32 = imul v20, v31
 	imul	edi, edi, 1000
@@ -374,6 +359,14 @@
 .Lk_call_many_end:
 	.cfi_endproc
 	.size "k_call_many", .-"k_call_many"
+	.p2align	3
+.Lk_call_many_f64_3fd0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 208, 63
+.Lk_call_many_f64_3ff8000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 248, 63
+	.p2align	2
+.Lk_call_many_f32_3e000000:
+	.byte	0, 0, 0, 62
 	.section	".text","ax",@progbits
 	.globl "k_call_c_many"
 	.p2align	4
@@ -434,8 +427,7 @@
 	mov	eax, 7
 	mov	qword ptr [rbp + -56], rax
 	# v2 = fconst.f64 2.5
-	movabs	rax, 4612811918334230528
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lk_print_f64_4004000000000000"]
 	# v3 = symbol_addr @hi
 	lea	rax, [rip + "hi"]
 	mov	qword ptr [rbp + -48], rax
@@ -493,6 +485,9 @@
 .Lk_print_end:
 	.cfi_endproc
 	.size "k_print", .-"k_print"
+	.p2align	3
+.Lk_print_f64_4004000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 4, 64
 	.section	".text","ax",@progbits
 	.globl "k_vsum"
 	.p2align	4
@@ -514,18 +509,15 @@
 	# v1 = iconst.i32 1
 	mov	edi, 1
 	# v2 = fconst.f64 2.5
-	movabs	rax, 4612811918334230528
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lk_vsum_f64_4004000000000000"]
 	# v3 = iconst.i64 3
 	mov	r8d, 3
 	# v4 = iconst.i32 -4
 	mov	r9d, 4294967292
 	# v5 = fconst.f64 0.25
-	movabs	rax, 4598175219545276416
-	movq	xmm1, rax
+	movsd	xmm1, qword ptr [rip + ".Lk_vsum_f64_3fd0000000000000"]
 	# v6 = fconst.f64 -1.0
-	movabs	rax, 13830554455654793216
-	movq	xmm2, rax
+	movsd	xmm2, qword ptr [rip + ".Lk_vsum_f64_bff0000000000000"]
 	# v7 = symbol_addr @c_vsum
 	mov	rbx, qword ptr [rip + "c_vsum"@GOTPCREL]
 	# v8 = call_indirect v7(v0, v1, v2, v3, v0, v4, v5, v6) : (ptr, ...) -> i64 cc(c)
@@ -549,6 +541,13 @@
 .Lk_vsum_end:
 	.cfi_endproc
 	.size "k_vsum", .-"k_vsum"
+	.p2align	3
+.Lk_vsum_f64_3fd0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 208, 63
+.Lk_vsum_f64_4004000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 4, 64
+.Lk_vsum_f64_bff0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 240, 191
 	.section	".text","ax",@progbits
 	.globl "k_vtail"
 	.p2align	4
@@ -570,8 +569,7 @@
 	# v2 = iconst.i64 100
 	mov	r8d, 100
 	# v3 = fconst.f64 0.5
-	movabs	rax, 4602678819172646912
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lk_vtail_f64_3fe0000000000000"]
 	# v4 = iconst.i32 3
 	mov	r9d, 3
 	# v5 = call @c_vtail(v0, v0, v0, v0, v0, v0, v0, v0, v1, v2, v3, v4)
@@ -597,6 +595,9 @@
 .Lk_vtail_end:
 	.cfi_endproc
 	.size "k_vtail", .-"k_vtail"
+	.p2align	3
+.Lk_vtail_f64_3fe0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 224, 63
 	.section	".text","ax",@progbits
 	.globl "k_small"
 	.p2align	4

@@ -986,8 +986,6 @@ long-lived loaded words on the outer add of wrapping sums, and gives short
 read/write pairs separate addresses so selection can fold both offsets. It
 combines the extraction and scaling of single-use integer fields in 32 bits
 when the scaled value fits and the scale exceeds the x86 addressing range.
-Pointer equality comparisons with null can use the integer zero encoding
-without allocating a register for the null pointer.
 
 The preceding `x86-interrupt-asm` pass recognizes operand-free `cli` and
 `sti` templates with at most a memory clobber. It expresses them with their

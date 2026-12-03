@@ -247,10 +247,8 @@
 	# v2, v3 = call @c_floats(v0, v1)
 	call	"c_floats"@PLT
 	# v4 = fconst.f64 3.0
-	movabs	rax, 4613937818241073152
-	movq	xmm2, rax
 	# v5 = fmul v2, v4
-	mulsd	xmm0, xmm2
+	mulsd	xmm0, qword ptr [rip + ".Lk_call_floats_f64_4008000000000000"]
 	# v6 = fadd v5, v3
 	addsd	xmm0, xmm1
 	# return v6
@@ -261,6 +259,9 @@
 .Lk_call_floats_end:
 	.cfi_endproc
 	.size "k_call_floats", .-"k_call_floats"
+	.p2align	3
+.Lk_call_floats_f64_4008000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 8, 64
 	.section	".text","ax",@progbits
 	.globl "k_indirect"
 	.p2align	4
@@ -442,40 +443,30 @@
 	# v15 = iadd v0, v8
 	add	rsi, 7
 	# v16 = fconst.f64 1.0
-	movabs	rax, 4607182418800017408
-	movq	xmm1, rax
 	# v17 = fconst.f64 2.0
-	movabs	rax, 4611686018427387904
-	movq	xmm13, rax
+	movsd	xmm13, qword ptr [rip + ".Lk_fast_f64_4000000000000000"]
 	movsd	qword ptr [rbp + -104], xmm13
 	# v18 = fconst.f64 3.0
-	movabs	rax, 4613937818241073152
-	movq	xmm13, rax
+	movsd	xmm13, qword ptr [rip + ".Lk_fast_f64_4008000000000000"]
 	movsd	qword ptr [rbp + -96], xmm13
 	# v19 = fconst.f64 4.0
-	movabs	rax, 4616189618054758400
-	movq	xmm13, rax
+	movsd	xmm13, qword ptr [rip + ".Lk_fast_f64_4010000000000000"]
 	movsd	qword ptr [rbp + -88], xmm13
 	# v20 = fconst.f64 5.0
-	movabs	rax, 4617315517961601024
-	movq	xmm13, rax
+	movsd	xmm13, qword ptr [rip + ".Lk_fast_f64_4014000000000000"]
 	movsd	qword ptr [rbp + -80], xmm13
 	# v21 = fconst.f64 6.0
-	movabs	rax, 4618441417868443648
-	movq	xmm13, rax
+	movsd	xmm13, qword ptr [rip + ".Lk_fast_f64_4018000000000000"]
 	movsd	qword ptr [rbp + -72], xmm13
 	# v22 = fconst.f64 7.0
-	movabs	rax, 4619567317775286272
-	movq	xmm13, rax
+	movsd	xmm13, qword ptr [rip + ".Lk_fast_f64_401c000000000000"]
 	movsd	qword ptr [rbp + -64], xmm13
 	# v23 = fconst.f64 8.0
-	movabs	rax, 4620693217682128896
-	movq	xmm13, rax
+	movsd	xmm13, qword ptr [rip + ".Lk_fast_f64_4020000000000000"]
 	movsd	qword ptr [rbp + -56], xmm13
 	# v24 = fadd v1, v16
-	movaps	xmm13, xmm0
-	addsd	xmm13, xmm1
-	movaps	xmm1, xmm13
+	movaps	xmm1, xmm0
+	addsd	xmm1, qword ptr [rip + ".Lk_fast_f64_3ff0000000000000"]
 	# v25 = fadd v1, v17
 	movsd	xmm14, qword ptr [rbp + -104]
 	movaps	xmm2, xmm0
@@ -587,13 +578,9 @@
 	addsd	xmm0, xmm7
 	# v73 = fptosi.i64 v72
 	cvttsd2si	rax, xmm0
-	movabs	r11, 4890909195324358656
-	movq	xmm14, r11
-	ucomisd	xmm0, xmm14
-	movabs	rcx, 9223372036854775807
-	cmovae	rax, rcx
-	mov	ecx, 0
-	cmovp	rax, rcx
+	cmp	rax, 1
+	jo	".Lk_fast_inst57_saturate"
+.Lk_fast_inst57_converted:
 	mov	rdi, rax
 	# v74 = iconst.i64 1000000
 	# v75 = imul v58, v74
@@ -611,7 +598,35 @@
 	pop	rbp
 	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
+.Lk_fast_inst57_saturate:
+	cvttsd2si	rax, xmm0
+	movabs	r11, 4890909195324358656
+	movq	xmm14, r11
+	ucomisd	xmm0, xmm14
+	movabs	rcx, 9223372036854775807
+	cmovae	rax, rcx
+	mov	ecx, 0
+	cmovp	rax, rcx
+	jmp	".Lk_fast_inst57_converted"
 .Lk_fast_end:
 	.cfi_endproc
 	.size "k_fast", .-"k_fast"
+	.p2align	3
+.Lk_fast_f64_3ff0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 240, 63
+.Lk_fast_f64_4000000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 0, 64
+.Lk_fast_f64_4008000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 8, 64
+.Lk_fast_f64_4010000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 16, 64
+.Lk_fast_f64_4014000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 20, 64
+.Lk_fast_f64_4018000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 24, 64
+.Lk_fast_f64_401c000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 28, 64
+.Lk_fast_f64_4020000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 32, 64
 	.section	".note.GNU-stack","",@progbits

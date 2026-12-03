@@ -1,4 +1,4 @@
-//! Exact ordinary m8 -> signed i32 selection, allocation and native oracle.
+//! Ordinary load and sign extension: selection, allocation and native oracle.
 use crate::codegen::{Case, EMPTY};
 use keel_asm_ir::x86::{CpuLevel, Features};
 use keel_codegen::{
@@ -41,9 +41,61 @@ fn compile(
 }
 fn fused(text: &str) -> usize {
     text.lines()
-        .filter(|l| l.trim_start().starts_with("movsx\t") && l.contains("byte ptr ["))
+        .filter(|l| l.starts_with("\tmovsx") && l.contains(" ptr ["))
         .count()
 }
+
+#[test]
+fn every_source_and_result_width() {
+    let mut ir = String::new();
+    let mut c = String::from("#include <stdint.h>\n");
+    let mut checks = String::new();
+    let pairs = [(8, 32), (8, 64), (16, 32), (16, 64), (32, 64)];
+    for (from, to) in pairs {
+        ir += &format!(
+            "func @s{from}_{to}(ptr, i64) -> i{to} {{
+block0(v0: ptr, v1: i64):
+    v2 = iconst.i64 {}
+    v3 = shl v1, v2
+    v4 = ptradd v0, v3
+    v5 = load.i{from} v4
+    v6 = sext.i{to} v5
+    return v6
+}}
+",
+            (from / 16u32).min(2)
+        );
+        c += &format!("extern int{to}_t s{from}_{to}(const void *, int64_t);\n");
+        checks += &format!(
+            "for (int i = 0; i < 5; i++) {{
+                int{from}_t x[2] = {{ 0, (int{from}_t)v[i] }};
+                if (s{from}_{to}(x, 1) != x[1]) return {from} + {to};
+            }}\n"
+        );
+    }
+    c += &format!(
+        "int main(void) {{ int64_t v[] = {{ 0, 1, -1, INT32_MIN + 0x8080LL, 0x7fff7f7f }}; {checks} return 0; }}\n"
+    );
+    for (pools, label) in [
+        (&keel_codegen::x86_64::REGISTERS, "signed-load-register"),
+        (&EMPTY, "signed-load-spilled"),
+    ] {
+        let (text, object) = compile(
+            &ir,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            pools,
+            Features::for_level(CpuLevel::V1),
+        );
+        assert_eq!(fused(&text), pairs.len(), "{text}");
+        native_program!(label)
+            .file("loads.o", object)
+            .file("oracle.c", &c)
+            .link(["oracle.c", "loads.o"])
+            .check();
+    }
+}
+
 #[test]
 fn exact_shape_and_negative_gates() {
     for level in [CpuLevel::V1, CpuLevel::V2, CpuLevel::V3] {
@@ -57,11 +109,6 @@ fn exact_shape_and_negative_gates() {
             for src in [
                 SOURCE.replace("load.i8 align", "load.i8 volatile align"),
                 SOURCE.replace("load.i8 align 1", "atomic_load.i8 acquire"),
-                SOURCE.replace("load.i8", "load.i16"),
-                SOURCE
-                    .replace("load.i8", "load.i32")
-                    .replace("sext.i32", "sext.i64"),
-                SOURCE.replace("sext.i32", "sext.i64"),
                 SOURCE.replace("sext.i32", "uext.i32"),
                 SOURCE.replace(" v3 =", " fence seq_cst\n v3 ="),
                 SOURCE.replace(" v3 =", " store v2,v1\n v3 ="),

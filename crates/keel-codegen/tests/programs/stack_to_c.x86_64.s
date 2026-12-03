@@ -40,9 +40,8 @@
 	# v8 = ptradd v0, v7
 	add	rdi, rbx
 	# v9 = load.i32 v8
-	mov	edi, dword ptr [rdi]
 	# v10 = sext.i64 v9
-	movsxd	rdi, edi
+	movsxd	rdi, dword ptr [rdi]
 	# v11 = iadd v4, v10
 	add	rdi, r12
 	# v12 = iconst.i64 1

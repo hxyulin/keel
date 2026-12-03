@@ -25,9 +25,8 @@
 	mov	r13, rdx
 .Lnull_probe_block0:
 	# v3 = iconst.i64 0
-	xor	esi, esi
 	# v4 = inttoptr.ptr v3
-	mov	r14, rsi
+	xor	r14d, r14d
 	# call @clobber()
 	call	"clobber"@PLT
 	# v5 = icmp.slt v0, v1
@@ -91,8 +90,8 @@
 	.cfi_def_cfa_register 6
 .Lnull_return_block0:
 	# v0 = iconst.i64 0
-	xor	esi, esi
 	# v1 = inttoptr.ptr v0
+	xor	esi, esi
 	# return v1
 	mov	rax, rsi
 	mov	rsp, rbp
@@ -158,11 +157,10 @@
 	mov	rsi, rdi
 .Lnull_branch_block0:
 	# v1 = iconst.i64 0
-	xor	edi, edi
 	# v2 = inttoptr.ptr v1
 	# v3 = icmp.eq v0, v2
 	# brif v3, block1, block2
-	cmp	rsi, rdi
+	test	rsi, rsi
 	je	".Lnull_branch_block1"
 .Lnull_branch_block2:
 	# v5 = iconst.i64 91
@@ -186,6 +184,40 @@
 .Lnull_branch_end:
 	.cfi_endproc
 	.size "null_branch", .-"null_branch"
+	.section	".text","ax",@progbits
+	.globl "null_clear"
+	.p2align	4
+	.type	"null_clear",@function
+"null_clear":
+.Lnull_clear_begin:
+	.cfi_startproc
+	push	rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	mov	rbp, rsp
+	.cfi_def_cfa_register 6
+	mov	rsi, rdi
+.Lnull_clear_block0:
+	# v1 = iconst.i64 0
+	# v2 = inttoptr.ptr v1
+	# v3 = load.ptr v0
+	mov	rdi, qword ptr [rsi]
+	# store v2, v0
+	mov	qword ptr [rsi], 0
+	# v4 = icmp.ne v3, v2
+	test	rdi, rdi
+	setne	sil
+	# v5 = uext.i64 v4
+	movzx	esi, sil
+	# return v5
+	mov	rax, rsi
+	mov	rsp, rbp
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+.Lnull_clear_end:
+	.cfi_endproc
+	.size "null_clear", .-"null_clear"
 	.section	".text","ax",@progbits
 	.globl "null_setjmp"
 	.p2align	4
@@ -212,8 +244,8 @@
 	je	".Lnull_setjmp_block1"
 .Lnull_setjmp_block2:
 	# v1 = iconst.i64 0
-	xor	esi, esi
 	# v2 = inttoptr.ptr v1
+	xor	esi, esi
 	# return v2
 	mov	rax, rsi
 	lea	rsp, [rbp + -8]
@@ -252,9 +284,8 @@
 	mov	rsi, rdi
 .Lnull_stackrestore_block0:
 	# v1 = iconst.i64 0
-	xor	edi, edi
 	# v2 = inttoptr.ptr v1
-	mov	rbx, rdi
+	xor	ebx, ebx
 	# v3 = intrinsic stack_save()
 	mov	r12, rsp
 	# v4 = intrinsic stack_alloc(v0)
@@ -263,7 +294,7 @@
 	sub	rsp, rax
 	lea	rsi, [rsp]
 	# store v2, v4
-	mov	qword ptr [rsi], rbx
+	mov	qword ptr [rsi], 0
 	# call @clobber()
 	call	"clobber"@PLT
 	# intrinsic stack_restore(v3)

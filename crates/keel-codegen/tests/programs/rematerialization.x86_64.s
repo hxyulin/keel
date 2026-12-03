@@ -120,20 +120,13 @@
 	mov	r12, rsi
 .Lremat_shift_block0:
 	# v1 = iconst.i64 7
-	mov	r13d, 7
 	# call @clobber()
 	call	"clobber"@PLT
 	# v2 = shl v0, v1
-	mov	rcx, r13
 	mov	rax, rbx
 	mov	rdx, r12
-	shld	rdx, rax, cl
-	shl	rax, cl
-	test	cl, 64
-	je	".Lremat_shift_inst2_shifted"
-	mov	rdx, rax
-	xor	eax, eax
-.Lremat_shift_inst2_shifted:
+	shld	rdx, rax, 7
+	shl	rax, 7
 	mov	rsi, rax
 	mov	rdi, rdx
 	# return v2

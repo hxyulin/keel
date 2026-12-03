@@ -31,9 +31,8 @@
 	# v10 = shl v7, v9
 	# v11 = ptradd v0, v10
 	# v12 = load.i32 v11
-	mov	ebx, dword ptr [rsi + r9 * 4]
 	# v13 = sext.i64 v12
-	movsxd	rbx, ebx
+	movsxd	rbx, dword ptr [rsi + r9 * 4]
 	# v36 = iconst.i64 1
 	# v15 = isub v7, v36
 	mov	r12, r9
@@ -41,9 +40,8 @@
 	# v16 = shl v15, v9
 	# v17 = ptradd v0, v16
 	# v18 = load.i32 v17
-	mov	r12d, dword ptr [rsi + r12 * 4]
 	# v19 = sext.i64 v18
-	movsxd	r12, r12d
+	movsxd	r12, dword ptr [rsi + r12 * 4]
 	# v20 = isub v13, v19
 	sub	rbx, r12
 	# v37 = iconst.i64 0
@@ -52,7 +50,7 @@
 	mov	r12, rbx
 	neg	r12
 	# v33 = select v22, v24, v20
-	cmp	rbx, 0
+	test	rbx, rbx
 	cmovl	rbx, r12
 	# v26 = iadd v8, v33
 	add	r8, rbx

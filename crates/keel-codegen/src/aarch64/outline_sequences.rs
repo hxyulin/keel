@@ -49,6 +49,7 @@ pub(super) fn mnemonic(op: &str) -> bool {
             | "orr"
             | "mvn"
             | "ldr"
+            | "ldrsb"
             | "ldrsw"
             | "str"
             | "strb"
@@ -84,8 +85,8 @@ pub(super) fn opcode(op: Opcode) -> bool {
         return false;
     };
     match mnemonic {
-        "LDR" | "LDRSW" | "LDUR" | "STR" | "STUR" | "STRB" | "STURB" | "LDRB" | "LDURB" | "LDP"
-        | "STP" => {
+        "LDR" | "LDRSB" | "LDURSB" | "LDRSW" | "LDUR" | "STR" | "STUR" | "STRB" | "STURB"
+        | "LDRB" | "LDURB" | "LDP" | "STP" => {
             // Reject writeback, literals and other forms which depend on the PC
             // or would change the caller's SP.
             form.ends_with("_ldst_pos")

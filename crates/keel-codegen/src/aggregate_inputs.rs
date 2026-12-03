@@ -1,16 +1,17 @@
-//! Use the incoming integer registers for immutable, nonescaping byval copies.
+//! Use the incoming registers for immutable, nonescaping byval copies.
 //! The backend-local signature must preserve every argument location.
+use crate::aggregate_results::{Pieces, read_piece};
 use crate::regalloc::Loc;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
-    AbiParam, BinaryOp, CallConv, ConvertOp, Function, InsertPoint, Inst, InstData, Intrinsic,
-    Purpose, Signature, Type, Value,
+    AbiParam, BinaryOp, CallConv, Function, Inst, InstData, Intrinsic, Layout, Purpose, Signature,
+    Type, Value,
 };
 use std::borrow::Cow;
 
 #[derive(Default)]
 struct Reads {
-    words: usize,
+    pieces: Option<Pieces>,
     offsets: Vec<Inst>,
     loads: Vec<(Inst, usize, Type)>,
     escaped: bool,
@@ -23,24 +24,27 @@ pub(crate) struct Placement<L> {
 }
 
 pub(crate) trait ArgumentLocation: PartialEq {
-    fn aggregate_registers(&self, words: usize) -> Option<(Loc, Option<Loc>)>;
+    /// The registers of a byval argument of this layout.
+    fn pieces(&self, layout: &Layout) -> Option<Pieces>;
+    /// The register of one of the argument's [`Pieces`].
+    fn piece_register(&self, index: usize) -> Option<Loc>;
     fn scalar_register(&self) -> Option<Loc>;
 }
 
 impl<L: ArgumentLocation> Placement<L> {
-    fn preserves(&self, replacement: &Self, split: &[usize]) -> bool {
+    fn preserves(&self, replacement: &Self, split: &[Option<Pieces>]) -> bool {
         if self.stack != replacement.stack || self.stack_align != replacement.stack_align {
             return false;
         }
 
         let mut new_locations = replacement.locs.iter();
-        for (&words, old) in split.iter().zip(&self.locs) {
-            if words != 0 {
-                let Some((low, high)) = old.aggregate_registers(words) else {
-                    return false;
-                };
-                for register in std::iter::once(low).chain(high) {
-                    if new_locations.next().and_then(L::scalar_register) != Some(register) {
+        for (pieces, old) in split.iter().zip(&self.locs) {
+            if let Some(pieces) = pieces {
+                for index in 0..pieces.count {
+                    let register = old.piece_register(index);
+                    if register.is_none()
+                        || new_locations.next().and_then(L::scalar_register) != register
+                    {
                         return false;
                     }
                 }
@@ -49,14 +53,6 @@ impl<L: ArgumentLocation> Placement<L> {
             }
         }
         new_locations.next().is_none()
-    }
-}
-
-fn byval_words(param: &AbiParam) -> usize {
-    match &param.purpose {
-        Purpose::ByVal(layout) if layout.checked_size() == Some(8) && layout.align() <= 8 => 1,
-        Purpose::ByVal(layout) if crate::aggregate_results::is_integer_pair(layout) => 2,
-        _ => 0,
     }
 }
 
@@ -79,7 +75,11 @@ pub(crate) fn promote<L: ArgumentLocation>(
         || !f.restrict_params.is_empty()
         || !f.attrs.contract.parameters.is_empty()
         || !f.attrs.contract.parameter_ranges.is_empty()
-        || !f.sig.params.iter().any(|p| byval_words(p) != 0)
+        || !f
+            .sig
+            .params
+            .iter()
+            .any(|p| matches!(p.purpose, Purpose::ByVal(_)))
     {
         return Cow::Borrowed(f);
     }
@@ -96,9 +96,11 @@ pub(crate) fn promote<L: ArgumentLocation>(
         .enumerate()
     {
         reads.push(Reads::default());
-        let words = byval_words(param);
-        if loc.aggregate_registers(words).is_some() && f.resolve(v) == v {
-            reads[index].words = words;
+        if let Purpose::ByVal(layout) = &param.purpose
+            && let Some(pieces) = loc.pieces(layout)
+            && f.resolve(v) == v
+        {
+            reads[index].pieces = Some(pieces);
             addresses.insert(v, (index, 0));
         }
     }
@@ -127,7 +129,8 @@ pub(crate) fn promote<L: ArgumentLocation>(
         } = *data
             && let Some(&(param, 0)) = addresses.get(&f.resolve(base))
             && let Some(offset) = crate::fold::iconst(f, delta)
-            && (0..(reads[param].words * 8) as i64).contains(&offset)
+            && let Some(pieces) = reads[param].pieces
+            && (0..(pieces.count * pieces.width()) as i64).contains(&offset)
         {
             let v = f.first_result(inst);
             if f.resolve(v) == v {
@@ -147,7 +150,7 @@ pub(crate) fn promote<L: ArgumentLocation>(
                     let value = f.first_result(inst);
                     let width = match ty {
                         Type::Ptr => 8,
-                        Type::I8 | Type::I16 | Type::I32 | Type::I64 => {
+                        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::F32 | Type::F64 => {
                             ty.bytes().unwrap() as usize
                         }
                         _ => {
@@ -155,7 +158,8 @@ pub(crate) fn promote<L: ArgumentLocation>(
                             continue;
                         }
                     };
-                    if (offset % 8) + width <= 8
+                    let piece = reads[param].pieces.expect("a mapped address").width();
+                    if (offset % piece) + width <= piece
                         && offset.is_multiple_of(flags.align as usize)
                         && f.resolve(value) == value
                     {
@@ -176,21 +180,21 @@ pub(crate) fn promote<L: ArgumentLocation>(
         .iter()
         .map(|r| {
             if r.escaped || r.loads.is_empty() {
-                0
+                None
             } else {
-                r.words
+                r.pieces
             }
         })
         .collect();
-    if !split.iter().any(|&words| words != 0) {
+    if split.iter().all(Option::is_none) {
         return Cow::Borrowed(f);
     }
     let mut sig = f.sig.clone();
     sig.params.clear();
-    for (&words, p) in split.iter().zip(&f.sig.params) {
-        if words != 0 {
+    for (pieces, p) in split.iter().zip(&f.sig.params) {
+        if let Some(Pieces { ty, count }) = *pieces {
             sig.params
-                .extend(std::iter::repeat_n(AbiParam::new(Type::I64), words));
+                .extend(std::iter::repeat_n(AbiParam::new(ty), count));
         } else {
             sig.params.push(p.clone());
         }
@@ -204,45 +208,21 @@ pub(crate) fn promote<L: ArgumentLocation>(
         out.remove_block_param(entry, i);
     }
     out.sig = sig;
-    for (&v, (&words, reads)) in params.iter().zip(split.iter().zip(reads)) {
-        if words == 0 {
+    for (&v, (pieces, reads)) in params.iter().zip(split.into_iter().zip(reads)) {
+        let Some(pieces) = pieces else {
             let new = out.append_block_param(entry, f.value_type(v));
             if f.resolve(v) == v {
                 out.replace_all_uses(v, new);
             }
             continue;
-        }
-        let low = out.append_block_param(entry, Type::I64);
-        let high = (words == 2).then(|| out.append_block_param(entry, Type::I64));
+        };
+        let registers: Vec<_> = (0..pieces.count)
+            .map(|_| out.append_block_param(entry, pieces.ty))
+            .collect();
         for (load, offset, ty) in reads.loads {
-            let at = InsertPoint::Before(load);
-            let mut bits = if offset < 8 {
-                low
-            } else {
-                high.expect("a load beyond the first word requires a second register")
-            };
-            let shift = (offset % 8) * 8;
-            if shift != 0 {
-                let k = out.insert_inst(at, InstData::iconst(Type::I64, shift as i64));
-                let op = out.insert_inst(
-                    at,
-                    InstData::Binary {
-                        op: BinaryOp::Ushr,
-                        args: [bits, out.first_result(k)],
-                    },
-                );
-                bits = out.first_result(op);
-            }
-            if ty != Type::I64 {
-                let op = if ty == Type::Ptr {
-                    ConvertOp::IntToPtr
-                } else {
-                    ConvertOp::Trunc
-                };
-                let value = out.insert_inst(at, InstData::Convert { op, ty, arg: bits });
-                bits = out.first_result(value);
-            }
-            out.replace_all_uses(out.first_result(load), bits);
+            let register = registers[offset / pieces.width()];
+            let value = read_piece(&mut out, load, register, offset % pieces.width(), ty);
+            out.replace_all_uses(out.first_result(load), value);
             out.remove_inst(load);
         }
         for inst in reads.offsets {

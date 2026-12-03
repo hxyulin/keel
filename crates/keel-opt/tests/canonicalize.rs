@@ -228,3 +228,18 @@ fn literals_sort_last_even_when_their_value_ids_are_smaller() {
         }
     }
 }
+
+#[test]
+fn null_pointers_sort_last() {
+    let (_, module) = canonical(
+        "func @f(i64) -> i8 {
+block0(v0: i64):
+ v1 = iconst.i64 0
+ v2 = inttoptr.ptr v1
+ v3 = inttoptr.ptr v0
+ v4 = icmp.ult v2, v3
+ return v4
+}",
+    );
+    assert!(module.to_string().contains("icmp.ugt v3, v2"), "{module}");
+}

@@ -40,6 +40,31 @@ impl FunctionCompiler<'_> {
         Some(self.bit_test(value, bit, set))
     }
 
+    /// An equality test against zero needs no flags.
+    fn compare_zero_test(&mut self, compare: Inst) -> Option<BrifTest> {
+        if self.has_inline_asm
+            || self.selection.conditions.contains_key(&compare)
+            || self.selection.mask_tests.contains_key(&compare)
+        {
+            return None;
+        }
+        let InstData::Icmp { cond, args } = *self.func.inst_data(compare) else {
+            return None;
+        };
+        let ty = self.ty(args[0]);
+        if !matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
+            || crate::fold::iconst(self.func, args[1]) != Some(0)
+        {
+            return None;
+        }
+        let test = match cond {
+            IntCC::Ne => BrifTest::Zero,
+            IntCC::Eq => BrifTest::Nonzero,
+            _ => return None,
+        };
+        Some(test(reg(self.use_reg(args[0], S0), ty)))
+    }
+
     fn bit_test(&mut self, value: Value, bit: u8, set: bool) -> BrifTest {
         BrifTest::Bit {
             register: self.use_reg(value, S0),
@@ -201,6 +226,7 @@ impl FunctionCompiler<'_> {
                         }
                         Some(compare) => self
                             .compare_bit_test(compare)
+                            .or_else(|| self.compare_zero_test(compare))
                             .unwrap_or_else(|| BrifTest::Flags(invert_cond(self.compare(compare)))),
                         // CBZ reads the whole register, so a narrow value
                         // needs known zero bits above its width.

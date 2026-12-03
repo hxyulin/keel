@@ -4,7 +4,7 @@
 	.p2align	2
 _scalar_read8:
 Lscalar_read8_begin:
-	; regalloc: v0=x9 v1=x10 v2=x9 v3=x9 v4=x9
+	; regalloc: v0=x9 v1=x10 v2=x9 v4=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -17,14 +17,58 @@ Lscalar_read8_block0:
 	; v2 = ptradd v0, v1
 	add	x9, x9, #8
 	; v3 = load.i8 v2
-	ldrb	w9, [x9]
 	; v4 = sext.i64 v3
-	sxtb	x9, w9
+	ldrsb	x9, [x9]
 	; return v4
 	mov	x0, x9
 	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_read8_end:
+	.cfi_endproc
+	.section	__TEXT,__text
+	.globl	_scalar_signed
+	.p2align	2
+_scalar_signed:
+Lscalar_signed_begin:
+	; regalloc: v0=x9 v2=x10 v4=x11 v5=x10 v6=x10 v7=x11 v8=x12 v10=x12 v11=x9 v13=x9 v14=x9 v15=x9
+	.cfi_startproc
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	mov	x9, x0
+Lscalar_signed_block0:
+	; v1 = load.i8 v0
+	; v2 = sext.i32 v1
+	ldrsb	w10, [x9]
+	; v3 = load.i16 v0
+	; v4 = sext.i32 v3
+	ldrsh	w11, [x9]
+	; v5 = iadd v2, v4
+	add	w10, w10, w11
+	; v6 = uext.i64 v5
+	mov	w10, w10
+	; v7 = iconst.i64 2
+	; v8 = ptradd v0, v7
+	add	x12, x9, #2
+	; v9 = load.i16 v8
+	; v10 = sext.i64 v9
+	ldrsh	x12, [x12]
+	; v11 = ptradd v0, v7
+	add	x9, x9, #2
+	; v12 = load.i32 align 2 v11
+	; v13 = sext.i64 v12
+	ldrsw	x9, [x9]
+	; v14 = isub v10, v13
+	sub	x9, x12, x9
+	; v15 = iadd v6, v14
+	add	x9, x10, x9
+	; return v15
+	mov	x0, x9
+	ldp	x29, x30, [sp], #16
+	ret
+Lscalar_signed_end:
 	.cfi_endproc
 	.section	__TEXT,__text
 	.globl	_scalar_write16
@@ -63,7 +107,7 @@ Lscalar_write16_end:
 	.p2align	2
 _scalar_call:
 Lscalar_call_begin:
-	; regalloc: v0=x9 v1=x10 v2=x19 v3=x9 v4=x9
+	; regalloc: v0=x9 v1=x10 v2=x19 v4=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -81,9 +125,8 @@ Lscalar_call_block0:
 	mov	x0, x9
 	bl	_scalar_touch
 	; v3 = load.i8 v2
-	ldrb	w9, [x19]
 	; v4 = sext.i64 v3
-	sxtb	x9, w9
+	ldrsb	x9, [x19]
 	; return v4
 	mov	x0, x9
 	sub	sp, x29, #16
@@ -180,8 +223,7 @@ Lscalar_bool_block0:
 	; v4 = iconst.i32 0
 	; v5 = icmp.eq v3, v4
 	; brif v5, block1, block2
-	cmp	w11, #0
-	b.eq	Lscalar_bool_block1
+	cbz	w11, Lscalar_bool_block1
 Lscalar_bool_block2:
 	; return v1
 	mov	x0, x10

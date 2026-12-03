@@ -124,7 +124,7 @@ int main(void) {
 }
 
 #[test]
-fn size_tests_a_branch_mask_and_preserves_edge_arguments() {
+fn tests_a_branch_or_select_mask_and_preserves_the_source() {
     use keel_test_support::native_program;
 
     let source = "\
@@ -137,7 +137,17 @@ block1(v5: i64, v6: i64):
     v7 = isub v5, v6
     return v7
 }";
+    let select = "\
+func @mask_branch(i64, i64, i64) -> i64 cc(c) {
+block0(v0: i64, v1: i64, v2: i64):
+    v3 = iconst.i64 512
+    v4 = and v0, v3
+    v5 = select v4, v1, v2
+    v6 = isub v5, v0
+    return v6
+}";
     let module = keel_ir::parse(source).unwrap();
+    let select = keel_ir::parse(select).unwrap();
     let shared = keel_ir::parse(&source.replace("block1(v1, v0)", "block1(v1, v4)")).unwrap();
     let cold = keel_ir::parse(&source.replace("cc(c) {", "cc(c) cold {")).unwrap();
     keel_ir::verify_module(&module).unwrap();
@@ -152,17 +162,29 @@ block1(v5: i64, v6: i64):
             allocator: &AllocationTier::Compact,
         },
     );
-    assert!(request.text(&module).unwrap().contains("\tand\t"));
-    assert!(request.text(&cold).unwrap().contains("\tand\t"));
+    let speed = request.text(&module).unwrap();
+    assert!(!speed.contains("\tand\t"), "{speed}");
+    // An imm16 would stall the instruction decoder.
+    assert!(tests(&speed)[0].starts_with("\ttest\te"), "{speed}");
     let request = request.emission(options);
     assert!(request.text(&shared).unwrap().contains("\tand\t"));
     assert!(!request.text(&cold).unwrap().contains("\tand\t"));
-    for (pools, label) in [
-        (&keel_codegen::x86_64::REGISTERS, "branch-mask-register"),
-        (&EMPTY, "branch-mask-spilled"),
+    for (module, pools, label) in [
+        (
+            &module,
+            &keel_codegen::x86_64::REGISTERS,
+            "branch-mask-register",
+        ),
+        (&module, &EMPTY, "branch-mask-spilled"),
+        (
+            &select,
+            &keel_codegen::x86_64::REGISTERS,
+            "select-mask-register",
+        ),
+        (&select, &EMPTY, "select-mask-spilled"),
     ] {
         let request = request.pools(pools);
-        let text = request.text(&module).unwrap();
+        let text = request.text(module).unwrap();
         assert!(!text.contains("\tand\t"), "{text}");
         let test = tests(&text);
         assert_eq!(test.len(), 1, "{text}");
@@ -175,7 +197,7 @@ block1(v5: i64, v6: i64):
         assert_eq!(Register::parse(reg).unwrap().width, 16, "{text}");
         assert_eq!(imm, "512", "{text}");
         let object =
-            keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+            keel_asm::assemble_program_for(target, &request.program(module).unwrap()).unwrap();
         assert_eq!(
             object,
             keel_asm::assemble_source_for(target, &text).unwrap()
@@ -314,10 +336,9 @@ fn masks_consumers_live_sources_and_all_pipelines() {
                             assert_eq!(tests(&text).len(), 1, "{s:?} {a:?}: {text}");
                             assert!(!text.contains("\tand\t"), "{text}");
                             let test = tests(&text)[0];
-                            assert!(
-                                test.contains('e') || test.contains("d,"),
-                                "i32 register: {test}"
-                            );
+                            let register = test["\ttest\t".len()..].split(',').next().unwrap();
+                            let width = if (0..256).contains(&mask) { 8 } else { 32 };
+                            assert_eq!(Register::parse(register).unwrap().width, width, "{test}");
                             if consumer == "select" {
                                 assert!(text.contains("\tcmov"), "{text}");
                             }
@@ -384,7 +405,8 @@ fn exclusions_keep_and_and_no_immediate_test() {
         src.replace("icmp.ne", "icmp.uge"),
         src.replace("icmp.ne", "icmp.ugt"),
         src.replace("and v0, v3", "and v0, v1"),
-        src.replace("i32", "i64"),
+        src.replace("i32", "i64")
+            .replace("iconst.i64 15", "iconst.i64 68719476736"),
         src.replace("v6 = uext.i32 v5", "v10 = uext.i32 v5\n v6 = xor v10, v4"),
         src.replace("v9 = iconst", "v11 = iadd v1, v2\n v9 = iconst"),
         src.replace("v9 = iconst", "fence seq_cst\n v9 = iconst"),

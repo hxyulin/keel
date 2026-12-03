@@ -114,7 +114,7 @@ block0(v0: {ty}):
             let (text, _) = compile(&src, sel, alloc, pools);
             assert!(text.contains("\tcmov"), "{text}");
             assert!(!text.contains("\tsetl\t"), "{text}");
-            assert!(!text.contains("\ttest\t"), "{text}");
+            assert_eq!(text.matches("\ttest\t").count(), 1, "{text}");
         }
     }
 }

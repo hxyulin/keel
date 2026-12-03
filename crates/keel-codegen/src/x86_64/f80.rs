@@ -448,7 +448,7 @@ impl FunctionCompiler<'_> {
                 };
                 let alternate = format!(".L{}_{}_f80_false", self.func.name, inst);
                 let done = format!(".L{}_{}_f80_select", self.func.name, inst);
-                self.test_value(args[0]);
+                self.test_condition(inst, args[0]);
                 self.emit(Opcode::Jcc(4), [asm_arg(&alternate)]);
                 self.f80_copy(&self.slot(slot), &self.f80_home(args[1]));
                 self.emit(Opcode::Jmp, [asm_arg(&done)]);

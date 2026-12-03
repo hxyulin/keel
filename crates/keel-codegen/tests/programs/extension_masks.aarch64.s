@@ -143,22 +143,11 @@ Lmask_wide_sign_block0:
 	mov	x9, x4
 	mov	x10, x5
 	; v4 = iconst.i64 64
-	movz	x11, #0x40
 	; v5 = ushr v3, v4
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x11
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	lsr	x7, x1, x2
-	mov	x6, #0
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	lsr	x4, x1, #0
+	mov	x5, #0
 	mov	x9, x4
 	mov	x10, x5
 	; v6 = trunc.i64 v5

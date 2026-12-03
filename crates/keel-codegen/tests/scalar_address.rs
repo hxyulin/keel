@@ -116,7 +116,7 @@ fn narrow_load_sign_extension_is_preserved() {
             let selected = output(&src, target, SelectionOptions::ALL);
             let baseline = output(&src, target, SelectionOptions::default());
             let op = if target == Target::Aarch64AppleDarwin {
-                if ty == "i8" { "sxtb" } else { "sxth" }
+                if ty == "i8" { "ldrsb" } else { "ldrsh" }
             } else {
                 "movsx"
             };
@@ -256,12 +256,12 @@ block0(v0: i32):
 }";
     for target in [Target::Aarch64AppleDarwin, Target::X86_64LinuxGnu] {
         let selected = output(src, target, SelectionOptions::ALL);
-        assert_eq!(instruction_count(&selected, "cmp"), 1, "{selected}");
-        let set = if target == Target::Aarch64AppleDarwin {
-            "cset"
+        let (compare, set) = if target == Target::Aarch64AppleDarwin {
+            ("cmp", "cset")
         } else {
-            "setne"
+            ("test", "setne")
         };
+        assert_eq!(instruction_count(&selected, compare), 1, "{selected}");
         assert_eq!(instruction_count(&selected, set), 1, "{selected}");
     }
 }

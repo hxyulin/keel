@@ -6,17 +6,36 @@
 
 #[cfg(test)]
 use keel_ir::fxhash::FxHashSet as HashSet;
-use keel_ir::{EntityRef, Function, Inst, InstData, Type, Value, ValueDef, VectorType};
+use keel_ir::{ConvertOp, EntityRef, Function, Inst, InstData, Type, Value, ValueDef, VectorType};
 
-/// The value of `v` if an `iconst` defines it.
+/// The value of `v` if an `iconst` defines it, or zero for a null pointer.
 pub(crate) fn iconst(func: &Function, v: Value) -> Option<i64> {
     let ValueDef::Result(inst, _) = func.value_def(func.resolve(v)) else {
         return None;
     };
     match *func.inst_data(inst) {
         InstData::Iconst { ty, imm } if ty != Type::I128 => Some(imm),
+        ref data if null_input(func, data).is_some() => Some(0),
         _ => None,
     }
+}
+
+/// The zero that `data` converts to a null pointer. The conversion needs no
+/// register for it: it is a constant like any other.
+pub(crate) fn null_input(func: &Function, data: &InstData) -> Option<Value> {
+    let InstData::Convert {
+        op: ConvertOp::IntToPtr,
+        ty: Type::Ptr,
+        arg,
+    } = *data
+    else {
+        return None;
+    };
+    let arg = func.resolve(arg);
+    let ValueDef::Result(inst, 0) = func.value_def(arg) else {
+        return None;
+    };
+    matches!(func.inst_data(inst), InstData::Iconst { imm: 0, .. }).then_some(arg)
 }
 
 /// The actual producer's sole result, which cannot have been redirected.
@@ -135,7 +154,7 @@ impl ValueSet {
     }
 }
 
-/// The `stack_addr` and `iconst` results every use of which is folded
+/// The `stack_addr`, `iconst` and null pointer results every use of which is folded
 /// into the instruction using it, by `folds`, which appends the operands an
 /// instruction folds (each once per operand position).
 pub(crate) fn folded_values(
@@ -176,7 +195,10 @@ fn scan_folded_values(
     let mut members = vec![false; func.num_values()];
     let mut candidates = false;
     for (_, inst) in func.layout_insts() {
-        if let InstData::StackAddr { .. } | InstData::Iconst { .. } = func.inst_data(inst) {
+        let data = func.inst_data(inst);
+        if matches!(data, InstData::StackAddr { .. } | InstData::Iconst { .. })
+            || null_input(func, data).is_some()
+        {
             for &v in func.inst_results(inst) {
                 members[v.index()] = true;
                 candidates = true;

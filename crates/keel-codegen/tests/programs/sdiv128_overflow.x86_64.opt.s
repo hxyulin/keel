@@ -18,18 +18,10 @@
 	mov	rsi, rax
 	mov	rdi, rdx
 	# v1 = iconst.i32 127
-	mov	r8d, 127
 	# v2 = shl v0, v1
-	mov	rcx, r8
-	mov	rax, rsi
-	mov	rdx, rdi
-	shld	rdx, rax, cl
-	shl	rax, cl
-	test	cl, 64
-	je	".Lmain_inst2_shifted"
-	mov	rdx, rax
+	mov	rdx, rsi
 	xor	eax, eax
-.Lmain_inst2_shifted:
+	shl	rdx, 63
 	mov	rsi, rax
 	mov	rdi, rdx
 	# v3 = iconst.i128 -1

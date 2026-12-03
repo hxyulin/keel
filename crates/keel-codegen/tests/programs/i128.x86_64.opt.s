@@ -18,12 +18,8 @@
 	mov	rdi, r11
 .Lk_iadd_block0:
 	# v2 = iadd v0, v1
-	mov	rax, rsi
-	add	rax, r8
-	mov	rdx, rdi
-	adc	rdx, r9
-	mov	rsi, rax
-	mov	rdi, rdx
+	add	rsi, r8
+	adc	rdi, r9
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
@@ -53,12 +49,8 @@
 	mov	rdi, r11
 .Lk_isub_block0:
 	# v2 = isub v0, v1
-	mov	rax, rsi
-	sub	rax, r8
-	mov	rdx, rdi
-	sbb	rdx, r9
-	mov	rsi, rax
-	mov	rdi, rdx
+	sub	rsi, r8
+	sbb	rdi, r9
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
@@ -310,12 +302,8 @@
 	mov	rdi, r11
 .Lk_and_block0:
 	# v2 = and v0, v1
-	mov	rax, rsi
-	and	rax, r8
-	mov	rdx, rdi
-	and	rdx, r9
-	mov	rsi, rax
-	mov	rdi, rdx
+	and	rsi, r8
+	and	rdi, r9
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
@@ -345,12 +333,8 @@
 	mov	rdi, r11
 .Lk_or_block0:
 	# v2 = or v0, v1
-	mov	rax, rsi
-	or	rax, r8
-	mov	rdx, rdi
-	or	rdx, r9
-	mov	rsi, rax
-	mov	rdi, rdx
+	or	rsi, r8
+	or	rdi, r9
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
@@ -380,12 +364,8 @@
 	mov	rdi, r11
 .Lk_xor_block0:
 	# v2 = xor v0, v1
-	mov	rax, rsi
-	xor	rax, r8
-	mov	rdx, rdi
-	xor	rdx, r9
-	mov	rsi, rax
-	mov	rdi, rdx
+	xor	rsi, r8
+	xor	rdi, r9
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
@@ -1387,7 +1367,7 @@
 	.cfi_offset 14, -48
 	push	r15
 	.cfi_offset 15, -56
-	sub	rsp, 104
+	sub	rsp, 24
 	mov	rsi, rdi
 .Lk_ext_block0:
 	# v1 = trunc.i32 v0
@@ -1398,153 +1378,74 @@
 	mov	rax, rsi
 	mov	rdx, rax
 	sar	rdx, 63
-	mov	qword ptr [rbp + -144], rax
-	mov	qword ptr [rbp + -136], rdx
-	# v4 = uext.i128 v0
-	mov	rax, rsi
-	xor	edx, edx
-	mov	qword ptr [rbp + -128], rax
-	mov	qword ptr [rbp + -120], rdx
-	# v5 = sext.i128 v1
-	movsxd	rax, edi
-	mov	rdx, rax
-	sar	rdx, 63
-	mov	qword ptr [rbp + -112], rax
-	mov	qword ptr [rbp + -104], rdx
-	# v6 = uext.i128 v1
-	mov	eax, edi
-	xor	edx, edx
-	mov	qword ptr [rbp + -96], rax
-	mov	qword ptr [rbp + -88], rdx
-	# v7 = sext.i128 v2
-	movsx	rax, r8b
-	mov	rdx, rax
-	sar	rdx, 63
-	mov	qword ptr [rbp + -80], rax
-	mov	qword ptr [rbp + -72], rdx
-	# v8 = uext.i128 v2
-	movzx	eax, r8b
-	xor	edx, edx
 	mov	qword ptr [rbp + -64], rax
 	mov	qword ptr [rbp + -56], rdx
+	# v4 = uext.i128 v0
+	# v5 = sext.i128 v1
+	# v6 = uext.i128 v1
+	# v7 = sext.i128 v2
+	# v8 = uext.i128 v2
 	# v9 = iconst.i128 3
-	mov	eax, 3
-	xor	edx, edx
-	mov	r8, rax
-	mov	r9, rdx
 	# v10 = iconst.i128 5
-	mov	eax, 5
-	xor	edx, edx
-	mov	rbx, rax
-	mov	rdi, rdx
 	# v11 = iconst.i128 7
-	mov	eax, 7
-	xor	edx, edx
-	mov	r15, rax
-	mov	r14, rdx
 	# v12 = iconst.i128 11
-	mov	eax, 11
-	xor	edx, edx
-	mov	r13, rax
-	mov	r12, rdx
 	# v13 = iconst.i128 13
-	mov	eax, 13
-	xor	edx, edx
-	mov	rsi, rax
-	mov	qword ptr [rbp + -48], rdx
 	# v14 = imul v4, v9
-	mov	rax, qword ptr [rbp + -128]
-	mul	r8
-	mov	rcx, qword ptr [rbp + -128]
-	imul	rcx, r9
-	add	rdx, rcx
-	mov	rcx, qword ptr [rbp + -120]
-	imul	rcx, r8
-	add	rdx, rcx
-	mov	r8, rax
-	mov	r9, rdx
+	mov	ecx, 3
+	mov	rax, rsi
+	mul	rcx
+	mov	rsi, rax
+	mov	r12, rdx
 	# v15 = imul v5, v10
-	mov	rax, qword ptr [rbp + -112]
-	mul	rbx
-	mov	rcx, qword ptr [rbp + -112]
-	imul	rcx, rdi
-	add	rdx, rcx
-	mov	rcx, qword ptr [rbp + -104]
-	imul	rcx, rbx
-	add	rdx, rcx
-	mov	rdi, rax
-	mov	rbx, rdx
+	mov	ecx, 5
+	movsxd	rax, edi
+	imul	rcx
+	mov	r13, rax
+	mov	r14, rdx
 	# v16 = imul v6, v11
-	mov	rax, qword ptr [rbp + -96]
-	mul	r15
-	mov	rcx, qword ptr [rbp + -96]
-	imul	rcx, r14
-	add	rdx, rcx
-	mov	rcx, qword ptr [rbp + -88]
-	imul	rcx, r15
-	add	rdx, rcx
-	mov	r14, rax
+	mov	ecx, 7
+	mov	eax, edi
+	mul	rcx
+	mov	rdi, rax
 	mov	r15, rdx
 	# v17 = imul v7, v12
-	mov	rax, qword ptr [rbp + -80]
-	mul	r13
-	mov	rcx, qword ptr [rbp + -80]
-	imul	rcx, r12
-	add	rdx, rcx
-	mov	rcx, qword ptr [rbp + -72]
-	imul	rcx, r13
-	add	rdx, rcx
-	mov	r12, rax
-	mov	r13, rdx
+	mov	ecx, 11
+	movsx	rax, r8b
+	imul	rcx
+	mov	rbx, rax
+	mov	r9, rdx
 	# v18 = imul v8, v13
-	mov	rax, qword ptr [rbp + -64]
-	mul	rsi
-	mov	rcx, qword ptr [rbp + -64]
-	imul	rcx, qword ptr [rbp + -48]
-	add	rdx, rcx
-	mov	rcx, qword ptr [rbp + -56]
-	imul	rcx, rsi
-	add	rdx, rcx
-	mov	rsi, rax
-	mov	qword ptr [rbp + -128], rdx
+	mov	ecx, 13
+	movzx	eax, r8b
+	mul	rcx
+	mov	r8, rax
+	mov	qword ptr [rbp + -48], rdx
 	# v19 = iadd v3, v14
-	mov	rax, qword ptr [rbp + -144]
-	add	rax, r8
-	mov	rdx, qword ptr [rbp + -136]
+	mov	rax, qword ptr [rbp + -64]
+	add	rax, rsi
+	mov	rdx, qword ptr [rbp + -56]
+	adc	rdx, r12
+	mov	rsi, rax
+	mov	r12, rdx
+	# v20 = iadd v15, v19
+	add	r13, rsi
+	adc	r14, r12
+	# v21 = iadd v16, v20
+	add	rdi, r13
+	adc	r15, r14
+	# v22 = iadd v17, v21
+	add	rbx, rdi
+	adc	r9, r15
+	# v23 = iadd v18, v22
+	mov	rax, r8
+	add	rax, rbx
+	mov	rdx, qword ptr [rbp + -48]
 	adc	rdx, r9
 	mov	r8, rax
-	mov	r9, rdx
-	# v20 = iadd v15, v19
-	mov	rax, rdi
-	add	rax, r8
-	mov	rdx, rbx
-	adc	rdx, r9
-	mov	rdi, rax
-	mov	rbx, rdx
-	# v21 = iadd v16, v20
-	mov	rax, r14
-	add	rax, rdi
-	mov	rdx, r15
-	adc	rdx, rbx
-	mov	r14, rax
-	mov	r15, rdx
-	# v22 = iadd v17, v21
-	mov	rax, r12
-	add	rax, r14
-	mov	rdx, r13
-	adc	rdx, r15
-	mov	r12, rax
-	mov	r13, rdx
-	# v23 = iadd v18, v22
-	mov	rax, rsi
-	add	rax, r12
-	mov	rdx, qword ptr [rbp + -128]
-	adc	rdx, r13
-	mov	rsi, rax
-	mov	rdi, rdx
+	mov	rsi, rdx
 	# return v23
-	mov	rax, rsi
-	mov	rdx, rdi
+	mov	rax, r8
+	mov	rdx, rsi
 	lea	rsp, [rbp + -40]
 	pop	r15
 	pop	r14
@@ -1600,13 +1501,9 @@
 	mov	rdi, r11
 .Lk_hi_block0:
 	# v1 = iconst.i32 64
-	mov	r8d, 64
 	# v2 = ushr v0, v1
-	mov	rax, rdi
-	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v3 = trunc.i64 v2
+	mov	rsi, rdi
 	# return v3
 	mov	rax, rsi
 	mov	rsp, rbp
@@ -1655,12 +1552,8 @@
 	mov	r12, rax
 	mov	r13, rdx
 	# v5 = iadd v3, v4
-	mov	rax, rdi
-	add	rax, r12
-	mov	rdx, rbx
-	adc	rdx, r13
-	mov	rdi, rax
-	mov	rbx, rdx
+	add	rdi, r12
+	adc	rbx, r13
 	# store v5, v0
 	mov	rax, rdi
 	mov	qword ptr [rsi], rax
@@ -1721,10 +1614,6 @@
 	.cfi_def_cfa_register 6
 	push	rbx
 	.cfi_offset 3, -24
-	push	r12
-	.cfi_offset 12, -32
-	push	r13
-	.cfi_offset 13, -40
 	sub	rsp, 8
 	mov	r8, rdx
 	mov	r9, rcx
@@ -1739,28 +1628,17 @@
 	mov	rsi, rax
 	mov	rbx, rdx
 	# v4 = iconst.i128 3
-	mov	eax, 3
-	xor	edx, edx
-	mov	r12, rax
-	mov	r13, rdx
 	# v5 = imul v1, v4
+	mov	ecx, 3
 	mov	rax, rdi
-	mul	r12
-	mov	rcx, rdi
-	imul	rcx, r13
-	add	rdx, rcx
-	mov	rcx, r8
-	imul	rcx, r12
+	mul	rcx
+	imul	rcx, r8
 	add	rdx, rcx
 	mov	rdi, rax
 	mov	r8, rdx
 	# v6 = iadd v3, v5
-	mov	rax, rsi
-	add	rax, rdi
-	mov	rdx, rbx
-	adc	rdx, r8
-	mov	rsi, rax
-	mov	rbx, rdx
+	add	rsi, rdi
+	adc	rbx, r8
 	# v7 = sext.i128 v2
 	mov	rax, r9
 	mov	rdx, rax
@@ -1768,18 +1646,12 @@
 	mov	rdi, rax
 	mov	r8, rdx
 	# v8 = isub v6, v7
-	mov	rax, rsi
-	sub	rax, rdi
-	mov	rdx, rbx
-	sbb	rdx, r8
-	mov	rsi, rax
-	mov	rbx, rdx
+	sub	rsi, rdi
+	sbb	rbx, r8
 	# return v8
 	mov	rax, rsi
 	mov	rdx, rbx
-	lea	rsp, [rbp + -24]
-	pop	r13
-	pop	r12
+	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -1842,58 +1714,28 @@
 	mov	rsi, rax
 	mov	rdi, rdx
 	# v16 = iconst.i128 1000
-	mov	eax, 1000
-	xor	edx, edx
-	mov	r8, rax
-	mov	r9, rdx
 	# v17 = imul v7, v16
+	mov	ecx, 1000
 	mov	rax, r14
-	mul	r8
-	mov	rcx, r14
-	imul	rcx, r9
-	add	rdx, rcx
-	mov	rcx, r15
-	imul	rcx, r8
+	mul	rcx
+	imul	rcx, r15
 	add	rdx, rcx
 	mov	r14, rax
 	mov	r15, rdx
 	# v18 = iadd v15, v17
-	mov	rax, rsi
-	add	rax, r14
-	mov	rdx, rdi
-	adc	rdx, r15
-	mov	rsi, rax
-	mov	rdi, rdx
+	add	rsi, r14
+	adc	rdi, r15
 	# v19 = sext.i128 v8
-	mov	rax, qword ptr [rbp + -48]
-	mov	rax, rax
-	mov	rdx, rax
-	sar	rdx, 63
-	mov	r8, rax
-	mov	r9, rdx
 	# v20 = iconst.i128 7
-	mov	eax, 7
-	xor	edx, edx
-	mov	rbx, rax
-	mov	r12, rdx
 	# v21 = imul v19, v20
-	mov	rax, r8
-	mul	rbx
-	mov	rcx, r8
-	imul	rcx, r12
-	add	rdx, rcx
-	mov	rcx, r9
-	imul	rcx, rbx
-	add	rdx, rcx
+	mov	ecx, 7
+	mov	rax, qword ptr [rbp + -48]
+	imul	rcx
 	mov	r8, rax
 	mov	r9, rdx
 	# v22 = iadd v18, v21
-	mov	rax, rsi
-	add	rax, r8
-	mov	rdx, rdi
-	adc	rdx, r9
-	mov	rsi, rax
-	mov	rdi, rdx
+	add	rsi, r8
+	adc	rdi, r9
 	# return v22
 	mov	rax, rsi
 	mov	rdx, rdi
@@ -2154,28 +1996,17 @@
 	mov	rsi, rax
 	mov	rdi, rdx
 	# v21 = iconst.i128 1000
-	mov	eax, 1000
-	xor	edx, edx
-	mov	r8, rax
-	mov	r9, rdx
 	# v22 = imul v9, v21
+	mov	ecx, 1000
 	mov	rax, qword ptr [rbp + -64]
-	mul	r8
-	mov	rcx, qword ptr [rbp + -64]
-	imul	rcx, r9
-	add	rdx, rcx
-	mov	rcx, qword ptr [rbp + -56]
-	imul	rcx, r8
+	mul	rcx
+	imul	rcx, qword ptr [rbp + -56]
 	add	rdx, rcx
 	mov	r8, rax
 	mov	r9, rdx
 	# v23 = iadd v20, v22
-	mov	rax, rsi
-	add	rax, r8
-	mov	rdx, rdi
-	adc	rdx, r9
-	mov	rsi, rax
-	mov	rdi, rdx
+	add	rsi, r8
+	adc	rdi, r9
 	# return v23
 	mov	rax, rsi
 	mov	rdx, rdi
@@ -2232,19 +2063,11 @@
 	mov	rsi, rax
 	mov	rdi, rdx
 	# v4 = iadd v0, v3
-	mov	rax, rbx
-	add	rax, rsi
-	mov	rdx, r12
-	adc	rdx, rdi
-	mov	rbx, rax
-	mov	r12, rdx
+	add	rbx, rsi
+	adc	r12, rdi
 	# v5 = iadd v1, v4
-	mov	rax, r13
-	add	rax, rbx
-	mov	rdx, r14
-	adc	rdx, r12
-	mov	r13, rax
-	mov	r14, rdx
+	add	r13, rbx
+	adc	r14, r12
 	# v6 = sext.i128 v2
 	mov	rax, r15
 	mov	rdx, rax
@@ -2252,12 +2075,8 @@
 	mov	rsi, rax
 	mov	rdi, rdx
 	# v7 = iadd v5, v6
-	mov	rax, r13
-	add	rax, rsi
-	mov	rdx, r14
-	adc	rdx, rdi
-	mov	r13, rax
-	mov	r14, rdx
+	add	r13, rsi
+	adc	r14, rdi
 	# return v7
 	mov	rax, r13
 	mov	rdx, r14
@@ -2276,4 +2095,281 @@
 .Lk_rem_live_end:
 	.cfi_endproc
 	.size "k_rem_live", .-"k_rem_live"
+	.section	".text","ax",@progbits
+	.globl "k_wide_unsigned"
+	.p2align	4
+	.type	"k_wide_unsigned",@function
+"k_wide_unsigned":
+.Lk_wide_unsigned_begin:
+	.cfi_startproc
+	push	rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	mov	rbp, rsp
+	.cfi_def_cfa_register 6
+	mov	r8, rdx
+	mov	r11, rsi
+	mov	rsi, rdi
+	mov	rdi, r11
+.Lk_wide_unsigned_block0:
+	# v3 = uext.i128 v0
+	# v4 = uext.i128 v1
+	# v5 = imul v3, v4
+	mov	rax, rsi
+	mul	rdi
+	mov	rsi, rax
+	mov	r9, rdx
+	# v6 = uext.i128 v2
+	# v7 = iadd v5, v6
+	mov	ecx, r8d
+	add	rsi, rcx
+	adc	r9, 0
+	# v8 = isub v7, v4
+	sub	rsi, rdi
+	sbb	r9, 0
+	# v9 = imul v6, v8
+	mov	ecx, r8d
+	mov	rax, rsi
+	mul	rcx
+	imul	rcx, r9
+	add	rdx, rcx
+	mov	rsi, rax
+	mov	rdi, rdx
+	# return v9
+	mov	rax, rsi
+	mov	rdx, rdi
+	mov	rsp, rbp
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+.Lk_wide_unsigned_end:
+	.cfi_endproc
+	.size "k_wide_unsigned", .-"k_wide_unsigned"
+	.section	".text","ax",@progbits
+	.globl "k_wide_signed"
+	.p2align	4
+	.type	"k_wide_signed",@function
+"k_wide_signed":
+.Lk_wide_signed_begin:
+	.cfi_startproc
+	push	rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	mov	rbp, rsp
+	.cfi_def_cfa_register 6
+	mov	r11, rsi
+	mov	rsi, rdi
+	mov	rdi, r11
+.Lk_wide_signed_block0:
+	# v2 = sext.i128 v0
+	# v3 = sext.i128 v1
+	# v4 = imul v2, v3
+	movsxd	rcx, edi
+	mov	rax, rsi
+	imul	rcx
+	mov	rsi, rax
+	mov	rdi, rdx
+	# return v4
+	mov	rax, rsi
+	mov	rdx, rdi
+	mov	rsp, rbp
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+.Lk_wide_signed_end:
+	.cfi_endproc
+	.size "k_wide_signed", .-"k_wide_signed"
+	.section	".text","ax",@progbits
+	.globl "k_extract"
+	.p2align	4
+	.type	"k_extract",@function
+"k_extract":
+.Lk_extract_begin:
+	.cfi_startproc
+	push	rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	mov	rbp, rsp
+	.cfi_def_cfa_register 6
+	mov	r11, rsi
+	mov	rsi, rdi
+	mov	rdi, r11
+.Lk_extract_block0:
+	# v1 = iconst.i128 51
+	# v2 = ushr v0, v1
+	# v3 = trunc.i64 v2
+	mov	rax, rsi
+	mov	rdx, rdi
+	shrd	rax, rdx, 51
+	mov	r8, rax
+	# v4 = iconst.i128 70
+	# v5 = sshr v0, v4
+	# v6 = trunc.i64 v5
+	mov	r9, rdi
+	sar	r9, 6
+	# v7 = iconst.i128 64
+	# v8 = ushr v0, v7
+	# v9 = trunc.i64 v8
+	mov	rsi, rdi
+	# v10 = xor v3, v6
+	xor	r8, r9
+	# v11 = xor v9, v10
+	xor	rsi, r8
+	# return v11
+	mov	rax, rsi
+	mov	rsp, rbp
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+.Lk_extract_end:
+	.cfi_endproc
+	.size "k_extract", .-"k_extract"
+	.section	".text","ax",@progbits
+	.globl "k_literal"
+	.p2align	4
+	.type	"k_literal",@function
+"k_literal":
+.Lk_literal_begin:
+	.cfi_startproc
+	push	rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	mov	rbp, rsp
+	.cfi_def_cfa_register 6
+	push	rbx
+	.cfi_offset 3, -24
+	push	r12
+	.cfi_offset 12, -32
+	mov	r11, rsi
+	mov	rsi, rdi
+	mov	rdi, r11
+.Lk_literal_block0:
+	# v1 = iconst.i128 13
+	# v2 = shl v0, v1
+	mov	rax, rsi
+	mov	rdx, rdi
+	shld	rdx, rax, 13
+	shl	rax, 13
+	mov	r8, rax
+	mov	r9, rdx
+	# v3 = iconst.i128 64
+	# v4 = shl v0, v3
+	mov	rdx, rsi
+	xor	eax, eax
+	mov	rbx, rax
+	mov	r12, rdx
+	# v5 = isub v2, v4
+	sub	r8, rbx
+	sbb	r9, r12
+	# v6 = iconst.i128 70
+	# v7 = shl v0, v6
+	mov	rdx, rsi
+	xor	eax, eax
+	shl	rdx, 6
+	mov	rbx, rax
+	mov	r12, rdx
+	# v8 = isub v5, v7
+	sub	r8, rbx
+	sbb	r9, r12
+	# v10 = ushr v0, v1
+	mov	rax, rsi
+	mov	rdx, rdi
+	shrd	rax, rdx, 13
+	shr	rdx, 13
+	mov	rbx, rax
+	mov	r12, rdx
+	# v11 = isub v8, v10
+	sub	r8, rbx
+	sbb	r9, r12
+	# v13 = ushr v0, v6
+	mov	rax, rdi
+	xor	edx, edx
+	shr	rax, 6
+	mov	rbx, rax
+	mov	r12, rdx
+	# v14 = isub v11, v13
+	sub	r8, rbx
+	sbb	r9, r12
+	# v16 = sshr v0, v1
+	mov	rax, rsi
+	mov	rdx, rdi
+	shrd	rax, rdx, 13
+	sar	rdx, 13
+	mov	rbx, rax
+	mov	r12, rdx
+	# v17 = isub v14, v16
+	sub	r8, rbx
+	sbb	r9, r12
+	# v19 = sshr v0, v3
+	mov	rax, rdi
+	mov	rdx, rax
+	sar	rdx, 63
+	mov	rbx, rax
+	mov	r12, rdx
+	# v20 = isub v17, v19
+	sub	r8, rbx
+	sbb	r9, r12
+	# v22 = sshr v0, v6
+	mov	rax, rdi
+	mov	rdx, rax
+	sar	rdx, 63
+	sar	rax, 6
+	mov	rbx, rax
+	mov	r12, rdx
+	# v23 = isub v20, v22
+	sub	r8, rbx
+	sbb	r9, r12
+	# v25 = rotl v0, v1
+	mov	rax, rsi
+	mov	rdx, rdi
+	mov	rcx, rdx
+	shld	rdx, rax, 13
+	shld	rax, rcx, 13
+	mov	rbx, rax
+	mov	r12, rdx
+	# v26 = isub v23, v25
+	sub	r8, rbx
+	sbb	r9, r12
+	# v28 = rotl v0, v6
+	mov	rax, rdi
+	mov	rdx, rsi
+	mov	rcx, rdx
+	shld	rdx, rax, 6
+	shld	rax, rcx, 6
+	mov	rbx, rax
+	mov	r12, rdx
+	# v29 = isub v26, v28
+	sub	r8, rbx
+	sbb	r9, r12
+	# v31 = rotr v0, v1
+	mov	rax, rsi
+	mov	rdx, rdi
+	mov	rcx, rax
+	shrd	rax, rdx, 13
+	shrd	rdx, rcx, 13
+	mov	rbx, rax
+	mov	r12, rdx
+	# v32 = isub v29, v31
+	sub	r8, rbx
+	sbb	r9, r12
+	# v34 = rotr v0, v3
+	mov	rax, rdi
+	mov	rdx, rsi
+	mov	rsi, rax
+	mov	rdi, rdx
+	# v35 = isub v32, v34
+	sub	r8, rsi
+	sbb	r9, rdi
+	# return v35
+	mov	rax, r8
+	mov	rdx, r9
+	lea	rsp, [rbp + -16]
+	pop	r12
+	pop	rbx
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+.Lk_literal_end:
+	.cfi_endproc
+	.size "k_literal", .-"k_literal"
 	.section	".note.GNU-stack","",@progbits

@@ -33,7 +33,7 @@
 	# v31 = iconst.i32 0
 	# v32 = icmp.ne v30, v31
 	# brif v32, block2, block1
-	cmp	esi, 0
+	test	esi, esi
 	je	".Lk_setjmp_block1"
 .Lk_setjmp_block2:
 	# v3 = iconst.i64 5
@@ -276,7 +276,7 @@
 	# v31 = iconst.i32 0
 	# v32 = icmp.eq v30, v31
 	# brif v32, block1, block2
-	cmp	esi, 0
+	test	esi, esi
 	je	".Lk_setjmp_swapped_block1"
 .Lk_setjmp_swapped_block2:
 	# v3 = iconst.i64 5

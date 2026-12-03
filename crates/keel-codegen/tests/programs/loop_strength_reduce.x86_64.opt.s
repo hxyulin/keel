@@ -26,7 +26,7 @@
 	imul	r8d, edi
 	# v8 = icmp.ugt v0, v4
 	# brif v8, block2(v3, v4, v16), block3(v3)
-	cmp	esi, 0
+	test	esi, esi
 	jbe	".Lhot32p_block3"
 .Lhot32p_block2:
 	# v10 = iadd v21, v23
@@ -81,7 +81,7 @@
 	imul	edi, edi, 4294967289
 	# v8 = icmp.ugt v0, v4
 	# brif v8, block2(v3, v4, v16), block3(v3)
-	cmp	esi, 0
+	test	esi, esi
 	jbe	".Lhot32m_block3"
 .Lhot32m_block2:
 	# v10 = iadd v21, v23
@@ -132,7 +132,7 @@
 	xor	ebx, ebx
 	# v8 = icmp.ugt v0, v4
 	# brif v8, block2(v3, v4), block3(v3)
-	cmp	esi, 0
+	test	esi, esi
 	jbe	".Lhot32z_block3"
 .Lhot32z_block2:
 	# v9 = imul v1, v2
@@ -186,7 +186,7 @@
 	imul	r8, rdi
 	# v8 = icmp.ugt v0, v4
 	# brif v8, block2(v3, v4, v16), block3(v3)
-	cmp	rsi, 0
+	test	rsi, rsi
 	jbe	".Lhot64p_block3"
 .Lhot64p_block2:
 	# v10 = iadd v21, v23
@@ -241,7 +241,7 @@
 	imul	rdi, rdi, -7
 	# v8 = icmp.ugt v0, v4
 	# brif v8, block2(v3, v4, v16), block3(v3)
-	cmp	rsi, 0
+	test	rsi, rsi
 	jbe	".Lhot64m_block3"
 .Lhot64m_block2:
 	# v10 = iadd v21, v23
@@ -292,7 +292,7 @@
 	xor	ebx, ebx
 	# v8 = icmp.ugt v0, v4
 	# brif v8, block2(v3, v4), block3(v3)
-	cmp	rsi, 0
+	test	rsi, rsi
 	jbe	".Lhot64z_block3"
 .Lhot64z_block2:
 	# v9 = imul v1, v2
@@ -349,7 +349,7 @@
 	add	r8d, r9d
 	# v9 = icmp.ugt v0, v4
 	# brif v9, block2(v17, v4, v5), block3(v5)
-	cmp	esi, 0
+	test	esi, esi
 	jbe	".Loffset32_block3"
 .Loffset32_block2:
 	# v11 = sext.i64 v18
@@ -407,7 +407,7 @@
 	add	r8, r9
 	# v9 = icmp.ugt v0, v4
 	# brif v9, block2(v16, v4, v5), block3(v5)
-	cmp	rsi, 0
+	test	rsi, rsi
 	jbe	".Loffset64_block3"
 .Loffset64_block2:
 	# v11 = iadd v17, v19

@@ -46,9 +46,8 @@
 	# v11 = ptradd v0, v10
 	add	r12, rsi
 	# v12 = load.i32 v11
-	mov	r12d, dword ptr [r12]
 	# v13 = sext.i64 v12
-	movsxd	r12, r12d
+	movsxd	r12, dword ptr [r12]
 	# v14 = iconst.i64 1
 	# v15 = isub v7, v14
 	mov	r13, r8
@@ -59,9 +58,8 @@
 	# v17 = ptradd v0, v16
 	add	rbx, rsi
 	# v18 = load.i32 v17
-	mov	ebx, dword ptr [rbx]
 	# v19 = sext.i64 v18
-	movsxd	rbx, ebx
+	movsxd	rbx, dword ptr [rbx]
 	# v20 = isub v13, v19
 	mov	rax, r12
 	sub	rax, rbx
@@ -69,7 +67,7 @@
 	# v21 = iconst.i64 0
 	# v22 = icmp.slt v20, v21
 	# brif v22, block4, block5(v20)
-	cmp	rbx, 0
+	test	rbx, rbx
 	jge	".Lrk_adjacent_block5"
 .Lrk_adjacent_block4:
 	# v24 = ineg v20

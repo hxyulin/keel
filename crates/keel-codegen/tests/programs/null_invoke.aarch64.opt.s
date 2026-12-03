@@ -18,9 +18,8 @@ Lnull_invoke_begin:
 	mov	x9, x0
 Lnull_invoke_block0:
 	; v1 = iconst.i64 0
-	movz	x10, #0x0
 	; v2 = inttoptr.ptr v1
-	mov	x19, x10
+	movz	x19, #0x0
 	; v3 = invoke @null_may_throw(v0), block1, block2
 	mov	x0, x9
 Lnull_invoke_inst2_begin:

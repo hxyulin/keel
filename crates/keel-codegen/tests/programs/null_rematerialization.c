@@ -6,6 +6,7 @@ void *null_return(void);
 void *null_setjmp(void *);
 void *null_stackrestore(int64_t);
 int64_t null_branch(void *);
+int64_t null_clear(void *);
 int64_t null_cycle(int64_t, int64_t, int64_t);
 int64_t null_observe(void *a,void *b,void *c,void *d,void *e,void *f,void *g,void *h,void *i,void *j) {
     if (a || c || d || e || f || g || h || i || j) return -100000;
@@ -18,6 +19,8 @@ int main(void) {
     }
     if (null_return()) return 2;
     if (null_branch(0)!=37 || null_branch((void *)(uintptr_t)1234)!=91) return 4;
+    uint64_t word = ~UINT64_C(0);
+    if (null_clear(&word) != 1 || word || null_clear(&word)) return 7;
     jmp_buf env;
     if (null_setjmp(env)) return 5;
     if (null_stackrestore(128)) return 6;

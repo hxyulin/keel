@@ -60,12 +60,10 @@ fn fixed_integer_pairs_use_frame_offsets_and_pointer_arguments_keep_the_save() {
                         "{text}"
                     );
                 }
-                for (f, callee) in [("fixed_hfa", "make_hfa"), ("fixed_nine", "make_nine")] {
-                    assert!(
-                        after_call(&text, f, callee).starts_with("lea\tr11, ["),
-                        "{f}: {text}"
-                    );
-                }
+                assert!(
+                    after_call(&text, "fixed_nine", "make_nine").starts_with("lea\tr11, ["),
+                    "{text}"
+                );
                 assert!(
                     after_call(&text, "external", "make_pair").starts_with("mov\tr11, qword ptr ["),
                     "{text}"

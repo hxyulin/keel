@@ -31,8 +31,7 @@ Lk_isort_block2:
 	; v10 = iconst.i64 0
 	; v11 = icmp.ne v3, v10
 	; brif v11, block7(v3), block6(v3)
-	cmp	x11, #0
-	b.eq	Lk_isort_inst12_else
+	cbz	x11, Lk_isort_inst12_else
 	mov	x13, x11
 	b	Lk_isort_block7
 Lk_isort_inst12_else:
@@ -60,8 +59,7 @@ Lk_isort_block5:
 	; v40 = iconst.i64 0
 	; v41 = icmp.ne v22, v40
 	; brif v41, block7(v22), block6(v22)
-	cmp	x14, #0
-	b.eq	Lk_isort_inst18_else
+	cbz	x14, Lk_isort_inst18_else
 	mov	x13, x14
 	b	Lk_isort_block7
 Lk_isort_inst18_else:

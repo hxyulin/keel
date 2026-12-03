@@ -218,9 +218,8 @@
 	# v77 = ptradd v76, v10
 	lea	r8, [rdi + 2]
 	# v78 = load.i16 v77
-	movzx	r8d, word ptr [r8]
 	# v79 = sext.i64 v78
-	movsx	r8, r8w
+	movsx	r8, word ptr [r8]
 	# v80 = iconst.i64 772
 	# v81 = icmp.ne v79, v80
 	# v82 = iconst.i32 13
@@ -232,9 +231,8 @@
 	# v85 = ptradd v76, v84
 	add	rdi, 4
 	# v86 = load.i32 v85
-	mov	edi, dword ptr [rdi]
 	# v87 = sext.i64 v86
-	movsxd	rdi, edi
+	movsxd	rdi, dword ptr [rdi]
 	# v88 = iconst.i64 -2
 	# v89 = icmp.ne v87, v88
 	# v90 = iconst.i32 14

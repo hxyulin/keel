@@ -96,20 +96,12 @@
 	# v2 = and v0, v1
 	and	rsi, 15
 	# v3 = uext.i128 v2
-	mov	rax, rsi
-	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v4 = iconst.i128 16
-	mov	eax, 16
-	xor	edx, edx
-	mov	r8, rax
-	mov	r9, rdx
 	# v5 = iadd v3, v4
 	mov	rax, rsi
-	add	rax, r8
-	mov	rdx, rdi
-	adc	rdx, r9
+	add	rax, 16
+	mov	rdx, 0
+	adc	rdx, 0
 	mov	rsi, rax
 	mov	rdi, rdx
 	# v6 = iconst.i128 32
