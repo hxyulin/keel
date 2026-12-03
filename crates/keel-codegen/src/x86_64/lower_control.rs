@@ -210,7 +210,7 @@ impl FunctionCompiler<'_> {
                 unreachable!("expected a fused integer compare");
             };
             let (_, immediate) = folded_imm(self.func, data).expect("expected an immediate");
-            if immediate != 0 || !self.private_flags {
+            if immediate != 0 || !self.compact_flags {
                 self.emit(Opcode::Cmp, [asm_arg(result), asm_arg(immediate)]);
                 return cond_code(cond);
             }

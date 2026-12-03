@@ -46,7 +46,7 @@
 	# v10 = iconst.i64 0
 	# v11 = icmp.ne v9, v10
 	# brif v11, block7, block6
-	test	rbx, rbx
+	cmp	rbx, 0
 	je	".Lk_isort_block6"
 .Lk_isort_block7:
 	# v21 = iconst.i64 1

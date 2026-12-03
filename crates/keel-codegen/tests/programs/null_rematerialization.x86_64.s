@@ -178,7 +178,7 @@
 	# v2 = inttoptr.ptr v1
 	# v3 = icmp.eq v0, v2
 	# brif v3, block1, block2
-	test	rsi, rsi
+	cmp	rsi, 0
 	je	".Lnull_branch_block1"
 .Lnull_branch_block2:
 	# v5 = iconst.i64 91

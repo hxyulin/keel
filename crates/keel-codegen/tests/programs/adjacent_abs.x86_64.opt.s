@@ -50,7 +50,7 @@
 	mov	r12, rbx
 	neg	r12
 	# v33 = select v22, v24, v20
-	test	rbx, rbx
+	cmp	rbx, 0
 	cmovl	rbx, r12
 	# v26 = iadd v8, v33
 	add	r8, rbx

@@ -202,7 +202,7 @@
 	xor	edi, edi
 	# v6 = icmp.ugt v0, v3
 	# brif v6, block2(v3, v3), block3(v3)
-	test	rsi, rsi
+	cmp	rsi, 0
 	jbe	".Lmemset_loop_block3"
 	mov	r8, rdi
 .Lmemset_loop_block2:

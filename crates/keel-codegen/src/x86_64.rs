@@ -939,7 +939,6 @@ struct FunctionCompiler<'a> {
     scalar_leaf_copy_scratch: Option<u8>,
     short_frame: bool,
     late_tail_merge: bool,
-    private_flags: bool,
     compact_flags: bool,
     cast_cfg: std::cell::OnceCell<keel_ir::dominators::ControlFlowGraph>,
     /// The spilled base already in RCX across scalar memory and ALU operations.
@@ -1491,7 +1490,6 @@ impl<'a> FunctionCompiler<'a> {
             plan::shared_return(func, goal, &alloc, &saved, register_only_frame, frame_size);
         let plan::Covers {
             selection,
-            private_flags,
             compact_flags,
             fused_compares,
             packed_absolute_values,
@@ -1516,7 +1514,6 @@ impl<'a> FunctionCompiler<'a> {
             fold_frame_address_calls: bounded_speed && !present.inline_asm,
             goal,
             size_preset,
-            private_flags: private_flags && !func.attrs.optnone,
             compact_flags: compact_flags && !func.attrs.optnone,
             cast_cfg: std::cell::OnceCell::new(),
             load_base: None,
@@ -5088,7 +5085,7 @@ impl<'a> FunctionCompiler<'a> {
                     self.emit(Opcode::Cmp, [asm_arg(reg(a, ty)), asm_arg(&at)]);
                     return cond_code(cond);
                 }
-                if imm == Some(0) && self.private_flags {
+                if imm == Some(0) && self.compact_flags {
                     // The flags used by integer conditions match CMP reg, 0.
                     self.emit(Opcode::Test, [asm_arg(reg(a, ty)), asm_arg(reg(a, ty))]);
                     return cond_code(cond);

@@ -21,7 +21,7 @@
 	neg	edi
 	# v4 = iconst.i8 0
 	# v5 = icmp.ne v3, v4
-	test	dil, dil
+	cmp	dil, 0
 	setne	dil
 	# v6 = iconst.i32 1
 	mov	r8d, 1
@@ -114,7 +114,7 @@
 	mov	edi, eax
 	# v32 = iconst.i8 0
 	# v33 = icmp.ne v31, v32
-	test	dil, dil
+	cmp	dil, 0
 	setne	dil
 	# v34 = iconst.i32 5
 	mov	r8d, 5
@@ -179,7 +179,7 @@
 	mov	edi, eax
 	# v60 = iconst.i8 0
 	# v61 = icmp.ne v59, v60
-	test	dil, dil
+	cmp	dil, 0
 	setne	dil
 	# v62 = iconst.i32 9
 	mov	r8d, 9
@@ -249,7 +249,7 @@
 	not	edi
 	# v81 = iconst.i8 0
 	# v82 = icmp.ne v80, v81
-	test	dil, dil
+	cmp	dil, 0
 	setne	dil
 	# v83 = iconst.i32 12
 	mov	r8d, 12
@@ -269,7 +269,7 @@
 	mov	edi, eax
 	# v88 = iconst.i8 0
 	# v89 = icmp.ne v87, v88
-	test	dil, dil
+	cmp	dil, 0
 	setne	dil
 	# v90 = iconst.i32 13
 	mov	r8d, 13
@@ -286,7 +286,7 @@
 	mov	edi, eax
 	# v95 = iconst.i8 0
 	# v96 = icmp.ne v94, v95
-	test	dil, dil
+	cmp	dil, 0
 	setne	dil
 	# v97 = iconst.i32 14
 	mov	r8d, 14
@@ -376,7 +376,7 @@
 	mov	edi, eax
 	# v123 = iconst.i8 0
 	# v124 = icmp.ne v122, v123
-	test	dil, dil
+	cmp	dil, 0
 	setne	dil
 	# v125 = iconst.i32 18
 	mov	r8d, 18
@@ -590,7 +590,7 @@
 	mov	edi, eax
 	# v193 = iconst.i8 0
 	# v194 = icmp.ne v192, v193
-	test	dil, dil
+	cmp	dil, 0
 	setne	dil
 	# v195 = iconst.i32 28
 	mov	r8d, 28
@@ -607,7 +607,7 @@
 	mov	edi, eax
 	# v200 = iconst.i8 0
 	# v201 = icmp.ne v199, v200
-	test	dil, dil
+	cmp	dil, 0
 	setne	dil
 	# v202 = iconst.i32 29
 	mov	r8d, 29
@@ -770,7 +770,7 @@
 	neg	edi
 	# v249 = iconst.i16 0
 	# v250 = icmp.ne v248, v249
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v251 = iconst.i32 36
 	mov	r8d, 36
@@ -863,7 +863,7 @@
 	mov	edi, eax
 	# v277 = iconst.i16 0
 	# v278 = icmp.ne v276, v277
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v279 = iconst.i32 40
 	mov	r8d, 40
@@ -877,7 +877,7 @@
 	rol	di, 8
 	# v284 = iconst.i16 0
 	# v285 = icmp.ne v283, v284
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v286 = iconst.i32 41
 	mov	r8d, 41
@@ -942,7 +942,7 @@
 	mov	edi, eax
 	# v312 = iconst.i16 0
 	# v313 = icmp.ne v311, v312
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v314 = iconst.i32 45
 	mov	r8d, 45
@@ -1026,7 +1026,7 @@
 	not	edi
 	# v340 = iconst.i16 0
 	# v341 = icmp.ne v339, v340
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v342 = iconst.i32 49
 	mov	r8d, 49
@@ -1046,7 +1046,7 @@
 	mov	edi, eax
 	# v347 = iconst.i16 0
 	# v348 = icmp.ne v346, v347
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v349 = iconst.i32 50
 	mov	r8d, 50
@@ -1063,7 +1063,7 @@
 	mov	edi, eax
 	# v354 = iconst.i16 0
 	# v355 = icmp.ne v353, v354
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v356 = iconst.i32 51
 	mov	r8d, 51
@@ -1167,7 +1167,7 @@
 	mov	edi, eax
 	# v389 = iconst.i16 0
 	# v390 = icmp.ne v388, v389
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v391 = iconst.i32 56
 	mov	r8d, 56
@@ -1409,7 +1409,7 @@
 	mov	edi, eax
 	# v473 = iconst.i16 0
 	# v474 = icmp.ne v472, v473
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v475 = iconst.i32 68
 	mov	r8d, 68
@@ -1426,7 +1426,7 @@
 	mov	edi, eax
 	# v480 = iconst.i16 0
 	# v481 = icmp.ne v479, v480
-	test	di, di
+	cmp	di, 0
 	setne	dil
 	# v482 = iconst.i32 69
 	mov	r8d, 69
@@ -1620,7 +1620,7 @@
 	# v545 = iconst.i32 78
 	mov	r8d, 78
 	# v546 = select v544, v545, v539
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v547 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
@@ -1702,7 +1702,7 @@
 	# v573 = iconst.i32 82
 	mov	r8d, 82
 	# v574 = select v572, v573, v567
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v575 = iconst.i64 -6502179615371427840
 	movabs	rdi, 11944564458338123776
@@ -1714,7 +1714,7 @@
 	# v580 = iconst.i32 83
 	mov	r8d, 83
 	# v581 = select v579, v580, v574
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v582 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
@@ -1769,7 +1769,7 @@
 	# v608 = iconst.i32 87
 	mov	r8d, 87
 	# v609 = select v607, v608, v602
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v610 = iconst.i64 -6502179615371427839
 	movabs	rdi, 11944564458338123777
@@ -1844,7 +1844,7 @@
 	# v636 = iconst.i32 91
 	mov	r8d, 91
 	# v637 = select v635, v636, v630
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v638 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
@@ -1860,7 +1860,7 @@
 	# v643 = iconst.i32 92
 	mov	r8d, 92
 	# v644 = select v642, v643, v637
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v645 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
@@ -1875,7 +1875,7 @@
 	# v650 = iconst.i32 93
 	mov	r8d, 93
 	# v651 = select v649, v650, v644
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v652 = iconst.i64 -6502179611076460545
 	movabs	rdi, 11944564462633091071
@@ -1966,7 +1966,7 @@
 	# v685 = iconst.i32 98
 	mov	r8d, 98
 	# v686 = select v684, v685, v679
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v687 = iconst.i64 -6502179613223944192
 	movabs	rdi, 11944564460485607424
@@ -2178,7 +2178,7 @@
 	# v769 = iconst.i32 110
 	mov	r8d, 110
 	# v770 = select v768, v769, v763
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v771 = iconst.i64 -6502179613061689873
 	movabs	rdi, 11944564460647861743
@@ -2193,7 +2193,7 @@
 	# v776 = iconst.i32 111
 	mov	r8d, 111
 	# v777 = select v775, v776, v770
-	test	edi, edi
+	cmp	edi, 0
 	cmovne	rsi, r8
 	# v778 = iconst.i64 -6502179613061689873
 	movabs	rdi, 11944564460647861743
@@ -2361,7 +2361,7 @@
 	# v838 = iconst.i32 120
 	mov	r8d, 120
 	# v839 = select v837, v838, v833
-	test	rdi, rdi
+	cmp	rdi, 0
 	cmovne	rsi, r8
 	# v840 = iconst.i64 0
 	xor	edi, edi
@@ -2439,7 +2439,7 @@
 	# v862 = iconst.i32 124
 	mov	r8d, 124
 	# v863 = select v861, v862, v857
-	test	rdi, rdi
+	cmp	rdi, 0
 	cmovne	rsi, r8
 	# v864 = iconst.i64 0
 	xor	edi, edi
@@ -2450,7 +2450,7 @@
 	# v868 = iconst.i32 125
 	mov	r8d, 125
 	# v869 = select v867, v868, v863
-	test	rdi, rdi
+	cmp	rdi, 0
 	cmovne	rsi, r8
 	# v870 = iconst.i64 1
 	mov	edi, 1
@@ -2501,7 +2501,7 @@
 	# v892 = iconst.i32 129
 	mov	r8d, 129
 	# v893 = select v891, v892, v887
-	test	rdi, rdi
+	cmp	rdi, 0
 	cmovne	rsi, r8
 	# v894 = iconst.i64 1
 	mov	edi, 1
@@ -2573,7 +2573,7 @@
 	# v916 = iconst.i32 133
 	mov	r8d, 133
 	# v917 = select v915, v916, v911
-	test	rdi, rdi
+	cmp	rdi, 0
 	cmovne	rsi, r8
 	# v918 = iconst.i64 -1
 	mov	rdi, -1
@@ -2588,7 +2588,7 @@
 	# v922 = iconst.i32 134
 	mov	r8d, 134
 	# v923 = select v921, v922, v917
-	test	rdi, rdi
+	cmp	rdi, 0
 	cmovne	rsi, r8
 	# v924 = iconst.i64 -1
 	mov	rdi, -1
@@ -2602,7 +2602,7 @@
 	# v928 = iconst.i32 135
 	mov	r8d, 135
 	# v929 = select v927, v928, v923
-	test	rdi, rdi
+	cmp	rdi, 0
 	cmovne	rsi, r8
 	# v930 = iconst.i64 -1
 	mov	rdi, -1
@@ -2690,7 +2690,7 @@
 	# v958 = iconst.i32 140
 	mov	r8d, 140
 	# v959 = select v957, v958, v953
-	test	rdi, rdi
+	cmp	rdi, 0
 	cmovne	rsi, r8
 	# v960 = iconst.i64 -9223372036854775808
 	movabs	rdi, 9223372036854775808
@@ -2907,7 +2907,7 @@
 	# v1036 = iconst.i32 153
 	mov	r8d, 153
 	# v1037 = select v1035, v1036, v1031
-	test	rdi, rdi
+	cmp	rdi, 0
 	cmovne	rsi, r8
 	# v1038 = iconst.i64 81985529216486895
 	movabs	rdi, 81985529216486895

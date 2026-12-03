@@ -39,7 +39,7 @@
 	# v10 = iconst.i64 0
 	# v11 = icmp.ne v3, v10
 	# brif v11, block7(v3), block6(v3)
-	test	r8, r8
+	cmp	r8, 0
 	je	".Lk_isort_inst12_else"
 	mov	rbx, r8
 	jmp	".Lk_isort_block7"
@@ -69,7 +69,7 @@
 	# v40 = iconst.i64 0
 	# v41 = icmp.ne v22, v40
 	# brif v41, block7(v22), block6(v22)
-	test	r12, r12
+	cmp	r12, 0
 	je	".Lk_isort_inst18_else"
 	mov	rbx, r12
 	jmp	".Lk_isort_block7"
@@ -605,7 +605,7 @@
 	xor	ebx, ebx
 	# v7 = icmp.sgt v2, v4
 	# brif v7, block2(v4, v4), block3(v4)
-	test	r8, r8
+	cmp	r8, 0
 	jle	".Ldiv_loop_block3"
 	mov	r12, rbx
 .Ldiv_loop_block2:

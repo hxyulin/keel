@@ -76,7 +76,7 @@
 	# v11 = iconst.i8 0
 	# v12 = icmp.eq v10, v11
 	# brif v12, block3, block4
-	test	r12b, r12b
+	cmp	r12b, 0
 	je	".Ledge_transfers_block3"
 .Ledge_transfers_block4:
 	# v14 = xor v6, v7

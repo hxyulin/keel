@@ -1371,7 +1371,7 @@
 	xor	edi, edi
 	# v7 = icmp.ugt v2, v3
 	# brif v7, block2(v0, v1, v3), block3(v0, v1)
-	test	rsi, rsi
+	cmp	rsi, 0
 	jbe	".Lswaps_block3"
 .Lswaps_block2:
 	# v8 = iconst.i64 1

@@ -244,7 +244,7 @@
 	xor	edi, edi
 	# v4 = icmp.ugt v0, v1
 	# brif v4, block2(v1, v1), block3(v1)
-	test	rsi, rsi
+	cmp	rsi, 0
 	jbe	".Lk_loop_block3"
 	mov	r8, rdi
 .Lk_loop_block2:

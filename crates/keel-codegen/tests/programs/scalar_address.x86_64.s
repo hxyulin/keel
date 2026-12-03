@@ -253,7 +253,7 @@
 	# v4 = iconst.i32 0
 	# v5 = icmp.eq v3, v4
 	# brif v5, block1, block2
-	test	r8d, r8d
+	cmp	r8d, 0
 	je	".Lscalar_bool_block1"
 .Lscalar_bool_block2:
 	# return v1
@@ -296,7 +296,7 @@
 	# v5 = uext.i32 v4
 	movzx	esi, sil
 	# v6 = icmp.eq v5, v3
-	test	esi, esi
+	cmp	esi, 0
 	sete	sil
 	# v7 = uext.i32 v6
 	movzx	esi, sil

@@ -1670,7 +1670,7 @@
 	mov	r9, rax
 	# v5 = icmp.eq v3, v1
 	# brif v5, block2, block1
-	test	r9d, r9d
+	cmp	r9d, 0
 	jne	".Lk_lock_block1"
 .Lk_lock_block2:
 	# return

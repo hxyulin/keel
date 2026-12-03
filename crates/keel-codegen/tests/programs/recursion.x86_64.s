@@ -147,7 +147,7 @@
 .Lfact_block0:
 	# v1 = iconst.i64 0
 	# v2 = icmp.eq v0, v1
-	test	rbx, rbx
+	cmp	rbx, 0
 	sete	sil
 	# v3 = iconst.i64 1
 	mov	edi, 1

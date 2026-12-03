@@ -28,7 +28,7 @@
 	xor	r9d, r9d
 	# v12 = icmp.ugt v1, v5
 	# brif v12, block2(v5, v5, v5, v3), block3(v5, v5, v3)
-	test	rdi, rdi
+	cmp	rdi, 0
 	jbe	".Lprivate_acc_inst14_else"
 	mov	rbx, r9
 	mov	r12, r8
@@ -46,7 +46,7 @@
 	# v51 = iconst.i64 0
 	# v18 = icmp.slt v16, v51
 	# brif v18, block5, block4
-	test	r13, r13
+	cmp	r13, 0
 	jl	".Lprivate_acc_block5"
 .Lprivate_acc_block4:
 	# v36 = iadd v16, v74
