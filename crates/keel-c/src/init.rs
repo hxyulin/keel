@@ -304,7 +304,7 @@ impl<'a> Parser<'a> {
                 let named = def
                     .members
                     .iter()
-                    .filter(|m| m.name.is_some() || m.bits.is_none())
+                    .filter(|m| m.takes_initializer())
                     .map(|m| Slot {
                         ty: *m.ty.unatomic(),
                         sugar: m.sugar,
@@ -536,39 +536,18 @@ impl<'a> Parser<'a> {
         let Ty::Struct(id) = slot.ty else {
             return Err(Error::new(loc, "`.` designator for a non-struct"));
         };
-        let def = &self.structs[id];
-        // A member of this struct, or of an anonymous member, which then
-        // counts as the item's position.
-        let named: Vec<&Member<'a>> = def
-            .members
-            .iter()
-            .filter(|m| m.name.is_some() || m.bits.is_none())
-            .collect();
-        for (i, m) in named.iter().enumerate() {
-            if m.name == Some(name) {
-                let sub = Slot {
-                    ty: *m.ty.unatomic(),
-                    sugar: m.sugar,
-                    offset: slot.offset + m.offset,
-                    bits: m.bits,
-                };
-                return Ok((i, sub, 1));
-            }
-            if m.name.is_none()
-                && let Ty::Struct(inner) = m.ty
-                && let Some((off, found)) =
-                    self.structs[inner].find(name, &self.structs, &self.typedefs, self.arena)
-            {
-                let sub = Slot {
-                    ty: *found.ty.unatomic(),
-                    sugar: found.sugar,
-                    offset: slot.offset + m.offset + off,
-                    bits: found.bits,
-                };
-                return Ok((i, sub, 1));
-            }
-        }
-        Err(Error::new(loc, format!("no member `{name}`")))
+        // A member of an anonymous member counts as that one's position.
+        let Some(found) = self.structs[id].find(name, &self.structs, &self.typedefs, self.arena)
+        else {
+            return Err(Error::new(loc, format!("no member `{name}`")));
+        };
+        let sub = Slot {
+            ty: *found.member.ty.unatomic(),
+            sugar: found.member.sugar,
+            offset: slot.offset + found.offset,
+            bits: found.member.bits,
+        };
+        Ok((found.position, sub, 1))
     }
 
     /// Further designators, then `=` and the initializer.

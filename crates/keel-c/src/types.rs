@@ -2,6 +2,7 @@
 //! Native targets use LP64; the bounded freestanding Wasm target uses ILP32.
 
 use bumpalo::Bump;
+use keel_ir::fxhash::FxHashMap as HashMap;
 use keel_ir::{Layout, Type, VectorType};
 
 /// Validated C storage models, independent of host and IR/backend selection.
@@ -444,6 +445,9 @@ pub struct StructDef<'a> {
     pub align: u64,
     pub complete: bool,
     pub contents: Contents,
+    /// For a record with many members: where a search for the name at this
+    /// address starts, as an index in `members` and a `Found::position`.
+    pub by_name: HashMap<usize, (usize, usize)>,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -730,33 +734,63 @@ impl<'a> Ty<'a> {
     }
 }
 
+/// A member found by name, maybe inside anonymous members.
+pub struct Found<'a> {
+    /// The place, among the record's own members that take an initializer,
+    /// of the member or the anonymous one it is in.
+    pub position: usize,
+    pub offset: u64,
+    pub member: Member<'a>,
+}
+
 impl<'a> StructDef<'a> {
-    /// The member called `name`, looking inside anonymous members; gives
-    /// the path of members to it, and its offset.
+    /// The member called `name`, looking inside anonymous members. `name`
+    /// is interned, as member names are.
     pub fn find(
         &self,
         name: &str,
         structs: &[StructDef<'a>],
         defs: &[TypedefDef<'a>],
         arena: &'a Bump,
-    ) -> Option<(u64, Member<'a>)> {
-        for m in &self.members {
-            match &m.name {
-                Some(n) if *n == name => return Some((m.offset, *m)),
+    ) -> Option<Found<'a>> {
+        let (first, mut position) = match self.by_name.is_empty() {
+            true => (0, 0),
+            false => *self.by_name.get(&name.as_ptr().addr())?,
+        };
+        for m in &self.members[first..] {
+            match m.name {
+                Some(n) if std::ptr::eq(n, name) => {
+                    return Some(Found {
+                        position,
+                        offset: m.offset,
+                        member: *m,
+                    });
+                }
                 None if m.bits.is_none() => {
                     if let Ty::Struct(id) = m.ty
-                        && let Some((off, mut found)) = structs[id].find(name, structs, defs, arena)
+                        && let Some(mut found) = structs[id].find(name, structs, defs, arena)
                     {
                         if m.sugar.is_volatile(defs) {
-                            found.sugar = Sugar::Volatile(arena.alloc(found.sugar));
+                            let sugar = &mut found.member.sugar;
+                            *sugar = Sugar::Volatile(arena.alloc(*sugar));
                         }
-                        return Some((m.offset + off, found));
+                        found.position = position;
+                        found.offset += m.offset;
+                        return Some(found);
                     }
                 }
                 _ => {}
             }
+            position += usize::from(m.takes_initializer());
         }
         None
+    }
+}
+
+impl Member<'_> {
+    /// Unnamed bit-fields take none.
+    pub fn takes_initializer(&self) -> bool {
+        self.name.is_some() || self.bits.is_none()
     }
 }
 

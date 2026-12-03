@@ -250,6 +250,39 @@ fn zero_storage_is_stored_by_size() {
         assert_eq!(data.init.as_ref().unwrap().items, want, "{name}");
     }
 }
+/// Members of small and large records are found in different ways.
+#[test]
+fn members_are_found_by_name_in_records_of_any_size() {
+    for n in [1, 40] {
+        let many = |prefix: &str| {
+            (0..n)
+                .map(|i| format!("char {prefix}{i};"))
+                .collect::<String>()
+        };
+        let m = compile(
+            &format!(
+                "struct S {{ {} int : 8; struct {{ char x; union {{ char y; char z; }}; }}; {} char last; }};
+                 struct S s = {{ .a0 = 1, .z = 2, 3, .last = 4 }};
+                 int f(struct S *p) {{ return p->y + p->last; }}",
+                many("a"),
+                many("b")
+            ),
+            Target::default(),
+            false,
+        );
+        let mut want = vec![0; 2 * n + 4];
+        want[0] = 1;
+        want[n + 2] = 2;
+        want[n + 3] = 3;
+        want[2 * n + 3] = 4;
+        assert_eq!(stored(&m, "s"), want);
+    }
+    compile(
+        "unsigned f(__builtin_va_list a) { return a->gp_offset; }",
+        Target::X86_64LinuxGnu,
+        false,
+    );
+}
 #[test]
 fn shift_counts_outside_the_width_are_not_constant() {
     for source in [

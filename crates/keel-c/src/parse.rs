@@ -1023,10 +1023,10 @@ impl<'a> Parser<'a> {
             return self.ptr_type(crate::types::CHAR);
         }
         let id = *self.va_list_tag.get_or_insert_with(|| {
-            let member = |name: &'static str, ty: Ty<'a>, offset| Member {
+            let mut member = |name: &str, ty: Ty<'a>, offset| Member {
                 nonstring: false,
                 align: Types::new(&self.structs, self.c_layout).align(&ty),
-                name: Some(name),
+                name: Some(self.text.intern(name)),
                 ty,
                 sugar: Sugar::Plain,
                 offset,
@@ -4783,12 +4783,23 @@ impl<'a> Parser<'a> {
                 || matches!(ty, Ty::Struct(id) if self.structs[*id].const_member)
         });
         let contents = self.types().record_contents(is_union, &members);
+        let mut by_name = HashMap::default();
+        if members.len() > 32 {
+            let mut position = 0;
+            for (i, member) in members.iter().enumerate() {
+                names.clear();
+                self.member_names(std::slice::from_ref(member), &mut names);
+                by_name.extend(names.iter().map(|n| (n.as_ptr().addr(), (i, position))));
+                position += usize::from(member.takes_initializer());
+            }
+        }
         let def = &mut self.structs[id];
         if def.complete {
             return Err(Error::new(loc, "a record is defined inside itself"));
         }
         def.const_member = const_member;
         def.contents = contents;
+        def.by_name = by_name;
         def.members = members;
         def.size = size;
         def.align = align;

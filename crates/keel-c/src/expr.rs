@@ -1249,9 +1249,10 @@ impl<'a> Parser<'a> {
         if !def.complete {
             return Err(Error::new(loc, "member of an incomplete struct"));
         }
-        let Some((offset, m)) = def.find(name, &self.structs, &self.typedefs, self.arena) else {
+        let Some(found) = def.find(name, &self.structs, &self.typedefs, self.arena) else {
             return Err(Error::new(loc, format!("no member `{name}`")));
         };
+        let (offset, m) = (found.offset, found.member);
         let mut sugar = m.sugar;
         if base.sugar.is_volatile(&self.typedefs) {
             sugar = Sugar::Volatile(self.sugar_ref(sugar));
