@@ -197,7 +197,7 @@ api! {
             let name = entry.name.clone();
             call_output(results, result_count, &signature)?;
             let args = m.explicit_args(block.function, &signature, input(args, count)?)?;
-            let attrs = m.ir.function_attrs(&name).cloned().unwrap_or_default();
+            let attrs = m.function_attrs(&name);
             let f = &mut m.ir.functions[block.function as usize];
             let callee = f.import_function(&name, signature);
             f.set_callee_attrs(callee, attrs);

@@ -1,4 +1,6 @@
 use super::*;
+use crate::advanced::keel_symbol_set_function_attributes;
+use crate::pipeline::{keel_module_find_function, keel_module_find_symbol, keel_module_load_ir};
 use crate::{
     INVALID, OK, keel_block_create, keel_build_iconst, keel_module_create, keel_module_optimize,
     keel_module_verify,
@@ -233,6 +235,59 @@ fn forward_declarations_and_globals_share_a_checked_namespace() {
             );
         }
         assert_eq!(m.ir.data.len(), 1);
+    }
+}
+
+#[test]
+fn names_follow_definitions_out_of_order_and_module_replacement() {
+    let mut m = module();
+    let sig = signature(&mut m, &[], &[]);
+    let mut ids = [KeelSymbol { owner: 0, index: 0 }; 3];
+    let mut f = KeelFunction { owner: 0, index: 0 };
+    let mut found = ids[0];
+    // SAFETY: All pointers are live and disjoint. Handles are copied by value.
+    unsafe {
+        for (name, id) in [b"a", b"b", b"c"].into_iter().zip(&mut ids) {
+            assert_eq!(
+                keel_module_declare_function(&mut *m, name.as_ptr(), 1, sig, id),
+                OK
+            );
+        }
+        // Hot on `c`, which moves when `a` becomes a definition.
+        assert_eq!(
+            keel_symbol_set_function_attributes(&mut *m, ids[2], 1 << 13, 0),
+            OK
+        );
+        assert_eq!(keel_module_define_function(&mut *m, ids[0], &mut f), OK);
+        assert_eq!(
+            keel_module_define_function(&mut *m, ids[0], &mut f),
+            INVALID
+        );
+        assert_eq!(keel_module_define_function(&mut *m, ids[2], &mut f), OK);
+        assert_eq!(m.ir.functions[f.index as usize].name, "c");
+        assert!(m.ir.functions[f.index as usize].attrs.hot);
+        assert_eq!(m.ir.decls.len(), 1);
+        for (name, id) in [b"a", b"b", b"c"].into_iter().zip(ids) {
+            assert_eq!(
+                keel_module_find_symbol(&mut *m, name.as_ptr(), 1, &mut found),
+                OK
+            );
+            assert_eq!(found.index, id.index);
+            assert_eq!(
+                keel_module_declare_global(&mut *m, name.as_ptr(), 1, &mut found),
+                INVALID
+            );
+        }
+        let text = b"func @b() {\nblock0:\n    return\n}\n";
+        assert_eq!(keel_module_load_ir(&mut *m, text.as_ptr(), text.len()), OK);
+        assert_eq!(
+            keel_module_find_function(&mut *m, b"b".as_ptr(), 1, &mut f),
+            OK
+        );
+        assert_eq!(
+            keel_module_find_symbol(&mut *m, b"a".as_ptr(), 1, &mut found),
+            INVALID
+        );
     }
 }
 

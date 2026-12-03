@@ -1,4 +1,5 @@
 //! Complete textual IR input and native pipeline selection.
+use super::systems::{Item, Names};
 use super::{
     COMPILE, INVALID, KeelBlock, KeelBuffer, KeelCodegenOptions, KeelFunction, KeelModule,
     KeelStatus, KeelSymbol, KeelValue, Result, VERIFY, input, invalid, output, owner, run,
@@ -20,7 +21,7 @@ fn utf8(bytes: &[u8]) -> Result<&str> {
 
 impl KeelModule {
     pub(super) fn sync_callee_attributes(&mut self, name: &str) {
-        let attrs = self.ir.function_attrs(name).cloned().unwrap_or_default();
+        let attrs = self.function_attrs(name);
         for function in &mut self.ir.functions {
             let references = function
                 .callees()
@@ -36,6 +37,7 @@ impl KeelModule {
     pub(super) fn invalidate_ids(&mut self) {
         self.owner = owner();
         self.symbols.clear();
+        self.names = Names::default();
         self.signatures.clear();
         self.layouts.clear();
     }
@@ -163,7 +165,7 @@ api! {
         // SAFETY: Public pointer contract covers name and output.
         unsafe { output(module, out, |m| {
             let name = utf8(input(name, length)?)?;
-            let index = m.ir.functions.iter().position(|f| f.name == name).ok_or_else(|| invalid("function definition not found"))?;
+            let Some(Item::Function(index)) = m.item(name) else { return Err(invalid("function definition not found")); };
             Ok(KeelFunction { owner: m.owner, index: index as u32 })
         }) }
     }
@@ -174,8 +176,11 @@ api! {
         // SAFETY: Public pointer contract covers name and output.
         unsafe { output(module, out, |m| {
             let name = utf8(input(name, length)?)?;
-            let sig = m.ir.signature(name).cloned();
-            if sig.is_none() && !m.ir.data.iter().any(|d| d.name == name) { return Err(invalid("symbol not found")); }
+            let sig = match m.item(name).ok_or_else(|| invalid("symbol not found"))? {
+                Item::Decl(i) => Some(m.ir.decls[i].sig.clone()),
+                Item::Function(i) => Some(m.ir.functions[i].sig.clone()),
+                Item::Data(_) => None,
+            };
             m.intern_symbol(name, sig)
         }) }
     }

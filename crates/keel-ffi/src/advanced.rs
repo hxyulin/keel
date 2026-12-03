@@ -1,4 +1,5 @@
 //! Open-ended intrinsic/assembly input and branch tables.
+use super::systems::Item;
 use super::{
     KeelBlock, KeelModule, KeelStatus, KeelSymbol, KeelValue, Result, input, invalid, output, run,
     ty,
@@ -99,7 +100,7 @@ api! {
             let entry = m.symbol(symbol)?;
             if entry.signature.is_some() { return Err(invalid("symbol is not data")); }
             let name = entry.name.clone();
-            let index = m.ir.data.iter().position(|d| d.name == name).ok_or_else(|| invalid("data symbol not found"))?;
+            let Some(Item::Data(index)) = m.item(&name) else { return Err(invalid("data symbol not found")); };
             if flags & !31 != 0 { return Err(invalid("unknown data property flags")); }
             let old = &m.ir.data[index];
             let mut data = old.clone();
@@ -154,10 +155,10 @@ api! {
         // SAFETY: Public pointer contract covers module.
         unsafe { run(module, |m| {
             let entry = m.symbol(symbol)?;
-            let signature = entry.signature.as_ref().ok_or_else(|| invalid("symbol is not a function"))?;
+            let signature = entry.signature.clone().ok_or_else(|| invalid("symbol is not a function"))?;
             if flags >> 20 != 0 || (align != 0 && (!align.is_power_of_two() || align > keel_ir::MAX_DATA_ALIGN)) { return Err(invalid("unknown function flags or invalid alignment")); }
             let name = entry.name.clone();
-            let mut attrs = m.ir.function_attrs(&name).cloned().unwrap_or_default();
+            let mut attrs = m.function_attrs(&name);
             attrs.weak = flags & (1u64 << 0) != 0;
             attrs.constructor = flags & (1u64 << 1) != 0;
             attrs.destructor = flags & (1u64 << 2) != 0;
@@ -182,11 +183,11 @@ api! {
             attrs.align = (align != 0).then_some(align);
             attrs.validate(signature.returns_twice).map_err(invalid)?;
             if (attrs.constructor || attrs.destructor) && (!signature.params.is_empty() || !signature.returns.is_empty()) { return Err(invalid("lifecycle functions must be void(void)")); }
-            if let Some(function) = m.ir.functions.iter_mut().find(|f| f.name == name) { function.attrs = attrs; }
-            else {
-                if attrs.constructor || attrs.destructor || attrs.retain { return Err(invalid("lifecycle/retention flags require definition")); }
-                let decl = m.ir.decls.iter_mut().find(|d| d.name == name).ok_or_else(|| invalid("function symbol not found"))?;
-                decl.attrs = attrs;
+            match m.item(&name) {
+                Some(Item::Function(i)) => m.ir.functions[i].attrs = attrs,
+                Some(Item::Decl(_)) if attrs.constructor || attrs.destructor || attrs.retain => return Err(invalid("lifecycle/retention flags require definition")),
+                Some(Item::Decl(i)) => m.ir.decls[i].attrs = attrs,
+                _ => return Err(invalid("function symbol not found")),
             }
             m.sync_callee_attributes(&name); Ok(())
         }) }

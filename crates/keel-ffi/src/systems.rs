@@ -1,8 +1,10 @@
 //! Checked wrappers for scalar ABI signatures, symbols, calls and storage.
 
+use std::collections::HashMap;
+
 use keel_ir::{
     AbiParam, ArgExt, ConvertOp, DataInit, DataItem, DataObject, EntityRef, FuncDecl, Function,
-    InsertPoint, MemoryFlags, Signature, StackSlot, Symbol, Type, Value,
+    FunctionAttrs, InsertPoint, MemoryFlags, Signature, StackSlot, Symbol, Type, Value,
 };
 
 use super::{
@@ -15,6 +17,25 @@ pub(super) struct SymbolEntry {
     pub(super) name: String,
     // None means a data symbol; function signatures are immutable.
     pub(super) signature: Option<Signature>,
+}
+
+/// Where the module keeps a named item.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Item {
+    Decl(usize),
+    Function(usize),
+    Data(usize),
+}
+
+/// The module's items and symbol IDs by name. Lookups first index the items
+/// appended since the last one. Any other change to a name or position must
+/// update the index, or clear it with `KeelModule::invalidate_ids`.
+#[derive(Debug, Default)]
+pub(super) struct Names {
+    entries: HashMap<String, (Item, Option<u32>)>,
+    decls: usize,
+    functions: usize,
+    data: usize,
 }
 
 pub(super) fn name(bytes: &[u8]) -> Result<&str> {
@@ -78,14 +99,67 @@ fn global_options(align: u32, flags: u32) -> Result<()> {
 }
 
 impl KeelModule {
-    pub(super) fn unused_name(&self, name: &str) -> Result<()> {
-        if self.ir.signature(name).is_some() {
-            return Err(invalid("duplicate function name"));
+    fn index_names(&mut self) {
+        let Names {
+            entries,
+            decls,
+            functions,
+            data,
+        } = &mut self.names;
+        for (i, d) in self.ir.decls.iter().enumerate().skip(*decls) {
+            entries.insert(d.name.clone(), (Item::Decl(i), None));
         }
-        if self.ir.data.iter().any(|d| d.name == name) {
-            return Err(invalid("duplicate symbol name"));
+        for (i, f) in self.ir.functions.iter().enumerate().skip(*functions) {
+            entries.insert(f.name.clone(), (Item::Function(i), None));
         }
-        Ok(())
+        for (i, d) in self.ir.data.iter().enumerate().skip(*data) {
+            entries.insert(d.name.clone(), (Item::Data(i), None));
+        }
+        *decls = self.ir.decls.len();
+        *functions = self.ir.functions.len();
+        *data = self.ir.data.len();
+    }
+
+    pub(super) fn item(&mut self, name: &str) -> Option<Item> {
+        self.index_names();
+        self.names.entries.get(name).map(|&(item, _)| item)
+    }
+
+    pub(super) fn function_attrs(&mut self, name: &str) -> FunctionAttrs {
+        match self.item(name) {
+            Some(Item::Decl(i)) => self.ir.decls[i].attrs.clone(),
+            Some(Item::Function(i)) => self.ir.functions[i].attrs.clone(),
+            Some(Item::Data(_)) | None => FunctionAttrs::default(),
+        }
+    }
+
+    pub(super) fn unused_name(&mut self, name: &str) -> Result<()> {
+        match self.item(name) {
+            Some(Item::Decl(_) | Item::Function(_)) => Err(invalid("duplicate function name")),
+            Some(Item::Data(_)) => Err(invalid("duplicate symbol name")),
+            None => Ok(()),
+        }
+    }
+
+    /// Replaces the declaration at `decl` with the definition `function`.
+    fn define_decl(&mut self, decl: usize, function: Function) {
+        self.index_names();
+        self.ir.decls.swap_remove(decl);
+        self.names.decls -= 1;
+        if let Some(moved) = self.ir.decls.get(decl) {
+            self.names
+                .entries
+                .get_mut(&moved.name)
+                .expect("declaration is indexed")
+                .0 = Item::Decl(decl);
+        }
+        self.names
+            .entries
+            .get_mut(&function.name)
+            .expect("declaration is indexed")
+            .0 = Item::Function(self.ir.functions.len());
+        self.ir.functions.push(function);
+        self.names.functions += 1;
     }
 
     pub(super) fn signature(&self, signature: KeelSignature) -> Result<&Signature> {
@@ -111,11 +185,18 @@ impl KeelModule {
         name: &str,
         signature: Option<Signature>,
     ) -> Result<KeelSymbol> {
-        let index = if let Some(index) = self.symbols.iter().position(|s| s.name == name) {
-            index as u32
+        self.index_names();
+        let (_, id) = self
+            .names
+            .entries
+            .get_mut(name)
+            .ok_or_else(|| invalid("symbol not found"))?;
+        let index = if let Some(index) = *id {
+            index
         } else {
             let index =
                 u32::try_from(self.symbols.len()).map_err(|_| invalid("too many symbols"))?;
+            *id = Some(index);
             self.symbols.push(SymbolEntry {
                 name: name.into(),
                 signature,
@@ -186,10 +267,12 @@ impl KeelModule {
         flags: u32,
     ) -> Result<KeelSymbol> {
         global_options(init.align, flags)?;
-        if self.ir.signature(name).is_some() {
+        let item = self.item(name);
+        if let Some(Item::Decl(_) | Item::Function(_)) = item {
             return Err(invalid("duplicate symbol name"));
         }
-        if let Some(data) = self.ir.data.iter_mut().find(|d| d.name == name) {
+        if let Some(Item::Data(i)) = item {
+            let data = &mut self.ir.data[i];
             if data.init.is_some() {
                 return Err(invalid("duplicate global definition"));
             }
@@ -276,14 +359,13 @@ api! {
             let entry = m.symbol(symbol)?;
             let sig = entry.signature.clone().ok_or_else(|| invalid("symbol is not a function"))?;
             let name = entry.name.clone();
-            if m.ir.functions.iter().any(|f| f.name == name) { return Err(invalid("function is already defined")); }
+            let Some(Item::Decl(decl)) = m.item(&name) else { return Err(invalid("function is already defined")); };
             let index = u32::try_from(m.ir.functions.len()).map_err(|_| invalid("too many functions"))?;
-            let attrs = m.ir.function_attrs(&name).cloned().unwrap_or_default();
-            m.ir.decls.retain(|d| d.name != name);
+            let attrs = m.ir.decls[decl].attrs.clone();
             let mut function = Function::new(name, sig);
             function.attrs = attrs;
             function.local = function.sig.cc == keel_ir::CallConv::Fast;
-            m.ir.functions.push(function);
+            m.define_decl(decl, function);
             Ok(KeelFunction { owner: m.owner, index })
         }) }
     }
@@ -427,7 +509,7 @@ api! {
             let b = m.insertion(block)?;
             let entry = m.symbol(symbol)?;
             let (name, sig) = (entry.name.clone(), entry.signature.clone());
-            let attrs = m.ir.function_attrs(&name).cloned().unwrap_or_default();
+            let attrs = m.function_attrs(&name);
             let f = &mut m.ir.functions[block.function as usize];
             let symbol = match sig {
                 Some(sig) => {
@@ -455,7 +537,7 @@ api! {
             let name = entry.name.clone();
             call_output(results, result_count, &sig)?;
             let args = m.call_arguments(block.function, &sig, input(args, count)?)?;
-            let attrs = m.ir.function_attrs(&name).cloned().unwrap_or_default();
+            let attrs = m.function_attrs(&name);
             let f = &mut m.ir.functions[block.function as usize];
             let callee = f.import_function(&name, sig);
             f.set_callee_attrs(callee, attrs);

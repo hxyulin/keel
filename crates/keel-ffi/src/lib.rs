@@ -48,6 +48,7 @@ pub struct KeelModule {
     poisoned: bool,
     signatures: Vec<Signature>,
     symbols: Vec<systems::SymbolEntry>,
+    names: systems::Names,
     layouts: Vec<keel_ir::Layout>,
 }
 
@@ -409,6 +410,7 @@ pub extern "C" fn keel_module_create() -> *mut KeelModule {
         poisoned: false,
         signatures: Vec::new(),
         symbols: Vec::new(),
+        names: systems::Names::default(),
         layouts: Vec::new(),
     }))
 }
