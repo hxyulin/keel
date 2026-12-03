@@ -3413,7 +3413,7 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Unwind rows for the code after an epilogue, which still has the frame.
     fn resume_frame(&mut self) {
-        if self.frameless || self.next_block.is_none() && !self.uses_trap {
+        if self.next_block.is_none() && !self.uses_trap {
             return;
         }
         if self.register_only_frame {
@@ -3424,7 +3424,7 @@ impl<'a> FunctionCompiler<'a> {
                     offset: -((16 + 8 * k) as i64),
                 });
             }
-        } else if !self.buffered {
+        } else if !self.frameless && !self.buffered {
             self.cfi(epilogue_cfi::FRAMED);
         }
     }

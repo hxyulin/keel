@@ -255,3 +255,51 @@ block4:
         assert_ne!(resumed, 0, "{target:?}");
     }
 }
+
+/// Frames that only push registers need new rows after a return as well, and a
+/// register popped from an AArch64 frame is no longer found below `sp`.
+#[test]
+fn unwind_rows_follow_popped_registers() {
+    let source = "decl @external(i64) -> i64 cc(c)
+func @root(i64) -> i64 cc(c) {
+block0(v0: i64):
+ v1 = call @external(v0)
+ brif v1, block1, block2
+block1:
+ v2 = call @external(v0)
+ return v2
+block2:
+ v3 = call @external(v1)
+ v4 = iadd v0, v3
+ return v4
+}
+";
+    let module = keel_ir::parse(source).unwrap();
+    for target in [Target::X86_64LinuxGnu, Target::Aarch64LinuxGnu] {
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        };
+        let mut options = EmissionOptions::default();
+        options.goal = keel_codegen::CodegenGoal::Size;
+        let request = keel_codegen::Request::new(target, pipeline).emission(options);
+        let text = request.text(&module).unwrap();
+        assert!(!text.contains("rbp"), "{text}");
+        let lines: Vec<_> = text.lines().map(str::trim_start).collect();
+        let (mut resumed, mut popped) = (0, 0);
+        for (at, line) in lines.iter().enumerate() {
+            let next = lines.get(at + 1).unwrap_or(&"");
+            if *line == "ret" && !next.ends_with("_end:") {
+                resumed += 1;
+                assert!(next.starts_with(".cfi_def_cfa"), "{text}");
+            }
+            let pop = line.starts_with("ldr\tx") || line.starts_with("ldp\tx");
+            if pop && line.ends_with("[sp], #16") && !line.contains("x29") {
+                popped += 1;
+                assert!(next.starts_with(".cfi_restore x"), "{text}");
+            }
+        }
+        assert_ne!(resumed, 0, "{text}");
+        assert_eq!(popped != 0, target == Target::Aarch64LinuxGnu, "{text}");
+    }
+}
