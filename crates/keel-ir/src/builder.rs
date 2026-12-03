@@ -293,19 +293,6 @@ impl InstBuilder<'_> {
         })
     }
 
-    pub fn va_arg_with_x86_vector_abi(
-        self,
-        ty: Type,
-        list: Value,
-        abi: crate::X86VectorAbi,
-    ) -> Value {
-        self.value(InstData::VaArg {
-            ty,
-            list,
-            x86_vector_abi: Some(abi),
-        })
-    }
-
     pub fn atomic_load(self, ty: Type, ordering: Ordering, addr: Value) -> Value {
         self.value(InstData::AtomicLoad { ty, ordering, addr })
     }

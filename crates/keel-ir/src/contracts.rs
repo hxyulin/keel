@@ -255,10 +255,6 @@ impl MemorySummary {
             inaccessible: self.inaccessible.intersect(other.inaccessible),
         }
     }
-    /// Whether a call may change bytes reachable by ordinary program pointers.
-    pub fn may_write_accessible(self) -> bool {
-        self.argmem.may_write() || self.other.may_write()
-    }
 }
 
 /// Facts about one pointer at its parameter or return boundary.

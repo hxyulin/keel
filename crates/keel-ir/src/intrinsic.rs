@@ -137,28 +137,10 @@ impl X86Avx512PermuteKind {
 }
 
 impl Intrinsic {
-    /// Whether this is a typed SHA-256 operation.
-    pub fn is_x86_sha256(self) -> bool {
-        matches!(
-            self,
-            Self::X86Sha256msg1 | Self::X86Sha256msg2 | Self::X86Sha256rnds2
-        )
-    }
-
     pub fn is_x86_pclmul(self) -> bool {
         matches!(
             self,
             Self::X86Pclmulqdq128 | Self::X86Vpclmulqdq256 | Self::X86Vpclmulqdq512
-        )
-    }
-
-    pub fn is_x86_avx512_float_compare(self) -> bool {
-        matches!(
-            self,
-            Self::X86Avx512Cmpps
-                | Self::X86Avx512Cmppd
-                | Self::X86Avx512CmpRoundps
-                | Self::X86Avx512CmpRoundpd
         )
     }
 
@@ -486,10 +468,6 @@ impl Intrinsic {
         avx512_foundation::lane(self)?.memory_bytes()
     }
 
-    pub fn is_x86_avx512_scalar_move(self) -> bool {
-        matches!(self, crate::x86_intrinsics!(avx512_scalar_move))
-    }
-
     /// These target operations observe MXCSR and may set floating exception
     /// flags. They are pinned even when their SSA result is unused.
     pub fn is_x86_f16c(self) -> bool {
@@ -505,18 +483,6 @@ impl Intrinsic {
         matches!(self, Self::X86F16cPsToPh128 | Self::X86F16cPsToPh256)
     }
 
-    pub fn is_x86_bmi(self) -> bool {
-        matches!(self, crate::x86_intrinsics!(bmi))
-    }
-    pub fn is_x86_cache_stream(self) -> bool {
-        matches!(self, crate::x86_intrinsics!(cache_stream))
-    }
-    pub fn is_x86_byte_shuffle(self) -> bool {
-        matches!(
-            self,
-            Self::X86Ssse3Pshufb128 | Self::X86AvxVpshufb128 | Self::X86Avx2Vpshufb256
-        )
-    }
     /// Single-step architectural numerical operations, with raw post-op status.
     pub fn is_x86_x87_constant(self) -> bool {
         matches!(
@@ -780,11 +746,6 @@ impl Intrinsic {
             Some(op::VROUNDPS | op::VROUNDPD | Opcode::Vroundss | Opcode::Vroundsd)
         )
     }
-    /// Numerical/MXCSR equivalence to the six MMX conversions, without their
-    /// physical MMX or x87 tag/register state changes. All values are immutable.
-    pub fn is_x86_mmx_value_convert(self) -> bool {
-        matches!(self, crate::x86_intrinsics!(mmx_value_convert))
-    }
 
     pub fn is_x86_legacy_raw_fp_convert(self) -> bool {
         self.x86_legacy_raw_fp_opcode().is_some()
@@ -855,9 +816,6 @@ impl Intrinsic {
             Self::X86Sse42Pcmpestri64Flags => Some((op::PCMPESTRI64, 4, 2)),
             _ => None,
         }
-    }
-    pub fn is_x86_raw_fma(self) -> bool {
-        self.x86_raw_fma_opcode().is_some()
     }
     pub fn is_x86_fp_horizontal_dot(self) -> bool {
         self.x86_fp_horizontal_dot_opcode().is_some()

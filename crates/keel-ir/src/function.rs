@@ -1752,11 +1752,6 @@ impl Function {
         Ok(())
     }
 
-    /// Drop a call-site contract after a rewrite or a change of scope.
-    pub fn clear_call_contract(&mut self, inst: Inst) {
-        self.call_contracts.remove(&inst);
-    }
-
     /// Facts local to this instruction's single result at its production point.
     pub fn inst_facts(&self, inst: Inst) -> Option<&crate::ValueFacts> {
         self.inst_facts.get(&inst)

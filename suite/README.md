@@ -284,7 +284,7 @@ import writes nothing. Crate regressions own the detailed contracts; see
 | `asm/` | Compiler-generated assembly, independent object inspection and [x86 sequence timing](asm/sequence_bench/README.md) | `python3 suite/asm/compiler_asm_compat/run.py --help` |
 | `linker/` | Assembly/link benchmark and independent runtime oracle | `python3 suite/linker/run.py --help` |
 | `integration/` | Kernel build/boot, privileged guests, frontend orchestration and compiler benchmarks | Each runner's `--help` |
-| `common/` | Shared artifact storage and execution locking | Used by the component runners |
+| `common/` | Shared execution locking | Used by the component runners |
 
 Run only the runner tests for a component, without application builds, downloads
 or timings:

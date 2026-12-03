@@ -15,10 +15,8 @@
 
 # Cargo/private outputs and archived proof work are not source inputs.
 **/target/
+__pycache__/
 /PRIVATE/
 /suite/evidence/
-/artifacts.lock.json
 /docs/*202610*.json
 /docs/*202610*.html
-
-# Kernel audit runs are evidence, not pinned fixture inputs.
