@@ -35,9 +35,11 @@ points: the optimizer verifies every function a pass changed, and
 | `keel-opt` | Passes, tiers and the pass manager | `keel-ir` | `Pipeline`, `PASSES` |
 | `keel-codegen` | Instruction selection, covers, register allocation, frames and emission | `keel-ir`, `keel-asm-ir`, `keel-asm`, `keel-util` | `Request` |
 | [`keel-asm-ir`](../../crates/keel-asm-ir/README.md) | Structured assembly, the shared x86 tables and `Target` | none | `Program`, `Target` |
-| [`keel-asm`](../../crates/keel-asm/README.md) | AArch64 and x86-64 assemblers | `keel-asm-ir`, `keel-util` | `ObjectAssembler::for_target` |
+| [`keel-asm`](../../crates/keel-asm/README.md) | AArch64 and x86-64 assemblers | `keel-asm-ir`, `keel-object`, `keel-util` | `ObjectAssembler::for_target` |
+| [`keel-object`](../../crates/keel-object/README.md) | AArch64 Darwin link units passed from the assembler to the linker, and their cache encoding | none | `Object`, `Cache` |
 | [`keel-disasm`](../../crates/keel-disasm/README.md) | AArch64 and x86-64 decoders and formatting | `keel-asm-ir` | `decode_word`, `x86::decode` |
-| [`keel-link`](../../crates/keel-link/README.md) | Mach-O and ELF linkers and archives | `keel-asm-ir`, `keel-util` | `link`, `elf::link` |
+| [`keel-link`](../../crates/keel-link/README.md) | Mach-O and ELF linkers and archives | `keel-asm-ir`, `keel-object`, `keel-util` | `link`, `elf::link` |
+| [`keel-ffi`](../../crates/keel-ffi/README.md) | C API for building, compiling and linking IR | `keel-ir`, `keel-opt`, `keel-codegen`, `keel-asm`, `keel-link` | `crates/keel-ffi/include/keel.h` |
 | [`keel-wasm`](../../crates/keel-wasm/README.md) | WebAssembly emission | `keel-ir` | `emit_module` |
 | `keel-util` | LEB128, atomic file replacement, hashing and string tables | none | `leb128`, `fs::replace`, `fxhash`, `string_table` |
 | `keel-suite` | The `cargo suite` workload runner | `keel-ir` | `cargo suite` |
