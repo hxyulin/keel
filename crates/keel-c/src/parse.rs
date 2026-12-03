@@ -446,6 +446,7 @@ pub(crate) struct FuncState<'a> {
     /// Block scopes, by their parent, and the one being parsed.
     pub scopes: Vec<Option<usize>>,
     pub scope: Option<usize>,
+    pub static_locals: Vec<(usize, Option<usize>)>,
     pub label_addrs: Vec<&'a str>,
     /// Each `label_addrs` entry's number, from 1.
     pub label_addr_numbers: HashMap<&'a str, usize>,
@@ -2232,6 +2233,8 @@ impl<'a> Parser<'a> {
             });
             let g = self.globals.len() - 1;
             self.bind(name, Sym::Global(g));
+            let state = self.fs.as_mut().unwrap();
+            state.static_locals.push((g, state.scope));
             g
         } else {
             let previous_count = self.globals.len();
@@ -2778,6 +2781,7 @@ impl<'a> Parser<'a> {
             has_vm: fs.has_vm,
             direct_calls: fs.direct_calls,
             scopes: fs.scopes,
+            static_locals: fs.static_locals,
             label_addrs: fs.label_addrs,
             x86_feature_error: fs.x86_feature_error,
             body,
@@ -4257,6 +4261,7 @@ impl<'a> Parser<'a> {
             direct_calls: Vec::new(),
             scopes: Vec::new(),
             scope: None,
+            static_locals: Vec::new(),
             label_addrs: Vec::new(),
             label_addr_numbers: HashMap::default(),
             ret,

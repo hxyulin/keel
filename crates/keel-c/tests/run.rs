@@ -805,6 +805,40 @@ out:
     }
 }
 
+#[test]
+fn debug_info_describes_static_locals_and_function_types() {
+    let src = "int n = 100;
+        struct Ops { int (*add)(int, int); double (*half)(const char *, ...); void (*old)(); } ops;
+        int f(void) { static int n = 1; { static int n = 2; n++; } return n; }";
+    let options = keel_c::Options {
+        debug_info: true,
+        ..Default::default()
+    };
+    let module = keel_c::compile(src, "statics.c", options).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let mut places: Vec<_> = module
+        .debug_globals
+        .iter()
+        .filter(|g| g.name == "n")
+        .map(|g| (g.function.as_deref(), g.scope.map(|s| s.to_string())))
+        .collect();
+    places.sort();
+    let inner = Some("ds0".to_string());
+    assert_eq!(
+        places,
+        [(None, None), (Some("f"), None), (Some("f"), inner)]
+    );
+    let text = module.to_string();
+    for ty in [
+        "= function dt0 (dt0, dt0)",
+        "base \"double\"",
+        ", ...)",
+        "= function void (...)",
+    ] {
+        assert!(text.contains(ty), "{ty}: {text}");
+    }
+}
+
 /// Aligned debug locations survive optimization and textual IR round trips.
 #[test]
 fn alignment_and_indirect_debug_locations_round_trip() {

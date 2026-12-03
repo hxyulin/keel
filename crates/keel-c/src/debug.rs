@@ -17,7 +17,8 @@ pub struct DebugTypes {
     enums: HashMap<usize, DebugType>,
     /// By the type qualified and whether `volatile`.
     qualified: HashMap<(Option<DebugType>, bool), DebugType>,
-    function: Option<DebugType>,
+    /// By the return type, the parameters and whether there can be more.
+    functions: HashMap<(Option<DebugType>, Vec<DebugType>, bool), DebugType>,
 }
 
 fn push(module: &mut Module, data: DebugTypeData) -> DebugType {
@@ -91,6 +92,7 @@ impl DebugTypes {
                 let elem = self.get(module, p, &a.elem, inner)?;
                 Some(self.array(module, elem, a.len))
             }
+            (Sugar::Func(ret), Ty::Func(f)) => Some(self.function(module, p, f, ret)),
             _ => self.plain(module, p, ty),
         }
     }
@@ -107,6 +109,35 @@ impl DebugTypes {
             .arrays
             .entry((elem, count))
             .or_insert_with(|| push(module, DebugTypeData::Array { elem, count }))
+    }
+
+    fn function(
+        &mut self,
+        module: &mut Module,
+        p: &Unit<'_>,
+        ty: &FuncTy,
+        ret: &Sugar,
+    ) -> DebugType {
+        let ret = self.get(module, p, &ty.ret, ret);
+        let params: Vec<_> = ty
+            .params
+            .iter()
+            .filter_map(|param| self.plain(module, p, param))
+            .collect();
+        let variadic = ty.variadic || !ty.has_prototype();
+        *self
+            .functions
+            .entry((ret, params, variadic))
+            .or_insert_with_key(|(_, params, _)| {
+                push(
+                    module,
+                    DebugTypeData::Function {
+                        ret,
+                        params: params.clone(),
+                        variadic,
+                    },
+                )
+            })
     }
 
     /// `ty` with nothing more known.
@@ -142,9 +173,7 @@ impl DebugTypes {
                 let elem = self.plain(module, p, &a.elem)?;
                 self.array(module, elem, a.len)
             }
-            Ty::Func(_) => *self
-                .function
-                .get_or_insert_with(|| push(module, DebugTypeData::Function)),
+            Ty::Func(f) => self.function(module, p, f, &Sugar::Plain),
             Ty::Atomic(t) => return self.plain(module, p, t),
             // Extended complex declarations describe two real components,
             // never a fictitious 32-byte scalar floating encoding.

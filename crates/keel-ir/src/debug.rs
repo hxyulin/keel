@@ -93,8 +93,14 @@ pub enum DebugTypeData {
     Array { elem: DebugType, count: Option<u64> },
     /// `typedef "size_t" dt1`, or `typedef "v" void`.
     Typedef { name: String, ty: Option<DebugType> },
-    /// `function`: a function type, which only appears behind a pointer.
-    Function,
+    /// `function dt0 (dt1, dt2, ...)`: a function type, which only appears
+    /// behind a pointer, with its return type (or `void`) and parameters.
+    Function {
+        ret: Option<DebugType>,
+        params: Vec<DebugType>,
+        /// Takes more arguments than `params`.
+        variadic: bool,
+    },
     /// `const dt0`, or `const void`.
     Const(Option<DebugType>),
     /// `volatile dt0`, or `volatile void`.
@@ -140,19 +146,27 @@ pub struct DebugVar {
 }
 
 /// A variable with static storage: `dglobal "count" dt0 @count`, at a data
-/// object's address.
+/// object's address. `dglobal "count" dt0 @f.count in @f` is local to a
+/// function, and `in @f ds1` to one of its scopes.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DebugGlobal {
     pub name: String,
     pub ty: DebugType,
     pub symbol: String,
+    /// The function it is local to. Without that function it is not described.
+    pub function: Option<String>,
+    /// Its scope in `function`, `None` for the outermost one.
+    pub scope: Option<DebugScope>,
 }
 
 impl DebugTypeData {
     /// Every type this one refers to.
     pub fn refs(&self) -> Vec<DebugType> {
         match self {
-            DebugTypeData::Base { .. } | DebugTypeData::Function => Vec::new(),
+            DebugTypeData::Base { .. } => Vec::new(),
+            DebugTypeData::Function { ret, params, .. } => {
+                ret.iter().chain(params).copied().collect()
+            }
             DebugTypeData::Pointer(ty)
             | DebugTypeData::Typedef { ty, .. }
             | DebugTypeData::Const(ty)
@@ -269,7 +283,23 @@ impl fmt::Display for DebugTypeLine<'_> {
                 f.write_str(" ")?;
                 opt_type(f, *ty)
             }
-            DebugTypeData::Function => f.write_str("function"),
+            DebugTypeData::Function {
+                ret,
+                params,
+                variadic,
+            } => {
+                f.write_str("function ")?;
+                opt_type(f, *ret)?;
+                f.write_str(" (")?;
+                for (i, param) in params.iter().enumerate() {
+                    write!(f, "{}{param}", if i == 0 { "" } else { ", " })?;
+                }
+                f.write_str(match (variadic, params.is_empty()) {
+                    (false, _) => ")",
+                    (true, true) => "...)",
+                    (true, false) => ", ...)",
+                })
+            }
             DebugTypeData::Const(ty) => {
                 f.write_str("const ")?;
                 opt_type(f, *ty)
@@ -300,7 +330,14 @@ impl fmt::Display for DebugGlobal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("dglobal ")?;
         quoted(f, &self.name)?;
-        write!(f, " {} {}", self.ty, crate::data::Global(&self.symbol))
+        write!(f, " {} {}", self.ty, crate::data::Global(&self.symbol))?;
+        if let Some(function) = &self.function {
+            write!(f, " in {}", crate::data::Global(function))?;
+        }
+        if let Some(scope) = self.scope {
+            write!(f, " {scope}")?;
+        }
+        Ok(())
     }
 }
 

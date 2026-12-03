@@ -502,6 +502,8 @@ pub struct FuncDef<'a> {
     pub direct_calls: Vec<(usize, Loc)>,
     /// The parent of each block scope; `None` for the outermost.
     pub scopes: Vec<Option<usize>>,
+    /// Its static locals, as globals, with the block scope of each.
+    pub static_locals: Vec<(usize, Option<usize>)>,
     /// The labels whose address is taken (`&&label`), numbered from 1.
     pub label_addrs: Vec<&'a str>,
     /// The first x86 builtin call the function's features do not permit,

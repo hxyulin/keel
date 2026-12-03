@@ -121,6 +121,9 @@ pub struct Gen<'p> {
     /// Data made up for local initializers: bytes to symbol.
     anon: HashMap<Vec<u8>, String>,
     dtypes: DebugTypes,
+    /// The function and scope of each static local of the functions emitted
+    /// with debug info.
+    static_locals: HashMap<usize, (&'p str, Option<DebugScope>)>,
     /// Alignment facts for objects emitted into this module.
     generated_alignments: HashMap<String, u32>,
     /// Worker-owned caches and reusable SSA tables; never shared between jobs.
@@ -193,6 +196,7 @@ impl<'p> Gen<'p> {
             unprototyped: HashMap::default(),
             anon: HashMap::default(),
             dtypes: DebugTypes::default(),
+            static_locals: HashMap::default(),
             generated_alignments: HashMap::default(),
             context: FunctionContext {
                 global_alignments: None,
@@ -458,10 +462,18 @@ impl<'p> Gen<'p> {
                         let ty = self
                             .debug_type(&global.ty, &global.sugar)
                             .expect("a void object");
+                        // Only a function that is emitted refers to its
+                        // static locals.
+                        let (function, scope) = match self.static_locals.get(&g) {
+                            Some(&(function, scope)) => (Some(function.to_owned()), scope),
+                            None => (None, None),
+                        };
                         self.module.debug_globals.push(DebugGlobal {
                             name: global.name.to_owned(),
                             ty,
                             symbol: global.symbol.to_owned(),
+                            function,
+                            scope,
                         });
                     }
                 }
@@ -968,7 +980,9 @@ impl<'p> Gen<'p> {
             // Only scopes with variables need to be told apart.
             let named = |local: &&Local| !local.name.contains('.');
             let mut has_vars = vec![false; def.scopes.len()];
-            for scope in def.locals.iter().filter(named).filter_map(|l| l.scope) {
+            let locals = def.locals.iter().filter(named).filter_map(|l| l.scope);
+            let statics = def.static_locals.iter().filter_map(|&(_, scope)| scope);
+            for scope in locals.chain(statics) {
                 has_vars[scope] = true;
             }
             for (scope, parent) in def.scopes.iter().enumerate() {
@@ -978,6 +992,11 @@ impl<'p> Gen<'p> {
                     DebugScope::new(fg.b.function().debug_scopes.len() - 1)
                 });
                 fg.scopes.push(own.or(parent));
+            }
+            let function = fg.g.p.globals[def.global].symbol;
+            for &(g, scope) in &def.static_locals {
+                let scope = scope.and_then(|s| fg.scopes[s]);
+                fg.g.static_locals.insert(g, (function, scope));
             }
             for (id, local) in def.locals.iter().enumerate() {
                 let location = match fg.locals[id] {

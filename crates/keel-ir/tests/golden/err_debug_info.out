@@ -3,5 +3,6 @@ verifier errors:
   dglobal "f": @f is not a data object
   dglobal "nowhere": has type dt9, which is not defined
   dglobal "nowhere": @nowhere is not a data object
+  dglobal "head": is in ds7, which @f does not have
   @f: returns dt5, which is not defined
   @f dvar "m" dt3 ss0: has type dt3, which is not defined

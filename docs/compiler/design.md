@@ -629,8 +629,9 @@ from Apple arm64 that matter to a frontend:
 - **Variables and types.** The module has a table of source-level types
   (`dtype dt0 = base "int" signed 4`, pointers, structs and unions with
   byte or bit-field members, arrays, typedefs, `const` and `volatile`,
-  enums, function types), globals (`dglobal "count" dt0 @count`,
-  thread-local ones too) and the source language (`dlanguage c11`, so
+  enums, function types with their return and parameter types), variables
+  with static storage (`dglobal "count" dt0 @count`, thread-local ones too;
+  `in @f ds1` puts a static local in a scope of its function) and the source language (`dlanguage c11`, so
   lldb reads expressions as C). A function has its return type (`dreturn
   dt0`), where it is declared (`dloc f0:12:5`, the prologue's line) and
   variables, each in one of its stack slots (`dvar "x" dt0 ss1`, `dparam`

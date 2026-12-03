@@ -124,8 +124,21 @@ fn parse_module(src: &str, ir_path: Option<&str>) -> Result<Module, ParseError> 
                 let name = parser.string("a variable name")?;
                 let ty = parser.debug_type_ref()?;
                 let symbol = parser.global("a data name like `@count`")?;
+                let (mut function, mut scope) = (None, None);
+                if parser.eat(&Tok::Ident("in".into())) {
+                    function = Some(parser.global("a function name like `@main`")?);
+                    if matches!(parser.peek(), Tok::Ident(_)) {
+                        scope = Some(parser.debug_scope_ref()?);
+                    }
+                }
                 parser.expect(Tok::Newline)?;
-                debug_globals.push(DebugGlobal { name, ty, symbol });
+                debug_globals.push(DebugGlobal {
+                    name,
+                    ty,
+                    symbol,
+                    function,
+                    scope,
+                });
             }
             "decl" if parser.eat(&Tok::Ident("data".into())) => {
                 let weak = parser.eat(&Tok::Ident("weak".into()));
@@ -1314,7 +1327,28 @@ impl Parser {
                 let ty = self.opt_debug_type()?;
                 DebugTypeData::Typedef { name, ty }
             }
-            "function" => DebugTypeData::Function,
+            "function" => {
+                let ret = self.opt_debug_type()?;
+                let (mut params, mut variadic) = (Vec::new(), false);
+                self.expect(Tok::Punct('('))?;
+                while !self.eat(&Tok::Punct(')')) {
+                    if self.eat(&Tok::Ellipsis) {
+                        variadic = true;
+                        self.expect(Tok::Punct(')'))?;
+                        break;
+                    }
+                    params.push(self.debug_type_ref()?);
+                    if !self.eat(&Tok::Punct(',')) {
+                        self.expect(Tok::Punct(')'))?;
+                        break;
+                    }
+                }
+                DebugTypeData::Function {
+                    ret,
+                    params,
+                    variadic,
+                }
+            }
             "const" => DebugTypeData::Const(self.opt_debug_type()?),
             "volatile" => DebugTypeData::Volatile(self.opt_debug_type()?),
             "enum" => {

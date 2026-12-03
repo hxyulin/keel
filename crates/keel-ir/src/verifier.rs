@@ -317,6 +317,12 @@ fn check_debug_info(module: &Module, lookup: &Names<'_>) -> Vec<VerifierError> {
             });
         }
     }
+    let scopes: FxHashMap<&str, usize> = module
+        .functions
+        .iter()
+        .filter(|_| !module.debug_globals.is_empty())
+        .map(|f| (f.name.as_str(), f.debug_scopes.len()))
+        .collect();
     for global in &module.debug_globals {
         let location = format!("dglobal {:?}", global.name);
         if !known(global.ty) {
@@ -327,8 +333,19 @@ fn check_debug_info(module: &Module, lookup: &Names<'_>) -> Vec<VerifierError> {
         }
         if lookup.data_object(&global.symbol).is_none() {
             errors.push(VerifierError {
-                location,
+                location: location.clone(),
                 message: format!("@{} is not a data object", global.symbol),
+            });
+        }
+        // Passes may remove the function.
+        if let (Some(name), Some(scope)) = (&global.function, global.scope)
+            && scopes
+                .get(name.as_str())
+                .is_some_and(|&n| scope.index() >= n)
+        {
+            errors.push(VerifierError {
+                location,
+                message: format!("is in {scope}, which @{name} does not have"),
             });
         }
     }
