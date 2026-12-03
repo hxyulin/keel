@@ -131,6 +131,7 @@ mod stack_forward;
 mod stack_notrap;
 mod stack_promote;
 mod switch_membership;
+mod switch_tables;
 mod switch_values;
 mod thread_constant_edges;
 
@@ -734,6 +735,7 @@ register_passes! {
     TAIL_CALLS = &tail_calls::TAIL_CALLS,
     OUTLINE_COLD = &outline_cold::OUTLINE_COLD,
     OUTLINE_DIAMONDS = &outline_diamonds::OUTLINE_DIAMONDS,
+    SWITCH_TABLES = &switch_tables::SWITCH_TABLES,
     SWITCH_VALUES = &switch_values::SWITCH_VALUES,
     BRANCH_FACTS = &BuiltinPass::new(
         "branch-facts",
@@ -1001,6 +1003,7 @@ const BALANCED_PARTS: &[&[&str]] = &[
     &RELEASE_EPILOGUE,
     &[
         "range-checks",
+        "switch-tables",
         "select-arms",
         "loop-rotate-reuse",
         "terminal-merge",
@@ -1077,7 +1080,7 @@ const FULL_ROUND_CLEANUP: [&str; 10] = [
 
 const FULL_ROUND: [&str; 18] = concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP]);
 
-const FULL_EPILOGUE: [&str; 43] = [
+const FULL_EPILOGUE: [&str; 44] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1123,6 +1126,7 @@ const FULL_EPILOGUE: [&str; 43] = [
     "specialize-single-count-exit",
     "thread-entry-status",
     "range-checks",
+    "switch-tables",
     "select-arms",
 ];
 
