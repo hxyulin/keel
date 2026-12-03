@@ -149,7 +149,7 @@ fn maintained_pointer_fixture_emits_debug_and_plain_objects() {
 #[test]
 fn native_linux_layout_and_pointer_footprints_match_both_compilers() {
     if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-        return;
+        keel_test_support::skip!("requires x86-64 Linux");
     }
     use std::{fs, process::Command};
     let dir = std::path::PathBuf::from(format!("/tmp/keel-tc-native-{}", std::process::id()));

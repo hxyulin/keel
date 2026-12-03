@@ -106,7 +106,7 @@ fn rejects_out_of_range_or_misaligned_relocations() {
 #[test]
 fn executes_on_native_arm_linux() {
     if !cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        return;
+        keel_test_support::skip!("requires AArch64 Linux");
     }
     use std::os::unix::fs::PermissionsExt;
     let path = std::env::temp_dir().join(format!("keel-aarch64-elf-{}", std::process::id()));

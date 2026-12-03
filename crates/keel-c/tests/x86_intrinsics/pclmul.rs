@@ -1270,7 +1270,7 @@ fn avx512_comparison_sae_headers_check_both_controls() {
     if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         #[cfg(target_arch = "x86_64")]
         if !std::is_x86_feature_detected!("avx512f") {
-            return;
+            keel_test_support::skip!("host lacks AVX512F");
         }
         let directory =
             std::env::temp_dir().join(format!("keel-avx512-compare-sae-c-{}", std::process::id()));

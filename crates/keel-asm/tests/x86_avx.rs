@@ -557,7 +557,7 @@ fn independent_destinations_remove_scalar_copies_and_baseline_stays_legacy() {
 #[test]
 fn avx_float_fixture_executes_with_nan_signed_zero_conversions_and_calls() {
     if !std::is_x86_feature_detected!("avx") {
-        return;
+        keel_test_support::skip!("host lacks AVX");
     }
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../keel-codegen/tests/programs");
@@ -601,7 +601,7 @@ fn avx_float_fixture_executes_with_nan_signed_zero_conversions_and_calls() {
 #[test]
 fn avx_xmm_merge_load_zeroing_and_high_registers_execute() {
     if !std::is_x86_feature_detected!("avx") {
-        return;
+        keel_test_support::skip!("host lacks AVX");
     }
     let source = r#"
 .intel_syntax noprefix

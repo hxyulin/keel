@@ -514,7 +514,7 @@ fn packed_pressure_fixture_emits_with_both_allocators() {
 #[test]
 fn packed_arithmetic_edges_execute_across_calls_and_forced_spills() {
     if !std::is_x86_feature_detected!("avx") {
-        return;
+        keel_test_support::skip!("host lacks AVX");
     }
     let (source, harness) = packed_pressure_fixture();
     let dir = temp("packed-pressure-runtime");

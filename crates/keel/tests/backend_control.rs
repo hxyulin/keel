@@ -17,8 +17,7 @@ fn native_control_and_pressure_match_handwritten_and_clang() {
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "linux", target_arch = "x86_64")
     )) {
-        eprintln!("SKIP: kernel native oracle requires AArch64 macOS or x86-64 Linux");
-        return;
+        keel_test_support::skip!("requires arm64 macOS or x86-64 Linux");
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("backend-control-native");
     fs::create_dir_all(&dir).expect("create kernel directory");

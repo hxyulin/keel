@@ -846,7 +846,7 @@ fn static_arithmetic_range_and_final_binding_policy() {
 fn raw_platform_complex_header() {
     let target = Target::default();
     if !native(target) {
-        return;
+        keel_test_support::skip!("no native target");
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("complex-header");
     fs::create_dir_all(&dir).unwrap();
