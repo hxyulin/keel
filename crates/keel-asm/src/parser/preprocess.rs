@@ -185,7 +185,7 @@ fn arguments(text: &str, line: &Line, declaration: bool, gnu: bool) -> Result<Ve
                 return Err(line.error("keyword macro arguments are unsupported"));
             }
             ',' if nesting.is_empty() => commas.push(i),
-            c if c.is_whitespace() && nesting.is_empty() => spaces.push(i),
+            c if c.is_ascii_whitespace() && nesting.is_empty() => spaces.push(i),
             _ => {}
         }
     }
