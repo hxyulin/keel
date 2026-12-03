@@ -97,9 +97,7 @@
 	xorps	xmm1, xmm1
 	cvtsi2sd	xmm1, rsi
 	# v5 = fadd v4, v3
-	movaps	xmm13, xmm1
-	addsd	xmm13, xmm0
-	movaps	xmm0, xmm13
+	addsd	xmm0, xmm1
 	# v6 = fadd v5, v1
 	movsd	xmm14, qword ptr [rbp + -16]
 	addsd	xmm0, xmm14

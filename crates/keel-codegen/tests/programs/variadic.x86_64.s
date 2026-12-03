@@ -175,9 +175,7 @@
 	xorps	xmm2, xmm2
 	cvtsi2sd	xmm2, r9d
 	# v10 = fmul v9, v8
-	movaps	xmm13, xmm2
-	mulsd	xmm13, xmm1
-	movaps	xmm1, xmm13
+	mulsd	xmm1, xmm2
 	# v11 = fadd v5, v10
 	addsd	xmm0, xmm1
 	# v12 = iconst.i32 1

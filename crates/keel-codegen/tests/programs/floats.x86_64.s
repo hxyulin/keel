@@ -111,9 +111,7 @@
 	# v7 = fmul v1, v6
 	mulsd	xmm0, qword ptr [rip + ".Lmixed_f64_4000000000000000"]
 	# v8 = fadd v5, v7
-	movaps	xmm13, xmm2
-	addsd	xmm13, xmm0
-	movaps	xmm0, xmm13
+	addsd	xmm0, xmm2
 	# v9 = sitofp.f64 v2
 	xorps	xmm2, xmm2
 	cvtsi2sd	xmm2, edi

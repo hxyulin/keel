@@ -4305,6 +4305,8 @@ impl<'a> FunctionCompiler<'a> {
         }
 
         // Two-address, computed in xmm13 unless d is free to overwrite.
+        let commutes = matches!(op, BinaryOp::Fadd | BinaryOp::Fmul);
+        let (a, b) = if b == d && commutes { (b, a) } else { (a, b) };
         let dst = if b == d && a != d { FS0 } else { d };
         let (xd, xb) = (xmm(dst), xmm(b));
         if dst != a {

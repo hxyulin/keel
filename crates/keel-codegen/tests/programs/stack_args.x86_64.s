@@ -128,9 +128,7 @@
 	# v68 = fadd v65, v67
 	addsd	xmm0, xmm1
 	# v69 = fadd v45, v68
-	movaps	xmm13, xmm10
-	addsd	xmm13, xmm0
-	movaps	xmm0, xmm13
+	addsd	xmm0, xmm10
 	# v70 = sitofp.f64 v16
 	mov	rax, qword ptr [rbp + -80]
 	xorps	xmm1, xmm1
