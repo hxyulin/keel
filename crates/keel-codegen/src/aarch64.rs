@@ -1483,19 +1483,26 @@ impl<'a> FunctionCompiler<'a> {
             self.mach("mov", [(self.base).into(), (Reg::SP).into()]);
         }
         if let Some(area) = self.variadic_area {
+            // x16 is free here; see below.
+            let (base, area) = if area + 56 > MAX_SLOT_OFFSET {
+                self.address(Loc::Reg(S0), self.base, area);
+                (Reg::x(S0), 0)
+            } else {
+                (Reg::from(self.base), area)
+            };
             for r in 0..8 {
                 self.mach(
                     "str",
                     [
                         Reg::x(r).into(),
-                        Address::offset(self.base, area + r as usize * 8).into(),
+                        Address::offset(base, area + r as usize * 8).into(),
                     ],
                 );
                 self.mach(
                     "str",
                     [
                         Reg::q(r).into(),
-                        Address::offset(self.base, area + 64 + r as usize * 16).into(),
+                        Address::offset(base, area + 64 + r as usize * 16).into(),
                     ],
                 );
             }
@@ -2037,10 +2044,8 @@ impl<'a> FunctionCompiler<'a> {
                     if stack_offset.is_none() {
                         let p = self.use_reg(arg, S0);
                         let save = self.sret_save.expect("planned");
-                        self.mach(
-                            "str",
-                            [(Reg::x(p)).into(), Address::offset(self.base, save).into()],
-                        );
+                        let address = self.stack_arg_address(Reg::from(self.base), save, 8, S1);
+                        self.mach("str", [(Reg::x(p)).into(), address.into()]);
                     }
                     sret = Some(RegisterSret {
                         regs,
@@ -2804,10 +2809,8 @@ impl<'a> FunctionCompiler<'a> {
                 self.address(Loc::Reg(S0), self.base, offset);
             } else {
                 let save = self.sret_save.expect("planned");
-                self.mach(
-                    "ldr",
-                    [(Reg::x(S0)).into(), Address::offset(self.base, save).into()],
-                );
+                let address = self.stack_arg_address(Reg::from(self.base), save, 8, S0);
+                self.mach("ldr", [(Reg::x(S0)).into(), address.into()]);
             }
             if let Some((lo, hi)) = pair {
                 self.word_pair("stp", [lo, hi], Address::base(Reg::x(S0)));
