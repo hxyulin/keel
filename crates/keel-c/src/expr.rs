@@ -117,8 +117,13 @@ impl<'a> Parser<'a> {
         if let Ty::Atomic(&ty) = lhs.ty {
             let mut rmw = None;
             if op != "=" {
+                if ty.is_ptr() {
+                    return Err(Error::new(
+                        loc,
+                        format!("`{op}` on an `_Atomic` pointer is not supported"),
+                    ));
+                }
                 let bin = bin_op(op.strip_suffix('=').unwrap());
-                let floating = ty.is_float();
                 rmw = match bin {
                     BinOp::Add => Some(RmwOp::Add),
                     BinOp::Sub => Some(RmwOp::Sub),
@@ -127,46 +132,14 @@ impl<'a> Parser<'a> {
                     BinOp::Xor => Some(RmwOp::Xor),
                     _ => None,
                 };
-                if floating {
-                    if !matches!(bin, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
-                        return Err(Error::new(loc, "invalid atomic floating arithmetic"));
-                    }
-                } else if rmw.is_none() {
-                    return Err(Error::new(
-                        loc,
-                        format!("`{op}` on an `_Atomic` object is not supported"),
-                    ));
-                }
-                // Floating arithmetic and conversion back to _Bool both need CAS.
-                if floating || ty == Ty::Int(IntKind::Bool) {
+                // Only integer arithmetic that wraps in the object's own type
+                // has a direct read-modify-write.
+                if rmw.is_none() || ty.is_float() || ty == Ty::Int(IntKind::Bool) || {
                     let rhs = self.rvalue(rhs);
-                    let calc = if floating {
-                        if rhs.ty.is_double() || ty.is_double() {
-                            Ty::Double
-                        } else {
-                            Ty::Float
-                        }
-                    } else {
-                        if !rhs.ty.is_arith() || rhs.ty.is_complex() {
-                            return Err(Error::new(loc, format!("invalid operands to `{op}`")));
-                        }
-                        let calc = usual_with_layout(&ty, &rhs.ty, self.c_layout);
-                        if matches!(bin, BinOp::And | BinOp::Or | BinOp::Xor) && !calc.is_integer()
-                        {
-                            return Err(Error::new(loc, "operation needs integers"));
-                        }
-                        calc
-                    };
-                    let rhs = self.cast(rhs, calc);
-                    let builtin = Builtin::AtomicFloatRmw { op: bin, new: true };
-                    return Ok(self.atomic_update(lhs, rhs, builtin, ty, loc));
+                    rhs.ty.is_float() || rhs.ty.is_complex()
+                } {
+                    return self.atomic_arithmetic(bin, lhs, rhs, ty, loc);
                 }
-            }
-            if rmw.is_some() && !ty.is_integer() {
-                return Err(Error::new(
-                    loc,
-                    format!("`{op}` on an `_Atomic` pointer is not supported"),
-                ));
             }
             if rmw.is_none() {
                 self.check_enum_conversion(rhs, self.enum_identity(lhs.sugar));
@@ -270,6 +243,38 @@ impl<'a> Parser<'a> {
             ty,
             loc,
         ))
+    }
+
+    /// `lhs op= rhs` on an `_Atomic` object, retried with compare-and-swap.
+    fn atomic_arithmetic(
+        &mut self,
+        op: BinOp,
+        lhs: Expr<'a>,
+        rhs: Expr<'a>,
+        ty: Ty<'a>,
+        loc: Loc,
+    ) -> R<Expr<'a>> {
+        let rhs = self.rvalue(rhs);
+        if !rhs.ty.is_arith() || rhs.ty.is_complex() {
+            return Err(Error::new(loc, format!("invalid operands to `{op:?}=`")));
+        }
+        let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+        let calc = if shift {
+            promoted(&ty)
+        } else {
+            let rhs_ty = bit_field_promoted(&rhs).unwrap_or(rhs.ty);
+            usual_with_layout(&ty, &rhs_ty, self.c_layout)
+        };
+        let integers = shift || matches!(op, BinOp::Rem | BinOp::And | BinOp::Or | BinOp::Xor);
+        if integers && !(calc.is_integer() && rhs.ty.is_integer()) {
+            return Err(Error::new(loc, "operation needs integers"));
+        }
+        let rhs = self.cast(rhs, calc);
+        let sugar = *lhs.sugar.unqualified(&self.typedefs);
+        let builtin = Builtin::AtomicArithmetic { op, new: true };
+        Ok(self
+            .atomic_update(lhs, rhs, builtin, ty, loc)
+            .with_sugar(sugar))
     }
 
     pub(crate) fn check_lvalue(&self, e: &Expr<'a>) -> R<()> {
@@ -1139,7 +1144,7 @@ impl<'a> Parser<'a> {
             };
             let sugar = *e.sugar.unqualified(&self.typedefs);
             let builtin = if ty.is_float() {
-                Builtin::AtomicFloatRmw {
+                Builtin::AtomicArithmetic {
                     op: if inc { BinOp::Add } else { BinOp::Sub },
                     new: prefix,
                 }

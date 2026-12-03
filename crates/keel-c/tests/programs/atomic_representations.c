@@ -118,6 +118,21 @@ int main(void) {
     int gpass = __atomic_compare_exchange(&generic.f, &gexp.f, &gin.f, 0, 5, 2);
     printf("generic float cas %x %d %d %x %x\n", gout.u, gfail, gpass, gexp.u, generic.u);
     {
+        _Atomic int i = 7;
+        _Atomic unsigned char c = 200;
+        _Atomic unsigned long l = 1;
+        int before = calls;
+        int product = (i *= order());
+        printf("int %d %d", product, calls - before);
+        i /= 4; printf(" %d", i);
+        i %= 5; printf(" %d", i);
+        i <<= 5UL; printf(" %d", i);
+        i >>= 2; printf(" %d\n", i);
+        c *= 3; printf("char %d", c);
+        c <<= 1; printf(" %d", c);
+        l <<= 40; printf(" %lu\n", l);
+    }
+    {
         int n = calls ? 3 : 4;
         _Atomic float values[n];
         values[1] = 1.5f;

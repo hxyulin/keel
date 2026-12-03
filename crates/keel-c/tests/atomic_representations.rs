@@ -53,6 +53,23 @@ fn unsupported_representations() {
     }
 }
 #[test]
+fn floating_operands_do_not_become_integers_first() {
+    // 1 + -0.5 becomes 0, and 1 + (int)-0.5 is 1.
+    for op in ["+=", "-=", "*=", "/="] {
+        let m = keel_c::compile(
+            &format!("_Atomic int a; void f(double x) {{ a {op} x; }}"),
+            "floating.c",
+            Default::default(),
+        )
+        .unwrap();
+        let text = m.to_string();
+        assert!(
+            text.contains("atomic_cas") && !text.contains("rmw"),
+            "{text}"
+        );
+    }
+}
+#[test]
 fn sixteen_byte_atomics_need_cx16_on_x86() {
     use keel_codegen::{
         CodegenPipeline, SelectionTier,

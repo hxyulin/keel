@@ -313,8 +313,9 @@ pub enum Builtin {
         kind: GenericAtomicOp,
         size: u8,
     },
-    /// Floating and `_Bool` arithmetic retried with representation-based CAS.
-    AtomicFloatRmw {
+    /// `(ptr, value, order)`: arithmetic in the value's type, retried with a
+    /// compare-and-swap of the object's representation.
+    AtomicArithmetic {
         op: BinOp,
         new: bool,
     },
