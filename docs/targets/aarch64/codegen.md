@@ -529,6 +529,10 @@ base with an encodable offset, have distinct register results, and carry no
 source locations or volatile flag. Spills and constrained selection keep the
 original loads. This combines the two original footprints without an extra read.
 
+With pressure scheduling enabled, a constant that takes at least two
+instructions is computed before a loop when every iteration needs it and the
+loop makes no calls. Equal constants then share a register. Across a call the
+constant would take a callee-saved register or a spill slot.
 
 - A single-use i32/i64 add/sub overflow flag feeding a branch, directly or
   through `xor flag, 1`, stays in NZCV and branches with `hs`, `lo` or `vs`.
