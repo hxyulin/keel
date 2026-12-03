@@ -495,6 +495,30 @@
 	.byte 23
 	.byte 0
 	.byte 0
+	.byte 40
+	.byte 17
+	.byte 1
+	.byte 37
+	.byte 8
+	.byte 3
+	.byte 8
+	.byte 27
+	.byte 8
+	.byte 0
+	.byte 0
+	.byte 41
+	.byte 17
+	.byte 1
+	.byte 37
+	.byte 8
+	.byte 19
+	.byte 5
+	.byte 3
+	.byte 8
+	.byte 27
+	.byte 8
+	.byte 0
+	.byte 0
 	.byte 0
 	.section	".debug_info","",@progbits
 .Ldebug_cu:

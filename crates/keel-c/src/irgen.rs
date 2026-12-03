@@ -483,6 +483,10 @@ impl<'p> Gen<'p> {
                 }),
             }
         }
+        // The compile unit takes its name from the first file.
+        if !self.module.debug_globals.is_empty() && self.module.files.is_empty() {
+            self.module.add_file(self.files[0]);
+        }
         // Registration order follows definitions, not the first (possibly
         // forward) declaration or the worklist's dependency traversal. IR and
         // object writers use function layout order for lifecycle arrays.

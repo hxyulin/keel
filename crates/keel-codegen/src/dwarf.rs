@@ -83,9 +83,10 @@ pub(crate) struct FrameDebug {
     pub scope_marks: Vec<(String, Option<DebugScope>)>,
 }
 
-/// Emit file directives when the module has source locations to describe.
+/// Emit file directives when the module has source locations or variables
+/// to describe.
 pub(crate) fn emit_files(out: &mut impl Sink, module: &Module) -> bool {
-    if module.files.is_empty() || module.functions.is_empty() {
+    if module.files.is_empty() || (module.functions.is_empty() && module.debug_globals.is_empty()) {
         return false;
     }
     for (i, path) in module.files.iter().enumerate() {
@@ -145,8 +146,6 @@ pub(crate) fn emit_debug_info<T: Sink>(
     out.number(1, 0);
 
     let comp_dir = std::env::current_dir().map_or(String::new(), |d| d.display().to_string());
-    let first = &module.functions[0].name;
-    let last = &module.functions[module.functions.len() - 1].name;
 
     out.debug_section(format, "info");
 
@@ -181,7 +180,11 @@ pub(crate) fn emit_debug_info<T: Sink>(
 
     out.number(1, 8);
 
+    // A unit of data has neither code addresses nor a line table.
+    let has_code = !module.functions.is_empty();
     let abbrev = match (module.debug_language, split_code) {
+        (Some(_), _) if !has_code => Abbrev::CompileUnitLanguageData,
+        (None, _) if !has_code => Abbrev::CompileUnitData,
         (Some(_), true) => Abbrev::CompileUnitLanguageRanges,
         (None, true) => Abbrev::CompileUnitRanges,
         (Some(_), false) => Abbrev::CompileUnitLanguage,
@@ -209,10 +212,12 @@ pub(crate) fn emit_debug_info<T: Sink>(
 
     // The assembler's line table is all of `__debug_line`; on ELF it
     // starts at a label in `.debug_line`, added below.
-    if elf {
-        out.integer(4, Expression::symbol(format!("{}debug_line", l)));
-    } else {
-        out.number(4, 0);
+    if has_code {
+        if elf {
+            out.integer(4, Expression::symbol(format!("{}debug_line", l)));
+        } else {
+            out.number(4, 0);
+        }
     }
     if split_code {
         if elf {
@@ -223,7 +228,9 @@ pub(crate) fn emit_debug_info<T: Sink>(
                 Expression::difference(format!("{l}debug_cu_ranges"), format!("{l}debug_ranges")),
             );
         }
-    } else {
+    } else if let [first, ..] = module.functions.as_slice() {
+        let first = &first.name;
+        let last = &module.functions[module.functions.len() - 1].name;
         // The unit's size spans several functions, which `.subsections_via_
         // symbols` makes separate atoms: written directly, the difference
         // becomes a relocation pair dsymutil does not support ("unsupported
@@ -627,7 +634,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
             out.number(8, 0);
         }
     }
-    if elf {
+    if elf && has_code {
         out.debug_section(format, "line");
         out.label(format!("{}debug_line", l));
     }
@@ -702,6 +709,8 @@ enum Abbrev {
     Enumerator,
     CompileUnitRanges,
     CompileUnitLanguageRanges,
+    CompileUnitData,
+    CompileUnitLanguageData,
 }
 
 // DWARF attributes and forms.
@@ -858,6 +867,21 @@ const ABBREVS: &[AbbrevDecl] = {
                 (AT_COMP_DIR, FORM_STRING),
                 (AT_STMT_LIST, FORM_SEC_OFFSET),
                 (AT_RANGES, FORM_SEC_OFFSET),
+            ],
+        ),
+        (
+            0x11,
+            true,
+            &[(AT_PRODUCER, FORM_STRING), NAME, (AT_COMP_DIR, FORM_STRING)],
+        ),
+        (
+            0x11,
+            true,
+            &[
+                (AT_PRODUCER, FORM_STRING),
+                (AT_LANGUAGE, FORM_DATA2),
+                NAME,
+                (AT_COMP_DIR, FORM_STRING),
             ],
         ),
     ]

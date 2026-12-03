@@ -1160,3 +1160,43 @@ fn intel_symbol_names_with_debug_info_and_gnu_assembler() {
         }
     }
 }
+
+#[test]
+fn a_file_of_data_gets_a_compile_unit() {
+    use keel_ir::Target;
+    use object::{Object, ObjectSection};
+    let source = "struct S { int a; struct S *next; }; struct S table[2] = {{1, 0}, {2, 0}};";
+    for target in [
+        Target::X86_64LinuxGnu,
+        Target::Aarch64LinuxGnu,
+        Target::Aarch64AppleDarwin,
+    ] {
+        let module = keel_c::compile(
+            source,
+            "table.c",
+            keel_c::Options {
+                target,
+                debug_info: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let program = keel_codegen::compile_program(&module, target).unwrap();
+        let bytes = keel_asm::assemble_program_for(target, &program).unwrap();
+        let text = keel_codegen::compile(&module, target).unwrap();
+        assert_eq!(
+            bytes,
+            keel_asm::assemble_source_for(target, &text).unwrap(),
+            "{target:?}"
+        );
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        let info = object.section_by_name(".debug_info").unwrap();
+        let info = info.data().unwrap();
+        for name in [&b"table.c\0"[..], b"table\0", b"next\0"] {
+            assert!(
+                info.windows(name.len()).any(|window| window == name),
+                "{target:?}"
+            );
+        }
+    }
+}
