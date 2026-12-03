@@ -868,6 +868,7 @@ fn fold_into(func: &Function, data: &InstData, out: &mut Vec<Value>) {
     .filter(|&addr| stack_slot(func, addr).is_some());
     out.extend(addr);
     out.extend(folded_imm(func, data).map(|(v, _)| v));
+    out.extend(fold::null_input(func, data));
     out.extend(wide_integer::literal_count(func, data).map(|(v, _)| v));
     out.extend(match *data {
         InstData::Binary { args, .. } if reducible_divisor(func, data).is_some() => {

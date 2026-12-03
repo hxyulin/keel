@@ -153,7 +153,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `gvn`, `gvn-size` | Number pure values over the dominator tree. Native Size keeps constant-offset addresses local to their blocks. On x86, it keeps signed-byte literals of type `i8`, `i16`, or `i32` separate for folding and matches expressions that use equal literals. |
 | `dce` | Mark from pinned instructions; dead block parameters die with their arguments; lifetime markers stay only while another needed instruction addresses their slot |
 | `gcm`, `gcm-size` | Global code motion; Size preserves adjacent compare/branch pairs when rematerializing branch arguments |
-| `x86-size-local` | Shorten wrapping sums, scaled fields, read/write addresses, and null comparisons before x86 instruction selection |
+| `x86-size-local` | Shorten wrapping sums, scaled fields and read/write addresses before x86 instruction selection |
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
 | `terminal-merge`, `terminal-merge-size` | Share equivalent terminal blocks with nonescaping local definitions. Size can pass a few varying scalar inputs on x86 |
 | `stack-promote` | Promote private fixed stack fields to SSA |
@@ -953,8 +953,6 @@ long-lived loaded words on the outer add of wrapping sums, and gives short
 read/write pairs separate addresses so selection can fold both offsets. It
 combines the extraction and scaling of single-use integer fields in 32 bits
 when the scaled value fits and the scale exceeds the x86 addressing range.
-Pointer equality comparisons with null can use the integer zero encoding
-without allocating a register for the null pointer.
 
 The preceding `x86-interrupt-asm` pass recognizes operand-free `cli` and
 `sti` templates with at most a memory clobber. It expresses them with their

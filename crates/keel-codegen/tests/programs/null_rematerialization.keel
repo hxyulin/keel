@@ -53,6 +53,17 @@ block2:
  v5 = iconst.i64 91
  return v5
 }
+; Null needs no register in a comparison or a store, which covers all 8 bytes.
+func @null_clear(ptr) -> i64 {
+block0(v0: ptr):
+ v1 = iconst.i64 0
+ v2 = inttoptr.ptr v1
+ v3 = load.ptr v0
+ store v2, v0
+ v4 = icmp.ne v2, v3
+ v5 = uext.i64 v4
+ return v5
+}
 decl @setjmp(ptr) -> i32 cc(c) returns_twice
 decl @longjmp(ptr, i32)
 func @null_setjmp(ptr) -> ptr {

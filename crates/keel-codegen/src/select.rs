@@ -1008,7 +1008,7 @@ impl Selection {
     /// Remove operands encoded as immediates/addresses from the allocation
     /// graph. A value used elsewhere remains materialized for those uses.
     ///
-    /// `folds` names only `stack_addr` and `iconst` results, as for
+    /// `folds` names only `stack_addr`, `iconst` and null pointer results, as for
     /// `crate::fold::folded_values`, which also gives each instruction's.
     pub fn fold_operands(&mut self, func: &Function, folds: impl Fn(&InstData) -> Vec<Value>) {
         let mut record = crate::fold::FoldRecord::default();
@@ -1018,8 +1018,7 @@ impl Selection {
             |data, out| out.extend(folds(data)),
             &mut record,
         );
-        // Elided results are defined by instructions without operands, which
-        // fold nothing themselves.
+        // Elided results are defined by instructions without register operands.
         for (_, inst) in func.layout_insts() {
             if func
                 .inst_results(inst)

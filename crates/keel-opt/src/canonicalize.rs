@@ -1,15 +1,24 @@
 //! Structural normalization and recognition of complementary rotates.
 //!
-//! Resolve operands; put integer literals last, then order equivalent integer
-//! operand pairs by value ID. Comparisons reverse their predicate on a swap.
-//! Floating-point operand order and noncommutative operations are preserved.
+//! Resolve operands; put integer literals and constant pointers last, then order
+//! equivalent integer operand pairs by value ID. Comparisons reverse their
+//! predicate on a swap. Floating-point operand order and noncommutative operations are preserved.
 
 use crate::scratch::Scratch;
 use keel_ir::{BinaryOp, Block, ConvertOp, Function, InstData, Type, UnaryOp, Value, ValueDef};
 
 fn literal(func: &Function, value: Value) -> bool {
     match func.value_def(func.resolve(value)) {
-        ValueDef::Result(inst, _) => matches!(func.inst_data(inst), InstData::Iconst { .. }),
+        ValueDef::Result(inst, _) => match *func.inst_data(inst) {
+            InstData::Iconst { .. } => true,
+            // A constant pointer, such as null.
+            InstData::Convert {
+                op: ConvertOp::IntToPtr,
+                arg,
+                ..
+            } => crate::ir_match::int_const(func, arg).is_some(),
+            _ => false,
+        },
         _ => false,
     }
 }

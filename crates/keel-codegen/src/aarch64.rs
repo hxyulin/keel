@@ -763,6 +763,7 @@ fn folds(
     .map(|(addr, _)| addr);
     out.extend(addr);
     out.extend(folded_imm(func, data, size_comparisons).map(|(v, _)| v));
+    out.extend(fold::null_input(func, data));
     out.extend(folded_divisor(func, data));
     out.extend(lowering::wide_shift_count(func, data).map(|(v, _)| v));
 }

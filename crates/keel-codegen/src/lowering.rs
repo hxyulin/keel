@@ -97,6 +97,8 @@ macro_rules! dispatch_instruction {
             | VectorInsert { .. } | VectorFcmp { .. } => $compiler.vector_inst($inst, $result),
             Iconst { .. } | F80const { .. } | Fconst { .. } | SymbolAddr { .. } | StackAddr { .. } =>
                 $compiler.constant_inst($inst, $result),
+            ref null if crate::fold::null_input($compiler.func, null).is_some() =>
+                $compiler.constant_inst($inst, $result),
             Unary { .. } | Binary { .. } | Fma { .. } | Overflow { .. } | Select { .. }
             | Convert { .. } | Icmp { .. } | Fcmp { .. } => $compiler.scalar_inst($inst, $result),
             Load { .. } | Store { .. } | AtomicLoad { .. } | AtomicStore { .. } | AtomicRmw { .. }
@@ -116,7 +118,7 @@ macro_rules! lower_constant {
     }) => {{
         use keel_ir::InstData::*;
         match *$compiler.func.inst_data($inst) {
-            StackAddr { .. } | Iconst { .. }
+            StackAddr { .. } | Iconst { .. } | Convert { .. }
                 if $result.is_some_and(|r| {
                     $compiler.folded_values.contains(&r)
                         || matches!($compiler.defined(r), Some(crate::regalloc::Loc::Remat(_)))
@@ -124,6 +126,12 @@ macro_rules! lower_constant {
             Iconst { ty, imm } => {
                 let d = $compiler.def_reg($result);
                 $compiler.$materialize(d, imm, ty);
+                $compiler.def_done($result, d);
+            }
+            // A null pointer.
+            Convert { .. } => {
+                let d = $compiler.def_reg($result);
+                $compiler.$materialize(d, 0, keel_ir::Type::I64);
                 $compiler.def_done($result, d);
             }
             SymbolAddr { symbol } => {
@@ -150,8 +158,6 @@ macro_rules! lower_scalar {
     }) => {{
         use keel_ir::InstData::*;
         match *$compiler.func.inst_data($inst) {
-            Convert { op: keel_ir::ConvertOp::IntToPtr, ty: keel_ir::Type::Ptr, .. }
-                if $result.is_some_and(|r| $compiler.rematerializes_null(r)) => {}
             Icmp { .. } | Fcmp { .. }
                 if $result.is_some_and(|r| $compiler.fused_compares.contains(&r)) => {}
             Unary { op, arg } => {
@@ -238,14 +244,6 @@ pub(crate) trait EdgeCopies<'a> {
 
     fn ty(&self, value: Value) -> Type {
         self.func().value_type(self.func().resolve(value))
-    }
-
-    fn rematerializes_null(&self, value: Value) -> bool {
-        matches!(self.defined(value), Some(Loc::Remat(v)) if v == value)
-            && matches!(
-                crate::regalloc::remat_recipe(self.func(), value),
-                Some(crate::regalloc::RematRecipe::NullPtr)
-            )
     }
 
     fn loc(&self, value: Value) -> Loc {

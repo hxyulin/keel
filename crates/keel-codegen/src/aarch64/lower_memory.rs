@@ -249,7 +249,7 @@ impl FunctionCompiler<'_> {
             InstData::Store { value, addr, .. } => {
                 let ty = self.ty(value);
                 let v = match folded_imm(func, func.inst_data(inst), self.size_optimized) {
-                    Some(_) if ty == Type::I64 => Reg::XZR,
+                    Some(_) if matches!(ty, Type::I64 | Type::Ptr) => Reg::XZR,
                     Some(_) => Reg::WZR,
                     None => reg(self.use_reg(value, S0), ty),
                 };

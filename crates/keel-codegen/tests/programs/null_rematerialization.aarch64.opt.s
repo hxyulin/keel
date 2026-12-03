@@ -23,9 +23,8 @@ Lnull_probe_begin:
 	mov	x21, x2
 Lnull_probe_block0:
 	; v3 = iconst.i64 0
-	movz	x9, #0x0
 	; v4 = inttoptr.ptr v3
-	mov	x22, x9
+	movz	x22, #0x0
 	; call @clobber()
 	bl	_clobber
 	; v5 = icmp.slt v0, v1
@@ -82,8 +81,8 @@ Lnull_return_begin:
 	.cfi_offset x29, -16
 Lnull_return_block0:
 	; v0 = iconst.i64 0
-	movz	x9, #0x0
 	; v1 = inttoptr.ptr v0
+	movz	x9, #0x0
 	; return v1
 	mov	x0, x9
 	ldp	x29, x30, [sp], #16
@@ -131,7 +130,7 @@ Lnull_cycle_end:
 	.p2align	2
 _null_branch:
 Lnull_branch_begin:
-	; regalloc: v0=x9 v1=x10 v2=x10 v4=x9 v5=x9
+	; regalloc: v0=x9 v1=x10 v4=x9 v5=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -141,11 +140,10 @@ Lnull_branch_begin:
 	mov	x9, x0
 Lnull_branch_block0:
 	; v1 = iconst.i64 0
-	movz	x10, #0x0
 	; v2 = inttoptr.ptr v1
 	; v3 = icmp.eq v0, v2
 	; brif v3, block1, block2
-	cmp	x9, x10
+	cmp	x9, #0
 	b.eq	Lnull_branch_block1
 Lnull_branch_block2:
 	; v5 = iconst.i64 91
@@ -162,6 +160,36 @@ Lnull_branch_block1:
 	ldp	x29, x30, [sp], #16
 	ret
 Lnull_branch_end:
+	.cfi_endproc
+	.section	__TEXT,__text
+	.globl	_null_clear
+	.p2align	2
+_null_clear:
+Lnull_clear_begin:
+	; regalloc: v0=x9 v1=x10 v3=x10 v4=x9 v5=x9
+	.cfi_startproc
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	mov	x9, x0
+Lnull_clear_block0:
+	; v1 = iconst.i64 0
+	; v2 = inttoptr.ptr v1
+	; v3 = load.ptr v0
+	ldr	x10, [x9]
+	; store v2, v0
+	str	xzr, [x9]
+	; v4 = icmp.ne v3, v2
+	cmp	x10, #0
+	cset	w9, ne
+	; v5 = uext.i64 v4
+	; return v5
+	mov	x0, x9
+	ldp	x29, x30, [sp], #16
+	ret
+Lnull_clear_end:
 	.cfi_endproc
 	.section	__TEXT,__text
 	.globl	_null_setjmp
@@ -187,8 +215,8 @@ Lnull_setjmp_block0:
 	cbz	w9, Lnull_setjmp_block1
 Lnull_setjmp_block2:
 	; v1 = iconst.i64 0
-	movz	x9, #0x0
 	; v2 = inttoptr.ptr v1
+	movz	x9, #0x0
 	; return v2
 	mov	x0, x9
 	sub	sp, x29, #16
@@ -227,9 +255,8 @@ Lnull_stackrestore_begin:
 	mov	x9, x0
 Lnull_stackrestore_block0:
 	; v1 = iconst.i64 0
-	movz	x10, #0x0
 	; v2 = inttoptr.ptr v1
-	mov	x20, x10
+	movz	x20, #0x0
 	; v3 = intrinsic stack_save()
 	mov	x21, sp
 	; v4 = intrinsic stack_alloc(v0)
@@ -238,7 +265,7 @@ Lnull_stackrestore_block0:
 	sub	sp, sp, x16
 	add	x9, sp, #0
 	; store v2, v4
-	str	x20, [x9]
+	str	xzr, [x9]
 	; call @clobber()
 	bl	_clobber
 	; intrinsic stack_restore(v3)
