@@ -405,6 +405,7 @@ impl Processor {
                     ".byte"
                         | ".word"
                         | ".short"
+                        | ".value"
                         | ".long"
                         | ".int"
                         | ".quad"
@@ -424,6 +425,11 @@ impl Processor {
                         | ".align"
                         | ".balign"
                         | ".p2align"
+                        | ".comm"
+                        | ".cfi_def_cfa"
+                        | ".cfi_def_cfa_offset"
+                        | ".cfi_adjust_cfa_offset"
+                        | ".cfi_offset"
                 ))
         {
             let operands = if !op.starts_with('.') {
