@@ -464,6 +464,7 @@ personality/LSDA pointers are kept; FDE code pointers must be direct. Frame
 sections need `SHF_ALLOC` only, zero entry size and alignment of at least four.
 Record bounds, CIE references, augmentation sizes, encodings, relocation fields
 and FDE code ranges (inside executable sections, distinct starts) are checked.
+FDEs of functions without code stay in `.eh_frame` but not in the search index.
 Absolute 32/32S/64 and PC32/PC64 pointer relocations are applied; relocations
 into CFI instructions or structural fields are unsupported. Input
 `.eh_frame_hdr`, DWARF64, variable-width encodings and text/data/function-relative
