@@ -3459,7 +3459,14 @@ impl<'a> Parser<'a> {
                     if other.is_some() {
                         return Err(Error::new(loc, "two types in one declaration"));
                     }
-                    counter += bit;
+                    if matches!(bit, SIGNED | UNSIGNED) {
+                        // As in GCC and Clang, a repetition has no effect.
+                        counter |= bit;
+                    } else if counter & bit == 0 || (bit == LONG && counter & (2 * LONG) == 0) {
+                        counter += bit;
+                    } else {
+                        return Err(Error::new(loc, "invalid combination of type specifiers"));
+                    }
                 }
             }
             self.advance();

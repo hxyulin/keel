@@ -344,3 +344,23 @@ fn vector_conditions_require_scalars() {
         }
     }
 }
+
+#[test]
+fn repeated_type_specifiers_do_not_select_another_type() {
+    let source = "unsigned unsigned a; signed long signed long int b;\
+        _Static_assert(_Generic(a, unsigned: 1) && _Generic(b, long long: 1), \"\");";
+    compile(source, Target::X86_64LinuxGnu).unwrap();
+    clang_accepts(source, Target::X86_64LinuxGnu);
+    for source in [
+        "int int a;",
+        "char char a;",
+        "float float a;",
+        "void void *a;",
+        "long long long a;",
+        "long long long long a;",
+        "signed unsigned a;",
+    ] {
+        compile(source, Target::X86_64LinuxGnu).unwrap_err();
+        clang_checks(source, Target::X86_64LinuxGnu, false);
+    }
+}
