@@ -393,9 +393,8 @@ global/weak/hidden symbols, undefined symbols, TLS symbols, GOT/TLS references
 and absolute symbols requiring PC-relative linker relocations retain their
 identity. Referenced merge-section targets and COMDAT signatures retain identity
 as well. Absolute constants used only in resolved data are omitted too.
-Executable alignment uses single-byte NOPs unless a fill byte is explicit;
-data alignment uses zeros. Explicit fills preserve their low byte. Tuned
-multi-byte NOP sequences are not generated.
+Executable alignment uses NOPs of up to ten bytes unless a fill byte is
+explicit; data alignment uses zeros. Explicit fills preserve their low byte.
 Native suite configurations are opt-in: `keel-native`, `keel-O-native`,
 `keel-g-native` and `keel-O-select-native`.
 

@@ -58,6 +58,20 @@ fn unsigned_immediates_take_the_sign_extended_byte_form() {
 }
 
 #[test]
+fn unencodable_operands_are_reported_as_source() {
+    for (source, message) in [
+        (
+            "add [rax], 1",
+            "no encoding for `add [rax], 1`; write an explicit memory operand width",
+        ),
+        ("add eax, rbx", "no encoding for `add eax, rbx`"),
+    ] {
+        let error = assemble_object(source).unwrap_err();
+        assert!(error.to_string().ends_with(message), "{error}");
+    }
+}
+
+#[test]
 fn movhlps_encodes_register_only_and_extended_registers() {
     assert_eq!(
         text("movhlps xmm1,xmm2; movhlps xmm14,xmm15"),

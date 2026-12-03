@@ -1055,10 +1055,19 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
         }
     }
     best.map(|(_, e)| e).ok_or_else(|| {
-        format!(
-            "unsupported generated operands for {:?}: {:?}",
-            i.opcode, i.operands
-        )
+        use std::fmt::Write;
+        let mut text = String::new();
+        if write!(text, "{i}").is_err() {
+            // A typed instruction with invalid fields has no spelling.
+            text = format!("{:?}", i.opcode);
+        }
+        let text = text.replace('\t', " ");
+        let hint = if unsized_memory() && !i.operands.iter().any(|o| matches!(o, R(_))) {
+            "; write an explicit memory operand width"
+        } else {
+            ""
+        };
+        format!("no encoding for `{text}`{hint}")
     })
 }
 
