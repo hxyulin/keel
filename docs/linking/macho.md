@@ -281,7 +281,7 @@ callback); use compiler guard/wrapper initialization instead.
 ## Weak symbols
 
 - External section-based `N_WEAK_DEF` symbols coalesce to the first weak
-  contribution; any strong definition wins regardless of object order. A
+  contribution, or to the first public one when some are private extern; any strong definition wins regardless of object order. A
   losing copy stays allocated, except under `--dead-strip` in an object with
   `MH_SUBSECTIONS_VIA_SYMBOLS`, where nothing references it and it is removed.
   Each copy that stays keeps the compact unwind records and FDEs of its own
@@ -292,7 +292,9 @@ callback); use compiler guard/wrapper initialization instead.
   sorted dyld weak-binding streams. Strong executable overrides get
   `NON_WEAK_DEFINITION` records and `MH_WEAK_DEFINES`; weak binding locations
   set `MH_BINDS_TO_WEAK`. Direct page references that cannot take part in
-  dynamic coalescing are diagnosed.
+  dynamic coalescing are diagnosed, unless some object defines the symbol as a
+  private extern weak definition. Such an object, usually built with
+  `-fvisibility=hidden`, addresses this image's copy.
 - Available weak imports use their dylib ordinal and the weak-import bind flag.
   A symbol referenced **only** with `N_WEAK_REF` may be absent from every
   interface; explicit weak flat lookup then lets dyld write null. (Apple's

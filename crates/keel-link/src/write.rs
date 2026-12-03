@@ -1190,13 +1190,19 @@ impl<'data> Linker<'data> {
                         } else if matches!(target, Some(Target::Import(_)))
                             || target.is_some_and(|t| self.coalesces(t, symbol))
                         {
-                            if r.kind != 2 {
-                                return fail(
-                                    "direct page reference to imported/coalesced symbol requires GOT relocation",
-                                );
+                            // An object that sees a private weak copy of the
+                            // name addresses this image's definition directly.
+                            let direct = !matches!(target, Some(Target::Import(_)))
+                                && self.symbol_globals[oi][r.symbol as usize]
+                                    .is_some_and(|id| self.hidden_weak[id.index()]);
+                            if r.kind == 2 {
+                                value = self.outputs[self.stub_section].address
+                                    + self.stubs[symbol] as u64 * 12;
+                            } else if !direct {
+                                return fail(format!(
+                                    "direct page reference to imported/coalesced symbol `{symbol}` requires GOT relocation",
+                                ));
                             }
-                            value = self.outputs[self.stub_section].address
-                                + self.stubs[symbol] as u64 * 12;
                         }
                         let patched = match r.kind {
                             2 => {
