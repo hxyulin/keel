@@ -548,6 +548,11 @@ register_passes! {
         "move pure instructions out of loops and into the branches that need them; copy constants to each block using them",
         |f, _| gcm::run(f),
     ),
+    GCM_BALANCED = &BuiltinPass::new(
+        "gcm-balanced",
+        "global code motion that hoists out of short loops only and keeps costly constants",
+        |f, _| gcm::run_balanced(f),
+    ),
     GCM_SIZE = &BuiltinPass::new(
         "gcm-size",
         "global code motion with constant branch arguments placed before adjacent comparisons",
@@ -988,13 +993,12 @@ const BALANCED_PARTS: &[&[&str]] = &[
     &BALANCED_ROUND,
     &BALANCED_ROUND,
     &RELEASE_EPILOGUE,
-    &["terminal-merge", "loop-addresses"],
+    &["terminal-merge", "gcm-balanced", "dce", "loop-addresses"],
 ];
 
 /// Balanced release pipeline: three rounds of binding-aware inlining and
-/// scalar/memory cleanup. Loop expansion remains in Full. GCM is also
-/// omitted here: its placement after promotion regressed Lua dispatch in the
-/// balanced schedule; Full retains its separately measured pass ordering.
+/// scalar/memory cleanup, then one code motion pass on the final IR. Loop
+/// expansion remains in Full.
 pub const BALANCED_PIPELINE: &[&str] = &concat::<{ total_len(BALANCED_PARTS) }>(BALANCED_PARTS);
 
 const SIZE_ROUND: [&str; 13] = concat(&[&SIZE_ROUND_SCALAR, &["small-memory"], &SIZE_ROUND_MEMORY]);

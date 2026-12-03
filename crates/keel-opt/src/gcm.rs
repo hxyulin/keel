@@ -53,10 +53,15 @@ use keel_ir::{
 /// No instruction or block, in the dense per-instruction arrays below.
 const NONE: u32 = u32::MAX;
 const LARGE_STACK_SLOT_COUNT: usize = 512;
+/// `gcm-balanced` hoists out of loops of at most this many instructions. A
+/// hoisted value holds a register through the whole loop, and in a longer one,
+/// such as an interpreter's, the allocator often spills it.
+const BALANCED_LOOP_LIMIT: u32 = 64;
 
 #[derive(Clone, Copy)]
 enum Policy {
     General,
+    Balanced,
     Size,
     NativeSize,
     X86Size,
@@ -73,6 +78,10 @@ pub(crate) fn observes_x86_flags(data: &InstData) -> bool {
 
 pub fn run(func: &mut Function) -> bool {
     run_with_policy(func, Policy::General)
+}
+
+pub fn run_balanced(func: &mut Function) -> bool {
+    run_with_policy(func, Policy::Balanced)
 }
 
 pub fn run_size(func: &mut Function) -> bool {
@@ -421,13 +430,14 @@ fn split_read_write_offsets(func: &mut Function, uses: &[u32]) -> bool {
 }
 
 fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
-    let preserve_branches = !matches!(policy, Policy::General);
+    let balanced = matches!(policy, Policy::Balanced);
+    let size = !balanced && !matches!(policy, Policy::General);
+    let preserve_branches = size || balanced;
     let native_size = matches!(
         policy,
         Policy::NativeSize | Policy::X86Size | Policy::X86SizeDispatch
     );
-    let keep_stack_addresses =
-        !preserve_branches && func.num_stack_slots() >= LARGE_STACK_SLOT_COUNT;
+    let keep_stack_addresses = !size && func.num_stack_slots() >= LARGE_STACK_SLOT_COUNT;
     // An actual FLAGS observation cannot use the usual assumption that pure
     // arithmetic may freely cross pinned instructions. This is deliberately
     // function-wide until IR has explicit machine-FLAGS resource dependencies.
@@ -451,6 +461,17 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
     let domtree = &analysis.dom;
     let loops = analysis.loops(func);
 
+    // Instructions in the innermost loop around each block.
+    let mut loop_size = Scratch::new();
+    if balanced {
+        loop_size.resize(func.num_blocks(), 0);
+        for l in loops.loops() {
+            let size: usize = l.blocks.iter().map(|&b| func.block_insts(b).len()).sum();
+            for block in l.blocks {
+                loop_size[block.index()] = u32::try_from(size).unwrap_or(u32::MAX);
+            }
+        }
+    }
     // Depth of each block in the dominator tree; the entry is 0.
     let mut dom_depth = Scratch::filled(func.num_blocks(), 0u32);
     // The nearest dominator of each loop block that is in fewer loops. The
@@ -627,6 +648,15 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
             {
                 continue;
             }
+            let home = func.inst_block(inst);
+            if balanced
+                && costly_constant(func, inst)
+                && inst_users
+                    .iter()
+                    .all(|&user| dominates(home, func.inst_block(user)))
+            {
+                continue;
+            }
             changed |= rematerialize(func, inst, &inst_users, &mut groups, preserve_branches);
             continue;
         }
@@ -647,6 +677,17 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         {
             changed |= split_accesses(func, inst, offset, &mut inst_users, &mut marks);
         }
+        // Recomputing the address is free only where accesses fold the offset.
+        let offset = offset.filter(|&offset| {
+            let InstData::Iconst { imm, .. } = *func.inst_data(offset) else {
+                unreachable!("an iconst")
+            };
+            let address = func.first_result(inst);
+            !balanced
+                || inst_users
+                    .iter()
+                    .all(|&user| folds_offset(func, user, address, imm))
+        });
         let mut late = func.inst_block(inst_users[0]);
         for &user in &inst_users[1..] {
             let b = func.inst_block(user);
@@ -662,7 +703,9 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         // their latest common dominator to reduce cross-iteration live ranges.
         while !native_size && offset.is_none() && shallower[best.index()] != NONE {
             let up = Block::new(shallower[best.index()] as usize);
-            if dom_depth[up.index()] < dom_depth[early.index()] {
+            if dom_depth[up.index()] < dom_depth[early.index()]
+                || balanced && loop_size[best.index()] > BALANCED_LOOP_LIMIT
+            {
                 break;
             }
             best = up;
@@ -679,6 +722,16 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Whether computing the constant takes several instructions or a load on some
+/// target.
+fn costly_constant(func: &Function, inst: Inst) -> bool {
+    match *func.inst_data(inst) {
+        InstData::Iconst { imm, .. } => u16::try_from(imm.max(!imm)).is_err(),
+        InstData::Fconst { .. } => true,
+        _ => false,
+    }
 }
 
 fn keep_shared_x86_integer(func: &Function, inst: Inst, users: &[Inst], policy: Policy) -> bool {
