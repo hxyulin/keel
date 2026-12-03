@@ -177,15 +177,16 @@ fn download(work: &Path, fetch: &Fetch) -> Result<()> {
             fetch.sha256
         );
     }
+    // The marker holds the archive's hash, so a new archive replaces the old sources.
     let unpacked = work.join(format!(".{name}.unpacked"));
-    if !unpacked.exists() {
+    if fs::read_to_string(&unpacked).ok().as_ref() != Some(&digest) {
         let argv: Vec<String> = if name.ends_with(".zip") {
             ["unzip", "-q", "-o", name].map(String::from).into()
         } else {
             ["tar", "xf", name].map(String::from).into()
         };
         run_checked(&argv, work, None)?;
-        fs::write(unpacked, "")?;
+        fs::write(unpacked, digest)?;
     }
     Ok(())
 }
@@ -641,6 +642,34 @@ mod tests {
             Some(PathBuf::from("/elsewhere/release/keel"))
         );
         assert_eq!(keel_executable(b""), None);
+    }
+
+    #[test]
+    fn a_new_archive_with_the_same_name_replaces_the_unpacked_sources() {
+        let dir = std::env::temp_dir().join(format!("keel-suite-unpack-{}", std::process::id()));
+        let (origin, work) = (dir.join("origin"), dir.join("work"));
+        fs::create_dir_all(&origin).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let archive = origin.join("app.tar");
+        for text in ["one", "two"] {
+            fs::write(origin.join("main.c"), text).unwrap();
+            let argv = ["tar", "cf", "app.tar", "main.c"].map(String::from);
+            run_checked(&argv, &origin, None).unwrap();
+            let fetch = Fetch {
+                url: format!("file://{}", archive.display()),
+                sha256: Sha256::digest(fs::read(&archive).unwrap())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect(),
+            };
+            if text == "two" {
+                assert!(download(&work, &fetch).is_err());
+                fs::remove_file(work.join("app.tar")).unwrap();
+            }
+            download(&work, &fetch).unwrap();
+            assert_eq!(fs::read_to_string(work.join("main.c")).unwrap(), text);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
