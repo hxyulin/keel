@@ -803,14 +803,13 @@ fn splice(src: &[u8]) -> Spliced<'_> {
     let mut search = 0;
     while let Some(offset) = find_byte(b'\\', &src[search..]) {
         let at = search + offset;
-        let len = if src.get(at + 1) == Some(&b'\n') {
-            2
-        } else if src.get(at + 1..at + 3) == Some(b"\r\n") {
-            3
-        } else {
+        // As in GCC and Clang, blanks may precede the newline.
+        let blanks = horizontal_space_end(&src[at + 1..]);
+        if src.get(at + 1 + blanks) != Some(&b'\n') {
             search = at + 1;
             continue;
-        };
+        }
+        let len = blanks + 2;
         if removed.is_empty() {
             output.reserve(src.len());
         }
@@ -2983,6 +2982,7 @@ mod scanner_tests {
             "a\\\nb",
             "\\\n\\\r\na\\\n",
             "abc\\\r\ndef\n\\\nxyz",
+            "a\\ \t\nb\\ c\\ \r\n\\\t",
             "α\\\nβ\n\"a\\\nb\"",
             "\\",
             "\\\r",
@@ -2992,8 +2992,10 @@ mod scanner_tests {
             let mut expected = Vec::new();
             let (mut i, mut line, mut col) = (0, 1, 1);
             while i < bytes.len() {
-                if bytes[i..].starts_with(b"\\\n") || bytes[i..].starts_with(b"\\\r\n") {
-                    i += if bytes[i + 1] == b'\r' { 3 } else { 2 };
+                let blank = |b: &&u8| matches!(**b, b' ' | b'\t' | b'\r');
+                let newline = i + 1 + bytes[i + 1..].iter().take_while(blank).count();
+                if bytes[i] == b'\\' && bytes.get(newline) == Some(&b'\n') {
+                    i = newline + 1;
                     line += 1;
                     col = 1;
                     continue;

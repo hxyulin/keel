@@ -221,6 +221,8 @@ fn splicing_comments_multiline_and_locations() {
         "#define ABC 4\\\n2\n#define F(x) x+x\nABC /* c */ F\n(3\n)\n#define STR(x) #x\nSTR(a/**/b)\n#line 100 \"virtual.c\"\n__FILE__ __LINE__\n#define LOC __LINE__\nLOC\n",
     );
     parity("%:define X 7\nX <: 1 :> <% 2 %>\n");
+    // Blanks may stand between a backslash and the newline it removes.
+    parity("#define M(x) \\ \n x + 1 \\\t\r\n + \"a\\ \nb\"\nM(3); // c \\ \ncomment\n");
 }
 
 #[test]
