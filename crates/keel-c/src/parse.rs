@@ -75,6 +75,8 @@ struct DeclSpec<'a> {
     sugar: Sugar<'a>,
     infer: bool,
     implicit_int: bool,
+    /// A struct or union defined here without a tag.
+    untagged_record: bool,
     storage: Storage,
     auto_storage: bool,
     register_storage: bool,
@@ -84,6 +86,14 @@ struct DeclSpec<'a> {
     thread_local: bool,
     attrs: Attrs,
 }
+
+/// The weight of a nested statement, block, record, declarator or operand.
+pub(crate) const BRACKET: u32 = 4;
+/// The weight of a right operand of `?:` or `=`, which uses less stack.
+pub(crate) const RIGHT_OPERAND: u32 = 1;
+/// 1,024 levels of [`BRACKET`]. An 8 MiB stack holds at least that many in
+/// the parser and in lowering.
+const MAX_NESTING: u32 = 1024 * BRACKET;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum TypeMode {
@@ -424,7 +434,9 @@ pub(crate) struct SwitchCtx<'a> {
 pub(crate) struct FuncState<'a> {
     pub locals: Vec<Local<'a>>,
     unused_objects: Option<unused::Objects>,
-    unused_labels: Option<unused::Labels<'a>>,
+    labels: unused::Labels<'a>,
+    /// How many loop bodies enclose the statement being parsed.
+    loops: usize,
     /// Pending captures, consumed by the declaration or type-name expression.
     pub vla_bounds: Vec<(LocalId, Expr<'a>)>,
     pub has_vm: bool,
@@ -434,6 +446,7 @@ pub(crate) struct FuncState<'a> {
     /// Block scopes, by their parent, and the one being parsed.
     pub scopes: Vec<Option<usize>>,
     pub scope: Option<usize>,
+    pub static_locals: Vec<(usize, Option<usize>)>,
     pub label_addrs: Vec<&'a str>,
     /// Each `label_addrs` entry's number, from 1.
     pub label_addr_numbers: HashMap<&'a str, usize>,
@@ -499,6 +512,14 @@ pub struct Parser<'a> {
     alias_names: Vec<&'a str>,
     aliases: HashMap<usize, (usize, Loc)>,
     literal_ids: [HashMap<&'a [u8], usize>; 2],
+    /// Globals first declared in a block, by name.
+    block_externs: HashMap<&'a str, usize>,
+    /// Tentative definitions of a type that a later declaration must complete.
+    incomplete_objects: Vec<(usize, Loc)>,
+    /// Symbols that a static local's `function.name` could repeat.
+    dotted_symbols: HashSet<&'a str>,
+    /// The weight of the constructs being parsed; see [`Parser::nested`].
+    nesting: u32,
     /// Emptied statement buffers, for blocks to reuse.
     stmt_bufs: Vec<Vec<Stmt<'a>>>,
     /// Emptied argument buffers, for calls to reuse.
@@ -843,6 +864,10 @@ impl<'a> Parser<'a> {
             alias_names: Vec::new(),
             aliases: HashMap::default(),
             literal_ids: [HashMap::default(), HashMap::default()],
+            block_externs: HashMap::default(),
+            incomplete_objects: Vec::new(),
+            dotted_symbols: HashSet::default(),
+            nesting: 0,
             stmt_bufs: Vec::new(),
             expr_bufs: Vec::new(),
             fs: None,
@@ -998,10 +1023,10 @@ impl<'a> Parser<'a> {
             return self.ptr_type(crate::types::CHAR);
         }
         let id = *self.va_list_tag.get_or_insert_with(|| {
-            let member = |name: &'static str, ty: Ty<'a>, offset| Member {
+            let mut member = |name: &str, ty: Ty<'a>, offset| Member {
                 nonstring: false,
                 align: Types::new(&self.structs, self.c_layout).align(&ty),
-                name: Some(name),
+                name: Some(self.text.intern(name)),
                 ty,
                 sugar: Sugar::Plain,
                 offset,
@@ -1009,10 +1034,7 @@ impl<'a> Parser<'a> {
             };
             let void_ptr = Ty::Ptr(&Ty::Void);
             self.structs.push(StructDef {
-                transparent_union: false,
-                designated_init: false,
                 tag: Some("__va_list_tag"),
-                is_union: false,
                 members: if self.target == Target::Aarch64LinuxGnu {
                     vec![
                         member("__stack", void_ptr, 0),
@@ -1036,6 +1058,7 @@ impl<'a> Parser<'a> {
                 },
                 align: 8,
                 complete: true,
+                ..StructDef::default()
             });
             self.structs.len() - 1
         });
@@ -1258,6 +1281,20 @@ impl<'a> Parser<'a> {
             .map(|(_, sym)| sym)
     }
 
+    /// The global that `name` denotes in an expression.
+    pub(crate) fn visible_global(&self, name: &str) -> Option<&Global<'a>> {
+        match self.lookup(name) {
+            Some(Sym::Global(g)) => Some(&self.globals[*g]),
+            _ => None,
+        }
+    }
+
+    /// What the innermost scope itself binds `name` to.
+    fn bound_here(&self, name: &str) -> Option<&Sym> {
+        let (depth, sym) = self.names.get(&self.name_key(name))?.last()?;
+        (*depth == self.scopes.len() - 1).then_some(sym)
+    }
+
     fn bind(&mut self, name: &'a str, sym: Sym) {
         self.bind_at(self.scopes.len() - 1, name, sym);
     }
@@ -1403,7 +1440,11 @@ impl<'a> Parser<'a> {
 
     /// Whether the next token starts a type name or declaration.
     pub(crate) fn is_typename(&self) -> bool {
-        match self.peek() {
+        self.names_type(self.peek())
+    }
+
+    fn names_type(&self, tok: Tok<'a>) -> bool {
+        match tok {
             Tok::Ident(s) => {
                 is_type_keyword(s)
                     || self.is_typedef(s)
@@ -1568,6 +1609,13 @@ impl<'a> Parser<'a> {
             return Err(e);
         }
         parsed?;
+        for &(g, loc) in &self.incomplete_objects {
+            let global = &self.globals[g];
+            if self.incomplete(&global.ty) {
+                let message = format!("`{}` has an incomplete type", global.name);
+                return Err(Error::new(loc, message));
+            }
+        }
         // Until now `internal` records explicit static linkage only. C99
         // inline-only emission depends on all file-scope declarations in this
         // unit, including declarations that follow the definition.
@@ -1655,6 +1703,19 @@ impl<'a> Parser<'a> {
     }
 
     /// A buffer for the statements of a block, from those recycled.
+    /// Parses a construct inside another one. The parser and the passes over
+    /// its tree recurse, so the total weight is limited.
+    #[inline(always)]
+    pub(crate) fn nested<T>(&mut self, weight: u32, parse: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        self.nesting += weight;
+        if self.nesting > MAX_NESTING {
+            return Err(Error::new(self.loc(), "constructs are nested too deeply"));
+        }
+        let result = parse(self);
+        self.nesting -= weight;
+        result
+    }
+
     fn stmt_buf(&mut self) -> Vec<Stmt<'a>> {
         self.stmt_bufs.pop().unwrap_or_default()
     }
@@ -1693,7 +1754,7 @@ impl<'a> Parser<'a> {
                 let outer = self.vla_allowed;
                 self.vla_allowed =
                     !file_scope && matches!(spec.storage, Storage::None | Storage::Typedef);
-                let result = self.declarator_sugar(spec.ty, spec.sugar);
+                let result = self.declarator_sugar(spec.ty, spec.sugar, true);
                 self.vla_allowed = outer;
                 result?
             };
@@ -1735,6 +1796,20 @@ impl<'a> Parser<'a> {
             if self.names.get(&self.name_key(name)).is_some_and(|b|
                 matches!(b.last(), Some((depth, Sym::Local(_))) if *depth == self.scopes.len() - 1)) {
                 return Err(Error::new(name_loc, "duplicate local or parameter name"));
+            }
+            if match self.bound_here(name) {
+                Some(Sym::Enum(..)) => true,
+                Some(Sym::Typedef(_)) => spec.storage != Storage::Typedef,
+                // A block-scope declaration can own this name's binding.
+                Some(Sym::Global(_)) => {
+                    spec.storage == Storage::Typedef && !self.block_externs.contains_key(name)
+                }
+                _ => false,
+            } {
+                return Err(Error::new(
+                    name_loc,
+                    format!("`{name}` is already another kind of name in this scope"),
+                ));
             }
             let inferred_init = if spec.infer {
                 if !self.eat("=") {
@@ -1798,7 +1873,7 @@ impl<'a> Parser<'a> {
                 || *elem == spec.ty
                 || ((elem.is_arith() || elem.is_vector())
                     && (spec.ty.is_arith() || spec.ty.is_vector()));
-            if let Some(what) = self.types().unsupported_value(&d.ty)
+            if let Some(what) = self.types().contents(&d.ty).unsupported
                 && spec.storage != Storage::Typedef
                 && (spec.storage != Storage::Extern || self.is("="))
             {
@@ -2133,12 +2208,15 @@ impl<'a> Parser<'a> {
         let align = self.object_alignment(&d.ty, &d.sugar, &d.attrs, name_loc)?;
         let local_static = !file_scope && spec.storage == Storage::Static;
         let g = if local_static {
+            if self.bound_here(name).is_some() {
+                return Err(Error::new(name_loc, "redeclaration of a static local"));
+            }
             let func = &self.fs.as_ref().unwrap().name;
-            let symbol = format!("{func}.{name}");
-            let symbol = if self.globals.iter().any(|g| g.symbol == symbol) {
-                self.unique_name(&symbol)
+            let symbol = self.text.intern(&format!("{func}.{name}"));
+            let symbol = if self.dotted_symbols.insert(symbol) {
+                symbol
             } else {
-                self.text.intern(&symbol)
+                self.unique_name(symbol)
             };
             self.globals.push(Global {
                 symbol,
@@ -2152,6 +2230,8 @@ impl<'a> Parser<'a> {
             });
             let g = self.globals.len() - 1;
             self.bind(name, Sym::Global(g));
+            let state = self.fs.as_mut().unwrap();
+            state.static_locals.push((g, state.scope));
             g
         } else {
             let previous_count = self.globals.len();
@@ -2166,9 +2246,20 @@ impl<'a> Parser<'a> {
                 ));
             }
             global.sugar = d.sugar;
-            if spec.storage == Storage::Static {
-                global.internal = true;
+            if g < previous_count
+                && file_scope
+                && match spec.storage {
+                    Storage::Static => !global.internal,
+                    Storage::None => global.internal,
+                    _ => false,
+                }
+            {
+                return Err(Error::new(
+                    name_loc,
+                    "static and non-static declarations conflict",
+                ));
             }
+            global.internal |= spec.storage == Storage::Static;
             global.thread_local |= spec.thread_local;
             global.is_const = is_const;
             if file_scope && spec.storage != Storage::Extern {
@@ -2191,6 +2282,12 @@ impl<'a> Parser<'a> {
                     "a block-scope `extern` cannot be initialized",
                 ));
             }
+            if self.globals[g].init.is_some() {
+                return Err(Error::new(
+                    name_loc,
+                    format!("`{name}` is already initialized"),
+                ));
+            }
             let ty = self.globals[g].ty;
             let (init, ty) = match inferred_init {
                 Some(init) => (init, ty),
@@ -2201,6 +2298,11 @@ impl<'a> Parser<'a> {
             global.ty = ty;
             global.init = Some(init);
             global.defined = true;
+        }
+        if (local_static || (file_scope && spec.storage != Storage::Extern))
+            && self.incomplete(&self.globals[g].ty)
+        {
+            self.incomplete_objects.push((g, name_loc));
         }
         Ok(())
     }
@@ -2222,7 +2324,7 @@ impl<'a> Parser<'a> {
                 return Err("stack register variable cannot be redeclared as an ordinary symbol");
             }
             Some((0, Sym::Global(g))) => Some(*g),
-            _ => None,
+            _ => self.block_externs.get(name).copied(),
         };
         let checked = crate::expr::checked_memory_intrinsic(name)
             .or_else(|| label.and_then(crate::expr::checked_memory_intrinsic))
@@ -2240,7 +2342,10 @@ impl<'a> Parser<'a> {
             Some(g) => {
                 let global = &mut self.globals[g];
                 global.library_builtin_compatible &= library_builtin_compatible;
+                let shape = |ty: &Ty| matches!(ty, Ty::Array(_) | Ty::Struct(_) | Ty::Func(_));
                 if global.ty.numeric_redeclaration_conflict(&ty)
+                    || ((shape(&global.ty) || shape(&ty))
+                        && std::mem::discriminant(&global.ty) != std::mem::discriminant(&ty))
                     || matches!((global.ty, ty), (Ty::Func(a), Ty::Func(b))
                         if !a.parameters_compatible(b))
                 {
@@ -2272,12 +2377,24 @@ impl<'a> Parser<'a> {
                     ..Global::new(name, ty)
                 });
                 let g = self.globals.len() - 1;
-                self.bind_at(0, name, Sym::Global(g));
+                // A declaration in a block has linkage but must not replace
+                // the typedef or enumerator that its name is at file scope.
+                let file_scope = self.scopes.len() == 1;
+                if !file_scope {
+                    self.block_externs.insert(name, g);
+                }
+                if file_scope
+                    || !(self.names.get(&self.name_key(name)))
+                        .is_some_and(|bindings| matches!(bindings.first(), Some((0, _))))
+                {
+                    self.bind_at(0, name, Sym::Global(g));
+                }
                 g
             }
         };
         if let Some(label) = label {
             self.globals[g].symbol = label;
+            self.dotted_symbols.insert(label);
         }
         // A block-scope declaration is visible in its block only.
         if self.scopes.len() > 1 {
@@ -2296,8 +2413,12 @@ impl<'a> Parser<'a> {
         attrs: &Attrs,
         file_scope: bool,
     ) -> Result<usize, &'static str> {
+        let previous_count = self.globals.len();
         let g = self.global(name, label, Ty::Func(fty))?;
         if spec.storage == Storage::Static {
+            if g < previous_count && !self.globals[g].internal {
+                return Err("static and non-static declarations conflict");
+            }
             self.globals[g].internal = true;
         }
         self.globals[g].gnu_inline |= attrs.gnu_inline;
@@ -2479,7 +2600,7 @@ impl<'a> Parser<'a> {
                     .iter()
                     .map(|&name| (name, *self.lookup(name).unwrap()))
                     .collect();
-                let mut d = self.declarator_sugar(spec.ty, spec.sugar)?;
+                let mut d = self.declarator_sugar(spec.ty, spec.sugar, true)?;
                 // Nested callback prototypes own their tags and enumerators.
                 // New bindings in this scope instead belong to the unsupported
                 // declaration-list scope, which must not leak into the body.
@@ -2526,8 +2647,8 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let (ty, sugar) = self.adjust_parameter(d.ty, d.sugar);
-                let supported = matches!(ty, Ty::Int(k) if k.size() <= 8)
-                    || matches!(ty, Ty::Float | Ty::Double | Ty::Ptr(_));
+                let supported =
+                    matches!(ty, Ty::Int(k) if k.size() <= 8) || ty.is_real_float() || ty.is_ptr();
                 if !supported || self.incomplete(&ty) {
                     return Err(Error::new(ploc, "unsupported old-style parameter type"));
                 }
@@ -2639,9 +2760,8 @@ impl<'a> Parser<'a> {
         if let Some(objects) = fs.unused_objects {
             objects.local_warnings(self.language.unused, &ids, &fs.locals, &mut self.warnings);
         }
-        if let Some(labels) = fs.unused_labels {
-            labels.emit(&mut self.warnings);
-        }
+        fs.labels
+            .check(self.language.unused.labels, &mut self.warnings)?;
         if fs.locals.iter().any(|l| l.cleanup.is_some())
             && let Some((loc, kind)) = fs.cleanup_unsupported_exit
         {
@@ -2658,6 +2778,7 @@ impl<'a> Parser<'a> {
             has_vm: fs.has_vm,
             direct_calls: fs.direct_calls,
             scopes: fs.scopes,
+            static_locals: fs.static_locals,
             label_addrs: fs.label_addrs,
             x86_feature_error: fs.x86_feature_error,
             body,
@@ -3221,6 +3342,7 @@ impl<'a> Parser<'a> {
             sugar: Sugar::Plain,
             infer: false,
             implicit_int: false,
+            untagged_record: false,
             storage: Storage::None,
             auto_storage: false,
             register_storage: false,
@@ -3292,7 +3414,10 @@ impl<'a> Parser<'a> {
                     let ty = match word {
                         "struct" | "union" => {
                             self.advance();
-                            Some(self.struct_spec(word == "union")?)
+                            let ty = self.nested(BRACKET, |p| p.struct_spec(word == "union"))?;
+                            spec.untagged_record = matches!(ty, Ty::Struct(id)
+                                if self.structs[id].tag.is_none());
+                            Some(ty)
                         }
                         "enum" => {
                             self.advance();
@@ -3411,7 +3536,14 @@ impl<'a> Parser<'a> {
                     if other.is_some() {
                         return Err(Error::new(loc, "two types in one declaration"));
                     }
-                    counter += bit;
+                    if matches!(bit, SIGNED | UNSIGNED) {
+                        // As in GCC and Clang, a repetition has no effect.
+                        counter |= bit;
+                    } else if counter & bit == 0 || (bit == LONG && counter & (2 * LONG) == 0) {
+                        counter += bit;
+                    } else {
+                        return Err(Error::new(loc, "invalid combination of type specifiers"));
+                    }
                 }
             }
             self.advance();
@@ -3480,7 +3612,7 @@ impl<'a> Parser<'a> {
                     self.require_native_layout(loc, "long double declarations")?;
                 }
                 match self.target {
-                    Target::Aarch64AppleDarwin => Ty::Double,
+                    Target::Aarch64AppleDarwin => Ty::LongDouble,
                     Target::X86_64LinuxGnu
                     | Target::Aarch64LinuxGnu
                     | Target::Wasm32UnknownUnknown => Ty::Opaque(&OpaqueTy {
@@ -3658,7 +3790,7 @@ impl<'a> Parser<'a> {
             Ty::Int(IntKind::Bool | IntKind::Int128 | IntKind::UInt128) => {
                 Err(Error::new(loc, "unsupported vector_size element type"))
             }
-            t if t.is_integer() || matches!(t, Ty::Float | Ty::Double) => {
+            t if t.is_integer() || t.is_real_float() => {
                 let shape = keel_ir::VectorType::for_lane(t.ir(), bytes as u32)
                     .ok_or_else(|| Error::new(loc, "unsupported vector_size element type"))?;
                 Ok(Ty::Vector(self.type_ref(t), shape))
@@ -3700,7 +3832,7 @@ impl<'a> Parser<'a> {
         }
         let outer = self.vla_allowed;
         self.vla_allowed = runtime && self.fs.is_some() && !self.in_parameter_list;
-        let result = self.declarator_sugar(spec.ty, spec.sugar);
+        let result = self.declarator_sugar(spec.ty, spec.sugar, false);
         self.vla_allowed = outer;
         let d = result?;
         if !runtime && d.ty.variably_modified() {
@@ -3741,7 +3873,7 @@ impl<'a> Parser<'a> {
         }
         match ty {
             Ty::Atomic(_) => Ok(ty),
-            ty if (ty.is_integer() || ty.is_ptr() || matches!(ty, Ty::Float | Ty::Double))
+            ty if (ty.is_integer() || ty.is_ptr() || ty.is_real_float())
                 && self
                     .types()
                     .atomic_size(&ty, self.types().align(&ty))
@@ -3786,9 +3918,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A declarator applied to the specifiers' type and its sugar.
-    fn declarator_sugar(&mut self, ty: Ty<'a>, sugar: Sugar<'a>) -> R<Declarator<'a>> {
-        let mut d = self.declarator_layer(ty, sugar, None)?;
+    /// A declarator applied to the specifiers' type and its sugar. Without
+    /// `named`, as in a parameter or a type name, it may be abstract.
+    fn declarator_sugar(&mut self, ty: Ty<'a>, sugar: Sugar<'a>, named: bool) -> R<Declarator<'a>> {
+        let mut d = self.declarator_layer(ty, sugar, named, None)?;
         // Declaration attributes belong to the final named function, regardless
         // of the intervening pointer/array/function layers. Do not decide this
         // while composing those layers. Pointer objects, typedefs and parameters
@@ -3804,6 +3937,7 @@ impl<'a> Parser<'a> {
         &mut self,
         mut ty: Ty<'a>,
         mut sugar: Sugar<'a>,
+        named: bool,
         inherited_owner: Option<&'a FuncTy<'a>>,
     ) -> R<Declarator<'a>> {
         // Only functions constructed by enclosing declarator layers supply
@@ -3846,7 +3980,7 @@ impl<'a> Parser<'a> {
                 "ambiguous function attribute ownership through a function-pointer typedef; use declaration-specifier or final named-declarator attributes",
             ));
         }
-        if self.is("(") && self.nested_declarator_follows() {
+        if self.is("(") && (named || self.nested_declarator_follows()) {
             // `(*name)[3]`: the suffix after the parentheses applies first,
             // so skip the inner declarator, read the suffix, and come back.
             self.advance();
@@ -3861,7 +3995,9 @@ impl<'a> Parser<'a> {
             let owner = inherited_owner.or_else(|| Self::named_contract_owner(&ty));
             let end = self.pos;
             self.pos = start;
-            let mut d = self.declarator_layer(ty, sugar, nested_owner)?;
+            let mut d = self.nested(BRACKET, |p| {
+                p.declarator_layer(ty, sugar, named, nested_owner)
+            })?;
             // A purely grouping layer constructs no function of its own;
             // its attributes follow the nested declarator's owner instead.
             let owner = owner.or_else(|| Self::named_contract_owner(&d.ty));
@@ -3945,7 +4081,8 @@ impl<'a> Parser<'a> {
         layer
     }
 
-    /// After `(` in a declarator: a nested declarator, or parameters?
+    /// After `(` in a declarator that may be abstract: a nested declarator, or
+    /// parameters?
     fn nested_declarator_follows(&self) -> bool {
         match self.peek_at(1) {
             Tok::Punct("*") | Tok::Punct("(") | Tok::Punct("[") | Tok::Punct("^") => true,
@@ -4100,20 +4237,28 @@ impl<'a> Parser<'a> {
 
     /// A parameter list, after the `(`.
     fn params(&mut self, ret: Ty<'a>) -> R<&'a FuncTy<'a>> {
-        let outer = self.fs.take();
+        let mut outer = self.fs.take();
+        // Bounds can refer to the enclosing function's locals, so those of
+        // the list follow them until it ends.
+        let locals = outer
+            .as_mut()
+            .map_or_else(Vec::new, |fs| std::mem::take(&mut fs.locals));
+        let outer_locals = locals.len();
         let nodes = self.nodes;
         // Prototype expressions never live in an ephemeral enclosing body arena.
         self.nodes = self.arena;
         self.fs = Some(FuncState {
-            locals: outer.as_ref().map_or_else(Vec::new, |fs| fs.locals.clone()),
+            locals,
             unused_objects: self.language.unused.track_locals().then(Default::default),
-            unused_labels: self.language.unused.labels.then(Default::default),
+            labels: Default::default(),
+            loops: 0,
             vla_bounds: Vec::new(),
             has_vm: false,
             cleanup_unsupported_exit: None,
             direct_calls: Vec::new(),
             scopes: Vec::new(),
             scope: None,
+            static_locals: Vec::new(),
             label_addrs: Vec::new(),
             label_addr_numbers: HashMap::default(),
             ret,
@@ -4146,11 +4291,17 @@ impl<'a> Parser<'a> {
         });
         let result = result.map(|fty| {
             let fty = &*self.arena.alloc(fty);
-            self.save_parameter_list(fty, parameters, self.parameter_star);
+            if outer.is_none() {
+                self.save_parameter_list(fty, parameters, self.parameter_star);
+            }
             fty
         });
-        if result.is_err() {
+        if result.is_err() || outer.is_some() {
             self.pop_scope();
+        }
+        if let Some(outer) = &mut outer {
+            outer.locals = self.fs.take().unwrap().locals;
+            outer.locals.truncate(outer_locals);
         }
         self.parameter_arrays = arrays;
         self.parameter_star = star;
@@ -4326,7 +4477,7 @@ impl<'a> Parser<'a> {
             if spec.infer {
                 return Err(Error::new(loc, "`__auto_type` cannot declare a parameter"));
             }
-            let mut d = self.declarator_sugar(spec.ty, spec.sugar)?;
+            let mut d = self.declarator_sugar(spec.ty, spec.sugar, false)?;
             self.check_parameter_array(&d.ty, loc)?;
             let arrays = std::mem::take(&mut self.parameter_arrays);
             let mut array_quals = (false, false, false, false);
@@ -4428,26 +4579,31 @@ impl<'a> Parser<'a> {
         };
         let new_struct = |p: &mut Parser<'a>, tag: Option<&'a str>| {
             p.structs.push(StructDef {
-                transparent_union: false,
-                designated_init: false,
                 tag,
                 is_union,
-                members: Vec::new(),
-                size: 0,
                 align: 1,
-                complete: false,
+                ..StructDef::default()
             });
             p.structs.len() - 1
+        };
+        let record_tag = |p: &Parser<'a>, tag: &str, id: Option<usize>| match id {
+            None => Err(Error::new(loc, format!("`{tag}` is an enum"))),
+            Some(id) if p.structs[id].is_union != is_union => {
+                let kind = if is_union { "struct" } else { "union" };
+                Err(Error::new(loc, format!("`{tag}` is a {kind}")))
+            }
+            Some(id) => Ok(id),
         };
         if !self.is("{") {
             let Some(tag) = tag else {
                 return Err(Error::new(loc, "struct needs a tag or a body"));
             };
-            if let Some(id) = self.scopes.iter().rev().find_map(|s| s.tags.get(&tag)) {
-                return match id {
-                    Some(id) => self.apply_type_attrs(Ty::Struct(*id), &mut attrs),
-                    None => Err(Error::new(loc, format!("`{tag}` is an enum"))),
-                };
+            // `struct S;` declares the tag in this scope.
+            let depth = if self.is(";") { 1 } else { self.scopes.len() };
+            let mut scopes = self.scopes.iter().rev().take(depth);
+            if let Some(&id) = scopes.find_map(|s| s.tags.get(&tag)) {
+                let id = record_tag(self, tag, id)?;
+                return self.apply_type_attrs(Ty::Struct(id), &mut attrs);
             }
             let id = new_struct(self, Some(tag));
             self.scopes.last_mut().unwrap().tags.insert(tag, Some(id));
@@ -4459,8 +4615,14 @@ impl<'a> Parser<'a> {
         self.advance();
         let id = match &tag {
             Some(t) => match self.scopes.last().unwrap().tags.get(t) {
-                Some(Some(id)) if !self.structs[*id].complete => *id,
-                _ => {
+                Some(&id) => {
+                    let id = record_tag(self, t, id)?;
+                    if self.structs[id].complete {
+                        return Err(Error::new(loc, format!("`{t}` is already defined")));
+                    }
+                    id
+                }
+                None => {
                     let id = new_struct(self, Some(*t));
                     self.scopes.last_mut().unwrap().tags.insert(*t, Some(id));
                     id
@@ -4485,9 +4647,9 @@ impl<'a> Parser<'a> {
                 ));
             }
             if self.eat(";") {
-                // An anonymous struct or union member.
+                // An anonymous struct or union member, or only a type.
                 spec.attrs.no_symbol_attrs()?;
-                if matches!(spec.ty, Ty::Struct(_)) {
+                if spec.untagged_record {
                     self.object_alignment(&spec.ty, &spec.sugar, &spec.attrs, floc)?;
                     fields.push((
                         None,
@@ -4508,7 +4670,7 @@ impl<'a> Parser<'a> {
                 } else {
                     let outer = self.vla_allowed;
                     self.vla_allowed = false;
-                    let result = self.declarator_sugar(spec.ty, spec.sugar);
+                    let result = self.declarator_sugar(spec.ty, spec.sugar, true);
                     self.vla_allowed = outer;
                     let d = result?;
                     member_attrs.merge(d.attrs);
@@ -4525,6 +4687,9 @@ impl<'a> Parser<'a> {
                     if !ty.is_integer() || !(0..=self.size_of(&ty) as i64 * 8).contains(&w) {
                         return Err(Error::new(floc, "invalid bit-field"));
                     }
+                    if w == 0 && name.is_some() {
+                        return Err(Error::new(floc, "a named bit-field cannot have no width"));
+                    }
                     Some(w as u32)
                 } else {
                     if self.incomplete(&ty) {
@@ -4534,6 +4699,18 @@ impl<'a> Parser<'a> {
                 };
                 self.attributes(&mut member_attrs)?;
                 ty = self.apply_type_attrs(ty, &mut member_attrs)?;
+                // Clang and GCC make an enum without negative enumerators
+                // unsigned. Ordinary enum objects are `int` here, but a
+                // bit-field must hold every enumerator that fits its width.
+                if width.is_some()
+                    && ty == INT
+                    && self.enum_identity(sugar).is_some_and(|id| {
+                        let def = &self.enums[id];
+                        !def.fixed && def.values.iter().all(|&(_, value)| value >= 0)
+                    })
+                {
+                    ty = UINT;
+                }
                 if let Some(width) = width
                     && (!ty.is_integer() || u64::from(width) > self.size_of(&ty) * 8)
                 {
@@ -4569,36 +4746,76 @@ impl<'a> Parser<'a> {
         for field in &mut fields {
             field.5 |= attrs.packed;
         }
-        // AAPCS64 Linux gives zero-width bit-fields their declared alignment
-        // even in packed records. Darwin and x86 use them only as bit barriers.
-        let zero_width_align = if self.target == Target::Aarch64LinuxGnu {
-            fields
-                .iter()
-                .filter(|field| field.3 == Some(0))
-                .map(|field| {
-                    field
-                        .2
-                        .alignment(&self.typedefs)
-                        .unwrap_or_else(|| self.align_of(&field.1))
-                })
-                .max()
-                .unwrap_or(1)
-        } else {
-            1
-        };
-        let (members, mut size, mut align) =
-            layout_struct(&self.types(), &self.typedefs, is_union, fields, pack)
-                .map_err(|message| Error::new(loc, message))?;
-        align = align.max(zero_width_align).max(attrs.aligned.unwrap_or(1));
+        if let [first @ .., _] = fields.as_slice()
+            && !is_union
+            && (first.iter()).any(|f| matches!(f.1, Ty::Array(a) if a.len.is_none()))
+        {
+            return Err(Error::new(
+                loc,
+                "a flexible array member must be the last member",
+            ));
+        }
+        let (members, mut size, mut align) = layout_struct(
+            &self.types(),
+            &self.typedefs,
+            is_union,
+            fields,
+            pack,
+            self.target == Target::Aarch64LinuxGnu,
+        )
+        .map_err(|message| Error::new(loc, message))?;
+        align = align.max(attrs.aligned.unwrap_or(1));
         size = size
             .checked_next_multiple_of(align)
             .ok_or_else(|| Error::new(loc, "record size overflow"))?;
+        let mut names = Vec::with_capacity(members.len());
+        self.member_names(&members, &mut names);
+        names.sort_unstable_by_key(|name| name.as_ptr());
+        if let Some(pair) = names.windows(2).find(|p| std::ptr::eq(p[0], p[1])) {
+            return Err(Error::new(loc, format!("duplicate member `{}`", pair[0])));
+        }
+        let const_member = members.iter().any(|m| {
+            let mut ty = &m.ty;
+            while let Ty::Array(array) = ty {
+                ty = &array.elem;
+            }
+            m.sugar.is_const(&self.typedefs)
+                || matches!(ty, Ty::Struct(id) if self.structs[*id].const_member)
+        });
+        let contents = self.types().record_contents(is_union, &members);
+        let mut by_name = HashMap::default();
+        if members.len() > 32 {
+            let mut position = 0;
+            for (i, member) in members.iter().enumerate() {
+                names.clear();
+                self.member_names(std::slice::from_ref(member), &mut names);
+                by_name.extend(names.iter().map(|n| (n.as_ptr().addr(), (i, position))));
+                position += usize::from(member.takes_initializer());
+            }
+        }
         let def = &mut self.structs[id];
+        if def.complete {
+            return Err(Error::new(loc, "a record is defined inside itself"));
+        }
+        def.const_member = const_member;
+        def.contents = contents;
+        def.by_name = by_name;
         def.members = members;
         def.size = size;
         def.align = align;
         def.complete = true;
         self.apply_type_attrs(Ty::Struct(id), &mut attrs)
+    }
+
+    /// The names that member access finds in `members`.
+    fn member_names(&self, members: &[Member<'a>], names: &mut Vec<&'a str>) {
+        for member in members {
+            match (member.name, member.ty) {
+                (Some(name), _) => names.push(name),
+                (None, Ty::Struct(id)) => self.member_names(&self.structs[id].members, names),
+                _ => {}
+            }
+        }
     }
 
     /// An enum specifier: its values' type, and the enum for debug info.
@@ -4618,7 +4835,9 @@ impl<'a> Parser<'a> {
         if let Some(loc) = attrs.transparent_union {
             return Err(Error::new(loc, "transparent_union requires a union type"));
         }
-        let fixed = if self.eat(":") {
+        // Not the colon of a `_Generic` association or an unnamed bit-field.
+        let fixed = if self.is(":") && self.names_type(self.peek_at(1)) {
+            self.advance();
             let ty = self.type_name()?;
             if !ty.is_integer() || self.size_of(&ty) > 8 {
                 return Err(Error::new(
@@ -4677,6 +4896,7 @@ impl<'a> Parser<'a> {
         self.enums.push(EnumDef {
             tag,
             ty: INT,
+            fixed: fixed.is_some(),
             values: Vec::new(),
         });
         let mut next = 0_i128;
@@ -4684,7 +4904,14 @@ impl<'a> Parser<'a> {
         let mut minimum = 0_i128;
         let mut maximum = 0_i128;
         while !self.eat("}") {
+            let name_loc = self.loc();
             let name = self.ident()?;
+            if self.bound_here(name).is_some() && !self.block_externs.contains_key(name) {
+                return Err(Error::new(
+                    name_loc,
+                    format!("enumerator `{name}` is already declared in this scope"),
+                ));
+            }
             self.ignored_attributes()?;
             if self.eat("=") {
                 let expr = self.conditional()?;
@@ -4831,7 +5058,12 @@ impl<'a> Parser<'a> {
                 );
             }
         }
-        self.enums[id] = EnumDef { tag, ty, values };
+        self.enums[id] = EnumDef {
+            tag,
+            ty,
+            fixed: fixed.is_some(),
+            values,
+        };
         if let Some(tag) = tag {
             let scope = self.scopes.last_mut().unwrap();
             scope.tags.insert(tag, None);
@@ -4916,7 +5148,7 @@ impl<'a> Parser<'a> {
     }
 
     fn statement(&mut self) -> R<Stmt<'a>> {
-        self.statement_item(false)
+        self.nested(BRACKET, |p| p.statement_item(false))
     }
 
     /// Defer discarded-value checks for direct items of a statement
@@ -4956,42 +5188,55 @@ impl<'a> Parser<'a> {
         if let Tok::Ident(word) = self.peek() {
             match word {
                 "if" => {
-                    self.advance();
-                    self.expect("(")?;
-                    let cond = self.condition()?;
-                    self.expect(")")?;
-                    let empty_then = self.language.warn_empty_body && self.is(";");
-                    let then_loc = self.loc();
-                    let then = self.statement()?;
-                    let els = if self.eat("else") {
+                    // An `else if` chain is as deep as it is long: loop over it.
+                    let mut outer = Vec::new();
+                    let (mut cond, mut then, mut els);
+                    loop {
+                        self.advance();
+                        self.expect("(")?;
+                        cond = self.condition()?;
+                        self.expect(")")?;
+                        let empty_then = self.language.warn_empty_body && self.is(";");
+                        let then_loc = self.loc();
+                        let body = self.statement()?;
+                        then = self.stmt_node(body);
+                        els = None;
+                        if !self.eat("else") {
+                            if empty_then {
+                                self.warnings
+                                    .push(Error::new(then_loc, "empty if body [-Wempty-body]"));
+                            }
+                            break;
+                        }
+                        if self.is("if") {
+                            outer.push((cond, then));
+                            continue;
+                        }
                         if self.language.warn_empty_body && self.is(";") {
                             self.warnings
                                 .push(Error::new(self.loc(), "empty else body [-Wempty-body]"));
                         }
-                        {
-                            let s = self.statement()?;
-                            Some(self.stmt_node(s))
-                        }
-                    } else {
-                        if empty_then {
-                            self.warnings
-                                .push(Error::new(then_loc, "empty if body [-Wempty-body]"));
-                        }
-                        None
-                    };
-                    return Ok(Stmt::If(cond, self.stmt_node(then), els));
+                        let body = self.statement()?;
+                        els = Some(self.stmt_node(body));
+                        break;
+                    }
+                    let mut stmt = Stmt::If(cond, then, els);
+                    for (cond, then) in outer.into_iter().rev() {
+                        stmt = Stmt::If(cond, then, Some(self.stmt_node(stmt)));
+                    }
+                    return Ok(stmt);
                 }
                 "while" => {
                     self.advance();
                     self.expect("(")?;
                     let cond = self.condition()?;
                     self.expect(")")?;
-                    let body = self.statement()?;
+                    let body = self.loop_body()?;
                     return Ok(Stmt::While(cond, self.stmt_node(body)));
                 }
                 "do" => {
                     self.advance();
-                    let body = self.statement()?;
+                    let body = self.loop_body()?;
                     self.expect("while")?;
                     self.expect("(")?;
                     let cond = self.condition()?;
@@ -5015,7 +5260,7 @@ impl<'a> Parser<'a> {
                     } else {
                         let e = self.expr()?;
                         self.expect(";")?;
-                        self.discarded_value(&e);
+                        let e = self.discarded(e);
                         Some(self.stmt_node(Stmt::Expr(e)))
                     };
                     let cond = if self.is(";") {
@@ -5032,12 +5277,12 @@ impl<'a> Parser<'a> {
                     } else {
                         {
                             let e = self.expr()?;
-                            self.discarded_value(&e);
+                            let e = self.discarded(e);
                             Some(self.node(e))
                         }
                     };
                     self.expect(")")?;
-                    let body = self.statement()?;
+                    let body = self.loop_body()?;
                     self.pop_block();
                     let for_ = Stmt::For {
                         init,
@@ -5080,75 +5325,23 @@ impl<'a> Parser<'a> {
                         labels: sw.labels,
                     });
                 }
-                "case" | "default" => {
-                    self.advance();
-                    // Keep GNU case ranges compact, including full-width intervals.
-                    let values = if word == "case" {
-                        let v = self.const_int()?;
-                        let last = if self.eat("...") {
-                            self.const_int()?
-                        } else {
-                            v
-                        };
-                        Some((v, last))
-                    } else {
-                        None
-                    };
-                    self.expect(":")?;
-                    let Some(sw) = self.fs.as_mut().unwrap().switches.last_mut() else {
-                        return Err(Error::new(loc, format!("`{word}` outside a switch")));
-                    };
-                    let label = sw.labels;
-                    sw.labels += 1;
-                    match values {
-                        Some((first, last)) => {
-                            // Convert the labels to the controlling type, whose
-                            // bits fit an i64.
-                            let ty = IntTy::of(&sw.ty, self.c_layout).expect("integer switch");
-                            let first = first.convert(ty).bits64();
-                            let last = last.convert(ty).bits64();
-                            // i64 stores unsigned constants as bits. Order those bits
-                            // according to the controlling type, after conversion.
-                            let key =
-                                |v: i64| (v as u64) ^ if sw.ty.is_signed() { 1 << 63 } else { 0 };
-                            if key(last) < key(first) {
-                                return Err(Error::new(loc, "case range is empty"));
-                            }
-                            // Report the smallest value that an earlier case already uses.
-                            let ranges = &sw.case_ranges;
-                            let duplicate = match ranges.range(..=key(first)).next_back() {
-                                Some((_, &(_, case_last))) if key(first) <= key(case_last) => {
-                                    Some(first)
-                                }
-                                _ => ranges
-                                    .range(key(first)..=key(last))
-                                    .next()
-                                    .map(|(_, &(case_first, _))| case_first),
-                            };
-                            if let Some(duplicate) = duplicate {
-                                return Err(Error::new(loc, format!("duplicate case {duplicate}")));
-                            }
-                            sw.case_ranges.insert(key(first), (first, last));
-                            sw.cases.push(SwitchCase { first, last, label });
-                        }
-                        None => {
-                            if sw.default.is_some() {
-                                return Err(Error::new(loc, "two `default` labels"));
-                            }
-                            sw.default = Some(label);
-                        }
-                    }
-                    let stmt = self.labeled_statement(false)?;
-                    return Ok(Stmt::Block(self.slice(&[Stmt::Case(label, loc), stmt])));
-                }
+                "case" | "default" => return self.labeled_statements(defer_value_check),
                 "break" | "continue" => {
                     self.advance();
                     self.expect(";")?;
-                    return Ok(if word == "break" {
-                        Stmt::Break
+                    let state = self.fs.as_ref().unwrap();
+                    return if word == "break" && state.loops + state.switches.len() > 0 {
+                        Ok(Stmt::Break(loc))
+                    } else if word == "continue" && state.loops > 0 {
+                        Ok(Stmt::Continue(loc))
                     } else {
-                        Stmt::Continue
-                    });
+                        let places = if word == "break" {
+                            "loop or switch"
+                        } else {
+                            "loop"
+                        };
+                        Err(Error::new(loc, format!("`{word}` outside a {places}")))
+                    };
                 }
                 "return" => {
                     self.advance();
@@ -5191,41 +5384,24 @@ impl<'a> Parser<'a> {
                         self.expect(";")?;
                         return Ok(Stmt::GotoIndirect(e));
                     }
+                    let loc = self.loc();
                     let label = self.ident()?;
                     self.expect(";")?;
-                    let label = self.resolve_label(label);
-                    self.reference_label(label);
-                    return Ok(Stmt::Goto(label));
+                    return Ok(Stmt::Goto(self.reference_label(label, loc), loc));
                 }
                 "asm" | "__asm" | "__asm__" => {
                     self.require_native_layout(loc, "inline assembly")?;
                     return self.asm_statement();
                 }
                 _ if matches!(self.peek_at(1), Tok::Punct(":")) && !is_keyword(word) => {
-                    self.advance();
-                    self.advance();
-                    if self.is_fallthrough_attribute() {
-                        return Err(Error::new(loc, "fallthrough cannot annotate a label"));
-                    }
-                    let attrs = self.ignored_attributes()?;
-                    let label = self.resolve_label(word);
-                    if !attrs.unused
-                        && let Some(labels) = self
-                            .fs
-                            .as_mut()
-                            .and_then(|state| state.unused_labels.as_mut())
-                    {
-                        labels.declaration(word, label, loc);
-                    }
-                    let stmt = self.labeled_statement(defer_value_check)?;
-                    return Ok(Stmt::Block(self.slice(&[Stmt::Label(label), stmt])));
+                    return self.labeled_statements(defer_value_check);
                 }
                 _ => {}
             }
         }
         if self.eat("{") {
             let scope = self.push_block();
-            let items = self.block_items(false)?;
+            let items = self.nested(BRACKET, |p| p.block_items(false))?;
             self.pop_block();
             return Ok(Stmt::Scoped(scope, items));
         }
@@ -5234,10 +5410,18 @@ impl<'a> Parser<'a> {
         }
         let e = self.expr()?;
         self.expect(";")?;
-        if !defer_value_check {
-            self.discarded_value(&e);
-        }
-        Ok(Stmt::Expr(e))
+        Ok(Stmt::Expr(if defer_value_check {
+            self.read_atomic(e)
+        } else {
+            self.discarded(e)
+        }))
+    }
+
+    fn loop_body(&mut self) -> R<Stmt<'a>> {
+        self.fs.as_mut().unwrap().loops += 1;
+        let body = self.statement()?;
+        self.fs.as_mut().unwrap().loops -= 1;
+        Ok(body)
     }
 
     fn bad_return(&mut self, loc: Loc, message: &str) -> R<()> {
@@ -5250,18 +5434,106 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// The statement after a label. C23 allows a declaration there, and
-    /// so do compilers in practice; so does this.
-    fn labeled_statement(&mut self, defer_value_check: bool) -> R<Stmt<'a>> {
-        if self.is("}") {
-            return Ok(Stmt::Block(&[]));
+    /// Parses consecutive labels and the statement after them as one flat
+    /// block. C23 allows a declaration there, and so do compilers in practice;
+    /// so does this.
+    fn labeled_statements(&mut self, defer_value_check: bool) -> R<Stmt<'a>> {
+        let mut items = self.stmt_buf();
+        while let Some(label) = self.label()? {
+            items.push(label);
         }
-        if self.is_declaration_start() {
+        // Only the value of a named label's statement can be a result.
+        let defer = defer_value_check && items.iter().all(|s| matches!(s, Stmt::Label(_)));
+        let stmt = if self.is("}") {
+            Stmt::Block(&[])
+        } else if self.is_declaration_start() {
             let mut decls = self.stmt_buf();
             self.declaration(false, &mut decls)?;
-            return Ok(Stmt::Block(self.finish_stmts(decls)));
+            Stmt::Block(self.finish_stmts(decls))
+        } else {
+            self.statement_item(defer)?
+        };
+        items.push(stmt);
+        Ok(Stmt::Block(self.finish_stmts(items)))
+    }
+
+    /// A `case`, `default` or named label, if one comes next.
+    fn label(&mut self) -> R<Option<Stmt<'a>>> {
+        let loc = self.loc();
+        let Tok::Ident(word) = self.peek() else {
+            return Ok(None);
+        };
+        if !matches!(word, "case" | "default") {
+            if is_keyword(word) || !matches!(self.peek_at(1), Tok::Punct(":")) {
+                return Ok(None);
+            }
+            self.advance();
+            self.advance();
+            if self.is_fallthrough_attribute() {
+                return Err(Error::new(loc, "fallthrough cannot annotate a label"));
+            }
+            let attrs = self.ignored_attributes()?;
+            let label = self.resolve_label(word);
+            if let Some(state) = &mut self.fs {
+                state.labels.declaration(word, label, loc, attrs.unused);
+            }
+            return Ok(Some(Stmt::Label(label)));
         }
-        self.statement_item(defer_value_check)
+        self.advance();
+        // Keep GNU case ranges compact, including full-width intervals.
+        let values = if word == "case" {
+            let v = self.const_int()?;
+            let last = if self.eat("...") {
+                self.const_int()?
+            } else {
+                v
+            };
+            Some((v, last))
+        } else {
+            None
+        };
+        self.expect(":")?;
+        let Some(sw) = self.fs.as_mut().unwrap().switches.last_mut() else {
+            return Err(Error::new(loc, format!("`{word}` outside a switch")));
+        };
+        let label = sw.labels;
+        sw.labels += 1;
+        match values {
+            Some((first, last)) => {
+                // Convert the labels to the controlling type, whose
+                // bits fit an i64.
+                let ty = IntTy::of(&sw.ty, self.c_layout).expect("integer switch");
+                let first = first.convert(ty).bits64();
+                let last = last.convert(ty).bits64();
+                // i64 stores unsigned constants as bits. Order those bits
+                // according to the controlling type, after conversion.
+                let key = |v: i64| (v as u64) ^ if sw.ty.is_signed() { 1 << 63 } else { 0 };
+                if key(last) < key(first) {
+                    return Err(Error::new(loc, "case range is empty"));
+                }
+                // Report the smallest value that an earlier case already uses.
+                let ranges = &sw.case_ranges;
+                let duplicate = match ranges.range(..=key(first)).next_back() {
+                    Some((_, &(_, case_last))) if key(first) <= key(case_last) => Some(first),
+                    _ => ranges
+                        .range(key(first)..=key(last))
+                        .next()
+                        .map(|(_, &(case_first, _))| case_first),
+                };
+                if let Some(duplicate) = duplicate {
+                    return Err(Error::new(loc, format!("duplicate case {duplicate}")));
+                }
+                sw.case_ranges.insert(key(first), (first, last));
+                sw.cases.push(SwitchCase { first, last, label });
+            }
+            None => {
+                if sw.default.is_some() {
+                    return Err(Error::new(loc, "two `default` labels"));
+                }
+                sw.default = Some(label);
+            }
+        }
+        Ok(Some(Stmt::Case(label, loc)))
     }
 
     /// A controlling expression: any scalar.

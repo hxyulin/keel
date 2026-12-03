@@ -56,16 +56,16 @@ impl<'a> Parser<'a> {
             let Ty::Struct(id) = ty else {
                 return Err(Error::new(loc, "`offsetof` member of a non-struct"));
             };
-            let Some((off, m)) =
+            let Some(found) =
                 self.structs[id].find(name, &self.structs, &self.typedefs, self.arena)
             else {
                 return Err(Error::new(loc, format!("no member `{name}`")));
             };
-            if m.bits.is_some() {
+            if found.member.bits.is_some() {
                 return Err(Error::new(loc, "`offsetof` cannot name a bit-field"));
             }
-            offset = self.binop("+", offset, constant(off), loc)?;
-            ty = m.ty;
+            offset = self.binop("+", offset, constant(found.offset), loc)?;
+            ty = found.member.ty;
         }
         self.expect(")")?;
         // Keep static designators as integer constants for enum values,

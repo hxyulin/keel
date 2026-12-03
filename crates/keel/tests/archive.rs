@@ -29,7 +29,7 @@ fn archive_cli_native_linkers_tools_and_preserved_failures() {
     let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
     let darwin = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     if !linux && !darwin {
-        return;
+        keel_test_support::skip!("requires arm64 macOS or x86-64 Linux");
     }
     let target = if linux {
         "x86_64-unknown-linux-gnu"

@@ -437,7 +437,12 @@ macro_rules! control_edges {
     ($prefix:literal, $condition:ty) => {
         fn jump_successor(&mut self, inst: keel_ir::Inst, dest: &keel_ir::BlockCall) {
             self.block_args(dest, 0);
-            if !self.emit_dispatch_tail(inst) {
+            if self.emit_dispatch_tail(inst) {
+                return;
+            }
+            if self.next_block == Some(dest.block) && self.source_locs.keeps_jump(inst) {
+                self.jump_edge(BranchTarget::Block(dest.block));
+            } else {
                 self.branch_unless_next(dest.block);
             }
         }

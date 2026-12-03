@@ -10,7 +10,7 @@ use crate::lex::{
 use bumpalo::{Bump, collections::Vec as BumpVec};
 use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -70,10 +70,7 @@ struct Dependencies {
     seen: HashSet<FileId>,
     paths: Vec<PathBuf>,
 }
-/// The macro names whose expansion produced a token, which it must not
-/// expand again, behind a thin pointer.
-type HideSet<'a> = &'a &'a [&'a str];
-static NO_HIDE: &[&str] = &[];
+
 // The longer alternative must precede its prefix.
 const DIGRAPHS: [(&str, &str); 6] = [
     ("%:%:", "##"),
@@ -89,14 +86,16 @@ struct Token<'a> {
     /// The spelling, with a digraph replaced by the token it stands for.
     text: &'a str,
     file: FileName<'a>,
-    hide: HideSet<'a>,
     line: u32,
     col: u32,
     space: bool,
     /// Whether the source spelled the token as a digraph.
     digraph: bool,
+    /// Whether the token named a macro during that macro's own expansion, so
+    /// that it never expands.
+    no_expand: bool,
 }
-const _: () = assert!(std::mem::size_of::<Token<'static>>() == 48);
+const _: () = assert!(std::mem::size_of::<Token<'static>>() == 40);
 impl<'a> Token<'a> {
     fn error(&self, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
@@ -132,6 +131,18 @@ struct Macro<'a> {
     variadic: bool,
     body: &'a [Token<'a>],
     has_paste: bool,
+    /// Whether the macro's replacement is being rescanned; see [`Rescan`].
+    disabled: Cell<bool>,
+}
+
+/// A macro replacement being rescanned. The macro is disabled until the tokens
+/// of the replacement are consumed, as in GCC and Clang, so a later scan may
+/// expand it again.
+struct Rescan<'a> {
+    name: &'a str,
+    definition: &'a Macro<'a>,
+    /// The length of the input's stack below the replacement.
+    base: usize,
 }
 
 /// Caller-owned immutable header and lexical cache for sequential raw-source TUs.
@@ -228,7 +239,7 @@ impl CachedHeader {
                 file: path,
                 line: t.line,
                 col: t.col,
-                hide: &NO_HIDE,
+                no_expand: false,
             })
             .collect()
     }
@@ -366,6 +377,7 @@ fn preprocess_inner<const TRACK: bool>(
         macros: HashMap::with_capacity_and_hasher(2048, Default::default()),
         defined: NameFilter::default(),
         buffers: Vec::new(),
+        rescans: Vec::new(),
         undefined: HashSet::default(),
         search_dirs: Vec::new(),
         framework_dirs: Vec::new(),
@@ -421,7 +433,7 @@ fn preprocess_inner<const TRACK: bool>(
             pp.undefined.insert(arena.alloc_str(name));
         }
     }
-    let canonical = pp.canonical_path(Path::new(path));
+    let canonical = pp.canonical_path(Path::new(path), false);
     if let Some(deps) = &mut pp.dependencies {
         deps.seen.insert(canonical);
     }
@@ -435,6 +447,7 @@ fn preprocess_inner<const TRACK: bool>(
             let include = if header.is_file() {
                 Some(Include {
                     path: header.clone(),
+                    plain: false,
                     origin: None,
                     contents: None,
                 })
@@ -442,7 +455,7 @@ fn preprocess_inner<const TRACK: bool>(
                 pp.find_header(&header_name, false, false)
             }
             .ok_or_else(|| at.error(format!("forced include `{header_name}` not found")))?;
-            pp.include_file(include, 1, &at)?;
+            pp.include_file(include, 1, &at, false)?;
         }
         pp.include_stack.pop();
     }
@@ -484,6 +497,8 @@ struct Preprocessor<'a, const TRACK: bool> {
     defined: NameFilter,
     /// Empty token buffers that expansions reuse.
     buffers: Vec<Vec<Token<'a>>>,
+    /// The replacements being rescanned, innermost last.
+    rescans: Vec<Rescan<'a>>,
     undefined: HashSet<&'a str>,
     search_dirs: Vec<PathBuf>,
     framework_dirs: Vec<PathBuf>,
@@ -706,7 +721,7 @@ impl<'a> GuardScan<'a> {
 impl FileSource {
     fn open(path: &Path) -> std::io::Result<Self> {
         use std::io::Read;
-        let mut file = std::fs::File::open(path)?;
+        let file = std::fs::File::open(path)?;
         let metadata = file.metadata()?;
         const MAP_HEADERS: bool = true;
         if MAP_HEADERS && metadata.is_file() && metadata.len() >= 64 * 1024 {
@@ -719,7 +734,8 @@ impl FileSource {
             }
         }
         let mut text = String::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-        file.read_to_string(&mut text)?;
+        // `File::read_to_string` would ask for the size and position again.
+        file.take(u64::MAX).read_to_string(&mut text)?;
         Ok(Self::Read(text))
     }
     fn text(&self) -> std::io::Result<&str> {
@@ -737,50 +753,6 @@ impl FileSource {
     }
 }
 
-fn hide_insert<'a>(arena: &'a Bump, hide: HideSet<'a>, name: &'a str) -> HideSet<'a> {
-    if hide.contains(&name) {
-        return hide;
-    }
-    let mut out = BumpVec::with_capacity_in(hide.len() + 1, arena);
-    out.extend_from_slice(hide);
-    out.push(name);
-    arena.alloc(out.into_bump_slice())
-}
-fn hide_union<'a>(arena: &'a Bump, left: HideSet<'a>, right: HideSet<'a>) -> HideSet<'a> {
-    if left.is_empty() {
-        return right;
-    }
-    if right.iter().all(|s| left.contains(s)) {
-        return left;
-    }
-    if left.iter().all(|s| right.contains(s)) {
-        return right;
-    }
-    let mut out = BumpVec::with_capacity_in(left.len() + right.len(), arena);
-    out.extend_from_slice(left);
-    for &name in right.iter() {
-        if !left.contains(&name) {
-            out.push(name);
-        }
-    }
-    arena.alloc(out.into_bump_slice())
-}
-fn hide_intersection<'a>(arena: &'a Bump, left: HideSet<'a>, right: HideSet<'a>) -> HideSet<'a> {
-    if left.is_empty() || right.is_empty() {
-        return &NO_HIDE;
-    }
-    if left.iter().all(|s| right.contains(s)) {
-        return left;
-    }
-    let mut out = BumpVec::with_capacity_in(left.len().min(right.len()), arena);
-    for &name in left.iter() {
-        if right.contains(&name) {
-            out.push(name);
-        }
-    }
-    arena.alloc(out.into_bump_slice())
-}
-
 /// Whether two file names are equal, testing first whether they are the
 /// same pointer, as for the tokens of one file.
 fn same_file(a: FileName<'_>, b: FileName<'_>) -> bool {
@@ -794,6 +766,10 @@ fn quote(s: &str) -> String {
 }
 fn quoted_to(out: &mut String, s: &str) {
     out.push('"');
+    escaped_to(out, s);
+    out.push('"');
+}
+fn escaped_to(out: &mut String, s: &str) {
     let mut from = 0;
     for offset in memchr::memchr2_iter(b'\\', b'"', s.as_bytes()) {
         out.push_str(&s[from..offset]);
@@ -802,7 +778,6 @@ fn quoted_to(out: &mut String, s: &str) {
         from = offset + 1;
     }
     out.push_str(&s[from..]);
-    out.push('"');
 }
 
 fn ident(s: &str) -> bool {
@@ -830,14 +805,13 @@ fn splice(src: &[u8]) -> Spliced<'_> {
     let mut search = 0;
     while let Some(offset) = find_byte(b'\\', &src[search..]) {
         let at = search + offset;
-        let len = if src.get(at + 1) == Some(&b'\n') {
-            2
-        } else if src.get(at + 1..at + 3) == Some(b"\r\n") {
-            3
-        } else {
+        // As in GCC and Clang, blanks may precede the newline.
+        let blanks = horizontal_space_end(&src[at + 1..]);
+        if src.get(at + 1 + blanks) != Some(&b'\n') {
             search = at + 1;
             continue;
-        };
+        }
+        let len = blanks + 2;
         if removed.is_empty() {
             output.reserve(src.len());
         }
@@ -922,6 +896,13 @@ fn after_literal(bytes: &[u8], start: usize) -> Option<usize> {
             _ => return None,
         }
     }
+}
+
+/// Whether `text` is the rest of a line after an unmatched quote. Processing
+/// ignores such a token in an inactive group and in `#error` and `#pragma`.
+fn unmatched_quote(text: &str) -> bool {
+    let b = text.as_bytes();
+    matches!(b[0], b'"' | b'\'') && after_literal(b, 0) != Some(b.len())
 }
 
 fn block_comment(bytes: &[u8], start: usize) -> Option<Range<usize>> {
@@ -1016,10 +997,10 @@ impl<'a> Scanner<'a> {
                 text,
                 space,
                 digraph: false,
+                no_expand: false,
                 file,
                 line,
                 col,
-                hide: &NO_HIDE,
             };
             if b[i] == b'\n' {
                 out.push(token("\n", true));
@@ -1040,19 +1021,10 @@ impl<'a> Scanner<'a> {
                 continue;
             }
             if b.get(i..i + 2) == Some(b"/*") {
+                // A comment is one space, even if it spans lines: it ends
+                // neither a directive nor a line of text.
                 let comment = block_comment(b, i)
                     .ok_or_else(|| token("", false).error("unterminated comment"))?;
-                i = comment.start;
-                while let Some(offset) = find_byte(b'\n', &b[i..comment.end]) {
-                    i += offset;
-                    let (line, col) = locations.at(i);
-                    out.push(Token {
-                        line,
-                        col,
-                        ..token("\n", true)
-                    });
-                    i += 1;
-                }
                 i = comment.end + 2;
                 space = true;
                 continue;
@@ -1067,9 +1039,11 @@ impl<'a> Scanner<'a> {
                 _ => 0,
             };
             let mut normalized = None;
-            if matches!(b.get(i + prefix), Some(b'"' | b'\'')) {
-                i = after_literal(b, i + prefix)
-                    .ok_or_else(|| token("", false).error("unterminated literal"))?;
+            let literal = matches!(b.get(i + prefix), Some(b'"' | b'\''));
+            if literal && let Some(end) = after_literal(b, i + prefix) {
+                i = end;
+            } else if literal && prefix == 0 {
+                i += b[i..i + line_end::<false>(&b[i..])].trim_ascii_end().len();
             } else if b[i].is_ascii_digit()
                 || (b[i] == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
             {
@@ -1100,11 +1074,10 @@ impl<'a> Scanner<'a> {
     /// `#endif` line that may end it, which it scans with `fill` and stops
     /// after. Processing ignores the skipped lines, but their literals and
     /// comments are scanned as `fill` scans them, and the conditional
-    /// directive lines of nested groups are scanned and kept. A line that
-    /// might hold a lexical error is scanned with `fill` instead, which
-    /// reports it, and so is the line after a directive with a comment that
-    /// spans lines. With `lazy`, a placeholder token, followed by a newline,
-    /// stands for each run of skipped lines; see [`Kept`].
+    /// directive lines of nested groups are scanned and kept. A line whose
+    /// comment does not end is scanned with `fill` instead, which reports it.
+    /// With `lazy`, a placeholder token, followed by a newline, stands for
+    /// each run of skipped lines; see [`Kept`].
     fn skip(&mut self, out: &mut Vec<Token<'a>>, lazy: bool) -> Result<bool, Diagnostic> {
         let b = self.text.as_bytes();
         let lazy = lazy && u32::try_from(b.len()).is_ok();
@@ -1144,13 +1117,7 @@ impl<'a> Scanner<'a> {
                         let start = out.len();
                         let done = self.fill_line(line, out)?;
                         from = self.i;
-                        let tokens = &out[start..];
-                        let ends = tokens.last().is_some_and(|t| t.text == "\n");
-                        let lines = tokens.iter().filter(|t| t.text == "\n").count();
-                        if lines > usize::from(ends) {
-                            return Ok(done);
-                        }
-                        match tokens.get(1).map(|t| t.text) {
+                        match out.get(start + 1).map(|t| t.text) {
                             Some("if" | "ifdef" | "ifndef") => depth += 1,
                             Some("elif" | "else" | "endif") if depth == 0 => return Ok(done),
                             Some("endif") => depth -= 1,
@@ -1184,17 +1151,9 @@ impl<'a> Scanner<'a> {
                             return self.fill_line(line, out);
                         };
                         i = comment.end + 2;
-                        // The end of a spanning comment is a new line prefix.
-                        if find_byte(b'\n', &b[comment]).is_some() {
-                            continue 'lines;
-                        }
                     }
                     Some(b'"' | b'\'') => {
-                        let Some(end) = after_literal(b, i) else {
-                            self.skipped(lazy, from..line, out);
-                            return self.fill_line(line, out);
-                        };
-                        i = end;
+                        i = after_literal(b, i).unwrap_or(i + line_end::<false>(&b[i..]));
                         leading = false;
                     }
                     Some(b'/') => {
@@ -1220,11 +1179,11 @@ impl<'a> Scanner<'a> {
         let placeholder = Token {
             text: "",
             file: self.file,
-            hide: &NO_HIDE,
             line: span.start as u32,
             col: span.end as u32,
             space: true,
             digraph: false,
+            no_expand: false,
         };
         out.extend([
             placeholder,
@@ -1398,16 +1357,20 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 variadic,
                 has_paste: body.iter().any(|t| t.text == "##"),
                 body,
+                disabled: Cell::new(false),
             }),
         );
         Ok(())
     }
 
-    fn emit(&mut self, ts: &[Token<'a>]) {
+    fn emit(&mut self, ts: &[Token<'a>]) -> Result<(), Diagnostic> {
         let mut prev: Option<(FileName<'a>, u32)> = None;
         for t in ts {
             if t.text.is_empty() {
                 continue;
+            }
+            if unmatched_quote(t.text) {
+                return Err(t.error("unterminated literal"));
             }
             if !prev.is_some_and(|(file, line)| line == t.line && same_file(file, t.file)) {
                 if let Some((file, line)) = prev {
@@ -1442,13 +1405,14 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             self.output.push('\n');
             self.output_next = Some((file, line + 1));
         }
+        Ok(())
     }
     fn flush(&mut self, pending: &mut Vec<Token<'a>>) -> Result<(), Diagnostic> {
         if pending.is_empty() {
             return Ok(());
         }
         let expanded = self.expand(pending, 0)?;
-        self.emit(&expanded);
+        self.emit(&expanded)?;
         pending.clear();
         self.recycle(expanded);
         Ok(())
@@ -1475,12 +1439,6 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
     ) -> Result<(), Diagnostic> {
         if depth > 200 {
             return Err(self.error("include nesting exceeds 200"));
-        }
-        if self.once.contains(&canonical) {
-            if TRACK {
-                self.stats.once_skips += 1;
-            }
-            return Ok(());
         }
         // The caller-provided top-level text may differ from the on-disk file.
         // Only disk/embedded includes participate in the header caches.
@@ -1754,10 +1712,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 } else if directive.text == "if" {
                     self.condition(args)?
                 } else {
-                    if args.len() != 1 || !ident(args[0].text) {
-                        return Err(directive.error("expected one macro name"));
-                    }
-                    self.is_defined(args[0].text) != (directive.text == "ifndef")
+                    self.is_defined(macro_name(directive, args)?) != (directive.text == "ifndef")
                 };
                 state.stack.push(Conditional {
                     parent: active,
@@ -1793,13 +1748,11 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             _ if !active => {}
             "define" => self.define(args)?,
             "undef" => {
-                if args.len() != 1 || !ident(args[0].text) {
-                    return Err(directive.error("expected one macro name"));
-                }
-                self.macros.remove(args[0].text);
-                self.undefined.insert(args[0].text);
+                let name = macro_name(directive, args)?;
+                self.macros.remove(name);
+                self.undefined.insert(name);
             }
-            "include" | "include_next" => {
+            "include" | "include_next" | "import" => {
                 let expanded = if args
                     .first()
                     .is_some_and(|t| t.text == "<" || t.text.starts_with('"'))
@@ -1813,24 +1766,32 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 let include = self
                     .find_header(&name, quoted, directive.text == "include_next")
                     .ok_or_else(|| directive.error(format!("header not found: {name}")))?;
-                self.include_file(include, state.depth + 1, directive)?;
+                let import = directive.text == "import";
+                self.include_file(include, state.depth + 1, directive, import)?;
             }
             "pragma" => {
                 if args.first().is_some_and(|t| t.text == "once") {
                     self.once.insert(state.canonical);
                 } else {
+                    let pragma = self.pragma(args, 0)?;
                     self.output.push_str("#pragma ");
-                    self.output.push_str(&spelling(args));
+                    self.output.push_str(&pragma);
                     self.output.push('\n');
                     self.output_next = None;
                 }
             }
-            "line" => {
-                let expanded = self.expand(args, 0)?;
+            // A line marker, `# 33 "file.c"`, has no name.
+            name if name == "line" || name.as_bytes()[0].is_ascii_digit() => {
+                let marker = name != "line";
+                let expanded = if marker {
+                    line[1..].to_vec()
+                } else {
+                    self.expand(args, 0)?
+                };
                 let n = expanded
                     .first()
                     .and_then(|t| t.text.parse::<u32>().ok())
-                    .filter(|&n| n > 0)
+                    .filter(|&n| n > 0 || marker)
                     .ok_or_else(|| directive.error("invalid #line number"))?;
                 // The directive's physical line, before any previous #line adjustment.
                 state.line_delta = n as i64 - physical_line as i64 - 1;
@@ -1842,6 +1803,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             }
             "error" => return Err(directive.error(spelling(args))),
             "warning" => {} // Warnings are currently non-fatal; no warning sink yet.
+            "ident" | "sccs" => {}
             _ => {
                 return Err(directive.error(format!(
                     "unsupported preprocessing directive #{}",
@@ -1850,6 +1812,16 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             }
         }
         Ok(())
+    }
+
+    /// The text of a forwarded pragma. As in Clang, the operands of `pack`
+    /// may be macros.
+    fn pragma(&mut self, tokens: &[Token<'a>], depth: usize) -> Result<String, Diagnostic> {
+        let Some((pack, operands)) = tokens.split_first().filter(|(t, _)| t.text == "pack") else {
+            return Ok(spelling(tokens));
+        };
+        let operands = self.expand(operands, depth)?;
+        Ok(spelling(std::iter::once(pack).chain(&operands)))
     }
 
     // GNU permits conditional directives within a macro's arguments. Keep
@@ -1909,7 +1881,9 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         };
         self.lines(&tokens, state)
     }
-    fn canonical_path(&mut self, path: &Path) -> FileId {
+    /// The file at `path`. `plain` says that it is known to be an ordinary
+    /// file and not a symlink.
+    fn canonical_path(&mut self, path: &Path, plain: bool) -> FileId {
         if let Some(&id) = self.canonical_paths.get(path) {
             return id;
         }
@@ -1922,8 +1896,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             .parent()
             .zip(path.file_name())
             .and_then(|(dir, name)| {
-                let metadata = std::fs::symlink_metadata(path).ok()?;
-                if !metadata.is_file() {
+                if !plain && !std::fs::symlink_metadata(path).ok()?.is_file() {
                     return None;
                 }
                 let canonical_dir = if let Some(dir) = self.canonical_dirs.get(dir) {
@@ -1954,11 +1927,12 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         include: Include,
         depth: usize,
         at: &Token<'a>,
+        import: bool,
     ) -> Result<(), Diagnostic> {
         if TRACK {
             self.stats.include_requests += 1;
         }
-        let canonical = self.canonical_path(&include.path);
+        let canonical = self.canonical_path(&include.path, include.plain);
         if self.once.contains(&canonical) {
             if TRACK {
                 self.stats.once_skips += 1;
@@ -1978,6 +1952,13 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             deps.paths.push(include.path.clone());
         }
         let key = (canonical, embedded);
+        // An imported file is included at most once, as with `#pragma once`.
+        if import {
+            self.once.insert(canonical);
+            if self.file_sources.contains_key(&key) {
+                return Ok(());
+            }
+        }
         let source = if CACHE_HEADERS && let Some(&source) = self.file_sources.get(&key) {
             if TRACK {
                 self.stats.source_cache_hits += 1;
@@ -2029,7 +2010,8 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
     fn find_header(&mut self, name: &str, quoted: bool, next: bool) -> Option<Include> {
         let &(path, origin) = self.include_stack.last()?;
         let context = HeaderContext {
-            including_file: (quoted && !next).then_some(path),
+            including_dir: (quoted && !next)
+                .then(|| &path[..path.rfind('/').map_or(0, |slash| slash + 1)]),
             origin: if next { origin } else { None },
             next,
         };
@@ -2059,9 +2041,10 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join(name);
-            if path.is_file() {
+            if let Some(plain) = file_at(&path) {
                 return Some(Include {
                     path,
+                    plain,
                     origin: None,
                     contents: None,
                 });
@@ -2079,13 +2062,19 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 None
             };
             let path = dir.join(name);
-            if contents.is_some()
-                || ((i != builtin_index
-                    || self.options.target != keel_ir::Target::Wasm32UnknownUnknown)
-                    && path.is_file())
+            let plain = if contents.is_some() {
+                Some(false)
+            } else if i == builtin_index
+                && self.options.target == keel_ir::Target::Wasm32UnknownUnknown
             {
+                None
+            } else {
+                file_at(&path)
+            };
+            if let Some(plain) = plain {
                 return Some(Include {
                     path,
+                    plain,
                     origin: Some(i),
                     contents,
                 });
@@ -2096,9 +2085,10 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 let i = i + self.search_dirs.len();
                 if !next || origin.is_none_or(|origin| i > origin) {
                     let path = dir.join(format!("{framework}.framework/Headers/{rest}"));
-                    if path.is_file() {
+                    if let Some(plain) = file_at(&path) {
                         return Some(Include {
                             path,
+                            plain,
                             origin: Some(i),
                             contents: None,
                         });
@@ -2133,13 +2123,21 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
 }
 #[derive(Hash, PartialEq, Eq)]
 struct HeaderContext<'a> {
-    including_file: Option<&'a str>,
+    including_dir: Option<&'a str>,
     origin: Option<usize>,
     next: bool,
+}
+/// Whether the file at `path`, if there is one, is an ordinary file and not a
+/// symlink to one.
+fn file_at(path: &Path) -> Option<bool> {
+    let kind = std::fs::symlink_metadata(path).ok()?.file_type();
+    (kind.is_file() || kind.is_symlink() && path.is_file()).then_some(kind.is_file())
 }
 #[derive(Clone)]
 struct Include {
     path: PathBuf,
+    /// Known to be an ordinary file and not a symlink.
+    plain: bool,
     origin: Option<usize>,
     contents: Option<&'static str>,
 }
@@ -2197,6 +2195,28 @@ fn spelling<'t, 'a: 't>(ts: impl IntoIterator<Item = &'t Token<'a>>) -> String {
     }
     s
 }
+/// The string literal that `#` makes of an argument. Only the backslashes and
+/// quotes inside literals are escaped (C11 6.10.3.2p2).
+fn stringized<'t, 'a: 't>(ts: impl IntoIterator<Item = &'t Token<'a>>) -> String {
+    let mut out = String::from("\"");
+    for t in ts {
+        if t.space && out.len() > 1 {
+            out.push(' ');
+        }
+        let text = t.spelling();
+        if text.contains(['"', '\'']) {
+            escaped_to(&mut out, text);
+        } else {
+            out.push_str(text);
+        }
+    }
+    // A last lone backslash would escape the closing quote.
+    if out.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1 {
+        out.pop();
+    }
+    out.push('"');
+    out
+}
 fn unquote(s: &str) -> Option<String> {
     let s = s.strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::new();
@@ -2206,14 +2226,24 @@ fn unquote(s: &str) -> Option<String> {
     }
     Some(out)
 }
-fn header<'a>(ts: &[Token<'a>]) -> Option<(String, bool)> {
-    if ts.len() == 1 {
-        return unquote(ts[0].text).map(|s| (s, true));
+/// The header that `ts` names and whether it is quoted. As in GCC and Clang,
+/// further tokens have no effect.
+fn header(ts: &[Token<'_>]) -> Option<(String, bool)> {
+    let (first, rest) = ts.split_first()?;
+    if first.text == "<" {
+        let name: String = rest.iter().map(|t| t.text).collect();
+        return name
+            .split_once('>')
+            .map(|(name, _)| (name.to_owned(), false));
     }
-    if ts.first()?.text == "<" && ts.last()?.text == ">" {
-        return Some((ts[1..ts.len() - 1].iter().map(|t| t.text).collect(), false));
-    }
-    None
+    unquote(first.text).map(|s| (s, true))
+}
+/// The macro that a directive names. Further tokens have no effect.
+fn macro_name<'a>(directive: &Token<'a>, args: &[Token<'a>]) -> Result<&'a str, Diagnostic> {
+    (args.first())
+        .map(|t| t.text)
+        .filter(|name| ident(name))
+        .ok_or_else(|| directive.error("expected a macro name"))
 }
 fn query_builtin(name: &str) -> bool {
     matches!(
@@ -2356,7 +2386,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         let name = t.text;
         let first = name.as_bytes().first().copied().unwrap_or(0);
         if !(first.is_ascii_alphabetic() || first == b'_' || first >= 128)
-            || (t.hide.contains(&name) && !(self.in_condition && name == "defined"))
+            || (t.no_expand && !(self.in_condition && name == "defined"))
         {
             return None;
         }
@@ -2399,7 +2429,16 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         // a large array initializer has many tokens and no macros.
         let mut steps = 0;
         let limit = input.len().saturating_add(1_000_000);
-        while !input.is_empty() {
+        let outer = self.rescans.len();
+        loop {
+            while self.rescans.len() > outer
+                && (self.rescans.last()).is_some_and(|r| input.stack.len() <= r.base)
+            {
+                self.rescans.pop().unwrap().definition.disabled.set(false);
+            }
+            if input.is_empty() {
+                break;
+            }
             if steps > 1_000_000 || input.len().saturating_add(out.len()) > limit {
                 return Err(input[0].error("macro expansion limit exceeded"));
             }
@@ -2452,8 +2491,10 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 out.push(input.pop().unwrap());
                 continue;
             }
-            if t.hide.contains(&name) {
-                out.push(input.pop().unwrap());
+            if macro_definition.is_some_and(|m| m.disabled.get()) {
+                let mut t = input.pop().unwrap();
+                t.no_expand = true;
+                out.push(t);
                 continue;
             }
             let builtin_enabled = macro_definition.is_none() && !self.undefined.contains(name);
@@ -2538,6 +2579,8 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                     None
                 }
                 .ok_or_else(|| t.error("expected string literal in _Pragma"))?;
+                let pragma = scan(self.arena.alloc_str(&value), t.file, self.arena)?;
+                let value = self.pragma(&pragma, depth + 1)?;
                 // Keep pragmas in the output stream, in token order.
                 input.replace(
                     end,
@@ -2550,12 +2593,13 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 out.push(input.pop().unwrap());
                 continue;
             };
-            let (end, replacement, hide) = if let Some(params) = &m.params {
+            let (end, replacement) = if let Some(params) = &m.params {
                 if !input.get(1).is_some_and(|t| t.text == "(") {
                     out.push(input.pop().unwrap());
                     continue;
                 }
                 let (mut args, end) = arguments(&input, 1)?;
+                self.leave_rescans(&mut input.stack, end, outer);
                 if params.is_empty() && args.len() == 1 && args[0].is_empty() {
                     args.clear();
                 }
@@ -2592,7 +2636,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                             .position(|p| p == &m.body[j + 1].text)
                             .unwrap();
                         let arg = input.range(args[p].clone());
-                        body.push(b.with_text(self.arena, quote(&spelling(arg))));
+                        body.push(b.with_text(self.arena, stringized(arg)));
                         j += 2;
                         continue;
                     }
@@ -2650,24 +2694,22 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 for buffer in expanded.into_iter().flatten() {
                     self.recycle(buffer);
                 }
-                let hide = hide_intersection(self.arena, t.hide, input[end - 1].hide);
-                (end, Some(self.paste(body, &operators)?), hide)
+                (end, Some(self.paste(body, &operators)?))
             } else if m.has_paste {
                 let operators: Vec<usize> = (m.body.iter().enumerate())
                     .filter_map(|(i, t)| (t.text == "##").then_some(i))
                     .collect();
-                (1, Some(self.paste(m.body.to_vec(), &operators)?), t.hide)
+                (1, Some(self.paste(m.body.to_vec(), &operators)?))
             } else {
-                (1, None, t.hide)
+                (1, None)
             };
-            let hide = hide_insert(self.arena, hide, name);
-            let arena = self.arena;
+            m.disabled.set(true);
+            self.rescans.push(Rescan {
+                name,
+                definition: m,
+                base: input.stack.len().saturating_sub(end),
+            });
             let relocate = |r: &Token<'a>| Token {
-                hide: if r.hide.is_empty() {
-                    hide
-                } else {
-                    hide_union(arena, r.hide, hide)
-                },
                 file: t.file,
                 line: t.line,
                 col: t.col,
@@ -2684,6 +2726,20 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         }
         self.recycle(input.stack);
         Ok(out)
+    }
+    /// Ends the rescans that the arguments of an invocation of `end` tokens
+    /// read past. A token that names one of their macros was read during that
+    /// macro's rescan, so it never expands.
+    fn leave_rescans(&mut self, stack: &mut [Token<'a>], end: usize, outer: usize) {
+        while self.rescans.len() > outer
+            && (self.rescans.last()).is_some_and(|r| stack.len() < r.base + end)
+        {
+            let rescan = self.rescans.pop().unwrap();
+            for t in &mut stack[rescan.base..] {
+                t.no_expand |= t.text == rescan.name;
+            }
+            rescan.definition.disabled.set(false);
+        }
     }
     /// Applies the `##` operators at the ascending `operators` indices of
     /// `body`. Only pasting creates empty placemarker tokens.
@@ -2721,7 +2777,12 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                     result.text = check[0].text;
                     result.digraph = check[0].digraph;
                 }
-                result.hide = hide_intersection(self.arena, left.hide, right.hide);
+                // A placemarker leaves the other operand as it is.
+                result.no_expand = match (left.text, right.text) {
+                    (_, "") => left.no_expand,
+                    ("", _) => right.no_expand,
+                    _ => false,
+                };
                 out.push(result);
             } else {
                 out.push(t);
@@ -2965,6 +3026,7 @@ mod scanner_tests {
             "a\\\nb",
             "\\\n\\\r\na\\\n",
             "abc\\\r\ndef\n\\\nxyz",
+            "a\\ \t\nb\\ c\\ \r\n\\\t",
             "α\\\nβ\n\"a\\\nb\"",
             "\\",
             "\\\r",
@@ -2974,8 +3036,10 @@ mod scanner_tests {
             let mut expected = Vec::new();
             let (mut i, mut line, mut col) = (0, 1, 1);
             while i < bytes.len() {
-                if bytes[i..].starts_with(b"\\\n") || bytes[i..].starts_with(b"\\\r\n") {
-                    i += if bytes[i + 1] == b'\r' { 3 } else { 2 };
+                let blank = |b: &&u8| matches!(**b, b' ' | b'\t' | b'\r');
+                let newline = i + 1 + bytes[i + 1..].iter().take_while(blank).count();
+                if bytes[i] == b'\\' && bytes.get(newline) == Some(&b'\n') {
+                    i = newline + 1;
                     line += 1;
                     col = 1;
                     continue;
@@ -3176,7 +3240,6 @@ mod scanner_tests {
             actual,
             [
                 ("abcd", 1, 1),
-                ("\n", 2, 14),
                 ("efgh", 3, 9),
                 ("\n", 4, 3),
                 ("__LINE__", 5, 1)

@@ -125,18 +125,53 @@ struct BlockState {
     defs: Definitions,
     incomplete: Vec<(Variable, Value)>,
     preds: Vec<(Inst, usize)>,
+    /// The last variable read through this block that `defs` does not keep.
+    last: Option<(Variable, Value)>,
     /// Its predecessors are being read for a variable, with no parameter
     /// yet. A read that comes back here around a loop creates it.
     visiting: bool,
 }
 
+/// One in this many joins that a read passes keeps the value in its table.
+const KEPT_JOINS: usize = 16;
+
+/// A join whose predecessors are being read for a variable.
+#[derive(Debug)]
+struct JoinRead {
+    /// Where the read started: `join`, or a block whose value is `join`'s.
+    block: Block,
+    join: Block,
+    /// Its place in `added_params`.
+    slot: usize,
+    /// The variable's value in each predecessor read so far, in edge order.
+    values: SmallVec<[Value; 8]>,
+}
+
 impl BlockState {
+    fn get(&self, var: Variable) -> Option<Value> {
+        self.defs.get(var).or_else(|| match self.last {
+            Some((last, value)) if last == var => Some(value),
+            _ => None,
+        })
+    }
+
+    /// Remembers a value read through this block, until the next one or for
+    /// good.
+    fn record(&mut self, var: Variable, value: Value, keep: bool) {
+        if keep {
+            self.defs.insert(var, value);
+        } else {
+            self.last = Some((var, value));
+        }
+    }
+
     /// Back to the unregistered state, keeping allocations.
     fn clear(&mut self) {
         self.sealed = None;
         self.defs.clear();
         self.incomplete.clear();
         self.preds.clear();
+        self.last = None;
         self.visiting = false;
     }
 }
@@ -170,6 +205,8 @@ pub struct FunctionBuilderContext {
     /// The only predecessor of each sealed block that has one: reads
     /// follow these chains without looking at the edges.
     chains: Vec<Option<Block>>,
+    /// Empty between reads.
+    join_reads: Vec<JoinRead>,
 }
 
 impl FunctionBuilderContext {
@@ -378,28 +415,31 @@ impl<'f> FunctionBuilder<'f> {
             "finalize needs every block sealed"
         );
         let mut params = std::mem::take(&mut self.context.added_params);
+        // Removing a parameter can make those that take it trivial, so look
+        // again if anything was removed. Every other pass goes backward: in
+        // a ladder of labels each parameter depends on its neighbor.
+        let mut backward = false;
         loop {
             let mut changed = false;
-            // Keep the parameters that are still there and not trivial, in
-            // order, and look at them again if anything was removed.
-            let mut kept = 0;
             for i in 0..params.len() {
+                let i = if backward { params.len() - 1 - i } else { i };
                 let (block, Some(param)) = params[i] else {
                     continue;
                 };
-                if self.func.block_params(block).contains(&param) {
-                    if self.try_remove_trivial(block, param) != param {
-                        changed = true;
-                    } else {
-                        params[kept] = (block, Some(param));
-                        kept += 1;
-                    }
+                let Some(index) = self.param_index(block, param) else {
+                    params[i].1 = None;
+                    continue;
+                };
+                if self.try_remove_trivial(block, index, param) {
+                    params[i].1 = None;
+                    changed = true;
                 }
             }
-            params.truncate(kept);
             if !changed {
                 break;
             }
+            params.retain(|(_, param)| param.is_some());
+            backward = !backward;
         }
         self.context.added_params = params;
         self.context
@@ -416,45 +456,50 @@ impl<'f> FunctionBuilder<'f> {
         &mut self.context.blocks[i]
     }
 
-    /// The value of `var` at the end of `block`. Along a chain of sealed
-    /// blocks with one predecessor each, the value is the predecessor's, so
-    /// the walk follows the chain to the nearest block that defines `var`
-    /// or must work it out. The value is recorded there and in `block`,
-    /// where the next reads look, but not in the blocks between: they
-    /// would only memoize the same walk.
+    /// The value of `var` at the end of `block`.
     fn read(&mut self, var: Variable, block: Block) -> Value {
+        match self.find(var, block, true) {
+            Ok(value) => value,
+            Err(join) => self.read_joins(var, block, join),
+        }
+    }
+
+    /// Finds the value of `var` at the end of `block`, or the join whose
+    /// predecessors decide it. Along a chain of sealed blocks with one
+    /// predecessor each, the value is the predecessor's, so the walk follows
+    /// the chain to the nearest block that defines `var` or must work it
+    /// out. The value is recorded there and in `block`, where the next reads
+    /// look, but not in the blocks between: they would only memoize the same
+    /// walk.
+    fn find(&mut self, var: Variable, block: Block, keep: bool) -> Result<Value, Block> {
         if let Some(value) = self
             .context
             .blocks
             .get(block.index())
-            .and_then(|s| s.defs.get(var))
+            .and_then(|s| s.get(var))
         {
-            return self.func.resolve(value);
+            return Ok(self.func.resolve(value));
         }
         let mut at = block;
+        let mut steps = 0;
         while let Some(&Some(pred)) = self.context.chains.get(at.index()) {
             at = pred;
-            if let Some(value) = self.context.blocks[at.index()].defs.get(var) {
+            if let Some(value) = self.context.blocks[at.index()].get(var) {
                 let value = self.func.resolve(value);
-                self.context.blocks[block.index()].defs.insert(var, value);
-                return value;
+                self.context.blocks[block.index()].record(var, value, keep);
+                return Ok(value);
+            }
+            // Unreachable blocks can form a loop without an entry.
+            steps += 1;
+            if steps > self.context.blocks_used {
+                break;
             }
         }
-        let value = self.read_here(var, at);
-        if at != block {
-            self.context.blocks[block.index()].defs.insert(var, value);
-        }
-        value
-    }
-
-    /// The value of `var` at the end of `block`, which does not define it
-    /// and is not a sealed block with one predecessor.
-    fn read_here(&mut self, var: Variable, block: Block) -> Value {
         let ty = self.context.var_types[var.index()];
-        let state = &self.context.blocks[block.index()];
+        let state = &self.context.blocks[at.index()];
         let value = if !state.sealed.expect("unregistered SSA block") {
-            let param = self.add_param(block, ty);
-            self.context.blocks[block.index()]
+            let param = self.add_param(at, ty);
+            self.context.blocks[at.index()]
                 .incomplete
                 .push((var, param));
             param
@@ -462,52 +507,103 @@ impl<'f> FunctionBuilder<'f> {
             // A loop led back here: the parameter is needed after all.
             // Defining it lets further reads find it; the pending read
             // finishes it and records it in its reserved cleanup slot.
-            self.func.append_block_param(block, ty)
+            self.func.append_block_param(at, ty)
+        } else if state.preds.len() < 2 {
+            self.zero(at, ty)
         } else {
-            match state.preds.as_slice() {
-                [] => self.zero(block, ty),
-                &[(branch, _)] => {
-                    let pred = self.func.inst_block(branch);
-                    self.read(var, pred)
-                }
-                _ => self.read_join(var, block, ty),
-            }
+            return Err(at);
         };
-        self.block_state(block).defs.insert(var, value);
-        value
+        self.block_state(at).defs.insert(var, value);
+        if at != block {
+            self.context.blocks[block.index()].record(var, value, keep);
+        }
+        Ok(value)
     }
 
-    /// Reads `var` in a sealed block with several predecessors. The
-    /// parameter is created only if a loop reaches this block again while
-    /// its predecessors are read, or if they disagree; most joins pass the
-    /// same value on every edge and need none. The result is the same as
-    /// creating it first and removing it once found trivial, except that
-    /// no value number is spent on it.
-    fn read_join(&mut self, var: Variable, block: Block, ty: Type) -> Value {
+    /// The value of `var` at the end of `block`, which `join` decides: a
+    /// sealed block with several predecessors. They can be joins too, so the
+    /// joins being read are on an explicit stack.
+    ///
+    /// A join's parameter is created only if a loop reaches the block again
+    /// while its predecessors are read, or if they disagree; most joins pass
+    /// the same value on every edge and need none. The result is the same as
+    /// creating it first and removing it once found trivial, except that no
+    /// value number is spent on it.
+    fn read_joins(&mut self, var: Variable, block: Block, join: Block) -> Value {
+        let ty = self.context.var_types[var.index()];
+        let mut reads = std::mem::take(&mut self.context.join_reads);
+        self.push_join(&mut reads, block, join);
+        loop {
+            let depth = reads.len() - 1;
+            let read = &mut reads[depth];
+            let preds = &self.context.blocks[read.join.index()].preds;
+            // Reading can add or remove SSA parameters of other blocks, but
+            // sealed predecessor edges stay fixed.
+            if let Some(&(branch, _)) = preds.get(read.values.len()) {
+                let pred = self.func.inst_block(branch);
+                match self.find(var, pred, false) {
+                    Ok(value) => read.values.push(value),
+                    Err(join) => self.push_join(&mut reads, pred, join),
+                }
+                continue;
+            }
+            let JoinRead {
+                block,
+                join,
+                slot,
+                values,
+            } = reads.pop().expect("a join is being read");
+            let state = &mut self.context.blocks[join.index()];
+            state.visiting = false;
+            // A variable that is live across many joins would leave an entry
+            // in each. Keep some, so that later reads stay short, and
+            // otherwise only remember the last variable.
+            let mut keep = depth.is_multiple_of(KEPT_JOINS);
+            let value = match state.defs.get(var) {
+                // Created by a read around a loop: finish it as an ordinary
+                // parameter. Its cleanup slot is the one reserved here.
+                Some(param) => {
+                    keep = true;
+                    self.context.added_params[slot].1 = Some(param);
+                    self.finish_param(join, param, values)
+                }
+                None => match self.trivial_value(None, values.iter().copied()) {
+                    Some(same) => same.expect("a join has predecessors"),
+                    None => {
+                        keep = true;
+                        let param = self.func.append_block_param(join, ty);
+                        self.context.added_params[slot].1 = Some(param);
+                        let index = self.func.block_params(join).len() - 1;
+                        self.write_args(join, index, values);
+                        param
+                    }
+                },
+            };
+            self.context.blocks[join.index()].record(var, value, keep);
+            if join != block {
+                self.context.blocks[block.index()].record(var, value, depth == 0);
+            }
+            match reads.last_mut() {
+                Some(read) => read.values.push(value),
+                None => {
+                    self.context.join_reads = reads;
+                    return value;
+                }
+            }
+        }
+    }
+
+    fn push_join(&mut self, reads: &mut Vec<JoinRead>, block: Block, join: Block) {
         // Reserve the parameter's place in the cleanup order.
         let slot = self.context.added_params.len();
-        self.context.added_params.push((block, None));
-        self.context.blocks[block.index()].visiting = true;
-        let values = self.read_preds(var, block);
-        self.context.blocks[block.index()].visiting = false;
-        match self.context.blocks[block.index()].defs.get(var) {
-            // Created by a read around a loop: finish it as an ordinary
-            // parameter. Its cleanup slot is the one reserved here.
-            Some(param) => {
-                self.context.added_params[slot].1 = Some(param);
-                self.finish_param(block, param, values)
-            }
-            None => match self.trivial_value(None, values.iter().copied()) {
-                Some(same) => same.expect("a join has predecessors"),
-                None => {
-                    let param = self.func.append_block_param(block, ty);
-                    self.context.added_params[slot].1 = Some(param);
-                    let index = self.func.block_params(block).len() - 1;
-                    self.write_args(block, index, values);
-                    param
-                }
-            },
-        }
+        self.context.added_params.push((join, None));
+        self.context.blocks[join.index()].visiting = true;
+        reads.push(JoinRead {
+            block,
+            join,
+            slot,
+            values: SmallVec::new(),
+        });
     }
 
     /// A zero of type `ty` at the top of `block`, for a variable read where
@@ -563,7 +659,9 @@ impl<'f> FunctionBuilder<'f> {
     /// Removes `param` if `values` (one per edge) make it trivial, else
     /// passes them as its branch arguments. Returns what `param` stands for.
     fn finish_param(&mut self, block: Block, param: Value, values: SmallVec<[Value; 8]>) -> Value {
-        let index = self.param_index(block, param);
+        let index = self
+            .param_index(block, param)
+            .expect("parameter of its block");
         match self.trivial_value(Some(param), values.iter().copied()) {
             Some(same) => self.remove_trivial(block, index, param, same, false),
             None => {
@@ -584,12 +682,13 @@ impl<'f> FunctionBuilder<'f> {
         }
     }
 
-    fn param_index(&self, block: Block, param: Value) -> usize {
-        self.func
-            .block_params(block)
-            .iter()
-            .position(|&p| p == param)
-            .expect("parameter of its block")
+    /// Which parameter of `block` `param` is, unless it was removed.
+    fn param_index(&self, block: Block, param: Value) -> Option<usize> {
+        let keel_ir::ValueDef::Param(_, index) = self.func.value_def(param) else {
+            return None;
+        };
+        let index = index as usize;
+        (self.func.block_params(block).get(index) == Some(&param)).then_some(index)
     }
 
     /// `Some(value)` if every argument for `param` is that value (ignoring
@@ -615,16 +714,18 @@ impl<'f> FunctionBuilder<'f> {
     }
 
     /// If every argument for `param` is the same value (ignoring `param`
-    /// itself, passed around a loop), removes it and returns that value.
-    fn try_remove_trivial(&mut self, block: Block, param: Value) -> Value {
-        let index = self.param_index(block, param);
+    /// itself, passed around a loop), removes it.
+    fn try_remove_trivial(&mut self, block: Block, index: usize, param: Value) -> bool {
         let preds = &self.context.blocks[block.index()].preds;
         let args = preds
             .iter()
             .map(|&(branch, i)| self.func.inst_data(branch).branch_dests()[i].args[index]);
         match self.trivial_value(Some(param), args) {
-            Some(same) => self.remove_trivial(block, index, param, same, true),
-            None => param,
+            Some(same) => {
+                self.remove_trivial(block, index, param, same, true);
+                true
+            }
+            None => false,
         }
     }
 

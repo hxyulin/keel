@@ -118,10 +118,10 @@ and [object size checking](https://gcc.gnu.org/onlinedocs/gcc/Object-Size-Checki
 Supported builtins include `offsetof`, `types_compatible_p`, `choose_expr`,
 `constant_p`, variadic access, `bswap16/32/64`, `clz/ctz/popcount` and their
 `l`/`ll` forms, `abs`/`labs`/`llabs`, floating-point classification, `fabs`, `alloca`,
-`frame_address(0)`, `debugtrap` and the overflow builtins below. A
-`__builtin_` name with a declared library equivalent can also resolve to that
-function; this is not blanket support for every builtin. Some builtins have
-deliberately limited behavior:
+`frame_address(0)`, `debugtrap` and the overflow builtins below. The
+`__builtin_` name of a C library function resolves to that function where the
+program declares it with external linkage. Some builtins have deliberately
+limited behavior:
 
 - `__builtin_expect` and `__builtin_expect_with_probability` return their
   first operand converted to `long` and evaluate each runtime operand once.
@@ -150,10 +150,11 @@ and nonzero `_Alignas` cannot weaken natural alignment. Explicit member
 alignment overrides packing, and `#pragma pack` caps member alignment.
 Alignment-changing typedef attributes, alignment attributes on functions,
 parameters and type names, and by-value aggregates aligned above 16 bytes are
-diagnosed. On x86-64, by-value aggregates with unaligned fields are also
 diagnosed. Native packed integer bit-fields access only the bytes that contain
 the field, keep neighboring bits and keep volatile flags on each byte access.
-Zero-width fields raise record alignment on AArch64 Linux, following its ABI.
+Other bit-fields load and store their declared unit, or a smaller one where that
+unit also holds other members. Unnamed bit-fields raise record alignment only on
+AArch64 Linux, following its ABI.
 
 <a id="c-cleanup-jumps-cleanup-aware-jumps"></a>
 ## Cleanup-aware jumps
@@ -167,7 +168,8 @@ A direct jump may retain a prefix of its source regions. It calls callbacks for
 the remaining suffix in reverse declaration order before branching. A backward
 jump across a declaration therefore cleans up the old object before executing
 its declaration again. A jump forward over a cleanup declaration is rejected,
-as is entry from a sibling block into a cleanup lifetime. This follows Clang's
+as is entry from a sibling block into a cleanup lifetime. The same holds for the
+jump from a `switch` to its labels. This follows Clang's
 checked entry rules. Entry into uninitialized cleanup objects is outside this
 contract. No runtime initialized flags suppress callbacks.
 
@@ -308,8 +310,11 @@ constants retain the selected underlying integer type after the definition.
 C23 fixed underlying types retain their declared representation even with
 `packed`, and reject out-of-range values.
 
-Enum type identity is not separate from its integer representation. Ordinary
-small enums use `int`. Explicit enum alignment, fixed-type forward declarations
+Enum type identity is not separate from its integer representation, except that
+`_Generic` associations for different enum types do not match each other.
+Ordinary small enums use `int`. A bit-field of such an enum is unsigned when the
+enum has no negative enumerator, as in GCC and Clang. Explicit enum alignment,
+fixed-type forward declarations
 and enum representations wider than 64 bits reject. Existing ordinary
 incomplete-enum extensions use `int`; a later definition that would change
 that representation rejects rather than changing previously emitted types.

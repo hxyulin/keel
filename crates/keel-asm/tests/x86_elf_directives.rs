@@ -226,7 +226,7 @@ fn relocations(bytes: &[u8], name: &str) -> Vec<(u64, object::RelocationFlags, S
 #[test]
 fn compiler_cfi_and_debug_decode_like_clang() {
     if Command::new("clang").arg("--version").output().is_err() {
-        return;
+        keel_test_support::skip!(keel_test_support::NO_CLANG);
     }
     let dir = std::env::temp_dir().join(format!("keel-elf-directives-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

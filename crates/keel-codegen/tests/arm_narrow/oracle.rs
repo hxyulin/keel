@@ -45,6 +45,9 @@ impl Oracle {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&dir).unwrap();
+        if !cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+            keel_test_support::skip_part!("requires arm64 macOS");
+        }
         Self {
             dir,
             compiled: HashMap::new(),

@@ -100,6 +100,37 @@ fn parity(src: &str) {
 }
 
 #[test]
+fn unmatched_quotes_matter_only_in_program_text() {
+    parity(
+        "#if 0\ndon't \"x\n#elif 1\nint a;\n#else\n#error You can't\n#endif\n#warning Don't\n#define UNUSED isn't /* a\n#if 0\n\" b\n#endif\nint b = '\"';\n",
+    );
+    let error = |source| {
+        let result = preprocess(source, "quote.c", &PreprocessOptions::default());
+        result.unwrap_err().to_string()
+    };
+    assert_eq!(error("#error can't\n"), "quote.c:1:2: error: can't");
+    for source in ["\n f('a);", "#define A 'a\n A + '1'", "\n L'a;"] {
+        assert!(error(source).contains("unterminated literal"), "{source}");
+    }
+}
+
+#[test]
+fn directives_ignore_what_gcc_and_clang_ignore() {
+    parity(
+        "#include <stdalign.h>;\n#undef alignas;\n#ifdef alignas 1\n#endif\n#ifndef alignas extra\nint a;\n#endif x\n# 33 \"it.c\" 1 3\n__LINE__ __FILE__\n# 0 \"b.c\"\n\n__LINE__\n",
+    );
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-import");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("once.h"), "#import \"once.h\"\nonce\n").unwrap();
+    std::fs::write(dir.join("twice.h"), "twice\n").unwrap();
+    let source = "#ident \"a\"\n#sccs \"b\"\n#import \"once.h\"\n#include \"once.h\"\n#import \"once.h\"\n#include \"twice.h\"\n#include \"twice.h\"\n#import \"twice.h\"\n#include \"twice.h\"\nend\n";
+    let path = dir.join("main.c");
+    let got = preprocess(source, path.to_str().unwrap(), &Default::default()).unwrap();
+    let text: Vec<_> = got.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(text.concat(), "once twice twice end ");
+}
+
+#[test]
 fn object_function_and_rescanning() {
     parity(
         r#"
@@ -221,6 +252,70 @@ fn splicing_comments_multiline_and_locations() {
         "#define ABC 4\\\n2\n#define F(x) x+x\nABC /* c */ F\n(3\n)\n#define STR(x) #x\nSTR(a/**/b)\n#line 100 \"virtual.c\"\n__FILE__ __LINE__\n#define LOC __LINE__\nLOC\n",
     );
     parity("%:define X 7\nX <: 1 :> <% 2 %>\n");
+    // Blanks may stand between a backslash and the newline it removes.
+    parity("#define M(x) \\ \n x + 1 \\\t\r\n + \"a\\ \nb\"\nM(3); // c \\ \ncomment\n");
+}
+
+#[test]
+fn stringizing_escapes_only_inside_literals() {
+    parity(
+        r#"#define STR(...) #__VA_ARGS__
+STR(line one\nline two \x41)
+STR(: @\n)
+STR("a\n" '\0' L"w\"" u8"\\" '"' \t)
+STR(a\\)
+STR(strncmp("abc\0d", "abc", '\4') == 0)
+"#,
+    );
+    let lone = preprocess(
+        "#define S(x) #x\nS(a\\ )\n",
+        "s.c",
+        &PreprocessOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(lone.lines().last().unwrap().trim(), "\"a\"");
+}
+
+/// A comment that spans lines is one space, so it ends no directive, in
+/// active and in skipped groups.
+#[test]
+fn comments_that_span_lines_continue_directives() {
+    parity(
+        r#"#define A /* x
+ y */ 42
+int x = A;
+#if 1 /* a
+b */ && 0
+int y;
+#endif
+#define M(a) /* doc
+*/ \
+ (a+1)
+int z = M(3);
+/* lead
+*/ #define B 7
+int b = B; /* one
+two */ int l = __LINE__;
+#if 0
+text /* q
+*/ #else
+#define Q /* r
+*/ #endif
+never
+/* s
+*/ #else /* t
+u */
+int taken = __LINE__;
+#endif
+#undef A /* x
+*/
+int A;
+/**/ # /**/ define /* a
+b */ C(x) x /* c
+*/ + 1
+int c = C(4);
+"#,
+    );
 }
 
 #[test]
@@ -355,6 +450,36 @@ fn raw_c_compiles_and_preserves_diagnostics_and_pack() {
     keel_c::compile(&pp, "pack.c", Default::default()).unwrap();
 }
 
+/// Sizes are Clang's for `struct { char c; int n; }` after each sequence.
+#[test]
+fn pragma_pack_expands_operands_and_keeps_the_limit_apart_from_the_stack() {
+    for (pragmas, size) in [
+        ("#define N 1\n#pragma pack(push, N)", 5),
+        ("#define N 1\n_Pragma(\"pack(N)\")", 5),
+        (
+            "#pragma pack(push, 1)\n#pragma pack()\n#pragma pack(pop)",
+            8,
+        ),
+        ("#pragma pack(1)\n#pragma pack(push, name, 2)", 6),
+        (
+            "#pragma pack(push, name, 2)\n#pragma pack(push, 1)\n#pragma pack(pop, name)",
+            8,
+        ),
+        ("#pragma pack(push, 1)\n#pragma pack(pop, 2)", 6),
+        ("#pragma pack(push, 0x1)", 5),
+        ("#pragma pack(1)\n#pragma pack(0)", 8),
+        ("#pragma pack(1)\n#pragma pack(3)", 5),
+        ("#pragma pack 1\n#pragma packed(1)", 8),
+    ] {
+        let src = format!(
+            "{pragmas}\nstruct S {{ char c; int n; }};\n_Static_assert(sizeof(struct S) == {size}, \"size\");\n"
+        );
+        let pp = preprocess(&src, "pack.c", &PreprocessOptions::default()).unwrap();
+        keel_c::compile(&pp, "pack.c", Default::default())
+            .unwrap_or_else(|e| panic!("{pragmas}: {e}"));
+    }
+}
+
 #[test]
 fn standard_rescan_example() {
     parity(
@@ -371,6 +496,83 @@ fn standard_rescan_example() {
 #define t(a) a
 f(y+1) + f(f(z)) % t(t(g)(0) + t)(1);
 g(x+(3,4)-w) | h 5) & m(f)^m(m);
+"#,
+    );
+}
+
+/// A macro is disabled only while its own replacement is rescanned, so a
+/// deferred recursive call expands once for each later scan.
+#[test]
+fn deferred_recursive_macros_expand_in_later_scans() {
+    parity(
+        r#"#define EVAL0(...) __VA_ARGS__
+#define EVAL1(...) EVAL0(EVAL0(EVAL0(__VA_ARGS__)))
+#define EVAL2(...) EVAL1(EVAL1(EVAL1(__VA_ARGS__)))
+#define EVAL3(...) EVAL2(EVAL2(EVAL2(__VA_ARGS__)))
+#define EVAL4(...) EVAL3(EVAL3(EVAL3(__VA_ARGS__)))
+#define EVAL(...)  EVAL4(EVAL4(EVAL4(__VA_ARGS__)))
+#define MAP_END(...)
+#define MAP_OUT
+#define MAP_COMMA ,
+#define MAP_GET_END2() 0, MAP_END
+#define MAP_GET_END1(...) MAP_GET_END2
+#define MAP_GET_END(...) MAP_GET_END1
+#define MAP_NEXT0(test, next, ...) next MAP_OUT
+#define MAP_NEXT1(test, next) MAP_NEXT0(test, next, 0)
+#define MAP_NEXT(test, next)  MAP_NEXT1(MAP_GET_END test, next)
+#define MAP0(f, x, peek, ...) f(x) MAP_NEXT(peek, MAP1)(f, peek, __VA_ARGS__)
+#define MAP1(f, x, peek, ...) f(x) MAP_NEXT(peek, MAP0)(f, peek, __VA_ARGS__)
+#define MAP(f, ...) EVAL(MAP1(f, __VA_ARGS__, ()()(), ()()(), ()()(), 0))
+#define D(x) int x;
+MAP(D, a, b, c, d, e, f, g, h, i, j, k)
+#define REC(x) x REC2 NOTHING ()(x)
+#define NOTHING
+#define REC2() REC
+#define ID(x) x
+REC(q);
+ID(REC(q));
+ID(ID(REC(q)));
+ID(ID(ID(REC(q))));
+#define f(a) a*g
+#define g(a) f(a)
+f(2)(9);
+f(2)(f)(9);
+#define A B
+#define B A
+A B;
+#define foo(x) bar x
+foo(foo) (2);
+#define m(a) a(w)
+#define w 0,1
+m(m)(m)(3);
+#define NIL(xxx) xxx
+#define G_0(arg) NIL(G_1)(arg)
+#define G_1(arg) NIL(arg)
+G_0(42);
+#define CAT(a,b) a##b
+#define AB CAT(A,B) x
+#define xAB AB
+CAT(A,B) CAT(x,AB);
+#define ob ob + 1
+#define two(x) x ob two(x)
+two(ob) two(two(1));
+#define tail tail2
+#define tail2(x) tail x
+tail(1) (2);
+tail (tail)(3)(4);
+#define EMPTY()
+#define DEFER(id) id EMPTY()
+#define OBSTRUCT(...) __VA_ARGS__ DEFER(EMPTY)()
+#define REPEAT(n) n OBSTRUCT(REPEAT_I)()(n)
+#define REPEAT_I() REPEAT
+EVAL0(EVAL0(REPEAT(1)));
+EVAL1(REPEAT(1));
+#define self(x) #x self(x) CAT(se,lf)(x)
+self(self(1));
+#define h1(x) x h2
+#define h2(x) h1 x h3(
+#define h3(x) h1(x) h2(x)
+h1(1)(2)(3)h1))(h2)(h3(4));
 "#,
     );
 }
@@ -759,16 +961,19 @@ fn directory_canonicalization_preserves_symlink_dotdot_and_spelling() {
 fn skipped_inactive_lines_match_scanned_ones() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-skip-inactive");
     std::fs::create_dir_all(&dir).unwrap();
-    let valid = "#ifndef SKIP_H\n#define SKIP_H\n#if 0\nit's /* don't */ \"a 'b\" 'c' // e's\nx /* spans\n#endif inside a comment */ still skipped\n#define BAD /* spans\n*/ #if 1\nnested\n# else\n#endif\ny /* one */ # define Z\n## not a directive\n%:%: nor this\n#define S \"#endif\"\n#  include <missing.h>\n#\n# 7 \"line.c\"\n#elif 1\n%:if 0\ntaken_not\n%:else\ntaken __LINE__\n%:endif\n#endif\n#ifdef UNDEFINED\n#if 1\n#else\n#endif\na /*\n*/ #else\nb __LINE__\n#endif\nafter __LINE__\n#endif\n";
+    let valid = "#ifndef SKIP_H\n#define SKIP_H\n#if 0\nit's /* don't */ \"a 'b\" 'c' // e's\nx /* spans\n#endif inside a comment */ still skipped\n#define BAD /* spans\n*/ #else\n#if 1\nnested\n# else\n#endif\ny /* one */ # define Z\n## not a directive\n%:%: nor this\n#define S \"#endif\"\n#  include <missing.h>\n#\n# 7 \"line.c\"\n#elif 1\n%:if 0\ntaken_not\n%:else\ntaken __LINE__\n%:endif\n#endif\n#ifdef UNDEFINED\n#if 1\n#else\n#endif\na /*\n*/ #else\n/*\n*/ #else\nb __LINE__\n#endif\nafter __LINE__\n#endif\n";
+    let valid = [
+        valid,
+        "#ifndef E\n#define E\n#if 0\nit's\n# error it's\n/**/ ' /*\nL\"open\r\n#else\na __LINE__\n#endif\n#endif\n",
+    ];
     let errors = [
-        "#ifndef E\n#define E\n#if 0\nit's\n#endif\n#endif\n",
-        "#ifndef E\n#define E\n#if 0\nx \"open\n#endif\n#endif\n",
+        "#ifndef E\n#define E\n#if 1\nx \"open\n#endif\n#endif\n",
         "#ifndef E\n#define E\n#if 0\n/* never closed\n#endif\n#endif\n",
         "#ifndef E\n#define E\n#if 0\n#if 1\n#else\n#else\n#endif\n#endif\n#endif\n",
         "#ifndef E\n#define E\n#ifdef E\n#if 0\n#endif\n",
     ];
     let opts = PreprocessOptions::default();
-    for (n, text) in std::iter::once(valid).chain(errors).enumerate() {
+    for (n, text) in valid.into_iter().chain(errors).enumerate() {
         let header = dir.join(format!("skip{n}.h"));
         std::fs::write(&header, text).unwrap();
         let src = format!("#include \"skip{n}.h\"\n");
@@ -779,7 +984,7 @@ fn skipped_inactive_lines_match_scanned_ones() {
             .preprocess(&src, path, &opts)
             .map_err(|e| e.to_string());
         assert_eq!(skipped, scanned, "{text:?}");
-        assert_eq!(skipped.is_ok(), n == 0, "{skipped:?}");
+        assert_eq!(skipped.is_ok(), n < valid.len(), "{skipped:?}");
     }
     let got = preprocess(
         "#include \"skip0.h\"\n",
@@ -791,7 +996,7 @@ fn skipped_inactive_lines_match_scanned_ones() {
         .filter(|line| !line.starts_with('#'))
         .flat_map(str::split_whitespace)
         .collect();
-    assert_eq!(got, ["taken", "23", "b", "32", "after", "34"]);
+    assert_eq!(got, ["taken", "24", "b", "35", "after", "37"]);
 }
 
 #[test]

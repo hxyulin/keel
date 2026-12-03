@@ -1,6 +1,8 @@
 //! Static data: the bytes and relocations of objects with static storage.
 
 use super::*;
+use crate::eval::{Comma, Eval, Folded};
+use crate::int_const::Policy;
 
 fn write_le(bytes: &mut [u8], v: u128) {
     for (i, b) in bytes.iter_mut().enumerate() {
@@ -51,7 +53,7 @@ impl<'p> Gen<'p> {
             }
         }
         let flexible = flexible_start(self.p.structs, global.ty);
-        let mut extent = nominal;
+        let mut initialized = 0;
         for item in items {
             let (offset, width) = match item {
                 InitItem::Bytes { offset, bytes } => (*offset, bytes.len() as u64),
@@ -72,9 +74,9 @@ impl<'p> Gen<'p> {
                     "initializer exceeds static object storage",
                 ));
             }
-            extent = extent.max(end);
+            initialized = initialized.max(end);
         }
-        let size = usize::try_from(extent)
+        let size = usize::try_from(nominal.max(initialized))
             .ok()
             .filter(|&size| size <= u32::MAX as usize)
             .ok_or_else(|| {
@@ -92,26 +94,24 @@ impl<'p> Gen<'p> {
             global.align.max(1)
         } as u32;
         let pointer_bytes = self.p.c_layout.pointer_bytes() as usize;
-        let mut bytes = vec![0u8; size];
+        // The zeros after the last initializer need no image.
+        let mut bytes = vec![0u8; initialized as usize];
         let mut relocs: Vec<(usize, String, i64)> = Vec::new();
         for item in items {
             match item {
                 InitItem::Bytes { offset, bytes: b } => {
                     let start = *offset as usize;
-                    let n = b.len().min(size - start);
-                    bytes[start..start + n].copy_from_slice(&b[..n]);
+                    bytes[start..start + b.len()].copy_from_slice(b);
                 }
                 InitItem::Expr { offset, expr, bits } => {
                     let offset = *offset as usize;
                     // All declarations have merged: only final strong binding
                     // proves a global address nonnull in a static initializer.
-                    let value = crate::eval::eval_constant_with_binding_and_layout(
-                        expr,
-                        true,
-                        &|g| self.p.globals[g].weak.is_none(),
-                        self.p.c_layout,
-                    );
-                    let Some(value) = value else {
+                    let nonnull = |g: usize| self.p.globals[g].weak.is_none();
+                    let folded = Eval::new(self.p.c_layout, &nonnull, Policy::CONSTANT)
+                        .with_strings(&self.p.strings)
+                        .eval(expr, Comma::Constant);
+                    let Some(Folded { value, .. }) = folded else {
                         return Err(Error::new(expr.loc, "initializer is not a constant"));
                     };
                     let width = self.types().size(&expr.ty) as usize;
@@ -216,6 +216,12 @@ impl<'p> Gen<'p> {
             pos = offset + pointer_bytes;
         }
         push_bytes(&mut items, &bytes[pos..]);
+        let rest = (size - bytes.len()) as u32;
+        match items.last_mut() {
+            Some(DataItem::Zero(zeros)) => *zeros += rest,
+            _ if rest > 0 => items.push(DataItem::Zero(rest)),
+            _ => {}
+        }
         if items.is_empty() {
             items.push(DataItem::Zero(1));
         }

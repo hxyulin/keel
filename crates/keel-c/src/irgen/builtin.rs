@@ -167,7 +167,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             Builtin::AtomicLoad
                 | Builtin::AtomicStore
                 | Builtin::AtomicRmw { .. }
-                | Builtin::AtomicFloatRmw { .. }
+                | Builtin::AtomicArithmetic { .. }
         ) && let ExprKind::Addr(obj) = args[0].kind
         {
             let align = match obj.kind {
@@ -251,7 +251,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             }
             return Ok(None);
         }
-        if let Builtin::AtomicFloatRmw { op, new } = op {
+        if let Builtin::AtomicArithmetic { op, new } = op {
             let ty = e.ty;
             let float = ty.is_float();
             let bits = if !float {
@@ -301,7 +301,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         let ins = self.b.ins();
         Ok(Some(match op {
             Builtin::AtomicGeneric { .. }
-            | Builtin::AtomicFloatRmw { .. }
+            | Builtin::AtomicArithmetic { .. }
             | Builtin::X86CpuSupports(_)
             | Builtin::ConstantQuery
             | Builtin::X86CpuInit => unreachable!(),

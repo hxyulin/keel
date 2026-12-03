@@ -317,6 +317,12 @@ fn check_debug_info(module: &Module, lookup: &Names<'_>) -> Vec<VerifierError> {
             });
         }
     }
+    let scopes: FxHashMap<&str, usize> = module
+        .functions
+        .iter()
+        .filter(|_| !module.debug_globals.is_empty())
+        .map(|f| (f.name.as_str(), f.debug_scopes.len()))
+        .collect();
     for global in &module.debug_globals {
         let location = format!("dglobal {:?}", global.name);
         if !known(global.ty) {
@@ -327,8 +333,19 @@ fn check_debug_info(module: &Module, lookup: &Names<'_>) -> Vec<VerifierError> {
         }
         if lookup.data_object(&global.symbol).is_none() {
             errors.push(VerifierError {
-                location,
+                location: location.clone(),
                 message: format!("@{} is not a data object", global.symbol),
+            });
+        }
+        // Passes may remove the function.
+        if let (Some(name), Some(scope)) = (&global.function, global.scope)
+            && scopes
+                .get(name.as_str())
+                .is_some_and(|&n| scope.index() >= n)
+        {
+            errors.push(VerifierError {
+                location,
+                message: format!("is in {scope}, which @{name} does not have"),
             });
         }
     }
@@ -1967,7 +1984,9 @@ fn check_convert(op: ConvertOp, from: Type, to: Type) -> Result<(), &'static str
 fn layout_contains_zmm(layout: &crate::Layout) -> bool {
     match layout {
         crate::Layout::Scalar(t) => t.vector().is_some_and(|shape| shape.bytes() == 64),
-        crate::Layout::Struct(fields) => fields.iter().any(layout_contains_zmm),
+        crate::Layout::Struct(fields) | crate::Layout::Packed(fields) => {
+            fields.iter().any(layout_contains_zmm)
+        }
         crate::Layout::Array(elem, _) => layout_contains_zmm(elem),
     }
 }
@@ -1975,7 +1994,9 @@ fn layout_contains_zmm(layout: &crate::Layout) -> bool {
 fn layout_contains_f64x1(layout: &crate::Layout) -> bool {
     match layout {
         crate::Layout::Scalar(t) => *t == Type::Vector(crate::VectorType::F64x1),
-        crate::Layout::Struct(fields) => fields.iter().any(layout_contains_f64x1),
+        crate::Layout::Struct(fields) | crate::Layout::Packed(fields) => {
+            fields.iter().any(layout_contains_f64x1)
+        }
         crate::Layout::Array(elem, _) => layout_contains_f64x1(elem),
     }
 }

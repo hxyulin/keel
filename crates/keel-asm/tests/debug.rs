@@ -175,9 +175,16 @@ fn keel_types_scopes_and_variables_verify() {
         "DW_TAG_structure_type",
         "DW_TAG_enumeration_type",
         "DW_TAG_lexical_block",
+        "DW_TAG_unspecified_parameters",
     ] {
         assert!(info.contains(tag), "missing {tag}");
     }
+    // The static locals are inside the function, the last in its inner scope.
+    let (_, function) = info.split_once("DW_TAG_subprogram").unwrap();
+    let (function, _) = function.split_once("DW_TAG_base_type").unwrap();
+    let (outer, scope) = function.split_once("DW_TAG_lexical_block").unwrap();
+    assert!(outer.contains("\"head\""), "{info}");
+    assert!(scope.contains("\"head\""), "{info}");
 }
 
 #[test]

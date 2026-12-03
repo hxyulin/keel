@@ -82,10 +82,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         .goto_labels
                         .iter()
                         .enumerate()
-                        .map(|(i, &label)| {
-                            self.asm_goto_targets.push((label, asm.loc));
-                            (i as i64 + 1, call(self.label_block(label)))
-                        })
+                        .map(|(i, &label)| (i as i64 + 1, call(self.label_block(label))))
                         .collect();
                     self.b.ins().switch(values[0], call(fallthrough), cases);
                     self.switch_to(fallthrough);
@@ -164,26 +161,43 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.leave_scope(depth)?;
             }
             Stmt::If(cond, then, els) => {
-                self.ensure_block();
-                self.mark_switch_work();
-                self.set_loc(cond.loc);
-                let (t, f, end) = (self.new_block(), self.new_block(), self.new_block());
-                self.branch_full(cond, t, f)?;
-                self.b.seal_block(t);
-                self.b.seal_block(f);
-                self.switch_to(t);
-                self.stmt(then)?;
-                self.jump_to(end);
-                self.switch_to(f);
-                match els {
-                    Some(els) => self.stmt(els)?,
-                    // The jump past the `then` branch is the condition's,
-                    // not the last line of that branch's.
-                    None => self.set_loc(cond.loc),
+                // Loop over an `else if` chain, which can be long.
+                let (mut cond, mut then, mut els) = (cond, then, els);
+                let mut outer = Vec::new();
+                let mut end = loop {
+                    self.ensure_block();
+                    self.mark_switch_work();
+                    self.set_loc(cond.loc);
+                    let (t, f, end) = (self.new_block(), self.new_block(), self.new_block());
+                    self.branch_full(cond, t, f)?;
+                    self.b.seal_block(t);
+                    self.b.seal_block(f);
+                    self.switch_to(t);
+                    self.stmt(then)?;
+                    self.jump_to(end);
+                    self.switch_to(f);
+                    match els {
+                        Some(Stmt::If(next_cond, next_then, next_els)) => {
+                            outer.push(end);
+                            (cond, then, els) = (next_cond, next_then, next_els);
+                            continue;
+                        }
+                        Some(els) => self.stmt(els)?,
+                        // The jump past the `then` branch is the condition's,
+                        // not the last line of that branch's.
+                        None => self.set_loc(cond.loc),
+                    }
+                    break end;
+                };
+                loop {
+                    self.jump_to(end);
+                    self.b.seal_block(end);
+                    self.switch_to(end);
+                    match outer.pop() {
+                        Some(next) => end = next,
+                        None => break,
+                    }
                 }
-                self.jump_to(end);
-                self.b.seal_block(end);
-                self.switch_to(end);
             }
             Stmt::While(cond, body) => {
                 self.ensure_block();
@@ -354,14 +368,16 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     warnings.annotation(self.b.current_block());
                 }
             }
-            Stmt::Break => {
+            Stmt::Break(loc) => {
                 self.ensure_block();
+                self.set_loc(*loc);
                 let (target, depth) = *self.breaks.last().unwrap();
                 self.emit_exit_actions(depth)?;
                 self.jump_to(target);
             }
-            Stmt::Continue => {
+            Stmt::Continue(loc) => {
                 self.ensure_block();
+                self.set_loc(*loc);
                 let (target, depth) = *self.continues.last().unwrap();
                 self.emit_exit_actions(depth)?;
                 self.jump_to(target);
@@ -393,7 +409,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     })?,
                 }
             }
-            Stmt::Goto(label) => {
+            Stmt::Goto(label, loc) => {
                 if self.has_vm_types() {
                     return Err(Error::new(
                         self.def.loc,
@@ -401,6 +417,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     ));
                 }
                 self.ensure_block();
+                self.set_loc(*loc);
                 if let Some(warnings) = &mut self.switch_warnings {
                     warnings.goto(self.b.current_block());
                 }

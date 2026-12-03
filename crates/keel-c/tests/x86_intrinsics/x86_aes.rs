@@ -175,7 +175,7 @@ fn aes_keyassist_reuses_defined_bounded_ice_proof() {
 fn native_c_wrappers_independent_oracle_and_single_evaluation() {
     use std::{fs, process::Command};
     if !std::is_x86_feature_detected!("aes") || !std::is_x86_feature_detected!("sse2") {
-        return;
+        keel_test_support::skip!("host lacks AES");
     }
     let ops = [
         "aesenc",

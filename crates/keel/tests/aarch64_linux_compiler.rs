@@ -110,7 +110,7 @@ fn cross_target_c_and_ir_emit_elf_with_debug() {
 #[test]
 fn native_linux_abi_interoperates_with_clang_in_both_directions() {
     if !cfg!(all(target_arch = "aarch64", target_os = "linux")) {
-        return;
+        keel_test_support::skip!("requires AArch64 Linux");
     }
     let dir = std::env::temp_dir().join(format!("keel-arm-compiler-native-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

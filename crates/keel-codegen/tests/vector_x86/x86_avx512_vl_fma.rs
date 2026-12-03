@@ -235,7 +235,7 @@ fn vl_fma_preserves_allocated_xmm12_in_128_bit_functions() {
         }
     }
     if !std::is_x86_feature_detected!("avx512vl") {
-        return;
+        keel_test_support::skip!("host lacks AVX512VL");
     }
     let source = "func @pressure(ptr,ptr,ptr,ptr,ptr,i8) {\n\
 block0(v0:ptr,v1:ptr,v2:ptr,v3:ptr,v4:ptr,v5:i8):\n\

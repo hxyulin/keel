@@ -16,6 +16,7 @@
 //!   call.
 
 use crate::ast::*;
+use crate::ast_visit::{Visitor, walk_expr};
 use crate::debug::DebugTypes;
 use crate::eval::{Base, Const, eval, fold_int, small_int};
 use crate::parse::Parser;
@@ -44,6 +45,24 @@ mod place;
 mod stmt;
 pub(crate) mod wasm_scalar;
 use self::{dispatch::*, fold::*};
+
+/// Rejects unsupported values in everything that could be emitted.
+struct ValueCheck<'g, 'a>(&'g Gen<'a>);
+
+impl<'a> Visitor<'a> for ValueCheck<'_, 'a> {
+    type Error = Error;
+
+    fn expression(&mut self, e: &Expr<'a>, use_: ExprUse) -> R<()> {
+        self.0.check_value_expr(e, use_)?;
+        // Type-generic macros such as glibc's `fpclassify` name a function
+        // for each type and select one with a constant condition.
+        if let Some((cond, arm)) = selected_arm(e, self.0.p.c_layout) {
+            self.expr(cond)?;
+            return self.expr(arm);
+        }
+        walk_expr(self, e)
+    }
+}
 
 /// A source parameter either has one IR operand or no ABI payload.
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +121,9 @@ pub struct Gen<'p> {
     /// Data made up for local initializers: bytes to symbol.
     anon: HashMap<Vec<u8>, String>,
     dtypes: DebugTypes,
+    /// The function and scope of each static local of the functions emitted
+    /// with debug info.
+    static_locals: HashMap<usize, (&'p str, Option<DebugScope>)>,
     /// Alignment facts for objects emitted into this module.
     generated_alignments: HashMap<String, u32>,
     /// Worker-owned caches and reusable SSA tables; never shared between jobs.
@@ -174,6 +196,7 @@ impl<'p> Gen<'p> {
             unprototyped: HashMap::default(),
             anon: HashMap::default(),
             dtypes: DebugTypes::default(),
+            static_locals: HashMap::default(),
             generated_alignments: HashMap::default(),
             context: FunctionContext {
                 global_alignments: None,
@@ -227,20 +250,7 @@ impl<'p> Gen<'p> {
             for local in def.locals.iter().filter(|l| !l.compound_literal) {
                 self.check_value_type(&local.ty, def.loc)?;
             }
-            let mut error = None;
-            for stmt in def.body {
-                visit_stmt_exprs(stmt, &mut |e, use_| {
-                    if let Err(e) = self.check_value_expr(e, use_) {
-                        error = Some(e);
-                        None
-                    } else {
-                        Some(())
-                    }
-                });
-                if let Some(error) = error.take() {
-                    return Err(error);
-                }
-            }
+            ValueCheck(&self).statements(def.body)?;
             if def.locals.iter().any(|l| l.cleanup.is_some()) {
                 for &(g, loc) in &def.direct_calls {
                     if crate::parse::nonlocal_exit(&self.p.globals[g]) {
@@ -268,18 +278,7 @@ impl<'p> Gen<'p> {
             if global.defined && !global.compound_literal && !matches!(global.ty, Ty::Func(_)) {
                 self.check_value_type(&global.ty, Loc::default())?;
                 if let Some(init) = &global.init {
-                    let mut error = None;
-                    visit_init_exprs(init, &mut |e, use_| {
-                        if let Err(e) = self.check_value_expr(e, use_) {
-                            error = Some(e);
-                            None
-                        } else {
-                            Some(())
-                        }
-                    });
-                    if let Some(error) = error {
-                        return Err(error);
-                    }
+                    ValueCheck(&self).initializer(init)?;
                 }
             }
         }
@@ -463,10 +462,18 @@ impl<'p> Gen<'p> {
                         let ty = self
                             .debug_type(&global.ty, &global.sugar)
                             .expect("a void object");
+                        // Only a function that is emitted refers to its
+                        // static locals.
+                        let (function, scope) = match self.static_locals.get(&g) {
+                            Some(&(function, scope)) => (Some(function.to_owned()), scope),
+                            None => (None, None),
+                        };
                         self.module.debug_globals.push(DebugGlobal {
                             name: global.name.to_owned(),
                             ty,
                             symbol: global.symbol.to_owned(),
+                            function,
+                            scope,
                         });
                     }
                 }
@@ -723,12 +730,7 @@ impl<'p> Gen<'p> {
         {
             self.check_value_type(&e.ty, e.loc)?;
             if let Some(init) = &self.p.globals[g].init {
-                let mut result = Ok(());
-                visit_init_exprs(init, &mut |e, use_| {
-                    result = self.check_value_expr(e, use_);
-                    result.as_ref().ok().copied()
-                });
-                result?;
+                ValueCheck(self).initializer(init)?;
             }
         }
         // Array expressions decay to pointers. Taking an object's address or
@@ -750,7 +752,7 @@ impl<'p> Gen<'p> {
     }
 
     fn check_value_type(&self, ty: &Ty, loc: Loc) -> R<()> {
-        if let Some(name) = self.types().unsupported_value(ty) {
+        if let Some(name) = self.types().contents(ty).unsupported {
             return Err(Error::new(
                 loc,
                 format!("values containing `{name}` are not supported"),
@@ -906,7 +908,6 @@ impl<'p> Gen<'p> {
             breaks: Vec::new(),
             continues: Vec::new(),
             labels: HashMap::default(),
-            asm_goto_targets: Vec::new(),
             callees: HashMap::default(),
             dispatch: None,
             dispatch_table,
@@ -979,7 +980,9 @@ impl<'p> Gen<'p> {
             // Only scopes with variables need to be told apart.
             let named = |local: &&Local| !local.name.contains('.');
             let mut has_vars = vec![false; def.scopes.len()];
-            for scope in def.locals.iter().filter(named).filter_map(|l| l.scope) {
+            let locals = def.locals.iter().filter(named).filter_map(|l| l.scope);
+            let statics = def.static_locals.iter().filter_map(|&(_, scope)| scope);
+            for scope in locals.chain(statics) {
                 has_vars[scope] = true;
             }
             for (scope, parent) in def.scopes.iter().enumerate() {
@@ -989,6 +992,11 @@ impl<'p> Gen<'p> {
                     DebugScope::new(fg.b.function().debug_scopes.len() - 1)
                 });
                 fg.scopes.push(own.or(parent));
+            }
+            let function = fg.g.p.globals[def.global].symbol;
+            for &(g, scope) in &def.static_locals {
+                let scope = scope.and_then(|s| fg.scopes[s]);
+                fg.g.static_locals.insert(g, (function, scope));
             }
             for (id, local) in def.locals.iter().enumerate() {
                 let location = match fg.locals[id] {
@@ -1034,9 +1042,16 @@ impl<'p> Gen<'p> {
                 Storage::Var(var) => fg.b.def_var(var, value),
                 // The callee owns its copy of a struct passed by value.
                 // The debugger needs it at a fixed place in the frame, so
-                // with debug info it is copied there.
+                // with debug info it is copied there. So is a struct that the
+                // convention aligns less than its type, if its address can
+                // be seen.
                 Storage::Slot(slot) if def.locals[id].ty.is_pair_or_struct() => {
-                    if fg.g.debug {
+                    let ty = &def.locals[id].ty;
+                    let aligned = match &fg.b.function().sig.params[index].purpose {
+                        Purpose::ByVal(layout) => layout.align() >= fg.g.types().align(ty),
+                        _ => true,
+                    };
+                    if fg.g.debug || def.locals[id].in_memory && !aligned {
                         let addr = fg.b.ins().stack_addr(slot);
                         fg.copy(addr, value, &def.locals[id].ty);
                     } else {
@@ -1074,13 +1089,14 @@ impl<'p> Gen<'p> {
         if !fg.terminated {
             fg.return_default()?;
         }
-        for &(label, loc) in &fg.asm_goto_targets {
-            if fg.b.function().block_insts(fg.labels[label]).is_empty() {
-                return Err(Error::new(
-                    loc,
-                    format!("asm goto references undefined label `{label}`"),
-                ));
-            }
+        // The parser checked that labels exist, but one in an unevaluated
+        // operand is never lowered.
+        if fg
+            .labels
+            .values()
+            .any(|&block| fg.b.function().block_insts(block).is_empty())
+        {
+            return Err(Error::new(def.loc, "goto enters an unevaluated operand"));
         }
         fg.emit_dispatch();
         fg.b.seal_all_blocks();
@@ -1200,7 +1216,6 @@ struct FnGen<'g, 'p, 'f> {
     has_cleanup: bool,
     cleanup_jumps: crate::cleanup_jumps::CleanupJumps<'p>,
     labels: HashMap<&'p str, Block>,
-    asm_goto_targets: Vec<(&'p str, Loc)>,
     /// Functions already imported, by global: their signatures are fixed
     /// by a prototype or definition.
     callees: HashMap<usize, keel_ir::FuncRef>,

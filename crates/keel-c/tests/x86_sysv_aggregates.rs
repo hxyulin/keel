@@ -14,6 +14,7 @@ fn param_layout(source: &str, target: Target) -> String {
     )
     .unwrap();
     keel_ir::verify_module(&module).unwrap();
+    let module = keel_ir::parse(&module.to_string()).unwrap();
     let f = module.functions.iter().find(|f| f.name == "f").unwrap();
     let Purpose::ByVal(layout) = &f.sig.params[0].purpose else {
         panic!("not byval: {:?}", f.sig.params[0]);
@@ -45,6 +46,34 @@ fn x86_layouts_follow_eightbyte_classes() {
         ("struct { double a, b; }", "[2 x f64]"),
         ("struct { float a, b, c; }", "[3 x f32]"),
         ("struct { double a; long b, c; }", "[3 x i64]"),
+        // They keep the alignment of the type too.
+        (
+            "struct { _Alignas(16) float v[4]; }",
+            "{[0 x i128], [4 x f32]}",
+        ),
+        (
+            "struct { _Alignas(16) double v[4]; }",
+            "{[0 x i128], [4 x f64]}",
+        ),
+        ("union { float f; float v[2]; }", "[2 x f32]"),
+        // Packed fields at natural offsets keep their classes.
+        (
+            "struct __attribute__((packed)) { double d; char c; }",
+            "packed {f64, i8}",
+        ),
+        (
+            "struct __attribute__((packed)) { float x, y, z; short s; }",
+            "packed {f64, [6 x i8]}",
+        ),
+        (
+            "struct __attribute__((packed)) { double d; float f; }",
+            "packed {f64, f32}",
+        ),
+        // Others put the record in memory.
+        (
+            "struct __attribute__((packed)) { char c; double d; }",
+            "packed {i8, i16, [6 x i8]}",
+        ),
     ] {
         let source = format!("typedef {record} R; long f(R r) {{ return 0; }}");
         assert_eq!(
@@ -53,24 +82,42 @@ fn x86_layouts_follow_eightbyte_classes() {
             "{record}"
         );
     }
-    // AAPCS64 classifies by size and HFA alone.
-    let source = "struct R { double d; long l; }; long f(struct R r) { return 0; }";
-    assert_eq!(param_layout(source, Target::Aarch64LinuxGnu), "[2 x i64]");
 }
 
+/// AAPCS64 classifies by size and HFA alone. An HFA keeps its alignment on the
+/// Linux stack, where Darwin packs it.
 #[test]
-fn x86_floats_under_four_byte_alignment_fail_closed() {
-    let error = keel_c::compile(
-        "struct __attribute__((packed)) R { double d; float f; }; long f(struct R r) { return 0; }",
-        "packed.c",
-        keel_c::Options {
-            target: Target::X86_64LinuxGnu,
-            debug_info: false,
-            ..Default::default()
-        },
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("4-byte alignment"), "{error}");
+fn aarch64_layouts_follow_homogeneous_aggregates() {
+    use Target::{Aarch64AppleDarwin as Darwin, Aarch64LinuxGnu as Linux};
+    for (target, record, layout) in [
+        (Linux, "struct { double d; long l; }", "[2 x i64]"),
+        (
+            Darwin,
+            "union { struct { float x, y, z, w; }; float v[4]; }",
+            "[4 x f32]",
+        ),
+        (Darwin, "union { float f; double d; }", "[1 x i64]"),
+        (
+            Darwin,
+            "struct { struct {} e; float x; struct {} f[2]; float y; }",
+            "[2 x f32]",
+        ),
+        (Darwin, "struct { float x, y; float z[0]; }", "[2 x i32]"),
+        (Darwin, "struct { _Alignas(16) float v[4]; }", "[4 x f32]"),
+        (
+            Linux,
+            "struct { _Alignas(16) float v[4]; }",
+            "{[0 x i128], [4 x f32]}",
+        ),
+        (
+            Linux,
+            "struct __attribute__((aligned(16))) { float v[4]; }",
+            "[4 x f32]",
+        ),
+    ] {
+        let source = format!("typedef {record} R; long f(R r) {{ return 0; }}");
+        assert_eq!(param_layout(&source, target), layout, "{record}");
+    }
 }
 
 /// Each side of every call is built once by Keel and once by GCC or Clang.

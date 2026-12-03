@@ -76,6 +76,18 @@ fn unsupported_cleanup_entries_and_vm_jumps_are_diagnosed() {
             "bypasses initialization",
         ),
         (
+            "switch(3){int x CLEAN=1;case 1:return 2;}return 0;",
+            "switch bypasses initialization",
+        ),
+        (
+            "switch(3){case 0:;int x CLEAN=1;default:return 2;}return 0;",
+            "switch bypasses initialization",
+        ),
+        (
+            "int x CLEAN=1;switch(3){case 0:return ({case 1:;1;});}return 0;",
+            "switch enters a statement expression",
+        ),
+        (
             "{goto inner;} {int x CLEAN=1;inner:return 0;}",
             "bypasses initialization",
         ),

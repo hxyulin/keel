@@ -220,15 +220,13 @@ impl Cursor {
                 match Self::regs(&mut self.floats, count, Loc::FReg) {
                     Some(regs) => ArgLoc::InRegs(regs),
                     None => {
-                        let size = ty.bytes().unwrap();
-                        ArgLoc::OnStack(self.stack(
-                            if self.linux {
-                                (size * count).next_multiple_of(8)
-                            } else {
-                                size * count
-                            },
-                            if self.linux { size.max(8) } else { size },
-                        ))
+                        let size = ty.bytes().unwrap() * count;
+                        let align = layout.align() as u32;
+                        ArgLoc::OnStack(if self.linux {
+                            self.stack(size.next_multiple_of(8), align.max(8))
+                        } else {
+                            self.stack(size, align)
+                        })
                     }
                 }
             }
@@ -418,6 +416,17 @@ mod tests {
                 ArgLoc::Value(Slot::Stack(12)),
                 ArgLoc::OnStack(16)
             ]
+        );
+        // AAPCS64 gives a 16-byte aligned one an aligned slot.
+        let aligned = s(vec![
+            Layout::Array(Box::new(t(Type::I128)), 0),
+            Layout::Array(Box::new(t(Type::F32)), 4),
+        ]);
+        let mut args: Vec<ArgKind> = (0..9).map(|_| ArgKind::Value(Type::F64)).collect();
+        args.push(ArgKind::ByVal(&aligned));
+        assert_eq!(
+            arg_locs_for(&args, args.len(), true).0[9],
+            ArgLoc::OnStack(16)
         );
 
         let s16 = s(vec![t(Type::I64), t(Type::I64)]);

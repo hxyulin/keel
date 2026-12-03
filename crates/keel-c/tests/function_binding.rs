@@ -146,3 +146,30 @@ fn profiled_frontend_preserves_default_binding_policy() {
         assert_eq!(ordinary.to_string(), profiled.to_string());
     }
 }
+
+#[test]
+fn block_externs_keep_file_scope_typedefs_and_enumerators() {
+    let source = "typedef int T; enum { N = 5 };\
+        int f(void) { extern int T, N, L; return T + N + L; }\
+        typedef short L; int g(void) { extern int T, L; return T * L; }\
+        T x = N; _Static_assert(sizeof(L) == 2, \"typedef\");";
+    let module = keel_c::compile(source, "extern.c", Options::default()).unwrap();
+    let text = module.to_string();
+    for name in ["T", "N", "L"] {
+        let count = text.matches(&format!("decl data @{name}")).count();
+        assert_eq!(count, 1, "{text}");
+    }
+}
+
+#[test]
+fn static_locals_get_distinct_symbols() {
+    let source = "int a __asm__(\"_f.x\") = 1;\
+        int f(int n) { { static int x = 2; n += x++; } int (*p)(int k, int (*)[n + k]) = 0;\
+        static int x = 3; return n + x++ + !p; }";
+    let module = keel_c::compile(source, "static.c", Options::default()).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let mut names: Vec<_> = module.data.iter().map(|d| &d.name).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 3, "{module}");
+}

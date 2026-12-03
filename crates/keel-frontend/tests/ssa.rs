@@ -547,3 +547,100 @@ fn reused_context_builds_the_same_ir() {
         assert_eq!(&format!("{func:?}"), want, "diamonds({n})");
     }
 }
+
+/// A read passes through every join above it, however many there are.
+#[test]
+fn read_through_many_joins() {
+    let mut func = Function::new("f", sig(&[Type::I8], &[Type::I64]));
+    let mut b = FunctionBuilder::new(&mut func);
+    let entry = b.create_block();
+    b.switch_to_block(entry);
+    b.seal_block(entry);
+    let c = b.append_block_param(entry, Type::I8);
+    let x = b.declare_var(Type::I64);
+    let one = b.ins().iconst(Type::I64, 1);
+    b.def_var(x, one);
+    for _ in 0..30_000 {
+        let (then, join) = (b.create_block(), b.create_block());
+        b.ins().brif(c, then, &[], join, &[]);
+        b.seal_block(then);
+        b.switch_to_block(then);
+        b.ins().jump(join, &[]);
+        b.seal_block(join);
+        b.switch_to_block(join);
+    }
+    let result = b.use_var(x);
+    assert_eq!(result, one);
+    b.ins().return_(&[result]);
+    b.finalize();
+}
+
+/// Unreachable blocks can form a loop with no way in. A variable read there
+/// has no definition, so it reads zero.
+#[test]
+fn unreachable_loop_reads_zero() {
+    let mut func = Function::new("f", sig(&[Type::I8], &[Type::I64]));
+    let mut b = FunctionBuilder::new(&mut func);
+    let [entry, head, back, exit] = [(); 4].map(|_| b.create_block());
+    let x = b.declare_var(Type::I64);
+
+    b.switch_to_block(entry);
+    let c = b.append_block_param(entry, Type::I8);
+    let one = b.ins().iconst(Type::I64, 1);
+    b.def_var(x, one);
+    b.ins().return_(&[one]);
+    b.switch_to_block(head);
+    b.ins().brif(c, exit, &[], back, &[]);
+    b.switch_to_block(back);
+    b.ins().jump(head, &[]);
+    b.seal_all_blocks();
+    b.switch_to_block(exit);
+    let result = b.use_var(x);
+    b.ins().return_(&[result]);
+    b.finalize();
+    assert!(func.to_string().contains("iconst.i64 0"), "{func}");
+}
+
+/// ```c
+/// p0 = 0; if (c) goto e0; ... pn = n; if (c) goto en; return 0;
+/// en: use(pn); ... e0: use(p0); return 1;
+/// ```
+/// Every way to a label passes the same value of the variable it uses, so no
+/// parameter remains.
+#[test]
+fn cleanup_labels_need_no_parameters() {
+    let mut func = Function::new("f", sig(&[Type::I8], &[Type::I64]));
+    let mut b = FunctionBuilder::new(&mut func);
+    let entry = b.create_block();
+    b.switch_to_block(entry);
+    let c = b.append_block_param(entry, Type::I8);
+    let vars = [(); 40].map(|_| b.declare_var(Type::I64));
+    let labels = vars.map(|_| b.create_block());
+    for (i, (&var, &label)) in vars.iter().zip(&labels).enumerate() {
+        let value = b.ins().iconst(Type::I64, i as i64);
+        b.def_var(var, value);
+        let next = b.create_block();
+        b.ins().brif(c, label, &[], next, &[]);
+        b.seal_block(next);
+        b.switch_to_block(next);
+    }
+    let zero = b.ins().iconst(Type::I64, 0);
+    b.ins().return_(&[zero]);
+    for i in (0..labels.len()).rev() {
+        b.switch_to_block(labels[i]);
+        let value = b.use_var(vars[i]);
+        b.ins().iadd(value, value);
+        if i > 0 {
+            b.ins().jump(labels[i - 1], &[]);
+        } else {
+            b.ins().return_(&[value]);
+        }
+    }
+    b.seal_all_blocks();
+    b.finalize();
+
+    verify(&func).unwrap();
+    for label in labels {
+        assert!(func.block_params(label).is_empty(), "{func}");
+    }
+}

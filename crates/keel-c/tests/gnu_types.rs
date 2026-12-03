@@ -344,3 +344,35 @@ fn vector_conditions_require_scalars() {
         }
     }
 }
+
+#[test]
+fn repeated_type_specifiers_do_not_select_another_type() {
+    let source = "unsigned unsigned a; signed long signed long int b;\
+        _Static_assert(_Generic(a, unsigned: 1) && _Generic(b, long long: 1), \"\");";
+    compile(source, Target::X86_64LinuxGnu).unwrap();
+    clang_accepts(source, Target::X86_64LinuxGnu);
+    for source in [
+        "int int a;",
+        "char char a;",
+        "float float a;",
+        "void void *a;",
+        "long long long a;",
+        "long long long long a;",
+        "signed unsigned a;",
+    ] {
+        compile(source, Target::X86_64LinuxGnu).unwrap_err();
+        clang_checks(source, Target::X86_64LinuxGnu, false);
+    }
+}
+
+#[test]
+fn parenthesized_typedef_names_are_redeclared_except_in_parameters() {
+    let source = "typedef int T; struct S { int (T), (*(U)); T x; };\
+        int f(int (T)); int f(int (*)(T)); int g(int (*(T))); int g(int *(*)(T));\
+        int h(void) { T (T) = 4, (*(U)) = &T; return *U; }\
+        int i(void) { typedef char (T)[7]; return sizeof(T); }\
+        int j(void) { for (int (T) = 2;;) return T; }\
+        _Static_assert(sizeof(int (*)(T)) == 8, \"\");";
+    compile(source, Target::X86_64LinuxGnu).unwrap();
+    clang_accepts(source, Target::X86_64LinuxGnu);
+}

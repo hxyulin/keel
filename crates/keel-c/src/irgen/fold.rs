@@ -53,7 +53,7 @@ pub(super) fn same_truth<'e, 'a>(e: &'e Expr<'a>, layout: CDataLayout) -> Option
     match &e.kind {
         ExprKind::Cast(a) => {
             let to_bool = e.ty == Ty::Int(IntKind::Bool)
-                && (a.ty.is_integer() || a.ty.is_ptr() || matches!(a.ty, Ty::Float | Ty::Double));
+                && (a.ty.is_integer() || a.ty.is_ptr() || a.ty.is_real_float());
             let keeps = to_bool
                 || e.ty.is_ptr() && a.ty.is_ptr()
                 || matches!((e.ty.int_kind(), a.ty.int_kind()),
@@ -140,6 +140,23 @@ pub(super) fn expected_fallthrough<'e, 'a>(
             _ => return None,
         }
     }
+}
+
+/// The condition and the only arm to emit, if `e` is a conditional with a
+/// constant condition and no label in its other arm.
+pub(super) fn selected_arm<'e, 'a>(
+    e: &'e Expr<'a>,
+    layout: CDataLayout,
+) -> Option<(&'e Expr<'a>, &'e Expr<'a>)> {
+    let ExprKind::Cond(cond, yes, no) = e.kind else {
+        return None;
+    };
+    let (arm, other) = if fold_int(cond, FOLD_DEPTH, layout)? != 0 {
+        (yes, no)
+    } else {
+        (no, yes)
+    };
+    no_statements(other, 64).then_some((cond, arm))
 }
 
 /// Whether `e` contains no statement (so no label) and no compound literal,

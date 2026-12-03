@@ -752,6 +752,93 @@ fn debugtrap_preserves_continuation_on_both_targets() {
     }
 }
 
+/// `break`, `continue` and `goto` have an instruction to stop at, even where
+/// their target comes next.
+#[test]
+fn jumps_have_their_own_line() {
+    let src = "int g(int);
+int f(void) {
+    int s = 0;
+    for (int i = 0; i < 5; i++) {
+        if (g(i) == 3)
+            continue;
+        if (g(i) == 4) {
+            s++;
+            break;
+        }
+        s += i;
+    }
+    if (s)
+        goto out;
+    s = 1;
+out:
+    return s;
+}
+";
+    for target in keel_ir::Target::NATIVE {
+        let options = keel_c::Options {
+            target,
+            debug_info: true,
+            ..Default::default()
+        };
+        let module = keel_c::compile(src, "jumps.c", options).unwrap();
+        let asm = keel_codegen::compile(&module, target).unwrap();
+        let branch = if target == keel_ir::Target::X86_64LinuxGnu {
+            "jmp"
+        } else {
+            "b\t"
+        };
+        for line in [6, 9, 14] {
+            let row = format!("\t.loc\t1 {line} ");
+            let (_, code) = asm
+                .split_once(&row)
+                .unwrap_or_else(|| panic!("{row}: {asm}"));
+            let first = code
+                .lines()
+                .skip(1)
+                .find(|l| !l.ends_with(':') && !l.trim_start().starts_with([';', '/', '#']));
+            assert!(
+                first.is_some_and(|l| l.trim_start().starts_with(branch)),
+                "line {line}: {first:?}\n{asm}"
+            );
+        }
+    }
+}
+
+#[test]
+fn debug_info_describes_static_locals_and_function_types() {
+    let src = "int n = 100;
+        struct Ops { int (*add)(int, int); double (*half)(const char *, ...); void (*old)(); } ops;
+        int f(void) { static int n = 1; { static int n = 2; n++; } return n; }";
+    let options = keel_c::Options {
+        debug_info: true,
+        ..Default::default()
+    };
+    let module = keel_c::compile(src, "statics.c", options).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let mut places: Vec<_> = module
+        .debug_globals
+        .iter()
+        .filter(|g| g.name == "n")
+        .map(|g| (g.function.as_deref(), g.scope.map(|s| s.to_string())))
+        .collect();
+    places.sort();
+    let inner = Some("ds0".to_string());
+    assert_eq!(
+        places,
+        [(None, None), (Some("f"), None), (Some("f"), inner)]
+    );
+    let text = module.to_string();
+    for ty in [
+        "= function dt0 (dt0, dt0)",
+        "base \"double\"",
+        ", ...)",
+        "= function void (...)",
+    ] {
+        assert!(text.contains(ty), "{ty}: {text}");
+    }
+}
+
 /// Aligned debug locations survive optimization and textual IR round trips.
 #[test]
 fn alignment_and_indirect_debug_locations_round_trip() {
@@ -869,23 +956,6 @@ fn alignment_abi_limits_are_diagnosed() {
             );
         }
     }
-    let src =
-        "struct S { char c; int x __attribute__((packed)); }; int f(struct S s) { return s.x; }";
-    let error = keel_c::compile(
-        src,
-        "test.c",
-        keel_c::Options {
-            target: keel_ir::Target::X86_64LinuxGnu,
-            ..Default::default()
-        },
-    )
-    .unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("unaligned fields passed by value on x86-64"),
-        "{error}"
-    );
 }
 
 /// Programs keel-c does not compile get an error at the right place.
@@ -909,8 +979,110 @@ fn rejected() {
             "error: member of an incomplete struct",
         ),
         (
+            "int a[1]; int a[2];",
+            "1:15: error: incompatible types in redeclaration",
+        ),
+        (
+            "extern struct A *p; extern struct B *p;",
+            "error: incompatible types in redeclaration",
+        ),
+        (
+            "extern int *p; extern int p[2];",
+            "error: incompatible types in redeclaration",
+        ),
+        (
+            "typedef int T[2]; typedef int T[3];",
+            "error: incompatible types in typedef redeclaration",
+        ),
+        (
+            "int x; static int x;",
+            "1:19: error: static and non-static declarations conflict",
+        ),
+        (
+            "static int x; int x;",
+            "error: static and non-static declarations conflict",
+        ),
+        (
+            "int f(void); static int f(void) { return 1; }",
+            "error: static and non-static declarations conflict",
+        ),
+        (
+            "extern int x = 1; int x = 2;",
+            "error: `x` is already initialized",
+        ),
+        (
+            "void f(void) { static int a; static int a; }",
+            "error: redeclaration of a static local",
+        ),
+        (
+            "typedef int T; int T;",
+            "error: `T` is already another kind of name in this scope",
+        ),
+        (
+            "enum E { A }; enum F { A = 3 };",
+            "1:24: error: enumerator `A` is already declared in this scope",
+        ),
+        (
+            "struct S { int a; }; struct S { int b; };",
+            "error: `S` is already defined",
+        ),
+        (
+            "struct S { struct S { int b; } a; };",
+            "error: a record is defined inside itself",
+        ),
+        ("struct S { int a; }; union S *p;", "error: `S` is a struct"),
+        (
+            "struct S { int a; struct { int b, a; }; };",
+            "error: duplicate member `a`",
+        ),
+        (
+            "struct S { int a[]; int b; };",
+            "error: a flexible array member must be the last member",
+        ),
+        (
+            "struct S { int a : 0; };",
+            "error: a named bit-field cannot have no width",
+        ),
+        (
+            "struct S; struct S s;",
+            "1:20: error: `s` has an incomplete type",
+        ),
+        ("void x;", "error: `x` has an incomplete type"),
+        (
+            "struct S { int a; }; int f(void) { struct S; struct S b; return 0; }",
+            "error: `b` has an incomplete type",
+        ),
+        (
+            "int f(int x) { return _Generic(x, default: 1, default: 2); }",
+            "error: more than one `default` association",
+        ),
+        (
+            "struct S { const int a; }; void f(struct S *p, struct S *q) { *p = *q; }",
+            "error: cannot assign a record that has a const member",
+        ),
+        (
             "int x = 1; int y = x;",
             "1:20: error: initializer is not a constant",
+        ),
+        (
+            "struct E {}; struct E e[3]; long n = &e[2] - &e[0];",
+            "error: initializer is not a constant",
+        ),
+        (
+            "int a[2][0]; enum { N = &a[1] - &a[0] };",
+            "error: expected an integer constant enumerator",
+        ),
+        (
+            "int a, b; int c = &a < &b;",
+            "error: initializer is not a constant",
+        ),
+        (
+            "int c = \"abc\"[4];",
+            "error: initializer is not a constant",
+        ),
+        (
+            "extern int w __attribute__((weak)); int c = &w != 0;",
+            "error: initializer is not a constant",
         ),
         (
             "int a[2] = { 1, 2, 3 };",
@@ -1107,6 +1279,30 @@ fn rejected() {
         (
             "typedef int Wide __attribute__((aligned(16))); Wide xs[2];",
             "error: array element size is not a multiple of its alignment",
+        ),
+        (
+            "int f(int c) { if (c) goto missing; return 7; }",
+            "1:28: error: undefined label `missing`",
+        ),
+        (
+            "void *f(void) { { __label__ a; a:; } return &&a; }",
+            "1:45: error: undefined label `a`",
+        ),
+        (
+            "void f(void) { a:; a:; }",
+            "1:20: error: duplicate label `a`",
+        ),
+        (
+            "int f(void) { goto a; return sizeof(({ a: 1; })); }",
+            "error: goto enters an unevaluated operand",
+        ),
+        (
+            "void f(void) { break; }",
+            "error: `break` outside a loop or switch",
+        ),
+        (
+            "void f(void) { for (;;) ; switch (1) { continue; } }",
+            "error: `continue` outside a loop",
         ),
         (
             "struct S { _Alignas(16) unsigned x:3; };",

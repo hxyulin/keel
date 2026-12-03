@@ -26,8 +26,7 @@ fn native_prefix_and_aliasing_hash_oracles() {
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "linux", target_arch = "x86_64")
     )) {
-        eprintln!("SKIP: native C kernel oracle requires AArch64 macOS or x86-64 Linux");
-        return;
+        keel_test_support::skip!("requires arm64 macOS or x86-64 Linux");
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("loop-memory-native");
     source(&dir);
@@ -125,7 +124,7 @@ fn ordered_float_batches_match_clang_and_emit_for_both_targets() {
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "linux", target_arch = "x86_64")
     )) {
-        return;
+        keel_test_support::skip!("requires arm64 macOS or x86-64 Linux");
     }
     fs::write(dir.join("oracle.c"), r#"
 #include <math.h>
@@ -246,8 +245,7 @@ fn automatic_literal_batches_match_the_native_strict_driver() {
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "linux", target_arch = "x86_64")
     )) {
-        eprintln!("SKIP: automatic batch oracle requires AArch64 macOS or x86-64 Linux");
-        return;
+        keel_test_support::skip!("requires arm64 macOS or x86-64 Linux");
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("automatic-batch-native");
     fs::create_dir_all(&dir).unwrap();
@@ -321,8 +319,7 @@ fn column_tiles_preserve_native_order_footprints_and_aliasing() {
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "linux", target_arch = "x86_64")
     )) {
-        eprintln!("SKIP: column-reduction oracle requires AArch64 macOS or x86-64 Linux");
-        return;
+        keel_test_support::skip!("requires arm64 macOS or x86-64 Linux");
     }
     let pipeline = format!(
         "simplify-cfg,canonicalize,stack-promote,instcombine,dce,loop-column-reduce,{}",
@@ -497,8 +494,7 @@ fn strict_absolute_maps_and_scalar_products_keep_native_bits_and_footprints() {
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "linux", target_arch = "x86_64")
     )) {
-        eprintln!("SKIP: strict floating oracle requires AArch64 macOS or x86-64 Linux");
-        return;
+        keel_test_support::skip!("requires arm64 macOS or x86-64 Linux");
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("strict-float-maps-products");
     fs::create_dir_all(&dir).unwrap();

@@ -232,7 +232,7 @@ fn bmi_codegen_runtime_harness_compiles() {
 #[test]
 fn bmi_codegen_executes_widths_counts_zero_aliases_and_spills() {
     if !std::is_x86_feature_detected!("bmi1") || !std::is_x86_feature_detected!("bmi2") {
-        return;
+        keel_test_support::skip!("host lacks BMI1 or BMI2");
     }
     let harness = runtime_harness();
     let temp =

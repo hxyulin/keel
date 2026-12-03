@@ -31,6 +31,8 @@ impl PreparedOracle {
                     .arg(oracle.directory.join("oracle.o")),
                 tag,
             );
+        } else {
+            keel_test_support::skip_part!("requires arm64 macOS");
         }
         oracle
     }

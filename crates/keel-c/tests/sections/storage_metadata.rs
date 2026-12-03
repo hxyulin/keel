@@ -232,7 +232,7 @@ fn packed_relocation_runtime_on_native_host() {
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Target::X86_64LinuxGnu
     } else {
-        return;
+        keel_test_support::skip!("requires arm64 macOS or x86-64 Linux");
     };
     let source = "int anchor[2]={17,29}; struct __attribute__((packed)) P { char a; int *p; char b; } packed={3,anchor+1,7}; int read(void){return packed.a+*packed.p+packed.b;}";
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("storage-metadata-runtime");

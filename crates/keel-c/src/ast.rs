@@ -313,8 +313,9 @@ pub enum Builtin {
         kind: GenericAtomicOp,
         size: u8,
     },
-    /// Floating and `_Bool` arithmetic retried with representation-based CAS.
-    AtomicFloatRmw {
+    /// `(ptr, value, order)`: arithmetic in the value's type, retried with a
+    /// compare-and-swap of the object's representation.
+    AtomicArithmetic {
         op: BinOp,
         new: bool,
     },
@@ -438,13 +439,26 @@ pub enum Stmt<'a> {
     /// The label of a switch case, by index in its switch.
     Case(usize, Loc),
     Fallthrough,
-    Break,
-    Continue,
+    Break(Loc),
+    Continue(Loc),
     Return(Option<Expr<'a>>, Loc),
-    Goto(&'a str),
+    Goto(&'a str, Loc),
     /// GNU's `goto *p`, to a label whose address was taken.
     GotoIndirect(Expr<'a>),
     Label(&'a str),
+}
+
+impl<'a> Stmt<'a> {
+    /// The named labels of a statement with only such labels, and the
+    /// statement.
+    pub fn labeled(&self) -> Option<(&'a [Stmt<'a>], &'a Stmt<'a>)> {
+        let Stmt::Block(items) = self else {
+            return None;
+        };
+        let (next, labels) = items.split_last()?;
+        (!labels.is_empty() && labels.iter().all(|s| matches!(s, Stmt::Label(_))))
+            .then_some((labels, next))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -488,6 +502,8 @@ pub struct FuncDef<'a> {
     pub direct_calls: Vec<(usize, Loc)>,
     /// The parent of each block scope; `None` for the outermost.
     pub scopes: Vec<Option<usize>>,
+    /// Its static locals, as globals, with the block scope of each.
+    pub static_locals: Vec<(usize, Option<usize>)>,
     /// The labels whose address is taken (`&&label`), numbered from 1.
     pub label_addrs: Vec<&'a str>,
     /// The first x86 builtin call the function's features do not permit,

@@ -437,13 +437,13 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         let size = if elem.runtime_sized() {
                             self.runtime_size(elem)?
                         } else {
-                            let size = self.size(elem).max(1);
+                            let size = self.size(elem);
                             self.b.ins().iconst(Type::I64, size as i64)
                         };
                         let d = if *inc { size } else { self.b.ins().ineg(size) };
                         self.b.ins().ptradd(old, d)
                     }
-                    Ty::Float | Ty::Double => {
+                    Ty::Float | Ty::Double | Ty::LongDouble => {
                         let one = if lhs.ty == Ty::Float {
                             self.b.ins().f32const(1.0)
                         } else {
@@ -478,11 +478,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             // `sizeof(x) == sizeof(float) ? f(x) : g(x)`, as <math.h>
             // macros dispatch on the type: only the selected arm. The other
             // is never evaluated, and has no statement a jump could reach.
-            ExprKind::Cond(c, a, b)
-                if let Some(v) = fold_int(c, FOLD_DEPTH, self.g.p.c_layout)
-                    && no_statements(if v != 0 { b } else { a }, 64) =>
-            {
-                let arm = if v != 0 { a } else { b };
+            ExprKind::Cond(..) if let Some((_, arm)) = selected_arm(e, self.g.p.c_layout) => {
                 if e.ty == Ty::Void {
                     self.emit(arm)?;
                     return Ok(None);
@@ -608,7 +604,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 }
                 // `x > 0` with a floating `x`: the converted constant,
                 // rounded once to nearest as the conversion rounds.
-                if matches!(e.ty, Ty::Float | Ty::Double)
+                if e.ty.is_real_float()
                     && let Some(n) = fold_int(inner, FOLD_DEPTH, self.g.p.c_layout)
                 {
                     let signed = inner.ty.is_signed();
@@ -997,8 +993,9 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 let r = ins.convert(op, wide, v);
                 self.int_cast(r, wide, ti, false)
             }
-            (Ty::Float, Ty::Double) => ins.convert(ConvertOp::Fpext, ti, v),
-            (Ty::Double, Ty::Float) => ins.convert(ConvertOp::Fptrunc, ti, v),
+            (Ty::Double | Ty::LongDouble, Ty::Double | Ty::LongDouble) => v,
+            (Ty::Float, Ty::Double | Ty::LongDouble) => ins.convert(ConvertOp::Fpext, ti, v),
+            (Ty::Double | Ty::LongDouble, Ty::Float) => ins.convert(ConvertOp::Fptrunc, ti, v),
             (Ty::Ptr(_), Ty::Int(_)) => {
                 let n = ins.convert(ConvertOp::PtrToInt, Type::I64, v);
                 self.int_cast(n, Type::I64, ti, false)

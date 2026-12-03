@@ -8,7 +8,7 @@ use crate::eval::{
 };
 use crate::int_const::{IntConst, IntTy, Policy};
 use crate::lex::Tok;
-use crate::parse::{Parser, R};
+use crate::parse::{BRACKET, Parser, R, RIGHT_OPERAND};
 use crate::types::*;
 use crate::x86_builtins::{
     aes_builtin, packed_conversion_builtin, packed_shift_builtin, saturating_builtin,
@@ -76,7 +76,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn expr(&mut self) -> R<Expr<'a>> {
         let mut e = self.assign()?;
         while self.is(",") {
-            self.discarded_value(&e);
+            e = self.discarded(e);
             let loc = self.loc();
             self.advance();
             let r = self.assign()?;
@@ -101,8 +101,12 @@ impl<'a> Parser<'a> {
         }
         let loc = self.loc();
         self.advance();
-        let rhs = self.assign()?;
+        let rhs = self.nested(RIGHT_OPERAND, Self::assign)?;
         self.assignment(p, lhs, rhs, loc)
+    }
+
+    fn cast_expr(&mut self) -> R<Expr<'a>> {
+        self.nested(BRACKET, Self::cast_expression)
     }
 
     fn assignment(&mut self, op: &str, lhs: Expr<'a>, rhs: Expr<'a>, loc: Loc) -> R<Expr<'a>> {
@@ -113,8 +117,13 @@ impl<'a> Parser<'a> {
         if let Ty::Atomic(&ty) = lhs.ty {
             let mut rmw = None;
             if op != "=" {
+                if ty.is_ptr() {
+                    return Err(Error::new(
+                        loc,
+                        format!("`{op}` on an `_Atomic` pointer is not supported"),
+                    ));
+                }
                 let bin = bin_op(op.strip_suffix('=').unwrap());
-                let floating = ty.is_float();
                 rmw = match bin {
                     BinOp::Add => Some(RmwOp::Add),
                     BinOp::Sub => Some(RmwOp::Sub),
@@ -123,46 +132,14 @@ impl<'a> Parser<'a> {
                     BinOp::Xor => Some(RmwOp::Xor),
                     _ => None,
                 };
-                if floating {
-                    if !matches!(bin, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
-                        return Err(Error::new(loc, "invalid atomic floating arithmetic"));
-                    }
-                } else if rmw.is_none() {
-                    return Err(Error::new(
-                        loc,
-                        format!("`{op}` on an `_Atomic` object is not supported"),
-                    ));
-                }
-                // Floating arithmetic and conversion back to _Bool both need CAS.
-                if floating || ty == Ty::Int(IntKind::Bool) {
+                // Only integer arithmetic that wraps in the object's own type
+                // has a direct read-modify-write.
+                if rmw.is_none() || ty.is_float() || ty == Ty::Int(IntKind::Bool) || {
                     let rhs = self.rvalue(rhs);
-                    let calc = if floating {
-                        if rhs.ty == Ty::Double || ty == Ty::Double {
-                            Ty::Double
-                        } else {
-                            Ty::Float
-                        }
-                    } else {
-                        if !rhs.ty.is_arith() || rhs.ty.is_complex() {
-                            return Err(Error::new(loc, format!("invalid operands to `{op}`")));
-                        }
-                        let calc = usual_with_layout(&ty, &rhs.ty, self.c_layout);
-                        if matches!(bin, BinOp::And | BinOp::Or | BinOp::Xor) && !calc.is_integer()
-                        {
-                            return Err(Error::new(loc, "operation needs integers"));
-                        }
-                        calc
-                    };
-                    let rhs = self.cast(rhs, calc);
-                    let builtin = Builtin::AtomicFloatRmw { op: bin, new: true };
-                    return Ok(self.atomic_update(lhs, rhs, builtin, ty, loc));
+                    rhs.ty.is_float() || rhs.ty.is_complex()
+                } {
+                    return self.atomic_arithmetic(bin, lhs, rhs, ty, loc);
                 }
-            }
-            if rmw.is_some() && !ty.is_integer() {
-                return Err(Error::new(
-                    loc,
-                    format!("`{op}` on an `_Atomic` pointer is not supported"),
-                ));
             }
             if rmw.is_none() {
                 self.check_enum_conversion(rhs, self.enum_identity(lhs.sugar));
@@ -268,6 +245,38 @@ impl<'a> Parser<'a> {
         ))
     }
 
+    /// `lhs op= rhs` on an `_Atomic` object, retried with compare-and-swap.
+    fn atomic_arithmetic(
+        &mut self,
+        op: BinOp,
+        lhs: Expr<'a>,
+        rhs: Expr<'a>,
+        ty: Ty<'a>,
+        loc: Loc,
+    ) -> R<Expr<'a>> {
+        let rhs = self.rvalue(rhs);
+        if !rhs.ty.is_arith() || rhs.ty.is_complex() {
+            return Err(Error::new(loc, format!("invalid operands to `{op:?}=`")));
+        }
+        let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+        let calc = if shift {
+            promoted(&ty)
+        } else {
+            let rhs_ty = bit_field_promoted(&rhs).unwrap_or(rhs.ty);
+            usual_with_layout(&ty, &rhs_ty, self.c_layout)
+        };
+        let integers = shift || matches!(op, BinOp::Rem | BinOp::And | BinOp::Or | BinOp::Xor);
+        if integers && !(calc.is_integer() && rhs.ty.is_integer()) {
+            return Err(Error::new(loc, "operation needs integers"));
+        }
+        let rhs = self.cast(rhs, calc);
+        let sugar = *lhs.sugar.unqualified(&self.typedefs);
+        let builtin = Builtin::AtomicArithmetic { op, new: true };
+        Ok(self
+            .atomic_update(lhs, rhs, builtin, ty, loc)
+            .with_sugar(sugar))
+    }
+
     pub(crate) fn check_lvalue(&self, e: &Expr<'a>) -> R<()> {
         let ok = match &e.kind {
             ExprKind::Local(_)
@@ -291,6 +300,11 @@ impl<'a> Parser<'a> {
         self.check_lvalue(e)?;
         if e.sugar.is_const(&self.typedefs) {
             Err(Error::new(e.loc, "cannot modify a const-qualified object"))
+        } else if matches!(e.ty, Ty::Struct(id) if self.structs[id].const_member) {
+            Err(Error::new(
+                e.loc,
+                "cannot assign a record that has a const member",
+            ))
         } else {
             Ok(())
         }
@@ -310,13 +324,14 @@ impl<'a> Parser<'a> {
         if self.eat(":") {
             // GNU's `a ?: b` is `a ? a : b` evaluating `a` once:
             // `(t = a, t ? t : b)`, with `t` a made-up local.
-            let b = self.conditional()?;
+            let b = self.nested(RIGHT_OPERAND, Self::conditional)?;
             let Some(_) = self.fs else {
                 return Err(Error::new(
                     loc,
                     "`?:` without a middle operand outside a function",
                 ));
             };
+            let cond = self.promote_bit_field(cond);
             let name = self.unique_name("elvis");
             let ty = cond.ty;
             // Capture a value, not a qualified object. Keep the original
@@ -334,7 +349,7 @@ impl<'a> Parser<'a> {
         }
         let a = self.expr()?;
         self.expect(":")?;
-        let b = self.conditional()?;
+        let b = self.nested(RIGHT_OPERAND, Self::conditional)?;
         self.conditional_of(cond, a, b, loc)
     }
 
@@ -359,11 +374,16 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let (a, b) = if a.ty.is_arith() && b.ty.is_arith() {
+            (self.promote_bit_field(a), self.promote_bit_field(b))
+        } else {
+            (a, b)
+        };
         let ty = if a.ty.is_arith() && b.ty.is_arith() {
             usual_with_layout(&a.ty, &b.ty, self.c_layout)
-        } else if a.ty.is_ptr() && is_null(&b) {
+        } else if a.ty.is_ptr() && self.is_null(&b) {
             a.ty
-        } else if b.ty.is_ptr() && is_null(&a) {
+        } else if b.ty.is_ptr() && self.is_null(&a) {
             b.ty
         } else if a.ty.is_ptr() && b.ty.is_ptr() {
             if a.ty.pointee() == Some(&Ty::Void) {
@@ -400,6 +420,9 @@ impl<'a> Parser<'a> {
 
     fn binary(&mut self, min_prec: u8) -> R<Expr<'a>> {
         let mut lhs = self.cast_expr()?;
+        // Each operator makes the tree one level deeper on its left. Lowering
+        // recurses there, except for `||` and `&&`.
+        let mut operators = 0;
         loop {
             let Tok::Punct(p) = self.peek() else {
                 return Ok(lhs);
@@ -411,6 +434,10 @@ impl<'a> Parser<'a> {
                 return Ok(lhs);
             }
             let loc = self.loc();
+            operators += 1;
+            if operators > 10_000 && !matches!(p, "||" | "&&") {
+                return Err(Error::new(loc, "expression has too many operators"));
+            }
             self.advance();
             let rhs = self.binary(prec + 1)?;
             lhs = self.binop(p, lhs, rhs, loc)?;
@@ -631,10 +658,12 @@ impl<'a> Parser<'a> {
                     })
             }
             _ => match (scalar.ty, *elem) {
-                (Ty::Float, Ty::Float | Ty::Double) | (Ty::Double, Ty::Double) => true,
-                (Ty::Double, Ty::Float) => broadcast_constant(&scalar, self.c_layout).is_some_and(
-                    |c| matches!(c, Const::Float(f) if f.is_finite() && (f as f32) as f64 == f),
-                ),
+                (Ty::Float, to) if to.is_real_float() => true,
+                (from, to) if from.is_double() && to.is_double() => true,
+                (from, Ty::Float) if from.is_double() => broadcast_constant(&scalar, self.c_layout)
+                    .is_some_and(
+                        |c| matches!(c, Const::Float(f) if f.is_finite() && (f as f32) as f64 == f),
+                    ),
                 _ => false,
             },
         };
@@ -745,7 +774,7 @@ impl<'a> Parser<'a> {
         e
     }
 
-    fn cast_expr(&mut self) -> R<Expr<'a>> {
+    fn cast_expression(&mut self) -> R<Expr<'a>> {
         if self.is("(") && self.type_follows(1) {
             let loc = self.loc();
             self.advance();
@@ -979,8 +1008,7 @@ impl<'a> Parser<'a> {
                 // dispatch tables need.
                 self.advance();
                 let name = self.ident()?;
-                let name = self.resolve_label(name);
-                self.reference_label(name);
+                let name = self.reference_label(name, loc);
                 let Some(fs) = self.fs.as_mut() else {
                     return Err(Error::new(loc, "`&&label` outside a function"));
                 };
@@ -1116,7 +1144,7 @@ impl<'a> Parser<'a> {
             };
             let sugar = *e.sugar.unqualified(&self.typedefs);
             let builtin = if ty.is_float() {
-                Builtin::AtomicFloatRmw {
+                Builtin::AtomicArithmetic {
                     op: if inc { BinOp::Add } else { BinOp::Sub },
                     new: prefix,
                 }
@@ -1221,9 +1249,10 @@ impl<'a> Parser<'a> {
         if !def.complete {
             return Err(Error::new(loc, "member of an incomplete struct"));
         }
-        let Some((offset, m)) = def.find(name, &self.structs, &self.typedefs, self.arena) else {
+        let Some(found) = def.find(name, &self.structs, &self.typedefs, self.arena) else {
             return Err(Error::new(loc, format!("no member `{name}`")));
         };
+        let (offset, m) = (found.offset, found.member);
         let mut sugar = m.sugar;
         if base.sugar.is_volatile(&self.typedefs) {
             sugar = Sugar::Volatile(self.sugar_ref(sugar));
@@ -1308,6 +1337,16 @@ impl<'a> Parser<'a> {
         self.promote(e)
     }
 
+    /// The type of `l`-suffixed constants and builtins: `double` where keel
+    /// has no values of the target's `long double`.
+    pub(crate) fn long_double_value(&self) -> Ty<'a> {
+        if self.target == Target::Aarch64AppleDarwin {
+            Ty::LongDouble
+        } else {
+            Ty::Double
+        }
+    }
+
     fn primary(&mut self) -> R<Expr<'a>> {
         let loc = self.loc();
         if matches!(self.peek(), Tok::Eof | Tok::Punct(_)) && !self.is("(") {
@@ -1336,9 +1375,19 @@ impl<'a> Parser<'a> {
                     loc,
                 ))
             }
-            Tok::Float { value, single } => Ok(mk(
+            Tok::Float {
+                value,
+                single,
+                long,
+            } => Ok(mk(
                 ExprKind::Float(value),
-                if single { Ty::Float } else { Ty::Double },
+                if single {
+                    Ty::Float
+                } else if long {
+                    self.long_double_value()
+                } else {
+                    Ty::Double
+                },
                 loc,
             )),
             Tok::BadNumber(text) => Err(Error::new(loc, format!("invalid number `{text}`"))),
@@ -1375,22 +1424,17 @@ impl<'a> Parser<'a> {
                     return Err(Error::new(loc, "statement expression outside a function"));
                 }
                 let scope = self.push_block();
-                let mut stmts = self.block_items(true)?;
+                let mut stmts = self.nested(BRACKET, |p| p.block_items(true))?;
                 self.pop_block();
                 self.expect(")")?;
                 let value = stmts
                     .iter()
                     .rposition(|s| !matches!(s, Stmt::Block([])))
                     .and_then(|last| {
-                        let mut tail = &stmts[last];
-                        let mut labels = Vec::new();
                         // Named labels wrap their statement without opening a
                         // scope. Keep those labels before the result; scoped
                         // compounds and labeled null statements still yield void.
-                        while let Stmt::Block([label @ Stmt::Label(_), next]) = tail {
-                            labels.push(*label);
-                            tail = next;
-                        }
+                        let (labels, tail) = stmts[last].labeled().unwrap_or((&[], &stmts[last]));
                         let Stmt::Expr(e) = tail else {
                             return None;
                         };
@@ -1398,7 +1442,7 @@ impl<'a> Parser<'a> {
                             &stmts[..last]
                         } else {
                             let mut prefix = stmts[..last].to_vec();
-                            prefix.extend(labels);
+                            prefix.extend_from_slice(labels);
                             self.slice(&prefix)
                         };
                         let e = self.rvalue(*e);
@@ -1457,6 +1501,7 @@ impl<'a> Parser<'a> {
         let e = self.rvalue(e);
         let ty = *e.ty.unatomic();
         let qualifiers = self.parameter_qualifiers(ty, e.sugar);
+        let enumeration = self.enum_identity(e.sugar);
         if ty.variably_modified() {
             return Err(Error::new(
                 loc,
@@ -1466,6 +1511,9 @@ impl<'a> Parser<'a> {
         let (mut chosen, mut default) = (None, None);
         while self.eat(",") {
             let is_default = self.eat("default");
+            if is_default && default.is_some() {
+                return Err(Error::new(loc, "more than one `default` association"));
+            }
             let assoc_ty = if is_default {
                 None
             } else {
@@ -1478,9 +1526,16 @@ impl<'a> Parser<'a> {
                 Some((t, sugar))
                     if t.compatible(&ty)
                         && sugar.qualifier_bits(&self.typedefs) == 0
-                        && self.parameter_qualifiers(t, sugar) == qualifiers =>
+                        && self.parameter_qualifiers(t, sugar) == qualifiers
+                        && !matches!((enumeration, self.enum_identity(sugar)),
+                            (Some(a), Some(b)) if a != b) =>
                 {
-                    chosen = Some(value);
+                    if chosen.replace(value).is_some() {
+                        return Err(Error::new(
+                            loc,
+                            "more than one `_Generic` association matches",
+                        ));
+                    }
                 }
                 Some(_) => {}
             }
@@ -1676,6 +1731,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether `e` is a null pointer constant (C11 6.3.2.3p3): an integer
+    /// constant expression with value 0, or one cast to `void *`.
+    fn is_null(&self, e: &Expr<'_>) -> bool {
+        if let ExprKind::Cast(inner) = &e.kind
+            && e.ty.pointee() == Some(&Ty::Void)
+        {
+            return self.is_null(inner);
+        }
+        e.ty.is_integer()
+            && Eval::new(self.c_layout, &|_| false, Policy::CONSTANT)
+                .eval(e, Comma::Reject)
+                .is_some_and(|f| f.class == Class::Integer && f.value.int() == Some(0))
+    }
+
     /// Converts `e` to `ty`; integer constants are converted right away.
     pub(crate) fn cast(&mut self, e: Expr<'a>, ty: Ty<'a>) -> Expr<'a> {
         if e.ty == ty {
@@ -1817,6 +1886,11 @@ impl<'a> Parser<'a> {
                 return Err(Error::new(e.loc, "incompatible struct types"));
             }
             return Ok(e);
+        }
+        // An evaluated use of the result fails the value guard.
+        if matches!(ty, Ty::Opaque(_)) && e.ty.is_arith() {
+            let loc = e.loc;
+            return Ok(mk(ExprKind::Cast(self.node(e)), *ty, loc));
         }
         if !ty.is_scalar() || !e.ty.is_scalar() {
             return Err(Error::new(e.loc, "incompatible types in assignment"));
@@ -2006,11 +2080,6 @@ fn offset_member_follows(p: &mut Parser, first: bool) -> bool {
     p.eat(".")
 }
 
-fn is_null(e: &Expr<'_>) -> bool {
-    matches!(e.kind, ExprKind::Int(0)) && e.ty.is_integer()
-        || matches!(&e.kind, ExprKind::Cast(inner) if is_null(inner) && e.ty.pointee() == Some(&Ty::Void))
-}
-
 pub(crate) fn bin_op(p: &str) -> BinOp {
     let Some((_, BinaryOperator::Value(op))) = binary_operator(p) else {
         unreachable!("{p}");
@@ -2071,14 +2140,16 @@ pub(crate) fn usual_with_layout<'a>(a: &Ty<'a>, b: &Ty<'a>, layout: CDataLayout)
             Ty::Complex(e) => **e,
             _ => *t,
         };
-        return if component(a) == Ty::Double || component(b) == Ty::Double {
+        return if component(a).is_double() || component(b).is_double() {
             Ty::Complex(&Ty::Double)
         } else {
             Ty::Complex(&Ty::Float)
         };
     }
-    if *a == Ty::Double || *b == Ty::Double {
-        return Ty::Double;
+    for wide in [Ty::LongDouble, Ty::Double] {
+        if *a == wide || *b == wide {
+            return wide;
+        }
     }
     if a.is_float() || b.is_float() {
         return Ty::Float;

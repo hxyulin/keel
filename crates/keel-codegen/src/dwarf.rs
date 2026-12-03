@@ -4,9 +4,10 @@
 
 use crate::Format;
 use crate::metadata::{Directive, Expression, Sink};
+use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
-    DebugScope, DebugType, DebugTypeData, Encoding, EntityRef, Function, Language, MemberLocation,
-    Module, SourceFile, SourceLoc,
+    DebugScope, DebugType, DebugTypeData, Encoding, EntityRef, Function, Inst, InstData, Language,
+    MemberLocation, Module, SourceFile, SourceLoc,
 };
 
 /// Line directives and lexical scope labels for one function.
@@ -16,6 +17,41 @@ pub(crate) struct SourceLocations {
     prologue_end: bool,
     scope: Option<DebugScope>,
     pub scope_marks: Vec<(String, Option<DebugScope>)>,
+    /// Jumps emitted even to the next block, see [`statement_jumps`].
+    statement_jumps: FxHashSet<Inst>,
+}
+
+/// Jumps that are the only code of their line, such as a `continue;` before
+/// the loop's next step. Without an instruction a debugger cannot stop there.
+/// Only for functions described to a debugger, whose code is not optimized.
+fn statement_jumps(func: &Function) -> FxHashSet<Inst> {
+    let mut jumps = FxHashSet::default();
+    if func.debug_vars.is_empty() && func.debug_return.is_none() {
+        return jumps;
+    }
+    let line = |inst| func.inst_loc(inst).map(|loc| (loc.file, loc.line));
+    let mut check = |before, jump| {
+        if matches!(func.inst_data(jump), InstData::Jump { .. })
+            && line(before).is_some()
+            && line(jump).is_some()
+            && line(before) != line(jump)
+        {
+            jumps.insert(jump);
+        }
+    };
+    for block in func.blocks() {
+        let insts = func.block_insts(block);
+        if let [.., before, last] = *insts {
+            check(before, last);
+        }
+        let Some(&last) = insts.last() else { continue };
+        for dest in func.inst_data(last).branch_dests() {
+            if let [only] = *func.block_insts(dest.block) {
+                check(last, only);
+            }
+        }
+    }
+    jumps
 }
 
 impl SourceLocations {
@@ -38,6 +74,11 @@ impl SourceLocations {
             }),
         );
         self.prologue_end = true;
+        self.statement_jumps = statement_jumps(func);
+    }
+
+    pub fn keeps_jump(&self, jump: Inst) -> bool {
+        self.statement_jumps.contains(&jump)
     }
 
     pub fn emit(
@@ -253,6 +294,64 @@ pub(crate) fn emit_debug_info<T: Sink>(
     let udata = |out: &mut T, n: u64| {
         out.leb(false, Expression::constant((n) as i128));
     };
+    let static_var = |out: &mut T, global: &keel_ir::DebugGlobal| {
+        let Some(data) = module.data_object(&global.symbol) else {
+            return;
+        };
+        die(
+            out,
+            if data.local {
+                Abbrev::LocalGlobal
+            } else {
+                Abbrev::Global
+            },
+        );
+        string(out, &global.name);
+        type_ref(out, global.ty);
+        if data.thread_local && elf && frame_reg == 29 {
+            // AAELF64 has no static DTPREL64 data relocation. Preserve the
+            // DIE with an unavailable location, rather than emit a dynamic
+            // loader relocation into .debug_info (GNU ld rejects it).
+            out.number(1, 0);
+        } else if data.thread_local && elf {
+            // The variable's offset in its module's TLS block
+            // (DW_OP_const8u), which DW_OP_GNU_push_tls_address turns into
+            // this thread's copy, as GCC writes it.
+            out.number(1, 10);
+            out.number(1, 0x0e);
+            out.directive(crate::metadata::Directive::X86Integer {
+                width: 8,
+                address: keel_asm_ir::x86::Address {
+                    expression: Expression::symbol(&global.symbol),
+                    modifier: keel_asm_ir::x86::Modifier::DtpOff,
+                },
+            });
+            out.number(1, 0xe0);
+        } else if data.thread_local {
+            // The address of the thread-local's descriptor
+            // (DW_OP_const8u), which DW_OP_form_tls_address turns into
+            // this thread's copy, as clang writes it.
+
+            out.number(1, 10);
+            out.number(1, 0x0e);
+            out.integer(8, Expression::symbol(format.symbol(&global.symbol)));
+            out.number(1, 0x9b);
+        } else {
+            // Nine bytes: DW_OP_addr and the address.
+
+            out.number(1, 9);
+            out.number(1, 0x03);
+            out.integer(8, Expression::symbol(format.symbol(&global.symbol)));
+        }
+    };
+    // Static locals, by function and scope.
+    let mut statics: FxHashMap<(&str, Option<DebugScope>), Vec<_>> = FxHashMap::default();
+    for global in &module.debug_globals {
+        if let Some(function) = &global.function {
+            let place = (function.as_str(), global.scope);
+            statics.entry(place).or_default().push(global);
+        }
+    }
     // Range lists of scopes whose code is not contiguous, for
     // `__debug_ranges`.
     let mut range_lists: Vec<(String, Vec<(String, String)>)> = Vec::new();
@@ -311,9 +410,15 @@ pub(crate) fn emit_debug_info<T: Sink>(
                 .filter(|v| v.param)
                 .chain(vars.filter(|v| !v.param))
         };
+        let static_vars = |out: &mut T, scope: Option<DebugScope>| {
+            for global in statics.get(&(name.as_str(), scope)).into_iter().flatten() {
+                static_var(out, global);
+            }
+        };
         for v in in_scope(None) {
             var(out, v);
         }
+        static_vars(out, None);
         // A stack of (scope, whether its children are next), depth first.
         let children = |parent: Option<DebugScope>| {
             (0..func.debug_scopes.len())
@@ -358,6 +463,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
             for v in in_scope(Some(scope)) {
                 var(out, v);
             }
+            static_vars(out, Some(scope));
             stack.push((scope, true));
             stack.extend(children(Some(scope)).map(|s| (s, false)));
         }
@@ -365,53 +471,8 @@ pub(crate) fn emit_debug_info<T: Sink>(
         out.number(1, 0);
     }
     for global in &module.debug_globals {
-        let Some(data) = module.data_object(&global.symbol) else {
-            continue;
-        };
-        die(
-            out,
-            if data.local {
-                Abbrev::LocalGlobal
-            } else {
-                Abbrev::Global
-            },
-        );
-        string(out, &global.name);
-        type_ref(out, global.ty);
-        if data.thread_local && elf && frame_reg == 29 {
-            // AAELF64 has no static DTPREL64 data relocation. Preserve the
-            // DIE with an unavailable location, rather than emit a dynamic
-            // loader relocation into .debug_info (GNU ld rejects it).
-            out.number(1, 0);
-        } else if data.thread_local && elf {
-            // The variable's offset in its module's TLS block
-            // (DW_OP_const8u), which DW_OP_GNU_push_tls_address turns into
-            // this thread's copy, as GCC writes it.
-            out.number(1, 10);
-            out.number(1, 0x0e);
-            out.directive(crate::metadata::Directive::X86Integer {
-                width: 8,
-                address: keel_asm_ir::x86::Address {
-                    expression: Expression::symbol(&global.symbol),
-                    modifier: keel_asm_ir::x86::Modifier::DtpOff,
-                },
-            });
-            out.number(1, 0xe0);
-        } else if data.thread_local {
-            // The address of the thread-local's descriptor
-            // (DW_OP_const8u), which DW_OP_form_tls_address turns into
-            // this thread's copy, as clang writes it.
-
-            out.number(1, 10);
-            out.number(1, 0x0e);
-            out.integer(8, Expression::symbol(format.symbol(&global.symbol)));
-            out.number(1, 0x9b);
-        } else {
-            // Nine bytes: DW_OP_addr and the address.
-
-            out.number(1, 9);
-            out.number(1, 0x03);
-            out.integer(8, Expression::symbol(format.symbol(&global.symbol)));
+        if global.function.is_none() {
+            static_var(out, global);
         }
     }
     for (i, ty) in module.debug_types.iter().enumerate() {
@@ -536,7 +597,37 @@ pub(crate) fn emit_debug_info<T: Sink>(
                     type_ref(out, *ty);
                 }
             }
-            DebugTypeData::Function => die(out, Abbrev::Function),
+            DebugTypeData::Function {
+                ret,
+                params,
+                variadic,
+            } => {
+                // C's `int f()` says nothing about its parameters.
+                die(
+                    out,
+                    match (params.is_empty(), variadic, ret) {
+                        (true, false, None) => Abbrev::Function,
+                        (true, false, Some(_)) => Abbrev::TypedFunction,
+                        (true, true, None) => Abbrev::OldFunction,
+                        (true, true, Some(_)) => Abbrev::OldTypedFunction,
+                        (false, _, None) => Abbrev::FunctionParams,
+                        (false, _, Some(_)) => Abbrev::TypedFunctionParams,
+                    },
+                );
+                if let Some(ret) = ret {
+                    type_ref(out, *ret);
+                }
+                for param in params {
+                    die(out, Abbrev::ParamType);
+                    type_ref(out, *param);
+                }
+                if *variadic {
+                    die(out, Abbrev::MoreParams);
+                }
+                if *variadic || !params.is_empty() {
+                    out.number(1, 0);
+                }
+            }
             DebugTypeData::Const(inner) | DebugTypeData::Volatile(inner) => {
                 let volatile = matches!(ty, DebugTypeData::Volatile(_));
                 let abbrev = match (volatile, inner) {
@@ -702,6 +793,13 @@ enum Abbrev {
     Enumerator,
     CompileUnitRanges,
     CompileUnitLanguageRanges,
+    TypedFunction,
+    OldFunction,
+    OldTypedFunction,
+    FunctionParams,
+    TypedFunctionParams,
+    ParamType,
+    MoreParams,
 }
 
 // DWARF attributes and forms.
@@ -814,7 +912,7 @@ const ABBREVS: &[AbbrevDecl] = {
         (0x21, false, &[]),
         (0x16, false, &[NAME, TYPE]), // DW_TAG_typedef
         (0x16, false, &[NAME]),
-        (0x15, false, &[]), // DW_TAG_subroutine_type
+        (0x15, false, &[PROTOTYPED]), // DW_TAG_subroutine_type
         (
             0x11,
             true,
@@ -860,5 +958,12 @@ const ABBREVS: &[AbbrevDecl] = {
                 (AT_RANGES, FORM_SEC_OFFSET),
             ],
         ),
+        (0x15, false, &[PROTOTYPED, TYPE]),
+        (0x15, true, &[]),
+        (0x15, true, &[TYPE]),
+        (0x15, true, &[PROTOTYPED]),
+        (0x15, true, &[PROTOTYPED, TYPE]),
+        (0x05, false, &[TYPE]), // DW_TAG_formal_parameter
+        (0x18, false, &[]),     // DW_TAG_unspecified_parameters
     ]
 };

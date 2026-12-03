@@ -229,6 +229,60 @@ fn stored(m: &keel_ir::Module, name: &str) -> Vec<u8> {
     }
     out
 }
+/// The zeros after the last initializer are one item, whatever their number.
+#[test]
+fn zero_storage_is_stored_by_size() {
+    let m = compile(
+        "char heap[4000000000u]; int a[100000000] = {1}; int b[4] = {1, 0}; struct { char c[3]; } e;",
+        Target::default(),
+        false,
+    );
+    for (name, want) in [
+        ("heap", vec![DataItem::Zero(4_000_000_000)]),
+        (
+            "a",
+            vec![DataItem::Bytes(vec![1]), DataItem::Zero(399_999_999)],
+        ),
+        ("b", vec![DataItem::Bytes(vec![1]), DataItem::Zero(15)]),
+        ("e", vec![DataItem::Zero(3)]),
+    ] {
+        let data = m.data.iter().find(|d| d.name == name).unwrap();
+        assert_eq!(data.init.as_ref().unwrap().items, want, "{name}");
+    }
+}
+/// Members of small and large records are found in different ways.
+#[test]
+fn members_are_found_by_name_in_records_of_any_size() {
+    for n in [1, 40] {
+        let many = |prefix: &str| {
+            (0..n)
+                .map(|i| format!("char {prefix}{i};"))
+                .collect::<String>()
+        };
+        let m = compile(
+            &format!(
+                "struct S {{ {} int : 8; struct {{ char x; union {{ char y; char z; }}; }}; {} char last; }};
+                 struct S s = {{ .a0 = 1, .z = 2, 3, .last = 4 }};
+                 int f(struct S *p) {{ return p->y + p->last; }}",
+                many("a"),
+                many("b")
+            ),
+            Target::default(),
+            false,
+        );
+        let mut want = vec![0; 2 * n + 4];
+        want[0] = 1;
+        want[n + 2] = 2;
+        want[n + 3] = 3;
+        want[2 * n + 3] = 4;
+        assert_eq!(stored(&m, "s"), want);
+    }
+    compile(
+        "unsigned f(__builtin_va_list a) { return a->gp_offset; }",
+        Target::X86_64LinuxGnu,
+        false,
+    );
+}
 #[test]
 fn shift_counts_outside_the_width_are_not_constant() {
     for source in [

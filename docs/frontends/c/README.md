@@ -35,12 +35,17 @@ arrays and empty structs, block pointers (`^`, as plain pointers), `__int128`,
 case ranges, range designators, computed `goto`, selected `__builtin_`
 operations and `_Generic`. `setjmp` and friends are marked `returns_twice`.
 
+Statements, blocks, records, declarators and operands may nest 1,024 levels
+deep. Labels and `else if` links do not count.
+
 ## Preprocessing
 
 Phase 2 line splicing precedes comment removal and preprocessing
-tokenization. Macro expansion uses per-token hide sets, argument prescan,
-stringification, placemarkers for empty pasted arguments, and rescanning with
-the remaining input. C and GNU named variadics are accepted; GNU
+tokenization. Macro expansion uses argument prescan, stringification,
+placemarkers for empty pasted arguments, and rescanning with the remaining
+input. As in GCC and Clang, a macro is disabled only while its own replacement
+is rescanned, so deferred repetition macros expand once per later scan. C and
+GNU named variadics are accepted; GNU
 `, ## __VA_ARGS__` distinguishes missing and explicitly empty arguments.
 Conditional expressions use 64-bit signed and unsigned preprocessing integers
 with short-circuit evaluation. `defined` produced by macro expansion is
@@ -48,13 +53,14 @@ accepted, as in Clang.
 
 Quoted includes search the including file's directory first, then `-I`
 directories, `-isystem` directories, embedded compiler headers and system
-directories. Angle includes skip the first step. `include_next`,
+directories. Angle includes skip the first step. `include_next`, `#import`,
 `__has_include_next`, include guards and canonical-path `#pragma once` are
-supported, as are `#line`, `#error`, pragma forwarding, `_Pragma`, `__FILE__`,
-`__LINE__`, `__BASE_FILE__`, `__FILE_NAME__`, `__INCLUDE_LEVEL__` and
-`__COUNTER__`. Includes and macro argument nesting are limited to 200 levels,
-and each expansion has a token and work limit. `-D` and `-U` apply in
-command-line order after the predefined macros.
+supported, as are `#line`, line markers, `#error`, pragma forwarding,
+`_Pragma`, `__FILE__`, `__LINE__`, `__BASE_FILE__`, `__FILE_NAME__`,
+`__INCLUDE_LEVEL__` and `__COUNTER__`. `#ident` and extra tokens after a
+directive have no effect. Includes and macro argument nesting are limited to
+200 levels, and each expansion has a token and work limit. `-D` and `-U` apply
+in command-line order after the predefined macros.
 
 `-std=gnu11` omits `__STRICT_ANSI__` and allows conditionals within
 function-like macro arguments. `-include FILE` loads forced headers in
@@ -71,13 +77,14 @@ preprocessor condition.
 
 The preprocessor scans the main file in chunks of about 4,096 tokens that end
 at a line break, and processes each chunk before it scans the next. The main
-file's tokens are therefore never all in memory. A lexical error anywhere in
-the main file is still reported before any directive error. A header keeps
-its tokens for later inclusions until its include guard is defined or
-`#pragma once` applies, then releases them. The preprocessor skips the lines
-of inactive groups without tokenizing them; kept tokens mark where they were,
-and a later inclusion tokenizes them if it activates them. Including a header
-again after `#undef` of its guard scans it again.
+file's tokens are therefore never all in memory. An unterminated comment in the
+main file is still reported before any directive error. An unmatched quote is
+an error only in program text. A header keeps its tokens for later inclusions
+until its include guard is defined or `#pragma once` applies, then releases
+them. The preprocessor skips the lines of inactive groups without tokenizing
+them; kept tokens mark where they were, and a later inclusion tokenizes them if
+it activates them. Including a header again after `#undef` of its guard scans
+it again.
 
 For raw-source batches, `PreprocessCache::preprocess` and
 `BatchCompiler::compile_raw` reuse caller-owned header contents and unexpanded
@@ -243,7 +250,8 @@ Target facts come from `Options::target`. All native targets are LP64.
 | `aarch64-unknown-linux-gnu` | unsigned, as is `wchar_t` | AAPCS64's 32-byte `__va_list_tag` struct | binary128 layout, values rejected |
 
 Where values are rejected, `long double` is an opaque type: declarations
-parse, but values are errors. On x86-64 Linux `__float128` and
+parse, but values are errors. An arm that a constant condition of `?:` never
+selects may contain them. On x86-64 Linux `__float128` and
 `_Complex long double` are opaque the same way. The C frontend does not map `long double` to F80. The
 [wasm32 profile](../../targets/wasm/README.md#freestanding-c-frontend) is ILP32.
 

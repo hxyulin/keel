@@ -8,6 +8,13 @@ _Static_assert(__builtin_ffsl(1UL<<40)==41,"long");
 _Static_assert(__builtin_ffsll(1ULL<<63)==64,"long long");
 _Static_assert(__builtin_ffs(1ULL<<32)==0,"convert to int first");
 _Static_assert(__builtin_ffsll(-8)==4,"signed conversion");
+_Static_assert(__builtin_clz(1024)==21 && __builtin_clz(-1)==0 && __builtin_clzll(1)==63,"clz");
+_Static_assert(__builtin_ctz(16)==4 && __builtin_ctzl(1L<<40)==40,"ctz");
+_Static_assert(__builtin_popcount(-1)==32 && __builtin_popcountll(-1)==64 && __builtin_popcount(0)==0,"popcount");
+enum { LOG=31-__builtin_clz(1024) };
+static int bits=__builtin_popcount(7);
+static char slots[__builtin_ctz(16)];
+_Static_assert(LOG==10 && sizeof slots==4,"constants");
 _Static_assert(__builtin_isdigit('0') && __builtin_isdigit('9'),"digits");
 _Static_assert(!__builtin_isdigit('/') && !__builtin_isdigit(':') && !__builtin_isdigit(-1),"non digits");
 static int calls;
@@ -40,6 +47,7 @@ int test(void){
     calls=0;if(__builtin_isdigit((calls++,'5'))==0||calls!=1)return 5;
     struct S s={12};if(generic_write(&s)!=13)return 7;
     calls=0;if(__builtin_constant_p(__builtin_ffsll((calls++,8)))||calls)return 6;
+    if(bits!=3)return 8;
     return 0;
 }
 "#;
@@ -90,6 +98,8 @@ fn builtin_capabilities_and_invalid_calls_match_support() {
         "int f(void){return __builtin_ffs();}",
         "int f(void){return __builtin_isdigit(1,2);}",
         "int x;int value=__builtin_ffs(x);",
+        "int value=__builtin_clz(0);",
+        "int value=__builtin_ctzl(0);",
         "struct S{int n;};int f(const struct S *p){_Generic(p,struct S *:(struct S *)p,default:p)->n++;return 0;}",
         "int side(void);int value=__builtin_ffs((side(),8));",
     ] {
@@ -192,4 +202,48 @@ fn bit_search_and_digit_tests_match_native_reference() {
             .unwrap()
             .success()
     );
+}
+
+#[test]
+fn builtins_call_only_library_functions() {
+    let compile = |source: &str| {
+        let options = keel_c::Options {
+            target: Target::X86_64LinuxGnu,
+            ..Default::default()
+        };
+        keel_c::compile(source, "library.c", options)
+    };
+    for source in [
+        "int parity(unsigned x){return 42;} int f(unsigned x){return __builtin_parity(x);}",
+        "static unsigned rotateleft32(unsigned x,unsigned n){return __builtin_rotateleft32(x,n);} unsigned f(void){return rotateleft32(1,2);}",
+        "static int toupper(int c){return 1;} int f(int c){return __builtin_toupper(c);}",
+        "static void *memcpy(void *d,const void *s,unsigned long n){return d;} void *f(void){return (void *)__builtin_memcpy;}",
+    ] {
+        let error = compile(source).unwrap_err().to_string();
+        assert!(
+            error.contains("is not supported") || error.contains("library function"),
+            "{source}: {error}"
+        );
+    }
+    // A fortified builtin drops the bound and the flag, wherever they are.
+    let module = compile(
+        "unsigned long strlen(const char *); float sinf(float);
+         int snprintf(char *, unsigned long, const char *, ...);
+         char *strcpy(char *, const char *);
+         unsigned long f(const char *s) { return __builtin_strlen(s); }
+         float g(float x) { return __builtin_sinf(x); }
+         int h(char *d, int n) { return __builtin___snprintf_chk(d, 20, 1, 99, \"%d\", n); }
+         char *i(char *d, char *s) { return __builtin___strcpy_chk(d, s, 99); }",
+    )
+    .unwrap();
+    let text = module.to_string();
+    for call in ["@strlen(v0)", "@sinf(v0)", "@strcpy(v0, v1)"] {
+        assert!(text.contains(call), "{text}");
+    }
+    assert!(!text.contains(", 99"), "{text}");
+    let h = module.functions.iter().find(|f| f.name == "h").unwrap();
+    assert!(h.layout_insts().any(|(_, i)| matches!(
+        h.inst_data(i),
+        keel_ir::InstData::Call { args, .. } if args.len() == 4
+    )));
 }

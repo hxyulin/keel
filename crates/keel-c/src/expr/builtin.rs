@@ -2,6 +2,7 @@
 //! dispatch match routes each `__builtin_*` name to its family.
 
 use super::*;
+use crate::library_builtins::{fortified_arguments, is_library_function};
 
 mod atomic;
 mod float;
@@ -198,20 +199,16 @@ impl<'a> Parser<'a> {
 
     /// Builtins with declared library equivalents, by name.
     fn library_builtin(&mut self, name: &str, base: &str, loc: Loc) -> R<Expr<'a>> {
-        let base = self.text.intern(base);
-        if let Ok(e) = self.lookup_value(base, loc)
-            && matches!(e.ty, Ty::Func(_))
+        if is_library_function(base)
+            && let Some(function) = self.library_function(base, loc)?
         {
-            return Ok(e);
+            return Ok(function);
         }
-        // Legacy fallback for other fortified library functions.
         // The dispatch match handles the three memory _chk names, which
-        // must retain their bound. This fallback remains a compatibility
-        // limitation for unrelated _chk builtins.
+        // must retain their bound. The others call the plain function.
         if let Some(plain) = base.strip_prefix("__").and_then(|b| b.strip_suffix("_chk"))
-            && let plain = self.text.intern(plain)
-            && let Ok(f) = self.lookup_value(plain, loc)
-            && matches!(f.ty, Ty::Func(_))
+            && let Some(extra) = fortified_arguments(plain)
+            && let Some(f) = self.library_function(plain, loc)?
         {
             self.expect("(")?;
             let mut args = Vec::new();
@@ -221,10 +218,26 @@ impl<'a> Parser<'a> {
                 }
                 args.push(self.assign()?);
             }
-            args.pop();
+            if args.len() < extra.end {
+                return Err(Error::new(loc, format!("too few arguments to `{name}`")));
+            }
+            args.drain(extra);
             return self.make_call(f, args, loc);
         }
         Err(Error::new(loc, format!("`{name}` is not supported")))
+    }
+
+    /// The declared function `name`, unless it is the program's own `static`
+    /// function.
+    fn library_function(&mut self, name: &str, loc: Loc) -> R<Option<Expr<'a>>> {
+        let name = self.text.intern(name);
+        let Some(global) = self.visible_global(name) else {
+            return Ok(None);
+        };
+        if global.internal || !matches!(global.ty, Ty::Func(_)) {
+            return Ok(None);
+        }
+        self.lookup_value(name, loc).map(Some)
     }
 
     /// `(a, b, ...)`, as values.

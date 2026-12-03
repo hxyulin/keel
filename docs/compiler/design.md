@@ -484,12 +484,13 @@ Apple arm64's C convention, as implemented:
   the x registers. It is returned in x0:x1.
 - **Structs by value.** A parameter `ptr byval {i32, f64}` passes the struct
   at that address by value: the callee receives the address of its own
-  copy. `ptr sret {..}` as the first parameter (of a function returning
-  nothing) is where the callee writes a struct result. Classification
-  (`keel-codegen/src/abi.rs`), as checked against clang:
-  - one to four floats of one type, however nested (a homogeneous float
-    aggregate), go one per v register; on the stack they keep their natural
-    size and alignment;
+  copy. `packed {..}` is a struct without padding. `ptr sret {..}` as the
+  first parameter (of a function returning nothing) is where the callee writes
+  a struct result. Classification (`keel-codegen/src/abi.rs`), as checked
+  against clang:
+  - one to four floats of one type, however nested and also in unions (a
+    homogeneous float aggregate), go one per v register; on the stack they keep
+    their natural size and alignment;
   - other structs up to 16 bytes go in one or two x registers, or on the
     stack in 8-byte-aligned slots rounded up to 8;
   - a struct that does not fit in the registers left goes whole to the stack
@@ -617,6 +618,8 @@ from Apple arm64 that matter to a frontend:
   (a DWARF 4 compile unit with a subprogram per function): the linker only
   records an object in the executable's debug map if it has a compile unit,
   and lldb finds the line table through that map.
+  In functions with variables or return types for a debugger, a jump that is
+  the only code of its line (`continue;`) is emitted even to the next block.
 - **Call frame information** is emitted for every function, with or without
   locations: C++ exceptions and debuggers unwind through keel frames with
   it. The system assembler can turn it into compact unwind info when
@@ -626,8 +629,9 @@ from Apple arm64 that matter to a frontend:
 - **Variables and types.** The module has a table of source-level types
   (`dtype dt0 = base "int" signed 4`, pointers, structs and unions with
   byte or bit-field members, arrays, typedefs, `const` and `volatile`,
-  enums, function types), globals (`dglobal "count" dt0 @count`,
-  thread-local ones too) and the source language (`dlanguage c11`, so
+  enums, function types with their return and parameter types), variables
+  with static storage (`dglobal "count" dt0 @count`, thread-local ones too;
+  `in @f ds1` puts a static local in a scope of its function) and the source language (`dlanguage c11`, so
   lldb reads expressions as C). A function has its return type (`dreturn
   dt0`), where it is declared (`dloc f0:12:5`, the prologue's line) and
   variables, each in one of its stack slots (`dvar "x" dt0 ss1`, `dparam`

@@ -36,6 +36,10 @@ struct Scan<'a, 'f> {
     jumps: CleanupJumps<'a>,
     current: Region,
     edges: Vec<Edge<'a>>,
+    /// The regions of the enclosing switch statements.
+    switches: Vec<Region>,
+    /// What is wrong with the first invalid jump to a `case` or `default`.
+    invalid_case: Option<&'static str>,
 }
 
 impl<'a> CleanupJumps<'a> {
@@ -48,8 +52,13 @@ impl<'a> CleanupJumps<'a> {
             jumps: Self::default(),
             current: Region::default(),
             edges: Vec::new(),
+            switches: Vec::new(),
+            invalid_case: None,
         };
         scan.statements(def.body).unwrap();
+        if let Some(message) = scan.invalid_case {
+            return Err(Error::new(def.loc, message));
+        }
         if def.has_vm && !scan.edges.is_empty() {
             return Err(Error::new(
                 def.loc,
@@ -58,7 +67,7 @@ impl<'a> CleanupJumps<'a> {
         }
         for edge in &scan.edges {
             let Some(target) = scan.jumps.labels.get(edge.target) else {
-                // Undefined labels retain the lowering diagnostic.
+                // Lowering reports labels in unevaluated operands.
                 continue;
             };
             if !edge.source.cleanups.starts_with(&target.cleanups) {
@@ -131,7 +140,7 @@ impl<'a> Visitor<'a> for Scan<'a, '_> {
             Stmt::Label(label) => {
                 self.jumps.labels.insert(label, self.current.clone());
             }
-            Stmt::Goto(label) => self.edge(label, JumpKind::Direct),
+            Stmt::Goto(label, _) => self.edge(label, JumpKind::Direct),
             Stmt::GotoIndirect(expr) => {
                 walk_stmt(self, stmt)?;
                 if let ExprKind::LabelAddr(label) = expr.kind {
@@ -146,6 +155,22 @@ impl<'a> Visitor<'a> for Scan<'a, '_> {
                 walk_stmt(self, stmt)?;
                 for label in asm.goto_labels {
                     self.edge(label, JumpKind::Asm);
+                }
+            }
+            Stmt::Switch { .. } => {
+                self.switches.push(self.current.clone());
+                walk_stmt(self, stmt)?;
+                self.switches.pop();
+            }
+            Stmt::Case(..) => {
+                let source = self.switches.last().unwrap();
+                if !source.cleanups.starts_with(&self.current.cleanups) {
+                    self.invalid_case = Some("switch bypasses initialization of a cleanup local");
+                } else if !source
+                    .statement_expressions
+                    .starts_with(&self.current.statement_expressions)
+                {
+                    self.invalid_case = Some("switch enters a statement expression");
                 }
             }
             Stmt::Scoped(..) => {

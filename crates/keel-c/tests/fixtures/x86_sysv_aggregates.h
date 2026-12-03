@@ -23,6 +23,10 @@ typedef struct { long a; S6 *p; } S21;
 typedef struct { union { double d; float f[2]; } u; long n; } S22;
 typedef struct { char c[3]; float f; } S23;
 typedef struct { _Alignas(16) long l; } S24;
+typedef struct __attribute__((packed)) { double d; char c; } S25;
+typedef struct __attribute__((packed)) { float a, b, c; short s; } S26;
+typedef struct __attribute__((packed)) { char c; double d; } S27;
+typedef struct { _Alignas(16) float f[4]; } S28;
 
 #define D(k) ((double)(k) + 0.5)
 #define F(k) ((float)(k) + 0.25f)
@@ -75,9 +79,18 @@ static S23 make_S23(long k) { S23 s = {{(char)k, (char)(k + 1), (char)(k + 2)}, 
 static long hash_S23(S23 s) { return s.c[0] * 3 + s.c[1] * 5 + s.c[2] * 7 + (long)(s.f * 8) * 11; }
 static S24 make_S24(long k) { S24 s = {k * 77}; return s; }
 static long hash_S24(S24 s) { return s.l * 3; }
+static S25 make_S25(long k) { S25 s = {D(k), (char)k}; return s; }
+static long hash_S25(S25 s) { return (long)(s.d * 16) * 3 + s.c * 5; }
+static S26 make_S26(long k) { S26 s = {F(k), F(k + 1), F(k + 2), (short)k}; return s; }
+static long hash_S26(S26 s) { return (long)(s.a * 8) * 3 + (long)(s.b * 8) * 5 + (long)(s.c * 8) * 7 + s.s; }
+static S27 make_S27(long k) { S27 s = {(char)k, D(k)}; return s; }
+static long hash_S27(S27 s) { return s.c * 3 + (long)(s.d * 16) * 5; }
+static S28 make_S28(long k) { S28 s = {{F(k), F(k + 1), F(k + 2), F(k + 3)}}; return s; }
+static long hash_S28(S28 s) { return (long)(s.f[0] * 8) * 3 + (long)(s.f[3] * 8) * 5; }
 
 #define TYPES(X) X(S1) X(S2) X(S3) X(S4) X(S5) X(S6) X(S7) X(S8) X(S9) X(S10) X(S11) \
-  X(S12) X(S13) X(S14) X(S15) X(S16) X(S17) X(S18) X(S19) X(S20) X(S21) X(S22) X(S23) X(S24)
+  X(S12) X(S13) X(S14) X(S15) X(S16) X(S17) X(S18) X(S19) X(S20) X(S21) X(S22) X(S23) X(S24) \
+  X(S25) X(S26) X(S27) X(S28)
 
 /* mk_ returns the record and take_ receives it. ex_ leaves one SSE and one
  * general register for it, so a record needing two of one class goes on the

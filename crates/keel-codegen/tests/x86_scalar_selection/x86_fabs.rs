@@ -120,8 +120,7 @@ fn fabs_masks_preserve_transport_and_size_policy() {
 #[test]
 fn native_fabs_preserves_bits_and_mxcsr_with_live_inputs_and_spills() {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        eprintln!("SKIP: scalar fabs oracle requires x86-64 Linux");
-        return;
+        keel_test_support::skip!("requires x86-64 Linux");
     }
     use std::{fs, process::Command};
     let dir = std::env::temp_dir().join(format!("keel-fabs-{}", std::process::id()));

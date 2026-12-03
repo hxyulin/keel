@@ -231,3 +231,50 @@ fn switch_on_a_128_bit_integer_is_diagnosed() {
         _Static_assert((unsigned long)(unsigned __int128)-1 == 0xffffffffffffffffUL, \"\");";
     keel_c::compile(source, "wide-label.c", keel_c::Options::default()).unwrap();
 }
+
+/// Labels and `else if` links take no stack; other nesting has a limit. The
+/// stack is far larger than the limit needs, for unoptimized test builds.
+#[test]
+fn long_chains_compile_and_deep_nesting_is_diagnosed() {
+    let repeat = |text: &str, n: usize| text.repeat(n);
+    let chain = |link: fn(usize) -> String| (0..5000).map(link).collect::<String>();
+    let cases = chain(|i| format!("case {i}:"));
+    let labels = chain(|i| format!("l{i}:"));
+    let links = chain(|i| format!("if(x=={i})return {i};else "));
+    let accepted = [
+        format!("int f(int x){{switch(x){{{cases}return 1;}}return 0;}}"),
+        format!("int f(int x){{{labels}return ({{{labels}x;}});}}").replacen("l", "m", 5000),
+        format!("int f(int x){{{links}return 0;}}"),
+    ];
+    let rejected = [
+        format!(
+            "int f(int x){{return {}x{};}}",
+            repeat("(", 5000),
+            repeat(")", 5000)
+        ),
+        format!(
+            "int f(int x){{{}x;{}}}",
+            repeat("{", 5000),
+            repeat("}", 5000)
+        ),
+        format!("int f(int x){{{}x--;}}", repeat("while(x)", 5000)),
+        format!("int f(int x){{return {}x;}}", repeat("- ", 5000)),
+        format!("int {}x{};", repeat("(", 5000), repeat(")", 5000)),
+    ];
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            for source in accepted {
+                if let Err(e) = keel_c::compile(&source, "chain.c", Default::default()) {
+                    panic!("{}: {e}", &source[..60]);
+                }
+            }
+            for source in rejected {
+                let error = keel_c::compile(&source, "deep.c", Default::default()).unwrap_err();
+                assert!(error.to_string().contains("nested too deeply"), "{error}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

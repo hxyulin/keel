@@ -15,8 +15,7 @@ fn caller_saves_preserve_live_results_scratch_sequences_and_abi_operands() {
     if !(cfg!(all(target_arch = "aarch64", target_os = "macos"))
         || cfg!(all(target_arch = "x86_64", target_os = "linux")))
     {
-        eprintln!("SKIP: caller-save execution requires native AArch64 macOS or x86-64 Linux");
-        return;
+        keel_test_support::skip!("requires arm64 macOS or x86-64 Linux");
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("caller-save-abi");
     fs::create_dir_all(&dir).unwrap();

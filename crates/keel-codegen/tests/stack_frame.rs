@@ -13,7 +13,7 @@ use keel_codegen::{CodegenPipeline, SelectionTier, Target, regalloc::AllocationT
 #[test]
 fn x86_eight_byte_calls_preserve_stronger_local_alignment() {
     use keel_codegen::x86_64::StackAlignment;
-    use keel_test_support::{native, native_program};
+    use keel_test_support::native_program;
 
     let module = keel_ir::parse(
         "decl @inspect(ptr, i64) -> i64 cc(c)
@@ -67,8 +67,8 @@ fn x86_eight_byte_calls_preserve_stronger_local_alignment() {
         keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap()
     );
 
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) || !native::active() {
-        return;
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        keel_test_support::skip!("requires x86-64 Linux");
     }
     // Each bridge enters with rsp == 8 mod 16 and calls without pushing
     // anything. The callee therefore enters at rsp == 0 mod 16.
@@ -134,7 +134,7 @@ fn x86_tail_call_cannot_raise_the_incoming_eight_byte_boundary() {
 
 #[test]
 fn x86_local_frame_query_matches_the_out_of_line_frame_after_dynamic_allocation() {
-    use keel_test_support::{native, native_program};
+    use keel_test_support::native_program;
 
     let module = keel_ir::parse(
         "func @physical() -> i64 noinline local {
@@ -177,8 +177,8 @@ fn x86_local_frame_query_matches_the_out_of_line_frame_after_dynamic_allocation(
         keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap()
     );
 
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) || !native::active() {
-        return;
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        keel_test_support::skip!("requires x86-64 Linux");
     }
     let oracle = "extern int check_frame(unsigned long);\n\
                   int main(void) {\n\

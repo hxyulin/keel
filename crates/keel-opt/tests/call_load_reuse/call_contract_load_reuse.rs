@@ -221,9 +221,6 @@ fn permission_changes_preserve_the_later_load_fault() {
     let Some(keel) = std::env::var_os("KEEL_TEST_KEEL") else {
         keel_test_support::skip!(NO_KEEL);
     };
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return;
-    }
     let mut m = input(false);
     let mut contract = readonly();
     contract.preserves_access = false;

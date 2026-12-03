@@ -76,6 +76,26 @@ fn containing_objects_and_abis_are_rejected() {
 }
 
 #[test]
+fn unselected_conditional_arms_may_hold_unsupported_values() {
+    let functions = "int f32(float); int f64(double); int wide(__float128);";
+    for target in Target::NATIVE {
+        let source = format!(
+            "{functions} int f(double x) {{
+                return sizeof x == sizeof(float) ? f32(x) : sizeof x == sizeof(double) ? f64(x) : wide(x);
+            }}"
+        );
+        let module = compile(&source, target, false).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        assert!(!module.to_string().contains("wide"), "{module}");
+        for body in ["n ? f64(x) : wide(x)", "sizeof x == 8 ? wide(x) : f64(x)"] {
+            let source = format!("{functions} int f(double x, int n) {{ return {body}; }}");
+            let error = compile(&source, target, false).unwrap_err().to_string();
+            assert!(error.contains("not supported"), "{target:?}: {error}");
+        }
+    }
+}
+
+#[test]
 fn declarations_layout_and_pointer_transport_remain_usable() {
     let source = format!(
         r#"{TYPES}

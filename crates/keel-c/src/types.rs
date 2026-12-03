@@ -2,6 +2,7 @@
 //! Native targets use LP64; the bounded freestanding Wasm target uses ILP32.
 
 use bumpalo::Bump;
+use keel_ir::fxhash::FxHashMap as HashMap;
 use keel_ir::{Layout, Type, VectorType};
 
 /// Validated C storage models, independent of host and IR/backend selection.
@@ -122,8 +123,10 @@ pub enum Ty<'a> {
     Complex(&'a Ty<'a>),
     /// GNU fixed vector: C lane identity and the supported IR shape.
     Vector(&'a Ty<'a>, VectorType),
-    /// `double` and `long double`.
     Double,
+    /// `long double` where it has the `double` format: a distinct type with the
+    /// same representation.
+    LongDouble,
     /// `_Float16`: only so headers declaring functions with it parse.
     Half,
     /// A type keel only knows the declaration layout of, so headers declaring functions
@@ -410,20 +413,41 @@ pub struct EnumDef<'a> {
     pub tag: Option<&'a str>,
     /// The selected integer storage representation.
     pub ty: Ty<'a>,
+    /// Whether the definition names its underlying type.
+    pub fixed: bool,
     pub values: Vec<(&'a str, i64)>,
 }
 
-#[derive(Clone, Debug)]
+/// What an object contains, itself included. Array elements and record
+/// members count, what pointers point to does not.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Contents {
+    pub atomic: bool,
+    pub vector: bool,
+    /// A union with a vector in it.
+    pub vector_union: bool,
+    pub complex: bool,
+    /// The name of a type whose values keel cannot use.
+    pub unsupported: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct StructDef<'a> {
     /// Pointer-only GNU transparent union, passed using its first member ABI.
     pub transparent_union: bool,
     pub designated_init: bool,
     pub tag: Option<&'a str>,
     pub is_union: bool,
+    /// A member, at any depth, is const, so no assignment can store the record.
+    pub const_member: bool,
     pub members: Vec<Member<'a>>,
     pub size: u64,
     pub align: u64,
     pub complete: bool,
+    pub contents: Contents,
+    /// For a record with many members: where a search for the name at this
+    /// address starts, as an index in `members` and a `Found::position`.
+    pub by_name: HashMap<usize, (usize, usize)>,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -439,14 +463,15 @@ pub struct Member<'a> {
     pub bits: Option<BitField>,
 }
 
-/// Where a bit-field is: `width` bits from bit `shift` of the storage unit
-/// of its declared type at the member's offset, or a bounded byte span when packed.
+/// Where a bit-field is: `width` bits from bit `shift` of the bytes at the
+/// member's offset.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct BitField {
     pub shift: u32,
     pub width: u32,
-    /// Access only the bytes containing the field, rather than its declared unit.
-    pub bytewise: bool,
+    /// Size of the storage unit at the member's offset that accesses load and
+    /// store. Without one they touch only the bytes that hold the field.
+    pub unit: Option<u8>,
 }
 
 pub const INT: Ty<'static> = Ty::Int(IntKind::Int);
@@ -456,7 +481,7 @@ pub const ULONG: Ty<'static> = Ty::Int(IntKind::ULong);
 pub const CHAR: Ty<'static> = Ty::Int(IntKind::Char);
 
 /// Scalar nodes, shared by every compilation.
-static SCALAR_NODES: [Ty<'static>; IntKind::UPlainChar as usize + 5] = [
+static SCALAR_NODES: [Ty<'static>; IntKind::UPlainChar as usize + 6] = [
     Ty::Void,
     Ty::Int(IntKind::Bool),
     Ty::Int(IntKind::Char),
@@ -475,6 +500,7 @@ static SCALAR_NODES: [Ty<'static>; IntKind::UPlainChar as usize + 5] = [
     Ty::Int(IntKind::UPlainChar),
     Ty::Float,
     Ty::Double,
+    Ty::LongDouble,
     Ty::Half,
 ];
 
@@ -500,7 +526,8 @@ impl<'a> TypeNodes<'a> {
             Ty::Int(kind) => &SCALAR_NODES[1 + kind as usize],
             Ty::Float => &SCALAR_NODES[IntKind::UPlainChar as usize + 2],
             Ty::Double => &SCALAR_NODES[IntKind::UPlainChar as usize + 3],
-            Ty::Half => &SCALAR_NODES[IntKind::UPlainChar as usize + 4],
+            Ty::LongDouble => &SCALAR_NODES[IntKind::UPlainChar as usize + 4],
+            Ty::Half => &SCALAR_NODES[IntKind::UPlainChar as usize + 5],
             Ty::Struct(id) => {
                 if self.structs.len() <= id {
                     self.structs.resize(id + 1, None);
@@ -531,7 +558,11 @@ impl<'a> Ty<'a> {
             (Ty::Ptr(a), Ty::Ptr(b)) | (Ty::Atomic(a), Ty::Atomic(b)) => {
                 a.numeric_redeclaration_conflict(b)
             }
-            (Ty::Array(a), Ty::Array(b)) => a.elem.numeric_redeclaration_conflict(&b.elem),
+            (Ty::Array(a), Ty::Array(b)) => {
+                a.elem.numeric_redeclaration_conflict(&b.elem)
+                    || matches!((a.len, b.len), (Some(a), Some(b)) if a != b)
+            }
+            (Ty::Struct(a), Ty::Struct(b)) => a != b,
             (Ty::Func(a), Ty::Func(b)) => {
                 a.ret.numeric_redeclaration_conflict(&b.ret)
                     || (a.has_prototype()
@@ -611,7 +642,17 @@ impl<'a> Ty<'a> {
     }
 
     pub fn is_float(&self) -> bool {
-        matches!(self, Ty::Float | Ty::Double | Ty::Half)
+        self.is_real_float() || *self == Ty::Half
+    }
+
+    /// The real floating types keel has values of.
+    pub fn is_real_float(&self) -> bool {
+        *self == Ty::Float || self.is_double()
+    }
+
+    /// `double`, or a `long double` of the same format.
+    pub fn is_double(&self) -> bool {
+        matches!(self, Ty::Double | Ty::LongDouble)
     }
 
     pub fn is_complex(&self) -> bool {
@@ -686,40 +727,70 @@ impl<'a> Ty<'a> {
             },
             Ty::Vector(_, shape) => Type::Vector(*shape),
             Ty::Float => Type::F32,
-            Ty::Double => Type::F64,
+            Ty::Double | Ty::LongDouble => Type::F64,
             Ty::Ptr(_) => Type::Ptr,
             _ => panic!("{self:?} is not a scalar"),
         }
     }
 }
 
+/// A member found by name, maybe inside anonymous members.
+pub struct Found<'a> {
+    /// The place, among the record's own members that take an initializer,
+    /// of the member or the anonymous one it is in.
+    pub position: usize,
+    pub offset: u64,
+    pub member: Member<'a>,
+}
+
 impl<'a> StructDef<'a> {
-    /// The member called `name`, looking inside anonymous members; gives
-    /// the path of members to it, and its offset.
+    /// The member called `name`, looking inside anonymous members. `name`
+    /// is interned, as member names are.
     pub fn find(
         &self,
         name: &str,
         structs: &[StructDef<'a>],
         defs: &[TypedefDef<'a>],
         arena: &'a Bump,
-    ) -> Option<(u64, Member<'a>)> {
-        for m in &self.members {
-            match &m.name {
-                Some(n) if *n == name => return Some((m.offset, *m)),
+    ) -> Option<Found<'a>> {
+        let (first, mut position) = match self.by_name.is_empty() {
+            true => (0, 0),
+            false => *self.by_name.get(&name.as_ptr().addr())?,
+        };
+        for m in &self.members[first..] {
+            match m.name {
+                Some(n) if std::ptr::eq(n, name) => {
+                    return Some(Found {
+                        position,
+                        offset: m.offset,
+                        member: *m,
+                    });
+                }
                 None if m.bits.is_none() => {
                     if let Ty::Struct(id) = m.ty
-                        && let Some((off, mut found)) = structs[id].find(name, structs, defs, arena)
+                        && let Some(mut found) = structs[id].find(name, structs, defs, arena)
                     {
                         if m.sugar.is_volatile(defs) {
-                            found.sugar = Sugar::Volatile(arena.alloc(found.sugar));
+                            let sugar = &mut found.member.sugar;
+                            *sugar = Sugar::Volatile(arena.alloc(*sugar));
                         }
-                        return Some((m.offset + off, found));
+                        found.position = position;
+                        found.offset += m.offset;
+                        return Some(found);
                     }
                 }
                 _ => {}
             }
+            position += usize::from(m.takes_initializer());
         }
         None
+    }
+}
+
+impl Member<'_> {
+    /// Unnamed bit-fields take none.
+    pub fn takes_initializer(&self) -> bool {
+        self.name.is_some() || self.bits.is_none()
     }
 }
 
@@ -765,7 +836,7 @@ impl<'a> Types<'a> {
                 .checked_mul(2)
                 .ok_or("type size overflow")?,
             Ty::Float => 4,
-            Ty::Double => 8,
+            Ty::Double | Ty::LongDouble => 8,
             Ty::Ptr(_) => self.layout.pointer_bytes(),
             Ty::Half => 2,
             Ty::Opaque(o) => o.size,
@@ -810,30 +881,36 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// The layout the calling convention classifies a struct by. Only two
-    /// things matter: the size, and whether it is a homogeneous float
-    /// aggregate (one to four floats of one type). So an HFA is an array
-    /// of its float, and anything else an array of integers as wide as
-    /// its alignment, which has the same size and alignment.
+    /// The layout the Darwin calling convention classifies a struct by. Only
+    /// two things matter: the size, and whether it is a homogeneous float
+    /// aggregate (one to four floats of one type). So an HFA is an array of
+    /// its float, and anything else an array of integers as wide as its
+    /// alignment, which has the same size and alignment. Darwin packs HFAs on
+    /// the stack, whatever the alignment of the C type.
     pub fn abi_layout(&self, ty: &Ty) -> Result<Layout, &'static str> {
         assert_eq!(
             self.layout,
             CDataLayout::NATIVE_LP64,
             "native ABI layout only"
         );
-        self.abi_layout_with_alignment(ty, self.align(ty))
+        match self.hfa(ty) {
+            Some(layout) => Ok(layout),
+            None => self.integer_layout(ty, self.align(ty)),
+        }
     }
 
     /// AAPCS64 ignores an aggregate's top-level over-alignment when
-    /// allocating argument registers, while retaining member alignment.
+    /// allocating arguments, while retaining member alignment. One passed by
+    /// address is aligned for its type.
     pub fn aapcs_layout(&self, ty: &Ty) -> Result<Layout, &'static str> {
         assert_eq!(
             self.layout,
             CDataLayout::NATIVE_LP64,
             "native ABI layout only"
         );
+        let hfa = self.hfa(ty);
         let alignment = match ty {
-            Ty::Struct(id) => self.structs[*id]
+            Ty::Struct(id) if hfa.is_some() || self.size(ty) <= 16 => self.structs[*id]
                 .members
                 .iter()
                 .map(|m| m.align)
@@ -841,26 +918,18 @@ impl<'a> Types<'a> {
                 .unwrap_or(1),
             _ => self.align(ty),
         };
-        self.abi_layout_with_alignment(ty, alignment)
+        match hfa {
+            Some(layout) => Ok(over_aligned(layout, alignment)),
+            None => self.integer_layout(ty, alignment),
+        }
     }
 
-    fn abi_layout_with_alignment(&self, ty: &Ty, align: u64) -> Result<Layout, &'static str> {
-        if let Some((float, n)) = self.hfa(ty)
-            && n <= 4
-        {
-            return Ok(Layout::Array(Box::new(Layout::Scalar(float)), n as u32));
-        }
-        let unit = match align {
-            1 => Type::I8,
-            2 => Type::I16,
-            4 => Type::I32,
-            8 => Type::I64,
-            _ => Type::I128,
-        };
+    /// An array of integers with the size of `ty` and alignment `align`.
+    fn integer_layout(&self, ty: &Ty, align: u64) -> Result<Layout, &'static str> {
         let n = self.checked_size(ty)? / align;
         let n = u32::try_from(n)
             .map_err(|_| "aggregate ABI layout element count exceeds the IR limit")?;
-        Ok(Layout::Array(Box::new(Layout::Scalar(unit)), n))
+        Ok(Layout::Array(Box::new(Layout::Scalar(unit_type(align))), n))
     }
 
     /// The layout the SysV x86-64 convention classifies a struct by. The
@@ -868,12 +937,23 @@ impl<'a> Types<'a> {
     /// struct becomes one leaf group per eightbyte: `f64`/`f32` units where
     /// the C object holds only floats (SSE), integers otherwise. This keeps
     /// unions and bit-fields, which a natural IR layout cannot express.
-    /// Integer-only structs, HFAs and MEMORY structs keep [`Self::abi_layout`].
+    /// Integer-only structs, HFAs and MEMORY structs keep [`Self::abi_layout`],
+    /// with the alignment of the C type.
     pub fn sysv_layout(&self, ty: &Ty) -> Result<Layout, &'static str> {
-        let layout = self.abi_layout(ty)?;
         let (size, align) = (self.size(ty), self.align(ty));
-        if size > 16 || self.hfa(ty).is_some_and(|(_, n)| n <= 4) {
+        let layout = over_aligned(self.abi_layout(ty)?, align);
+        if size > 16 || self.hfa(ty).is_some() {
             return Ok(layout);
+        }
+        if self.has_unaligned_fields(ty, 0) {
+            // An unaligned leaf puts the record in memory. Two fields are the
+            // least such a record has.
+            let rest = Layout::Array(Box::new(Layout::Scalar(Type::I8)), size as u32 - 3);
+            return Ok(Layout::Packed(vec![
+                Layout::Scalar(Type::I8),
+                Layout::Scalar(Type::I16),
+                rest,
+            ]));
         }
         // Per eightbyte: whether any byte holds data, and whether any holds
         // an integer.
@@ -885,33 +965,34 @@ impl<'a> Types<'a> {
         }
         let unit = align.min(8);
         let mut fields = Vec::new();
-        if align == 16 {
-            // Keep the alignment without adding a leaf.
-            fields.push(Layout::Array(Box::new(Layout::Scalar(Type::I128)), 0));
-        }
         for (i, &(used, int)) in classes[..n].iter().enumerate() {
             let bytes = (size - 8 * i as u64).min(8);
             let scalar = match (used, int, unit) {
                 // Only trailing padding: alignment and size supply it.
                 (false, _, _) if i + 1 == n => continue,
                 (false, ..) => return Err("SysV aggregate with an empty leading eightbyte"),
-                (_, true, 1) => Type::I8,
-                (_, true, 2) => Type::I16,
-                (_, true, 4) => Type::I32,
-                (_, true, _) => Type::I64,
+                (_, true, _) => unit_type(unit),
                 (_, false, 4) => Type::F32,
                 (_, false, 8) => Type::F64,
-                _ => return Err("SysV aggregate with floats under 4-byte alignment"),
+                _ if bytes == 8 => Type::F64,
+                _ if bytes == 4 => Type::F32,
+                _ => return Err("SysV aggregate with floats and padding under 4-byte alignment"),
             };
-            let count = (bytes / unit) as u32;
+            let count = (bytes / Layout::Scalar(scalar).size()) as u32;
             fields.push(if count == 1 {
                 Layout::Scalar(scalar)
             } else {
                 Layout::Array(Box::new(Layout::Scalar(scalar)), count)
             });
         }
-        let layout = Layout::Struct(fields);
-        if layout.size() != size || layout.align() != align {
+        // A packed record's floats can be wider than its alignment. It gets
+        // an 8-byte aligned stack slot all the same.
+        let layout = if unit < 4 {
+            Layout::Packed(fields)
+        } else {
+            over_aligned(Layout::Struct(fields), align)
+        };
+        if layout.size() != size || unit >= 4 && layout.align() != align {
             return Err("SysV aggregate layout does not match its C layout");
         }
         Ok(layout)
@@ -949,14 +1030,15 @@ impl<'a> Types<'a> {
                 }
             }
             Ty::Atomic(t) => self.sysv_mark(t, base, classes),
-            Ty::Float | Ty::Double => mark(classes, base, base + self.size(ty), false),
+            Ty::Float | Ty::Double | Ty::LongDouble => {
+                mark(classes, base, base + self.size(ty), false)
+            }
             _ => mark(classes, base, base + self.size(ty), true),
         }
     }
 
     /// SysV classifies aggregates with unaligned scalar fields as MEMORY.
-    /// The current IR layouts cannot express those explicit field offsets.
-    pub fn has_unaligned_fields(&self, ty: &Ty, base: u64) -> bool {
+    fn has_unaligned_fields(&self, ty: &Ty, base: u64) -> bool {
         match ty {
             Ty::Struct(id) => self.structs[*id]
                 .members
@@ -967,57 +1049,47 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Unsupported values contained in an object, stopping at pointers and
-    /// function types. Declarations/layout queries do not materialize values.
-    pub fn unsupported_value(&self, ty: &Ty) -> Option<&'static str> {
-        fn find(types: &Types<'_>, ty: &Ty, seen: &mut Vec<usize>) -> Option<&'static str> {
-            if let Some(name) = ty.unusable() {
-                return Some(name);
-            }
-            match ty {
-                Ty::Struct(id) if !seen.contains(id) => {
-                    seen.push(*id);
-                    types.structs[*id]
-                        .members
-                        .iter()
-                        .find_map(|m| find(types, &m.ty, seen))
-                }
-                Ty::Array(a) => find(types, &a.elem, seen),
-                Ty::Atomic(t) | Ty::Complex(t) => find(types, t, seen),
-                _ => None,
-            }
+    pub fn contents(&self, ty: &Ty) -> Contents {
+        let unsupported = ty.unusable();
+        match ty {
+            Ty::Struct(id) => self.structs[*id].contents,
+            Ty::Array(array) => self.contents(&array.elem),
+            Ty::Atomic(value) => Contents {
+                atomic: true,
+                unsupported: self.contents(value).unsupported,
+                ..Contents::default()
+            },
+            Ty::Complex(part) => Contents {
+                complex: true,
+                unsupported: part.unusable(),
+                ..Contents::default()
+            },
+            Ty::Opaque(o) => Contents {
+                complex: o.name == "_Complex long double",
+                unsupported,
+                ..Contents::default()
+            },
+            _ => Contents {
+                vector: ty.is_vector(),
+                unsupported,
+                ..Contents::default()
+            },
         }
-        find(self, ty, &mut Vec::new())
     }
 
-    /// Search the object and its array and record subobjects. Pointers and
-    /// other scalar types stop the walk.
-    fn contains_subobject(&self, ty: &Ty, predicate: &impl Fn(&Ty) -> bool) -> bool {
-        predicate(ty)
-            || match ty {
-                Ty::Struct(id) => self.structs[*id]
-                    .members
-                    .iter()
-                    .any(|m| self.contains_subobject(&m.ty, predicate)),
-                Ty::Array(array) => self.contains_subobject(&array.elem, predicate),
-                _ => false,
-            }
-    }
-
-    pub fn contains_vector_union(&self, ty: &Ty) -> bool {
-        self.contains_subobject(ty, &|ty| {
-            matches!(ty, Ty::Struct(id) if self.structs[*id].is_union && self.contains_vector(ty))
-        })
-    }
-
-    pub fn contains_vector(&self, ty: &Ty) -> bool {
-        self.contains_subobject(ty, &|ty| ty.is_vector())
-    }
-
-    pub fn contains_complex(&self, ty: &Ty) -> bool {
-        self.contains_subobject(ty, &|ty| {
-            ty.is_complex() || matches!(ty, Ty::Opaque(o) if o.name == "_Complex long double")
-        })
+    /// The contents of a record with these members.
+    pub fn record_contents(&self, is_union: bool, members: &[Member]) -> Contents {
+        let mut all = Contents::default();
+        for member in members {
+            let contents = self.contents(&member.ty);
+            all.atomic |= contents.atomic;
+            all.vector |= contents.vector;
+            all.vector_union |= contents.vector_union;
+            all.complex |= contents.complex;
+            all.unsupported = all.unsupported.or(contents.unsupported);
+        }
+        all.vector_union |= is_union && all.vector;
+        all
     }
 
     /// Exact natural layout for complex-containing call types. In particular,
@@ -1055,7 +1127,7 @@ impl<'a> Types<'a> {
                 Box::new(self.complex_abi_layout(&a.elem)?),
                 a.len?.try_into().ok()?,
             ),
-            Ty::Int(_) | Ty::Ptr(_) | Ty::Float | Ty::Double | Ty::Vector(..) => {
+            Ty::Int(_) | Ty::Ptr(_) | Ty::Float | Ty::Double | Ty::LongDouble | Ty::Vector(..) => {
                 Layout::Scalar(ty.ir())
             }
             _ => return None,
@@ -1063,41 +1135,57 @@ impl<'a> Types<'a> {
         (layout.size() == self.size(ty) && layout.align() == self.align(ty)).then_some(layout)
     }
 
-    pub fn contains_atomic(&self, ty: &Ty) -> bool {
-        self.contains_subobject(ty, &|ty| matches!(ty, Ty::Atomic(_)))
+    /// The floats or short vectors of a homogeneous aggregate: one to four of
+    /// one type and nothing else.
+    fn hfa(&self, ty: &Ty) -> Option<Layout> {
+        let (float, n) = self.floats(ty)?;
+        (n <= 4).then(|| Layout::Array(Box::new(Layout::Scalar(float)), n as u32))
     }
 
     /// The float type and count if `ty` is made only of floats of one type.
-    fn hfa(&self, ty: &Ty) -> Option<(Type, u64)> {
+    fn floats(&self, ty: &Ty) -> Option<(Type, u64)> {
         match ty {
             Ty::Vector(_, shape) => Some((Type::Vector(*shape), 1)),
-            Ty::Complex(t) => self.hfa(t).map(|(t, _)| (t, 2)),
+            Ty::Complex(t) => self.floats(t).map(|(t, _)| (t, 2)),
             Ty::Float => Some((Type::F32, 1)),
-            Ty::Double => Some((Type::F64, 1)),
+            Ty::Double | Ty::LongDouble => Some((Type::F64, 1)),
             Ty::Array(ArrayTy {
-                elem, len: Some(n), ..
+                elem,
+                len: Some(n @ 1..),
+                ..
             }) => self
-                .hfa(elem)
+                .floats(elem)
                 .and_then(|(t, k)| Some((t, k.checked_mul(*n)?))),
             Ty::Struct(id) => {
                 let def = &self.structs[*id];
-                if def.is_union {
-                    return None;
-                }
                 let mut float = None;
                 let mut count: u64 = 0;
                 for m in &def.members {
                     if m.bits.is_some() {
                         return None;
                     }
-                    let (t, k) = self.hfa(&m.ty)?;
+                    // Members of an empty record type do not count.
+                    let mut elem = &m.ty;
+                    while let Ty::Array(a) = elem
+                        && a.len != Some(0)
+                    {
+                        elem = &a.elem;
+                    }
+                    if elem.is_struct() && self.size(elem) == 0 {
+                        continue;
+                    }
+                    let (t, k) = self.floats(&m.ty)?;
                     if float.is_some_and(|f: Type| {
                         f != t && !(f.is_vector() && t.is_vector() && f.bytes() == t.bytes())
                     }) {
                         return None;
                     }
                     float = Some(t);
-                    count = count.checked_add(k)?;
+                    count = if def.is_union {
+                        count.max(k)
+                    } else {
+                        count.checked_add(k)?
+                    };
                 }
                 // No padding: the floats must be all there is.
                 let float = float?;
@@ -1107,6 +1195,32 @@ impl<'a> Types<'a> {
             _ => None,
         }
     }
+}
+
+/// The integer type of `bytes` bytes, which an alignment allows.
+fn unit_type(bytes: u64) -> Type {
+    match bytes {
+        1 => Type::I8,
+        2 => Type::I16,
+        4 => Type::I32,
+        8 => Type::I64,
+        _ => Type::I128,
+    }
+}
+
+/// `layout` with at least the alignment `align`, which adds no leaf.
+fn over_aligned(layout: Layout, align: u64) -> Layout {
+    if align <= layout.align() {
+        return layout;
+    }
+    let marker = Layout::Array(Box::new(Layout::Scalar(unit_type(align))), 0);
+    Layout::Struct(match layout {
+        Layout::Struct(mut fields) => {
+            fields.insert(0, marker);
+            fields
+        }
+        layout => vec![marker, layout],
+    })
 }
 
 pub(crate) fn stack_storage_size(size: u64, padding: u64) -> Result<u32, &'static str> {
@@ -1131,12 +1245,15 @@ pub type StructField<'a> = (
 /// `max_align` caps member alignment for `#pragma pack(n)`.
 /// Ordinary bit-fields stay within a declared-type container. Packed fields
 /// may cross containers; zero-width fields align the next field to their type.
+/// `unnamed_align` says whether unnamed bit-fields align the record, which
+/// only AAPCS64 asks for.
 pub fn layout_struct<'a>(
     types: &Types,
     typedefs: &[TypedefDef<'a>],
     is_union: bool,
     fields: Vec<StructField<'a>>,
     max_align: Option<u64>,
+    unnamed_align: bool,
 ) -> Result<(Vec<Member<'a>>, u64, u64), &'static str> {
     if types.layout != CDataLayout::NATIVE_LP64
         && (max_align.is_some() || fields.iter().any(|f| f.3.is_some() || f.5))
@@ -1148,6 +1265,9 @@ pub fn layout_struct<'a>(
     let mut bit: u128 = 0;
     let mut size: u64 = 0;
     let mut align: u64 = 1;
+    // The first member of the current run of adjacent bit-fields, and the
+    // first byte of the run.
+    let mut run = (0, 0);
     for (name, ty, sugar, width, requested_align, packed, nonstring) in fields {
         let natural = sugar
             .alignment(typedefs)
@@ -1174,33 +1294,52 @@ pub fn layout_struct<'a>(
         }
         match width {
             Some(0) => {
-                bit = bit.next_multiple_of(u128::from(natural) * 8);
+                let falign = natural.max(requested_align.unwrap_or(1));
+                bit = bit.next_multiple_of(u128::from(falign) * 8);
+                if unnamed_align {
+                    align = align.max(falign);
+                }
+                if !is_union {
+                    let end = byte_offset(bit)?;
+                    set_bit_field_units(&mut members[run.0..], run.1, end);
+                    run = (members.len(), end);
+                }
             }
             Some(w) => {
-                if requested_align.is_some() {
-                    bit = bit.next_multiple_of(u128::from(falign) * 8);
-                }
-                let unit_bits = u128::from(fsize) * 8;
-                let bytewise = packed || max_align.is_some();
-                if !bytewise && bit / unit_bits != (bit + u128::from(w) - 1) / unit_bits {
-                    bit = bit.next_multiple_of(unit_bits);
-                }
-                let offset = if bytewise {
-                    bit / 8
+                // Unlike other members, a packed field under `#pragma pack`
+                // keeps its alignment up to the pragma's limit.
+                let falign = match max_align {
+                    Some(max) if packed => natural.max(requested_align.unwrap_or(1)).min(max),
+                    _ => falign,
+                };
+                let align_bits = if packed && requested_align.is_none() {
+                    1
                 } else {
-                    bit / unit_bits * u128::from(fsize)
+                    u128::from(falign) * 8
+                };
+                if max_align.is_none() && bit % align_bits + u128::from(w) > u128::from(fsize) * 8 {
+                    bit = bit.next_multiple_of(align_bits);
+                } else if let Some(requested) = requested_align
+                    && max_align.is_none_or(|max| requested <= max)
+                {
+                    bit = bit.next_multiple_of(u128::from(requested) * 8);
+                }
+                let falign = if name.is_some() || unnamed_align {
+                    falign
+                } else {
+                    1
                 };
                 members.push(Member {
                     nonstring,
                     name,
                     ty,
                     sugar,
-                    offset: u64::try_from(offset).map_err(|_| "record size overflow")?,
+                    offset: byte_offset(bit)?,
                     align: falign,
                     bits: Some(BitField {
-                        shift: (bit - offset * 8) as u32,
+                        shift: (bit % 8) as u32,
                         width: w,
-                        bytewise,
+                        unit: (!packed && max_align.is_none()).then_some(fsize.min(8) as u8),
                     }),
                 });
                 bit += u128::from(w);
@@ -1208,20 +1347,27 @@ pub fn layout_struct<'a>(
             }
             None => {
                 bit = bit.next_multiple_of(u128::from(falign) * 8);
+                let offset = byte_offset(bit)?;
+                if !is_union {
+                    set_bit_field_units(&mut members[run.0..], run.1, offset);
+                }
                 members.push(Member {
                     nonstring,
                     name,
                     ty,
                     sugar,
-                    offset: u64::try_from(bit / 8).map_err(|_| "record size overflow")?,
+                    offset,
                     align: falign,
                     bits: None,
                 });
                 bit += u128::from(fsize) * 8;
+                if !is_union {
+                    run = (members.len(), byte_offset(bit)?);
+                }
                 align = align.max(falign);
             }
         }
-        size = size.max(u64::try_from(bit.div_ceil(8)).map_err(|_| "record size overflow")?);
+        size = size.max(byte_offset(bit.next_multiple_of(8))?);
         if types.layout != CDataLayout::NATIVE_LP64 && size > u32::MAX as u64 {
             return Err("non-native record storage exceeds wasm32 bounds");
         }
@@ -1232,14 +1378,44 @@ pub fn layout_struct<'a>(
     if types.layout != CDataLayout::NATIVE_LP64 && size > u32::MAX as u64 {
         return Err("non-native record storage exceeds wasm32 bounds");
     }
+    set_bit_field_units(&mut members[run.0..], run.1, size);
     for m in &members {
         let natural = types.align(&m.ty);
-        if types.contains_atomic(&m.ty) && (m.align < natural || !m.offset.is_multiple_of(natural))
+        if types.contents(&m.ty).atomic && (m.align < natural || !m.offset.is_multiple_of(natural))
         {
             return Err("unaligned atomic members are not supported");
         }
     }
     Ok((members, size, align))
+}
+
+fn byte_offset(bit: u128) -> Result<u64, &'static str> {
+    u64::try_from(bit / 8).map_err(|_| "record size overflow")
+}
+
+/// Chooses the storage units that accesses to the bit-fields in `run` use.
+/// Each is the largest aligned unit, up to the declared type and 8 bytes,
+/// that holds the field and stays within `start..end`. Bytes outside are
+/// other members, which another thread may write at the same time.
+fn set_bit_field_units(run: &mut [Member], start: u64, end: u64) {
+    for m in run {
+        let Some(field) = &mut m.bits else { continue };
+        let Some(largest) = field.unit.take() else {
+            continue;
+        };
+        let last = m.offset + u64::from(field.shift + field.width - 1) / 8;
+        let mut unit = u64::from(largest);
+        while unit > 0 {
+            let offset = m.offset - m.offset % unit;
+            if offset >= start && offset + unit <= end && last < offset + unit {
+                field.shift += (m.offset - offset) as u32 * 8;
+                field.unit = Some(unit as u8);
+                m.offset = offset;
+                break;
+            }
+            unit /= 2;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1269,6 +1445,7 @@ mod node_tests {
             Ty::Int(IntKind::UPlainChar),
             Ty::Float,
             Ty::Double,
+            Ty::LongDouble,
             Ty::Half,
             Ty::Struct(2),
             Ty::Struct(100),
@@ -1358,6 +1535,7 @@ mod layout_tests {
                 false,
                 vec![field(CHAR), field(ptr), field(LONG)],
                 None,
+                false,
             )
             .unwrap();
             assert_eq!(
@@ -1366,14 +1544,11 @@ mod layout_tests {
             );
             assert_eq!((size, align), (3 * p, p));
             let record = StructDef {
-                transparent_union: false,
-                designated_init: false,
-                tag: None,
-                is_union: false,
                 members,
                 size,
                 align,
                 complete: true,
+                ..StructDef::default()
             };
             let defs = [record];
             let types = Types::new(&defs, layout);
@@ -1394,11 +1569,19 @@ mod layout_tests {
                 true,
                 vec![field(ptr), field(Ty::Int(IntKind::LLong))],
                 None,
+                false,
             )
             .unwrap();
             assert_eq!((union_size, union_align), (8, 8));
-            let (_, outer_size, outer_align) =
-                layout_struct(&types, &[], false, vec![field(CHAR), field(nested)], None).unwrap();
+            let (_, outer_size, outer_align) = layout_struct(
+                &types,
+                &[],
+                false,
+                vec![field(CHAR), field(nested)],
+                None,
+                false,
+            )
+            .unwrap();
             assert_eq!((outer_size, outer_align), (19 * p, p));
             assert_eq!(types.size(&Ty::Atomic(&LONG)), layout.long_bytes);
         }
@@ -1452,6 +1635,7 @@ mod layout_tests {
                 false,
                 vec![field(CHAR), aligned, field(self_pointer)],
                 None,
+                false,
             )
             .unwrap();
             assert_eq!(
@@ -1460,14 +1644,11 @@ mod layout_tests {
             );
             assert_eq!((size, align), expected);
             let defs = [StructDef {
-                transparent_union: false,
-                designated_init: false,
-                tag: None,
-                is_union: false,
                 members,
                 size,
                 align,
                 complete: true,
+                ..StructDef::default()
             }];
             let types = Types::new(&defs, layout);
             let records = Ty::Array(&ArrayTy {
@@ -1480,7 +1661,7 @@ mod layout_tests {
                 (2 * size, 16)
             );
             assert!(!types.has_unaligned_fields(&records, 0));
-            assert_eq!(types.unsupported_value(&Ty::Struct(0)), None);
+            assert_eq!(types.contents(&Ty::Struct(0)).unsupported, None);
         }
     }
 
@@ -1491,14 +1672,14 @@ mod layout_tests {
         assert_eq!(types.complex_abi_layout(&Ty::Complex(&Ty::Double)), None);
         let mut bitfield = field(INT);
         bitfield.3 = Some(3);
-        assert!(layout_struct(&types, &[], false, vec![bitfield], None).is_err());
+        assert!(layout_struct(&types, &[], false, vec![bitfield], None, false).is_err());
         let mut packed = field(INT);
         packed.5 = true;
-        assert!(layout_struct(&types, &[], false, vec![packed], None).is_err());
-        assert!(layout_struct(&types, &[], false, vec![field(INT)], Some(1)).is_err());
+        assert!(layout_struct(&types, &[], false, vec![packed], None, false).is_err());
+        assert!(layout_struct(&types, &[], false, vec![field(INT)], Some(1), false).is_err());
         // Native support remains available.
         let native = Types::new(&[], CDataLayout::NATIVE_LP64);
-        assert!(layout_struct(&native, &[], false, vec![bitfield], None).is_ok());
+        assert!(layout_struct(&native, &[], false, vec![bitfield], None, false).is_ok());
         assert_eq!(native.atomic_size(&INT, 4), Some(4));
     }
 
