@@ -604,6 +604,9 @@ impl Covers {
         if present.atomic_cas && present.brif && compare_branch {
             fused_compares.extend(selection.fuse_cas_branches(func, uses));
         }
+        if selection.enabled(Cover::Aarch64SignedLoad) {
+            selection.fold_signed_loads(func, uses, Cover::Aarch64SignedLoad);
+        }
         for &inst in facts.calls.iter().filter(|_| !leaf_summaries.is_empty()) {
             if let InstData::Call { func: callee, .. } = func.inst_data(inst) {
                 let decl = func.callee(*callee);

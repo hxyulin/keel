@@ -1893,6 +1893,19 @@ impl<'a> FunctionCompiler<'a> {
                 self.mach("ldr", [Reg::d(d).into(), at.into()]);
                 self.def_done(result, d);
             }
+            Some(Cover::Aarch64SignedLoad) => {
+                let (addr, ty) = self.selection.signed_loads[&inst];
+                let at = self.mem(addr, S0, ty);
+                let d = self.def_reg(result);
+                let op = match ty {
+                    Type::I8 => "ldrsb",
+                    Type::I16 => "ldrsh",
+                    _ => "ldrsw",
+                };
+                let to = self.ty(self.func.first_result(inst));
+                self.mach(op, [reg(d, to).into(), at.into()]);
+                self.def_done(result, d);
+            }
             Some(Cover::Aarch64ReplicateLoad) => {
                 let addr = self.replicate_loads[&inst];
                 self.vector_replicate_load(addr, result);

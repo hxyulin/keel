@@ -104,6 +104,8 @@ covers! {
     Aarch64SelectCompare = "aarch64-select-compare", AARCH64;
     /// A load whose only use is a low-half widening, as one 8-byte load.
     Aarch64PackedLowLoad = "aarch64-packed-low-load", AARCH64;
+    /// An integer load sign-extended to i32 or i64, as one LDRSB, LDRSH or LDRSW.
+    Aarch64SignedLoad = "aarch64-signed-load", AARCH64;
     /// A load splatted to every lane, as one LD1R.
     Aarch64ReplicateLoad = "aarch64-replicate-load", AARCH64;
     /// Zero splats and shifts by a splatted constant, as immediates.

@@ -730,7 +730,7 @@ impl Covers {
             ));
         }
         if signed_load {
-            selection.fold_signed_loads(func, uses);
+            selection.fold_signed_loads(func, uses, Cover::X86SignedLoad);
         }
         let literal_operands = if present.float_constant
             && goal != crate::CodegenGoal::Size

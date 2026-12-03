@@ -29,6 +29,55 @@
 	.cfi_endproc
 	.size "scalar_read8", .-"scalar_read8"
 	.section	".text","ax",@progbits
+	.globl "scalar_signed"
+	.p2align	4
+	.type	"scalar_signed",@function
+"scalar_signed":
+.Lscalar_signed_begin:
+	.cfi_startproc
+	push	rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	mov	rbp, rsp
+	.cfi_def_cfa_register 6
+	mov	rsi, rdi
+.Lscalar_signed_block0:
+	# v1 = load.i8 v0
+	# v2 = sext.i32 v1
+	movsx	edi, byte ptr [rsi]
+	# v3 = load.i16 v0
+	# v4 = sext.i32 v3
+	movsx	r8d, word ptr [rsi]
+	# v5 = iadd v2, v4
+	add	edi, r8d
+	# v6 = uext.i64 v5
+	# v7 = iconst.i64 2
+	# v8 = ptradd v0, v7
+	lea	r9, [rsi + 2]
+	# v9 = load.i16 v8
+	# v10 = sext.i64 v9
+	movsx	r9, word ptr [r9]
+	# v11 = ptradd v0, v7
+	add	rsi, 2
+	# v12 = load.i32 align 2 v11
+	# v13 = sext.i64 v12
+	movsxd	rsi, dword ptr [rsi]
+	# v14 = isub v10, v13
+	mov	rax, r9
+	sub	rax, rsi
+	mov	rsi, rax
+	# v15 = iadd v6, v14
+	add	rsi, rdi
+	# return v15
+	mov	rax, rsi
+	mov	rsp, rbp
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+.Lscalar_signed_end:
+	.cfi_endproc
+	.size "scalar_signed", .-"scalar_signed"
+	.section	".text","ax",@progbits
 	.globl "scalar_write16"
 	.p2align	4
 	.type	"scalar_write16",@function

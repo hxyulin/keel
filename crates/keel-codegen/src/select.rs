@@ -1630,7 +1630,7 @@ impl Selection {
 
     /// Preserve the access position; only inert constants may separate
     /// the load and conversion. Run after address selection and before allocation.
-    pub(crate) fn fold_signed_loads(&mut self, func: &Function, uses: &[u8]) {
+    pub(crate) fn fold_signed_loads(&mut self, func: &Function, uses: &[u8], cover: Cover) {
         for block in func.blocks() {
             let mut previous = None;
             for &consumer in func.block_insts(block) {
@@ -1681,7 +1681,7 @@ impl Selection {
                 // Transfer all selected leaves, including indexed and symbolic
                 // addresses. Never resurrect the covered address's SSA result.
                 let operands = self.operands(func, load);
-                self.claim(Cover::X86SignedLoad, consumer);
+                self.claim(cover, consumer);
                 self.set_operands(consumer, operands);
                 self.signed_loads.insert(consumer, (func.resolve(addr), ty));
                 self.cover(load);
@@ -1955,7 +1955,7 @@ mod signed_load_tests {
                         }),
                     ),
                 }
-                s.fold_signed_loads(f, &crate::fold::use_counts(f));
+                s.fold_signed_loads(f, &crate::fold::use_counts(f), Cover::X86SignedLoad);
                 assert!(s.signed_loads.is_empty(), "{at} {boundary}");
             }
         }
@@ -1965,7 +1965,7 @@ mod signed_load_tests {
         let mut s = Selection::default();
         let leaves = vec![Value::new(0), Value::new(1)];
         s.set_operands(pair[0], leaves.clone());
-        s.fold_signed_loads(f, &crate::fold::use_counts(f));
+        s.fold_signed_loads(f, &crate::fold::use_counts(f), Cover::X86SignedLoad);
         assert!(s.covered(pair[0]));
         assert_eq!(s.operands(f, pair[1]), leaves);
     }

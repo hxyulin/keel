@@ -432,7 +432,17 @@ pub(super) fn lower(op: &str, a: &[Arg]) -> Instruction {
     }
     if matches!(
         op,
-        "ldr" | "str" | "ldrb" | "strb" | "ldrh" | "strh" | "ldrsw" | "ldp" | "stp"
+        "ldr"
+            | "str"
+            | "ldrb"
+            | "strb"
+            | "ldrh"
+            | "strh"
+            | "ldrsb"
+            | "ldrsh"
+            | "ldrsw"
+            | "ldp"
+            | "stp"
     ) {
         return memory(op, a);
     }
@@ -811,8 +821,8 @@ fn memory(op: &str, a: &[Arg]) -> Instruction {
         );
     }
     let bytes = match op {
-        "ldrb" | "strb" => 1,
-        "ldrh" | "strh" => 2,
+        "ldrb" | "strb" | "ldrsb" => 1,
+        "ldrh" | "strh" | "ldrsh" => 2,
         "ldrsw" => 4,
         _ => r.bits() / 8,
     };

@@ -4,7 +4,7 @@
 	.p2align	2
 _main:
 Lmain_begin:
-	; regalloc: v0=x19 v1=x20 v2=x9 v3=x9 v4=x9 v5=x9 v6=x9 v7=x9 v8=x9 v9=x10 v10=x20 v11=x10 v12=x9 v15=x10 v16=x19 v17=x21 v18=x22 v20=x9 v21=x23 v22=x24 v23=x9 v24=x25 v26=x10 v27=x19 v28=x9 v29=x9 v32=x10 v33=x9 v34=x10 v35=x11 v37=x12 v38=x19 v39=x9 v41=x10 v42=x19 v43=x9 v44=x10 v45=x9 v47=x10 v48=x19 v49=x23 v50=x24 v51=x9 v53=x10 v54=x19 v55=x9 v56=x10 v57=x9 v59=x10 v60=x9 v61=x10 v63=x10 v64=x11 v65=x12 v69=x10 v70=x19 v71=x9 v74=x10 v75=x9 v76=x10 v78=x11 v79=x11 v82=x12 v83=x9 v86=x10 v87=x10 v90=x11 v91=x19 v92=x25 v93=x9 v94=x10 v95=x9 v97=x10 v98=x19 v99=x9 v100=x9 v102=x10 v103=x19 v104=x9 v105=x9 v108=x10 v109=x19 v110=x9 v113=x10 v114=x9
+	; regalloc: v0=x19 v1=x20 v2=x9 v3=x9 v4=x9 v5=x9 v6=x9 v7=x9 v8=x9 v9=x10 v10=x20 v11=x10 v12=x9 v15=x10 v16=x19 v17=x21 v18=x22 v20=x9 v21=x23 v22=x24 v23=x9 v24=x25 v26=x10 v27=x19 v28=x9 v29=x9 v32=x10 v33=x9 v34=x10 v35=x11 v37=x12 v38=x19 v39=x9 v41=x10 v42=x19 v43=x9 v44=x10 v45=x9 v47=x10 v48=x19 v49=x23 v50=x24 v51=x9 v53=x10 v54=x19 v55=x9 v56=x10 v57=x9 v59=x10 v60=x9 v61=x10 v63=x10 v64=x11 v65=x12 v69=x10 v70=x19 v71=x9 v74=x10 v75=x9 v76=x10 v79=x11 v82=x12 v83=x9 v87=x10 v90=x11 v91=x19 v92=x25 v93=x9 v94=x10 v95=x9 v97=x10 v98=x19 v99=x9 v100=x9 v102=x10 v103=x19 v104=x9 v105=x9 v108=x10 v109=x19 v110=x9 v113=x10 v114=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -210,9 +210,8 @@ Lmain_block0:
 	add	x10, x10, _mixed@PAGEOFF
 	; v77 = ptradd v76, v10
 	; v78 = load.i16 v77
-	ldrh	w11, [x10, #2]
 	; v79 = sext.i64 v78
-	sxth	x11, w11
+	ldrsh	x11, [x10, #2]
 	; v80 = iconst.i64 772
 	; v81 = icmp.ne v79, v80
 	; v82 = iconst.i32 13
@@ -223,9 +222,8 @@ Lmain_block0:
 	; v84 = iconst.i64 4
 	; v85 = ptradd v76, v84
 	; v86 = load.i32 v85
-	ldr	w10, [x10, #4]
 	; v87 = sext.i64 v86
-	sxtw	x10, w10
+	ldrsw	x10, [x10, #4]
 	; v88 = iconst.i64 -2
 	; v89 = icmp.ne v87, v88
 	; v90 = iconst.i32 14

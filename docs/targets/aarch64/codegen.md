@@ -459,6 +459,7 @@ counts the roots each one claimed.
 | `aarch64-packed-minmax` | backend | Packed compare and select as min or max |
 | `aarch64-extended-add` | backend | Pointer plus extended, shifted i32 index as one ADD |
 | `aarch64-packed-low-load` | backend | Load used only by a low-half widening, as one 8-byte load |
+| `aarch64-signed-load` | backend | Adjacent single-use i8, i16 or i32 load and sign extension as LDRSB, LDRSH or LDRSW |
 | `aarch64-replicate-load` | backend | Load splatted to every lane, as LD1R |
 | `aarch64-vector-immediate` | backend | Zero splats and shifts by a splatted constant as immediates |
 | `aarch64-widening-add` | backend | Low-half widening added to an accumulator, as SADDW or UADDW |

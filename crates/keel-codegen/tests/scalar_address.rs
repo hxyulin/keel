@@ -116,7 +116,7 @@ fn narrow_load_sign_extension_is_preserved() {
             let selected = output(&src, target, SelectionOptions::ALL);
             let baseline = output(&src, target, SelectionOptions::default());
             let op = if target == Target::Aarch64AppleDarwin {
-                if ty == "i8" { "sxtb" } else { "sxth" }
+                if ty == "i8" { "ldrsb" } else { "ldrsh" }
             } else {
                 "movsx"
             };

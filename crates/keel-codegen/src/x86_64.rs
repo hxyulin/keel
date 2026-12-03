@@ -2204,6 +2204,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::Aarch64ExtendedAdd
                 | Cover::Aarch64SelectCompare
                 | Cover::Aarch64PackedLowLoad
+                | Cover::Aarch64SignedLoad
                 | Cover::Aarch64ReplicateLoad
                 | Cover::Aarch64VectorImmediate
                 | Cover::Aarch64WideningAdd),
