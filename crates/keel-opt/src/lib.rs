@@ -700,7 +700,7 @@ register_passes! {
     SELECT_ARMS = &BuiltinPass::new(
         "select-arms",
         "replace branches around cheap arms with selects",
-        |f, _| select_arms::run(f),
+        |f, context| select_arms::run(f, context.target),
     ),
     LOAD_REUSE = &load_reuse::LOAD_REUSE,
     LOOP_ROTATE = &loop_rotate::LOOP_ROTATE,
