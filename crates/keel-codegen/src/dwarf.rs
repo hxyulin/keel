@@ -116,11 +116,12 @@ pub(crate) fn emit_debug_info<T: Sink>(
 ) {
     let l = format.local();
     let elf = format == Format::Elf;
-    // A compile-unit span cannot subtract addresses in different ELF sections.
-    let split_code = (elf && function_sections)
-        || module.functions.iter().any(|f| {
-            f.attrs.section.is_some() || (elf && (f.attrs.retain || f.attrs.cold || f.attrs.hot))
-        });
+    // A compile-unit span cannot subtract addresses in different sections.
+    let x86 = frame_reg != 29;
+    let split_code = module.functions.iter().any(|f| {
+        f.attrs.section.is_some()
+            || elf && crate::metadata::leaves_elf_text(f, function_sections, x86)
+    });
 
     out.debug_section(format, "abbrev");
 

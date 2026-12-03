@@ -43,6 +43,12 @@ fn elf_nonexecutable_stack(out: &mut impl Sink) {
     });
 }
 
+/// Whether [`elf_function_entry`] puts `func` outside the common `.text`.
+pub(crate) fn leaves_elf_text(func: &Function, own_section: bool, x86: bool) -> bool {
+    x86 && func.weak_odr
+        || crate::emission::elf_text_section(&func.attrs, &func.name, own_section) != ".text"
+}
+
 pub(crate) fn elf_function_entry(
     out: &mut impl Sink,
     func: &Function,
