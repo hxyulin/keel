@@ -613,15 +613,15 @@ fn apple_role(root: &str) -> Apple {
     match root.strip_suffix('2').unwrap_or(root) {
         "dup" => Apple::Dup,
         "tbl" | "tbx" => Apple::Table,
-        "sdot" | "udot" | "usdot" => Apple::Dot,
+        "sdot" | "udot" | "usdot" | "smmla" | "ummla" | "usmmla" => Apple::Dot,
         "saddlp" | "uaddlp" | "sadalp" | "uadalp" | "bfdot" | "bfmmla" | "bfmlalb" | "bfmlalt" => {
             Apple::Pairwise
         }
         "fmlal" | "fmlsl" => Apple::Fp16,
         "saddw" | "ssubw" | "uaddw" | "usubw" => Apple::Wide,
         "sabal" | "uabal" | "sabdl" | "uabdl" | "saddl" | "uaddl" | "ssubl" | "usubl" | "sshll"
-        | "ushll" | "shll" | "smull" | "umull" | "pmull" | "smlal" | "umlal" | "smlsl"
-        | "umlsl" | "sqdmull" | "sqdmlal" | "sqdmlsl" => Apple::Long,
+        | "ushll" | "shll" | "sxtl" | "uxtl" | "smull" | "umull" | "pmull" | "smlal" | "umlal"
+        | "smlsl" | "umlsl" | "sqdmull" | "sqdmlal" | "sqdmlsl" => Apple::Long,
         "xtn" | "sqxtn" | "sqxtun" | "uqxtn" | "shrn" | "rshrn" | "sqshrn" | "sqrshrn"
         | "sqshrun" | "sqrshrun" | "uqshrn" | "uqrshrn" | "addhn" | "raddhn" | "subhn"
         | "rsubhn" | "bfcvtn" => Apple::Narrow,

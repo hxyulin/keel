@@ -711,11 +711,21 @@ fn unsized_memory_needs_operands_that_fix_its_width() {
     ] {
         assert!(assemble(source).is_ok(), "{source}");
     }
-    // AT&T defaults to a 32-bit integer.
-    assert_eq!(
-        Instruction::parse_att("vcvtsi2sd (%rax),%xmm0,%xmm1").unwrap(),
-        Instruction::parse_att("vcvtsi2sdl (%rax),%xmm0,%xmm1").unwrap()
-    );
+    // AT&T has defaults.
+    for (bare, sized) in [
+        (
+            "vcvtsi2sd (%rax),%xmm0,%xmm1",
+            "vcvtsi2sdl (%rax),%xmm0,%xmm1",
+        ),
+        ("movzx (%rax),%ecx", "movzbl (%rax),%ecx"),
+        ("movsx (%rax),%rcx", "movsbq (%rax),%rcx"),
+        ("movsx (%rax),%cx", "movsbw (%rax),%cx"),
+    ] {
+        assert_eq!(
+            Instruction::parse_att(bare).unwrap(),
+            Instruction::parse_att(sized).unwrap()
+        );
+    }
 }
 
 #[test]

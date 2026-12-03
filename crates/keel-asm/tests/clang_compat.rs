@@ -52,6 +52,8 @@ fn apple_suffix_roles_match_clang() {
         umull.2d v0, v0, v1
         umull2.2d v2, v0, v1
         smull.8h v2, v0, v1
+        sxtl.2d v2, v0
+        uxtl2.8h v2, v0
         saddw.4s v1, v1, v17
         saddw2.4s v0, v0, v17
         ssubw.2d v2, v2, v24
@@ -83,6 +85,20 @@ fn apple_suffix_roles_match_clang() {
         udot.2s v0, v2, v1
         ",
     );
+    // Only recent Clang versions know these.
+    for op in ["smmla", "ummla", "usmmla"] {
+        assert_eq!(
+            assemble_with_features(&format!("{op}.4s v0, v1, v2"), TargetFeatures::apple_m5())
+                .unwrap()
+                .text,
+            assemble_with_features(
+                &format!("{op} v0.4s, v1.16b, v2.16b"),
+                TargetFeatures::apple_m5()
+            )
+            .unwrap()
+            .text
+        );
+    }
 }
 
 #[test]
