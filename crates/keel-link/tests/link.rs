@@ -381,6 +381,46 @@ fn a_common_extracts_the_member_with_its_data_definition() {
     );
 }
 
+/// strip and install_name_tool reject any other order, and any gap.
+#[test]
+fn linkedit_tables_are_contiguous_and_in_the_order_apple_tools_require() {
+    let main = object(
+        ".globl _main\n_main: bl _puts\nret\n.data\n.globl _p\n_p: .quad _main\n.quad _puts\n",
+    );
+    let image = keel_link::link(
+        &[Input {
+            name: "main.o",
+            bytes: &main,
+        }],
+        options(),
+    )
+    .unwrap()
+    .bytes;
+    let u32le = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap()) as usize;
+    let mut command = std::collections::BTreeMap::new();
+    let mut at = 32;
+    for _ in 0..u32le(16) {
+        command.insert(u32le(at), at);
+        at += u32le(at + 4);
+    }
+    let info = command[&0x80000022];
+    let symtab = command[&2];
+    let dysymtab = command[&0xb];
+    let mut tables: Vec<_> = [8, 16, 24, 40]
+        .map(|field| (u32le(info + field), u32le(info + field + 4)))
+        .into();
+    tables.push((u32le(symtab + 8), u32le(symtab + 12) * 16));
+    tables.push((u32le(dysymtab + 56), u32le(dysymtab + 60) * 4));
+    tables.push((u32le(symtab + 16), u32le(symtab + 20)));
+    for pair in tables.windows(2) {
+        assert!(pair[0].1 != 0, "{tables:x?}");
+        let end = pair[0].0 + pair[0].1;
+        assert_eq!(end.next_multiple_of(8), pair[1].0, "{tables:x?}");
+    }
+    let last = tables.last().unwrap();
+    assert_eq!(last.0 + last.1, image.len());
+}
+
 #[test]
 fn extracted_archive_duplicates_keep_member_diagnostic_and_unused_inputs_are_validated() {
     let main = object(".globl _main\n_main: b _a\nb _b\n");

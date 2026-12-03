@@ -285,11 +285,14 @@ impl<'data> Linker<'data> {
         weak_binding.push(0);
         drop(weak_binds);
         let exports = self.exports()?;
-        for data in [&rebase, &binding, &exports, &weak_binding] {
-            let off = file + linkedit.len();
-            ranges.push((off as u32, data.len() as u32));
+        // strip, install_name_tool and codesign only edit a __LINKEDIT with
+        // these tables in this order. Padding belongs to the table before it,
+        // except that the strings start at the next multiple of 8.
+        for data in [&rebase, &binding, &weak_binding, &exports] {
+            let off = linkedit.len();
             linkedit.extend_from_slice(data);
             linkedit.resize(align(linkedit.len(), 8), 0);
+            ranges.push(((file + off) as u32, (linkedit.len() - off) as u32));
         }
         let mut strings = vec![0];
         let mut symbols = Vec::new();
@@ -363,9 +366,6 @@ impl<'data> Linker<'data> {
         }
         let symoff = file + linkedit.len();
         linkedit.extend_from_slice(&symbols);
-        let stroff = file + linkedit.len();
-        linkedit.extend_from_slice(&strings);
-        linkedit.resize(align(linkedit.len(), 8), 0);
         let indirectoff = file + linkedit.len();
         let mut got: Vec<_> = self.got.iter().collect();
         got.sort_by_key(|(_, i)| **i);
@@ -378,7 +378,11 @@ impl<'data> Linker<'data> {
             );
         }
         let indirectcount = (linkedit.len() + file - indirectoff) / 4;
+        linkedit.resize(align(linkedit.len(), 8), 0);
+        let stroff = file + linkedit.len();
+        linkedit.extend_from_slice(&strings);
         linkedit.resize(align(linkedit.len(), 16), 0);
+        let strsize = linkedit.len() + file - stroff;
         segments.push(Segment {
             name: "__LINKEDIT",
             address,
@@ -400,12 +404,12 @@ impl<'data> Linker<'data> {
                 ranges[0].1,
                 ranges[1].0,
                 ranges[1].1,
-                ranges[3].0,
-                ranges[3].1,
-                0,
-                0,
                 ranges[2].0,
                 ranges[2].1,
+                0,
+                0,
+                ranges[3].0,
+                ranges[3].1,
             ],
         );
         cmd(
@@ -415,7 +419,7 @@ impl<'data> Linker<'data> {
                 symoff as u32,
                 (symbols.len() / 16) as u32,
                 stroff as u32,
-                strings.len() as u32,
+                strsize as u32,
             ],
         );
         cmd(
