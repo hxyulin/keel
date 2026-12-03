@@ -509,6 +509,8 @@ pub struct Parser<'a> {
     alias_names: Vec<&'a str>,
     aliases: HashMap<usize, (usize, Loc)>,
     literal_ids: [HashMap<&'a [u8], usize>; 2],
+    /// Globals first declared in a block, by name.
+    block_externs: HashMap<&'a str, usize>,
     /// The weight of the constructs being parsed; see [`Parser::nested`].
     nesting: u32,
     /// Emptied statement buffers, for blocks to reuse.
@@ -855,6 +857,7 @@ impl<'a> Parser<'a> {
             alias_names: Vec::new(),
             aliases: HashMap::default(),
             literal_ids: [HashMap::default(), HashMap::default()],
+            block_externs: HashMap::default(),
             nesting: 0,
             stmt_bufs: Vec::new(),
             expr_bufs: Vec::new(),
@@ -2252,7 +2255,7 @@ impl<'a> Parser<'a> {
                 return Err("stack register variable cannot be redeclared as an ordinary symbol");
             }
             Some((0, Sym::Global(g))) => Some(*g),
-            _ => None,
+            _ => self.block_externs.get(name).copied(),
         };
         let checked = crate::expr::checked_memory_intrinsic(name)
             .or_else(|| label.and_then(crate::expr::checked_memory_intrinsic))
@@ -2302,7 +2305,18 @@ impl<'a> Parser<'a> {
                     ..Global::new(name, ty)
                 });
                 let g = self.globals.len() - 1;
-                self.bind_at(0, name, Sym::Global(g));
+                // A declaration in a block has linkage but must not replace
+                // the typedef or enumerator that its name is at file scope.
+                let file_scope = self.scopes.len() == 1;
+                if !file_scope {
+                    self.block_externs.insert(name, g);
+                }
+                if file_scope
+                    || !(self.names.get(&self.name_key(name)))
+                        .is_some_and(|bindings| matches!(bindings.first(), Some((0, _))))
+                {
+                    self.bind_at(0, name, Sym::Global(g));
+                }
                 g
             }
         };

@@ -146,3 +146,17 @@ fn profiled_frontend_preserves_default_binding_policy() {
         assert_eq!(ordinary.to_string(), profiled.to_string());
     }
 }
+
+#[test]
+fn block_externs_keep_file_scope_typedefs_and_enumerators() {
+    let source = "typedef int T; enum { N = 5 };\
+        int f(void) { extern int T, N, L; return T + N + L; }\
+        typedef short L; int g(void) { extern int T, L; return T * L; }\
+        T x = N; _Static_assert(sizeof(L) == 2, \"typedef\");";
+    let module = keel_c::compile(source, "extern.c", Options::default()).unwrap();
+    let text = module.to_string();
+    for name in ["T", "N", "L"] {
+        let count = text.matches(&format!("decl data @{name}")).count();
+        assert_eq!(count, 1, "{text}");
+    }
+}
