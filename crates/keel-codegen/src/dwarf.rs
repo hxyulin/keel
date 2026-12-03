@@ -303,25 +303,24 @@ pub(crate) fn emit_debug_info<T: Sink>(
             }
             out.bytes(&bytes);
         };
-        // Parameters first, as debuggers list them in order; then the
-        // scopes, each with its variables and the scopes in it.
-        let in_scope = |scope: Option<DebugScope>| {
-            let vars = func.debug_vars.iter().filter(move |v| v.scope == scope);
-            vars.clone()
-                .filter(|v| v.param)
-                .chain(vars.filter(|v| !v.param))
-        };
-        for v in in_scope(None) {
+        // The variables and nested scopes of the function itself (entry 0)
+        // and of each scope. Parameters first, as debuggers list them in order.
+        let entry = |scope: Option<DebugScope>| scope.map_or(0, |s| s.index() + 1);
+        let mut scope_vars = vec![Vec::new(); func.debug_scopes.len() + 1];
+        for param in [true, false] {
+            for v in func.debug_vars.iter().filter(|v| v.param == param) {
+                scope_vars[entry(v.scope)].push(v);
+            }
+        }
+        let mut children = vec![Vec::new(); func.debug_scopes.len() + 1];
+        for (i, &parent) in func.debug_scopes.iter().enumerate().rev() {
+            children[entry(parent)].push((DebugScope::new(i), false));
+        }
+        for v in &scope_vars[0] {
             var(out, v);
         }
         // A stack of (scope, whether its children are next), depth first.
-        let children = |parent: Option<DebugScope>| {
-            (0..func.debug_scopes.len())
-                .rev()
-                .map(DebugScope::new)
-                .filter(move |s| func.debug_scopes[s.index()] == parent)
-        };
-        let mut stack: Vec<(DebugScope, bool)> = children(None).map(|s| (s, false)).collect();
+        let mut stack = std::mem::take(&mut children[0]);
         while let Some((scope, opened)) = stack.pop() {
             if opened {
                 out.number(1, 0);
@@ -355,11 +354,11 @@ pub(crate) fn emit_debug_info<T: Sink>(
                     range_lists.push((format!("{l}{name}_begin"), scope_ranges.clone()));
                 }
             }
-            for v in in_scope(Some(scope)) {
+            for v in &scope_vars[entry(Some(scope))] {
                 var(out, v);
             }
             stack.push((scope, true));
-            stack.extend(children(Some(scope)).map(|s| (s, false)));
+            stack.append(&mut children[entry(Some(scope))]);
         }
 
         out.number(1, 0);
