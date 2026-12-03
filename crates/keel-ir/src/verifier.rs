@@ -662,6 +662,7 @@ fn verify_with(func: &Function, scratch: &mut Scratch) -> Result<(), Vec<Verifie
     let mut v = Verifier {
         func,
         dom: None,
+        sole_entries: FxHashMap::default(),
         scratch,
         errors: Vec::new(),
     };
@@ -740,6 +741,8 @@ struct Verifier<'a> {
     /// Built on first need: most uses are in their definition's block or
     /// read an entry block value, which need no dominator tree.
     dom: Option<(ControlFlowGraph, DominatorTree)>,
+    /// Whether each used invoke is the only way into its normal destination.
+    sole_entries: FxHashMap<Inst, bool>,
     scratch: &'a mut Scratch,
     errors: Vec<VerifierError>,
 }
@@ -1771,17 +1774,22 @@ impl Verifier<'_> {
                 // An invoke's results exist only once it returns normally.
                 if let InstData::Invoke { dests, .. } = func.inst_data(def_inst) {
                     let normal = dests[0].block;
+                    let sole_entry = self.sole_entries.get(&def_inst).copied();
                     let (cfg, domtree) = self.dom();
                     // Dominance of the normal destination is not enough when
                     // another path also enters it.
+                    let sole_entry = sole_entry.unwrap_or_else(|| {
+                        cfg.preds(normal).iter().all(|&pred| {
+                            pred == def_block
+                                || !domtree.is_reachable(pred)
+                                || domtree.dominates(normal, pred)
+                        })
+                    });
                     let ok = !domtree.is_reachable(use_block)
                         || domtree.dominates(normal, use_block)
                             && def_block != use_block
-                            && cfg.preds(normal).iter().all(|&pred| {
-                                pred == def_block
-                                    || !domtree.is_reachable(pred)
-                                    || domtree.dominates(normal, pred)
-                            });
+                            && sole_entry;
+                    self.sole_entries.insert(def_inst, sole_entry);
                     if !ok {
                         self.dominance_error(inst, value);
                     }

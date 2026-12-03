@@ -529,6 +529,39 @@ fn invoke_results_are_undefined_when_another_edge_enters_the_normal_block() {
     );
 }
 
+/// Checking every edge into the normal block again for each use is cubic
+/// here.
+#[test]
+fn invoke_results_may_have_many_uses_in_a_loop_with_many_back_edges() {
+    let blocks = 4000;
+    let mut body = String::new();
+    for block in 4..4 + blocks {
+        body += &format!(
+            "block{block}:\n call @u(v1)\n brif v0, block2, block{}\n",
+            block + 1
+        );
+    }
+    let source = format!(
+        "decl @g() -> i32
+         decl @u(i32)
+         decl @personality()
+         func @f(i32) personality @personality {{
+         block0(v0: i32):
+             v1 = invoke @g(), block2, block3
+         block2:
+             jump block4
+         block3:
+             v2, v3 = landingpad cleanup
+             trap
+         {body}
+         block{}:
+             return
+         }}",
+        4 + blocks
+    );
+    keel_ir::verify(&keel_ir::parse(&source).unwrap().functions[0]).unwrap();
+}
+
 #[test]
 fn holey_arenas_preserve_all_golden_verifier_outcomes() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");

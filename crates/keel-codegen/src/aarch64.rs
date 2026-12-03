@@ -545,6 +545,11 @@ fn page_address(reg: &str, target: &str, local: &str) -> String {
     }
 }
 
+/// The DWARF number of an `x` or `d` register.
+fn dwarf_register(class: char, register: u8) -> u8 {
+    register + if class == 'd' { 64 } else { 0 }
+}
+
 /// The condition code that holds when `cond` does not.
 fn invert_cond(cond: &str) -> &'static str {
     match cond {
@@ -1460,23 +1465,10 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         // Push the callee-saved registers in pairs, keeping `sp` 16-byte
-        // aligned; an odd one out still takes 16 bytes. Pair `k` is at
-        // `x29 - 16 * (k + 1)`, which is 16 bytes further from the CFA.
-        let saved = self.alloc.callee_saved_used.clone();
-        let float_saved = self.alloc.float_callee_saved_used.clone();
-        let saves = saved
-            .chunks(2)
-            .map(|pair| ('x', pair))
-            .chain(float_saved.chunks(2).map(|pair| ('d', pair)));
-        for (k, (class, pair)) in saves.enumerate() {
-            self.frame_registers(true, class, pair);
-            for (i, &register) in pair.iter().enumerate() {
-                let offset = 32 + 16 * k - 8 * i;
-                self.cfi(Cfi::Offset {
-                    register: register + if class == 'd' { 64 } else { 0 },
-                    offset: -(offset as i64),
-                });
-            }
+        // aligned; an odd one out still takes 16 bytes.
+        for (k, (class, pair)) in self.saved_pairs().into_iter().enumerate() {
+            self.frame_registers(true, class, &pair);
+            self.saved_pair_cfi(k, class, &pair);
         }
         if self.frame_size > 0 {
             self.sub_sp(self.frame_size);
@@ -3274,9 +3266,8 @@ impl<'a> FunctionCompiler<'a> {
         if self.frameless {
             return;
         }
-        let saved = self.alloc.callee_saved_used.clone();
-        let float_saved = self.alloc.float_callee_saved_used.clone();
-        let pairs = saved.len().div_ceil(2) + float_saved.len().div_ceil(2);
+        let saves = self.saved_pairs();
+        let pairs = saves.len();
         // Point `sp` at the last pair pushed and pop in reverse. Measuring
         // from x29 makes the size of the rest of the frame irrelevant.
         if pairs == 0 {
@@ -3306,20 +3297,46 @@ impl<'a> FunctionCompiler<'a> {
                 |out| write!(out, "sub\tsp, x29, #{}", 16 * pairs),
             );
         }
-        for (class, regs) in [('d', float_saved), ('x', saved)] {
-            for pair in regs.chunks(2).rev() {
-                self.frame_registers(false, class, pair);
+        // A signal frame overwrites what a pop leaves below `sp`.
+        for (class, pair) in saves.into_iter().rev() {
+            self.frame_registers(false, class, &pair);
+            if self.linux {
+                for register in pair {
+                    self.cfi(Cfi::Restore(dwarf_register(class, register)));
+                }
             }
         }
         self.frame_registers(false, 'x', &[29, 30]);
         if self.linux {
-            // A signal frame overwrites the record, which is now below `sp`.
             self.cfi(Cfi::DefCfa {
                 register: 31,
                 offset: 0,
             });
             self.cfi(Cfi::Restore(29));
             self.cfi(Cfi::Restore(30));
+        }
+    }
+
+    /// The callee-saved registers in the order the prologue pushes them.
+    fn saved_pairs(&self) -> Vec<(char, Vec<u8>)> {
+        let pairs = |class, registers: &[u8]| {
+            let pairs = registers.chunks(2);
+            pairs.map(|pair| (class, pair.to_vec())).collect::<Vec<_>>()
+        };
+        let mut saves = pairs('x', &self.alloc.callee_saved_used);
+        saves.extend(pairs('d', &self.alloc.float_callee_saved_used));
+        saves
+    }
+
+    /// Where the frame keeps pair `k`: at `x29 - 16 * (k + 1)`, which is 16
+    /// bytes further from the CFA.
+    fn saved_pair_cfi(&mut self, k: usize, class: char, pair: &[u8]) {
+        for (i, &register) in pair.iter().enumerate() {
+            let offset = 32 + 16 * k - 8 * i;
+            self.cfi(Cfi::Offset {
+                register: dwarf_register(class, register),
+                offset: -(offset as i64),
+            });
         }
     }
 
@@ -3331,6 +3348,9 @@ impl<'a> FunctionCompiler<'a> {
                 offset: 16,
             });
             self.frame_record_cfi();
+            for (k, (class, pair)) in self.saved_pairs().into_iter().enumerate() {
+                self.saved_pair_cfi(k, class, &pair);
+            }
         }
     }
 
