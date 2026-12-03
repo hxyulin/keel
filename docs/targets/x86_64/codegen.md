@@ -173,9 +173,11 @@ lane legalizer, and 64-bit vectors keep their existing path.
 
 With AVX2, equal-operand `i32x8` and `f32x8` shuffles whose 128-bit halves use
 the same four-dword control select `vpshufd ymm, ymm, imm8`; for example
-`[3,2,1,0,7,6,5,4]` selects immediate 27. Cross-half masks, different half
-controls, distinct sources and other element widths use the general `vpshufb`
-path. AVX without AVX2 uses the lane fallback.
+`[3,2,1,0,7,6,5,4]` selects immediate 27. Other 256-bit masks select one
+`vpblendd`, unpack, `vshufps`, `vshufpd`, `vpalignr`, `vperm2i128` or `vpermq`
+when it gives the same bytes, and the general `vpshufb` path otherwise. AVX
+without AVX2 uses the lane fallback. The path's masks and the other 256-bit
+constants follow the function that uses them.
 
 ## Vector lowering and calling convention
 

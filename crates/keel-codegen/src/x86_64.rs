@@ -154,6 +154,7 @@ use keel_ir::{
 };
 use std::fmt::Write;
 mod avx256;
+mod avx256_shuffle;
 mod avx512;
 mod avx512_bw;
 mod avx512_bw_binary;
@@ -1026,6 +1027,8 @@ struct FunctionCompiler<'a> {
     uses_trap: bool,
     /// Scalar magnitude/sign masks referenced by this function (f32, f64).
     float_masks: u8,
+    /// 256-bit constants emitted after the function.
+    vector_constants: Vec<[u8; 32]>,
     /// Whether to emit `.loc` directives.
     debug: bool,
     unwind_tables: crate::UnwindTables,
@@ -1567,6 +1570,7 @@ impl<'a> FunctionCompiler<'a> {
             out: Output::new(structured),
             uses_trap: false,
             float_masks: 0,
+            vector_constants: Vec::new(),
             debug: false,
             unwind_tables: crate::UnwindTables::All,
             function_sections: false,
@@ -1767,6 +1771,11 @@ impl<'a> FunctionCompiler<'a> {
                 self.out.bytes(&bits.to_le_bytes());
                 self.out.bytes(&bits.to_le_bytes());
             }
+        }
+        for (i, bytes) in self.vector_constants.iter().enumerate() {
+            self.out.align(5);
+            self.out.label(format!(".L{name}_vector{i}"));
+            self.out.bytes(bytes);
         }
         if let Some(message) = self.feature_error {
             return Err(CodegenError {

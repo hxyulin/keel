@@ -1107,3 +1107,25 @@ fn packed_complements_negations_and_float_compares_stay_in_registers() {
         );
     }
 }
+
+#[test]
+fn wide_constants_are_not_built_on_the_stack() {
+    for body in [
+        "v2 = vicmp.ugt v0, v1",
+        "v2 = vshuffle v0, v1, [0, 9, 3, 12, 7, 1, 2, 15]",
+        "v2 = vpopcnt v0",
+    ] {
+        let source = format!(
+            "func @f(i32x8, i32x8) -> i32x8 {{\nblock0(v0: i32x8, v1: i32x8):\n {body}\n return v2\n}}\n"
+        );
+        let (text, _) = compile(
+            &source,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            false,
+            Features::for_level(CpuLevel::V3),
+        );
+        assert!(!text.contains("movabs"), "{text}");
+        assert!(text.contains(".Lf_vector0\"]"), "{text}");
+    }
+}
