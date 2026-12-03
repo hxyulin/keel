@@ -193,3 +193,47 @@ fn bit_search_and_digit_tests_match_native_reference() {
             .success()
     );
 }
+
+#[test]
+fn builtins_call_only_library_functions() {
+    let compile = |source: &str| {
+        let options = keel_c::Options {
+            target: Target::X86_64LinuxGnu,
+            ..Default::default()
+        };
+        keel_c::compile(source, "library.c", options)
+    };
+    for source in [
+        "int parity(unsigned x){return 42;} int f(unsigned x){return __builtin_parity(x);}",
+        "static unsigned rotateleft32(unsigned x,unsigned n){return __builtin_rotateleft32(x,n);} unsigned f(void){return rotateleft32(1,2);}",
+        "static int toupper(int c){return 1;} int f(int c){return __builtin_toupper(c);}",
+        "static void *memcpy(void *d,const void *s,unsigned long n){return d;} void *f(void){return (void *)__builtin_memcpy;}",
+    ] {
+        let error = compile(source).unwrap_err().to_string();
+        assert!(
+            error.contains("is not supported") || error.contains("library function"),
+            "{source}: {error}"
+        );
+    }
+    // A fortified builtin drops the bound and the flag, wherever they are.
+    let module = compile(
+        "unsigned long strlen(const char *); float sinf(float);
+         int snprintf(char *, unsigned long, const char *, ...);
+         char *strcpy(char *, const char *);
+         unsigned long f(const char *s) { return __builtin_strlen(s); }
+         float g(float x) { return __builtin_sinf(x); }
+         int h(char *d, int n) { return __builtin___snprintf_chk(d, 20, 1, 99, \"%d\", n); }
+         char *i(char *d, char *s) { return __builtin___strcpy_chk(d, s, 99); }",
+    )
+    .unwrap();
+    let text = module.to_string();
+    for call in ["@strlen(v0)", "@sinf(v0)", "@strcpy(v0, v1)"] {
+        assert!(text.contains(call), "{text}");
+    }
+    assert!(!text.contains(", 99"), "{text}");
+    let h = module.functions.iter().find(|f| f.name == "h").unwrap();
+    assert!(h.layout_insts().any(|(_, i)| matches!(
+        h.inst_data(i),
+        keel_ir::InstData::Call { args, .. } if args.len() == 4
+    )));
+}

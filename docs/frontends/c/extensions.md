@@ -118,10 +118,10 @@ and [object size checking](https://gcc.gnu.org/onlinedocs/gcc/Object-Size-Checki
 Supported builtins include `offsetof`, `types_compatible_p`, `choose_expr`,
 `constant_p`, variadic access, `bswap16/32/64`, `clz/ctz/popcount` and their
 `l`/`ll` forms, `abs`/`labs`/`llabs`, floating-point classification, `fabs`, `alloca`,
-`frame_address(0)`, `debugtrap` and the overflow builtins below. A
-`__builtin_` name with a declared library equivalent can also resolve to that
-function; this is not blanket support for every builtin. Some builtins have
-deliberately limited behavior:
+`frame_address(0)`, `debugtrap` and the overflow builtins below. The
+`__builtin_` name of a C library function resolves to that function where the
+program declares it with external linkage. Some builtins have deliberately
+limited behavior:
 
 - `__builtin_expect` and `__builtin_expect_with_probability` return their
   first operand converted to `long` and evaluate each runtime operand once.

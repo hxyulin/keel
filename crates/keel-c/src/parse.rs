@@ -1283,6 +1283,14 @@ impl<'a> Parser<'a> {
             .map(|(_, sym)| sym)
     }
 
+    /// The global that `name` denotes in an expression.
+    pub(crate) fn visible_global(&self, name: &str) -> Option<&Global<'a>> {
+        match self.lookup(name) {
+            Some(Sym::Global(g)) => Some(&self.globals[*g]),
+            _ => None,
+        }
+    }
+
     /// What the innermost scope itself binds `name` to.
     fn bound_here(&self, name: &str) -> Option<&Sym> {
         let (depth, sym) = self.names.get(&self.name_key(name))?.last()?;

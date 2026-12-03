@@ -8,12 +8,9 @@ impl<'a> Parser<'a> {
         if !self.is("(") {
             // Library builtins also denote their ordinary library
             // function when used as an address or parenthesized callee.
-            let base = self.text.intern(base);
-            let function = self.lookup_value(base, loc)?;
-            if !matches!(function.ty, Ty::Func(_)) {
-                return Err(Error::new(loc, "memory builtin needs a library function"));
-            }
-            return Ok(function);
+            return self
+                .library_function(base, loc)?
+                .ok_or_else(|| Error::new(loc, "memory builtin needs a library function"));
         }
         self.memory_builtin(base, false, loc)
     }
