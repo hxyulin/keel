@@ -1726,7 +1726,7 @@ impl<'a> Parser<'a> {
                 let outer = self.vla_allowed;
                 self.vla_allowed =
                     !file_scope && matches!(spec.storage, Storage::None | Storage::Typedef);
-                let result = self.declarator_sugar(spec.ty, spec.sugar);
+                let result = self.declarator_sugar(spec.ty, spec.sugar, true);
                 self.vla_allowed = outer;
                 result?
             };
@@ -2523,7 +2523,7 @@ impl<'a> Parser<'a> {
                     .iter()
                     .map(|&name| (name, *self.lookup(name).unwrap()))
                     .collect();
-                let mut d = self.declarator_sugar(spec.ty, spec.sugar)?;
+                let mut d = self.declarator_sugar(spec.ty, spec.sugar, true)?;
                 // Nested callback prototypes own their tags and enumerators.
                 // New bindings in this scope instead belong to the unsupported
                 // declaration-list scope, which must not leak into the body.
@@ -3755,7 +3755,7 @@ impl<'a> Parser<'a> {
         }
         let outer = self.vla_allowed;
         self.vla_allowed = runtime && self.fs.is_some() && !self.in_parameter_list;
-        let result = self.declarator_sugar(spec.ty, spec.sugar);
+        let result = self.declarator_sugar(spec.ty, spec.sugar, false);
         self.vla_allowed = outer;
         let d = result?;
         if !runtime && d.ty.variably_modified() {
@@ -3841,9 +3841,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A declarator applied to the specifiers' type and its sugar.
-    fn declarator_sugar(&mut self, ty: Ty<'a>, sugar: Sugar<'a>) -> R<Declarator<'a>> {
-        let mut d = self.declarator_layer(ty, sugar, None)?;
+    /// A declarator applied to the specifiers' type and its sugar. Without
+    /// `named`, as in a parameter or a type name, it may be abstract.
+    fn declarator_sugar(&mut self, ty: Ty<'a>, sugar: Sugar<'a>, named: bool) -> R<Declarator<'a>> {
+        let mut d = self.declarator_layer(ty, sugar, named, None)?;
         // Declaration attributes belong to the final named function, regardless
         // of the intervening pointer/array/function layers. Do not decide this
         // while composing those layers. Pointer objects, typedefs and parameters
@@ -3859,6 +3860,7 @@ impl<'a> Parser<'a> {
         &mut self,
         mut ty: Ty<'a>,
         mut sugar: Sugar<'a>,
+        named: bool,
         inherited_owner: Option<&'a FuncTy<'a>>,
     ) -> R<Declarator<'a>> {
         // Only functions constructed by enclosing declarator layers supply
@@ -3901,7 +3903,7 @@ impl<'a> Parser<'a> {
                 "ambiguous function attribute ownership through a function-pointer typedef; use declaration-specifier or final named-declarator attributes",
             ));
         }
-        if self.is("(") && self.nested_declarator_follows() {
+        if self.is("(") && (named || self.nested_declarator_follows()) {
             // `(*name)[3]`: the suffix after the parentheses applies first,
             // so skip the inner declarator, read the suffix, and come back.
             self.advance();
@@ -3916,7 +3918,9 @@ impl<'a> Parser<'a> {
             let owner = inherited_owner.or_else(|| Self::named_contract_owner(&ty));
             let end = self.pos;
             self.pos = start;
-            let mut d = self.nested(BRACKET, |p| p.declarator_layer(ty, sugar, nested_owner))?;
+            let mut d = self.nested(BRACKET, |p| {
+                p.declarator_layer(ty, sugar, named, nested_owner)
+            })?;
             // A purely grouping layer constructs no function of its own;
             // its attributes follow the nested declarator's owner instead.
             let owner = owner.or_else(|| Self::named_contract_owner(&d.ty));
@@ -4000,7 +4004,8 @@ impl<'a> Parser<'a> {
         layer
     }
 
-    /// After `(` in a declarator: a nested declarator, or parameters?
+    /// After `(` in a declarator that may be abstract: a nested declarator, or
+    /// parameters?
     fn nested_declarator_follows(&self) -> bool {
         match self.peek_at(1) {
             Tok::Punct("*") | Tok::Punct("(") | Tok::Punct("[") | Tok::Punct("^") => true,
@@ -4381,7 +4386,7 @@ impl<'a> Parser<'a> {
             if spec.infer {
                 return Err(Error::new(loc, "`__auto_type` cannot declare a parameter"));
             }
-            let mut d = self.declarator_sugar(spec.ty, spec.sugar)?;
+            let mut d = self.declarator_sugar(spec.ty, spec.sugar, false)?;
             self.check_parameter_array(&d.ty, loc)?;
             let arrays = std::mem::take(&mut self.parameter_arrays);
             let mut array_quals = (false, false, false, false);
@@ -4563,7 +4568,7 @@ impl<'a> Parser<'a> {
                 } else {
                     let outer = self.vla_allowed;
                     self.vla_allowed = false;
-                    let result = self.declarator_sugar(spec.ty, spec.sugar);
+                    let result = self.declarator_sugar(spec.ty, spec.sugar, true);
                     self.vla_allowed = outer;
                     let d = result?;
                     member_attrs.merge(d.attrs);
