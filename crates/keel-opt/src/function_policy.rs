@@ -64,17 +64,17 @@ fn same(a: &dyn Pass, b: &dyn Pass) -> bool {
     std::ptr::eq(a, b)
 }
 
-fn selected<'a>(
-    function: &Function,
-    defaults: &[&'a dyn Pass],
-) -> Result<Vec<&'a dyn Pass>, OptError> {
+/// A pass and its distance from the end of the preset it comes from.
+type Step<'a> = (usize, &'a dyn Pass);
+
+fn selected<'a>(function: &Function, defaults: &[&'a dyn Pass]) -> Result<Vec<Step<'a>>, OptError> {
     let policy =
         FunctionPolicy::resolve(&function.attrs).map_err(|message| OptError::FunctionPolicy {
             func: function.name.clone(),
             message,
         })?;
     let level = policy.level;
-    let planned = match level {
+    let planned: Vec<&'a dyn Pass> = match level {
         Some(level) => tier(level)
             .pipeline()
             .iter()
@@ -82,9 +82,11 @@ fn selected<'a>(
             .collect(),
         None => defaults.to_vec(),
     };
-    let mut passes: Vec<_> = planned
-        .into_iter()
-        .filter(|pass| {
+    let length = planned.len();
+    let mut passes: Vec<Step<'a>> = (1..=length)
+        .rev()
+        .zip(planned)
+        .filter(|(_, pass)| {
             let setting = match pass.family() {
                 PassFamily::Other => None,
                 PassFamily::Inline => policy.inline,
@@ -100,13 +102,13 @@ fn selected<'a>(
             (policy.unroll, crate::LOOP_UNROLL),
             (policy.vectorize, crate::LOOP_VECTORIZE),
         ] {
-            if enabled == Some(true) && !passes.iter().any(|&planned| same(planned, pass)) {
-                passes.push(pass);
+            if enabled == Some(true) && !passes.iter().any(|&(_, planned)| same(planned, pass)) {
+                passes.push((0, pass));
             }
         }
     }
     if function.attrs.flatten && !policy.disabled() && policy.inline != Some(false) {
-        passes.retain(|pass| pass.family() != PassFamily::Inline);
+        passes.retain(|(_, pass)| pass.family() != PassFamily::Inline);
         let mut flatten = Vec::new();
         for _ in 0..8 {
             flatten.extend([
@@ -117,8 +119,10 @@ fn selected<'a>(
                 crate::DCE,
             ]);
         }
-        flatten.extend(passes);
-        passes = flatten;
+        let steps = flatten.len();
+        let mut all: Vec<Step<'a>> = (length + 1..=length + steps).rev().zip(flatten).collect();
+        all.extend(passes);
+        passes = all;
     }
     Ok(passes)
 }
@@ -150,21 +154,24 @@ pub(super) fn run(
         let mut scoped: Vec<ScopedPass<'_>> = Vec::new();
         let mut order = Vec::new();
         // Merge plan frontiers, never moving a pass ahead of an earlier pass in
-        // that function's plan. All annotations share the same analysis cache,
-        // canonical restoration, verification and reporting manager.
-        while let Some((first, _)) = schedules
+        // that function's plan. The plan with the most of its preset left goes
+        // first. Plans that skip passes then wait for the others, and module
+        // passes in the common rest see all their functions at once.
+        // All annotations share the same analysis cache, canonical restoration,
+        // verification and reporting manager.
+        while let Some((_, pass)) = schedules
             .iter()
-            .enumerate()
-            .find(|(i, plan)| positions[*i] < plan.len())
+            .zip(&positions)
+            .filter_map(|(plan, &position)| plan.get(position).copied())
+            .reduce(|first, next| if next.0 > first.0 { next } else { first })
         {
-            let pass = schedules[first][positions[first]];
             let mut functions = keel_ir::fxhash::FxHashSet::default();
             for ((function, plan), position) in
                 module.functions.iter().zip(&schedules).zip(&mut positions)
             {
                 if plan
                     .get(*position)
-                    .is_some_and(|next| std::ptr::eq(*next, pass))
+                    .is_some_and(|&(_, next)| std::ptr::eq(next, pass))
                 {
                     functions.insert(function.name.clone());
                     *position += 1;
@@ -190,7 +197,10 @@ pub(super) fn run(
             .functions
             .iter()
             .zip(&schedules)
-            .filter(|(_, plan)| plan.iter().any(|&pass| same(pass, crate::UNUSED_FUNCTIONS)))
+            .filter(|(_, plan)| {
+                plan.iter()
+                    .any(|&(_, pass)| same(pass, crate::UNUSED_FUNCTIONS))
+            })
             .map(|(function, _)| function.name.clone())
             .collect::<keel_ir::fxhash::FxHashSet<_>>();
         if !functions.is_empty() {

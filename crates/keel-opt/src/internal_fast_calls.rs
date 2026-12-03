@@ -10,10 +10,10 @@ use keel_ir::{
     Signature, Symbol, Type, Value,
 };
 
-pub(crate) static INTERNAL_FAST_CALLS: crate::ModulePass = crate::ModulePass::whole(
+pub(crate) static INTERNAL_FAST_CALLS: crate::ModulePass = crate::ModulePass::scoped(
     "internal-fast-calls",
     "use private fast transport without C-only narrow extensions",
-    run,
+    |module, context| Some(run(module, context.enabled)),
 );
 
 /// Whether a C thunk for this signature can be a single `return_call` on
@@ -63,7 +63,7 @@ fn build_thunk(
     f
 }
 
-fn run(module: &mut Module) -> bool {
+fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
     let mut blocked = FxHashSet::default();
     // Functions whose address is taken only by `symbol_addr` or a data
     // pointer with no addend. They may become fast behind a C thunk.
@@ -87,6 +87,11 @@ fn run(module: &mut Module) -> bool {
     for f in &module.functions {
         if let Some(personality) = &f.personality {
             blocked.insert(personality.clone());
+        }
+        // Leave the function alone, and the convention of what it names.
+        if !enabled(f) {
+            blocked.insert(f.name.clone());
+            blocked.extend(f.callees().map(|(_, callee)| callee.name.clone()));
         }
         for (_, i) in f.layout_insts() {
             match f.inst_data(i) {
