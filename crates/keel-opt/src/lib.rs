@@ -697,6 +697,7 @@ register_passes! {
     ),
     LOAD_REUSE = &load_reuse::LOAD_REUSE,
     LOOP_ROTATE = &loop_rotate::LOOP_ROTATE,
+    LOOP_ROTATE_REUSE = &loop_rotate::LOOP_ROTATE_REUSE,
     LOOP_STRENGTH_REDUCE = &loop_strength_reduce::LOOP_STRENGTH_REDUCE,
     LOOP_UNROLL = &loop_unroll::LOOP_UNROLL,
     LOOP_UNROLL_EXACT = &loop_unroll_exact::LOOP_UNROLL_EXACT,
@@ -986,11 +987,11 @@ const BALANCED_PARTS: &[&[&str]] = &[
     &BALANCED_ROUND,
     &BALANCED_ROUND,
     &RELEASE_EPILOGUE,
-    &["terminal-merge"],
+    &["loop-rotate-reuse", "terminal-merge"],
 ];
 
 /// Balanced release pipeline: three rounds of binding-aware inlining and
-/// scalar/memory cleanup. Loop expansion remains in Full. GCM is also
+/// scalar/memory cleanup, then loop rotation. Loop expansion remains in Full. GCM is also
 /// omitted here: its placement after promotion regressed Lua dispatch in the
 /// balanced schedule; Full retains its separately measured pass ordering.
 pub const BALANCED_PIPELINE: &[&str] = &concat::<{ total_len(BALANCED_PARTS) }>(BALANCED_PARTS);

@@ -175,6 +175,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `loop-unroll-exact` | Fully unroll tiny literal-trip loops in scalar operation order |
 | `stack-index-unroll` | Expose fixed stack offsets in short readback loops whose arrays can be eliminated |
 | `loop-rotate` | Guarded rotation that copies header tests to the latch and keeps the entry guard |
+| `loop-rotate-reuse` | `loop-rotate`, then CFG cleanup and load reuse in the functions it changed |
 | `loop-unroll-words` | Check the range once per four scalar word comparisons and exit at the first mismatch |
 | `adjacent-abs` | Convert private scalar absolute-value triangles before vectorization |
 | `if-convert` (opt-in) | Bounded scalar if-conversion |
@@ -1135,6 +1136,9 @@ twelve downstream blocks dominated by the original header. Existing edge
 arguments still reach shared tails. Calls in the loop, source locations in
 the loop, debugger variable homes and cyclic bodies reject rotation. Empty
 lexical scopes alone allow rotation.
+
+Balanced runs `loop-rotate-reuse` after its epilogue. A rotated loop can become
+one block, where `load-reuse` keeps a repeatedly stored field in a register.
 
 ### loop-unroll-exact
 

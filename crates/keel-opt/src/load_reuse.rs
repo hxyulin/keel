@@ -22,15 +22,18 @@ use keel_ir::{Block, EntityRef, Function, InstData, Value};
 pub(crate) static LOAD_REUSE: crate::BuiltinPass = crate::BuiltinPass::new(
     "load-reuse",
     "reuse successful reads and exact stored values across bounded CFG chains",
-    |func, _| {
-        let mut reused = Vec::new();
-        let changed = reuse(func, Some(&mut reused), true);
-        if !reused.is_empty() {
-            crate::gvn::run_late(func, &reused);
-        }
-        changed
-    },
+    |func, _| run_with_gvn(func),
 );
+
+/// Reuse loads, then number the expressions that reuse made equivalent.
+pub(crate) fn run_with_gvn(func: &mut Function) -> bool {
+    let mut reused = Vec::new();
+    let changed = reuse(func, Some(&mut reused), true);
+    if !reused.is_empty() {
+        crate::gvn::run_late(func, &reused);
+    }
+    changed
+}
 
 const MAX_EDGES: usize = 8;
 const MAX_PREDS: usize = 8;
