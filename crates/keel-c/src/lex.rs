@@ -669,6 +669,7 @@ impl<'a> Lexer<'a> {
         loop {
             let c = self.peek(0);
             let numeric_escape = c == b'\\' && matches!(self.peek(1), b'x' | b'0'..=b'7');
+            let universal = c == b'\\' && matches!(self.peek(1), b'u' | b'U');
             let unit = match c {
                 0 | b'\n' => return Err(self.error("unterminated literal")),
                 c if c == quote => {
@@ -724,6 +725,11 @@ impl<'a> Lexer<'a> {
                     }
                 } else if wide {
                     bytes.extend_from_slice(&unit.to_le_bytes());
+                } else if universal {
+                    let Some(ch) = char::from_u32(unit) else {
+                        return Err(self.error("bad universal character name"));
+                    };
+                    bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
                 } else {
                     bytes.push(unit as u8);
                 }
@@ -1186,7 +1192,7 @@ mod tests {
         let mut pool = Strings::new(&arena);
         let mut files = Vec::new();
         let tokens = tokenize(
-            r#""ab\0cd" "hé" L"λ中𐐀" '\xff' 'ab' L'λ'"#,
+            r#""ab\0cd" "hé" L"λ中𐐀" '\xff' 'ab' L'λ' "h\u00e9""#,
             "literals.c",
             &mut files,
             &mut pool,
@@ -1206,6 +1212,7 @@ mod tests {
                 wide: false
             }
         );
+        assert_eq!(tokens[6].tok, tokens[1].tok);
         let wide: Vec<u8> = "λ中𐐀"
             .chars()
             .flat_map(|c| (c as u32).to_le_bytes())
