@@ -87,6 +87,14 @@ struct DeclSpec<'a> {
     attrs: Attrs,
 }
 
+/// The weight of a nested statement, block, record, declarator or operand.
+pub(crate) const BRACKET: u32 = 4;
+/// The weight of a right operand of `?:` or `=`, which uses less stack.
+pub(crate) const RIGHT_OPERAND: u32 = 1;
+/// 1,024 levels of [`BRACKET`]. An 8 MiB stack holds at least that many in
+/// the parser and in lowering.
+const MAX_NESTING: u32 = 1024 * BRACKET;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum TypeMode {
     Integer(u64),
@@ -501,6 +509,8 @@ pub struct Parser<'a> {
     alias_names: Vec<&'a str>,
     aliases: HashMap<usize, (usize, Loc)>,
     literal_ids: [HashMap<&'a [u8], usize>; 2],
+    /// The weight of the constructs being parsed; see [`Parser::nested`].
+    nesting: u32,
     /// Emptied statement buffers, for blocks to reuse.
     stmt_bufs: Vec<Vec<Stmt<'a>>>,
     /// Emptied argument buffers, for calls to reuse.
@@ -845,6 +855,7 @@ impl<'a> Parser<'a> {
             alias_names: Vec::new(),
             aliases: HashMap::default(),
             literal_ids: [HashMap::default(), HashMap::default()],
+            nesting: 0,
             stmt_bufs: Vec::new(),
             expr_bufs: Vec::new(),
             fs: None,
@@ -1661,6 +1672,19 @@ impl<'a> Parser<'a> {
     }
 
     /// A buffer for the statements of a block, from those recycled.
+    /// Parses a construct inside another one. The parser and the passes over
+    /// its tree recurse, so the total weight is limited.
+    #[inline(always)]
+    pub(crate) fn nested<T>(&mut self, weight: u32, parse: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        self.nesting += weight;
+        if self.nesting > MAX_NESTING {
+            return Err(Error::new(self.loc(), "constructs are nested too deeply"));
+        }
+        let result = parse(self);
+        self.nesting -= weight;
+        result
+    }
+
     fn stmt_buf(&mut self) -> Vec<Stmt<'a>> {
         self.stmt_bufs.pop().unwrap_or_default()
     }
@@ -3299,7 +3323,7 @@ impl<'a> Parser<'a> {
                     let ty = match word {
                         "struct" | "union" => {
                             self.advance();
-                            let ty = self.struct_spec(word == "union")?;
+                            let ty = self.nested(BRACKET, |p| p.struct_spec(word == "union"))?;
                             spec.untagged_record = matches!(ty, Ty::Struct(id)
                                 if self.structs[id].tag.is_none());
                             Some(ty)
@@ -3871,7 +3895,7 @@ impl<'a> Parser<'a> {
             let owner = inherited_owner.or_else(|| Self::named_contract_owner(&ty));
             let end = self.pos;
             self.pos = start;
-            let mut d = self.declarator_layer(ty, sugar, nested_owner)?;
+            let mut d = self.nested(BRACKET, |p| p.declarator_layer(ty, sugar, nested_owner))?;
             // A purely grouping layer constructs no function of its own;
             // its attributes follow the nested declarator's owner instead.
             let owner = owner.or_else(|| Self::named_contract_owner(&d.ty));
@@ -4946,7 +4970,7 @@ impl<'a> Parser<'a> {
     }
 
     fn statement(&mut self) -> R<Stmt<'a>> {
-        self.statement_item(false)
+        self.nested(BRACKET, |p| p.statement_item(false))
     }
 
     /// Defer discarded-value checks for direct items of a statement
@@ -4986,30 +5010,43 @@ impl<'a> Parser<'a> {
         if let Tok::Ident(word) = self.peek() {
             match word {
                 "if" => {
-                    self.advance();
-                    self.expect("(")?;
-                    let cond = self.condition()?;
-                    self.expect(")")?;
-                    let empty_then = self.language.warn_empty_body && self.is(";");
-                    let then_loc = self.loc();
-                    let then = self.statement()?;
-                    let els = if self.eat("else") {
+                    // An `else if` chain is as deep as it is long: loop over it.
+                    let mut outer = Vec::new();
+                    let (mut cond, mut then, mut els);
+                    loop {
+                        self.advance();
+                        self.expect("(")?;
+                        cond = self.condition()?;
+                        self.expect(")")?;
+                        let empty_then = self.language.warn_empty_body && self.is(";");
+                        let then_loc = self.loc();
+                        let body = self.statement()?;
+                        then = self.stmt_node(body);
+                        els = None;
+                        if !self.eat("else") {
+                            if empty_then {
+                                self.warnings
+                                    .push(Error::new(then_loc, "empty if body [-Wempty-body]"));
+                            }
+                            break;
+                        }
+                        if self.is("if") {
+                            outer.push((cond, then));
+                            continue;
+                        }
                         if self.language.warn_empty_body && self.is(";") {
                             self.warnings
                                 .push(Error::new(self.loc(), "empty else body [-Wempty-body]"));
                         }
-                        {
-                            let s = self.statement()?;
-                            Some(self.stmt_node(s))
-                        }
-                    } else {
-                        if empty_then {
-                            self.warnings
-                                .push(Error::new(then_loc, "empty if body [-Wempty-body]"));
-                        }
-                        None
-                    };
-                    return Ok(Stmt::If(cond, self.stmt_node(then), els));
+                        let body = self.statement()?;
+                        els = Some(self.stmt_node(body));
+                        break;
+                    }
+                    let mut stmt = Stmt::If(cond, then, els);
+                    for (cond, then) in outer.into_iter().rev() {
+                        stmt = Stmt::If(cond, then, Some(self.stmt_node(stmt)));
+                    }
+                    return Ok(stmt);
                 }
                 "while" => {
                     self.advance();
@@ -5110,67 +5147,7 @@ impl<'a> Parser<'a> {
                         labels: sw.labels,
                     });
                 }
-                "case" | "default" => {
-                    self.advance();
-                    // Keep GNU case ranges compact, including full-width intervals.
-                    let values = if word == "case" {
-                        let v = self.const_int()?;
-                        let last = if self.eat("...") {
-                            self.const_int()?
-                        } else {
-                            v
-                        };
-                        Some((v, last))
-                    } else {
-                        None
-                    };
-                    self.expect(":")?;
-                    let Some(sw) = self.fs.as_mut().unwrap().switches.last_mut() else {
-                        return Err(Error::new(loc, format!("`{word}` outside a switch")));
-                    };
-                    let label = sw.labels;
-                    sw.labels += 1;
-                    match values {
-                        Some((first, last)) => {
-                            // Convert the labels to the controlling type, whose
-                            // bits fit an i64.
-                            let ty = IntTy::of(&sw.ty, self.c_layout).expect("integer switch");
-                            let first = first.convert(ty).bits64();
-                            let last = last.convert(ty).bits64();
-                            // i64 stores unsigned constants as bits. Order those bits
-                            // according to the controlling type, after conversion.
-                            let key =
-                                |v: i64| (v as u64) ^ if sw.ty.is_signed() { 1 << 63 } else { 0 };
-                            if key(last) < key(first) {
-                                return Err(Error::new(loc, "case range is empty"));
-                            }
-                            // Report the smallest value that an earlier case already uses.
-                            let ranges = &sw.case_ranges;
-                            let duplicate = match ranges.range(..=key(first)).next_back() {
-                                Some((_, &(_, case_last))) if key(first) <= key(case_last) => {
-                                    Some(first)
-                                }
-                                _ => ranges
-                                    .range(key(first)..=key(last))
-                                    .next()
-                                    .map(|(_, &(case_first, _))| case_first),
-                            };
-                            if let Some(duplicate) = duplicate {
-                                return Err(Error::new(loc, format!("duplicate case {duplicate}")));
-                            }
-                            sw.case_ranges.insert(key(first), (first, last));
-                            sw.cases.push(SwitchCase { first, last, label });
-                        }
-                        None => {
-                            if sw.default.is_some() {
-                                return Err(Error::new(loc, "two `default` labels"));
-                            }
-                            sw.default = Some(label);
-                        }
-                    }
-                    let stmt = self.labeled_statement(false)?;
-                    return Ok(Stmt::Block(self.slice(&[Stmt::Case(label, loc), stmt])));
-                }
+                "case" | "default" => return self.labeled_statements(defer_value_check),
                 "break" | "continue" => {
                     self.advance();
                     self.expect(";")?;
@@ -5232,30 +5209,14 @@ impl<'a> Parser<'a> {
                     return self.asm_statement();
                 }
                 _ if matches!(self.peek_at(1), Tok::Punct(":")) && !is_keyword(word) => {
-                    self.advance();
-                    self.advance();
-                    if self.is_fallthrough_attribute() {
-                        return Err(Error::new(loc, "fallthrough cannot annotate a label"));
-                    }
-                    let attrs = self.ignored_attributes()?;
-                    let label = self.resolve_label(word);
-                    if !attrs.unused
-                        && let Some(labels) = self
-                            .fs
-                            .as_mut()
-                            .and_then(|state| state.unused_labels.as_mut())
-                    {
-                        labels.declaration(word, label, loc);
-                    }
-                    let stmt = self.labeled_statement(defer_value_check)?;
-                    return Ok(Stmt::Block(self.slice(&[Stmt::Label(label), stmt])));
+                    return self.labeled_statements(defer_value_check);
                 }
                 _ => {}
             }
         }
         if self.eat("{") {
             let scope = self.push_block();
-            let items = self.block_items(false)?;
+            let items = self.nested(BRACKET, |p| p.block_items(false))?;
             self.pop_block();
             return Ok(Stmt::Scoped(scope, items));
         }
@@ -5281,18 +5242,111 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// The statement after a label. C23 allows a declaration there, and
-    /// so do compilers in practice; so does this.
-    fn labeled_statement(&mut self, defer_value_check: bool) -> R<Stmt<'a>> {
-        if self.is("}") {
-            return Ok(Stmt::Block(&[]));
+    /// Parses consecutive labels and the statement after them as one flat
+    /// block. C23 allows a declaration there, and so do compilers in practice;
+    /// so does this.
+    fn labeled_statements(&mut self, defer_value_check: bool) -> R<Stmt<'a>> {
+        let mut items = self.stmt_buf();
+        while let Some(label) = self.label()? {
+            items.push(label);
         }
-        if self.is_declaration_start() {
+        // Only the value of a named label's statement can be a result.
+        let defer = defer_value_check && items.iter().all(|s| matches!(s, Stmt::Label(_)));
+        let stmt = if self.is("}") {
+            Stmt::Block(&[])
+        } else if self.is_declaration_start() {
             let mut decls = self.stmt_buf();
             self.declaration(false, &mut decls)?;
-            return Ok(Stmt::Block(self.finish_stmts(decls)));
+            Stmt::Block(self.finish_stmts(decls))
+        } else {
+            self.statement_item(defer)?
+        };
+        items.push(stmt);
+        Ok(Stmt::Block(self.finish_stmts(items)))
+    }
+
+    /// A `case`, `default` or named label, if one comes next.
+    fn label(&mut self) -> R<Option<Stmt<'a>>> {
+        let loc = self.loc();
+        let Tok::Ident(word) = self.peek() else {
+            return Ok(None);
+        };
+        if !matches!(word, "case" | "default") {
+            if is_keyword(word) || !matches!(self.peek_at(1), Tok::Punct(":")) {
+                return Ok(None);
+            }
+            self.advance();
+            self.advance();
+            if self.is_fallthrough_attribute() {
+                return Err(Error::new(loc, "fallthrough cannot annotate a label"));
+            }
+            let attrs = self.ignored_attributes()?;
+            let label = self.resolve_label(word);
+            if !attrs.unused
+                && let Some(labels) = self
+                    .fs
+                    .as_mut()
+                    .and_then(|state| state.unused_labels.as_mut())
+            {
+                labels.declaration(word, label, loc);
+            }
+            return Ok(Some(Stmt::Label(label)));
         }
-        self.statement_item(defer_value_check)
+        self.advance();
+        // Keep GNU case ranges compact, including full-width intervals.
+        let values = if word == "case" {
+            let v = self.const_int()?;
+            let last = if self.eat("...") {
+                self.const_int()?
+            } else {
+                v
+            };
+            Some((v, last))
+        } else {
+            None
+        };
+        self.expect(":")?;
+        let Some(sw) = self.fs.as_mut().unwrap().switches.last_mut() else {
+            return Err(Error::new(loc, format!("`{word}` outside a switch")));
+        };
+        let label = sw.labels;
+        sw.labels += 1;
+        match values {
+            Some((first, last)) => {
+                // Convert the labels to the controlling type, whose
+                // bits fit an i64.
+                let ty = IntTy::of(&sw.ty, self.c_layout).expect("integer switch");
+                let first = first.convert(ty).bits64();
+                let last = last.convert(ty).bits64();
+                // i64 stores unsigned constants as bits. Order those bits
+                // according to the controlling type, after conversion.
+                let key = |v: i64| (v as u64) ^ if sw.ty.is_signed() { 1 << 63 } else { 0 };
+                if key(last) < key(first) {
+                    return Err(Error::new(loc, "case range is empty"));
+                }
+                // Report the smallest value that an earlier case already uses.
+                let ranges = &sw.case_ranges;
+                let duplicate = match ranges.range(..=key(first)).next_back() {
+                    Some((_, &(_, case_last))) if key(first) <= key(case_last) => Some(first),
+                    _ => ranges
+                        .range(key(first)..=key(last))
+                        .next()
+                        .map(|(_, &(case_first, _))| case_first),
+                };
+                if let Some(duplicate) = duplicate {
+                    return Err(Error::new(loc, format!("duplicate case {duplicate}")));
+                }
+                sw.case_ranges.insert(key(first), (first, last));
+                sw.cases.push(SwitchCase { first, last, label });
+            }
+            None => {
+                if sw.default.is_some() {
+                    return Err(Error::new(loc, "two `default` labels"));
+                }
+                sw.default = Some(label);
+            }
+        }
+        Ok(Some(Stmt::Case(label, loc)))
     }
 
     /// A controlling expression: any scalar.

@@ -8,7 +8,7 @@ use crate::eval::{
 };
 use crate::int_const::{IntConst, IntTy, Policy};
 use crate::lex::Tok;
-use crate::parse::{Parser, R};
+use crate::parse::{BRACKET, Parser, R, RIGHT_OPERAND};
 use crate::types::*;
 use crate::x86_builtins::{
     aes_builtin, packed_conversion_builtin, packed_shift_builtin, saturating_builtin,
@@ -101,8 +101,12 @@ impl<'a> Parser<'a> {
         }
         let loc = self.loc();
         self.advance();
-        let rhs = self.assign()?;
+        let rhs = self.nested(RIGHT_OPERAND, Self::assign)?;
         self.assignment(p, lhs, rhs, loc)
+    }
+
+    fn cast_expr(&mut self) -> R<Expr<'a>> {
+        self.nested(BRACKET, Self::cast_expression)
     }
 
     fn assignment(&mut self, op: &str, lhs: Expr<'a>, rhs: Expr<'a>, loc: Loc) -> R<Expr<'a>> {
@@ -310,7 +314,7 @@ impl<'a> Parser<'a> {
         if self.eat(":") {
             // GNU's `a ?: b` is `a ? a : b` evaluating `a` once:
             // `(t = a, t ? t : b)`, with `t` a made-up local.
-            let b = self.conditional()?;
+            let b = self.nested(RIGHT_OPERAND, Self::conditional)?;
             let Some(_) = self.fs else {
                 return Err(Error::new(
                     loc,
@@ -334,7 +338,7 @@ impl<'a> Parser<'a> {
         }
         let a = self.expr()?;
         self.expect(":")?;
-        let b = self.conditional()?;
+        let b = self.nested(RIGHT_OPERAND, Self::conditional)?;
         self.conditional_of(cond, a, b, loc)
     }
 
@@ -400,6 +404,9 @@ impl<'a> Parser<'a> {
 
     fn binary(&mut self, min_prec: u8) -> R<Expr<'a>> {
         let mut lhs = self.cast_expr()?;
+        // Each operator makes the tree one level deeper on its left. Lowering
+        // recurses there, except for `||` and `&&`.
+        let mut operators = 0;
         loop {
             let Tok::Punct(p) = self.peek() else {
                 return Ok(lhs);
@@ -411,6 +418,10 @@ impl<'a> Parser<'a> {
                 return Ok(lhs);
             }
             let loc = self.loc();
+            operators += 1;
+            if operators > 10_000 && !matches!(p, "||" | "&&") {
+                return Err(Error::new(loc, "expression has too many operators"));
+            }
             self.advance();
             let rhs = self.binary(prec + 1)?;
             lhs = self.binop(p, lhs, rhs, loc)?;
@@ -747,7 +758,7 @@ impl<'a> Parser<'a> {
         e
     }
 
-    fn cast_expr(&mut self) -> R<Expr<'a>> {
+    fn cast_expression(&mut self) -> R<Expr<'a>> {
         if self.is("(") && self.type_follows(1) {
             let loc = self.loc();
             self.advance();
@@ -1397,22 +1408,17 @@ impl<'a> Parser<'a> {
                     return Err(Error::new(loc, "statement expression outside a function"));
                 }
                 let scope = self.push_block();
-                let mut stmts = self.block_items(true)?;
+                let mut stmts = self.nested(BRACKET, |p| p.block_items(true))?;
                 self.pop_block();
                 self.expect(")")?;
                 let value = stmts
                     .iter()
                     .rposition(|s| !matches!(s, Stmt::Block([])))
                     .and_then(|last| {
-                        let mut tail = &stmts[last];
-                        let mut labels = Vec::new();
                         // Named labels wrap their statement without opening a
                         // scope. Keep those labels before the result; scoped
                         // compounds and labeled null statements still yield void.
-                        while let Stmt::Block([label @ Stmt::Label(_), next]) = tail {
-                            labels.push(*label);
-                            tail = next;
-                        }
+                        let (labels, tail) = stmts[last].labeled().unwrap_or((&[], &stmts[last]));
                         let Stmt::Expr(e) = tail else {
                             return None;
                         };
@@ -1420,7 +1426,7 @@ impl<'a> Parser<'a> {
                             &stmts[..last]
                         } else {
                             let mut prefix = stmts[..last].to_vec();
-                            prefix.extend(labels);
+                            prefix.extend_from_slice(labels);
                             self.slice(&prefix)
                         };
                         let e = self.rvalue(*e);

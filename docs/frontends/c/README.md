@@ -35,6 +35,9 @@ arrays and empty structs, block pointers (`^`, as plain pointers), `__int128`,
 case ranges, range designators, computed `goto`, selected `__builtin_`
 operations and `_Generic`. `setjmp` and friends are marked `returns_twice`.
 
+Statements, blocks, records, declarators and operands may nest 1,024 levels
+deep. Labels and `else if` links do not count.
+
 ## Preprocessing
 
 Phase 2 line splicing precedes comment removal and preprocessing

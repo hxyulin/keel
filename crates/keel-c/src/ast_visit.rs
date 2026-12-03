@@ -49,13 +49,18 @@ pub(crate) fn walk_stmt<'a, V: Visitor<'a>>(v: &mut V, stmt: &Stmt<'a>) -> Resul
             Ok(())
         }
         Stmt::Block(stmts) | Stmt::Scoped(_, stmts) => v.statements(stmts),
-        Stmt::If(cond, yes, no) => {
-            v.expr(cond)?;
-            v.statement(yes)?;
-            if let Some(no) = no {
-                v.statement(no)?;
+        Stmt::If(..) => {
+            // Loop over an `else if` chain, which can be long.
+            let mut next = stmt;
+            while let Stmt::If(cond, yes, no) = next {
+                v.expr(cond)?;
+                v.statement(yes)?;
+                let Some(no) = no else {
+                    return Ok(());
+                };
+                next = no;
             }
-            Ok(())
+            v.statement(next)
         }
         Stmt::While(cond, body) => {
             v.expr(cond)?;

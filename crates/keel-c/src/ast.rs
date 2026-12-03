@@ -447,6 +447,19 @@ pub enum Stmt<'a> {
     Label(&'a str),
 }
 
+impl<'a> Stmt<'a> {
+    /// The named labels of a statement with only such labels, and the
+    /// statement.
+    pub fn labeled(&self) -> Option<(&'a [Stmt<'a>], &'a Stmt<'a>)> {
+        let Stmt::Block(items) = self else {
+            return None;
+        };
+        let (next, labels) = items.split_last()?;
+        (!labels.is_empty() && labels.iter().all(|s| matches!(s, Stmt::Label(_))))
+            .then_some((labels, next))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Local<'a> {
     /// Fixed register used when this local is a direct extended-asm operand.

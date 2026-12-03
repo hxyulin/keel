@@ -215,7 +215,7 @@ impl<'a> Parser<'a> {
             return;
         }
         for mut item in items {
-            while let Stmt::Block([Stmt::Label(_), next]) = item {
+            if let Some((_, next)) = item.labeled() {
                 item = next;
             }
             if let Stmt::Expr(expr) = item {

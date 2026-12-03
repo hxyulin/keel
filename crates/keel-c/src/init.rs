@@ -157,7 +157,7 @@ impl<'a> Parser<'a> {
                 self.expect("}")?;
                 return Ok(n);
             }
-            return self.init_list(slot, items);
+            return self.nested(crate::parse::BRACKET, |p| p.init_list(slot, items));
         }
         if let Some(expr) = self.lone_int_initializer(slot.ty) {
             items.push(InitItem::Expr {
