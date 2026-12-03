@@ -908,7 +908,8 @@ fn emit<'a>(
 
 pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, String> {
     let d = dialect(i);
-    let unsized_memory = || i.operands.iter().any(|o| matches!(o, M(m) if m.width == 0));
+    let unsized_operand = |o: &Operand| matches!(o, M(m) if m.width == 0);
+    let unsized_memory = || i.operands.iter().any(unsized_operand);
     if matches!(i.opcode, Core(CoreOpcode::PushRm | CoreOpcode::PopRm)) && unsized_memory() {
         return Err("exact r/m stack form needs a width".into());
     }
@@ -970,7 +971,10 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
     };
     let mut best: Option<((usize, u16, bool), Encoding<'_>)> = None;
     let has16 = d.size == Some(16) || i.operands.iter().any(|o| width(o) == 16);
-    let has64 = d.size == Some(64) || i.operands.iter().any(|o| width(o) == 64);
+    let infer = unsized_memory();
+    let has64 = infer || d.size == Some(64) || i.operands.iter().any(|o| width(o) == 64);
+    // The memory bytes that the forms matched so far read or write.
+    let mut inferred = None;
     if i.operands.iter().any(|o|matches!(o,I(a) if constant(a).is_some_and(|n|n<0)))
         && (i.opcode.required_features().avx||i.opcode.required_features().bmi2||matches!(i.opcode,V2(_)|Core(CoreOpcode::RetFar{..}|CoreOpcode::Rcl|CoreOpcode::Rcr|CoreOpcode::RclImm|CoreOpcode::RcrImm|CoreOpcode::Enter{..}|CoreOpcode::Int|CoreOpcode::IntImm|CoreOpcode::In|CoreOpcode::Out))
             || i.operands.iter().any(|o|matches!(o,R(r) if matches!(r.class,RegisterClass::Xmm|RegisterClass::Mmx|RegisterClass::Ymm)))){return Err("control requires an unsigned immediate".into());}
@@ -1020,6 +1024,18 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
                 let Ok(encoded) = emit(&choice, i, &d, address) else {
                     continue;
                 };
+                // A register can match forms of several memory widths, as
+                // the count of `shl [rax], cl` does.
+                if infer
+                    && let Some((spec, _)) = f
+                        .operands
+                        .iter()
+                        .zip(&choice.operands)
+                        .find(|(_, o)| o.is_some_and(unsized_operand))
+                    && *inferred.get_or_insert(spec.bytes(size)) != spec.bytes(size)
+                {
+                    return Err("ambiguous memory operand size; write an explicit width".into());
+                }
                 let immediate = f
                     .operands
                     .iter()

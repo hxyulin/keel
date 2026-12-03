@@ -680,6 +680,45 @@ fn scalar_core_forms_match_both_assemblers_and_syntaxes() {
     matrix(rows, "scalar");
 }
 #[test]
+fn unsized_memory_needs_operands_that_fix_its_width() {
+    let assemble =
+        |source: &str| keel_asm::x86::assemble_object_with_features(source, Features::all_known());
+    for source in [
+        "shl [r10],cl",
+        "rcr [r10],cl",
+        "movzx eax,[rax]",
+        "movsx rax,[rax]",
+        "cvtsi2sd xmm0,[rax]",
+        "vcvtsi2ss xmm0,xmm1,[rax]",
+        "vcvtpd2dq xmm0,[rax]",
+    ] {
+        let error = assemble(source).unwrap_err();
+        assert!(
+            error.message.contains("ambiguous memory operand size"),
+            "{source}: {error}"
+        );
+    }
+    for source in [
+        "shld [rax],ecx,cl",
+        "movsxd rax,[rax]",
+        "lar eax,[rax]",
+        "push [rax]",
+        "call [rax]",
+        "fxsave [rax]",
+        "vcvtps2pd ymm0,[rax]",
+        "movd xmm0,[rax]",
+        "movq xmm0,[rax]",
+    ] {
+        assert!(assemble(source).is_ok(), "{source}");
+    }
+    // AT&T defaults to a 32-bit integer.
+    assert_eq!(
+        Instruction::parse_att("vcvtsi2sd (%rax),%xmm0,%xmm1").unwrap(),
+        Instruction::parse_att("vcvtsi2sdl (%rax),%xmm0,%xmm1").unwrap()
+    );
+}
+
+#[test]
 fn rel8_core_branches_labels_relocations_and_boundaries() {
     let ops = [
         "loop",
