@@ -859,7 +859,7 @@ struct FunctionCompiler<'a> {
     constant_shifts: HashMap<Inst, u32>,
     packed_absolute_values: HashMap<Inst, Value>,
     paired_memory_second: Option<Inst>,
-    size_memory_pairs: bool,
+    memory_pairs: bool,
     size_optimized: bool,
     bit_branches: bool,
     call_setup: Option<outline_calls::Recorder>,
@@ -1276,7 +1276,7 @@ impl<'a> FunctionCompiler<'a> {
             goal != crate::CodegenGoal::Size && pipeline.allocator.name() == "bounded",
         );
         // A dense dispatch executes tight, latency-sensitive case bodies.
-        let size_memory_pairs = size_preset
+        let memory_pairs = (size_preset || request.emission.pressure_schedule)
             && !func.attrs.optnone
             && !func.attrs.preserve_memory_faults
             && !(func.num_blocks() >= 64
@@ -1314,7 +1314,7 @@ impl<'a> FunctionCompiler<'a> {
             replicate_loads,
             constant_shifts,
             paired_memory_second: None,
-            size_memory_pairs,
+            memory_pairs,
             size_optimized,
             bit_branches: false,
             call_setup: None,
@@ -2822,7 +2822,7 @@ impl<'a> FunctionCompiler<'a> {
         }) = sret
         {
             let pair = match regs.as_slice() {
-                [Loc::Reg(lo), Loc::Reg(hi)] if self.size_memory_pairs && layout.size() == 16 => {
+                [Loc::Reg(lo), Loc::Reg(hi)] if self.memory_pairs && layout.size() == 16 => {
                     Some((*lo, *hi))
                 }
                 _ => None,
@@ -2873,7 +2873,7 @@ impl<'a> FunctionCompiler<'a> {
     /// fit.
     fn store_struct_regs(&mut self, regs: &[Loc], layout: &Layout, area: usize) {
         let base = Reg::from(self.base);
-        if self.size_memory_pairs
+        if self.memory_pairs
             && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
             && let Some(address) = Self::word_pair_address(base, area)
         {
@@ -2913,7 +2913,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             StructClass::Gprs { count } => {
-                if self.size_memory_pairs
+                if self.memory_pairs
                     && count == 2
                     && let Some(address) = Self::word_pair_address(base, area)
                 {
@@ -2932,7 +2932,7 @@ impl<'a> FunctionCompiler<'a> {
     /// Loads a struct at `[x<p>]` into argument registers `regs`, reading
     /// exactly its bytes (reading past its end could fault).
     fn load_struct_exact(&mut self, regs: &[Loc], layout: &Layout, p: u8) {
-        if self.size_memory_pairs
+        if self.memory_pairs
             && layout.size() == 16
             && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
         {
@@ -3015,7 +3015,7 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Copies `size` bytes from `[x<src>]` to `[<base>, #to]` through x17.
     fn copy_bytes(&mut self, base: &str, to: usize, src: u8, size: u64) {
-        if self.size_memory_pairs
+        if self.memory_pairs
             && size == 16
             && !matches!(src, S1 | S2)
             && let Some(address) = Self::word_pair_address(Reg::from(base), to)
@@ -4304,7 +4304,7 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             self.copy_temp.map_or(Loc::Reg(S0), Loc::Stack)
         };
-        if !self.size_memory_pairs || moves.len() < 2 {
+        if !self.memory_pairs || moves.len() < 2 {
             for_each_move(moves, temp, |dst, src| self.emit_move(dst, src));
             return;
         }

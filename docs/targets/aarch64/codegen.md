@@ -428,17 +428,19 @@ lines prevent the fold. Narrow index extension is not folded. Stack offsets
 depend on the spill frame, so stack address folding is finalized after
 allocation.
 
-Size mode can pair consecutive scalar loads or stores with the same base and
-adjacent offsets. The fault flags must permit pairing, and the values must
+Size mode and pressure scheduling, which `-O2` and `-O3` select, pair
+consecutive scalar or vector loads or stores with the same base and adjacent
+offsets. The fault flags must permit pairing, and the values must
 already have registers. Paired load results occupy distinct registers. Folded
-address calculations may separate accesses in IR. Size also uses a paired
-load for a 16-byte by-value argument passed in two integer registers. It
-pairs two-word ABI transfers to and from fixed stack slots, and can copy a
-16-byte by-value argument with one paired load and one paired store. A
+address calculations may separate accesses in IR. A 16-byte by-value argument
+passed in two integer registers uses a paired load. Two-word ABI transfers to
+and from fixed stack slots are paired, and a 16-byte by-value argument is
+copied with one paired load and one paired store. A
 register-returned 16-byte struct uses a paired store directly to its fixed
 destination when the offset fits. Parallel copies can pair successive integer
-reloads from adjacent spill slots. These size rules apply outside functions
-with a large dense switch.
+reloads from adjacent spill slots. None of these rules applies in a function
+with a large dense switch. A paired load takes about four cycles longer to
+read a value that was just stored, and interpreters do that in each case.
 
 ### Covers
 

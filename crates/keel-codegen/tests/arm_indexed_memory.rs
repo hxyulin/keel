@@ -14,7 +14,7 @@ use keel_codegen::{
 use keel_ir::EntityRef;
 
 #[test]
-fn size_pairs_adjacent_scalar_accesses_with_folded_addresses() {
+fn pairs_adjacent_accesses_with_folded_addresses() {
     use keel_codegen::{
         CodegenGoal, CodegenPipeline, EmissionOptions, Request, SelectionTier, Target,
     };
@@ -51,35 +51,54 @@ block0(v0: ptr):
  call @take_pair(v0)
  return
 }
+func @copy_vectors(ptr, ptr) cc(c) {
+block0(v0: ptr, v1: ptr):
+ v2 = iconst.i64 16
+ v3 = load.i8x16 trap_ub v1
+ v4 = ptradd v1, v2
+ v5 = load.i8x16 trap_ub v4
+ store trap_ub v3, v0
+ v6 = ptradd v0, v2
+ store trap_ub v5, v6
+ return
+}
 "#;
-    let mut options = EmissionOptions::default();
-    options.goal = CodegenGoal::Size;
-    let request = Request::new(
-        Target::Aarch64AppleDarwin,
-        CodegenPipeline {
-            selector: &SelectionTier::Full,
-            allocator: &AllocationTier::Full,
-        },
-    )
-    .emission(options);
-    let module = codegen::parse(source);
-    let text = request.text(&module).unwrap();
-    let (_, stores) = text.split_once("\n_store_pair:\n").unwrap();
-    let (stores, tail) = stores.split_once("\n_store_zero_pair:\n").unwrap();
-    let (zero, call) = tail.split_once("\n_forward_pair:\n").unwrap();
-    assert!(call.contains("\tldp\tx0, x1,"), "{call}");
-    assert!(stores.contains("\tstp\tx"), "{stores}");
-    assert!(zero.contains("\tstp\txzr,"), "{zero}");
-    let program = request.program(&module).unwrap();
-    assert_eq!(
-        keel_asm::assemble_object(&text).unwrap(),
-        keel_asm::assemble_program_object(&program, Default::default()).unwrap()
-    );
-    for flags in ["", "volatile "] {
-        let module = codegen::parse(&source.replace("trap_ub ", flags));
+    for goal in [CodegenGoal::Size, CodegenGoal::Speed] {
+        let mut options = EmissionOptions::default();
+        options.goal = goal;
+        options.pressure_schedule = goal == CodegenGoal::Speed;
+        let request = Request::new(
+            Target::Aarch64AppleDarwin,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &AllocationTier::Full,
+            },
+        )
+        .emission(options);
+        let module = codegen::parse(source);
         let text = request.text(&module).unwrap();
-        assert_eq!(text.matches("\tldr\tx").count(), 2, "{text}");
-        assert_eq!(text.matches("\tstr\tx").count(), 4, "{text}");
+        let (_, stores) = text.split_once("\n_store_pair:\n").unwrap();
+        let (stores, tail) = stores.split_once("\n_store_zero_pair:\n").unwrap();
+        let (zero, tail) = tail.split_once("\n_forward_pair:\n").unwrap();
+        let (call, vectors) = tail.split_once("\n_copy_vectors:\n").unwrap();
+        assert!(call.contains("\tldp\tx0, x1,"), "{call}");
+        assert!(stores.contains("\tstp\tx"), "{stores}");
+        assert!(zero.contains("\tstp\txzr,"), "{zero}");
+        assert!(vectors.contains("\tldp\tq"), "{vectors}");
+        assert!(vectors.contains("\tstp\tq"), "{vectors}");
+        let program = request.program(&module).unwrap();
+        assert_eq!(
+            keel_asm::assemble_object(&text).unwrap(),
+            keel_asm::assemble_program_object(&program, Default::default()).unwrap()
+        );
+        for flags in ["", "volatile "] {
+            let module = codegen::parse(&source.replace("trap_ub ", flags));
+            let text = request.text(&module).unwrap();
+            assert_eq!(text.matches("\tldr\tx").count(), 2, "{text}");
+            assert_eq!(text.matches("\tstr\tx").count(), 4, "{text}");
+            assert_eq!(text.matches("\tldr\tq").count(), 2, "{text}");
+            assert_eq!(text.matches("\tstr\tq").count(), 2, "{text}");
+        }
     }
 }
 

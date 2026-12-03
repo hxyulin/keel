@@ -716,8 +716,8 @@ value without reassociation. Absolute-value maps use the existing range and
 alias guards, including the scalar fallback for partial overlap.
 The `instcombine` byte-load rule may combine two such reads over their exact
 byte footprint; it neither reads extra bytes nor crosses another memory access.
-Fixed-size `memcpy` expansion retains the intrinsic's requirement for valid
-source and destination ranges as `trap_ub` on its loads and stores. Full on
+Fixed-size `memcpy`, `memmove` and `memset` expansion retains the intrinsic's
+requirement for valid ranges as `trap_ub` on its loads and stores. Full on
 AArch64 and x86-64 specializes two kinds of dynamic `memcpy` in large functions. It
 copies one 16-byte record directly when a scaled signed count is one and
 skips an eight-byte-element copy when its byte count is zero. The pass only
