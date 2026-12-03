@@ -126,6 +126,7 @@ mod simplify_cfg;
 mod small_memory;
 mod stack_address;
 mod stack_cache;
+mod stack_copies;
 mod stack_forward;
 mod stack_notrap;
 mod stack_promote;

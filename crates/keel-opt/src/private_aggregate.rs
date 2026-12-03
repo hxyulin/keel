@@ -75,7 +75,7 @@ struct Plan {
     new: Signature,
     split: Vec<bool>,
 }
-fn pair(l: &Layout) -> bool {
+pub(crate) fn pair(l: &Layout) -> bool {
     // Match structural shapes without expanding arbitrary layouts/leaves.
     matches!(l, Layout::Array(t, 2) if **t == Layout::Scalar(Type::I64))
         || matches!(l, Layout::Struct(fs) if fs.as_slice() == [Layout::Scalar(Type::I64), Layout::Scalar(Type::I64)])

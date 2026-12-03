@@ -1,5 +1,6 @@
 //! Promote definitely initialized, exact, disjoint fields of nonescaping fixed
 //! slots, including integer fields covered by wider byte-splat initialization.
+//! An access of an unsupported type keeps only the bytes it covers in memory.
 //! No uninitialized SSA values are invented: a forward must analysis
 //! proves every load initialized on every path, including zero-trip loops.
 //! All frame observers and exception/nonlocal continuations are excluded.
@@ -110,7 +111,7 @@ fn promote_private(
             &addresses,
             |_| true,
             |slot, offset, ty| {
-                if let Some(ty) = ty.filter(|&ty| word_or_pointer(ty))
+                if let Some(ty) = ty
                     && (!matches!(d, InstData::Load { .. })
                         || f.resolve(f.first_result(i)) == f.first_result(i))
                     && access_end(f, slot, offset, max_width(ty)).is_some()
@@ -123,7 +124,8 @@ fn promote_private(
         );
         if let Some(field) = access {
             accesses.insert(i, field);
-            if seen_fields.insert(field) {
+            let scalar = word_or_pointer(field.2) || matches!(field.2, Type::F32 | Type::F64);
+            if scalar && seen_fields.insert(field) {
                 fields.push(field);
             }
             by_slot.entry(field.0).or_default().push((i, Some(field)));

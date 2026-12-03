@@ -764,6 +764,14 @@ dominates the store's: every path from such a start to the load runs the
 store again.
 Stores are removed only when no load from the object remains.
 
+The pass first gives integer copies the types of the fields they move. C struct
+assignment loads and stores an object as `i64` and `i32` words. Such a word
+becomes one `f64`, or an `f32` for each half, when every other access to the
+private bytes it connects is of that floating-point type. A loaded word with a
+use other than a store stays an integer. So does a word of a 16-byte struct that
+a call or return passes in two integer registers. Splitting a word needs stores
+marked `notrap` or `trap_ub`.
+
 With `DataLayout::NATIVE64`, which the native x86-64 and AArch64 contexts
 carry, `stack-forward` also forwards an exact eight-byte `i64` store into a
 pointer load using `inttoptr`. This preserves all address bits, including null,
@@ -917,8 +925,9 @@ Tests: `cargo test -p keel-opt --test bounded_stack_dse`.
 
 ### stack-promote
 
-`stack-promote` promotes scalar i8 to i64 and pointer fields reached only
+`stack-promote` promotes i8 to i64, f32, f64 and pointer fields reached only
 through fixed stack addresses with constant, nonnegative, in-bounds offsets.
+An access of another type keeps only the bytes it covers in memory.
 Accesses to overlapping ranges must agree in offset and type, except that a
 covering integer store of a repeated constant byte may initialize a smaller
 field. Calls, intrinsics, volatile or atomic accesses, address comparisons and

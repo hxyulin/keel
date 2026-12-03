@@ -8,6 +8,7 @@
 //! start makes the slot's bytes indeterminate, so no fact on the slot crosses
 //! it. An end makes every later access undefined, so facts may cross it.
 use crate::stack_address::{self, access_end, max_width};
+use crate::stack_copies;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp, ConvertOp, DataLayout, EntityRef, Function, InsertPoint, Inst, InstData, StackSlot,
@@ -134,6 +135,7 @@ pub(crate) fn run_with_layout(
     for v in addresses.keys() {
         is_address[v.index() / 64] |= 1 << (v.index() % 64);
     }
+    let mut floats = Vec::new();
     for (_, inst) in func.layout_insts() {
         if has_markers && func.inst_data(inst).is_lifetime_marker() {
             continue;
@@ -149,6 +151,8 @@ pub(crate) fn run_with_layout(
                     .is_none()
                 {
                     escaped.insert(slot);
+                } else if matches!(ty, Some(Type::F32 | Type::F64)) {
+                    floats.push(slot);
                 }
             },
         );
@@ -157,6 +161,9 @@ pub(crate) fn run_with_layout(
     if addresses.values().all(|(slot, _)| escaped.contains(slot)) {
         return false;
     }
+    // Copies of floating-point fields first take the type of the field.
+    let mut changed = floats.iter().any(|slot| !escaped.contains(slot))
+        && stack_copies::run(func, &mut addresses, &escaped);
     // Count all writers, including writes in unreachable blocks and writes
     // of a different type. A cross-block fact is eligible only if every byte
     // in its range has exactly one syntactic writer in the whole function.
@@ -268,7 +275,6 @@ pub(crate) fn run_with_layout(
                     })
                 }))
     };
-    let mut changed = false;
     let mut remaining_loads = FxHashSet::default();
     // Per-block state and the block's instruction snapshot, reused.
     let mut bytes: FxHashMap<(StackSlot, usize), (Value, usize)> = FxHashMap::default();
