@@ -32,6 +32,10 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+/// Nesting the parser accepts in one aggregate layout, so that input text
+/// cannot exhaust the stack.
+const MAX_LAYOUT_DEPTH: u32 = 256;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
     pub line: u32,
@@ -823,8 +827,15 @@ impl Parser {
 
     /// `{layout, ...}`, `[n x layout]` or a type.
     fn layout(&mut self) -> Result<Layout, ParseError> {
+        self.layout_within(MAX_LAYOUT_DEPTH)
+    }
+
+    fn layout_within(&mut self, depth: u32) -> Result<Layout, ParseError> {
+        let Some(inner) = depth.checked_sub(1) else {
+            return Err(self.unexpected("a less deeply nested layout"));
+        };
         if self.eat(&Tok::Punct('{')) {
-            let fields = self.list('}', true, Self::layout)?;
+            let fields = self.list('}', true, |p| p.layout_within(inner))?;
             return Ok(Layout::Struct(fields));
         }
         if self.eat(&Tok::Punct('[')) {
@@ -836,7 +847,7 @@ impl Parser {
                     format!("expected `x` as in `[4 x f32]`, found `{x}`"),
                 ));
             }
-            let elem = self.layout()?;
+            let elem = self.layout_within(inner)?;
             self.expect(Tok::Punct(']'))?;
             return Ok(Layout::Array(Box::new(elem), n));
         }
@@ -1206,8 +1217,8 @@ impl Parser {
     fn debug_scope_ref(&mut self) -> Result<DebugScope, ParseError> {
         let (name, loc) = self.ident("a scope like `ds0`")?;
         name.strip_prefix("ds")
-            .and_then(|n| n.parse::<usize>().ok())
-            .map(DebugScope::new)
+            .and_then(|n| n.parse::<u32>().ok())
+            .map(|n| DebugScope::new(n as usize))
             .ok_or_else(|| error(loc, format!("expected a scope like `ds0`, found `{name}`")))
     }
 
@@ -1215,8 +1226,8 @@ impl Parser {
     fn debug_type_ref(&mut self) -> Result<DebugType, ParseError> {
         let (name, loc) = self.ident("a debug type like `dt0`")?;
         name.strip_prefix("dt")
-            .and_then(|n| n.parse::<usize>().ok())
-            .map(DebugType::new)
+            .and_then(|n| n.parse::<u32>().ok())
+            .map(|n| DebugType::new(n as usize))
             .ok_or_else(|| {
                 error(
                     loc,
@@ -2646,6 +2657,28 @@ fn parse_type(s: &str) -> Option<Type> {
 #[cfg(test)]
 mod lexer_tests {
     use super::*;
+
+    #[test]
+    fn deep_layouts_and_large_debug_numbers_are_parse_errors() {
+        for (open, close) in [("{", "}"), ("[1 x ", "]")] {
+            let source = |depth| {
+                let (open, close) = (open.repeat(depth), close.repeat(depth));
+                format!("decl @g(ptr byval {open}i32{close})")
+            };
+            let module = parse(&source(200)).unwrap();
+            assert_eq!(
+                parse(&module.to_string()).unwrap().to_string(),
+                module.to_string()
+            );
+            assert!(parse(&source(100_000)).is_err());
+        }
+        for source in [
+            "dtype dt0 = pointer dt4294967296",
+            "func @f() {\n dscope ds0 in ds4294967296\nblock0:\n return\n}",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
+        }
+    }
 
     #[test]
     fn unicode_whitespace_keeps_character_columns() {
