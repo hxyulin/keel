@@ -1911,9 +1911,10 @@ fn assign_compact_spill_slots(
 /// slot when pressure is high; expiration retains inclusive range endpoints.
 #[derive(Default)]
 struct SpillSlots {
-    active: Vec<(u32, u32)>,
-    // No owner can expire until start passes this inclusive endpoint.
-    min_end: Option<u32>,
+    // Inclusive endpoints, earliest first, with their slots. An entry is stale
+    // once a later owner extends the slot's span in `ends`.
+    active: std::collections::BinaryHeap<std::cmp::Reverse<(u32, u32)>>,
+    ends: Vec<u32>,
     // Most functions never need more than 64 slots. Keep their occupancy
     // inline and allocate extra words only under greater spill pressure.
     first_occupied: u64,
@@ -1928,48 +1929,27 @@ impl SpillSlots {
 
     // The caller proves that a preferred home has no intersecting owner.
     fn assign_preferred(&mut self, start: u32, end: u32, preferred: Option<u32>) -> u32 {
-        if self.min_end.is_some_and(|until| until < start) {
-            let first = &mut self.first_occupied;
-            let tail = &mut self.occupied_tail;
-            let mut min_end: Option<u32> = None;
-            self.active.retain(|&(until, slot)| {
-                if until >= start {
-                    min_end = Some(min_end.map_or(until, |min| min.min(until)));
-                    true
-                } else {
-                    let word = if slot < 64 {
-                        &mut *first
-                    } else {
-                        &mut tail[slot as usize / 64 - 1]
-                    };
-                    *word &= !(1u64 << (slot % 64));
-                    false
-                }
-            });
-            self.min_end = min_end;
+        while let Some(&std::cmp::Reverse((until, slot))) = self.active.peek()
+            && until < start
+        {
+            self.active.pop();
+            if self.ends[slot as usize] == until {
+                *self.word(slot) &= !(1 << (slot % 64));
+            }
         }
         let preferred = preferred.filter(|&slot| slot < self.count);
         if let Some(slot) = preferred {
-            let word = if slot < 64 {
-                &mut self.first_occupied
-            } else {
-                &mut self.occupied_tail[slot as usize / 64 - 1]
-            };
-            let occupied = *word & (1u64 << (slot % 64)) != 0;
-            *word |= 1u64 << (slot % 64);
-            if occupied {
-                // Several disjoint live ranges can share one home. Retain
-                // occupancy until the last owner's span ends.
-                let (until, _) = self
-                    .active
-                    .iter_mut()
-                    .find(|(_, home)| *home == slot)
-                    .expect("occupied spill home has an active span");
-                *until = (*until).max(end);
-            } else {
-                self.active.push((end, slot));
+            let bit = 1u64 << (slot % 64);
+            let word = self.word(slot);
+            let occupied = *word & bit != 0;
+            *word |= bit;
+            // Several disjoint live ranges can share one home. Retain
+            // occupancy until the last owner's span ends.
+            let until = &mut self.ends[slot as usize];
+            if !occupied || *until < end {
+                *until = end;
+                self.active.push(std::cmp::Reverse((end, slot)));
             }
-            self.min_end = Some(self.min_end.map_or(end, |min| min.min(end)));
             return slot;
         }
         let slot = if self.first_occupied != u64::MAX {
@@ -1988,10 +1968,21 @@ impl SpillSlots {
             self.occupied_tail[word] |= 1u64 << bit;
             (word as u32 + 1) * 64 + bit
         };
-        self.active.push((end, slot));
-        self.min_end = Some(self.min_end.map_or(end, |min| min.min(end)));
-        self.count = self.count.max(slot + 1);
+        self.active.push(std::cmp::Reverse((end, slot)));
+        if slot == self.count {
+            self.count += 1;
+            self.ends.push(end);
+        } else {
+            self.ends[slot as usize] = end;
+        }
         slot
+    }
+
+    fn word(&mut self, slot: u32) -> &mut u64 {
+        match slot / 64 {
+            0 => &mut self.first_occupied,
+            word => &mut self.occupied_tail[word as usize - 1],
+        }
     }
 }
 
