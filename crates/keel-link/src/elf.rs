@@ -763,7 +763,7 @@ impl<'a> Parsed<'a> {
                     || name == ".sframe"
                     || name.starts_with(".note.gnu.property")
                     || name == ".note.ABI-tag"
-                    || matches!(kind, 14..=16 | 0x70000001))
+                    || kind == 0x70000001)
             {
                 return Err(
                     format!("AArch64 ELF input section {name} is not yet supported").into(),

@@ -49,6 +49,24 @@ fn words(exe: &[u8], start: u64, size: u64) -> Vec<u64> {
         .collect()
 }
 #[test]
+fn aarch64_arrays_get_dynamic_tags() {
+    let mut provider = interface();
+    provider[18..20].copy_from_slice(&object::elf::EM_AARCH64.to_le_bytes());
+    let main = keel_asm::assemble_elf_object(
+        ".text\n.global _start, setup\n_start: ret\nsetup: ret\n.section .init_array,\"aw\",%init_array\n.p2align 3\n.quad setup\n.section .fini_array,\"aw\",%fini_array\n.p2align 3\n.quad _start\n",
+    )
+    .unwrap();
+    let options = elf::Options {
+        machine: elf::Machine::Aarch64,
+        ..Default::default()
+    };
+    let exe = super::link_with("lifecycle.o", &[main, provider], options).unwrap();
+    let f = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let t = tags(&f);
+    assert_eq!(words(&exe.bytes, t[&25], t[&27]), [symbol(&f, "setup")]);
+    assert_eq!(words(&exe.bytes, t[&26], t[&28]), [symbol(&f, "_start")]);
+}
+#[test]
 fn arrays_sort_numeric_priorities_and_keep_input_ties_with_contiguous_tags() {
     let a = obj(
         ".text\n.globl _start,early,late,first,second,pre,finish\n_start: ret\nearly: ret\nlate: ret\nfirst: ret\nsecond: ret\npre: ret\nfinish: ret\n.section .init_array,\"aw\",@init_array\n.p2align 3\n.quad late\n.section .init_array.200,\"aw\",@init_array\n.p2align 3\n.quad first\n.data\n.quad 987\n.section .init_array.101,\"aw\",@init_array\n.p2align 3\n.quad early\n.section .preinit_array,\"aw\",@preinit_array\n.p2align 3\n.quad pre\n.section .fini_array,\"aw\",@fini_array\n.p2align 3\n.quad finish\n",

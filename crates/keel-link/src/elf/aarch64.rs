@@ -35,28 +35,16 @@ pub(super) fn apply(kind: u32, value: i128, place: i128, field: &[u8]) -> Result
     let signed = |delta, bits, scale| {
         aarch64_fields::signed_immediate(delta, bits, scale).ok_or_else(overflow)
     };
-    match kind {
-        257 => {
-            return u64::try_from(value)
-                .map(|v| v.to_le_bytes().to_vec())
-                .map_err(|_| overflow());
-        }
-        258 => {
-            return u32::try_from(value)
-                .map(|v| v.to_le_bytes().to_vec())
-                .map_err(|_| overflow());
-        }
-        260 => {
-            return i64::try_from(value - place)
-                .map(|v| v.to_le_bytes().to_vec())
-                .map_err(|_| overflow());
-        }
-        261 => {
-            return i32::try_from(value - place)
-                .map(|v| v.to_le_bytes().to_vec())
-                .map_err(|_| overflow());
-        }
-        _ => {}
+    // Data fields use 64-bit address arithmetic, which wraps. The 32-bit ones
+    // accept both signed and unsigned values.
+    if matches!(kind, 257 | 258 | 260 | 261) {
+        let relative = matches!(kind, 260 | 261);
+        let data = if relative { value - place } else { value } as i64;
+        return match kind {
+            257 | 260 => Ok(data.to_le_bytes().to_vec()),
+            _ if (-(1 << 31)..1 << 32).contains(&data) => Ok((data as u32).to_le_bytes().to_vec()),
+            _ => Err(overflow()),
+        };
     }
     let mut word = u32::from_le_bytes(field[..4].try_into().unwrap());
     let instruction = |valid: bool| -> Result<()> {
@@ -190,6 +178,25 @@ pub(super) fn apply(kind: u32, value: i128, place: i128, field: &[u8]) -> Result
 #[cfg(test)]
 mod tests {
     use super::apply;
+
+    #[test]
+    fn data_fields_wrap_and_check_32_bit_ranges() {
+        let wide = |kind, value, place| apply(kind, value, place, &[0; 8]).unwrap();
+        assert_eq!(wide(257, -4, 0), (-4i64).to_le_bytes());
+        assert_eq!(wide(257, 1 << 64, 0), [0; 8]);
+        assert_eq!(wide(260, 0, 8), (-8i64).to_le_bytes());
+        for (kind, place) in [(258, 0), (261, 0x400000)] {
+            for value in [-(1i128 << 31), -1, (1 << 32) - 1] {
+                let field = apply(kind, value + place, place, &[0; 4]).unwrap();
+                assert_eq!(field, (value as u32).to_le_bytes());
+            }
+            // An absolute symbol -1 arrives as an unsigned 64-bit address.
+            let wrapped = apply(kind, (1 << 64) - 1 + place, place, &[0; 4]).unwrap();
+            assert_eq!(wrapped, [0xff; 4]);
+            assert!(apply(kind, place - (1 << 31) - 1, place, &[0; 4]).is_err());
+            assert!(apply(kind, place + (1 << 32), place, &[0; 4]).is_err());
+        }
+    }
 
     #[test]
     fn tls_local_exec_add_fields_and_overflow() {
