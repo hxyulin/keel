@@ -215,7 +215,7 @@ fn sources() -> (String, String) {
             extern Z_{id} callback_{id}({params});
             Z_{id} k_{id}_stack({params}) {{ return {sum}; }}
             Z_{id} k_{id}_call({params}) {{ return callback_{id}({args}); }}
-            Z_{id} k_{id}_global = __builtin_complex(({real})-0.0,({real})-2.5);
+            Z_{id} k_{id}_global = (Z_{id}){{-0.0,-2.5}};
             Z_{id} k_{id}_scalar = 3;
             Z_{id} k_{id}_constant = -__builtin_complex(({real})2,({real})-0.0) + ({real})1;
             Z_{id} k_{id}_local(Z_{id} a,Z_{id} b) {{ Z_{id} z={{a}}; z=b; __real__ z += 3; __imag__ z -= 2; return z; }}
@@ -228,7 +228,7 @@ fn sources() -> (String, String) {
             Z_{id} k_{id}_capture(Z_{id} a,Z_{id} b) {{ return ({{Z_{id} t=a; t;}})+b; }}
             Z_{id} k_{id}_old(Z_{id} a,Z_{id} b) {{ a+=b; return a; }}
             Z_{id} k_{id}_volatile(Z_{id} a) {{ volatile Z_{id} v=a; Z_{id} b=v; __imag__ v=-0.0; return b; }}
-            Z_{id} k_{id}_temp(Z_{id} a,Z_{id} b) {{ return __builtin_complex(__real__(a+b),__imag__(a-b)); }}
+            Z_{id} k_{id}_temp(Z_{id} a,Z_{id} b) {{ Z_{id} z={{__real__(a+b),__imag__(a-b),}}; return z; }}
             Z_{id} k_{id}_self(Z_{id} a) {{ a=a; return a; }}
             Z_{id} k_{id}_fromreal({real} a) {{ return a; }}
             Z_{id} k_{id}_effects(int *i,int *j) {{ return __builtin_complex(({real})(*i)++,({real})(*j)++); }}

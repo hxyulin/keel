@@ -9,6 +9,7 @@
 //! not mentioned is zero.
 
 use crate::ast::*;
+use crate::expr::mk;
 use crate::lex::Tok;
 use crate::parse::{Parser, R};
 use crate::types::*;
@@ -95,7 +96,9 @@ impl<'a> Parser<'a> {
                         offset,
                         expr,
                         bits: None,
-                    } if expr.ty.is_struct() && !expr.sugar.is_volatile(&parser.typedefs) => {
+                    } if (expr.ty.is_struct() || expr.ty.is_scalar())
+                        && !expr.sugar.is_volatile(&parser.typedefs) =>
+                    {
                         match expr.kind {
                             ExprKind::UnionCast(value, bits) => {
                                 if let ExprKind::Global(g) = value.kind
@@ -238,7 +241,7 @@ impl<'a> Parser<'a> {
             // literal. Flatten its initializer, retaining scalar constant and
             // binding checks in data lowering rather than folding a read.
             if self.fs.is_none()
-                && slot.ty.is_struct()
+                && e.ty == slot.ty
                 && !e.sugar.is_volatile(&self.typedefs)
                 && let ExprKind::Global(g) = e.kind
                 && self.globals[g].compound_literal
@@ -249,7 +252,7 @@ impl<'a> Parser<'a> {
                         InitItem::Expr { offset, expr, bits } => InitItem::Expr {
                             offset: slot.offset + offset,
                             expr,
-                            bits,
+                            bits: bits.or(slot.bits),
                         },
                         InitItem::Bytes { offset, bytes } => InitItem::Bytes {
                             offset: slot.offset + offset,
@@ -390,7 +393,13 @@ impl<'a> Parser<'a> {
     fn init_list(&mut self, slot: &Slot<'a>, items: &mut Vec<InitItem<'a>>) -> R<u64> {
         if slot.ty.is_scalar() {
             if !self.eat("}") {
-                self.init_braced_or_expr(slot, items)?;
+                if let Ty::Complex(&part) = slot.ty
+                    && !self.is("{")
+                {
+                    self.init_complex(slot, part, items)?;
+                } else {
+                    self.init_braced_or_expr(slot, items)?;
+                }
                 self.eat(",");
                 self.expect("}")?;
             }
@@ -464,6 +473,30 @@ impl<'a> Parser<'a> {
             self.release_tokens();
         }
         Ok(count)
+    }
+
+    /// A braced initializer of a complex value, after the `{`: one value, or
+    /// Clang's real and imaginary parts, which `CMPLX` in Apple's
+    /// `<complex.h>` uses.
+    fn init_complex(
+        &mut self,
+        slot: &Slot<'a>,
+        part: Ty<'a>,
+        items: &mut Vec<InitItem<'a>>,
+    ) -> R<()> {
+        let mut value = self.assign()?;
+        if self.is(",") && !matches!(self.peek_at(1), Tok::Punct("}")) {
+            self.advance();
+            let real = self.convert_for_assign(value, &part)?;
+            let imaginary = self.assign()?;
+            let imaginary = self.convert_for_assign(imaginary, &part)?;
+            value = mk(
+                ExprKind::Builtin(Builtin::Complex, self.slice(&[real, imaginary])),
+                slot.ty,
+                real.loc,
+            );
+        }
+        self.init_with(slot, value, items)
     }
 
     /// The first designator of an item: which sub-object of `slot`, its
