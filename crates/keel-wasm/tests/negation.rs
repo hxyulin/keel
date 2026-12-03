@@ -193,18 +193,18 @@ for(const x of [0n,1n,-1n,-(1n<<(W-1n)),(1n<<(W-1n))-1n,0x123456789abcdefn]) {{
 }
 
 #[test]
-fn other_unary_and_negation_widths_stay_rejected_in_unexported_code() {
+fn other_unary_operations_stay_rejected_in_unexported_code() {
     let mut sources = Vec::new();
     for w in [32, 64] {
-        for op in ["bnot", "clz", "ctz", "popcnt", "bswap"] {
+        for op in ["clz", "ctz", "popcnt", "bswap"] {
             sources.push(format!(
                 "func @f(i{w}) {{\nblock0(v0:i{w}):\n v1 = {op} v0\n return\n}}"
             ));
         }
     }
-    for w in [8, 16, 128] {
+    for op in ["ineg", "bnot"] {
         sources.push(format!(
-            "func @f() {{\nblock0:\n v0 = iconst.i{w} 1\n v1 = ineg v0\n return\n}}"
+            "func @f() {{\nblock0:\n v0 = iconst.i128 1\n v1 = {op} v0\n return\n}}"
         ));
     }
     for ty in ["f32", "f64"] {
@@ -223,10 +223,7 @@ fn other_unary_and_negation_widths_stay_rejected_in_unexported_code() {
             let err = emit(&module, &[], profile).unwrap_err();
             assert!(err.0.contains("unsupported"), "{source}: {err}");
             // Accepted local widths must fail on the operation, not a signature.
-            if source.contains("func @f(i")
-                || source.contains("iconst.i8")
-                || (profile != 0 && source.contains("iconst.i16"))
-            {
+            if source.contains("func @f(i") {
                 assert!(err.0.contains("unsupported instruction"), "{source}: {err}");
             }
         }

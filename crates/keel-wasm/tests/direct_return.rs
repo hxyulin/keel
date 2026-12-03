@@ -1,6 +1,3 @@
-#[path = "support/adjacent_tee.rs"]
-mod adjacent_tee;
-
 use keel_ir::{Function, Module, Signature, parse};
 use keel_wasm::{
     Diagnostic, Export, Options, Wasm32MemoryOptions, Wasm32RuntimeOptions, emit_module,
@@ -151,24 +148,8 @@ block1:
 }
 "#;
 
-// Captured from the unchanged dispatcher at 82d3244e (base d8aeff5d).
-const FALLBACK_BASE: [&str; 5] = [
-    "01017f034020004100460440410121000c010b20004101460440410121000c010b000b000b",
-    "02017f017f03402002410046044020002101410121020c010b2002410146044020010f0b000b000b",
-    "03017f017f017f03402003410046044020000440410121030c0205410221030c020b0b200341014604404107210120010f0b200341024604404109210220020f0b000b000b",
-    "03017f017f017f03402003410046044020004101460440410221030c020b410121030c010b200341014604404107210120010f0b200341024604404109210220020f0b000b000b",
-    "01017f0340200041004604400f0b200041014604400f0b000b000b",
-];
-const FALLBACK_RUNTIME: [&str; 5] = [
-    "02017f027f2300210120014100490440000b200141006b220241808002490440000b20022400034020004100460440410121000c010b20004101460440410121000c010b000b000b",
-    "03017f017f027f2300210320034100490440000b200341006b220441808002490440000b2004240003402002410046044020002101410121020c010b200241014604402001200324000f0b000b000b",
-    "04017f017f017f027f2300210420044100490440000b200441006b220541808002490440000b2005240003402003410046044020000440410121030c0205410221030c020b0b20034101460440410721012001200424000f0b20034102460440410921022002200424000f0b000b000b",
-    "04017f017f017f027f2300210420044100490440000b200441006b220541808002490440000b2005240003402003410046044020004101460440410221030c020b410121030c010b20034101460440410721012001200424000f0b20034102460440410921022002200424000f0b000b000b",
-    "02017f027f2300210120014100490440000b200141006b220241808002490440000b20022400034020004100460440200124000f0b20004101460440200124000f0b000b000b",
-];
-
 #[test]
-fn fallback_bodies_remain_byte_identical_including_one_block_selfedge() {
+fn only_backward_edges_need_the_dispatching_loop() {
     let module = parse(FALLBACK).unwrap();
     for profile in 0..3 {
         let bytes = emit(
@@ -178,41 +159,13 @@ fn fallback_bodies_remain_byte_identical_including_one_block_selfedge() {
         )
         .unwrap();
         for (i, body) in bodies(&bytes).iter().enumerate() {
-            let ops = body
+            let dispatches = body
                 .get_operators_reader()
                 .unwrap()
                 .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            // The exact terminal branch now has its own structured path.
-            if i == 2 {
-                assert!(!ops.iter().any(|o| matches!(o, Operator::Loop { .. })));
-                continue;
-            }
-            assert!(ops.iter().any(|o| matches!(o, Operator::Loop { .. })));
-            // Keep the original frozen dispatcher bodies as the baseline.
-            // Apply only the independently decoded adjacent set/get peephole;
-            // nonmatching snapshots still compare byte-for-byte unchanged.
-            let frozen = if profile == 2 {
-                FALLBACK_RUNTIME[i]
-            } else {
-                FALLBACK_BASE[i]
-            };
-            let original: Vec<u8> = (0..frozen.len())
-                .step_by(2)
-                .map(|n| u8::from_str_radix(&frozen[n..n + 2], 16).unwrap())
-                .collect();
-            let (expected, pairs) = adjacent_tee::fold_body(&original);
-            let expected_pairs = if profile == 2 {
-                [1, 1, 3, 3, 1]
-            } else {
-                [0, 0, 2, 2, 0]
-            };
-            assert_eq!(pairs, expected_pairs[i]);
-            if pairs == 0 {
-                assert_eq!(body.as_bytes(), original, "nonmatching frozen body {i}");
-            }
-            assert_eq!(body.as_bytes(), expected, "profile {profile} function {i}");
+                .filter(|o| matches!(o, Ok(Operator::Loop { .. } | Operator::BrTable { .. })))
+                .count();
+            assert_eq!(dispatches, if i == 0 { 2 } else { 0 }, "function {i}");
         }
         execute(
             &bytes,

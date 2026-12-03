@@ -51,6 +51,10 @@ fn reject(message: impl Into<String>) -> Diagnostic {
 fn wide(t: Type) -> bool {
     matches!(t, Type::I32 | Type::I64)
 }
+/// i8 and i16 values live zero-extended in i32 locals.
+fn narrow(t: Type) -> bool {
+    matches!(t, Type::I8 | Type::I16)
+}
 fn local_type(t: Type) -> Result<ValType, Diagnostic> {
     match t {
         Type::I8 | Type::I16 | Type::I32 | Type::Ptr => Ok(ValType::I32),
@@ -109,6 +113,10 @@ fn attrs(a: &FunctionAttrs) -> Result<(), Diagnostic> {
 }
 fn binary(op: BinaryOp, t: Type) -> Option<W<'static>> {
     use BinaryOp::*;
+    if narrow(t) {
+        return matches!(op, Iadd | Isub | Imul | And | Or | Xor)
+            .then(|| binary(op, Type::I32).unwrap());
+    }
     Some(match (op, t) {
         (Iadd, Type::I32) => W::I32Add,
         (Iadd, Type::I64) => W::I64Add,
@@ -150,6 +158,9 @@ fn comparison(cc: IntCC, t: Type) -> Option<W<'static>> {
     if t == Type::Ptr {
         return matches!(cc, Eq | Ne | Ult | Ule | Ugt | Uge)
             .then(|| comparison(cc, Type::I32).unwrap());
+    }
+    if narrow(t) {
+        return comparison(cc, Type::I32);
     }
     Some(match (cc, t) {
         (Eq, Type::I32) => W::I32Eq,
@@ -386,7 +397,10 @@ fn prepare<'a>(
                             matches!(ty, Type::I8 | Type::I32 | Type::I64)
                                 || (has_memory && *ty == Type::I16)
                         }
-                        InstData::Unary { op, arg } => *op == UnaryOp::Ineg && wide(ty(*arg)),
+                        InstData::Unary { op, arg } => {
+                            matches!(op, UnaryOp::Ineg | UnaryOp::Bnot)
+                                && (wide(ty(*arg)) || narrow(ty(*arg)))
+                        }
                         InstData::Binary { op, args } => {
                             binary(*op, ty(args[0])).is_some()
                                 || (has_memory && *op == BinaryOp::Ptradd)
@@ -463,7 +477,7 @@ fn encode(
         );
         functions.function(i as u32);
         let frame = frames.as_ref().map(|frames| &frames[i]);
-        code.function(&Body::new(f, &indices, placement, frame, runtime).emit());
+        code.function(&Body::new(f, &indices, placement, frame, runtime)?.emit());
     }
     for e in &options.exports {
         exports.export(&e.name, ExportKind::Func, indices[e.function.as_str()]);
@@ -545,54 +559,72 @@ impl InstructionOutput {
 #[path = "../tests/support/adjacent_tee_output.rs"]
 mod adjacent_tee_output_tests;
 
-// Selected only after whole-module verification and unsupported/frame preflight.
-// This is an exact terminal diamond, not a general CFG structurizer.
-fn terminal_if(ir: &Function) -> Option<[Block; 3]> {
-    let layout: Vec<_> = ir.blocks().collect();
-    if layout.len() != 3 || layout[0] != ir.entry_block()? {
-        return None;
-    }
-    let entry = layout[0];
-    let last = *ir.block_insts(entry).last()?;
-    let InstData::Brif { dests, .. } = ir.inst_data(last) else {
-        return None;
-    };
-    let arms = [dests[0].block, dests[1].block];
-    if arms[0] == arms[1]
-        || !arms.iter().all(|b| layout[1..].contains(b))
-        || dests.iter().any(|d| !d.args.is_empty())
-        || arms.iter().any(|&b| !ir.block_params(b).is_empty())
-    {
-        return None;
-    }
-    let mut entry_values: HashSet<_> = ir.block_params(entry).iter().copied().collect();
-    for b in [entry, arms[0], arms[1]] {
-        let insts = ir.block_insts(b);
-        let (&last, prefix) = insts.split_last()?;
-        if prefix.iter().any(|&i| ir.inst_data(i).is_terminator())
-            || (b != entry && !matches!(ir.inst_data(last), InstData::Return { .. }))
-        {
-            return None;
-        }
-        // Resolved reads must come from entry or an earlier definition in this
-        // arm. Raw result destinations remain distinct even for aliased,
-        // retained faulting producers. No cross-arm transport is supported.
-        let mut available = entry_values.clone();
-        for &i in insts {
-            let mut dominated = true;
-            ir.inst_data(i).for_each_operand(|v| {
-                dominated &= available.contains(&ir.resolve(v));
-            });
-            if !dominated {
-                return None;
+/// The structured control that carries a function's edges.
+///
+/// Blocks keep their layout order. A forward edge leaves the `block` that ends
+/// just before its target, or falls through to the next block. If some edge goes
+/// backward, one `loop` surrounds the function, and a `br_table` at its head
+/// enters the block that the program counter names. No edge costs more than one
+/// table jump.
+struct Control {
+    position: HashMap<Block, usize>,
+    /// For each layout position, the number of labels that end before an earlier
+    /// position. The last entry counts all labels.
+    labels: Vec<u32>,
+    /// Layout positions the `br_table` enters, in order, or none without a loop.
+    /// The first is the entry block.
+    entries: Vec<usize>,
+}
+impl Control {
+    fn new(ir: &Function) -> Self {
+        let position: HashMap<_, _> = ir.blocks().enumerate().map(|(n, b)| (b, n)).collect();
+        let mut labelled = vec![false; position.len()];
+        let mut entered = vec![false; position.len()];
+        for (from, b) in ir.blocks().enumerate() {
+            let Some(&last) = ir.block_insts(b).last() else {
+                continue;
+            };
+            let branch = ir.inst_data(last);
+            let fallthrough = last_edge(branch, &position, from);
+            for (n, dest) in branch.branch_dests().iter().enumerate() {
+                let to = position[&dest.block];
+                if to <= from {
+                    entered[to] = true;
+                    entered[0] = true;
+                }
+                labelled[to] |= to > from + 1 || to == from + 1 && n != fallthrough;
             }
-            available.extend(ir.inst_results(i).iter().copied());
         }
-        if b == entry {
-            entry_values = available;
+        let mut labels = vec![0];
+        for (label, entered) in labelled.iter().zip(&entered) {
+            labels.push(labels.last().unwrap() + u32::from(label | entered));
+        }
+        Self {
+            position,
+            labels,
+            entries: (0..entered.len()).filter(|&n| entered[n]).collect(),
         }
     }
-    Some([entry, arms[0], arms[1]])
+    fn label(&self, at: usize) -> bool {
+        self.labels[at] != self.labels[at + 1]
+    }
+    /// Branch depth from block `from` to the end of the label before `to`, which
+    /// is later in the layout.
+    fn depth(&self, from: usize, to: usize) -> u32 {
+        self.labels[to] - self.labels[from + 1]
+    }
+    /// Branch depth from block `from` to the dispatching loop.
+    fn loop_depth(&self, from: usize) -> u32 {
+        self.labels.last().unwrap() - self.labels[from + 1]
+    }
+}
+/// The edge to emit last, which needs no branch if it enters the next block.
+fn last_edge(branch: &InstData, position: &HashMap<Block, usize>, from: usize) -> usize {
+    let next = |dest: &BlockCall| position[&dest.block] == from + 1;
+    match branch {
+        InstData::Brif { dests, .. } if next(&dests[1]) || !next(&dests[0]) => 1,
+        _ => 0,
+    }
 }
 
 // Only adjacent, exact low-bit cast chains are represented by their i32 source.
@@ -699,11 +731,9 @@ struct Body<'a> {
     saved_sp: u32,
     frame_base: u32,
     locals: Vec<Option<u32>>,
-    direct_return: bool,
-    terminal_if: Option<[Block; 3]>,
     low_bit_casts: LowBitCasts,
+    control: Control,
     pc: u32,
-    blocks: HashMap<Block, i32>,
     out: InstructionOutput,
 }
 impl<'a> Body<'a> {
@@ -713,68 +743,107 @@ impl<'a> Body<'a> {
         placement: Option<&'a runtime::Placement<'a>>,
         frame: Option<&'a runtime::Frame>,
         runtime: Option<&'a Wasm32RuntimeOptions>,
-    ) -> Self {
+    ) -> Result<Self, Diagnostic> {
         let mut locals = vec![None; ir.num_values()];
         let entry = ir.entry_block().unwrap();
         for (n, &v) in ir.block_params(entry).iter().enumerate() {
             locals[v.index()] = Some(n as u32);
         }
-        let mut declarations = Vec::new();
-        let mut next = ir.sig.params.len() as u32;
-        // This choice is made only after complete module and frame preflight.
-        // Count layout blocks, not allocated block handles: removed blocks do
-        // not participate. A one-block jump/self-loop still needs dispatch.
-        let mut blocks = ir.blocks();
-        let only = blocks.next().unwrap();
-        let direct_return = blocks.next().is_none()
-            && matches!(
-                ir.block_insts(only).last().map(|&i| ir.inst_data(i)),
-                Some(InstData::Return { .. })
-            );
-        let terminal_if = terminal_if(ir);
-        let dispatch = !direct_return && terminal_if.is_none();
-        // Definition destinations use raw values; only reads resolve aliases.
-        // An aliased producer must never overwrite its replacement's local.
+        let low_bit_casts = LowBitCasts::new(ir);
+        let mut declared = Vec::new();
+        let mut declare = |ty| {
+            declared.push((1, ty));
+            (ir.sig.params.len() + declared.len() - 1) as u32
+        };
+        // A value that only its own block reads gives its local back after the
+        // last read. Reads resolve aliases, but definitions keep raw values: an
+        // aliased producer must never overwrite its replacement's local.
+        let mut home = vec![None; ir.num_values()];
+        let mut last_read = vec![None; ir.num_values()];
+        let mut shared = vec![false; ir.num_values()];
+        let reads = |i, read: &mut dyn FnMut(Value)| {
+            ir.inst_data(i).for_each_operand(|v| read(ir.resolve(v)));
+            if let Some(&source) = low_bit_casts.sources.get(&i) {
+                read(ir.resolve(source));
+            }
+        };
         for b in ir.blocks() {
-            for &v in ir
-                .block_params(b)
-                .iter()
-                .chain(ir.block_insts(b).iter().flat_map(|&i| ir.inst_results(i)))
-            {
-                if locals[v.index()].is_none() {
-                    locals[v.index()] = Some(next);
-                    next += 1;
-                    declarations.push((1, local_type(ir.value_type(v)).unwrap()));
+            for &v in ir.block_params(b) {
+                shared[v.index()] = true;
+            }
+            for &i in ir.block_insts(b) {
+                reads(i, &mut |v| {
+                    shared[v.index()] |= home[v.index()] != Some(b);
+                    last_read[v.index()] = Some(i);
+                });
+                for &v in ir.inst_results(i) {
+                    home[v.index()] = Some(b);
                 }
             }
         }
-        let dispatch_locals = u32::from(dispatch);
-        if dispatch {
-            declarations.push((1, ValType::I32));
+        let mut free: HashMap<ValType, Vec<u32>> = HashMap::new();
+        for b in ir.blocks() {
+            for &v in ir.block_params(b) {
+                if locals[v.index()].is_none() {
+                    locals[v.index()] = Some(declare(local_type(ir.value_type(v)).unwrap()));
+                }
+            }
+            for &i in ir.block_insts(b) {
+                // Every operand is read before a result is written, so a result
+                // may take an operand's local. Clearing the marker releases an
+                // operand that is read twice only once.
+                reads(i, &mut |v| {
+                    if !shared[v.index()] && last_read[v.index()] == Some(i) {
+                        last_read[v.index()] = None;
+                        let ty = local_type(ir.value_type(v)).unwrap();
+                        free.entry(ty).or_default().extend(locals[v.index()]);
+                    }
+                });
+                for &v in ir.inst_results(i) {
+                    let ty = local_type(ir.value_type(v)).unwrap();
+                    let free = free.entry(ty).or_default();
+                    let reused = free.pop_if(|_| !shared[v.index()]);
+                    let local = reused.unwrap_or_else(|| declare(ty));
+                    locals[v.index()] = Some(local);
+                    if !shared[v.index()] && last_read[v.index()].is_none() {
+                        free.push(local);
+                    }
+                }
+            }
         }
-        if runtime.is_some() {
-            declarations.push((2, ValType::I32));
+        let control = Control::new(ir);
+        let pc = if control.entries.is_empty() {
+            u32::MAX
+        } else {
+            declare(ValType::I32)
+        };
+        let (saved_sp, frame_base) = if runtime.is_some() {
+            (declare(ValType::I32), declare(ValType::I32))
+        } else {
+            (u32::MAX, u32::MAX)
+        };
+        // The limit of the JavaScript API, which validators apply too.
+        let count = ir.sig.params.len() + declared.len();
+        if count > 50_000 {
+            return Err(reject(format!(
+                "@{}: function needs {count} WebAssembly locals; the limit is 50000",
+                ir.name
+            )));
         }
-        Self {
+        Ok(Self {
             ir,
             indices,
             placement,
             frame,
             runtime,
-            saved_sp: next + dispatch_locals,
-            frame_base: next + dispatch_locals + 1,
+            saved_sp,
+            frame_base,
             locals,
-            direct_return,
-            terminal_if,
-            low_bit_casts: LowBitCasts::new(ir),
-            pc: next,
-            blocks: ir
-                .blocks()
-                .enumerate()
-                .map(|(i, b)| (b, i as i32))
-                .collect(),
-            out: InstructionOutput::new(declarations),
-        }
+            low_bit_casts,
+            control,
+            pc,
+            out: InstructionOutput::new(declared),
+        })
     }
     fn op(&mut self, op: W<'_>) {
         self.out.op(op);
@@ -784,10 +853,14 @@ impl<'a> Body<'a> {
             self.locals[self.ir.resolve(v).index()].unwrap(),
         ));
     }
-    fn condition(&mut self, v: Value) {
+    /// Push an i32 that is nonzero if `v` is, or if `v` is zero with `negate`.
+    fn condition(&mut self, v: Value, negate: bool) {
         self.get(v);
-        if self.ir.value_type(v) == Type::I64 {
+        let wide = self.ir.value_type(v) == Type::I64;
+        if wide {
             self.op(W::I64Eqz);
+        }
+        if wide != negate {
             self.op(W::I32Eqz);
         }
     }
@@ -803,6 +876,13 @@ impl<'a> Body<'a> {
                 imm as i32
             })
         });
+    }
+    /// Clear the bits above a narrow type after arithmetic.
+    fn normalize(&mut self, ty: Type) {
+        if narrow(ty) {
+            self.constant(ty, -1);
+            self.op(W::I32And);
+        }
     }
     fn memarg(ty: Type, align: u32) -> MemArg {
         // Alignment is a hint, never a requirement or a widened footprint.
@@ -823,10 +903,7 @@ impl<'a> Body<'a> {
                 if from == Type::I64 {
                     self.op(W::I32WrapI64);
                 }
-                if matches!(to, Type::I8 | Type::I16) {
-                    self.op(W::I32Const(if to == Type::I8 { 255 } else { 65535 }));
-                    self.op(W::I32And);
-                }
+                self.normalize(to);
             }
             ConvertOp::Sext | ConvertOp::Uext => {
                 if op == ConvertOp::Sext && matches!(from, Type::I8 | Type::I16) {
@@ -836,10 +913,7 @@ impl<'a> Body<'a> {
                     self.op(W::I32Shl);
                     self.op(W::I32Const(shift));
                     self.op(W::I32ShrS);
-                    if to == Type::I16 {
-                        self.op(W::I32Const(65535));
-                        self.op(W::I32And);
-                    }
+                    self.normalize(to);
                 }
                 if to == Type::I64 {
                     self.op(if op == ConvertOp::Sext {
@@ -852,19 +926,38 @@ impl<'a> Body<'a> {
             _ => unreachable!("preflight"),
         }
     }
-    fn edge(&mut self, edge: &BlockCall, depth: u32) {
+    /// Take the edge from the block at layout position `from`, inside `nested`
+    /// more control instructions. Outside of them it may fall through.
+    fn edge(&mut self, edge: &BlockCall, from: usize, nested: u32) {
         // Snapshot every source on the operand stack, then pop in reverse.
         // This is a parallel copy, including cycles and self-edges; the stack
-        // is empty again before dispatch. Only the selected edge executes.
+        // is empty again before the branch. Only the selected edge executes.
         for &v in &edge.args {
             self.get(v);
         }
         for &v in self.ir.block_params(edge.block).iter().rev() {
             self.op(W::LocalSet(self.locals[v.index()].unwrap()));
         }
-        self.op(W::I32Const(self.blocks[&edge.block]));
-        self.op(W::LocalSet(self.pc));
-        self.op(W::Br(depth));
+        let to = self.control.position[&edge.block];
+        if to <= from {
+            let entry = self.control.entries.binary_search(&to).unwrap();
+            self.op(W::I32Const(entry as i32));
+            self.op(W::LocalSet(self.pc));
+            self.op(W::Br(nested + self.control.loop_depth(from)));
+        } else if nested != 0 || to != from + 1 {
+            self.op(W::Br(nested + self.control.depth(from, to)));
+        }
+    }
+    /// Take the edge if the condition on the stack is nonzero.
+    fn edge_if(&mut self, edge: &BlockCall, from: usize) {
+        let to = self.control.position[&edge.block];
+        if edge.args.is_empty() && to > from {
+            self.op(W::BrIf(self.control.depth(from, to)));
+        } else {
+            self.op(W::If(BlockType::Empty));
+            self.edge(edge, from, 1);
+            self.op(W::End);
+        }
     }
     fn emit(mut self) -> wasm_encoder::Function {
         if let Some(runtime) = self.runtime {
@@ -891,23 +984,27 @@ impl<'a> Body<'a> {
             self.op(W::LocalGet(self.frame_base));
             self.op(W::GlobalSet(0));
         }
-        let dispatch = !self.direct_return && self.terminal_if.is_none();
+        let dispatch = !self.control.entries.is_empty();
         if dispatch {
             self.op(W::Loop(BlockType::Empty));
         }
-        let order = self.terminal_if.map_or_else(
-            || self.ir.blocks().collect::<Vec<_>>(),
-            |blocks| blocks.to_vec(),
-        );
-        for (position, b) in order.into_iter().enumerate() {
-            if self.terminal_if.is_some() && position == 2 {
-                self.op(W::Else);
-            }
-            if dispatch {
-                self.op(W::LocalGet(self.pc));
-                self.op(W::I32Const(self.blocks[&b]));
-                self.op(W::I32Eq);
-                self.op(W::If(BlockType::Empty));
+        for _ in 0..*self.control.labels.last().unwrap() {
+            self.op(W::Block(BlockType::Empty));
+        }
+        if dispatch {
+            // No label has ended yet, so a label's number is its depth.
+            let depths: Vec<_> = self
+                .control
+                .entries
+                .iter()
+                .map(|&to| self.control.labels[to])
+                .collect();
+            self.op(W::LocalGet(self.pc));
+            self.op(W::BrTable(depths.as_slice().into(), depths[0]));
+        }
+        for (from, b) in self.ir.blocks().enumerate() {
+            if self.control.label(from) {
+                self.op(W::End);
             }
             for &i in self.ir.block_insts(b) {
                 if self.low_bit_casts.skipped.contains(&i) {
@@ -937,6 +1034,16 @@ impl<'a> Body<'a> {
                         self.constant(ty, 0);
                         self.get(*arg);
                         self.op(binary(BinaryOp::Isub, ty).unwrap());
+                        self.normalize(ty);
+                    }
+                    InstData::Unary {
+                        op: UnaryOp::Bnot,
+                        arg,
+                    } => {
+                        let ty = self.ir.value_type(self.ir.resolve(*arg));
+                        self.get(*arg);
+                        self.constant(ty, -1);
+                        self.op(binary(BinaryOp::Xor, ty).unwrap());
                     }
                     InstData::Binary {
                         op: BinaryOp::Ptradd,
@@ -991,16 +1098,28 @@ impl<'a> Body<'a> {
                             self.op(W::I32WrapI64);
                         }
                         self.op(binary(*op, a).unwrap());
+                        if matches!(op, BinaryOp::Iadd | BinaryOp::Isub | BinaryOp::Imul) {
+                            self.normalize(a);
+                        }
                     }
                     InstData::Icmp { cond, args } => {
-                        self.get(args[0]);
-                        self.get(args[1]);
-                        self.op(comparison(*cond, self.ir.value_type(args[0])).unwrap());
+                        let ty = self.ir.value_type(args[0]);
+                        for &v in args {
+                            self.get(v);
+                            // Signed order of narrow values shows in the top bits.
+                            if narrow(ty)
+                                && matches!(cond, IntCC::Slt | IntCC::Sle | IntCC::Sgt | IntCC::Sge)
+                            {
+                                self.op(W::I32Const(if ty == Type::I8 { 24 } else { 16 }));
+                                self.op(W::I32Shl);
+                            }
+                        }
+                        self.op(comparison(*cond, ty).unwrap());
                     }
                     InstData::Select { args } => {
                         self.get(args[1]);
                         self.get(args[2]);
-                        self.condition(args[0]);
+                        self.condition(args[0], false);
                         self.op(W::Select);
                     }
                     InstData::Call { func, args } => {
@@ -1009,16 +1128,12 @@ impl<'a> Body<'a> {
                         }
                         self.op(W::Call(self.indices[self.ir.callee(*func).name.as_str()]));
                     }
-                    InstData::Jump { dest } => self.edge(dest, 1),
+                    InstData::Jump { dest } => self.edge(dest, from, 0),
                     InstData::Brif { cond, dests } => {
-                        self.condition(*cond);
-                        self.op(W::If(BlockType::Empty));
-                        if self.terminal_if.is_none() {
-                            self.edge(&dests[0], 2);
-                            self.op(W::Else);
-                            self.edge(&dests[1], 2);
-                            self.op(W::End);
-                        }
+                        let last = last_edge(self.ir.inst_data(i), &self.control.position, from);
+                        self.condition(*cond, last == 0);
+                        self.edge_if(&dests[1 - last], from);
+                        self.edge(&dests[last], from, 0);
                     }
                     InstData::Switch { arg, dests, cases } => {
                         for (case, dest) in cases.iter().zip(&dests[1..]) {
@@ -1029,11 +1144,9 @@ impl<'a> Body<'a> {
                             } else {
                                 W::I32Eq
                             });
-                            self.op(W::If(BlockType::Empty));
-                            self.edge(dest, 2);
-                            self.op(W::End);
+                            self.edge_if(dest, from);
                         }
-                        self.edge(&dests[0], 1);
+                        self.edge(&dests[0], from, 0);
                     }
                     InstData::Return { args } => {
                         for &v in args {
@@ -1054,17 +1167,8 @@ impl<'a> Body<'a> {
                     self.op(W::LocalSet(self.locals[v.index()].unwrap()));
                 }
             }
-            if dispatch {
-                self.op(W::End);
-            }
-        }
-        if self.terminal_if.is_some() {
-            self.op(W::End);
-            // Empty-typed MVP if does not propagate its arms' return typing.
-            self.op(W::Unreachable);
         }
         if dispatch {
-            self.op(W::Unreachable); // No valid PC may fall through the dispatch.
             self.op(W::End);
             self.op(W::Unreachable); // A loop has no normal function exit.
         }

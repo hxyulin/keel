@@ -713,7 +713,7 @@ block0:
     );
     assert_eq!(
         ops.iter()
-            .filter(|o| matches!(o, wasmparser::Operator::Else))
+            .filter(|o| matches!(o, wasmparser::Operator::BrIf { .. }))
             .count(),
         1
     );
