@@ -98,7 +98,7 @@ fn fixture() -> (String, String, usize, usize) {
             let result_low = half_ty;
             let inputs = op.operand_types(result_low).unwrap();
             let immediate = op.immediate_range(result_low);
-            let counts = immediate.clone().map_or(vec![None], |r| {
+            let counts = immediate.map_or(vec![None], |r| {
                 immediates::boundaries(r).into_iter().map(Some).collect()
             });
             for high in 0..2 {

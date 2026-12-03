@@ -296,8 +296,8 @@ fn baseline_vector_kernels_execute_against_intrinsics_when_x86_runner_is_availab
             let expected_mem = format!("({initial}&~{mask})|(({value})&{mask})");
             let expected_return = match op {
                 "xadd" | "xchg" if bits < 32 => format!("(v&~{mask})|{lo}"),
-                "xadd" | "xchg" => lo.clone(),
-                "cmpxchg" => lo.clone(),
+                "xadd" | "xchg" => lo,
+                "cmpxchg" => lo,
                 _ => "expected_mem".into(),
             };
             let instruction = match op {

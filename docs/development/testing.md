@@ -44,7 +44,8 @@ All main-workspace crates inherit the lint policy in the root manifest.
 then the same clippy command with every workspace feature enabled except
 `profile-with-tracy`, which builds the Tracy C++ client, then
 `tools/check_docs.py`, and last the README chart check. Run it at each merge
-boundary.
+boundary. The workspace is kept clean with clippy 1.100. A newer stable release
+can add lints; fix what it reports and update this number in the same commit.
 
 `tools/check_docs.py` checks every tracked Markdown file outside code blocks.
 Relative links must name a tracked file or directory, and a `#fragment` on a

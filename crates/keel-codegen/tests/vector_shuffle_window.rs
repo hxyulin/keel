@@ -435,8 +435,8 @@ fn custom_fixed_and_reused_boundary_edits_preserve_shuffle_operands() {
                 return a;
             }
             a.spill_slots = 6;
-            for i in 0..3 {
-                a.locs[0][i] = Some(Loc::Stack(i as u32 * 2));
+            for (i, loc) in a.locs[0][..3].iter_mut().enumerate() {
+                *loc = Some(Loc::Stack(i as u32 * 2));
             }
             let inst = input.func.layout_insts().next().unwrap().1;
             let x = Loc::Stack(0);
@@ -656,8 +656,8 @@ fn arm_narrow_custom_boundary_edits() {
                 return a;
             }
             a.spill_slots = 6;
-            for i in 0..3 {
-                a.locs[0][i] = Some(Loc::Stack(i as u32 * 2));
+            for (i, loc) in a.locs[0][..3].iter_mut().enumerate() {
+                *loc = Some(Loc::Stack(i as u32 * 2));
             }
             let inst = input.func.layout_insts().next().unwrap().1;
             let x = Loc::Stack(0);

@@ -390,7 +390,7 @@ mod proof_tests {
                 assert!(validate(id, &bad, ".Lproof", &p).is_err());
                 mutants += 2;
             }
-            let mut extra = p.clone();
+            let mut extra = p;
             extra.items.push(Item::Label(".Lescape".into()));
             assert!(validate(id, &s, ".Lproof", &extra).is_err());
             mutants += 1;

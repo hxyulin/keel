@@ -849,7 +849,9 @@ impl Parser {
         };
         if self.eat(&Tok::Ident("packed".into())) {
             self.expect(Tok::Punct('{'))?;
-            return Ok(Layout::Packed(self.list('}', true, |p| p.layout_within(inner))?));
+            return Ok(Layout::Packed(
+                self.list('}', true, |p| p.layout_within(inner))?,
+            ));
         }
         if self.eat(&Tok::Punct('{')) {
             let fields = self.list('}', true, |p| p.layout_within(inner))?;

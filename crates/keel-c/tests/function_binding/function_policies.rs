@@ -128,7 +128,7 @@ fn special_entries_are_metadata_and_never_become_ordinary_executable_functions()
             );
             let printed = module.to_string();
             assert_eq!(keel_ir::parse(&printed).unwrap().to_string(), printed);
-            let mut optimized = module.clone();
+            let mut optimized = module;
             keel_opt::optimize(&mut optimized).unwrap();
             assert_eq!(optimized.to_string(), printed);
             let error = keel_codegen::compile(&optimized, target).unwrap_err();
