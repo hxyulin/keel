@@ -152,7 +152,8 @@ block3:
             .into_iter()
             .map(|l| l.unwrap().0)
             .sum();
-        assert_eq!(locals, 4 + if profile == 2 { 2 } else { 0 });
+        // Each value gives its local to the next one.
+        assert_eq!(locals, 1 + if profile == 2 { 2 } else { 0 });
         // Retained aliased producer must still write raw local 1, never v0.
         let alias_ops = bs[2]
             .get_operators_reader()

@@ -404,8 +404,8 @@ fn rejects_unused_contracts_and_unimplemented_operations() {
         "func @f(i8) {\nblock0(v0:i8):\n return\n}",
         "func @f()->ptr {\nblock0:\n v0 = iconst.i64 0\n v1 = inttoptr.ptr v0\n return v1\n}",
         "func @f() {\n ss0 = stack_slot 4, align 4\nblock0:\n return\n}",
-        "func @f() {\nblock0:\n v0 = iconst.i16 1\n v1 = iadd v0,v0\n return\n}",
-        "func @f() {\nblock0:\n v0 = iconst.i8 1\n v1 = icmp.eq v0,v0\n return\n}",
+        "func @f() {\nblock0:\n v0 = iconst.i16 1\n v1 = shl v0,v0\n return\n}",
+        "func @f() {\nblock0:\n v0 = iconst.i8 1\n v1 = sdiv v0,v0\n return\n}",
         "func @f() {\nblock0:\n v0 = iconst.i64 0\n v1 = inttoptr.ptr v0\n v2 = icmp.slt v1,v1\n return\n}",
         "func @f() {\nblock0:\n v0 = iconst.i64 0\n v1 = inttoptr.ptr v0\n v2 = load.f32 v1\n return\n}",
         "func @f() {\nblock0:\n v0 = iconst.i64 0\n v1 = inttoptr.ptr v0\n v2 = load.i128 v1\n return\n}",
@@ -671,6 +671,57 @@ for(const width of [32,64]) for(const cw of [8,16]) {
   }
  }
 }
+"#,
+    );
+}
+
+#[test]
+fn narrow_arithmetic_wraps_and_compares_at_its_own_width() {
+    let mut source = String::new();
+    let mut names = Vec::new();
+    let mut define = |name: String, width: u32, body: &str| {
+        source += &format!(
+            "func @{name}(i32,i32)->i32 {{\nblock0(v0:i32,v1:i32):\n \
+             v2 = trunc.i{width} v0\n v3 = trunc.i{width} v1\n {body}\n}}\n"
+        );
+        names.push(name);
+    };
+    for width in [8, 16] {
+        for op in ["iadd", "isub", "imul", "and", "or", "xor"] {
+            let body = format!("v4 = {op} v2, v3\n v5 = uext.i32 v4\n return v5");
+            define(format!("{op}{width}"), width, &body);
+        }
+        for op in ["ineg", "bnot"] {
+            let body = format!("v4 = {op} v2\n v5 = uext.i32 v4\n return v5");
+            define(format!("{op}{width}"), width, &body);
+        }
+        for cc in ["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "uge"] {
+            let body = format!("v4 = icmp.{cc} v2, v3\n v5 = uext.i32 v4\n return v5");
+            define(format!("{cc}{width}"), width, &body);
+        }
+    }
+    for width in [32, 64] {
+        source += &format!(
+            "func @bnot{width}(i{width})->i{width} {{\nblock0(v0:i{width}):\n v1 = bnot v0\n return v1\n}}\n"
+        );
+        names.push(format!("bnot{width}"));
+    }
+    execute(
+        &source,
+        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        r#"
+for(const w of [8,16]) {
+ const mask=(1<<w)-1, s=x=>(x<<(32-w))>>(32-w), call=(op,a,b)=>e[op+w](a,b);
+ for(const a of [0,1,-1,127,128,-128,255,256,32767,32768,-32768,65535,12345])
+ for(const b of [0,1,-1,127,128,-128,255,32767,32768,65535,-777]) {
+  const A=s(a),B=s(b),U=a&mask,V=b&mask;
+  const want={iadd:(a+b)&mask,isub:(a-b)&mask,imul:Math.imul(a,b)&mask,and:a&b&mask,or:(a|b)&mask,
+   xor:(a^b)&mask,ineg:-a&mask,bnot:~a&mask,eq:U===V,ne:U!==V,slt:A<B,sle:A<=B,sgt:A>B,sge:A>=B,ult:U<V,uge:U>=V};
+  for(const [op,x] of Object.entries(want)) assert.equal(call(op,a,b),Number(x),`${op}${w} ${a},${b}`);
+ }
+}
+for(const x of [0,1,-1,123456789,-2147483648]) assert.equal(e.bnot32(x),~x);
+for(const x of [0n,1n,-1n,123456789012345n]) assert.equal(e.bnot64(x),~x);
 "#,
     );
 }

@@ -459,6 +459,11 @@ pub(super) fn emit(
             let pc = f.pc.value(data, address)?;
             let range = f.range.value(data, address)?;
             let end = pc.checked_add(range).ok_or("unwind FDE range overflow")?;
+            // A function without code has no address to look up. It shares its
+            // start with the next function or lies at the end of a section.
+            if range == 0 {
+                continue;
+            }
             if !executable.contains(pc, end) {
                 return Err("unwind FDE range is outside executable section data".into());
             }

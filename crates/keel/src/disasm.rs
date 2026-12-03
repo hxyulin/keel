@@ -50,6 +50,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             .collect();
         symbols.sort();
         symbols.dedup();
+        let mut symbols = symbols.into_iter().peekable();
         let arm = file.architecture() == object::Architecture::Aarch64;
         let mut offset = 0;
         let mut code = true;
@@ -74,8 +75,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 ((bytes.len() - offset).min(15), None)
             };
             let chunk = &bytes[offset..offset + length];
-            for (_, name) in symbols.iter().filter(|(value, _)| *value == address) {
-                writeln!(output, "{address:016x} <{name}>:").unwrap();
+            while let Some((value, name)) = symbols.next_if(|(value, _)| *value <= address) {
+                // A symbol inside the previous instruction has no line.
+                if value == address {
+                    writeln!(output, "{address:016x} <{name}>:").unwrap();
+                }
             }
             write!(output, "  {address:016x}: ").unwrap();
             for index in 0..if arm { 4 } else { 15 } {

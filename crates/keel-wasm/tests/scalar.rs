@@ -325,7 +325,7 @@ fn rejects_invalid_exports_and_unsupported_contracts() {
         "func @f(f32) {\nblock0(v0: f32):\n return\n}",
         "func @f(i128) {\nblock0(v0: i128):\n return\n}",
         "func @f() {\nblock0:\n v0 = fconst.f64 1.0\n return\n}",
-        "func @f() {\nblock0:\n v0 = iconst.i8 1\n v1 = iadd v0, v0\n return\n}",
+        "func @f() {\nblock0:\n v0 = iconst.i8 1\n v1 = shl v0, v0\n return\n}",
         "func @f() {\nblock0:\n v0 = iconst.i32 1\n v1 = umulhi v0, v0\n return\n}",
         "func @f() {\nblock0:\n v0 = iconst.i32 1\n v1, v2 = uadd_overflow v0, v0\n return\n}",
         "func @f(i32) {\nblock0(v0: i32):\n v1 = clz v0\n return\n}",
@@ -608,4 +608,26 @@ block0(v0: i32):
             .0
             .contains("indirect-call contract")
     );
+}
+
+#[test]
+fn block_local_values_share_locals_and_the_limit_names_the_function() {
+    let mut source = String::from("func @chain(i32) -> i32 {\nblock0(v0: i32):\n");
+    for n in 1..=60_000 {
+        source += &format!(" v{n} = iadd v{}, v{}\n", n - 1, n - 1);
+    }
+    source += " return v60000\n}\n";
+    run(&source, &["chain"], "assert.equal(e.chain(1), 0);");
+
+    let mut source = String::from("func @wide(i32) -> i32 {\nblock0(v0: i32):\n");
+    for n in 1..=50_000 {
+        source += &format!(" v{n} = iadd v0, v0\n");
+    }
+    source += " jump block1\nblock1:\n";
+    for n in 1..=50_000 {
+        source += &format!(" v{} = iadd v{n}, v0\n", n + 50_000);
+    }
+    source += " return v0\n}\n";
+    let error = emit_module(&parse(&source).unwrap(), &options(&[])).unwrap_err();
+    assert!(error.0.contains("@wide: function needs"), "{error}");
 }

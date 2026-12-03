@@ -33,8 +33,12 @@ const BASE: u64 = 0x400000;
 const PAGE: u64 = 4096;
 const LIMIT: u64 = 512 * 1024 * 1024;
 
+/// The start of the executable's TLS template, which TLSDESC code uses for
+/// local-dynamic access.
+const TLS_MODULE_BASE: &str = "_TLS_MODULE_BASE_";
+
 fn linker_owned(name: &str) -> bool {
-    matches!(name, "_GLOBAL_OFFSET_TABLE_" | "_DYNAMIC")
+    matches!(name, "_GLOBAL_OFFSET_TABLE_" | "_DYNAMIC" | TLS_MODULE_BASE)
 }
 
 /// ELF machine selected independently of the host.
@@ -223,6 +227,16 @@ fn definition_rank(weak: bool, common: bool) -> u8 {
     }
 }
 
+/// The more constraining `st_other` visibility: internal, hidden, protected,
+/// then default.
+fn merge_visibility(a: u8, b: u8) -> u8 {
+    // Nonzero values are numbered from the most constraining one.
+    match (a & 3, b & 3) {
+        (0, v) | (v, 0) => v,
+        (a, b) => a.min(b),
+    }
+}
+
 struct Reloc {
     section: usize,
     offset: u64,
@@ -259,6 +273,14 @@ fn align(n: u64, a: u64) -> Result<u64> {
         return Err(format!("unsupported alignment {a}").into());
     }
     n.checked_next_multiple_of(a)
+        .filter(|v| *v <= LIMIT)
+        .ok_or("ELF image exceeds 512 MiB limit".into())
+}
+/// The first image offset from `cursor` whose address is a multiple of `a`.
+/// Offsets and addresses differ by `BASE`, which is only 4 MiB aligned.
+fn align_mapped(cursor: u64, a: u64) -> Result<u64> {
+    align(0, a)?;
+    Some((BASE + cursor).next_multiple_of(a) - BASE)
         .filter(|v| *v <= LIMIT)
         .ok_or("ELF image exceeds 512 MiB limit".into())
 }
@@ -411,7 +433,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         return Err("scripts currently require static x86-64 output without --gc-sections".into());
     }
     let mut parsed = parse_units(inputs, arm)?;
-    let (mut globals, mut commons) = resolve_globals(&parsed.units)?;
+    let (mut globals, mut commons) = resolve_globals(&mut parsed.units)?;
     if let Some(script) = script {
         return link_script(script, parsed, globals, commons, &options);
     }
@@ -481,6 +503,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         linker_symbols.insert("_DYNAMIC".into(), (d.table, false));
     }
     let placed = Placed {
+        tls: tls_header(&sections),
         sections: &sections,
         units: &units,
         globals: &globals,
@@ -533,15 +556,10 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         sframe_section.as_ref().map(|(section, _)| *section),
         &note_plan,
     )?;
-    let os_abi = if sections.iter().any(|s| s.flags & 0x200000 != 0) {
-        3
-    } else {
-        0
-    };
     write_file_header(
         &mut bytes,
         options.machine,
-        os_abi,
+        os_abi(sections.iter().map(|s| s.flags)),
         Some((entry, phdrs.len())),
         (shoff, section_headers),
     );
@@ -746,7 +764,7 @@ impl<'a> Parsed<'a> {
                     || name == ".sframe"
                     || name.starts_with(".note.gnu.property")
                     || name == ".note.ABI-tag"
-                    || matches!(kind, 14..=16 | 0x70000001))
+                    || kind == 0x70000001)
             {
                 return Err(
                     format!("AArch64 ELF input section {name} is not yet supported").into(),
@@ -1042,6 +1060,13 @@ impl<'a> Parsed<'a> {
                     .into());
                 }
             }
+            if info & 15 == object::elf::STT_TLS && s.section() == SymbolSection::Common {
+                return Err(format!(
+                    "common TLS symbol {} is unsupported; define it in .tbss",
+                    s.name().unwrap_or("?")
+                )
+                .into());
+            }
             if info >> 4 > 2 || !matches!(info & 15, 0..=4 | 6) {
                 return Err(format!(
                     "unsupported symbol binding/type for {}",
@@ -1085,13 +1110,22 @@ impl<'a> Parsed<'a> {
 }
 
 /// Choose the definition each global name binds to, as `(unit, symbol)`, and
-/// the largest size and alignment requested for each common symbol.
-fn resolve_globals<'a>(units: &[Unit<'a>]) -> Result<(Globals<'a>, Commons<'a>)> {
+/// the largest size and alignment requested for each common symbol. The chosen
+/// definition gets the most constraining visibility of all symbols of its name.
+fn resolve_globals<'a>(units: &mut [Unit<'a>]) -> Result<(Globals<'a>, Commons<'a>)> {
     let mut globals = Globals::default();
     let mut commons: Commons = BTreeMap::new();
+    let mut visibility: crate::fx::Map<&str, u8> = Default::default();
     for (ui, u) in units.iter().enumerate() {
         for (si, s) in u.symbols.iter() {
-            if !s.global() || s.rank() == 0 {
+            if !s.global() {
+                continue;
+            }
+            if s.other & 3 != 0 {
+                let merged = visibility.entry(s.name).or_default();
+                *merged = merge_visibility(*merged, s.other);
+            }
+            if s.rank() == 0 {
                 continue;
             }
             if linker_owned(s.name) {
@@ -1121,6 +1155,12 @@ fn resolve_globals<'a>(units: &[Unit<'a>]) -> Result<(Globals<'a>, Commons<'a>)>
                 }
             }
             globals.insert(s.name, (ui, si));
+        }
+    }
+    for (name, visibility) in visibility {
+        if let Some((ui, si)) = globals.get(name) {
+            let definition = units[*ui].symbols.get_mut(si).expect("selected definition");
+            definition.other = definition.other & !3 | visibility;
         }
     }
     Ok((globals, commons))
@@ -1303,8 +1343,15 @@ fn plan_imports(
     // ld. Bind the whole symbol consistently, including any GOT references in
     // other units; PIC-only weak references keep their runtime lookup.
     let mut direct_weak = BTreeSet::new();
-    if !arm {
-        for unit in units {
+    // A hidden reference never looks beyond the executable.
+    let mut hidden = BTreeSet::new();
+    for unit in units {
+        for s in unit.symbols.values() {
+            if s.global() && s.section == SymbolSection::Undefined && s.other & 3 != 0 {
+                hidden.insert(s.name);
+            }
+        }
+        if !arm {
             for r in &unit.relocs {
                 if matches!(
                     r.kind,
@@ -1324,7 +1371,13 @@ fn plan_imports(
     }
     let mut imports: BTreeMap<String, dynamic::Import> = BTreeMap::new();
     for u in units {
-        for s in u.symbols.values() {
+        let relocated = std::cell::OnceCell::new();
+        let referenced = |si: usize| {
+            relocated
+                .get_or_init(|| u.relocs.iter().map(|r| r.symbol).collect::<BTreeSet<_>>())
+                .contains(&si)
+        };
+        for (si, s) in u.symbols.iter() {
             if !s.global() || s.section != SymbolSection::Undefined || globals.contains_key(&s.name)
             {
                 continue;
@@ -1333,7 +1386,7 @@ fn plan_imports(
                 continue;
             }
             if linker_owned(s.name) {
-                if s.name == "_DYNAMIC" && libraries.is_empty() && !s.weak() {
+                if s.name == "_DYNAMIC" && libraries.is_empty() && !s.weak() && referenced(si) {
                     return Err(format!(
                         "{}: `_DYNAMIC` requires dynamically linked output",
                         u.name
@@ -1347,14 +1400,19 @@ fn plan_imports(
                 .enumerate()
                 .find_map(|(i, l)| l.exports.get(s.name).map(|e| (i, e)));
             if export.is_none() && !s.weak() {
+                // A declaration that nothing uses needs no definition.
+                if !referenced(si) {
+                    continue;
+                }
                 return Err(format!("{}: undefined symbol `{}`", u.name, s.name).into());
             }
             if libraries.is_empty()
                 || (export.is_none() && s.weak() && direct_weak.contains(s.name))
+                || (s.weak() && hidden.contains(s.name))
             {
                 continue;
             }
-            if s.other & 3 != 0 {
+            if hidden.contains(s.name) {
                 return Err(format!(
                     "{}: non-default visibility undefined symbol `{}` cannot be imported",
                     u.name, s.name
@@ -1625,11 +1683,11 @@ fn layout(sections: &mut [Section], page: u64) -> Result<Vec<Segment>> {
                 if is_tls(section) && first_tls {
                     // Align the template base to every TLS contribution.
                     if !bss || !has_tdata {
-                        cursor = align(cursor, tls_align)?;
+                        cursor = align_mapped(cursor, tls_align)?;
                     }
                     first_tls = false;
                 }
-                cursor = align(
+                cursor = align_mapped(
                     cursor,
                     registration_alignments
                         .get(&index)
@@ -1676,6 +1734,8 @@ struct SectionJob<'b> {
 
 /// Read-only view of the laid-out link, shared by the phases that write bytes.
 struct Placed<'a> {
+    /// The `PT_TLS` template.
+    tls: Option<ProgramHeader>,
     sections: &'a [Section<'a>],
     units: &'a [Unit<'a>],
     globals: &'a Globals<'a>,
@@ -1703,7 +1763,7 @@ impl<'a> Placed<'a> {
                 let (index, stop) = linker_symbols[s.name];
                 Ok(BASE + sections[index].offset + if stop { sections[index].size } else { 0 })
             }
-            SymbolSection::Undefined if s.weak() => Ok(0),
+            SymbolSection::Undefined if s.weak() || s.name == TLS_MODULE_BASE => Ok(0),
             SymbolSection::Common => {
                 let (section, offset) = common_locations
                     .get(&s.name)
@@ -1718,7 +1778,7 @@ impl<'a> Placed<'a> {
                     )
                 })?;
                 if s.info & 15 == object::elf::STT_TLS {
-                    let tls = tls_header(sections).ok_or("TLS symbol without template")?;
+                    let tls = self.tls.ok_or("TLS symbol without template")?;
                     Ok(sections[*out].offset - tls.2 + s.value)
                 } else {
                     Ok(BASE + sections[*out].offset + s.value)
@@ -1986,7 +2046,7 @@ impl<'a> Placed<'a> {
                 if selection.definition.info & 15 != object::elf::STT_TLS || import.is_some() {
                     return Err("TLS relocation requires a defined TLS symbol".into());
                 }
-                let tls = tls_header(sections).ok_or("TLS relocation without template")?;
+                let tls = self.tls.ok_or("TLS relocation without template")?;
                 if arm && matches!(r.kind, 544..=559 | 570 | 571) {
                     value += i128::from(align(16, tls.5)?);
                 } else if matches!(r.kind, 18 | 23) {
@@ -2027,7 +2087,7 @@ impl<'a> Placed<'a> {
                 let selection = self.selected.get(ui, si)?;
                 let value = self.address(ui, si)?;
                 if selection.definition.info & 15 == object::elf::STT_TLS {
-                    let tls = tls_header(sections).ok_or("TLS GOT without template")?;
+                    let tls = self.tls.ok_or("TLS GOT without template")?;
                     value.wrapping_sub(align(tls.4, tls.5)?)
                 } else {
                     value
@@ -2256,6 +2316,15 @@ fn program_headers(
     }
     Ok(phdrs)
 }
+/// `SHF_GNU_RETAIN` only has a meaning in files with the GNU OS ABI.
+fn os_abi(mut section_flags: impl Iterator<Item = u64>) -> u8 {
+    if section_flags.any(|flags| flags & u64::from(object::elf::SHF_GNU_RETAIN) != 0) {
+        object::elf::ELFOSABI_GNU
+    } else {
+        object::elf::ELFOSABI_NONE
+    }
+}
+
 /// Write an ELF64 little-endian file header. Executables supply the entry
 /// address and program header count; partial links have no program headers.
 fn write_file_header(

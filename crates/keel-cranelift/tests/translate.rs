@@ -56,6 +56,15 @@ fn rejects_unsupported_instructions_with_context() {
         assert!(error.contains("function @bad: block0, inst"), "{error}");
         assert!(error.contains(expected), "{expected}: {error}");
     }
+    let slot = |align| {
+        compile(&format!(
+            "func @f() -> ptr {{\n ss0 = stack_slot 64, align {align}\nblock0:\n v0 = stack_addr ss0\n return v0\n}}\n"
+        ))
+    };
+    assert!(slot(16).is_ok());
+    assert!(slot(32).unwrap_err().contains("stack slot alignment 32"));
+    let shuffle = "func @f(ptr) {\nblock0(v0: ptr):\n v1 = load.i8x32 align 1 v0\n v2 = vshuffle v1, v1, [31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0]\n store align 1 v2, v0\n return\n}\n";
+    assert!(compile(shuffle).unwrap_err().contains("256-bit SIMD"));
     let tail =
         "decl @f(i64) -> i64\nfunc @bad(i64) -> i64 {\nblock0(v0: i64):\n return_call @f(v0)\n}\n";
     assert!(compile(tail).unwrap_err().contains("guaranteed tail calls"));

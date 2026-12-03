@@ -171,6 +171,8 @@ pub(crate) struct Linker<'a> {
     imports: Vec<(String, i32)>,
     weak_imports: BTreeSet<usize>,
     weak_names: BTreeSet<String>,
+    /// Names with a private extern weak definition in some object, by global ID.
+    hidden_weak: Vec<bool>,
     weak_binds: BTreeMap<u64, (String, i64)>,
     got: BTreeMap<String, usize>,
     stubs: BTreeMap<String, usize>,
@@ -400,6 +402,7 @@ fn prepare_with_objects<'a>(
         imports: Vec::new(),
         weak_imports: BTreeSet::new(),
         weak_names: BTreeSet::new(),
+        hidden_weak: Vec::new(),
         weak_binds: BTreeMap::new(),
         got: BTreeMap::new(),
         stubs: BTreeMap::new(),
@@ -479,6 +482,7 @@ impl Linker<'_> {
             }
             self.symbol_globals.push(ids);
         }
+        self.hidden_weak = vec![false; self.globals.id_count()];
         let mut commons: BTreeMap<String, (u64, u32, bool)> = BTreeMap::new();
         for (oi, o) in self.objects.iter().enumerate() {
             self.options.minimum_macos = self.options.minimum_macos.max(o.minimum);
@@ -501,12 +505,22 @@ impl Linker<'_> {
                     self.weak_names.insert(s.name.clone());
                 }
                 let id = self.symbol_globals[oi][si].expect("external symbol has global ID");
+                let private_weak = |s: &Symbol| s.desc & 0x80 != 0 && s.kind & 0x10 != 0;
+                self.hidden_weak[id.index()] |= private_weak(s);
                 if let Some(previous) = self.globals.target(id) {
-                    let weak = matches!(previous, Target::Definition(o, sym) if self.objects[o].symbols[sym].desc & 0x80 != 0);
+                    let previous = match previous {
+                        Target::Definition(o, sym) => Some(&self.objects[o].symbols[sym]),
+                        _ => None,
+                    };
+                    // The first weak definition wins, but a public one replaces
+                    // a private one, so input order cannot hide the symbol.
                     if s.desc & 0x80 != 0 {
+                        if s.kind & 0x10 == 0 && previous.is_some_and(private_weak) {
+                            self.globals.set(id, Target::Definition(oi, si));
+                        }
                         continue;
                     }
-                    if !weak {
+                    if previous.is_none_or(|p| p.desc & 0x80 == 0) {
                         return fail(format!("{}: duplicate definition `{}`", o.name, s.name));
                     }
                 }
@@ -949,7 +963,7 @@ fn write_debug_objects(objects: &[DebugObject]) -> Result<()> {
 }
 
 /// Write `path` through a fresh temporary file. A signed output is an
-/// executable, so it also gets mode 0755.
+/// executable and gets that mode.
 /// `write` may return the page hashes of the image it wrote, which signing
 /// then reuses instead of reading the image back.
 fn install_output(
@@ -960,7 +974,7 @@ fn install_output(
     // Never mmap the output: Darwin can cache a signature at mmap time. The
     // helper closes this fully signed inode before it replaces the
     // destination, so a running executable keeps its previous inode intact.
-    keel_util::fs::replace(path, sign.then_some(0o755), |file| {
+    keel_util::fs::replace(path, sign, |file| {
         let pages = write(file).map_err(std::io::Error::other)?;
         if sign {
             match pages {

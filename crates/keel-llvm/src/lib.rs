@@ -534,10 +534,10 @@ fn emit_function(
     intrinsics: &mut BTreeSet<String>,
     metadata: &mut BTreeMap<String, usize>,
 ) -> ExportResult<()> {
+    // The inliner adds bare lexical scopes even without debug information.
     if f.personality.is_some()
         || f.debug_return.is_some()
         || f.debug_loc.is_some()
-        || !f.debug_scopes.is_empty()
         || !f.debug_vars.is_empty()
         || f.layout_insts().any(|(_, i)| f.inst_loc(i).is_some())
     {

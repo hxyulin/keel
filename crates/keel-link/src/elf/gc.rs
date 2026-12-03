@@ -312,7 +312,6 @@ pub(super) fn collect(
                 u64::try_from(i128::from(selected[original].symbol.value) + i128::from(r.addend))
                     .map_err(|_| "unwind FDE range is outside executable section data")?;
             if sections[owner].flags & 4 == 0
-                || start >= sections[owner].size
                 || start
                     .checked_add(range)
                     .is_none_or(|end| end > sections[owner].size)

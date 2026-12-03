@@ -461,6 +461,17 @@ fn ty(t: k::Type) -> Result<ir::Type> {
                         .into(),
                 );
             }
+            k::VectorType::I8x32
+            | k::VectorType::I16x16
+            | k::VectorType::I32x8
+            | k::VectorType::I64x4
+            | k::VectorType::F32x8
+            | k::VectorType::F64x4 => {
+                return Err(
+                    "256-bit SIMD values are not supported by the diagnostic Cranelift bridge"
+                        .into(),
+                );
+            }
             k::VectorType::I8x64
             | k::VectorType::I16x32
             | k::VectorType::I32x16
@@ -473,17 +484,11 @@ fn ty(t: k::Type) -> Result<ir::Type> {
                 );
             }
             k::VectorType::I8x16 => types::I8X16,
-            k::VectorType::I8x32 => types::I8X32,
             k::VectorType::I16x8 => types::I16X8,
-            k::VectorType::I16x16 => types::I16X16,
             k::VectorType::I32x4 => types::I32X4,
-            k::VectorType::I32x8 => types::I32X8,
             k::VectorType::I64x2 => types::I64X2,
-            k::VectorType::I64x4 => types::I64X4,
             k::VectorType::F32x4 => types::F32X4,
-            k::VectorType::F32x8 => types::F32X8,
             k::VectorType::F64x2 => types::F64X2,
-            k::VectorType::F64x4 => types::F64X4,
         },
     })
 }
@@ -795,6 +800,13 @@ impl<'a, 'b> FnTranslator<'a, 'b> {
             sigs: vec![None; f.signatures().count()],
         };
         for (_, data) in f.stack_slots() {
+            // Cranelift aligns a slot's offset from SP, not its address.
+            if data.align > 16 {
+                return Err(format!(
+                    "stack slot alignment {} is unsupported",
+                    data.align
+                ));
+            }
             let slot = t.b.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 data.size,

@@ -133,6 +133,35 @@ fn private_definitions_and_commons_resolve_but_are_not_exported() {
 }
 
 #[test]
+fn hidden_and_public_weak_definitions_link_in_any_order() {
+    let main = object(".globl _main\n_main: b _use\n");
+    let public = object(
+        ".globl _get\n_get: adrp x0,_v@GOTPAGE\nldr x0,[x0,_v@GOTPAGEOFF]\nret\n\
+         .data\n.globl _v\n.weak_definition _v\n_v: .long 7\n",
+    );
+    let hidden = object(
+        ".globl _use\n_use: adrp x9,_v@PAGE\nldr w0,[x9,_v@PAGEOFF]\nret\n\
+         .data\n.private_extern _v\n.weak_definition _v\n_v: .long 7\n",
+    );
+    for objects in [[&main, &public, &hidden], [&main, &hidden, &public]] {
+        let inputs = objects.map(|bytes| Input {
+            name: "input.o",
+            bytes,
+        });
+        let exe = keel_link::link(&inputs, options()).unwrap();
+        assert!(exports(&exe.bytes).contains("_v"));
+    }
+    // Without a private copy, a direct reference still cannot coalesce.
+    let direct = object(".globl _use\n_use: adrp x9,_v@PAGE\nldr w0,[x9,_v@PAGEOFF]\nret\n");
+    let inputs = [&main, &public, &direct].map(|bytes| Input {
+        name: "input.o",
+        bytes,
+    });
+    let error = keel_link::link(&inputs, options()).err().unwrap();
+    assert!(error.contains("coalesced symbol `_v`"), "{error}");
+}
+
+#[test]
 fn public_common_or_definition_takes_precedence_over_private_common() {
     let (a, b) = fixtures();
     for source in [

@@ -181,7 +181,7 @@ impl Plan {
         for (&(key, model), &offset) in &self.slots {
             let at = (placed.sections[self.section].offset + offset) as usize;
             if model == Model::Local {
-                if super::tls_header(placed.sections).is_none() {
+                if placed.tls.is_none() {
                     return Err("TLSLD requires an executable TLS template".into());
                 }
                 put64(bytes, at, 1);
@@ -241,7 +241,7 @@ impl Plan {
                 }
             } else {
                 let offset = placed.definition_address(key.0, selection.definition)?;
-                let tls = super::tls_header(placed.sections).ok_or("TLS GOT without template")?;
+                let tls = placed.tls.ok_or("TLS GOT without template")?;
                 let tp = if self.arm {
                     offset + super::align(16, tls.5)?
                 } else {

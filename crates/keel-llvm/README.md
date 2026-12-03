@@ -116,18 +116,18 @@ and full application linking need a separate design and validation effort.
 
 ## Compare before/after Keel optimization and Clang
 
-Start with a reduced aggregate-free C function, such as `tests/fixtures/hot.c`.
+Start with a reduced aggregate-free C function, such as `crates/keel-llvm/tests/fixtures/hot.c`.
 Generate IR without `-g`. The full Keel pipeline can introduce vectors, which
 this exporter rejects; the explicit scalar pipeline below omits vectorization.
 
 ```sh
 mkdir -p target/llvm-compare
-./target/debug/keel cc --emit-ir --target aarch64-apple-darwin tests/fixtures/hot.c -o target/llvm-compare/raw.keel
+./target/debug/keel cc --emit-ir --target aarch64-apple-darwin crates/keel-llvm/tests/fixtures/hot.c -o target/llvm-compare/raw.keel
 ./target/debug/keel opt --target aarch64-apple-darwin -p inline,simplify-cfg,canonicalize,instcombine,call-contracts,simplify-cfg,gvn,stack-forward,canonicalize,instcombine,dce,gcm target/llvm-compare/raw.keel -o target/llvm-compare/optimized.keel
 ./target/debug/keel-llvm --target arm64-apple-macosx11.0.0 target/llvm-compare/raw.keel -o target/llvm-compare/raw.ll
 ./target/debug/keel-llvm --target arm64-apple-macosx11.0.0 target/llvm-compare/optimized.keel -o target/llvm-compare/optimized.ll
-clang -target arm64-apple-macosx11.0.0 -S -emit-llvm -O0 tests/fixtures/hot.c -o target/llvm-compare/clang-O0.ll
-clang -target arm64-apple-macosx11.0.0 -S -emit-llvm -O2 tests/fixtures/hot.c -o target/llvm-compare/clang-O2.ll
+clang -target arm64-apple-macosx11.0.0 -S -emit-llvm -O0 crates/keel-llvm/tests/fixtures/hot.c -o target/llvm-compare/clang-O0.ll
+clang -target arm64-apple-macosx11.0.0 -S -emit-llvm -O2 crates/keel-llvm/tests/fixtures/hot.c -o target/llvm-compare/clang-O2.ll
 clang -O2 -S target/llvm-compare/raw.ll -o target/llvm-compare/raw-llvm.s
 clang -O2 -S target/llvm-compare/optimized.ll -o target/llvm-compare/optimized-llvm.s
 ```

@@ -1,8 +1,40 @@
 //! Opt-in, size-preserving x86-64 GOT-load relaxation before GOT planning.
-use super::{Globals, Section, Unit, dynamic, reloc::x86_64, selected};
+use super::{Globals, Section, TLS_MODULE_BASE, Unit, dynamic, reloc::x86_64, selected};
 use crate::Result;
 use object::{SymbolSection, elf};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The relocated fields of one unit, by section and offset.
+struct Fields(BTreeMap<usize, Vec<(u64, u64, usize)>>);
+
+impl Fields {
+    fn new(unit: &Unit) -> Self {
+        let mut fields = BTreeMap::<_, Vec<_>>::new();
+        for (index, r) in unit.relocs.iter().enumerate() {
+            let end = r.offset + x86_64::width(r.kind).unwrap_or(8);
+            fields
+                .entry(r.section)
+                .or_default()
+                .push((r.offset, end, index));
+        }
+        for ranges in fields.values_mut() {
+            ranges.sort_unstable();
+        }
+        Self(fields)
+    }
+
+    /// The relocations that touch bytes `start..end` of `section`.
+    fn overlapping(&self, section: usize, start: u64, end: u64) -> impl Iterator<Item = usize> {
+        let ranges = &self.0[&section];
+        // A field has at most eight bytes.
+        let first = ranges.partition_point(|&(begin, _, _)| begin < start.saturating_sub(7));
+        ranges[first..]
+            .iter()
+            .take_while(move |&&(begin, _, _)| begin < end)
+            .filter(move |&&(_, field_end, _)| field_end > start)
+            .map(|&(_, _, index)| index)
+    }
+}
 
 /// Replace canonical RIP-relative 64-bit MOV loads with LEA for definitions
 /// inside this executable. Its default layout fits in 512 MiB, so any two
@@ -17,17 +49,7 @@ pub(super) fn got_loads(
     let selected = selected::Index::new(units, globals, imports);
     let mut edits = Vec::new();
     for (ui, unit) in units.iter().enumerate() {
-        let mut fields = BTreeMap::<usize, Vec<(u64, u64, usize)>>::new();
-        for (ri, r) in unit.relocs.iter().enumerate() {
-            fields.entry(r.section).or_default().push((
-                r.offset,
-                r.offset + x86_64::width(r.kind)?,
-                ri,
-            ));
-        }
-        for ranges in fields.values_mut() {
-            ranges.sort_unstable();
-        }
+        let fields = Fields::new(unit);
         for (ri, r) in unit.relocs.iter().enumerate() {
             // Keel's assembler and older ones emit plain GOTPCREL. The checks
             // of the instruction below hold for it as well.
@@ -66,13 +88,9 @@ pub(super) fn got_loads(
             {
                 continue;
             }
-            let ranges = &fields[&r.section];
-            let first =
-                ranges.partition_point(|&(begin, _, _)| begin < (start as u64).saturating_sub(7));
-            if ranges[first..]
-                .iter()
-                .take_while(|&&(begin, _, _)| begin < r.offset + 4)
-                .any(|&(_, end, index)| index != ri && end > start as u64)
+            if fields
+                .overlapping(r.section, start as u64, r.offset + 4)
+                .any(|index| index != ri)
             {
                 continue;
             }
@@ -102,7 +120,13 @@ struct TlsPair {
     resolver: usize,
 }
 
-fn tls_pair(unit: &Unit, sections: &[Section], index: usize, model: TlsModel) -> Option<TlsPair> {
+fn tls_pair(
+    unit: &Unit,
+    fields: &Fields,
+    sections: &[Section],
+    index: usize,
+    model: TlsModel,
+) -> Option<TlsPair> {
     let r = &unit.relocs[index];
     let (setup, invoke): (&[u8], &[u8]) = match model {
         TlsModel::GeneralDynamic => (&[0x66, 0x48, 0x8d, 0x3d], &[0x66, 0x66, 0x48, 0xe8]),
@@ -119,29 +143,19 @@ fn tls_pair(unit: &Unit, sections: &[Section], index: usize, model: TlsModel) ->
     if !code.starts_with(setup) || !code[setup.len() + 4..].starts_with(invoke) {
         return None;
     }
-    let (call, resolver) = unit.relocs.iter().enumerate().find(|(_, candidate)| {
-        candidate.section == r.section
-            && candidate.offset == call_offset
-            && candidate.addend == -4
-            && matches!(candidate.kind, elf::R_X86_64_PLT32 | elf::R_X86_64_PC32)
-            && unit.symbols.get(&candidate.symbol).is_some_and(|s| {
-                s.global() && s.name == "__tls_get_addr" && s.section == SymbolSection::Undefined
-            })
-    })?;
-    // No third relocation may touch either instruction.
-    if unit.relocs.iter().enumerate().any(|(i, other)| {
-        i != index
-            && i != call
-            && other.section == r.section
-            && other.offset < end
-            && other
-                .offset
-                .saturating_add(x86_64::width(other.kind).unwrap_or(8))
-                > start
-    }) {
-        return None;
-    }
-    Some(TlsPair {
+    // Only the setup and the call may have relocations.
+    let mut others = fields
+        .overlapping(r.section, start, end)
+        .filter(|&other| other != index);
+    let call = others.next().filter(|_| others.next().is_none())?;
+    let resolver = &unit.relocs[call];
+    let valid = resolver.offset == call_offset
+        && resolver.addend == -4
+        && matches!(resolver.kind, elf::R_X86_64_PLT32 | elf::R_X86_64_PC32)
+        && unit.symbols.get(&resolver.symbol).is_some_and(|s| {
+            s.global() && s.name == "__tls_get_addr" && s.section == SymbolSection::Undefined
+        });
+    valid.then_some(TlsPair {
         start: start as usize,
         call,
         resolver: resolver.symbol,
@@ -193,11 +207,13 @@ pub(super) fn tls_general(
     let selected = selected::Index::new(units, globals, &imports);
     let mut edits = Vec::new();
     for (ui, unit) in units.iter().enumerate() {
+        let fields = std::cell::OnceCell::new();
         for (ri, r) in unit.relocs.iter().enumerate() {
             if r.kind != elf::R_X86_64_TLSGD {
                 continue;
             }
-            let Some(pair) = tls_pair(unit, sections, ri, TlsModel::GeneralDynamic) else {
+            let fields = fields.get_or_init(|| Fields::new(unit));
+            let Some(pair) = tls_pair(unit, fields, sections, ri, TlsModel::GeneralDynamic) else {
                 continue;
             };
             let definition = selected.get(ui, r.symbol)?.definition;
@@ -241,16 +257,25 @@ pub(super) fn tls_general(
 /// Relax complete local-dynamic units so DTPOFF users keep a consistent base.
 pub(super) fn tls_local(sections: &mut [Section], units: &mut [Unit]) {
     for unit in units {
+        // Descriptor code adds DTPOFF values to the template start instead.
+        if unit.symbols.values().any(|s| s.name == TLS_MODULE_BASE) {
+            continue;
+        }
+        if !unit.relocs.iter().any(|r| r.kind == elf::R_X86_64_TLSLD) {
+            continue;
+        }
+        let fields = Fields::new(unit);
         let edits = unit
             .relocs
             .iter()
             .enumerate()
             .filter(|(_, r)| r.kind == elf::R_X86_64_TLSLD)
             .map(|(index, _)| {
-                tls_pair(unit, sections, index, TlsModel::LocalDynamic).map(|pair| (index, pair))
+                tls_pair(unit, &fields, sections, index, TlsModel::LocalDynamic)
+                    .map(|pair| (index, pair))
             })
             .collect::<Option<Vec<_>>>();
-        let Some(edits) = edits.filter(|edits| !edits.is_empty()) else {
+        let Some(edits) = edits else {
             continue;
         };
         let mut consumed = Consumed::default();

@@ -343,6 +343,124 @@ fn archive_commons_satisfy_names_but_cannot_trigger_extraction() {
 }
 
 #[test]
+fn a_common_extracts_the_member_with_its_data_definition() {
+    let main = object(
+        ".globl _main\n_main: adrp x0, _v@PAGE\nadd x0, x0, _v@PAGEOFF\nret\n.comm _v,4,2\n",
+    );
+    let code = object(".globl _v\n_v: ret\n");
+    let data = object(".data\n.globl _v\n_v: .long 5\n");
+    let later = object(".data\n.globl _v\n_v: .long 7\n");
+    // One member, then several: the first data definition wins over code.
+    let one = archive(&[("data.o", data.clone())]);
+    let many = archive(&[
+        ("code.o", code),
+        ("data.o", data.clone()),
+        ("later.o", later),
+    ]);
+    for ar in [&one, &many] {
+        assert_archive_image(
+            &[("main", &main), ("lib.a", ar)],
+            &[("main", &main), ("data", &data)],
+        );
+    }
+    // The common may itself come from a member that a reference extracts, and
+    // a member needed for another name supplies the definition first.
+    let caller = object(".globl _main\n_main: b _a\n");
+    let common = object(".globl _a\n_a: ret\n.comm _v,4,2\n");
+    let ar = archive(&[("data.o", data.clone()), ("common.o", common.clone())]);
+    assert_archive_image(
+        &[("main", &caller), ("lib.a", &ar)],
+        &[("main", &caller), ("common", &common), ("data", &data)],
+    );
+    let wanted = object(".globl _a\n_a: ret\n.data\n.globl _v\n_v: .long 9\n");
+    let both = object(".globl _main\n_main: b _a\n.comm _v,4,2\n");
+    let ar = archive(&[("data.o", data), ("wanted.o", wanted.clone())]);
+    assert_archive_image(
+        &[("main", &both), ("lib.a", &ar)],
+        &[("main", &both), ("wanted", &wanted)],
+    );
+}
+
+/// strip and install_name_tool reject any other order, and any gap.
+#[test]
+fn linkedit_tables_are_contiguous_and_in_the_order_apple_tools_require() {
+    let main = object(
+        ".globl _main\n_main: bl _puts\nret\n.data\n.globl _p\n_p: .quad _main\n.quad _puts\n",
+    );
+    let image = keel_link::link(
+        &[Input {
+            name: "main.o",
+            bytes: &main,
+        }],
+        options(),
+    )
+    .unwrap()
+    .bytes;
+    let u32le = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap()) as usize;
+    let mut command = std::collections::BTreeMap::new();
+    let mut at = 32;
+    for _ in 0..u32le(16) {
+        command.insert(u32le(at), at);
+        at += u32le(at + 4);
+    }
+    let info = command[&0x80000022];
+    let symtab = command[&2];
+    let dysymtab = command[&0xb];
+    let mut tables: Vec<_> = [8, 16, 24, 40]
+        .map(|field| (u32le(info + field), u32le(info + field + 4)))
+        .into();
+    tables.push((u32le(symtab + 8), u32le(symtab + 12) * 16));
+    tables.push((u32le(dysymtab + 56), u32le(dysymtab + 60) * 4));
+    tables.push((u32le(symtab + 16), u32le(symtab + 20)));
+    for pair in tables.windows(2) {
+        assert!(pair[0].1 != 0, "{tables:x?}");
+        let end = pair[0].0 + pair[0].1;
+        assert_eq!(end.next_multiple_of(8), pair[1].0, "{tables:x?}");
+    }
+    let last = tables.last().unwrap();
+    assert_eq!(last.0 + last.1, image.len());
+}
+
+#[test]
+fn local_symbols_reach_the_symbol_table_before_the_globals() {
+    use object::{Object, ObjectSymbol};
+    let main = object(
+        ".subsections_via_symbols\n.globl _main\n_main: bl _puts\nb _leaf\n_leaf: ret\n_dead: ret\nl_private: ret\n\
+         .data\n_value: .quad 1\n",
+    );
+    for dead_strip in [false, true] {
+        let image = keel_link::link(
+            &[Input {
+                name: "main.o",
+                bytes: &main,
+            }],
+            Options {
+                dead_strip,
+                ..options()
+            },
+        )
+        .unwrap()
+        .bytes;
+        let image = object::File::parse(&*image).unwrap();
+        let symbols: Vec<_> = image
+            .symbols()
+            .map(|s| (s.name().unwrap(), s.is_local()))
+            .collect();
+        let locals: &[_] = if dead_strip {
+            &["_leaf"]
+        } else {
+            &["_dead", "_leaf", "_value"]
+        };
+        let names = symbols[..locals.len()].iter().map(|s| s.0);
+        assert!(names.eq(locals.iter().copied()), "{symbols:?}");
+        assert!(
+            symbols.iter().all(|s| s.1 == locals.contains(&s.0)),
+            "{symbols:?}"
+        );
+    }
+}
+
+#[test]
 fn extracted_archive_duplicates_keep_member_diagnostic_and_unused_inputs_are_validated() {
     let main = object(".globl _main\n_main: b _a\nb _b\n");
     let a = object(".globl _a\n_a: ret\n.globl _shared\n_shared: ret\n");

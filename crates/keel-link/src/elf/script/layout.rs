@@ -4,14 +4,17 @@ use super::{Assignment, Command, Expr, Output, Phdr, Script};
 use crate::{
     Result,
     elf::{
-        Executable, Machine, Options, PAGE, Section, Symbol, Unit, end, reloc::x86_64, shdr,
-        string, symbol_and_section_tables, symbol_record, write_file_header, write_program_header,
+        Executable, Machine, Options, PAGE, Section, Symbol, Unit, end, os_abi, reloc::x86_64,
+        shdr, string, symbol_and_section_tables, symbol_record, write_file_header,
+        write_program_header,
     },
 };
 use object::SymbolSection;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// An address in an output section, an absolute address or a plain number.
+/// `n` is the full address in the first two cases.
 #[derive(Clone, Copy, Debug)]
 struct Value {
     n: u64,
@@ -33,26 +36,31 @@ impl Value {
             absolute: true,
         }
     }
-}
-#[derive(Clone)]
-enum Definition {
-    Expression {
-        expr: Expr,
-        dot: Value,
-        context: Option<usize>,
-        provide: bool,
-    },
-    Captured {
-        value: Value,
-        provide: bool,
-    },
-}
-impl Definition {
-    fn provide(&self) -> bool {
-        match self {
-            Self::Expression { provide, .. } | Self::Captured { provide, .. } => *provide,
-        }
+    fn is_number(&self) -> bool {
+        self.section.is_none() && !self.absolute
     }
+}
+/// Where an expression stands in the script.
+#[derive(Clone, Copy)]
+struct Scope {
+    dot: u64,
+    /// The output section whose body holds the expression.
+    output: Option<usize>,
+    /// A name refers to its last assignment before this layout step, or to its
+    /// final one when there is none (a forward reference).
+    step: usize,
+}
+enum Source {
+    Expression(Expr, Scope),
+    Captured(Value),
+}
+/// One assignment to a name.
+struct Definition {
+    step: usize,
+    source: Source,
+    provide: bool,
+    /// The value, valid while the layout is at the recorded step.
+    resolved: Cell<Option<(usize, Value)>>,
 }
 #[derive(Clone, Copy)]
 struct Placement {
@@ -79,11 +87,13 @@ struct Layout<'a> {
     placements: Vec<Option<Placement>>,
     used: Vec<bool>,
     outputs: Vec<OutputSection>,
-    definitions: BTreeMap<String, Definition>,
-    resolved: RefCell<BTreeMap<String, Value>>,
+    /// Every assignment to each name, in script order.
+    definitions: BTreeMap<String, Vec<Definition>>,
     used_provides: RefCell<BTreeSet<String>>,
-    dot: Value,
-    assertions: Vec<(Expr, Value, Option<usize>)>,
+    dot: u64,
+    /// Counts layout mutations, which can change the value of an expression.
+    step: usize,
+    assertions: Vec<(Expr, Scope)>,
 }
 
 fn address_align(n: u64, alignment: u64) -> Result<u64> {
@@ -128,7 +138,7 @@ impl Layout<'_> {
             .into());
         }
         if symbol.global() && self.definitions.contains_key(symbol.name) {
-            return self.named(symbol.name, depth + 1);
+            return self.named(symbol.name, usize::MAX, depth + 1);
         }
         if let Some((u, s)) = symbol.global_definition(self.globals) {
             return self.raw_symbol(u, &self.units[u].symbols[&s]);
@@ -159,115 +169,174 @@ impl Layout<'_> {
                 })
             }
             SymbolSection::Undefined if symbol.weak() => Ok(Value::absolute(0)),
+            SymbolSection::Undefined if symbol.name == crate::elf::TLS_MODULE_BASE => self
+                .outputs
+                .iter()
+                .find(|o| o.flags & 0x400 != 0)
+                .map(|o| Value::absolute(o.vma))
+                .ok_or_else(|| "TLS relocation without template".into()),
             _ => Err(format!("unresolved script symbol `{}`", symbol.name).into()),
         }
     }
-    fn named(&self, name: &str, depth: usize) -> Result<Value> {
+    fn scope(&self, output: Option<usize>) -> Scope {
+        Scope {
+            dot: self.dot,
+            output,
+            step: self.step,
+        }
+    }
+    /// The value of `name` as seen by an expression at layout step `step`.
+    fn named(&self, name: &str, step: usize, depth: usize) -> Result<Value> {
         if depth > 128 {
             return Err(format!("cyclic script symbol expression involving `{name}`").into());
         }
-        if self.definitions.get(name).is_some_and(Definition::provide) {
-            self.used_provides.borrow_mut().insert(name.to_owned());
-        }
-        if let Some(value) = self.resolved.borrow().get(name).copied() {
-            return Ok(value);
-        }
-        let value = if let Some(def) = self.definitions.get(name) {
-            match def {
-                Definition::Captured { value, .. } => *value,
-                Definition::Expression {
-                    expr, dot, context, ..
-                } => {
-                    let mut value = self.eval(expr, *dot, depth + 1)?;
-                    if !value.absolute && value.section.is_none() {
-                        if let Some(index) = *context {
-                            value.n = self.outputs[index].vma.wrapping_add(value.n);
-                            value.section = Some(index);
-                        } else {
-                            value.absolute = true;
-                        }
-                    }
-                    value
-                }
-            }
-        } else {
+        let Some(definitions) = self.definitions.get(name) else {
             let &(ui, si) = self
                 .globals
                 .get(name)
                 .ok_or_else(|| format!("unresolved script symbol `{name}`"))?;
-            self.raw_symbol(ui, &self.units[ui].symbols[&si])?
+            return self.raw_symbol(ui, &self.units[ui].symbols[&si]);
         };
-        self.resolved.borrow_mut().insert(name.to_owned(), value);
+        let earlier = definitions.partition_point(|d| d.step < step);
+        let definition = &definitions[earlier.checked_sub(1).unwrap_or(definitions.len() - 1)];
+        if definition.provide {
+            self.used_provides.borrow_mut().insert(name.to_owned());
+        }
+        if let Some((step, value)) = definition.resolved.get()
+            && step == self.step
+        {
+            return Ok(value);
+        }
+        let value = match &definition.source {
+            Source::Captured(value) => *value,
+            Source::Expression(expr, scope) => self.assigned(expr, *scope, depth + 1)?,
+        };
+        definition.resolved.set(Some((self.step, value)));
         Ok(value)
     }
-    fn eval(&self, expr: &Expr, dot: Value, depth: usize) -> Result<Value> {
+    /// The address that `name = expr` assigns. Numbers become offsets in the
+    /// enclosing output section, or absolute addresses outside of one.
+    fn assigned(&self, expr: &Expr, scope: Scope, depth: usize) -> Result<Value> {
+        let value = self.eval(expr, scope, depth)?;
+        Ok(match scope.output {
+            _ if !value.is_number() => value,
+            None => Value::absolute(value.n),
+            Some(index) => Value {
+                n: self.outputs[index].vma.wrapping_add(value.n),
+                section: Some(index),
+                absolute: false,
+            },
+        })
+    }
+    /// Operators work on section offsets when one operand is an address in a
+    /// section and the other is in the same section or a number, and on full
+    /// addresses otherwise. Returns both operands and the origin they share.
+    fn operands(&self, a: Value, b: Value) -> (u64, u64, Value) {
+        let section = match (a.section, b.section) {
+            (Some(i), Some(j)) if i == j => Some(i),
+            (Some(i), None) if b.is_number() => Some(i),
+            (None, Some(i)) if a.is_number() => Some(i),
+            _ => None,
+        };
+        let origin = Value {
+            n: section.map_or(0, |i| self.outputs[i].vma),
+            section,
+            absolute: section.is_none() && !(a.is_number() && b.is_number()),
+        };
+        let operand = |v: Value| v.n.wrapping_sub(v.section.map_or(0, |_| origin.n));
+        (operand(a), operand(b), origin)
+    }
+    /// Evaluate with the rules of "The Section of an Expression" in the GNU ld
+    /// manual.
+    fn eval(&self, expr: &Expr, scope: Scope, depth: usize) -> Result<Value> {
         if depth > 256 {
             return Err("script expression recursion limit exceeded".into());
         }
+        // Outside output sections a number is an absolute address. Inside one,
+        // an absolute symbol is a number.
+        let constant = |n| {
+            if scope.output.is_some() {
+                Value::number(n)
+            } else {
+                Value::absolute(n)
+            }
+        };
+        let location = |n| Value {
+            n,
+            section: scope.output,
+            absolute: scope.output.is_none(),
+        };
+        let relative = |origin: Value, n: u64| Value {
+            n: origin.n.wrapping_add(n),
+            ..origin
+        };
         match expr {
-            Expr::Number(n) => Ok(Value::number(*n)),
-            Expr::Name(name) if name == "." => Ok(dot),
-            Expr::Name(name) => self.named(name, depth + 1),
+            Expr::Number(n) => Ok(constant(*n)),
+            Expr::Name(name) if name == "." => Ok(location(scope.dot)),
+            Expr::Name(name) => {
+                let value = self.named(name, scope.step, depth + 1)?;
+                Ok(if value.absolute {
+                    constant(value.n)
+                } else {
+                    value
+                })
+            }
             Expr::Unary(op, arg) => {
-                let mut v = self.eval(arg, dot, depth + 1)?;
-                v.n = match op.as_str() {
-                    "~" => !v.n,
-                    "-" => v.n.wrapping_neg(),
-                    "+" => v.n,
-                    "!" => u64::from(v.n == 0),
+                let v = self.eval(arg, scope, depth + 1)?;
+                let (n, _, origin) = self.operands(v, v);
+                let n = match op.as_str() {
+                    "~" => !n,
+                    "-" => n.wrapping_neg(),
+                    "+" => n,
+                    "!" => u64::from(n == 0),
                     _ => unreachable!(),
                 };
-                Ok(v)
+                Ok(relative(origin, n))
             }
             Expr::Binary(op, left, right) => {
-                let a = self.eval(left, dot, depth + 1)?;
-                if op == "||" && a.n != 0 {
+                let left = self.eval(left, scope, depth + 1)?;
+                if op == "||" && left.n != 0 {
                     return Ok(Value::number(1));
                 }
-                if op == "&&" && a.n == 0 {
+                if op == "&&" && left.n == 0 {
                     return Ok(Value::number(0));
                 }
-                let b = self.eval(right, dot, depth + 1)?;
+                let right = self.eval(right, scope, depth + 1)?;
+                let (a, b, origin) = self.operands(left, right);
                 let n = match op.as_str() {
-                    "+" => a.n.wrapping_add(b.n),
-                    "-" => a.n.wrapping_sub(b.n),
-                    "*" => a.n.wrapping_mul(b.n),
-                    "/" => a.n.checked_div(b.n).ok_or("script division by zero")?,
-                    "%" => a.n.checked_rem(b.n).ok_or("script division by zero")?,
-                    "<<" => {
-                        a.n.checked_shl(b.n.try_into().unwrap_or(u32::MAX))
-                            .ok_or("script shift out of range")?
+                    "+" => a.wrapping_add(b),
+                    "-" => a.wrapping_sub(b),
+                    "*" => a.wrapping_mul(b),
+                    "/" | "%" if b == 0 => return Err("script division by zero".into()),
+                    "/" => (a as i64).wrapping_div(b as i64) as u64,
+                    "%" => (a as i64).wrapping_rem(b as i64) as u64,
+                    "<<" => a
+                        .checked_shl(b.try_into().unwrap_or(u32::MAX))
+                        .ok_or("script shift out of range")?,
+                    ">>" => a
+                        .checked_shr(b.try_into().unwrap_or(u32::MAX))
+                        .ok_or("script shift out of range")?,
+                    "&" => a & b,
+                    "|" => a | b,
+                    "^" => a ^ b,
+                    _ => {
+                        return Ok(Value::number(u64::from(match op.as_str() {
+                            "==" => a == b,
+                            "!=" => a != b,
+                            "<" => a < b,
+                            ">" => a > b,
+                            "<=" => a <= b,
+                            ">=" => a >= b,
+                            "||" | "&&" => right.n != 0,
+                            _ => unreachable!(),
+                        })));
                     }
-                    ">>" => {
-                        a.n.checked_shr(b.n.try_into().unwrap_or(u32::MAX))
-                            .ok_or("script shift out of range")?
-                    }
-                    "&" => a.n & b.n,
-                    "|" => a.n | b.n,
-                    "^" => a.n ^ b.n,
-                    "==" => u64::from(a.n == b.n),
-                    "!=" => u64::from(a.n != b.n),
-                    "<" => u64::from(a.n < b.n),
-                    ">" => u64::from(a.n > b.n),
-                    "<=" => u64::from(a.n <= b.n),
-                    ">=" => u64::from(a.n >= b.n),
-                    "||" => u64::from(a.n != 0 || b.n != 0),
-                    "&&" => u64::from(a.n != 0 && b.n != 0),
-                    _ => unreachable!(),
                 };
-                let comparison = matches!(
-                    op.as_str(),
-                    "==" | "!=" | "<" | ">" | "<=" | ">=" | "||" | "&&"
-                );
-                let section = if comparison || a.section.is_some() && a.section == b.section {
-                    None
+                // Only a number and an address together give an address.
+                Ok(if left.is_number() != right.is_number() {
+                    relative(origin, n)
                 } else {
-                    a.section.or(b.section)
-                };
-                Ok(Value {
-                    n,
-                    section,
-                    absolute: !comparison && section.is_none() && (a.absolute || b.absolute),
+                    constant(n)
                 })
             }
             Expr::Call(name, args) if matches!(name.as_str(), "ADDR" | "LOADADDR" | "SIZEOF") => {
@@ -291,33 +360,25 @@ impl Layout<'_> {
                 })
             }
             Expr::Call(name, args) => {
-                let a = self.eval(&args[0], dot, depth + 1)?;
+                let a = self.eval(&args[0], scope, depth + 1)?;
                 match name.as_str() {
                     "ABSOLUTE" => Ok(Value::absolute(a.n)),
-                    "ALIGN" => {
-                        let (value, alignment) = if args.len() == 1 {
-                            (dot, a.n)
-                        } else {
-                            (a, self.eval(&args[1], dot, depth + 1)?.n)
+                    "ALIGN" if args.len() == 1 => Ok(location(address_align(scope.dot, a.n)?)),
+                    _ => {
+                        let b = self.eval(&args[1], scope, depth + 1)?;
+                        let (a, b, origin) = self.operands(a, b);
+                        let n = match name.as_str() {
+                            "ALIGN" => address_align(a, b)?,
+                            "MAX" => a.max(b),
+                            "MIN" => a.min(b),
+                            _ => unreachable!(),
                         };
-                        Ok(Value {
-                            n: address_align(value.n, alignment)?,
-                            ..value
-                        })
+                        Ok(relative(origin, n))
                     }
-                    "MAX" | "MIN" => {
-                        let b = self.eval(&args[1], dot, depth + 1)?;
-                        Ok(if (name == "MAX") == (a.n >= b.n) {
-                            a
-                        } else {
-                            b
-                        })
-                    }
-                    _ => unreachable!(),
                 }
             }
             Expr::Assert(condition, message) => {
-                if self.eval(condition, dot, depth + 1)?.n == 0 {
+                if self.eval(condition, scope, depth + 1)?.n == 0 {
                     Err(format!("linker script assertion failed: {message}").into())
                 } else {
                     Ok(Value::number(1))
@@ -325,70 +386,66 @@ impl Layout<'_> {
             }
         }
     }
-    fn assign(&mut self, a: &Assignment, context: Option<usize>) -> Result<()> {
-        self.resolved.get_mut().clear();
+    fn assign(&mut self, a: &Assignment, output: Option<usize>) -> Result<()> {
+        self.step += 1;
+        let scope = self.scope(output);
         if a.name == "." {
             // ASSERT evaluates lazily and returns one when used as an expression.
             if matches!(a.expr, Expr::Assert(..)) {
-                if context.is_some() {
+                if output.is_some() {
                     return Err(
                         "ASSERT location assignments inside output sections are unsupported".into(),
                     );
                 }
-                self.assertions.push((a.expr.clone(), self.dot, context));
-                self.dot = Value::absolute(1);
+                self.assertions.push((a.expr.clone(), scope));
+                self.dot = 1;
                 return Ok(());
             }
-            let mut value = self.eval(&a.expr, self.dot, 0)?;
-            if let Some(out) = context {
-                if value.section.is_none() && !value.absolute {
-                    value.n = self.outputs[out]
-                        .vma
-                        .checked_add(value.n)
-                        .ok_or("script address overflow")?;
-                }
-                if value.n < self.dot.n {
+            self.dot = self.assigned(&a.expr, scope, 0)?.n;
+            if let Some(out) = output {
+                if self.dot < scope.dot {
                     return Err(
                         "script location counter moves backwards inside output section".into(),
                     );
                 }
-                let size = value
-                    .n
+                let size = self
+                    .dot
                     .checked_sub(self.outputs[out].vma)
                     .ok_or("invalid output section size")?;
                 end(0, size)?;
                 let o = &mut self.outputs[out];
                 o.holes.push((o.size, size));
                 o.size = size;
-                value.section = Some(out);
             }
-            self.dot = value;
         } else if !a.provide
             || !self.globals.contains_key(a.name.as_str())
                 && !self.definitions.contains_key(&a.name)
         {
-            // Freeze dot at the assignment; defer forward aliases until addresses exist.
-            let definition = if self.definitions.contains_key(&a.name) && a.expr.references(&a.name)
-            {
-                Definition::Captured {
-                    value: self.eval(&a.expr, self.dot, 0)?,
-                    provide: a.provide,
-                }
-            } else {
-                Definition::Expression {
-                    expr: a.expr.clone(),
-                    dot: self.dot,
-                    context,
-                    provide: a.provide,
-                }
+            // Other expressions wait for forward references and final sizes. An
+            // update takes the previous value now if it is known, so that a long
+            // chain of updates needs no recursion.
+            let update = self.definitions.contains_key(&a.name) && a.expr.references(&a.name);
+            let captured = update.then(|| self.assigned(&a.expr, scope, 0).ok());
+            let source = match captured.flatten() {
+                Some(value) => Source::Captured(value),
+                None => Source::Expression(a.expr.clone(), scope),
             };
-            self.definitions.insert(a.name.clone(), definition);
+            let definition = Definition {
+                step: self.step,
+                source,
+                provide: a.provide,
+                resolved: Cell::new(None),
+            };
+            self.definitions
+                .entry(a.name.clone())
+                .or_default()
+                .push(definition);
         }
-        self.resolved.get_mut().clear();
+        self.step += 1;
         Ok(())
     }
     fn input(&mut self, patterns: &[(String, bool)], output: Option<usize>) -> Result<()> {
-        self.resolved.get_mut().clear();
+        self.step += 1;
         let mut matches: Vec<_> = self
             .inputs
             .iter()
@@ -415,7 +472,7 @@ impl Layout<'_> {
             self.used[index] = true;
             let Some(out) = output else { continue };
             let input = &self.inputs[index];
-            let address = address_align(self.dot.n, input.align)?;
+            let address = address_align(self.dot, input.align)?;
             let offset = address
                 .checked_sub(self.outputs[out].vma)
                 .ok_or("script section offset underflow")?;
@@ -442,13 +499,9 @@ impl Layout<'_> {
                 output: out,
                 offset,
             });
-            self.dot = Value {
-                n: address
-                    .checked_add(input.size)
-                    .ok_or("script address overflow")?,
-                section: Some(out),
-                absolute: false,
-            };
+            self.dot = address
+                .checked_add(input.size)
+                .ok_or("script address overflow")?;
         }
         Ok(())
     }
@@ -458,7 +511,7 @@ impl Layout<'_> {
         phdrs: &[Phdr],
         inherited: &mut Vec<usize>,
     ) -> Result<()> {
-        self.resolved.get_mut().clear();
+        self.step += 1;
         if command.name == "/DISCARD/" {
             for cmd in &command.body {
                 let Command::Input(patterns) = cmd else {
@@ -496,9 +549,9 @@ impl Layout<'_> {
             .max()
             .unwrap_or(1);
         let vma = if let Some(expr) = &command.address {
-            self.eval(expr, self.dot, 0)?.n
+            self.eval(expr, self.scope(None), 0)?.n
         } else {
-            address_align(self.dot.n, alignment)?
+            address_align(self.dot, alignment)?
         };
         let out = self.outputs.len();
         if !command.phdrs.is_empty() {
@@ -519,7 +572,7 @@ impl Layout<'_> {
             return Err("an output section in multiple LOAD segments is unsupported".into());
         }
         let fill = if let Some(expr) = &command.fill {
-            u32::try_from(self.eval(expr, self.dot, 0)?.n)
+            u32::try_from(self.eval(expr, self.scope(None), 0)?.n)
                 .map_err(|_| "script fill exceeds 32 bits")?
                 .to_be_bytes()
         } else {
@@ -545,19 +598,17 @@ impl Layout<'_> {
             holes: Vec::new(),
         });
         if let Some(expr) = &command.load {
-            self.outputs[out].lma = self.eval(expr, self.dot, 0)?.n;
+            self.outputs[out].lma = self.eval(expr, self.scope(None), 0)?.n;
         } else if command.address.is_some() || command.info {
             self.outputs[out].lma = vma;
         }
-        self.dot = Value {
-            n: vma,
-            section: Some(out),
-            absolute: false,
-        };
+        self.dot = vma;
         for c in &command.body {
             match c {
                 Command::Assign(a) => self.assign(a, Some(out))?,
-                Command::Assert(e) => self.assertions.push((e.clone(), self.dot, Some(out))),
+                Command::Assert(e) => {
+                    self.assertions.push((e.clone(), self.scope(Some(out))));
+                }
                 Command::Input(patterns) => self.input(patterns, Some(out))?,
                 Command::Output(_) => return Err("nested output sections are unsupported".into()),
             }
@@ -579,8 +630,8 @@ impl Layout<'_> {
                 }
             }
         }
-        self.dot = Value::absolute(vma.checked_add(o.size).ok_or("script address overflow")?);
-        self.resolved.get_mut().clear();
+        self.dot = vma.checked_add(o.size).ok_or("script address overflow")?;
+        self.step += 1;
         Ok(())
     }
 }
@@ -682,16 +733,19 @@ pub(in crate::elf) fn link(
         used: vec![false; sections.len()],
         outputs: Vec::new(),
         definitions: BTreeMap::new(),
-        resolved: RefCell::new(BTreeMap::new()),
         used_provides: RefCell::new(BTreeSet::new()),
-        dot: Value::absolute(0),
+        dot: 0,
+        step: 0,
         assertions: Vec::new(),
     };
     let mut inherited = Vec::new();
     for command in &script.commands {
         match command {
             Command::Assign(a) => layout.assign(a, None)?,
-            Command::Assert(e) => layout.assertions.push((e.clone(), layout.dot, None)),
+            Command::Assert(e) => {
+                let scope = layout.scope(None);
+                layout.assertions.push((e.clone(), scope));
+            }
             Command::Output(o) => layout.output(o, &script.phdrs, &mut inherited)?,
             Command::Input(_) => return Err("input selector outside output section".into()),
         }
@@ -705,35 +759,37 @@ pub(in crate::elf) fn link(
             .into());
         }
     }
-    for (expr, dot, _) in &layout.assertions {
-        layout.eval(expr, *dot, 0)?;
+    for (expr, scope) in &layout.assertions {
+        layout.eval(expr, *scope, 0)?;
     }
     // Resolve every ordinary script definition, including unused forward aliases.
     // PROVIDE is lazy, as GNU ld requires; unresolved unused provides are harmless.
+    let final_value = |name| layout.named(name, usize::MAX, 0);
+    let provided = |definitions: &[Definition]| definitions.iter().all(|d| d.provide);
     let mut script_values = BTreeMap::new();
-    for (name, def) in &layout.definitions {
-        if !def.provide() {
-            script_values.insert(name.clone(), layout.named(name, 0)?);
+    for (name, definitions) in &layout.definitions {
+        if !provided(definitions) {
+            script_values.insert(name.clone(), final_value(name)?);
         }
     }
     // Resolve input references first, including dependencies on other PROVIDEs.
     // A second pass emits every PROVIDE reached by input or script expressions.
-    for (name, def) in &layout.definitions {
-        if def.provide()
+    for (name, definitions) in &layout.definitions {
+        if provided(definitions)
             && units
                 .iter()
                 .any(|u| u.symbols.values().any(|s| s.global() && s.name == *name))
         {
-            layout.named(name, 0)?;
+            final_value(name)?;
         }
     }
-    for (name, def) in &layout.definitions {
+    for (name, definitions) in &layout.definitions {
         let used = layout.used_provides.borrow().contains(name);
-        if def.provide() && used {
-            script_values.insert(name.clone(), layout.named(name, 0)?);
+        if provided(definitions) && used {
+            script_values.insert(name.clone(), final_value(name)?);
         }
     }
-    let entry = layout.named(entry_name, 0)?.n;
+    let entry = final_value(entry_name)?.n;
     // An absolute physical entry is valid when its LMA lies in executable code.
     if !layout.outputs.iter().any(|o| {
         o.flags & 4 != 0
@@ -752,27 +808,67 @@ pub(in crate::elf) fn link(
     )
 }
 
+/// A LOAD segment for a script without `PHDRS`, over the allocated outputs of
+/// an index range.
+struct Load {
+    members: std::ops::Range<usize>,
+    flags: u64,
+}
+
+/// One LOAD per allocated output. The kernel maps whole pages with the
+/// permissions of one segment, so outputs sharing a page share a LOAD.
+fn automatic_loads(outputs: &[OutputSection], page: u64) -> Vec<Load> {
+    let mut loads: Vec<Load> = Vec::new();
+    for (index, o) in outputs
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.size != 0 && o.flags & 2 != 0)
+    {
+        if let Some(load) = loads.last_mut() {
+            let last = &outputs[load.members.end - 1];
+            let last_byte = last.vma + (last.size - 1);
+            if last_byte < o.vma
+                && last_byte / page == o.vma / page
+                && last.vma.wrapping_sub(last.lma) == o.vma.wrapping_sub(o.lma)
+            {
+                load.members.end = index + 1;
+                load.flags |= o.flags;
+                continue;
+            }
+        }
+        loads.push(Load {
+            members: index..index + 1,
+            flags: o.flags,
+        });
+    }
+    loads
+}
+
 fn emit(
     layout: &mut Layout<'_>,
     tls_plan: &crate::elf::tls::Plan,
     phdrs: &[Phdr],
     script_values: &BTreeMap<String, Value>,
     entry: u64,
-    warnings: Vec<String>,
+    mut warnings: Vec<String>,
     page: u64,
 ) -> Result<Executable> {
-    // With explicit PHDRS only those headers are emitted. Without PHDRS use
-    // one LOAD per allocated output, avoiding assumptions about permission order.
-    let automatic: Vec<_> = if phdrs.is_empty() {
-        layout
-            .outputs
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.size != 0 && o.flags & 2 != 0)
-            .map(|(i, o)| (i, o.flags))
-            .collect()
+    // With explicit PHDRS only those headers are emitted.
+    let automatic = if phdrs.is_empty() {
+        automatic_loads(&layout.outputs, page)
     } else {
         Vec::new()
+    };
+    for load in automatic.iter().filter(|load| load.flags & 5 == 5) {
+        warnings.push(format!(
+            "LOAD segment containing `{}` is writable and executable",
+            layout.outputs[load.members.start].name
+        ));
+    }
+    let automatic_load = |index| {
+        automatic
+            .iter()
+            .position(|load| load.members.contains(&index))
     };
     let has_tls = layout.outputs.iter().any(|o| o.flags & 0x400 != 0);
     let automatic_tls = has_tls && phdrs.is_empty();
@@ -791,7 +887,7 @@ fn emit(
         .filter(|(_, o)| o.size != 0 && o.flags & 2 != 0)
     {
         let loads: Vec<_> = if phdrs.is_empty() {
-            vec![index]
+            automatic_load(index).into_iter().collect()
         } else {
             o.phdrs
                 .iter()
@@ -812,7 +908,7 @@ fn emit(
             continue;
         }
         let load = if phdrs.is_empty() {
-            Some(index)
+            automatic_load(index)
         } else {
             o.phdrs.iter().copied().find(|&i| phdrs[i].kind == 1)
         };
@@ -1101,7 +1197,7 @@ fn emit(
     write_file_header(
         &mut bytes,
         Machine::X86_64,
-        0,
+        os_abi(layout.outputs.iter().map(|o| o.flags)),
         Some((entry, phnum)),
         (shoff, headers.len()),
     );
@@ -1117,7 +1213,7 @@ fn emit(
                         if automatic_tls && i == automatic.len() {
                             o.flags & 0x400 != 0
                         } else {
-                            *index == automatic[i].0
+                            automatic[i].members.contains(index)
                         }
                     } else {
                         o.phdrs.contains(&i)
@@ -1129,7 +1225,7 @@ fn emit(
             let flags = if automatic_tls && i == automatic.len() {
                 0
             } else {
-                automatic[i].1
+                automatic[i].flags
             };
             (
                 if automatic_tls && i == automatic.len() {

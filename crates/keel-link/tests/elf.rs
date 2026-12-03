@@ -88,6 +88,17 @@ fn layout_relocations_got_bss_and_determinism() {
     assert_eq!(file.section_by_name(".bss").unwrap().size(), 96);
 }
 #[test]
+fn alignment_above_the_image_base_applies_to_addresses() {
+    let exe = link(&[object(&format!(
+        "{START}.data\n.byte 1\n.p2align 23\n.globl big\nbig: .quad 1\n.bss\n.p2align 25\n.globl zero\nzero: .zero 64\n.comm shared,8,16777216\n"
+    ))])
+    .unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert_eq!(value(&file, "big") % (1 << 23), 0);
+    assert_eq!(value(&file, "zero") % (1 << 25), 0);
+    assert_eq!(value(&file, "shared") % (1 << 24), 0);
+}
+#[test]
 fn common_merges_and_strong_overrides_weak_in_both_orders() {
     let a = object(".comm shared,16,16\n.text\n.weak answer\nanswer:\nret\n");
     let b = object(".comm shared,64,32\n.text\n.globl answer\nanswer:\nmov eax,42\nret\n");
@@ -507,6 +518,83 @@ fn dynamic_metadata_imports_exports_and_writable_pointer_relocations() {
         b"/lib64/ld-linux-x86-64.so.2\0"
     );
     assert_eq!(file.section_by_name(".plt").unwrap().size(), 8);
+}
+#[test]
+fn dynamic_hash_table_finds_every_symbol() {
+    let functions: String = (0..100)
+        .map(|i| format!(".globl f{i}\nf{i}: ret\n"))
+        .collect();
+    let exe = link(&[
+        object(&format!("{START}call answer\n{functions}")),
+        shared_interface(),
+    ])
+    .unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let table: Vec<_> = file
+        .section_by_name(".hash")
+        .unwrap()
+        .data()
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word) as usize)
+        .collect();
+    let buckets = table[0];
+    assert!(buckets > 50);
+    for symbol in file.dynamic_symbols() {
+        let hash = symbol.name_bytes().unwrap().iter().fold(0u32, |h, &b| {
+            let h = (h << 4) + u32::from(b);
+            (h ^ (h >> 28 << 4)) & 0x0fff_ffff
+        });
+        let mut at = table[2 + hash as usize % buckets];
+        while at != symbol.index().0 {
+            assert_ne!(at, 0, "{}", symbol.name().unwrap());
+            at = table[2 + buckets + at];
+        }
+    }
+}
+#[test]
+fn the_most_constraining_visibility_of_a_name_applies() {
+    let shared = shared_interface();
+    let main = |visibility: &str| {
+        object(&format!(
+            "{START}{visibility} value\nmov eax, dword ptr [rip+value]\n"
+        ))
+    };
+    let definition = object(".data\n.globl value\nvalue: .quad 4\n");
+    for (visibility, exported) in [(".globl", true), (".hidden", false)] {
+        let exe = link(&[main(visibility), definition.clone(), shared.clone()]).unwrap();
+        let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+        assert_eq!(
+            file.dynamic_symbols().any(|s| s.name().unwrap() == "value"),
+            exported,
+            "{visibility}"
+        );
+    }
+    // A hidden reference binds inside the executable. A weak one is zero even
+    // when a shared library or another reference could provide a lookup.
+    let optional = object(
+        ".data\n.globl field\nfield: .quad optional, value\n.weak optional, value\n.hidden optional, value\n",
+    );
+    let plain = object(".data\n.quad optional\n.weak optional\n");
+    let exe = link(&[object(START), optional, plain, shared.clone()]).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let field = value(&file, "field");
+    assert_eq!(word(&exe.bytes, field), 0);
+    assert_eq!(word(&exe.bytes, field + 8), 0);
+    assert!(!file.dynamic_symbols().any(|s| s.is_undefined()));
+    assert!(
+        link(&[main(".hidden"), shared])
+            .unwrap_err()
+            .contains("non-default visibility undefined symbol `value`")
+    );
+}
+#[test]
+fn undefined_symbols_without_references_need_no_definition() {
+    let exe = link(&[object(&format!("{START}.globl nowhere, _DYNAMIC\n"))]).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert!(file.symbols().all(|s| s.name().unwrap() != "nowhere"));
 }
 #[test]
 fn imported_data_needs_pic_and_readonly_pointers_are_rejected() {

@@ -3,13 +3,17 @@
 //! Unlike executable linking, undefined symbols, common storage and relocations
 //! remain in the output. No instruction or address relocation is applied here.
 use super::{
-    Executable, LIMIT, Machine, definition_rank, input, shdr, symbol_and_section_tables,
-    symbol_record, write_file_header,
+    Executable, LIMIT, Machine, definition_rank, input, merge_visibility, os_abi, shdr,
+    symbol_and_section_tables, symbol_record, write_file_header,
 };
 use crate::{Input, Result};
 use object::read::elf::{FileHeader, SectionHeader};
 use object::{Object, ObjectSection, ObjectSymbol, SymbolFlags, SymbolSection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Clang's list of address-significant symbols. Its symbol indexes do not
+/// survive a merge.
+const SHT_LLVM_ADDRSIG: u32 = 0x6fff4c03;
 
 struct Section {
     name: Vec<u8>,
@@ -112,6 +116,13 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
                 "extended input section-name indices are unsupported in partial links".into(),
             );
         }
+        let discarded_groups: BTreeSet<_> = input
+            .groups
+            .membership
+            .iter()
+            .filter(|(member, _)| input.groups.discarded.contains(member))
+            .map(|(_, &group)| group)
+            .collect();
         let mut map = BTreeMap::new();
         for section in file.sections() {
             let index = section.index().0;
@@ -120,17 +131,14 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
             }
             let raw = section.elf_section_header();
             let kind = raw.sh_type(file.endian());
-            if kind == object::elf::SHT_GROUP
-                && input.groups.membership.iter().any(|(member, group)| {
-                    *group == index && input.groups.discarded.contains(member)
-                })
-            {
+            if kind == object::elf::SHT_GROUP && discarded_groups.contains(&index) {
                 continue;
             }
             if kind == object::elf::SHT_REL {
                 return Err("REL relocations are unsupported; use RELA".into());
             }
             if kind == object::elf::SHT_SYMTAB
+                || kind == SHT_LLVM_ADDRSIG
                 || index == symbol_strings
                 || index == section_strings
             {
@@ -244,18 +252,7 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
                         )
                         .into());
                     }
-                    let visibility_rank = |v: u8| match v & 3 {
-                        1 => 3,
-                        2 => 2,
-                        3 => 1,
-                        _ => 0,
-                    };
-                    let visibility =
-                        if visibility_rank(existing.other) > visibility_rank(candidate.other) {
-                            existing.other & 3
-                        } else {
-                            candidate.other & 3
-                        };
+                    let visibility = merge_visibility(existing.other, candidate.other);
                     if candidate.rank() > existing.rank() {
                         *existing = candidate;
                     } else if candidate.section == object::elf::SHN_COMMON
@@ -454,7 +451,8 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
         &[],
     )?;
     debug_assert_eq!(bytes.len(), total as usize);
-    write_file_header(&mut bytes, machine, 0, None, (shoff, headers.len()));
+    let abi = os_abi(sections.iter().map(|section| section.flags));
+    write_file_header(&mut bytes, machine, abi, None, (shoff, headers.len()));
     Ok(Executable {
         bytes,
         warnings: Vec::new(),

@@ -41,11 +41,11 @@ fn fde_ranges_stay_within_one_executable_section() {
             (3, 1, true),
             (0, 0, true),
             (3, 0, true),
-            (3, 2, false),          // Crossing even adjacent executable sections fails.
-            (4, 0, alignment == 1), // The exclusive end is valid only in the next section.
+            (3, 2, false), // Crossing even adjacent executable sections fails.
+            (4, 0, true),  // A function without code may end its section.
             (4, 1, alignment == 1),
             (alignment.max(4), 4, true),
-            (alignment.max(4) + 4, 0, false),
+            (alignment.max(4) + 4, 0, true),
             (0, u64::MAX, false),
         ] {
             let input = object(&format!(
@@ -69,6 +69,30 @@ fn fde_ranges_stay_within_one_executable_section() {
                 assert_eq!(result.unwrap_err(), expected);
             }
         }
+    }
+}
+
+#[test]
+fn functions_without_code_stay_out_of_the_search_table() {
+    for gc_sections in [false, true] {
+        let input = object(
+            ".text\n.globl _start, empty\n_start: .byte 144,195\nempty:\n\
+             .section .eh_frame,\"a\",@progbits\n.p2align 3\n\
+             .long 12,0\n.byte 1,0,1,120,16,0,0,0\n\
+             .long 20,20\n.quad _start+0,0\n\
+             .long 20,44\n.quad _start+0,2\n\
+             .long 20,68\n.quad _start+2,0\n",
+        );
+        let options = elf::Options {
+            gc_sections,
+            ..Default::default()
+        };
+        let exe = super::link_with("unwind.o", &[input], options).unwrap();
+        let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+        let header = file.section_by_name(".eh_frame_hdr").unwrap();
+        assert_eq!(u32_at(header.data().unwrap(), 8), 1);
+        // The records themselves stay.
+        assert_eq!(file.section_by_name(".eh_frame").unwrap().size(), 88);
     }
 }
 

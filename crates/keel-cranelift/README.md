@@ -174,6 +174,9 @@ Sources: Keel's `docs/compiler/design.md`, `docs/compiler/simd-ir.md` and
 - `frame_address` and `va_arg`.
 - Atomics and fences.
 - Inline assembly.
+- Stack slots aligned to more than 16 bytes. Cranelift aligns only a slot's
+  offset from the stack pointer.
+- Vector shapes other than the 128-bit ones.
 - Guaranteed tail calls, which need CLIF's `tail` convention on both sides.
 - Exception handling.
 - Vector `clz`, `ctz`, `popcnt` and `bswap`.

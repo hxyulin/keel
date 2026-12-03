@@ -199,6 +199,55 @@ fn rejects_tls_type_mismatches_and_imported_local_exec() {
 }
 
 #[test]
+fn descriptor_module_base_is_the_template_start() {
+    // Local-dynamic access through a TLS descriptor: base@tlsdesc + x@dtpoff.
+    let mut input = object(
+        ".text\n.globl _start\n_start: ret\n.type _TLS_MODULE_BASE_,@tls_object\n.section .tdata,\"awT\",@progbits\n.balign 32\n.zero 8\nx: .quad 73\n.data\n.globl fields\nfields: .quad _TLS_MODULE_BASE_\n",
+    );
+    let f = object::File::parse(input.as_slice()).unwrap();
+    let rela = f.section_by_name(".rela.data").unwrap();
+    let at = rela.file_range().unwrap().0 as usize;
+    input[at + 8..at + 12].copy_from_slice(&object::elf::R_X86_64_GOTPC32_TLSDESC.to_le_bytes());
+    let script = "SECTIONS { .text 0x400000 : { *(.text) } . = ALIGN(4096); .tdata : { *(.tdata) } . = ALIGN(4096); .data : { *(.data) } }";
+    for script in [None, Some(script.to_owned())] {
+        let options = elf::Options {
+            script,
+            ..Default::default()
+        };
+        let exe = link_with("tls.o", &[input.clone()], options).unwrap();
+        let f = object::File::parse(exe.bytes.as_slice()).unwrap();
+        let got = f.section_by_name(".got.tls").unwrap();
+        // The template has 16 bytes in a block aligned to 32.
+        let tp = &got.data().unwrap()[8..16];
+        assert_eq!(i64::from_le_bytes(tp.try_into().unwrap()), -32);
+    }
+}
+
+#[test]
+fn common_tls_symbols_are_rejected() {
+    let mut input = object(".text\n.globl _start\n_start: ret\n.comm shared,4,4\n");
+    let f = object::File::parse(input.as_slice()).unwrap();
+    let index = f
+        .symbols()
+        .find(|s| s.name().unwrap() == "shared")
+        .unwrap()
+        .index()
+        .0;
+    let at = f
+        .section_by_name(".symtab")
+        .unwrap()
+        .file_range()
+        .unwrap()
+        .0 as usize;
+    input[at + index * 24 + 4] = 0x16;
+    assert!(
+        link(&[input])
+            .unwrap_err()
+            .contains("common TLS symbol shared is unsupported")
+    );
+}
+
+#[test]
 fn script_tls_models_and_explicit_header() {
     for explicit in [false, true] {
         let bytes = fixture(&[22, 19, 20, 34, 35, 18], false, true);

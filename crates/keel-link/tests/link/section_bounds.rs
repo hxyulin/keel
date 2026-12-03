@@ -159,6 +159,17 @@ fn elf_empty_missing_weak_overrides_and_archive_selection() {
 }
 
 #[test]
+fn elf_retained_contributions_join_plain_ones() {
+    let retained = elf_obj(
+        ".text\n.globl _start\n_start: ret\n.section registry,\"awR\",@progbits\n.quad 1\n.data\n.globl begin,end\nbegin: .quad __start_registry\nend: .quad __stop_registry\n",
+    );
+    let plain = elf_obj(".section registry,\"aw\",@progbits\n.quad 2\n");
+    let image = elf_link(&[retained, plain]).unwrap();
+    let f = object::File::parse(image.as_slice()).unwrap();
+    assert_eq!(pointer(&f, "end") - pointer(&f, "begin"), 16);
+}
+
+#[test]
 fn elf_rejects_incompatible_groups_and_does_not_bound_dotted_names() {
     let main =
         elf_obj(".text\n.globl _start\n_start: ret\n.section registry,\"aw\",@progbits\n.quad 1\n");

@@ -17,8 +17,9 @@ not a replacement for all GNU ld scripts. Unsupported commands and expression
 functions fail with a token position. Script text must be ASCII and at most
 1 MiB. Expressions have at most 512 nodes, with nesting and evaluation-depth
 limits.
-Resolved aliases are cached between layout mutations. Self-reassignment uses
-the previous value, which must be resolvable at that point.
+Resolved aliases are cached between layout mutations. A name refers to its
+latest assignment before the expression, or to its final one when all
+assignments follow it.
 
 Supported syntax includes:
 
@@ -26,8 +27,10 @@ Supported syntax includes:
   `PHDRS` with `PT_LOAD`/`PT_NOTE` and constant `FLAGS`, and `SECTIONS`.
 - Symbol assignments, location-counter assignments and `+=`, forward aliases,
   lazy `PROVIDE`, and `ABSOLUTE`. Dot is captured at each assignment. Output
-  section symbols retain the aggregated output section identity.
-- Decimal/hex integers, parentheses, unary arithmetic, arithmetic/bitwise/
+  section symbols retain the aggregated output section identity. Operators use
+  section offsets, numbers and absolute addresses as GNU ld does in
+  [The Section of an Expression](https://sourceware.org/binutils/docs/ld/Expression-Section.html).
+- Decimal, hex and octal (leading zero) integers, parentheses, unary arithmetic, arithmetic/bitwise/
   comparison/logical operators, `ALIGN` with one or two arguments, `ADDR`,
   `LOADADDR`, `SIZEOF`, `MIN`, `MAX` and `ASSERT`.
 - Output section addresses, `AT(expression)`, `(INFO)`, inherited and multiple
@@ -45,7 +48,9 @@ GNU documents [PHDR inheritance](https://sourceware.org/binutils/docs/ld/PHDRS.h
 and [input-list ordering](https://sourceware.org/binutils/docs/ld/Input-Section-Basics.html).
 Explicit PHDRS produce exactly the requested headers. A section inherits the
 preceding PHDR selection. Without PHDRS, each nonempty allocated output gets a
-LOAD. File offsets, virtual addresses and load addresses are separate values.
+LOAD. Consecutive outputs that share a page and have the same load offset get
+one LOAD with the union of their permissions, because the kernel maps whole
+pages. The linker warns when that LOAD is writable and executable. File offsets, virtual addresses and load addresses are separate values.
 Relocation S/P use virtual addresses; `p_paddr` uses load addresses. The entry
 may be a script-defined physical address inside an executable output's load
 range. High virtual addresses do not consume file-size allowance. File-backed

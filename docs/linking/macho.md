@@ -18,7 +18,8 @@ target/release/keel link main.o libhelpers.a -lc++ -o program
 ```
 
 On macOS the default link target is `aarch64-apple-darwin`; libSystem is always
-linked. Supported options:
+linked, after the `-l` libraries. An import binds to the first library that
+exports it. Supported options:
 
 | Option | Meaning |
 | --- | --- |
@@ -190,6 +191,9 @@ signatures leave the destination unchanged and remove the temporary file.
   local PIE pointers are described by dyld bind/rebase streams, and indirect
   symbol tables describe GOT and stubs. Exports use a deterministic trie, so
   applications can look up their own symbols with `dlsym`.
+- The symbol table includes local functions and data, so backtraces name static
+  functions. Assembler labels that start with `L` or `l` are left out. `strip`
+  and `install_name_tool` accept the file.
 - Fixups use `LC_DYLD_INFO_ONLY` opcode streams rather than
   `LC_DYLD_CHAINED_FIXUPS`. Load commands include `LC_BUILD_VERSION`, `LC_MAIN`,
   a content-derived SHA-256 `LC_UUID` (current dyld refuses to launch without
@@ -248,6 +252,8 @@ resolve to libSystem.
 
 BSD/Darwin archives use demand extraction to a fixed point, ignoring the archive
 symbol index. Every member is validated in input order, including unused ones.
+A name that only commons define also extracts the first member that defines it
+in a section without instructions, as Apple's linker does.
 Extraction keeps symbol and section summaries while borrowing member bytes;
 only selected members receive owned section payloads, relocation arrays and
 debug snapshots. Extraction is whole-member. Thin and GNU long-name archives,
@@ -278,7 +284,7 @@ callback); use compiler guard/wrapper initialization instead.
 ## Weak symbols
 
 - External section-based `N_WEAK_DEF` symbols coalesce to the first weak
-  contribution; any strong definition wins regardless of object order. A
+  contribution, or to the first public one when some are private extern; any strong definition wins regardless of object order. A
   losing copy stays allocated, except under `--dead-strip` in an object with
   `MH_SUBSECTIONS_VIA_SYMBOLS`, where nothing references it and it is removed.
   Each copy that stays keeps the compact unwind records and FDEs of its own
@@ -289,7 +295,9 @@ callback); use compiler guard/wrapper initialization instead.
   sorted dyld weak-binding streams. Strong executable overrides get
   `NON_WEAK_DEFINITION` records and `MH_WEAK_DEFINES`; weak binding locations
   set `MH_BINDS_TO_WEAK`. Direct page references that cannot take part in
-  dynamic coalescing are diagnosed.
+  dynamic coalescing are diagnosed, unless some object defines the symbol as a
+  private extern weak definition. Such an object, usually built with
+  `-fvisibility=hidden`, addresses this image's copy.
 - Available weak imports use their dylib ordinal and the weak-import bind flag.
   A symbol referenced **only** with `N_WEAK_REF` may be absent from every
   interface; explicit weak flat lookup then lets dyld write null. (Apple's
@@ -337,8 +345,9 @@ extensions are outside the tested contract.
 
 Raw assembler names `section$start$SEG$SECT` and `section$end$SEG$SECT` resolve
 to the start and one past the end of an ordinary merged regular or zerofill
-section. C callers can use these exact names through assembler labels (no extra
-underscore). Boundaries include inter-contribution padding but not padding after
+section. Assembly and objects from Clang, whose asm labels accept these exact
+names, can refer to them. `keel cc` rejects such a label because it has no leading
+underscore. Boundaries include inter-contribution padding but not padding after
 the final contribution. They are private-extern, resolved after layout, and
 have no dyld export, import or stub; GOT slots and pointer rebases work
 normally. Selected input definitions (including weak and common) take

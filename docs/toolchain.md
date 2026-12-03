@@ -74,7 +74,7 @@ Each stage has its own effort setting:
 | --- | --- | --- | --- |
 | `--opt-tier` | `none`, `fast`, `basic`, `balanced`, `size`, `full` | `none` | `full` |
 | `--isel-tier` | `baseline`, `covers`, `trees`, `full` | `covers` | `full` |
-| `--regalloc` | `fast`, `full` | `full` | `full` |
+| `--regalloc` | `fast`, `compact`, `bounded`, `full` | `full` | `bounded` |
 | `-p` | explicit pass list, e.g. `gvn,dce` | | overrides the IR tier |
 
 - **IR tiers.** `-O0` to `-O3` and `-Os` select None, Fast, Balanced, Full and
@@ -89,8 +89,10 @@ Each stage has its own effort setting:
   list of `trees`, `folds`, `hints`, `covers` and cover names on top of
   `baseline`, and `-<term>` turns one off: `--isel all,-x86-mask-test`. The
   last explicit selector wins over `-O`.
-- **Register allocation.** Both allocators are linear scan. `full` keeps
+- **Register allocation.** Every allocator is a linear scan. `full` keeps
   lifetime holes and register affinities; `fast` uses contiguous intervals.
+  `bounded` adds call-free segments that cache repeated spilled reads to `full`,
+  and `compact`, the `-Os` default, chooses spill homes for code size.
   A build with the `experimental-regalloc` feature also accepts `local`,
   `split` and `--remat`; see the
   [allocator tiers](compiler/design.md#register-allocation).

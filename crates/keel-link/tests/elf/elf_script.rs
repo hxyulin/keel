@@ -143,6 +143,32 @@ fn gnu_differential() {
             &["_start", "target"][..],
             &[".text"][..],
         ),
+        // Section-relative, signed and octal arithmetic.
+        (
+            ".text\n.globl _start\n_start: ret\n.data\n.globl object\nobject: .quad 1\n",
+            "outside = 0x77; SECTIONS { . = 0400000; .text : { *(.text) }\
+             .data : { first = .; negated = -first; *(.data) masked = object & 0xfff; sum = object + _start; mixed = ABSOLUTE(object) + first; aligned = ALIGN(., 64); number = outside + 1; }\
+             .stack : { size = 0x1000; bottom = .; . = . + size; top = .; half = size / 2; }\
+             apart = top - bottom; doubled = top + top; complement = ~bottom; larger = MAX(_start, top); signed = -8 / 2; rest = -10 % 3; }",
+            &[
+                "negated",
+                "masked",
+                "sum",
+                "mixed",
+                "aligned",
+                "number",
+                "size",
+                "top",
+                "half",
+                "apart",
+                "doubled",
+                "complement",
+                "larger",
+                "signed",
+                "rest",
+            ][..],
+            &[".text", ".data"][..],
+        ),
     ];
     for (source, script, symbol_names, section_names) in cases {
         let input = keel_asm::x86::assemble_object(source).unwrap();
@@ -351,4 +377,60 @@ fn provide_dependencies_are_emitted_when_referenced_by_scripts_or_inputs() {
     assert_eq!(value(&file, "z"), 8);
     assert_eq!(value(&file, "y"), 7);
     assert!(!file.symbols().any(|s| s.name().unwrap() == "unused"));
+}
+
+#[test]
+fn outputs_sharing_a_page_share_a_load() {
+    let source = ".text\n.globl _start\n_start: ret\n.section .rodata,\"a\"\n.byte 1\n.data\n.quad 2\n.bss\n.zero 5000\n";
+    let loads = |text: &str, gap: &str, rodata: &str| {
+        let script = format!(
+            "SECTIONS {{ . = 0x401000; .text : {text} {{ *(.text) }} {gap} .rodata : {rodata} {{ *(.rodata) }} .data : {{ *(.data) }} .bss : {{ *(.bss) }} }}"
+        );
+        let exe = link(source, &script).unwrap();
+        let count = u16::from_le_bytes(exe.bytes[56..58].try_into().unwrap()) as usize;
+        let loads: Vec<_> = (0..count)
+            .map(|i| {
+                let word = |at: usize| {
+                    u64::from_le_bytes(exe.bytes[64 + i * 56 + at..][..8].try_into().unwrap())
+                };
+                // Permissions, address, file size and memory size.
+                (word(0) >> 32, word(16), word(32), word(40))
+            })
+            .collect();
+        (loads, exe.warnings)
+    };
+    let (packed, warnings) = loads("", "", "");
+    assert_eq!(packed, [(7, 0x401000, 10, 5010)]);
+    assert!(
+        warnings[0].contains("writable and executable"),
+        "{warnings:?}"
+    );
+    // A page boundary or another load address separates segments.
+    let (aligned, warnings) = loads("", ". = ALIGN(4096);", "");
+    assert_eq!(aligned, [(5, 0x401000, 1, 1), (6, 0x402000, 9, 5009)]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (moved, _) = loads("AT(0x100000)", "", "AT(0x200000)");
+    assert_eq!(moved, [(5, 0x401000, 1, 1), (6, 0x401001, 9, 5009)]);
+}
+
+#[test]
+fn references_bind_to_the_preceding_assignment() {
+    let exe = link(
+        ".text\n.globl _start\n_start: ret\n.data\n.byte 1\n",
+        "x = 5; y = x; x = 9; forward = z; z = 1; z = 2;\
+         SECTIONS { . = 0x10000; cur = .; .text : { *(.text) } first = cur; cur = .; .data : { *(.data) } second = cur; cur = .;\
+         ASSERT(y == 5, \"y\") }",
+    )
+    .unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    for (name, expected) in [
+        ("y", 5),
+        ("x", 9),
+        ("forward", 2),
+        ("first", 0x10000),
+        ("second", 0x10001),
+        ("cur", 0x10002),
+    ] {
+        assert_eq!(value(&file, name), expected, "{name}");
+    }
 }
