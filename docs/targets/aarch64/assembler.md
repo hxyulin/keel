@@ -53,8 +53,8 @@ immediates in operands. A block comment acts as whitespace, even inside an
 operand across lines; diagnostics keep physical line numbers. Mnemonics,
 registers and shift names are case-insensitive; labels are case-sensitive.
 Integers may be decimal, hexadecimal (`0x`), binary (`0b`) or leading-zero
-octal. `x31` and `w31` are rejected: SP and ZR must be named and are checked
-against their operand roles. `fp` and `lr` name x29 and x30. Numeric local
+octal. SP and ZR are checked against their operand roles; `x31` and `w31` name
+ZR. `fp` and `lr` name x29 and x30. Numeric local
 labels (`1:`, `1f`, `1b`) are not supported.
 
 That describes Darwin source. Linux source uses the same instruction parser
