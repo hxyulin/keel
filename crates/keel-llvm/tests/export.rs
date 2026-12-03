@@ -71,6 +71,15 @@ fn reject_division_with_context() {
     }
 }
 #[test]
+fn scopes_left_by_the_inliner_are_ignored() {
+    let ll = translate(
+        "func @f(i32) -> i32 {\n    dscope ds0\n    dscope ds1 in ds0\n\
+         block0(v0: i32):\n    v1 = imul v0, v0\n    return v1\n}\n",
+    )
+    .unwrap();
+    assert!(ll.contains("mul i32 %v0, %v0"), "{ll}");
+}
+#[test]
 fn reject_aggregate_signature() {
     let m = keel_ir::Module {
         decls: vec![keel_ir::FuncDecl {
