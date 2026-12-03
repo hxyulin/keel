@@ -1626,7 +1626,16 @@ impl<'a> FunctionCompiler<'a> {
                     _ => !crate::lowering::returns_twice(func, data),
                 }
             });
-        let buffer_code = merge_tails || compact_moves;
+        // Jump tables shrink in the finished function, whatever the output is.
+        let shorten_tables = self.size_preset
+            && !func.attrs.optnone
+            && !self.debug
+            && !self.has_inline_asm
+            && func
+                .blocks()
+                .filter_map(|block| func.block_insts(block).last())
+                .any(|&inst| matches!(func.inst_data(inst), InstData::Switch { .. }));
+        let buffer_code = merge_tails || compact_moves || shorten_tables;
         let buffered_text = emit_comments || (buffer_code && matches!(out, Output::Text(..)));
         if buffer_code {
             self.out = Output::new(true);
