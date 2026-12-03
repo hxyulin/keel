@@ -8,6 +8,13 @@ _Static_assert(__builtin_ffsl(1UL<<40)==41,"long");
 _Static_assert(__builtin_ffsll(1ULL<<63)==64,"long long");
 _Static_assert(__builtin_ffs(1ULL<<32)==0,"convert to int first");
 _Static_assert(__builtin_ffsll(-8)==4,"signed conversion");
+_Static_assert(__builtin_clz(1024)==21 && __builtin_clz(-1)==0 && __builtin_clzll(1)==63,"clz");
+_Static_assert(__builtin_ctz(16)==4 && __builtin_ctzl(1L<<40)==40,"ctz");
+_Static_assert(__builtin_popcount(-1)==32 && __builtin_popcountll(-1)==64 && __builtin_popcount(0)==0,"popcount");
+enum { LOG=31-__builtin_clz(1024) };
+static int bits=__builtin_popcount(7);
+static char slots[__builtin_ctz(16)];
+_Static_assert(LOG==10 && sizeof slots==4,"constants");
 _Static_assert(__builtin_isdigit('0') && __builtin_isdigit('9'),"digits");
 _Static_assert(!__builtin_isdigit('/') && !__builtin_isdigit(':') && !__builtin_isdigit(-1),"non digits");
 static int calls;
@@ -40,6 +47,7 @@ int test(void){
     calls=0;if(__builtin_isdigit((calls++,'5'))==0||calls!=1)return 5;
     struct S s={12};if(generic_write(&s)!=13)return 7;
     calls=0;if(__builtin_constant_p(__builtin_ffsll((calls++,8)))||calls)return 6;
+    if(bits!=3)return 8;
     return 0;
 }
 "#;
@@ -90,6 +98,8 @@ fn builtin_capabilities_and_invalid_calls_match_support() {
         "int f(void){return __builtin_ffs();}",
         "int f(void){return __builtin_isdigit(1,2);}",
         "int x;int value=__builtin_ffs(x);",
+        "int value=__builtin_clz(0);",
+        "int value=__builtin_ctzl(0);",
         "struct S{int n;};int f(const struct S *p){_Generic(p,struct S *:(struct S *)p,default:p)->n++;return 0;}",
         "int side(void);int value=__builtin_ffs((side(),8));",
     ] {

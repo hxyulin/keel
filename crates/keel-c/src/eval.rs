@@ -307,7 +307,10 @@ fn fold<const LOWERING: bool>(
                 value
             })
         }
-        ExprKind::Builtin(Builtin::Bswap | Builtin::Ffs, args) => {
+        ExprKind::Builtin(
+            op @ (Builtin::Bswap | Builtin::Ffs | Builtin::Clz | Builtin::Ctz | Builtin::Popcount),
+            args,
+        ) => {
             // Existing builtin signatures are native LP64; do not infer a
             // 64-bit swap from unsigned long on the private ILP32 profile.
             if layout != CDataLayout::NATIVE_LP64 {
@@ -326,25 +329,29 @@ fn fold<const LOWERING: bool>(
             };
             let bits = value.bits();
             let width = |ty: &Ty| Some(IntTy::of(ty, layout)?.width());
-            let result = if matches!(e.kind, ExprKind::Builtin(Builtin::Ffs, _)) {
-                let low = match width(&arg.ty)? {
-                    32 => u64::from(bits as u32),
-                    64 => bits as u64,
-                    _ => return None,
-                };
-                if low == 0 {
-                    0
-                } else {
-                    low.trailing_zeros() + 1
-                }
-                .into()
-            } else {
+            let result = if matches!(op, Builtin::Bswap) {
                 match width(&e.ty)? {
                     16 => u128::from((bits as u16).swap_bytes()),
                     32 => u128::from((bits as u32).swap_bytes()),
                     64 => u128::from((bits as u64).swap_bytes()),
                     _ => return None,
                 }
+            } else {
+                let width = width(&arg.ty)?;
+                let low = match width {
+                    32 => u64::from(bits as u32),
+                    64 => bits as u64,
+                    _ => return None,
+                };
+                u128::from(match op {
+                    Builtin::Popcount => low.count_ones(),
+                    Builtin::Ffs if low == 0 => 0,
+                    Builtin::Ffs => low.trailing_zeros() + 1,
+                    // The result for zero is undefined.
+                    _ if low == 0 => return None,
+                    Builtin::Ctz => low.trailing_zeros(),
+                    _ => low.leading_zeros() - (64 - width),
+                })
             };
             Const::Int(IntConst::wrap(int_ty(&e.ty, layout), result))
         }
