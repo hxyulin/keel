@@ -1717,7 +1717,7 @@ impl SystemSlots {
 /// Plans each inline assembly statement. Only inline assembly needs the
 /// module index; most functions have none.
 pub(super) fn plan_inline_asm(
-    module: &keel_ir::Module,
+    symbols: &crate::symbols::Symbols<'_>,
     func: &Function,
     present: crate::kinds::InstKinds,
     shape: &VectorShape,
@@ -1737,14 +1737,12 @@ pub(super) fn plan_inline_asm(
                 continue;
             }
             let function_index = *function_index.get_or_insert_with(|| {
-                module
-                    .functions
-                    .iter()
-                    .position(|f| f.name == func.name)
+                symbols
+                    .function_index(&func.name)
                     .expect("lowered function keeps its module identity") as u64
             });
             let plan = inline_asm::plan(
-                module,
+                symbols,
                 func,
                 inst,
                 shape,

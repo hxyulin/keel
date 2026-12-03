@@ -111,12 +111,13 @@ pub(crate) fn elf_function_entry(
 
 pub(crate) fn finish_module<O: Sink>(
     out: &mut O,
-    module: &Module,
+    symbols: &crate::symbols::Symbols<'_>,
     target: Target,
     emission: EmissionOptions,
     debug_frames: Option<&[dwarf::FrameDebug]>,
     mut emit_data: impl FnMut(&mut O, &DataObject, &DataInit),
 ) -> Result<(), CodegenError> {
+    let module = symbols.module;
     let format = if target == Target::Aarch64AppleDarwin {
         Format::MachO
     } else {
@@ -163,7 +164,7 @@ pub(crate) fn finish_module<O: Sink>(
             out,
             format,
             frame_register,
-            module,
+            symbols,
             frames,
             emission.function_sections,
         );

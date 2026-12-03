@@ -119,15 +119,21 @@ fn required_inline(
     // This frontend phase runs before Pipeline. Reuse callee analyses across
     // inline sites, and release them on success, diagnostics and unwind.
     let _analyses = crate::analysis::Session::new();
+    let mut functions = FxHashMap::default();
+    let mut bodies: FxHashSet<&str> = FxHashSet::default();
+    if !definitions.is_empty() {
+        functions = functions_by_name(&module.functions);
+        bodies.extend(inline_only);
+    }
     for name in definitions {
-        let Some(function) = module.functions.iter().find(|f| f.name == *name) else {
+        let Some(function) = functions.get(name) else {
             return Err(format!("C-owned mandatory definition @{name} is missing"));
         };
         if function.local
             || function.attrs.weak
             || function.weak_odr
             || !function.attrs.alwaysinline
-            || inline_only.contains(name)
+            || bodies.contains(name)
         {
             return Err(format!(
                 "C-owned mandatory definition @{name} is not a strong public alwaysinline body"
@@ -268,20 +274,26 @@ fn discard_unused(module: &mut Module) {
     module.sync_function_attrs();
 }
 
+fn functions_by_name(functions: &[Function]) -> FxHashMap<&str, &Function> {
+    functions.iter().map(|f| (f.name.as_str(), f)).collect()
+}
+
 /// Drops GNU inline-only bodies after expansion and keeps their external
 /// ABI declarations.
 fn discard_inline_only(module: &mut Module, inline_only: &[&str]) -> Result<(), String> {
     if inline_only.is_empty() {
         return Ok(());
     }
+    let functions = functions_by_name(&module.functions);
+    let mut declared: FxHashSet<String> = module.decls.iter().map(|d| d.name.clone()).collect();
     for name in inline_only {
-        if let Some(function) = module.functions.iter().find(|f| f.name == *name) {
+        if let Some(function) = functions.get(name) {
             if !function.local || function.attrs.weak || function.weak_odr {
                 return Err(format!(
                     "GNU inline implementation @{name} is not a local strong body"
                 ));
             }
-            if !module.decls.iter().any(|decl| decl.name == *name) {
+            if declared.insert((*name).to_owned()) {
                 module.decls.push(keel_ir::FuncDecl {
                     name: (*name).to_owned(),
                     sig: function.sig.clone(),
@@ -290,9 +302,10 @@ fn discard_inline_only(module: &mut Module, inline_only: &[&str]) -> Result<(), 
             }
         }
     }
+    let inline_only: FxHashSet<&str> = inline_only.iter().copied().collect();
     module
         .functions
-        .retain(|function| !inline_only.contains(&function.name.as_str()));
+        .retain(|function| !inline_only.contains(function.name.as_str()));
     for decl in &mut module.decls {
         if inline_only.contains(&decl.name.as_str()) {
             decl.attrs.alwaysinline = false;

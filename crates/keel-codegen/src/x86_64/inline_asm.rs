@@ -92,7 +92,7 @@ pub(super) fn numeric_immediate(constraint: Constraint, value: i64) -> bool {
 }
 
 pub(super) fn plan(
-    module: &Module,
+    symbols: &crate::symbols::Symbols<'_>,
     func: &Function,
     inst: Inst,
     shape: &plan::VectorShape,
@@ -112,7 +112,7 @@ pub(super) fn plan(
     for (&constraint, &arg) in asm.inputs.iter().zip(args) {
         if constraint == Constraint::Imm
             && let Some((symbol, _)) = keel_ir::symbolic_immediate(func, arg)
-            && module
+            && symbols
                 .data_object(func.symbol_name(symbol))
                 .is_some_and(|d| d.thread_local)
         {
@@ -155,7 +155,7 @@ pub(super) fn plan(
             let immediate = iconst(func, arg).is_some_and(|value| numeric_immediate(*op, value))
                 || *op == Constraint::RegImm
                     && keel_ir::symbolic_immediate(func, arg).is_some_and(|(symbol, _)| {
-                        !module
+                        !symbols
                             .data_object(func.symbol_name(symbol))
                             .is_some_and(|d| d.thread_local)
                     });

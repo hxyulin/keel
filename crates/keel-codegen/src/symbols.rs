@@ -54,7 +54,12 @@ impl<'m> Symbols<'m> {
     }
 
     pub fn function(&self, name: &str) -> Option<&'m keel_ir::Function> {
-        Some(&self.module.functions[self.index.get(name)?.definition? as usize])
+        Some(&self.module.functions[self.function_index(name)?])
+    }
+
+    /// The position of a function's definition in the module.
+    pub fn function_index(&self, name: &str) -> Option<usize> {
+        Some(self.index.get(name)?.definition? as usize)
     }
 
     /// Same as [`Module::data_object`].

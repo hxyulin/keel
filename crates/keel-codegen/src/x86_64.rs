@@ -408,7 +408,8 @@ pub(crate) fn compile_output<'module>(
     let mut validated_items = 0;
     out.module_assembly(&module.assembly, pipeline.selector.x86_features());
     out.validate_sources(&mut source_validator, &mut validated_items)?;
-    let symbols = crate::symbols::Symbols::new(module);
+    let symbols = std::sync::Arc::new(crate::symbols::Symbols::new(module));
+    let function_symbols = std::sync::Arc::clone(&symbols);
     let mut deferred = (code_model != CodeModel::Kernel
         && crate::emission::can_outline_calls(module, emission))
     .then(Vec::new);
@@ -427,7 +428,7 @@ pub(crate) fn compile_output<'module>(
         )?;
         if emission.backend_mode == crate::BackendMode::CompileSpeed
             && !debug
-            && let Some(static_bytes) = direct::emit(original, &symbols, out, emission)
+            && let Some(static_bytes) = direct::emit(original, &function_symbols, out, emission)
         {
             return Ok((
                 FrameDebug {
@@ -461,7 +462,7 @@ pub(crate) fn compile_output<'module>(
         let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
         let mut compiler = FunctionCompiler::new(
             &func,
-            &symbols,
+            &function_symbols,
             pools,
             &local_pipeline,
             structured,
@@ -533,7 +534,7 @@ pub(crate) fn compile_output<'module>(
     }
     crate::metadata::finish_module(
         &mut out,
-        module,
+        &symbols,
         crate::Target::X86_64LinuxGnu,
         emission,
         debug.then_some(&frames),
@@ -1338,7 +1339,7 @@ impl<'a> FunctionCompiler<'a> {
                 selection: &covers.selection,
             });
         let inline_asm_plans = plan::plan_inline_asm(
-            module,
+            symbols,
             func,
             present,
             &shape,

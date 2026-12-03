@@ -439,7 +439,7 @@ pub(crate) fn compile_output<'module>(
     }
     crate::metadata::finish_module(
         &mut out,
-        module,
+        &symbols,
         target,
         emission,
         debug.then_some(&frames),

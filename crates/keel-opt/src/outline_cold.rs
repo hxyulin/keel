@@ -16,6 +16,7 @@ pub(crate) static OUTLINE_COLD: crate::ModulePass = crate::ModulePass::scoped(
         }
         let initial = module.functions.len();
         let mut changed = false;
+        let mut taken = None;
         for index in 0..initial {
             let f = &module.functions[index];
             if !(context.enabled)(f) || !eligible(f) {
@@ -38,20 +39,11 @@ pub(crate) static OUTLINE_COLD: crate::ModulePass = crate::ModulePass::scoped(
                 .collect();
             for block in candidates {
                 let name = format!("{}.cold.{}", module.functions[index].name, block);
-                if module.has_symbol(&name)
-                    || module.functions.iter().any(|f| {
-                        f.callees().any(|(_, d)| d.name == name)
-                            || f.data_symbols().any(|(_, symbol)| symbol == name)
-                    })
-                    || module
-                        .data
-                        .iter()
-                        .filter_map(|d| d.init.as_ref())
-                        .flat_map(|init| &init.items)
-                        .any(|item| {
-                            matches!(item, keel_ir::DataItem::Ptr { symbol, .. }
-                            | keel_ir::DataItem::RttiName { symbol } if symbol == &name)
-                        })
+                // Helpers have distinct names and refer only to what their
+                // callers did, so the first answer lasts.
+                if taken
+                    .get_or_insert_with(|| cold_names(module))
+                    .contains(&name)
                 {
                     continue;
                 }
@@ -64,6 +56,34 @@ pub(crate) static OUTLINE_COLD: crate::ModulePass = crate::ModulePass::scoped(
         Some(changed)
     },
 );
+
+/// Every name in the module that a helper could have.
+fn cold_names(module: &keel_ir::Module) -> FxHashSet<String> {
+    let functions = module.functions.iter().flat_map(|f| {
+        let callees = f.callees().map(|(_, d)| d.name.as_str());
+        let data = f.data_symbols().map(|(_, symbol)| symbol);
+        std::iter::once(f.name.as_str()).chain(callees).chain(data)
+    });
+    let pointers = module
+        .data
+        .iter()
+        .filter_map(|d| d.init.as_ref())
+        .flat_map(|init| &init.items)
+        .filter_map(|item| match item {
+            keel_ir::DataItem::Ptr { symbol, .. } | keel_ir::DataItem::RttiName { symbol } => {
+                Some(symbol.as_str())
+            }
+            _ => None,
+        });
+    functions
+        .chain(module.decls.iter().map(|d| d.name.as_str()))
+        .chain(module.data.iter().map(|d| d.name.as_str()))
+        .chain(pointers)
+        .filter(|name| name.contains(".cold."))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn eligible(f: &Function) -> bool {
     f.sig.cc == CallConv::Fast
         && outlinable(f)

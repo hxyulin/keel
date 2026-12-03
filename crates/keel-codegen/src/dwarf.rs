@@ -111,10 +111,11 @@ pub(crate) fn emit_debug_info<T: Sink>(
     out: &mut T,
     format: Format,
     frame_reg: u8,
-    module: &Module,
+    symbols: &crate::symbols::Symbols<'_>,
     frames: &[FrameDebug],
     function_sections: bool,
 ) {
+    let module = symbols.module;
     let l = format.local();
     let elf = format == Format::Elf;
     // A compile-unit span cannot subtract addresses in different sections.
@@ -372,7 +373,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
         out.number(1, 0);
     }
     for global in &module.debug_globals {
-        let Some(data) = module.data_object(&global.symbol) else {
+        let Some(data) = symbols.data_object(&global.symbol) else {
             continue;
         };
         die(
