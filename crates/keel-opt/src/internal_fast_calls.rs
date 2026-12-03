@@ -44,9 +44,7 @@ fn build_thunk(
 ) -> Function {
     let mut f = Function::new(thunk, c_sig);
     f.local = true;
-    // Every address names the thunk, so it has the alignment `name` asks for.
     f.attrs = FunctionAttrs {
-        align: attrs.align,
         noinline: false,
         ..outlined_attrs(&attrs)
     };

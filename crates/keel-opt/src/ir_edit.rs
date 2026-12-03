@@ -70,6 +70,7 @@ pub(crate) fn outlined_attrs(parent: &FunctionAttrs) -> FunctionAttrs {
     FunctionAttrs {
         target_features: parent.target_features.clone(),
         section: parent.section.clone(),
+        align: parent.align,
         optimize: parent.optimize.clone(),
         no_instrument_function: parent.no_instrument_function,
         no_profile_instrument_function: parent.no_profile_instrument_function,
