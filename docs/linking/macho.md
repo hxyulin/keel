@@ -18,7 +18,8 @@ target/release/keel link main.o libhelpers.a -lc++ -o program
 ```
 
 On macOS the default link target is `aarch64-apple-darwin`; libSystem is always
-linked. Supported options:
+linked, after the `-l` libraries. An import binds to the first library that
+exports it. Supported options:
 
 | Option | Meaning |
 | --- | --- |

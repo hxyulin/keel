@@ -165,7 +165,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let args = &native_args;
 
     let mut inputs = Vec::new();
-    let mut libraries = vec!["System".to_owned()];
+    let mut libraries = Vec::new();
     let mut output = PathBuf::from("a.out");
     let mut root = None;
     let mut debug_directory = None;
@@ -232,6 +232,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             macos_sdk().ok_or("SDK discovery failed; pass --sysroot")?
         }
     };
+    // Imports bind to the first library that exports them, so libSystem comes
+    // last, where Clang puts it. An explicit library can replace its functions.
+    libraries.push("System".to_owned());
     let dylibs = load_dylibs(&root, &libraries, |path, root| {
         keel_link::Dylib::from_tbd(path, root).map_err(String::from)
     })?;

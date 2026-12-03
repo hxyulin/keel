@@ -142,6 +142,62 @@ fn macho_dead_strip_cli_aliases_drop_dead_undefined_and_require_exports() {
 }
 
 #[test]
+fn explicit_libraries_take_precedence_over_libsystem() {
+    use object::Object;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("macho-cli-library-order");
+    std::fs::create_dir_all(dir.join("sdk/usr/lib")).unwrap();
+    for (library, symbols) in [("System", "_shared, _only"), ("other", "_shared")] {
+        std::fs::write(
+            dir.join(format!("sdk/usr/lib/lib{library}.tbd")),
+            format!(
+                "--- !tapi-tbd\ntbd-version: 4\ntargets: [arm64-macos]\n\
+                 install-name: '/usr/lib/lib{library}.dylib'\n\
+                 exports:\n  - targets: [arm64-macos]\n    symbols: [{symbols}]\n"
+            ),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.join("main.o"),
+        keel_asm::assemble_object(".globl _main\n_main:\nbl _shared\nbl _only\nret\n").unwrap(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_keel"))
+        .current_dir(&dir)
+        .args(["link", "--target", "aarch64-apple-darwin"])
+        .args(["--sysroot", "sdk", "main.o", "-lother", "-o", "program"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let image = std::fs::read(dir.join("program")).unwrap();
+    let image = object::File::parse(&*image).unwrap();
+    let mut imports: Vec<_> = image
+        .imports()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                String::from_utf8(i.name().to_vec()).unwrap(),
+                String::from_utf8(i.library().to_vec()).unwrap(),
+            )
+        })
+        .collect();
+    imports.sort();
+    assert_eq!(
+        imports,
+        [
+            ("_only".into(), "/usr/lib/libSystem.dylib".into()),
+            ("_shared".into(), "/usr/lib/libother.dylib".into()),
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn exported_weak_odr_addresses_agree_across_objects() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("macho-cli-weak-odr");
     std::fs::create_dir_all(dir.join("sdk/usr/lib")).unwrap();
