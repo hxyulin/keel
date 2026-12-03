@@ -719,6 +719,19 @@ fn unsized_memory_needs_operands_that_fix_its_width() {
 }
 
 #[test]
+fn operands_that_fault_or_give_undefined_results_are_rejected() {
+    for source in [
+        "bswap r11w",
+        "tdpbssd tmm1,tmm7,tmm1",
+        "tdpfp16ps tmm1,tmm1,tmm2",
+        "tdpbuud tmm1,tmm2,tmm2",
+    ] {
+        let object = keel_asm::x86::assemble_object_with_features(source, Features::all_known());
+        assert!(object.is_err(), "{source}");
+    }
+}
+
+#[test]
 fn rel8_core_branches_labels_relocations_and_boundaries() {
     let ops = [
         "loop",

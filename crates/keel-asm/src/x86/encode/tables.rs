@@ -942,6 +942,16 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
     {
         return Err("loop requires a plain symbol target".into());
     }
+    if matches!(i.opcode, Bswap) && i.operands.iter().any(|o| width(o) == 16) {
+        return Err("the result of a 16-bit BSWAP is undefined".into());
+    }
+    let tile = |o: &Operand| matches!(o, R(r) if r.class == RegisterClass::Tile);
+    if let [a, b, c] = i.operands.as_slice()
+        && tile(a)
+        && (a == b || a == c || b == c)
+    {
+        return Err("tile operands must be distinct registers".into());
+    }
     if matches!(i.opcode, Mov)
         && matches!(i.operands.first(),Some(R(r)) if r.class==RegisterClass::Segment&&r.number==1)
     {
