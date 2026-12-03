@@ -90,3 +90,16 @@ fn instruction_bytes_match_clang_aarch64_elf() {
     assert_eq!(text(&actual), text(&reference));
     std::fs::remove_dir_all(dir).unwrap();
 }
+#[test]
+fn instructions_align_their_section() {
+    let bytes = keel_asm::assemble_elf_object(
+        ".text\nnop\n.ascii \"text\"\n.section .init.text,\"ax\",%progbits\nret\n.data\n.byte 1\n",
+    )
+    .unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let align = |name| file.section_by_name(name).unwrap().align();
+    assert_eq!(
+        [align(".text"), align(".init.text"), align(".data")],
+        [4, 4, 1]
+    );
+}

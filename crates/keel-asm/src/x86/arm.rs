@@ -48,6 +48,8 @@ pub(super) fn word(
     {
         return Err("AArch64 instruction requires aligned executable PROGBITS data".into());
     }
+    let section = &mut a.sections[a.current];
+    section.align = section.align.max(4);
     if let Some((kind, name, addend)) = &w.relocation {
         let id = a.symbols.intern(name);
         let expr = Expr {
