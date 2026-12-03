@@ -9,7 +9,7 @@ fn branch(line: &str, range: u64) -> Option<(&str, u64)> {
     let (op, args) = line.split_once(char::is_whitespace)?;
     if op.starts_with("b.") {
         Some((args.trim(), range))
-    } else if matches!(op, "cbz" | "cbnz") {
+    } else if matches!(op, "cbz" | "cbnz" | "adr") {
         args.split_once(',').map(|(_, label)| (label.trim(), range))
     } else if matches!(op, "tbz" | "tbnz") {
         args.splitn(3, ',')
@@ -132,6 +132,11 @@ fn rewrite(lines: &[String], long: &[bool], local: &str, n: &mut usize) -> Strin
                 .trim()
                 .split_once(char::is_whitespace)
                 .expect("branch operands");
+            if op == "adr" {
+                let (reg, _) = args.split_once(',').expect("adr operands");
+                out.push_str(&super::super::page_address(reg.trim(), target, local));
+                continue;
+            }
             let near = format!("{local}_near{n}");
             *n += 1;
             let near = macho::Symbol(&near);
@@ -200,6 +205,11 @@ pub(super) fn relax_program(program: &mut Program, local: &str) {
     let mut items = Vec::new();
     for (item, span) in std::mem::take(&mut program.items).into_iter().zip(spans) {
         match item {
+            Item::Symbolic(keel_asm_ir::SymbolicInstruction::Address { register, target })
+                if long[span.start] =>
+            {
+                items.extend(page_address(register, target));
+            }
             Item::Symbolic(s) if long[span.start] => {
                 let near = format!("{local}_near{n}");
                 n += 1;
@@ -291,6 +301,30 @@ mod routes {
                 "tbz w0, #7, back".into(),
             ];
             assert_eq!(plan(&lines, 1 << 20)[2], expands);
+        }
+    }
+
+    #[test]
+    fn distant_addresses_use_two_instructions_in_both_routes() {
+        use keel_asm_ir::{Directive, SymbolicInstruction as S};
+        for (space, expands) in [(1048568, false), (1048576, true)] {
+            let mut program = Program::new();
+            program.symbolic(S::Address {
+                register: 17,
+                target: "Ltest_table".into(),
+            });
+            program.directive(Directive::Space(space));
+            program.label("Ltest_table");
+            let mut text = format!("\tadr\tx17, Ltest_table\n\t.space {space}\nLtest_table:\n");
+            let source = text.clone();
+            relax_program(&mut program, "Ltest");
+            relax_source(&mut text, "Ltest");
+            assert_eq!(text != source, expands, "{text}");
+            assert_eq!(program.items.len(), if expands { 4 } else { 3 });
+            assert_eq!(
+                keel_asm::assemble_program_object(&program, Default::default()).unwrap(),
+                keel_asm::assemble_object(&text).unwrap()
+            );
         }
     }
 

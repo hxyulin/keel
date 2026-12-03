@@ -461,6 +461,8 @@ const COND_BRANCH_RANGE: usize = 1 << 20;
 /// Makes the conditional branches of a function too big for them to be
 /// sure to reach their targets into a branch on the opposite condition
 /// over a `b`, which reaches ±128 MiB. Interpreter loops get that big.
+/// `adr` has the same range and becomes `adrp` and `add`: a shared dispatch
+/// tail can be far from the table it loads.
 /// Relaxes the function whose text is `out[start..]`. New labels start with
 /// `local`.
 fn relax_branches(out: &mut String, start: usize, local: &str, test_bits: bool) {
@@ -511,6 +513,12 @@ fn relax_text(out: &mut String, local: &str, n: &mut usize) {
         {
             let (reg, target) = rest.split_once(", ").expect("cbz reg, label");
             Some(far(format!("{op}\t{reg}, "), target))
+        } else if let Some((reg, target)) = line
+            .strip_prefix("\tadr\t")
+            .and_then(|rest| rest.split_once(", "))
+            .filter(|(_, target)| target.trim_matches('"').starts_with(local))
+        {
+            Some(page_address(reg, target, local))
         } else {
             None
         };
@@ -526,6 +534,15 @@ fn relax_text(out: &mut String, local: &str, n: &mut usize) {
         }
     }
     *out = relaxed;
+}
+
+/// `adr reg, target` for a target anywhere in the section.
+fn page_address(reg: &str, target: &str, local: &str) -> String {
+    if local.starts_with(Format::Elf.local()) {
+        format!("\tadrp\t{reg}, {target}\n\tadd\t{reg}, {reg}, :lo12:{target}\n")
+    } else {
+        format!("\tadrp\t{reg}, {target}@PAGE\n\tadd\t{reg}, {reg}, {target}@PAGEOFF\n")
+    }
 }
 
 /// The condition code that holds when `cond` does not.

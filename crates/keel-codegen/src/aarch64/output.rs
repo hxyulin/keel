@@ -406,6 +406,9 @@ impl Output {
                     });
                     items.push(Item::Label(near));
                 }
+                Item::Symbolic(keel_asm_ir::SymbolicInstruction::Address { register, target }) => {
+                    items.extend(page_address(register, target));
+                }
                 Item::Text(mut text) => {
                     super::relax_text(&mut text, local, &mut n);
                     items.push(Item::Text(text));
@@ -443,6 +446,24 @@ impl Output {
             .sum::<usize>();
         instructions >= super::COND_BRANCH_RANGE / 4
     }
+}
+/// The structured form of [`super::page_address`].
+fn page_address(register: u8, target: String) -> [Item; 2] {
+    use keel_asm_ir::{PageKind, SymbolicInstruction as S};
+    [
+        Item::Symbolic(S::PageAddress {
+            register,
+            kind: PageKind::Direct,
+            target: target.clone(),
+        }),
+        Item::Symbolic(S::PageOffset {
+            register,
+            base: register,
+            load: false,
+            kind: PageKind::Direct,
+            target,
+        }),
+    ]
 }
 /// Exactly the `Display` text of `s` and a newline, without `fmt::write`.
 fn write_symbolic(out: &mut crate::text::Text, s: &keel_asm_ir::SymbolicInstruction) {
