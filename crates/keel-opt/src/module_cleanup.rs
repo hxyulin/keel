@@ -6,7 +6,10 @@ use keel_ir::{CallConv, FuncDecl, Function, InstData, Module, Purpose};
 pub(crate) static EMPTY_CALLS: crate::ModulePass = crate::ModulePass::scoped(
     "empty-calls",
     "remove void calls to bound definitions consisting only of a return",
-    |module, context| Some(remove_empty_calls(module, context.enabled)),
+    |module, context| {
+        remove_empty_calls(module, context.enabled, context.changed);
+        Some(context.changed.contains(&true))
+    },
 );
 
 // Prove termination as well as absence of effects. In particular, loops, loads,
@@ -27,15 +30,19 @@ fn empty(f: &Function) -> bool {
     })
 }
 
-fn remove_empty_calls(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
+fn remove_empty_calls(
+    module: &mut Module,
+    enabled: &dyn Fn(&Function) -> bool,
+    changed: &mut Vec<bool>,
+) {
     let summaries: FxHashMap<_, _> = module
         .functions
         .iter()
         .filter(|f| empty(f))
         .map(|f| (f.name.clone(), f.sig.clone()))
         .collect();
-    let mut changed = false;
-    for f in &mut module.functions {
+    changed.resize(module.functions.len(), false);
+    for (f, changed) in module.functions.iter_mut().zip(changed) {
         if !enabled(f) {
             continue;
         }
@@ -56,10 +63,9 @@ fn remove_empty_calls(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) 
             // Argument evaluation remains in the caller. DCE may remove only
             // operands that independently satisfy its effect/trap contract.
             f.remove_inst(i);
-            changed = true;
+            *changed = true;
         }
     }
-    changed
 }
 
 pub(crate) static UNUSED_FUNCTIONS: crate::ModulePass = crate::ModulePass::scoped(
