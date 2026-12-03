@@ -453,9 +453,10 @@ pub(crate) fn compile_output<'module>(
         };
         let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
         let func = boundary.as_ref().unwrap_or(original);
-        let promoted = crate::aggregate_results::promote(func, debug, Pieces::pair);
+        let pieces = aggregate_inputs::register_pieces;
+        let promoted = crate::aggregate_results::promote(func, debug, pieces);
         let promoted =
-            crate::aggregate_results::promote_exits(&promoted, debug, emission.goal, Pieces::pair);
+            crate::aggregate_results::promote_exits(&promoted, debug, emission.goal, pieces);
         let promoted_inputs = aggregate_inputs::promote(&promoted, debug, call_alignment);
         let promoted_outputs = crate::aggregate_outputs::promote(&promoted_inputs, debug, |sig| {
             aggregate_outputs::plan(
@@ -2816,7 +2817,8 @@ impl<'a> FunctionCompiler<'a> {
     /// registers. A struct passed in registers is loaded into staging
     /// slots, from which the parallel copy fills the registers along with
     /// the scalars: loading it straight into them could overwrite another
-    /// argument's source. Values live across the call are in callee-saved
+    /// argument's source. The XMM registers are loaded after the copy
+    /// instead, if it keeps the struct's address. Values live across the call are in callee-saved
     /// registers or spill slots, so nothing needs saving.
     ///
     /// Narrow arguments marked `sext`/`uext` are extended to 32 bits in
@@ -2852,6 +2854,8 @@ impl<'a> FunctionCompiler<'a> {
         let mut narrow = 0u32;
         let mut pair_loads = [None; 16];
         let mut last_pair_loads = Vec::new();
+        let mut last_float_loads = Vec::new();
+        let overwritten = &sysv::INT_ARGS[..usize::from(placement.ints)];
         self.vector_spills
             .retain(|&slot, _| slot < self.alloc.spill_slots || Some(slot) == self.copy_temp);
         let mut staged = self.alloc.spill_slots;
@@ -2970,10 +2974,20 @@ impl<'a> FunctionCompiler<'a> {
                         moves.push((Loc::Reg(registers[1]), Loc::Stack(slot + 1)));
                         continue;
                     }
-                    let p = self.use_reg(arg, S1);
                     let size = layout.size();
+                    let keeps_address =
+                        !matches!(self.loc(arg), Loc::Reg(r) if overwritten.contains(&r));
+                    let mut address = None;
                     for sysv::RegPiece { offset, loc: r } in regs {
-                        self.load_chunk(S0, p, offset, (size - offset).min(8));
+                        let bytes = (size - offset).min(8);
+                        if let Loc::FReg(r) = r
+                            && keeps_address
+                        {
+                            last_float_loads.push((arg, offset, bytes, r));
+                            continue;
+                        }
+                        let p = *address.get_or_insert_with(|| self.use_reg(arg, S1));
+                        self.load_chunk(S0, p, offset, bytes);
                         self.emit(Opcode::Mov, [asm_arg(self.slot(staged)), asm_arg(r64(0))]);
                         moves.push((r, Loc::Stack(staged)));
                         staged += 1;
@@ -3040,6 +3054,15 @@ impl<'a> FunctionCompiler<'a> {
         }
         for (dst, at) in last_pair_loads {
             self.emit(Opcode::Mov, [asm_arg(r64(dst)), asm_arg(sized(at, 64))]);
+        }
+        for (arg, offset, bytes, r) in last_float_loads {
+            let base = match self.fixed_pair_offset(arg) {
+                Some(frame) => self.frame(frame),
+                None => memory(r64(self.use_reg(arg, S0)), 0),
+            };
+            let ty = if bytes == 4 { Type::F32 } else { Type::F64 };
+            let from = sized(offset_memory(&base, i128::from(offset)), ptr(ty));
+            self.emit(movs(ty), [asm_arg(simd(r, ty)), asm_arg(from)]);
         }
         moves.clear();
         self.copies = moves;

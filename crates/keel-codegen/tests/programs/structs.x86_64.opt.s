@@ -111,12 +111,8 @@
 	mov	rsi, rdi
 .Lk_pass_d2_block0:
 	# v1 = call @c_d2(v0)
-	mov	rax, qword ptr [rsi]
-	mov	qword ptr [rbp + -16], rax
-	mov	rax, qword ptr [rsi + 8]
-	mov	qword ptr [rbp + -8], rax
-	movsd	xmm0, qword ptr [rbp + -16]
-	movsd	xmm1, qword ptr [rbp + -8]
+	movsd	xmm0, qword ptr [rsi]
+	movsd	xmm1, qword ptr [rsi + 8]
 	call	"c_d2"@PLT
 	mov	rsi, rax
 	# return v1
@@ -144,12 +140,8 @@
 	mov	rsi, rdi
 .Lk_pass_f3_block0:
 	# v1 = call @c_f3(v0)
-	mov	rax, qword ptr [rsi]
-	mov	qword ptr [rbp + -16], rax
-	mov	eax, dword ptr [rsi + 8]
-	mov	qword ptr [rbp + -8], rax
-	movsd	xmm0, qword ptr [rbp + -16]
-	movsd	xmm1, qword ptr [rbp + -8]
+	movsd	xmm0, qword ptr [rsi]
+	movss	xmm1, dword ptr [rsi + 8]
 	call	"c_f3"@PLT
 	mov	rsi, rax
 	# return v1
@@ -177,12 +169,8 @@
 	mov	rsi, rdi
 .Lk_pass_f4_block0:
 	# v1 = call @c_f4(v0)
-	mov	rax, qword ptr [rsi]
-	mov	qword ptr [rbp + -16], rax
-	mov	rax, qword ptr [rsi + 8]
-	mov	qword ptr [rbp + -8], rax
-	movsd	xmm0, qword ptr [rbp + -16]
-	movsd	xmm1, qword ptr [rbp + -8]
+	movsd	xmm0, qword ptr [rsi]
+	movsd	xmm1, qword ptr [rsi + 8]
 	call	"c_f4"@PLT
 	mov	rsi, rax
 	# return v1
@@ -210,12 +198,10 @@
 	mov	rsi, rdi
 .Lk_pass_dl_block0:
 	# v1 = call @c_dl(v0)
-	mov	rax, qword ptr [rsi]
-	mov	qword ptr [rbp + -16], rax
 	mov	rax, qword ptr [rsi + 8]
-	mov	qword ptr [rbp + -8], rax
-	movsd	xmm0, qword ptr [rbp + -16]
-	mov	rdi, qword ptr [rbp + -8]
+	mov	qword ptr [rbp + -16], rax
+	mov	rdi, qword ptr [rbp + -16]
+	movsd	xmm0, qword ptr [rsi]
 	call	"c_dl"@PLT
 	mov	rsi, rax
 	# return v1
@@ -968,11 +954,6 @@
 	mov	word ptr [rsp + 16], ax
 	mov	al, byte ptr [rcx + 2]
 	mov	byte ptr [rsp + 18], al
-	mov	rcx, qword ptr [rbp + -72]
-	mov	rax, qword ptr [rcx]
-	mov	qword ptr [rbp + -56], rax
-	mov	eax, dword ptr [rcx + 8]
-	mov	qword ptr [rbp + -48], rax
 	mov	rcx, qword ptr [rbp + -64]
 	mov	rax, qword ptr [rcx]
 	mov	qword ptr [rsp + 24], rax
@@ -991,8 +972,10 @@
 	mov	rcx, r13
 	mov	r8, r14
 	mov	r9, r15
-	movsd	xmm0, qword ptr [rbp + -56]
-	movsd	xmm1, qword ptr [rbp + -48]
+	mov	rax, qword ptr [rbp + -72]
+	movsd	xmm0, qword ptr [rax]
+	mov	rax, qword ptr [rbp + -72]
+	movss	xmm1, dword ptr [rax + 8]
 	call	"c_after8"@PLT
 	mov	rsi, rax
 	# return v12
@@ -1672,4 +1655,57 @@
 .Lk_roundtrip_end:
 	.cfi_endproc
 	.size "k_roundtrip", .-"k_roundtrip"
+	.section	".text","ax",@progbits
+	.globl "k_late"
+	.p2align	4
+	.type	"k_late",@function
+"k_late":
+.Lk_late_begin:
+	.cfi_startproc
+	push	rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	mov	rbp, rsp
+	.cfi_def_cfa_register 6
+	push	rbx
+	.cfi_offset 3, -24
+	sub	rsp, 24
+	mov	r8, rdx
+	mov	r9, rcx
+	mov	r11, rsi
+	mov	rsi, rdi
+	mov	rdi, r11
+.Lk_late_block0:
+	# v4 = symbol_addr @late
+	lea	rbx, [rip + "late"]
+	# v5 = call @c_late(v0, v1, v2, v3, v4)
+	mov	rax, qword ptr [rbx + 8]
+	mov	qword ptr [rbp + -32], rax
+	mov	rdx, r8
+	mov	rcx, r9
+	mov	r8, qword ptr [rbp + -32]
+	mov	r11, rdi
+	mov	rdi, rsi
+	mov	rsi, r11
+	movsd	xmm0, qword ptr [rbx]
+	call	"c_late"@PLT
+	mov	rsi, rax
+	# return v5
+	mov	rax, rsi
+	lea	rsp, [rbp + -8]
+	pop	rbx
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+.Lk_late_end:
+	.cfi_endproc
+	.size "k_late", .-"k_late"
+	.section	".data","wa",@progbits
+	.globl "late"
+	.type	"late",@object
+	.size "late", 16
+	.p2align	3
+"late":
+	.quad 4612811918334230528
+	.quad 7
 	.section	".note.GNU-stack","",@progbits

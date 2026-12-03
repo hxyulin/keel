@@ -1,4 +1,5 @@
-//! Replan the System V call before passing a pair as two SSA words.
+//! Replan the System V call before passing an aggregate as SSA words.
+use super::aggregate_inputs::register_pieces;
 use super::sysv::{self, ArgLoc, RegPiece, Slot};
 use crate::aggregate_outputs::Plan;
 use crate::aggregate_results::Pieces;
@@ -18,11 +19,13 @@ pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> 
             let Purpose::ByVal(layout) = &param.purpose else {
                 return None;
             };
-            Pieces::pair(layout).filter(|_| {
-                matches!(loc, ArgLoc::InRegs(_))
-                    || matches!(loc, ArgLoc::OnStack(_))
-                        && usize::from(before.ints) == sysv::INT_ARGS.len()
-            })
+            match loc {
+                ArgLoc::InRegs(_) => register_pieces(layout),
+                ArgLoc::OnStack(_) if usize::from(before.ints) == sysv::INT_ARGS.len() => {
+                    Pieces::pair(layout)
+                }
+                _ => None,
+            }
         })
         .collect();
     let on_stack = |loc: &ArgLoc| matches!(loc, ArgLoc::Value(Slot::Stack(_)) | ArgLoc::OnStack(_));
@@ -49,41 +52,30 @@ pub(super) fn plan(old: &Signature, call_alignment: u32, prefer_loads: bool) -> 
     let mut positions = after.locs.iter();
     for &index in &plan.order {
         let loc = &before.locs[index];
-        let low = positions.next()?;
-        if plan.split[index].is_none() {
-            if loc != low {
+        let Some(pieces) = plan.split[index] else {
+            if Some(loc) != positions.next() {
                 return None;
             }
             continue;
-        }
-        let high = positions.next()?;
-        let same = match (loc, low, high) {
-            (
-                ArgLoc::InRegs(regs),
-                ArgLoc::Value(Slot::Regs(lo, None)),
-                ArgLoc::Value(Slot::Regs(hi, None)),
-            ) => {
-                regs.as_slice()
-                    == [
-                        RegPiece {
-                            offset: 0,
-                            loc: *lo,
-                        },
-                        RegPiece {
-                            offset: 8,
-                            loc: *hi,
-                        },
-                    ]
-            }
-            (
-                ArgLoc::OnStack(from),
-                ArgLoc::Value(Slot::Stack(lo)),
-                ArgLoc::Value(Slot::Stack(hi)),
-            ) => from == lo && *hi == from + 8,
-            _ => false,
         };
-        if !same {
-            return None;
+        for piece in 0..pieces.count {
+            let same = match (loc, positions.next()?) {
+                (ArgLoc::InRegs(regs), ArgLoc::Value(Slot::Regs(register, None))) => {
+                    regs.len() == pieces.count
+                        && regs[piece]
+                            == RegPiece {
+                                offset: 8 * piece as u64,
+                                loc: *register,
+                            }
+                }
+                (ArgLoc::OnStack(from), ArgLoc::Value(Slot::Stack(at))) => {
+                    *at == from + 8 * piece as u32
+                }
+                _ => false,
+            };
+            if !same {
+                return None;
+            }
         }
     }
     Some(plan)

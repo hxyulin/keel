@@ -462,7 +462,12 @@ Each accessed field must have an exact, non-volatile load or store and a
 known value on every incoming path. Calls and escaping home addresses retain
 ordinary lowering.
 
-Incoming eight-byte byval copies in integer registers can also supply scalar
+Aggregates of only `float` or `double` members use registers the same way when
+their size is 8 or 16 bytes. Each XMM register is one f64 value in the backend's
+signature, so two `float` members share one. Arguments, results and private
+homes at call sites all qualify.
+
+Incoming eight-byte byval copies in argument registers can also supply scalar
 loads directly. The backend checks the ABI locations of all parameters and only
 removes the copy when its address stays private and every access is a
 non-volatile load within a register word.

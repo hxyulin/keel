@@ -204,6 +204,46 @@ block0(v0: i128):
         execute(&bytes);
     }
 }
+
+#[test]
+fn float_structs_stay_in_registers() {
+    let module = keel_ir::parse(include_str!("fixtures/struct_registers.keel")).unwrap();
+    for allocator in [AllocationTier::Fast, AllocationTier::Full] {
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &allocator,
+        };
+        let registers = &keel_codegen::x86_64::REGISTERS;
+        let text = keel_codegen::x86_64::compile_with_pipeline(&module, registers, &pipeline);
+        let text = text.unwrap();
+        for name in ["add", "swap"] {
+            let (_, body) = text.split_once(&format!("\n\"{name}\":")).unwrap();
+            let (body, _) = body.split_once(&format!(".L{name}_end:")).unwrap();
+            assert!(!body.contains("ptr [rbp"), "{body}");
+        }
+        let (_, caller) = text.split_once("\n\"call_add\":").unwrap();
+        assert!(!caller.contains("stack_addr"), "{caller}");
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        {
+            let object = keel_asm::x86::assemble_object(&text).unwrap();
+            let dir = keel_test_support::TempDir::new("x86-struct-registers");
+            std::fs::write(dir.join("test.o"), object).unwrap();
+            std::fs::write(
+                dir.join("oracle.c"),
+                include_str!("fixtures/struct_registers.c"),
+            )
+            .unwrap();
+            let run = |command: &mut std::process::Command| {
+                assert!(command.status().unwrap().success());
+            };
+            run(std::process::Command::new("cc")
+                .args(["-O2", "-no-pie", "oracle.c", "test.o", "-o", "run"])
+                .current_dir(&dir));
+            run(&mut std::process::Command::new(dir.join("run")));
+        }
+    }
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn execute(bytes: &[u8]) {
     use std::{fs, process::Command};

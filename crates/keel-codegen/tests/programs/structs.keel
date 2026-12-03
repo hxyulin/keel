@@ -370,3 +370,15 @@ block0(v0: i64):
     v5 = iadd v3, v4
     return v5
 }
+
+; Reloading a spilled struct address next to the call must not overwrite the
+; other arguments.
+data @late = align 8 { i64 0x4004000000000000, i64 7 }
+decl @c_late(i64, i64, i64, i64, ptr byval {f64, i64}) -> i64
+
+func @k_late(i64, i64, i64, i64) -> i64 {
+block0(v0: i64, v1: i64, v2: i64, v3: i64):
+    v4 = symbol_addr @late
+    v5 = call @c_late(v0, v1, v2, v3, v4)
+    return v5
+}
