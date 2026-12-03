@@ -122,6 +122,23 @@ fn comdat_survives_partial_linking_and_losing_references_disappear() {
     assert_eq!(payload(&exe, "payload", 8), 11u64.to_le_bytes());
 }
 #[test]
+fn retained_sections_keep_the_gnu_abi_and_addrsig_is_dropped() {
+    let mut input = assemble(
+        ".data\n.globl kept\nkept: .quad 1\n.section retained,\"awR\",@progbits\n.quad 2\n.section .addrsig,\"\",@progbits\n.byte 1\n",
+    );
+    let file = object::File::parse(input.as_slice()).unwrap();
+    let index = file.section_by_name(".addrsig").unwrap().index().0;
+    let shoff = u64::from_le_bytes(input[40..48].try_into().unwrap()) as usize;
+    input[shoff + index * 64 + 4..][..4].copy_from_slice(&0x6fff4c03u32.to_le_bytes());
+    let output = partial(&[input]).unwrap().bytes;
+    assert_eq!(output[7], object::elf::ELFOSABI_GNU);
+    let file = object::File::parse(output.as_slice()).unwrap();
+    assert!(file.section_by_name("retained").is_some());
+    assert!(file.section_by_name(".addrsig").is_none());
+    let plain = partial(&[assemble(".data\n.quad 1\n")]).unwrap().bytes;
+    assert_eq!(plain[7], object::elf::ELFOSABI_NONE);
+}
+#[test]
 fn duplicate_strong_and_non_object_inputs_reject() {
     let object = assemble(".text\n.globl duplicate\nduplicate: ret\n");
     assert!(

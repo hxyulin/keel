@@ -555,15 +555,10 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         sframe_section.as_ref().map(|(section, _)| *section),
         &note_plan,
     )?;
-    let os_abi = if sections.iter().any(|s| s.flags & 0x200000 != 0) {
-        3
-    } else {
-        0
-    };
     write_file_header(
         &mut bytes,
         options.machine,
-        os_abi,
+        os_abi(sections.iter().map(|s| s.flags)),
         Some((entry, phdrs.len())),
         (shoff, section_headers),
     );
@@ -2318,6 +2313,15 @@ fn program_headers(
     }
     Ok(phdrs)
 }
+/// `SHF_GNU_RETAIN` only has a meaning in files with the GNU OS ABI.
+fn os_abi(mut section_flags: impl Iterator<Item = u64>) -> u8 {
+    if section_flags.any(|flags| flags & u64::from(object::elf::SHF_GNU_RETAIN) != 0) {
+        object::elf::ELFOSABI_GNU
+    } else {
+        object::elf::ELFOSABI_NONE
+    }
+}
+
 /// Write an ELF64 little-endian file header. Executables supply the entry
 /// address and program header count; partial links have no program headers.
 fn write_file_header(

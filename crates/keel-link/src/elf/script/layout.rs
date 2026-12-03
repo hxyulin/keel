@@ -4,8 +4,9 @@ use super::{Assignment, Command, Expr, Output, Phdr, Script};
 use crate::{
     Result,
     elf::{
-        Executable, Machine, Options, PAGE, Section, Symbol, Unit, end, reloc::x86_64, shdr,
-        string, symbol_and_section_tables, symbol_record, write_file_header, write_program_header,
+        Executable, Machine, Options, PAGE, Section, Symbol, Unit, end, os_abi, reloc::x86_64,
+        shdr, string, symbol_and_section_tables, symbol_record, write_file_header,
+        write_program_header,
     },
 };
 use object::SymbolSection;
@@ -1196,7 +1197,7 @@ fn emit(
     write_file_header(
         &mut bytes,
         Machine::X86_64,
-        0,
+        os_abi(layout.outputs.iter().map(|o| o.flags)),
         Some((entry, phnum)),
         (shoff, headers.len()),
     );

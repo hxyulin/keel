@@ -3,13 +3,17 @@
 //! Unlike executable linking, undefined symbols, common storage and relocations
 //! remain in the output. No instruction or address relocation is applied here.
 use super::{
-    Executable, LIMIT, Machine, definition_rank, input, merge_visibility, shdr,
+    Executable, LIMIT, Machine, definition_rank, input, merge_visibility, os_abi, shdr,
     symbol_and_section_tables, symbol_record, write_file_header,
 };
 use crate::{Input, Result};
 use object::read::elf::{FileHeader, SectionHeader};
 use object::{Object, ObjectSection, ObjectSymbol, SymbolFlags, SymbolSection};
 use std::collections::BTreeMap;
+
+/// Clang's list of address-significant symbols. Its symbol indexes do not
+/// survive a merge.
+const SHT_LLVM_ADDRSIG: u32 = 0x6fff4c03;
 
 struct Section {
     name: Vec<u8>,
@@ -131,6 +135,7 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
                 return Err("REL relocations are unsupported; use RELA".into());
             }
             if kind == object::elf::SHT_SYMTAB
+                || kind == SHT_LLVM_ADDRSIG
                 || index == symbol_strings
                 || index == section_strings
             {
@@ -443,7 +448,8 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
         &[],
     )?;
     debug_assert_eq!(bytes.len(), total as usize);
-    write_file_header(&mut bytes, machine, 0, None, (shoff, headers.len()));
+    let abi = os_abi(sections.iter().map(|section| section.flags));
+    write_file_header(&mut bytes, machine, abi, None, (shoff, headers.len()));
     Ok(Executable {
         bytes,
         warnings: Vec::new(),
