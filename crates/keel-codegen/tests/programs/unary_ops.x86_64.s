@@ -21,7 +21,7 @@
 	neg	edi
 	# v4 = iconst.i8 0
 	# v5 = icmp.ne v3, v4
-	cmp	dil, 0
+	test	dil, dil
 	setne	dil
 	# v6 = iconst.i32 1
 	mov	r8d, 1
@@ -122,7 +122,7 @@
 	mov	edi, eax
 	# v32 = iconst.i8 0
 	# v33 = icmp.ne v31, v32
-	cmp	dil, 0
+	test	dil, dil
 	setne	dil
 	# v34 = iconst.i32 5
 	mov	r8d, 5
@@ -195,7 +195,7 @@
 	mov	edi, eax
 	# v60 = iconst.i8 0
 	# v61 = icmp.ne v59, v60
-	cmp	dil, 0
+	test	dil, dil
 	setne	dil
 	# v62 = iconst.i32 9
 	mov	r8d, 9
@@ -271,7 +271,7 @@
 	not	edi
 	# v81 = iconst.i8 0
 	# v82 = icmp.ne v80, v81
-	cmp	dil, 0
+	test	dil, dil
 	setne	dil
 	# v83 = iconst.i32 12
 	mov	r8d, 12
@@ -293,7 +293,7 @@
 	mov	edi, eax
 	# v88 = iconst.i8 0
 	# v89 = icmp.ne v87, v88
-	cmp	dil, 0
+	test	dil, dil
 	setne	dil
 	# v90 = iconst.i32 13
 	mov	r8d, 13
@@ -312,7 +312,7 @@
 	mov	edi, eax
 	# v95 = iconst.i8 0
 	# v96 = icmp.ne v94, v95
-	cmp	dil, 0
+	test	dil, dil
 	setne	dil
 	# v97 = iconst.i32 14
 	mov	r8d, 14
@@ -410,7 +410,7 @@
 	mov	edi, eax
 	# v123 = iconst.i8 0
 	# v124 = icmp.ne v122, v123
-	cmp	dil, 0
+	test	dil, dil
 	setne	dil
 	# v125 = iconst.i32 18
 	mov	r8d, 18
@@ -644,7 +644,7 @@
 	mov	edi, eax
 	# v193 = iconst.i8 0
 	# v194 = icmp.ne v192, v193
-	cmp	dil, 0
+	test	dil, dil
 	setne	dil
 	# v195 = iconst.i32 28
 	mov	r8d, 28
@@ -663,7 +663,7 @@
 	mov	edi, eax
 	# v200 = iconst.i8 0
 	# v201 = icmp.ne v199, v200
-	cmp	dil, 0
+	test	dil, dil
 	setne	dil
 	# v202 = iconst.i32 29
 	mov	r8d, 29
@@ -840,7 +840,7 @@
 	neg	edi
 	# v249 = iconst.i16 0
 	# v250 = icmp.ne v248, v249
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v251 = iconst.i32 36
 	mov	r8d, 36
@@ -941,7 +941,7 @@
 	mov	edi, eax
 	# v277 = iconst.i16 0
 	# v278 = icmp.ne v276, v277
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v279 = iconst.i32 40
 	mov	r8d, 40
@@ -957,7 +957,7 @@
 	rol	di, 8
 	# v284 = iconst.i16 0
 	# v285 = icmp.ne v283, v284
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v286 = iconst.i32 41
 	mov	r8d, 41
@@ -1030,7 +1030,7 @@
 	mov	edi, eax
 	# v312 = iconst.i16 0
 	# v313 = icmp.ne v311, v312
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v314 = iconst.i32 45
 	mov	r8d, 45
@@ -1122,7 +1122,7 @@
 	not	edi
 	# v340 = iconst.i16 0
 	# v341 = icmp.ne v339, v340
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v342 = iconst.i32 49
 	mov	r8d, 49
@@ -1144,7 +1144,7 @@
 	mov	edi, eax
 	# v347 = iconst.i16 0
 	# v348 = icmp.ne v346, v347
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v349 = iconst.i32 50
 	mov	r8d, 50
@@ -1163,7 +1163,7 @@
 	mov	edi, eax
 	# v354 = iconst.i16 0
 	# v355 = icmp.ne v353, v354
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v356 = iconst.i32 51
 	mov	r8d, 51
@@ -1277,7 +1277,7 @@
 	mov	edi, eax
 	# v389 = iconst.i16 0
 	# v390 = icmp.ne v388, v389
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v391 = iconst.i32 56
 	mov	r8d, 56
@@ -1543,7 +1543,7 @@
 	mov	edi, eax
 	# v473 = iconst.i16 0
 	# v474 = icmp.ne v472, v473
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v475 = iconst.i32 68
 	mov	r8d, 68
@@ -1562,7 +1562,7 @@
 	mov	edi, eax
 	# v480 = iconst.i16 0
 	# v481 = icmp.ne v479, v480
-	cmp	di, 0
+	test	di, di
 	setne	dil
 	# v482 = iconst.i32 69
 	mov	r8d, 69
@@ -1771,7 +1771,7 @@
 	neg	edi
 	# v543 = iconst.i32 0
 	# v544 = icmp.ne v542, v543
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v545 = iconst.i32 78
 	mov	r8d, 78
@@ -1869,7 +1869,7 @@
 	mov	edi, eax
 	# v571 = iconst.i32 0
 	# v572 = icmp.ne v570, v571
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v573 = iconst.i32 82
 	mov	r8d, 82
@@ -1885,7 +1885,7 @@
 	bswap	edi
 	# v578 = iconst.i32 0
 	# v579 = icmp.ne v577, v578
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v580 = iconst.i32 83
 	mov	r8d, 83
@@ -1956,7 +1956,7 @@
 	mov	rdi, rax
 	# v606 = iconst.i32 0
 	# v607 = icmp.ne v605, v606
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v608 = iconst.i32 87
 	mov	r8d, 87
@@ -2047,7 +2047,7 @@
 	not	edi
 	# v634 = iconst.i32 0
 	# v635 = icmp.ne v633, v634
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v636 = iconst.i32 91
 	mov	r8d, 91
@@ -2067,7 +2067,7 @@
 	mov	edi, eax
 	# v641 = iconst.i32 0
 	# v642 = icmp.ne v640, v641
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v643 = iconst.i32 92
 	mov	r8d, 92
@@ -2086,7 +2086,7 @@
 	mov	rdi, rax
 	# v648 = iconst.i32 0
 	# v649 = icmp.ne v647, v648
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v650 = iconst.i32 93
 	mov	r8d, 93
@@ -2197,7 +2197,7 @@
 	mov	edi, eax
 	# v683 = iconst.i32 0
 	# v684 = icmp.ne v682, v683
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v685 = iconst.i32 98
 	mov	r8d, 98
@@ -2457,7 +2457,7 @@
 	mov	edi, eax
 	# v767 = iconst.i32 0
 	# v768 = icmp.ne v766, v767
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v769 = iconst.i32 110
 	mov	r8d, 110
@@ -2476,7 +2476,7 @@
 	mov	rdi, rax
 	# v774 = iconst.i32 0
 	# v775 = icmp.ne v773, v774
-	cmp	edi, 0
+	test	edi, edi
 	setne	dil
 	# v776 = iconst.i32 111
 	mov	r8d, 111
@@ -2680,7 +2680,7 @@
 	neg	rdi
 	# v836 = iconst.i64 0
 	# v837 = icmp.ne v835, v836
-	cmp	rdi, 0
+	test	rdi, rdi
 	setne	dil
 	# v838 = iconst.i32 120
 	mov	r8d, 120
@@ -2774,7 +2774,7 @@
 	mov	edi, eax
 	# v860 = iconst.i64 0
 	# v861 = icmp.ne v859, v860
-	cmp	rdi, 0
+	test	rdi, rdi
 	setne	dil
 	# v862 = iconst.i32 124
 	mov	r8d, 124
@@ -2789,7 +2789,7 @@
 	bswap	rdi
 	# v866 = iconst.i64 0
 	# v867 = icmp.ne v865, v866
-	cmp	rdi, 0
+	test	rdi, rdi
 	setne	dil
 	# v868 = iconst.i32 125
 	mov	r8d, 125
@@ -2856,7 +2856,7 @@
 	mov	rdi, rax
 	# v890 = iconst.i64 0
 	# v891 = icmp.ne v889, v890
-	cmp	rdi, 0
+	test	rdi, rdi
 	setne	dil
 	# v892 = iconst.i32 129
 	mov	r8d, 129
@@ -2944,7 +2944,7 @@
 	not	rdi
 	# v914 = iconst.i64 0
 	# v915 = icmp.ne v913, v914
-	cmp	rdi, 0
+	test	rdi, rdi
 	setne	dil
 	# v916 = iconst.i32 133
 	mov	r8d, 133
@@ -2963,7 +2963,7 @@
 	mov	edi, eax
 	# v920 = iconst.i64 0
 	# v921 = icmp.ne v919, v920
-	cmp	rdi, 0
+	test	rdi, rdi
 	setne	dil
 	# v922 = iconst.i32 134
 	mov	r8d, 134
@@ -2981,7 +2981,7 @@
 	mov	rdi, rax
 	# v926 = iconst.i64 0
 	# v927 = icmp.ne v925, v926
-	cmp	rdi, 0
+	test	rdi, rdi
 	setne	dil
 	# v928 = iconst.i32 135
 	mov	r8d, 135
@@ -3089,7 +3089,7 @@
 	mov	edi, eax
 	# v956 = iconst.i64 0
 	# v957 = icmp.ne v955, v956
-	cmp	rdi, 0
+	test	rdi, rdi
 	setne	dil
 	# v958 = iconst.i32 140
 	mov	r8d, 140
@@ -3358,7 +3358,7 @@
 	mov	rdi, rax
 	# v1034 = iconst.i64 0
 	# v1035 = icmp.ne v1033, v1034
-	cmp	rdi, 0
+	test	rdi, rdi
 	setne	dil
 	# v1036 = iconst.i32 153
 	mov	r8d, 153

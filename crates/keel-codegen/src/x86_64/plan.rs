@@ -549,6 +549,8 @@ fn fuse_asm_memory_flag_branches(
 /// instruction it replaces.
 pub(super) struct Covers {
     pub selection: crate::select::Selection,
+    /// Only conditions read the flags, so a zero compare can be a TEST.
+    pub private_flags: bool,
     pub compact_flags: bool,
     pub fused_compares: HashSet<Value>,
     pub packed_absolute_values: HashMap<Inst, Value>,
@@ -636,8 +638,7 @@ impl Covers {
         ]
         .map(on);
         let signed_load = on(Cover::X86SignedLoad);
-        let compact_flags = size_preset
-            && !present.inline_asm
+        let private_flags = !present.inline_asm
             && (!present.intrinsic
                 || !func.layout_insts().any(|(_, i)| {
                     matches!(func.inst_data(i), InstData::X86RflagsRegion { .. })
@@ -645,6 +646,7 @@ impl Covers {
                         if matches!(id, Intrinsic::X86RflagsRead | Intrinsic::X86RflagsSwap)
                             || id.x86_string_port_io().is_some_and(|(_, _, _, owned)| owned))
                 }));
+        let compact_flags = size_preset && private_flags;
         let compact_zero_compare = compact_flags && (present.compare || present.brif);
         if size_preset && !func.attrs.optnone && selection.enabled(Cover::X86MemoryIncrement) {
             selection.fold_memory_updates(
@@ -743,6 +745,7 @@ impl Covers {
         let wide_integers = wide_integer::select(facts, &mut selection);
         Self {
             selection,
+            private_flags,
             compact_flags,
             fused_compares,
             packed_absolute_values,

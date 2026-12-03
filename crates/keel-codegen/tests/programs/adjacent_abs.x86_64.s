@@ -67,7 +67,7 @@
 	# v21 = iconst.i64 0
 	# v22 = icmp.slt v20, v21
 	# brif v22, block4, block5(v20)
-	cmp	rbx, 0
+	test	rbx, rbx
 	jge	".Lrk_adjacent_block5"
 .Lrk_adjacent_block4:
 	# v24 = ineg v20

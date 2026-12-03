@@ -46,7 +46,7 @@
 	xor	r8d, r8d
 	# v6 = icmp.sgt v0, v3
 	# brif v6, block2(v3, v2), block3(v2)
-	cmp	esi, 0
+	test	esi, esi
 	jle	".Lk_sum_block3"
 .Lk_sum_block2:
 	# v13 = stack_addr ss0
@@ -132,7 +132,7 @@
 	xor	edi, edi
 	# v6 = icmp.sgt v0, v3
 	# brif v6, block2(v3, v2), block3(v2)
-	cmp	esi, 0
+	test	esi, esi
 	jle	".Lk_pairs_block3"
 .Lk_pairs_block2:
 	# v16 = stack_addr ss0

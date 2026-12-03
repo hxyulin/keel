@@ -24,7 +24,7 @@
 .Lrotate3_block1:
 	# v8 = iconst.i64 0
 	# v9 = icmp.eq v7, v8
-	cmp	r9, 0
+	test	r9, r9
 	sete	bl
 	# v10 = iconst.i64 1
 	# v11 = isub v7, v10
@@ -183,7 +183,7 @@
 .Lrotate_many_block1:
 	# v2 = iconst.i64 0
 	# v64 = icmp.eq v62, v2
-	cmp	r15, 0
+	test	r15, r15
 	sete	r14b
 	# v111 = iconst.i64 1
 	# v66 = isub v62, v111
@@ -363,7 +363,7 @@
 	# v25 = iconst.i64 0
 	# v10 = icmp.eq v7, v25
 	# brif v10, block3, block2
-	cmp	rdi, 0
+	test	rdi, rdi
 	je	".Linvariant_block3"
 .Linvariant_block2:
 	# v11 = iadd v3, v8

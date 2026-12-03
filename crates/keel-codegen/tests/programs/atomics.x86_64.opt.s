@@ -1622,7 +1622,7 @@
 	xor	r8d, r8d
 	# v4 = icmp.ugt v1, v2
 	# brif v4, block2(v2), block3
-	cmp	rdi, 0
+	test	rdi, rdi
 	jbe	".Lk_count_block3"
 .Lk_count_block2:
 	# v5 = iconst.i64 1
@@ -1672,7 +1672,7 @@
 	mov	rdi, rax
 	# v5 = icmp.eq v3, v1
 	# brif v5, block2, block1
-	cmp	edi, 0
+	test	edi, edi
 	jne	".Lk_lock_block1"
 .Lk_lock_block2:
 	# return

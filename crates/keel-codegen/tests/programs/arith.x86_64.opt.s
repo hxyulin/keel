@@ -692,7 +692,7 @@
 	# v6 = iconst.i64 0
 	# v7 = icmp.eq v5, v6
 	# brif v7, block3, block2
-	cmp	r8, 0
+	test	r8, r8
 	je	".Lswap_loop_block3"
 .Lswap_loop_block2:
 	# v8 = iconst.i64 1
