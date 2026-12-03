@@ -240,7 +240,6 @@ fn local_copy_errors_name_the_first_function_in_module_order() {
     );
     let options = keel_llvm::import::Options {
         localize_odr_functions: true,
-        ..Default::default()
     };
     for _ in 0..8 {
         let error = importer
