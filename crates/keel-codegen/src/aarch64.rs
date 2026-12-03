@@ -850,6 +850,8 @@ struct FunctionCompiler<'a> {
     current_inst: Option<Inst>,
     allocation_index: Option<usize>,
     selection: crate::select::Selection,
+    /// The condition of the last fused select, for `Selection::select_flags`.
+    select_condition: &'static str,
     replicate_loads: HashMap<Inst, Value>,
     /// Vector shifts by a splatted constant, with the count.
     constant_shifts: HashMap<Inst, u32>,
@@ -1302,6 +1304,7 @@ impl<'a> FunctionCompiler<'a> {
             current_inst: None,
             allocation_index: None,
             folded_values,
+            select_condition: "ne",
             fused_compares,
             has_inline_asm,
             asm_plans,

@@ -119,17 +119,36 @@ block0(v0: {ty}):
     }
 }
 #[test]
-fn shared_and_nonadjacent_conditions_remain_materialized() {
-    for shared in [false, true] {
-        let src = select("f", "i64", "icmp.slt", shared);
-        let src = if shared {
-            src
-        } else {
-            src.replace(" v5 = select", " v9 = iconst.i64 3\n v5 = select")
-        };
-        let (text, _) = compile(&src, SelectionTier::Full, AllocationTier::Full, &SPILLED);
-        assert!(text.contains("\tsetl\t"), "{text}");
-    }
+fn selects_share_one_compare_and_other_uses_keep_the_boolean() {
+    let text = |src: &str| compile(src, SelectionTier::Full, AllocationTier::Full, &SPILLED).0;
+    let shared = text(&select("f", "i64", "icmp.slt", true));
+    assert!(shared.contains("\tsetl\t"), "{shared}");
+    // A small definition between the compare and the select clobbers the
+    // flags, so the compare moves down to the select.
+    let delayed = text(&select("f", "i64", "icmp.slt", false).replace(
+        " v5 = select v4, v2",
+        " v9 = iadd v2, v3\n v5 = select v4, v9",
+    ));
+    assert!(!delayed.contains("\tsetl\t"), "{delayed}");
+    let src = "func @f(i64, i64, i64, i64, ptr) cc(c) {
+block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: ptr):
+ v5 = icmp.slt v0, v1
+ v6 = select v5, v2, v3
+ store v6, v4
+ v7 = select v5, v3, v2
+ store v7, v4
+ return
+}";
+    let pair = text(src);
+    assert_eq!(pair.matches("\tcmp\t").count(), 1, "{pair}");
+    assert_eq!(pair.matches("\tcmov").count(), 2, "{pair}");
+    assert!(!pair.contains("\tset"), "{pair}");
+    // The sum overwrites the flags.
+    let split = text(&src.replace(
+        " v7 = select v5, v3",
+        " v8 = iadd v6, v3\n v7 = select v5, v8",
+    ));
+    assert!(split.contains("\tsetl\t"), "{split}");
 }
 #[test]
 fn compare_select_does_not_cross_effects_or_consume_shared_negated_condition() {

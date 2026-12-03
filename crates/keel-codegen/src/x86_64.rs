@@ -947,6 +947,8 @@ struct FunctionCompiler<'a> {
     switch_loops: std::cell::OnceCell<keel_ir::loops::LoopInfo>,
     fold_frame_address_calls: bool,
     selection: crate::select::Selection,
+    /// The condition of the last fused select, for `Selection::select_flags`.
+    select_condition: &'static str,
     packed_absolute_values: HashMap<Inst, Value>,
     packed_low_loads: HashMap<Inst, Value>,
     packed_sign_values: HashMap<Inst, packed_sign::Plan>,
@@ -1502,6 +1504,7 @@ impl<'a> FunctionCompiler<'a> {
             folded_values: fold::folded_values(func, &selection, |data, out| {
                 fold_into(func, data, out)
             }),
+            select_condition: "ne",
             fused_compares,
             packed_low_loads,
             packed_positive_values,

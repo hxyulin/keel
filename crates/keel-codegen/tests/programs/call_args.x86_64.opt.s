@@ -216,12 +216,10 @@
 	mov	rsi, rax
 	# v15 = iconst.i64 120
 	# v16 = icmp.ne v14, v15
-	cmp	rsi, 120
-	setne	sil
 	# v17 = iconst.i32 2
 	mov	edi, 2
 	# v18 = select v16, v17, v13
-	test	sil, sil
+	cmp	rsi, 120
 	mov	rbx, r14
 	cmovne	rbx, rdi
 	# v19 = stack_addr ss0
@@ -247,12 +245,10 @@
 	mov	rsi, rax
 	# v25 = iconst.i64 100992
 	# v26 = icmp.ne v24, v25
-	cmp	rsi, 100992
-	setne	sil
 	# v27 = iconst.i32 4
 	mov	edi, 4
 	# v28 = select v26, v27, v18
-	test	sil, sil
+	cmp	rsi, 100992
 	mov	rsi, rbx
 	cmovne	rsi, rdi
 	# v30 = iconst.i32 5

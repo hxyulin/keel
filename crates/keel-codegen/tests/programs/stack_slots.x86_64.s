@@ -58,42 +58,36 @@
 	xor	esi, esi
 	# v26 = iconst.i64 135
 	# v27 = icmp.ne v14, v26
-	cmp	r8, 135
-	setne	dil
 	# v28 = iconst.i32 1
-	mov	r8d, 1
+	mov	edi, 1
 	# v29 = select v27, v28, v25
-	test	dil, dil
-	cmovne	rsi, r8
+	cmp	r8, 135
+	cmovne	rsi, rdi
 	# v30 = stack_addr ss3
 	lea	rdi, [rbp + -40]
 	# v31 = stack_addr ss4
 	lea	r8, [rbp + -32]
 	# v32 = iconst.i64 0
 	# v33 = ptrtoint.i64 v30
-	mov	rbx, rdi
+	mov	r9, rdi
 	# v34 = iconst.i64 7
 	# v35 = and v33, v34
-	and	rbx, 7
+	and	r9, 7
 	# v36 = icmp.ne v35, v32
-	cmp	rbx, 0
-	setne	bl
 	# v37 = iconst.i32 2
-	mov	r12d, 2
+	mov	ebx, 2
 	# v38 = select v36, v37, v29
-	test	bl, bl
-	cmovne	rsi, r12
+	cmp	r9, 0
+	cmovne	rsi, rbx
 	# v39 = ptrtoint.i64 v31
 	# v40 = iconst.i64 15
 	# v41 = and v39, v40
 	and	r8, 15
 	# v42 = icmp.ne v41, v32
-	cmp	r8, 0
-	setne	r8b
 	# v43 = iconst.i32 3
 	mov	r9d, 3
 	# v44 = select v42, v43, v38
-	test	r8b, r8b
+	cmp	r8, 0
 	cmovne	rsi, r9
 	# v45 = iconst.i32 287454020
 	# store v45, v30
@@ -160,12 +154,10 @@
 	# v72 = load.i64 v70
 	mov	rdi, qword ptr [rdi]
 	# v73 = icmp.ne v72, v71
-	cmp	rdi, 123456789
-	setne	dil
 	# v74 = iconst.i32 7
 	mov	r8d, 7
 	# v75 = select v73, v74, v67
-	test	dil, dil
+	cmp	rdi, 123456789
 	cmovne	rsi, r8
 	# v76 = stack_addr ss0
 	lea	rdi, [rbp + -5088]
@@ -179,13 +171,11 @@
 	mov	rdi, rax
 	# v81 = iconst.i64 5000
 	# v82 = icmp.ult v80, v81
-	cmp	rdi, 5000
-	setb	dil
 	# v83 = iconst.i32 8
 	mov	r8d, 8
 	# v84 = select v82, v83, v75
-	test	dil, dil
-	cmovne	rsi, r8
+	cmp	rdi, 5000
+	cmovb	rsi, r8
 	# return v84
 	mov	rax, rsi
 	lea	rsp, [rbp + -16]

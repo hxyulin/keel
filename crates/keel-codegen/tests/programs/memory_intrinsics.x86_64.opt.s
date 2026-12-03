@@ -75,36 +75,30 @@
 	# v29 = iconst.i64 433757350076153856
 	movabs	rbx, 433757350076153856
 	# v30 = icmp.ne v28, v29
-	cmp	r9, rbx
-	setne	r9b
 	# v31 = iconst.i32 4
-	mov	ebx, 4
+	mov	r12d, 4
 	# v32 = select v30, v31, v12
-	test	r9b, r9b
-	cmovne	r8, rbx
+	cmp	r9, rbx
+	cmovne	r8, r12
 	# v33 = load.i64 notrap v4
 	mov	r9, qword ptr [rdi]
 	# v34 = iconst.i64 1012478732780767239
 	movabs	rbx, 1012478732780767239
 	# v35 = icmp.ne v33, v34
-	cmp	r9, rbx
-	setne	r9b
 	# v36 = iconst.i32 5
 	mov	r12d, 5
 	# v37 = select v35, v36, v32
-	test	r9b, r9b
+	cmp	r9, rbx
 	cmovne	r8, r12
 	# v38 = ptrtoint.i64 v1
 	# v39 = ptrtoint.i64 v4
 	# v40 = isub v39, v38
 	sub	rdi, rsi
 	# v41 = icmp.ne v40, v3
-	cmp	rdi, 8
-	setne	dil
 	# v42 = iconst.i32 6
 	mov	r9d, 6
 	# v43 = select v41, v42, v37
-	test	dil, dil
+	cmp	rdi, 8
 	mov	rdi, r8
 	cmovne	rdi, r9
 	# v44 = iadd v38, v3
@@ -113,12 +107,10 @@
 	# v46 = load.i64 v45
 	mov	rsi, qword ptr [rsi]
 	# v47 = icmp.ne v46, v34
-	cmp	rsi, rbx
-	setne	sil
 	# v48 = iconst.i32 7
 	mov	r8d, 7
 	# v49 = select v47, v48, v43
-	test	sil, sil
+	cmp	rsi, rbx
 	mov	rsi, rdi
 	cmovne	rsi, r8
 	# return v49

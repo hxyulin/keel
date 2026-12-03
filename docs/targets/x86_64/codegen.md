@@ -267,12 +267,14 @@ was already reused. The compiler does not select MULX, PEXT or PDEP.
 
 A single-use scalar comparison can feed a scalar integer or pointer select
 directly, without materializing its Boolean result. The pair must be adjacent,
-or an integer comparison may cross one i32/i64 negation. The latter covers
-absolute-value selects and keeps the comparison inputs live until the select.
-It does not cross memory accesses, source-location or allocation constraints,
-and is disabled in functions with inline assembly. Memory-operand comparisons
-keep their Boolean result. The result register holds one arm and CMOV replaces
-it with the other; reading either arm preserves the flags.
+or the comparison may cross one i32/i64 negation or up to four small integer
+definitions. Its inputs then stay live until the select. It does not cross
+memory accesses, source-location or allocation constraints, or any definition
+in a function with inline assembly. Memory-operand comparisons keep their
+Boolean result. Up to three selects share one comparison when nothing else
+reads it and only ordinary loads and stores stand between them. The result
+register holds one arm and CMOV replaces it with the other; reading either arm
+preserves the flags.
 
 With Bounded allocation in speed mode, an i32 or i64 comparison used only by
 its branch can also cross one stack-address definition in code without debug

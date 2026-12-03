@@ -145,8 +145,11 @@ impl FunctionCompiler<'_> {
             // the compare in a scratch register.
             InstData::Select { args } => {
                 let d = self.def_reg(result);
-                let cc = if let Some(&compare) = self.selection.select_compares.get(&inst) {
-                    self.compare(compare)
+                let cc = if self.selection.select_flags.contains(&inst) {
+                    self.select_condition
+                } else if let Some(&compare) = self.selection.select_compares.get(&inst) {
+                    self.select_condition = self.compare(compare);
+                    self.select_condition
                 } else {
                     self.test_value(args[0]);
                     "ne"

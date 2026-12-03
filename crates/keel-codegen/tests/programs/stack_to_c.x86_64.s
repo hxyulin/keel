@@ -75,16 +75,13 @@
 	mov	rsi, rax
 	# v23 = iconst.i64 285
 	# v24 = icmp.ne v4, v23
-	cmp	r12, 285
-	setne	sil
 	# v25 = iconst.i32 1
-	mov	edi, 1
+	mov	esi, 1
 	# v26 = iconst.i32 0
-	xor	r8d, r8d
+	xor	edi, edi
 	# v27 = select v24, v25, v26
-	test	sil, sil
-	mov	rsi, r8
-	cmovne	rsi, rdi
+	cmp	r12, 285
+	cmove	rsi, rdi
 	# return v27
 	mov	rax, rsi
 	lea	rsp, [rbp + -16]

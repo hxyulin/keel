@@ -147,13 +147,11 @@
 	sub	r8, rdi
 	# v81 = iconst.i64 5000
 	# v82 = icmp.ult v80, v81
-	cmp	r8, 5000
-	setb	dil
 	# v83 = iconst.i32 8
-	mov	r8d, 8
+	mov	edi, 8
 	# v84 = select v82, v83, v57
-	test	dil, dil
-	cmovne	rsi, r8
+	cmp	r8, 5000
+	cmovb	rsi, rdi
 	# return v84
 	mov	rax, rsi
 	lea	rsp, [rbp + -8]

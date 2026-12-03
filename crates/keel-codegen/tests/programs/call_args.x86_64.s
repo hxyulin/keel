@@ -168,23 +168,23 @@
 	.cfi_offset 14, -48
 	push	r15
 	.cfi_offset 15, -56
-	sub	rsp, 88
+	sub	rsp, 72
 .Lmain_block0:
 	# v0 = iconst.i32 0
 	xor	eax, eax
-	mov	qword ptr [rbp + -112], rax
+	mov	qword ptr [rbp + -96], rax
 	# v1 = iconst.i64 1
 	mov	eax, 1
-	mov	qword ptr [rbp + -104], rax
+	mov	qword ptr [rbp + -88], rax
 	# v2 = iconst.i64 2
 	mov	eax, 2
-	mov	qword ptr [rbp + -96], rax
+	mov	qword ptr [rbp + -80], rax
 	# v3 = iconst.i64 3
 	mov	eax, 3
-	mov	qword ptr [rbp + -88], rax
+	mov	qword ptr [rbp + -72], rax
 	# v4 = iconst.i64 4
 	mov	eax, 4
-	mov	qword ptr [rbp + -80], rax
+	mov	qword ptr [rbp + -64], rax
 	# v5 = iconst.i64 5
 	mov	ebx, 5
 	# v6 = iconst.i64 6
@@ -196,50 +196,46 @@
 	# v9 = call @weigh(v1, v2, v3, v4, v5, v6, v7, v8)
 	mov	qword ptr [rsp], r13
 	mov	qword ptr [rsp + 8], r14
-	mov	rdi, qword ptr [rbp + -104]
-	mov	rsi, qword ptr [rbp + -96]
-	mov	rdx, qword ptr [rbp + -88]
-	mov	rcx, qword ptr [rbp + -80]
+	mov	rdi, qword ptr [rbp + -88]
+	mov	rsi, qword ptr [rbp + -80]
+	mov	rdx, qword ptr [rbp + -72]
+	mov	rcx, qword ptr [rbp + -64]
 	mov	r8, rbx
 	mov	r9, r12
 	call	"weigh"
-	mov	qword ptr [rbp + -72], rax
+	mov	qword ptr [rbp + -56], rax
 	# v10 = iconst.i64 204
 	# v11 = icmp.ne v9, v10
-	mov	rax, qword ptr [rbp + -72]
-	cmp	rax, 204
-	setne	sil
 	# v12 = iconst.i32 1
-	mov	edi, 1
+	mov	esi, 1
 	# v13 = select v11, v12, v0
-	test	sil, sil
-	mov	r15, qword ptr [rbp + -112]
-	cmovne	r15, rdi
+	mov	rax, qword ptr [rbp + -56]
+	cmp	rax, 204
+	mov	r15, qword ptr [rbp + -96]
+	cmovne	r15, rsi
 	# v14 = call @weigh(v8, v7, v6, v5, v4, v3, v2, v1)
-	mov	rax, qword ptr [rbp + -96]
+	mov	rax, qword ptr [rbp + -80]
 	mov	qword ptr [rsp], rax
-	mov	rax, qword ptr [rbp + -104]
+	mov	rax, qword ptr [rbp + -88]
 	mov	qword ptr [rsp + 8], rax
 	mov	rdi, r14
 	mov	rsi, r13
 	mov	rdx, r12
 	mov	rcx, rbx
-	mov	r8, qword ptr [rbp + -80]
-	mov	r9, qword ptr [rbp + -88]
+	mov	r8, qword ptr [rbp + -64]
+	mov	r9, qword ptr [rbp + -72]
 	call	"weigh"
 	mov	rsi, rax
 	# v15 = iconst.i64 120
 	# v16 = icmp.ne v14, v15
-	cmp	rsi, 120
-	setne	sil
 	# v17 = iconst.i32 2
 	mov	edi, 2
 	# v18 = select v16, v17, v13
-	test	sil, sil
+	cmp	rsi, 120
 	mov	rbx, r15
 	cmovne	rbx, rdi
 	# v19 = stack_addr ss0
-	lea	r12, [rbp + -56]
+	lea	r12, [rbp + -48]
 	# v20 = iconst.i64 1000
 	mov	esi, 1000
 	# call @poke(v19, v20)
@@ -261,23 +257,19 @@
 	mov	rsi, rax
 	# v25 = iconst.i64 100992
 	# v26 = icmp.ne v24, v25
-	cmp	rsi, 100992
-	setne	sil
 	# v27 = iconst.i32 4
 	mov	edi, 4
 	# v28 = select v26, v27, v18
-	test	sil, sil
+	cmp	rsi, 100992
 	mov	rsi, rbx
 	cmovne	rsi, rdi
 	# v29 = icmp.ne v9, v10
-	mov	rax, qword ptr [rbp + -72]
-	cmp	rax, 204
-	setne	dil
 	# v30 = iconst.i32 5
-	mov	r8d, 5
+	mov	edi, 5
 	# v31 = select v29, v30, v28
-	test	dil, dil
-	cmovne	rsi, r8
+	mov	rax, qword ptr [rbp + -56]
+	cmp	rax, 204
+	cmovne	rsi, rdi
 	# return v31
 	mov	rax, rsi
 	lea	rsp, [rbp + -40]
