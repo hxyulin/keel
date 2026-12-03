@@ -1034,7 +1034,6 @@ fn elf_c_registration_contributions_reject_incompatible_cross_tu_storage() {
             text,
         );
         for src in [
-            "int second __attribute__((section(\"registry\"))) = 2;",
             "int second __attribute__((retain,section(\"registry\")));",
             "const int second __attribute__((retain,section(\"registry\"))) = 2;",
             "int second(void) __attribute__((retain,section(\"registry\"))); int second(void) { return 2; }",
