@@ -261,9 +261,7 @@ fn lower_round(mut f: Function, keep: &impl Fn(&Function, &InstData) -> bool) ->
                     | ConvertOp::UwidenLow
                     | ConvertOp::SwidenHigh
                     | ConvertOp::UwidenHigh
-                    | ConvertOp::NarrowLow
-                    | ConvertOp::SpairwiseAddLong
-                    | ConvertOp::UpairwiseAddLong,
+                    | ConvertOp::NarrowLow,
                 ..
             } => [true, false, false, true],
             InstData::Convert { .. }
@@ -360,38 +358,6 @@ fn lower_round(mut f: Function, keep: &impl Fn(&Function, &InstData) -> bool) ->
                         ty: dest.lane_type(),
                         arg: value,
                     });
-                    let at = l.address(pointers[3], i, dest);
-                    l.store(at, value);
-                }
-                l.load(pointers[3], ty)
-            }
-            InstData::Convert {
-                op: op @ (ConvertOp::SpairwiseAddLong | ConvertOp::UpairwiseAddLong),
-                ty,
-                arg,
-            } => {
-                let source = l.ty(arg).vector().unwrap();
-                let dest = ty.vector().unwrap();
-                l.store(pointers[0], arg);
-                for i in 0..dest.lanes() {
-                    let a = l.lane(pointers[0], i * 2, source);
-                    let b = l.lane(pointers[0], i * 2 + 1, source);
-                    let extend = if op == ConvertOp::SpairwiseAddLong {
-                        ConvertOp::Sext
-                    } else {
-                        ConvertOp::Uext
-                    };
-                    let a = l.emit(InstData::Convert {
-                        op: extend,
-                        ty: dest.lane_type(),
-                        arg: a,
-                    });
-                    let b = l.emit(InstData::Convert {
-                        op: extend,
-                        ty: dest.lane_type(),
-                        arg: b,
-                    });
-                    let value = l.bin(BinaryOp::Iadd, a, b);
                     let at = l.address(pointers[3], i, dest);
                     l.store(at, value);
                 }
