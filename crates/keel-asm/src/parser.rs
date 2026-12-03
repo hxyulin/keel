@@ -1945,46 +1945,42 @@ fn fix_data<'a>(
             });
             continue;
         }
-        if let Some(value) = expr.add.as_ref().and_then(|s| constants.get(s)) {
-            if expr.subtract.is_some() {
+        let overflow = || Error::new(fixup.line, "data expression overflow");
+        for (symbol, sign) in [(&mut expr.add, 1), (&mut expr.subtract, -1)] {
+            if let Some(value) = symbol.and_then(|name| constants.get(name)) {
+                *symbol = None;
+                expr.constant = value
+                    .checked_mul(sign)
+                    .and_then(|value| expr.constant.checked_add(value))
+                    .ok_or_else(overflow)?;
+            }
+        }
+        let resolved = match (expr.add, expr.subtract) {
+            (None, None) => true,
+            (None, Some(_)) => {
                 return Err(Error::new(
                     fixup.line,
                     "constant assignment cannot be combined with a symbol difference",
                 ));
             }
-            let value = expr
-                .constant
-                .checked_add(*value)
-                .ok_or_else(|| Error::new(fixup.line, "data expression overflow"))?;
-            let bytes = data::value(value, fixup.width).map_err(|e| Error::new(fixup.line, e))?;
-            let out = data::bytes_mut(result, fixup.location.section)
-                .map_err(|e| Error::new(fixup.line, e))?;
-            let offset = fixup.location.offset as usize;
-            out[offset..offset + usize::from(fixup.width)].copy_from_slice(&bytes);
-            continue;
-        }
-        let expr = &mut expr;
-        let add = expr.add.take().unwrap();
-        let mut constant = expr.constant;
-        let resolved = if expr.subtract == Some(add) {
-            true
-        } else if let Some(subtract) = &expr.subtract {
-            match (labels.get(&add), labels.get(subtract)) {
+            (Some(_), None) => false,
+            (Some(add), Some(subtract)) if add == subtract => true,
+            (Some(add), Some(subtract)) => match (labels.get(add), labels.get(subtract)) {
                 (Some(a), Some(b))
                     if a.section == b.section
                         && (!result.subsections_via_symbols
                             || atoms.same((add, *a), (subtract, *b))) =>
                 {
-                    constant = constant
+                    expr.constant = expr
+                        .constant
                         .checked_add(i128::from(a.offset) - i128::from(b.offset))
-                        .ok_or_else(|| Error::new(fixup.line, "data expression overflow"))?;
+                        .ok_or_else(overflow)?;
                     true
                 }
                 _ => false,
-            }
-        } else {
-            false
+            },
         };
+        let constant = expr.constant;
         if resolved {
             let bytes = data::value(
                 data::shift_value(constant, fixup.right_shift)
@@ -2015,9 +2011,9 @@ fn fix_data<'a>(
             result.relocations.push(crate::Relocation {
                 section: fixup.location.section,
                 size: fixup.width,
-                subtract_symbol: expr.subtract.take().map(str::to_string),
+                subtract_symbol: expr.subtract.map(str::to_string),
                 offset,
-                symbol: add.to_string(),
+                symbol: expr.add.unwrap().to_string(),
                 kind: crate::RelocationKind::Unsigned,
                 addend: constant as i64,
             });

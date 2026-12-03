@@ -134,6 +134,13 @@ fn differences_and_section_switches_match_clang() {
 }
 
 #[test]
+fn assigned_constants_in_data_match_clang() {
+    compare(
+        "Lvalue = 16\n.set Lother, 3\n.data\n.globl _data\n.p2align 3\n_data: .long (Lvalue)>>2\n.short (Lvalue-4)>>1, Lvalue-Lother\n.quad (Lvalue-32)>>4, _data-Lvalue, _external-Lother+8\n",
+    );
+}
+
+#[test]
 fn zero_fill_uses_virtual_space_and_correct_symbol_sections() {
     let source = ".globl _small, _large, _value\n.zerofill __DATA,__bss,_small,3,0\n.zerofill __DATA,__bss,_large,1048576,4\n.data\n_value: .quad 42\n";
     compare(source);
