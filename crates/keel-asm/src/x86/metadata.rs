@@ -87,7 +87,12 @@ fn dwarf_register(s: &str, arm: bool) -> Result<u8, String> {
         if r.class != RegisterClass::Gpr {
             return Err("CFI requires general registers or DWARF numbers".into());
         }
-        return Ok([0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15][r.number as usize]);
+        return Ok(match r.number {
+            n @ 0..8 => [0, 2, 1, 3, 7, 6, 4, 5][usize::from(n)],
+            n @ 8..16 => n,
+            // The APX registers follow the AVX-512 ones.
+            n => n - 16 + 130,
+        });
     }
     u8::try_from(x86::integer(s)?).map_err(|_| "invalid DWARF register".into())
 }

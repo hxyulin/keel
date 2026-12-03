@@ -182,6 +182,17 @@ fn cfi_and_line_tables_are_present() {
     assert!(line.size() > 40);
 }
 
+#[test]
+fn cfi_names_extended_registers() {
+    for (name, number) in [("r15", 15), ("r16", 130), ("r31", 145)] {
+        let frame = |register: &str| {
+            let source = format!(".cfi_startproc\n.cfi_offset {register},-24\n.cfi_endproc");
+            assemble_object(&source).unwrap()
+        };
+        assert_eq!(frame(name), frame(&number.to_string()), "{name}");
+    }
+}
+
 /// Runs Clang and GNU as once each over every case, one section per case,
 /// and returns each tool's name and bytes per case.
 fn reference_sections(name: &str, cases: &[String]) -> Vec<(String, Vec<Vec<u8>>)> {
