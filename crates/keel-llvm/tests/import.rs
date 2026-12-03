@@ -206,3 +206,50 @@ fn contradictory_frequency_hints_do_not_reject_valid_llvm() {
     let module = keel_ir::parse(&text).unwrap();
     assert!(!module.functions[0].attrs.cold && !module.functions[0].attrs.hot);
 }
+
+#[test]
+fn unreachable_blocks_with_cyclic_values_are_dropped() {
+    let Some(importer) = importer() else {
+        return;
+    };
+    for dead in [
+        "%x = freeze i32 %y\n%y = freeze i32 %x\n%z = add i32 %x, %y",
+        "%x = add i32 %x, 1",
+    ] {
+        let module = translated(
+            &importer,
+            &format!(
+                "define i32 @f(i32 %a) {{\nentry:\nbr label %exit\ndead:\n{dead}\nbr label %exit\n\
+                 exit:\n%r = phi i32 [ %a, %entry ], [ %x, %dead ]\nret i32 %r\n}}\n"
+            ),
+        );
+        keel_ir::verify_module(&module).unwrap();
+        assert_eq!(module.functions[0].blocks().count(), 2);
+    }
+}
+
+#[test]
+fn local_copy_errors_name_the_first_function_in_module_order() {
+    let Some(importer) = importer() else {
+        return;
+    };
+    let source = format!(
+        "{HEADER}$b = comdat any\n@p = global ptr @a\n\
+         define linkonce_odr void @a() {{ ret void }}\n\
+         define linkonce_odr void @b() comdat {{ ret void }}\n"
+    );
+    let options = keel_llvm::import::Options {
+        localize_odr_functions: true,
+        ..Default::default()
+    };
+    for _ in 0..8 {
+        let error = importer
+            .translate(source.as_bytes(), options)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("a: local ODR copy: address escape"),
+            "{error}"
+        );
+    }
+}

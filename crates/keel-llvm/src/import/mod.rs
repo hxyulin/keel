@@ -824,11 +824,6 @@ impl<'a> Translation<'a> {
         self.invoke_edges.clear();
         self.pad_insts.clear();
         self.slots.clear();
-        self.blocks = blocks
-            .iter()
-            .enumerate()
-            .map(|(n, &b)| (b, format!("block{n}")))
-            .collect();
         let instructions: HashMap<_, _> = blocks
             .iter()
             .map(|&b| {
@@ -837,6 +832,27 @@ impl<'a> Translation<'a> {
                     sequence(|| l.get_first_instruction(b), |i| l.get_next_instruction(i)),
                 )
             })
+            .collect();
+        // LLVM allows values in unreachable blocks to depend on themselves.
+        let mut reachable = HashSet::from([blocks[0]]);
+        let mut pending = vec![blocks[0]];
+        while let Some(b) = pending.pop() {
+            let terminator = *instructions[&b].last().ok_or("block without terminator")?;
+            for n in 0..l.get_num_successors(terminator) {
+                let successor = l.get_successor(terminator, n);
+                if reachable.insert(successor) {
+                    pending.push(successor);
+                }
+            }
+        }
+        let blocks: Vec<_> = blocks
+            .into_iter()
+            .filter(|b| reachable.contains(b))
+            .collect();
+        self.blocks = blocks
+            .iter()
+            .enumerate()
+            .map(|(n, &b)| (b, format!("block{n}")))
             .collect();
         self.phis = blocks
             .iter()
@@ -905,7 +921,10 @@ impl<'a> Translation<'a> {
                 .iter()
                 .copied()
                 .filter(|&i| {
-                    (0..l.count_incoming(i)).all(|n| grounded.contains(&l.get_incoming_value(i, n)))
+                    (0..l.count_incoming(i)).all(|n| {
+                        grounded.contains(&l.get_incoming_value(i, n))
+                            || !reachable.contains(&l.get_incoming_block(i, n))
+                    })
                 })
                 .collect();
             if ready.is_empty() {
