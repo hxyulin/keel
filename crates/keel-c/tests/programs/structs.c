@@ -27,6 +27,18 @@ struct nested {
     char name[8];
 };
 
+/* Declarations without a member name: only an untagged record is a member. */
+struct unnamed {
+    struct tagged { int a, b; };
+    struct pair;
+    enum { RED, GREEN, BLUE, WHITE };
+    struct { int x; };
+    struct tagged *next;
+};
+enum state { IDLE, READY, RUNNING, DONE };
+enum sign { MINUS = -1, NONE };
+struct enum_bits { enum state state : 2; const enum state old : 2; enum sign sign : 2; };
+
 struct small make_small(char c, int i) { struct small s = { c, i }; return s; }
 struct pair swap(struct pair p) { struct pair q = { p.b, p.a }; return q; }
 struct big grow(struct big b) {
@@ -117,6 +129,11 @@ int main(void) {
     int *ip = (int[]){ 10, 20, 30 };
     struct small *sp = &(struct small){ 'z', 26 };
     printf("%d %c %d\n", ip[1] + ip[2], sp->c, sp->i);
+    printf("%zu %zu %zu\n", sizeof(struct unnamed), offsetof(struct unnamed, x),
+           offsetof(struct unnamed, next));
+    struct enum_bits states = { .old = RUNNING, .sign = MINUS };
+    states.state = DONE;
+    printf("%d %d %d %d\n", states.state, states.state == DONE, states.old, states.sign);
     struct pair pairs[] = { 1, 2, 3, 4, 5 };
     printf("%zu %ld\n", sizeof pairs / sizeof pairs[0], pairs[2].a + pairs[2].b);
     return 0;

@@ -75,6 +75,8 @@ struct DeclSpec<'a> {
     sugar: Sugar<'a>,
     infer: bool,
     implicit_int: bool,
+    /// A struct or union defined here without a tag.
+    untagged_record: bool,
     storage: Storage,
     auto_storage: bool,
     register_storage: bool,
@@ -3225,6 +3227,7 @@ impl<'a> Parser<'a> {
             sugar: Sugar::Plain,
             infer: false,
             implicit_int: false,
+            untagged_record: false,
             storage: Storage::None,
             auto_storage: false,
             register_storage: false,
@@ -3296,7 +3299,10 @@ impl<'a> Parser<'a> {
                     let ty = match word {
                         "struct" | "union" => {
                             self.advance();
-                            Some(self.struct_spec(word == "union")?)
+                            let ty = self.struct_spec(word == "union")?;
+                            spec.untagged_record = matches!(ty, Ty::Struct(id)
+                                if self.structs[id].tag.is_none());
+                            Some(ty)
                         }
                         "enum" => {
                             self.advance();
@@ -4489,9 +4495,9 @@ impl<'a> Parser<'a> {
                 ));
             }
             if self.eat(";") {
-                // An anonymous struct or union member.
+                // An anonymous struct or union member, or only a type.
                 spec.attrs.no_symbol_attrs()?;
-                if matches!(spec.ty, Ty::Struct(_)) {
+                if spec.untagged_record {
                     self.object_alignment(&spec.ty, &spec.sugar, &spec.attrs, floc)?;
                     fields.push((
                         None,
