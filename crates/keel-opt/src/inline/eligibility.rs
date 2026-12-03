@@ -103,7 +103,7 @@ pub(super) fn body_eligibility_reason(
             {
                 Some("unsupported_callee_intrinsic")
             }
-            InstData::VaArg { .. } => Some("callee_va_arg"),
+            InstData::VaArg { .. } if !f.attrs.alwaysinline => Some("callee_va_arg"),
             InstData::Invoke { .. } => Some("callee_invoke"),
             InstData::LandingPad { .. } | InstData::EhTypeid { .. } => {
                 Some("callee_exception_instruction")
