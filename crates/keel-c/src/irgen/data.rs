@@ -53,7 +53,7 @@ impl<'p> Gen<'p> {
             }
         }
         let flexible = flexible_start(self.p.structs, global.ty);
-        let mut extent = nominal;
+        let mut initialized = 0;
         for item in items {
             let (offset, width) = match item {
                 InitItem::Bytes { offset, bytes } => (*offset, bytes.len() as u64),
@@ -74,9 +74,9 @@ impl<'p> Gen<'p> {
                     "initializer exceeds static object storage",
                 ));
             }
-            extent = extent.max(end);
+            initialized = initialized.max(end);
         }
-        let size = usize::try_from(extent)
+        let size = usize::try_from(nominal.max(initialized))
             .ok()
             .filter(|&size| size <= u32::MAX as usize)
             .ok_or_else(|| {
@@ -94,14 +94,14 @@ impl<'p> Gen<'p> {
             global.align.max(1)
         } as u32;
         let pointer_bytes = self.p.c_layout.pointer_bytes() as usize;
-        let mut bytes = vec![0u8; size];
+        // The zeros after the last initializer need no image.
+        let mut bytes = vec![0u8; initialized as usize];
         let mut relocs: Vec<(usize, String, i64)> = Vec::new();
         for item in items {
             match item {
                 InitItem::Bytes { offset, bytes: b } => {
                     let start = *offset as usize;
-                    let n = b.len().min(size - start);
-                    bytes[start..start + n].copy_from_slice(&b[..n]);
+                    bytes[start..start + b.len()].copy_from_slice(b);
                 }
                 InitItem::Expr { offset, expr, bits } => {
                     let offset = *offset as usize;
@@ -216,6 +216,12 @@ impl<'p> Gen<'p> {
             pos = offset + pointer_bytes;
         }
         push_bytes(&mut items, &bytes[pos..]);
+        let rest = (size - bytes.len()) as u32;
+        match items.last_mut() {
+            Some(DataItem::Zero(zeros)) => *zeros += rest,
+            _ if rest > 0 => items.push(DataItem::Zero(rest)),
+            _ => {}
+        }
         if items.is_empty() {
             items.push(DataItem::Zero(1));
         }

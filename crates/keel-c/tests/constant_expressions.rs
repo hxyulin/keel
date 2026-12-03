@@ -229,6 +229,27 @@ fn stored(m: &keel_ir::Module, name: &str) -> Vec<u8> {
     }
     out
 }
+/// The zeros after the last initializer are one item, whatever their number.
+#[test]
+fn zero_storage_is_stored_by_size() {
+    let m = compile(
+        "char heap[4000000000u]; int a[100000000] = {1}; int b[4] = {1, 0}; struct { char c[3]; } e;",
+        Target::default(),
+        false,
+    );
+    for (name, want) in [
+        ("heap", vec![DataItem::Zero(4_000_000_000)]),
+        (
+            "a",
+            vec![DataItem::Bytes(vec![1]), DataItem::Zero(399_999_999)],
+        ),
+        ("b", vec![DataItem::Bytes(vec![1]), DataItem::Zero(15)]),
+        ("e", vec![DataItem::Zero(3)]),
+    ] {
+        let data = m.data.iter().find(|d| d.name == name).unwrap();
+        assert_eq!(data.init.as_ref().unwrap().items, want, "{name}");
+    }
+}
 #[test]
 fn shift_counts_outside_the_width_are_not_constant() {
     for source in [
