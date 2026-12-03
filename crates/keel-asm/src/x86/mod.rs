@@ -1147,84 +1147,77 @@ impl Items {
         first: usize,
         resolver: &mut BinaryInputResolver<'_>,
     ) -> Result<(), Error> {
+        let mut statements = source::statements(source).map_err(|mut e| {
+            e.line += first - 1;
+            e
+        })?;
+        for statement in &mut statements {
+            statement.line += first - 1;
+        }
         // Move syntax state out while the callback collects directly into self.
-        let statements = source::statements(source)
-            .map_err(|mut e| {
-                e.line += first - 1;
-                e
-            })?
-            .into_iter()
-            .map(|(line, text)| (line + first - 1, text))
-            .collect();
-        let expanded =
-            crate::parser::preprocess::expand_statements(&mut self.preprocessor, statements)?;
         let mut parser = std::mem::take(&mut self.parser);
-        let result = expanded
-            .source
-            .lines()
-            .enumerate()
-            .try_for_each(|(index, source)| {
-                let line = expanded.original_line(index + 1);
-                let source = self.locals.rewrite(source, line)?;
-                let Some(source) = self
-                    .register_aliases
-                    .rewrite(&source)
-                    .map_err(|e| Error::new(line, e))?
-                else {
-                    return Ok(());
-                };
-                let mut input_error = None;
-                parser
-                    .parse_with(&source, |_, item| match item {
-                        x86::SourceItem::Instruction(i) => self.x86_instruction(&i, line),
-                        x86::SourceItem::Label(name) => {
-                            let sym = self.symbols.intern(&name);
-                            self.push(Entry::Label {
-                                sym,
-                                line: line32(line),
-                            })
+        let mut preprocessor = std::mem::take(&mut self.preprocessor);
+        let result = preprocessor.expand_statements(&statements, &mut |statement| {
+            if statement.text.is_empty() {
+                return Ok(());
+            }
+            let line = statement.line;
+            let source = self.locals.rewrite(&statement.text, line)?;
+            let Some(source) = self
+                .register_aliases
+                .rewrite(&source)
+                .map_err(|e| Error::new(line, e))?
+            else {
+                return Ok(());
+            };
+            let mut input_error = None;
+            parser
+                .parse_with(&source, |_, item| match item {
+                    x86::SourceItem::Instruction(i) => self.x86_instruction(&i, line),
+                    x86::SourceItem::Label(name) => {
+                        let sym = self.symbols.intern(&name);
+                        self.push(Entry::Label {
+                            sym,
+                            line: line32(line),
+                        })
+                    }
+                    x86::SourceItem::Text(text) => {
+                        // Binary contents do not carry instruction permissions.
+                        // Resolution and range validation belong to object assembly.
+                        if self.source_validation
+                            && text.split_whitespace().next() == Some(".incbin")
+                        {
+                            return;
                         }
-                        x86::SourceItem::Text(text) => {
-                            // Binary contents do not carry instruction permissions.
-                            // Resolution and range validation belong to object assembly.
-                            if self.source_validation
-                                && text.split_whitespace().next() == Some(".incbin")
-                            {
+                        match self.binary_inputs.include(text, resolver) {
+                            Ok(Some(bytes)) => {
+                                self.item(Item::Directive(Directive::Bytes(bytes)), line);
                                 return;
                             }
-                            match self.binary_inputs.include(text, resolver) {
-                                Ok(Some(bytes)) => {
-                                    self.item(Item::Directive(Directive::Bytes(bytes)), line);
-                                    return;
-                                }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    input_error = Some(Error::new(line, error));
-                                    return;
-                                }
+                            Ok(None) => {}
+                            Err(error) => {
+                                input_error = Some(Error::new(line, error));
+                                return;
                             }
-                            let line = line32(line);
-                            let entry = if let Some((bytes, width)) = literal_data(text) {
-                                Entry::LiteralData { bytes, width, line }
-                            } else {
-                                self.texts.push(text.into());
-                                Entry::Text {
-                                    index: index32(self.texts.len() - 1),
-                                    line,
-                                }
-                            };
-                            self.push(entry);
                         }
-                    })
-                    .map_err(|e| {
-                        expanded.remap(Error::new(
-                            index + 1,
-                            e.strip_prefix("line 1: ").unwrap_or(&e),
-                        ))
-                    })?;
-                input_error.map_or(Ok(()), Err)
-            });
+                        let line = line32(line);
+                        let entry = if let Some((bytes, width)) = literal_data(text) {
+                            Entry::LiteralData { bytes, width, line }
+                        } else {
+                            self.texts.push(text.into());
+                            Entry::Text {
+                                index: index32(self.texts.len() - 1),
+                                line,
+                            }
+                        };
+                        self.push(entry);
+                    }
+                })
+                .map_err(|e| statement.error(e.strip_prefix("line 1: ").unwrap_or(&e)))?;
+            input_error.map_or(Ok(()), Err)
+        });
         self.parser = parser;
+        self.preprocessor = preprocessor;
         result
     }
     fn push(&mut self, entry: Entry) {

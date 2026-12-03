@@ -1,84 +1,97 @@
 //! GNU statement scanning and numeric local names, before instruction parsing.
-use crate::Error;
+use crate::{Error, parser::preprocess::Line};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
 };
 
 /// Preserve physical lines while removing comments and separating statements.
-pub(crate) fn statements(source: &str) -> Result<Vec<(usize, String)>, Error> {
+pub(crate) fn statements(source: &str) -> Result<Vec<Line<'_>>, Error> {
+    let bytes = source.as_bytes();
+    let newline = |at: usize| 1 + usize::from(bytes[at..].starts_with(b"\r\n"));
     let mut result = Vec::new();
-    let mut text = String::new();
+    // The statement is `text` and then the source from `from`.
+    let mut text = Cow::Borrowed("");
+    let (mut from, mut at) = (0, 0);
     let (mut line, mut start) = (1, 1);
-    let (mut quoted, mut escaped, mut block, mut comment) = (false, false, false, false);
-    let mut chars = source.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\n' || c == '\r' {
-            if c == '\r' && chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            if !block {
+    let (mut quoted, mut escaped) = (false, false);
+    while let Some(&c) = bytes.get(at) {
+        match c {
+            b'\n' | b'\r' => {
+                append(&mut text, &source[from..at]);
                 push_statement(&mut result, start, std::mem::take(&mut text));
-            }
-            line += 1;
-            if text.trim().is_empty() {
-                start = line;
-            }
-            comment = false;
-            continue;
-        }
-        if block {
-            if c == '*' && chars.peek() == Some(&'/') {
-                chars.next();
-                block = false;
-            }
-            continue;
-        }
-        if comment {
-            continue;
-        }
-        if escaped {
-            text.push(c);
-            escaped = false;
-            continue;
-        }
-        if quoted && c == '\\' {
-            text.push(c);
-            escaped = true;
-            continue;
-        }
-        if c == '"' {
-            quoted = !quoted;
-        }
-        if !quoted {
-            if c == '#' || (c == '/' && chars.peek() == Some(&'/')) {
-                comment = true;
-                continue;
-            }
-            if c == '/' && chars.peek() == Some(&'*') {
-                chars.next();
-                block = true;
-                text.push(' ');
-                continue;
-            }
-            if c == ';' {
-                push_statement(&mut result, start, std::mem::take(&mut text));
+                at += newline(at);
+                from = at;
+                line += 1;
                 start = line;
                 continue;
             }
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                append(&mut text, &source[from..at]);
+                append(&mut text, " ");
+                at += 2;
+                while !bytes[at..].starts_with(b"*/") {
+                    match bytes.get(at) {
+                        None => return Err(Error::new(line, "unterminated block comment")),
+                        Some(b'\n' | b'\r') => {
+                            at += newline(at);
+                            line += 1;
+                            if text.trim().is_empty() {
+                                start = line;
+                            }
+                        }
+                        Some(_) => at += 1,
+                    }
+                }
+                at += 2;
+                from = at;
+                continue;
+            }
+            b'#' | b'/' if c == b'#' || bytes.get(at + 1) == Some(&b'/') => {
+                append(&mut text, &source[from..at]);
+                at = memchr::memchr2(b'\n', b'\r', &bytes[at..]).map_or(bytes.len(), |n| at + n);
+                from = at;
+                continue;
+            }
+            b';' => {
+                append(&mut text, &source[from..at]);
+                push_statement(&mut result, start, std::mem::take(&mut text));
+                start = line;
+                from = at + 1;
+            }
+            _ => {}
         }
-        text.push(c);
+        at += 1;
     }
-    if block {
-        return Err(Error::new(line, "unterminated block comment"));
-    }
+    append(&mut text, &source[from..]);
     push_statement(&mut result, start, text);
     Ok(result)
 }
 
+/// Add a piece of a statement, without copying the only piece that has text.
+fn append<'s>(text: &mut Cow<'s, str>, piece: &'s str) {
+    if text.trim().is_empty() {
+        *text = Cow::Borrowed(piece);
+    } else if !piece.is_empty() {
+        text.to_mut().push_str(piece);
+    }
+}
+
+fn push_statement<'s>(result: &mut Vec<Line<'s>>, line: usize, text: Cow<'s, str>) {
+    let mut push = |text| result.push(Line::new(line, text));
+    match text {
+        Cow::Borrowed(text) => split_labels(text, |part| push(part.into())),
+        Cow::Owned(text) => split_labels(&text, |part| push(part.to_owned().into())),
+    }
+}
+
 // Split leading labels before expansion as well: a GNU macro invocation may
 // follow a label, and multiple labels can name the same instruction.
-fn push_statement(result: &mut Vec<(usize, String)>, line: usize, text: String) {
+fn split_labels<'s>(text: &'s str, mut push: impl FnMut(&'s str)) {
     let mut rest = text.trim();
     loop {
         let labels = keel_asm_ir::x86::split_inline(rest, ':');
@@ -89,10 +102,10 @@ fn push_statement(result: &mut Vec<(usize, String)>, line: usize, text: String) 
         }
         let prefix = labels[0].len();
         let end = prefix + rest[prefix..].find(':').unwrap() + 1;
-        result.push((line, rest[..end].to_owned()));
+        push(&rest[..end]);
         rest = rest[end..].trim();
     }
-    result.push((line, rest.to_owned()));
+    push(rest);
 }
 
 /// GNU register symbols are lexical operand aliases, not ELF data symbols.
@@ -243,17 +256,17 @@ impl Locals {
         }
         Ok(())
     }
-    pub fn rewrite(&mut self, source: &str, line: usize) -> Result<String, Error> {
+    pub fn rewrite<'s>(&mut self, source: &'s str, line: usize) -> Result<Cow<'s, str>, Error> {
         let mut out = String::new();
+        // `out` replaces the source before this position.
+        let mut copied = 0;
         let bytes = source.as_bytes();
         let (mut i, mut quoted, mut escaped) = (0, false, false);
         while i < bytes.len() {
             let c = bytes[i];
             if escaped {
-                let c = source[i..].chars().next().unwrap();
-                out.push(c);
                 escaped = false;
-                i += c.len_utf8();
+                i += 1;
                 continue;
             }
             if quoted && c == b'\\' {
@@ -303,20 +316,22 @@ impl Locals {
                     }
                     // A quoted control character keeps these names disjoint from
                     // ordinary source identifiers. ELF discards .L local names.
+                    out.push_str(&source[copied..start]);
                     out.push_str(&format!("\".Lkeel.numeric.\\001{number}.{occurrence}\""));
                     if direction.is_some() {
                         i += 1;
                     }
-                } else {
-                    out.push_str(digits);
+                    copied = i;
                 }
                 continue;
             }
-            let c = source[i..].chars().next().unwrap();
-            out.push(c);
-            i += c.len_utf8();
+            i += 1;
         }
-        Ok(out)
+        if copied == 0 {
+            return Ok(Cow::Borrowed(source));
+        }
+        out.push_str(&source[copied..]);
+        Ok(Cow::Owned(out))
     }
 }
 fn name_byte(c: u8) -> bool {

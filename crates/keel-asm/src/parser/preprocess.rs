@@ -6,7 +6,10 @@
 //! Expansion never assumes values for unresolved symbols or layout positions.
 use super::{Error, scanning};
 use keel_asm_ir::x86::Syntax;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap, num::NonZeroUsize};
+
+/// Receives the expanded lines.
+type Output<'a, 's> = &'a mut dyn FnMut(Line<'s>) -> Result<(), Error>;
 
 const MAX_DEPTH: usize = 64;
 const MAX_STEPS: usize = 100_000;
@@ -40,13 +43,28 @@ pub(crate) fn required(error: &Error) -> bool {
 }
 
 #[derive(Clone)]
-struct Line {
-    text: String,
-    line: usize,
-    invocation: Option<usize>,
+pub(crate) struct Line<'s> {
+    pub(crate) text: Cow<'s, str>,
+    pub(crate) line: usize,
+    /// The line of the outermost macro invocation.
+    invocation: Option<NonZeroUsize>,
 }
-impl Line {
-    fn error(&self, message: impl Into<String>) -> Error {
+impl<'s> Line<'s> {
+    pub(crate) fn new(line: usize, text: Cow<'s, str>) -> Self {
+        Self {
+            text,
+            line,
+            invocation: None,
+        }
+    }
+    fn with_text<'t>(&self, text: String) -> Line<'t> {
+        Line {
+            text: text.into(),
+            line: self.line,
+            invocation: self.invocation,
+        }
+    }
+    pub(crate) fn error(&self, message: impl Into<String>) -> Error {
         let mut message = message.into();
         if let Some(line) = self.invocation {
             message.push_str(&format!(" (expanded at line {line})"));
@@ -57,7 +75,7 @@ impl Line {
 
 pub(crate) struct Expanded {
     pub(crate) source: String,
-    origins: Vec<Line>,
+    origins: Vec<Line<'static>>,
 }
 impl Expanded {
     pub(crate) fn original_line(&self, line: usize) -> usize {
@@ -76,7 +94,7 @@ impl Expanded {
 struct Macro {
     parameters: Vec<String>,
     required: Vec<bool>,
-    body: Vec<Line>,
+    body: Vec<Line<'static>>,
     defaults: Vec<String>,
 }
 #[derive(Default)]
@@ -86,8 +104,6 @@ pub(crate) struct Processor {
     gnu: bool,
     /// The x86 dialect at the current line.
     syntax: Syntax,
-    output: String,
-    origins: Vec<Line>,
     steps: usize,
     invocations: usize,
     emitted_bytes: usize,
@@ -96,83 +112,17 @@ pub(crate) struct Processor {
 pub(crate) fn expand(source: &str) -> Result<Expanded, Error> {
     let arena = bumpalo::Bump::new();
     let lines: Vec<_> = scanning::Lines::new(source, &arena)
-        .map(|result| {
-            result.map(|(line, text)| Line {
-                text: text.to_owned(),
-                line,
-                invocation: None,
-            })
-        })
+        .map(|result| result.map(|(line, text)| Line::new(line, text.to_owned().into())))
         .collect::<Result<_, Error>>()?;
-    process(lines)
-}
-
-// The x86 lexer supplies statements because GNU x86 uses semicolons as
-// separators and # as comments, unlike the shared AArch64 scanner.
-pub(crate) fn expand_statements(
-    processor: &mut Processor,
-    lines: Vec<(usize, String)>,
-) -> Result<Expanded, Error> {
-    processor.gnu = true;
-    let lines: Vec<_> = lines
-        .into_iter()
-        .map(|(line, text)| Line {
-            text,
-            line,
-            invocation: None,
-        })
-        .collect();
-    if !processor.macros.is_empty()
-        || !processor.constants.is_empty()
-        || lines.iter().any(|l| {
-            l.text.split_once('=').is_some_and(|(name, rhs)| {
-                keel_asm_ir::x86::symbol(name).is_ok() && !rhs.starts_with('=')
-            }) || matches!(
-                parts(&l.text).0,
-                ".macro"
-                    | ".endm"
-                    | ".endmacro"
-                    | ".irp"
-                    | ".irpc"
-                    | ".ifc"
-                    | ".ifnc"
-                    | ".purgem"
-                    | ".set"
-                    | ".equ"
-                    | ".rept"
-                    | ".endr"
-                    | ".if"
-                    | ".ifeq"
-                    | ".ifne"
-                    | ".ifgt"
-                    | ".ifge"
-                    | ".iflt"
-                    | ".ifle"
-                    | ".else"
-                    | ".elseif"
-                    | ".endif"
-            )
-        })
-    {
-        processor.expand_lines(&lines)
-    } else {
-        // Ordinary inputs have no expansion budget and need no macro lookup.
-        let mut source = String::new();
-        for line in &lines {
-            processor.syntax_directive(parts(&line.text).0);
-            source.push_str(&line.text);
-            source.push('\n');
-        }
-        Ok(Expanded {
-            source,
-            origins: lines,
-        })
-    }
-}
-
-fn process(lines: Vec<Line>) -> Result<Expanded, Error> {
-    let mut processor = Processor::default();
-    processor.expand_lines(&lines)
+    let mut source = String::new();
+    let mut origins = Vec::new();
+    Processor::default().run(&lines, 0, &mut |line| {
+        source.push_str(&line.text);
+        source.push('\n');
+        origins.push(line);
+        Ok(())
+    })?;
+    Ok(Expanded { source, origins })
 }
 
 fn parts(text: &str) -> (&str, &str) {
@@ -310,6 +260,16 @@ impl Processor {
     pub(crate) fn set_syntax(&mut self, syntax: Syntax) {
         self.syntax = syntax;
     }
+    // The x86 lexer supplies statements because GNU x86 uses semicolons as
+    // separators and # as comments, unlike the shared AArch64 scanner.
+    pub(crate) fn expand_statements<'s>(
+        &mut self,
+        lines: &[Line<'s>],
+        out: Output<'_, 's>,
+    ) -> Result<(), Error> {
+        self.gnu = true;
+        self.run(lines, 0, out)
+    }
     fn syntax_directive(&mut self, op: &str) {
         match op {
             ".att_syntax" => self.syntax = Syntax::Att,
@@ -369,7 +329,7 @@ impl Processor {
         };
         Ok(normalize(values[0]) == normalize(values[1]))
     }
-    fn gnu_line(&mut self, line: &Line) -> Result<Line, Error> {
+    fn gnu_line<'s>(&mut self, line: &Line<'s>) -> Result<Line<'s>, Error> {
         let (op, args) = parts(&line.text);
         self.syntax_directive(op);
         let assignment = if matches!(op, ".set" | ".equ") {
@@ -385,16 +345,13 @@ impl Processor {
             let text = replace_constants(expr, &self.constants, Names::All);
             if let Ok(value) = keel_asm_ir::x86::integer(&text) {
                 self.constants.insert(name.into(), value);
-                return Ok(Line {
-                    text: format!(".set {name}, {value}"),
-                    ..line.clone()
-                });
+                return Ok(line.with_text(format!(".set {name}, {value}")));
             }
             self.constants.remove(name);
-            return Ok(Line {
-                text: format!(".set {name}, {text}"),
-                ..line.clone()
-            });
+            return Ok(line.with_text(format!(".set {name}, {text}")));
+        }
+        if !names_constant(args, &self.constants) {
+            return Ok(line.clone());
         }
         // Only operand expressions are substituted. Names in labels, section
         // declarations and symbol attributes retain their identity.
@@ -476,19 +433,9 @@ impl Processor {
                     .collect::<Vec<_>>()
                     .join(",")
             };
-            return Ok(Line {
-                text: format!("{op} {operands}"),
-                ..line.clone()
-            });
+            return Ok(line.with_text(format!("{op} {operands}")));
         }
         Ok(line.clone())
-    }
-    fn expand_lines(&mut self, lines: &[Line]) -> Result<Expanded, Error> {
-        self.run(lines, 0)?;
-        Ok(Expanded {
-            source: std::mem::take(&mut self.output),
-            origins: std::mem::take(&mut self.origins),
-        })
     }
     fn step(&mut self, line: &Line) -> Result<(), Error> {
         self.steps += 1;
@@ -497,19 +444,14 @@ impl Processor {
         }
         Ok(())
     }
-    fn emit(&mut self, line: &Line, depth: usize) -> Result<(), Error> {
-        if depth > 0 {
-            self.emitted_bytes = self.emitted_bytes.saturating_add(line.text.len() + 1);
-            if self.emitted_bytes > MAX_BYTES {
-                return Err(line.error("assembly expansion exceeds 8 MiB"));
-            }
+    fn emitted(&mut self, line: &Line) -> Result<(), Error> {
+        self.emitted_bytes = self.emitted_bytes.saturating_add(line.text.len() + 1);
+        if self.emitted_bytes > MAX_BYTES {
+            return Err(line.error("assembly expansion exceeds 8 MiB"));
         }
-        self.output.push_str(&line.text);
-        self.output.push('\n');
-        self.origins.push(line.clone());
         Ok(())
     }
-    fn rescan(&self, lines: Vec<Line>) -> Result<Vec<Line>, Error> {
+    fn rescan(&self, lines: Vec<Line<'static>>) -> Result<Vec<Line<'static>>, Error> {
         if !self.gnu {
             return Ok(lines);
         }
@@ -517,16 +459,18 @@ impl Processor {
         for line in lines {
             let statements =
                 crate::x86::source::statements(&line.text).map_err(|e| line.error(e.message))?;
-            for (_, text) in statements {
-                out.push(Line {
-                    text,
-                    ..line.clone()
-                });
+            for statement in statements {
+                out.push(line.with_text(statement.text.into_owned()));
             }
         }
         Ok(out)
     }
-    fn run(&mut self, lines: &[Line], depth: usize) -> Result<(), Error> {
+    fn run<'s>(
+        &mut self,
+        lines: &[Line<'s>],
+        depth: usize,
+        out: Output<'_, 's>,
+    ) -> Result<(), Error> {
         if depth > MAX_DEPTH {
             return Err(lines.first().map_or_else(
                 || Error::new(0, "assembly expansion nesting exceeds 64"),
@@ -547,7 +491,7 @@ impl Processor {
             let (op, args) = parts(&line.text);
             // GAS ends the macro name at `(`, but keeps the parentheses in
             // the argument. This is assembler syntax, not C macro expansion.
-            let (op, args) = if self.gnu {
+            let (op, args) = if self.gnu && !self.macros.is_empty() {
                 line.text
                     .trim()
                     .find('(')
@@ -561,9 +505,13 @@ impl Processor {
             } else {
                 (op, args)
             };
-            let lower = op.to_ascii_lowercase();
+            let lower = if op.starts_with('.') && op.bytes().any(|c| c.is_ascii_uppercase()) {
+                Cow::Owned(op.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(op)
+            };
             let active = conditions.last().is_none_or(|c| c.2);
-            match lower.as_str() {
+            match lower.as_ref() {
                 ".ifc" | ".ifnc" | ".irp" | ".irpc" if !self.gnu => {
                     return Err(line.error(format!("unsupported directive `{lower}`")));
                 }
@@ -575,7 +523,7 @@ impl Processor {
                         } else {
                             self.number(args, line)?
                         };
-                        match lower.as_str() {
+                        match lower.as_ref() {
                             ".ifeq" => n == 0,
                             ".ifgt" => n > 0,
                             ".ifge" => n >= 0,
@@ -668,7 +616,10 @@ impl Processor {
                                     parameters,
                                     required,
                                     defaults,
-                                    body: lines[i + 1..end].to_vec(),
+                                    body: lines[i + 1..end]
+                                        .iter()
+                                        .map(|line| line.with_text(line.text.to_string()))
+                                        .collect(),
                                 },
                             );
                         } else if lower == ".irp" || lower == ".irpc" {
@@ -709,20 +660,18 @@ impl Processor {
                                 let body = lines[i + 1..end]
                                     .iter()
                                     .map(|body| {
-                                        Ok(Line {
-                                            text: substitute(
-                                                body,
-                                                &parameters,
-                                                &values,
-                                                self.invocations,
-                                                self.gnu,
-                                            )?,
-                                            ..body.clone()
-                                        })
+                                        let text = substitute(
+                                            body,
+                                            &parameters,
+                                            &values,
+                                            self.invocations,
+                                            self.gnu,
+                                        )?;
+                                        Ok(body.with_text(text))
                                     })
                                     .collect::<Result<Vec<_>, Error>>()?;
                                 let body = self.rescan(body)?;
-                                self.run(&body, depth + 1)?;
+                                self.run(&body, depth + 1, out)?;
                             }
                         } else {
                             let count = self.number(args, line)?;
@@ -731,7 +680,7 @@ impl Processor {
                             }
                             for _ in 0..count {
                                 self.step(line)?;
-                                self.run(&lines[i + 1..end], depth + 1)?;
+                                self.run(&lines[i + 1..end], depth + 1, out)?;
                             }
                         }
                     }
@@ -829,14 +778,14 @@ impl Processor {
                                     return Err(line.error("macro substitution exceeds 8 MiB"));
                                 }
                                 Ok(Line {
-                                    text,
+                                    text: text.into(),
                                     line: body.line,
-                                    invocation: Some(line.invocation.unwrap_or(line.line)),
+                                    invocation: line.invocation.or(NonZeroUsize::new(line.line)),
                                 })
                             })
                             .collect::<Result<Vec<_>, Error>>()?;
                         let body = self.rescan(body)?;
-                        self.run(&body, depth + 1)?;
+                        self.run(&body, depth + 1, out)?;
                     } else if self.gnu && lower == ".purgem" {
                         if self.macros.remove(args).is_none() {
                             return Err(line.error("undefined macro in .purgem"));
@@ -847,7 +796,10 @@ impl Processor {
                         } else {
                             line.clone()
                         };
-                        self.emit(&line, depth)?;
+                        if depth > 0 {
+                            self.emitted(&line)?;
+                        }
+                        out(line)?;
                     }
                 }
                 _ => {}
@@ -915,7 +867,7 @@ fn substitute(
         );
     }
     let mut result = String::new();
-    let mut rest = line.text.as_str();
+    let mut rest = line.text.as_ref();
     while let Some(index) = rest.find('\\') {
         result.push_str(&rest[..index]);
         rest = &rest[index + 1..];
@@ -969,6 +921,19 @@ fn substitute(
         return Err(line.error("macro substitution exceeds 8 MiB"));
     }
     Ok(result)
+}
+
+/// Whether [`replace_constants`] can change `text`.
+fn names_constant(text: &str, constants: &BTreeMap<String, i128>) -> bool {
+    !constants.is_empty()
+        && text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "_.$".contains(c)))
+            .any(|name| {
+                constants.contains_key(name)
+                    || name
+                        .strip_prefix('$')
+                        .is_some_and(|name| constants.contains_key(name))
+            })
 }
 
 // Quoted strings and relocation names are opaque. Parentheses protect negative
