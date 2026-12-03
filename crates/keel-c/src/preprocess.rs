@@ -896,6 +896,13 @@ fn after_literal(bytes: &[u8], start: usize) -> Option<usize> {
     }
 }
 
+/// Whether `text` is the rest of a line after an unmatched quote. Processing
+/// ignores such a token in an inactive group and in `#error` and `#pragma`.
+fn unmatched_quote(text: &str) -> bool {
+    let b = text.as_bytes();
+    matches!(b[0], b'"' | b'\'') && after_literal(b, 0) != Some(b.len())
+}
+
 fn block_comment(bytes: &[u8], start: usize) -> Option<Range<usize>> {
     let content = start + 2;
     Some(content..content + block_comment_end(&bytes[content..])?)
@@ -1030,9 +1037,11 @@ impl<'a> Scanner<'a> {
                 _ => 0,
             };
             let mut normalized = None;
-            if matches!(b.get(i + prefix), Some(b'"' | b'\'')) {
-                i = after_literal(b, i + prefix)
-                    .ok_or_else(|| token("", false).error("unterminated literal"))?;
+            let literal = matches!(b.get(i + prefix), Some(b'"' | b'\''));
+            if literal && let Some(end) = after_literal(b, i + prefix) {
+                i = end;
+            } else if literal && prefix == 0 {
+                i += b[i..i + line_end::<false>(&b[i..])].trim_ascii_end().len();
             } else if b[i].is_ascii_digit()
                 || (b[i] == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
             {
@@ -1063,10 +1072,10 @@ impl<'a> Scanner<'a> {
     /// `#endif` line that may end it, which it scans with `fill` and stops
     /// after. Processing ignores the skipped lines, but their literals and
     /// comments are scanned as `fill` scans them, and the conditional
-    /// directive lines of nested groups are scanned and kept. A line that
-    /// might hold a lexical error is scanned with `fill` instead, which
-    /// reports it. With `lazy`, a placeholder token, followed by a newline,
-    /// stands for each run of skipped lines; see [`Kept`].
+    /// directive lines of nested groups are scanned and kept. A line whose
+    /// comment does not end is scanned with `fill` instead, which reports it.
+    /// With `lazy`, a placeholder token, followed by a newline, stands for
+    /// each run of skipped lines; see [`Kept`].
     fn skip(&mut self, out: &mut Vec<Token<'a>>, lazy: bool) -> Result<bool, Diagnostic> {
         let b = self.text.as_bytes();
         let lazy = lazy && u32::try_from(b.len()).is_ok();
@@ -1142,11 +1151,7 @@ impl<'a> Scanner<'a> {
                         i = comment.end + 2;
                     }
                     Some(b'"' | b'\'') => {
-                        let Some(end) = after_literal(b, i) else {
-                            self.skipped(lazy, from..line, out);
-                            return self.fill_line(line, out);
-                        };
-                        i = end;
+                        i = after_literal(b, i).unwrap_or(i + line_end::<false>(&b[i..]));
                         leading = false;
                     }
                     Some(b'/') => {
@@ -1356,11 +1361,14 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         Ok(())
     }
 
-    fn emit(&mut self, ts: &[Token<'a>]) {
+    fn emit(&mut self, ts: &[Token<'a>]) -> Result<(), Diagnostic> {
         let mut prev: Option<(FileName<'a>, u32)> = None;
         for t in ts {
             if t.text.is_empty() {
                 continue;
+            }
+            if unmatched_quote(t.text) {
+                return Err(t.error("unterminated literal"));
             }
             if !prev.is_some_and(|(file, line)| line == t.line && same_file(file, t.file)) {
                 if let Some((file, line)) = prev {
@@ -1395,13 +1403,14 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             self.output.push('\n');
             self.output_next = Some((file, line + 1));
         }
+        Ok(())
     }
     fn flush(&mut self, pending: &mut Vec<Token<'a>>) -> Result<(), Diagnostic> {
         if pending.is_empty() {
             return Ok(());
         }
         let expanded = self.expand(pending, 0)?;
-        self.emit(&expanded);
+        self.emit(&expanded)?;
         pending.clear();
         self.recycle(expanded);
         Ok(())

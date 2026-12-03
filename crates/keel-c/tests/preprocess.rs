@@ -100,6 +100,21 @@ fn parity(src: &str) {
 }
 
 #[test]
+fn unmatched_quotes_matter_only_in_program_text() {
+    parity(
+        "#if 0\ndon't \"x\n#elif 1\nint a;\n#else\n#error You can't\n#endif\n#warning Don't\n#define UNUSED isn't /* a\n#if 0\n\" b\n#endif\nint b = '\"';\n",
+    );
+    let error = |source| {
+        let result = preprocess(source, "quote.c", &PreprocessOptions::default());
+        result.unwrap_err().to_string()
+    };
+    assert_eq!(error("#error can't\n"), "quote.c:1:2: error: can't");
+    for source in ["\n f('a);", "#define A 'a\n A + '1'", "\n L'a;"] {
+        assert!(error(source).contains("unterminated literal"), "{source}");
+    }
+}
+
+#[test]
 fn object_function_and_rescanning() {
     parity(
         r#"
@@ -931,15 +946,18 @@ fn skipped_inactive_lines_match_scanned_ones() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-skip-inactive");
     std::fs::create_dir_all(&dir).unwrap();
     let valid = "#ifndef SKIP_H\n#define SKIP_H\n#if 0\nit's /* don't */ \"a 'b\" 'c' // e's\nx /* spans\n#endif inside a comment */ still skipped\n#define BAD /* spans\n*/ #else\n#if 1\nnested\n# else\n#endif\ny /* one */ # define Z\n## not a directive\n%:%: nor this\n#define S \"#endif\"\n#  include <missing.h>\n#\n# 7 \"line.c\"\n#elif 1\n%:if 0\ntaken_not\n%:else\ntaken __LINE__\n%:endif\n#endif\n#ifdef UNDEFINED\n#if 1\n#else\n#endif\na /*\n*/ #else\n/*\n*/ #else\nb __LINE__\n#endif\nafter __LINE__\n#endif\n";
+    let valid = [
+        valid,
+        "#ifndef E\n#define E\n#if 0\nit's\n# error it's\n/**/ ' /*\nL\"open\r\n#else\na __LINE__\n#endif\n#endif\n",
+    ];
     let errors = [
-        "#ifndef E\n#define E\n#if 0\nit's\n#endif\n#endif\n",
-        "#ifndef E\n#define E\n#if 0\nx \"open\n#endif\n#endif\n",
+        "#ifndef E\n#define E\n#if 1\nx \"open\n#endif\n#endif\n",
         "#ifndef E\n#define E\n#if 0\n/* never closed\n#endif\n#endif\n",
         "#ifndef E\n#define E\n#if 0\n#if 1\n#else\n#else\n#endif\n#endif\n#endif\n",
         "#ifndef E\n#define E\n#ifdef E\n#if 0\n#endif\n",
     ];
     let opts = PreprocessOptions::default();
-    for (n, text) in std::iter::once(valid).chain(errors).enumerate() {
+    for (n, text) in valid.into_iter().chain(errors).enumerate() {
         let header = dir.join(format!("skip{n}.h"));
         std::fs::write(&header, text).unwrap();
         let src = format!("#include \"skip{n}.h\"\n");
@@ -950,7 +968,7 @@ fn skipped_inactive_lines_match_scanned_ones() {
             .preprocess(&src, path, &opts)
             .map_err(|e| e.to_string());
         assert_eq!(skipped, scanned, "{text:?}");
-        assert_eq!(skipped.is_ok(), n == 0, "{skipped:?}");
+        assert_eq!(skipped.is_ok(), n < valid.len(), "{skipped:?}");
     }
     let got = preprocess(
         "#include \"skip0.h\"\n",
