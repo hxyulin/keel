@@ -892,6 +892,88 @@ fn rejected() {
             "error: member of an incomplete struct",
         ),
         (
+            "int a[1]; int a[2];",
+            "1:15: error: incompatible types in redeclaration",
+        ),
+        (
+            "extern struct A *p; extern struct B *p;",
+            "error: incompatible types in redeclaration",
+        ),
+        (
+            "extern int *p; extern int p[2];",
+            "error: incompatible types in redeclaration",
+        ),
+        (
+            "typedef int T[2]; typedef int T[3];",
+            "error: incompatible types in typedef redeclaration",
+        ),
+        (
+            "int x; static int x;",
+            "1:19: error: static and non-static declarations conflict",
+        ),
+        (
+            "static int x; int x;",
+            "error: static and non-static declarations conflict",
+        ),
+        (
+            "int f(void); static int f(void) { return 1; }",
+            "error: static and non-static declarations conflict",
+        ),
+        (
+            "extern int x = 1; int x = 2;",
+            "error: `x` is already initialized",
+        ),
+        (
+            "void f(void) { static int a; static int a; }",
+            "error: redeclaration of a static local",
+        ),
+        (
+            "typedef int T; int T;",
+            "error: `T` is already another kind of name in this scope",
+        ),
+        (
+            "enum E { A }; enum F { A = 3 };",
+            "1:24: error: enumerator `A` is already declared in this scope",
+        ),
+        (
+            "struct S { int a; }; struct S { int b; };",
+            "error: `S` is already defined",
+        ),
+        (
+            "struct S { struct S { int b; } a; };",
+            "error: a record is defined inside itself",
+        ),
+        ("struct S { int a; }; union S *p;", "error: `S` is a struct"),
+        (
+            "struct S { int a; struct { int b, a; }; };",
+            "error: duplicate member `a`",
+        ),
+        (
+            "struct S { int a[]; int b; };",
+            "error: a flexible array member must be the last member",
+        ),
+        (
+            "struct S { int a : 0; };",
+            "error: a named bit-field cannot have no width",
+        ),
+        (
+            "struct S; struct S s;",
+            "1:20: error: `s` has an incomplete type",
+        ),
+        ("void x;", "error: `x` has an incomplete type"),
+        (
+            "struct S { int a; }; int f(void) { struct S; struct S b; return 0; }",
+            "error: `b` has an incomplete type",
+        ),
+        (
+            "int f(int x) { return _Generic(x, default: 1, default: 2); }",
+            "error: more than one `default` association",
+        ),
+        (
+            "struct S { const int a; }; void f(struct S *p, struct S *q) { *p = *q; }",
+            "error: cannot assign a record that has a const member",
+        ),
+        (
             "int x = 1; int y = x;",
             "1:20: error: initializer is not a constant",
         ),

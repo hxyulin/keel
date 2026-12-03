@@ -295,6 +295,11 @@ impl<'a> Parser<'a> {
         self.check_lvalue(e)?;
         if e.sugar.is_const(&self.typedefs) {
             Err(Error::new(e.loc, "cannot modify a const-qualified object"))
+        } else if matches!(e.ty, Ty::Struct(id) if self.structs[id].const_member) {
+            Err(Error::new(
+                e.loc,
+                "cannot assign a record that has a const member",
+            ))
         } else {
             Ok(())
         }
@@ -1500,6 +1505,9 @@ impl<'a> Parser<'a> {
         let (mut chosen, mut default) = (None, None);
         while self.eat(",") {
             let is_default = self.eat("default");
+            if is_default && default.is_some() {
+                return Err(Error::new(loc, "more than one `default` association"));
+            }
             let assoc_ty = if is_default {
                 None
             } else {

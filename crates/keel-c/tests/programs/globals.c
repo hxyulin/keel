@@ -43,7 +43,29 @@ int known[] = {
 };
 int wide_char = L"\x1234z"[0];
 
+/* Declarations that repeat, complete or shadow an earlier one. */
+struct late later_record;
+struct late { int a; struct { int b; }; int rest[]; };
+static int twice;
+extern int twice;
+static int twice = 8;
+int grown[];
+int grown[3];
+typedef int number;
+typedef int number;
+static int redeclared(void);
+int redeclared(void) {
+    extern int twice, block_name;
+    struct late;
+    struct late { char c; } inner = { 1 };
+    number number = sizeof inner;
+    enum { RED = 30 };
+    return number + twice + RED + (int)(sizeof later_record + sizeof grown);
+}
+enum { block_name = 4 };
+
 int main(void) {
+    printf("%d %d\n", redeclared(), (int)block_name);
     for (int i = 0; i < (int)(sizeof known / sizeof *known); i++)
         printf("%d ", known[i]);
     printf("%d\n", wide_char);

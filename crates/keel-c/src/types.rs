@@ -424,6 +424,8 @@ pub struct StructDef<'a> {
     pub designated_init: bool,
     pub tag: Option<&'a str>,
     pub is_union: bool,
+    /// A member, at any depth, is const, so no assignment can store the record.
+    pub const_member: bool,
     pub members: Vec<Member<'a>>,
     pub size: u64,
     pub align: u64,
@@ -538,7 +540,11 @@ impl<'a> Ty<'a> {
             (Ty::Ptr(a), Ty::Ptr(b)) | (Ty::Atomic(a), Ty::Atomic(b)) => {
                 a.numeric_redeclaration_conflict(b)
             }
-            (Ty::Array(a), Ty::Array(b)) => a.elem.numeric_redeclaration_conflict(&b.elem),
+            (Ty::Array(a), Ty::Array(b)) => {
+                a.elem.numeric_redeclaration_conflict(&b.elem)
+                    || matches!((a.len, b.len), (Some(a), Some(b)) if a != b)
+            }
+            (Ty::Struct(a), Ty::Struct(b)) => a != b,
             (Ty::Func(a), Ty::Func(b)) => {
                 a.ret.numeric_redeclaration_conflict(&b.ret)
                     || (a.has_prototype()
@@ -1508,6 +1514,7 @@ mod layout_tests {
                 designated_init: false,
                 tag: None,
                 is_union: false,
+                const_member: false,
                 members,
                 size,
                 align,
@@ -1611,6 +1618,7 @@ mod layout_tests {
                 designated_init: false,
                 tag: None,
                 is_union: false,
+                const_member: false,
                 members,
                 size,
                 align,
