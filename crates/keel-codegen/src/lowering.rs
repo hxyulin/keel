@@ -6,8 +6,8 @@ use crate::regalloc::{Allocation, Loc, OperandKind, Transfer, ValuePart};
 use crate::select::Selection;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
-    BinaryOp, BlockCall, CallArgs, Function, Inst, InstData, IntCC, Intrinsic, PhysReg, Signature,
-    Type, Value,
+    BinaryOp, BlockCall, CallArgs, ConvertOp, Function, Inst, InstData, IntCC, Intrinsic, PhysReg,
+    Signature, Type, Value, ValueDef,
 };
 use std::fmt::Write;
 
@@ -802,6 +802,43 @@ fn same_placement(callee: &keel_ir::Signature, caller: &keel_ir::Signature) -> b
             && callee.params.iter().zip(&caller.params).all(|(c, p)| {
                 scalar(c) && c.ty == p.ty && (c.ext == ArgExt::None || c.ext == p.ext)
             }))
+}
+
+/// The literal count of an `i128` shift. Its low seven bits count.
+pub(crate) fn wide_shift_count(func: &Function, data: &InstData) -> Option<(Value, u8)> {
+    let InstData::Binary {
+        op: BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr,
+        args,
+    } = *data
+    else {
+        return None;
+    };
+    wide_count(func, args)
+}
+
+/// The literal count of an `i128` shift or rotation with operands `args`.
+pub(crate) fn wide_count(func: &Function, args: [Value; 2]) -> Option<(Value, u8)> {
+    let ValueDef::Result(count, 0) = func.value_def(func.resolve(args[1])) else {
+        return None;
+    };
+    match *func.inst_data(count) {
+        InstData::Iconst { imm, .. } if func.value_type(func.resolve(args[0])) == Type::I128 => {
+            Some((args[1], (imm & 127) as u8))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the high half of the `i128` `value` is known to be zero.
+pub(crate) fn zero_high_half(func: &Function, value: Value) -> bool {
+    let ValueDef::Result(inst, 0) = func.value_def(func.resolve(value)) else {
+        return false;
+    };
+    match *func.inst_data(inst) {
+        InstData::Iconst { imm, .. } => imm >= 0,
+        InstData::Convert { op, .. } => op == ConvertOp::Uext,
+        _ => false,
+    }
 }
 
 /// A low-half subtraction feeding the high half provides less-than and

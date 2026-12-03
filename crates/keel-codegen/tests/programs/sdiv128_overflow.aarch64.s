@@ -18,21 +18,11 @@ Lmain_block0:
 	mov	x9, x4
 	mov	x10, x5
 	; v1 = iconst.i32 127
-	movz	w11, #0x7f
 	; v2 = shl v0, v1
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x11
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	lsl	x5, x0, #63
+	mov	x4, #0
 	mov	x9, x4
 	mov	x10, x5
 	; v3 = iconst.i128 -1

@@ -90,7 +90,7 @@ Lk_imul_block0:
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
 	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x9, x4
 	mov	x10, x5
 	; return v2
@@ -1320,8 +1320,6 @@ Lk_ext_block0:
 	mov	x3, x25
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
 	mov	x9, x4
 	mov	x14, x5
 	; v15 = imul v5, v10
@@ -1331,8 +1329,7 @@ Lk_ext_block0:
 	mov	x3, x27
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x15, x4
 	mov	x19, x5
 	; v16 = imul v6, v11
@@ -1342,8 +1339,6 @@ Lk_ext_block0:
 	mov	x3, x13
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
 	mov	x10, x4
 	mov	x13, x5
 	; v17 = imul v7, v12
@@ -1353,8 +1348,7 @@ Lk_ext_block0:
 	mov	x3, x23
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x12, x4
 	mov	x20, x5
 	; v18 = imul v8, v13
@@ -1364,8 +1358,6 @@ Lk_ext_block0:
 	mov	x3, x22
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
 	mov	x11, x4
 	mov	x21, x5
 	; v19 = iadd v3, v14
@@ -1453,7 +1445,7 @@ Lk_lo_end:
 	.p2align	2
 _k_hi:
 Lk_hi_begin:
-	; regalloc: v0=x9:x10 v1=x11 v2=x9:x10 v3=x9
+	; regalloc: v0=x9:x10 v2=x9:x10 v3=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -1464,22 +1456,11 @@ Lk_hi_begin:
 	mov	x10, x1
 Lk_hi_block0:
 	; v1 = iconst.i32 64
-	movz	w11, #0x40
 	; v2 = ushr v0, v1
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x11
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	lsr	x7, x1, x2
-	mov	x6, #0
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	lsr	x4, x1, #0
+	mov	x5, #0
 	mov	x9, x4
 	mov	x10, x5
 	; v3 = trunc.i64 v2
@@ -1598,8 +1579,7 @@ Lk_args_block0:
 	mov	x3, x15
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x10, x4
 	mov	x11, x5
 	; v6 = iadd v3, v5
@@ -1691,8 +1671,7 @@ Lk_tail_block0:
 	mov	x3, x12
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x11, x4
 	mov	x12, x5
 	; v18 = iadd v15, v17
@@ -1722,8 +1701,7 @@ Lk_tail_block0:
 	mov	x3, x14
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x11, x4
 	mov	x12, x5
 	; v22 = iadd v18, v21
@@ -1876,7 +1854,7 @@ Lk_pow_block2:
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
 	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x15, x4
 	mov	x19, x5
 	; v9 = select v7, v8, v5
@@ -1898,7 +1876,7 @@ Lk_pow_block2:
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
 	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x9, x4
 	mov	x10, x5
 	; v11 = ushr v4, v6
@@ -1982,8 +1960,7 @@ Lk_tail16_block0:
 	mov	x3, x12
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x11, x4
 	mov	x12, x5
 	; v23 = iadd v20, v22
@@ -2122,8 +2099,6 @@ Lk_wide_unsigned_block0:
 	mov	x3, x13
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
-	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
 	mov	x9, x4
 	mov	x12, x5
 	; v6 = uext.i128 v2
@@ -2158,7 +2133,6 @@ Lk_wide_unsigned_block0:
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
 	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
 	mov	x9, x4
 	mov	x10, x5
 	; return v9
@@ -2203,7 +2177,7 @@ Lk_wide_signed_block0:
 	mul	x4, x0, x2
 	umulh	x5, x0, x2
 	madd	x5, x0, x3, x5
-	madd	x5, x1, x2, x5
+	madd	x5, x2, x1, x5
 	mov	x9, x4
 	mov	x10, x5
 	; return v4
@@ -2218,7 +2192,7 @@ Lk_wide_signed_end:
 	.p2align	2
 _k_extract:
 Lk_extract_begin:
-	; regalloc: v0=x9:x10 v1=x11:x12 v2=x11:x12 v3=x11 v4=x12:x13 v5=x12:x13 v6=x12 v7=x13:x14 v8=x9:x10 v9=x9 v10=x10 v11=x9
+	; regalloc: v0=x9:x10 v2=x11:x12 v3=x11 v5=x12:x13 v6=x12 v8=x9:x10 v9=x9 v10=x10 v11=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -2229,74 +2203,29 @@ Lk_extract_begin:
 	mov	x10, x1
 Lk_extract_block0:
 	; v1 = iconst.i128 51
-	movz	x4, #0x33
-	movz	x5, #0x0
-	mov	x11, x4
-	mov	x12, x5
 	; v2 = ushr v0, v1
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x11
-	mov	x3, x12
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	lsr	x7, x1, x2
-	mov	x6, #0
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	extr	x4, x1, x0, #51
+	lsr	x5, x1, #51
 	mov	x11, x4
 	mov	x12, x5
 	; v3 = trunc.i64 v2
 	; v4 = iconst.i128 70
-	movz	x4, #0x46
-	movz	x5, #0x0
-	mov	x12, x4
-	mov	x13, x5
 	; v5 = sshr v0, v4
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x12
-	mov	x3, x13
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	asr	x7, x1, x2
-	asr	x6, x1, #63
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	asr	x4, x1, #6
+	asr	x5, x1, #63
 	mov	x12, x4
 	mov	x13, x5
 	; v6 = trunc.i64 v5
 	; v7 = iconst.i128 64
-	movz	x4, #0x40
-	movz	x5, #0x0
-	mov	x13, x4
-	mov	x14, x5
 	; v8 = ushr v0, v7
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x13
-	mov	x3, x14
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	lsr	x7, x1, x2
-	mov	x6, #0
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	lsr	x4, x1, #0
+	mov	x5, #0
 	mov	x9, x4
 	mov	x10, x5
 	; v9 = trunc.i64 v8
@@ -2341,18 +2270,8 @@ Lk_literal_block0:
 	; v2 = shl v0, v1
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x11
-	mov	x3, x12
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	extr	x5, x1, x0, #51
+	lsl	x4, x0, #13
 	mov	x13, x4
 	mov	x14, x5
 	; v3 = iconst.i128 64
@@ -2363,18 +2282,8 @@ Lk_literal_block0:
 	; v4 = shl v0, v3
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x15
-	mov	x3, x19
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	lsl	x5, x0, #0
+	mov	x4, #0
 	mov	x20, x4
 	mov	x21, x5
 	; v5 = isub v2, v4
@@ -2394,18 +2303,8 @@ Lk_literal_block0:
 	; v7 = shl v0, v6
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x20
-	mov	x3, x21
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	lsl	x5, x0, #6
+	mov	x4, #0
 	mov	x22, x4
 	mov	x23, x5
 	; v8 = isub v5, v7
@@ -2420,19 +2319,8 @@ Lk_literal_block0:
 	; v10 = ushr v0, v1
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x11
-	mov	x3, x12
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	lsr	x7, x1, x2
-	mov	x6, #0
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	extr	x4, x1, x0, #13
+	lsr	x5, x1, #13
 	mov	x22, x4
 	mov	x23, x5
 	; v11 = isub v8, v10
@@ -2447,19 +2335,8 @@ Lk_literal_block0:
 	; v13 = ushr v0, v6
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x20
-	mov	x3, x21
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	lsr	x7, x1, x2
-	mov	x6, #0
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	lsr	x4, x1, #6
+	mov	x5, #0
 	mov	x22, x4
 	mov	x23, x5
 	; v14 = isub v11, v13
@@ -2474,19 +2351,8 @@ Lk_literal_block0:
 	; v16 = sshr v0, v1
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x11
-	mov	x3, x12
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	asr	x7, x1, x2
-	asr	x6, x1, #63
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	extr	x4, x1, x0, #13
+	asr	x5, x1, #13
 	mov	x22, x4
 	mov	x23, x5
 	; v17 = isub v14, v16
@@ -2501,19 +2367,8 @@ Lk_literal_block0:
 	; v19 = sshr v0, v3
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x15
-	mov	x3, x19
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	asr	x7, x1, x2
-	asr	x6, x1, #63
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	asr	x4, x1, #0
+	asr	x5, x1, #63
 	mov	x22, x4
 	mov	x23, x5
 	; v20 = isub v17, v19
@@ -2528,19 +2383,8 @@ Lk_literal_block0:
 	; v22 = sshr v0, v6
 	mov	x0, x9
 	mov	x1, x10
-	mov	x2, x20
-	mov	x3, x21
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	asr	x7, x1, x2
-	asr	x6, x1, #63
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	asr	x4, x1, #6
+	asr	x5, x1, #63
 	mov	x22, x4
 	mov	x23, x5
 	; v23 = isub v20, v22

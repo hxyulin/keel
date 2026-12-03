@@ -462,6 +462,7 @@ impl Covers {
                 &|data| {
                     immediate_operand(data)
                         .chain(folded_divisor(func, data))
+                        .chain(lowering::wide_shift_count(func, data).map(|(v, _)| v))
                         .chain(
                             inline_copies
                                 .then(|| intrinsic::inline_copy(func, data))

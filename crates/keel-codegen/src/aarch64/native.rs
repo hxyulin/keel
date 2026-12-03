@@ -596,6 +596,10 @@ pub(super) fn lower(op: &str, a: &[Arg]) -> Instruction {
             },
             regs.into_iter().chain([(F::Ra, 31)]),
         ),
+        "extr" => Instruction::new(
+            by_word([O::EXTR_32_extract, O::EXTR_64_extract]),
+            regs.into_iter().chain([(F::imms, a[3].number() as u32)]),
+        ),
         "csel" | "cset" => Instruction::new(
             by_word(if op == "cset" {
                 [O::CSINC_32_condsel, O::CSINC_64_condsel]

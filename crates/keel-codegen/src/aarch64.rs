@@ -764,6 +764,7 @@ fn folds(
     out.extend(addr);
     out.extend(folded_imm(func, data, size_comparisons).map(|(v, _)| v));
     out.extend(folded_divisor(func, data));
+    out.extend(lowering::wide_shift_count(func, data).map(|(v, _)| v));
 }
 
 /// A quotient by a [`reducible_divisor`] never reads the divisor's register.
@@ -2238,8 +2239,12 @@ impl<'a> FunctionCompiler<'a> {
                 self.pair_out(result, 4, 5);
             }
             InstData::Binary { op, args } if wide_result => {
-                self.operands(&args);
-                let (lo, hi) = self.binary_i128(inst, op);
+                let count = lowering::wide_shift_count(self.func, data);
+                self.operands(&args[..if count.is_some() { 1 } else { 2 }]);
+                let (lo, hi) = match count {
+                    Some((_, count)) => self.shift_i128_literal(op, count),
+                    None => self.binary_i128(inst, op, args),
+                };
                 self.pair_out(result, lo, hi);
             }
             InstData::Unary { op, arg } if wide_result => {
@@ -2574,7 +2579,7 @@ impl<'a> FunctionCompiler<'a> {
 
     /// `x0:x1 op x2:x3` (or `x0:x1 op x2` for a shift amount), returning
     /// the registers of the result.
-    fn binary_i128(&mut self, inst: Inst, op: BinaryOp) -> (u8, u8) {
+    fn binary_i128(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2]) -> (u8, u8) {
         let pair = |this: &mut Self, lo: &str, hi: &str| {
             this.mach(lo, [Reg::x(4).into(), Reg::x(0).into(), Reg::x(2).into()]);
             this.mach(hi, [Reg::x(5).into(), Reg::x(1).into(), Reg::x(3).into()]);
@@ -2595,24 +2600,12 @@ impl<'a> FunctionCompiler<'a> {
                     "umulh",
                     [(Reg::x(5)).into(), (Reg::x(0)).into(), (Reg::x(2)).into()],
                 );
-                self.mach(
-                    "madd",
-                    [
-                        (Reg::x(5)).into(),
-                        (Reg::x(0)).into(),
-                        (Reg::x(3)).into(),
-                        (Reg::x(5)).into(),
-                    ],
-                );
-                self.mach(
-                    "madd",
-                    [
-                        (Reg::x(5)).into(),
-                        (Reg::x(1)).into(),
-                        (Reg::x(2)).into(),
-                        (Reg::x(5)).into(),
-                    ],
-                );
+                // The cross product of a zero high half adds nothing.
+                for (high, arg, low) in [(3, args[1], 0), (1, args[0], 2)] {
+                    if !lowering::zero_high_half(self.func, arg) {
+                        self.mach("madd", [5, low, high, 5].map(|r| Reg::x(r).into()));
+                    }
+                }
             }
             BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr => {
                 self.mach(
@@ -2677,6 +2670,44 @@ impl<'a> FunctionCompiler<'a> {
                 return (0, 1);
             }
             _ => unreachable!("{op} on i128 is rejected or not an integer operation"),
+        }
+        (4, 5)
+    }
+
+    /// A 128-bit shift of x0:x1 by a literal below 128, and its result.
+    fn shift_i128_literal(&mut self, op: BinaryOp, count: u8) -> (u8, u8) {
+        let left = op == BinaryOp::Shl;
+        let shift = match op {
+            BinaryOp::Shl => "lsl",
+            BinaryOp::Ushr => "lsr",
+            _ => "asr",
+        };
+        // `joined` takes bits from both input halves, `other` from one.
+        let (joined, other) = if left { (5, 4) } else { (4, 5) };
+        let source = |result: u8| Reg::x(result - 4);
+        let part = Arg::imm(i64::from(count % 64));
+        if count >= 64 {
+            self.mach(shift, [Reg::x(joined).into(), source(other).into(), part]);
+            if op == BinaryOp::Sshr {
+                let sign = [Reg::x(other).into(), source(other).into(), Arg::imm(63)];
+                self.mach("asr", sign);
+            } else {
+                self.mach("mov", [Reg::x(other).into(), Arg::imm(0)]);
+            }
+        } else if count == 0 {
+            return (0, 1);
+        } else {
+            // `extr` takes 64 bits of x1:x0 from the given position.
+            let from = if left { 64 - count } else { count };
+            let from = Arg::imm(i64::from(from));
+            let halves = [
+                Reg::x(joined).into(),
+                Reg::x(1).into(),
+                Reg::x(0).into(),
+                from,
+            ];
+            self.mach("extr", halves);
+            self.mach(shift, [Reg::x(other).into(), source(other).into(), part]);
         }
         (4, 5)
     }

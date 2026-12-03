@@ -43,15 +43,7 @@ pub(super) fn literal_count(func: &Function, data: &InstData) -> Option<(Value, 
     else {
         return None;
     };
-    let ValueDef::Result(count, 0) = func.value_def(func.resolve(args[1])) else {
-        return None;
-    };
-    match *func.inst_data(count) {
-        InstData::Iconst { imm, .. } if func.value_type(func.resolve(args[0])) == Type::I128 => {
-            Some((args[1], (imm & 127) as u8))
-        }
-        _ => None,
-    }
+    lowering::wide_count(func, args)
 }
 
 /// The operations on the low and high halves.
