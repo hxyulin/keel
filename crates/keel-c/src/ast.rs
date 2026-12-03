@@ -439,10 +439,10 @@ pub enum Stmt<'a> {
     /// The label of a switch case, by index in its switch.
     Case(usize, Loc),
     Fallthrough,
-    Break,
-    Continue,
+    Break(Loc),
+    Continue(Loc),
     Return(Option<Expr<'a>>, Loc),
-    Goto(&'a str),
+    Goto(&'a str, Loc),
     /// GNU's `goto *p`, to a label whose address was taken.
     GotoIndirect(Expr<'a>),
     Label(&'a str),

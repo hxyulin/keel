@@ -752,6 +752,59 @@ fn debugtrap_preserves_continuation_on_both_targets() {
     }
 }
 
+/// `break`, `continue` and `goto` have an instruction to stop at, even where
+/// their target comes next.
+#[test]
+fn jumps_have_their_own_line() {
+    let src = "int g(int);
+int f(void) {
+    int s = 0;
+    for (int i = 0; i < 5; i++) {
+        if (g(i) == 3)
+            continue;
+        if (g(i) == 4) {
+            s++;
+            break;
+        }
+        s += i;
+    }
+    if (s)
+        goto out;
+    s = 1;
+out:
+    return s;
+}
+";
+    for target in keel_ir::Target::NATIVE {
+        let options = keel_c::Options {
+            target,
+            debug_info: true,
+            ..Default::default()
+        };
+        let module = keel_c::compile(src, "jumps.c", options).unwrap();
+        let asm = keel_codegen::compile(&module, target).unwrap();
+        let branch = if target == keel_ir::Target::X86_64LinuxGnu {
+            "jmp"
+        } else {
+            "b\t"
+        };
+        for line in [6, 9, 14] {
+            let row = format!("\t.loc\t1 {line} ");
+            let (_, code) = asm
+                .split_once(&row)
+                .unwrap_or_else(|| panic!("{row}: {asm}"));
+            let first = code
+                .lines()
+                .skip(1)
+                .find(|l| !l.ends_with(':') && !l.trim_start().starts_with([';', '/', '#']));
+            assert!(
+                first.is_some_and(|l| l.trim_start().starts_with(branch)),
+                "line {line}: {first:?}\n{asm}"
+            );
+        }
+    }
+}
+
 /// Aligned debug locations survive optimization and textual IR round trips.
 #[test]
 fn alignment_and_indirect_debug_locations_round_trip() {

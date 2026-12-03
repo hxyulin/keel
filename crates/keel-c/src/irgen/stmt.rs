@@ -368,14 +368,16 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     warnings.annotation(self.b.current_block());
                 }
             }
-            Stmt::Break => {
+            Stmt::Break(loc) => {
                 self.ensure_block();
+                self.set_loc(*loc);
                 let (target, depth) = *self.breaks.last().unwrap();
                 self.emit_exit_actions(depth)?;
                 self.jump_to(target);
             }
-            Stmt::Continue => {
+            Stmt::Continue(loc) => {
                 self.ensure_block();
+                self.set_loc(*loc);
                 let (target, depth) = *self.continues.last().unwrap();
                 self.emit_exit_actions(depth)?;
                 self.jump_to(target);
@@ -407,7 +409,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     })?,
                 }
             }
-            Stmt::Goto(label) => {
+            Stmt::Goto(label, loc) => {
                 if self.has_vm_types() {
                     return Err(Error::new(
                         self.def.loc,
@@ -415,6 +417,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     ));
                 }
                 self.ensure_block();
+                self.set_loc(*loc);
                 if let Some(warnings) = &mut self.switch_warnings {
                     warnings.goto(self.b.current_block());
                 }

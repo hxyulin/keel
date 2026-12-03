@@ -5321,9 +5321,9 @@ impl<'a> Parser<'a> {
                     self.expect(";")?;
                     let state = self.fs.as_ref().unwrap();
                     return if word == "break" && state.loops + state.switches.len() > 0 {
-                        Ok(Stmt::Break)
+                        Ok(Stmt::Break(loc))
                     } else if word == "continue" && state.loops > 0 {
-                        Ok(Stmt::Continue)
+                        Ok(Stmt::Continue(loc))
                     } else {
                         let places = if word == "break" {
                             "loop or switch"
@@ -5377,7 +5377,7 @@ impl<'a> Parser<'a> {
                     let loc = self.loc();
                     let label = self.ident()?;
                     self.expect(";")?;
-                    return Ok(Stmt::Goto(self.reference_label(label, loc)));
+                    return Ok(Stmt::Goto(self.reference_label(label, loc), loc));
                 }
                 "asm" | "__asm" | "__asm__" => {
                     self.require_native_layout(loc, "inline assembly")?;

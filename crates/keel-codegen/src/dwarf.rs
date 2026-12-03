@@ -4,9 +4,10 @@
 
 use crate::Format;
 use crate::metadata::{Directive, Expression, Sink};
+use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
-    DebugScope, DebugType, DebugTypeData, Encoding, EntityRef, Function, Language, MemberLocation,
-    Module, SourceFile, SourceLoc,
+    DebugScope, DebugType, DebugTypeData, Encoding, EntityRef, Function, Inst, InstData, Language,
+    MemberLocation, Module, SourceFile, SourceLoc,
 };
 
 /// Line directives and lexical scope labels for one function.
@@ -16,6 +17,41 @@ pub(crate) struct SourceLocations {
     prologue_end: bool,
     scope: Option<DebugScope>,
     pub scope_marks: Vec<(String, Option<DebugScope>)>,
+    /// Jumps emitted even to the next block, see [`statement_jumps`].
+    statement_jumps: FxHashSet<Inst>,
+}
+
+/// Jumps that are the only code of their line, such as a `continue;` before
+/// the loop's next step. Without an instruction a debugger cannot stop there.
+/// Only for functions described to a debugger, whose code is not optimized.
+fn statement_jumps(func: &Function) -> FxHashSet<Inst> {
+    let mut jumps = FxHashSet::default();
+    if func.debug_vars.is_empty() && func.debug_return.is_none() {
+        return jumps;
+    }
+    let line = |inst| func.inst_loc(inst).map(|loc| (loc.file, loc.line));
+    let mut check = |before, jump| {
+        if matches!(func.inst_data(jump), InstData::Jump { .. })
+            && line(before).is_some()
+            && line(jump).is_some()
+            && line(before) != line(jump)
+        {
+            jumps.insert(jump);
+        }
+    };
+    for block in func.blocks() {
+        let insts = func.block_insts(block);
+        if let [.., before, last] = *insts {
+            check(before, last);
+        }
+        let Some(&last) = insts.last() else { continue };
+        for dest in func.inst_data(last).branch_dests() {
+            if let [only] = *func.block_insts(dest.block) {
+                check(last, only);
+            }
+        }
+    }
+    jumps
 }
 
 impl SourceLocations {
@@ -38,6 +74,11 @@ impl SourceLocations {
             }),
         );
         self.prologue_end = true;
+        self.statement_jumps = statement_jumps(func);
+    }
+
+    pub fn keeps_jump(&self, jump: Inst) -> bool {
+        self.statement_jumps.contains(&jump)
     }
 
     pub fn emit(

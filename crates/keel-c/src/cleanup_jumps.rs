@@ -140,7 +140,7 @@ impl<'a> Visitor<'a> for Scan<'a, '_> {
             Stmt::Label(label) => {
                 self.jumps.labels.insert(label, self.current.clone());
             }
-            Stmt::Goto(label) => self.edge(label, JumpKind::Direct),
+            Stmt::Goto(label, _) => self.edge(label, JumpKind::Direct),
             Stmt::GotoIndirect(expr) => {
                 walk_stmt(self, stmt)?;
                 if let ExprKind::LabelAddr(label) = expr.kind {

@@ -88,10 +88,10 @@ pub(crate) fn walk_stmt<'a, V: Visitor<'a>>(v: &mut V, stmt: &Stmt<'a>) -> Resul
         Stmt::Declare(_)
         | Stmt::Case(..)
         | Stmt::Fallthrough
-        | Stmt::Break
-        | Stmt::Continue
+        | Stmt::Break(_)
+        | Stmt::Continue(_)
         | Stmt::Return(None, _)
-        | Stmt::Goto(_)
+        | Stmt::Goto(..)
         | Stmt::Label(_) => Ok(()),
     }
 }

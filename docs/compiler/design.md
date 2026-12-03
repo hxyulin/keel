@@ -618,6 +618,8 @@ from Apple arm64 that matter to a frontend:
   (a DWARF 4 compile unit with a subprogram per function): the linker only
   records an object in the executable's debug map if it has a compile unit,
   and lldb finds the line table through that map.
+  In functions with variables or return types for a debugger, a jump that is
+  the only code of its line (`continue;`) is emitted even to the next block.
 - **Call frame information** is emitted for every function, with or without
   locations: C++ exceptions and debuggers unwind through keel frames with
   it. The system assembler can turn it into compact unwind info when
