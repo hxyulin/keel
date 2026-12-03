@@ -478,11 +478,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             // `sizeof(x) == sizeof(float) ? f(x) : g(x)`, as <math.h>
             // macros dispatch on the type: only the selected arm. The other
             // is never evaluated, and has no statement a jump could reach.
-            ExprKind::Cond(c, a, b)
-                if let Some(v) = fold_int(c, FOLD_DEPTH, self.g.p.c_layout)
-                    && no_statements(if v != 0 { b } else { a }, 64) =>
-            {
-                let arm = if v != 0 { a } else { b };
+            ExprKind::Cond(..) if let Some((_, arm)) = selected_arm(e, self.g.p.c_layout) => {
                 if e.ty == Ty::Void {
                     self.emit(arm)?;
                     return Ok(None);

@@ -129,13 +129,6 @@ pub(super) fn visit_stmt_exprs(
     Expressions(f).statement(stmt).ok()
 }
 
-pub(super) fn visit_init_exprs(
-    init: &Init<'_>,
-    f: &mut impl FnMut(&Expr<'_>, ExprUse) -> Option<()>,
-) -> Option<()> {
-    Expressions(f).initializer(init).ok()
-}
-
 struct Expressions<F>(F);
 
 impl<'a, F: FnMut(&Expr<'a>, ExprUse) -> Option<()>> Visitor<'a> for Expressions<F> {

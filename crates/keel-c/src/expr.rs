@@ -1886,6 +1886,11 @@ impl<'a> Parser<'a> {
             }
             return Ok(e);
         }
+        // An evaluated use of the result fails the value guard.
+        if matches!(ty, Ty::Opaque(_)) && e.ty.is_arith() {
+            let loc = e.loc;
+            return Ok(mk(ExprKind::Cast(self.node(e)), *ty, loc));
+        }
         if !ty.is_scalar() || !e.ty.is_scalar() {
             return Err(Error::new(e.loc, "incompatible types in assignment"));
         }

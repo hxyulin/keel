@@ -250,7 +250,8 @@ Target facts come from `Options::target`. All native targets are LP64.
 | `aarch64-unknown-linux-gnu` | unsigned, as is `wchar_t` | AAPCS64's 32-byte `__va_list_tag` struct | binary128 layout, values rejected |
 
 Where values are rejected, `long double` is an opaque type: declarations
-parse, but values are errors. On x86-64 Linux `__float128` and
+parse, but values are errors. An arm that a constant condition of `?:` never
+selects may contain them. On x86-64 Linux `__float128` and
 `_Complex long double` are opaque the same way. The C frontend does not map `long double` to F80. The
 [wasm32 profile](../../targets/wasm/README.md#freestanding-c-frontend) is ILP32.
 

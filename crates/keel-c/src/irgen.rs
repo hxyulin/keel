@@ -16,6 +16,7 @@
 //!   call.
 
 use crate::ast::*;
+use crate::ast_visit::{Visitor, walk_expr};
 use crate::debug::DebugTypes;
 use crate::eval::{Base, Const, eval, fold_int, small_int};
 use crate::parse::Parser;
@@ -44,6 +45,24 @@ mod place;
 mod stmt;
 pub(crate) mod wasm_scalar;
 use self::{dispatch::*, fold::*};
+
+/// Rejects unsupported values in everything that could be emitted.
+struct ValueCheck<'g, 'a>(&'g Gen<'a>);
+
+impl<'a> Visitor<'a> for ValueCheck<'_, 'a> {
+    type Error = Error;
+
+    fn expression(&mut self, e: &Expr<'a>, use_: ExprUse) -> R<()> {
+        self.0.check_value_expr(e, use_)?;
+        // Type-generic macros such as glibc's `fpclassify` name a function
+        // for each type and select one with a constant condition.
+        if let Some((cond, arm)) = selected_arm(e, self.0.p.c_layout) {
+            self.expr(cond)?;
+            return self.expr(arm);
+        }
+        walk_expr(self, e)
+    }
+}
 
 /// A source parameter either has one IR operand or no ABI payload.
 #[derive(Clone, Copy, Debug)]
@@ -227,20 +246,7 @@ impl<'p> Gen<'p> {
             for local in def.locals.iter().filter(|l| !l.compound_literal) {
                 self.check_value_type(&local.ty, def.loc)?;
             }
-            let mut error = None;
-            for stmt in def.body {
-                visit_stmt_exprs(stmt, &mut |e, use_| {
-                    if let Err(e) = self.check_value_expr(e, use_) {
-                        error = Some(e);
-                        None
-                    } else {
-                        Some(())
-                    }
-                });
-                if let Some(error) = error.take() {
-                    return Err(error);
-                }
-            }
+            ValueCheck(&self).statements(def.body)?;
             if def.locals.iter().any(|l| l.cleanup.is_some()) {
                 for &(g, loc) in &def.direct_calls {
                     if crate::parse::nonlocal_exit(&self.p.globals[g]) {
@@ -268,18 +274,7 @@ impl<'p> Gen<'p> {
             if global.defined && !global.compound_literal && !matches!(global.ty, Ty::Func(_)) {
                 self.check_value_type(&global.ty, Loc::default())?;
                 if let Some(init) = &global.init {
-                    let mut error = None;
-                    visit_init_exprs(init, &mut |e, use_| {
-                        if let Err(e) = self.check_value_expr(e, use_) {
-                            error = Some(e);
-                            None
-                        } else {
-                            Some(())
-                        }
-                    });
-                    if let Some(error) = error {
-                        return Err(error);
-                    }
+                    ValueCheck(&self).initializer(init)?;
                 }
             }
         }
@@ -723,12 +718,7 @@ impl<'p> Gen<'p> {
         {
             self.check_value_type(&e.ty, e.loc)?;
             if let Some(init) = &self.p.globals[g].init {
-                let mut result = Ok(());
-                visit_init_exprs(init, &mut |e, use_| {
-                    result = self.check_value_expr(e, use_);
-                    result.as_ref().ok().copied()
-                });
-                result?;
+                ValueCheck(self).initializer(init)?;
             }
         }
         // Array expressions decay to pointers. Taking an object's address or

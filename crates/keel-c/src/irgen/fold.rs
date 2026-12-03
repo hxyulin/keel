@@ -142,6 +142,23 @@ pub(super) fn expected_fallthrough<'e, 'a>(
     }
 }
 
+/// The condition and the only arm to emit, if `e` is a conditional with a
+/// constant condition and no label in its other arm.
+pub(super) fn selected_arm<'e, 'a>(
+    e: &'e Expr<'a>,
+    layout: CDataLayout,
+) -> Option<(&'e Expr<'a>, &'e Expr<'a>)> {
+    let ExprKind::Cond(cond, yes, no) = e.kind else {
+        return None;
+    };
+    let (arm, other) = if fold_int(cond, FOLD_DEPTH, layout)? != 0 {
+        (yes, no)
+    } else {
+        (no, yes)
+    };
+    no_statements(other, 64).then_some((cond, arm))
+}
+
 /// Whether `e` contains no statement (so no label) and no compound literal,
 /// looking at most `budget` nodes deep.
 pub(super) fn no_statements(e: &Expr<'_>, budget: u32) -> bool {
