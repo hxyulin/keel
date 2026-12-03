@@ -283,23 +283,6 @@ tab and the reason. After the results list,
 the runner prints the skipped tests grouped by reason, and `--report` records
 them under `skips`.
 
-### C-client library layout
-
-The `keel-ffi` integration test target `c_client` links C and C++ programs
-against the static and shared libraries beside the test executable. Some
-Cargo wrappers, including `mbx`, put the executable and the libraries in
-separate directories. This can cause the test to fail with
-`library 'keel_ffi' not found` or a missing `libkeel_ffi.a`.
-
-To diagnose this layout, locate the test executable with
-`cargo test --profile test-fast -p keel-ffi --test c_client --no-run`. Locate
-the libraries in the `keel_ffi` compiler artifact from
-`cargo build --profile test-fast -p keel-ffi --message-format=json-render-diagnostics`.
-Use the same Cargo launcher and profile for both steps. Copy the test
-executable, `libkeel_ffi.a`, and the shared library (`.dylib` on macOS or
-`.so` on Linux) into one temporary directory and run the copied test
-executable.
-
 ## Native x86-64 programs on another host
 
 Tests that link and run an x86-64 program describe it with
