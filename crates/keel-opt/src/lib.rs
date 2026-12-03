@@ -26,6 +26,7 @@ mod constant_args;
 mod constant_data;
 mod counted_loop;
 mod devirtualize;
+mod loop_addresses;
 mod loop_columns;
 mod loop_matmul;
 mod loop_matrix;
@@ -127,6 +128,7 @@ mod simplify_cfg;
 mod small_memory;
 mod stack_address;
 mod stack_cache;
+mod stack_copies;
 mod stack_forward;
 mod stack_notrap;
 mod stack_promote;
@@ -568,6 +570,11 @@ register_passes! {
             |f, _| gcm::run(f),
         )
     },
+    GCM_BALANCED = &BuiltinPass::new(
+        "gcm-balanced",
+        "global code motion that hoists out of short loops only and keeps costly constants",
+        |f, _| gcm::run_balanced(f),
+    ),
     GCM_SIZE = &BuiltinPass::new(
         "gcm-size",
         "global code motion with constant branch arguments placed before adjacent comparisons",
@@ -595,6 +602,7 @@ register_passes! {
         |f, context| terminal_merge::run(f, context.target == VectorTarget::X86Sse2),
     ),
     CONSTANT_DATA = &constant_data::CONSTANT_DATA,
+    LOOP_ADDRESSES = &loop_addresses::LOOP_ADDRESSES,
     INSTCOMBINE = &BuiltinPass {
         requires_canonical: true,
         ..BuiltinPass::new(
@@ -1026,13 +1034,15 @@ const BALANCED_PARTS: &[&[&str]] = &[
         "select-arms",
         "loop-rotate-reuse",
         "terminal-merge",
+        "gcm-balanced",
+        "dce",
+        "loop-addresses",
     ],
 ];
 
 /// Balanced release pipeline: three rounds of binding-aware inlining and
-/// scalar/memory cleanup, then loop rotation. Loop expansion remains in Full. GCM is also
-/// omitted here: its placement after promotion regressed Lua dispatch in the
-/// balanced schedule; Full retains its separately measured pass ordering.
+/// scalar/memory cleanup, then loop rotation and one code motion pass on the
+/// final IR. Loop expansion remains in Full.
 pub const BALANCED_PIPELINE: &[&str] = &concat::<{ total_len(BALANCED_PARTS) }>(BALANCED_PARTS);
 
 const SIZE_ROUND: [&str; 13] = concat(&[&SIZE_ROUND_SCALAR, &["small-memory"], &SIZE_ROUND_MEMORY]);
@@ -1099,7 +1109,7 @@ const FULL_ROUND_CLEANUP: [&str; 10] = [
 
 const FULL_ROUND: [&str; 18] = concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP]);
 
-const FULL_EPILOGUE: [&str; 44] = [
+const FULL_EPILOGUE: [&str; 45] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1147,6 +1157,7 @@ const FULL_EPILOGUE: [&str; 44] = [
     "range-checks",
     "switch-tables",
     "select-arms",
+    "loop-addresses",
 ];
 
 // Inlining freezes its templates at each invocation. Cleanup exposes smaller

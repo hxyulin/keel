@@ -160,6 +160,8 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `gvn`, `gvn-size` | Number pure values over the dominator tree. Native Size keeps constant-offset addresses local to their blocks. On x86, it keeps signed-byte literals of type `i8`, `i16`, or `i32` separate for folding and matches expressions that use equal literals. |
 | `dce` | Mark from pinned instructions; dead block parameters die with their arguments; lifetime markers stay only while another needed instruction addresses their slot |
 | `gcm`, `gcm-size` | Global code motion; Size preserves adjacent compare/branch pairs when rematerializing branch arguments |
+| `gcm-balanced` | Global code motion that hoists out of short loops only and keeps costly constants in place |
+| `loop-addresses` | Compute thread-local addresses outside loops |
 | `x86-size-local` | Shorten wrapping sums, scaled fields, read/write addresses, and null comparisons before x86 instruction selection |
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
 | `terminal-merge`, `terminal-merge-size` | Share equivalent terminal blocks with nonescaping local definitions. Size can pass a few varying scalar inputs on x86 |
@@ -437,6 +439,13 @@ exceptions:
   below 4096 times it. Accesses in a block where another instruction uses the
   address keep the original, which is computed there anyway.
 
+Balanced runs `gcm-balanced` once, on the final IR. A value hoisted from a long
+loop holds a register throughout and is often spilled, so this pass hoists only
+out of loops of at most 64 instructions. It leaves a constant in place when it
+dominates its uses and takes more than one instruction to compute, and hoists a
+constant-offset address that some use cannot fold. A copied constant goes before
+an adjacent comparison and branch, as in `gcm-size`.
+
 Native `gcm-size` places movable expressions at their latest common
 dominator to shorten live ranges. It keeps an existing symbol address when
 another block uses it, avoiding repeated address materialization.
@@ -446,6 +455,10 @@ In x86-64 functions with wide dispatches, code motion splits accesses only
 when the offset fits a signed byte, so repeated accesses can share a longer
 displacement. On x86-64, code motion keeps `i64` literals shared across blocks
 when materializing them in a register would require a full-width `movabs`.
+
+A thread-local address can be a call rather than an instruction or two.
+Balanced and Full end with `loop-addresses`, which moves these addresses out of
+loops again.
 
 Repeating GVN and GCM to a fixed point would undo this placement, so GCM runs
 last in each Full round. Size runs `gcm-size,gvn-size,gcm-size,dce` after its last
@@ -762,6 +775,14 @@ dominates the store's: every path from such a start to the load runs the
 store again.
 Stores are removed only when no load from the object remains.
 
+The pass first gives integer copies the types of the fields they move. C struct
+assignment loads and stores an object as `i64` and `i32` words. Such a word
+becomes one `f64`, or an `f32` for each half, when every other access to the
+private bytes it connects is of that floating-point type. A loaded word with a
+use other than a store stays an integer. So does a word of a 16-byte struct that
+a call or return passes in two integer registers. Splitting a word needs stores
+marked `notrap` or `trap_ub`.
+
 With `DataLayout::NATIVE64`, which the native x86-64 and AArch64 contexts
 carry, `stack-forward` also forwards an exact eight-byte `i64` store into a
 pointer load using `inttoptr`. This preserves all address bits, including null,
@@ -915,8 +936,9 @@ Tests: `cargo test -p keel-opt --test bounded_stack_dse`.
 
 ### stack-promote
 
-`stack-promote` promotes scalar i8 to i64 and pointer fields reached only
+`stack-promote` promotes i8 to i64, f32, f64 and pointer fields reached only
 through fixed stack addresses with constant, nonnegative, in-bounds offsets.
+An access of another type keeps only the bytes it covers in memory.
 Accesses to overlapping ranges must agree in offset and type, except that a
 covering integer store of a repeated constant byte may initialize a smaller
 field. Calls, intrinsics, volatile or atomic accesses, address comparisons and

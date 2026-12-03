@@ -676,6 +676,12 @@ impl<'a> Ty<'a> {
         self.is_arith() || self.is_ptr()
     }
 
+    /// Whether a local of this type can be an SSA value. Other locals live
+    /// in memory.
+    pub fn fits_value(&self) -> bool {
+        self.is_vector() || self.is_scalar() && !self.is_complex()
+    }
+
     pub fn is_struct(&self) -> bool {
         matches!(self, Ty::Struct(_))
     }

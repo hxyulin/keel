@@ -216,10 +216,17 @@ pub(super) fn inline_call_before(
         .collect();
     // IR has lexical scopes but no inline-subroutine metadata. Keep callee
     // source lines in a fresh lexical subtree beneath the caller's call site.
+    // A callee without lines or variables needs none, and loop passes leave a
+    // function with scopes alone.
     let root = DebugScope::new(caller.debug_scopes.len());
-    caller.debug_scopes.push(origin.and_then(|l| l.scope));
     let mut scopes = Vec::new();
-    for parent in &callee.debug_scopes {
+    let callee_scopes: &[_] = if callee.locs().is_empty() && callee.debug_vars.is_empty() {
+        &[]
+    } else {
+        caller.debug_scopes.push(origin.and_then(|l| l.scope));
+        &callee.debug_scopes
+    };
+    for parent in callee_scopes {
         let scope = DebugScope::new(caller.debug_scopes.len());
         caller
             .debug_scopes
