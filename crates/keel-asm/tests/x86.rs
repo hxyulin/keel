@@ -373,6 +373,8 @@ jmp forward_absolute
 test rax,offset external
 call external@PLT
 jmp external@PLT
+jmp external
+jne external
 mov r9,[rip+external@GOTPCREL+8]
 mov r10,[rip+tls@gottpoff]
 lea rax,[rax+tls@tpoff]

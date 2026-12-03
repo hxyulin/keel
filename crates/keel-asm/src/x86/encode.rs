@@ -204,16 +204,16 @@ impl<'a> Encoding<'a> {
         }
         Ok(())
     }
-    fn branch(&mut self, a: &'a Address, plt: bool, width: u8) -> Result<(), String> {
+    fn branch(&mut self, a: &'a Address, width: u8) -> Result<(), String> {
         if !matches!(a.modifier, Modifier::None | Modifier::Plt) {
             return Err("invalid branch relocation modifier".into());
         }
         let kind = if width == 1 {
             RelocKind::Pc8
-        } else if plt || a.modifier == Modifier::Plt {
-            RelocKind::Plt32
         } else {
-            RelocKind::Pc32
+            // A linker may route any branch to an external symbol through
+            // the PLT, which PC32 does not permit in a shared object.
+            RelocKind::Plt32
         };
         self.relocation(a, width, kind);
         Ok(())

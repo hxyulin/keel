@@ -843,11 +843,7 @@ fn emit<'a>(
             let Some(I(a)) = op else {
                 return Err("branch requires target".into());
             };
-            e.branch(
-                a,
-                matches!(i.opcode, Call | Jmp),
-                spec.bytes(choice.size) as u8,
-            )?;
+            e.branch(a, spec.bytes(choice.size) as u8)?;
         } else if matches!(spec.kind, "imm" | "abs") {
             if let Some(I(a)) = op {
                 if let Some(n) = constant(a)
