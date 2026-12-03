@@ -454,7 +454,7 @@ fn preprocess_inner<const TRACK: bool>(
                 pp.find_header(&header_name, false, false)
             }
             .ok_or_else(|| at.error(format!("forced include `{header_name}` not found")))?;
-            pp.include_file(include, 1, &at)?;
+            pp.include_file(include, 1, &at, false)?;
         }
         pp.include_stack.pop();
     }
@@ -1438,12 +1438,6 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         if depth > 200 {
             return Err(self.error("include nesting exceeds 200"));
         }
-        if self.once.contains(&canonical) {
-            if TRACK {
-                self.stats.once_skips += 1;
-            }
-            return Ok(());
-        }
         // The caller-provided top-level text may differ from the on-disk file.
         // Only disk/embedded includes participate in the header caches.
         let key = (depth > 0 && CACHE_HEADERS).then_some((canonical, embedded));
@@ -1716,10 +1710,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 } else if directive.text == "if" {
                     self.condition(args)?
                 } else {
-                    if args.len() != 1 || !ident(args[0].text) {
-                        return Err(directive.error("expected one macro name"));
-                    }
-                    self.is_defined(args[0].text) != (directive.text == "ifndef")
+                    self.is_defined(macro_name(directive, args)?) != (directive.text == "ifndef")
                 };
                 state.stack.push(Conditional {
                     parent: active,
@@ -1755,13 +1746,11 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             _ if !active => {}
             "define" => self.define(args)?,
             "undef" => {
-                if args.len() != 1 || !ident(args[0].text) {
-                    return Err(directive.error("expected one macro name"));
-                }
-                self.macros.remove(args[0].text);
-                self.undefined.insert(args[0].text);
+                let name = macro_name(directive, args)?;
+                self.macros.remove(name);
+                self.undefined.insert(name);
             }
-            "include" | "include_next" => {
+            "include" | "include_next" | "import" => {
                 let expanded = if args
                     .first()
                     .is_some_and(|t| t.text == "<" || t.text.starts_with('"'))
@@ -1775,7 +1764,8 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 let include = self
                     .find_header(&name, quoted, directive.text == "include_next")
                     .ok_or_else(|| directive.error(format!("header not found: {name}")))?;
-                self.include_file(include, state.depth + 1, directive)?;
+                let import = directive.text == "import";
+                self.include_file(include, state.depth + 1, directive, import)?;
             }
             "pragma" => {
                 if args.first().is_some_and(|t| t.text == "once") {
@@ -1788,12 +1778,18 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                     self.output_next = None;
                 }
             }
-            "line" => {
-                let expanded = self.expand(args, 0)?;
+            // A line marker, `# 33 "file.c"`, has no name.
+            name if name == "line" || name.as_bytes()[0].is_ascii_digit() => {
+                let marker = name != "line";
+                let expanded = if marker {
+                    line[1..].to_vec()
+                } else {
+                    self.expand(args, 0)?
+                };
                 let n = expanded
                     .first()
                     .and_then(|t| t.text.parse::<u32>().ok())
-                    .filter(|&n| n > 0)
+                    .filter(|&n| n > 0 || marker)
                     .ok_or_else(|| directive.error("invalid #line number"))?;
                 // The directive's physical line, before any previous #line adjustment.
                 state.line_delta = n as i64 - physical_line as i64 - 1;
@@ -1805,6 +1801,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             }
             "error" => return Err(directive.error(spelling(args))),
             "warning" => {} // Warnings are currently non-fatal; no warning sink yet.
+            "ident" | "sccs" => {}
             _ => {
                 return Err(directive.error(format!(
                     "unsupported preprocessing directive #{}",
@@ -1927,6 +1924,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         include: Include,
         depth: usize,
         at: &Token<'a>,
+        import: bool,
     ) -> Result<(), Diagnostic> {
         if TRACK {
             self.stats.include_requests += 1;
@@ -1951,6 +1949,13 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             deps.paths.push(include.path.clone());
         }
         let key = (canonical, embedded);
+        // An imported file is included at most once, as with `#pragma once`.
+        if import {
+            self.once.insert(canonical);
+            if self.file_sources.contains_key(&key) {
+                return Ok(());
+            }
+        }
         let source = if CACHE_HEADERS && let Some(&source) = self.file_sources.get(&key) {
             if TRACK {
                 self.stats.source_cache_hits += 1;
@@ -2201,14 +2206,24 @@ fn unquote(s: &str) -> Option<String> {
     }
     Some(out)
 }
-fn header<'a>(ts: &[Token<'a>]) -> Option<(String, bool)> {
-    if ts.len() == 1 {
-        return unquote(ts[0].text).map(|s| (s, true));
+/// The header that `ts` names and whether it is quoted. As in GCC and Clang,
+/// further tokens have no effect.
+fn header(ts: &[Token<'_>]) -> Option<(String, bool)> {
+    let (first, rest) = ts.split_first()?;
+    if first.text == "<" {
+        let name: String = rest.iter().map(|t| t.text).collect();
+        return name
+            .split_once('>')
+            .map(|(name, _)| (name.to_owned(), false));
     }
-    if ts.first()?.text == "<" && ts.last()?.text == ">" {
-        return Some((ts[1..ts.len() - 1].iter().map(|t| t.text).collect(), false));
-    }
-    None
+    unquote(first.text).map(|s| (s, true))
+}
+/// The macro that a directive names. Further tokens have no effect.
+fn macro_name<'a>(directive: &Token<'a>, args: &[Token<'a>]) -> Result<&'a str, Diagnostic> {
+    (args.first())
+        .map(|t| t.text)
+        .filter(|name| ident(name))
+        .ok_or_else(|| directive.error("expected a macro name"))
 }
 fn query_builtin(name: &str) -> bool {
     matches!(

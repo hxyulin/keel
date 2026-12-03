@@ -53,13 +53,14 @@ accepted, as in Clang.
 
 Quoted includes search the including file's directory first, then `-I`
 directories, `-isystem` directories, embedded compiler headers and system
-directories. Angle includes skip the first step. `include_next`,
+directories. Angle includes skip the first step. `include_next`, `#import`,
 `__has_include_next`, include guards and canonical-path `#pragma once` are
-supported, as are `#line`, `#error`, pragma forwarding, `_Pragma`, `__FILE__`,
-`__LINE__`, `__BASE_FILE__`, `__FILE_NAME__`, `__INCLUDE_LEVEL__` and
-`__COUNTER__`. Includes and macro argument nesting are limited to 200 levels,
-and each expansion has a token and work limit. `-D` and `-U` apply in
-command-line order after the predefined macros.
+supported, as are `#line`, line markers, `#error`, pragma forwarding,
+`_Pragma`, `__FILE__`, `__LINE__`, `__BASE_FILE__`, `__FILE_NAME__`,
+`__INCLUDE_LEVEL__` and `__COUNTER__`. `#ident` and extra tokens after a
+directive have no effect. Includes and macro argument nesting are limited to
+200 levels, and each expansion has a token and work limit. `-D` and `-U` apply
+in command-line order after the predefined macros.
 
 `-std=gnu11` omits `__STRICT_ANSI__` and allows conditionals within
 function-like macro arguments. `-include FILE` loads forced headers in
@@ -76,14 +77,14 @@ preprocessor condition.
 
 The preprocessor scans the main file in chunks of about 4,096 tokens that end
 at a line break, and processes each chunk before it scans the next. The main
-file's tokens are therefore never all in memory. An unterminated comment in
-the main file is still reported before any directive error. An unmatched quote
-is an error only in program text. A header keeps
-its tokens for later inclusions until its include guard is defined or
-`#pragma once` applies, then releases them. The preprocessor skips the lines
-of inactive groups without tokenizing them; kept tokens mark where they were,
-and a later inclusion tokenizes them if it activates them. Including a header
-again after `#undef` of its guard scans it again.
+file's tokens are therefore never all in memory. An unterminated comment in the
+main file is still reported before any directive error. An unmatched quote is
+an error only in program text. A header keeps its tokens for later inclusions
+until its include guard is defined or `#pragma once` applies, then releases
+them. The preprocessor skips the lines of inactive groups without tokenizing
+them; kept tokens mark where they were, and a later inclusion tokenizes them if
+it activates them. Including a header again after `#undef` of its guard scans
+it again.
 
 For raw-source batches, `PreprocessCache::preprocess` and
 `BatchCompiler::compile_raw` reuse caller-owned header contents and unexpanded

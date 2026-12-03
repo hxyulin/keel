@@ -115,6 +115,22 @@ fn unmatched_quotes_matter_only_in_program_text() {
 }
 
 #[test]
+fn directives_ignore_what_gcc_and_clang_ignore() {
+    parity(
+        "#include <stdalign.h>;\n#undef alignas;\n#ifdef alignas 1\n#endif\n#ifndef alignas extra\nint a;\n#endif x\n# 33 \"it.c\" 1 3\n__LINE__ __FILE__\n# 0 \"b.c\"\n\n__LINE__\n",
+    );
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-import");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("once.h"), "#import \"once.h\"\nonce\n").unwrap();
+    std::fs::write(dir.join("twice.h"), "twice\n").unwrap();
+    let source = "#ident \"a\"\n#sccs \"b\"\n#import \"once.h\"\n#include \"once.h\"\n#import \"once.h\"\n#include \"twice.h\"\n#include \"twice.h\"\n#import \"twice.h\"\n#include \"twice.h\"\nend\n";
+    let path = dir.join("main.c");
+    let got = preprocess(source, path.to_str().unwrap(), &Default::default()).unwrap();
+    let text: Vec<_> = got.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(text.concat(), "once twice twice end ");
+}
+
+#[test]
 fn object_function_and_rescanning() {
     parity(
         r#"
