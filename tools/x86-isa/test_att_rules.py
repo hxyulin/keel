@@ -23,7 +23,7 @@ class AttRuleTests(unittest.TestCase):
 
     def test_rule_membership_and_widths(self):
         digest = hashlib.sha256(json.dumps(self.schema, sort_keys=True).encode()).hexdigest()
-        self.assertEqual(digest, '24868352fc3aa42134c6c9197f69b4cb7a8fea9b8ec94cda5ae81d6ef87847af')
+        self.assertEqual(digest, '32dfec085a36c73ed584f107e36c4ed1c49839d7419d13a5a20015d632cd7f84')
         att_rules.generate(self.schema, *self.args)
 
     def test_unknown_groups_and_opcodes_are_rejected(self):

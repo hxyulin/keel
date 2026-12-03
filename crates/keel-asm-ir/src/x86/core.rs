@@ -364,8 +364,32 @@ pub(super) fn parse_string(
         let mut source_segment = None;
         if !args.is_empty() {
             let mut operands = args.split(',').map(str::trim).collect::<Vec<_>>();
-            if att && matches!(kind, Some(StringKind::Movs | StringKind::Cmps)) {
+            if att {
                 operands.reverse();
+            }
+            // Compilers also name the fixed accumulator or port register.
+            let register = match kind {
+                Some(StringKind::Stos) => Some((1, 0)),
+                Some(StringKind::Lods | StringKind::Scas) => Some((0, 0)),
+                Some(StringKind::Ins) => Some((1, 2)),
+                Some(StringKind::Outs) => Some((0, 2)),
+                _ => None,
+            };
+            if let Some((index, number)) = register
+                && operands.len() == 2
+            {
+                let name = operands.remove(index);
+                let r = intel_register(name, prefix)
+                    .filter(|r| r.class == RegisterClass::Gpr && r.number == number && !r.high_byte)
+                    .filter(|r| number == 0 || r.width == 16)
+                    .ok_or("invalid fixed string register")?;
+                if number == 0 {
+                    if bits == 0 {
+                        bits = r.width;
+                    } else if bits != r.width {
+                        return Err("string operand width mismatch".into());
+                    }
+                }
             }
             let expected = match kind {
                 Some(StringKind::Movs) => vec![("di", false), ("si", true)],

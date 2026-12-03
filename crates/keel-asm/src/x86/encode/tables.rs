@@ -349,6 +349,11 @@ fn full_byte_pattern(n: i128, bytes: u16, size: u16) -> bool {
     bytes == 1 && size == 8 && (-256..=255).contains(&n)
 }
 
+/// Whether source may name the XMM0 operand that this instruction implies.
+fn implicit_xmm0(name: &str) -> bool {
+    matches!(name, "blendvps" | "blendvpd" | "pblendvb" | "sha256rnds2")
+}
+
 const REGISTER: u8 = 1;
 const MEMORY: u8 = 2;
 const IMMEDIATE: u8 = 4;
@@ -691,7 +696,7 @@ fn match_form<'a>(
             return None;
         }
     }
-    if matches!(name, "blendvps" | "blendvpd" | "pblendvb") {
+    if implicit_xmm0(name) {
         if used + 1 == i.operands.len()
             && matches!(i.operands.last(),Some(R(r)) if r.class==RegisterClass::Xmm&&r.number==0)
         {
@@ -971,11 +976,10 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
             || i.operands.iter().any(|o|matches!(o,R(r) if matches!(r.class,RegisterClass::Xmm|RegisterClass::Mmx|RegisterClass::Ymm)))){return Err("control requires an unsigned immediate".into());}
     // Validate the name once; form matching compares it many times.
     let name = d.name.as_str();
-    // `int3` matches before its operands, and the blend forms' implicit
-    // XMM0 operand has no form operand, so neither can be filtered.
+    // `int3` matches before its operands, and an explicit implicit XMM0 has
+    // no form operand, so neither can be filtered.
     let classes: SmallVec<[u8; 4]> = i.operands.iter().map(class).collect();
-    let filter = !matches!(i.opcode, Core(CoreOpcode::Int))
-        && !matches!(name, "blendvps" | "blendvpd" | "pblendvb");
+    let filter = !matches!(i.opcode, Core(CoreOpcode::Int)) && !implicit_xmm0(name);
     for f in mnemonics::forms(i.opcode, name) {
         if filter && !may_match(f, &classes) {
             continue;

@@ -35,6 +35,19 @@ impl Opcode {
         if promoted != self {
             return promoted;
         }
+        // Some operand lists have no VEX form, such as a broadcast from a
+        // general register.
+        if matches!(self, Self::V3(_)) && v3::form(self, operands).is_none() {
+            let promoted = evex::promote_by_name(self);
+            let i = Instruction {
+                opcode: promoted,
+                operands: operands.to_vec(),
+                lock: false,
+            };
+            if evex::form(&i).is_some() {
+                return promoted;
+            }
+        }
         if self == Self::Pextrw && matches!(operands.first(), Some(Operand::Memory(_))) {
             Self::V2(V2Opcode::PextrwSse4)
         } else {
@@ -511,7 +524,13 @@ fn parse_instruction(s: &str, syntax: Syntax, prefix: bool) -> Result<Instructio
             }
         }
         name @ ("rep" | "repe" | "repz" | "repne" | "repnz" | "fs" | "gs" | "addr32") => {
-            parse_instruction(operands, syntax, prefix)?.core_prefix(name)
+            let mut i = parse_instruction(operands, syntax, prefix)?;
+            // GCC spells `pause` this way.
+            if name == "rep" && i.opcode == Opcode::Nop && i.operands.is_empty() {
+                i.opcode = Opcode::Pause;
+                return Ok(i);
+            }
+            i.core_prefix(name)
         }
         "rex64" => {
             let mut i = parse_instruction(operands, syntax, prefix)?;
@@ -538,12 +557,60 @@ fn parse_instruction(s: &str, syntax: Syntax, prefix: bool) -> Result<Instructio
             } else {
                 (mnemonic, operands)
             };
-            match syntax {
-                Syntax::Intel => Instruction::parse_intel_body(mnemonic, operands, prefix, lock),
-                Syntax::Att => att::parse_body(mnemonic, operands, prefix, lock),
+            let parse = match syntax {
+                Syntax::Intel => Instruction::parse_intel_body,
+                Syntax::Att => att::parse_body,
+            };
+            if let Some((base, predicate)) = vector_comparison(&name) {
+                let operands = match syntax {
+                    Syntax::Intel => format!("{operands}, {predicate}"),
+                    Syntax::Att => format!("${predicate}, {operands}"),
+                };
+                return parse(&base, &operands, prefix, lock);
             }
+            parse(mnemonic, operands, prefix, lock)
         }
     }
+}
+/// The mnemonic and predicate immediate of a VEX or EVEX comparison that names
+/// its predicate, such as `vcmpltps` or `vpcmpleud`.
+fn vector_comparison(name: &str) -> Option<(String, usize)> {
+    const FLOAT: [&str; 32] = [
+        "eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord", "eq_uq", "nge", "ngt", "false",
+        "neq_oq", "ge", "gt", "true", "eq_os", "lt_oq", "le_oq", "unord_s", "neq_us", "nlt_uq",
+        "nle_uq", "ord_s", "eq_us", "nge_uq", "ngt_uq", "false_os", "neq_os", "ge_oq", "gt_oq",
+        "true_us",
+    ];
+    // Full spellings of the first sixteen.
+    const FLOAT_FULL: [&str; 16] = [
+        "eq_oq", "lt_os", "le_os", "unord_q", "neq_uq", "nlt_us", "nle_us", "ord_q", "eq_uq",
+        "nge_us", "ngt_us", "false_oq", "neq_oq", "ge_os", "gt_os", "true_uq",
+    ];
+    // Predicates 3 and 7 are constants without a name.
+    const INTEGER: [&str; 7] = ["eq", "lt", "le", "", "neq", "nlt", "nle"];
+    let (stem, rest, shapes): (_, _, &[&str]) = if let Some(rest) = name.strip_prefix("vcmp") {
+        ("vcmp", rest, &["ps", "pd", "ss", "sd"])
+    } else if let Some(rest) = name.strip_prefix("vpcmp") {
+        // `vpcmpeqb` and the like are instructions of their own.
+        if Opcode::parse(name).is_some() {
+            return None;
+        }
+        ("vpcmp", rest, &["ub", "uw", "ud", "uq", "b", "w", "d", "q"])
+    } else {
+        return None;
+    };
+    let (predicate, shape) = shapes
+        .iter()
+        .find_map(|shape| Some((rest.strip_suffix(shape)?, shape)))?;
+    let find = |names: &[&str]| names.iter().position(|&n| n == predicate);
+    let control = if predicate.is_empty() {
+        None
+    } else if stem == "vcmp" {
+        find(&FLOAT).or_else(|| find(&FLOAT_FULL))
+    } else {
+        find(&INTEGER)
+    }?;
+    Some((format!("{stem}{shape}"), control))
 }
 impl Instruction {
     pub fn parse_intel(s: &str) -> Result<Self, String> {

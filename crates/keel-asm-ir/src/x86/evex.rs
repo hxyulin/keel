@@ -284,7 +284,7 @@ pub fn promote(opcode: Opcode, operands: &[Operand]) -> Opcode {
 /// The AVX-512 adapter of `opcode`'s mnemonic, if there is one.
 #[cold]
 #[inline(never)]
-fn promote_by_name(opcode: Opcode) -> Opcode {
+pub(super) fn promote_by_name(opcode: Opcode) -> Opcode {
     EvexOpcode::parse(&opcode.to_string()).map_or(opcode, Opcode::Evex)
 }
 

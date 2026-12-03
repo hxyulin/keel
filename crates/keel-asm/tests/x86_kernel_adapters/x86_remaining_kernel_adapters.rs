@@ -59,12 +59,9 @@ fn optional_capabilities_and_operand_rules_remain_explicit() {
         "tpause %ax",
         "tpause (%rax)",
         "tpausel %eax",
-        "rdrandw %ax",
-        "rdrandl %eax",
-        "rdrandq %rax",
-        "rdseedw %ax",
-        "rdseedl %eax",
-        "rdseedq %rax",
+        "rdrandw %eax",
+        "rdrandb %al",
+        "rdseedq %eax",
     ] {
         assert!(
             assemble_object_with_syntax_and_features(source, Syntax::Att, Features::all_known())

@@ -649,6 +649,92 @@ int main(void) {
 }
 
 #[test]
+fn compiler_spellings_name_the_same_instructions() {
+    for (compiler, canonical) in [
+        ("vcmpltps %ymm0,%ymm1,%ymm2", "vcmpps $1,%ymm0,%ymm1,%ymm2"),
+        (
+            "vcmpngesd (%rax),%xmm1,%xmm2",
+            "vcmpsd $9,(%rax),%xmm1,%xmm2",
+        ),
+        (
+            "vcmptrue_uspd %xmm0,%xmm1,%xmm2",
+            "vcmppd $31,%xmm0,%xmm1,%xmm2",
+        ),
+        (
+            "vcmpord_qss %xmm0,%xmm1,%xmm2",
+            "vcmpss $7,%xmm0,%xmm1,%xmm2",
+        ),
+        (
+            "vcmpneqps {sae},%zmm0,%zmm1,%k1 {%k2}",
+            "vcmpps $4,{sae},%zmm0,%zmm1,%k1 {%k2}",
+        ),
+        ("vpcmpltud %zmm0,%zmm1,%k2", "vpcmpud $1,%zmm0,%zmm1,%k2"),
+        ("vpcmpneqb %xmm0,%xmm1,%k2", "vpcmpb $4,%xmm0,%xmm1,%k2"),
+        (
+            "vpcmpled (%rax){1to16},%zmm1,%k2",
+            "vpcmpd $2,(%rax){1to16},%zmm1,%k2",
+        ),
+        ("vpbroadcastd %eax,%xmm1", "{evex} vpbroadcastd %eax,%xmm1"),
+        ("rdrandl %eax", "rdrand %eax"),
+        ("rdseedq %r9", "rdseed %r9"),
+        ("rdrandw %ax", "rdrand %ax"),
+        ("fildq (%rax)", "fildll (%rax)"),
+        ("fistpq (%rax)", "fistpll (%rax)"),
+        ("rep nop", "pause"),
+        ("stosb %al,%es:(%rdi)", "stosb"),
+        ("rep stosq %rax,%es:(%rdi)", "rep stosq"),
+        ("lodsb (%rsi),%al", "lodsb"),
+        ("lods %gs:(%esi),%ax", "addr32 gs lodsw"),
+        ("scasl %es:(%rdi),%eax", "scasl"),
+        ("insl %dx,%es:(%rdi)", "insl"),
+        ("outsb (%rsi),%dx", "outsb"),
+    ] {
+        assert_eq!(
+            Instruction::parse_att(compiler).unwrap(),
+            Instruction::parse_att(canonical).unwrap(),
+            "{compiler}"
+        );
+    }
+    for (compiler, canonical) in [
+        ("vcmpltps ymm2,ymm1,ymm0", "vcmpps ymm2,ymm1,ymm0,1"),
+        ("stosb byte ptr es:[rdi],al", "stosb"),
+        ("scasd eax,dword ptr es:[rdi]", "scasd"),
+    ] {
+        assert_eq!(
+            Instruction::parse_intel(compiler).unwrap(),
+            Instruction::parse_intel(canonical).unwrap(),
+            "{compiler}"
+        );
+    }
+    let encoded = |source| {
+        let features = Features::all_known();
+        let object = assemble_object_with_syntax_and_features(source, Syntax::Att, features);
+        text(&object.unwrap())
+    };
+    for (compiler, canonical) in [
+        ("sha256rnds2 %xmm0,%xmm1,%xmm3", "sha256rnds2 %xmm1,%xmm3"),
+        ("movntil %eax,(%rdi)", "movnti %eax,(%rdi)"),
+    ] {
+        assert_eq!(encoded(compiler), encoded(canonical), "{compiler}");
+    }
+    for invalid in [
+        "vcmpps %ymm0,%ymm1,%ymm2,%ymm3",
+        "vcmpfoops %ymm0,%ymm1,%ymm2",
+        "vpcmpfalsed %zmm0,%zmm1,%k2",
+        "stosb %ah,(%rdi)",
+        "stosb %ax,(%rdi)",
+        "stosb %cl,(%rdi)",
+        "insb %edx,(%rdi)",
+        "lodsb %al,(%rsi)",
+        "sha256rnds2 %xmm2,%xmm1,%xmm3",
+    ] {
+        let object =
+            assemble_object_with_syntax_and_features(invalid, Syntax::Att, Features::all_known());
+        assert!(object.is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn evidenced_x87_memory_loads_and_scalar_less_than_match_clang() {
     let att = ".text\nflds (%rax)\nfldl -128(%r13,%r12,4)\nfldt external(%rip)\n\
                flds %fs:4096(,%r14,8)\nfldl 128(%r15)\nfldt (%r8)\n\
