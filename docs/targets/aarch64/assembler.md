@@ -316,8 +316,9 @@ require `ldr Xt, [base, symbol@GOTPAGEOFF]` or `@TLVPPAGEOFF`. Symbolic memory
 operands have no writeback or unscaled form.
 
 Expressions take one symbol and integer addends (`symbol+8`, `symbol@PAGE+8`,
-`symbol+8@PAGE`), which must fit signed 24 bits. Nonzero PAGE, PAGEOFF and
-external branch addends use `ARM64_RELOC_ADDEND` before the matching
+`symbol+8@PAGE`), which must fit signed 24 bits. In branch, `adr` and data
+operands, `.` is the current location. Nonzero PAGE, PAGEOFF and external
+branch addends use `ARM64_RELOC_ADDEND` before the matching
 relocation. GOT and TLVP addends are rejected, and branch addends must be
 4-byte aligned. Undefined `b`/`bl` targets produce `ARM64_RELOC_BRANCH26`.
 Page references produce PAGE21/PAGEOFF12, GOT_LOAD_* or TLVP_LOAD_* entries

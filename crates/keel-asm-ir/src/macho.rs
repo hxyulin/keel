@@ -36,7 +36,8 @@ pub fn validate_symbol(name: &str) -> Result<(), String> {
 /// # Errors
 /// Returns any formatting error from the output sink.
 pub fn write_symbol(out: &mut (impl Write + ?Sized), name: &str) -> fmt::Result {
-    if is_bare_symbol(name) {
+    // Unquoted, `.` is the current location.
+    if is_bare_symbol(name) && name != "." {
         return out.write_str(name);
     }
     out.write_char('"')?;

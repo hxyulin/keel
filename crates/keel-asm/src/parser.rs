@@ -415,7 +415,8 @@ fn instruction_with_features(
 }
 
 fn symbol(s: &str) -> Result<(), String> {
-    if is_symbol(s) {
+    // `.` is the current location.
+    if is_symbol(s) && s != "." {
         Ok(())
     } else {
         Err(format!("invalid symbol `{s}`"))
@@ -629,25 +630,20 @@ impl<'a> LebLayout<'a, '_> {
         section: usize,
         line: usize,
         signed: bool,
-        expressions: impl IntoIterator<Item = Result<data::Expression<'a>, String>>,
+        expression: &data::Expression<'a>,
     ) -> Result<(), String> {
         let mut bytes = Vec::new();
-        for expression in expressions {
-            let expr = expression?;
-            let value = self.value(assembly, section, line, &expr)?;
-            let start = bytes.len();
-            if signed {
-                let value = i64::try_from(value).map_err(|_| "signed LEB128 value out of range")?;
-                leb128::signed(&mut bytes, value.into());
-            } else {
-                let value =
-                    u64::try_from(value).map_err(|_| "unsigned LEB128 value out of range")?;
-                leb128::unsigned(&mut bytes, value.into());
-            }
-            if expr.add.is_some() {
-                let width = self.width(bytes.len() - start);
-                leb128::pad(&mut bytes, start, width, value < 0);
-            }
+        let value = self.value(assembly, section, line, expression)?;
+        if signed {
+            let value = i64::try_from(value).map_err(|_| "signed LEB128 value out of range")?;
+            leb128::signed(&mut bytes, value.into());
+        } else {
+            let value = u64::try_from(value).map_err(|_| "unsigned LEB128 value out of range")?;
+            leb128::unsigned(&mut bytes, value.into());
+        }
+        if expression.add.is_some() {
+            let width = self.width(bytes.len());
+            leb128::pad(&mut bytes, 0, width, value < 0);
         }
         data::append(assembly, section, &bytes)
     }
@@ -759,12 +755,32 @@ impl<'a> Bindings<'a> {
 }
 
 struct Definitions<'a> {
+    /// Starts the names of generated labels. No source name contains it.
+    prefix: &'a str,
     labels: Labels<'a>,
     order: BumpVec<'a, (&'a str, data::Location)>,
     aliases: Assignments<'a>,
 }
 
 impl<'a> Definitions<'a> {
+    /// Parse an expression, in which `.` is a temporary label at `location`.
+    fn expression(
+        &mut self,
+        text: &'a str,
+        location: data::Location,
+    ) -> Result<data::Expression<'a>, String> {
+        let arena = self.order.bump();
+        data::expression_with_symbols(text, |name| {
+            if name != "." {
+                return macho_symbol(name, arena);
+            }
+            let name = bumpalo::format!(in arena, "{}dot{}", self.prefix, self.order.len());
+            let name = name.into_bump_str();
+            self.label(name, location)?;
+            Ok(name)
+        })
+    }
+
     fn label(&mut self, name: &'a str, location: data::Location) -> Result<(), String> {
         if self.labels.insert(name, location).is_some() {
             return Err(format!("duplicate label `{name}`"));
@@ -865,8 +881,10 @@ fn assemble_pass(
     while source.contains(&prefix) {
         prefix.push('_');
     }
+    let prefix: &str = arena.alloc_str(&prefix);
     let mut current = 0;
     let mut definitions = Definitions {
+        prefix,
         labels: FxHashMap::default(),
         order: BumpVec::with_capacity_in(label_count, &arena),
         aliases: BTreeMap::new(),
@@ -958,7 +976,7 @@ fn assemble_pass(
                             current,
                             line,
                             *signed,
-                            [Ok(native_expression(expression))],
+                            &native_expression(expression),
                         )
                         .map_err(err)?,
                     D::ZeroFill {
@@ -1154,13 +1172,10 @@ fn assemble_pass(
             .filter(|(name, _)| name.starts_with('"') || is_symbol(name.trim_fast()))
         {
             let name = macho_symbol(name.trim_fast(), &arena).map_err(err)?;
-            definitions
-                .assign(
-                    name,
-                    line,
-                    data::macho_expression(expression, &arena).map_err(err)?,
-                )
+            let expression = definitions
+                .expression(expression, data::Location::at(&result, current))
                 .map_err(err)?;
+            definitions.assign(name, line, expression).map_err(err)?;
             continue;
         }
         if !record_words
@@ -1241,21 +1256,22 @@ fn assemble_pass(
         let args = memory::operands(operands).map_err(err)?;
         if op == ".uleb128" || op == ".sleb128" {
             count(&args, 1, usize::MAX).map_err(err)?;
-            let expressions = args.iter().map(|arg| data::macho_expression(arg, &arena));
-            leb.append(&mut result, current, line, op == ".sleb128", expressions)
-                .map_err(err)?;
+            for arg in args.iter() {
+                let expression = definitions
+                    .expression(arg, data::Location::at(&result, current))
+                    .map_err(err)?;
+                leb.append(&mut result, current, line, op == ".sleb128", &expression)
+                    .map_err(err)?;
+            }
             continue;
         }
         if op == ".set" {
             count(&args, 2, 2).map_err(err)?;
             let name = macho_symbol(args[0], &arena).map_err(err)?;
-            definitions
-                .assign(
-                    name,
-                    line,
-                    data::macho_expression(args[1], &arena).map_err(err)?,
-                )
+            let expression = definitions
+                .expression(args[1], data::Location::at(&result, current))
                 .map_err(err)?;
+            definitions.assign(name, line, expression).map_err(err)?;
             continue;
         }
         if let Some(width) = data::width(&op) {
@@ -1295,11 +1311,12 @@ fn assemble_pass(
                     } else {
                         (expression, 0)
                     };
+                let location = data::Location::at(&result, current);
                 DataFixup {
                     line,
-                    location: data::Location::at(&result, current),
+                    location,
                     width,
-                    expression: data::macho_expression(expression, &arena).map_err(err)?,
+                    expression: definitions.expression(expression, location).map_err(err)?,
                     right_shift,
                     got,
                 }
@@ -1431,7 +1448,7 @@ fn assemble_pass(
         };
         record_instructions(line, current, offset, 1);
         if let Some(spec) = control::branch(op, &args, &arena).map_err(err)? {
-            if !is_integer(spec.target) {
+            if relocate::displacement(spec.target).map_err(err)?.is_none() {
                 let expression = relocate::expression(spec.target, &arena).map_err(err)?;
                 if expression.modifier.is_some() {
                     return Err(err("branch targets do not accept symbol modifiers".into()));
@@ -1461,8 +1478,8 @@ fn assemble_pass(
         }
         if op == "adr" || op == "adrp" {
             count(&args, 2, 2).map_err(err)?;
-            let word = if is_integer(args[1]) {
-                relocate::address_word(op, args[0], integer(args[1]).map_err(err)?).map_err(err)?
+            let word = if let Some(delta) = relocate::displacement(args[1]).map_err(err)? {
+                relocate::address_word(op, args[0], delta).map_err(err)?
             } else {
                 let expr = relocate::expression(args[1], &arena).map_err(err)?;
                 if expr.modifier.is_some() {
@@ -1487,6 +1504,7 @@ fn assemble_pass(
         data::instruction(&mut result, current, &word.to_le_bytes()).map_err(err)?;
     }
     let Definitions {
+        prefix: _,
         mut labels,
         order: mut label_order,
         aliases,
@@ -1502,7 +1520,7 @@ fn assemble_pass(
         &label_order,
         &bindings,
         &mut labels,
-        &prefix,
+        prefix,
         result.subsections_via_symbols,
     );
     if result.subsections_via_symbols {
@@ -1527,7 +1545,7 @@ fn assemble_pass(
         features,
     )?;
     fix_addresses(addresses, &labels, &atoms, &mut result)?;
-    debug.finish(&mut result, &mut labels, &prefix)?;
+    debug.finish(&mut result, &mut labels, prefix)?;
     fix_data(
         data_fixups,
         &constants,
@@ -1538,7 +1556,7 @@ fn assemble_pass(
     )?;
     link_hints(loh, &labels, &atoms, &mut result)?;
     if result.subsections_via_symbols {
-        atoms.rebase(&mut result, &mut labels, &bindings, &prefix)?;
+        atoms.rebase(&mut result, &mut labels, &bindings, prefix)?;
     }
     let Bindings {
         globals,
@@ -1748,8 +1766,13 @@ fn fix_branches<'a>(
     for branch in branches {
         let err = |message| Error::new(branch.line, message);
         let kind = control::Kind(branch.spec.encoding);
-        let delta = if !branch.symbol && is_integer(branch.spec.target) {
-            integer(branch.spec.target).map_err(err)?
+        let displacement = if branch.symbol {
+            None
+        } else {
+            relocate::displacement(branch.spec.target).map_err(err)?
+        };
+        let delta = if let Some(delta) = displacement {
+            delta
         } else {
             let expr = if branch.symbol {
                 relocate::Expression {

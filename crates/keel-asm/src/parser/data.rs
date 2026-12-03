@@ -272,16 +272,9 @@ pub(super) fn expression(text: &str) -> Result<Expression<'_>, String> {
     })
 }
 
-pub(super) fn macho_expression<'a>(
+pub(super) fn expression_with_symbols<'a>(
     text: &'a str,
-    arena: &'a Bump,
-) -> Result<Expression<'a>, String> {
-    expression_with_symbols(text, |name| macho_symbol(name, arena))
-}
-
-fn expression_with_symbols<'a>(
-    text: &'a str,
-    parse_symbol: impl Fn(&'a str) -> Result<&'a str, String>,
+    mut parse_symbol: impl FnMut(&'a str) -> Result<&'a str, String>,
 ) -> Result<Expression<'a>, String> {
     let mut result = Expression {
         add: None,
