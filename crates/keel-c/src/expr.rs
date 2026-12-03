@@ -76,7 +76,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn expr(&mut self) -> R<Expr<'a>> {
         let mut e = self.assign()?;
         while self.is(",") {
-            self.discarded_value(&e);
+            e = self.discarded(e);
             let loc = self.loc();
             self.advance();
             let r = self.assign()?;

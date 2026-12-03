@@ -118,6 +118,11 @@ int main(void) {
     int exchanged = atomic_compare_exchange_strong(&ai, &cmp, 12);
     printf("stdatomic %d %d %ld %d %d %d\n", (int)c.refs, before, (long)al, exchanged, atomic_load(&ai),
            atomic_is_lock_free(&ai));
+    /* A discarded atomic object is still read. */
+    ai;
+    ai, c.refs;
+    for (ai; cmp < 13; cmp++, ai) {}
+    printf("discarded atomic %d %d\n", cmp, ({ al; ai; }));
     atomic_flag f = ATOMIC_FLAG_INIT;
     printf("atomic_flag %d %d\n", atomic_flag_test_and_set(&f), atomic_flag_test_and_set(&f));
 

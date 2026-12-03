@@ -5015,7 +5015,7 @@ impl<'a> Parser<'a> {
                     } else {
                         let e = self.expr()?;
                         self.expect(";")?;
-                        self.discarded_value(&e);
+                        let e = self.discarded(e);
                         Some(self.stmt_node(Stmt::Expr(e)))
                     };
                     let cond = if self.is(";") {
@@ -5032,7 +5032,7 @@ impl<'a> Parser<'a> {
                     } else {
                         {
                             let e = self.expr()?;
-                            self.discarded_value(&e);
+                            let e = self.discarded(e);
                             Some(self.node(e))
                         }
                     };
@@ -5234,10 +5234,11 @@ impl<'a> Parser<'a> {
         }
         let e = self.expr()?;
         self.expect(";")?;
-        if !defer_value_check {
-            self.discarded_value(&e);
-        }
-        Ok(Stmt::Expr(e))
+        Ok(Stmt::Expr(if defer_value_check {
+            self.read_atomic(e)
+        } else {
+            self.discarded(e)
+        }))
     }
 
     fn bad_return(&mut self, loc: Loc, message: &str) -> R<()> {

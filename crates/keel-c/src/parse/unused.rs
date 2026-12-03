@@ -224,7 +224,21 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn discarded_value(&mut self, expr: &Expr<'a>) {
+    /// An expression evaluated for its effects: reading an atomic object is one.
+    pub(crate) fn discarded(&mut self, expr: Expr<'a>) -> Expr<'a> {
+        let expr = self.read_atomic(expr);
+        self.discarded_value(&expr);
+        expr
+    }
+
+    pub(crate) fn read_atomic(&mut self, expr: Expr<'a>) -> Expr<'a> {
+        match expr.ty {
+            Ty::Atomic(_) => self.rvalue(expr),
+            _ => expr,
+        }
+    }
+
+    fn discarded_value(&mut self, expr: &Expr<'a>) {
         if !(self.language.unused.values || self.language.unused.track_locals()) {
             return;
         }
@@ -252,11 +266,7 @@ impl<'a> Parser<'a> {
             | ExprKind::Assign(..)
             | ExprKind::VaStart(_)
             | ExprKind::VaArg(_) => {}
-            _ if diagnose
-                && expr.ty != Ty::Void
-                && !expr.sugar.is_volatile(&self.typedefs)
-                && !matches!(expr.ty, Ty::Atomic(_)) =>
-            {
+            _ if diagnose && expr.ty != Ty::Void && !expr.sugar.is_volatile(&self.typedefs) => {
                 self.warnings.push(Error::new(
                     expr.loc,
                     "expression result unused [-Wunused-value]",
