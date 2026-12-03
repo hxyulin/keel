@@ -580,18 +580,12 @@ fn build_revision(root: &Path, commit: &str, dest: &Path) -> Result<()> {
     if !archive.wait()?.success() || !unpacked.success() {
         bail!("unpacking {commit} failed");
     }
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let target = dest.join("target");
-    let built = Command::new(cargo)
-        .args(["build", "-q", "--release", "-p", "keel"])
-        .current_dir(&source)
-        .env("CARGO_TARGET_DIR", &target)
-        .status()?;
+    let built = build::cargo_build_keel(&source, true, Some(&dest.join("target")));
     progress.finish_and_clear();
-    if !built.success() {
-        bail!("building keel at {commit} failed");
-    }
-    fs::copy(target.join("release/keel"), dest.join("keel"))?;
+    fs::copy(
+        built.with_context(|| format!("at {commit}"))?,
+        dest.join("keel"),
+    )?;
     Ok(())
 }
 
