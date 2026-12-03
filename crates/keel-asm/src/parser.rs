@@ -1437,7 +1437,9 @@ fn assemble_pass(
         let offset = instruction_position(&result, current).map_err(err)?;
         let (op, args) = if op.contains('.')
             || op == "mov"
-                && args.first().is_some_and(|s| s.starts_with(['s', 'd']))
+                && args
+                    .first()
+                    .is_some_and(|s| s.starts_with(['b', 'h', 's', 'd']))
                 && args
                     .get(1)
                     .is_some_and(|s| s.contains('[') && !s.contains('.'))
