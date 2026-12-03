@@ -794,6 +794,10 @@ fn quote(s: &str) -> String {
 }
 fn quoted_to(out: &mut String, s: &str) {
     out.push('"');
+    escaped_to(out, s);
+    out.push('"');
+}
+fn escaped_to(out: &mut String, s: &str) {
     let mut from = 0;
     for offset in memchr::memchr2_iter(b'\\', b'"', s.as_bytes()) {
         out.push_str(&s[from..offset]);
@@ -802,7 +806,6 @@ fn quoted_to(out: &mut String, s: &str) {
         from = offset + 1;
     }
     out.push_str(&s[from..]);
-    out.push('"');
 }
 
 fn ident(s: &str) -> bool {
@@ -2188,6 +2191,28 @@ fn spelling<'t, 'a: 't>(ts: impl IntoIterator<Item = &'t Token<'a>>) -> String {
     }
     s
 }
+/// The string literal that `#` makes of an argument. Only the backslashes and
+/// quotes inside literals are escaped (C11 6.10.3.2p2).
+fn stringized<'t, 'a: 't>(ts: impl IntoIterator<Item = &'t Token<'a>>) -> String {
+    let mut out = String::from("\"");
+    for t in ts {
+        if t.space && out.len() > 1 {
+            out.push(' ');
+        }
+        let text = t.spelling();
+        if text.contains(['"', '\'']) {
+            escaped_to(&mut out, text);
+        } else {
+            out.push_str(text);
+        }
+    }
+    // A last lone backslash would escape the closing quote.
+    if out.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1 {
+        out.pop();
+    }
+    out.push('"');
+    out
+}
 fn unquote(s: &str) -> Option<String> {
     let s = s.strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::new();
@@ -2585,7 +2610,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                             .position(|p| p == &m.body[j + 1].text)
                             .unwrap();
                         let arg = input.range(args[p].clone());
-                        body.push(b.with_text(self.arena, quote(&spelling(arg))));
+                        body.push(b.with_text(self.arena, stringized(arg)));
                         j += 2;
                         continue;
                     }

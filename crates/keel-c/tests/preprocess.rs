@@ -223,6 +223,26 @@ fn splicing_comments_multiline_and_locations() {
     parity("%:define X 7\nX <: 1 :> <% 2 %>\n");
 }
 
+#[test]
+fn stringizing_escapes_only_inside_literals() {
+    parity(
+        r#"#define STR(...) #__VA_ARGS__
+STR(line one\nline two \x41)
+STR(: @\n)
+STR("a\n" '\0' L"w\"" u8"\\" '"' \t)
+STR(a\\)
+STR(strncmp("abc\0d", "abc", '\4') == 0)
+"#,
+    );
+    let lone = preprocess(
+        "#define S(x) #x\nS(a\\ )\n",
+        "s.c",
+        &PreprocessOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(lone.lines().last().unwrap().trim(), "\"a\"");
+}
+
 /// A comment that spans lines is one space, so it ends no directive, in
 /// active and in skipped groups.
 #[test]
