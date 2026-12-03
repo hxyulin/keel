@@ -62,6 +62,12 @@ struct Scope<'a> {
     enums: HashMap<&'a str, usize>,
 }
 
+impl Scope<'_> {
+    fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.tags.is_empty()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Storage {
     None,
@@ -5147,8 +5153,13 @@ impl<'a> Parser<'a> {
             && matches!(self.peek_at(3), Tok::Ident(name) if name.trim_matches('_') == "fallthrough")
     }
 
+    /// The body of a selection or iteration statement, which is a block
+    /// (C11 6.8.4p3, 6.8.5p5).
     fn statement(&mut self) -> R<Stmt<'a>> {
-        self.nested(BRACKET, |p| p.statement_item(false))
+        self.push_scope();
+        let body = self.nested(BRACKET, |p| p.statement_item(false))?;
+        self.pop_scope();
+        Ok(body)
     }
 
     /// Defer discarded-value checks for direct items of a statement
@@ -5191,7 +5202,13 @@ impl<'a> Parser<'a> {
                     // An `else if` chain is as deep as it is long: loop over it.
                     let mut outer = Vec::new();
                     let (mut cond, mut then, mut els);
+                    let depth = self.scopes.len();
                     loop {
+                        // Each `if` is a block inside the one before it, which
+                        // matters only if that one declared something.
+                        if self.scopes.len() == depth || !self.scopes.last().unwrap().is_empty() {
+                            self.push_scope();
+                        }
                         self.advance();
                         self.expect("(")?;
                         cond = self.condition()?;
@@ -5220,6 +5237,9 @@ impl<'a> Parser<'a> {
                         els = Some(self.stmt_node(body));
                         break;
                     }
+                    while self.scopes.len() > depth {
+                        self.pop_scope();
+                    }
                     let mut stmt = Stmt::If(cond, then, els);
                     for (cond, then) in outer.into_iter().rev() {
                         stmt = Stmt::If(cond, then, Some(self.stmt_node(stmt)));
@@ -5227,14 +5247,17 @@ impl<'a> Parser<'a> {
                     return Ok(stmt);
                 }
                 "while" => {
+                    self.push_scope();
                     self.advance();
                     self.expect("(")?;
                     let cond = self.condition()?;
                     self.expect(")")?;
                     let body = self.loop_body()?;
+                    self.pop_scope();
                     return Ok(Stmt::While(cond, self.stmt_node(body)));
                 }
                 "do" => {
+                    self.push_scope();
                     self.advance();
                     let body = self.loop_body()?;
                     self.expect("while")?;
@@ -5242,6 +5265,7 @@ impl<'a> Parser<'a> {
                     let cond = self.condition()?;
                     self.expect(")")?;
                     self.expect(";")?;
+                    self.pop_scope();
                     return Ok(Stmt::DoWhile(self.stmt_node(body), cond));
                 }
                 "for" => {
@@ -5293,6 +5317,7 @@ impl<'a> Parser<'a> {
                     return Ok(Stmt::Scoped(scope, self.slice(&[for_])));
                 }
                 "switch" => {
+                    self.push_scope();
                     self.advance();
                     self.expect("(")?;
                     let cond = self.expr()?;
@@ -5316,6 +5341,7 @@ impl<'a> Parser<'a> {
                         labels: 0,
                     });
                     let body = self.statement()?;
+                    self.pop_scope();
                     let sw = self.fs.as_mut().unwrap().switches.pop().unwrap();
                     return Ok(Stmt::Switch {
                         cond: self.node(cond),
