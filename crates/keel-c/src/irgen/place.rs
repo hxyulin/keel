@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// The type of a bit-field storage unit of `bytes` bytes.
+fn storage_type(bytes: u8) -> Type {
+    match bytes {
+        1 => Type::I8,
+        2 => Type::I16,
+        4 => Type::I32,
+        _ => Type::I64,
+    }
+}
+
 impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     /// Conservatively retain volatile subobjects during aggregate copies.
     pub(super) fn object_flags(&self, ty: &Ty, sugar: &Sugar) -> MemoryFlags {
@@ -113,10 +123,13 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 signed,
             } => {
                 let bits = i64::from(unit.bytes().unwrap() * 8);
-                if field.bytewise {
+                let Some(storage) = field.unit.map(storage_type) else {
                     return self.load_packed_bits(addr, unit, field, signed, flags);
+                };
+                let mut word = self.b.ins().load_with_flags(storage, addr, flags);
+                if storage != unit {
+                    word = self.b.ins().convert(ConvertOp::Uext, unit, word);
                 }
-                let word = self.b.ins().load_with_flags(unit, addr, flags);
                 let left = bits - i64::from(field.shift) - i64::from(field.width);
                 // A field in the top bits needs no shift up.
                 let up = if left == 0 {
@@ -136,7 +149,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     }
 
     /// Return the converted value actually stored, including bit-field truncation.
-    pub(super) fn store_place(&mut self, place: &Place, v: Value) -> Value {
+    pub(super) fn store_place(&mut self, place: &Place, source: Value) -> Value {
         let v = match *place {
             Place::Bits {
                 unit,
@@ -146,14 +159,14 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             } => {
                 let extension = unit.bytes().unwrap() * 8 - field.width;
                 if extension == 0 {
-                    v
+                    source
                 } else if !signed && field.width < 64 {
                     let bits = (u64::MAX >> (64 - field.width)) as i64;
                     let mask = self.b.ins().iconst(unit, bits);
-                    self.b.ins().and(v, mask)
+                    self.b.ins().and(source, mask)
                 } else {
                     let shift = self.b.ins().iconst(unit, i64::from(extension));
-                    let shifted = self.b.ins().shl(v, shift);
+                    let shifted = self.b.ins().shl(source, shift);
                     if signed {
                         self.b.ins().sshr(shifted, shift)
                     } else {
@@ -161,7 +174,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     }
                 }
             }
-            _ => v,
+            _ => source,
         };
         match *place {
             Place::Var(var) => self.b.def_var(var, v),
@@ -180,22 +193,31 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 field,
                 ..
             } => {
-                if field.bytewise {
+                let Some(storage) = field.unit.map(storage_type) else {
                     self.store_packed_bits(addr, unit, field, v, flags);
                     return v;
-                }
-                let mask = (u128::MAX >> (128 - field.width)) << field.shift;
-                let word = self.b.ins().load_with_flags(unit, addr, flags);
-                let keep = self.b.ins().iconst(unit, !mask as i64);
-                let kept = self.b.ins().and(word, keep);
-                // A field in the low bits needs no shift into place.
-                let moved = if field.shift == 0 {
+                };
+                let word = if storage == unit {
                     v
                 } else {
-                    let shift = self.b.ins().iconst(unit, i64::from(field.shift));
-                    self.b.ins().shl(v, shift)
+                    self.b.ins().convert(ConvertOp::Trunc, storage, source)
                 };
-                let m = self.b.ins().iconst(unit, mask as i64);
+                if field.width == storage.bytes().unwrap() * 8 {
+                    self.b.ins().store_with_flags(word, addr, flags);
+                    return v;
+                }
+                let mask = ((u64::MAX >> (64 - field.width)) << field.shift) as i64;
+                let old = self.b.ins().load_with_flags(storage, addr, flags);
+                let keep = self.b.ins().iconst(storage, !mask);
+                let kept = self.b.ins().and(old, keep);
+                // A field in the low bits needs no shift into place.
+                let moved = if field.shift == 0 {
+                    word
+                } else {
+                    let shift = self.b.ins().iconst(storage, i64::from(field.shift));
+                    self.b.ins().shl(word, shift)
+                };
+                let m = self.b.ins().iconst(storage, mask);
                 let new = self.b.ins().and(moved, m);
                 let merged = self.b.ins().or(kept, new);
                 self.b.ins().store_with_flags(merged, addr, flags);

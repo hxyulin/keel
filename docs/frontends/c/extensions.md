@@ -153,7 +153,9 @@ parameters and type names, and by-value aggregates aligned above 16 bytes are
 diagnosed. On x86-64, by-value aggregates with unaligned fields are also
 diagnosed. Native packed integer bit-fields access only the bytes that contain
 the field, keep neighboring bits and keep volatile flags on each byte access.
-Zero-width fields raise record alignment on AArch64 Linux, following its ABI.
+Other bit-fields load and store their declared unit, or a smaller one where that
+unit also holds other members. Unnamed bit-fields raise record alignment only on
+AArch64 Linux, following its ABI.
 
 <a id="c-cleanup-jumps-cleanup-aware-jumps"></a>
 ## Cleanup-aware jumps

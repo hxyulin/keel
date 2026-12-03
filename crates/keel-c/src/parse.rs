@@ -4657,27 +4657,16 @@ impl<'a> Parser<'a> {
         for field in &mut fields {
             field.5 |= attrs.packed;
         }
-        // AAPCS64 Linux gives zero-width bit-fields their declared alignment
-        // even in packed records. Darwin and x86 use them only as bit barriers.
-        let zero_width_align = if self.target == Target::Aarch64LinuxGnu {
-            fields
-                .iter()
-                .filter(|field| field.3 == Some(0))
-                .map(|field| {
-                    field
-                        .2
-                        .alignment(&self.typedefs)
-                        .unwrap_or_else(|| self.align_of(&field.1))
-                })
-                .max()
-                .unwrap_or(1)
-        } else {
-            1
-        };
-        let (members, mut size, mut align) =
-            layout_struct(&self.types(), &self.typedefs, is_union, fields, pack)
-                .map_err(|message| Error::new(loc, message))?;
-        align = align.max(zero_width_align).max(attrs.aligned.unwrap_or(1));
+        let (members, mut size, mut align) = layout_struct(
+            &self.types(),
+            &self.typedefs,
+            is_union,
+            fields,
+            pack,
+            self.target == Target::Aarch64LinuxGnu,
+        )
+        .map_err(|message| Error::new(loc, message))?;
+        align = align.max(attrs.aligned.unwrap_or(1));
         size = size
             .checked_next_multiple_of(align)
             .ok_or_else(|| Error::new(loc, "record size overflow"))?;

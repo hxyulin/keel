@@ -215,3 +215,51 @@ fn packed_fields_have_text_typed_and_chunked_parity_across_codegen_choices() {
         }
     }
 }
+
+#[test]
+fn unnamed_bit_fields_align_records_only_on_aapcs64() {
+    for target in Target::NATIVE {
+        let (size, align) = if target == Target::Aarch64LinuxGnu {
+            (4, 4)
+        } else {
+            (2, 1)
+        };
+        compile(
+            &format!(
+                "struct S {{ char a; int : 8; }};\n\
+                 _Static_assert(sizeof(struct S) == {size} && _Alignof(struct S) == {align}, \"\");"
+            ),
+            target,
+            false,
+        );
+    }
+}
+
+/// Other members are separate memory locations, which another thread may
+/// write while a bit-field changes.
+#[test]
+fn stores_leave_neighbouring_members_alone() {
+    for (members, width) in [
+        ("char a; int b : 8; char c;", 1),
+        ("char a; int b : 4; char c;", 1),
+        ("short a; int b : 12; int c;", 2),
+        ("int b : 8; char c[];", 1),
+        ("int b : 8; char : 0; int c : 8;", 1),
+        ("int b : 8; int : 8; int c : 8;", 4),
+    ] {
+        let m = compile(
+            &format!("struct S {{ {members} }}; void f(struct S *p, int v) {{ p->b = v; }}"),
+            Target::X86_64LinuxGnu,
+            false,
+        );
+        let f = &m.functions[0];
+        let stores: Vec<_> = f
+            .layout_insts()
+            .filter_map(|(_, inst)| match f.inst_data(inst) {
+                InstData::Store { value, .. } => Some(f.value_type(*value).bytes().unwrap()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stores, [width], "{members}");
+    }
+}

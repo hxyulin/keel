@@ -443,14 +443,15 @@ pub struct Member<'a> {
     pub bits: Option<BitField>,
 }
 
-/// Where a bit-field is: `width` bits from bit `shift` of the storage unit
-/// of its declared type at the member's offset, or a bounded byte span when packed.
+/// Where a bit-field is: `width` bits from bit `shift` of the bytes at the
+/// member's offset.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct BitField {
     pub shift: u32,
     pub width: u32,
-    /// Access only the bytes containing the field, rather than its declared unit.
-    pub bytewise: bool,
+    /// Size of the storage unit at the member's offset that accesses load and
+    /// store. Without one they touch only the bytes that hold the field.
+    pub unit: Option<u8>,
 }
 
 pub const INT: Ty<'static> = Ty::Int(IntKind::Int);
@@ -1149,12 +1150,15 @@ pub type StructField<'a> = (
 /// `max_align` caps member alignment for `#pragma pack(n)`.
 /// Ordinary bit-fields stay within a declared-type container. Packed fields
 /// may cross containers; zero-width fields align the next field to their type.
+/// `unnamed_align` says whether unnamed bit-fields align the record, which
+/// only AAPCS64 asks for.
 pub fn layout_struct<'a>(
     types: &Types,
     typedefs: &[TypedefDef<'a>],
     is_union: bool,
     fields: Vec<StructField<'a>>,
     max_align: Option<u64>,
+    unnamed_align: bool,
 ) -> Result<(Vec<Member<'a>>, u64, u64), &'static str> {
     if types.layout != CDataLayout::NATIVE_LP64
         && (max_align.is_some() || fields.iter().any(|f| f.3.is_some() || f.5))
@@ -1166,6 +1170,9 @@ pub fn layout_struct<'a>(
     let mut bit: u128 = 0;
     let mut size: u64 = 0;
     let mut align: u64 = 1;
+    // The first member of the current run of adjacent bit-fields, and the
+    // first byte of the run.
+    let mut run = (0, 0);
     for (name, ty, sugar, width, requested_align, packed, nonstring) in fields {
         let natural = sugar
             .alignment(typedefs)
@@ -1192,33 +1199,52 @@ pub fn layout_struct<'a>(
         }
         match width {
             Some(0) => {
-                bit = bit.next_multiple_of(u128::from(natural) * 8);
+                let falign = natural.max(requested_align.unwrap_or(1));
+                bit = bit.next_multiple_of(u128::from(falign) * 8);
+                if unnamed_align {
+                    align = align.max(falign);
+                }
+                if !is_union {
+                    let end = byte_offset(bit)?;
+                    set_bit_field_units(&mut members[run.0..], run.1, end);
+                    run = (members.len(), end);
+                }
             }
             Some(w) => {
-                if requested_align.is_some() {
-                    bit = bit.next_multiple_of(u128::from(falign) * 8);
-                }
-                let unit_bits = u128::from(fsize) * 8;
-                let bytewise = packed || max_align.is_some();
-                if !bytewise && bit / unit_bits != (bit + u128::from(w) - 1) / unit_bits {
-                    bit = bit.next_multiple_of(unit_bits);
-                }
-                let offset = if bytewise {
-                    bit / 8
+                // Unlike other members, a packed field under `#pragma pack`
+                // keeps its alignment up to the pragma's limit.
+                let falign = match max_align {
+                    Some(max) if packed => natural.max(requested_align.unwrap_or(1)).min(max),
+                    _ => falign,
+                };
+                let align_bits = if packed && requested_align.is_none() {
+                    1
                 } else {
-                    bit / unit_bits * u128::from(fsize)
+                    u128::from(falign) * 8
+                };
+                if max_align.is_none() && bit % align_bits + u128::from(w) > u128::from(fsize) * 8 {
+                    bit = bit.next_multiple_of(align_bits);
+                } else if let Some(requested) = requested_align
+                    && max_align.is_none_or(|max| requested <= max)
+                {
+                    bit = bit.next_multiple_of(u128::from(requested) * 8);
+                }
+                let falign = if name.is_some() || unnamed_align {
+                    falign
+                } else {
+                    1
                 };
                 members.push(Member {
                     nonstring,
                     name,
                     ty,
                     sugar,
-                    offset: u64::try_from(offset).map_err(|_| "record size overflow")?,
+                    offset: byte_offset(bit)?,
                     align: falign,
                     bits: Some(BitField {
-                        shift: (bit - offset * 8) as u32,
+                        shift: (bit % 8) as u32,
                         width: w,
-                        bytewise,
+                        unit: (!packed && max_align.is_none()).then_some(fsize.min(8) as u8),
                     }),
                 });
                 bit += u128::from(w);
@@ -1226,20 +1252,27 @@ pub fn layout_struct<'a>(
             }
             None => {
                 bit = bit.next_multiple_of(u128::from(falign) * 8);
+                let offset = byte_offset(bit)?;
+                if !is_union {
+                    set_bit_field_units(&mut members[run.0..], run.1, offset);
+                }
                 members.push(Member {
                     nonstring,
                     name,
                     ty,
                     sugar,
-                    offset: u64::try_from(bit / 8).map_err(|_| "record size overflow")?,
+                    offset,
                     align: falign,
                     bits: None,
                 });
                 bit += u128::from(fsize) * 8;
+                if !is_union {
+                    run = (members.len(), byte_offset(bit)?);
+                }
                 align = align.max(falign);
             }
         }
-        size = size.max(u64::try_from(bit.div_ceil(8)).map_err(|_| "record size overflow")?);
+        size = size.max(byte_offset(bit.next_multiple_of(8))?);
         if types.layout != CDataLayout::NATIVE_LP64 && size > u32::MAX as u64 {
             return Err("non-native record storage exceeds wasm32 bounds");
         }
@@ -1250,6 +1283,7 @@ pub fn layout_struct<'a>(
     if types.layout != CDataLayout::NATIVE_LP64 && size > u32::MAX as u64 {
         return Err("non-native record storage exceeds wasm32 bounds");
     }
+    set_bit_field_units(&mut members[run.0..], run.1, size);
     for m in &members {
         let natural = types.align(&m.ty);
         if types.contains_atomic(&m.ty) && (m.align < natural || !m.offset.is_multiple_of(natural))
@@ -1258,6 +1292,35 @@ pub fn layout_struct<'a>(
         }
     }
     Ok((members, size, align))
+}
+
+fn byte_offset(bit: u128) -> Result<u64, &'static str> {
+    u64::try_from(bit / 8).map_err(|_| "record size overflow")
+}
+
+/// Chooses the storage units that accesses to the bit-fields in `run` use.
+/// Each is the largest aligned unit, up to the declared type and 8 bytes,
+/// that holds the field and stays within `start..end`. Bytes outside are
+/// other members, which another thread may write at the same time.
+fn set_bit_field_units(run: &mut [Member], start: u64, end: u64) {
+    for m in run {
+        let Some(field) = &mut m.bits else { continue };
+        let Some(largest) = field.unit.take() else {
+            continue;
+        };
+        let last = m.offset + u64::from(field.shift + field.width - 1) / 8;
+        let mut unit = u64::from(largest);
+        while unit > 0 {
+            let offset = m.offset - m.offset % unit;
+            if offset >= start && offset + unit <= end && last < offset + unit {
+                field.shift += (m.offset - offset) as u32 * 8;
+                field.unit = Some(unit as u8);
+                m.offset = offset;
+                break;
+            }
+            unit /= 2;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1377,6 +1440,7 @@ mod layout_tests {
                 false,
                 vec![field(CHAR), field(ptr), field(LONG)],
                 None,
+                false,
             )
             .unwrap();
             assert_eq!(
@@ -1413,11 +1477,19 @@ mod layout_tests {
                 true,
                 vec![field(ptr), field(Ty::Int(IntKind::LLong))],
                 None,
+                false,
             )
             .unwrap();
             assert_eq!((union_size, union_align), (8, 8));
-            let (_, outer_size, outer_align) =
-                layout_struct(&types, &[], false, vec![field(CHAR), field(nested)], None).unwrap();
+            let (_, outer_size, outer_align) = layout_struct(
+                &types,
+                &[],
+                false,
+                vec![field(CHAR), field(nested)],
+                None,
+                false,
+            )
+            .unwrap();
             assert_eq!((outer_size, outer_align), (19 * p, p));
             assert_eq!(types.size(&Ty::Atomic(&LONG)), layout.long_bytes);
         }
@@ -1471,6 +1543,7 @@ mod layout_tests {
                 false,
                 vec![field(CHAR), aligned, field(self_pointer)],
                 None,
+                false,
             )
             .unwrap();
             assert_eq!(
@@ -1510,14 +1583,14 @@ mod layout_tests {
         assert_eq!(types.complex_abi_layout(&Ty::Complex(&Ty::Double)), None);
         let mut bitfield = field(INT);
         bitfield.3 = Some(3);
-        assert!(layout_struct(&types, &[], false, vec![bitfield], None).is_err());
+        assert!(layout_struct(&types, &[], false, vec![bitfield], None, false).is_err());
         let mut packed = field(INT);
         packed.5 = true;
-        assert!(layout_struct(&types, &[], false, vec![packed], None).is_err());
-        assert!(layout_struct(&types, &[], false, vec![field(INT)], Some(1)).is_err());
+        assert!(layout_struct(&types, &[], false, vec![packed], None, false).is_err());
+        assert!(layout_struct(&types, &[], false, vec![field(INT)], Some(1), false).is_err());
         // Native support remains available.
         let native = Types::new(&[], CDataLayout::NATIVE_LP64);
-        assert!(layout_struct(&native, &[], false, vec![bitfield], None).is_ok());
+        assert!(layout_struct(&native, &[], false, vec![bitfield], None, false).is_ok());
         assert_eq!(native.atomic_size(&INT, 4), Some(4));
     }
 
