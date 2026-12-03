@@ -107,6 +107,19 @@ pub(super) fn stack_homes(
         return Ok(homes);
     }
     a.validate(input)?;
+    // The built-in allocators leave these values without a location.
+    let mut missing = HashSet::default();
+    for block in f.blocks() {
+        if Some(block) != f.entry_block() {
+            missing.extend(f.block_params(block));
+        }
+    }
+    for (_, inst) in f.layout_insts() {
+        input.for_each_operand(inst, |operand| {
+            missing.insert(operand.part.value);
+        });
+    }
+    missing.retain(|&v| f.value_type(v) == Type::F80 && a.loc(v).is_none());
     if !a.edits.is_empty() {
         let mut unsupported = false;
         let mut register_fallback = false;
@@ -188,9 +201,10 @@ pub(super) fn stack_homes(
         homes = homes.into_iter().map(|slot| slot * 2).collect();
     }
     for v in values {
-        if let Some(loc) = a.loc(v) {
+        let loc = a.loc(v);
+        if loc.is_some() || missing.contains(&v) {
             if !a.edits.is_empty()
-                && let Loc::Stack(slot) = loc
+                && let Some(Loc::Stack(slot)) = loc
             {
                 homes.insert(slot);
                 continue;

@@ -249,3 +249,43 @@ fn invalid_sparse_capacity_is_rejected_before_normalization() {
         "{error}"
     );
 }
+
+/// Calls make the larger tiers save integers in registers around them, which
+/// must not involve the extended values.
+#[test]
+fn extended_values_live_beside_saved_integers() {
+    let mut source = String::from(
+        "decl @g(i64) -> i64
+func @f(ptr, f80, i64) -> i64 {
+block0(v0: ptr, v1: f80, v2: i64):
+ v3 = fadd v1, v1
+ store v3, v0
+",
+    );
+    for call in 4..11 {
+        let argument = if call == 4 { 2 } else { call - 1 };
+        source += &format!(" v{call} = call @g(v{argument})\n");
+    }
+    source += " v11 = imul v10, v9\n";
+    for (result, factor) in (12..17).zip([8, 7, 6, 5, 4]) {
+        source += &format!(" v{result} = imul v{}, v{factor}\n", result - 1);
+    }
+    source += " return v16\n}\n";
+    let module = keel_ir::parse(&source).unwrap();
+    for allocator in [
+        AllocationTier::Fast,
+        AllocationTier::Bounded,
+        AllocationTier::Full,
+    ] {
+        let pipeline = keel_codegen::CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &allocator,
+        };
+        keel_codegen::compile_with_pipeline(
+            &module,
+            keel_codegen::Target::X86_64LinuxGnu,
+            &pipeline,
+        )
+        .unwrap_or_else(|error| panic!("{allocator:?}: {error}"));
+    }
+}

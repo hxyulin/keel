@@ -674,6 +674,9 @@ fn push_intervals<R: Clone>(
     crosses_call: bool,
     preserved_gprs: u64,
 ) {
+    if ty == Type::F80 {
+        return; // No register holds one; `x86_64::f80` gives it a home.
+    }
     let vector = ty.is_vector();
     let low = Interval {
         value,
