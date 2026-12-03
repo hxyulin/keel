@@ -286,18 +286,21 @@ the SIMD scratch registers and paired memory operations. All reads precede
 the stores, preserving either overlap direction for a move. The lowering
 keeps the libc path when the function asks to preserve memory faults.
 
-The caller can pass the words of a private 16-byte byval argument directly
-from SSA when both words are initialized in the call's block. This applies to
-two-word integer aggregates assigned to two general-purpose registers.
-Darwin and Linux each check the original argument registers, stack offsets
-and copy areas before changing the caller's local signature. A pair that
-spills to the stack as a unit keeps the ordinary byval copy.
+A struct that travels in registers can stay in them when no instruction needs
+its address. Each register then holds one scalar: a member of a homogeneous
+float aggregate, an 8-byte struct, or a word of a two-word integer struct.
+Other structs keep their stack homes.
 
-With pressure scheduling enabled, the callee can also read immutable
-two-word byval arguments directly from their incoming registers. This applies
-to functions with multiple byval arguments and no large dispatch. The backend
-checks every argument location against the original signature. Escaping or
-volatile homes and arguments passed on the stack keep their ordinary copies.
+- The caller passes the values stored to a private argument home in the call's
+  block. Two 4-byte stores can fill one integer register.
+- The callee reads immutable byval arguments from their incoming registers.
+  This needs pressure scheduling and no large dispatch.
+- A result comes back as separate values when every exit stores all of it, and
+  the caller reads them when only the call's block loads the result.
+
+Darwin and Linux each check the original argument registers, stack offsets
+and copy areas before changing a local signature. Escaping or volatile homes
+and arguments passed on the stack keep their ordinary copies.
 
 Base allocation puts call-live values in callee-saved registers, proven
 preserved caller registers or spill homes. `CallSiteAllocator` can instead save
@@ -530,6 +533,10 @@ base with an encodable offset, have distinct register results, and carry no
 source locations or volatile flag. Spills and constrained selection keep the
 original loads. This combines the two original footprints without an extra read.
 
+With pressure scheduling enabled, a constant that takes at least two
+instructions is computed before a loop when every iteration needs it and the
+loop makes no calls. Equal constants then share a register. Across a call the
+constant would take a callee-saved register or a spill slot.
 
 - A single-use i32/i64 add/sub overflow flag feeding a branch, directly or
   through `xor flag, 1`, stays in NZCV and branches with `hs`, `lo` or `vs`.

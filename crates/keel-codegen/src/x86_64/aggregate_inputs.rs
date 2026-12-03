@@ -1,25 +1,26 @@
 use super::sysv::{self, ArgLoc, Slot};
 use crate::aggregate_inputs::{self, ArgumentLocation, Placement};
+use crate::aggregate_results::Pieces;
 use crate::regalloc::Loc;
-use keel_ir::Function;
+use keel_ir::{Function, Layout};
 use std::borrow::Cow;
 
 impl ArgumentLocation for ArgLoc {
-    fn aggregate_registers(&self, words: usize) -> Option<(Loc, Option<Loc>)> {
+    fn pieces(&self, layout: &Layout) -> Option<Pieces> {
         let Self::InRegs(parts) = self else {
             return None;
         };
-        match (words, parts.as_slice()) {
-            (1, [low]) if low.offset == 0 && matches!(low.loc, Loc::Reg(_)) => {
-                Some((low.loc, None))
-            }
-            (2, [low, high])
-                if low.offset == 0
-                    && high.offset == 8
-                    && matches!((low.loc, high.loc), (Loc::Reg(_), Loc::Reg(_))) =>
-            {
-                Some((low.loc, Some(high.loc)))
-            }
+        Pieces::words(layout).filter(|pieces| {
+            parts.len() == pieces.count
+                && parts.iter().enumerate().all(|(index, part)| {
+                    part.offset as usize == 8 * index && matches!(part.loc, Loc::Reg(_))
+                })
+        })
+    }
+
+    fn piece_register(&self, index: usize) -> Option<Loc> {
+        match self {
+            Self::InRegs(parts) => parts.get(index).map(|part| part.loc),
             _ => None,
         }
     }

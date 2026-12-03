@@ -129,6 +129,7 @@ mod integer_neon;
 mod intrinsic;
 mod leaf_calls;
 mod linux;
+mod loop_constants;
 mod lower_control;
 mod lower_memory;
 mod lower_scalar;
@@ -363,8 +364,10 @@ pub(crate) fn compile_output<'module>(
                 Default::default(),
             ));
         }
-        let promoted = crate::aggregate_results::promote(original, debug);
-        let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
+        let pieces = aggregate_inputs::register_pieces;
+        let promoted = crate::aggregate_results::promote(original, debug, pieces);
+        let promoted =
+            crate::aggregate_results::promote_exits(&promoted, debug, emission.goal, pieces);
         let incoming =
             aggregate_inputs::promote(&promoted, debug, linux, emission.pressure_schedule);
         let promoted = crate::aggregate_outputs::promote(&incoming, debug, |sig| {
@@ -376,6 +379,7 @@ pub(crate) fn compile_output<'module>(
         });
         let lowered = vector::lower(&promoted);
         let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
+        let func = loop_constants::hoist(func, emission.pressure_schedule);
         let request = crate::Request::new(target, pipeline)
             .pools(pools)
             .emission(emission);

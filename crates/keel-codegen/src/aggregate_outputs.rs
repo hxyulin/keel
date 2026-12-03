@@ -1,5 +1,6 @@
-//! Pass two-word arguments from SSA when the backend proves the same ABI
-//! layout. For Size, load the remaining pairs before the call.
+//! Pass aggregate arguments from SSA when the backend proves the same ABI
+//! layout. For Size, load the remaining ones before the call.
+use crate::aggregate_results::{Pieces, fold_bitcasts, join_halves, read_piece, scalar_bytes};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     AbiParam, BinaryOp, Block, FuncRef, Function, InsertPoint, Inst, InstData, Intrinsic,
@@ -9,9 +10,10 @@ use std::borrow::Cow;
 
 pub(crate) struct Plan {
     pub signature: Signature,
-    pub split: Vec<bool>,
+    /// The registers or stack words of each byval argument to split.
+    pub split: Vec<Option<Pieces>>,
     pub order: Vec<usize>,
-    pub load_pairs: bool,
+    pub load: bool,
 }
 
 impl Plan {
@@ -20,33 +22,34 @@ impl Plan {
             && !sig.variadic
             && !sig.returns_twice
             && sig.x86_vector_abi.is_none()
-            && sig.params.iter().any(is_pair)
+            && sig
+                .params
+                .iter()
+                .any(|p| matches!(p.purpose, Purpose::ByVal(_)))
     }
 
-    pub(crate) fn split_pairs(
+    pub(crate) fn new(
         sig: &Signature,
-        split: Vec<bool>,
+        split: Vec<Option<Pieces>>,
         order: Vec<usize>,
         prefer_loads: bool,
     ) -> Option<Self> {
-        if !split.contains(&true) {
+        if split.iter().all(Option::is_none) {
             return None;
         }
         // If another byval copy stays implicit, moving loads could change
         // the order of potentially trapping reads.
-        let load_pairs = prefer_loads
-            && sig
-                .params
-                .iter()
-                .zip(&split)
-                .all(|(param, &split)| split || !matches!(param.purpose, Purpose::ByVal(_)));
+        let load = prefer_loads
+            && sig.params.iter().zip(&split).all(|(param, split)| {
+                split.is_some() || !matches!(param.purpose, Purpose::ByVal(_))
+            });
         let mut signature = sig.clone();
         signature.params.clear();
         for &index in &order {
-            if split[index] {
+            if let Some(Pieces { ty, count }) = split[index] {
                 signature
                     .params
-                    .extend([AbiParam::new(Type::I64), AbiParam::new(Type::I64)]);
+                    .extend(std::iter::repeat_n(AbiParam::new(ty), count));
             } else {
                 signature.params.push(sig.params[index].clone());
             }
@@ -55,34 +58,64 @@ impl Plan {
             signature,
             split,
             order,
-            load_pairs,
+            load,
         })
     }
 }
 
-pub(crate) fn is_pair(param: &AbiParam) -> bool {
-    matches!(&param.purpose, Purpose::ByVal(l) if crate::aggregate_results::is_integer_pair(l))
+/// The last values stored into an aggregate's register: a value that holds all
+/// of it at an offset, or one value for each half.
+#[derive(Clone, Copy)]
+enum Piece {
+    Within(Value, usize),
+    Halves(Value, Value),
 }
 
 #[derive(Default)]
 struct Home {
     insts: Vec<Inst>,
     block: Option<Block>,
-    words: [Option<Value>; 2],
-    usage: Option<((Inst, usize), [Value; 2])>,
+    /// Offset, width and value of each store in `block`.
+    stores: Vec<(usize, usize, Value)>,
+    usage: Option<((Inst, usize), Vec<Piece>)>,
     escaped: bool,
 }
 
 impl Home {
-    fn observe(&mut self, block: Block, inst: Inst, index: usize) {
+    fn observe(&mut self, block: Block, inst: Inst, index: usize, pieces: Pieces) {
+        let found: Option<Vec<_>> = (0..pieces.count)
+            .map(|piece| self.piece(piece * pieces.width(), pieces.width()))
+            .collect();
         if self.block == Some(block)
-            && let [Some(low), Some(high)] = self.words
             && self.usage.is_none()
+            && let Some(found) = found
         {
-            self.usage = Some(((inst, index), [low, high]));
+            self.usage = Some(((inst, index), found));
         } else {
             self.escaped = true;
         }
+    }
+
+    fn piece(&self, offset: usize, width: usize) -> Option<Piece> {
+        let mut halves = [None; 2];
+        for &(at, bytes, value) in self.stores.iter().rev() {
+            if at >= offset + width || at + bytes <= offset {
+                continue;
+            }
+            let holds = at <= offset && offset + width <= at + bytes;
+            if holds && halves == [None; 2] {
+                return Some(Piece::Within(value, offset - at));
+            }
+            if (width, bytes) != (8, 4) || at < offset || at % 4 != 0 {
+                return None;
+            }
+            let half = &mut halves[(at - offset) / 4];
+            *half = half.or(Some(value));
+            if let [Some(low), Some(high)] = halves {
+                return Some(Piece::Halves(low, high));
+            }
+        }
+        None
     }
 }
 
@@ -105,7 +138,7 @@ pub(crate) fn promote<'f>(
         .callees()
         .filter_map(|(id, callee)| {
             let mut plan = plan(&callee.sig)?;
-            plan.load_pairs &= callee.attrs.contract.parameters.is_empty()
+            plan.load &= callee.attrs.contract.parameters.is_empty()
                 && callee.attrs.contract.parameter_ranges.is_empty();
             Some((id, plan))
         })
@@ -132,7 +165,7 @@ pub(crate) fn promote<'f>(
                 ..
             } => {
                 for plan in plans.values_mut() {
-                    plan.load_pairs = false;
+                    plan.load = false;
                 }
             }
             InstData::Invoke { func, .. } | InstData::ReturnCall { func, .. } => {
@@ -148,7 +181,7 @@ pub(crate) fn promote<'f>(
             InstData::StackAddr { slot } => {
                 let storage = func.stack_slot(*slot);
                 let value = func.first_result(inst);
-                if storage.size == 16 && storage.align >= 8 && func.resolve(value) == value {
+                if storage.size <= 32 && func.resolve(value) == value {
                     homes.entry(*slot).or_default().insts.push(inst);
                     addresses.insert(value, (*slot, 0));
                 }
@@ -157,7 +190,7 @@ pub(crate) fn promote<'f>(
         }
     }
     calls.retain(|(_, callee)| plans.contains_key(callee));
-    if calls.is_empty() || homes.is_empty() && plans.values().all(|plan| !plan.load_pairs) {
+    if calls.is_empty() || homes.is_empty() && plans.values().all(|plan| !plan.load) {
         return Cow::Borrowed(func);
     }
 
@@ -167,12 +200,12 @@ pub(crate) fn promote<'f>(
             args: [base, offset],
         } = *func.inst_data(inst)
             && let Some(&(slot, 0)) = addresses.get(&func.resolve(base))
-            && crate::fold::iconst(func, offset) == Some(8)
+            && let Some(offset @ 1..32) = crate::fold::iconst(func, offset)
         {
             let value = func.first_result(inst);
             if func.resolve(value) == value {
                 homes.get_mut(&slot).unwrap().insts.push(inst);
-                addresses.insert(value, (slot, 1));
+                addresses.insert(value, (slot, offset as usize));
             }
         }
     }
@@ -181,7 +214,7 @@ pub(crate) fn promote<'f>(
         if let Some(slot) = func.lifetime_marker_slot(inst)
             && let Some(home) = homes.get_mut(&slot)
         {
-            home.words = [None; 2];
+            home.stores.clear();
             home.insts.push(inst);
             continue;
         }
@@ -196,24 +229,30 @@ pub(crate) fn promote<'f>(
                 ..
             } if addresses.contains_key(&func.first_result(inst)) => {}
             InstData::Store { addr, value, flags }
-                if !flags.volatile && flags.align <= 8 && func.value_type(*value) == Type::I64 =>
+                if !flags.volatile
+                    && flags.align <= 8
+                    && let Some(width) = scalar_bytes(func.value_type(*value)) =>
             {
-                if let Some(&(slot, word)) = addresses.get(&func.resolve(*addr)) {
+                escape(*value);
+                if let Some(&(slot, offset)) = addresses.get(&func.resolve(*addr)) {
                     let home = homes.get_mut(&slot).unwrap();
                     if home.block != Some(block) {
-                        home.words = [None; 2];
+                        home.stores.clear();
                         home.block = Some(block);
                     }
-                    home.words[word] = Some(func.resolve(*value));
+                    home.stores.push((offset, width, func.resolve(*value)));
                     home.insts.push(inst);
                 }
             }
             InstData::Call { func: callee, args } if plans.contains_key(callee) => {
                 for (index, &value) in args.iter().enumerate() {
-                    if let Some(&(slot, word)) = addresses.get(&func.resolve(value)) {
+                    if let Some(&(slot, offset)) = addresses.get(&func.resolve(value)) {
                         let home = homes.get_mut(&slot).unwrap();
-                        if word == 0 && plans[callee].split[index] {
-                            home.observe(block, inst, index);
+                        if offset == 0
+                            && let Some(pieces) = plans[callee].split[index]
+                            && func.stack_slot(slot).size as usize == pieces.count * pieces.width()
+                        {
+                            home.observe(block, inst, index, pieces);
                         } else {
                             home.escaped = true;
                         }
@@ -239,13 +278,13 @@ pub(crate) fn promote<'f>(
         .iter()
         .filter(|(site, callee)| {
             let plan = &plans[callee];
-            if plan.load_pairs {
+            if plan.load {
                 return func.call_contract(*site).is_some();
             }
             plan.split
                 .iter()
                 .enumerate()
-                .any(|(index, &split)| split && !isolated.contains_key(&(*site, index)))
+                .any(|(index, split)| split.is_some() && !isolated.contains_key(&(*site, index)))
         })
         .map(|(_, callee)| *callee)
         .collect();
@@ -271,25 +310,30 @@ pub(crate) fn promote<'f>(
         // Copy remaining byval arguments in their original evaluation order.
         // The layout's parameter order can differ when an argument is rolled
         // back to the stack while a later argument still occupies a register.
-        let mut words = vec![None; plan.split.len()];
+        let mut words: Vec<Option<Vec<Value>>> = vec![None; plan.split.len()];
         for (index, &arg) in args.iter().enumerate() {
-            if !plan.split[index] {
+            let Some(pieces) = plan.split[index] else {
                 continue;
-            }
-            words[index] = if let Some((pair, insts)) = isolated.get(&(site, index)) {
+            };
+            words[index] = if let Some((stored, insts)) = isolated.get(&(site, index)) {
                 for &inst in insts {
                     output.remove_inst(inst);
                 }
-                Some(*pair)
+                let stored = stored.iter();
+                Some(
+                    stored
+                        .map(|&piece| read_stored(&mut output, site, piece, pieces.ty))
+                        .collect(),
+                )
             } else {
-                debug_assert!(plan.load_pairs);
-                Some(load_pair(&mut output, site, arg))
+                debug_assert!(plan.load);
+                Some(load_pieces(&mut output, site, arg, pieces))
             };
         }
         let mut values = Vec::with_capacity(plan.signature.params.len());
         for &index in &plan.order {
-            if let Some(pair) = words[index] {
-                values.extend(pair);
+            if let Some(words) = &words[index] {
+                values.extend(words);
             } else {
                 values.push(args[index]);
             }
@@ -299,25 +343,46 @@ pub(crate) fn promote<'f>(
         };
         *args = values.into();
     }
+    if rewritten.iter().any(|callee| {
+        plans[callee]
+            .split
+            .iter()
+            .flatten()
+            .any(|p| p.ty.is_float())
+    }) {
+        fold_bitcasts(&mut output);
+    }
     Cow::Owned(output)
 }
 
-fn load_pair(f: &mut Function, site: Inst, addr: Value) -> [Value; 2] {
-    let at = InsertPoint::Before(site);
-    let load = |addr| InstData::Load {
-        ty: Type::I64,
-        addr,
-        flags: MemoryFlags::default(),
+fn read_stored(f: &mut Function, site: Inst, piece: Piece, ty: Type) -> Value {
+    let (value, offset) = match piece {
+        Piece::Within(value, offset) => (value, offset),
+        Piece::Halves(low, high) => (join_halves(f, site, low, high), 0),
     };
-    let low = f.insert_inst(at, load(addr));
-    let offset = f.insert_inst(at, InstData::iconst(Type::I64, 8));
-    let upper = f.insert_inst(
-        at,
-        InstData::Binary {
-            op: BinaryOp::Ptradd,
-            args: [addr, f.first_result(offset)],
-        },
-    );
-    let high = f.insert_inst(at, load(f.first_result(upper)));
-    [f.first_result(low), f.first_result(high)]
+    read_piece(f, site, value, offset, ty)
+}
+
+fn load_pieces(f: &mut Function, site: Inst, addr: Value, pieces: Pieces) -> Vec<Value> {
+    let mut insert = |data| {
+        let inst = f.insert_inst(InsertPoint::Before(site), data);
+        f.first_result(inst)
+    };
+    (0..pieces.count)
+        .map(|index| {
+            let mut from = addr;
+            if index != 0 {
+                let offset = insert(InstData::iconst(Type::I64, (index * pieces.width()) as i64));
+                from = insert(InstData::Binary {
+                    op: BinaryOp::Ptradd,
+                    args: [addr, offset],
+                });
+            }
+            insert(InstData::Load {
+                ty: pieces.ty,
+                addr: from,
+                flags: MemoryFlags::default(),
+            })
+        })
+        .collect()
 }

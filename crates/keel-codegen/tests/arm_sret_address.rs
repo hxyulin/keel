@@ -136,7 +136,6 @@ fn fixed_destinations_recompute_addresses_and_dynamic_destinations_keep_the_save
     ) {
         let (text, _) = compile(&m, sel, alloc, pools);
         for (f, callee, base) in [
-            ("fixed_hfa", "make_hfa", "sp"),
             ("fixed_nine", "make_nine", "sp"),
             ("overlap", "increment", "sp"),
         ] {
@@ -150,6 +149,49 @@ fn fixed_destinations_recompute_addresses_and_dynamic_destinations_keep_the_save
             "{text}"
         );
     }
+}
+
+#[test]
+fn small_and_float_structs_stay_in_registers() {
+    use keel_codegen::{CodegenPipeline, EmissionOptions, Request, Target};
+    let module = codegen::parse(include_str!("fixtures/struct_registers.keel"));
+    let mut emission = EmissionOptions::default();
+    emission.pressure_schedule = true;
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    for target in [Target::Aarch64AppleDarwin, Target::Aarch64LinuxGnu] {
+        let request = Request::new(target, pipeline).emission(emission);
+        let text = request.text(&module).unwrap();
+        assert!(!text.contains("sub\tsp, sp"), "{text}");
+        let program = request.program(&module).unwrap();
+        let object = keel_asm::assemble_program_for(target, &program).unwrap();
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        if target == Target::Aarch64AppleDarwin {
+            run_with_c(include_str!("fixtures/struct_registers.c"), &object);
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+        drop(object);
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn run_with_c(oracle: &str, object: &[u8]) {
+    use std::{fs, process::Command};
+    let dir = keel_test_support::TempDir::new("struct-registers");
+    fs::write(dir.join("oracle.c"), oracle).unwrap();
+    fs::write(dir.join("test.o"), object).unwrap();
+    let status = Command::new("/usr/bin/clang")
+        .arg("-O2")
+        .arg(dir.join("oracle.c"))
+        .arg(dir.join("test.o"))
+        .arg("-o")
+        .arg(dir.join("run"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(Command::new(dir.join("run")).status().unwrap().success());
 }
 
 #[test]
@@ -200,34 +242,12 @@ fn inline_assembly_and_replaced_stack_definitions_retain_the_save() {
 #[test]
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn native_register_results_dynamic_frames_overlap_and_indirect_calls() {
-    use std::{fs, process::Command};
     let m = keel_ir::parse(SOURCE).unwrap();
-    let dir = keel_test_support::TempDir::new("sret-address");
-    fs::write(
-        dir.join("oracle.c"),
-        include_str!("fixtures/sret_address.c"),
-    )
-    .unwrap();
     for (sel, alloc, pools) in codegen::matrix(
         &[SelectionTier::Baseline, SelectionTier::Full],
         &[&EMPTY, &keel_codegen::aarch64::REGISTERS],
     ) {
         let (_, obj) = compile(&m, sel, alloc, pools);
-        fs::write(dir.join("test.o"), obj).unwrap();
-        let status = Command::new("/usr/bin/clang")
-            .arg("-O2")
-            .arg(dir.join("oracle.c"))
-            .arg(dir.join("test.o"))
-            .arg("-o")
-            .arg(dir.join("run"))
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let result = Command::new(dir.join("run")).output().unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        run_with_c(include_str!("fixtures/sret_address.c"), &obj);
     }
 }
