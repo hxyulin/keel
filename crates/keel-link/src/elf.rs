@@ -33,8 +33,12 @@ const BASE: u64 = 0x400000;
 const PAGE: u64 = 4096;
 const LIMIT: u64 = 512 * 1024 * 1024;
 
+/// The start of the executable's TLS template, which TLSDESC code uses for
+/// local-dynamic access.
+const TLS_MODULE_BASE: &str = "_TLS_MODULE_BASE_";
+
 fn linker_owned(name: &str) -> bool {
-    matches!(name, "_GLOBAL_OFFSET_TABLE_" | "_DYNAMIC")
+    matches!(name, "_GLOBAL_OFFSET_TABLE_" | "_DYNAMIC" | TLS_MODULE_BASE)
 }
 
 /// ELF machine selected independently of the host.
@@ -1060,6 +1064,13 @@ impl<'a> Parsed<'a> {
                     .into());
                 }
             }
+            if info & 15 == object::elf::STT_TLS && s.section() == SymbolSection::Common {
+                return Err(format!(
+                    "common TLS symbol {} is unsupported; define it in .tbss",
+                    s.name().unwrap_or("?")
+                )
+                .into());
+            }
             if info >> 4 > 2 || !matches!(info & 15, 0..=4 | 6) {
                 return Err(format!(
                     "unsupported symbol binding/type for {}",
@@ -1754,7 +1765,7 @@ impl<'a> Placed<'a> {
                 let (index, stop) = linker_symbols[s.name];
                 Ok(BASE + sections[index].offset + if stop { sections[index].size } else { 0 })
             }
-            SymbolSection::Undefined if s.weak() => Ok(0),
+            SymbolSection::Undefined if s.weak() || s.name == TLS_MODULE_BASE => Ok(0),
             SymbolSection::Common => {
                 let (section, offset) = common_locations
                     .get(&s.name)

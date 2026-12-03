@@ -560,6 +560,8 @@ module IDs, module offsets and descriptors. GD and LD calls use the ordinary
 `__tls_get_addr` definition or import; the linker does not provide that runtime.
 Executable TLS definitions use module ID 1 and link-time offsets. Their
 TLSDESC records call a generated resolver that returns the static TP offset.
+Descriptor code for local-dynamic access refers to `_TLS_MODULE_BASE_`, which
+the linker defines as the start of the template. Common TLS symbols are errors.
 On x86-64, canonical padded GD LEA/call sequences relax to local-exec for
 executable definitions and initial-exec for imports. The rewrite preserves
 instruction sizes and removes the resolver call. Canonical x86-64 LD LEA/call

@@ -1,5 +1,5 @@
 //! Opt-in, size-preserving x86-64 GOT-load relaxation before GOT planning.
-use super::{Globals, Section, Unit, dynamic, reloc::x86_64, selected};
+use super::{Globals, Section, TLS_MODULE_BASE, Unit, dynamic, reloc::x86_64, selected};
 use crate::Result;
 use object::{SymbolSection, elf};
 use std::collections::{BTreeMap, BTreeSet};
@@ -237,6 +237,10 @@ pub(super) fn tls_general(
 /// Relax complete local-dynamic units so DTPOFF users keep a consistent base.
 pub(super) fn tls_local(sections: &mut [Section], units: &mut [Unit]) {
     for unit in units {
+        // Descriptor code adds DTPOFF values to the template start instead.
+        if unit.symbols.values().any(|s| s.name == TLS_MODULE_BASE) {
+            continue;
+        }
         let edits = unit
             .relocs
             .iter()

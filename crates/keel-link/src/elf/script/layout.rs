@@ -168,6 +168,12 @@ impl Layout<'_> {
                 })
             }
             SymbolSection::Undefined if symbol.weak() => Ok(Value::absolute(0)),
+            SymbolSection::Undefined if symbol.name == crate::elf::TLS_MODULE_BASE => self
+                .outputs
+                .iter()
+                .find(|o| o.flags & 0x400 != 0)
+                .map(|o| Value::absolute(o.vma))
+                .ok_or_else(|| "TLS relocation without template".into()),
             _ => Err(format!("unresolved script symbol `{}`", symbol.name).into()),
         }
     }
