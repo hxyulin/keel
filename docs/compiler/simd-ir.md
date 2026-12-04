@@ -212,7 +212,8 @@ body, at most one iteration long, and joins the paths with selects:
 - A path may add to a wrapping integer sum or leave it alone.
 - Integer minimums and maximums may be signed or unsigned. A loop that keeps the
   address of its extreme element instead, such as Rust's `iter().max()`, is
-  accepted when only that element's value is used afterwards.
+  accepted when it stores nothing and only that element's value is used
+  afterwards.
 - The loop counts with an integer or ends at a pointer. Counters may be signed
   and may start anywhere.
 - Every iteration must perform the same loads and the same store, so the vectors

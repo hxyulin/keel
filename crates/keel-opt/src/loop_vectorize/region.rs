@@ -50,13 +50,18 @@ struct Path {
 struct Graph<'a> {
     f: &'a Function,
     dom: &'a DominatorTree,
-    pre: Block,
+    /// The block the loop is entered from.
+    above: Block,
     header: Block,
+    /// The loop's blocks except its header.
+    body: &'a [Block],
     /// Operands come before their users.
     nodes: Vec<Node>,
     types: Vec<Type>,
     /// The header parameters each node depends on, as bits.
     params: Vec<u8>,
+    /// Whether each node is a comparison or combines only comparisons.
+    boolean: Vec<bool>,
     ids: FxHashMap<Node, Id>,
     /// The weakest alignment of any access.
     align: u32,
@@ -115,6 +120,11 @@ impl Graph<'_> {
                 self.params[cond] | self.params[yes] | self.params[no],
             ),
         };
+        self.boolean.push(match node {
+            Node::Icmp(..) => true,
+            Node::Binary(B::And | B::Or, args) => args.iter().all(|&id| self.boolean[id]),
+            _ => false,
+        });
         self.nodes.push(node);
         self.types.push(ty);
         self.params.push(params);
@@ -142,7 +152,7 @@ impl Graph<'_> {
         if let Some(n) = int_const(self.f, v) {
             return self.add(Node::Const(self.f.value_type(v), n));
         }
-        if !invariant(self.f, self.dom, self.pre, v) {
+        if !invariant(self.f, self.dom, self.above, v) {
             return None;
         }
         self.add(Node::Outside(v))
@@ -382,7 +392,7 @@ impl Graph<'_> {
             // Other conditions test a value against zero, or combine
             // comparisons.
             if let Node::Binary(op @ (B::And | B::Or), [a, b]) = self.nodes[cond]
-                && [a, b].iter().all(|&id| self.boolean(id))
+                && self.boolean[cond]
             {
                 let inner = self.select(b, yes, no)?;
                 return if op == B::And {
@@ -422,14 +432,6 @@ impl Graph<'_> {
         self.add(Node::Select([cond, yes, no]))
     }
 
-    fn boolean(&self, id: Id) -> bool {
-        match self.nodes[id] {
-            Node::Icmp(..) => true,
-            Node::Binary(B::And | B::Or, [a, b]) => self.boolean(a) && self.boolean(b),
-            _ => false,
-        }
-    }
-
     /// Follow an edge of the body until every path is back at the header.
     fn follow(&mut self, dest: &BlockCall, mut path: Path) -> Option<Path> {
         let args = dest
@@ -440,6 +442,10 @@ impl Graph<'_> {
         if dest.block == self.header {
             path.next = args;
             return Some(path);
+        }
+        // Leaving the loop may lead back to the header by way of an outer loop.
+        if !self.body.contains(&dest.block) {
+            return None;
         }
         // An inner loop runs out of this.
         self.blocks = self.blocks.checked_sub(1)?;
@@ -646,16 +652,51 @@ struct Held {
     reads: Vec<Inst>,
 }
 
+/// Facts about the function before the pass, shared by its loops. Vectorizing
+/// a loop leaves them valid for the others: it changes only that loop's body and
+/// the edge into it, and no candidate contains another loop.
+#[derive(Default)]
+struct Facts {
+    analysis: Option<std::rc::Rc<crate::analysis::Analysis>>,
+    uses: Option<Vec<u32>>,
+}
+
+impl Facts {
+    fn analysis(&mut self, f: &Function) -> std::rc::Rc<crate::analysis::Analysis> {
+        let analysis = self.analysis.get_or_insert_with(|| {
+            let analysis = crate::analysis::get(f);
+            analysis.loops(f);
+            analysis
+        });
+        analysis.clone()
+    }
+
+    /// How often the function uses `v`.
+    fn uses(&mut self, f: &Function, v: Value) -> u32 {
+        let uses = self.uses.get_or_insert_with(|| {
+            let mut uses = vec![0; f.num_values()];
+            for (_, i) in f.layout_insts() {
+                f.inst_data(i)
+                    .for_each_operand(|v| uses[f.resolve(v).index()] += 1);
+            }
+            uses
+        });
+        uses[v.index()]
+    }
+}
+
 /// The uses of `pointer` after the loop, if they all load the value the loop
 /// left it at.
 fn exit_reads(
     f: &Function,
-    lp: &keel_ir::loops::Loop<'_>,
+    facts: &mut Facts,
+    blocks: &[Block],
     exit: Block,
     pointer: Value,
     ty: Type,
 ) -> Option<Vec<Inst>> {
-    if crate::analysis::get(f).cfg.preds(exit) != [lp.header] {
+    let header = blocks[0];
+    if facts.analysis(f).cfg.preds(exit) != [header] {
         return None;
     }
     let mut reads = Vec::new();
@@ -681,22 +722,23 @@ fn exit_reads(
             _ => unwritten = false,
         }
     }
-    let mut uses = 0;
-    for (block, i) in f.layout_insts() {
-        if !lp.blocks.contains(&block) {
+    // The header's own edges may pass the pointer on, so they do not count as
+    // uses inside the loop.
+    let &branch = f.block_insts(header).last()?;
+    let mut inside = 0;
+    for &i in blocks.iter().flat_map(|&block| f.block_insts(block)) {
+        if i != branch {
             f.inst_data(i)
-                .for_each_operand(|v| uses += usize::from(f.resolve(v) == pointer));
+                .for_each_operand(|v| inside += usize::from(f.resolve(v) == pointer));
         }
     }
-    // The header's own edges are inside the loop, so check them as well.
-    let &branch = f.block_insts(lp.header).last()?;
-    f.inst_data(branch)
-        .for_each_operand(|v| uses += usize::from(f.resolve(v) == pointer));
-    (!reads.is_empty() && uses == reads.len()).then_some(reads)
+    let outside = facts.uses(f, pointer) as usize - inside;
+    (!reads.is_empty() && outside == reads.len()).then_some(reads)
 }
 
 /// Makes the loop keep the value itself, in one block without branches.
-fn keep_value(f: &mut Function, plan: &Plan, held: &Held) {
+/// Returns that block.
+fn keep_value(f: &mut Function, plan: &Plan, held: &Held) -> Block {
     let &entry = f.block_insts(plan.pre).last().expect("a preheader jumps");
     let &branch = f
         .block_insts(plan.header)
@@ -708,7 +750,17 @@ fn keep_value(f: &mut Function, plan: &Plan, held: &Held) {
         trap_ub: true,
         ..Default::default()
     };
-    // The loop or the block after it always loads the first pointer.
+    // The loop or the block after it always loads the first pointer, but maybe
+    // only the latter.
+    let first_flags = held.reads.iter().fold(flags, |flags, &read| {
+        let D::Load { flags: read, .. } = f.inst_data(read) else {
+            unreachable!("`exit_reads` returns loads")
+        };
+        MemoryFlags {
+            align: flags.align.min(read.align),
+            ..flags
+        }
+    });
     let D::Jump { dest } = f.inst_data(entry).clone() else {
         unreachable!("a preheader jumps to its header")
     };
@@ -716,7 +768,7 @@ fn keep_value(f: &mut Function, plan: &Plan, held: &Held) {
         keel_ir::InsertPoint::Before(entry),
         D::Load {
             ty,
-            flags,
+            flags: first_flags,
             addr: dest.args[held.index],
         },
     );
@@ -764,6 +816,7 @@ fn keep_value(f: &mut Function, plan: &Plan, held: &Held) {
     }
     f.remove_blocks(&plan.body);
     f.remove_block_param(plan.header, held.index);
+    body
 }
 
 /// Recomputes nodes as scalars.
@@ -877,7 +930,16 @@ struct Plan {
 }
 
 impl Plan {
-    fn find(f: &Function, header: Block, target: VectorTarget, stores: bool) -> Option<Self> {
+    /// `rebuilt` is the block the loop is entered from and its only body block,
+    /// once `keep_value` has changed them.
+    fn find(
+        f: &Function,
+        facts: &mut Facts,
+        header: Block,
+        rebuilt: Option<[Block; 2]>,
+        target: VectorTarget,
+        stores: bool,
+    ) -> Option<Self> {
         let params = f.block_params(header);
         if !(1..=5).contains(&params.len()) || params.iter().any(|&v| f.resolve(v) != v) {
             return None;
@@ -905,18 +967,27 @@ impl Plan {
             return None;
         }
 
-        let analysis = crate::analysis::get(f);
-        let lp = analysis.loops(f).loop_at(header)?;
-        let mut outside = analysis.cfg.preds(header).iter();
-        let mut outside = outside.by_ref().filter(|pred| !lp.blocks.contains(pred));
-        let (Some(&pre), None) = (outside.next(), outside.next()) else {
-            return None;
-        };
-        let entry = entry_args(f, pre, header)?;
-        if !(2..=MAX_BLOCKS).contains(&lp.blocks.len()) {
+        let analysis = facts.analysis(f);
+        let loops = analysis.loops(f);
+        let blocks = loops.loop_at(header)?.blocks;
+        if !(2..=MAX_BLOCKS).contains(&blocks.len())
+            || blocks[1..].iter().any(|&b| loops.loop_at(b).is_some())
+        {
             return None;
         }
-        let inside = [0, 1].map(|edge| lp.blocks.contains(&dests[edge].block));
+        let mut outside = analysis.cfg.preds(header).iter();
+        let mut outside = outside.by_ref().filter(|pred| !blocks.contains(pred));
+        // Values computed up to here do not change in the loop.
+        let (Some(&above), None) = (outside.next(), outside.next()) else {
+            return None;
+        };
+        let rebuilt = rebuilt.map(|[pre, body]| (pre, [header, body]));
+        let (pre, blocks) = match &rebuilt {
+            Some((pre, blocks)) => (*pre, &blocks[..]),
+            None => (above, blocks),
+        };
+        let entry = entry_args(f, pre, header)?;
+        let inside = [0, 1].map(|edge| blocks.contains(&dests[edge].block));
         let edge = match inside {
             [true, false] => 0,
             [false, true] => {
@@ -932,7 +1003,7 @@ impl Plan {
             _ => return None,
         };
         if dests[edge].block == header
-            || !invariant(f, &analysis.dom, pre, bound) && int_const(f, bound).is_none()
+            || !invariant(f, &analysis.dom, above, bound) && int_const(f, bound).is_none()
         {
             return None;
         }
@@ -940,11 +1011,13 @@ impl Plan {
         let mut graph = Graph {
             f,
             dom: &analysis.dom,
-            pre,
+            above,
             header,
+            body: &blocks[1..],
             nodes: Vec::new(),
             types: Vec::new(),
             params: Vec::new(),
+            boolean: Vec::new(),
             ids: FxHashMap::default(),
             align: u32::MAX,
             budget: BUDGET,
@@ -972,7 +1045,11 @@ impl Plan {
             if f.value_type(params[index]) == Type::Ptr
                 && graph.constant_step(next, index).is_none()
             {
-                // The loop keeps a pointer to the value it compares.
+                // The loop keeps a pointer to the value it compares. A store
+                // could change that value.
+                if stores {
+                    return None;
+                }
                 let reads =
                     |&id: &Id| matches!(graph.nodes[id], Node::Load(_, at) if at == current);
                 let load = body.loads.iter().copied().find(reads)?;
@@ -987,7 +1064,8 @@ impl Plan {
                     load,
                     reads: exit_reads(
                         f,
-                        &lp,
+                        facts,
+                        blocks,
                         dests[1 - edge].block,
                         params[index],
                         graph.types[load],
@@ -1062,7 +1140,7 @@ impl Plan {
             || if stores {
                 check.choices > 0
             } else {
-                lp.blocks.len() > 2
+                blocks.len() > 2
             })
         {
             return None;
@@ -1076,7 +1154,7 @@ impl Plan {
         };
         let streams = check.streams;
         let plan = Self {
-            body: lp.blocks[1..].to_vec(),
+            body: blocks[1..].to_vec(),
             header,
             pre,
             roles,
@@ -1136,6 +1214,11 @@ struct Check<'a> {
 }
 
 impl Check<'_> {
+    /// Whether `Emit::widen` supports lanes of type `ty`.
+    fn widens_to(&self, ty: Type) -> bool {
+        self.target == VectorTarget::Aarch64Neon || ty == Type::I64
+    }
+
     fn data(&mut self, id: Id) -> Option<()> {
         if !self.seen.insert(id) {
             return Some(());
@@ -1144,7 +1227,9 @@ impl Check<'_> {
         let bytes = bits(ty)? / 8;
         match self.nodes[id] {
             Node::Param(_) | Node::Icmp(..) => return None,
-            Node::Outside(_) | Node::Const(..) => return Some(()),
+            // These count towards the width too: a vector iteration must cover a
+            // whole vector of every type.
+            Node::Outside(_) | Node::Const(..) => {}
             Node::Load(_, addr) => {
                 if !self.loads.contains(&id) {
                     return None;
@@ -1168,9 +1253,7 @@ impl Check<'_> {
                 }
             }
             Node::Convert(ConvertOp::Uext | ConvertOp::Sext, _, arg) => {
-                if self.types[arg].bytes()? * 2 != bytes
-                    || self.target != VectorTarget::Aarch64Neon && ty != Type::I64
-                {
+                if self.types[arg].bytes()? * 2 != bytes || !self.widens_to(ty) {
                     return None;
                 }
                 self.data(arg)?;
@@ -1181,7 +1264,8 @@ impl Check<'_> {
                     return None;
                 };
                 let compared = bits(self.types[a])? / 8;
-                if compared != bytes && compared * 2 != bytes
+                // Masks widen like any other value.
+                if compared != bytes && !(compared * 2 == bytes && self.widens_to(ty))
                     || compared == 8
                         && self.target == VectorTarget::X86Sse2
                         && !matches!(cc, IntCC::Eq | IntCC::Ne)
@@ -1717,15 +1801,17 @@ pub(super) fn run(f: &mut Function, target: VectorTarget, stores: bool) -> bool 
         return false;
     }
     let mut changed = false;
+    let mut facts = Facts::default();
     for header in f.blocks().collect::<Vec<_>>() {
-        let Some(mut plan) = Plan::find(f, header, target, stores) else {
+        let Some(mut plan) = Plan::find(f, &mut facts, header, None, target, stores) else {
             continue;
         };
         split_entry(f, &mut plan);
         if let Some(held) = plan.held.take() {
-            keep_value(f, &plan, &held);
+            let body = keep_value(f, &plan, &held);
             changed = true;
-            let Some(next) = Plan::find(f, header, target, stores) else {
+            let rebuilt = Some([plan.pre, body]);
+            let Some(next) = Plan::find(f, &mut facts, header, rebuilt, target, stores) else {
                 continue;
             };
             plan = next;

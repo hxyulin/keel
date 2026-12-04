@@ -266,10 +266,80 @@ fn a_kept_pointer_becomes_the_value_it_points_to() {
         ),
         // The value changes before it is read.
         POINTER_TO_MAXIMUM.replace("block5:\n", "block5:\n store trap_ub v5, v0\n"),
+        // The loop writes to the array, which may change the value.
+        POINTER_TO_MAXIMUM.replace(
+            "block6(v16: ptr):\n",
+            "block6(v16: ptr):\n store trap_ub v2, v10\n",
+        ),
     ] {
         for target in TARGETS {
             optimize(&source, target, false);
         }
+    }
+}
+
+#[test]
+fn a_kept_pointer_may_be_unaligned_when_the_loop_does_not_run() {
+    let source = POINTER_TO_MAXIMUM
+        .replace("v11 = load.i32 ", "v11 = load.i32 align 4 ")
+        .replace("v12 = load.i32 ", "v12 = load.i32 align 4 ");
+    for target in TARGETS {
+        let m = optimize(&source, target, true);
+        let mut interp = Interpreter::new(&m);
+        let data = interp.memory_mut().alloc_bytes(&[0, 1, 2, 3, 4], 4);
+        let args = [Val::Ptr(data + 1), Val::I64(1), Val::I32(0)];
+        let expected = Outcome::Return(vec![Val::I32(0x0403_0201)]);
+        assert_eq!(interp.call("f", &args), expected);
+    }
+}
+
+#[test]
+fn loops_of_one_function_do_not_disturb_each_other() {
+    // Finds the unsigned maximum, then the signed one three times, in an outer
+    // loop. Both searches start from the same pointer.
+    let source = POINTER_TO_MAXIMUM.replace(
+        " v19 = load.i32 trap_ub v6\n return v19",
+        " v19 = load.i32 trap_ub v6
+ v20 = iconst.i32 3
+ jump block8(v20, v19)
+block8(v21: i32, v22: i32):
+ brif v21, block9, block15
+block9:
+ v23 = iconst.i64 0
+ jump block10(v23, v0)
+block10(v24: i64, v25: ptr):
+ v26 = icmp.ult v24, v1
+ brif v26, block11, block14
+block11:
+ v27 = iconst.i64 2
+ v28 = shl v24, v27
+ v29 = ptradd v0, v28
+ v30 = load.i32 trap_ub v25
+ v31 = load.i32 trap_ub v29
+ v32 = icmp.slt v30, v31
+ brif v32, block12, block13(v25)
+block12:
+ jump block13(v29)
+block13(v33: ptr):
+ v34 = iconst.i64 1
+ v35 = iadd v24, v34
+ jump block10(v35, v33)
+block14:
+ v36 = load.i32 trap_ub v25
+ v37 = iadd v22, v36
+ v38 = iconst.i32 -1
+ v39 = iadd v21, v38
+ jump block8(v39, v37)
+block15:
+ return v22",
+    );
+    let words = [3, 9, 1 << 31, 0, u64::MAX, 8, 7];
+    check_reduction(&TARGETS, &source, &words, &[Val::I32(0)]);
+    for target in TARGETS {
+        let m = optimize(&source, target, true);
+        let f = &m.functions[0];
+        let reduced = |i| matches!(f.inst_data(i), keel_ir::InstData::VectorReduce { .. });
+        assert_eq!(f.layout_insts().filter(|&(_, i)| reduced(i)).count(), 2);
     }
 }
 
@@ -438,6 +508,75 @@ fn byte_maps_match_whether_or_not_the_streams_overlap() {
     }
 }
 
+/// Inverts `v0[..v1]` when the byte `v2` is set. The elements are halfwords.
+const NARROW_FLAG: &str = "func @f(ptr, i64, i8) {
+block0(v0: ptr, v1: i64, v2: i8):
+ v3 = iconst.i64 0
+ jump block1(v3)
+block1(v4: i64):
+ v5 = icmp.ult v4, v1
+ brif v5, block2, block3
+block2:
+ v6 = iconst.i64 1
+ v7 = shl v4, v6
+ v8 = ptradd v0, v7
+ v9 = load.i16 trap_ub v8
+ brif v2, block4, block5(v9)
+block4:
+ v10 = iconst.i16 -1
+ v11 = xor v9, v10
+ jump block5(v11)
+block5(v12: i16):
+ store trap_ub v12, v8
+ v13 = iadd v4, v6
+ jump block1(v13)
+block3:
+ return
+}";
+
+#[test]
+fn a_condition_may_be_narrower_than_every_element() {
+    let before = keel_ir::parse(NARROW_FLAG).unwrap();
+    let after = optimize(NARROW_FLAG, VectorTarget::Aarch64Neon, true);
+    for n in (0..=40).chain([64, 70]) {
+        for flag in [0, 1, 0x80] {
+            let run = |m: &Module| {
+                let mut interp = Interpreter::new(m);
+                let bytes: Vec<u8> = (0..2 * n).map(|i| (i * 37) as u8).collect();
+                let data = interp.memory_mut().alloc_bytes(&bytes, 8);
+                let outcome = interp.call("f", &[Val::Ptr(data), Val::I64(n), Val::I8(flag)]);
+                assert!(matches!(outcome, Outcome::Return(_)), "{outcome:?}");
+                interp.memory().read(data, 2 * n).unwrap().to_vec()
+            };
+            assert_eq!(run(&after), run(&before), "n={n}, flag={flag}: {after}");
+        }
+    }
+    // SSE2 cannot widen the masks of bytes.
+    optimize(NARROW_FLAG, VectorTarget::X86Sse2, false);
+}
+
+#[test]
+fn conditions_that_share_operands_do_not_take_exponential_time() {
+    let mut body = String::from(
+        " v20 = iconst.i32 5
+ v21 = icmp.slt v10, v20
+ v22 = icmp.ugt v10, v20\n",
+    );
+    for i in (21..91).step_by(2) {
+        let (a, b, next) = (i, i + 1, i + 2);
+        body += &format!(
+            " v{next} = and v{a}, v{b}\n v{} = or v{b}, v{a}\n",
+            next + 1
+        );
+    }
+    body += " brif v91, block4, block1(v4, v12)
+block4:
+ v100 = iadd v4, v10
+ jump block1(v100, v12)";
+    let mut m = keel_ir::parse(&reduction("i32", "i32", "ult", &body)).unwrap();
+    keel_opt::run_passes_for_target(&mut m, &["loop-reduce"], VectorTarget::Aarch64Neon).unwrap();
+}
+
 #[test]
 fn loops_that_vectors_would_change_stay_scalar() {
     let sum = reduction(
@@ -470,6 +609,23 @@ block4:
             " v21 = icmp.slt v10, v20",
             " v22 = iconst.i32 6700417\n v23 = umulhi v10, v22\n v24 = ushr v23, v1\n v27 = iconst.i32 641\n v28 = imul v24, v27\n v21 = icmp.eq v10, v28",
         ),
+        // An outer loop counts how often this one is left and entered again.
+        sum.replace(
+            " jump block1(v2, v3)",
+            " jump block5(v2, v3, v2)
+block5(v30: i32, v31: i64, v33: i32):
+ v34 = iconst.i32 1
+ v35 = iadd v33, v34
+ jump block1(v30, v31)",
+        )
+        .replace(
+            " v21 = icmp.slt",
+            " v36 = icmp.eq v10, v2
+ brif v36, block5(v4, v12, v35), block6
+block6:
+ v21 = icmp.slt",
+        )
+        .replace("return v4", "v37 = xor v4, v35\n return v37"),
         // Calls, and stores on some paths.
         format!(
             "decl @effect()\n{}",
