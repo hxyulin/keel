@@ -491,6 +491,25 @@ fn a_condition_may_be_narrower_than_every_element() {
 }
 
 #[test]
+fn conditions_that_share_operands_do_not_take_exponential_time() {
+    let mut body = String::from(
+        " v20 = iconst.i32 5
+ v21 = icmp.slt v10, v20
+ v22 = icmp.ugt v10, v20\n",
+    );
+    for i in (21..91).step_by(2) {
+        let (a, b, next) = (i, i + 1, i + 2);
+        body += &format!(" v{next} = and v{a}, v{b}\n v{} = or v{b}, v{a}\n", next + 1);
+    }
+    body += " brif v91, block4, block1(v4, v12)
+block4:
+ v100 = iadd v4, v10
+ jump block1(v100, v12)";
+    let mut m = keel_ir::parse(&reduction("i32", "i32", "ult", &body)).unwrap();
+    keel_opt::run_passes_for_target(&mut m, &["loop-reduce"], VectorTarget::Aarch64Neon).unwrap();
+}
+
+#[test]
 fn loops_that_vectors_would_change_stay_scalar() {
     let sum = reduction(
         "i32",

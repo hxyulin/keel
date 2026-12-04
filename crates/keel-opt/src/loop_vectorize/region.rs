@@ -57,6 +57,8 @@ struct Graph<'a> {
     types: Vec<Type>,
     /// The header parameters each node depends on, as bits.
     params: Vec<u8>,
+    /// Whether each node is a comparison or combines only comparisons.
+    boolean: Vec<bool>,
     ids: FxHashMap<Node, Id>,
     /// The weakest alignment of any access.
     align: u32,
@@ -115,6 +117,11 @@ impl Graph<'_> {
                 self.params[cond] | self.params[yes] | self.params[no],
             ),
         };
+        self.boolean.push(match node {
+            Node::Icmp(..) => true,
+            Node::Binary(B::And | B::Or, args) => args.iter().all(|&id| self.boolean[id]),
+            _ => false,
+        });
         self.nodes.push(node);
         self.types.push(ty);
         self.params.push(params);
@@ -382,7 +389,7 @@ impl Graph<'_> {
             // Other conditions test a value against zero, or combine
             // comparisons.
             if let Node::Binary(op @ (B::And | B::Or), [a, b]) = self.nodes[cond]
-                && [a, b].iter().all(|&id| self.boolean(id))
+                && self.boolean[cond]
             {
                 let inner = self.select(b, yes, no)?;
                 return if op == B::And {
@@ -420,14 +427,6 @@ impl Graph<'_> {
             return self.add(Node::Convert(op, ty, chosen));
         }
         self.add(Node::Select([cond, yes, no]))
-    }
-
-    fn boolean(&self, id: Id) -> bool {
-        match self.nodes[id] {
-            Node::Icmp(..) => true,
-            Node::Binary(B::And | B::Or, [a, b]) => self.boolean(a) && self.boolean(b),
-            _ => false,
-        }
     }
 
     /// Follow an edge of the body until every path is back at the header.
@@ -945,6 +944,7 @@ impl Plan {
             nodes: Vec::new(),
             types: Vec::new(),
             params: Vec::new(),
+            boolean: Vec::new(),
             ids: FxHashMap::default(),
             align: u32::MAX,
             budget: BUDGET,
