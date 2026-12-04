@@ -372,7 +372,14 @@ fn protect(
             Loc::Reg(r) if input.pools.caller_saved.contains(&r) => {
                 1u64.checked_shl(r.into()).unwrap_or(0)
             }
-            Loc::FReg(r) if input.pools.float_caller_saved.contains(&r) => 0,
+            // Scratch sequences preserve floating-point registers, and only
+            // `offer_float_registers` lets a value in one cross a call.
+            Loc::FReg(r)
+                if input.pools.float_callee_saved.is_empty()
+                    && input.pools.float_caller_saved.contains(&r) =>
+            {
+                0
+            }
             _ => continue,
         };
         for (index, call) in crossed(calls, &iv.ranges) {
@@ -626,6 +633,49 @@ block0(v0:f64):
 }",
         );
         assert_eq!(often, Loc::FReg(16));
+    }
+    #[test]
+    fn scratch_sequences_preserve_floating_registers() {
+        let module = keel_ir::parse(
+            "decl @h()
+func @f(i64,ptr,f32x4) -> f32x4 {
+block0(v0:i64,v1:ptr,v2:f32x4):
+ call @h()
+ v3=fadd v2,v2
+ v4=atomic_rmw.add seq_cst v1, v0
+ v5=iadd v0,v0
+ v6=iadd v5,v0
+ v7=iadd v6,v0
+ store v7, v1
+ v8=fmul v3,v3
+ return v8
+}",
+        )
+        .unwrap();
+        let f = &module.functions[0];
+        let pools = Pools {
+            caller_saved: &[9, 10, 11, 0, 1, 2, 3],
+            callee_saved: &[],
+            float_caller_saved: &[16, 17],
+            float_callee_saved: &[8, 9],
+        };
+        let selection = crate::select::Selection::default();
+        let input = AllocationInput {
+            func: f,
+            pools: &pools,
+            selection: &selection,
+            is_call: &|d| matches!(d, InstData::Call { .. }),
+            returns_twice: &|_| false,
+        };
+        let allocation = allocate(&input, AllocationTier::Full, true).unwrap();
+        let insts = f.block_insts(f.entry_block().unwrap());
+        let saved = |inst| {
+            let index = allocation.edits.instruction_index(inst);
+            index.map_or(&[][..], |i| &allocation.edits.instruction(i).before)
+        };
+        assert!(!saved(insts[0]).is_empty(), "profitable caller saves");
+        let float = |(_, source): &(Loc, Loc)| matches!(source, Loc::FReg(_));
+        assert!(!saved(insts[2]).iter().any(float));
     }
     #[test]
     fn both_i128_halves_survive_call_clobbers() {
