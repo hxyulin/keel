@@ -652,7 +652,11 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
             best = up;
         }
 
-        if best == func.inst_block(inst) {
+        let home = func.inst_block(inst);
+        // Balanced only moves instructions out of loops. Sinking one past a
+        // branch often passes just a loop's exit test, which saves no work and
+        // made lz4 compression slower.
+        if best == home || balanced && loops.depth(best) >= loops.depth(home) {
             continue;
         }
         let at = match first_user(func, best, inst_users.iter().copied()) {

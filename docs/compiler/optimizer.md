@@ -160,7 +160,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `gvn`, `gvn-size` | Number pure values over the dominator tree. Native Size keeps constant-offset addresses local to their blocks. On x86, it keeps signed-byte literals of type `i8`, `i16`, or `i32` separate for folding and matches expressions that use equal literals. |
 | `dce` | Mark from pinned instructions; dead block parameters die with their arguments; lifetime markers stay only while another needed instruction addresses their slot |
 | `gcm`, `gcm-size` | Global code motion; Size preserves adjacent compare/branch pairs when rematerializing branch arguments |
-| `gcm-balanced` | Global code motion that hoists out of short loops only and keeps costly constants in place |
+| `gcm-balanced` | Code motion out of loops, upwards only from short ones, that keeps costly constants in place |
 | `loop-addresses` | Compute thread-local addresses outside loops |
 | `x86-size-local` | Shorten wrapping sums, scaled fields, read/write addresses, and null comparisons before x86 instruction selection |
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
@@ -439,12 +439,15 @@ exceptions:
   below 4096 times it. Accesses in a block where another instruction uses the
   address keep the original, which is computed there anyway.
 
-Balanced runs `gcm-balanced` once, on the final IR. A value hoisted from a long
-loop holds a register throughout and is often spilled, so this pass hoists only
-out of loops of at most 64 instructions. It leaves a constant in place when it
-dominates its uses and takes more than one instruction to compute, and hoists a
-constant-offset address that some use cannot fold. A copied constant goes before
-an adjacent comparison and branch, as in `gcm-size`.
+Balanced runs `gcm-balanced` once, on the final IR. Apart from constants and
+the addresses of single accesses, it only moves instructions out of loops.
+Sinking one past a branch often passes just a loop's exit test, which saves no
+work and made lz4 compression slower. A value hoisted from a long loop holds a
+register throughout and is often spilled, so this pass hoists only out of loops
+of at most 64 instructions. It leaves a constant in place when it dominates its
+uses and takes more than one instruction to compute, and hoists a constant-offset
+address that some use cannot fold. A copied constant goes before an adjacent
+comparison and branch, as in `gcm-size`.
 
 Native `gcm-size` places movable expressions at their latest common
 dominator to shorten live ranges. It keeps an existing symbol address when
