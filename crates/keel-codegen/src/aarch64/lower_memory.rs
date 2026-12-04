@@ -17,9 +17,12 @@ impl FunctionCompiler<'_> {
         let Some((load, ty, addr, value, flags)) = access(inst) else {
             return false;
         };
+        // Vector copies often read data that was just stored, which takes longer
+        // when the load or the store is a pair. Pairs only make them smaller.
         let pairable = matches!(ty, Type::F32 | Type::F64)
             || (self.memory_pairs
-                && (matches!(ty, Type::I32 | Type::I64 | Type::Ptr) || ty.is_vector()));
+                && (matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
+                    || (self.size_optimized && ty.is_vector())));
         if !pairable
             || flags.volatile
             || !(flags.notrap || flags.trap_ub)
