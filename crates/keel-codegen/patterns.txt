@@ -1,5 +1,6 @@
 # target root child machine commutative-root
 Aarch64 Iadd Imul Madd true
+Aarch64 Ptradd Imul Madd false
 Aarch64 Isub Imul Msub false
 Aarch64 Iadd Shl ShiftAdd true
 Aarch64 Isub Shl ShiftSub false

@@ -67,8 +67,7 @@ Ledge_transfers_block2:
 	; v11 = iconst.i8 0
 	; v12 = icmp.eq v10, v11
 	; brif v12, block3, block4
-	cmp	w14, #0
-	b.eq	Ledge_transfers_block3
+	cbz	w14, Ledge_transfers_block3
 Ledge_transfers_block4:
 	; v14 = xor v6, v7
 	eor	x11, x11, x12

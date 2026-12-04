@@ -4,7 +4,7 @@
 	.p2align	2
 _rotate3:
 Lrotate3_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x9 v5=x10 v6=x11 v7=x12 v9=x13 v11=x12 v12=x12 v13=x9 v14=x12 v16=x9 v17=x9
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x9 v5=x10 v6=x11 v7=x12 v11=x13 v12=x12 v13=x9 v14=x12 v16=x9 v17=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -20,13 +20,12 @@ Lrotate3_block0:
 Lrotate3_block1:
 	; v8 = iconst.i64 0
 	; v9 = icmp.eq v7, v8
-	cmp	x12, #0
-	cset	w13, eq
 	; v10 = iconst.i64 1
 	; v11 = isub v7, v10
-	sub	x12, x12, #1
+	sub	x13, x12, #1
 	; brif v9, block2, block1(v5, v6, v4, v11)
-	cbnz	w13, Lrotate3_block2
+	cbz	x12, Lrotate3_block2
+	mov	x12, x13
 	mov	x16, x9
 	mov	x9, x10
 	mov	x10, x11
@@ -55,7 +54,7 @@ Lrotate3_end:
 	.p2align	2
 _rotate_many:
 Lrotate_many_begin:
-	; regalloc: v0=x9 v1=[sp, #0] v5=[sp, #8] v7=[sp, #16] v9=[sp, #24] v11=x14 v13=x15 v15=x19 v17=x20 v19=x21 v21=x22 v23=x23 v25=x24 v27=x25 v29=x26 v31=x27 v33=x28 v35=x10 v37=x11 v39=x12 v41=x13 v42=x9 v43=x10 v44=x11 v45=x12 v46=x14 v47=x15 v48=x19 v49=x20 v50=x21 v51=x22 v52=x23 v53=x24 v54=x25 v55=x26 v56=x27 v57=[sp, #0] v58=[sp, #8] v59=[sp, #16] v60=[sp, #24] v61=[sp, #32] v62=x13 v64=x28 v66=x13 v67=x13 v72=x9 v74=x9 v76=x9 v78=x9 v80=x9 v82=x9 v84=x9 v86=x9 v88=x9 v90=x9 v92=x9 v94=x9 v96=x9 v98=x9 v100=x9 v102=x9 v104=x9 v106=x9 v108=x9
+	; regalloc: v0=x9 v1=[sp, #0] v5=[sp, #8] v7=[sp, #16] v9=[sp, #24] v11=x14 v13=x15 v15=x19 v17=x20 v19=x21 v21=x22 v23=x23 v25=x24 v27=x25 v29=x26 v31=x27 v33=x28 v35=x10 v37=x11 v39=x12 v41=x13 v42=x9 v43=x10 v44=x11 v45=x12 v46=x14 v47=x15 v48=x19 v49=x20 v50=x21 v51=x22 v52=x23 v53=x24 v54=x25 v55=x26 v56=x27 v57=[sp, #0] v58=[sp, #8] v59=[sp, #16] v60=[sp, #24] v61=[sp, #32] v62=x13 v66=x28 v67=x13 v72=x9 v74=x9 v76=x9 v78=x9 v80=x9 v82=x9 v84=x9 v86=x9 v88=x9 v90=x9 v92=x9 v94=x9 v96=x9 v98=x9 v100=x9 v102=x9 v104=x9 v106=x9 v108=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -157,13 +156,12 @@ Lrotate_many_block0:
 Lrotate_many_block1:
 	; v2 = iconst.i64 0
 	; v64 = icmp.eq v62, v2
-	cmp	x13, #0
-	cset	w28, eq
 	; v110 = iconst.i64 1
 	; v66 = isub v62, v110
-	sub	x13, x13, #1
+	sub	x28, x13, #1
 	; brif v64, block2, block1(v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v42, v66)
-	cbnz	w28, Lrotate_many_block2
+	cbz	x13, Lrotate_many_block2
+	mov	x13, x28
 	mov	x16, x9
 	mov	x9, x10
 	mov	x10, x11

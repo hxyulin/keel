@@ -13,9 +13,7 @@ Lchecked_peek_block0:
 	ldr	x2, [x0, #16]
 	; v5, v6 = uadd_overflow v1, v4
 	adds	x1, x1, x2
-	; v7 = iconst.i8 1
-	; v8 = xor v6, v7
-	; brif v8, block1, block2
+	; brif v6, block2, block1
 	b.hs	Lchecked_peek_block2
 Lchecked_peek_block1:
 	; v9 = iconst.i64 8

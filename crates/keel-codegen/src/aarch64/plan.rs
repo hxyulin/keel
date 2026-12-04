@@ -556,14 +556,14 @@ impl Covers {
                     if branch {
                         mask_bit(ty, mask).is_some()
                     } else {
-                        native::logical_immediate(
-                            mask as u64,
-                            if ty == Type::I32 { 32 } else { 64 },
-                        )
-                        .is_some()
+                        native::logical_immediate(mask as u64, if fits_w(ty) { 32 } else { 64 })
+                            .is_some()
                     }
                 },
             );
+        }
+        if present.compare && !present.inline_asm && selection.enabled(Cover::Aarch64CompareChain) {
+            compare_chain::select(func, &mut selection, uses);
         }
         // Inline assembly can observe an earlier NZCV definition without a flag input.
         if present.select && select_compare && !present.inline_asm {

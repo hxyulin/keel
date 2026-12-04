@@ -6,7 +6,9 @@
 
 #[cfg(test)]
 use keel_ir::fxhash::FxHashSet as HashSet;
-use keel_ir::{ConvertOp, EntityRef, Function, Inst, InstData, Type, Value, ValueDef, VectorType};
+use keel_ir::{
+    BinaryOp, ConvertOp, EntityRef, Function, Inst, InstData, Type, Value, ValueDef, VectorType,
+};
 
 /// The value of `v` if an `iconst` defines it, or zero for a null pointer.
 pub(crate) fn iconst(func: &Function, v: Value) -> Option<i64> {
@@ -91,6 +93,19 @@ pub(crate) fn zero_extended_narrow(
     value: Value,
     aarch64: bool,
 ) -> bool {
+    // Producers examined through bitwise operations.
+    const DEPTH: u32 = 3;
+    zero_extended(func, selection, alloc, value, aarch64, DEPTH)
+}
+
+fn zero_extended(
+    func: &Function,
+    selection: &crate::select::Selection,
+    alloc: &crate::regalloc::Allocation,
+    value: Value,
+    aarch64: bool,
+    depth: u32,
+) -> bool {
     use crate::regalloc::{Loc, OperandKind, ValuePart};
     use keel_ir::BinaryOp;
     let value = func.resolve(value);
@@ -139,10 +154,34 @@ pub(crate) fn zero_extended_narrow(
                 }
         ))
         || (aarch64
-            && matches!(
-                func.inst_data(inst),
-                InstData::Icmp { .. } | InstData::Fcmp { .. }
-            ))
+            && match *func.inst_data(inst) {
+                // The AArch64 backend writes narrow constants zero-extended.
+                InstData::Icmp { .. } | InstData::Fcmp { .. } | InstData::Iconst { .. } => true,
+                InstData::Binary {
+                    op: op @ (BinaryOp::And | BinaryOp::Or | BinaryOp::Xor),
+                    args,
+                } if depth > 0 => {
+                    let extended = |v| match iconst(func, v) {
+                        // A mask that only encodes with ones above its width
+                        // does not keep the result extended.
+                        Some(k) => {
+                            let k = if ty == Type::I8 {
+                                k as u8 as u64
+                            } else {
+                                k as u16 as u64
+                            };
+                            keel_asm_ir::aarch64::logical_immediate(k, 32).is_some()
+                        }
+                        None => zero_extended(func, selection, alloc, v, aarch64, depth - 1),
+                    };
+                    if op == BinaryOp::And {
+                        extended(args[0]) || extended(args[1])
+                    } else {
+                        extended(args[0]) && extended(args[1])
+                    }
+                }
+                _ => false,
+            })
 }
 
 /// A set of one function's values, as a dense membership table.
@@ -270,10 +309,16 @@ fn scan_folded_values(
 /// itself, a compare and a conditional branch, with no 0/1 value in between.
 #[cfg(test)]
 pub(crate) fn fused_compares(func: &Function) -> HashSet<Value> {
-    fused_compare_pairs(func, &use_counts(func), CompareSpan::Adjacent, |_| false)
-        .into_iter()
-        .map(|(value, _, _)| value)
-        .collect()
+    fused_compare_pairs(
+        func,
+        &use_counts(func),
+        CompareSpan::Adjacent,
+        |_| false,
+        |_| false,
+    )
+    .into_iter()
+    .map(|(value, _, _)| value)
+    .collect()
 }
 
 /// Where use counts saturate: selection needs exact counts below it.
@@ -296,6 +341,33 @@ pub(crate) fn use_counts(func: &Function) -> Vec<u8> {
     uses
 }
 
+/// A scalar computation that AArch64 may run before a compare it follows.
+fn delayable(func: &Function, inst: Inst) -> bool {
+    func.inst_results(inst)
+        .iter()
+        .all(|&v| func.value_type(v) == Type::Ptr || func.value_type(v).bytes() <= Some(8))
+        && match *func.inst_data(inst) {
+            InstData::Iconst { .. }
+            | InstData::StackAddr { .. }
+            | InstData::Convert { .. }
+            | InstData::Select { .. } => true,
+            InstData::Binary { op, .. } => matches!(
+                op,
+                BinaryOp::Iadd
+                    | BinaryOp::Isub
+                    | BinaryOp::Imul
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Xor
+                    | BinaryOp::Shl
+                    | BinaryOp::Ushr
+                    | BinaryOp::Sshr
+                    | BinaryOp::Ptradd
+            ),
+            _ => false,
+        }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompareSpan {
     Adjacent,
@@ -310,12 +382,14 @@ pub(crate) fn fused_compare_pairs(
     func: &Function,
     uses: &[u8],
     span: CompareSpan,
+    is_chain: impl Fn(keel_ir::Inst) -> bool,
     can_cross_lifetimes: impl Fn(keel_ir::Inst) -> bool,
 ) -> Vec<(Value, keel_ir::Inst, keel_ir::Inst)> {
     let mut candidates = Vec::new();
     for block in func.blocks() {
         let insts = func.block_insts(block);
         for (i, &inst) in insts.iter().enumerate() {
+            let arm = span == CompareSpan::Aarch64;
             let exact_width = match *func.inst_data(inst) {
                 InstData::Icmp { args, .. } => match func.value_type(func.resolve(args[0])) {
                     Type::I128 => continue,
@@ -323,9 +397,10 @@ pub(crate) fn fused_compare_pairs(
                     // A required frame takes a GPR away from the fused
                     // operands. Avoid materializing the condition there.
                     Type::I32 => span != CompareSpan::LifetimeMarkers || func.attrs.frame_pointer,
-                    _ => false,
+                    _ => arm,
                 },
-                InstData::Fcmp { .. } => false,
+                InstData::Fcmp { .. } => arm,
+                _ if is_chain(inst) => true,
                 _ => continue,
             };
             let span = if exact_width {
@@ -336,7 +411,8 @@ pub(crate) fn fused_compare_pairs(
             let limit = match span {
                 CompareSpan::Adjacent => 1,
                 CompareSpan::StackAddr => 2,
-                CompareSpan::LifetimeMarkers | CompareSpan::Aarch64 => 5,
+                CompareSpan::LifetimeMarkers => 5,
+                CompareSpan::Aarch64 => 9,
             };
             let location = |inst| func.inst_loc(inst).map(|loc| (loc.file, loc.line));
             for (gap, &next) in insts[i + 1..].iter().take(limit).enumerate() {
@@ -368,17 +444,7 @@ pub(crate) fn fused_compare_pairs(
                 }
                 if span != CompareSpan::Aarch64
                     || location(next) != location(inst)
-                    || !matches!(
-                        next_data,
-                        InstData::Iconst {
-                            ty: Type::I32 | Type::I64,
-                            ..
-                        } | InstData::StackAddr { .. }
-                            | InstData::Convert {
-                                op: keel_ir::ConvertOp::IntToPtr,
-                                ..
-                            }
-                    )
+                    || !delayable(func, next)
                 {
                     break;
                 }
@@ -619,7 +685,13 @@ block2:
     }
 
     fn aarch64_compare_pairs_of(func: &Function) -> Vec<(Value, keel_ir::Inst, keel_ir::Inst)> {
-        fused_compare_pairs(func, &use_counts(func), CompareSpan::Aarch64, |_| false)
+        fused_compare_pairs(
+            func,
+            &use_counts(func),
+            CompareSpan::Aarch64,
+            |_| false,
+            |_| false,
+        )
     }
 
     fn span_source(ty: &str, gap: &str, compare: &str, edge: &str) -> String {
@@ -641,8 +713,14 @@ block2:
     fn arm_bounded_span_transfers_duplicate_uses_to_branch() {
         let func = function(&span_source("i64", "v3 = iconst.i64 7", "icmp.eq", "v0"));
         assert!(
-            fused_compare_pairs(&func, &use_counts(&func), CompareSpan::Adjacent, |_| false)
-                .is_empty()
+            fused_compare_pairs(
+                &func,
+                &use_counts(&func),
+                CompareSpan::Adjacent,
+                |_| false,
+                |_| false
+            )
+            .is_empty()
         );
         let pairs = aarch64_compare_pairs_of(&func);
         assert_eq!(pairs.len(), 1);
@@ -679,52 +757,65 @@ block2:
             .replace("{\nblock0", "{\n ss0 = stack_slot 8, align 8\nblock0");
         let func = function(&source);
         assert!(
-            fused_compare_pairs(&func, &use_counts(&func), CompareSpan::Adjacent, |_| false)
-                .is_empty()
+            fused_compare_pairs(
+                &func,
+                &use_counts(&func),
+                CompareSpan::Adjacent,
+                |_| false,
+                |_| false
+            )
+            .is_empty()
         );
         assert_eq!(
-            fused_compare_pairs(&func, &use_counts(&func), CompareSpan::StackAddr, |_| false).len(),
+            fused_compare_pairs(
+                &func,
+                &use_counts(&func),
+                CompareSpan::StackAddr,
+                |_| false,
+                |_| false
+            )
+            .len(),
             1
         );
 
         let func = function(&source.replace(" brif", " v4 = stack_addr ss0\n brif"));
         assert!(
-            fused_compare_pairs(&func, &use_counts(&func), CompareSpan::StackAddr, |_| false)
-                .is_empty()
+            fused_compare_pairs(
+                &func,
+                &use_counts(&func),
+                CompareSpan::StackAddr,
+                |_| false,
+                |_| false
+            )
+            .is_empty()
         );
     }
 
     #[test]
     fn arm_spans_reject_nonwhitelist_work_bounds_and_multiuse_booleans() {
-        for gap in [
-            "v3 = iadd v0, v1",
-            "v3 = udiv v0, v1",
-            "v3 = icmp.ne v0, v1",
-            "v3 = iconst.i64 1\nv4 = iconst.i64 2\nv5 = iconst.i64 3\nv6 = iconst.i64 4\nv7 = iconst.i64 5",
-            "v3 = uext.i64 v2",
-        ] {
+        let constants = |n| {
+            (0..n)
+                .map(|i| format!("v{} = iconst.i64 7\n", i + 3))
+                .collect::<String>()
+        };
+        for gap in ["v3 = udiv v0, v1", &constants(9), "v3 = uext.i64 v2"] {
             let func = function(&span_source("i64", gap, "icmp.eq", "v0"));
             assert!(aarch64_compare_pairs_of(&func).is_empty(), "{gap}");
         }
-        for (ty, compare) in [
-            ("i8", "icmp.eq"),
-            ("i16", "icmp.eq"),
-            ("i128", "icmp.eq"),
-            ("f64", "fcmp.eq"),
+        let pairs = |ty, gap: &str, compare| {
+            aarch64_compare_pairs_of(&function(&span_source(ty, gap, compare, "v0"))).len()
+        };
+        for (ty, compare, fused) in [
+            ("i8", "icmp.eq", 1),
+            ("i16", "icmp.eq", 1),
+            ("i128", "icmp.eq", 0),
+            ("f64", "fcmp.eq", 1),
         ] {
-            let func = function(&span_source(ty, "v3 = iconst.i64 7", compare, "v0"));
-            assert!(aarch64_compare_pairs_of(&func).is_empty(), "{ty}");
+            assert_eq!(pairs(ty, "v3 = iconst.i64 7", compare), fused, "{ty}");
         }
-        for n in 1..=4 {
-            let gap = (0..n)
-                .map(|i| format!("v{} = iconst.i64 7", i + 3))
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert_eq!(
-                aarch64_compare_pairs_of(&function(&span_source("i64", &gap, "icmp.eq", "v0")))
-                    .len(),
-                1
-            );
+        assert_eq!(pairs("i64", "v3 = iadd v0, v1", "icmp.eq"), 1);
+        for n in 1..=8 {
+            assert_eq!(pairs("i64", &constants(n), "icmp.eq"), 1, "{n}");
         }
     }
 

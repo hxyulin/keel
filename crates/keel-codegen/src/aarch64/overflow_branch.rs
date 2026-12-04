@@ -37,8 +37,8 @@ pub(super) fn select(func: &Function, selection: &mut crate::select::Selection, 
             } else {
                 continue;
             };
-            if uses[cond.index()] != 1 || !selection.is_free(i) || selection.has_operand_override(i)
-            {
+            // The constant may be encoded in the operation already.
+            if uses[cond.index()] != 1 || !selection.is_free(i) {
                 continue;
             }
             flag = func.resolve(other);
@@ -73,7 +73,7 @@ pub(super) fn select(func: &Function, selection: &mut crate::select::Selection, 
             func.inst_loc(i).is_some()
                 || (Some(i) != negate
                     && (!matches!(func.inst_data(i), InstData::Iconst { .. })
-                        || !selection.is_free(i)
+                        || !(selection.covered(i) || selection.is_free(i))
                         || selection.has_operand_override(i)))
         }) {
             continue;

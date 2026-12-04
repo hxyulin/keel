@@ -22,8 +22,8 @@ use crate::const_fold::{self, constant_ref as constant};
 use crate::ir_match::int_bits;
 use crate::scratch::Scratch;
 use keel_ir::{
-    BinaryOp, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, IntCC, Type, UnaryOp,
-    Value, ValueDef,
+    BinaryOp, ConvertOp, EntityRef, FloatCC, Function, InsertPoint, Inst, InstData, IntCC, Type,
+    UnaryOp, Value, ValueDef,
 };
 use std::cell::Cell;
 
@@ -163,6 +163,26 @@ impl Uses<'_> {
                 .is_some_and(|&n| n == 1),
             Uses::Unknown => false,
         }
+    }
+
+    /// Whether the only use of `value` compares it with zero for equality.
+    fn only_tests_zero(self, func: &Function, value: Value) -> bool {
+        let Uses::Users(users) = self else {
+            return false;
+        };
+        if !self.single(func, value) {
+            return false;
+        }
+        let mut found = false;
+        users.get(func).for_each(value, |user| {
+            found = matches!(
+                *func.inst_data(user),
+                InstData::Icmp { cond: IntCC::Eq | IntCC::Ne, args }
+                    if args.iter().any(|&v| func.resolve(v) == value)
+                        && args.iter().any(|&v| int_bits(func, v) == Some(0))
+            );
+        });
+        found
     }
 }
 
@@ -510,7 +530,19 @@ fn compare(func: &mut Function, inst: Inst, cond: IntCC, a: Value, b: Value) -> 
     let k = k?;
     let set = possible(func, a, DEPTH);
     if cond == IntCC::Eq || cond == IntCC::Ne {
-        return (k & !set != 0).then(|| truth(cond == IntCC::Ne));
+        if k & !set != 0 {
+            return Some(truth(cond == IntCC::Ne));
+        }
+        // A value that is 0 or 1 is 1 when it is not 0.
+        return (k == 1 && set == 1)
+            .then(|| literal(func, inst, ty, 0))
+            .flatten()
+            .map(|zero| {
+                Fold::Data(InstData::Icmp {
+                    cond: cond.inverted(),
+                    args: [a, zero],
+                })
+            });
     }
     // Compare in an unsigned key space; signed order is unsigned order with
     // the sign bit flipped. [lo, hi] bounds every value of `a`.
@@ -601,6 +633,28 @@ fn boolean(func: &Function, op: BinaryOp, a: Value, b: Value, ty: Type) -> Optio
         }
     }
     None
+}
+
+/// The scalar comparison that holds exactly when `data` does not. Ordered
+/// float comparisons are false for NaN, and have no opposite of their own.
+fn opposite(func: &Function, data: &InstData) -> Option<InstData> {
+    Some(match *data {
+        InstData::Icmp { cond, args } => InstData::Icmp {
+            cond: cond.inverted(),
+            args: args.map(|v| func.resolve(v)),
+        },
+        InstData::Fcmp { cond, args } => InstData::Fcmp {
+            cond: match cond {
+                FloatCC::Eq => FloatCC::Ne,
+                FloatCC::Ne => FloatCC::Eq,
+                FloatCC::Ord => FloatCC::Uno,
+                FloatCC::Uno => FloatCC::Ord,
+                _ => return None,
+            },
+            args: args.map(|v| func.resolve(v)),
+        },
+        _ => return None,
+    })
 }
 
 /// Match the same unordered operands of an AND/OR pair. Their wrapping sum
@@ -821,11 +875,56 @@ fn widening_source(func: &Function, value: Value) -> Option<Value> {
         .then_some(arg)
 }
 
-fn simplify_branch(func: &Function, inst: Inst) -> Option<InstData> {
-    let InstData::Brif { cond, .. } = func.inst_data(inst) else {
+/// Another value that is nonzero exactly when `value` is, or is zero exactly
+/// then if the flag is set.
+fn truth_source(func: &mut Function, inst: Inst, value: Value) -> Option<(Value, bool)> {
+    // A choice between zero and another constant only passes its condition on.
+    if let ValueDef::Result(select, 0) = func.value_def(func.resolve(value))
+        && let InstData::Select { args } = *func.inst_data(select)
+        && let (Some(a), Some(b)) = (int_bits(func, args[1]), int_bits(func, args[2]))
+        && (a == 0) != (b == 0)
+    {
+        return Some((func.resolve(args[0]), a == 0));
+    }
+    let (BinaryOp::Xor, [x, y]) = binary(func, value)? else {
         return None;
     };
-    let mut source = widening_source(func, *cond)?;
+    let k = int_bits(func, y).filter(|&k| k != 0)?;
+    if k == 1 && possible(func, x, DEPTH) == 1 {
+        return Some((x, true));
+    }
+    if !matches!(
+        func.value_type(x),
+        Type::I8 | Type::I16 | Type::I32 | Type::I64
+    ) {
+        return None;
+    }
+    let test = func.insert_inst(
+        InsertPoint::Before(inst),
+        InstData::Icmp {
+            cond: IntCC::Ne,
+            args: [x, y],
+        },
+    );
+    func.set_inst_loc(test, func.inst_loc(inst));
+    Some((func.first_result(test), false))
+}
+
+fn simplify_branch(func: &mut Function, inst: Inst) -> Option<InstData> {
+    let &InstData::Brif { cond, .. } = func.inst_data(inst) else {
+        return None;
+    };
+    if let Some((source, opposite)) = truth_source(func, inst, cond) {
+        let mut data = func.inst_data(inst).clone();
+        if let InstData::Brif { cond, dests } = &mut data {
+            *cond = source;
+            if opposite {
+                dests.swap(0, 1);
+            }
+        }
+        return Some(data);
+    }
+    let mut source = widening_source(func, cond)?;
     while let Some(narrower) = widening_source(func, source) {
         source = narrower;
     }
@@ -837,7 +936,13 @@ fn simplify_branch(func: &Function, inst: Inst) -> Option<InstData> {
     Some(data)
 }
 
-fn select(func: &Function, cond: Value, a: Value, b: Value, ty: Type, full: bool) -> Option<Fold> {
+fn select(
+    func: &mut Function,
+    inst: Inst,
+    [cond, a, b]: [Value; 3],
+    ty: Type,
+    full: bool,
+) -> Option<Fold> {
     if a == b {
         return Some(Fold::Value(a));
     }
@@ -846,6 +951,14 @@ fn select(func: &Function, cond: Value, a: Value, b: Value, ty: Type, full: bool
     }
     if !full {
         return None;
+    }
+    if let Some((source, opposite)) = truth_source(func, inst, cond) {
+        let args = if opposite {
+            [source, b, a]
+        } else {
+            [source, a, b]
+        };
+        return Some(Fold::Data(InstData::Select { args }));
     }
     // The selection already tests nonzero; an equality with zero only
     // decides the arm order. i128 conditions stay compared.
@@ -865,6 +978,9 @@ fn select(func: &Function, cond: Value, a: Value, b: Value, ty: Type, full: bool
             [x, b, a]
         };
         return Some(Fold::Data(InstData::Select { args }));
+    }
+    if let Some(data) = boolean_select(func, inst, [cond, a, b], ty) {
+        return Some(Fold::Data(data));
     }
     // A 0/1 condition selecting 1 or 0 is the condition at the result width.
     let from = func.value_type(cond);
@@ -887,6 +1003,46 @@ fn select(func: &Function, cond: Value, a: Value, b: Value, ty: Type, full: bool
         });
     }
     None
+}
+
+/// A choice between a 0/1 value and a constant 0 or 1 is AND or OR.
+fn boolean_select(
+    func: &mut Function,
+    inst: Inst,
+    [cond, a, b]: [Value; 3],
+    ty: Type,
+) -> Option<InstData> {
+    let flag = |v| func.value_type(v) == Type::I8 && possible(func, v, DEPTH) == 1;
+    if ty != Type::I8 || !flag(cond) {
+        return None;
+    }
+    // Which arm is constant decides whether the condition or its opposite joins.
+    let (op, other, opposed) = match (int_bits(func, a), int_bits(func, b)) {
+        (Some(1), None) => (BinaryOp::Or, b, false),
+        (None, Some(0)) => (BinaryOp::And, a, false),
+        (Some(0), None) => (BinaryOp::And, b, true),
+        (None, Some(1)) => (BinaryOp::Or, a, true),
+        _ => return None,
+    };
+    if !flag(other) {
+        return None;
+    }
+    let mut cond = cond;
+    if opposed {
+        let ValueDef::Result(test, 0) = func.value_def(func.resolve(cond)) else {
+            return None;
+        };
+        let data = opposite(func, func.inst_data(test))?;
+        let test = func.insert_inst(InsertPoint::Before(inst), data);
+        func.set_inst_loc(test, func.inst_loc(inst));
+        cond = func.first_result(test);
+    }
+    let mut data = InstData::Binary {
+        op,
+        args: [cond, other],
+    };
+    crate::canonicalize::normalize(func, &mut data);
+    Some(data)
 }
 
 /// The high word of a 64 by 64-bit product, if `value` is an otherwise unused
@@ -997,8 +1153,8 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
     // Recursive known-bit rules, reassociation and division expansion are
     // measured costs (see `Uses`); Fast keeps only the local rules.
     let full = matches!(uses, Uses::Users(_));
-    if let InstData::Select { args: [cond, a, b] } = data
-        && let Some(fold) = select(func, cond, a, b, ty, full)
+    if let InstData::Select { args } = data
+        && let Some(fold) = select(func, inst, args, ty, full)
     {
         return Some((Rule::Select, fold));
     }
@@ -1007,6 +1163,24 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
         && let Some(folded) = const_fold::fold(&data, |v| constant(func, v))
     {
         return Some((Rule::ConstantFold, Fold::Data(folded)));
+    }
+    if let InstData::Icmp {
+        cond: cond @ (IntCC::Eq | IntCC::Ne),
+        args: [a, b],
+    } = data
+        && full
+        && let Some((op @ (BinaryOp::Urem | BinaryOp::Srem), [dividend, divisor])) = binary(func, a)
+        && let Some(divisor) = int_bits(func, divisor)
+        && uses.only_tests_zero(func, a)
+        && int_bits(func, b) == Some(0)
+        && let Some(data) = constant_division::divisible(func, inst, op, cond, dividend, divisor)
+    {
+        // Nothing reads the remainder any more, but dead code elimination
+        // keeps divisions, which can trap.
+        if let ValueDef::Result(remainder, 0) = func.value_def(a) {
+            *func.inst_data_mut(remainder) = InstData::iconst(func.value_type(a), 0);
+        }
+        return Some((Rule::ConstantDivision, Fold::Data(data)));
     }
     if let InstData::Icmp { cond, args: [a, b] } = data
         && full
@@ -1142,6 +1316,14 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
             if let Some(fold) = boolean(func, op, a, b, ty) {
                 return Some((Rule::Boolean, fold));
             }
+            // Flipping a comparison's 0 or 1 is the opposite comparison.
+            if op == BinaryOp::Xor
+                && y == Some(1)
+                && let ValueDef::Result(inner, 0) = func.value_def(a)
+                && let Some(data) = opposite(func, func.inst_data(inner))
+            {
+                return Some((Rule::CompareOfCompare, Fold::Data(data)));
+            }
             if full && let Some(fold) = bits_and_shifts(func, inst, op, a, b, ty) {
                 return Some((Rule::KnownBits, fold));
             }
@@ -1193,6 +1375,7 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
             if matches!(op, BinaryOp::Udiv | BinaryOp::Urem)
                 && full
                 && let Some(divisor) = y
+                && !(op == BinaryOp::Urem && uses.only_tests_zero(func, func.first_result(inst)))
                 && let Some(data) = constant_division::reduce(func, inst, op, a, b, ty, divisor)
             {
                 return Some((Rule::ConstantDivision, Fold::Data(data)));
@@ -1545,9 +1728,12 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
         if canonical && !has_rules(func.inst_data(inst)) {
             continue;
         }
+        let insts = func.num_insts();
         if func.inst_results(inst).is_empty() {
             if let Some(data) = simplify_branch(func, inst) {
                 let users = lazy.get_mut(func);
+                users.resize(func.num_values());
+                queue_new(func, insts, users, &mut queued, &mut work);
                 // A terminator has no result users to notify, but its new
                 // condition must notify it if that producer changes later.
                 func.inst_data(inst)
@@ -1561,7 +1747,6 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
             }
             continue;
         }
-        let insts = func.num_insts();
         let fold = simplify(func, inst, Uses::Users(&lazy), canonical);
         // New instructions need not be canonical, even without a fold.
         canonical &= fold.is_none() && func.num_insts() == insts;
@@ -1600,9 +1785,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
                 users.resize(func.num_values());
                 func.inst_data(inst)
                     .for_each_operand(|v| users.push(func.resolve(v), inst));
-                if queued.len() < func.num_insts() {
-                    queued.resize(func.num_insts(), false);
-                }
+                queue_new(func, insts, users, &mut queued, &mut work);
                 // Revisit the rewritten instruction (e.g. shift by zero).
                 queued[inst.index()] = true;
                 work.push(inst);
@@ -1618,6 +1801,26 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Lists and queues the comparisons that a rewrite inserted after `insts`
+/// instructions existed. Other rules insert operations already in final form.
+fn queue_new(
+    func: &Function,
+    insts: usize,
+    users: &mut Users,
+    queued: &mut Scratch<bool>,
+    work: &mut Scratch<Inst>,
+) {
+    queued.resize(func.num_insts(), false);
+    for inst in (insts..func.num_insts()).map(Inst::new) {
+        let data = func.inst_data(inst);
+        if matches!(data, InstData::Icmp { .. } | InstData::Fcmp { .. }) {
+            data.for_each_operand(|v| users.push(func.resolve(v), inst));
+            queued[inst.index()] = true;
+            work.push(inst);
+        }
+    }
 }
 
 /// One visit, with no user graph, reassociation, reciprocal division expansion,

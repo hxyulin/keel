@@ -2209,6 +2209,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::Aarch64Abs
                 | Cover::Aarch64AbsDiff
                 | Cover::Aarch64PackedMinmax
+                | Cover::Aarch64CompareChain
                 | Cover::Aarch64ExtendedAdd
                 | Cover::Aarch64SelectCompare
                 | Cover::Aarch64PackedLowLoad

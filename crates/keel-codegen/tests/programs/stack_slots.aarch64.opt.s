@@ -4,7 +4,7 @@
 	.p2align	2
 _main:
 Lmain_begin:
-	; regalloc: v0=x11 v1=x9 v8=x11 v9=x11 v10=x11 v12=x9 v13=x10 v14=x9 v21=x11 v22=x9 v24=x10 v27=x9 v29=x9 v30=x10 v31=x11 v33=x12 v35=x12 v37=x13 v38=x9 v39=x12 v41=x12 v43=x13 v44=x9 v45=x12 v46=x12 v48=x12 v49=x13 v50=x9 v53=x12 v54=x13 v55=x12 v56=x13 v57=x9 v60=x12 v68=x10 v71=x11 v78=x10 v79=x11 v80=x10 v81=x11 v83=x12 v84=x9 v89=x11 v90=x10 v93=x9 v96=x10 v97=x10 v98=x9 v100=x9
+	; regalloc: v0=x11 v1=x9 v8=x11 v9=x11 v10=x11 v12=x9 v13=x10 v14=x9 v21=x11 v22=x9 v24=x10 v27=x9 v29=x9 v30=x10 v31=x11 v33=x12 v35=x12 v37=x13 v38=x9 v39=x12 v41=x12 v43=x13 v44=x9 v45=x12 v46=x12 v49=x13 v50=x9 v53=x12 v54=x13 v56=x14 v57=x9 v60=x12 v68=x10 v71=x11 v78=x10 v79=x11 v80=x10 v81=x11 v83=x12 v84=x9 v89=x11 v90=x10 v93=x9 v96=x10 v97=x10 v98=x9 v100=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -105,12 +105,10 @@ Lmain_block5:
 	ldrb	w12, [x10]
 	; v47 = iconst.i8 68
 	; v48 = icmp.ne v46, v47
-	cmp	w12, #68
-	cset	w12, ne
 	; v49 = iconst.i32 4
 	movz	w13, #0x4
 	; v50 = select v48, v49, v44
-	tst	w12, #255
+	cmp	w12, #68
 	csel	w9, w13, w9, ne
 	; v51 = iconst.i64 2
 	; v52 = ptradd v30, v51
@@ -119,14 +117,11 @@ Lmain_block5:
 	; v54 = iconst.i16 4386
 	movz	w13, #0x1122
 	; v55 = icmp.ne v53, v54
-	uxth	w17, w13
-	cmp	w12, w17
-	cset	w12, ne
 	; v56 = iconst.i32 5
-	movz	w13, #0x5
+	movz	w14, #0x5
 	; v57 = select v55, v56, v50
-	tst	w12, #255
-	csel	w9, w13, w9, ne
+	cmp	w12, w13
+	csel	w9, w14, w9, ne
 	; v60 = iconst.i64 -1
 	movn	x12, #0x0
 	; store notrap v60, v30

@@ -24,12 +24,9 @@
 	setb	cl
 	mov	rdi, rax
 	mov	r8, rcx
-	# v7 = iconst.i8 1
-	# v8 = xor v6, v7
-	xor	r8d, 1
-	# brif v8, block1, block2
+	# brif v6, block2, block1
 	test	r8b, r8b
-	je	".Lchecked_peek_block2"
+	jne	".Lchecked_peek_block2"
 .Lchecked_peek_block1:
 	# v9 = iconst.i64 8
 	# v10 = ptradd v0, v9

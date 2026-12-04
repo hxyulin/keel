@@ -206,3 +206,49 @@ fn unsupported_widths_signed_division_and_trapping_zero_are_unchanged() {
         }
     }
 }
+
+#[test]
+fn zero_remainders_are_tested_without_a_division() {
+    for (ty, width) in [("i32", 32), ("i64", 64)] {
+        for op in ["urem", "srem"] {
+            for divisor in [3i64, 6, 10, 48, -3, -12, i64::from(i32::MAX)] {
+                for cc in ["eq", "ne"] {
+                    let source = format!(
+                        "func @f({ty}) -> i8 {{\nblock0(v0: {ty}):\n v1 = iconst.{ty} {divisor}\n v2 = {op} v0, v1\n v3 = iconst.{ty} 0\n v4 = icmp.{cc} v2, v3\n return v4\n}}"
+                    );
+                    let original = keel_ir::parse(&source).unwrap();
+                    let mut optimized = original.clone();
+                    keel_opt::run_passes(&mut optimized, &["instcombine", "dce"]).unwrap();
+                    keel_ir::verify_module(&optimized).unwrap();
+                    let text = optimized.to_string();
+                    assert!(!text.contains("rem") && !text.contains("umulhi"), "{text}");
+                    let mask = u64::MAX >> (64 - width);
+                    for i in 0..200u64 {
+                        let n = match i {
+                            0..20 => (i.wrapping_sub(10)).wrapping_mul(divisor as u64),
+                            20..24 => (1 << (width - 1)) + i - 22,
+                            _ => i.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                        } & mask;
+                        assert_eq!(
+                            support::execute(&original.functions[0], &[n]),
+                            support::execute(&optimized.functions[0], &[n]),
+                            "{n}: {text}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // The remainder is needed anyway.
+    for rest in [
+        "v4 = icmp.eq v2, v3\n store v2, v5\n return v4",
+        "v6 = iconst.i32 1\n v4 = icmp.eq v2, v6\n return v4",
+    ] {
+        let mut module = keel_ir::parse(&format!(
+            "func @f(i32, ptr) -> i8 {{\nblock0(v0: i32, v5: ptr):\n v1 = iconst.i32 3\n v2 = urem v0, v1\n v3 = iconst.i32 0\n {rest}\n}}"
+        ))
+        .unwrap();
+        keel_opt::run_passes(&mut module, &["instcombine", "dce"]).unwrap();
+        assert!(module.to_string().contains("umulhi"), "{module}");
+    }
+}

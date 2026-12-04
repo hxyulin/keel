@@ -4,7 +4,7 @@
 	.p2align	2
 _main:
 Lmain_begin:
-	; regalloc: v0=x9 v1=x10 v2=x10 v3=x10 v4=x11 v5=x10 v6=x11 v7=x9 v8=x10 v9=x10 v10=x10 v11=x11 v12=x10 v13=x11 v14=x9 v15=x10 v16=x10 v17=x10 v18=x11 v19=x10 v20=x11 v21=x9 v22=x10 v23=x10 v24=x10 v25=x11 v26=x10 v27=x11 v28=x9 v29=x10 v30=x10 v31=x10 v32=x11 v33=x10 v34=x11 v35=x9 v36=x10 v37=x10 v38=x10 v39=x11 v40=x10 v41=x11 v42=x9 v43=x10 v44=x10 v45=x10 v46=x11 v47=x10 v48=x11 v49=x9 v50=x10 v51=x10 v52=x10 v53=x11 v54=x10 v55=x11 v56=x9 v57=x10 v58=x10 v59=x10 v60=x11 v61=x10 v62=x11 v63=x9 v64=x10 v65=x10 v66=x10 v67=x11 v68=x10 v69=x11 v70=x9 v71=x10 v72=x10 v73=x10 v74=x11 v75=x10 v76=x11 v77=x9 v78=x10 v79=x10 v80=x10 v81=x11 v82=x10 v83=x11 v84=x9 v85=x10 v86=x10 v87=x10 v88=x11 v89=x10 v90=x11 v91=x9 v92=x10 v93=x10 v94=x10 v95=x11 v96=x10 v97=x11 v98=x9 v99=x10 v100=x10 v101=x10 v102=x11 v103=x10 v104=x11 v105=x9 v106=x10 v107=x10 v108=x10 v109=x11 v110=x10 v111=x11 v112=x9 v113=x10 v114=x10 v115=x10 v116=x11 v117=x10 v118=x11 v119=x9 v120=x10 v121=x10 v122=x10 v123=x11 v124=x10 v125=x11 v126=x9 v127=x10 v128=x10 v129=x10 v130=x11 v131=x10 v132=x11 v133=x9 v134=x10 v135=x10 v136=x10 v137=x11 v138=x10 v139=x11 v140=x9 v141=x10 v142=x10 v143=x10 v144=x11 v145=x10 v146=x11 v147=x9 v148=x10 v149=x10 v150=x10 v151=x11 v152=x10 v153=x11 v154=x9 v155=x10 v156=x10 v157=x10 v158=x11 v159=x10 v160=x11 v161=x9 v162=x10 v163=x10 v164=x10 v165=x11 v166=x10 v167=x11 v168=x9 v169=x10 v170=x10 v171=x10 v172=x11 v173=x10 v174=x11 v175=x9 v176=x10 v177=x10 v178=x10 v179=x11 v180=x10 v181=x11 v182=x9 v183=x10 v184=x10 v185=x10 v186=x11 v187=x10 v188=x11 v189=x9 v190=x10 v191=x10 v192=x10 v193=x11 v194=x10 v195=x11 v196=x9 v197=x10 v198=x10 v199=x10 v200=x11 v201=x10 v202=x11 v203=x9 v204=x10 v205=x10 v206=x10 v207=x11 v208=x10 v209=x11 v210=x9 v211=x10 v212=x10 v213=x10 v214=x11 v215=x10 v216=x11 v217=x9 v218=x10 v219=x10 v220=x10 v221=x11 v222=x10 v223=x11 v224=x9 v225=x10 v226=x10 v227=x10 v228=x11 v229=x10 v230=x11 v231=x9 v232=x10 v233=x10 v234=x10 v235=x11 v236=x10 v237=x11 v238=x9 v239=x10 v240=x10 v241=x10 v242=x11 v243=x10 v244=x11 v245=x9 v246=x10 v247=x10 v248=x10 v249=x11 v250=x10 v251=x11 v252=x9 v253=x10 v254=x10 v255=x10 v256=x11 v257=x10 v258=x11 v259=x9 v260=x10 v261=x10 v262=x10 v263=x11 v264=x10 v265=x11 v266=x9 v267=x10 v268=x10 v269=x10 v270=x11 v271=x10 v272=x11 v273=x9 v274=x10 v275=x10 v276=x10 v277=x11 v278=x10 v279=x11 v280=x9 v281=x10 v282=x10 v283=x10 v284=x11 v285=x10 v286=x11 v287=x9 v288=x10 v289=x10 v290=x10 v291=x11 v292=x10 v293=x11 v294=x9 v295=x10 v296=x10 v297=x10 v298=x11 v299=x10 v300=x11 v301=x9 v302=x10 v303=x10 v304=x10 v305=x11 v306=x10 v307=x11 v308=x9 v309=x10 v310=x10 v311=x10 v312=x11 v313=x10 v314=x11 v315=x9 v316=x10 v317=x10 v318=x10 v319=x11 v320=x10 v321=x11 v322=x9 v323=x10 v324=x10 v325=x10 v326=x11 v327=x10 v328=x11 v329=x9 v330=x10 v331=x10 v332=x10 v333=x11 v334=x10 v335=x11 v336=x9 v337=x10 v338=x10 v339=x10 v340=x11 v341=x10 v342=x11 v343=x9 v344=x10 v345=x10 v346=x10 v347=x11 v348=x10 v349=x11 v350=x9 v351=x10 v352=x10 v353=x10 v354=x11 v355=x10 v356=x11 v357=x9 v358=x10 v359=x10 v360=x10 v361=x11 v362=x10 v363=x11 v364=x9 v365=x10 v366=x10 v367=x10 v368=x11 v369=x10 v370=x11 v371=x9 v372=x10 v373=x10 v374=x10 v375=x11 v376=x10 v377=x11 v378=x9 v379=x10 v380=x10 v381=x10 v382=x11 v383=x10 v384=x11 v385=x9 v386=x10 v387=x10 v388=x10 v389=x11 v390=x10 v391=x11 v392=x9 v393=x10 v394=x10 v395=x10 v396=x11 v397=x10 v398=x11 v399=x9 v400=x10 v401=x10 v402=x10 v403=x11 v404=x10 v405=x11 v406=x9 v407=x10 v408=x10 v409=x10 v410=x11 v411=x10 v412=x11 v413=x9 v414=x10 v415=x10 v416=x10 v417=x11 v418=x10 v419=x11 v420=x9 v421=x10 v422=x10 v423=x10 v424=x11 v425=x10 v426=x11 v427=x9 v428=x10 v429=x10 v430=x10 v431=x11 v432=x10 v433=x11 v434=x9 v435=x10 v436=x10 v437=x10 v438=x11 v439=x10 v440=x11 v441=x9 v442=x10 v443=x10 v444=x10 v445=x11 v446=x10 v447=x11 v448=x9 v449=x10 v450=x10 v451=x10 v452=x11 v453=x10 v454=x11 v455=x9 v456=x10 v457=x10 v458=x10 v459=x11 v460=x10 v461=x11 v462=x9 v463=x10 v464=x10 v465=x10 v466=x11 v467=x10 v468=x11 v469=x9 v470=x10 v471=x10 v472=x10 v473=x11 v474=x10 v475=x11 v476=x9 v477=x10 v478=x10 v479=x10 v480=x11 v481=x10 v482=x11 v483=x9 v484=x10 v485=x10 v486=x10 v487=x11 v488=x10 v489=x11 v490=x9 v491=x10 v492=x10 v493=x10 v494=x11 v495=x10 v496=x11 v497=x9 v498=x10 v499=x10 v500=x10 v501=x11 v502=x10 v503=x11 v504=x9 v505=x10 v506=x10 v507=x10 v508=x11 v509=x10 v510=x11 v511=x9 v512=x10 v513=x10 v514=x10 v515=x11 v516=x10 v517=x11 v518=x9 v519=x10 v520=x10 v521=x10 v522=x11 v523=x10 v524=x11 v525=x9 v526=x10 v527=x10 v528=x10 v529=x11 v530=x10 v531=x11 v532=x9 v533=x10 v534=x10 v535=x10 v536=x11 v537=x10 v538=x11 v539=x9 v540=x10 v541=x10 v542=x10 v543=x11 v545=x11 v546=x9 v547=x10 v548=x10 v549=x10 v550=x11 v552=x11 v553=x9 v554=x10 v555=x10 v556=x10 v557=x11 v559=x11 v560=x9 v561=x10 v562=x10 v563=x10 v564=x11 v566=x11 v567=x9 v568=x10 v569=x10 v570=x10 v571=x11 v573=x11 v574=x9 v575=x10 v576=x10 v577=x10 v578=x11 v580=x11 v581=x9 v582=x10 v583=x10 v584=x10 v585=x11 v587=x11 v588=x9 v589=x10 v590=x10 v591=x10 v592=x11 v594=x11 v595=x9 v596=x10 v597=x10 v598=x10 v599=x11 v601=x11 v602=x9 v603=x10 v604=x10 v605=x10 v606=x11 v608=x11 v609=x9 v610=x10 v611=x10 v612=x10 v613=x11 v615=x11 v616=x9 v617=x10 v618=x10 v619=x10 v620=x11 v622=x12 v623=x9 v624=x10 v625=x10 v626=x10 v627=x11 v629=x11 v630=x9 v631=x10 v632=x10 v633=x10 v634=x11 v636=x11 v637=x9 v638=x10 v639=x10 v640=x10 v641=x11 v643=x11 v644=x9 v645=x10 v646=x10 v647=x10 v648=x11 v650=x11 v651=x9 v652=x10 v653=x10 v654=x10 v655=x11 v657=x11 v658=x9 v659=x10 v660=x10 v661=x10 v662=x11 v664=x11 v665=x9 v666=x10 v667=x10 v668=x10 v669=x11 v671=x12 v672=x9 v673=x10 v674=x10 v675=x10 v676=x11 v678=x12 v679=x9 v680=x10 v681=x10 v682=x10 v683=x11 v685=x11 v686=x9 v687=x10 v688=x10 v689=x10 v690=x11 v692=x11 v693=x9 v694=x10 v695=x10 v696=x10 v697=x11 v699=x11 v700=x9 v701=x10 v702=x10 v703=x10 v704=x11 v706=x11 v707=x9 v708=x10 v709=x10 v710=x10 v711=x11 v713=x11 v714=x9 v715=x10 v716=x10 v717=x10 v718=x11 v720=x11 v721=x9 v722=x10 v723=x10 v724=x10 v725=x11 v727=x11 v728=x9 v729=x10 v730=x10 v731=x10 v732=x11 v734=x11 v735=x9 v736=x10 v737=x10 v738=x10 v739=x11 v741=x11 v742=x9 v743=x10 v744=x10 v745=x10 v746=x11 v748=x12 v749=x9 v750=x10 v751=x10 v752=x10 v753=x11 v755=x12 v756=x9 v757=x10 v758=x10 v759=x10 v760=x11 v762=x12 v763=x9 v764=x10 v765=x10 v766=x10 v767=x11 v769=x11 v770=x9 v771=x10 v772=x10 v773=x10 v774=x11 v776=x11 v777=x9 v778=x10 v779=x10 v780=x10 v781=x11 v783=x11 v784=x9 v785=x10 v786=x10 v787=x10 v788=x11 v790=x12 v791=x9 v792=x10 v793=x10 v794=x10 v795=x11 v797=x11 v798=x9 v799=x10 v800=x10 v801=x10 v802=x11 v804=x12 v805=x9 v806=x10 v807=x10 v808=x10 v809=x11 v811=x11 v812=x9 v813=x10 v814=x10 v815=x10 v816=x11 v818=x11 v819=x9 v820=x10 v821=x10 v822=x10 v823=x11 v825=x11 v826=x9 v827=x10 v828=x10 v829=x10 v830=x11 v832=x11 v833=x9 v834=x10 v835=x10 v836=x11 v838=x11 v839=x9 v840=x10 v841=x10 v842=x11 v844=x11 v845=x9 v846=x10 v847=x10 v848=x11 v850=x11 v851=x9 v852=x10 v853=x10 v854=x11 v856=x11 v857=x9 v858=x10 v859=x10 v860=x11 v862=x11 v863=x9 v864=x10 v865=x10 v866=x11 v868=x11 v869=x9 v870=x10 v871=x10 v872=x11 v874=x11 v875=x9 v876=x10 v877=x10 v878=x11 v880=x11 v881=x9 v882=x10 v883=x10 v884=x11 v886=x11 v887=x9 v888=x10 v889=x10 v890=x11 v892=x11 v893=x9 v894=x10 v895=x10 v896=x11 v898=x11 v899=x9 v900=x10 v901=x10 v902=x11 v904=x12 v905=x9 v906=x10 v907=x10 v908=x11 v910=x11 v911=x9 v912=x10 v913=x10 v914=x11 v916=x11 v917=x9 v918=x10 v919=x10 v920=x11 v922=x11 v923=x9 v924=x10 v925=x10 v926=x11 v928=x11 v929=x9 v930=x10 v931=x10 v932=x11 v934=x11 v935=x9 v936=x10 v937=x10 v938=x11 v940=x11 v941=x9 v942=x10 v943=x10 v944=x11 v946=x12 v947=x9 v948=x10 v949=x10 v950=x11 v952=x12 v953=x9 v954=x10 v955=x10 v956=x11 v958=x11 v959=x9 v960=x10 v961=x10 v962=x11 v964=x11 v965=x9 v966=x10 v967=x10 v968=x11 v970=x11 v971=x9 v972=x10 v973=x10 v974=x11 v976=x11 v977=x9 v978=x10 v979=x10 v980=x11 v982=x11 v983=x9 v984=x10 v985=x10 v986=x11 v988=x11 v989=x9 v990=x10 v991=x10 v992=x11 v994=x11 v995=x9 v996=x10 v997=x10 v998=x11 v1000=x11 v1001=x9 v1002=x10 v1003=x10 v1004=x11 v1006=x11 v1007=x9 v1008=x10 v1009=x10 v1010=x11 v1012=x12 v1013=x9 v1014=x10 v1015=x10 v1016=x11 v1018=x12 v1019=x9 v1020=x10 v1021=x10 v1022=x11 v1024=x12 v1025=x9 v1026=x10 v1027=x10 v1028=x11 v1030=x11 v1031=x9 v1032=x10 v1033=x10 v1034=x11 v1036=x11 v1037=x9 v1038=x10 v1039=x10 v1040=x11 v1042=x11 v1043=x9 v1044=x10 v1045=x10 v1046=x11 v1048=x12 v1049=x9 v1050=x10 v1051=x10 v1052=x11 v1054=x12 v1055=x9 v1056=x10 v1057=x10 v1058=x11 v1060=x12 v1061=x9 v1062=x10 v1063=x10 v1064=x11 v1066=x11 v1067=x9 v1068=x10 v1069=x10 v1070=x11 v1072=x11 v1073=x9 v1074=x10 v1075=x10 v1076=x11 v1078=x11 v1079=x9 v1080=x10 v1081=x10 v1082=x11 v1084=x12 v1085=x9
+	; regalloc: v0=x9 v1=x10 v2=x10 v3=x10 v4=x11 v6=x11 v7=x9 v8=x10 v9=x10 v10=x10 v11=x11 v13=x11 v14=x9 v15=x10 v16=x10 v17=x10 v18=x11 v20=x11 v21=x9 v22=x10 v23=x10 v24=x10 v25=x11 v27=x11 v28=x9 v29=x10 v30=x10 v31=x10 v32=x11 v34=x11 v35=x9 v36=x10 v37=x10 v38=x10 v39=x11 v41=x11 v42=x9 v43=x10 v44=x10 v45=x10 v46=x11 v48=x11 v49=x9 v50=x10 v51=x10 v52=x10 v53=x11 v55=x11 v56=x9 v57=x10 v58=x10 v59=x10 v60=x11 v62=x11 v63=x9 v64=x10 v65=x10 v66=x10 v67=x11 v69=x11 v70=x9 v71=x10 v72=x10 v73=x10 v74=x11 v76=x11 v77=x9 v78=x10 v79=x10 v80=x10 v81=x11 v83=x11 v84=x9 v85=x10 v86=x10 v87=x10 v88=x11 v90=x11 v91=x9 v92=x10 v93=x10 v94=x10 v95=x11 v97=x11 v98=x9 v99=x10 v100=x10 v101=x10 v102=x11 v104=x11 v105=x9 v106=x10 v107=x10 v108=x10 v109=x11 v111=x11 v112=x9 v113=x10 v114=x10 v115=x10 v116=x11 v118=x11 v119=x9 v120=x10 v121=x10 v122=x10 v123=x11 v125=x11 v126=x9 v127=x10 v128=x10 v129=x10 v130=x11 v132=x11 v133=x9 v134=x10 v135=x10 v136=x10 v137=x11 v139=x11 v140=x9 v141=x10 v142=x10 v143=x10 v144=x11 v146=x11 v147=x9 v148=x10 v149=x10 v150=x10 v151=x11 v153=x11 v154=x9 v155=x10 v156=x10 v157=x10 v158=x11 v160=x11 v161=x9 v162=x10 v163=x10 v164=x10 v165=x11 v167=x11 v168=x9 v169=x10 v170=x10 v171=x10 v172=x11 v174=x11 v175=x9 v176=x10 v177=x10 v178=x10 v179=x11 v181=x11 v182=x9 v183=x10 v184=x10 v185=x10 v186=x11 v188=x11 v189=x9 v190=x10 v191=x10 v192=x10 v193=x11 v195=x11 v196=x9 v197=x10 v198=x10 v199=x10 v200=x11 v202=x11 v203=x9 v204=x10 v205=x10 v206=x10 v207=x11 v209=x11 v210=x9 v211=x10 v212=x10 v213=x10 v214=x11 v216=x11 v217=x9 v218=x10 v219=x10 v220=x10 v221=x11 v223=x11 v224=x9 v225=x10 v226=x10 v227=x10 v228=x11 v230=x11 v231=x9 v232=x10 v233=x10 v234=x10 v235=x11 v237=x11 v238=x9 v239=x10 v240=x10 v241=x10 v242=x11 v244=x11 v245=x9 v246=x10 v247=x10 v248=x10 v249=x11 v251=x11 v252=x9 v253=x10 v254=x10 v255=x10 v256=x11 v258=x12 v259=x9 v260=x10 v261=x10 v262=x10 v263=x11 v265=x11 v266=x9 v267=x10 v268=x10 v269=x10 v270=x11 v272=x11 v273=x9 v274=x10 v275=x10 v276=x10 v277=x11 v279=x11 v280=x9 v281=x10 v282=x10 v283=x10 v284=x11 v286=x11 v287=x9 v288=x10 v289=x10 v290=x10 v291=x11 v293=x12 v294=x9 v295=x10 v296=x10 v297=x10 v298=x11 v300=x12 v301=x9 v302=x10 v303=x10 v304=x10 v305=x11 v307=x11 v308=x9 v309=x10 v310=x10 v311=x10 v312=x11 v314=x11 v315=x9 v316=x10 v317=x10 v318=x10 v319=x11 v321=x11 v322=x9 v323=x10 v324=x10 v325=x10 v326=x11 v328=x11 v329=x9 v330=x10 v331=x10 v332=x10 v333=x11 v335=x11 v336=x9 v337=x10 v338=x10 v339=x10 v340=x11 v342=x11 v343=x9 v344=x10 v345=x10 v346=x10 v347=x11 v349=x11 v350=x9 v351=x10 v352=x10 v353=x10 v354=x11 v356=x11 v357=x9 v358=x10 v359=x10 v360=x10 v361=x11 v363=x11 v364=x9 v365=x10 v366=x10 v367=x10 v368=x11 v370=x12 v371=x9 v372=x10 v373=x10 v374=x10 v375=x11 v377=x11 v378=x9 v379=x10 v380=x10 v381=x10 v382=x11 v384=x12 v385=x9 v386=x10 v387=x10 v388=x10 v389=x11 v391=x11 v392=x9 v393=x10 v394=x10 v395=x10 v396=x11 v398=x11 v399=x9 v400=x10 v401=x10 v402=x10 v403=x11 v405=x11 v406=x9 v407=x10 v408=x10 v409=x10 v410=x11 v412=x11 v413=x9 v414=x10 v415=x10 v416=x10 v417=x11 v419=x12 v420=x9 v421=x10 v422=x10 v423=x10 v424=x11 v426=x12 v427=x9 v428=x10 v429=x10 v430=x10 v431=x11 v433=x11 v434=x9 v435=x10 v436=x10 v437=x10 v438=x11 v440=x11 v441=x9 v442=x10 v443=x10 v444=x10 v445=x11 v447=x11 v448=x9 v449=x10 v450=x10 v451=x10 v452=x11 v454=x12 v455=x9 v456=x10 v457=x10 v458=x10 v459=x11 v461=x12 v462=x9 v463=x10 v464=x10 v465=x10 v466=x11 v468=x12 v469=x9 v470=x10 v471=x10 v472=x10 v473=x11 v475=x11 v476=x9 v477=x10 v478=x10 v479=x10 v480=x11 v482=x11 v483=x9 v484=x10 v485=x10 v486=x10 v487=x11 v489=x11 v490=x9 v491=x10 v492=x10 v493=x10 v494=x11 v496=x12 v497=x9 v498=x10 v499=x10 v500=x10 v501=x11 v503=x12 v504=x9 v505=x10 v506=x10 v507=x10 v508=x11 v510=x12 v511=x9 v512=x10 v513=x10 v514=x10 v515=x11 v517=x11 v518=x9 v519=x10 v520=x10 v521=x10 v522=x11 v524=x11 v525=x9 v526=x10 v527=x10 v528=x10 v529=x11 v531=x11 v532=x9 v533=x10 v534=x10 v535=x10 v536=x11 v538=x11 v539=x9 v540=x10 v541=x10 v542=x10 v543=x11 v545=x11 v546=x9 v547=x10 v548=x10 v549=x10 v550=x11 v552=x11 v553=x9 v554=x10 v555=x10 v556=x10 v557=x11 v559=x11 v560=x9 v561=x10 v562=x10 v563=x10 v564=x11 v566=x11 v567=x9 v568=x10 v569=x10 v570=x10 v571=x11 v573=x11 v574=x9 v575=x10 v576=x10 v577=x10 v578=x11 v580=x11 v581=x9 v582=x10 v583=x10 v584=x10 v585=x11 v587=x11 v588=x9 v589=x10 v590=x10 v591=x10 v592=x11 v594=x11 v595=x9 v596=x10 v597=x10 v598=x10 v599=x11 v601=x11 v602=x9 v603=x10 v604=x10 v605=x10 v606=x11 v608=x11 v609=x9 v610=x10 v611=x10 v612=x10 v613=x11 v615=x11 v616=x9 v617=x10 v618=x10 v619=x10 v620=x11 v622=x12 v623=x9 v624=x10 v625=x10 v626=x10 v627=x11 v629=x11 v630=x9 v631=x10 v632=x10 v633=x10 v634=x11 v636=x11 v637=x9 v638=x10 v639=x10 v640=x10 v641=x11 v643=x11 v644=x9 v645=x10 v646=x10 v647=x10 v648=x11 v650=x11 v651=x9 v652=x10 v653=x10 v654=x10 v655=x11 v657=x11 v658=x9 v659=x10 v660=x10 v661=x10 v662=x11 v664=x11 v665=x9 v666=x10 v667=x10 v668=x10 v669=x11 v671=x12 v672=x9 v673=x10 v674=x10 v675=x10 v676=x11 v678=x12 v679=x9 v680=x10 v681=x10 v682=x10 v683=x11 v685=x11 v686=x9 v687=x10 v688=x10 v689=x10 v690=x11 v692=x11 v693=x9 v694=x10 v695=x10 v696=x10 v697=x11 v699=x11 v700=x9 v701=x10 v702=x10 v703=x10 v704=x11 v706=x11 v707=x9 v708=x10 v709=x10 v710=x10 v711=x11 v713=x11 v714=x9 v715=x10 v716=x10 v717=x10 v718=x11 v720=x11 v721=x9 v722=x10 v723=x10 v724=x10 v725=x11 v727=x11 v728=x9 v729=x10 v730=x10 v731=x10 v732=x11 v734=x11 v735=x9 v736=x10 v737=x10 v738=x10 v739=x11 v741=x11 v742=x9 v743=x10 v744=x10 v745=x10 v746=x11 v748=x12 v749=x9 v750=x10 v751=x10 v752=x10 v753=x11 v755=x12 v756=x9 v757=x10 v758=x10 v759=x10 v760=x11 v762=x12 v763=x9 v764=x10 v765=x10 v766=x10 v767=x11 v769=x11 v770=x9 v771=x10 v772=x10 v773=x10 v774=x11 v776=x11 v777=x9 v778=x10 v779=x10 v780=x10 v781=x11 v783=x11 v784=x9 v785=x10 v786=x10 v787=x10 v788=x11 v790=x12 v791=x9 v792=x10 v793=x10 v794=x10 v795=x11 v797=x11 v798=x9 v799=x10 v800=x10 v801=x10 v802=x11 v804=x12 v805=x9 v806=x10 v807=x10 v808=x10 v809=x11 v811=x11 v812=x9 v813=x10 v814=x10 v815=x10 v816=x11 v818=x11 v819=x9 v820=x10 v821=x10 v822=x10 v823=x11 v825=x11 v826=x9 v827=x10 v828=x10 v829=x10 v830=x11 v832=x11 v833=x9 v834=x10 v835=x10 v836=x11 v838=x11 v839=x9 v840=x10 v841=x10 v842=x11 v844=x11 v845=x9 v846=x10 v847=x10 v848=x11 v850=x11 v851=x9 v852=x10 v853=x10 v854=x11 v856=x11 v857=x9 v858=x10 v859=x10 v860=x11 v862=x11 v863=x9 v864=x10 v865=x10 v866=x11 v868=x11 v869=x9 v870=x10 v871=x10 v872=x11 v874=x11 v875=x9 v876=x10 v877=x10 v878=x11 v880=x11 v881=x9 v882=x10 v883=x10 v884=x11 v886=x11 v887=x9 v888=x10 v889=x10 v890=x11 v892=x11 v893=x9 v894=x10 v895=x10 v896=x11 v898=x11 v899=x9 v900=x10 v901=x10 v902=x11 v904=x12 v905=x9 v906=x10 v907=x10 v908=x11 v910=x11 v911=x9 v912=x10 v913=x10 v914=x11 v916=x11 v917=x9 v918=x10 v919=x10 v920=x11 v922=x11 v923=x9 v924=x10 v925=x10 v926=x11 v928=x11 v929=x9 v930=x10 v931=x10 v932=x11 v934=x11 v935=x9 v936=x10 v937=x10 v938=x11 v940=x11 v941=x9 v942=x10 v943=x10 v944=x11 v946=x12 v947=x9 v948=x10 v949=x10 v950=x11 v952=x12 v953=x9 v954=x10 v955=x10 v956=x11 v958=x11 v959=x9 v960=x10 v961=x10 v962=x11 v964=x11 v965=x9 v966=x10 v967=x10 v968=x11 v970=x11 v971=x9 v972=x10 v973=x10 v974=x11 v976=x11 v977=x9 v978=x10 v979=x10 v980=x11 v982=x11 v983=x9 v984=x10 v985=x10 v986=x11 v988=x11 v989=x9 v990=x10 v991=x10 v992=x11 v994=x11 v995=x9 v996=x10 v997=x10 v998=x11 v1000=x11 v1001=x9 v1002=x10 v1003=x10 v1004=x11 v1006=x11 v1007=x9 v1008=x10 v1009=x10 v1010=x11 v1012=x12 v1013=x9 v1014=x10 v1015=x10 v1016=x11 v1018=x12 v1019=x9 v1020=x10 v1021=x10 v1022=x11 v1024=x12 v1025=x9 v1026=x10 v1027=x10 v1028=x11 v1030=x11 v1031=x9 v1032=x10 v1033=x10 v1034=x11 v1036=x11 v1037=x9 v1038=x10 v1039=x10 v1040=x11 v1042=x11 v1043=x9 v1044=x10 v1045=x10 v1046=x11 v1048=x12 v1049=x9 v1050=x10 v1051=x10 v1052=x11 v1054=x12 v1055=x9 v1056=x10 v1057=x10 v1058=x11 v1060=x12 v1061=x9 v1062=x10 v1063=x10 v1064=x11 v1066=x11 v1067=x9 v1068=x10 v1069=x10 v1070=x11 v1072=x11 v1073=x9 v1074=x10 v1075=x10 v1076=x11 v1078=x11 v1079=x9 v1080=x10 v1081=x10 v1082=x11 v1084=x12 v1085=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -24,13 +24,11 @@ Lmain_block0:
 	neg	w10, w10
 	; v4 = iconst.i8 0
 	; v5 = icmp.ne v3, v4
-	uxtb	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v6 = iconst.i32 1
 	movz	w11, #0x1
 	; v7 = select v5, v6, v0
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v8 = iconst.i64 -6502179613573254144
 	movz	x10, #0xf400
@@ -41,16 +39,12 @@ Lmain_block0:
 	; v10 = bnot v9
 	mvn	w10, w10
 	; v11 = iconst.i8 -1
-	movn	w11, #0x0
 	; v12 = icmp.ne v10, v11
-	uxtb	w16, w10
-	uxtb	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v13 = iconst.i32 2
 	movz	w11, #0x2
 	; v14 = select v12, v13, v7
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #255
 	csel	w9, w11, w9, ne
 	; v15 = iconst.i64 -6502179613573254144
 	movz	x10, #0xf400
@@ -64,13 +58,11 @@ Lmain_block0:
 	sub	w10, w10, #24
 	; v18 = iconst.i8 8
 	; v19 = icmp.ne v17, v18
-	uxtb	w16, w10
-	cmp	w16, #8
-	cset	w10, ne
 	; v20 = iconst.i32 3
 	movz	w11, #0x3
 	; v21 = select v19, v20, v14
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #8
 	csel	w9, w11, w9, ne
 	; v22 = iconst.i64 -6502179613573254144
 	movz	x10, #0xf400
@@ -84,13 +76,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v25 = iconst.i8 8
 	; v26 = icmp.ne v24, v25
-	uxtb	w16, w10
-	cmp	w16, #8
-	cset	w10, ne
 	; v27 = iconst.i32 4
 	movz	w11, #0x4
 	; v28 = select v26, v27, v21
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #8
 	csel	w9, w11, w9, ne
 	; v29 = iconst.i64 -6502179613573254144
 	movz	x10, #0xf400
@@ -106,13 +96,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v32 = iconst.i8 0
 	; v33 = icmp.ne v31, v32
-	uxtb	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v34 = iconst.i32 5
 	movz	w11, #0x5
 	; v35 = select v33, v34, v28
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v36 = iconst.i64 -6502179613573254143
 	movz	x10, #0xf401
@@ -123,16 +111,12 @@ Lmain_block0:
 	; v38 = ineg v37
 	neg	w10, w10
 	; v39 = iconst.i8 -1
-	movn	w11, #0x0
 	; v40 = icmp.ne v38, v39
-	uxtb	w16, w10
-	uxtb	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v41 = iconst.i32 6
 	movz	w11, #0x6
 	; v42 = select v40, v41, v35
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #255
 	csel	w9, w11, w9, ne
 	; v43 = iconst.i64 -6502179613573254143
 	movz	x10, #0xf401
@@ -143,16 +127,12 @@ Lmain_block0:
 	; v45 = bnot v44
 	mvn	w10, w10
 	; v46 = iconst.i8 -2
-	movn	w11, #0x1
 	; v47 = icmp.ne v45, v46
-	uxtb	w16, w10
-	uxtb	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v48 = iconst.i32 7
 	movz	w11, #0x7
 	; v49 = select v47, v48, v42
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #254
 	csel	w9, w11, w9, ne
 	; v50 = iconst.i64 -6502179613573254143
 	movz	x10, #0xf401
@@ -166,13 +146,11 @@ Lmain_block0:
 	sub	w10, w10, #24
 	; v53 = iconst.i8 7
 	; v54 = icmp.ne v52, v53
-	uxtb	w16, w10
-	cmp	w16, #7
-	cset	w10, ne
 	; v55 = iconst.i32 8
 	movz	w11, #0x8
 	; v56 = select v54, v55, v49
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #7
 	csel	w9, w11, w9, ne
 	; v57 = iconst.i64 -6502179613573254143
 	movz	x10, #0xf401
@@ -186,13 +164,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v60 = iconst.i8 0
 	; v61 = icmp.ne v59, v60
-	uxtb	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v62 = iconst.i32 9
 	movz	w11, #0x9
 	; v63 = select v61, v62, v56
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v64 = iconst.i64 -6502179613573254143
 	movz	x10, #0xf401
@@ -208,13 +184,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v67 = iconst.i8 1
 	; v68 = icmp.ne v66, v67
-	uxtb	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v69 = iconst.i32 10
 	movz	w11, #0xa
 	; v70 = select v68, v69, v63
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v71 = iconst.i64 -6502179613573253889
 	movz	x10, #0xf4ff
@@ -226,13 +200,11 @@ Lmain_block0:
 	neg	w10, w10
 	; v74 = iconst.i8 1
 	; v75 = icmp.ne v73, v74
-	uxtb	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v76 = iconst.i32 11
 	movz	w11, #0xb
 	; v77 = select v75, v76, v70
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v78 = iconst.i64 -6502179613573253889
 	movz	x10, #0xf4ff
@@ -244,13 +216,11 @@ Lmain_block0:
 	mvn	w10, w10
 	; v81 = iconst.i8 0
 	; v82 = icmp.ne v80, v81
-	uxtb	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v83 = iconst.i32 12
 	movz	w11, #0xc
 	; v84 = select v82, v83, v77
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v85 = iconst.i64 -6502179613573253889
 	movz	x10, #0xf4ff
@@ -264,13 +234,11 @@ Lmain_block0:
 	sub	w10, w10, #24
 	; v88 = iconst.i8 0
 	; v89 = icmp.ne v87, v88
-	uxtb	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v90 = iconst.i32 13
 	movz	w11, #0xd
 	; v91 = select v89, v90, v84
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v92 = iconst.i64 -6502179613573253889
 	movz	x10, #0xf4ff
@@ -284,13 +252,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v95 = iconst.i8 0
 	; v96 = icmp.ne v94, v95
-	uxtb	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v97 = iconst.i32 14
 	movz	w11, #0xe
 	; v98 = select v96, v97, v91
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v99 = iconst.i64 -6502179613573253889
 	movz	x10, #0xf4ff
@@ -306,13 +272,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v102 = iconst.i8 8
 	; v103 = icmp.ne v101, v102
-	uxtb	w16, w10
-	cmp	w16, #8
-	cset	w10, ne
 	; v104 = iconst.i32 15
 	movz	w11, #0xf
 	; v105 = select v103, v104, v98
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #8
 	csel	w9, w11, w9, ne
 	; v106 = iconst.i64 -6502179613573254016
 	movz	x10, #0xf480
@@ -323,16 +287,12 @@ Lmain_block0:
 	; v108 = ineg v107
 	neg	w10, w10
 	; v109 = iconst.i8 -128
-	movn	w11, #0x7f
 	; v110 = icmp.ne v108, v109
-	uxtb	w16, w10
-	uxtb	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v111 = iconst.i32 16
 	movz	w11, #0x10
 	; v112 = select v110, v111, v105
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #128
 	csel	w9, w11, w9, ne
 	; v113 = iconst.i64 -6502179613573254016
 	movz	x10, #0xf480
@@ -344,13 +304,11 @@ Lmain_block0:
 	mvn	w10, w10
 	; v116 = iconst.i8 127
 	; v117 = icmp.ne v115, v116
-	uxtb	w16, w10
-	cmp	w16, #127
-	cset	w10, ne
 	; v118 = iconst.i32 17
 	movz	w11, #0x11
 	; v119 = select v117, v118, v112
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #127
 	csel	w9, w11, w9, ne
 	; v120 = iconst.i64 -6502179613573254016
 	movz	x10, #0xf480
@@ -364,13 +322,11 @@ Lmain_block0:
 	sub	w10, w10, #24
 	; v123 = iconst.i8 0
 	; v124 = icmp.ne v122, v123
-	uxtb	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v125 = iconst.i32 18
 	movz	w11, #0x12
 	; v126 = select v124, v125, v119
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v127 = iconst.i64 -6502179613573254016
 	movz	x10, #0xf480
@@ -384,13 +340,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v130 = iconst.i8 7
 	; v131 = icmp.ne v129, v130
-	uxtb	w16, w10
-	cmp	w16, #7
-	cset	w10, ne
 	; v132 = iconst.i32 19
 	movz	w11, #0x13
 	; v133 = select v131, v132, v126
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #7
 	csel	w9, w11, w9, ne
 	; v134 = iconst.i64 -6502179613573254016
 	movz	x10, #0xf480
@@ -406,13 +360,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v137 = iconst.i8 1
 	; v138 = icmp.ne v136, v137
-	uxtb	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v139 = iconst.i32 20
 	movz	w11, #0x14
 	; v140 = select v138, v139, v133
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v141 = iconst.i64 -6502179613573254054
 	movz	x10, #0xf45a
@@ -423,16 +375,12 @@ Lmain_block0:
 	; v143 = ineg v142
 	neg	w10, w10
 	; v144 = iconst.i8 -90
-	movn	w11, #0x59
 	; v145 = icmp.ne v143, v144
-	uxtb	w16, w10
-	uxtb	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v146 = iconst.i32 21
 	movz	w11, #0x15
 	; v147 = select v145, v146, v140
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #166
 	csel	w9, w11, w9, ne
 	; v148 = iconst.i64 -6502179613573254054
 	movz	x10, #0xf45a
@@ -443,16 +391,12 @@ Lmain_block0:
 	; v150 = bnot v149
 	mvn	w10, w10
 	; v151 = iconst.i8 -91
-	movn	w11, #0x5a
 	; v152 = icmp.ne v150, v151
-	uxtb	w16, w10
-	uxtb	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v153 = iconst.i32 22
 	movz	w11, #0x16
 	; v154 = select v152, v153, v147
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #165
 	csel	w9, w11, w9, ne
 	; v155 = iconst.i64 -6502179613573254054
 	movz	x10, #0xf45a
@@ -466,13 +410,11 @@ Lmain_block0:
 	sub	w10, w10, #24
 	; v158 = iconst.i8 1
 	; v159 = icmp.ne v157, v158
-	uxtb	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v160 = iconst.i32 23
 	movz	w11, #0x17
 	; v161 = select v159, v160, v154
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v162 = iconst.i64 -6502179613573254054
 	movz	x10, #0xf45a
@@ -486,13 +428,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v165 = iconst.i8 1
 	; v166 = icmp.ne v164, v165
-	uxtb	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v167 = iconst.i32 24
 	movz	w11, #0x18
 	; v168 = select v166, v167, v161
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v169 = iconst.i64 -6502179613573254054
 	movz	x10, #0xf45a
@@ -508,13 +448,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v172 = iconst.i8 4
 	; v173 = icmp.ne v171, v172
-	uxtb	w16, w10
-	cmp	w16, #4
-	cset	w10, ne
 	; v174 = iconst.i32 25
 	movz	w11, #0x19
 	; v175 = select v173, v174, v168
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #4
 	csel	w9, w11, w9, ne
 	; v176 = iconst.i64 -6502179613573253905
 	movz	x10, #0xf4ef
@@ -526,13 +464,11 @@ Lmain_block0:
 	neg	w10, w10
 	; v179 = iconst.i8 17
 	; v180 = icmp.ne v178, v179
-	uxtb	w16, w10
-	cmp	w16, #17
-	cset	w10, ne
 	; v181 = iconst.i32 26
 	movz	w11, #0x1a
 	; v182 = select v180, v181, v175
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #17
 	csel	w9, w11, w9, ne
 	; v183 = iconst.i64 -6502179613573253905
 	movz	x10, #0xf4ef
@@ -544,13 +480,11 @@ Lmain_block0:
 	mvn	w10, w10
 	; v186 = iconst.i8 16
 	; v187 = icmp.ne v185, v186
-	uxtb	w16, w10
-	cmp	w16, #16
-	cset	w10, ne
 	; v188 = iconst.i32 27
 	movz	w11, #0x1b
 	; v189 = select v187, v188, v182
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #16
 	csel	w9, w11, w9, ne
 	; v190 = iconst.i64 -6502179613573253905
 	movz	x10, #0xf4ef
@@ -564,13 +498,11 @@ Lmain_block0:
 	sub	w10, w10, #24
 	; v193 = iconst.i8 0
 	; v194 = icmp.ne v192, v193
-	uxtb	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v195 = iconst.i32 28
 	movz	w11, #0x1c
 	; v196 = select v194, v195, v189
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v197 = iconst.i64 -6502179613573253905
 	movz	x10, #0xf4ef
@@ -584,13 +516,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v200 = iconst.i8 0
 	; v201 = icmp.ne v199, v200
-	uxtb	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v202 = iconst.i32 29
 	movz	w11, #0x1d
 	; v203 = select v201, v202, v196
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v204 = iconst.i64 -6502179613573253905
 	movz	x10, #0xf4ef
@@ -606,13 +536,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v207 = iconst.i8 7
 	; v208 = icmp.ne v206, v207
-	uxtb	w16, w10
-	cmp	w16, #7
-	cset	w10, ne
 	; v209 = iconst.i32 30
 	movz	w11, #0x1e
 	; v210 = select v208, v209, v203
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #7
 	csel	w9, w11, w9, ne
 	; v211 = iconst.i64 -6502179613573254128
 	movz	x10, #0xf410
@@ -623,16 +551,12 @@ Lmain_block0:
 	; v213 = ineg v212
 	neg	w10, w10
 	; v214 = iconst.i8 -16
-	movn	w11, #0xf
 	; v215 = icmp.ne v213, v214
-	uxtb	w16, w10
-	uxtb	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v216 = iconst.i32 31
 	movz	w11, #0x1f
 	; v217 = select v215, v216, v210
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #240
 	csel	w9, w11, w9, ne
 	; v218 = iconst.i64 -6502179613573254128
 	movz	x10, #0xf410
@@ -643,16 +567,12 @@ Lmain_block0:
 	; v220 = bnot v219
 	mvn	w10, w10
 	; v221 = iconst.i8 -17
-	movn	w11, #0x10
 	; v222 = icmp.ne v220, v221
-	uxtb	w16, w10
-	uxtb	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v223 = iconst.i32 32
 	movz	w11, #0x20
 	; v224 = select v222, v223, v217
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #239
 	csel	w9, w11, w9, ne
 	; v225 = iconst.i64 -6502179613573254128
 	movz	x10, #0xf410
@@ -666,13 +586,11 @@ Lmain_block0:
 	sub	w10, w10, #24
 	; v228 = iconst.i8 3
 	; v229 = icmp.ne v227, v228
-	uxtb	w16, w10
-	cmp	w16, #3
-	cset	w10, ne
 	; v230 = iconst.i32 33
 	movz	w11, #0x21
 	; v231 = select v229, v230, v224
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #3
 	csel	w9, w11, w9, ne
 	; v232 = iconst.i64 -6502179613573254128
 	movz	x10, #0xf410
@@ -686,13 +604,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v235 = iconst.i8 4
 	; v236 = icmp.ne v234, v235
-	uxtb	w16, w10
-	cmp	w16, #4
-	cset	w10, ne
 	; v237 = iconst.i32 34
 	movz	w11, #0x22
 	; v238 = select v236, v237, v231
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #4
 	csel	w9, w11, w9, ne
 	; v239 = iconst.i64 -6502179613573254128
 	movz	x10, #0xf410
@@ -708,13 +624,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v242 = iconst.i8 1
 	; v243 = icmp.ne v241, v242
-	uxtb	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v244 = iconst.i32 35
 	movz	w11, #0x23
 	; v245 = select v243, v244, v238
-	tst	w10, #255
+	uxtb	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v246 = iconst.i64 -6502179613573316608
 	movz	x10, #0x6b2d, lsl #16
@@ -725,13 +639,11 @@ Lmain_block0:
 	neg	w10, w10
 	; v249 = iconst.i16 0
 	; v250 = icmp.ne v248, v249
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v251 = iconst.i32 36
 	movz	w11, #0x24
 	; v252 = select v250, v251, v245
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v253 = iconst.i64 -6502179613573316608
 	movz	x10, #0x6b2d, lsl #16
@@ -741,17 +653,14 @@ Lmain_block0:
 	; v255 = bnot v254
 	mvn	w10, w10
 	; v256 = iconst.i16 -1
-	movn	w11, #0x0
+	movz	w11, #0xffff
 	; v257 = icmp.ne v255, v256
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v258 = iconst.i32 37
-	movz	w11, #0x25
+	movz	w12, #0x25
 	; v259 = select v257, v258, v252
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v260 = iconst.i64 -6502179613573316608
 	movz	x10, #0x6b2d, lsl #16
 	movk	x10, #0x9e17, lsl #32
@@ -763,13 +672,11 @@ Lmain_block0:
 	sub	w10, w10, #16
 	; v263 = iconst.i16 16
 	; v264 = icmp.ne v262, v263
-	uxth	w16, w10
-	cmp	w16, #16
-	cset	w10, ne
 	; v265 = iconst.i32 38
 	movz	w11, #0x26
 	; v266 = select v264, v265, v259
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #16
 	csel	w9, w11, w9, ne
 	; v267 = iconst.i64 -6502179613573316608
 	movz	x10, #0x6b2d, lsl #16
@@ -782,13 +689,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v270 = iconst.i16 16
 	; v271 = icmp.ne v269, v270
-	uxth	w16, w10
-	cmp	w16, #16
-	cset	w10, ne
 	; v272 = iconst.i32 39
 	movz	w11, #0x27
 	; v273 = select v271, v272, v266
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #16
 	csel	w9, w11, w9, ne
 	; v274 = iconst.i64 -6502179613573316608
 	movz	x10, #0x6b2d, lsl #16
@@ -803,13 +708,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v277 = iconst.i16 0
 	; v278 = icmp.ne v276, v277
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v279 = iconst.i32 40
 	movz	w11, #0x28
 	; v280 = select v278, v279, v273
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v281 = iconst.i64 -6502179613573316608
 	movz	x10, #0x6b2d, lsl #16
@@ -820,13 +723,11 @@ Lmain_block0:
 	rev16	w10, w10
 	; v284 = iconst.i16 0
 	; v285 = icmp.ne v283, v284
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v286 = iconst.i32 41
 	movz	w11, #0x29
 	; v287 = select v285, v286, v280
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v288 = iconst.i64 -6502179613573316607
 	movz	x10, #0x1
@@ -837,17 +738,14 @@ Lmain_block0:
 	; v290 = ineg v289
 	neg	w10, w10
 	; v291 = iconst.i16 -1
-	movn	w11, #0x0
+	movz	w11, #0xffff
 	; v292 = icmp.ne v290, v291
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v293 = iconst.i32 42
-	movz	w11, #0x2a
+	movz	w12, #0x2a
 	; v294 = select v292, v293, v287
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v295 = iconst.i64 -6502179613573316607
 	movz	x10, #0x1
 	movk	x10, #0x6b2d, lsl #16
@@ -857,17 +755,14 @@ Lmain_block0:
 	; v297 = bnot v296
 	mvn	w10, w10
 	; v298 = iconst.i16 -2
-	movn	w11, #0x1
+	movz	w11, #0xfffe
 	; v299 = icmp.ne v297, v298
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v300 = iconst.i32 43
-	movz	w11, #0x2b
+	movz	w12, #0x2b
 	; v301 = select v299, v300, v294
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v302 = iconst.i64 -6502179613573316607
 	movz	x10, #0x1
 	movk	x10, #0x6b2d, lsl #16
@@ -880,13 +775,11 @@ Lmain_block0:
 	sub	w10, w10, #16
 	; v305 = iconst.i16 15
 	; v306 = icmp.ne v304, v305
-	uxth	w16, w10
-	cmp	w16, #15
-	cset	w10, ne
 	; v307 = iconst.i32 44
 	movz	w11, #0x2c
 	; v308 = select v306, v307, v301
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #15
 	csel	w9, w11, w9, ne
 	; v309 = iconst.i64 -6502179613573316607
 	movz	x10, #0x1
@@ -900,13 +793,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v312 = iconst.i16 0
 	; v313 = icmp.ne v311, v312
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v314 = iconst.i32 45
 	movz	w11, #0x2d
 	; v315 = select v313, v314, v308
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v316 = iconst.i64 -6502179613573316607
 	movz	x10, #0x1
@@ -922,13 +813,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v319 = iconst.i16 1
 	; v320 = icmp.ne v318, v319
-	uxth	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v321 = iconst.i32 46
 	movz	w11, #0x2e
 	; v322 = select v320, v321, v315
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v323 = iconst.i64 -6502179613573316607
 	movz	x10, #0x1
@@ -940,13 +829,11 @@ Lmain_block0:
 	rev16	w10, w10
 	; v326 = iconst.i16 256
 	; v327 = icmp.ne v325, v326
-	uxth	w16, w10
-	cmp	w16, #256
-	cset	w10, ne
 	; v328 = iconst.i32 47
 	movz	w11, #0x2f
 	; v329 = select v327, v328, v322
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #256
 	csel	w9, w11, w9, ne
 	; v330 = iconst.i64 -6502179613573251073
 	movn	x10, #0x94d2, lsl #16
@@ -957,13 +844,11 @@ Lmain_block0:
 	neg	w10, w10
 	; v333 = iconst.i16 1
 	; v334 = icmp.ne v332, v333
-	uxth	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v335 = iconst.i32 48
 	movz	w11, #0x30
 	; v336 = select v334, v335, v329
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v337 = iconst.i64 -6502179613573251073
 	movn	x10, #0x94d2, lsl #16
@@ -974,13 +859,11 @@ Lmain_block0:
 	mvn	w10, w10
 	; v340 = iconst.i16 0
 	; v341 = icmp.ne v339, v340
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v342 = iconst.i32 49
 	movz	w11, #0x31
 	; v343 = select v341, v342, v336
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v344 = iconst.i64 -6502179613573251073
 	movn	x10, #0x94d2, lsl #16
@@ -993,13 +876,11 @@ Lmain_block0:
 	sub	w10, w10, #16
 	; v347 = iconst.i16 0
 	; v348 = icmp.ne v346, v347
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v349 = iconst.i32 50
 	movz	w11, #0x32
 	; v350 = select v348, v349, v343
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v351 = iconst.i64 -6502179613573251073
 	movn	x10, #0x94d2, lsl #16
@@ -1012,13 +893,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v354 = iconst.i16 0
 	; v355 = icmp.ne v353, v354
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v356 = iconst.i32 51
 	movz	w11, #0x33
 	; v357 = select v355, v356, v350
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v358 = iconst.i64 -6502179613573251073
 	movn	x10, #0x94d2, lsl #16
@@ -1033,13 +912,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v361 = iconst.i16 16
 	; v362 = icmp.ne v360, v361
-	uxth	w16, w10
-	cmp	w16, #16
-	cset	w10, ne
 	; v363 = iconst.i32 52
 	movz	w11, #0x34
 	; v364 = select v362, v363, v357
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #16
 	csel	w9, w11, w9, ne
 	; v365 = iconst.i64 -6502179613573251073
 	movn	x10, #0x94d2, lsl #16
@@ -1049,17 +926,14 @@ Lmain_block0:
 	; v367 = bswap v366
 	rev16	w10, w10
 	; v368 = iconst.i16 -1
-	movn	w11, #0x0
+	movz	w11, #0xffff
 	; v369 = icmp.ne v367, v368
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v370 = iconst.i32 53
-	movz	w11, #0x35
+	movz	w12, #0x35
 	; v371 = select v369, v370, v364
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v372 = iconst.i64 -6502179613573283840
 	movz	x10, #0x8000
 	movk	x10, #0x6b2d, lsl #16
@@ -1069,16 +943,12 @@ Lmain_block0:
 	; v374 = ineg v373
 	neg	w10, w10
 	; v375 = iconst.i16 -32768
-	movn	w11, #0x7fff
 	; v376 = icmp.ne v374, v375
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v377 = iconst.i32 54
 	movz	w11, #0x36
 	; v378 = select v376, v377, v371
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #8, lsl #12
 	csel	w9, w11, w9, ne
 	; v379 = iconst.i64 -6502179613573283840
 	movz	x10, #0x8000
@@ -1091,15 +961,12 @@ Lmain_block0:
 	; v382 = iconst.i16 32767
 	movz	w11, #0x7fff
 	; v383 = icmp.ne v381, v382
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v384 = iconst.i32 55
-	movz	w11, #0x37
+	movz	w12, #0x37
 	; v385 = select v383, v384, v378
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v386 = iconst.i64 -6502179613573283840
 	movz	x10, #0x8000
 	movk	x10, #0x6b2d, lsl #16
@@ -1112,13 +979,11 @@ Lmain_block0:
 	sub	w10, w10, #16
 	; v389 = iconst.i16 0
 	; v390 = icmp.ne v388, v389
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v391 = iconst.i32 56
 	movz	w11, #0x38
 	; v392 = select v390, v391, v385
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v393 = iconst.i64 -6502179613573283840
 	movz	x10, #0x8000
@@ -1132,13 +997,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v396 = iconst.i16 15
 	; v397 = icmp.ne v395, v396
-	uxth	w16, w10
-	cmp	w16, #15
-	cset	w10, ne
 	; v398 = iconst.i32 57
 	movz	w11, #0x39
 	; v399 = select v397, v398, v392
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #15
 	csel	w9, w11, w9, ne
 	; v400 = iconst.i64 -6502179613573283840
 	movz	x10, #0x8000
@@ -1154,13 +1017,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v403 = iconst.i16 1
 	; v404 = icmp.ne v402, v403
-	uxth	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v405 = iconst.i32 58
 	movz	w11, #0x3a
 	; v406 = select v404, v405, v399
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v407 = iconst.i64 -6502179613573283840
 	movz	x10, #0x8000
@@ -1172,13 +1033,11 @@ Lmain_block0:
 	rev16	w10, w10
 	; v410 = iconst.i16 128
 	; v411 = icmp.ne v409, v410
-	uxth	w16, w10
-	cmp	w16, #128
-	cset	w10, ne
 	; v412 = iconst.i32 59
 	movz	w11, #0x3b
 	; v413 = select v411, v412, v406
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #128
 	csel	w9, w11, w9, ne
 	; v414 = iconst.i64 -6502179613573316518
 	movz	x10, #0x5a
@@ -1189,17 +1048,14 @@ Lmain_block0:
 	; v416 = ineg v415
 	neg	w10, w10
 	; v417 = iconst.i16 -90
-	movn	w11, #0x59
+	movz	w11, #0xffa6
 	; v418 = icmp.ne v416, v417
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v419 = iconst.i32 60
-	movz	w11, #0x3c
+	movz	w12, #0x3c
 	; v420 = select v418, v419, v413
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v421 = iconst.i64 -6502179613573316518
 	movz	x10, #0x5a
 	movk	x10, #0x6b2d, lsl #16
@@ -1209,17 +1065,14 @@ Lmain_block0:
 	; v423 = bnot v422
 	mvn	w10, w10
 	; v424 = iconst.i16 -91
-	movn	w11, #0x5a
+	movz	w11, #0xffa5
 	; v425 = icmp.ne v423, v424
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v426 = iconst.i32 61
-	movz	w11, #0x3d
+	movz	w12, #0x3d
 	; v427 = select v425, v426, v420
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v428 = iconst.i64 -6502179613573316518
 	movz	x10, #0x5a
 	movk	x10, #0x6b2d, lsl #16
@@ -1232,13 +1085,11 @@ Lmain_block0:
 	sub	w10, w10, #16
 	; v431 = iconst.i16 9
 	; v432 = icmp.ne v430, v431
-	uxth	w16, w10
-	cmp	w16, #9
-	cset	w10, ne
 	; v433 = iconst.i32 62
 	movz	w11, #0x3e
 	; v434 = select v432, v433, v427
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #9
 	csel	w9, w11, w9, ne
 	; v435 = iconst.i64 -6502179613573316518
 	movz	x10, #0x5a
@@ -1252,13 +1103,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v438 = iconst.i16 1
 	; v439 = icmp.ne v437, v438
-	uxth	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v440 = iconst.i32 63
 	movz	w11, #0x3f
 	; v441 = select v439, v440, v434
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v442 = iconst.i64 -6502179613573316518
 	movz	x10, #0x5a
@@ -1274,13 +1123,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v445 = iconst.i16 4
 	; v446 = icmp.ne v444, v445
-	uxth	w16, w10
-	cmp	w16, #4
-	cset	w10, ne
 	; v447 = iconst.i32 64
 	movz	w11, #0x40
 	; v448 = select v446, v447, v441
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #4
 	csel	w9, w11, w9, ne
 	; v449 = iconst.i64 -6502179613573316518
 	movz	x10, #0x5a
@@ -1293,15 +1140,12 @@ Lmain_block0:
 	; v452 = iconst.i16 23040
 	movz	w11, #0x5a00
 	; v453 = icmp.ne v451, v452
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v454 = iconst.i32 65
-	movz	w11, #0x41
+	movz	w12, #0x41
 	; v455 = select v453, v454, v448
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v456 = iconst.i64 -6502179613573263889
 	movz	x10, #0xcdef
 	movk	x10, #0x6b2d, lsl #16
@@ -1313,15 +1157,12 @@ Lmain_block0:
 	; v459 = iconst.i16 12817
 	movz	w11, #0x3211
 	; v460 = icmp.ne v458, v459
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v461 = iconst.i32 66
-	movz	w11, #0x42
+	movz	w12, #0x42
 	; v462 = select v460, v461, v455
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v463 = iconst.i64 -6502179613573263889
 	movz	x10, #0xcdef
 	movk	x10, #0x6b2d, lsl #16
@@ -1333,15 +1174,12 @@ Lmain_block0:
 	; v466 = iconst.i16 12816
 	movz	w11, #0x3210
 	; v467 = icmp.ne v465, v466
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v468 = iconst.i32 67
-	movz	w11, #0x43
+	movz	w12, #0x43
 	; v469 = select v467, v468, v462
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v470 = iconst.i64 -6502179613573263889
 	movz	x10, #0xcdef
 	movk	x10, #0x6b2d, lsl #16
@@ -1354,13 +1192,11 @@ Lmain_block0:
 	sub	w10, w10, #16
 	; v473 = iconst.i16 0
 	; v474 = icmp.ne v472, v473
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v475 = iconst.i32 68
 	movz	w11, #0x44
 	; v476 = select v474, v475, v469
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v477 = iconst.i64 -6502179613573263889
 	movz	x10, #0xcdef
@@ -1374,13 +1210,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v480 = iconst.i16 0
 	; v481 = icmp.ne v479, v480
-	uxth	w16, w10
-	cmp	w16, #0
-	cset	w10, ne
 	; v482 = iconst.i32 69
 	movz	w11, #0x45
 	; v483 = select v481, v482, v476
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #0
 	csel	w9, w11, w9, ne
 	; v484 = iconst.i64 -6502179613573263889
 	movz	x10, #0xcdef
@@ -1396,13 +1230,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v487 = iconst.i16 12
 	; v488 = icmp.ne v486, v487
-	uxth	w16, w10
-	cmp	w16, #12
-	cset	w10, ne
 	; v489 = iconst.i32 70
 	movz	w11, #0x46
 	; v490 = select v488, v489, v483
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #12
 	csel	w9, w11, w9, ne
 	; v491 = iconst.i64 -6502179613573263889
 	movz	x10, #0xcdef
@@ -1413,17 +1245,14 @@ Lmain_block0:
 	; v493 = bswap v492
 	rev16	w10, w10
 	; v494 = iconst.i16 -4147
-	movn	w11, #0x1032
+	movz	w11, #0xefcd
 	; v495 = icmp.ne v493, v494
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v496 = iconst.i32 71
-	movz	w11, #0x47
+	movz	w12, #0x47
 	; v497 = select v495, v496, v490
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v498 = iconst.i64 -6502179613573316352
 	movz	x10, #0x100
 	movk	x10, #0x6b2d, lsl #16
@@ -1433,17 +1262,14 @@ Lmain_block0:
 	; v500 = ineg v499
 	neg	w10, w10
 	; v501 = iconst.i16 -256
-	movn	w11, #0xff
+	movz	w11, #0xff00
 	; v502 = icmp.ne v500, v501
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v503 = iconst.i32 72
-	movz	w11, #0x48
+	movz	w12, #0x48
 	; v504 = select v502, v503, v497
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v505 = iconst.i64 -6502179613573316352
 	movz	x10, #0x100
 	movk	x10, #0x6b2d, lsl #16
@@ -1453,17 +1279,14 @@ Lmain_block0:
 	; v507 = bnot v506
 	mvn	w10, w10
 	; v508 = iconst.i16 -257
-	movn	w11, #0x100
+	movz	w11, #0xfeff
 	; v509 = icmp.ne v507, v508
-	uxth	w16, w10
-	uxth	w17, w11
-	cmp	w16, w17
-	cset	w10, ne
 	; v510 = iconst.i32 73
-	movz	w11, #0x49
+	movz	w12, #0x49
 	; v511 = select v509, v510, v504
-	tst	w10, #255
-	csel	w9, w11, w9, ne
+	uxth	w16, w10
+	cmp	w16, w11
+	csel	w9, w12, w9, ne
 	; v512 = iconst.i64 -6502179613573316352
 	movz	x10, #0x100
 	movk	x10, #0x6b2d, lsl #16
@@ -1476,13 +1299,11 @@ Lmain_block0:
 	sub	w10, w10, #16
 	; v515 = iconst.i16 7
 	; v516 = icmp.ne v514, v515
-	uxth	w16, w10
-	cmp	w16, #7
-	cset	w10, ne
 	; v517 = iconst.i32 74
 	movz	w11, #0x4a
 	; v518 = select v516, v517, v511
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #7
 	csel	w9, w11, w9, ne
 	; v519 = iconst.i64 -6502179613573316352
 	movz	x10, #0x100
@@ -1496,13 +1317,11 @@ Lmain_block0:
 	clz	w10, w16
 	; v522 = iconst.i16 8
 	; v523 = icmp.ne v521, v522
-	uxth	w16, w10
-	cmp	w16, #8
-	cset	w10, ne
 	; v524 = iconst.i32 75
 	movz	w11, #0x4b
 	; v525 = select v523, v524, v518
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #8
 	csel	w9, w11, w9, ne
 	; v526 = iconst.i64 -6502179613573316352
 	movz	x10, #0x100
@@ -1518,13 +1337,11 @@ Lmain_block0:
 	fmov	w10, s0
 	; v529 = iconst.i16 1
 	; v530 = icmp.ne v528, v529
-	uxth	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v531 = iconst.i32 76
 	movz	w11, #0x4c
 	; v532 = select v530, v531, v525
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v533 = iconst.i64 -6502179613573316352
 	movz	x10, #0x100
@@ -1536,13 +1353,11 @@ Lmain_block0:
 	rev16	w10, w10
 	; v536 = iconst.i16 1
 	; v537 = icmp.ne v535, v536
-	uxth	w16, w10
-	cmp	w16, #1
-	cset	w10, ne
 	; v538 = iconst.i32 77
 	movz	w11, #0x4d
 	; v539 = select v537, v538, v532
-	tst	w10, #255
+	uxth	w16, w10
+	cmp	w16, #1
 	csel	w9, w11, w9, ne
 	; v540 = iconst.i64 -6502179615371427840
 	movz	x10, #0x9e17, lsl #32
