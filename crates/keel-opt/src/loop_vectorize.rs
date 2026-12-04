@@ -2234,6 +2234,7 @@ fn run_candidates_with_context(
     let headers: Vec<_> = f.blocks().collect();
     let mut changed = false;
     let mut shared = Shared::default();
+    let mut facts = region::Facts::default();
     for header in headers {
         if f.block_params(header).len() != if reductions { 2 } else { 1 } {
             continue;
@@ -2251,6 +2252,17 @@ fn run_candidates_with_context(
             },
         ) {
             if fast && (c.addresses.len() != 1 || c.vectors.len() > 8) {
+                continue;
+            }
+            // The recipe below loads as many elements as the sum has lanes.
+            // `region` loads whole vectors of bytes and halfwords.
+            if reductions
+                && !fast
+                && target == VectorTarget::Aarch64Neon
+                && c.stream_bytes < 4
+                && region::run_loop(f, &mut facts, header, target, false)
+            {
+                changed = true;
                 continue;
             }
             if !fast

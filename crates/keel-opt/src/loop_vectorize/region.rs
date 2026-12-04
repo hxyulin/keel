@@ -8,7 +8,8 @@
 //!
 //! A header parameter must step by a constant, add up a wrapping integer sum,
 //! or keep an integer minimum or maximum. The body may also store to one
-//! stream, once on every path.
+//! stream, once on every path. On NEON, the data may include ramps, values that
+//! grow by a constant in every iteration. The vector loop keeps their next lanes.
 use super::*;
 use crate::loop_ir::{ptr_bits, ranges_disjoint};
 use keel_ir::{MemoryFlags, VectorReduceOp};
@@ -571,6 +572,14 @@ impl Graph<'_> {
     }
 }
 
+/// The value that a sum extends to its own type before adding it.
+fn extended(nodes: &[Node], addend: Id) -> Option<(ConvertOp, Id)> {
+    match nodes[addend] {
+        Node::Convert(op @ (ConvertOp::Uext | ConvertOp::Sext), _, narrow) => Some((op, narrow)),
+        _ => None,
+    }
+}
+
 /// What a header parameter does from one iteration to the next.
 #[derive(Clone, Copy, Debug)]
 enum Role {
@@ -593,7 +602,7 @@ struct Held {
 /// a loop leaves them valid for the others: it changes only that loop's body and
 /// the edge into it, and no candidate contains another loop.
 #[derive(Default)]
-struct Facts {
+pub(super) struct Facts {
     analysis: Option<std::rc::Rc<crate::analysis::Analysis>>,
     uses: Option<Vec<u32>>,
 }
@@ -859,6 +868,8 @@ struct Plan {
     held: Option<Held>,
     /// The addresses accessed, each advancing by its element's size in bytes.
     streams: Vec<(Id, u32)>,
+    /// The data that grows by a constant in every iteration, and that constant.
+    ramps: Vec<(Id, i64)>,
     align: u32,
     /// Iterations per vector of the narrowest element.
     lanes: u32,
@@ -1035,21 +1046,25 @@ impl Plan {
             loads: &body.loads,
             seen: FxHashSet::default(),
             streams: Vec::new(),
+            ramps: Vec::new(),
             narrowest: u32::MAX,
             widest: 0,
             cost: 0,
             choices: 0,
             comparing: false,
         };
+        let mut widening = false;
         for role in &roles {
             match *role {
                 Role::Step(_) => {}
-                Role::Sum(addend) => match graph.nodes[addend] {
-                    // Widened and added in one step; see `Emit::addends`.
-                    Node::Convert(ConvertOp::Uext | ConvertOp::Sext, Type::I64, narrow)
-                        if types[narrow] == Type::I32 =>
+                // Extended by the sum itself; see `Emit::addends`.
+                Role::Sum(addend) => match extended(&graph.nodes, addend) {
+                    Some((_, narrow))
+                        if types[addend] == Type::I64 && types[narrow] == Type::I32
+                            || target == VectorTarget::Aarch64Neon =>
                     {
-                        check.data(narrow)?
+                        widening |= types[narrow].bytes() < Type::I32.bytes();
+                        check.data(narrow)?;
                     }
                     _ => check.data(addend)?,
                 },
@@ -1070,10 +1085,13 @@ impl Plan {
         if check.streams.is_empty() || check.streams.len() > MAX_STREAMS || widest > 2 * narrowest {
             return None;
         }
-        // `run_candidates` has a recipe for each straight-line loop that is
-        // worth vectorizing.
+        // `run_candidates` has a recipe for each other straight-line loop that
+        // is worth vectorizing.
         let extreme = roles.iter().any(|role| matches!(role, Role::Extreme(..)));
+        let ramps = check.ramps;
         if !(extreme
+            || widening
+            || !ramps.is_empty()
             || if stores {
                 check.choices > 0
             } else {
@@ -1082,7 +1100,9 @@ impl Plan {
         {
             return None;
         }
-        let chunks = if stores {
+        let unrolls =
+            || keel_ir::FunctionPolicy::resolve(&f.attrs).is_ok_and(|p| p.unroll != Some(false));
+        let chunks = if stores && (ramps.is_empty() || check.choices > 0 || !unrolls()) {
             1
         } else if check.cost <= 12 && target == VectorTarget::Aarch64Neon {
             4
@@ -1102,6 +1122,7 @@ impl Plan {
             next: body.next,
             held,
             streams,
+            ramps,
             align: graph.align,
             lanes: 16 / narrowest,
             chunks,
@@ -1143,6 +1164,7 @@ struct Check<'a> {
     loads: &'a [Id],
     seen: FxHashSet<Id>,
     streams: Vec<(Id, u32)>,
+    ramps: Vec<(Id, i64)>,
     narrowest: u32,
     widest: u32,
     cost: usize,
@@ -1162,6 +1184,14 @@ impl Check<'_> {
         }
         let ty = self.types[id];
         let bytes = bits(ty)? / 8;
+        let stride = self.strides[id].filter(|&stride| stride != 0);
+        if let Some(stride) = stride.filter(|_| self.target == VectorTarget::Aarch64Neon) {
+            self.ramps.push((id, stride));
+            self.narrowest = self.narrowest.min(bytes);
+            self.widest = self.widest.max(bytes);
+            self.cost += 1;
+            return Some(());
+        }
         match self.nodes[id] {
             Node::Param(_) | Node::Icmp(..) => return None,
             // These count towards the width too: a vector iteration must cover a
@@ -1268,6 +1298,7 @@ fn strides(
                 _ => None,
             }
         }
+        Node::Convert(ConvertOp::Trunc, _, arg) => strides[arg],
         // Only the counter is known not to wrap before the exit, and only in
         // the comparison's own signedness.
         Node::Convert(op, _, arg) => {
@@ -1296,6 +1327,8 @@ struct Emit<'a> {
     /// The parameters entering the loop.
     splats: FxHashMap<(Id, Type), Value>,
     pointers: FxHashMap<Id, Value>,
+    /// The first lanes of each ramp in the current iteration.
+    ramps: FxHashMap<Id, Value>,
 }
 
 impl Emit<'_> {
@@ -1352,6 +1385,48 @@ impl Emit<'_> {
         [first, second]
     }
 
+    /// The lanes `0, stride, 2 * stride, ...`.
+    fn steps(&mut self, ty: Type, stride: i64) -> Value {
+        let width = bits(ty).expect("ramps are integers");
+        let [low, high] = [0, 64 / width].map(|first| {
+            (0..64 / width).fold(0, |half, lane| {
+                let value = stride.wrapping_mul(i64::from(first + lane)) as u64;
+                half | (value & (u64::MAX >> (64 - width))) << (lane * width)
+            })
+        });
+        let [low, high] =
+            [low, high].map(|half| iconst(self.f, self.setup, Type::I64, half as i64));
+        let low = self.splat_value(low);
+        let args = [low, high];
+        let both = emit(self.f, self.setup, D::VectorInsert { args, lane: 1 });
+        let to = Type::Vector(VectorType::for_lane(ty, 16).unwrap());
+        if self.f.value_type(both) == to {
+            return both;
+        }
+        let op = ConvertOp::Bitcast;
+        emit(
+            self.f,
+            self.setup,
+            D::Convert {
+                op,
+                ty: to,
+                arg: both,
+            },
+        )
+    }
+
+    /// The ramp's lanes `iterations` after `lanes`.
+    fn advance(&mut self, lanes: Value, stride: i64, iterations: u32) -> Value {
+        if iterations == 0 {
+            return lanes;
+        }
+        let ty = self.f.value_type(lanes).vector().unwrap().lane_type();
+        let distance = canonical(ty, stride.wrapping_mul(i64::from(iterations)));
+        let distance = iconst(self.f, self.setup, ty, distance);
+        let distance = self.splat_value(distance);
+        self.packed(V::Iadd, lanes, distance)
+    }
+
     /// The vectors that hold `id` for one chunk of iterations.
     fn data(&mut self, id: Id, chunk: u32, done: &mut FxHashMap<Id, Vec<Value>>) -> Vec<Value> {
         if let Some(values) = done.get(&id) {
@@ -1359,6 +1434,17 @@ impl Emit<'_> {
         }
         let ty = self.plan.types[id];
         let count = (self.plan.lanes * ty.bytes().unwrap() / 16) as usize;
+        if let Some(&(_, stride)) = self.plan.ramps.iter().find(|&&(ramp, _)| ramp == id) {
+            let lanes = self.plan.lanes / count as u32;
+            let values: Vec<_> = (0..count as u32)
+                .map(|part| {
+                    let before = (chunk * count as u32 + part) * lanes;
+                    self.advance(self.ramps[&id], stride, before)
+                })
+                .collect();
+            done.insert(id, values.clone());
+            return values;
+        }
         let values = match self.plan.nodes[id] {
             Node::Outside(_) | Node::Const(..) => vec![self.splat(id, ty); count],
             Node::Load(_, addr) => (0..count as u32)
@@ -1468,28 +1554,70 @@ impl Emit<'_> {
         bin(self.f, self.vector, B::Ptradd, pointer, offset)
     }
 
-    /// What one chunk adds to a sum, in as few vectors as the target allows.
+    /// What an iteration adds to a sum that extends its elements, in as few
+    /// vectors as possible.
     fn addends(
         &mut self,
         addend: Id,
-        chunk: u32,
-        done: &mut FxHashMap<Id, Vec<Value>>,
-    ) -> Vec<Value> {
-        let Node::Convert(op, Type::I64, narrow) = self.plan.nodes[addend] else {
-            return self.data(addend, chunk, done);
-        };
-        if self.target != VectorTarget::Aarch64Neon || self.plan.types[narrow] != Type::I32 {
-            return self.data(addend, chunk, done);
+        chunks: &mut [FxHashMap<Id, Vec<Value>>],
+    ) -> Option<Vec<Value>> {
+        let (op, id) = extended(&self.plan.nodes, addend)
+            .filter(|_| self.target == VectorTarget::Aarch64Neon)?;
+        let mut values = Vec::new();
+        for (chunk, done) in (0..).zip(chunks) {
+            values.extend(self.data(id, chunk, done));
         }
-        let pairwise = if op == ConvertOp::Sext {
+        let signed = op == ConvertOp::Sext;
+        let pairwise = if signed {
             ConvertOp::SpairwiseAddLong
         } else {
             ConvertOp::UpairwiseAddLong
         };
-        self.data(narrow, chunk, done)
-            .into_iter()
-            .map(|arg| self.unary(pairwise, Type::I64, arg))
-            .collect()
+        // Each lane lies in 0..=most, or in -most..=most when signed.
+        let mut most = self.most(id, signed);
+        let mut ty = self.plan.types[id];
+        while ty != self.plan.types[addend] {
+            let width = bits(ty).expect("sums are integers") - u32::from(signed);
+            // Add up the narrow lanes as long as their sums fit.
+            while values.len() > 1 && 2 * most < 1 << width {
+                values = values
+                    .chunks(2)
+                    .map(|pair| match *pair {
+                        [a, b] => self.packed(V::Iadd, a, b),
+                        _ => pair[0],
+                    })
+                    .collect();
+                most *= 2;
+            }
+            ty = match ty {
+                Type::I8 => Type::I16,
+                Type::I16 => Type::I32,
+                _ => Type::I64,
+            };
+            values = values
+                .into_iter()
+                .map(|arg| self.unary(pairwise, ty, arg))
+                .collect();
+            most *= 2;
+        }
+        Some(values)
+    }
+
+    /// The largest magnitude of `id`, read as signed or unsigned.
+    fn most(&self, id: Id, signed: bool) -> u64 {
+        // Operands come first, and selects may share theirs many times.
+        let mut most: Vec<u64> = Vec::with_capacity(id + 1);
+        for (node, &ty) in self.plan.nodes.iter().zip(&self.plan.types).take(id + 1) {
+            let all = u64::MAX >> (64 - bits(ty).unwrap_or(64));
+            most.push(match *node {
+                Node::Const(_, n) if signed => n.unsigned_abs(),
+                Node::Const(_, n) => n as u64 & all,
+                Node::Select([_, yes, no]) => most[yes].max(most[no]),
+                _ if signed => all / 2 + 1,
+                _ => all,
+            });
+        }
+        most[id]
     }
 
     /// Adds or chooses between two vectors of a reduction.
@@ -1617,6 +1745,7 @@ fn transform(f: &mut Function, plan: &Plan, target: VectorTarget) {
         vector,
         splats: FxHashMap::default(),
         pointers: FxHashMap::default(),
+        ramps: FxHashMap::default(),
     };
     let count = resize(e.f, setup, done, Type::I64);
     let mut scalar = Scalar {
@@ -1647,6 +1776,23 @@ fn transform(f: &mut Function, plan: &Plan, target: VectorTarget) {
         e.pointers.insert(stream, pointer);
         args.push(start);
     }
+    for &(ramp, stride) in &plan.ramps {
+        let start = scalar.emit(e.f, setup, ramp);
+        let start = e.splat_value(start);
+        let steps = e.steps(plan.types[ramp], stride);
+        let op = V::Iadd;
+        let first = emit(
+            e.f,
+            setup,
+            D::VectorBinary {
+                op,
+                args: [start, steps],
+            },
+        );
+        let lanes = e.f.append_block_param(vector, e.f.value_type(first));
+        e.ramps.insert(ramp, lanes);
+        args.push(first);
+    }
     let mut chunks: Vec<_> = (0..plan.chunks).map(|_| FxHashMap::default()).collect();
     // Each reduction's parameter and the next values of its accumulators.
     let mut reductions: Vec<(usize, Vec<Value>)> = Vec::new();
@@ -1658,16 +1804,24 @@ fn transform(f: &mut Function, plan: &Plan, target: VectorTarget) {
         };
         let initial = e.splat_value(initial);
         let mut next = Vec::new();
-        for (chunk, done) in (0..).zip(&mut chunks) {
-            let values = match *role {
-                Role::Sum(addend) => e.addends(addend, chunk, done),
-                Role::Extreme(_, value) => e.data(value, chunk, done),
-                Role::Step(_) => unreachable!("skipped above"),
-            };
+        let mut accumulate = |e: &mut Emit, values: Vec<Value>| {
             for value in values {
                 let accumulator = e.f.append_block_param(vector, e.f.value_type(value));
                 args.push(initial);
                 next.push(e.combine(vector, *role, accumulator, value));
+            }
+        };
+        let (Role::Sum(id) | Role::Extreme(_, id)) = *role else {
+            unreachable!("skipped above")
+        };
+        if let Role::Sum(addend) = *role
+            && let Some(values) = e.addends(addend, &mut chunks)
+        {
+            accumulate(&mut e, values);
+        } else {
+            for (chunk, done) in (0..).zip(&mut chunks) {
+                let values = e.data(id, chunk, done);
+                accumulate(&mut e, values);
             }
         }
         reductions.push((index, next));
@@ -1683,6 +1837,11 @@ fn transform(f: &mut Function, plan: &Plan, target: VectorTarget) {
             }
         }
     }
+    let ramps: Vec<_> = plan
+        .ramps
+        .iter()
+        .map(|&(ramp, stride)| e.advance(e.ramps[&ramp], stride, plan.group() as u32))
+        .collect();
     jump(e.f, setup, vector, args);
 
     // The first stream's end stops the loop.
@@ -1692,6 +1851,7 @@ fn transform(f: &mut Function, plan: &Plan, target: VectorTarget) {
         .map(|&(stream, bytes)| e.address(stream, plan.group() as u32 * bytes))
         .collect();
     let more = cmp(e.f, vector, IntCC::Ne, args[0], ranges[0][1]);
+    args.extend(ramps);
     args.extend(reductions.iter().flat_map(|(_, next)| next));
     branch(e.f, vector, more, vector, args, finish, vec![]);
 
@@ -1732,29 +1892,61 @@ fn transform(f: &mut Function, plan: &Plan, target: VectorTarget) {
     jump(e.f, finish, plan.header, finals);
 }
 
+/// Vectorizes the loop, and again with single vectors for what large groups
+/// leave.
+fn vectorize(f: &mut Function, mut plan: Plan, target: VectorTarget) {
+    if plan.chunks > 1 && (plan.store.is_some() || plan.group() > 16) {
+        let rest = f.create_block();
+        let args = f.block_params(plan.header).to_vec();
+        let args = args
+            .into_iter()
+            .map(|param| f.append_block_param(rest, f.value_type(param)))
+            .collect();
+        jump(f, rest, plan.header, args);
+        let &entry = f.block_insts(plan.pre).last().expect("a preheader jumps");
+        f.inst_data_mut(entry).branch_dests_mut()[0].block = rest;
+        let header = std::mem::replace(&mut plan.header, rest);
+        transform(f, &plan, target);
+        plan.header = header;
+        plan.pre = rest;
+        plan.chunks = 1;
+    }
+    transform(f, &plan, target);
+}
+
 /// Vectorizes loops that store once per iteration, or those that only reduce.
 pub(super) fn run(f: &mut Function, target: VectorTarget, stores: bool) -> bool {
+    let mut facts = Facts::default();
+    let mut changed = false;
+    for header in f.blocks().collect::<Vec<_>>() {
+        changed |= run_loop(f, &mut facts, header, target, stores);
+    }
+    changed
+}
+
+/// Vectorizes the loop at `header` if it can.
+pub(super) fn run_loop(
+    f: &mut Function,
+    facts: &mut Facts,
+    header: Block,
+    target: VectorTarget,
+    stores: bool,
+) -> bool {
     if target == VectorTarget::Portable {
         return false;
     }
-    let mut changed = false;
-    let mut facts = Facts::default();
-    for header in f.blocks().collect::<Vec<_>>() {
-        let Some(mut plan) = Plan::find(f, &mut facts, header, None, target, stores) else {
-            continue;
+    let Some(mut plan) = Plan::find(f, facts, header, None, target, stores) else {
+        return false;
+    };
+    split_entry(f, &mut plan);
+    if let Some(held) = plan.held.take() {
+        let body = keep_value(f, &plan, &held);
+        let rebuilt = Some([plan.pre, body]);
+        let Some(next) = Plan::find(f, facts, header, rebuilt, target, stores) else {
+            return true;
         };
-        split_entry(f, &mut plan);
-        if let Some(held) = plan.held.take() {
-            let body = keep_value(f, &plan, &held);
-            changed = true;
-            let rebuilt = Some([plan.pre, body]);
-            let Some(next) = Plan::find(f, &mut facts, header, rebuilt, target, stores) else {
-                continue;
-            };
-            plan = next;
-        }
-        transform(f, &plan, target);
-        changed = true;
+        plan = next;
     }
-    changed
+    vectorize(f, plan, target);
+    true
 }

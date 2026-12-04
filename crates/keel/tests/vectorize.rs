@@ -23,6 +23,12 @@ void ranges(unsigned *d,const unsigned *a,const unsigned *b,int lo,int n){for(in
 void range64(float *d,const float *a,const float *b,unsigned long lo,unsigned long n){for(unsigned long i=lo;;i++){if(i>=n)break;d[i]=a[i]*b[i]+a[i];}}
 void fixedstart(float *d,const float *a,const float *b,unsigned long n){for(unsigned long i=3;i<n;i++)d[i]=a[i]+b[i];}
 void rangels(float *d,const float *a,const float *b,long lo,long n){for(long i=lo;i<n;i++)d[i]=a[i]*b[i]+a[i];}
+void count8(unsigned char *d,unsigned long n){for(unsigned long i=0;i<n;i++)d[i]=i*7;}
+void count32(unsigned *d,unsigned lo,unsigned n){for(unsigned i=lo;i<n;i++)d[i]=i*77;}
+void count64(unsigned long *d,unsigned n){for(unsigned i=0;i<n;i++)d[i]=(unsigned long)i+3;}
+unsigned long sum8(const unsigned char *a,unsigned long n){unsigned long s=0;for(unsigned long i=0;i<n;i++)s+=a[i];return s;}
+long sums16(const short *a,unsigned long n){long s=0;for(unsigned long i=0;i<n;i++)s+=a[i];return s;}
+unsigned long nonzero8(const unsigned char *a,unsigned long n){unsigned long s=0;for(unsigned long i=0;i<n;i++)if(a[i])s++;return s;}
 "#;
 const HARNESS: &str = r#"
 #include <stdint.h>
@@ -40,6 +46,8 @@ extern void ranges(unsigned*,const unsigned*,const unsigned*,int,int);
 extern void range64(float*,const float*,const float*,unsigned long,unsigned long);
 extern void fixedstart(float*,const float*,const float*,unsigned long);
 extern void rangels(float*,const float*,const float*,long,long);
+extern void count8(unsigned char*,unsigned long);extern void count32(unsigned*,unsigned,unsigned);extern void count64(unsigned long*,unsigned);
+extern unsigned long sum8(const unsigned char*,unsigned long);extern long sums16(const short*,unsigned long);extern unsigned long nonzero8(const unsigned char*,unsigned long);
 #define CHECK(N,T,EXPR) do { \
  T actual[1536],expected[1536]; \
  for(unsigned n=0;n<=129;n++) for(int delta=-8;delta<=8;delta++) for(unsigned alias=0;alias<3;alias++){ \
@@ -97,6 +105,16 @@ int main(void){
   for(unsigned i=0;i<n;i++){d[i]=-1;x[i]=(float)i;y[i]=2;}
   range64(d,x,y,lo,n);for(unsigned i=0;i<n;i++)if(d[i]!=(i<lo?-1:(float)i*3))return 42;
   fixedstart(d,x,y,n);for(unsigned i=3;i<n;i++)if(d[i]!=(float)i+2)return 43;
+ }
+ // Stored counters, and wide sums of narrow elements, up to the protected page.
+ for(unsigned n=0;n<=300;n++){
+  unsigned char *c=(unsigned char*)(p+page)-n;unsigned *u=(unsigned*)(p+page)-n;unsigned long *w=(unsigned long*)(p+page)-n;short *h=(short*)(p+page)-n;
+  count8(c,n);for(unsigned i=0;i<n;i++)if(c[i]!=(unsigned char)(i*7))return 44;
+  count64(w,n);for(unsigned i=0;i<n;i++)if(w[i]!=i+3ul)return 45;
+  for(unsigned lo=0;lo<6;lo++){memset(p,1,page);count32(u,lo,n);for(unsigned i=0;i<n;i++)if(u[i]!=(i<lo?0x01010101u:i*77))return 46;}
+  for(unsigned k=0;k<3;k++){unsigned long s=0,z=0;long t=0;
+   for(unsigned i=0;i<n;i++){c[i]=k==0?255:k==1?i%3==0:i*37;s+=c[i];z+=c[i]!=0;}if(sum8(c,n)!=s||nonzero8(c,n)!=z)return 47;
+   for(unsigned i=0;i<n;i++){h[i]=k==0?-32768:k==1?32767:i*12345;t+=h[i];}if(sums16(h,n)!=t)return 48;}
  }
  munmap(p,6*page);return 0;
 }

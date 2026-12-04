@@ -224,6 +224,17 @@ body, at most one iteration long, and joins the paths with selects:
   multiplies are allowed only inside such a comparison, divisors are odd or
   powers of two, and i64 minimums stay scalar.
 
+On NEON, two more kinds of loop qualify, with or without branches:
+
+- A loop may use its counter as data, as in `out[i] = i * 77`. The vector loop
+  keeps the next lanes of each value that grows by a constant.
+- An i32 or i64 sum may add bytes, halfwords or a count of them. The loop loads
+  whole vectors and adds neighboring lanes until they are as wide as the sum. It
+  adds vectors in a narrow type first when no lane can overflow.
+
+When a vector iteration covers more than 16 elements, or the loop stores its
+counter, a loop over single vectors follows it.
+
 Strided loads, floating-point sums and stores on only some paths stay scalar.
 The scalar loop handles short ranges, partial overlap and the remainder.
 
@@ -317,12 +328,12 @@ Loop discovery computes control-flow and dominance analysis lazily and reuses it
 across rejected candidates. A successful transformation invalidates both analyses
 before examining another loop, since it adds blocks and redirects edges.
 
-For counted maps, offsets between streams, non-unit strides, reductions, induction values used as
-lane data or live-outs, additional loop-carried values, calls, atomics, volatile
+For counted maps, offsets between streams, non-unit strides, reductions, induction values used
+as live-outs, additional loop-carried values, calls, atomics, volatile
 memory, mixed element widths, narrowing/widening conversions and general SLP
 vectorization are not supported. Narrow C arithmetic often includes integer
-promotions, which only maps with a select accept; see
-[loops with branches](#loops-with-branches). Loops that do not match are left
+promotions, which only maps with a select accept, and induction values used as
+lane data need NEON; see [loops with branches](#loops-with-branches). Loops that do not match are left
 untouched. Constant loops below the trip threshold are
 also left untouched.
 
@@ -380,8 +391,8 @@ Full's integer reduction discovery also accepts same-width integer comparisons
 and selects in independent wrapping i32/i64 contributions. Predicates must use
 packed operations on the selected target: NEON admits all integer predicates;
 SSE2 admits signed/unsigned i32/i64 ordering and i32/i64 equality. Fast keeps its previous
-eligibility rules. Floating comparisons/reassociation, coupled recurrences,
-induction-as-data and multiple potentially faulting streams remain excluded.
+eligibility rules. Floating comparisons/reassociation, coupled recurrences
+and multiple potentially faulting streams remain excluded.
 
 A bounded trial (256 instructions, 16 blocks) handles C ternary diamonds. Existing
 successful-load reuse removes a duplicate dominated read before the guarded
