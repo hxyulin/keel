@@ -200,7 +200,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `private-aggregate-cleanup` | Pass private two-word by-value aggregates as word pairs |
 | `internal-fast-calls` | Final private transport for contained direct calls; see [internal fast calls](#internal-fast-calls) |
 | `tail-calls` | Replace adjacent scalar call/return pairs; see [tail calls](#tail-calls) |
-| `branch-facts` | Fold repeated or complementary integer comparisons established by dominating edges |
+| `branch-facts` | Fold branches and selections whose integer comparison the edges into their block decide |
 | `range-checks` | Merge two successive tests of one value against constants into one comparison, as in `c >= 'a' && c <= 'z'` |
 | `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants and comparisons; joins of floats convert on AArch64, and on x86-64 after a float comparison |
 | `fold-zero-byte-suffix` | Replace six zero-byte steps in a guarded wrapping xor-and-multiply recurrence with one multiply |
@@ -262,6 +262,11 @@ inside other passes:
    [performance guide](../development/performance.md).
 
 ## Scalar simplification
+
+`instcombine` first replaces a condition computed by selecting between literals
+with a direct test: it evaluates the expression for every way in which the two
+compared values can be ordered. `simplify-cfg` does the same for a `switch`, so a
+match on a three-way comparison becomes one or two branches.
 
 `instcombine` uses a consumer worklist, so a substitution exposes further folds
 regardless of block layout. Integer rules follow wrapping arithmetic. Division
@@ -1158,7 +1163,8 @@ at most eight header parameters and results that can be carried. The same scan
 finds uses of those values outside the loop.
 
 `loop-rotate` copies a small header test to the unique latch while retaining the
-original guard for up to two external predecessors. A natural loop may contain
+original guard for up to two external predecessors. The test may enter the body
+on either outcome. A natural loop may contain
 up to four body blocks and distinct early exits. Header operations are
 restricted to integer constants, compares, and wrapping addition/subtraction.
 Every memory access stays in its original block, so an empty loop or an early
@@ -1177,15 +1183,16 @@ one block, where `load-reuse` keeps a repeatedly stored field in a register.
 
 Full runs `loop-unroll-exact` after loop rotation and dead-code cleanup. It
 accepts counted header/body loops and rotated one-block loops with at most eight
-literal iterations. Each loop may clone at most 128 instructions, within a
-768-instruction function budget. Integer operations and nonvolatile scalar
-loads and stores stay in iteration order; the pass does not reassociate
-recurrences. Local forwarding then removes redundant reads using the same
+literal iterations. Each loop may clone at most 160 instructions, within a
+768-instruction function budget. Scalar integer and floating-point operations,
+selections, and nonvolatile loads and stores stay in iteration order; the pass
+does not reassociate recurrences. Constant folding then removes the counter.
+Local forwarding then removes redundant reads using the same
 readability proofs as `load-reuse`; a store alone is not such a proof. Successive stores
 to the exact same scalar address collapse only when no intervening access,
 trap or source location can observe the earlier store. Input reads that may
-alias the field keep the writes separate. Calls, volatile accesses, floating
-operations, unsupported control flow and debugger locations reject the
+alias the field keep the writes separate. Calls, integer divisions, vector
+operations, volatile accesses, unsupported control flow and debugger locations reject the
 candidate. Empty lexical scopes alone do not prevent unrolling. The final induction update must not wrap in its comparison domain.
 
 ### stack-index-unroll
@@ -1226,8 +1233,10 @@ values). Division by zero and signed MIN/-1 still trap; signed MIN % -1 is zero.
 ## Terminal panic records
 
 Full runs `branch-facts`, `fold-zero-byte-suffix`, and `outline-cold` after
-tail-call cleanup. Branch facts use canonical integer comparisons and their
-complements. The opt-in
+tail-call cleanup. Branch facts track which of the less, equal and greater
+outcomes, signed and unsigned, remain possible for a pair of values. A block
+with several predecessors gains a fact when every edge proves it for its own
+arguments, so a rotated loop drops a check that repeats its condition. The opt-in
 `range-facts` pass also propagates scoped signed/unsigned constant bounds for
 i8 through i64. They also track zero/nonzero conditions and
 bounded add, subtract and multiply expressions when their endpoints stay in the

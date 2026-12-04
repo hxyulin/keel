@@ -221,6 +221,52 @@ fn exact_recurrence_preserves_scalar_order_and_trip_boundaries() {
     }
 }
 #[test]
+fn local_arrays_floats_and_selections_unroll_in_order() {
+    let source = r#"
+func @f(ptr, ptr, i64) -> i64 {
+    ss0 = stack_slot 24, align 8
+block0(v0: ptr, v1: ptr, v2: i64):
+    v3 = stack_addr ss0
+    v4 = iconst.i64 0
+    v5 = iconst.i64 3
+    v6 = fconst.f64 0.5
+    jump block1(v4, v6)
+block1(v7: i64, v8: f64):
+    v9 = icmp.ult v7, v5
+    brif v9, block2, block3
+block2:
+    v10 = shl v7, v5
+    v11 = ptradd v3, v10
+    v12 = sitofp.f64 v2
+    v13 = fdiv v12, v8
+    v14 = fsub v13, v6
+    v15 = fcmp.lt v14, v12
+    v16 = select v15, v14, v12
+    store v16, v11
+    v17 = iconst.i64 1
+    v18 = iadd v7, v17
+    jump block1(v18, v16)
+block3:
+    v19 = load.i64 v3
+    v20 = iconst.i64 16
+    v21 = ptradd v3, v20
+    v22 = load.i64 v21
+    v23 = xor v19, v22
+    return v23
+}
+"#;
+    let before = keel_ir::parse(source).unwrap();
+    let after = optimize(source);
+    assert!(!after.to_string().contains("brif"), "{after}");
+    for x in [0u64, 1, 3, 1000, u64::MAX, 1 << 63] {
+        assert_eq!(
+            super::support::execute(&before.functions[0], &[0, 0, x]),
+            super::support::execute(&after.functions[0], &[0, 0, x])
+        );
+    }
+}
+
+#[test]
 fn signed_and_unsigned_maximum_updates_do_not_wrap() {
     for ty in [Type::I32, Type::I64] {
         for signed in [false, true] {
@@ -410,7 +456,9 @@ fn rotation_cleanup_exposes_exact_loop_without_cloning_dead_aliases() {
 fn literal_and_symbol_templates_are_shared_across_iterations() {
     let src = format!(
         "decl @table()\n{}",
-        source(0, 8, Type::I64, true).replace(" v8=", " v50=symbol_addr @table\n v8=")
+        source(0, 8, Type::I64, true)
+            .replace("v7=iconst.i64 3", "v7=iconst.i64 11")
+            .replace(" v8=", " v50=symbol_addr @table\n v8=")
     );
     let after = optimize(&src);
     let f = &after.functions[0];
@@ -419,8 +467,7 @@ fn literal_and_symbol_templates_are_shared_across_iterations() {
             .filter(|(_, i)| matches!(f.inst_data(*i),D::Iconst {imm:n,..} if *n==imm))
             .count()
     };
-    assert_eq!(constants(3), 1, "One shared multiplier literal");
-    assert_eq!(constants(1), 1, "One shared induction-step literal");
+    assert_eq!(constants(11), 1, "One shared multiplier literal");
     assert_eq!(
         f.layout_insts()
             .filter(|(_, i)| matches!(f.inst_data(*i), D::SymbolAddr { .. }))

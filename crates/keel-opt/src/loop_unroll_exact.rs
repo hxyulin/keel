@@ -6,13 +6,13 @@ use crate::ir_match::{def, int_bits, int_const, uses_outside};
 use crate::loop_ir::{clone_inst, has_debug, remap};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
-    BinaryOp as B, Block, BlockCall, ConvertOp, Function, InsertPoint, Inst, InstData as D, IntCC,
-    StackSlot, Type, UnaryOp, Value,
+    BinaryOp as B, Block, BlockCall, Function, InsertPoint, Inst, InstData as D, IntCC, StackSlot,
+    Type, Value,
 };
 
 const MAX_TRIPS: usize = 8;
-const MAX_BODY: usize = 24;
-const MAX_CLONED: usize = 128;
+const MAX_BODY: usize = 48;
+const MAX_CLONED: usize = 160;
 const FUNCTION_BUDGET: usize = 768;
 const INDEXED_STACK_MAX_CLONED: usize = 192;
 const INDEXED_STACK_MAX_BLOCKS: usize = 64;
@@ -241,53 +241,26 @@ fn analyze(f: &Function, header: Block, scope: UnrollScope, budget: usize) -> Op
             {
                 return None;
             }
+            let scalar = |ty: Type| !ty.is_vector() && ty != Type::I128;
+            // Every operation keeps its place in the scalar order, so results
+            // and floating-point state match the loop's. Divisions and calls
+            // stay out because copies of them cost more than the loop saves.
             let allowed = match f.inst_data(i) {
-                D::Iconst { ty, .. } => ty.is_int(),
-                D::SymbolAddr { .. } => true,
-                D::StackAddr { .. } => matches!(scope, UnrollScope::StackReadback),
-                D::Binary {
-                    op:
-                        B::Iadd
-                        | B::Isub
-                        | B::Imul
-                        | B::And
-                        | B::Or
-                        | B::Xor
-                        | B::Shl
-                        | B::Ushr
-                        | B::Sshr
-                        | B::Rotl
-                        | B::Rotr
-                        | B::Ptradd,
-                    ..
-                } => true,
-                D::Unary {
-                    op:
-                        UnaryOp::Ineg
-                        | UnaryOp::Bnot
-                        | UnaryOp::Clz
-                        | UnaryOp::Ctz
-                        | UnaryOp::Popcnt
-                        | UnaryOp::Bswap,
-                    ..
-                } => true,
-                D::Convert {
-                    op: ConvertOp::Sext | ConvertOp::Uext | ConvertOp::Trunc,
-                    ..
-                } => true,
-                D::Icmp { .. } => true,
-                D::Store { flags, value, .. } => {
-                    !flags.volatile
-                        && matches!(
-                            f.value_type(*value),
-                            Type::I8 | Type::I16 | Type::I32 | Type::I64
-                        )
-                }
-                D::Load { flags, ty, .. } => {
-                    !flags.volatile && matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
-                }
+                D::Iconst { .. }
+                | D::Fconst { .. }
+                | D::SymbolAddr { .. }
+                | D::StackAddr { .. }
+                | D::Icmp { .. }
+                | D::Fcmp { .. }
+                | D::Select { .. }
+                | D::Fma { .. }
+                | D::Unary { .. }
+                | D::Convert { .. } => true,
+                D::Binary { op, .. } => !matches!(op, B::Udiv | B::Sdiv | B::Urem | B::Srem),
+                D::Store { flags, value, .. } => !flags.volatile && scalar(f.value_type(*value)),
+                D::Load { flags, .. } => !flags.volatile,
                 _ => false,
-            };
+            } && f.inst_results(i).iter().all(|&v| scalar(f.value_type(v)));
             if !allowed {
                 return None;
             }
@@ -346,7 +319,7 @@ fn clone_block(
         }
         let invariant = matches!(
             f.inst_data(i),
-            D::Iconst { .. } | D::SymbolAddr { .. } | D::StackAddr { .. }
+            D::Iconst { .. } | D::Fconst { .. } | D::SymbolAddr { .. } | D::StackAddr { .. }
         );
         let new = clone_inst(f, InsertPoint::Before(at), i, map);
         if invariant && let Some(original) = original {
@@ -409,10 +382,11 @@ fn run(f: &mut Function) -> bool {
         }
     }
     if changed {
-        if crate::load_reuse::run_local(f) {
-            crate::canonicalize::run(f);
-            crate::instcombine::run(f);
-        }
+        // The counter is now a literal in every copy.
+        crate::const_fold::run(f);
+        crate::load_reuse::run_local(f);
+        crate::canonicalize::run(f);
+        crate::instcombine::run(f);
         collapse_stores(f);
     }
     changed
