@@ -53,6 +53,8 @@ struct Graph<'a> {
     /// The block the loop is entered from.
     above: Block,
     header: Block,
+    /// The loop's blocks except its header.
+    body: &'a [Block],
     /// Operands come before their users.
     nodes: Vec<Node>,
     types: Vec<Type>,
@@ -440,6 +442,10 @@ impl Graph<'_> {
         if dest.block == self.header {
             path.next = args;
             return Some(path);
+        }
+        // Leaving the loop may lead back to the header by way of an outer loop.
+        if !self.body.contains(&dest.block) {
+            return None;
         }
         // An inner loop runs out of this.
         self.blocks = self.blocks.checked_sub(1)?;
@@ -997,6 +1003,7 @@ impl Plan {
             dom: &analysis.dom,
             above,
             header,
+            body: &blocks[1..],
             nodes: Vec::new(),
             types: Vec::new(),
             params: Vec::new(),

@@ -594,6 +594,23 @@ block4:
             " v21 = icmp.slt v10, v20",
             " v22 = iconst.i32 6700417\n v23 = umulhi v10, v22\n v24 = ushr v23, v1\n v27 = iconst.i32 641\n v28 = imul v24, v27\n v21 = icmp.eq v10, v28",
         ),
+        // An outer loop counts how often this one is left and entered again.
+        sum.replace(
+            " jump block1(v2, v3)",
+            " jump block5(v2, v3, v2)
+block5(v30: i32, v31: i64, v33: i32):
+ v34 = iconst.i32 1
+ v35 = iadd v33, v34
+ jump block1(v30, v31)",
+        )
+        .replace(
+            " v21 = icmp.slt",
+            " v36 = icmp.eq v10, v2
+ brif v36, block5(v4, v12, v35), block6
+block6:
+ v21 = icmp.slt",
+        )
+        .replace("return v4", "v37 = xor v4, v35\n return v37"),
         // Calls, and stores on some paths.
         format!(
             "decl @effect()\n{}",
