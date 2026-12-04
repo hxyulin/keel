@@ -565,6 +565,9 @@ impl Covers {
                 },
             );
         }
+        if present.compare && !present.inline_asm && selection.enabled(Cover::Aarch64CompareChain) {
+            compare_chain::select(func, &mut selection, uses);
+        }
         // Inline assembly can observe an earlier NZCV definition without a flag input.
         if present.select && select_compare && !present.inline_asm {
             selection.fuse_aarch64_selects(func, |data| immediate_operand(data).collect(), uses);

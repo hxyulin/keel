@@ -66,23 +66,25 @@ fn compare_only_inputs_stay_live_across_the_span_in_all_tiers() {
 }
 
 #[test]
-fn nonadjacent_narrow_compares_and_effects_keep_boolean_materialization() {
-    for bits in [8, 16] {
+fn compares_move_past_arithmetic_but_not_past_effects_or_a_long_gap() {
+    for (bits, gap) in [(8, GAP), (16, GAP), (64, "v3 = iadd v0, v1")] {
         let (text, _) = compile(
-            &source(bits, "eq", GAP),
+            &source(bits, "eq", gap),
             SelectionTier::Full,
             &AllocationTier::Full,
             &EMPTY,
         );
-        assert!(text.contains("\tcset\t"), "{text}");
+        assert!(!text.contains("\tcset\t"), "{text}");
     }
+    let long: String = (3..13)
+        .map(|v| format!("v{v} = iconst.i64 {v}\n"))
+        .collect();
     for gap in [
-        "v3 = iadd v0, v1",
         "v3 = udiv v0, v1",
         "v3 = stack_addr ss0\nv4 = load.i64 v3",
         "v3 = stack_addr ss0\nstore v0, v3",
         "call @clobber()",
-        "v3 = iconst.i64 1\nv4 = iconst.i64 2\nv5 = iconst.i64 3\nv6 = iconst.i64 4\nv7 = iconst.i64 5",
+        &long,
     ] {
         let src = format!("decl @clobber()\n{}", source(64, "eq", gap));
         let (text, _) = compile(&src, SelectionTier::Full, &AllocationTier::Full, &EMPTY);

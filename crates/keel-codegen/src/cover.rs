@@ -100,6 +100,8 @@ covers! {
     Aarch64PackedMinmax = "aarch64-packed-minmax", AARCH64;
     /// A pointer plus an extended, shifted i32 index as one ADD.
     Aarch64ExtendedAdd = "aarch64-extended-add", AARCH64;
+    /// Comparisons joined by AND and OR as one CMP and conditional compares.
+    Aarch64CompareChain = "aarch64-compare-chain", AARCH64;
     /// A single-use integer compare delayed to its select.
     Aarch64SelectCompare = "aarch64-select-compare", AARCH64;
     /// A load whose only use is a low-half widening, as one 8-byte load.

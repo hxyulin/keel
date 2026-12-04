@@ -169,6 +169,14 @@ pub(crate) struct MemoryUpdateBranch {
     pub borrow: bool,
 }
 
+/// One comparison of a chain, and whether OR rather than AND joins it to the
+/// comparisons before it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChainLink {
+    pub compare: Inst,
+    pub or: bool,
+}
+
 #[derive(Default, Debug)]
 pub struct Selection {
     pub(crate) switch_bounds: HashMap<Inst, (u64, u64)>,
@@ -200,6 +208,8 @@ pub struct Selection {
     pub(crate) binary_memory: HashMap<Inst, Value>,
     /// X86 adjacent quotient/multiply/subtract using the native remainder.
     pub(crate) division_remainders: HashMap<Inst, Inst>,
+    /// AArch64 comparisons joined by AND and OR, in evaluation order.
+    pub(crate) compare_chains: HashMap<Inst, Vec<ChainLink>>,
     /// Scalar compare consumed directly by a select.
     pub(crate) select_compares: HashMap<Inst, Inst>,
     /// Selects that read the flags of an earlier select's compare.
@@ -568,7 +578,8 @@ impl Selection {
         uses: &[u8],
         span: crate::fold::CompareSpan,
     ) -> HashSet<Value> {
-        let pairs = crate::fold::fused_compare_pairs(func, uses, span, |compare| {
+        let is_chain = |inst| self.compare_chains.contains_key(&inst);
+        let pairs = crate::fold::fused_compare_pairs(func, uses, span, is_chain, |compare| {
             // A selected memory compare or wrapped condition can read from a
             // slot whose lifetime ends before the branch.
             !self.compare_memory.contains_key(&compare)
@@ -629,7 +640,7 @@ impl Selection {
                 return (uses[cond.index()] == 1
                     && !func.attrs.x86_no_sse
                     && func.value_type(func.resolve(args[0])) == ty)
-                    .then(|| selection.delayed_compare(func, insts, end, cond))
+                    .then(|| selection.delayed_compare(func, insts, end, cond, Target::X86))
                     .flatten();
             }
             if !matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr) {
@@ -642,7 +653,7 @@ impl Selection {
             };
             if func.inst_results(compare).first() != Some(&cond) {
                 return (!has_inline_asm)
-                    .then(|| selection.delayed_compare(func, insts, end, cond))
+                    .then(|| selection.delayed_compare(func, insts, end, cond, Target::X86))
                     .flatten();
             }
             // A memory compare keeps its position and its Boolean result.
@@ -689,7 +700,7 @@ impl Selection {
         };
         let candidate = |selection: &Self, insts: &[Inst], end: usize, args: [Value; 3], cond| {
             reads_flags(func.value_type(func.resolve(args[1])))
-                .then(|| selection.delayed_compare(func, insts, end, cond))
+                .then(|| selection.delayed_compare(func, insts, end, cond, Target::Aarch64))
                 .flatten()
         };
         self.fuse_selects(
@@ -710,23 +721,26 @@ impl Selection {
         insts: &[Inst],
         end: usize,
         cond: Value,
+        target: Target,
     ) -> Option<Inst> {
         let select = insts[end];
         let ValueDef::Result(compare, _) = func.value_def(cond) else {
             return None;
         };
-        let (InstData::Icmp { args: inputs, .. } | InstData::Fcmp { args: inputs, .. }) =
-            *func.inst_data(compare)
-        else {
-            return None;
-        };
-        if !matches!(
-            func.value_type(func.resolve(inputs[0])),
-            Type::I32 | Type::I64 | Type::Ptr | Type::F32 | Type::F64
-        ) {
-            return None;
+        let arm = target == Target::Aarch64;
+        let chain = self.compare_chains.contains_key(&compare);
+        match *func.inst_data(compare) {
+            _ if chain => {}
+            InstData::Icmp { args, .. } | InstData::Fcmp { args, .. } => {
+                match func.value_type(func.resolve(args[0])) {
+                    Type::I32 | Type::I64 | Type::Ptr | Type::F32 | Type::F64 => {}
+                    Type::I8 | Type::I16 if arm => {}
+                    _ => return None,
+                }
+            }
+            _ => return None,
         }
-        let begin = end.saturating_sub(5);
+        let begin = end.saturating_sub(if arm { 12 } else { 5 });
         let start = begin + insts[begin..end].iter().position(|&i| i == compare)?;
         let location = func.inst_loc(select).map(|l| (l.file, l.line));
         if insts[start..=end].iter().any(|&i| {
@@ -738,7 +752,7 @@ impl Selection {
                     && (i == compare
                         || i == select
                         || !matches!(func.inst_data(i), InstData::Iconst { .. })))
-                || (i == compare && self.owner(i).is_some())
+                || (i == compare && !chain && self.owner(i).is_some())
                 || self.matches.contains_key(&i)
                 || self.conditions.contains_key(&i)
                 || self.has_constraint(i)
@@ -750,9 +764,13 @@ impl Selection {
             .iter()
             .all(|&i| {
                 let small = func.inst_results(i).len() == 1
-                    && matches!(func.value_type(func.first_result(i)), Type::I32 | Type::I64);
+                    && match func.value_type(func.first_result(i)) {
+                        Type::I32 | Type::I64 => true,
+                        Type::I8 | Type::I16 | Type::Ptr => arm,
+                        _ => false,
+                    };
                 small
-                    && matches!(
+                    && (matches!(
                         func.inst_data(i),
                         InstData::Iconst { .. }
                             | InstData::Binary {
@@ -767,7 +785,18 @@ impl Selection {
                                     | BinaryOp::Sshr,
                                 ..
                             }
-                    )
+                    ) || arm
+                        && matches!(
+                            func.inst_data(i),
+                            InstData::Binary {
+                                op: BinaryOp::Ptradd,
+                                ..
+                            } | InstData::Convert { .. }
+                                | InstData::StackAddr { .. }
+                                | InstData::Load { .. }
+                                | InstData::Icmp { .. }
+                                | InstData::Select { .. }
+                        ))
             })
             .then_some(compare)
     }

@@ -119,6 +119,7 @@ use std::fmt::Write;
 mod absolute_diff;
 mod aggregate_inputs;
 mod aggregate_outputs;
+mod compare_chain;
 mod compare_neon;
 mod constant_plan;
 mod direct;
@@ -1926,6 +1927,12 @@ impl<'a> FunctionCompiler<'a> {
             ) => {
                 let matched = self.selection.matches[&inst].clone();
                 self.selected(result, matched);
+            }
+            Some(Cover::Aarch64CompareChain) => {
+                let cc = self.compare(inst);
+                let d = self.def_reg(result);
+                self.mach("cset", [Reg::w(d).into(), cc.into()]);
+                self.def_done(result, d);
             }
             // The root's own lowering reads these covers' plans. Address
             // covers own the covered `ptradd`, which never reaches here.
@@ -4270,6 +4277,10 @@ impl<'a> FunctionCompiler<'a> {
             let a = self.use_reg(source, S0);
             self.mach("tst", [reg(a, ty).into(), Arg::imm(mask)]);
             return cond_code(cond);
+        }
+        if let Some(links) = self.selection.compare_chains.get(&inst) {
+            let links = links.clone();
+            return self.compare_chain(&links);
         }
         if let Some(&(source, invert)) = self.selection.conditions.get(&inst) {
             let cc = self.compare(source);

@@ -1,4 +1,6 @@
 //! Bounded integer compare/select covers publish all leaves before allocation.
+#[path = "arm_compare_select/arm_compare_chain.rs"]
+mod arm_compare_chain;
 #[path = "arm_compare_select/arm_scalar_abs.rs"]
 mod arm_scalar_abs;
 #[path = "arm_compare_select/arm_wave6_compare_spans.rs"]
@@ -168,7 +170,7 @@ block0(v0:i64,v1:i64):
     }
 }
 #[test]
-fn barriers_shared_conditions_narrow_types_and_window_bound_stay_materialized() {
+fn barriers_shared_conditions_and_window_bound_stay_materialized() {
     let base = source("i64", "i64", "slt", "GAP");
     let cross_block = base
         .replace("GAP", "")
@@ -183,17 +185,20 @@ fn barriers_shared_conditions_narrow_types_and_window_bound_stay_materialized() 
         .0
         .contains("\tcset\t")
     );
+    let long: String = (8..21)
+        .map(|v| format!("v{v} = iconst.i64 {v}\n "))
+        .collect();
     for gap in [
         "store v0,v4",
-        "v8 = load.i64 v4",
         "v8 = sdiv v0,v1",
         "v8 = call @poll()",
-        "v8 = iconst.i64 1\n v9 = iconst.i64 2\n v10 = iconst.i64 3\n v11 = iconst.i64 4\n v12 = iconst.i64 5",
+        &long,
         "v8 = uext.i64 v5",
     ] {
         let mut src = base.replace("GAP", gap);
-        if gap.contains("v12 =") {
-            src = src.replace("store v0,v4", "store v0,v4\n store v8,v4\n store v9,v4\n store v10,v4\n store v11,v4\n store v12,v4");
+        if gap == long {
+            let stores: String = (8..21).map(|v| format!("\n store v{v},v4")).collect();
+            src = src.replace("store v0,v4", &format!("store v0,v4{stores}"));
         }
         let src = format!("decl @poll()->i64\n{src}");
         for sel in [SelectionTier::Baseline, SelectionTier::Full] {
@@ -202,14 +207,10 @@ fn barriers_shared_conditions_narrow_types_and_window_bound_stay_materialized() 
         }
     }
     for src in [
-        source("i8", "i64", "slt", ""),
+        source("i8", "i64", "slt", "v8 = load.i64 v4"),
         source("i16", "i64", "slt", ""),
     ] {
-        assert!(
-            compile(&src, SelectionTier::Full, AllocationTier::Full, &EMPTY)
-                .0
-                .contains("\tcset\t")
-        );
+        fused(&compile(&src, SelectionTier::Full, AllocationTier::Full, &EMPTY).0);
     }
     let gap = "v8 = iconst.i64 1\n v9 = iconst.i64 2\n v10 = iconst.i64 3\n v11 = iconst.i64 4";
     let src = base.replace("GAP", gap).replace(

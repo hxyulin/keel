@@ -4,7 +4,7 @@
 	.p2align	2
 _k_vla:
 Lk_vla_begin:
-	; regalloc: v0=x20 v1=x10 v2=x23 v4=x21 v5=x22 v6=x9 v7=x9 v8=x21 v12=x10 v13=x21 v15=x9 v16=x9 v18=x22 v19=x9 v20=x10 v22=x9 v23=x10 v24=x9 v25=x9 v31=x10 v37=x9 v38=x9 v39=x10 v40=x11 v41=x10 v42=x9 v45=x9 v47=d19 v48=d19 v49=d20 v50=d21 v51=d22 v52=x11 v53=d23 v54=d19 v57=d23 v58=d20 v61=d23 v62=d21 v65=d23 v66=d22 v68=x12 v70=x11 v73=d19 v74=d19 v75=d19 v76=x10 v88=x11 v89=x10 v91=x12 v92=x13
+	; regalloc: v0=x20 v1=x10 v2=x23 v4=x21 v5=x22 v6=x9 v7=x9 v8=x21 v12=x10 v13=x21 v15=x9 v16=x9 v18=x22 v19=x9 v20=x10 v22=x9 v23=x10 v24=x9 v25=x9 v31=x10 v37=x9 v39=x10 v40=x11 v45=x9 v47=d19 v48=d19 v49=d20 v50=d21 v51=d22 v52=x11 v53=d23 v54=d19 v57=d23 v58=d20 v61=d23 v62=d21 v65=d23 v66=d22 v68=x12 v70=x11 v73=d19 v74=d19 v75=d19 v76=x10 v88=x11 v89=x12 v91=x12 v92=x13
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -49,24 +49,20 @@ Lk_vla_block7:
 	; v37 = and v0, v79
 	and	x9, x20, #0x1fffffffffffffff
 	; v38 = icmp.eq v0, v37
-	cmp	x20, x9
-	cset	w9, eq
 	; v39 = ptrtoint.i64 v5
 	mov	x10, x22
 	; v40 = iadd v4, v39
 	add	x11, x21, x10
 	; v41 = icmp.ule v39, v40
-	cmp	x10, x11
-	cset	w10, ls
 	; v42 = and v38, v41
-	and	w9, w9, w10
 	; v89 = iconst.i64 0
-	movz	x10, #0x0
+	movz	x12, #0x0
 	; brif v42, block5, block1(v89, v89)
-	tst	w9, #255
-	b.ne	Lk_vla_block5
-	mov	x9, x10
-	mov	x21, x10
+	cmp	x20, x9
+	ccmp	x10, x11, #2, eq
+	b.ls	Lk_vla_block5
+	mov	x9, x12
+	mov	x21, x12
 	b	Lk_vla_block1
 Lk_vla_block5:
 	; v78 = iconst.i64 -8

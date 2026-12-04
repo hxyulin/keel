@@ -623,8 +623,37 @@ pub(super) fn lower(op: &str, a: &[Arg]) -> Instruction {
                 (F::cond, cc(*a.last().unwrap()) ^ u32::from(op == "cset")),
             ],
         ),
-        "ccmp" => Instruction::new(
-            by_word([O::CCMP_32_condcmp_reg, O::CCMP_64_condcmp_reg]),
+        "ccmp" | "ccmn" => {
+            let (opcodes, right) = match (op, a[1]) {
+                ("ccmp", Arg::Reg(_)) => (
+                    [O::CCMP_32_condcmp_reg, O::CCMP_64_condcmp_reg],
+                    (F::Rm, rn),
+                ),
+                ("ccmp", imm) => (
+                    [O::CCMP_32_condcmp_imm, O::CCMP_64_condcmp_imm],
+                    (F::imm5, imm.number() as u32),
+                ),
+                (_, imm) => (
+                    [O::CCMN_32_condcmp_imm, O::CCMN_64_condcmp_imm],
+                    (F::imm5, imm.number() as u32),
+                ),
+            };
+            Instruction::new(
+                by_word(opcodes),
+                [
+                    (F::Rn, d.number),
+                    right,
+                    (F::nzcv, a[2].number() as u32),
+                    (F::cond, cc(a[3])),
+                ],
+            )
+        }
+        "fccmp" => Instruction::new(
+            if d.class == 's' {
+                O::FCCMP_S_floatccmp
+            } else {
+                O::FCCMP_D_floatccmp
+            },
             [
                 (F::Rn, d.number),
                 (F::Rm, rn),

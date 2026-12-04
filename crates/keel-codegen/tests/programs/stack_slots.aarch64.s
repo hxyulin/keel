@@ -4,7 +4,7 @@
 	.p2align	2
 _main:
 Lmain_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v5=x12 v6=x12 v7=x12 v8=x13 v9=x13 v10=x13 v11=x12 v12=x11 v13=x10 v14=x11 v15=x12 v17=x12 v18=x12 v19=x12 v21=x12 v22=x11 v23=x12 v24=x10 v25=x9 v26=x10 v28=x10 v29=x9 v30=x10 v31=x11 v32=x12 v33=x12 v34=x13 v36=x12 v37=x13 v38=x9 v39=x11 v40=x12 v42=x11 v43=x12 v44=x9 v45=x11 v46=x11 v47=x12 v48=x11 v49=x12 v50=x9 v51=x11 v52=x11 v53=x11 v54=x12 v55=x11 v56=x12 v57=x9 v58=x11 v59=x12 v60=x13 v61=x10 v62=x14 v63=x10 v64=x10 v65=x10 v66=x11 v67=x9 v68=x10 v69=x11 v70=x10 v71=x11 v72=x10 v74=x12 v75=x9 v76=x10 v77=x11 v78=x10 v79=x11 v80=x10 v81=x11 v83=x12 v84=x9
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v5=x12 v6=x12 v7=x12 v8=x13 v9=x13 v10=x13 v11=x12 v12=x11 v13=x10 v14=x11 v15=x12 v17=x12 v18=x12 v19=x12 v21=x12 v22=x11 v23=x12 v24=x10 v25=x9 v26=x10 v28=x10 v29=x9 v30=x10 v31=x11 v32=x12 v33=x12 v34=x13 v36=x12 v37=x13 v38=x9 v39=x11 v40=x12 v42=x11 v43=x12 v44=x9 v45=x11 v46=x11 v47=x12 v49=x12 v50=x9 v51=x11 v52=x11 v53=x11 v54=x12 v56=x13 v57=x9 v58=x11 v59=x12 v60=x11 v61=x10 v62=x13 v63=x10 v64=x10 v66=x11 v67=x9 v68=x10 v69=x11 v70=x10 v71=x11 v72=x10 v74=x12 v75=x9 v76=x10 v77=x11 v78=x10 v79=x11 v80=x10 v81=x11 v83=x12 v84=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -100,12 +100,10 @@ Lmain_block5:
 	ldrb	w11, [x10]
 	; v47 = iconst.i8 68
 	; v48 = icmp.ne v46, v47
-	cmp	w11, #68
-	cset	w11, ne
 	; v49 = iconst.i32 4
 	movz	w12, #0x4
 	; v50 = select v48, v49, v44
-	tst	w11, #255
+	cmp	w11, #68
 	csel	w9, w12, w9, ne
 	; v51 = iconst.i64 2
 	; v52 = ptradd v30, v51
@@ -115,14 +113,12 @@ Lmain_block5:
 	; v54 = iconst.i16 4386
 	movz	w12, #0x1122
 	; v55 = icmp.ne v53, v54
+	; v56 = iconst.i32 5
+	movz	w13, #0x5
+	; v57 = select v55, v56, v50
 	uxth	w17, w12
 	cmp	w11, w17
-	cset	w11, ne
-	; v56 = iconst.i32 5
-	movz	w12, #0x5
-	; v57 = select v55, v56, v50
-	tst	w11, #255
-	csel	w9, w12, w9, ne
+	csel	w9, w13, w9, ne
 	; v58 = iconst.i8 127
 	movz	w11, #0x7f
 	; v59 = stack_addr ss2
@@ -131,28 +127,26 @@ Lmain_block5:
 	; store v58, v59
 	strb	w11, [x12]
 	; v60 = iconst.i64 -1
-	movn	x13, #0x0
+	movn	x11, #0x0
 	; store v60, v30
-	str	x13, [sp, #5048]
+	str	x11, [sp, #5048]
 	; v61 = stack_addr ss4
 	add	x10, sp, #960
 	add	x10, x10, #1, lsl #12
 	; store v60, v61
-	str	x13, [sp, #5056]
+	str	x11, [sp, #5056]
 	; v62 = iconst.i64 8
 	; v63 = ptradd v61, v62
 	add	x10, x10, #8
 	; store v60, v63
-	str	x13, [x10]
+	str	x11, [x10]
 	; v64 = load.i8 v59
 	ldrb	w10, [x12]
 	; v65 = icmp.ne v64, v58
-	cmp	w10, #127
-	cset	w10, ne
 	; v66 = iconst.i32 6
 	movz	w11, #0x6
 	; v67 = select v65, v66, v57
-	tst	w10, #255
+	cmp	w10, #127
 	csel	w9, w11, w9, ne
 	; v68 = stack_addr ss0
 	add	x10, sp, #0
