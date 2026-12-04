@@ -4,6 +4,9 @@
 //! circle of the type's bit patterns. When both tests must pass to reach a
 //! block and their intervals meet in one interval, `x - low <= size` decides
 //! both. This covers `c >= 'A' && c <= 'Z'`, its negation and the like.
+//!
+//! When either test can leave for one block and their intervals differ in one
+//! bit, as the two cases of a letter do, one test ignores that bit.
 use crate::ir_match::int_bits;
 use crate::scratch::Scratch;
 use keel_ir::{
@@ -31,7 +34,8 @@ pub(crate) fn run(f: &mut Function) -> bool {
     let mut changed = false;
     let mut blocks: Scratch<Block> = Scratch::new();
     blocks.extend(f.blocks());
-    for &head in &blocks {
+    // Later tests first, so that an earlier one meets them already merged.
+    for &head in blocks.iter().rev() {
         while let Some(second) = merge(f, head, &edges) {
             // The edge from `second` to the shared exit is gone.
             edges[second.exit.index()] -= 1;
@@ -83,8 +87,13 @@ fn merge(f: &mut Function, head: Block, edges: &[u32]) -> Option<Merged> {
         let ty = f.value_type(value);
         let circle = size(ty)?;
         let pass = |set: Interval, edge| if edge == 0 { set } else { inverse(set, circle) };
-        let Some(both) = intersect(pass(first, taken), pass(second, 1 - out), circle) else {
-            continue;
+        let (first, second) = (pass(first, taken), pass(second, 1 - out));
+        let merged = match intersect(first, second, circle) {
+            Some(both) => (None, both),
+            None => match one_bit_apart(inverse(first, circle), inverse(second, circle)) {
+                Some((bit, leaving)) => (Some(bit), leaving),
+                None => continue,
+            },
         };
         let through = inner[1 - out].clone();
         let exit = exit.clone();
@@ -93,14 +102,19 @@ fn merge(f: &mut Function, head: Block, edges: &[u32]) -> Option<Merged> {
         for i in body {
             f.move_inst(i, InsertPoint::Before(term));
         }
-        let cond = contains(f, term, value, both);
-        f.replace_inst(
-            term,
-            InstData::Brif {
-                cond,
-                dests: Box::new([through, exit]),
-            },
-        );
+        let (ignored, set) = merged;
+        let mut dests = Box::new([through, exit]);
+        let mut value = value;
+        if let Some(bit) = ignored {
+            let mask = !(bit as i64);
+            let mask = f.ins(InsertPoint::Before(term)).iconst(ty, mask);
+            value = f
+                .ins(InsertPoint::Before(term))
+                .binary(BinaryOp::And, value, mask);
+            dests.swap(0, 1);
+        }
+        let cond = contains(f, term, value, set);
+        f.replace_inst(term, InstData::Brif { cond, dests });
         return Some(Merged {
             block,
             exit: exit_block,
@@ -112,7 +126,12 @@ fn merge(f: &mut Function, head: Block, edges: &[u32]) -> Option<Merged> {
 fn movable(f: &Function, i: Inst) -> bool {
     matches!(
         f.inst_data(i),
-        InstData::Iconst { .. } | InstData::Icmp { .. }
+        InstData::Iconst { .. }
+            | InstData::Icmp { .. }
+            | InstData::Binary {
+                op: BinaryOp::Iadd,
+                ..
+            }
     ) && f.resolve(f.first_result(i)) == f.first_result(i)
 }
 
@@ -133,10 +152,22 @@ fn test(f: &Function, term: Inst) -> Option<(Value, Interval, [BlockCall; 2])> {
         && let InstData::Icmp { cond: cc, args } = *f.inst_data(i)
     {
         let k = int_bits(f, args[1])?;
-        (
-            f.resolve(args[0]),
-            interval(cc, k, size(f.value_type(args[0]))?),
-        )
+        let circle = size(f.value_type(args[0]))?;
+        let set = interval(cc, k, circle)?;
+        let value = f.resolve(args[0]);
+        // A range test may subtract the range's start first.
+        if let ValueDef::Result(i, 0) = f.value_def(value)
+            && let InstData::Binary {
+                op: BinaryOp::Iadd,
+                args: [base, offset],
+            } = *f.inst_data(i)
+            && let Some(offset) = int_bits(f, offset)
+        {
+            let start = (set.start + circle - offset) % circle;
+            (f.resolve(base), Some(Interval { start, ..set }))
+        } else {
+            (value, Some(set))
+        }
     } else {
         // The branch tests the value itself for zero.
         (cond, interval(IntCC::Ne, 0, size(f.value_type(cond))?))
@@ -183,6 +214,16 @@ fn intersect(a: Interval, b: Interval, circle: u128) -> Option<Interval> {
         start: (a.start + start) % circle,
         len,
     })
+}
+
+/// The bit in which the values of `a` and `b` differ, and the interval without
+/// it.
+fn one_bit_apart(a: Interval, b: Interval) -> Option<(u128, Interval)> {
+    let bit = a.start ^ b.start;
+    let start = a.start & !bit;
+    // No value may carry into the bit.
+    (a.len == b.len && bit.is_power_of_two() && start % (2 * bit) + a.len <= bit)
+        .then_some((bit, Interval { start, len: a.len }))
 }
 
 /// Test whether `value` is in `set` with at most one addition.
@@ -292,6 +333,67 @@ mod tests {
             }
         }
         assert!(merged > 4000, "{merged}");
+    }
+
+    #[test]
+    fn ranges_that_differ_in_one_bit_share_a_test() {
+        // The two starts, their common length, and whether one test is enough.
+        for (a, b, len, merges) in [
+            (b'a', b'A', 26, true),
+            (b'A', b'a', 26, true),
+            (b'A', b'a', 31, true),
+            // Adjacent ranges are one interval.
+            (b'A', b'a', 32, true),
+            // Some values carry into the bit.
+            (b'Z', b'z', 10, false),
+            (b'!', b'$', 1, false),
+            (b'(', b'*', 1, true),
+            (0x00, 0x80, 127, true),
+            (0xf0, 0x70, 15, true),
+            (b'A', b'q', 10, false),
+        ] {
+            for (first, second) in [
+                ("block3(v9), block1", "block3(v8), block2"),
+                ("block3(v9), block1", "block2, block3(v8)"),
+            ] {
+                let inverted = second.starts_with("block2");
+                let source = format!(
+                    "func @run(i8) -> i32 {{
+                    block0(v0: i8):
+                        v1 = iconst.i8 {}
+                        v2 = iadd v0, v1
+                        v3 = iconst.i8 {len}
+                        v4 = icmp.ult v2, v3
+                        v9 = iconst.i32 7
+                        brif v4, {first}
+                    block1:
+                        v5 = iconst.i8 {}
+                        v6 = iadd v0, v5
+                        v7 = icmp.{} v6, v3
+                        v8 = iconst.i32 7
+                        brif v7, {second}
+                    block2:
+                        v10 = iconst.i32 5
+                        return v10
+                    block3(v11: i32):
+                        return v11
+                    }}",
+                    a.wrapping_neg() as i8,
+                    b.wrapping_neg() as i8,
+                    if inverted { "uge" } else { "ult" },
+                );
+                let before = keel_ir::parse(&source).unwrap();
+                let mut after = before.clone();
+                assert_eq!(run(&mut after.functions[0]), merges, "{source}");
+                keel_ir::verify_module(&after).unwrap();
+                for x in i8::MIN..=i8::MAX {
+                    let [old, new] = [&before, &after]
+                        .map(|m| Interpreter::new(m).call("run", &[Val::I8(x as _)]));
+                    assert!(matches!(old, Outcome::Return(_)));
+                    assert_eq!(old, new, "{x} in {source}");
+                }
+            }
+        }
     }
 
     #[test]
