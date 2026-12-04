@@ -498,15 +498,13 @@ macro_rules! control_edges {
         }
 
         fn brif_edges(&mut self, inst: Inst, dests: &[BlockCall; 2], condition: $condition) {
-            let (next, backedge) = (self.next_block, self.preferred_backedge);
-            let then_block = Some(dests[0].block);
-            let else_block = Some(dests[1].block);
+            let next = self.next_block;
+            let [then_order, else_order] = [0, 1].map(|i| self.emitted[dests[i].block.index()]);
             let then_noop = self.block_args_noop(&dests[0], 0);
-            // Branch directly to an edge with no copies. Prefer a false
-            // fallthrough or a true loop backedge when both edges are available.
-            let direct = if then_noop
-                && (next == else_block || (backedge == then_block && next != then_block))
-            {
+            // Branch directly to an edge with no copies. When both edges are
+            // available, prefer a false fallthrough, then the back edge of the
+            // innermost loop: the other edge needs a second branch.
+            let direct = if then_noop && (next == Some(dests[1].block) || then_order > else_order) {
                 Some(0)
             } else if self.block_args_noop(&dests[1], 1) {
                 Some(1)

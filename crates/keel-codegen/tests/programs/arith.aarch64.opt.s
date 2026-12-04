@@ -558,7 +558,7 @@ Lload_u8_end:
 	.p2align	2
 _swap_loop:
 Lswap_loop_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x9 v4=x10 v5=x11 v9=x11 v10=x11 v12=x9
+	; regalloc: v0=x9 v1=x10 v2=x11 v9=x11 v10=x11 v12=x9 v13=x9 v14=x10 v15=x11 v16=x9 v17=x10
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -569,26 +569,32 @@ Lswap_loop_begin:
 	mov	x10, x1
 	mov	x11, x2
 Lswap_loop_block0:
-	; jump block1(v0, v1, v2)
-Lswap_loop_block1:
 	; v6 = iconst.i64 0
-	; v7 = icmp.eq v5, v6
-	; brif v7, block3, block2
+	; v7 = icmp.eq v2, v6
+	; brif v7, block3(v0, v1), block2(v0, v1, v2)
 	cbz	x11, Lswap_loop_block3
 Lswap_loop_block2:
 	; v8 = iconst.i64 1
-	; v9 = isub v5, v8
+	; v9 = isub v15, v8
 	sub	x11, x11, #1
-	; jump block1(v4, v3, v9)
+	; v19 = iconst.i64 0
+	; v20 = icmp.eq v9, v19
+	; brif v20, block3(v14, v13), block2(v14, v13, v9)
+	cbnz	x11, Lswap_loop_inst6_else
 	mov	x16, x9
 	mov	x9, x10
 	mov	x10, x16
-	b	Lswap_loop_block1
+	b	Lswap_loop_block3
+Lswap_loop_inst6_else:
+	mov	x16, x9
+	mov	x9, x10
+	mov	x10, x16
+	b	Lswap_loop_block2
 Lswap_loop_block3:
 	; v10 = iconst.i64 10
 	movz	x11, #0xa
-	; v11 = imul v3, v10
-	; v12 = iadd v4, v11
+	; v11 = imul v16, v10
+	; v12 = iadd v17, v11
 	madd	x9, x9, x11, x10
 	; return v12
 	mov	x0, x9

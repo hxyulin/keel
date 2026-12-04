@@ -927,8 +927,8 @@ struct FunctionCompiler<'a> {
     /// The block emitted after the current one, which a branch can fall
     /// through to.
     next_block: Option<Block>,
-    preferred_backedge: Option<Block>,
-    prefer_word_loop_backedges: bool,
+    /// One more than the position of each emitted block, or zero.
+    emitted: Vec<u32>,
     out: Output,
     uses_trap: bool,
     /// Exception handling, for a function with a personality.
@@ -1342,8 +1342,7 @@ impl<'a> FunctionCompiler<'a> {
             share_returns,
             return_epilogue_emitted: false,
             next_block: None,
-            preferred_backedge: None,
-            prefer_word_loop_backedges: goal == crate::CodegenGoal::Speed,
+            emitted: Vec::new(),
             out: if linux && !structured {
                 Output::ElfText(Default::default())
             } else {
@@ -1611,14 +1610,10 @@ impl<'a> FunctionCompiler<'a> {
             backend_scope!(LoweringBody);
             // Only reachable blocks, in the order the allocator numbered them.
             let order = self.alloc.order.clone();
-            let backedges = if self.prefer_word_loop_backedges {
-                crate::word_compare_loops::layout(func).backedges
-            } else {
-                Default::default()
-            };
+            self.emitted = vec![0; func.num_blocks()];
             for (i, &block) in order.iter().enumerate() {
                 self.next_block = order.get(i + 1).copied();
-                self.preferred_backedge = backedges.get(&block).copied();
+                self.emitted[block.index()] = i as u32 + 1;
                 self.out.label_name(self.block_name(block));
                 let flags_producer = if let Some(sequences) = self.sequence_recorder() {
                     sequences.begin_block(block);

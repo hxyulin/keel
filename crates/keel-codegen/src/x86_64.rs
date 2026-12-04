@@ -1043,7 +1043,8 @@ struct FunctionCompiler<'a> {
     /// The block emitted after the current one, which a branch can fall
     /// through to.
     next_block: Option<Block>,
-    preferred_backedge: Option<Block>,
+    /// One more than the position of each emitted block, or zero.
+    emitted: Vec<u32>,
     out: Output,
     uses_trap: bool,
     /// Float-to-integer casts whose saturation follows the function's blocks.
@@ -1594,7 +1595,7 @@ impl<'a> FunctionCompiler<'a> {
             buffered: false,
             saved,
             next_block: None,
-            preferred_backedge: None,
+            emitted: Vec::new(),
             features,
             feature_error: None,
             out: Output::new(structured),
@@ -1755,16 +1756,17 @@ impl<'a> FunctionCompiler<'a> {
 
             // Only reachable blocks, in the order the allocator numbered them.
             let order = self.alloc.order.clone();
-            let loop_layout = if self.goal == crate::CodegenGoal::Size {
-                crate::word_compare_loops::Layout::default()
+            let aligned_loops = if self.goal == crate::CodegenGoal::Size {
+                Default::default()
             } else {
-                crate::word_compare_loops::layout(func)
+                crate::word_compare_loops::headers(func)
             };
+            self.emitted = vec![0; func.num_blocks()];
             for (i, &block) in order.iter().enumerate() {
                 self.load_base = None;
                 self.next_block = order.get(i + 1).copied();
-                self.preferred_backedge = loop_layout.backedges.get(&block).copied();
-                if !func.attrs.x86_no_loop_alignment && loop_layout.headers.contains(&block) {
+                self.emitted[block.index()] = i as u32 + 1;
+                if !func.attrs.x86_no_loop_alignment && aligned_loops.contains(&block) {
                     // A 32-byte fetch boundary costs at most 31 bytes per header.
                     self.out.align(5);
                 }

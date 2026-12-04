@@ -358,20 +358,18 @@
 	add	rsi, 7
 	# v6 = iconst.i64 0
 	xor	r9d, r9d
-	# jump block1(v1, v6)
-.Linvariant_block1:
 	# v24 = iconst.i64 0
-	# v10 = icmp.eq v7, v24
-	# brif v10, block3, block2
+	# v10 = icmp.eq v1, v24
+	# brif v10, block3(v6), block2(v1, v6)
 	cmp	rdi, 0
 	je	".Linvariant_block3"
 .Linvariant_block2:
-	# v11 = iadd v3, v8
+	# v11 = iadd v3, v26
 	add	r9, r8
 	# v12 = xor v5, v11
 	xor	r9, rsi
 	# v13 = iconst.i64 1
-	# v14 = isub v7, v13
+	# v14 = isub v25, v13
 	sub	rdi, 1
 	# v15 = iconst.i64 5
 	# v16 = imul v14, v15
@@ -387,10 +385,13 @@
 	imul	rbx, r12
 	# v22 = iadd v12, v21
 	add	r9, rbx
-	# jump block1(v14, v22)
-	jmp	".Linvariant_block1"
+	# v29 = iconst.i64 0
+	# v30 = icmp.eq v14, v29
+	# brif v30, block3(v22), block2(v14, v22)
+	cmp	rdi, 0
+	jne	".Linvariant_block2"
 .Linvariant_block3:
-	# return v8
+	# return v28
 	mov	rax, r9
 	lea	rsp, [rbp + -16]
 	pop	r12

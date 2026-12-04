@@ -687,27 +687,34 @@
 	mov	rsi, rdi
 	mov	rdi, r11
 .Lswap_loop_block0:
-	# jump block1(v0, v1, v2)
-.Lswap_loop_block1:
 	# v6 = iconst.i64 0
-	# v7 = icmp.eq v5, v6
-	# brif v7, block3, block2
+	# v7 = icmp.eq v2, v6
+	# brif v7, block3(v0, v1), block2(v0, v1, v2)
 	cmp	r8, 0
 	je	".Lswap_loop_block3"
 .Lswap_loop_block2:
 	# v8 = iconst.i64 1
-	# v9 = isub v5, v8
+	# v9 = isub v15, v8
 	sub	r8, 1
-	# jump block1(v4, v3, v9)
+	# v19 = iconst.i64 0
+	# v20 = icmp.eq v9, v19
+	# brif v20, block3(v14, v13), block2(v14, v13, v9)
+	cmp	r8, 0
+	jne	".Lswap_loop_inst6_else"
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
-	jmp	".Lswap_loop_block1"
+	jmp	".Lswap_loop_block3"
+.Lswap_loop_inst6_else:
+	mov	r11, rsi
+	mov	rsi, rdi
+	mov	rdi, r11
+	jmp	".Lswap_loop_block2"
 .Lswap_loop_block3:
 	# v10 = iconst.i64 10
-	# v11 = imul v3, v10
+	# v11 = imul v16, v10
 	imul	rsi, rsi, 10
-	# v12 = iadd v4, v11
+	# v12 = iadd v17, v11
 	add	rdi, rsi
 	# return v12
 	mov	rax, rdi

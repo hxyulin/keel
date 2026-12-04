@@ -1,22 +1,16 @@
-//! Find small, call-free word-comparison loops for native block layout.
+//! Find small, call-free word-comparison loops to align on x86-64.
 use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
-use keel_ir::fxhash::{FxHashMap, FxHashSet};
+use keel_ir::fxhash::FxHashSet;
 use keel_ir::{BinaryOp, Block, Function, InstData, Type, ValueDef};
 
-#[derive(Default)]
-pub(crate) struct Layout {
-    pub(crate) headers: FxHashSet<Block>,
-    pub(crate) backedges: FxHashMap<Block, Block>,
-}
-
-pub(crate) fn layout(f: &Function) -> Layout {
-    let mut layout = Layout::default();
+pub(crate) fn headers(f: &Function) -> FxHashSet<Block> {
+    let mut headers = FxHashSet::default();
     if f.blocks().count() < 2 {
-        return layout;
+        return headers;
     }
     let candidates: Vec<_> = f.blocks().filter(|&b| word_compare(f, b)).collect();
     if candidates.is_empty() {
-        return layout;
+        return headers;
     }
     let cfg = ControlFlowGraph::compute(f);
     let dom = DominatorTree::compute(f, &cfg);
@@ -30,7 +24,6 @@ pub(crate) fn layout(f: &Function) -> Layout {
         if pending.is_empty() || Some(header) == f.entry_block() {
             continue;
         }
-        let latches = pending.clone();
         let mut members = FxHashSet::default();
         members.insert(header);
         let mut instructions = f.block_insts(header).len();
@@ -60,23 +53,15 @@ pub(crate) fn layout(f: &Function) -> Layout {
             // Padding an interior compare block puts NOPs on the hot
             // fall-through path from the bounds check.
             if candidates.iter().any(|block| members.contains(block)) {
-                layout.headers.insert(header);
-                for latch in latches {
-                    let successors = cfg.succs(latch);
-                    if successors.len() == 2
-                        && successors.iter().any(|block| !members.contains(block))
-                    {
-                        layout.backedges.insert(latch, header);
-                    }
-                }
+                headers.insert(header);
             }
             // At most 248 bytes of loop padding per function.
-            if layout.headers.len() == 8 {
+            if headers.len() == 8 {
                 break;
             }
         }
     }
-    layout
+    headers
 }
 
 fn word_compare(f: &Function, b: Block) -> bool {
@@ -129,7 +114,7 @@ block3:
         keel_ir::verify_module(&module).unwrap();
         let func = &module.functions[0];
         assert_eq!(
-            layout(func).headers,
+            headers(func),
             [func.blocks().nth(1).unwrap()].into_iter().collect()
         );
     }
@@ -178,8 +163,7 @@ exit:
         let source = "func @loop(ptr, ptr) -> i64 {\nblock0(v0: ptr, v1: ptr):\n jump block1\nblock1:\n v2 = load.i64 v0\n v3 = load.i64 v1\n v4 = xor v2, v3\n brif v4, block1, block2(v4)\nblock2(v5: i64):\n return v5\n}\n";
         let m = keel_ir::parse(source).unwrap();
         keel_ir::verify_module(&m).unwrap();
-        let layout = layout(&m.functions[0]);
-        let h = &layout.headers;
+        let h = headers(&m.functions[0]);
         assert_eq!(h.len(), 1);
         let pipeline = crate::CodegenPipeline {
             selector: &crate::SelectionTier::Full,
@@ -197,7 +181,6 @@ exit:
         );
         let header = m.functions[0].blocks().nth(1).unwrap();
         assert!(h.contains(&header));
-        assert_eq!(layout.backedges.get(&header), Some(&header));
         for body in [
             source.replace("xor v2, v3", "iadd v2, v3"),
             format!(
@@ -207,7 +190,7 @@ exit:
         ] {
             let m = keel_ir::parse(&body).unwrap();
             keel_ir::verify_module(&m).unwrap();
-            assert!(super::layout(&m.functions[0]).headers.is_empty());
+            assert!(headers(&m.functions[0]).is_empty());
         }
     }
 }

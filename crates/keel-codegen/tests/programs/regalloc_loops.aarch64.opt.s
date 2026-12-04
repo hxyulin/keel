@@ -272,7 +272,7 @@ Lrotate_many_end:
 	.p2align	2
 _invariant:
 Linvariant_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v5=x9 v6=x12 v7=x10 v8=x12 v11=x12 v12=x12 v14=x10 v15=x13 v17=x14 v18=x13 v19=x14 v20=x14 v22=x12
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v5=x9 v6=x12 v11=x12 v12=x12 v14=x10 v15=x13 v17=x14 v18=x13 v19=x14 v20=x14 v22=x12 v25=x10 v26=x12 v28=x12
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -291,19 +291,17 @@ Linvariant_block0:
 	add	x9, x9, #7
 	; v6 = iconst.i64 0
 	movz	x12, #0x0
-	; jump block1(v1, v6)
-Linvariant_block1:
 	; v24 = iconst.i64 0
-	; v10 = icmp.eq v7, v24
-	; brif v10, block3, block2
+	; v10 = icmp.eq v1, v24
+	; brif v10, block3(v6), block2(v1, v6)
 	cbz	x10, Linvariant_block3
 Linvariant_block2:
-	; v11 = iadd v3, v8
+	; v11 = iadd v3, v26
 	add	x12, x11, x12
 	; v12 = xor v5, v11
 	eor	x12, x9, x12
 	; v13 = iconst.i64 1
-	; v14 = isub v7, v13
+	; v14 = isub v25, v13
 	sub	x10, x10, #1
 	; v15 = iconst.i64 5
 	movz	x13, #0x5
@@ -319,10 +317,12 @@ Linvariant_block2:
 	; v21 = imul v18, v20
 	; v22 = iadd v12, v21
 	madd	x12, x13, x14, x12
-	; jump block1(v14, v22)
-	b	Linvariant_block1
+	; v29 = iconst.i64 0
+	; v30 = icmp.eq v14, v29
+	; brif v30, block3(v22), block2(v14, v22)
+	cbnz	x10, Linvariant_block2
 Linvariant_block3:
-	; return v8
+	; return v28
 	mov	x0, x12
 	ldp	x29, x30, [sp], #16
 	ret
