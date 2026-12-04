@@ -587,9 +587,9 @@ Lk_call_small_begin:
 	mov	x9, x0
 Lk_call_small_block0:
 	; v1 = iconst.i8 -3
-	movn	w10, #0x2
+	movz	w10, #0xfd
 	; v2 = iconst.i16 -300
-	movn	w11, #0x12b
+	movz	w11, #0xfed4
 	; v3 = iconst.i8 5
 	movz	w12, #0x5
 	; v4 = trunc.i32 v0

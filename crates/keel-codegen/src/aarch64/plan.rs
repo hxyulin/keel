@@ -556,11 +556,8 @@ impl Covers {
                     if branch {
                         mask_bit(ty, mask).is_some()
                     } else {
-                        native::logical_immediate(
-                            mask as u64,
-                            if ty == Type::I32 { 32 } else { 64 },
-                        )
-                        .is_some()
+                        native::logical_immediate(mask as u64, if fits_w(ty) { 32 } else { 64 })
+                            .is_some()
                     }
                 },
             );

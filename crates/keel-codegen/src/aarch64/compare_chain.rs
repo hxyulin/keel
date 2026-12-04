@@ -172,10 +172,6 @@ fn compare_args(func: &Function, compare: Inst) -> [Value; 2] {
     }
 }
 
-fn is_signed(cond: IntCC) -> bool {
-    matches!(cond, IntCC::Slt | IntCC::Sle | IntCC::Sgt | IntCC::Sge)
-}
-
 /// The constant that an integer comparison tests against, as its operands are
 /// extended: narrow ones are compared as 32 bits.
 fn literal(func: &Function, compare: Inst) -> Option<i64> {
@@ -183,11 +179,8 @@ fn literal(func: &Function, compare: Inst) -> Option<i64> {
         return None;
     };
     let k = crate::fold::iconst(func, args[1])?;
-    Some(match func.value_type(func.resolve(args[0])) {
-        Type::I8 if !is_signed(cond) => i64::from(k as u8),
-        Type::I16 if !is_signed(cond) => i64::from(k as u16),
-        _ => k,
-    })
+    let ty = func.value_type(func.resolve(args[0]));
+    Some(extended_constant(ty, k, is_signed(cond)))
 }
 
 /// Flags that make the condition `code` hold.
@@ -222,10 +215,10 @@ impl FunctionCompiler<'_> {
                 let ty = self.ty(args[0]);
                 let code = cond_code(cond);
                 let a = self.use_reg(args[0], S0);
-                let a = if !is_signed(cond) && self.zero_extended_narrow(args[0]) {
+                let a = if self.extended_range_test(self.func.inst_data(link.compare)) {
                     a
                 } else {
-                    self.extend(S0, a, ty, is_signed(cond))
+                    self.extend_operand(S0, args[0], a, is_signed(cond))
                 };
                 let left = reg(a, ty);
                 let (negative, right) = match literal(self.func, link.compare) {
@@ -240,11 +233,7 @@ impl FunctionCompiler<'_> {
                     }
                     None => {
                         let b = self.use_reg(args[1], S1);
-                        let b = if !is_signed(cond) && self.zero_extended_narrow(args[1]) {
-                            b
-                        } else {
-                            self.extend(S1, b, ty, is_signed(cond))
-                        };
+                        let b = self.extend_operand(S1, args[1], b, is_signed(cond));
                         (false, reg(b, ty).into())
                     }
                 };

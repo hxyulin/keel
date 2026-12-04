@@ -224,7 +224,7 @@ Lmain_block0:
 	; v21 = iconst.i32 -5
 	movn	w9, #0x4
 	; v22 = iconst.i8 -3
-	movn	w10, #0x2
+	movz	w10, #0xfd
 	; v23 = iconst.i64 100000
 	movz	x11, #0x86a0
 	movk	x11, #0x1, lsl #16

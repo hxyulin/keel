@@ -1,6 +1,8 @@
 //! Bounded integer compare/select covers publish all leaves before allocation.
 #[path = "arm_compare_select/arm_compare_chain.rs"]
 mod arm_compare_chain;
+#[path = "arm_compare_select/arm_narrow_constants.rs"]
+mod arm_narrow_constants;
 #[path = "arm_compare_select/arm_scalar_abs.rs"]
 mod arm_scalar_abs;
 #[path = "arm_compare_select/arm_wave6_compare_spans.rs"]

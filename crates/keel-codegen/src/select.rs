@@ -372,8 +372,10 @@ impl Selection {
                     _ => continue,
                 };
                 let masked = func.resolve(masked);
-                if !matches!(func.value_type(masked), Type::I32 | Type::I64)
-                    || uses[masked.index()] != 1
+                if !matches!(
+                    func.value_type(masked),
+                    Type::I8 | Type::I16 | Type::I32 | Type::I64
+                ) || uses[masked.index()] != 1
                 {
                     continue;
                 }
@@ -406,6 +408,11 @@ impl Selection {
                 for side in [1, 0] {
                     let Some(mask) = crate::fold::iconst(func, inputs[side]) else {
                         continue;
+                    };
+                    let mask = match func.value_type(masked) {
+                        Type::I8 => i64::from(mask as u8),
+                        Type::I16 => i64::from(mask as u16),
+                        _ => mask,
                     };
                     let source = func.resolve(inputs[1 - side]);
                     // A prior selector may have encoded/elided a constant leaf.

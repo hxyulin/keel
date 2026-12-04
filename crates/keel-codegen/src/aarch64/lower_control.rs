@@ -52,7 +52,7 @@ impl FunctionCompiler<'_> {
             return None;
         };
         let ty = self.ty(args[0]);
-        if !matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
+        if !(matches!(ty, Type::I32 | Type::I64 | Type::Ptr) || self.zero_extended_narrow(args[0]))
             || crate::fold::iconst(self.func, args[1]) != Some(0)
         {
             return None;

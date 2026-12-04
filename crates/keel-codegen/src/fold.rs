@@ -93,6 +93,19 @@ pub(crate) fn zero_extended_narrow(
     value: Value,
     aarch64: bool,
 ) -> bool {
+    // Producers examined through bitwise operations.
+    const DEPTH: u32 = 3;
+    zero_extended(func, selection, alloc, value, aarch64, DEPTH)
+}
+
+fn zero_extended(
+    func: &Function,
+    selection: &crate::select::Selection,
+    alloc: &crate::regalloc::Allocation,
+    value: Value,
+    aarch64: bool,
+    depth: u32,
+) -> bool {
     use crate::regalloc::{Loc, OperandKind, ValuePart};
     use keel_ir::BinaryOp;
     let value = func.resolve(value);
@@ -141,10 +154,34 @@ pub(crate) fn zero_extended_narrow(
                 }
         ))
         || (aarch64
-            && matches!(
-                func.inst_data(inst),
-                InstData::Icmp { .. } | InstData::Fcmp { .. }
-            ))
+            && match *func.inst_data(inst) {
+                // The AArch64 backend writes narrow constants zero-extended.
+                InstData::Icmp { .. } | InstData::Fcmp { .. } | InstData::Iconst { .. } => true,
+                InstData::Binary {
+                    op: op @ (BinaryOp::And | BinaryOp::Or | BinaryOp::Xor),
+                    args,
+                } if depth > 0 => {
+                    let extended = |v| match iconst(func, v) {
+                        // A mask that only encodes with ones above its width
+                        // does not keep the result extended.
+                        Some(k) => {
+                            let k = if ty == Type::I8 {
+                                k as u8 as u64
+                            } else {
+                                k as u16 as u64
+                            };
+                            keel_asm_ir::aarch64::logical_immediate(k, 32).is_some()
+                        }
+                        None => zero_extended(func, selection, alloc, v, aarch64, depth - 1),
+                    };
+                    if op == BinaryOp::And {
+                        extended(args[0]) || extended(args[1])
+                    } else {
+                        extended(args[0]) && extended(args[1])
+                    }
+                }
+                _ => false,
+            })
 }
 
 /// A set of one function's values, as a dense membership table.

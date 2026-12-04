@@ -66,7 +66,9 @@ impl FunctionCompiler<'_> {
     }
 
     fn materialize_int(&mut self, d: u8, imm: i64, ty: Type) {
-        self.materialize(d, imm as u64, !fits_w(ty));
+        // Zero-extended, which `zero_extended_narrow` relies on.
+        let bits = extended_constant(ty, imm, false) as u64;
+        self.materialize(d, bits, !fits_w(ty));
     }
 
     fn materialize_symbol(&mut self, d: u8, symbol: keel_ir::Symbol) {

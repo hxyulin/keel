@@ -120,8 +120,7 @@ Lmain_block5:
 	; v56 = iconst.i32 5
 	movz	w14, #0x5
 	; v57 = select v55, v56, v50
-	uxth	w17, w13
-	cmp	w12, w17
+	cmp	w12, w13
 	csel	w9, w14, w9, ne
 	; v60 = iconst.i64 -1
 	movn	x12, #0x0

@@ -795,8 +795,8 @@ fn aliased_select_arm_nonadjacent_consumer_and_constant_source() {
             assert_eq!(tests(&text).len(), 1, "{text}");
         }
     }
-    for ty in ["i8", "i16"] {
-        let src = source("f", 15, "eq", "bool", false).replace("i32", ty);
+    for (ty, mask) in [("i8", 15), ("i8", -128), ("i16", 15), ("i16", -32768)] {
+        let src = source("f", mask, "eq", "bool", false).replace("i32", ty);
         let src = if ty == "i8" {
             src.replace("v6 = uext.i8 v5\n jump block3(v6)", "jump block3(v5)")
         } else {
@@ -812,8 +812,17 @@ fn aliased_select_arm_nonadjacent_consumer_and_constant_source() {
             &EMPTY,
             Features::for_level(CpuLevel::V1),
         );
-        assert!(tests(&text).is_empty(), "{text}");
-        assert!(text.contains("\tand\t"), "{text}");
+        let unsigned = if ty == "i8" {
+            mask & 0xff
+        } else {
+            mask & 0xffff
+        };
+        assert_eq!(tests(&text).len(), 1, "{text}");
+        assert!(
+            tests(&text)[0].ends_with(&format!(", {unsigned}")),
+            "{text}"
+        );
+        assert!(!text.contains("\tand\t"), "{text}");
     }
     // AArch64 uses its own equality-only TST cover for the same source.
     let m = keel_ir::parse(&source("arm", 15, "ne", "bool", true)).unwrap();

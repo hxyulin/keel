@@ -617,9 +617,8 @@ fn fmov_imm8(value: f64) -> Option<u32> {
     Some(sign << 7 | ((exponent >> 9) as u32 & 1) << 6 | (exponent as u32 & 3) << 4 | fraction)
 }
 
-/// One checked plan shared by preallocation folding and emission. Only exact
-/// execution-width integers and pointer offsets participate; narrow lowering
-/// stays unchanged.
+/// One checked plan shared by preallocation folding and emission. Narrow
+/// comparisons expect their input extended to 32 bits like the constant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AddSubImmediate {
     constant: Value,
@@ -663,20 +662,22 @@ fn addsub_immediate(
             ..
         }
     );
-    if !(matches!(ty, Type::I32 | Type::I64) || offset && ty == Type::Ptr) {
+    if !(matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64) || offset && ty == Type::Ptr) {
         return None;
     }
+    // Only the low bits of narrow arithmetic are defined.
+    let unsigned = matches!(data, InstData::Icmp { cond, .. } if !is_signed(*cond));
     for side in if commute { &[1, 0][..] } else { &[1][..] } {
         let constant = func.resolve(args[*side]);
         let Some(raw) = iconst(func, constant) else {
             continue;
         };
-        let signed = if ty == Type::I32 {
-            raw as i32 as i64
-        } else {
-            raw
+        let signed = match ty {
+            Type::I8 | Type::I16 => extended_constant(ty, raw, !unsigned),
+            Type::I32 => raw as i32 as i64,
+            _ => raw,
         };
-        if positive_only && signed < 0 {
+        if positive_only && signed < 0 && !is_narrow(ty) {
             continue;
         }
         let magnitude = signed.unsigned_abs();
@@ -702,12 +703,21 @@ fn addsub_immediate(
     None
 }
 
+/// The constant `k` of type `ty` as an immediate of AND, ORR and EOR. The
+/// upper bits of a narrow constant may be anything. Zeros come first, because
+/// they keep the result zero-extended.
+fn logical_immediate(ty: Type, k: i64) -> Option<keel_asm_ir::aarch64::LogicalImmediate> {
+    let width = if fits_w(ty) { 32 } else { 64 };
+    [false, true].into_iter().find_map(|signed| {
+        native::logical_immediate(extended_constant(ty, k, signed) as u64, width)
+    })
+}
+
 /// The operand of `data` that is a constant encoded in the instruction
 /// itself, and that immediate: typed add/sub/compare plans can reverse the
-/// operation and shift a 12-bit magnitude; legacy narrow/pointer forms stay
-/// unsigned and unshifted. I32/I64 logical masks use the execution width, a shift amount
-/// is taken modulo the width, and a stored zero
-/// is the zero register.
+/// operation and shift a 12-bit magnitude; pointer forms stay unsigned and
+/// unshifted. Logical masks use the execution width, a shift amount is taken
+/// modulo the width, and a stored zero is the zero register.
 fn folded_imm(func: &Function, data: &InstData, size_comparisons: bool) -> Option<(Value, i64)> {
     if let Some(plan) = addsub_immediate(func, data, size_comparisons) {
         return Some((plan.constant, i64::from(plan.imm12) << plan.shift));
@@ -721,14 +731,13 @@ fn folded_imm(func: &Function, data: &InstData, size_comparisons: bool) -> Optio
                     fits(args[1]).map(|k| (args[1], k))
                 }
                 BinaryOp::And | BinaryOp::Or | BinaryOp::Xor
-                    if matches!(ty, Type::I32 | Type::I64) =>
+                    if matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64) =>
                 {
                     // These operations commute. Prefer the RHS, but also fold
                     // raw IR with a constant on the LHS, without an IR rewrite.
                     [args[1], args[0]].into_iter().find_map(|v| {
                         let k = iconst(func, v)?;
-                        native::logical_immediate(k as u64, if ty == Type::I32 { 32 } else { 64 })
-                            .map(|plan| (func.resolve(v), plan.value as i64))
+                        logical_immediate(ty, k).map(|plan| (func.resolve(v), plan.value as i64))
                     })
                 }
                 BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr => {
@@ -738,13 +747,8 @@ fn folded_imm(func: &Function, data: &InstData, size_comparisons: bool) -> Optio
                 _ => None,
             }
         }
-        // A narrow operand is extended before the compare, so the constant
-        // must read the same zero- or sign-extended.
-        InstData::Icmp { args, .. } => {
-            let ty = func.value_type(func.resolve(args[0]));
-            let k = fits(args[1])?;
-            let narrow = narrow_bits(ty).is_some_and(|bits| k >= 1 << (bits - 1));
-            (ty != Type::I128 && !narrow).then_some((args[1], k))
+        InstData::Icmp { args, .. } if func.value_type(func.resolve(args[0])) == Type::Ptr => {
+            fits(args[1]).map(|k| (args[1], k))
         }
         InstData::Store { value, .. } => (iconst(func, value) == Some(0)
             && !func.value_type(func.resolve(value)).is_float())
@@ -833,6 +837,7 @@ enum BrifTest {
 
 fn mask_bit(ty: Type, mask: i64) -> Option<u8> {
     let mask = match ty {
+        Type::I8 | Type::I16 => extended_constant(ty, mask, false) as u64,
         Type::I32 => u64::from(mask as u32),
         Type::I64 => mask as u64,
         _ => return None,
@@ -4292,6 +4297,11 @@ impl<'a> FunctionCompiler<'a> {
                 let data = self.func.inst_data(inst);
                 if let Some(plan) = addsub_immediate(self.func, data, self.size_optimized) {
                     let a = self.use_reg(plan.input, S0);
+                    let a = if self.extended_range_test(data) {
+                        a
+                    } else {
+                        self.extend_operand(S0, plan.input, a, is_signed(cond))
+                    };
                     let mnemonic = if plan.subtract { "cmp" } else { "cmn" };
                     if plan.shift == 0 {
                         self.mach(mnemonic, [reg(a, ty).into(), Arg::imm(plan.imm12)]);
@@ -4307,22 +4317,13 @@ impl<'a> FunctionCompiler<'a> {
                     }
                     return cond_code(cond);
                 }
-                let signed = matches!(cond, IntCC::Slt | IntCC::Sle | IntCC::Sgt | IntCC::Sge);
                 let a = self.use_reg(args[0], S0);
-                let a = if !signed && self.zero_extended_narrow(args[0]) {
-                    a
-                } else {
-                    self.extend(S0, a, ty, signed)
-                };
+                let a = self.extend_operand(S0, args[0], a, is_signed(cond));
                 let b = match folded_imm(self.func, data, self.size_optimized) {
                     Some((_, k)) => Arg::imm(k),
                     None => {
                         let b = self.use_reg(args[1], S1);
-                        let b = if !signed && self.zero_extended_narrow(args[1]) {
-                            b
-                        } else {
-                            self.extend(S1, b, ty, signed)
-                        };
+                        let b = self.extend_operand(S1, args[1], b, is_signed(cond));
                         reg(b, ty).into()
                     }
                 };
@@ -4533,6 +4534,49 @@ impl<'a> FunctionCompiler<'a> {
         crate::fold::zero_extended_narrow(self.func, &self.selection, &self.alloc, value, true)
     }
 
+    /// [`Self::extend`] for `value` in `w<src>`, unless it is extended already.
+    fn extend_operand(&mut self, scratch: u8, value: Value, src: u8, signed: bool) -> u8 {
+        if !signed && self.zero_extended_narrow(value) {
+            return src;
+        }
+        self.extend(scratch, src, self.ty(value), signed)
+    }
+
+    /// `x - c` compared with a constant, for a zero-extended narrow `x`, where
+    /// the 32-bit difference gives the same answer as the narrow one. Below
+    /// `c`, the first wraps to at least `1 << 31`, and the second to at least
+    /// `(1 << bits) - c`. Both must be above the constant.
+    fn extended_range_test(&self, compare: &InstData) -> bool {
+        let InstData::Icmp {
+            cond: cond @ (IntCC::Ult | IntCC::Ule | IntCC::Ugt | IntCC::Uge),
+            args,
+        } = *compare
+        else {
+            return false;
+        };
+        let ty = self.ty(args[0]);
+        let difference = self.func.resolve(args[0]);
+        let (Some(bits), Some(k), ValueDef::Result(inst, 0)) = (
+            narrow_bits(ty),
+            iconst(self.func, args[1]),
+            self.func.value_def(difference),
+        ) else {
+            return false;
+        };
+        let k =
+            extended_constant(ty, k, false) + i64::from(matches!(cond, IntCC::Ule | IntCC::Ugt));
+        // `zero_extended_narrow` looks at the difference itself, whose producer
+        // must be the plain subtraction.
+        !self.selection.covered(inst)
+            && !self.selection.matches.contains_key(&inst)
+            && addsub_immediate(self.func, self.func.inst_data(inst), self.size_optimized)
+                .is_some_and(|plan| {
+                    plan.subtract
+                        && k + (i64::from(plan.imm12) << plan.shift) <= 1 << bits
+                        && self.zero_extended_narrow(plan.input)
+                })
+    }
+
     /// Sign- or zero-extends a narrow value in `w<src>` into `w<scratch>`
     /// and returns `scratch`; returns `src` unchanged for 32- and 64-bit
     /// types. Extending in place would clobber the operand's register.
@@ -4690,7 +4734,9 @@ impl<'a> FunctionCompiler<'a> {
         match regalloc::remat_recipe(self.func, value).expect("validated recipe") {
             RematRecipe::Iconst(bits) => {
                 crate::backend_profile::count(crate::backend_profile::Counter::RematConstants);
-                self.materialize(scratch, bits, !fits_w(self.func.value_type(value)));
+                let ty = self.func.value_type(value);
+                let bits = extended_constant(ty, bits as i64, false) as u64;
+                self.materialize(scratch, bits, !fits_w(ty));
             }
             RematRecipe::NullPtr => {
                 crate::backend_profile::count(crate::backend_profile::Counter::RematConstants);
@@ -5504,6 +5550,26 @@ fn ordering_suffix(ordering: Ordering) -> &'static str {
         Ordering::Acquire => "a",
         Ordering::Release => "l",
         Ordering::AcqRel | Ordering::SeqCst => "al",
+    }
+}
+
+fn is_narrow(ty: Type) -> bool {
+    narrow_bits(ty).is_some()
+}
+
+fn is_signed(cond: IntCC) -> bool {
+    matches!(cond, IntCC::Slt | IntCC::Sle | IntCC::Sgt | IntCC::Sge)
+}
+
+/// The constant `k` with its upper bits filled as a sign or zero extension
+/// from a narrow `ty` would.
+fn extended_constant(ty: Type, k: i64, signed: bool) -> i64 {
+    match (ty, signed) {
+        (Type::I8, false) => i64::from(k as u8),
+        (Type::I8, true) => i64::from(k as i8),
+        (Type::I16, false) => i64::from(k as u16),
+        (Type::I16, true) => i64::from(k as i16),
+        _ => k,
     }
 }
 

@@ -110,24 +110,14 @@ fn known_masks_use_correct_execution_width_in_all_selection_combinations() {
 }
 
 #[test]
-fn unencodable_and_narrow_values_keep_register_forms() {
+fn unencodable_values_keep_register_forms() {
     for bits in [8, 16, 32, 64] {
-        let mut masks = vec![0, -1, 0x12345678, 0x3f];
-        if bits == 32 {
-            masks.extend([0xffffffff, 0x100000000, 0x1ffffffff]);
-        }
-        for mask in masks {
-            if bits >= 32 && mask == 0x3f {
-                continue;
-            }
-            // Keep narrow constants inside the IR parser's signed range.
-            let mask = if bits == 8 {
-                mask as i8 as i64
-            } else if bits == 16 {
-                mask as i16 as i64
-            } else {
-                mask
-            };
+        let masks: &[i64] = match bits {
+            8 | 16 => &[0, 0x35],
+            32 => &[0, -1, 0x12345678, 0xffffffff, 0x100000000, 0x1ffffffff],
+            _ => &[0, -1, 0x12345678],
+        };
+        for &mask in masks {
             for (op, mnemonic) in [("and", "and"), ("or", "orr"), ("xor", "eor")] {
                 let module = keel_ir::parse(&source(bits, op, mask, false, "")).unwrap();
                 for option in options() {
