@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 mod copy;
 pub(crate) use copy::LOOP_COPY;
 mod narrow;
+mod region;
 mod scan;
 mod word_compare;
 
@@ -72,7 +73,8 @@ pub(crate) static LOOP_REDUCE: crate::BuiltinPass = crate::BuiltinPass::serial(
     |f, context| {
         let changed = run_candidates_with_context(f, *context, true, false);
         // Conditional normalization and every other recipe retain 128-bit policy.
-        normalize_conditional_loop(f, context.target, false) || changed
+        let changed = normalize_conditional_loop(f, context.target, false) || changed;
+        region::run(f, context.target, false) || changed
     },
     crate::PassFamily::Vectorize,
 );
@@ -1801,34 +1803,31 @@ fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
     let ty = f.value_type(c.iv);
     let vi = f.append_block_param(vector, ty);
     let vector_lanes = i64::from(c.shape.lanes());
-    // A short multiply/add chain benefits from several independent vectors.
-    // Keep division/root maps and reductions on their existing recipes.
-    let chain = f
-        .block_insts(c.body)
-        .iter()
-        .filter(|&&i| matches!(f.inst_data(i), D::Binary { op: B::Fmul, .. }))
-        .count();
+    // The lanes of a map are independent, so a short body runs several vectors
+    // per iteration. The trip-count guard below ensures at least one iteration.
     let only_arithmetic = f.block_insts(c.body).iter().all(|&i| {
         !matches!(
             f.inst_data(i),
             D::Unary { .. } | D::Binary { op: B::Fdiv, .. }
         )
     });
-    let unroll = if f.attrs.fast_math
-        && target == VectorTarget::Aarch64Neon
+    // Copies and fills gain less than their larger body costs an inliner.
+    let computes = f.block_insts(c.body).iter().any(|&i| {
+        matches!(f.inst_data(i), D::Binary { .. })
+            && c.vectors.contains(&f.resolve(f.first_result(i)))
+    });
+    let unroll = if target == VectorTarget::Aarch64Neon
         && matches!(c.output, Output::Store(_))
-        && matches!(c.shape, VectorType::F32x4 | VectorType::F64x2)
         && keel_ir::FunctionPolicy::resolve(&f.attrs).is_ok_and(|p| p.unroll != Some(false))
         && c.vectors.len() <= 16
         && c.addresses.len() <= 3
-        && (2..=4).contains(&chain)
         && only_arithmetic
+        && computes
     {
         4
     } else {
         1
     };
-    let lanes = vector_lanes * unroll;
     let bytes = c.stream_bytes;
     let zero = iconst(f, guard, ty, 0);
     let min = iconst(f, guard, ty, vector_lanes * 4);
@@ -2005,15 +2004,18 @@ fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
         };
         return;
     }
-    let round = iconst(f, setup, ty, i64::from(lanes.trailing_zeros()));
-    let groups = bin(f, setup, B::Ushr, count, round);
-    let length = bin(f, setup, B::Shl, groups, round);
-    let end = if from_zero {
-        length
-    } else {
-        bin(f, setup, B::Iadd, c.start, length)
+    let end_of = |f: &mut Function, lanes: i64| {
+        let round = iconst(f, setup, ty, i64::from(lanes.trailing_zeros()));
+        let groups = bin(f, setup, B::Ushr, count, round);
+        let length = bin(f, setup, B::Shl, groups, round);
+        if from_zero {
+            length
+        } else {
+            bin(f, setup, B::Iadd, c.start, length)
+        }
     };
-    let mut mapping = FxHashMap::from_iter([(c.iv, vi)]);
+    let end = end_of(f, vector_lanes);
+    let mut mapping = FxHashMap::default();
     // Broadcast invariants once, outside the vector loop. Local literals are
     // cloned here too; the scalar body retains its original definitions.
     let mut values: Vec<_> = c.vectors.iter().copied().collect();
@@ -2036,7 +2038,46 @@ fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
         );
         mapping.insert(v, splat);
     }
-    jump(f, setup, vector, vec![c.start]);
+    if unroll > 1 {
+        let wide_end = end_of(f, vector_lanes * unroll);
+        let wide = f.create_block();
+        let i = f.append_block_param(wide, ty);
+        jump(f, setup, wide, vec![c.start]);
+        let next = map_body(f, &c, target, &mut mapping, (wide, i), unroll);
+        let rest = f.create_block();
+        let more = cmp(f, wide, IntCC::Ult, next, wide_end);
+        branch(f, wide, more, wide, vec![next], rest, vec![]);
+        let more = cmp(f, rest, IntCC::Ult, next, end);
+        branch(f, rest, more, vector, vec![next], c.header, vec![next]);
+    } else {
+        jump(f, setup, vector, vec![c.start]);
+    }
+    let next = map_body(f, &c, target, &mut mapping, (vector, vi), 1);
+    let more = cmp(f, vector, IntCC::Ult, next, end);
+    branch(f, vector, more, vector, vec![next], c.header, vec![next]);
+    let pre = *f.block_insts(c.pre).last().unwrap();
+    *f.inst_data_mut(pre) = D::Jump {
+        dest: BlockCall {
+            block: entry,
+            args: vec![],
+        },
+    };
+}
+
+/// Emits `unroll` vectors of a map into `vector`, whose counter is `vi`.
+/// Returns the next counter.
+fn map_body(
+    f: &mut Function,
+    c: &Candidate,
+    target: VectorTarget,
+    mapping: &mut FxHashMap<Value, Value>,
+    (vector, vi): (Block, Value),
+    unroll: i64,
+) -> Value {
+    let ty = f.value_type(vi);
+    let bytes = c.stream_bytes;
+    let vector_lanes = i64::from(c.shape.lanes());
+    mapping.insert(c.iv, vi);
     // Rebuild addresses from the vector induction, avoiding scalar address
     // conversion/sign-extension subtleties after grouping iterations.
     let index = if ty == Type::I64 {
@@ -2060,20 +2101,18 @@ fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
     };
     let mut addresses: Vec<_> = c.addresses.iter().map(|(&a, &b)| (a, b)).collect();
     addresses.sort();
+    for (_, address) in &mut addresses {
+        *address = bin(f, vector, B::Ptradd, *address, offset);
+    }
     for chunk in 0..unroll {
-        let offset = if chunk == 0 {
-            offset
-        } else {
-            let delta = iconst(
-                f,
-                vector,
-                Type::I64,
-                chunk * vector_lanes * i64::from(bytes),
-            );
-            bin(f, vector, B::Iadd, offset, delta)
-        };
-        for &(a, base) in &addresses {
-            let ptr = bin(f, vector, B::Ptradd, base, offset);
+        for &(a, first) in &addresses {
+            let ptr = if chunk == 0 {
+                first
+            } else {
+                let delta = chunk * vector_lanes * i64::from(bytes);
+                let delta = iconst(f, vector, Type::I64, delta);
+                bin(f, vector, B::Ptradd, first, delta)
+            };
             mapping.insert(a, ptr);
         }
         for i in f.block_insts(c.body).to_vec() {
@@ -2124,18 +2163,10 @@ fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
             }
         }
     }
-    let step = iconst(f, vector, ty, lanes);
-    let next = bin(f, vector, B::Iadd, vi, step);
-    let more = cmp(f, vector, IntCC::Ult, next, end);
-    branch(f, vector, more, vector, vec![next], c.header, vec![next]);
-    let pre = *f.block_insts(c.pre).last().unwrap();
-    *f.inst_data_mut(pre) = D::Jump {
-        dest: BlockCall {
-            block: entry,
-            args: vec![],
-        },
-    };
+    let step = iconst(f, vector, ty, vector_lanes * unroll);
+    bin(f, vector, B::Iadd, vi, step)
 }
+
 fn run_candidates(f: &mut Function, target: VectorTarget, reductions: bool) -> bool {
     run_candidates_with_budget(f, target, reductions, false)
 }
@@ -2235,7 +2266,8 @@ fn run_candidates_with_context(
     changed
 }
 pub fn run(f: &mut Function, target: VectorTarget) -> bool {
-    let changed = run_candidates(f, target, false);
+    let mut changed = run_candidates(f, target, false);
+    changed |= region::run(f, target, true);
     scan::run(f) || changed
 }
 

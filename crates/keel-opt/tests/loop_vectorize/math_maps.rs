@@ -86,7 +86,8 @@ fn packed_arithmetic_chains_unroll_with_guarded_tails_and_respect_policy() {
             assert_eq!(
                 vector_loads(&optimized),
                 if target == VectorTarget::Aarch64Neon {
-                    4
+                    // Four at a time, then one at a time.
+                    5
                 } else {
                     1
                 },
@@ -94,7 +95,7 @@ fn packed_arithmetic_chains_unroll_with_guarded_tails_and_respect_policy() {
             );
             let policy = source.replace("fast_math", "fast_math optimize(\"no-unroll-loops\")");
             assert_eq!(vector_loads(&optimize(&policy, target)), 1);
-            for n in [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 65] {
+            for n in [0, 1, 7, 8, 15, 16, 17, 23, 28, 31, 32, 33, 65] {
                 for overlap in [None, Some(0), Some(1)] {
                     assert_eq!(
                         execute(&optimized, ty, n, overlap),

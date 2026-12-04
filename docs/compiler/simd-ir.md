@@ -176,9 +176,9 @@ the map expression matcher also accepts scalar square root and emits packed
 or Newton refinement. Normalization and length expressions keep their original
 arithmetic order within each vector lane. Existing range and alias guards and
 the original scalar tail still apply. Strict functions keep their existing
-scalar square-root loops. Short, bounded multiply/add maps marked `fast_math`
-can batch four NEON vectors to expose independent arithmetic chains. They keep
-the same range guards and scalar cleanup, and respect `no-unroll-loops`.
+scalar square-root loops. On NEON, a map that computes its value from at most
+three streams, without division or unary operations, runs four vectors per
+iteration, then one at a time, then the scalar loop. Copies and fills use one. `no-unroll-loops` keeps one vector per iteration.
 Packed FMA contraction and refined f32 `1/sqrt(x)` lowering run later in the
 `fast-math` pass; general normalization retains hardware root and division.
 
@@ -201,6 +201,30 @@ promise is needed. Cheap trip-count checks reject short ranges before pointer-ra
 checks. Simple expressions use four independent accumulators, larger expressions
 or stream sets use two. Fixed-offset loads share a pointer advanced once per group;
 a countdown controls the vector loop. The original scalar tail handles the remainder.
+
+### Loops with branches
+
+`loop-vectorize` also handles small map loops with conditional values, and
+`loop-reduce` handles reductions whose body branches or computes a minimum or
+maximum. Both need a native vector target. The pass follows every path of the
+body, at most one iteration long, and joins the paths with selects:
+
+- A path may add to a wrapping integer sum or leave it alone.
+- Integer minimums and maximums may be signed or unsigned. A loop that keeps the
+  address of its extreme element instead, such as Rust's `iter().max()`, is
+  accepted when only that element's value is used afterwards.
+- The loop counts with an integer or ends at a pointer. Counters may be signed
+  and may start anywhere.
+- Every iteration must perform the same loads and the same store, so the vectors
+  read nothing the scalar loop would not have read. All accesses need `trap_ub`
+  or `notrap`.
+- Arithmetic on bytes and halfwords promoted to i32 narrows back when the result
+  is unchanged. `x % d == 0` becomes a multiply and compare. On x86-64, i32
+  multiplies are allowed only inside such a comparison, divisors are odd or
+  powers of two, and i64 minimums stay scalar.
+
+Strided loads, floating-point sums and stores on only some paths stay scalar.
+The scalar loop handles short ranges, partial overlap and the remainder.
 
 The opt-in `loop-batch` pass batches read-only f32/f64 sums and sums of
 absolute values on native 128-bit targets. It uses the same eight-element
@@ -294,10 +318,11 @@ before examining another loop, since it adds blocks and redirects edges.
 
 For counted maps, offsets between streams, non-unit strides, reductions, induction values used as
 lane data or live-outs, additional loop-carried values, calls, atomics, volatile
-memory, mixed element widths, narrowing/widening conversions, conditional bodies,
-and general SLP vectorization are not supported. Narrow C arithmetic often
-includes integer promotions and therefore falls outside this subset. Loops that
-do not match are left untouched. Constant loops below the trip threshold are
+memory, mixed element widths, narrowing/widening conversions and general SLP
+vectorization are not supported. Narrow C arithmetic often includes integer
+promotions, which only maps with a select accept; see
+[loops with branches](#loops-with-branches). Loops that do not match are left
+untouched. Constant loops below the trip threshold are
 also left untouched.
 
 Validation: `cargo test -p keel-opt --test loop_vectorize` and

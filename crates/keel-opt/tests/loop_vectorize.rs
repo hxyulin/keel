@@ -1,5 +1,7 @@
 #[path = "loop_vectorize/ascii_scan.rs"]
 mod ascii_scan;
+#[path = "loop_vectorize/branches.rs"]
+mod branches;
 #[path = "loop_vectorize/conditional_widen.rs"]
 mod conditional_widen;
 #[path = "loop_vectorize/copy.rs"]
@@ -177,7 +179,7 @@ fn vectorizes_counted_maps_preserves_scalar_tail_and_is_deterministic_and_idempo
 #[test]
 fn target_cost_gate_avoids_scalarized_integer_multiply() {
     let source = kernel(Type::I32, Type::I64, "imul", false);
-    assert_eq!(packed(&optimize(&source, VectorTarget::Aarch64Neon)), 1);
+    assert_eq!(packed(&optimize(&source, VectorTarget::Aarch64Neon)), 5);
     for target in [VectorTarget::Portable, VectorTarget::X86Sse2] {
         assert_eq!(packed(&optimize(&source, target)), 0);
     }
