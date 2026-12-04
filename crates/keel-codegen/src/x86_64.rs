@@ -1760,10 +1760,13 @@ impl<'a> FunctionCompiler<'a> {
             } else {
                 crate::word_compare_loops::layout(func)
             };
+            let mut emitted = vec![false; func.num_blocks()];
             for (i, &block) in order.iter().enumerate() {
+                emitted[block.index()] = true;
                 self.load_base = None;
                 self.next_block = order.get(i + 1).copied();
-                self.preferred_backedge = loop_layout.backedges.get(&block).copied();
+                self.preferred_backedge = (loop_layout.backedges.get(&block).copied())
+                    .or_else(|| lowering::true_backedge(func, block, &emitted));
                 if !func.attrs.x86_no_loop_alignment && loop_layout.headers.contains(&block) {
                     // A 32-byte fetch boundary costs at most 31 bytes per header.
                     self.out.align(5);

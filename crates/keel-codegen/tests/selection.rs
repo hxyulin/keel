@@ -41,6 +41,61 @@ fn shared_products_and_cross_block_trees_stay_materialized() {
     }
 }
 #[test]
+fn an_address_adds_its_product_unless_one_access_can() {
+    let source = "func @f(ptr, i64, i64, i64) -> i64 {
+block0(v0: ptr, v1: i64, v2: i64, v3: i64):
+ v4 = imul v1, v2
+ v5 = ptradd v0, v4
+ v6 = load.i64 v5
+ OTHER
+ return v6
+}";
+    // Two accesses share the address.
+    let output = asm(
+        &source.replace("OTHER", "store v3, v5"),
+        Target::Aarch64AppleDarwin,
+    );
+    assert!(
+        output.contains("\tmadd\t") && !output.contains("\tmul\t"),
+        "{output}"
+    );
+    // A single load takes the product as its index.
+    let output = asm(&source.replace("OTHER", ""), Target::Aarch64AppleDarwin);
+    assert!(
+        output.contains("\tmul\t") && !output.contains("\tmadd\t"),
+        "{output}"
+    );
+    assert!(output.contains(", lsl #0]"), "{output}");
+}
+#[test]
+fn a_loop_ends_in_one_branch_when_neither_successor_is_next() {
+    let source = "decl @g()
+func @f(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+ jump block1
+block1:
+ v2 = load.i64 v0
+ brif v2, block3, block2
+block2:
+ call @g()
+ jump block4
+block3:
+ v3 = load.i64 volatile v0
+ v4 = icmp.ugt v3, v1
+ brif v4, block1, block4
+block4:
+ return v1
+}";
+    for (target, conditional, jump) in [
+        (Target::Aarch64AppleDarwin, "\tb.hi\tLf_block1\n", "\tb\t"),
+        (Target::X86_64LinuxGnu, "\tja\t\".Lf_block1\"\n", "\tjmp\t"),
+    ] {
+        let output = asm(source, target);
+        let exit = output.split(conditional).nth(1).expect(&output);
+        assert!(exit.trim_start_matches('\n').starts_with(jump), "{output}");
+    }
+}
+#[test]
 fn immediate_product_input_is_materialized_after_fusion() {
     let source = MADD.replace("v3 = imul v0, v1", "v5 = iconst.i64 7\n v3 = imul v0, v5");
     let output = asm(&source, Target::Aarch64AppleDarwin);

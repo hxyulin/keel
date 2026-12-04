@@ -616,6 +616,21 @@ pub(crate) fn switch_offsets<'a>(
     }
 }
 
+/// The true successor of `block` if it comes no later than `block`. A branch
+/// there runs in a loop, so it should not jump past another branch each time.
+pub(crate) fn true_backedge(
+    func: &Function,
+    block: keel_ir::Block,
+    emitted: &[bool],
+) -> Option<keel_ir::Block> {
+    use keel_ir::EntityRef;
+    let &last = func.block_insts(block).last()?;
+    let InstData::Brif { dests, .. } = func.inst_data(last) else {
+        return None;
+    };
+    Some(dests[0].block).filter(|target| emitted[target.index()])
+}
+
 /// The case values of a `switch`, as unsigned bits of the switch type.
 pub(crate) struct SwitchPlan {
     pub values: Vec<u64>,

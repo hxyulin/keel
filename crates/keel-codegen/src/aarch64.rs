@@ -1622,9 +1622,12 @@ impl<'a> FunctionCompiler<'a> {
             } else {
                 Default::default()
             };
+            let mut emitted = vec![false; func.num_blocks()];
             for (i, &block) in order.iter().enumerate() {
+                emitted[block.index()] = true;
                 self.next_block = order.get(i + 1).copied();
-                self.preferred_backedge = backedges.get(&block).copied();
+                self.preferred_backedge = (backedges.get(&block).copied())
+                    .or_else(|| lowering::true_backedge(func, block, &emitted));
                 self.out.label_name(self.block_name(block));
                 let flags_producer = if let Some(sequences) = self.sequence_recorder() {
                     sequences.begin_block(block);
