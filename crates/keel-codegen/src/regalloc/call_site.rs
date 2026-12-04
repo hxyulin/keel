@@ -320,30 +320,34 @@ fn offer_float_registers(
     }
     let (costs, _) =
         weighted::spill_costs_with_weights(input.func, input.selection, order, &[], weights);
+    // The transfers and the fixed calls before each call. Many values can
+    // cross many calls, so each range takes a difference instead of a walk.
+    let mut totals = vec![(0, 0)];
+    for call in calls {
+        let (traffic, fixed) = totals[totals.len() - 1];
+        let weight = weights[input.func.inst_block(call.inst).index()];
+        totals.push((
+            traffic + 2 * u64::from(weight),
+            fixed + u32::from(!call.split),
+        ));
+    }
     for iv in intervals.iter_mut().filter(|iv| eligible(iv)) {
         let mut traffic = 0;
-        let mut fixed = false;
-        for (_, call) in crossed(calls, &iv.ranges) {
-            fixed |= !call.split;
-            traffic += 2 * u64::from(weights[input.func.inst_block(call.inst).index()]);
+        let mut fixed = 0;
+        for &range in iv.ranges.iter() {
+            let calls = crossed(calls, range);
+            traffic += totals[calls.end].0 - totals[calls.start].0;
+            fixed += totals[calls.end].1 - totals[calls.start].1;
         }
-        iv.crosses_call = fixed || costs[iv.value.index()] <= traffic;
+        iv.crosses_call = fixed != 0 || costs[iv.value.index()] <= traffic;
     }
 }
 
-/// The calls within `ranges` and their indices.
-fn crossed<'a>(
-    calls: &'a [Clobber],
-    ranges: &'a [(u32, u32)],
-) -> impl Iterator<Item = (usize, &'a Clobber)> {
-    ranges.iter().flat_map(move |&(from, to)| {
-        let first = calls.partition_point(|call| call.point <= from);
-        calls
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take_while(move |(_, call)| call.point < to)
-    })
+/// The indices of the calls within a live range.
+fn crossed(calls: &[Clobber], (from, to): (u32, u32)) -> std::ops::Range<usize> {
+    let start = calls.partition_point(|call| call.point <= from);
+    let end = calls.partition_point(|call| call.point < to);
+    start..end.max(start)
 }
 
 fn protect(
@@ -372,10 +376,18 @@ fn protect(
             Loc::Reg(r) if input.pools.caller_saved.contains(&r) => {
                 1u64.checked_shl(r.into()).unwrap_or(0)
             }
-            Loc::FReg(r) if input.pools.float_caller_saved.contains(&r) => 0,
+            // Scratch sequences preserve floating-point registers, and only
+            // `offer_float_registers` lets a value in one cross a call.
+            Loc::FReg(r)
+                if input.pools.float_callee_saved.is_empty()
+                    && input.pools.float_caller_saved.contains(&r) =>
+            {
+                0
+            }
             _ => continue,
         };
-        for (index, call) in crossed(calls, &iv.ranges) {
+        for index in iv.ranges.iter().flat_map(|&range| crossed(calls, range)) {
+            let call = &calls[index];
             if split && call.split && call.preserved & bit == 0 {
                 live[index].push((register, iv_index));
             }
@@ -626,6 +638,49 @@ block0(v0:f64):
 }",
         );
         assert_eq!(often, Loc::FReg(16));
+    }
+    #[test]
+    fn scratch_sequences_preserve_floating_registers() {
+        let module = keel_ir::parse(
+            "decl @h()
+func @f(i64,ptr,f32x4) -> f32x4 {
+block0(v0:i64,v1:ptr,v2:f32x4):
+ call @h()
+ v3=fadd v2,v2
+ v4=atomic_rmw.add seq_cst v1, v0
+ v5=iadd v0,v0
+ v6=iadd v5,v0
+ v7=iadd v6,v0
+ store v7, v1
+ v8=fmul v3,v3
+ return v8
+}",
+        )
+        .unwrap();
+        let f = &module.functions[0];
+        let pools = Pools {
+            caller_saved: &[9, 10, 11, 0, 1, 2, 3],
+            callee_saved: &[],
+            float_caller_saved: &[16, 17],
+            float_callee_saved: &[8, 9],
+        };
+        let selection = crate::select::Selection::default();
+        let input = AllocationInput {
+            func: f,
+            pools: &pools,
+            selection: &selection,
+            is_call: &|d| matches!(d, InstData::Call { .. }),
+            returns_twice: &|_| false,
+        };
+        let allocation = allocate(&input, AllocationTier::Full, true).unwrap();
+        let insts = f.block_insts(f.entry_block().unwrap());
+        let saved = |inst| {
+            let index = allocation.edits.instruction_index(inst);
+            index.map_or(&[][..], |i| &allocation.edits.instruction(i).before)
+        };
+        assert!(!saved(insts[0]).is_empty(), "profitable caller saves");
+        let float = |(_, source): &(Loc, Loc)| matches!(source, Loc::FReg(_));
+        assert!(!saved(insts[2]).iter().any(float));
     }
     #[test]
     fn both_i128_halves_survive_call_clobbers() {
