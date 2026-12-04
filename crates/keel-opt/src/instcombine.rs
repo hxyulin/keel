@@ -163,6 +163,26 @@ impl Uses<'_> {
             Uses::Unknown => false,
         }
     }
+
+    /// Whether the only use of `value` compares it with zero for equality.
+    fn only_tests_zero(self, func: &Function, value: Value) -> bool {
+        let Uses::Users(users) = self else {
+            return false;
+        };
+        if !self.single(func, value) {
+            return false;
+        }
+        let mut found = false;
+        users.get(func).for_each(value, |user| {
+            found = matches!(
+                *func.inst_data(user),
+                InstData::Icmp { cond: IntCC::Eq | IntCC::Ne, args }
+                    if args.iter().any(|&v| func.resolve(v) == value)
+                        && args.iter().any(|&v| int_bits(func, v) == Some(0))
+            );
+        });
+        found
+    }
 }
 
 /// The worklist's user lists, built on first need. Until the worklist first
@@ -1143,6 +1163,24 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
     {
         return Some((Rule::ConstantFold, Fold::Data(folded)));
     }
+    if let InstData::Icmp {
+        cond: cond @ (IntCC::Eq | IntCC::Ne),
+        args: [a, b],
+    } = data
+        && full
+        && let Some((op @ (BinaryOp::Urem | BinaryOp::Srem), [dividend, divisor])) = binary(func, a)
+        && let Some(divisor) = int_bits(func, divisor)
+        && uses.only_tests_zero(func, a)
+        && int_bits(func, b) == Some(0)
+        && let Some(data) = constant_division::divisible(func, inst, op, cond, dividend, divisor)
+    {
+        // Nothing reads the remainder any more, but dead code elimination
+        // keeps divisions, which can trap.
+        if let ValueDef::Result(remainder, 0) = func.value_def(a) {
+            *func.inst_data_mut(remainder) = InstData::iconst(func.value_type(a), 0);
+        }
+        return Some((Rule::ConstantDivision, Fold::Data(data)));
+    }
     if let InstData::Icmp { cond, args: [a, b] } = data
         && full
         && a != b
@@ -1336,6 +1374,7 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
             if matches!(op, BinaryOp::Udiv | BinaryOp::Urem)
                 && full
                 && let Some(divisor) = y
+                && !(op == BinaryOp::Urem && uses.only_tests_zero(func, func.first_result(inst)))
                 && let Some(data) = constant_division::reduce(func, inst, op, a, b, ty, divisor)
             {
                 return Some((Rule::ConstantDivision, Fold::Data(data)));
