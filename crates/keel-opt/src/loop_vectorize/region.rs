@@ -160,6 +160,19 @@ impl Graph<'_> {
 
     fn binary(&mut self, op: B, args: [Id; 2]) -> Option<Id> {
         let ty = self.types[args[0]];
+        if op == B::Rotr {
+            // Tests for even divisors rotate. No target has the vector form.
+            let width = bits(ty)? as i64;
+            let right = self.constant(args[1])? & (width - 1);
+            if right == 0 {
+                return Some(args[0]);
+            }
+            let shift = |n| Node::Const(ty, n);
+            let (right, left) = (self.add(shift(right))?, self.add(shift(width - right))?);
+            let low = self.binary(B::Ushr, [args[0], right])?;
+            let high = self.binary(B::Shl, [args[0], left])?;
+            return self.binary(B::Or, [low, high]);
+        }
         if let Some(b) = self.constant(args[1]) {
             if b == 0 && matches!(op, B::Iadd | B::Isub | B::Or | B::Xor | B::Shl) {
                 return Some(args[0]);
@@ -303,84 +316,7 @@ impl Graph<'_> {
             };
             args = narrow;
         }
-        if matches!(cond, IntCC::Eq | IntCC::Ne) {
-            for (x, product) in [(args[0], args[1]), (args[1], args[0])] {
-                if let Some(divisor) = self.rounded_down(x, product) {
-                    return self.divisible(x, divisor, cond == IntCC::Eq);
-                }
-            }
-        }
         self.add(Node::Icmp(cond, args))
-    }
-
-    /// The `d` for which `product` is `x / d * d`, with the unsigned 32-bit
-    /// division already turned into a multiplication.
-    fn rounded_down(&self, x: Id, product: Id) -> Option<u32> {
-        let Node::Binary(B::Imul, [quotient, d]) = self.nodes[product] else {
-            return None;
-        };
-        if self.types[x] != Type::I32 {
-            return None;
-        }
-        let d = self.constant(d)? as u32;
-        let shifted = |id: Id| {
-            if let Node::Binary(B::Ushr, [arg, shift]) = self.nodes[id]
-                && let Some(n) = self.constant(shift)
-            {
-                (arg, n as u32 & 31)
-            } else {
-                (id, 0)
-            }
-        };
-        let (mut high, mut shift) = shifted(quotient);
-        // A multiplier of 33 bits adds `x` itself, and halves to avoid a carry.
-        let mut multiplier = 0;
-        if let Node::Binary(B::Iadd, [a, half]) = self.nodes[high]
-            && let (difference, 1) = shifted(half)
-            && self.nodes[difference] == Node::Binary(B::Isub, [x, a])
-        {
-            high = a;
-            shift += 1;
-            multiplier = 1u128 << 32;
-        }
-        let Node::Binary(B::Umulhi, args) = self.nodes[high] else {
-            return None;
-        };
-        multiplier |= u128::from(match args {
-            [a, m] if a == x => self.constant(m)?,
-            [m, a] if a == x => self.constant(m)?,
-            _ => return None,
-        } as u32);
-        // The quotient is exact for every 32-bit x when the multiplier exceeds
-        // 2^(32+shift)/d by at most 2^shift/d.
-        let power = 1u128 << (32 + shift);
-        (d > 1 && (power..=power + (1 << shift)).contains(&(multiplier * u128::from(d))))
-            .then_some(d)
-    }
-
-    /// Whether `x` is a multiple of `d`, without dividing: multiplying by the
-    /// inverse of `d` sends the multiples of an odd `d` to `0..=MAX/d`. For an
-    /// even `d`, rotating also moves any bits left over out of that range.
-    fn divisible(&mut self, x: Id, d: u32, multiple: bool) -> Option<Id> {
-        let twos = d.trailing_zeros();
-        let odd = d >> twos;
-        let mut inverse = odd;
-        for _ in 0..4 {
-            inverse = inverse.wrapping_mul(2u32.wrapping_sub(odd.wrapping_mul(inverse)));
-        }
-        let number = |n: u32| Node::Const(Type::I32, i64::from(n as i32));
-        let inverse = self.add(number(inverse))?;
-        let mut product = self.binary(B::Imul, [x, inverse])?;
-        if twos != 0 {
-            let right = self.add(number(twos))?;
-            let left = self.add(number(32 - twos))?;
-            let low = self.binary(B::Ushr, [product, right])?;
-            let high = self.binary(B::Shl, [product, left])?;
-            product = self.binary(B::Or, [low, high])?;
-        }
-        let limit = self.add(number(u32::MAX / d))?;
-        let cond = if multiple { IntCC::Ule } else { IntCC::Ugt };
-        self.add(Node::Icmp(cond, [product, limit]))
     }
 
     fn select(&mut self, cond: Id, yes: Id, no: Id) -> Option<Id> {
@@ -487,6 +423,7 @@ impl Graph<'_> {
                             | B::Shl
                             | B::Ushr
                             | B::Sshr
+                            | B::Rotr
                             | B::Ptradd
                     ) {
                         return None;
