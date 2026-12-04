@@ -1,5 +1,7 @@
 #[path = "loop_vectorize/ascii_scan.rs"]
 mod ascii_scan;
+#[path = "loop_vectorize/branches.rs"]
+mod branches;
 #[path = "loop_vectorize/conditional_widen.rs"]
 mod conditional_widen;
 #[path = "loop_vectorize/copy.rs"]

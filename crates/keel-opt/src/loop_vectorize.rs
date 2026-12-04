@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 mod copy;
 pub(crate) use copy::LOOP_COPY;
 mod narrow;
+mod region;
 mod scan;
 mod word_compare;
 
@@ -72,7 +73,8 @@ pub(crate) static LOOP_REDUCE: crate::BuiltinPass = crate::BuiltinPass::serial(
     |f, context| {
         let changed = run_candidates_with_context(f, *context, true, false);
         // Conditional normalization and every other recipe retain 128-bit policy.
-        normalize_conditional_loop(f, context.target, false) || changed
+        let changed = normalize_conditional_loop(f, context.target, false) || changed;
+        region::run(f, context.target, false) || changed
     },
     crate::PassFamily::Vectorize,
 );
@@ -2235,7 +2237,8 @@ fn run_candidates_with_context(
     changed
 }
 pub fn run(f: &mut Function, target: VectorTarget) -> bool {
-    let changed = run_candidates(f, target, false);
+    let mut changed = run_candidates(f, target, false);
+    changed |= region::run(f, target, true);
     scan::run(f) || changed
 }
 
