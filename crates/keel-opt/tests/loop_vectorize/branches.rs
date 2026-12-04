@@ -279,6 +279,56 @@ fn a_kept_pointer_becomes_the_value_it_points_to() {
 }
 
 #[test]
+fn loops_of_one_function_do_not_disturb_each_other() {
+    // Finds the unsigned maximum, then the signed one three times, in an outer
+    // loop. Both searches start from the same pointer.
+    let source = POINTER_TO_MAXIMUM.replace(
+        " v19 = load.i32 trap_ub v6\n return v19",
+        " v19 = load.i32 trap_ub v6
+ v20 = iconst.i32 3
+ jump block8(v20, v19)
+block8(v21: i32, v22: i32):
+ brif v21, block9, block15
+block9:
+ v23 = iconst.i64 0
+ jump block10(v23, v0)
+block10(v24: i64, v25: ptr):
+ v26 = icmp.ult v24, v1
+ brif v26, block11, block14
+block11:
+ v27 = iconst.i64 2
+ v28 = shl v24, v27
+ v29 = ptradd v0, v28
+ v30 = load.i32 trap_ub v25
+ v31 = load.i32 trap_ub v29
+ v32 = icmp.slt v30, v31
+ brif v32, block12, block13(v25)
+block12:
+ jump block13(v29)
+block13(v33: ptr):
+ v34 = iconst.i64 1
+ v35 = iadd v24, v34
+ jump block10(v35, v33)
+block14:
+ v36 = load.i32 trap_ub v25
+ v37 = iadd v22, v36
+ v38 = iconst.i32 -1
+ v39 = iadd v21, v38
+ jump block8(v39, v37)
+block15:
+ return v22",
+    );
+    let words = [3, 9, 1 << 31, 0, u64::MAX, 8, 7];
+    check_reduction(&TARGETS, &source, &words, &[Val::I32(0)]);
+    for target in TARGETS {
+        let m = optimize(&source, target, true);
+        let f = &m.functions[0];
+        let reduced = |i| matches!(f.inst_data(i), keel_ir::InstData::VectorReduce { .. });
+        assert_eq!(f.layout_insts().filter(|&(_, i)| reduced(i)).count(), 2);
+    }
+}
+
+#[test]
 fn counters_may_be_signed_start_anywhere_and_end_before_they_start() {
     let source = "func @f(ptr, i32, i32) -> i32 {
 block0(v0: ptr, v1: i32, v2: i32):
@@ -499,7 +549,10 @@ fn conditions_that_share_operands_do_not_take_exponential_time() {
     );
     for i in (21..91).step_by(2) {
         let (a, b, next) = (i, i + 1, i + 2);
-        body += &format!(" v{next} = and v{a}, v{b}\n v{} = or v{b}, v{a}\n", next + 1);
+        body += &format!(
+            " v{next} = and v{a}, v{b}\n v{} = or v{b}, v{a}\n",
+            next + 1
+        );
     }
     body += " brif v91, block4, block1(v4, v12)
 block4:
