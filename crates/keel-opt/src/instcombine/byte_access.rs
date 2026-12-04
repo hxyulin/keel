@@ -18,7 +18,7 @@ const MAX_WINDOW: usize = 128;
 /// `base + index + offset`. Only literal offsets are peeled; other address
 /// arithmetic stays an opaque root. Never infer adjacency from alignment or
 /// pointer ordering.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Address {
     root: (Value, Option<Value>),
     offset: i64,
@@ -167,8 +167,9 @@ impl Assembly {
     }
 }
 
-/// The size of a run of consecutive bytes, and whether they are reversed.
-fn run_of(bytes: &[Option<Address>]) -> Option<(usize, bool)> {
+/// The lowest address and the size of a run of consecutive bytes, and whether
+/// they are reversed.
+fn run_of(bytes: &[Option<Address>]) -> Option<(Address, usize, bool)> {
     let size = bytes.iter().take_while(|b| b.is_some()).count();
     if !matches!(size, 2 | 4 | 8) || bytes[size..].iter().any(|b| b.is_some()) {
         return None;
@@ -180,9 +181,9 @@ fn run_of(bytes: &[Option<Address>]) -> Option<(usize, bool)> {
         })
     };
     if follows(1) {
-        Some((size, false))
+        Some((first, size, false))
     } else {
-        follows(-1).then_some((size, true))
+        follows(-1).then_some((bytes[size - 1]?, size, true))
     }
 }
 
@@ -192,7 +193,7 @@ fn combine_loads(f: &mut Function, uses: &LazyUsers, assembly: &mut Assembly, ro
     let value = f.first_result(root);
     let block = f.inst_block(root);
     let bytes = assembly.bytes(f, block, value);
-    let Some((size, reversed)) = bytes.and_then(|bytes| run_of(&bytes)) else {
+    let Some((lowest, size, reversed)) = bytes.and_then(|bytes| run_of(&bytes)) else {
         return false;
     };
     let Assembly { chain, loads } = assembly;
@@ -231,6 +232,10 @@ fn combine_loads(f: &mut Function, uses: &LazyUsers, assembly: &mut Assembly, ro
         _ => unreachable!(),
     };
     loads.sort_by_key(|&i| address(f, access(f, i).0).map(|a| a.offset));
+    // A shift can drop the first bytes of the lowest load.
+    if address(f, access(f, loads[0]).0) != Some(lowest) {
+        return false;
+    }
     let flags: Vec<_> = loads.iter().map(|&i| access(f, i).1).collect();
     let Some(flags) = combined(&flags) else {
         return false;
