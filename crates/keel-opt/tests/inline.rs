@@ -670,6 +670,26 @@ fn recursion_includes_ineligible_intermediates_but_not_incoming_callers() {
 }
 
 #[test]
+fn an_out_of_line_panic_path_is_not_recursion() {
+    for (attrs, expected) in [
+        ("noinline noreturn local", "inlined"),
+        ("noinline local", "recursive_callee"),
+        ("noreturn local", "recursive_callee"),
+    ] {
+        let source = format!(
+            "func @get() alwaysinline local {{\nblock0:\n call @fail()\n trap\n}}\nfunc @fail() {attrs} {{\nblock0:\n call @get()\n trap\n}}\nfunc @probe() {{\nblock0:\n call @get()\n return\n}}"
+        );
+        let report = detailed_report(&source);
+        let site = report.invocations[0]
+            .inline_sites
+            .iter()
+            .find(|s| s.caller == "probe")
+            .unwrap();
+        assert_eq!(site.outcome, expected, "{attrs}");
+    }
+}
+
+#[test]
 fn recursion_membership_includes_tail_and_invoke_edges() {
     for (body, attrs, extra) in [
         (" return_call @a()\n", "local", ""),

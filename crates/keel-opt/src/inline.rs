@@ -308,13 +308,31 @@ pub fn run_with_report(module: &mut Module) -> InlineReport {
 // Also returns every definition with callees before callers, except within a
 // cycle.
 fn recursive_definitions(module: &Module, sites: &[Vec<Inst>]) -> (Vec<bool>, Vec<usize>) {
+    recursive_members(&call_graph(module, sites))
+}
+
+// The definitions on a cycle that inlining has to refuse. A `noinline
+// noreturn` definition is neither expanded nor returned from, so it ends the
+// path: a small function whose panic path leads back to it is no recursion.
+fn expandable_cycles(module: &Module, sites: &[Vec<Inst>]) -> Vec<bool> {
+    let mut graph = call_graph(module, sites);
+    for calls in &mut graph {
+        calls.retain(|&callee| {
+            let attrs = &module.functions[callee].attrs;
+            !(attrs.noinline && attrs.noreturn)
+        });
+    }
+    recursive_members(&graph).0
+}
+
+fn call_graph(module: &Module, sites: &[Vec<Inst>]) -> Vec<Vec<usize>> {
     let definitions: FxHashMap<_, _> = module
         .functions
         .iter()
         .enumerate()
         .map(|(index, f)| (f.name.as_str(), index))
         .collect();
-    let graph: Vec<Vec<usize>> = module
+    module
         .functions
         .iter()
         .zip(sites)
@@ -332,8 +350,7 @@ fn recursive_definitions(module: &Module, sites: &[Vec<Inst>]) -> (Vec<bool>, Ve
                 })
                 .collect()
         })
-        .collect();
-    recursive_members(&graph)
+        .collect()
 }
 
 // Iterative Kosaraju traversal: no host recursion, even on deep call chains.

@@ -8,7 +8,8 @@ use super::cost::{
 };
 use super::eligibility::eligibility_reason;
 use super::{
-    InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, recursive_definitions,
+    InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, expandable_cycles,
+    recursive_definitions,
 };
 use crate::InlineSite;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
@@ -132,6 +133,7 @@ pub(super) fn run_observed_policy_budgeted(
         })
         .collect();
     let (recursive, callee_first) = recursive_definitions(module, &original_sites);
+    let cyclic = expandable_cycles(module, &original_sites);
     // Use the entire structural candidate set for edge checks, including
     // candidates outside an SCC or without legal binding. Binding changes must
     // not turn a formerly opaque small wrapper into a second expansion level.
@@ -145,7 +147,7 @@ pub(super) fn run_observed_policy_budgeted(
         .functions
         .iter()
         .enumerate()
-        .filter(|(i, f)| recursive[*i] && wrapper_bodies.contains(&f.name))
+        .filter(|(i, f)| cyclic[*i] && wrapper_bodies.contains(&f.name))
         .map(|(_, f)| f.name.clone())
         .collect();
     let wrappers: FxHashSet<_> = module
@@ -153,7 +155,7 @@ pub(super) fn run_observed_policy_budgeted(
         .iter()
         .enumerate()
         .filter(|(i, f)| {
-            recursive[*i]
+            cyclic[*i]
                 && wrapper_bodies.contains(&f.name)
                 && eligibility_reason(f, true).is_none()
                 && !f.layout_insts().any(|(_, inst)| match f.inst_data(inst) {
@@ -211,7 +213,7 @@ pub(super) fn run_observed_policy_budgeted(
             } else {
                 None
             };
-        let recursion = !f.attrs.noinline && recursive[index];
+        let recursion = !f.attrs.noinline && cyclic[index];
         let reason = if f.attrs.noinline {
             Some("noinline")
         } else if recursion && !wrappers.contains(&f.name) {
