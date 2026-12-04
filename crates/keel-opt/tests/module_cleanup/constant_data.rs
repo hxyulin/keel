@@ -122,3 +122,26 @@ module_asm ".weak exported_read\n.type exported_read, @function\n.set exported_r
         assert_eq!(m.to_string(), before, "{asm}");
     }
 }
+
+#[test]
+fn inline_assembly_only_keeps_the_objects_it_names() {
+    for (template, folds) in [("", true), ("nop", true), ("ldr x0, =table", false)] {
+        let mut m = parse(&format!(
+            "data @table = local const align 1 {{ i8 7 }}
+func @read() -> i8 {{
+block0:
+ v0 = symbol_addr @table
+ v1 = load.i8 v0
+ return v1
+}}
+func @other() {{
+block0:
+ asm \"{template}\", \"~{{memory}}\"()
+ return
+}}"
+        ))
+        .unwrap();
+        apply(&mut m, VectorTarget::Aarch64Neon);
+        assert_eq!(m.to_string().contains("iconst.i8 7"), folds, "{template}");
+    }
+}

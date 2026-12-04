@@ -14,14 +14,19 @@ pub(crate) static CONSTANT_DATA: crate::ModulePass = crate::ModulePass::scoped(
         let Some(layout) = context.layout else {
             return Some(false);
         };
-        if !module.assembly.iter().all(|text| data_and_linkage(text))
-            || module.functions.iter().any(|f| {
-                f.layout_insts()
-                    .any(|(_, i)| matches!(f.inst_data(i), InstData::InlineAsm { .. }))
-            })
-        {
+        if !module.assembly.iter().all(|text| data_and_linkage(text)) {
             return Some(false);
         }
+        // Inline assembly can name an object, for example to patch it.
+        let inline_assembly: Vec<_> = module
+            .functions
+            .iter()
+            .flat_map(|f| f.layout_insts().map(|(_, i)| f.inst_data(i)))
+            .filter_map(|data| match data {
+                InstData::InlineAsm { asm, .. } => Some(&asm.template),
+                _ => None,
+            })
+            .collect();
         let objects: FxHashMap<_, _> = module
             .data
             .iter()
@@ -34,7 +39,11 @@ pub(crate) static CONSTANT_DATA: crate::ModulePass = crate::ModulePass::scoped(
                     || d.section.is_some()
                     || !init.constant
                     || init.has_relocations()
-                    || module.assembly.iter().any(|text| text.contains(&d.name))
+                    || module
+                        .assembly
+                        .iter()
+                        .chain(inline_assembly.iter().copied())
+                        .any(|text| text.contains(&d.name))
                 {
                     return None;
                 }
