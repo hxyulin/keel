@@ -972,7 +972,11 @@ impl Plan {
             if f.value_type(params[index]) == Type::Ptr
                 && graph.constant_step(next, index).is_none()
             {
-                // The loop keeps a pointer to the value it compares.
+                // The loop keeps a pointer to the value it compares. A store
+                // could change that value.
+                if stores {
+                    return None;
+                }
                 let reads =
                     |&id: &Id| matches!(graph.nodes[id], Node::Load(_, at) if at == current);
                 let load = body.loads.iter().copied().find(reads)?;

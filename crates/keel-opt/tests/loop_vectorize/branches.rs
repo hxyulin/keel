@@ -266,6 +266,11 @@ fn a_kept_pointer_becomes_the_value_it_points_to() {
         ),
         // The value changes before it is read.
         POINTER_TO_MAXIMUM.replace("block5:\n", "block5:\n store trap_ub v5, v0\n"),
+        // The loop writes to the array, which may change the value.
+        POINTER_TO_MAXIMUM.replace(
+            "block6(v16: ptr):\n",
+            "block6(v16: ptr):\n store trap_ub v2, v10\n",
+        ),
     ] {
         for target in TARGETS {
             optimize(&source, target, false);
