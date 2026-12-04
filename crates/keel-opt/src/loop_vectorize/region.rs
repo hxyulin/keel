@@ -1140,6 +1140,11 @@ struct Check<'a> {
 }
 
 impl Check<'_> {
+    /// Whether `Emit::widen` supports lanes of type `ty`.
+    fn widens_to(&self, ty: Type) -> bool {
+        self.target == VectorTarget::Aarch64Neon || ty == Type::I64
+    }
+
     fn data(&mut self, id: Id) -> Option<()> {
         if !self.seen.insert(id) {
             return Some(());
@@ -1174,9 +1179,7 @@ impl Check<'_> {
                 }
             }
             Node::Convert(ConvertOp::Uext | ConvertOp::Sext, _, arg) => {
-                if self.types[arg].bytes()? * 2 != bytes
-                    || self.target != VectorTarget::Aarch64Neon && ty != Type::I64
-                {
+                if self.types[arg].bytes()? * 2 != bytes || !self.widens_to(ty) {
                     return None;
                 }
                 self.data(arg)?;
@@ -1187,7 +1190,8 @@ impl Check<'_> {
                     return None;
                 };
                 let compared = bits(self.types[a])? / 8;
-                if compared != bytes && compared * 2 != bytes
+                // Masks widen like any other value.
+                if compared != bytes && !(compared * 2 == bytes && self.widens_to(ty))
                     || compared == 8
                         && self.target == VectorTarget::X86Sse2
                         && !matches!(cc, IntCC::Eq | IntCC::Ne)

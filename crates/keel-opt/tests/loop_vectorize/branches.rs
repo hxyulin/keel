@@ -486,6 +486,8 @@ fn a_condition_may_be_narrower_than_every_element() {
             assert_eq!(run(&after), run(&before), "n={n}, flag={flag}: {after}");
         }
     }
+    // SSE2 cannot widen the masks of bytes.
+    optimize(NARROW_FLAG, VectorTarget::X86Sse2, false);
 }
 
 #[test]
