@@ -44,12 +44,12 @@ mod if_convert;
 mod inline;
 mod relation;
 mod report;
-pub use inline::InlineBudget;
 pub use inline::{
     InlineBranchHints, finalize_c_constant_queries, required_inline_asm,
     required_inline_asm_with_c_bodies, required_inline_asm_with_c_definitions,
     required_inline_asm_with_shared_regions,
 };
+pub use inline::{InlineBudget, InlineLimits};
 pub use inline::{InlineReport, InlineSkip, run_with_report as inline_with_report};
 pub use report::{InlineSite, IrCounts, OptimizationReport, PassObservation};
 mod incoming_edges;
@@ -847,13 +847,14 @@ impl OptimizeOptions {
     }
 }
 
-/// Invocation numbering, the bisect limit, the trace sink and the least
-/// inlining allowance.
+/// Invocation numbering, the bisect limit, the trace sink and the inlining
+/// allowance and limits.
 struct Trace<'a, 'o> {
     options: &'o OptimizeOptions,
     out: Option<&'a mut dyn std::io::Write>,
     invocations: usize,
     inline_allowance: usize,
+    inline_limits: InlineLimits,
     workers: std::num::NonZeroUsize,
 }
 
@@ -1281,6 +1282,7 @@ pub struct Pipeline<'a> {
     report: Option<&'a mut OptimizationReport>,
     trace: Option<&'a mut dyn std::io::Write>,
     inline_allowance: usize,
+    inline_limits: InlineLimits,
     workers: std::num::NonZeroUsize,
 }
 
@@ -1308,6 +1310,7 @@ impl<'a> Pipeline<'a> {
             report: None,
             trace: None,
             inline_allowance: 0,
+            inline_limits: InlineLimits::default(),
             workers: std::num::NonZeroUsize::MIN,
         }
     }
@@ -1352,6 +1355,12 @@ impl<'a> Pipeline<'a> {
     /// separately.
     pub fn inline_allowance(mut self, instructions: usize) -> Self {
         self.inline_allowance = instructions;
+        self
+    }
+
+    /// The sizes `inline-cheap-reserve` accepts, instead of the defaults.
+    pub fn inline_limits(mut self, limits: InlineLimits) -> Self {
+        self.inline_limits = limits;
         self
     }
 
@@ -1410,6 +1419,7 @@ impl<'a> Pipeline<'a> {
             out,
             invocations: 0,
             inline_allowance: self.inline_allowance,
+            inline_limits: self.inline_limits,
             workers: self.workers,
         };
         let result = match function_policy::run(
@@ -1680,6 +1690,7 @@ fn execute_sequence(
     let mut inline_budget = if uses_inline_budget {
         let mut budget = InlineBudget::new(module);
         budget.limit = budget.limit.max(trace.inline_allowance);
+        budget.limits = trace.inline_limits;
         budget
     } else {
         InlineBudget::default()

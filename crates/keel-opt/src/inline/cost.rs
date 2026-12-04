@@ -1,4 +1,5 @@
 //! Size limits, callee profitability and the cost of inlining one callee.
+use super::InlineLimits;
 use super::clone::{byval_copy_chunks, inline_stack_slots};
 use crate::ir_match::plain_word_or_pointer;
 use keel_ir::fxhash::FxHashMap;
@@ -490,6 +491,7 @@ pub(super) fn profitability_reason(
     f: &Function,
     full: bool,
     admit_aarch64_helpers: bool,
+    limits: InlineLimits,
 ) -> Option<&'static str> {
     let scale = if f.attrs.inlinehint || f.attrs.hot {
         2
@@ -502,12 +504,12 @@ pub(super) fn profitability_reason(
     {
         return None;
     }
-    if f.blocks().count() > MAX_BLOCKS * scale
+    if f.blocks().count() > limits.callee_blocks * scale
         && !cheap_leaf_switch(f)
         && !(admit_aarch64_helpers && small_pointer_scanner(f))
     {
         Some("profitability_blocks")
-    } else if code_size(f) > MAX_INSTS * scale {
+    } else if code_size(f) > limits.callee_instructions * scale {
         Some("profitability_instructions")
     } else if f.stack_slots().map(|(_, s)| u64::from(s.size)).sum::<u64>()
         > MAX_STACK * scale as u64
@@ -560,6 +562,7 @@ pub(super) struct ModuleLedger {
     pub(super) limit: usize,
     pub(super) reserve_growth: usize,
     pub(super) reserve_sites: usize,
+    pub(super) limits: InlineLimits,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -584,6 +587,7 @@ pub(super) fn budget_verdict(
     module: &ModuleLedger,
     retry: bool,
 ) -> Verdict {
+    let limits = &module.limits;
     let recursive_stack_ok = site.stack == 0
         || site
             .recursive_caller_stack
@@ -591,9 +595,9 @@ pub(super) fn budget_verdict(
     let grows = site.counts_as_call();
     let budget = if !recursive_stack_ok {
         Some("recursive_caller_stack_budget")
-    } else if caller.calls == MAX_CALLS && grows {
+    } else if caller.calls >= limits.caller_calls && grows {
         Some("caller_call_count_budget")
-    } else if grows && caller.growth + site.insts > MAX_GROWTH {
+    } else if grows && caller.growth + site.insts > limits.caller_growth {
         Some("caller_instruction_growth_budget")
     } else if grows && !site.requested && module.growth + site.insts > module.limit {
         Some("module_instruction_growth_budget")
@@ -604,8 +608,8 @@ pub(super) fn budget_verdict(
     };
     let cheap_candidate = site.cheap_helper
         && recursive_stack_ok
-        && caller.calls < MAX_CALLS
-        && caller.growth + site.insts <= MAX_GROWTH
+        && caller.calls < limits.caller_calls
+        && caller.growth + site.insts <= limits.caller_growth
         && caller.stack + site.stack <= HARD_STACK;
     if !retry && budget == Some("module_instruction_growth_budget") && cheap_candidate {
         return Verdict::Defer;
@@ -659,6 +663,12 @@ mod budget_tests {
         limit: MAX_MODULE_GROWTH,
         reserve_growth: 0,
         reserve_sites: 0,
+        limits: InlineLimits {
+            callee_blocks: MAX_BLOCKS,
+            callee_instructions: MAX_INSTS,
+            caller_calls: MAX_CALLS,
+            caller_growth: MAX_GROWTH,
+        },
     };
 
     fn verdict(site: SiteCost, caller: CallerLedger, module: ModuleLedger) -> Verdict {

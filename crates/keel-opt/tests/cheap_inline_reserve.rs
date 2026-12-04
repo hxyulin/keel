@@ -409,3 +409,58 @@ fn full_allowance_uses_entry_ir_not_definition_count_or_later_growth() {
     assert!(budget.limit > 196_608);
     assert!(budget.used <= budget.limit);
 }
+
+#[test]
+fn inline_limits_replace_the_default_callee_and_caller_sizes() {
+    // Ten blocks, past the default of eight.
+    let mut callee =
+        String::from("func @callee(i32) -> i32 local {\nblock0(v0: i32):\n jump block1\n");
+    for block in 1..9 {
+        let (v, w) = (block * 2, block * 2 + 1);
+        callee += &format!(
+            "block{block}:\n v{v} = iconst.i32 {block}\n v{w} = icmp.eq v0, v{v}\n brif v{w}, block9, block{}\n",
+            block + 1
+        );
+    }
+    callee += "block9:\n return v0\n}\n";
+    let source = callee
+        + "func @caller(i32) -> i32 {\nblock0(v0: i32):\n v1 = call @callee(v0)\n v2 = call @callee(v1)\n return v2\n}\n";
+    let calls = |limits: keel_opt::InlineLimits| {
+        let mut module = keel_ir::parse(&source).unwrap();
+        keel_opt::Pipeline::named(&[PASS])
+            .unwrap()
+            .inline_limits(limits)
+            .run(&mut module)
+            .unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        module.to_string().matches("call @callee").count()
+    };
+    let default = keel_opt::InlineLimits::default();
+    assert_eq!(calls(default), 2);
+    let larger = keel_opt::InlineLimits {
+        callee_blocks: 16,
+        ..default
+    };
+    assert_eq!(calls(larger), 0);
+    assert_eq!(
+        calls(keel_opt::InlineLimits {
+            caller_calls: 1,
+            ..larger
+        }),
+        1
+    );
+    assert_eq!(
+        calls(keel_opt::InlineLimits {
+            caller_growth: 30,
+            ..larger
+        }),
+        1
+    );
+    assert_eq!(
+        calls(keel_opt::InlineLimits {
+            callee_instructions: 20,
+            ..larger
+        }),
+        2
+    );
+}

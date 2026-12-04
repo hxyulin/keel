@@ -33,6 +33,30 @@ use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{Inst, InstData, Module};
 use schedule::{run_observed, run_observed_policy_budgeted, run_observed_policy_scoped};
 
+/// How large a callee may be, and how far one caller may grow. Functions marked
+/// `inlinehint` or `hot` may be twice as large. Optimization may still inline
+/// larger callees by rules of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineLimits {
+    pub callee_blocks: usize,
+    pub callee_instructions: usize,
+    /// Calls inlined into one caller, not counting callees as small as a call.
+    pub caller_calls: usize,
+    /// Instructions inlining may add to one caller.
+    pub caller_growth: usize,
+}
+
+impl Default for InlineLimits {
+    fn default() -> Self {
+        Self {
+            callee_blocks: cost::MAX_BLOCKS,
+            callee_instructions: cost::MAX_INSTS,
+            caller_calls: cost::MAX_CALLS,
+            caller_growth: cost::MAX_GROWTH,
+        }
+    }
+}
+
 /// Conservative Full expansion allowance shared by one optimization pipeline.
 /// Charges cloned IR before cleanup; it is never replenished by simplification.
 #[derive(Debug, Clone, Default)]
@@ -44,14 +68,13 @@ pub struct InlineBudget {
     /// Cheap-helper reserve instructions charged so far.
     pub reserve_used: usize,
     reserve_sites: usize,
+    pub(crate) limits: InlineLimits,
 }
 impl InlineBudget {
     pub(crate) fn new(module: &Module) -> Self {
         Self {
             limit: Self::allowance(module),
-            used: 0,
-            reserve_used: 0,
-            reserve_sites: 0,
+            ..Self::default()
         }
     }
 }

@@ -1,4 +1,5 @@
 //! Bounded constant-argument templates for otherwise unprofitable Full sites.
+use super::InlineLimits;
 use super::cost::{CALL_SITE_COST, acyclic_cfg, inline_cost, profitability_reason};
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Function, InsertPoint, Inst, InstData, Purpose, Type, ValueDef};
@@ -126,15 +127,16 @@ impl Cache {
         // Constant context must reveal a body no more expensive than the
         // existing call-cost allowance. Larger contexts still need a more
         // precise profitability model, rather than wider ordinary thresholds.
-        let result =
-            if cost.0 <= CALL_SITE_COST && profitability_reason(&function, true, false).is_none() {
-                let result = self.bodies.len();
-                self.bodies.push(Body { function, cost });
-                Some(result)
-            } else {
-                crate::analysis::forget(&function);
-                None
-            };
+        let result = if cost.0 <= CALL_SITE_COST
+            && profitability_reason(&function, true, false, InlineLimits::default()).is_none()
+        {
+            let result = self.bodies.len();
+            self.bodies.push(Body { function, cost });
+            Some(result)
+        } else {
+            crate::analysis::forget(&function);
+            None
+        };
         self.entries.insert(key, result);
         result
     }

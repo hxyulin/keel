@@ -68,6 +68,7 @@ pub(super) fn run_observed_policy_budgeted(
         cost: cost_policy,
         target,
     } = policy;
+    let limits = shared.limits;
     let admit_aarch64_helpers = cheap_reserve && target == crate::VectorTarget::Aarch64Neon;
     let flatten = module.functions.iter().any(|f| f.attrs.flatten);
     let roots = if cost_policy == InlineCost::Size {
@@ -188,8 +189,8 @@ pub(super) fn run_observed_policy_budgeted(
         let legality = eligibility_reason(f, admit_noninterposable);
         let profitability =
             if legality.is_none() && !flatten && cost_policy != InlineCost::LateRecordCopy {
-                profitability_reason(f, admit_noninterposable, admit_aarch64_helpers).filter(
-                    |&reason| {
+                profitability_reason(f, admit_noninterposable, admit_aarch64_helpers, limits)
+                    .filter(|&reason| {
                         // A private body with one unaliased call site can
                         // disappear after expansion. Give it a larger native
                         // instruction allowance while retaining the stack cap.
@@ -208,8 +209,7 @@ pub(super) fn run_observed_policy_budgeted(
                             expanded_removable.insert(index);
                         }
                         !expand
-                    },
-                )
+                    })
             } else {
                 None
             };
@@ -380,6 +380,7 @@ pub(super) fn run_observed_policy_budgeted(
             limit: shared.limit,
             reserve_growth: shared.reserve_used,
             reserve_sites: shared.reserve_sites,
+            limits,
         }
     } else {
         ModuleLedger {
@@ -387,6 +388,7 @@ pub(super) fn run_observed_policy_budgeted(
             limit: MAX_MODULE_GROWTH,
             reserve_growth: 0,
             reserve_sites: 0,
+            limits,
         }
     };
     let mut cursor = 0;
@@ -559,7 +561,7 @@ pub(super) fn run_observed_policy_budgeted(
             } {
                 Some(("size profitability", "size_profitability"))
             } else if (!caller.attrs.flatten && flatten) || specialization_only.contains(&t) {
-                profitability_reason(callee, admit_noninterposable, admit_aarch64_helpers)
+                profitability_reason(callee, admit_noninterposable, admit_aarch64_helpers, limits)
                     .map(|r| ("profitability threshold", r))
             } else {
                 None
