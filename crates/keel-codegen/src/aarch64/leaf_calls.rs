@@ -520,9 +520,11 @@ block0(v0:i64):
         let ordinary = called.replace("call @leaf(v0)", "iadd v0, v0");
         let mut bodies = Vec::new();
         for goal in [crate::CodegenGoal::Speed, crate::CodegenGoal::Size] {
-            let mut options = crate::EmissionOptions::default();
-            options.goal = goal;
-            options.pressure_schedule = goal == crate::CodegenGoal::Speed;
+            let options = crate::EmissionOptions {
+                goal,
+                pressure_schedule: goal == crate::CodegenGoal::Speed,
+                ..Default::default()
+            };
             let request = request().emission(options);
             let body = |source: &str| {
                 let module = keel_ir::parse(source).unwrap();
