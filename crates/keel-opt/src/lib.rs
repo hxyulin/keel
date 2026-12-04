@@ -572,7 +572,7 @@ register_passes! {
     },
     GCM_BALANCED = &BuiltinPass::new(
         "gcm-balanced",
-        "global code motion that hoists out of short loops only and keeps costly constants",
+        "code motion out of loops, upwards only from short ones, that keeps costly constants",
         |f, _| gcm::run_balanced(f),
     ),
     GCM_SIZE = &BuiltinPass::new(

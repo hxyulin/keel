@@ -1,5 +1,5 @@
 mod support;
-use keel_ir::{Function, InsertPoint, Signature, Type};
+use keel_ir::{BinaryOp, Function, InsertPoint, InstData, Signature, Type};
 use support::execute;
 
 #[test]
@@ -668,4 +668,48 @@ block3:
             );
         }
     }
+}
+
+#[test]
+fn balanced_motion_does_not_sink_past_branches() {
+    // The loop's exit test skips v5, the branch after the loop skips v10, and
+    // only one path after the loop uses v6.
+    let source = "func @f(i64, i64) -> i64 {
+block0(v0: i64, v1: i64):
+    v2 = iconst.i64 0
+    jump block1(v2, v1)
+block1(v3: i64, v4: i64):
+    v5 = xor v4, v0
+    v6 = smulhi v4, v1
+    v7 = icmp.slt v3, v0
+    brif v7, block2, block3
+block2:
+    v8 = iconst.i64 1
+    v9 = iadd v3, v8
+    jump block1(v9, v5)
+block3:
+    v10 = imul v3, v1
+    v11 = icmp.slt v3, v1
+    brif v11, block4, block5
+block4:
+    return v10
+block5:
+    return v6
+}";
+    let placement = |pass: &str| {
+        let mut module = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes(&mut module, &[pass]).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        let blocks: Vec<_> = f.blocks().collect();
+        [BinaryOp::Xor, BinaryOp::Smulhi, BinaryOp::Imul].map(|wanted| {
+            let (block, _) = f
+                .layout_insts()
+                .find(|&(_, i)| matches!(f.inst_data(i), InstData::Binary { op, .. } if *op == wanted))
+                .unwrap();
+            blocks.iter().position(|&b| b == block).unwrap()
+        })
+    };
+    assert_eq!(placement("gcm"), [2, 5, 4]);
+    assert_eq!(placement("gcm-balanced"), [1, 5, 3]);
 }

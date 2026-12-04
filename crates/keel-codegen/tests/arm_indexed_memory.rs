@@ -84,8 +84,10 @@ block0(v0: ptr, v1: ptr):
         assert!(call.contains("\tldp\tx0, x1,"), "{call}");
         assert!(stores.contains("\tstp\tx"), "{stores}");
         assert!(zero.contains("\tstp\txzr,"), "{zero}");
-        assert!(vectors.contains("\tldp\tq"), "{vectors}");
-        assert!(vectors.contains("\tstp\tq"), "{vectors}");
+        // Vector pairs save instructions but not time.
+        let paired = goal == CodegenGoal::Size;
+        assert_eq!(vectors.contains("\tldp\tq"), paired, "{vectors}");
+        assert_eq!(vectors.contains("\tstp\tq"), paired, "{vectors}");
         let program = request.program(&module).unwrap();
         assert_eq!(
             keel_asm::assemble_object(&text).unwrap(),

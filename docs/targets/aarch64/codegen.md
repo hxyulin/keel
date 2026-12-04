@@ -444,8 +444,10 @@ depend on the spill frame, so stack address folding is finalized after
 allocation.
 
 Size mode and pressure scheduling, which `-O2` and `-O3` select, pair
-consecutive scalar or vector loads or stores with the same base and adjacent
-offsets. The fault flags must permit pairing, and the values must
+consecutive scalar loads or stores with the same base and adjacent offsets. Size
+mode also pairs vectors. At the other levels they stay single: vector copies
+often read data that was just stored, which takes longer when either access is a
+pair, and pairs do not copy faster otherwise. The fault flags must permit pairing, and the values must
 already have registers. Paired load results occupy distinct registers. Folded
 address calculations may separate accesses in IR. A 16-byte by-value argument
 passed in two integer registers uses a paired load. Two-word ABI transfers to
