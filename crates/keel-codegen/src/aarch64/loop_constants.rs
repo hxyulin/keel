@@ -37,6 +37,11 @@ fn long_constant(data: &InstData) -> Option<(Type, u64)> {
     (moves + transfer >= 2).then_some((ty, bits))
 }
 
+/// The most constants that can wait in one block for the loops after it. More
+/// than the registers hold would spill, and their live ranges would cross every
+/// loop in between.
+const LIMIT: usize = 64;
+
 /// Computes each long constant that every iteration of a call-free loop needs
 /// before the loop. Equal constants of one block share a value.
 pub(super) fn hoist(func: Cow<'_, Function>, enabled: bool) -> Cow<'_, Function> {
@@ -87,7 +92,10 @@ pub(super) fn hoist(func: Cow<'_, Function>, enabled: bool) -> Cow<'_, Function>
             .collect();
         // Across a call, the constant takes a callee-saved register or a
         // spill slot, which costs as much as it saves.
-        if from.is_empty() || natural.blocks.iter().any(|&b| has_call(&func, b)) {
+        if from.is_empty()
+            || constants.get(&outside).map_or(0, Vec::len) >= LIMIT
+            || natural.blocks.iter().any(|&b| has_call(&func, b))
+        {
             continue;
         }
         for block in from {
@@ -209,5 +217,33 @@ block4:
             hoist(Cow::Borrowed(&calls), true),
             Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn constants_of_many_loops_do_not_all_wait_in_one_block() {
+        let loops = 2 * LIMIT;
+        let mut source = String::from(
+            "func @f(i64, f64) -> f64 {\nblock0(v0: i64, v1: f64):\n jump block1(v0, v1)\n",
+        );
+        for block in 1..=loops {
+            let [count, sum, one, rest, factor, product, more] =
+                std::array::from_fn(|i| format!("v{}", 7 * block + i));
+            let bits = 0x3ffd_47ae_3f2d_d4d4_u64 + block as u64;
+            source += &format!(
+                "block{block}({count}: i64, {sum}: f64):
+ {one} = iconst.i64 1
+ {rest} = isub {count}, {one}
+ {factor} = fconst.f64 {bits:#x}
+ {product} = fmul {sum}, {factor}
+ {more} = icmp.ne {rest}, {one}
+ brif {more}, block{block}({rest}, {product}), block{}({rest}, {product})\n",
+                block + 1,
+            );
+        }
+        source += &format!("block{}(v2: i64, v3: f64):\n return v3\n}}", loops + 1);
+        let func = parse(&source);
+        let output = hoist(Cow::Borrowed(&func), true);
+        let entry = output.entry_block().unwrap();
+        assert_eq!(output.block_insts(entry).len(), LIMIT + 1);
     }
 }

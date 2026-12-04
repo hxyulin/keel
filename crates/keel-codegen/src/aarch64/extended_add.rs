@@ -30,7 +30,13 @@ pub(super) fn select(
     size: bool,
 ) -> HashMap<Inst, ExtendedAdd> {
     let mut out = HashMap::default();
-    for (block, root) in f.layout_insts() {
+    let roots = f.blocks().flat_map(|block| {
+        f.block_insts(block)
+            .iter()
+            .enumerate()
+            .map(move |at| (block, at))
+    });
+    for (block, (at, &root)) in roots {
         let InstData::Binary {
             op: BinaryOp::Ptradd,
             args,
@@ -131,25 +137,17 @@ pub(super) fn select(
         }
         // Do not cross source-level barriers or change an already selected
         // memory address. The intervening operations themselves stay put.
-        let insts = f.block_insts(block);
-        let Some(start) = insts.iter().position(|&i| i == first) else {
-            continue;
-        };
-        let Some(end) = insts.iter().position(|&i| i == root) else {
-            continue;
-        };
-        if start >= end
-            || insts[start..=end].iter().any(|&i| {
-                f.inst_loc(i) != f.inst_loc(root)
-                    || !matches!(
-                        f.inst_data(i),
-                        InstData::Convert { .. }
-                            | InstData::Iconst { .. }
-                            | InstData::Unary { .. }
-                            | InstData::Binary { .. }
-                    )
-            })
-        {
+        let mut before = f.block_insts(block)[..at].iter().rev().take_while(|&&i| {
+            f.inst_loc(i) == f.inst_loc(root)
+                && matches!(
+                    f.inst_data(i),
+                    InstData::Convert { .. }
+                        | InstData::Iconst { .. }
+                        | InstData::Unary { .. }
+                        | InstData::Binary { .. }
+                )
+        });
+        if !before.any(|&i| i == first) {
             continue;
         }
         plan.claim(crate::cover::Cover::Aarch64ExtendedAdd, root);
