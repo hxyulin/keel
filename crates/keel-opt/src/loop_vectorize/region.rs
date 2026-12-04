@@ -1148,7 +1148,9 @@ impl Check<'_> {
         let bytes = bits(ty)? / 8;
         match self.nodes[id] {
             Node::Param(_) | Node::Icmp(..) => return None,
-            Node::Outside(_) | Node::Const(..) => return Some(()),
+            // These count towards the width too: a vector iteration must cover a
+            // whole vector of every type.
+            Node::Outside(_) | Node::Const(..) => {}
             Node::Load(_, addr) => {
                 if !self.loads.contains(&id) {
                     return None;

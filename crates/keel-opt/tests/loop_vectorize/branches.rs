@@ -443,6 +443,51 @@ fn byte_maps_match_whether_or_not_the_streams_overlap() {
     }
 }
 
+/// Inverts `v0[..v1]` when the byte `v2` is set. The elements are halfwords.
+const NARROW_FLAG: &str = "func @f(ptr, i64, i8) {
+block0(v0: ptr, v1: i64, v2: i8):
+ v3 = iconst.i64 0
+ jump block1(v3)
+block1(v4: i64):
+ v5 = icmp.ult v4, v1
+ brif v5, block2, block3
+block2:
+ v6 = iconst.i64 1
+ v7 = shl v4, v6
+ v8 = ptradd v0, v7
+ v9 = load.i16 trap_ub v8
+ brif v2, block4, block5(v9)
+block4:
+ v10 = iconst.i16 -1
+ v11 = xor v9, v10
+ jump block5(v11)
+block5(v12: i16):
+ store trap_ub v12, v8
+ v13 = iadd v4, v6
+ jump block1(v13)
+block3:
+ return
+}";
+
+#[test]
+fn a_condition_may_be_narrower_than_every_element() {
+    let before = keel_ir::parse(NARROW_FLAG).unwrap();
+    let after = optimize(NARROW_FLAG, VectorTarget::Aarch64Neon, true);
+    for n in (0..=40).chain([64, 70]) {
+        for flag in [0, 1, 0x80] {
+            let run = |m: &Module| {
+                let mut interp = Interpreter::new(m);
+                let bytes: Vec<u8> = (0..2 * n).map(|i| (i * 37) as u8).collect();
+                let data = interp.memory_mut().alloc_bytes(&bytes, 8);
+                let outcome = interp.call("f", &[Val::Ptr(data), Val::I64(n), Val::I8(flag)]);
+                assert!(matches!(outcome, Outcome::Return(_)), "{outcome:?}");
+                interp.memory().read(data, 2 * n).unwrap().to_vec()
+            };
+            assert_eq!(run(&after), run(&before), "n={n}, flag={flag}: {after}");
+        }
+    }
+}
+
 #[test]
 fn loops_that_vectors_would_change_stay_scalar() {
     let sum = reduction(
