@@ -878,6 +878,9 @@ fn widening_source(func: &Function, value: Value) -> Option<Value> {
 /// Another value that is nonzero exactly when `value` is, or is zero exactly
 /// then if the flag is set.
 fn truth_source(func: &mut Function, inst: Inst, value: Value) -> Option<(Value, bool)> {
+    if let Some(found) = conditions::direct(func, inst, value) {
+        return Some(found);
+    }
     // A choice between zero and another constant only passes its condition on.
     if let ValueDef::Result(select, 0) = func.value_def(func.resolve(value))
         && let InstData::Select { args } = *func.inst_data(select)
@@ -1181,6 +1184,12 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
             *func.inst_data_mut(remainder) = InstData::iconst(func.value_type(a), 0);
         }
         return Some((Rule::ConstantDivision, Fold::Data(data)));
+    }
+    if full
+        && matches!(data, InstData::Icmp { .. })
+        && let Some(data) = conditions::compare(func, inst)
+    {
+        return Some((Rule::CompareOfCompare, Fold::Data(data)));
     }
     if let InstData::Icmp { cond, args: [a, b] } = data
         && full
@@ -1702,9 +1711,8 @@ pub(crate) fn run_canonical(func: &mut Function) -> bool {
 fn run_from(func: &mut Function, canonical: bool) -> bool {
     let combined_bytes = byte_access::run(func);
     let reused_quotients = reuse_quotients(func);
-    let direct_conditions = conditions::run(func);
     // Until the function first changes, every instruction is still canonical.
-    let mut canonical = canonical && !reused_quotients && !combined_bytes && !direct_conditions;
+    let mut canonical = canonical && !reused_quotients && !combined_bytes;
     let mut lazy = LazyUsers::new(func);
     let layout: usize = func.blocks().map(|b| func.block_insts(b).len()).sum();
     let mut work: Scratch<Inst> = Scratch::new();
@@ -1716,7 +1724,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
     // notifications make the final result independent of layout order.
     work.reverse();
     let mut queued = Scratch::filled(func.num_insts(), true);
-    let mut changed = reused_quotients || combined_bytes || direct_conditions;
+    let mut changed = reused_quotients || combined_bytes;
     let mut waiting: Scratch<Inst> = Scratch::new();
     while let Some(inst) = work.pop() {
         queued[inst.index()] = false;

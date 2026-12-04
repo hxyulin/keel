@@ -188,7 +188,7 @@ fn indirect(f: &Function, cond: Value) -> bool {
 }
 
 /// `cond` as a direct test before `at`, and whether its meaning is inverted.
-fn direct(f: &mut Function, at: Inst, cond: Value) -> Option<(Value, bool)> {
+pub(super) fn direct(f: &mut Function, at: Inst, cond: Value) -> Option<(Value, bool)> {
     if !scalar(f, cond) || !indirect(f, cond) {
         return None;
     }
@@ -203,45 +203,16 @@ fn direct(f: &mut Function, at: Inst, cond: Value) -> Option<(Value, bool)> {
     })
 }
 
-pub(super) fn run(f: &mut Function) -> bool {
-    let mut changed = false;
-    for block in f.blocks().collect::<Vec<_>>() {
-        for index in (0..f.block_insts(block).len()).rev() {
-            let inst = f.block_insts(block)[index];
-            match *f.inst_data(inst) {
-                InstData::Select { args: [cond, a, b] } => {
-                    if let Some((cond, inverted)) = direct(f, inst, cond) {
-                        let args = if inverted { [cond, b, a] } else { [cond, a, b] };
-                        *f.inst_data_mut(inst) = InstData::Select { args };
-                        changed = true;
-                    }
-                }
-                InstData::Brif { cond, .. } => {
-                    if let Some((source, inverted)) = direct(f, inst, cond)
-                        && let InstData::Brif { cond, dests } = f.inst_data_mut(inst)
-                    {
-                        *cond = source;
-                        if inverted {
-                            dests.swap(0, 1);
-                        }
-                        changed = true;
-                    }
-                }
-                InstData::Icmp { .. } => {
-                    let result = f.first_result(inst);
-                    if scalar(f, result)
-                        && indirect(f, result)
-                        && let Some(Test::Compare(cond, args)) = test(f, result)
-                    {
-                        *f.inst_data_mut(inst) = InstData::Icmp { cond, args };
-                        changed = true;
-                    }
-                }
-                _ => {}
-            }
-        }
+/// The comparison `inst` as a direct test.
+pub(super) fn compare(f: &Function, inst: Inst) -> Option<InstData> {
+    let result = f.first_result(inst);
+    if !scalar(f, result) || !indirect(f, result) {
+        return None;
     }
-    changed
+    match test(f, result)? {
+        Test::Compare(cond, args) => Some(InstData::Icmp { cond, args }),
+        _ => None,
+    }
 }
 
 /// A `switch` whose targets follow from one comparison, as that comparison:
