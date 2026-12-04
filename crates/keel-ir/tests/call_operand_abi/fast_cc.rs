@@ -34,9 +34,37 @@ fn rejects(source: &str, diagnostic: &str) {
 }
 
 #[test]
+fn fast_calls_may_cross_objects_that_cannot_be_interposed() {
+    let hidden = PRIVATE.replace("local", "noninterposable hidden");
+    let caller = "decl @narrow(i8) -> i8 cc(fast) noninterposable
+func @entry(i8 uext) -> i8 uext {
+block0(v0: i8):
+ v1 = call @narrow(v0)
+ return v1
+}
+";
+    for source in [hidden.as_str(), caller] {
+        let m = parse(source).unwrap();
+        verify_module(&m).unwrap();
+        assert_eq!(parse(&m.to_string()).unwrap().to_string(), m.to_string());
+    }
+    rejects(
+        &hidden.replace("noninterposable ", ""),
+        "requires a local definition",
+    );
+    rejects(
+        &hidden.replace(" hidden", ""),
+        "requires a local definition",
+    );
+}
+
+#[test]
 fn fast_requires_contained_fixed_direct_calls() {
-    rejects("decl @outside() cc(fast)", "local definition");
-    rejects(&PRIVATE.replace(" local", ""), "local definition");
+    rejects("decl @outside() cc(fast)", "requires a local definition");
+    rejects(
+        &PRIVATE.replace(" local", ""),
+        "requires a local definition",
+    );
     rejects(
         "func @v(...) cc(fast) local {\nblock0:\n return\n}",
         "fixed",

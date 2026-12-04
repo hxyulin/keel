@@ -40,6 +40,15 @@ fn outlines_private_stack_records_with_ordered_liveins_and_local_literals() {
     assert_eq!(once, m.to_string());
 }
 #[test]
+fn helpers_of_hidden_functions_stay_local() {
+    let m = apply(&SOURCE.replace("local", "noninterposable hidden"));
+    let [f, helper] = m.functions.as_slice() else {
+        panic!("{m}");
+    };
+    assert!(f.hidden && !f.local);
+    assert!(helper.local && !helper.hidden);
+}
+#[test]
 fn shared_stack_objects_and_frame_observers_prevent_outlining() {
     let shared = SOURCE.replace(
         "block1:\n return v0",

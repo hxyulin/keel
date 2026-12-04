@@ -161,6 +161,7 @@ fn outline(f: &mut Function, block: Block, name: String) -> Option<Function> {
     }
     let mut helper = clone_region(f, name, |b| b == block);
     helper.local = true;
+    helper.hidden = false;
     helper.weak_odr = false;
     helper.attrs = FunctionAttrs {
         cold: true,

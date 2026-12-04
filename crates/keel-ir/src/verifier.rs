@@ -130,10 +130,11 @@ pub fn verify_module_with_layout(
                 message: "lifecycle/retain/section requires a definition".into(),
             });
         }
-        if decl.sig.cc == CallConv::Fast {
+        if decl.sig.cc == CallConv::Fast && !decl.attrs.noninterposable {
             errors.push(VerifierError {
                 location: format!("@{}", decl.name),
-                message: "cc(fast) requires a local definition in this module".into(),
+                message: "cc(fast) requires a local definition or a noninterposable declaration"
+                    .into(),
             });
         }
         for message in check_signature(&decl.sig).into_iter().chain(
@@ -672,10 +673,11 @@ fn verify_with(func: &Function, scratch: &mut Scratch) -> Result<(), Vec<Verifie
             "section/retain with COMDAT is unsupported".into(),
         );
     }
-    if func.sig.cc == CallConv::Fast && !func.local {
+    if func.sig.cc == CallConv::Fast && !func.local && !(func.hidden && func.attrs.noninterposable)
+    {
         v.error(
             "linkage".into(),
-            "cc(fast) requires a local definition".into(),
+            "cc(fast) requires a local definition or a hidden noninterposable one".into(),
         );
     }
     if (func.attrs.constructor || func.attrs.destructor)

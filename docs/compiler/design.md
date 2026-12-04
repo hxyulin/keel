@@ -529,6 +529,13 @@ Apple arm64's C convention, as implemented:
   eight of a class. Every signature `cc(c)` accepts is placed the same way
   under `cc(fast)`.
 
+- **`cc(fast)` between objects.** A `cc(fast)` function is `local`, or `hidden`
+  and `noninterposable` so that other objects of the same image can call it.
+  They declare it `cc(fast) noninterposable`. The convention can change between
+  keel versions, so one keel version must compile every object involved. The
+  optimizer and the backends treat a hidden function as having unknown callers:
+  only `local` functions get custom signatures or clobber sets.
+
 Limits: results that need memory go through `sret`; at most 4080 bytes of
 stack arguments per call.
 

@@ -569,3 +569,93 @@ block0(v0:ptr, v1:i64):
         );
     }
 }
+
+/// Four results and a ninth integer argument, which only `cc(fast)` accepts
+/// together, and a narrow value without an extension.
+const REMOTE: &str = "func @remote(i8, i64, i64, i64, i64, i64, i64, i64, i64, f64) -> (i64, i8, i64, f64) cc(fast) noninterposable hidden {
+block0(v0: i8, v1: i64, v2: i64, v3: i64, v4: i64, v5: i64, v6: i64, v7: i64, v8: i64, v9: f64):
+ v10 = iadd v1, v2
+ v11 = iadd v3, v4
+ v12 = iadd v5, v6
+ v13 = iadd v7, v8
+ v14 = iadd v10, v11
+ v15 = iadd v12, v13
+ v16 = iadd v14, v15
+ v17 = isub v8, v1
+ v18 = fadd v9, v9
+ return v16, v0, v17, v18
+}";
+
+/// Values live across both calls must survive a callee that keel cannot see.
+const REMOTE_CALLER: &str = "decl @remote(i8, i64, i64, i64, i64, i64, i64, i64, i64, f64) -> (i64, i8, i64, f64) cc(fast) noninterposable
+func @entry(i64, f64) -> i64 {
+block0(v0: i64, v1: f64):
+ v2 = trunc.i8 v0
+ v3 = iconst.i64 3
+ v4 = imul v0, v3
+ v5, v6, v7, v8 = call @remote(v2, v0, v4, v0, v4, v0, v4, v0, v4, v1)
+ v9, v10, v11, v12 = call @remote(v6, v5, v7, v0, v4, v0, v4, v0, v4, v8)
+ v13 = sext.i64 v10
+ v14 = iadd v9, v13
+ v15 = imul v11, v3
+ v16 = iadd v14, v15
+ v17 = fadd v12, v1
+ v18 = fptosi.i64 v17
+ v19 = iadd v16, v18
+ v20 = iadd v19, v0
+ return v20
+}";
+
+const REMOTE_ORACLE: &str = r#"
+#include <stdint.h>
+int64_t entry(int64_t, double);
+int main(void) {
+    for (int64_t x = -300; x <= 300; x++) {
+        double d = (double)x / 4;
+        int64_t t = 3 * x;
+        int64_t sum = 4 * x + 4 * t, diff = t - x;
+        int64_t sum2 = sum + diff + 3 * x + 3 * t, diff2 = t - sum;
+        int64_t want = sum2 + (int8_t)x + 3 * diff2 + (int64_t)(4 * d + d) + x;
+        if (entry(x, d) != want) return 1;
+    }
+    return 0;
+}
+"#;
+
+#[test]
+fn fast_calls_between_objects_agree_on_the_convention() {
+    use keel_codegen::Target;
+    let objects = |target| {
+        [REMOTE, REMOTE_CALLER].map(|source| {
+            let m = keel_ir::parse(source).unwrap();
+            keel_ir::verify_module(&m).unwrap();
+            let text = keel_codegen::compile(&m, target).unwrap();
+            keel_asm::assemble_source_for(target, &text).unwrap()
+        })
+    };
+    let [callee, caller] = objects(Target::X86_64LinuxGnu);
+    keel_test_support::native_program!("fast-calls-between-objects")
+        .file("callee.o", callee)
+        .file("caller.o", caller)
+        .file("oracle.c", REMOTE_ORACLE)
+        .link(["-O2", "oracle.c", "caller.o", "callee.o"])
+        .check();
+    if !cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        return;
+    }
+    let dir = keel_test_support::TempDir::new("fast-calls-between-objects");
+    let [callee, caller] = objects(Target::Aarch64AppleDarwin);
+    std::fs::write(dir.join("callee.o"), callee).unwrap();
+    std::fs::write(dir.join("caller.o"), caller).unwrap();
+    std::fs::write(dir.join("oracle.c"), REMOTE_ORACLE).unwrap();
+    let built = std::process::Command::new("clang")
+        .current_dir(dir.path())
+        .args(["-O2", "oracle.c", "caller.o", "callee.o", "-o", "program"])
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let run = std::process::Command::new(dir.join("program"))
+        .status()
+        .unwrap();
+    assert!(run.success(), "{run}");
+}
