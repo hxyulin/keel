@@ -108,3 +108,41 @@ fn address_width_offsets_after_i32_extension_are_supported() {
         )));
     }
 }
+
+#[test]
+fn literals_and_addresses_in_the_loop_body_are_invariant() {
+    let displaced = include_str!("../../../keel-codegen/tests/fixtures/reduction_displaced.ir");
+    let symbol = format!(
+        "data @table = align 8 {{ zero 512 }}\n{}",
+        displaced.replace(
+            " v8 = ptradd v0,v2",
+            " v18 = symbol_addr @table\n v8 = ptradd v18,v2"
+        )
+    );
+    for src in [displaced, &symbol] {
+        assert!(packed(&run(
+            src,
+            "loop-reduce-multi",
+            VectorTarget::Portable
+        )));
+        // Only the extended pass accepts an offset index.
+        assert!(!packed(&run(src, "loop-reduce", VectorTarget::Portable)));
+        let direct = src.replace("isub v5,v9", "or v5,v5");
+        assert!(!packed(&run(
+            &direct,
+            "loop-reduce-multi",
+            VectorTarget::Portable
+        )));
+        let plain = src
+            .replace(" v10 = isub v5,v9\n", "")
+            .replace("shl v10,v11", "shl v5,v11");
+        assert!(packed(&run(&plain, "loop-reduce", VectorTarget::Portable)));
+    }
+    // A pointer loaded in the loop is not invariant.
+    let loaded = displaced.replace(" v8 = ptradd v0,v2", " v8 = load.ptr v0");
+    assert!(!packed(&run(
+        &loaded,
+        "loop-reduce-multi",
+        VectorTarget::Portable
+    )));
+}

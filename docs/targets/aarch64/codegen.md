@@ -62,6 +62,16 @@ before other free registers. At `-Os`, each integer result of a multi-result
 call or return can also prefer its ABI register. Live ranges, scratch
 clobbers and interference still determine whether those registers are available.
 
+### Copies inside a block
+
+At `-O2`, `-O3` and `-Os`, a pass after allocation moves values that one block
+defines and finishes with. Such a value takes the register that a copy would
+move it to or from: a call argument or result, the return register, a block
+parameter, or the source of a conversion that keeps the bits. The register must
+hold nothing else between the definition and the last use. Functions that
+cannot use x0–x7 with call-site allocation keep their allocation. A value stays
+out of x0–x7 at an instruction that works in those registers.
+
 ## Linux ABI and code generation
 
 The Linux implementation follows the base
@@ -286,18 +296,21 @@ the SIMD scratch registers and paired memory operations. All reads precede
 the stores, preserving either overlap direction for a move. The lowering
 keeps the libc path when the function asks to preserve memory faults.
 
-The caller can pass the words of a private 16-byte byval argument directly
-from SSA when both words are initialized in the call's block. This applies to
-two-word integer aggregates assigned to two general-purpose registers.
-Darwin and Linux each check the original argument registers, stack offsets
-and copy areas before changing the caller's local signature. A pair that
-spills to the stack as a unit keeps the ordinary byval copy.
+A struct that travels in registers can stay in them when no instruction needs
+its address. Each register then holds one scalar: a member of a homogeneous
+float aggregate, an 8-byte struct, or a word of a two-word integer struct.
+Other structs keep their stack homes.
 
-With pressure scheduling enabled, the callee can also read immutable
-two-word byval arguments directly from their incoming registers. This applies
-to functions with multiple byval arguments and no large dispatch. The backend
-checks every argument location against the original signature. Escaping or
-volatile homes and arguments passed on the stack keep their ordinary copies.
+- The caller passes the values stored to a private argument home in the call's
+  block. Two 4-byte stores can fill one integer register.
+- The callee reads immutable byval arguments from their incoming registers.
+  This needs pressure scheduling and no large dispatch.
+- A result comes back as separate values when every exit stores all of it, and
+  the caller reads them when only the call's block loads the result.
+
+Darwin and Linux each check the original argument registers, stack offsets
+and copy areas before changing a local signature. Escaping or volatile homes
+and arguments passed on the stack keep their ordinary copies.
 
 Base allocation puts call-live values in callee-saved registers, proven
 preserved caller registers or spill homes. `CallSiteAllocator` can instead save
@@ -388,7 +401,8 @@ access across a marker: the loads that fuse into a consumer must sit next to it.
 Argument areas may be larger than 4,080 bytes for incoming parameters and for
 direct or indirect calls. Loads and stores use scaled immediate offsets when
 they fit and form a scratch address otherwise; aggregate copies follow the
-same rule for their final narrow pieces. Outgoing argument areas still count
+same rule for their final narrow pieces. A by-value struct of more than 128
+bytes (48 with the Size goal) is copied in a loop of 32-byte steps. Outgoing argument areas still count
 toward the allocator's 32,760-byte spill-area bound and the function's
 frame-size bound.
 
@@ -413,6 +427,10 @@ Size mode can encode a dense switch as byte indices followed by one
 register copies keep separate destinations. The saved bytes must cover
 the index load, address adjustment and padding.
 
+Loads and stores consume a single-use, same-block `ptradd` of a constant that
+is a multiple of the access size up to 4,095 units, or any offset from -256 to
+255 (`ldur` and `stur`).
+
 Scalar loads and stores can consume a single-use, same-block `ptradd` with an
 i64 register offset. A single-use i64 shift is absorbed when its masked count
 is zero or log2 of the access size, giving a register-offset address in the
@@ -425,17 +443,21 @@ lines prevent the fold. Narrow index extension is not folded. Stack offsets
 depend on the spill frame, so stack address folding is finalized after
 allocation.
 
-Size mode can pair consecutive scalar loads or stores with the same base and
-adjacent offsets. The fault flags must permit pairing, and the values must
+Size mode and pressure scheduling, which `-O2` and `-O3` select, pair
+consecutive scalar loads or stores with the same base and adjacent offsets. Size
+mode also pairs vectors. At the other levels they stay single: vector copies
+often read data that was just stored, which takes longer when either access is a
+pair, and pairs do not copy faster otherwise. The fault flags must permit pairing, and the values must
 already have registers. Paired load results occupy distinct registers. Folded
-address calculations may separate accesses in IR. Size also uses a paired
-load for a 16-byte by-value argument passed in two integer registers. It
-pairs two-word ABI transfers to and from fixed stack slots, and can copy a
-16-byte by-value argument with one paired load and one paired store. A
+address calculations may separate accesses in IR. A 16-byte by-value argument
+passed in two integer registers uses a paired load. Two-word ABI transfers to
+and from fixed stack slots are paired, and a 16-byte by-value argument is
+copied with one paired load and one paired store. A
 register-returned 16-byte struct uses a paired store directly to its fixed
 destination when the offset fits. Parallel copies can pair successive integer
-reloads from adjacent spill slots. These size rules apply outside functions
-with a large dense switch.
+reloads from adjacent spill slots. None of these rules applies in a function
+with a large dense switch. A paired load takes about four cycles longer to
+read a value that was just stored, and interpreters do that in each case.
 
 ### Covers
 
@@ -453,12 +475,13 @@ counts the roots each one claimed.
 | `aarch64-multiply-shift` | selection | Multiply by a tuned constant as shift and add (see [M5 tuning](#apple-m5-tuning)) |
 | `compare-branch` | backend | Single-use compare re-emitted at its branch; a compare-and-swap flag used only by the next `brif` becomes a branch on the flags the `cas` compare or the LL/SC loop leaves |
 | `aarch64-mask-test` | backend | Adjacent single-use i32/i64 AND and equality test against zero as TST with a logical immediate |
-| `aarch64-select-compare` | backend | Single-use integer compare delayed to its select |
+| `aarch64-select-compare` | backend | Integer, pointer or float compare delayed to the one to three selects that use it |
 | `aarch64-abs`, `packed-abs` | backend | Scalar CMP and CSNEG; packed absolute value |
 | `aarch64-abs-diff` | backend | Widened absolute difference accumulated as SABAL |
 | `aarch64-packed-minmax` | backend | Packed compare and select as min or max |
-| `aarch64-extended-add` | backend | Pointer plus extended, shifted i32 index as one ADD |
+| `aarch64-extended-add` | backend | Pointer plus or minus a shifted index, also one extended from i32, as one ADD or SUB |
 | `aarch64-packed-low-load` | backend | Load used only by a low-half widening, as one 8-byte load |
+| `aarch64-signed-load` | backend | Adjacent single-use i8, i16 or i32 load and sign extension as LDRSB, LDRSH or LDRSW |
 | `aarch64-replicate-load` | backend | Load splatted to every lane, as LD1R |
 | `aarch64-vector-immediate` | backend | Zero splats and shifts by a splatted constant as immediates |
 | `aarch64-widening-add` | backend | Low-half widening added to an accumulator, as SADDW or UADDW |
@@ -511,11 +534,12 @@ rewritten by this pass.
 This can conservatively expand a reachable branch. Unconditional branches still
 require the assembler/linker to diagnose distances outside their range.
 
-For an ordinary i32 or i64 `brif` truth test that compare fusion does not
+For an ordinary i32, i64 or pointer `brif` truth test that compare fusion does not
 cover, the backend emits CBZ to the false destination instead of
 `cmp reg, #0` and B.cond. On i32, CBZ on the W register tests the same 32 bits;
 on i64 it tests all 64. Far branch relaxation may invert CBZ to CBNZ over B.
-i8 and i16 keep a masked TST because their upper bits are undefined, and i128
+A loaded or compared i8 or i16 uses CBZ too, because its definition clears the
+upper bits. Other narrow values keep a masked TST, and i128
 keeps ORR of both halves and CMP. A function containing inline assembly keeps
 CMP and B.cond for every `brif`, because a template can read NZCV without
 declaring it. The proof that no other generated sequence reads the removed
@@ -529,6 +553,10 @@ base with an encodable offset, have distinct register results, and carry no
 source locations or volatile flag. Spills and constrained selection keep the
 original loads. This combines the two original footprints without an extra read.
 
+With pressure scheduling enabled, a constant that takes at least two
+instructions is computed before a loop when every iteration needs it and the
+loop makes no calls. Equal constants then share a register. Across a call the
+constant would take a callee-saved register or a spill slot.
 
 - A single-use i32/i64 add/sub overflow flag feeding a branch, directly or
   through `xor flag, 1`, stays in NZCV and branches with `hs`, `lo` or `vs`.

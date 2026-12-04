@@ -44,6 +44,27 @@ block0(v0:i64):
  v3 = iconst.i16 16385
  v4 = iadd v2,v3
  return v4
+}
+decl @step(i64,i64) -> i64
+func @chain(i64,i64) -> i64 {
+block0(v0:i64,v1:i64):
+ v2 = iconst.i64 3
+ v3 = call @step(v0,v2)
+ v4 = inttoptr.ptr v3
+ v5 = ptrtoint.i64 v4
+ v6 = iadd v5,v2
+ v7 = call @step(v6,v2)
+ return v7
+}
+func @indirect(ptr,i64) -> i64 {
+block0(v0:ptr,v1:i64):
+ v2 = load.ptr v0
+ v3 = iconst.i64 8
+ v4 = ptradd v0,v3
+ v5 = load.i64 v4
+ v6 = iadd v1,v5
+ v7 = call_indirect v2(v5,v6) : (i64,i64) -> i64
+ return v7
 }",
     )
     .unwrap();
@@ -56,6 +77,9 @@ block0(v0:i64):
 uint64_t roundtrip(uint64_t, uint64_t);
 uint8_t narrow_roundtrip(uint64_t);
 int16_t signed_roundtrip(uint64_t);
+uint64_t chain(uint64_t, uint64_t);
+uint64_t indirect(void *, uint64_t);
+uint64_t step(uint64_t x, uint64_t y) { return x*5+y*3; }
 uint8_t opaque8(uint8_t x) { return x<100 ? x*3+17 : x/3+19; }
 int16_t opaque16(int16_t x) {
     uint32_t bits=(uint32_t)(x<0 ? x/7 : x*3)&65535;
@@ -98,6 +122,9 @@ int main(void) {
         uint32_t bits=(uint32_t)((word<0 ? word/7 : word*3)+16385)&65535;
         int32_t want16=bits>=32768 ? (int32_t)bits-65536 : (int32_t)bits;
         if ((int64_t)signed_roundtrip(a)!=want16) return 3;
+        if (chain(a,b)!=step(step(a,3)+3,3)) return 4;
+        struct { uint64_t (*call)(uint64_t,uint64_t); uint64_t x; } target={step,b};
+        if (indirect(&target,a)!=step(b,a+b)) return 5;
     }
     return 0;
 }
@@ -105,17 +132,30 @@ int main(void) {
     )
     .unwrap();
     for target in Target::NATIVE {
-        for tier in [AllocationTier::Bounded, AllocationTier::Compact] {
+        for (tier, pressure_schedule) in [
+            (AllocationTier::Bounded, false),
+            (AllocationTier::Bounded, true),
+            (AllocationTier::Compact, false),
+        ] {
             let allocator = keel_codegen::regalloc::CallSiteAllocator { base: tier };
+            let mut emission = keel_codegen::EmissionOptions::default();
+            emission.pressure_schedule = pressure_schedule;
             let request = keel_codegen::Request::new(
                 target,
                 CodegenPipeline {
                     selector: &SelectionTier::Full,
                     allocator: &allocator,
                 },
-            );
-            let object =
-                keel_asm::assemble_source_for(target, &request.text(&module).unwrap()).unwrap();
+            )
+            .emission(emission);
+            let text = request.text(&module).unwrap();
+            if pressure_schedule && target == Target::Aarch64AppleDarwin {
+                let body = text.split_once("_chain:").unwrap().1;
+                let body = body.split_once("\tret").unwrap().0;
+                assert!(!body.contains("\tmov\tx0"), "{body}");
+                assert!(!body.contains(", x0\n"), "{body}");
+            }
+            let object = keel_asm::assemble_source_for(target, &text).unwrap();
             assert_eq!(
                 object,
                 keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap()

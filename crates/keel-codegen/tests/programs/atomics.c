@@ -559,6 +559,29 @@ static void check_flags(void) {
     }
 }
 
+void k_drop(uint64_t *p, uint64_t v);
+
+static void check_drop(void) {
+    for (unsigned i = 0; i < N; i++)
+        for (unsigned j = 0; j < N; j++) {
+            uint64_t a = values[i], b = values[j], m[5] = {a, a, a, a, a};
+            k_drop(m, b);
+            uint64_t low = (a ^ (b & 0xff)) & 0xffff, max = low > (b & 0xffff) ? low : b & 0xffff;
+            uint64_t want[5] = {
+                (a & ~0xffull) | ((a + b) & 0xff),
+                (a & ~0xffffull) | ((a - b) & 0xffff),
+                a & (b | ~0xffffffffull),
+                a | b,
+                (a & ~0xffffull) | max,
+            };
+            for (int k = 0; k < 5; k++)
+                if (m[k] != want[k]) {
+                    failures++;
+                    printf("dropped result %d wrong\n", k);
+                }
+        }
+}
+
 static void *locked(void *arg) {
     (void)arg;
     for (int i = 0; i < ROUNDS; i++) {
@@ -599,6 +622,7 @@ int main(void) {
     run(locked);
     if (guarded != (int64_t)THREADS * ROUNDS) { failures++; printf("guarded %lld\n", (long long)guarded); }
     check_flags();
+    check_drop();
     guarded = 0;
     run(locked_flag);
     if (guarded != (int64_t)THREADS * ROUNDS) { failures++; printf("flag guarded %lld\n", (long long)guarded); }

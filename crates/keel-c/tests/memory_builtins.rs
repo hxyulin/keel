@@ -4,6 +4,8 @@ mod absolute;
 mod checked_memory_safe;
 #[path = "memory_builtins/copysign.rs"]
 mod copysign;
+#[path = "memory_builtins/math.rs"]
+mod math;
 #[path = "memory_builtins/memcmp_builtin_equality.rs"]
 mod memcmp_builtin_equality;
 #[path = "memory_builtins/memory.rs"]

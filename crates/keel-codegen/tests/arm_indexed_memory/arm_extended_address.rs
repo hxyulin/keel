@@ -94,6 +94,33 @@ fn exact_i32_extensions_and_scales_have_object_parity_in_all_tiers() {
     }
 }
 #[test]
+fn scales_and_negations_of_the_index_are_part_of_the_addition() {
+    for (body, op, operand) in [
+        ("v2 = iconst.i64 7\n v3 = shl v1, v2", "add", ", lsl #7"),
+        ("v3 = ineg v1", "sub", ", lsl #0"),
+        (
+            "v2 = iconst.i64 2\n v4 = ineg v1\n v3 = shl v4, v2",
+            "sub",
+            ", lsl #2",
+        ),
+        (
+            "v2 = trunc.i32 v1\n v4 = sext.i64 v2\n v3 = ineg v4",
+            "sub",
+            ", sxtw #0",
+        ),
+    ] {
+        let source = format!(
+            "func @f(ptr, i64) -> ptr cc(c) {{\nblock0(v0: ptr, v1: i64):\n {body}\n v5 = ptradd v0, v3\n return v5\n}}"
+        );
+        let pools = &keel_codegen::aarch64::REGISTERS;
+        let (text, _) = compile(&source, SelectionTier::Full, AllocationTier::Full, pools);
+        let found = text
+            .lines()
+            .any(|line| line.starts_with(&format!("\t{op}\tx")) && line.ends_with(operand));
+        assert!(found, "{text}");
+    }
+}
+#[test]
 fn shared_extensions_out_of_range_scales_and_intervening_effects_stay_explicit() {
     for src in [
         source("f", true, 5),

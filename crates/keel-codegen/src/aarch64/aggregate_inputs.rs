@@ -1,18 +1,32 @@
-use crate::abi::{self, ArgKind, ArgLoc, Slot};
+use crate::abi::{self, ArgKind, ArgLoc, Slot, StructClass};
 use crate::aggregate_inputs::{self, ArgumentLocation, Placement};
+use crate::aggregate_results::Pieces;
 use crate::regalloc::Loc;
-use keel_ir::{Function, InstData, Purpose};
+use keel_ir::{Function, InstData, Layout, Purpose};
 use std::borrow::Cow;
 
+/// The argument or result registers of an aggregate, if they each hold one
+/// scalar.
+pub(super) fn register_pieces(layout: &Layout) -> Option<Pieces> {
+    match abi::classify(layout) {
+        StructClass::Hfa { ty, count } if ty.is_float() => Some(Pieces {
+            ty,
+            count: count as usize,
+        }),
+        StructClass::Gprs { .. } => Pieces::words(layout),
+        _ => None,
+    }
+}
+
 impl ArgumentLocation for ArgLoc {
-    fn aggregate_registers(&self, words: usize) -> Option<(Loc, Option<Loc>)> {
-        if words == 2
-            && let Self::InRegs(parts) = self
-            && let [low @ Loc::Reg(_), high @ Loc::Reg(_)] = parts.as_slice()
-        {
-            Some((*low, Some(*high)))
-        } else {
-            None
+    fn pieces(&self, layout: &Layout) -> Option<Pieces> {
+        matches!(self, Self::InRegs(_)).then(|| register_pieces(layout))?
+    }
+
+    fn piece_register(&self, index: usize) -> Option<Loc> {
+        match self {
+            Self::InRegs(parts) => parts.get(index).copied(),
+            _ => None,
         }
     }
 
@@ -30,16 +44,14 @@ pub(super) fn promote(
     linux: bool,
     scheduled: bool,
 ) -> Cow<'_, Function> {
-    // Multiple incoming copies can put immediate pressure on the spill frame.
-    // Large dispatches already trade register lifetimes for a smaller frame.
+    // Large dispatches trade register lifetimes for a smaller frame.
     if !scheduled
         || debug
-        || f.sig
+        || !f
+            .sig
             .params
             .iter()
-            .filter(|p| matches!(p.purpose, Purpose::ByVal(_)))
-            .take(2)
-            .count() < 2
+            .any(|p| matches!(p.purpose, Purpose::ByVal(_)))
         || f.layout_insts().any(|(_, inst)| {
             matches!(f.inst_data(inst), InstData::Switch { cases, .. } if cases.len() >= 24)
         })

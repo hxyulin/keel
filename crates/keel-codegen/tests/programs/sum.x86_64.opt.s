@@ -43,9 +43,8 @@
 	# v23 = shl v45, v22
 	# v24 = ptradd v0, v23
 	# v25 = load.i32 v24
-	mov	r12d, dword ptr [rsi + r8 * 4]
 	# v26 = sext.i64 v25
-	movsxd	r12, r12d
+	movsxd	r12, dword ptr [rsi + r8 * 4]
 	# v27 = iadd v46, v26
 	add	r9, r12
 	# v28 = iconst.i64 1
@@ -55,9 +54,8 @@
 	# v31 = shl v29, v30
 	# v32 = ptradd v0, v31
 	# v33 = load.i32 v32
-	mov	r12d, dword ptr [rsi + r8 * 4]
 	# v34 = sext.i64 v33
-	movsxd	r12, r12d
+	movsxd	r12, dword ptr [rsi + r8 * 4]
 	# v35 = iadd v47, v34
 	add	rbx, r12
 	# v36 = iconst.i64 1
@@ -83,9 +81,8 @@
 	# v7 = shl v40, v15
 	# v8 = ptradd v0, v7
 	# v9 = load.i32 v8
-	mov	ebx, dword ptr [rsi + r8 * 4]
 	# v10 = sext.i64 v9
-	movsxd	rbx, ebx
+	movsxd	rbx, dword ptr [rsi + r8 * 4]
 	# v11 = iadd v41, v10
 	add	r9, rbx
 	# v12 = iconst.i64 1

@@ -127,8 +127,7 @@
 	.cfi_def_cfa_register 6
 .Lk_const_fma_block0:
 	# v3 = fconst.f64 5.551115123125783e-17
-	movabs	rax, 4363988038922010624
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lk_const_fma_f64_3c90000000000000"]
 	# return v3
 	mov	rsp, rbp
 	pop	rbp
@@ -137,6 +136,9 @@
 .Lk_const_fma_end:
 	.cfi_endproc
 	.size "k_const_fma", .-"k_const_fma"
+	.p2align	3
+.Lk_const_fma_f64_3c90000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 144, 60
 	.section	".text","ax",@progbits
 	.globl "k_const_copysign"
 	.p2align	4

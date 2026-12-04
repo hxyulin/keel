@@ -1810,7 +1810,7 @@ impl Function {
 
     /// Every location an instruction has been given, including removed
     /// ones, possibly repeated.
-    pub(crate) fn locs(&self) -> &[SourceLoc] {
+    pub fn locs(&self) -> &[SourceLoc] {
         &self.locs
     }
 

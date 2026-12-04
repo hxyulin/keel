@@ -13,25 +13,19 @@
 	.cfi_def_cfa_register 6
 .Lpoly_block0:
 	# v1 = fconst.f64 3.0
-	movabs	rax, 4613937818241073152
-	movq	xmm1, rax
 	# v2 = fmul v0, v0
-	movaps	xmm2, xmm0
-	mulsd	xmm2, xmm0
+	movaps	xmm1, xmm0
+	mulsd	xmm1, xmm0
 	# v3 = fmul v1, v2
-	mulsd	xmm1, xmm2
+	mulsd	xmm1, qword ptr [rip + ".Lpoly_f64_4008000000000000"]
 	# v4 = fconst.f64 2.0
-	movabs	rax, 4611686018427387904
-	movq	xmm2, rax
 	# v5 = fmul v4, v0
-	mulsd	xmm2, xmm0
+	mulsd	xmm0, qword ptr [rip + ".Lpoly_f64_4000000000000000"]
 	# v6 = fsub v3, v5
-	subsd	xmm1, xmm2
+	subsd	xmm1, xmm0
 	# v7 = fconst.f64 0.5
-	movabs	rax, 4602678819172646912
-	movq	xmm0, rax
 	# v8 = fadd v6, v7
-	addsd	xmm1, xmm0
+	addsd	xmm1, qword ptr [rip + ".Lpoly_f64_3fe0000000000000"]
 	# return v8
 	movaps	xmm0, xmm1
 	mov	rsp, rbp
@@ -41,6 +35,13 @@
 .Lpoly_end:
 	.cfi_endproc
 	.size "poly", .-"poly"
+	.p2align	3
+.Lpoly_f64_3fe0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 224, 63
+.Lpoly_f64_4000000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 0, 64
+.Lpoly_f64_4008000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 8, 64
 	.section	".text","ax",@progbits
 	.globl "poly32"
 	.p2align	4
@@ -55,25 +56,19 @@
 	.cfi_def_cfa_register 6
 .Lpoly32_block0:
 	# v1 = fconst.f32 3.0
-	movabs	rax, 1077936128
-	movq	xmm1, rax
 	# v2 = fmul v0, v0
-	movaps	xmm2, xmm0
-	mulss	xmm2, xmm0
+	movaps	xmm1, xmm0
+	mulss	xmm1, xmm0
 	# v3 = fmul v1, v2
-	mulss	xmm1, xmm2
+	mulss	xmm1, dword ptr [rip + ".Lpoly32_f32_40400000"]
 	# v4 = fconst.f32 2.0
-	movabs	rax, 1073741824
-	movq	xmm2, rax
 	# v5 = fmul v4, v0
-	mulss	xmm2, xmm0
+	mulss	xmm0, dword ptr [rip + ".Lpoly32_f32_40000000"]
 	# v6 = fsub v3, v5
-	subss	xmm1, xmm2
+	subss	xmm1, xmm0
 	# v7 = fconst.f32 0.5
-	movabs	rax, 1056964608
-	movq	xmm0, rax
 	# v8 = fadd v6, v7
-	addss	xmm1, xmm0
+	addss	xmm1, dword ptr [rip + ".Lpoly32_f32_3f000000"]
 	# return v8
 	movaps	xmm0, xmm1
 	mov	rsp, rbp
@@ -83,6 +78,13 @@
 .Lpoly32_end:
 	.cfi_endproc
 	.size "poly32", .-"poly32"
+	.p2align	2
+.Lpoly32_f32_3f000000:
+	.byte	0, 0, 0, 63
+.Lpoly32_f32_40000000:
+	.byte	0, 0, 0, 64
+.Lpoly32_f32_40400000:
+	.byte	0, 0, 64, 64
 	.section	".text","ax",@progbits
 	.globl "mixed"
 	.p2align	4
@@ -104,29 +106,23 @@
 	xorps	xmm2, xmm2
 	cvtsi2sd	xmm2, rsi
 	# v6 = fconst.f64 2.0
-	movabs	rax, 4611686018427387904
-	movq	xmm3, rax
 	# v7 = fmul v1, v6
-	mulsd	xmm0, xmm3
+	mulsd	xmm0, qword ptr [rip + ".Lmixed_f64_4000000000000000"]
 	# v8 = fadd v5, v7
 	addsd	xmm2, xmm0
 	# v9 = sitofp.f64 v2
 	xorps	xmm0, xmm0
 	cvtsi2sd	xmm0, edi
 	# v10 = fconst.f64 3.0
-	movabs	rax, 4613937818241073152
-	movq	xmm3, rax
 	# v11 = fmul v9, v10
-	mulsd	xmm0, xmm3
+	mulsd	xmm0, qword ptr [rip + ".Lmixed_f64_4008000000000000"]
 	# v12 = fadd v8, v11
 	addsd	xmm2, xmm0
 	# v13 = fpext.f64 v3
 	cvtss2sd	xmm0, xmm1
 	# v14 = fconst.f64 4.0
-	movabs	rax, 4616189618054758400
-	movq	xmm1, rax
 	# v15 = fmul v13, v14
-	mulsd	xmm0, xmm1
+	mulsd	xmm0, qword ptr [rip + ".Lmixed_f64_4010000000000000"]
 	# v16 = fadd v12, v15
 	addsd	xmm2, xmm0
 	# v17 = load.f64 v4
@@ -142,6 +138,13 @@
 .Lmixed_end:
 	.cfi_endproc
 	.size "mixed", .-"mixed"
+	.p2align	3
+.Lmixed_f64_4000000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 0, 64
+.Lmixed_f64_4008000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 8, 64
+.Lmixed_f64_4010000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 16, 64
 	.section	".text","ax",@progbits
 	.globl "call_c"
 	.p2align	4
@@ -158,19 +161,16 @@
 	movsd	qword ptr [rbp + -32], xmm0
 .Lcall_c_block0:
 	# v1 = fconst.f64 10.0
-	movabs	rax, 4621819117588971520
-	movq	xmm0, rax
 	# v2 = fmul v0, v1
 	movsd	xmm13, qword ptr [rbp + -32]
-	mulsd	xmm13, xmm0
+	mulsd	xmm13, qword ptr [rip + ".Lcall_c_f64_4024000000000000"]
 	movsd	qword ptr [rbp + -24], xmm13
 	# call @fclobber()
 	call	"fclobber"@PLT
 	# v3 = iconst.i64 7
 	mov	esi, 7
 	# v4 = fconst.f32 1.5
-	movabs	rax, 1069547520
-	movq	xmm0, rax
+	movss	xmm0, dword ptr [rip + ".Lcall_c_f32_3fc00000"]
 	# v5 = iconst.i32 -2
 	mov	edi, 4294967294
 	# v6 = call @c_mix(v3, v0, v4, v5)
@@ -199,6 +199,12 @@
 .Lcall_c_end:
 	.cfi_endproc
 	.size "call_c", .-"call_c"
+	.p2align	3
+.Lcall_c_f64_4024000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 36, 64
+	.p2align	2
+.Lcall_c_f32_3fc00000:
+	.byte	0, 0, 192, 63
 	.section	".text","ax",@progbits
 	.globl "unary"
 	.p2align	4
@@ -862,13 +868,9 @@
 	# v2 = iconst.i64 8
 	# v3 = fptosi.i32 v0
 	cvttsd2si	eax, xmm0
-	movabs	r11, 4746794007248502784
-	movq	xmm14, r11
-	ucomisd	xmm0, xmm14
-	movabs	rcx, 2147483647
-	cmovae	eax, ecx
-	mov	ecx, 0
-	cmovp	eax, ecx
+	cmp	eax, 1
+	jo	".Lto_int_inst1_saturate"
+.Lto_int_inst1_converted:
 	mov	rdi, rax
 	# v4 = sext.i64 v3
 	movsxd	rdi, edi
@@ -878,6 +880,52 @@
 	add	rsi, 8
 	# v6 = fptosi.i64 v0
 	cvttsd2si	rax, xmm0
+	cmp	rax, 1
+	jo	".Lto_int_inst5_saturate"
+.Lto_int_inst5_converted:
+	mov	rdi, rax
+	# store v6, v5
+	mov	qword ptr [rsi], rdi
+	# v7 = ptradd v5, v2
+	add	rsi, 8
+	# v8 = fptoui.i32 v0
+	cvttsd2si	rax, xmm0
+	mov	ecx, eax
+	cmp	rax, rcx
+	jne	".Lto_int_inst8_saturate"
+.Lto_int_inst8_converted:
+	mov	rdi, rax
+	# v9 = uext.i64 v8
+	mov	edi, edi
+	# store v9, v7
+	mov	qword ptr [rsi], rdi
+	# v10 = ptradd v7, v2
+	# v11 = fptoui.i64 v0
+	cvttsd2si	rax, xmm0
+	test	rax, rax
+	js	".Lto_int_inst12_saturate"
+.Lto_int_inst12_converted:
+	mov	rdi, rax
+	# store v11, v10
+	mov	qword ptr [rsi + 8], rdi
+	# return
+	mov	rsp, rbp
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+	.cfi_def_cfa 6, 16
+.Lto_int_inst1_saturate:
+	cvttsd2si	eax, xmm0
+	movabs	r11, 4746794007248502784
+	movq	xmm14, r11
+	ucomisd	xmm0, xmm14
+	movabs	rcx, 2147483647
+	cmovae	eax, ecx
+	mov	ecx, 0
+	cmovp	eax, ecx
+	jmp	".Lto_int_inst1_converted"
+.Lto_int_inst5_saturate:
+	cvttsd2si	rax, xmm0
 	movabs	r11, 4890909195324358656
 	movq	xmm14, r11
 	ucomisd	xmm0, xmm14
@@ -885,12 +933,8 @@
 	cmovae	rax, rcx
 	mov	ecx, 0
 	cmovp	rax, rcx
-	mov	rdi, rax
-	# store v6, v5
-	mov	qword ptr [rsi], rdi
-	# v7 = ptradd v5, v2
-	add	rsi, 8
-	# v8 = fptoui.i32 v0
+	jmp	".Lto_int_inst5_converted"
+.Lto_int_inst8_saturate:
 	cvttsd2si	rax, xmm0
 	mov	ecx, 0
 	test	rax, rax
@@ -902,13 +946,8 @@
 	movq	xmm14, r11
 	ucomisd	xmm0, xmm14
 	cmovae	rax, rcx
-	mov	rdi, rax
-	# v9 = uext.i64 v8
-	mov	edi, edi
-	# store v9, v7
-	mov	qword ptr [rsi], rdi
-	# v10 = ptradd v7, v2
-	# v11 = fptoui.i64 v0
+	jmp	".Lto_int_inst8_converted"
+.Lto_int_inst12_saturate:
 	movabs	r11, 4890909195324358656
 	movq	xmm14, r11
 	ucomisd	xmm0, xmm14
@@ -929,14 +968,7 @@
 .Lto_int_inst12_max:
 	mov	rax, -1
 .Lto_int_inst12_done:
-	mov	rdi, rax
-	# store v11, v10
-	mov	qword ptr [rsi + 8], rdi
-	# return
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
-	ret
+	jmp	".Lto_int_inst12_converted"
 .Lto_int_end:
 	.cfi_endproc
 	.size "to_int", .-"to_int"
@@ -955,13 +987,9 @@
 .Lto_int32_block0:
 	# v1 = fptosi.i32 v0
 	cvttss2si	eax, xmm0
-	movabs	r11, 1325400064
-	movq	xmm14, r11
-	ucomiss	xmm0, xmm14
-	movabs	rcx, 2147483647
-	cmovae	eax, ecx
-	mov	ecx, 0
-	cmovp	eax, ecx
+	cmp	eax, 1
+	jo	".Lto_int32_inst0_saturate"
+.Lto_int32_inst0_converted:
 	mov	rsi, rax
 	# return v1
 	mov	rax, rsi
@@ -969,6 +997,17 @@
 	pop	rbp
 	.cfi_def_cfa 7, 8
 	ret
+	.cfi_def_cfa 6, 16
+.Lto_int32_inst0_saturate:
+	cvttss2si	eax, xmm0
+	movabs	r11, 1325400064
+	movq	xmm14, r11
+	ucomiss	xmm0, xmm14
+	movabs	rcx, 2147483647
+	cmovae	eax, ecx
+	mov	ecx, 0
+	cmovp	eax, ecx
+	jmp	".Lto_int32_inst0_converted"
 .Lto_int32_end:
 	.cfi_endproc
 	.size "to_int32", .-"to_int32"
@@ -1144,8 +1183,7 @@
 	.cfi_def_cfa_register 6
 .Lneg_zero_block0:
 	# v0 = fconst.f64 -0.0
-	movabs	rax, 9223372036854775808
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lneg_zero_f64_8000000000000000"]
 	# return v0
 	mov	rsp, rbp
 	pop	rbp
@@ -1154,6 +1192,9 @@
 .Lneg_zero_end:
 	.cfi_endproc
 	.size "neg_zero", .-"neg_zero"
+	.p2align	3
+.Lneg_zero_f64_8000000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 0, 128
 	.section	".text","ax",@progbits
 	.globl "snan"
 	.p2align	4
@@ -1168,8 +1209,7 @@
 	.cfi_def_cfa_register 6
 .Lsnan_block0:
 	# v0 = fconst.f64 0x7ff0000000000001
-	movabs	rax, 9218868437227405313
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lsnan_f64_7ff0000000000001"]
 	# return v0
 	mov	rsp, rbp
 	pop	rbp
@@ -1178,6 +1218,9 @@
 .Lsnan_end:
 	.cfi_endproc
 	.size "snan", .-"snan"
+	.p2align	3
+.Lsnan_f64_7ff0000000000001:
+	.byte	1, 0, 0, 0, 0, 0, 240, 127
 	.section	".text","ax",@progbits
 	.globl "tiny"
 	.p2align	4
@@ -1192,8 +1235,7 @@
 	.cfi_def_cfa_register 6
 .Ltiny_block0:
 	# v0 = fconst.f64 5e-324
-	movabs	rax, 1
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Ltiny_f64_1"]
 	# return v0
 	mov	rsp, rbp
 	pop	rbp
@@ -1202,6 +1244,9 @@
 .Ltiny_end:
 	.cfi_endproc
 	.size "tiny", .-"tiny"
+	.p2align	3
+.Ltiny_f64_1:
+	.byte	1, 0, 0, 0, 0, 0, 0, 0
 	.section	".text","ax",@progbits
 	.globl "tenth32"
 	.p2align	4
@@ -1216,8 +1261,7 @@
 	.cfi_def_cfa_register 6
 .Ltenth32_block0:
 	# v0 = fconst.f32 0.1
-	movabs	rax, 1036831949
-	movq	xmm0, rax
+	movss	xmm0, dword ptr [rip + ".Ltenth32_f32_3dcccccd"]
 	# return v0
 	mov	rsp, rbp
 	pop	rbp
@@ -1226,6 +1270,9 @@
 .Ltenth32_end:
 	.cfi_endproc
 	.size "tenth32", .-"tenth32"
+	.p2align	2
+.Ltenth32_f32_3dcccccd:
+	.byte	205, 204, 204, 61
 	.section	".text","ax",@progbits
 	.globl "select_f"
 	.p2align	4
@@ -1278,25 +1325,24 @@
 	cmp	rsi, 1
 	jl	".Lharmonic_block3"
 .Lharmonic_block2:
-	# v6 = sitofp.f64 v14
+	# v6 = sitofp.f64 v13
 	xorps	xmm1, xmm1
 	cvtsi2sd	xmm1, rdi
 	# v7 = fconst.f64 1.0
-	movabs	rax, 4607182418800017408
-	movq	xmm2, rax
+	movsd	xmm2, qword ptr [rip + ".Lharmonic_f64_3ff0000000000000"]
 	# v8 = fdiv v7, v6
 	divsd	xmm2, xmm1
-	# v9 = fadd v15, v8
+	# v9 = fadd v14, v8
 	addsd	xmm0, xmm2
-	# v13 = iconst.i64 1
-	# v10 = iadd v14, v13
+	# v12 = iconst.i64 1
+	# v10 = iadd v13, v12
 	add	rdi, 1
-	# v18 = icmp.sge v0, v10
-	# brif v18, block2(v10, v9), block3(v9)
+	# v17 = icmp.sge v0, v10
+	# brif v17, block2(v10, v9), block3(v9)
 	cmp	rsi, rdi
 	jge	".Lharmonic_block2"
 .Lharmonic_block3:
-	# return v17
+	# return v16
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -1304,6 +1350,9 @@
 .Lharmonic_end:
 	.cfi_endproc
 	.size "harmonic", .-"harmonic"
+	.p2align	3
+.Lharmonic_f64_3ff0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 240, 63
 	.section	".text","ax",@progbits
 	.globl "swaps"
 	.p2align	4
@@ -1342,10 +1391,8 @@
 	movaps	xmm1, xmm14
 .Lswaps_block3:
 	# v10 = fconst.f64 10.0
-	movabs	rax, 4621819117588971520
-	movq	xmm2, rax
 	# v11 = fmul v16, v10
-	mulsd	xmm0, xmm2
+	mulsd	xmm0, qword ptr [rip + ".Lswaps_f64_4024000000000000"]
 	# v12 = fadd v11, v17
 	addsd	xmm0, xmm1
 	# return v12
@@ -1356,6 +1403,9 @@
 .Lswaps_end:
 	.cfi_endproc
 	.size "swaps", .-"swaps"
+	.p2align	3
+.Lswaps_f64_4024000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 36, 64
 	.section	".text","ax",@progbits
 	.globl "pressure"
 	.p2align	4
@@ -1372,8 +1422,7 @@
 	movsd	qword ptr [rbp + -160], xmm0
 .Lpressure_block0:
 	# v1 = fconst.f64 1.0
-	movabs	rax, 4607182418800017408
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lpressure_f64_3ff0000000000000"]
 	# v2 = fadd v0, v1
 	movsd	xmm13, qword ptr [rbp + -160]
 	addsd	xmm13, xmm0
@@ -1519,6 +1568,9 @@
 .Lpressure_end:
 	.cfi_endproc
 	.size "pressure", .-"pressure"
+	.p2align	3
+.Lpressure_f64_3ff0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 240, 63
 	.section	".text","ax",@progbits
 	.globl "consts"
 	.p2align	4
@@ -1535,43 +1587,37 @@
 .Lconsts_block0:
 	# v1 = iconst.i64 8
 	# v4 = fconst.f64 0.30000000000000004
-	movabs	rax, 4599075939470750516
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lconsts_f64_3fd3333333333334"]
 	# store v4, v0
 	movsd	qword ptr [rsi], xmm0
 	# v5 = ptradd v0, v1
 	add	rsi, 8
 	# v8 = fconst.f64 0.3333333333333333
-	movabs	rax, 4599676419421066581
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lconsts_f64_3fd5555555555555"]
 	# store v8, v5
 	movsd	qword ptr [rsi], xmm0
 	# v9 = ptradd v5, v1
 	add	rsi, 8
 	# v11 = fconst.f64 1.4142135623730951
-	movabs	rax, 4609047870845172685
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lconsts_f64_3ff6a09e667f3bcd"]
 	# store v11, v9
 	movsd	qword ptr [rsi], xmm0
 	# v12 = ptradd v9, v1
 	add	rsi, 8
 	# v14 = fconst.f64 -2.0
-	movabs	rax, 13835058055282163712
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lconsts_f64_c000000000000000"]
 	# store v14, v12
 	movsd	qword ptr [rsi], xmm0
 	# v15 = ptradd v12, v1
 	add	rsi, 8
 	# v17 = fconst.f64 -0.0
-	movabs	rax, 9223372036854775808
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lconsts_f64_8000000000000000"]
 	# store v17, v15
 	movsd	qword ptr [rsi], xmm0
 	# v19 = ptradd v15, v1
 	add	rsi, 8
 	# v21 = fconst.f64 inf
-	movabs	rax, 9218868437227405312
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lconsts_f64_7ff0000000000000"]
 	# store v21, v19
 	movsd	qword ptr [rsi], xmm0
 	# v22 = ptradd v19, v1
@@ -1583,15 +1629,13 @@
 	# v24 = ptradd v22, v1
 	add	rsi, 8
 	# v28 = fconst.f64 16777216.0
-	movabs	rax, 4715268809856909312
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lconsts_f64_4170000000000000"]
 	# store v28, v24
 	movsd	qword ptr [rsi], xmm0
 	# v29 = ptradd v24, v1
 	add	rsi, 8
 	# v31 = fconst.f64 1.8446744073709552e19
-	movabs	rax, 4895412794951729152
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lconsts_f64_43f0000000000000"]
 	# store v31, v29
 	movsd	qword ptr [rsi], xmm0
 	# v32 = ptradd v29, v1
@@ -1606,4 +1650,21 @@
 .Lconsts_end:
 	.cfi_endproc
 	.size "consts", .-"consts"
+	.p2align	3
+.Lconsts_f64_3fd3333333333334:
+	.byte	52, 51, 51, 51, 51, 51, 211, 63
+.Lconsts_f64_3fd5555555555555:
+	.byte	85, 85, 85, 85, 85, 85, 213, 63
+.Lconsts_f64_3ff6a09e667f3bcd:
+	.byte	205, 59, 127, 102, 158, 160, 246, 63
+.Lconsts_f64_4170000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 112, 65
+.Lconsts_f64_43f0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 240, 67
+.Lconsts_f64_7ff0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 240, 127
+.Lconsts_f64_8000000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 0, 128
+.Lconsts_f64_c000000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 0, 192
 	.section	".note.GNU-stack","",@progbits

@@ -208,6 +208,7 @@ impl<'a> Parser<'a> {
                                 }
                                 if !(code == "m" && matches!(expr.ty, Ty::Array(..))) {
                                     self.check_lvalue(&expr)?;
+                                    self.mark_modified_lane(&expr);
                                 }
                                 if asm_const(expr.sugar, &self.typedefs)
                                     || matches!(expr.ty, Ty::Atomic(_))

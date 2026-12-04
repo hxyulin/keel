@@ -1,0 +1,109 @@
+decl @c_add(ptr sret [2 x f64], ptr byval [2 x f64], ptr byval [2 x f64]) cc(c)
+decl @c_mix(ptr byval [3 x f32], ptr byval [2 x i32]) -> f32 cc(c)
+
+func @add(ptr sret [2 x f64], ptr byval [2 x f64], ptr byval [2 x f64]) cc(c) {
+block0(v0: ptr, v1: ptr, v2: ptr):
+    v3 = iconst.i64 8
+    v4 = load.f64 v1
+    v5 = load.f64 v2
+    v6 = fadd v4, v5
+    v7 = ptradd v1, v3
+    v8 = load.f64 v7
+    v9 = ptradd v2, v3
+    v10 = load.i64 v9
+    v11 = bitcast.f64 v10
+    v12 = fadd v8, v11
+    v13 = bitcast.i64 v6
+    store v13, v0
+    v14 = ptradd v0, v3
+    store v12, v14
+    return
+}
+
+func @mix(ptr byval [3 x f32], ptr byval [2 x i32]) -> f32 cc(c) {
+block0(v0: ptr, v1: ptr):
+    v2 = iconst.i64 4
+    v3 = iconst.i64 8
+    v4 = load.f32 v0
+    v5 = ptradd v0, v2
+    v6 = load.f32 v5
+    v7 = ptradd v0, v3
+    v8 = load.i32 v7
+    v9 = bitcast.f32 v8
+    v10 = ptradd v1, v2
+    v11 = load.i32 v10
+    v12 = sitofp.f32 v11
+    v13 = load.f32 v1
+    v14 = fsub v4, v6
+    v15 = fmul v14, v9
+    v16 = fadd v15, v12
+    v17 = fadd v16, v13
+    return v17
+}
+
+func @swap(ptr sret [2 x f32], ptr byval [2 x f32]) cc(c) {
+block0(v0: ptr, v1: ptr):
+    v2 = iconst.i64 4
+    v3 = load.i32 v1
+    v4 = ptradd v1, v2
+    v5 = load.i32 v4
+    v6 = uext.i64 v5
+    v7 = uext.i64 v3
+    v8 = iconst.i64 32
+    v9 = shl v7, v8
+    v10 = or v6, v9
+    store v10, v0
+    return
+}
+
+func @call_mix(f32, i32) -> f32 cc(c) {
+    ss0 = stack_slot 12, align 4
+    ss1 = stack_slot 8, align 4
+block0(v0: f32, v1: i32):
+    v2 = stack_addr ss0
+    v3 = iconst.i64 4
+    v4 = iconst.i64 8
+    v5 = ptradd v2, v3
+    v6 = ptradd v2, v4
+    v7 = iconst.i64 0
+    store v7, v2
+    store v0, v2
+    v8 = fconst.f32 0.5
+    store v8, v5
+    v9 = fconst.f32 3.0
+    store v9, v6
+    v10 = stack_addr ss1
+    store v7, v10
+    v11 = ptradd v10, v3
+    v12 = fconst.f32 0.25
+    store v12, v10
+    store v1, v11
+    v13 = call @c_mix(v2, v10)
+    return v13
+}
+
+func @call_add(f64) -> f64 cc(c) {
+    ss0 = stack_slot 16, align 8
+    ss1 = stack_slot 16, align 8
+    ss2 = stack_slot 16, align 8
+block0(v0: f64):
+    v1 = stack_addr ss0
+    v2 = iconst.i64 8
+    v3 = ptradd v1, v2
+    v4 = fconst.f64 2.0
+    store v0, v1
+    store v4, v3
+    v5 = stack_addr ss1
+    v6 = ptradd v5, v2
+    store v4, v5
+    store v0, v6
+    v7 = stack_addr ss2
+    call @c_add(v7, v1, v5)
+    v8 = load.i64 v7
+    v9 = ptradd v7, v2
+    v10 = load.f64 v9
+    v11 = bitcast.f64 v8
+    v12 = fsub v11, v10
+    v13 = fmul v12, v10
+    return v13
+}

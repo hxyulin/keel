@@ -735,7 +735,7 @@ Lselect_f_end:
 	.p2align	2
 _harmonic:
 Lharmonic_begin:
-	; regalloc: v0=x9 v1=d19 v2=x10 v6=d20 v7=d21 v8=d20 v9=d19 v10=x10 v14=x10 v15=d19 v17=d19
+	; regalloc: v0=x9 v1=d19 v2=x10 v6=d20 v7=d21 v8=d20 v9=d19 v10=x10 v13=x10 v14=d19 v16=d19
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -753,23 +753,23 @@ Lharmonic_block0:
 	cmp	x9, #1
 	b.lt	Lharmonic_block3
 Lharmonic_block2:
-	; v6 = sitofp.f64 v14
+	; v6 = sitofp.f64 v13
 	scvtf	d20, x10
 	; v7 = fconst.f64 1.0
 	fmov	d21, #1.0
 	; v8 = fdiv v7, v6
 	fdiv	d20, d21, d20
-	; v9 = fadd v15, v8
+	; v9 = fadd v14, v8
 	fadd	d19, d19, d20
-	; v13 = iconst.i64 1
-	; v10 = iadd v14, v13
+	; v12 = iconst.i64 1
+	; v10 = iadd v13, v12
 	add	x10, x10, #1
-	; v18 = icmp.sge v0, v10
-	; brif v18, block2(v10, v9), block3(v9)
+	; v17 = icmp.sge v0, v10
+	; brif v17, block2(v10, v9), block3(v9)
 	cmp	x9, x10
 	b.ge	Lharmonic_block2
 Lharmonic_block3:
-	; return v17
+	; return v16
 	fmov	d0, d19
 	ldp	x29, x30, [sp], #16
 	ret

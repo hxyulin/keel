@@ -10,10 +10,18 @@ impl FunctionCompiler<'_> {
                 significand,
                 sign_exp,
             } => self.f80_constant(result, significand, sign_exp),
-            InstData::Fconst { bits, .. } => {
+            InstData::Fconst { ty, bits } => {
                 let d = self.def_freg(result);
                 if bits == 0 {
                     self.emit(Opcode::Xorps, [asm_arg(xmm(d)), asm_arg(xmm(d))]);
+                } else if self.goal != crate::CodegenGoal::Size {
+                    let literal = self.float_literal(ty, bits);
+                    let load = if ty == Type::F32 {
+                        Opcode::Movss
+                    } else {
+                        Opcode::Movsd
+                    };
+                    self.emit(load, [asm_arg(xmm(d)), asm_arg(literal)]);
                 } else {
                     self.emit(Opcode::Movabs, [asm_arg(r64(0)), asm_arg(bits)]);
                     self.emit(Opcode::Movq, [asm_arg(xmm(d)), asm_arg(r64(0))]);
@@ -122,6 +130,11 @@ impl FunctionCompiler<'_> {
                 self.def_done(result, d);
             },
             InstData::Select { args }
+                if self.ty(args[1]).is_float() && self.selection.select_compares.contains_key(&inst) =>
+            {
+                self.float_select(self.selection.select_compares[&inst], [args[1], args[2]], result);
+            },
+            InstData::Select { args }
                 if self.ty(args[1]).is_float() || self.ty(args[1]).is_vector() =>
             {
                 let d = self.def_freg(result);
@@ -130,7 +143,7 @@ impl FunctionCompiler<'_> {
                     func.name,
                     inst_name = func.inst_name(inst)
                 );
-                self.test_value(args[0]);
+                self.test_condition(inst, args[0]);
                 let a = self.use_freg(args[1], FS1);
                 let b = self.use_freg(args[2], FS2);
                 self.emit_move(Loc::FReg(FS0), Loc::FReg(b));
@@ -140,31 +153,31 @@ impl FunctionCompiler<'_> {
                 self.emit_move(Loc::FReg(d), Loc::FReg(FS0));
                 self.def_done(result, d);
             },
-            // The false value in rax, replaced by the true one if the
-            // condition is non-zero; the moves leave the flags alone.
+            // The result register starts as one arm, and the other replaces it.
+            // Reading an arm leaves the flags alone, so no arm has to survive
+            // the compare in a scratch register.
             InstData::Select { args } => {
                 let d = self.def_reg(result);
-                if let Some(&compare) = self.selection.select_compares.get(&inst) {
-                    // Stage arms outside the compare's rax/rcx scratch. It
-                    // preserves these
-                    // two reserved registers even when every operand spills.
-                    self.emit_move(Loc::Reg(S2), self.loc(args[2]));
-                    self.emit_move(Loc::Reg(S3), self.loc(args[1]));
-                    let cc = self.compare(compare);
-                    self.emit(
-                        Opcode::Cmovcc(condition(cc)),
-                        [asm_arg(r64(S2)), asm_arg(r64(S3))],
-                    );
-                    self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(S2))]);
-                    self.def_done(result, d);
-                    return;
-                }
-                self.test_value(args[0]);
-                let a = self.use_reg(args[1], S1);
-                let b = self.use_reg(args[2], S2);
-                self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(b))]);
-                self.emit(Opcode::Cmovcc(5), [asm_arg(r64(0)), asm_arg(r64(a))]);
-                self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(0))]);
+                let cc = if self.selection.select_flags.contains(&inst) {
+                    self.select_condition
+                } else if let Some(&compare) = self.selection.select_compares.get(&inst) {
+                    self.select_condition = self.compare(compare);
+                    self.select_condition
+                } else {
+                    self.test_condition(inst, args[0]);
+                    "ne"
+                };
+                let (first, second, cc) = if self.loc(args[1]) == Loc::Reg(d) {
+                    (args[1], args[2], invert_cond(cc))
+                } else {
+                    (args[2], args[1], cc)
+                };
+                self.emit_move(Loc::Reg(d), self.loc(first));
+                let other = self.use_reg(second, S2);
+                self.emit(
+                    Opcode::Cmovcc(condition(cc)),
+                    [asm_arg(r64(d)), asm_arg(r64(other))],
+                );
                 self.def_done(result, d);
             },
             InstData::Convert { op, ty, arg } if ty.is_vector() && self.ty(arg).is_vector() => {
@@ -191,6 +204,69 @@ impl FunctionCompiler<'_> {
                 }
             },
         });
+    }
+
+    /// `yes` when `compare` holds, else `no`, with no branch. The compare has
+    /// the type of the arms.
+    fn float_select(&mut self, compare: Inst, [yes, no]: [Value; 2], result: Option<Value>) {
+        let func = self.func;
+        let InstData::Fcmp { cond, args } = *func.inst_data(compare) else {
+            unreachable!("a float compare")
+        };
+        let ty = self.ty(yes);
+        let same = |a: Value, b: Value| {
+            let constant = |v| match func.value_def(v) {
+                ValueDef::Result(def, _) => match *func.inst_data(def) {
+                    InstData::Fconst { bits, .. } => Some(bits),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let [a, b] = [func.resolve(a), func.resolve(b)];
+            a == b || constant(a).is_some_and(|bits| constant(b) == Some(bits))
+        };
+        // `minsd a, b` is `a < b ? a : b`, also for NaN and for zeros of
+        // either sign, and `maxsd a, b` is `a > b ? a : b`.
+        let straight = same(yes, args[0]) && same(no, args[1]);
+        let crossed = same(yes, args[1]) && same(no, args[0]);
+        if matches!(cond, FloatCC::Lt | FloatCC::Gt) && (straight || crossed) {
+            let opcode = if straight == (cond == FloatCC::Lt) {
+                Opcode::Minsd
+            } else {
+                Opcode::Maxsd
+            };
+            let a = self.use_freg(yes, FS0);
+            let b = self.use_freg(no, FS1);
+            let d = self.def_freg(result);
+            self.packed_two_address(scalar(opcode, ty), d, a, b);
+            self.def_done(result, d);
+            return;
+        }
+        // SSE has no greater-than predicate.
+        let (predicate, swap) = match cond {
+            FloatCC::Eq => (0, false),
+            FloatCC::Lt => (1, false),
+            FloatCC::Le => (2, false),
+            FloatCC::Uno => (3, false),
+            FloatCC::Ne => (4, false),
+            FloatCC::Ord => (7, false),
+            FloatCC::Gt => (1, true),
+            FloatCC::Ge => (2, true),
+        };
+        self.vector_stage(args[usize::from(swap)], FS0);
+        let b = self.use_freg(args[usize::from(!swap)], FS1);
+        self.emit(
+            scalar(Opcode::Cmpsd, ty),
+            [asm_arg(xmm(FS0)), asm_arg(xmm(b)), asm_arg(predicate)],
+        );
+        self.vector_stage(yes, FS1);
+        let no = self.use_freg(no, FS2);
+        self.emit(Opcode::Andps, [asm_arg(xmm(FS1)), asm_arg(xmm(FS0))]);
+        self.emit(Opcode::Andnps, [asm_arg(xmm(FS0)), asm_arg(xmm(no))]);
+        self.emit(Opcode::Orps, [asm_arg(xmm(FS0)), asm_arg(xmm(FS1))]);
+        let d = self.def_freg(result);
+        self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(xmm(FS0))]);
+        self.def_done(result, d);
     }
 
     fn convert_int(&mut self, op: ConvertOp, ty: Type, arg: Value, d: u8) {

@@ -4,7 +4,7 @@
 	.p2align	2
 _k_isort:
 Lk_isort_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v5=x12 v6=x12 v7=x12 v8=x12 v9=x13 v10=x14 v12=x19 v13=x13 v14=x13 v15=x15 v16=x14 v17=x13 v18=x13 v19=x12 v20=x11 v21=x14 v22=x14 v23=x15 v24=x15 v25=x15 v26=x19
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v5=x12 v7=x12 v8=x12 v9=x13 v10=x14 v12=x19 v14=x13 v15=x15 v16=x14 v18=x13 v19=x12 v20=x11 v21=x14 v22=x14 v23=x15 v25=x15 v26=x19
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -27,9 +27,8 @@ Lk_isort_block1:
 Lk_isort_block2:
 	; v5 = iconst.i64 2
 	; v6 = shl v3, v5
-	lsl	x12, x11, #2
 	; v7 = ptradd v0, v6
-	add	x12, x9, x12
+	add	x12, x9, x11, lsl #2
 	; v8 = load.i32 v7
 	ldr	w12, [x12]
 	; jump block4(v3)
@@ -38,17 +37,15 @@ Lk_isort_block4:
 	; v10 = iconst.i64 0
 	; v11 = icmp.ne v9, v10
 	; brif v11, block7, block6
-	cmp	x13, #0
-	b.eq	Lk_isort_block6
+	cbz	x13, Lk_isort_block6
 Lk_isort_block7:
 	; v21 = iconst.i64 1
 	; v22 = isub v9, v21
 	sub	x14, x13, #1
 	; v23 = iconst.i64 2
 	; v24 = shl v22, v23
-	lsl	x15, x14, #2
 	; v25 = ptradd v0, v24
-	add	x15, x9, x15
+	add	x15, x9, x14, lsl #2
 	; v26 = load.i32 v25
 	ldr	w19, [x15]
 	; v27 = icmp.slt v8, v26
@@ -58,9 +55,8 @@ Lk_isort_block7:
 Lk_isort_block5:
 	; v12 = iconst.i64 2
 	; v13 = shl v9, v12
-	lsl	x13, x13, #2
 	; v14 = ptradd v0, v13
-	add	x13, x9, x13
+	add	x13, x9, x13, lsl #2
 	; v15 = load.i32 v25
 	ldr	w15, [x15]
 	; store v15, v14
@@ -71,9 +67,8 @@ Lk_isort_block5:
 Lk_isort_block6:
 	; v16 = iconst.i64 2
 	; v17 = shl v9, v16
-	lsl	x13, x13, #2
 	; v18 = ptradd v0, v17
-	add	x13, x9, x13
+	add	x13, x9, x13, lsl #2
 	; store v8, v18
 	str	w12, [x13]
 	; v19 = iconst.i64 1

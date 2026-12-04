@@ -4,7 +4,7 @@
 	.p2align	2
 _k_sum:
 Lk_sum_begin:
-	; regalloc: v0=x9 v1=x10 v2=x10 v3=x11 v7=x12 v8=x10 v10=x11 v13=x12 v14=x11 v15=x10 v17=x10
+	; regalloc: v0=x9 v1=x10 v2=x10 v3=x11 v7=x12 v8=x10 v10=x11 v12=x12 v13=x11 v14=x10 v16=x10
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -28,24 +28,24 @@ Lk_sum_block0:
 	cmp	w9, #0
 	b.le	Lk_sum_block3
 Lk_sum_block2:
-	; v13 = stack_addr ss0
+	; v12 = stack_addr ss0
 	add	x12, sp, #0
-	; v7 = va_arg.i64 v13
+	; v7 = va_arg.i64 v12
 	ldr	x16, [x12]
 	add	x17, x16, #8
 	str	x17, [x12]
 	ldr	x12, [x16]
-	; v8 = iadd v15, v7
+	; v8 = iadd v14, v7
 	add	x10, x10, x12
 	; v9 = iconst.i32 1
-	; v10 = iadd v14, v9
+	; v10 = iadd v13, v9
 	add	w11, w11, #1
-	; v18 = icmp.sgt v0, v10
-	; brif v18, block2(v10, v8), block3(v8)
+	; v17 = icmp.sgt v0, v10
+	; brif v17, block2(v10, v8), block3(v8)
 	cmp	w9, w11
 	b.gt	Lk_sum_block2
 Lk_sum_block3:
-	; return v17
+	; return v16
 	mov	x0, x10
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
@@ -57,7 +57,7 @@ Lk_sum_end:
 	.p2align	2
 _k_pairs:
 Lk_pairs_begin:
-	; regalloc: v0=x9 v1=x10 v2=d19 v3=x10 v7=x12 v8=d20 v9=d21 v10=d20 v11=d19 v13=x10 v16=x11 v17=x10 v18=d19 v20=d19
+	; regalloc: v0=x9 v1=x10 v2=d19 v3=x10 v7=x12 v8=d20 v9=d21 v10=d20 v11=d19 v13=x10 v15=x11 v16=x10 v17=d19 v19=d19
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -81,14 +81,14 @@ Lk_pairs_block0:
 	cmp	w9, #0
 	b.le	Lk_pairs_block3
 Lk_pairs_block2:
-	; v16 = stack_addr ss0
+	; v15 = stack_addr ss0
 	add	x11, sp, #0
-	; v7 = va_arg.i32 v16
+	; v7 = va_arg.i32 v15
 	ldr	x16, [x11]
 	add	x17, x16, #8
 	str	x17, [x11]
 	ldr	w12, [x16]
-	; v8 = va_arg.f64 v16
+	; v8 = va_arg.f64 v15
 	ldr	x16, [x11]
 	add	x17, x16, #8
 	str	x17, [x11]
@@ -97,17 +97,17 @@ Lk_pairs_block2:
 	scvtf	d21, w12
 	; v10 = fmul v9, v8
 	fmul	d20, d21, d20
-	; v11 = fadd v18, v10
+	; v11 = fadd v17, v10
 	fadd	d19, d19, d20
 	; v12 = iconst.i32 1
-	; v13 = iadd v17, v12
+	; v13 = iadd v16, v12
 	add	w10, w10, #1
-	; v21 = icmp.sgt v0, v13
-	; brif v21, block2(v13, v11), block3(v11)
+	; v20 = icmp.sgt v0, v13
+	; brif v20, block2(v13, v11), block3(v11)
 	cmp	w9, w10
 	b.gt	Lk_pairs_block2
 Lk_pairs_block3:
-	; return v20
+	; return v19
 	fmov	d0, d19
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16

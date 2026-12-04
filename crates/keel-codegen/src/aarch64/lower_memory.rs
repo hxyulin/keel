@@ -2,13 +2,13 @@
 use super::*;
 
 impl FunctionCompiler<'_> {
-    /// Pair consecutive scalar accesses when their fault flags permit it.
+    /// Pair consecutive scalar or vector accesses when their fault flags permit it.
     /// Pair operands must already have registers, with distinct load results.
     fn pair_memory(&mut self, inst: Inst) -> bool {
         let f = self.func;
         let access = |i| match *f.inst_data(i) {
             InstData::Load { ty, addr, flags } => Some((true, ty, addr, f.first_result(i), flags)),
-            InstData::Store { addr, value, flags } if self.size_memory_pairs => {
+            InstData::Store { addr, value, flags } if self.memory_pairs => {
                 let value = f.resolve(value);
                 Some((false, f.value_type(value), addr, value, flags))
             }
@@ -17,8 +17,12 @@ impl FunctionCompiler<'_> {
         let Some((load, ty, addr, value, flags)) = access(inst) else {
             return false;
         };
+        // Vector copies often read data that was just stored, which takes longer
+        // when the load or the store is a pair. Pairs only make them smaller.
         let pairable = matches!(ty, Type::F32 | Type::F64)
-            || (self.size_memory_pairs && matches!(ty, Type::I32 | Type::I64 | Type::Ptr));
+            || (self.memory_pairs
+                && (matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
+                    || (self.size_optimized && ty.is_vector())));
         if !pairable
             || flags.volatile
             || !(flags.notrap || flags.trap_ub)
@@ -30,7 +34,7 @@ impl FunctionCompiler<'_> {
         let list = f.block_insts(f.inst_block(inst));
         let Some(&next) = list[f.inst_index(inst) + 1..].iter().find(|&&next| {
             // Folded addresses between the two accesses emit no instructions.
-            !(self.size_memory_pairs
+            !(self.memory_pairs
                 && self.selection.covered(next)
                 && f.inst_loc(next).is_none()
                 && self.alloc.edits.instruction_index(next).is_none())
@@ -61,7 +65,7 @@ impl FunctionCompiler<'_> {
         }
         let address = |v| {
             let v = f.resolve(v);
-            if self.size_memory_pairs
+            if self.memory_pairs
                 && let Some(offset) = folded_offset(f, &self.stack_slot_offsets, v, ty)
             {
                 return Some((None, offset as i64));
@@ -79,10 +83,9 @@ impl FunctionCompiler<'_> {
         else {
             return false;
         };
-        let bytes = if matches!(ty, Type::I32 | Type::F32) {
-            4
-        } else {
-            8
+        let bytes = match ty {
+            Type::Ptr => 8,
+            ty => i64::from(ty.bytes().expect("a paired type")),
         };
         if base != other_base
             || other_offset.checked_sub(offset) != Some(bytes)
@@ -109,13 +112,24 @@ impl FunctionCompiler<'_> {
                     a,
                     b,
                 ),
-                (Type::F64, Some(Loc::FReg(a)), Some(Loc::FReg(b))) => (
-                    Opcode::LDP_D_ldstpair_off,
-                    Opcode::STP_D_ldstpair_off,
-                    'd',
+                (Type::Vector(_), Some(Loc::FReg(a)), Some(Loc::FReg(b))) if bytes == 16 => (
+                    Opcode::LDP_Q_ldstpair_off,
+                    Opcode::STP_Q_ldstpair_off,
+                    'q',
                     a,
                     b,
                 ),
+                (Type::F64 | Type::Vector(_), Some(Loc::FReg(a)), Some(Loc::FReg(b)))
+                    if bytes == 8 =>
+                {
+                    (
+                        Opcode::LDP_D_ldstpair_off,
+                        Opcode::STP_D_ldstpair_off,
+                        'd',
+                        a,
+                        b,
+                    )
+                }
                 (Type::I32, Some(Loc::Reg(a)), Some(Loc::Reg(b))) => (
                     Opcode::LDP_32_ldstpair_off,
                     Opcode::STP_32_ldstpair_off,
@@ -249,7 +263,7 @@ impl FunctionCompiler<'_> {
             InstData::Store { value, addr, .. } => {
                 let ty = self.ty(value);
                 let v = match folded_imm(func, func.inst_data(inst), self.size_optimized) {
-                    Some(_) if ty == Type::I64 => Reg::XZR,
+                    Some(_) if matches!(ty, Type::I64 | Type::Ptr) => Reg::XZR,
                     Some(_) => Reg::WZR,
                     None => reg(self.use_reg(value, S0), ty),
                 };

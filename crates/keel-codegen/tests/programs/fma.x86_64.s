@@ -127,14 +127,11 @@
 	.cfi_def_cfa_register 6
 .Lk_const_fma_block0:
 	# v0 = fconst.f64 0.1
-	movabs	rax, 4591870180066957722
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lk_const_fma_f64_3fb999999999999a"]
 	# v1 = fconst.f64 10.0
-	movabs	rax, 4621819117588971520
-	movq	xmm1, rax
+	movsd	xmm1, qword ptr [rip + ".Lk_const_fma_f64_4024000000000000"]
 	# v2 = fconst.f64 -1.0
-	movabs	rax, 13830554455654793216
-	movq	xmm2, rax
+	movsd	xmm2, qword ptr [rip + ".Lk_const_fma_f64_bff0000000000000"]
 	# v3 = fma v0, v1, v2
 	call	"fma"@PLT
 	# return v3
@@ -145,6 +142,13 @@
 .Lk_const_fma_end:
 	.cfi_endproc
 	.size "k_const_fma", .-"k_const_fma"
+	.p2align	3
+.Lk_const_fma_f64_3fb999999999999a:
+	.byte	154, 153, 153, 153, 153, 153, 185, 63
+.Lk_const_fma_f64_4024000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 36, 64
+.Lk_const_fma_f64_bff0000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 240, 191
 	.section	".text","ax",@progbits
 	.globl "k_const_copysign"
 	.p2align	4
@@ -159,11 +163,9 @@
 	.cfi_def_cfa_register 6
 .Lk_const_copysign_block0:
 	# v0 = fconst.f64 0x7ff8000000000123
-	movabs	rax, 9221120237041090851
-	movq	xmm0, rax
+	movsd	xmm0, qword ptr [rip + ".Lk_const_copysign_f64_7ff8000000000123"]
 	# v1 = fconst.f64 -2.0
-	movabs	rax, 13835058055282163712
-	movq	xmm1, rax
+	movsd	xmm1, qword ptr [rip + ".Lk_const_copysign_f64_c000000000000000"]
 	# v2 = fcopysign v0, v1
 	movaps	xmm15, xmm1
 	andpd	xmm15, xmmword ptr [rip + ".Lk_const_copysign_sign64"]
@@ -188,6 +190,11 @@
 .Lk_const_copysign_sign64:
 	.byte	0, 0, 0, 0, 0, 0, 0, 128
 	.byte	0, 0, 0, 0, 0, 0, 0, 128
+	.p2align	3
+.Lk_const_copysign_f64_7ff8000000000123:
+	.byte	35, 1, 0, 0, 0, 0, 248, 127
+.Lk_const_copysign_f64_c000000000000000:
+	.byte	0, 0, 0, 0, 0, 0, 0, 192
 	.section	".text","ax",@progbits
 	.globl "k_const_copysign_f32"
 	.p2align	4
@@ -202,8 +209,7 @@
 	.cfi_def_cfa_register 6
 .Lk_const_copysign_f32_block0:
 	# v0 = fconst.f32 0xffc00042
-	movabs	rax, 4290773058
-	movq	xmm0, rax
+	movss	xmm0, dword ptr [rip + ".Lk_const_copysign_f32_f32_ffc00042"]
 	# v1 = fconst.f32 0.0
 	xorps	xmm1, xmm1
 	# v2 = fcopysign v0, v1
@@ -230,4 +236,7 @@
 .Lk_const_copysign_f32_sign32:
 	.byte	0, 0, 0, 128, 0, 0, 0, 128
 	.byte	0, 0, 0, 128, 0, 0, 0, 128
+	.p2align	2
+.Lk_const_copysign_f32_f32_ffc00042:
+	.byte	66, 0, 192, 255
 	.section	".note.GNU-stack","",@progbits

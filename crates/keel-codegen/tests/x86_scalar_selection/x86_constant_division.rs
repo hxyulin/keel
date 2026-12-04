@@ -153,6 +153,22 @@ fn constant_divisors_avoid_hardware_division() {
     }
 }
 
+#[test]
+fn remainders_mask_powers_of_two_and_multiply_by_immediates() {
+    for (width, imm, has, lacks) in [
+        (32, 16, "\tand\teax, 15", "imul"),
+        (32, -16, "\tand\teax, 15", "imul"),
+        (64, 1 << 40, "\tmovabs\tr11, 1099511627775", "imul"),
+        (32, 10, "\timul\teax, eax, 10", "movabs"),
+        (64, -10, "\timul\trdx, rdx, -10", "\tidiv"),
+    ] {
+        let m = keel_ir::parse(&single("f", width, "srem", imm)).unwrap();
+        let pools = &keel_codegen::x86_64::REGISTERS;
+        let (text, _) = compile(&m, SelectionTier::Full, AllocationTier::Full, pools);
+        assert!(text.contains(has) && !text.contains(lacks), "{text}");
+    }
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_constant_division_matches_c_oracle() {

@@ -892,3 +892,114 @@ block0(v0: i64):
         );
     }
 }
+
+/// A struct accumulator that each iteration copies through a temporary as
+/// integer words, the way C assignment moves it.
+const FLOAT_COPIES: &str = "func @sum(ptr, i32, ptr) -> f64 {
+ ss0 = stack_slot 16, align 8
+ ss1 = stack_slot 16, align 8
+block0(v0: ptr, v1: i32, v20: ptr):
+ v2 = stack_addr ss0
+ v3 = iconst.i64 0
+ v4 = iconst.i64 8
+ v5 = ptradd v2, v4
+ store notrap v3, v2
+ store notrap v3, v5
+ v6 = stack_addr ss1
+ v7 = ptradd v6, v4
+ v21 = iconst.i64 4
+ v22 = ptradd v7, v21
+ jump block1(v1)
+block1(v8: i32):
+ v9 = load.f64 v2
+ v10 = load.f64 v0
+ v11 = fadd v9, v10
+ store v11, v6
+ v12 = load.f32 v5
+ v13 = fadd v12, v12
+ store v13, v7
+ store v12, v22
+ v14 = load.i64 v6
+ store notrap v14, v2
+ v15 = load.i64 v7
+ store notrap v15, v5
+ v16 = iconst.i32 1
+ v17 = isub v8, v16
+ brif v17, block1(v17), block2
+block2:
+ v18 = load.f64 v2
+ return v18
+}";
+
+fn promote_copies(src: &str) -> keel_ir::Module {
+    let mut module = keel_ir::parse(src).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let passes = ["stack-forward", "stack-promote", "dce"];
+    let target = keel_opt::VectorTarget::X86Sse2;
+    keel_opt::run_passes_for_target(&mut module, &passes, target).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    module
+}
+
+#[test]
+fn floating_fields_copied_as_integer_words_reach_loop_ssa() {
+    let text = promote_copies(FLOAT_COPIES).to_string();
+    // Only the load through the parameter is left.
+    assert_eq!(text.matches("load.").count(), 1, "{text}");
+    assert!(!text.contains("bitcast"), "{text}");
+}
+
+#[test]
+fn only_pure_copies_take_a_floating_type() {
+    // An integer use of the copied word keeps it an integer.
+    let used = FLOAT_COPIES.replace(
+        "store notrap v14, v2",
+        "store notrap v14, v2\n v30 = iadd v14, v3\n store v30, v20",
+    );
+    let text = promote_copies(&used).to_string();
+    assert!(text.contains("load.i64"), "{text}");
+    // Two stores could expose half of a copy to a fault handler.
+    let faults = FLOAT_COPIES.replace("store notrap v15, v5", "store v15, v5\n store v15, v20");
+    let text = promote_copies(&faults).to_string();
+    assert!(text.contains("load.i64"), "{text}");
+    // A result that returns in two integer registers keeps integer words.
+    let pair = "func @pair(ptr sret {i64, i64}, f64) cc(c) {
+ ss0 = stack_slot 16, align 8
+block0(v0: ptr, v1: f64):
+ v2 = stack_addr ss0
+ store v1, v2
+ v3 = load.i64 v2
+ store v3, v0
+ v4 = iconst.i64 8
+ v5 = ptradd v0, v4
+ store v4, v5
+ return
+}";
+    let text = promote_copies(pair).to_string();
+    assert!(text.contains("load.i64"), "{text}");
+    let text = promote_copies(&pair.replace("i64, i64", "f64, i64")).to_string();
+    assert!(text.contains("store v1, v0"), "{text}");
+}
+
+#[test]
+fn an_unsupported_access_keeps_only_its_own_bytes_in_memory() {
+    let module = optimize(
+        "func @f(i64, i128) -> i64 {
+ ss0 = stack_slot 32, align 16
+block0(v0: i64, v1: i128):
+ v2 = stack_addr ss0
+ v3 = iconst.i64 16
+ v4 = ptradd v2, v3
+ store v0, v4
+ store v1, v2
+ jump block1
+block1:
+ v5 = load.i128 v2
+ v6 = load.i64 v4
+ v7 = trunc.i64 v5
+ v8 = iadd v6, v7
+ return v8
+}",
+    );
+    assert_eq!(memory(&module.functions[0]), 2, "{module}");
+}

@@ -151,6 +151,28 @@ fn cset_is_clean_but_setcc_is_not() {
 }
 
 #[test]
+fn arm_word_arithmetic_is_clean_but_arguments_are_not() {
+    for op in ["iadd", "isub", "imul", "shl", "ushr", "sshr"] {
+        let source = format!(
+            "func @f(i32, i32) -> i64 {{\nblock0(v0: i32, v1: i32):\n v2 = {op} v0, v1\n v3 = uext.i64 v2\n return v3\n}}"
+        );
+        for (source, expected) in [
+            (source.clone(), 0),
+            (source.replace("uext.i64 v2", "uext.i64 v0"), 1),
+        ] {
+            let output = assembly(
+                &source,
+                Target::Aarch64AppleDarwin,
+                SelectionTier::Full,
+                AllocationTier::Full,
+                false,
+            );
+            assert_eq!(output.matches("\tmov\tw").count(), expected, "{output}");
+        }
+    }
+}
+
+#[test]
 fn unsigned_narrow_compare_reuses_clean_loads_on_arm() {
     for ty in ["i8", "i16"] {
         let source = format!(

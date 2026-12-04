@@ -233,9 +233,9 @@
 	mov	qword ptr [rsi], rdi
 	# v87 = iconst.i32 1
 	mov	esi, 1
-	# v103 = stack_addr ss0
+	# v102 = stack_addr ss0
 	lea	rdi, [rbp + -240]
-	# call @longjmp(v103, v87)
+	# call @longjmp(v102, v87)
 	call	"longjmp"@PLT
 	# trap
 	ud2
@@ -476,9 +476,9 @@
 	mov	qword ptr [rsi], rdi
 	# v87 = iconst.i32 1
 	mov	esi, 1
-	# v103 = stack_addr ss0
+	# v102 = stack_addr ss0
 	lea	rdi, [rbp + -240]
-	# call @longjmp(v103, v87)
+	# call @longjmp(v102, v87)
 	call	"longjmp"@PLT
 	# trap
 	ud2

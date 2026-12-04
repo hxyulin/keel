@@ -432,7 +432,17 @@ pub(super) fn lower(op: &str, a: &[Arg]) -> Instruction {
     }
     if matches!(
         op,
-        "ldr" | "str" | "ldrb" | "strb" | "ldrh" | "strh" | "ldrsw" | "ldp" | "stp"
+        "ldr"
+            | "str"
+            | "ldrb"
+            | "strb"
+            | "ldrh"
+            | "strh"
+            | "ldrsb"
+            | "ldrsh"
+            | "ldrsw"
+            | "ldp"
+            | "stp"
     ) {
         return memory(op, a);
     }
@@ -595,6 +605,10 @@ pub(super) fn lower(op: &str, a: &[Arg]) -> Instruction {
                 O::UMADDL_64WA_dp_3src
             },
             regs.into_iter().chain([(F::Ra, 31)]),
+        ),
+        "extr" => Instruction::new(
+            by_word([O::EXTR_32_extract, O::EXTR_64_extract]),
+            regs.into_iter().chain([(F::imms, a[3].number() as u32)]),
         ),
         "csel" | "cset" => Instruction::new(
             by_word(if op == "cset" {
@@ -807,8 +821,8 @@ fn memory(op: &str, a: &[Arg]) -> Instruction {
         );
     }
     let bytes = match op {
-        "ldrb" | "strb" => 1,
-        "ldrh" | "strh" => 2,
+        "ldrb" | "strb" | "ldrsb" => 1,
+        "ldrh" | "strh" | "ldrsh" => 2,
         "ldrsw" => 4,
         _ => r.bits() / 8,
     };

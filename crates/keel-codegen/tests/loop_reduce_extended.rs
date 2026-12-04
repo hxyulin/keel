@@ -6,8 +6,9 @@ mod casts;
 mod multi;
 fn source() -> String {
     format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
         include_str!("fixtures/reduction_affine.ir"),
+        include_str!("fixtures/reduction_displaced.ir"),
         casts::source(),
         multi::source(),
         include_str!("fixtures/reduction_logic.ir").replace("load.i64 v16", "load.i64 notrap v16")

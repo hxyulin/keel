@@ -6,17 +6,36 @@
 
 #[cfg(test)]
 use keel_ir::fxhash::FxHashSet as HashSet;
-use keel_ir::{EntityRef, Function, Inst, InstData, Type, Value, ValueDef, VectorType};
+use keel_ir::{ConvertOp, EntityRef, Function, Inst, InstData, Type, Value, ValueDef, VectorType};
 
-/// The value of `v` if an `iconst` defines it.
+/// The value of `v` if an `iconst` defines it, or zero for a null pointer.
 pub(crate) fn iconst(func: &Function, v: Value) -> Option<i64> {
     let ValueDef::Result(inst, _) = func.value_def(func.resolve(v)) else {
         return None;
     };
     match *func.inst_data(inst) {
         InstData::Iconst { ty, imm } if ty != Type::I128 => Some(imm),
+        ref data if null_input(func, data).is_some() => Some(0),
         _ => None,
     }
+}
+
+/// The zero that `data` converts to a null pointer. The conversion needs no
+/// register for it: it is a constant like any other.
+pub(crate) fn null_input(func: &Function, data: &InstData) -> Option<Value> {
+    let InstData::Convert {
+        op: ConvertOp::IntToPtr,
+        ty: Type::Ptr,
+        arg,
+    } = *data
+    else {
+        return None;
+    };
+    let arg = func.resolve(arg);
+    let ValueDef::Result(inst, 0) = func.value_def(arg) else {
+        return None;
+    };
+    matches!(func.inst_data(inst), InstData::Iconst { imm: 0, .. }).then_some(arg)
 }
 
 /// The actual producer's sole result, which cannot have been redirected.
@@ -55,10 +74,11 @@ pub(crate) fn exact_int_splat(func: &Function, value: Value, ty: VectorType) -> 
 /// Whether a materialized narrow value has zero bits above its IR width.
 /// This is a definition invariant, not a property of narrow types: arguments,
 /// block parameters (even with clean incoming edges), calls, truncations and
-/// arithmetic do not qualify. Resolve aliases before inspecting the definition.
+/// narrow arithmetic do not qualify. Resolve aliases before inspecting the definition.
 ///
 /// Plain i8/i16 loads write a zero-extended full GPR on both targets. AArch64
-/// comparisons, i32 loads and i32 logical operations write the whole W register. x86 SETcc only writes a byte.
+/// comparisons, i32 loads and i32 arithmetic other than division write the
+/// whole W register. x86 SETcc only writes a byte.
 /// Both emitters' scalar register/stack transfers, including Fast/Full spills,
 /// edge copies and experimental allocation edits, copy all 64 bits. Thus the
 /// invariant follows the value through allocation, without tracking registers.
@@ -72,6 +92,7 @@ pub(crate) fn zero_extended_narrow(
     aarch64: bool,
 ) -> bool {
     use crate::regalloc::{Loc, OperandKind, ValuePart};
+    use keel_ir::BinaryOp;
     let value = func.resolve(value);
     let ty = func.value_type(value);
     let word = aarch64 && ty == Type::I32;
@@ -105,7 +126,15 @@ pub(crate) fn zero_extended_narrow(
             func.inst_data(inst),
             InstData::Load { ty: Type::I32, .. }
                 | InstData::Binary {
-                    op: keel_ir::BinaryOp::And | keel_ir::BinaryOp::Or | keel_ir::BinaryOp::Xor,
+                    op: BinaryOp::And
+                        | BinaryOp::Or
+                        | BinaryOp::Xor
+                        | BinaryOp::Iadd
+                        | BinaryOp::Isub
+                        | BinaryOp::Imul
+                        | BinaryOp::Shl
+                        | BinaryOp::Ushr
+                        | BinaryOp::Sshr,
                     ..
                 }
         ))
@@ -135,7 +164,7 @@ impl ValueSet {
     }
 }
 
-/// The `stack_addr` and `iconst` results every use of which is folded
+/// The `stack_addr`, `iconst` and null pointer results every use of which is folded
 /// into the instruction using it, by `folds`, which appends the operands an
 /// instruction folds (each once per operand position).
 pub(crate) fn folded_values(
@@ -176,7 +205,10 @@ fn scan_folded_values(
     let mut members = vec![false; func.num_values()];
     let mut candidates = false;
     for (_, inst) in func.layout_insts() {
-        if let InstData::StackAddr { .. } | InstData::Iconst { .. } = func.inst_data(inst) {
+        let data = func.inst_data(inst);
+        if matches!(data, InstData::StackAddr { .. } | InstData::Iconst { .. })
+            || null_input(func, data).is_some()
+        {
             for &v in func.inst_results(inst) {
                 members[v.index()] = true;
                 candidates = true;
@@ -244,8 +276,10 @@ pub(crate) fn fused_compares(func: &Function) -> HashSet<Value> {
         .collect()
 }
 
-/// Machine-relevant IR operand occurrences, saturated at 2: selection only
-/// distinguishes a single use from none or several. Lifetime-marker addresses
+/// Where use counts saturate: selection needs exact counts below it.
+pub(crate) const MAX_USES: u8 = 4;
+
+/// Machine-relevant IR operand occurrences, saturated at [`MAX_USES`]. Lifetime-marker addresses
 /// require no machine value and do not prevent address folding.
 /// Targets count them while finding [`crate::kinds::InstKinds`].
 pub(crate) fn use_counts(func: &Function) -> Vec<u8> {
@@ -256,7 +290,7 @@ pub(crate) fn use_counts(func: &Function) -> Vec<u8> {
         }
         func.inst_data(inst).for_each_operand(|v| {
             let count = &mut uses[func.resolve(v).index()];
-            *count = (*count + 1).min(2);
+            *count = (*count + 1).min(MAX_USES);
         });
     }
     uses

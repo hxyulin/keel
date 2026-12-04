@@ -1495,4 +1495,45 @@ Lk_roundtrip_block0:
 	ret
 Lk_roundtrip_end:
 	.cfi_endproc
+	.section	__TEXT,__text
+	.globl	_k_late
+	.p2align	2
+_k_late:
+Lk_late_begin:
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x9
+	.cfi_startproc
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	mov	x9, x0
+	mov	x10, x1
+	mov	x11, x2
+	mov	x12, x3
+Lk_late_block0:
+	; v4 = symbol_addr @late
+	adrp	x13, _late@PAGE
+	add	x13, x13, _late@PAGEOFF
+	; v5 = call @c_late(v0, v1, v2, v3, v4)
+	mov	x0, x9
+	mov	x1, x10
+	mov	x2, x11
+	mov	x3, x12
+	ldr	x4, [x13, #0]
+	ldr	x5, [x13, #8]
+	bl	_c_late
+	mov	x9, x0
+	; return v5
+	mov	x0, x9
+	ldp	x29, x30, [sp], #16
+	ret
+Lk_late_end:
+	.cfi_endproc
+	.globl	_late
+	.section	__DATA,__data
+	.p2align	3
+_late:
+	.quad	4612811918334230528
+	.quad	7
 	.subsections_via_symbols

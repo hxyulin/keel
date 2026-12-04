@@ -1,4 +1,4 @@
-//! The phases of [`FunctionCompiler::new_for_target`], in the order it
+//! The phases of [`FunctionCompiler::new`], in the order it
 //! runs them: preflight checks, the call area at the bottom of the frame,
 //! inline assembly plans, the allocation pools, selection and its covers,
 //! allocation, and the spill area.
@@ -462,6 +462,7 @@ impl Covers {
                 &|data| {
                     immediate_operand(data)
                         .chain(folded_divisor(func, data))
+                        .chain(lowering::wide_shift_count(func, data).map(|(v, _)| v))
                         .chain(
                             inline_copies
                                 .then(|| intrinsic::inline_copy(func, data))
@@ -550,6 +551,7 @@ impl Covers {
                 uses,
                 Cover::Aarch64MaskTest,
                 branch_masks,
+                false,
                 |ty, mask, branch| {
                     if branch {
                         mask_bit(ty, mask).is_some()
@@ -601,6 +603,9 @@ impl Covers {
         };
         if present.atomic_cas && present.brif && compare_branch {
             fused_compares.extend(selection.fuse_cas_branches(func, uses));
+        }
+        if selection.enabled(Cover::Aarch64SignedLoad) {
+            selection.fold_signed_loads(func, uses, Cover::Aarch64SignedLoad);
         }
         for &inst in facts.calls.iter().filter(|_| !leaf_summaries.is_empty()) {
             if let InstData::Call { func: callee, .. } = func.inst_data(inst) {
@@ -708,6 +713,7 @@ pub(super) fn allocate(
     pipeline: &crate::CodegenPipeline<'_>,
     bank: Option<crate::regalloc::AllocationTier>,
     inline_copies: bool,
+    argument_locs: Option<(&[ArgLoc], &HashMap<Inst, abi::CallLayout>)>,
 ) -> Result<Allocation, String> {
     let is_call = |data: &InstData| {
         is_call(func, data) && (!inline_copies || intrinsic::inline_copy(func, data).is_none())
@@ -728,6 +734,14 @@ pub(super) fn allocate(
     };
     alloc.finish(&input);
     alloc.validate(&input)?;
+    if let Some((param_locs, call_layouts)) = argument_locs {
+        let copies = local_copies::LocalCopies {
+            input: &input,
+            param_locs,
+            call_layouts,
+        };
+        copies.remove(&mut alloc);
+    }
     Ok(alloc)
 }
 

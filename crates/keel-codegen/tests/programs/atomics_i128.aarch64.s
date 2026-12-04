@@ -785,36 +785,15 @@ Lk_bump_block1:
 	; v6 = shl v4, v5
 	mov	x0, x12
 	mov	x1, x13
-	mov	x2, x14
-	mov	x3, x15
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	lsl	x5, x0, #0
+	mov	x4, #0
 	mov	x12, x4
 	mov	x13, x5
 	; v7 = ushr v6, v5
 	mov	x0, x12
 	mov	x1, x13
-	mov	x2, x14
-	mov	x3, x15
-	and	x2, x2, #127
-	lsr	x3, x0, x2
-	mvn	w6, w2
-	lsl	x7, x1, #1
-	lsl	x7, x7, x6
-	orr	x3, x3, x7
-	lsr	x7, x1, x2
-	mov	x6, #0
-	tst	x2, #64
-	csel	x4, x7, x3, ne
-	csel	x5, x6, x7, ne
+	lsr	x4, x1, #0
+	mov	x5, #0
 	mov	x12, x4
 	mov	x13, x5
 	; v8 = bnot v7
@@ -827,18 +806,8 @@ Lk_bump_block1:
 	; v9 = shl v8, v5
 	mov	x0, x19
 	mov	x1, x20
-	mov	x2, x14
-	mov	x3, x15
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	lsl	x5, x0, #0
+	mov	x4, #0
 	mov	x14, x4
 	mov	x15, x5
 	; v10 = or v7, v9

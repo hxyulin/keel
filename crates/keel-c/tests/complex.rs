@@ -655,19 +655,23 @@ fn complex_abi_register_probes_match_clang() {
                 .unwrap();
                 let keel = keel_codegen::compile(&module, target).unwrap();
                 let clang = fs::read_to_string(dir.join("clang.s")).unwrap();
-                let keel_return = keel.rsplit_once("# return").unwrap().1;
-                for asm in [keel_return, clang.as_str()] {
-                    assert!(asm.contains("xmm0"), "missing SSE return: {asm}");
+                // Keel moves each returned piece to its register with MOVQ.
+                for (asm, mov) in [(&keel, "movq\txmm"), (&clang, "xmm")] {
+                    assert!(
+                        asm.contains(&format!("{mov}0")),
+                        "missing SSE return: {asm}"
+                    );
                     assert_eq!(
-                        asm.contains("xmm1"),
+                        asm.contains(&format!("{mov}1")),
                         real == "double",
                         "wrong complex return classification: {asm}"
                     );
-                    assert!(
-                        !asm.contains("rdi"),
-                        "unexpected hidden result pointer: {asm}"
-                    );
                 }
+                let keel_return = keel.rsplit_once("# return").unwrap().1;
+                assert!(
+                    !clang.contains("rdi") && !keel_return.contains("rdi"),
+                    "unexpected hidden result pointer: {keel}"
+                );
             }
         }
     }

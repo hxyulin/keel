@@ -80,7 +80,7 @@ Lremat_probe_end:
 	.p2align	2
 _remat_shift:
 Lremat_shift_begin:
-	; regalloc: v0=x19:x20 v1=x21 v2=x9:x10
+	; regalloc: v0=x19:x20 v2=x9:x10
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -90,36 +90,23 @@ Lremat_shift_begin:
 	stp	x19, x20, [sp, #-16]!
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	str	x21, [sp, #-16]!
-	.cfi_offset x21, -48
 	mov	x19, x0
 	mov	x20, x1
 Lremat_shift_block0:
 	; v1 = iconst.i64 7
-	movz	x21, #0x7
 	; call @clobber()
 	bl	_clobber
 	; v2 = shl v0, v1
 	mov	x0, x19
 	mov	x1, x20
-	mov	x2, x21
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	extr	x5, x1, x0, #57
+	lsl	x4, x0, #7
 	mov	x9, x4
 	mov	x10, x5
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	sub	sp, x29, #32
-	ldr	x21, [sp], #16
+	sub	sp, x29, #16
 	ldp	x19, x20, [sp], #16
 	ldp	x29, x30, [sp], #16
 	ret

@@ -104,20 +104,12 @@
 .Lmask_wide8_block0:
 	# v1 = trunc.i8 v0
 	# v2 = uext.i128 v1
-	movzx	eax, sil
-	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v3 = iconst.i128 255
-	mov	eax, 255
-	xor	edx, edx
-	mov	r8, rax
-	mov	r9, rdx
 	# v4 = and v2, v3
-	mov	rax, rsi
-	and	rax, r8
-	mov	rdx, rdi
-	and	rdx, r9
+	movzx	eax, sil
+	and	rax, 255
+	mov	rdx, 0
+	and	rdx, 0
 	mov	rsi, rax
 	mov	rdi, rdx
 	# v5 = trunc.i64 v4
@@ -155,13 +147,9 @@
 	mov	rsi, rax
 	mov	rdi, rdx
 	# v4 = iconst.i64 64
-	mov	r8d, 64
 	# v5 = ushr v3, v4
-	mov	rax, rdi
-	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v6 = trunc.i64 v5
+	mov	rsi, rdi
 	# return v6
 	mov	rax, rsi
 	mov	rsp, rbp

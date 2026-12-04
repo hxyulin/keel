@@ -1614,9 +1614,6 @@
 	.cfi_offset 6, -16
 	mov	rbp, rsp
 	.cfi_def_cfa_register 6
-	push	rbx
-	.cfi_offset 3, -24
-	sub	rsp, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -1633,17 +1630,14 @@
 	# v5 = iconst.i64 1
 	mov	r9d, 1
 	# v6 = atomic_rmw.add relaxed v0, v5
-	mov	rax, r9
-	lock xadd	qword ptr [rsi], rax
-	mov	rbx, rax
+	lock add	qword ptr [rsi], r9
 	# v7 = iadd v3, v5
 	add	r8, 1
 	# jump block1(v7)
 	jmp	".Lk_count_block1"
 .Lk_count_block3:
 	# return
-	lea	rsp, [rbp + -8]
-	pop	rbx
+	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
 	ret
@@ -1930,4 +1924,77 @@
 .Lk_unlock_end:
 	.cfi_endproc
 	.size "k_unlock", .-"k_unlock"
+	.section	".text","ax",@progbits
+	.globl "k_drop"
+	.p2align	4
+	.type	"k_drop",@function
+"k_drop":
+.Lk_drop_begin:
+	.cfi_startproc
+	push	rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	mov	rbp, rsp
+	.cfi_def_cfa_register 6
+	push	rbx
+	.cfi_offset 3, -24
+	push	r12
+	.cfi_offset 12, -32
+	push	r13
+	.cfi_offset 13, -40
+	push	r14
+	.cfi_offset 14, -48
+	push	r15
+	.cfi_offset 15, -56
+	sub	rsp, 8
+	mov	r11, rsi
+	mov	rsi, rdi
+	mov	rdi, r11
+.Lk_drop_block0:
+	# v2 = trunc.i8 v1
+	mov	r8, rdi
+	# v3 = trunc.i16 v1
+	mov	r9, rdi
+	# v4 = trunc.i32 v1
+	mov	rbx, rdi
+	# v5 = iconst.i64 8
+	# v6 = ptradd v0, v5
+	lea	r13, [rsi + 8]
+	# v7 = ptradd v6, v5
+	lea	r14, [r13 + 8]
+	# v8 = ptradd v7, v5
+	lea	r15, [r14 + 8]
+	# v9 = ptradd v8, v5
+	lea	r12, [r15 + 8]
+	# v10 = atomic_rmw.add relaxed v0, v2
+	lock add	byte ptr [rsi], r8b
+	# v11 = atomic_rmw.sub acquire v6, v3
+	lock sub	word ptr [r13], r9w
+	# v12 = atomic_rmw.and release v7, v4
+	lock and	dword ptr [r14], ebx
+	# v13 = atomic_rmw.or acq_rel v8, v1
+	lock or	qword ptr [r15], rdi
+	# v14 = atomic_rmw.xor seq_cst v9, v2
+	lock xor	byte ptr [r12], r8b
+	# v15 = atomic_rmw.umax seq_cst v9, v3
+	movzx	eax, word ptr [r12]
+.Lk_drop_inst13_retry:
+	mov	rcx, rax
+	cmp	cx, r9w
+	cmovb	ecx, r9d
+	lock cmpxchg	word ptr [r12], cx
+	jne	".Lk_drop_inst13_retry"
+	# return
+	lea	rsp, [rbp + -40]
+	pop	r15
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	rbx
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+.Lk_drop_end:
+	.cfi_endproc
+	.size "k_drop", .-"k_drop"
 	.section	".note.GNU-stack","",@progbits

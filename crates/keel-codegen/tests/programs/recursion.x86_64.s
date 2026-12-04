@@ -25,15 +25,11 @@
 	mov	rsi, rax
 	# v3 = iconst.i64 55
 	# v4 = icmp.ne v2, v3
-	cmp	rsi, 55
-	setne	sil
 	# v5 = iconst.i32 1
 	mov	edi, 1
 	# v6 = select v4, v5, v0
-	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmp	rsi, 55
+	cmovne	rbx, rdi
 	# v7 = iconst.i64 20
 	mov	esi, 20
 	# v8 = call @fib(v7)
@@ -42,15 +38,11 @@
 	mov	rsi, rax
 	# v9 = iconst.i64 6765
 	# v10 = icmp.ne v8, v9
-	cmp	rsi, 6765
-	setne	sil
 	# v11 = iconst.i32 2
 	mov	edi, 2
 	# v12 = select v10, v11, v6
-	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmp	rsi, 6765
+	cmovne	rbx, rdi
 	# v13 = iconst.i64 20
 	mov	esi, 20
 	# v14 = call @fact(v13)
@@ -60,15 +52,12 @@
 	# v15 = iconst.i64 2432902008176640000
 	movabs	rdi, 2432902008176640000
 	# v16 = icmp.ne v14, v15
-	cmp	rsi, rdi
-	setne	sil
 	# v17 = iconst.i32 3
-	mov	edi, 3
+	mov	r8d, 3
 	# v18 = select v16, v17, v12
-	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	cmp	rsi, rdi
+	mov	rsi, rbx
+	cmovne	rsi, r8
 	# return v18
 	mov	rax, rsi
 	lea	rsp, [rbp + -8]

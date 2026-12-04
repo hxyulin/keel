@@ -375,9 +375,9 @@
 .Lmachine_block5:
 	# v18 = isub v4, v7
 	sub	r9, rdi
-	# v29 = iconst.i64 0
+	# v27 = iconst.i64 0
 	xor	r8d, r8d
-	# jump block1(v7, v29, v18)
+	# jump block1(v7, v27, v18)
 	jmp	".Lmachine_block1"
 .Lmachine_block4:
 	# v13 = iconst.i64 3
@@ -388,11 +388,11 @@
 	# jump block1(v7, v15, v14)
 	jmp	".Lmachine_block1"
 .Lmachine_block3:
-	# v28 = iconst.i64 1
+	# v26 = iconst.i64 1
 	mov	r8d, 1
-	# v10 = iadd v4, v28
+	# v10 = iadd v4, v26
 	add	r9, 1
-	# jump block1(v7, v28, v10)
+	# jump block1(v7, v26, v10)
 	jmp	".Lmachine_block1"
 .Lmachine_block6:
 	# v22 = iconst.i64 -1

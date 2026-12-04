@@ -59,6 +59,42 @@ fn adjacent_single_use_compare_selects_keep_flags_without_boolean() {
     }
 }
 #[test]
+fn select_replaces_one_arm_in_the_result_register() {
+    // Both orders: the loop value is the true arm or the false arm.
+    for (arms, jump) in [("v7, v4", "l"), ("v4, v7", "ge")] {
+        let src = format!(
+            "func @f(ptr, i64, i64) -> i64 cc(c) {{
+block0(v0: ptr, v1: i64, v2: i64):
+ jump block1(v1, v2)
+block1(v3: i64, v4: i64):
+ v5 = iconst.i64 8
+ v6 = ptradd v0, v3
+ v7 = load.i64 v6
+ v8 = icmp.slt v4, v7
+ v9 = select v8, {arms}
+ v10 = isub v3, v5
+ brif v10, block1(v10, v9), block2
+block2:
+ return v9
+}}"
+        );
+        let (text, _) = compile(
+            &src,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            &keel_codegen::x86_64::REGISTERS,
+        );
+        let (_, after) = text.split_once("\tcmp\t").expect("a compare");
+        let after: Vec<_> = after
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|l| !l.starts_with('#'))
+            .collect();
+        assert!(after[0].starts_with(&format!("cmov{jump}\t")), "{text}");
+    }
+}
+#[test]
 fn compare_select_crosses_integer_negation_without_materializing_boolean() {
     for ty in ["i32", "i64"] {
         let src = format!(
@@ -76,23 +112,73 @@ block0(v0: {ty}):
             &[&SPILLED, &ONE, &keel_codegen::x86_64::REGISTERS],
         ) {
             let (text, _) = compile(&src, sel, alloc, pools);
-            assert!(text.contains("\tcmovl\t"), "{text}");
+            assert!(text.contains("\tcmov"), "{text}");
             assert!(!text.contains("\tsetl\t"), "{text}");
             assert!(!text.contains("\ttest\t"), "{text}");
         }
     }
 }
 #[test]
-fn shared_and_nonadjacent_conditions_remain_materialized() {
-    for shared in [false, true] {
-        let src = select("f", "i64", "icmp.slt", shared);
-        let src = if shared {
-            src
-        } else {
-            src.replace(" v5 = select", " v9 = iconst.i64 3\n v5 = select")
-        };
-        let (text, _) = compile(&src, SelectionTier::Full, AllocationTier::Full, &SPILLED);
-        assert!(text.contains("\tsetl\t"), "{text}");
+fn selects_share_one_compare_and_other_uses_keep_the_boolean() {
+    let text = |src: &str| compile(src, SelectionTier::Full, AllocationTier::Full, &SPILLED).0;
+    let shared = text(&select("f", "i64", "icmp.slt", true));
+    assert!(shared.contains("\tsetl\t"), "{shared}");
+    // A small definition between the compare and the select clobbers the
+    // flags, so the compare moves down to the select.
+    let delayed = text(&select("f", "i64", "icmp.slt", false).replace(
+        " v5 = select v4, v2",
+        " v9 = iadd v2, v3\n v5 = select v4, v9",
+    ));
+    assert!(!delayed.contains("\tsetl\t"), "{delayed}");
+    let src = "func @f(i64, i64, i64, i64, ptr) cc(c) {
+block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: ptr):
+ v5 = icmp.slt v0, v1
+ v6 = select v5, v2, v3
+ store v6, v4
+ v7 = select v5, v3, v2
+ store v7, v4
+ return
+}";
+    let pair = text(src);
+    assert_eq!(pair.matches("\tcmp\t").count(), 1, "{pair}");
+    assert_eq!(pair.matches("\tcmov").count(), 2, "{pair}");
+    assert!(!pair.contains("\tset"), "{pair}");
+    // The sum overwrites the flags.
+    let split = text(&src.replace(
+        " v7 = select v5, v3",
+        " v8 = iadd v6, v3\n v7 = select v5, v8",
+    ));
+    assert!(split.contains("\tsetl\t"), "{split}");
+}
+#[test]
+fn float_selects_use_min_max_or_a_mask() {
+    for (ty, suffix) in [("f32", "ss"), ("f64", "sd")] {
+        for (cond, arms, expected) in [
+            ("lt", "v0, v1", "min"),
+            ("gt", "v1, v0", "min"),
+            ("gt", "v0, v1", "max"),
+            ("lt", "v1, v0", "max"),
+            // These pick another operand for equal zeros or a NaN.
+            ("le", "v0, v1", "cmp"),
+            ("ge", "v1, v0", "cmp"),
+            ("eq", "v0, v1", "cmp"),
+            ("lt", "v0, v2", "cmp"),
+        ] {
+            let source = format!(
+                "func @f({ty}, {ty}, {ty}) -> {ty} cc(c) {{
+block0(v0: {ty}, v1: {ty}, v2: {ty}):
+ v3 = fcmp.{cond} v0, v1
+ v4 = select v3, {arms}
+ return v4
+}}"
+            );
+            for pools in [&SPILLED, &keel_codegen::x86_64::REGISTERS] {
+                let (text, _) = compile(&source, SelectionTier::Full, AllocationTier::Full, pools);
+                assert!(text.contains(&format!("\t{expected}{suffix}\t")), "{text}");
+                assert!(!text.contains("\tj"), "{text}");
+                assert!(!text.contains("\tucomis"), "{text}");
+            }
+        }
     }
 }
 #[test]

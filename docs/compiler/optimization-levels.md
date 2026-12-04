@@ -35,7 +35,7 @@ runtime performance for every program. Existing `-O1` and `-Os` remain available
 |---|---|---|---|---|
 | `-O0` | None | Covers | Full | Inspect unoptimized IR and debug. |
 | `-O1` | Fast | Trees | Fast | Short builds with bounded cleanup. |
-| `-O2` | Balanced | Full | Bounded + caller saves | Three bounded inlining rounds and scalar/memory optimization, without GCM. |
+| `-O2` | Balanced | Full | Bounded + caller saves | Three bounded inlining rounds, scalar/memory optimization, loop rotation and one code motion pass. |
 | `-O3`, `-O` | Full | Full | Bounded | Three inlining rounds and guarded loop transformations. |
 | `-Os` | Size | Full | Compact + caller saves | Scalar cleanup and bounded helper inlining, without loop expansion. |
 
@@ -64,8 +64,7 @@ Size and AArch64 Balanced promote private stack fields with pruned SSA: a field
 gets a block parameter only where its incoming value is live. This lets the
 release policy admit larger inlined functions within its field-analysis budget.
 Balanced x86 and Portable retain the smaller promotion bounds.
-Balanced omits GCM, whose placement after stack promotion regressed Lua
-dispatch. The exact pass lists are `OptimizationTier::pipeline`,
+The exact pass lists are `OptimizationTier::pipeline`,
 `BALANCED_PIPELINE`, `SIZE_PIPELINE`, `FULL_ROUND` and `FULL_EPILOGUE` in
 `crates/keel-opt/src/lib.rs`; the [optimizer reference](optimizer.md) gives
 each pass's contract. The Basic tier, available through `--opt-tier basic`,

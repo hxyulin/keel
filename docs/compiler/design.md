@@ -708,11 +708,13 @@ machinery. Every allocation passes `Allocation::validate` before emission. The e
 tiers stay only while they build, pass clippy and pass the
 [experimental codegen lane](../development/testing.md#experimental-codegen-features).
 
-`CallSiteAllocator` prices ordinary GPR spilling against callee-first register
+`CallSiteAllocator` prices ordinary spilling against callee-first register
 allocation with explicit caller saves. Both static and loop-weighted memory
 traffic must decrease, including callee-save frame traffic, sparse edits and
 actual block-parameter copies. This is a traffic estimate, not a per-function
-object-size guarantee. Float and vector intervals retain their original call
+object-size guarantee. Where the ABI has no callee-saved FP registers, a scalar
+float can also use a caller-saved register if its operand traffic exceeds the
+saves and restores. Other float and vector intervals retain their original call
 restrictions. Returns-twice, EH, debug variables and entry policies without a
 preservation contract use the base tier. Compact's ordinary-pool comparison
 requires a direct call in the function; other supported bases also consider
@@ -754,8 +756,7 @@ order. Library callers opt in. At each position it examines at most
 reduce live-value pressure. It preserves arithmetic dependencies and memory order;
 it can complete a reduction before an ordinary call. Debug locations, function
 policies requesting None/Fast/Size, inline assembly, EH, returns-twice and opaque
-intrinsics disable it. Producer facts survive moves. Prepared private
-Fast-convention ARM call chains retain their original order.
+intrinsics disable it. Producer facts survive moves.
 
 Full runs these steps; Fast shares the first two and builds one range per
 value.

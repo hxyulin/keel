@@ -6,8 +6,8 @@ use crate::regalloc::{Allocation, Loc, OperandKind, Transfer, ValuePart};
 use crate::select::Selection;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
-    BinaryOp, BlockCall, CallArgs, Function, Inst, InstData, IntCC, Intrinsic, PhysReg, Signature,
-    Type, Value,
+    BinaryOp, BlockCall, CallArgs, ConvertOp, Function, Inst, InstData, IntCC, Intrinsic, PhysReg,
+    Signature, Type, Value, ValueDef,
 };
 use std::fmt::Write;
 
@@ -97,6 +97,8 @@ macro_rules! dispatch_instruction {
             | VectorInsert { .. } | VectorFcmp { .. } => $compiler.vector_inst($inst, $result),
             Iconst { .. } | F80const { .. } | Fconst { .. } | SymbolAddr { .. } | StackAddr { .. } =>
                 $compiler.constant_inst($inst, $result),
+            ref null if crate::fold::null_input($compiler.func, null).is_some() =>
+                $compiler.constant_inst($inst, $result),
             Unary { .. } | Binary { .. } | Fma { .. } | Overflow { .. } | Select { .. }
             | Convert { .. } | Icmp { .. } | Fcmp { .. } => $compiler.scalar_inst($inst, $result),
             Load { .. } | Store { .. } | AtomicLoad { .. } | AtomicStore { .. } | AtomicRmw { .. }
@@ -116,7 +118,7 @@ macro_rules! lower_constant {
     }) => {{
         use keel_ir::InstData::*;
         match *$compiler.func.inst_data($inst) {
-            StackAddr { .. } | Iconst { .. }
+            StackAddr { .. } | Iconst { .. } | Convert { .. }
                 if $result.is_some_and(|r| {
                     $compiler.folded_values.contains(&r)
                         || matches!($compiler.defined(r), Some(crate::regalloc::Loc::Remat(_)))
@@ -124,6 +126,12 @@ macro_rules! lower_constant {
             Iconst { ty, imm } => {
                 let d = $compiler.def_reg($result);
                 $compiler.$materialize(d, imm, ty);
+                $compiler.def_done($result, d);
+            }
+            // A null pointer.
+            Convert { .. } => {
+                let d = $compiler.def_reg($result);
+                $compiler.$materialize(d, 0, keel_ir::Type::I64);
                 $compiler.def_done($result, d);
             }
             SymbolAddr { symbol } => {
@@ -150,8 +158,6 @@ macro_rules! lower_scalar {
     }) => {{
         use keel_ir::InstData::*;
         match *$compiler.func.inst_data($inst) {
-            Convert { op: keel_ir::ConvertOp::IntToPtr, ty: keel_ir::Type::Ptr, .. }
-                if $result.is_some_and(|r| $compiler.rematerializes_null(r)) => {}
             Icmp { .. } | Fcmp { .. }
                 if $result.is_some_and(|r| $compiler.fused_compares.contains(&r)) => {}
             Unary { op, arg } => {
@@ -238,14 +244,6 @@ pub(crate) trait EdgeCopies<'a> {
 
     fn ty(&self, value: Value) -> Type {
         self.func().value_type(self.func().resolve(value))
-    }
-
-    fn rematerializes_null(&self, value: Value) -> bool {
-        matches!(self.defined(value), Some(Loc::Remat(v)) if v == value)
-            && matches!(
-                crate::regalloc::remat_recipe(self.func(), value),
-                Some(crate::regalloc::RematRecipe::NullPtr)
-            )
     }
 
     fn loc(&self, value: Value) -> Loc {
@@ -491,6 +489,12 @@ macro_rules! control_edges {
 
         fn inst_label(&self, inst: Inst, suffix: &str) -> String {
             self.local_label(self.func.inst_name(inst), suffix)
+        }
+
+        /// The loop of the current call's struct copy to frame offset `to`.
+        fn copy_label(&self, to: impl std::fmt::Display) -> String {
+            let inst = self.current_inst.expect("a struct copy belongs to a call");
+            self.inst_label(inst, &format!("copy{to}"))
         }
 
         fn brif_edges(&mut self, inst: Inst, dests: &[BlockCall; 2], condition: $condition) {
@@ -802,6 +806,49 @@ fn same_placement(callee: &keel_ir::Signature, caller: &keel_ir::Signature) -> b
             && callee.params.iter().zip(&caller.params).all(|(c, p)| {
                 scalar(c) && c.ty == p.ty && (c.ext == ArgExt::None || c.ext == p.ext)
             }))
+}
+
+/// The literal count of an `i128` shift. Its low seven bits count.
+pub(crate) fn wide_shift_count(func: &Function, data: &InstData) -> Option<(Value, u8)> {
+    let InstData::Binary {
+        op: BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr,
+        args,
+    } = *data
+    else {
+        return None;
+    };
+    wide_count(func, args)
+}
+
+/// The literal count of an `i128` shift or rotation with operands `args`.
+pub(crate) fn wide_count(func: &Function, args: [Value; 2]) -> Option<(Value, u8)> {
+    let ValueDef::Result(count, 0) = func.value_def(func.resolve(args[1])) else {
+        return None;
+    };
+    match *func.inst_data(count) {
+        InstData::Iconst { imm, .. } if func.value_type(func.resolve(args[0])) == Type::I128 => {
+            Some((args[1], (imm & 127) as u8))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the high half of the `i128` `value` is known to be zero.
+pub(crate) fn zero_high_half(func: &Function, value: Value) -> bool {
+    let ValueDef::Result(inst, 0) = func.value_def(func.resolve(value)) else {
+        return false;
+    };
+    match *func.inst_data(inst) {
+        InstData::Iconst { imm, .. } => imm >= 0,
+        InstData::Convert { op, .. } => op == ConvertOp::Uext,
+        _ => false,
+    }
+}
+
+/// The largest by-value struct copied without a loop. A loop is seven
+/// instructions, and a step of eight bytes is two.
+pub(crate) fn inline_copy_limit(size_optimized: bool) -> u64 {
+    if size_optimized { 48 } else { 128 }
 }
 
 /// A low-half subtraction feeding the high half provides less-than and

@@ -26,8 +26,7 @@ Lrotate3_block1:
 	; v11 = isub v7, v10
 	sub	x12, x12, #1
 	; brif v9, block2, block1(v5, v6, v4, v11)
-	tst	w13, #255
-	b.ne	Lrotate3_block2
+	cbnz	w13, Lrotate3_block2
 	mov	x16, x9
 	mov	x9, x10
 	mov	x10, x11
@@ -160,12 +159,11 @@ Lrotate_many_block1:
 	; v64 = icmp.eq v62, v2
 	cmp	x13, #0
 	cset	w28, eq
-	; v111 = iconst.i64 1
-	; v66 = isub v62, v111
+	; v110 = iconst.i64 1
+	; v66 = isub v62, v110
 	sub	x13, x13, #1
 	; brif v64, block2, block1(v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v42, v66)
-	tst	w28, #255
-	b.ne	Lrotate_many_block2
+	cbnz	w28, Lrotate_many_block2
 	mov	x16, x9
 	mov	x9, x10
 	mov	x10, x11
@@ -295,11 +293,10 @@ Linvariant_block0:
 	movz	x12, #0x0
 	; jump block1(v1, v6)
 Linvariant_block1:
-	; v25 = iconst.i64 0
-	; v10 = icmp.eq v7, v25
+	; v24 = iconst.i64 0
+	; v10 = icmp.eq v7, v24
 	; brif v10, block3, block2
-	cmp	x10, #0
-	b.eq	Linvariant_block3
+	cbz	x10, Linvariant_block3
 Linvariant_block2:
 	; v11 = iadd v3, v8
 	add	x12, x11, x12

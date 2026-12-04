@@ -14,7 +14,7 @@ use keel_codegen::{
 use keel_ir::EntityRef;
 
 #[test]
-fn size_pairs_adjacent_scalar_accesses_with_folded_addresses() {
+fn pairs_adjacent_accesses_with_folded_addresses() {
     use keel_codegen::{
         CodegenGoal, CodegenPipeline, EmissionOptions, Request, SelectionTier, Target,
     };
@@ -51,35 +51,56 @@ block0(v0: ptr):
  call @take_pair(v0)
  return
 }
+func @copy_vectors(ptr, ptr) cc(c) {
+block0(v0: ptr, v1: ptr):
+ v2 = iconst.i64 16
+ v3 = load.i8x16 trap_ub v1
+ v4 = ptradd v1, v2
+ v5 = load.i8x16 trap_ub v4
+ store trap_ub v3, v0
+ v6 = ptradd v0, v2
+ store trap_ub v5, v6
+ return
+}
 "#;
-    let mut options = EmissionOptions::default();
-    options.goal = CodegenGoal::Size;
-    let request = Request::new(
-        Target::Aarch64AppleDarwin,
-        CodegenPipeline {
-            selector: &SelectionTier::Full,
-            allocator: &AllocationTier::Full,
-        },
-    )
-    .emission(options);
-    let module = codegen::parse(source);
-    let text = request.text(&module).unwrap();
-    let (_, stores) = text.split_once("\n_store_pair:\n").unwrap();
-    let (stores, tail) = stores.split_once("\n_store_zero_pair:\n").unwrap();
-    let (zero, call) = tail.split_once("\n_forward_pair:\n").unwrap();
-    assert!(call.contains("\tldp\tx0, x1,"), "{call}");
-    assert!(stores.contains("\tstp\tx"), "{stores}");
-    assert!(zero.contains("\tstp\txzr,"), "{zero}");
-    let program = request.program(&module).unwrap();
-    assert_eq!(
-        keel_asm::assemble_object(&text).unwrap(),
-        keel_asm::assemble_program_object(&program, Default::default()).unwrap()
-    );
-    for flags in ["", "volatile "] {
-        let module = codegen::parse(&source.replace("trap_ub ", flags));
+    for goal in [CodegenGoal::Size, CodegenGoal::Speed] {
+        let mut options = EmissionOptions::default();
+        options.goal = goal;
+        options.pressure_schedule = goal == CodegenGoal::Speed;
+        let request = Request::new(
+            Target::Aarch64AppleDarwin,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &AllocationTier::Full,
+            },
+        )
+        .emission(options);
+        let module = codegen::parse(source);
         let text = request.text(&module).unwrap();
-        assert_eq!(text.matches("\tldr\tx").count(), 2, "{text}");
-        assert_eq!(text.matches("\tstr\tx").count(), 4, "{text}");
+        let (_, stores) = text.split_once("\n_store_pair:\n").unwrap();
+        let (stores, tail) = stores.split_once("\n_store_zero_pair:\n").unwrap();
+        let (zero, tail) = tail.split_once("\n_forward_pair:\n").unwrap();
+        let (call, vectors) = tail.split_once("\n_copy_vectors:\n").unwrap();
+        assert!(call.contains("\tldp\tx0, x1,"), "{call}");
+        assert!(stores.contains("\tstp\tx"), "{stores}");
+        assert!(zero.contains("\tstp\txzr,"), "{zero}");
+        // Vector pairs save instructions but not time.
+        let paired = goal == CodegenGoal::Size;
+        assert_eq!(vectors.contains("\tldp\tq"), paired, "{vectors}");
+        assert_eq!(vectors.contains("\tstp\tq"), paired, "{vectors}");
+        let program = request.program(&module).unwrap();
+        assert_eq!(
+            keel_asm::assemble_object(&text).unwrap(),
+            keel_asm::assemble_program_object(&program, Default::default()).unwrap()
+        );
+        for flags in ["", "volatile "] {
+            let module = codegen::parse(&source.replace("trap_ub ", flags));
+            let text = request.text(&module).unwrap();
+            assert_eq!(text.matches("\tldr\tx").count(), 2, "{text}");
+            assert_eq!(text.matches("\tstr\tx").count(), 4, "{text}");
+            assert_eq!(text.matches("\tldr\tq").count(), 2, "{text}");
+            assert_eq!(text.matches("\tstr\tq").count(), 2, "{text}");
+        }
     }
 }
 
@@ -157,6 +178,44 @@ block0(v0: ptr,v1: {shape}):
                         .any(|line| line.contains("\tadd\t") && line.ends_with("#16")),
                     "{text}"
                 );
+            }
+        }
+    }
+}
+
+/// A store and a load, each at its own address `offset` bytes after the pointer.
+fn constant_offset(name: &str, ty: &str, offset: i64) -> String {
+    format!(
+        "func @{name}(ptr, {ty}) -> {ty}{} cc(c) {{
+block0(v0: ptr, v1: {ty}):
+ v2 = iconst.i64 {offset}
+ v3 = ptradd v0, v2
+ store v1, v3
+ v4 = ptradd v0, v2
+ v5 = load.{ty} v4
+ return v5
+}}\n",
+        if matches!(ty, "i8" | "i16") {
+            " uext"
+        } else {
+            ""
+        }
+    )
+}
+
+#[test]
+fn signed_nine_bit_offsets_fold_for_every_width() {
+    for ty in ["i8", "i16", "i32", "i64", "ptr", "f32", "f64", "i8x16"] {
+        for (offset, folds) in [(-257, false), (-256, true), (-1, true), (255, true)] {
+            for pools in [&SPILLED, &keel_codegen::aarch64::REGISTERS] {
+                let (text, _) = compile(
+                    &constant_offset("f", ty, offset),
+                    SelectionOptions::ALL,
+                    AllocationTier::Full,
+                    pools,
+                );
+                let folded = text.matches(&format!(", #{offset}]")).count();
+                assert_eq!(folded, if folds { 2 } else { 0 }, "{ty} {offset}\n{text}");
             }
         }
     }
@@ -357,12 +416,14 @@ fn native_load_store_oracle_including_spilled_address_and_value() {
         src.push_str(&ir);
         src.push('\n');
         c.push_str(&format!("extern {cty} {name}(void*, int64_t, {cty});\n"));
+        src.push_str(&constant_offset(&format!("near_{ty}"), ty, -3));
+        c.push_str(&format!("extern {cty} near_{ty}(void*, {cty});\n"));
         let value = match ty {
             "ptr" => "(void*)&a[0]",
             "f32" | "f64" => "(i * 1.25 - 80.5)",
             _ => "(UINT64_C(0xfedcba9876543210) ^ ((uint64_t)i * 123456789))",
         };
-        body.push_str(&format!("{{ {cty} a[257]; memset(a, 0x55, sizeof(a)); for (int i=-128;i<=128;i++) {{ {cty} v=({cty}){value}; {cty} got={name}(&a[128], i, v); if (memcmp(&got,&v,sizeof(v)) || memcmp(&a[i+128],&v,sizeof(v))) return 1; }} }}\n"));
+        body.push_str(&format!("{{ {cty} a[257]; memset(a, 0x55, sizeof(a)); for (int i=-128;i<=128;i++) {{ {cty} v=({cty}){value}; {cty} got={name}(&a[128], i, v); if (memcmp(&got,&v,sizeof(v)) || memcmp(&a[i+128],&v,sizeof(v))) return 1; got=near_{ty}(&a[128], v); if (memcmp(&got,&v,sizeof(v)) || memcmp((char*)&a[128]-3,&v,sizeof(v))) return 3; }} }}\n"));
     }
     body.push_str("return 0; }\n");
     c.push_str(&body);

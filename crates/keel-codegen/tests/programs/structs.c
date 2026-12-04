@@ -37,6 +37,10 @@ int64_t c_d2(D2 s) { return h_d2(&s); }
 int64_t c_f3(F3 s) { return h_f3(&s); }
 int64_t c_f4(F4 s) { return h_f4(&s); }
 int64_t c_dl(DL s) { return h_dl(&s); }
+int64_t k_late(int64_t, int64_t, int64_t, int64_t);
+int64_t c_late(int64_t a, int64_t b, int64_t c, int64_t d, DL s) {
+    return a + 3 * b + 5 * c + 7 * d + h_dl(&s);
+}
 int64_t c_c3(C3 s) { return h_c3(&s); }
 int64_t c_n8(N8 s) { return h_n8(&s); }
 int64_t c_big(Big s) { return h_big(&s); }
@@ -152,6 +156,7 @@ int main(void) {
     CHECK(k_pass_f3(&f3), h_f3(&f3));
     CHECK(k_pass_f4(&f4), h_f4(&f4));
     CHECK(k_pass_dl(&dl), h_dl(&dl));
+    CHECK(k_late(2, -3, 4, 1000), c_late(2, -3, 4, 1000, (DL){2.5, 7}));
     CHECK(k_pass_c3(&c3), h_c3(&c3));
     CHECK(k_pass_n8(&n8), h_n8(&n8));
     CHECK(k_pass_big(&big), h_big(&big));

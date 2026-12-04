@@ -4,7 +4,7 @@
 	.p2align	2
 _k_setjmp:
 Lk_setjmp_begin:
-	; regalloc: v0=x19 v1=x10 v2=x10 v3=x9 v5=x10 v7=x10 v9=x10 v11=x10 v13=x10 v15=x10 v17=x10 v19=x10 v21=x10 v23=x10 v25=x10 v27=x10 v29=x9 v30=x9 v33=x9 v34=[sp, #0] v35=[sp, #8] v37=[sp, #16] v39=x12 v41=x13 v43=x14 v45=x15 v47=x20 v49=x21 v51=x22 v53=x23 v55=x24 v57=x25 v59=x26 v61=x27 v63=x28 v65=x9 v67=x10 v69=x11 v70=x11 v71=x11 v72=x11 v73=x11 v74=x11 v75=x11 v76=x11 v77=x11 v78=x11 v79=x11 v80=x11 v81=x11 v82=x11 v83=x11 v84=x9 v85=x9 v86=x10 v87=x9 v88=x9 v89=x9 v90=x9 v91=x9 v92=x9 v93=x9 v94=x9 v95=x9 v96=x9 v97=x9 v98=x9 v99=x9 v100=x9 v103=x10
+	; regalloc: v0=x19 v1=x10 v2=x10 v3=x9 v5=x10 v7=x10 v9=x10 v11=x10 v13=x10 v15=x10 v17=x10 v19=x10 v21=x10 v23=x10 v25=x10 v27=x10 v29=x9 v30=x9 v33=x9 v34=[sp, #0] v35=[sp, #8] v37=[sp, #16] v39=x12 v41=x13 v43=x14 v45=x15 v47=x20 v49=x21 v51=x22 v53=x23 v55=x24 v57=x25 v59=x26 v61=x27 v63=x28 v65=x9 v67=x10 v69=x11 v70=x11 v71=x11 v72=x11 v73=x11 v74=x11 v75=x11 v76=x11 v77=x11 v78=x11 v79=x11 v80=x11 v81=x11 v82=x11 v83=x11 v84=x9 v85=x9 v86=x10 v87=x9 v88=x9 v89=x9 v90=x9 v91=x9 v92=x9 v93=x9 v94=x9 v95=x9 v96=x9 v97=x9 v98=x9 v99=x9 v100=x9 v102=x10
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -38,8 +38,7 @@ Lk_setjmp_block0:
 	; v31 = iconst.i32 0
 	; v32 = icmp.ne v30, v31
 	; brif v32, block2, block1
-	cmp	w9, #0
-	b.eq	Lk_setjmp_block1
+	cbz	w9, Lk_setjmp_block1
 Lk_setjmp_block2:
 	; v3 = iconst.i64 5
 	movz	x9, #0x5
@@ -223,9 +222,9 @@ Lk_setjmp_block1:
 	str	x9, [x10]
 	; v87 = iconst.i32 1
 	movz	w9, #0x1
-	; v103 = stack_addr ss0
+	; v102 = stack_addr ss0
 	add	x10, sp, #32
-	; call @longjmp(v103, v87)
+	; call @longjmp(v102, v87)
 	mov	x0, x10
 	mov	x1, x9
 	bl	_longjmp
@@ -238,7 +237,7 @@ Lk_setjmp_end:
 	.p2align	2
 _k_setjmp_swapped:
 Lk_setjmp_swapped_begin:
-	; regalloc: v0=x19 v1=x10 v2=x10 v3=x9 v5=x10 v7=x10 v9=x10 v11=x10 v13=x10 v15=x10 v17=x10 v19=x10 v21=x10 v23=x10 v25=x10 v27=x10 v29=x9 v30=x9 v33=x9 v34=[sp, #0] v35=[sp, #8] v37=[sp, #16] v39=x12 v41=x13 v43=x14 v45=x15 v47=x20 v49=x21 v51=x22 v53=x23 v55=x24 v57=x25 v59=x26 v61=x27 v63=x28 v65=x9 v67=x10 v69=x11 v70=x11 v71=x11 v72=x11 v73=x11 v74=x11 v75=x11 v76=x11 v77=x11 v78=x11 v79=x11 v80=x11 v81=x11 v82=x11 v83=x11 v84=x9 v85=x9 v86=x10 v87=x9 v88=x9 v89=x9 v90=x9 v91=x9 v92=x9 v93=x9 v94=x9 v95=x9 v96=x9 v97=x9 v98=x9 v99=x9 v100=x9 v103=x10
+	; regalloc: v0=x19 v1=x10 v2=x10 v3=x9 v5=x10 v7=x10 v9=x10 v11=x10 v13=x10 v15=x10 v17=x10 v19=x10 v21=x10 v23=x10 v25=x10 v27=x10 v29=x9 v30=x9 v33=x9 v34=[sp, #0] v35=[sp, #8] v37=[sp, #16] v39=x12 v41=x13 v43=x14 v45=x15 v47=x20 v49=x21 v51=x22 v53=x23 v55=x24 v57=x25 v59=x26 v61=x27 v63=x28 v65=x9 v67=x10 v69=x11 v70=x11 v71=x11 v72=x11 v73=x11 v74=x11 v75=x11 v76=x11 v77=x11 v78=x11 v79=x11 v80=x11 v81=x11 v82=x11 v83=x11 v84=x9 v85=x9 v86=x10 v87=x9 v88=x9 v89=x9 v90=x9 v91=x9 v92=x9 v93=x9 v94=x9 v95=x9 v96=x9 v97=x9 v98=x9 v99=x9 v100=x9 v102=x10
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -272,8 +271,7 @@ Lk_setjmp_swapped_block0:
 	; v31 = iconst.i32 0
 	; v32 = icmp.eq v30, v31
 	; brif v32, block1, block2
-	cmp	w9, #0
-	b.eq	Lk_setjmp_swapped_block1
+	cbz	w9, Lk_setjmp_swapped_block1
 Lk_setjmp_swapped_block2:
 	; v3 = iconst.i64 5
 	movz	x9, #0x5
@@ -457,9 +455,9 @@ Lk_setjmp_swapped_block1:
 	str	x9, [x10]
 	; v87 = iconst.i32 1
 	movz	w9, #0x1
-	; v103 = stack_addr ss0
+	; v102 = stack_addr ss0
 	add	x10, sp, #32
-	; call @longjmp(v103, v87)
+	; call @longjmp(v102, v87)
 	mov	x0, x10
 	mov	x1, x9
 	bl	_longjmp

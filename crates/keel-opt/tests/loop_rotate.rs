@@ -34,6 +34,38 @@ fn guarded_single_exit_rotation_verifies_and_is_idempotent() {
     assert!(keel_opt::DEFAULT_PIPELINE.contains(&"loop-rotate"));
 }
 #[test]
+fn balanced_keeps_a_repeatedly_stored_field_in_a_register() {
+    let src = "func @mix(ptr,i64) -> i64 {
+entry(v0:ptr,v1:i64):
+ v2 = load.i64 v0
+ jump header(v1)
+header(v3:i64):
+ v4 = iconst.i64 0
+ v5 = icmp.ne v3,v4
+ brif v5,body,exit
+body:
+ v6 = load.i64 v0
+ v7 = xor v6,v3
+ v8 = iconst.i64 31
+ v9 = imul v7,v8
+ store v9,v0
+ v10 = iconst.i64 1
+ v11 = isub v3,v10
+ jump header(v11)
+exit:
+ return v2
+}";
+    let mut m = keel_ir::parse(src).unwrap();
+    keel_opt::optimize_with_tier(&mut m, keel_opt::OptimizationTier::Balanced).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    // Only the read before the loop remains, and one block is the whole loop.
+    let text = m.to_string();
+    assert_eq!(text.matches("load.i64").count(), 1, "{text}");
+    assert_eq!(text.matches("store").count(), 1, "{text}");
+    assert_eq!(m.functions[0].blocks().count(), 3, "{text}");
+}
+
+#[test]
 fn rejects_calls_and_header_loads() {
     for src in [
         source().replace(" v3 = iconst.i64 0", " v3 = load.i64 v0"),

@@ -46,11 +46,9 @@
 	# v8 = select v0, v2, v1
 	mov	rax, qword ptr [rbp + -80]
 	test	rax, rax
-	mov	rcx, qword ptr [rbp + -64]
-	mov	rdx, qword ptr [rbp + -72]
-	mov	rax, rdx
-	cmovne	rax, rcx
-	mov	rsi, rax
+	mov	rsi, qword ptr [rbp + -72]
+	mov	rdx, qword ptr [rbp + -64]
+	cmovne	rsi, rdx
 	# v9 = call @remat_sum(v8, v3, v4, v5, v6, v2, v3, v4, v5, v6)
 	mov	qword ptr [rsp], r14
 	mov	qword ptr [rsp + 8], r15
@@ -122,20 +120,13 @@
 	mov	r12, rsi
 .Lremat_shift_block0:
 	# v1 = iconst.i64 7
-	mov	r13d, 7
 	# call @clobber()
 	call	"clobber"@PLT
 	# v2 = shl v0, v1
-	mov	rcx, r13
 	mov	rax, rbx
 	mov	rdx, r12
-	shld	rdx, rax, cl
-	shl	rax, cl
-	test	cl, 64
-	je	".Lremat_shift_inst2_shifted"
-	mov	rdx, rax
-	xor	eax, eax
-.Lremat_shift_inst2_shifted:
+	shld	rdx, rax, 7
+	shl	rax, 7
 	mov	rsi, rax
 	mov	rdi, rdx
 	# return v2

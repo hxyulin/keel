@@ -133,6 +133,7 @@ mod x87_region;
 mod x87_state;
 mod xstate;
 
+use crate::aggregate_results::Pieces;
 use crate::dwarf::{self, FrameDebug};
 use crate::fold::{self, iconst};
 use crate::integer_division::{reducible_divisor, signed_reciprocal, unsigned_reciprocal};
@@ -152,6 +153,7 @@ use keel_ir::{
     FloatCC, Function, Inst, InstData, IntCC, Intrinsic, Layout, Module, Ordering, OverflowOp,
     Purpose, RmwOp, Type, UnaryOp, Value, ValueDef,
 };
+use std::collections::BTreeSet;
 use std::fmt::Write;
 mod avx256;
 mod avx256_shuffle;
@@ -197,6 +199,7 @@ mod packed_sign;
 mod raw_fma;
 mod strings;
 mod vector;
+mod wide_integer;
 pub use output::BinaryInputs;
 use output::*;
 pub(crate) use output::{Output, Stream};
@@ -325,9 +328,8 @@ fn lower_aggregate_boundary(
     }
     // Virtual result words already collected at returns need no i128
     // pack or split. Leave less regular aggregate wrappers to the ABI lowerer.
-    if goal == crate::CodegenGoal::Size
-        && let std::borrow::Cow::Owned(words) =
-            crate::aggregate_results::promote_exits(func, false, goal)
+    if let std::borrow::Cow::Owned(words) =
+        crate::aggregate_results::promote_exits(func, false, goal, Pieces::pair)
     {
         return Some(words);
     }
@@ -450,8 +452,10 @@ pub(crate) fn compile_output<'module>(
         };
         let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
         let func = boundary.as_ref().unwrap_or(original);
-        let promoted = crate::aggregate_results::promote(func, debug);
-        let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
+        let pieces = aggregate_inputs::register_pieces;
+        let promoted = crate::aggregate_results::promote(func, debug, pieces);
+        let promoted =
+            crate::aggregate_results::promote_exits(&promoted, debug, emission.goal, pieces);
         let promoted_inputs = aggregate_inputs::promote(&promoted, debug, call_alignment);
         let promoted_outputs = crate::aggregate_outputs::promote(&promoted_inputs, debug, |sig| {
             aggregate_outputs::plan(
@@ -866,6 +870,8 @@ fn fold_into(func: &Function, data: &InstData, out: &mut Vec<Value>) {
     .filter(|&addr| stack_slot(func, addr).is_some());
     out.extend(addr);
     out.extend(folded_imm(func, data).map(|(v, _)| v));
+    out.extend(fold::null_input(func, data));
+    out.extend(wide_integer::literal_count(func, data).map(|(v, _)| v));
     out.extend(match *data {
         InstData::Binary { args, .. } if reducible_divisor(func, data).is_some() => {
             Some(func.resolve(args[1]))
@@ -917,6 +923,16 @@ enum AggregateResult<'a> {
     ScalarMemory,
 }
 
+/// A float-to-integer cast of `xmm<source>` into rax.
+#[derive(Clone, Copy)]
+struct Saturation {
+    inst: Inst,
+    signed: bool,
+    from: Type,
+    to: Type,
+    source: u8,
+}
+
 struct FunctionCompiler<'a> {
     goal: crate::CodegenGoal,
     size_preset: bool,
@@ -947,10 +963,15 @@ struct FunctionCompiler<'a> {
     switch_loops: std::cell::OnceCell<keel_ir::loops::LoopInfo>,
     fold_frame_address_calls: bool,
     selection: crate::select::Selection,
+    /// The condition of the last fused select, for `Selection::select_flags`.
+    select_condition: &'static str,
     packed_absolute_values: HashMap<Inst, Value>,
     packed_low_loads: HashMap<Inst, Value>,
     packed_sign_values: HashMap<Inst, packed_sign::Plan>,
     packed_and_not: HashMap<Inst, [Value; 2]>,
+    /// The other operand and the literal of each claimed float operation.
+    literal_operands: HashMap<Inst, (Value, u64)>,
+    wide_integers: wide_integer::Plans,
     packed_positive_values: HashMap<Inst, Value>,
     /// Offset from `rsp` of each IR stack slot.
     stack_slot_offsets: crate::stack_frame::SlotOffsets,
@@ -1025,8 +1046,12 @@ struct FunctionCompiler<'a> {
     preferred_backedge: Option<Block>,
     out: Output,
     uses_trap: bool,
+    /// Float-to-integer casts whose saturation follows the function's blocks.
+    saturations: Vec<Saturation>,
     /// Scalar magnitude/sign masks referenced by this function (f32, f64).
     float_masks: u8,
+    /// The single (`true`) and double precision literals the code reads.
+    float_literals: BTreeSet<(bool, u64)>,
     /// 256-bit constants emitted after the function.
     vector_constants: Vec<[u8; 32]>,
     /// Whether to emit `.loc` directives.
@@ -1472,6 +1497,8 @@ impl<'a> FunctionCompiler<'a> {
             packed_sign_values,
             packed_and_not,
             packed_low_loads,
+            literal_operands,
+            wide_integers,
         } = covers;
         let dispatch_tails = crate::dispatch_tail::plan(
             func,
@@ -1502,11 +1529,14 @@ impl<'a> FunctionCompiler<'a> {
             folded_values: fold::folded_values(func, &selection, |data, out| {
                 fold_into(func, data, out)
             }),
+            select_condition: "ne",
             fused_compares,
             packed_low_loads,
             packed_positive_values,
             packed_sign_values,
             packed_and_not,
+            literal_operands,
+            wide_integers,
             packed_absolute_values,
             selection,
             stack_slot_offsets,
@@ -1569,7 +1599,9 @@ impl<'a> FunctionCompiler<'a> {
             feature_error: None,
             out: Output::new(structured),
             uses_trap: false,
+            saturations: Vec::new(),
             float_masks: 0,
+            float_literals: BTreeSet::new(),
             vector_constants: Vec::new(),
             debug: false,
             unwind_tables: crate::UnwindTables::All,
@@ -1746,6 +1778,9 @@ impl<'a> FunctionCompiler<'a> {
                     self.allocated_inst(inst);
                 }
             }
+            for saturation in std::mem::take(&mut self.saturations) {
+                self.saturate(saturation);
+            }
             if self.uses_trap {
                 self.out.label(format!(".L{name}_trap"));
                 self.emit(Opcode::Ud2, []);
@@ -1771,6 +1806,16 @@ impl<'a> FunctionCompiler<'a> {
                 self.out.bytes(&bits.to_le_bytes());
                 self.out.bytes(&bits.to_le_bytes());
             }
+        }
+        let mut align = 0;
+        for &(single, bits) in &self.float_literals {
+            let bytes = &bits.to_le_bytes()[..if single { 4 } else { 8 }];
+            if align != bytes.len() {
+                align = bytes.len();
+                self.out.align(align.trailing_zeros());
+            }
+            self.out.label(float_literal_label(name, single, bits));
+            self.out.bytes(bytes);
         }
         for (i, bytes) in self.vector_constants.iter().enumerate() {
             self.out.align(5);
@@ -2082,13 +2127,28 @@ impl<'a> FunctionCompiler<'a> {
                 let args = self.packed_and_not[&inst];
                 self.vector_and_not(args, result);
             }
+            Some(Cover::X86FloatLiteral) => {
+                let InstData::Binary { op, .. } = *func.inst_data(inst) else {
+                    unreachable!("selected float arithmetic")
+                };
+                self.float_literal_binary(op, self.literal_operands[&inst], result);
+            }
+            Some(Cover::X86WideExtend) => {
+                let InstData::Binary { op, args } = *func.inst_data(inst) else {
+                    unreachable!("selected i128 operation")
+                };
+                self.extended_i128(op, args, self.wide_integers.extended[&inst], result);
+            }
+            Some(Cover::X86WideExtract) => {
+                self.wide_extract(self.wide_integers.extracts[&inst], result);
+            }
             Some(Cover::X86PackedPositive) => {
                 let addr = self.packed_positive_values[&inst];
                 self.vector_positive32(addr, result);
             }
-            Some(Cover::X86SignedByteLoad) => {
-                let addr = self.selection.signed_byte_memory[&inst];
-                self.signed_byte_load(addr, result);
+            Some(Cover::X86SignedLoad) => {
+                let (addr, ty) = self.selection.signed_loads[&inst];
+                self.signed_load(addr, ty, result);
             }
             Some(Cover::X86PackedWideLoad) => {
                 // Materialize every address leaf before writing the allocated
@@ -2150,6 +2210,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::Aarch64ExtendedAdd
                 | Cover::Aarch64SelectCompare
                 | Cover::Aarch64PackedLowLoad
+                | Cover::Aarch64SignedLoad
                 | Cover::Aarch64ReplicateLoad
                 | Cover::Aarch64VectorImmediate
                 | Cover::Aarch64WideningAdd),
@@ -2342,8 +2403,7 @@ impl<'a> FunctionCompiler<'a> {
                 self.pair_out(result);
             }
             InstData::Binary { op, args } if wide_result => {
-                self.binary_i128(inst, op, args);
-                self.pair_out(result);
+                self.binary_i128(inst, op, args, result);
             }
             InstData::Unary { op, arg } if wide_result => {
                 self.unary_i128(inst, op, arg);
@@ -2387,7 +2447,7 @@ impl<'a> FunctionCompiler<'a> {
                     self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(c0)]);
                     self.emit(Opcode::Or, [asm_arg(r64(0)), asm_arg(c1)]);
                 } else {
-                    self.test_value(args[0]);
+                    self.test_condition(inst, args[0]);
                 }
                 let [t0, t1] = self.halves(args[1]);
                 let [f0, f1] = self.halves(args[2]);
@@ -2515,28 +2575,14 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// `args[0] op args[1]` on `i128`s into rdx:rax. A shift amount may be
-    /// narrower; only its low bits count.
-    fn binary_i128(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2]) {
+    /// `args[0] op args[1]` on `i128`s. A shift amount may be narrower; only
+    /// its low bits count.
+    fn binary_i128(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2], result: Option<Value>) {
         let [a0, a1] = self.halves(args[0]);
-        // Aggregate word packing/unpacking shifts by exactly one eightbyte.
-        // Read the needed half before overwriting either result register.
-        if matches!(op, BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr)
-            && matches!(self.func.value_def(self.func.resolve(args[1])), ValueDef::Result(i, _)
-                if matches!(self.func.inst_data(i), InstData::Iconst { imm: 64, .. }))
+        if let Some((_, count)) = wide_integer::literal_count(self.func, self.func.inst_data(inst))
         {
-            if op == BinaryOp::Shl {
-                self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(a0)]);
-                self.emit(Opcode::Xor, [asm_arg(r32(0)), asm_arg(r32(0))]);
-            } else {
-                self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(a1)]);
-                if op == BinaryOp::Sshr {
-                    self.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(r64(0))]);
-                    self.emit(Opcode::Sar, [asm_arg(r64(2)), asm_arg(63i128)]);
-                } else {
-                    self.emit(Opcode::Xor, [asm_arg(r32(2)), asm_arg(r32(2))]);
-                }
-            }
+            self.shift_i128(op, [a0, a1], count);
+            self.pair_out(result);
             return;
         }
         let [b0, b1] = if self.ty(args[1]) == Type::I128 {
@@ -2553,18 +2599,11 @@ impl<'a> FunctionCompiler<'a> {
             };
             [count, asm_arg(0i128)]
         };
-        let pair = |this: &mut Self, lo: Opcode, hi: Opcode| {
-            this.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(&a0)]);
-            this.emit(lo, [asm_arg(r64(0)), asm_arg(&b0)]);
-            this.emit(Opcode::Mov, [asm_arg(r64(2)), asm_arg(&a1)]);
-            this.emit(hi, [asm_arg(r64(2)), asm_arg(&b1)]);
-        };
+        if let Some(halves) = wide_integer::pair_opcodes(op) {
+            self.pair_arithmetic(halves, [a0, a1], [b0, b1], result);
+            return;
+        }
         match op {
-            BinaryOp::Iadd => pair(self, Opcode::Add, Opcode::Adc),
-            BinaryOp::Isub => pair(self, Opcode::Sub, Opcode::Sbb),
-            BinaryOp::And => pair(self, Opcode::And, Opcode::And),
-            BinaryOp::Or => pair(self, Opcode::Or, Opcode::Or),
-            BinaryOp::Xor => pair(self, Opcode::Xor, Opcode::Xor),
             // (a1:a0)(b1:b0) mod 2^128 = a0 b0 + 2^64 (a0 b1 + a1 b0); `mul`
             // gives the full 128-bit a0 b0 in rdx:rax.
             BinaryOp::Imul => {
@@ -2666,6 +2705,7 @@ impl<'a> FunctionCompiler<'a> {
             }
             _ => unreachable!("{op} on i128 is rejected or not an integer operation"),
         }
+        self.pair_out(result);
     }
 
     /// `op` on an `i128` into rdx:rax.
@@ -2776,7 +2816,8 @@ impl<'a> FunctionCompiler<'a> {
     /// registers. A struct passed in registers is loaded into staging
     /// slots, from which the parallel copy fills the registers along with
     /// the scalars: loading it straight into them could overwrite another
-    /// argument's source. Values live across the call are in callee-saved
+    /// argument's source. The XMM registers are loaded after the copy
+    /// instead, if it keeps the struct's address. Values live across the call are in callee-saved
     /// registers or spill slots, so nothing needs saving.
     ///
     /// Narrow arguments marked `sext`/`uext` are extended to 32 bits in
@@ -2812,6 +2853,8 @@ impl<'a> FunctionCompiler<'a> {
         let mut narrow = 0u32;
         let mut pair_loads = [None; 16];
         let mut last_pair_loads = Vec::new();
+        let mut last_float_loads = Vec::new();
+        let overwritten = &sysv::INT_ARGS[..usize::from(placement.ints)];
         self.vector_spills
             .retain(|&slot, _| slot < self.alloc.spill_slots || Some(slot) == self.copy_temp);
         let mut staged = self.alloc.spill_slots;
@@ -2930,10 +2973,20 @@ impl<'a> FunctionCompiler<'a> {
                         moves.push((Loc::Reg(registers[1]), Loc::Stack(slot + 1)));
                         continue;
                     }
-                    let p = self.use_reg(arg, S1);
                     let size = layout.size();
+                    let keeps_address =
+                        !matches!(self.loc(arg), Loc::Reg(r) if overwritten.contains(&r));
+                    let mut address = None;
                     for sysv::RegPiece { offset, loc: r } in regs {
-                        self.load_chunk(S0, p, offset, (size - offset).min(8));
+                        let bytes = (size - offset).min(8);
+                        if let Loc::FReg(r) = r
+                            && keeps_address
+                        {
+                            last_float_loads.push((arg, offset, bytes, r));
+                            continue;
+                        }
+                        let p = *address.get_or_insert_with(|| self.use_reg(arg, S1));
+                        self.load_chunk(S0, p, offset, bytes);
                         self.emit(Opcode::Mov, [asm_arg(self.slot(staged)), asm_arg(r64(0))]);
                         moves.push((r, Loc::Stack(staged)));
                         staged += 1;
@@ -3000,6 +3053,15 @@ impl<'a> FunctionCompiler<'a> {
         }
         for (dst, at) in last_pair_loads {
             self.emit(Opcode::Mov, [asm_arg(r64(dst)), asm_arg(sized(at, 64))]);
+        }
+        for (arg, offset, bytes, r) in last_float_loads {
+            let base = match self.fixed_pair_offset(arg) {
+                Some(frame) => self.frame(frame),
+                None => memory(r64(self.use_reg(arg, S0)), 0),
+            };
+            let ty = if bytes == 4 { Type::F32 } else { Type::F64 };
+            let from = sized(offset_memory(&base, i128::from(offset)), ptr(ty));
+            self.emit(movs(ty), [asm_arg(simd(r, ty)), asm_arg(from)]);
         }
         moves.clear();
         self.copies = moves;
@@ -3254,12 +3316,35 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// Copies `size` bytes from `[src]` to `[to]` through rax.
+    /// Copies `size` bytes from `[src]` to `[to]` through rax. A large struct
+    /// takes a loop of 32-byte steps, with rax as its index.
     fn copy_bytes(&mut self, to: &Memory, src: u8, size: u64) {
-        for (at, size) in pieces(size) {
+        let mut copied = 0;
+        let limit = lowering::inline_copy_limit(self.goal == crate::CodegenGoal::Size);
+        if size > limit && !self.func.attrs.x86_no_sse {
+            copied = size & !31;
+            let vector = Type::Vector(keel_ir::VectorType::I8x16);
+            let label = self.copy_label(to.displacement.expression.constant);
+            self.emit(Opcode::Mov, [asm_arg(r32(RAX)), asm_arg(copied)]);
+            self.out.label(label.clone());
+            let chunk = |m: &Memory, offset: i128| {
+                let mut m = offset_memory(m, offset - 32);
+                m.index = Some(r64(RAX));
+                asm_arg(sized(m, 128))
+            };
+            for offset in [0, 16] {
+                let data = || asm_arg(simd(FS0, vector));
+                let source = chunk(&memory(r64(src), 0), offset);
+                self.emit(movs(vector), [data(), source]);
+                self.emit(movs(vector), [chunk(to, offset), data()]);
+            }
+            self.emit(Opcode::Sub, [asm_arg(r64(RAX)), asm_arg(32)]);
+            self.emit(Opcode::Jcc(5), [asm_arg(&label)]);
+        }
+        for (at, size) in pieces(size - copied) {
             let bits = (8 * size) as u16;
             let rax = gpr(RAX, bits);
-            let at = i128::from(at);
+            let at = i128::from(copied + at);
             let source = sized(memory(r64(src), at), bits);
             let dest = sized(offset_memory(to, at), bits);
             self.emit(Opcode::Mov, [asm_arg(rax), asm_arg(source)]);
@@ -3413,7 +3498,7 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Unwind rows for the code after an epilogue, which still has the frame.
     fn resume_frame(&mut self) {
-        if self.next_block.is_none() && !self.uses_trap {
+        if self.next_block.is_none() && !self.uses_trap && self.saturations.is_empty() {
             return;
         }
         if self.register_only_frame {
@@ -4134,6 +4219,16 @@ impl<'a> FunctionCompiler<'a> {
         sized(symbol_memory(rip(), &label, Modifier::None), 128)
     }
 
+    /// The literal `bits` of scalar type `ty`, kept with the function like the
+    /// masks above.
+    fn float_literal(&mut self, ty: Type, bits: u64) -> Memory {
+        let single = ty == Type::F32;
+        self.float_literals.insert((single, bits));
+        let label = float_literal_label(&self.func.name, single, bits);
+        let width = if single { 32 } else { 64 };
+        sized(symbol_memory(rip(), &label, Modifier::None), width)
+    }
+
     /// Float negation, absolute value and copysign flip or clear the sign
     /// bit; the rest are SSE instructions (`roundsd` is SSE4.1).
     fn float_unary(&mut self, inst: Inst, op: UnaryOp, arg: Value, d: u8) {
@@ -4208,27 +4303,40 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
+    /// Arithmetic of `other` with a literal as the second source.
+    fn float_literal_binary(
+        &mut self,
+        op: BinaryOp,
+        (other, bits): (Value, u64),
+        result: Option<Value>,
+    ) {
+        let ty = self.ty(other);
+        let d = self.def_freg(result);
+        let a = self.use_freg(other, FS0);
+        let literal = self.float_literal(ty, bits);
+        let (legacy, avx) = float_arithmetic(op, ty).expect("selected float arithmetic");
+        if self.features.avx {
+            self.emit(avx, [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(literal)]);
+        } else {
+            if d != a {
+                self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(xmm(a))]);
+            }
+            self.emit(legacy, [asm_arg(xmm(d)), asm_arg(literal)]);
+        }
+        self.def_done(result, d);
+    }
+
     fn float_binary(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2], d: u8) {
         let ty = self.ty(args[0]);
+        let arithmetic = float_arithmetic(op, ty);
         let a = self.use_freg(args[0], FS0);
         let b = self.use_freg(args[1], FS1);
 
-        if self.features.avx {
-            let opcode = match (op, ty == Type::F32) {
-                (BinaryOp::Fadd, true) => Some(Opcode::Vaddss),
-                (BinaryOp::Fadd, false) => Some(Opcode::Vaddsd),
-                (BinaryOp::Fsub, true) => Some(Opcode::Vsubss),
-                (BinaryOp::Fsub, false) => Some(Opcode::Vsubsd),
-                (BinaryOp::Fmul, true) => Some(Opcode::Vmulss),
-                (BinaryOp::Fmul, false) => Some(Opcode::Vmulsd),
-                (BinaryOp::Fdiv, true) => Some(Opcode::Vdivss),
-                (BinaryOp::Fdiv, false) => Some(Opcode::Vdivsd),
-                _ => None,
-            };
-            if let Some(opcode) = opcode {
-                self.emit(opcode, [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(xmm(b))]);
-                return;
-            }
+        if self.features.avx
+            && let Some((_, opcode)) = arithmetic
+        {
+            self.emit(opcode, [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(xmm(b))]);
+            return;
         }
 
         if op == BinaryOp::Fcopysign && self.goal != crate::CodegenGoal::Size {
@@ -4258,6 +4366,8 @@ impl<'a> FunctionCompiler<'a> {
         }
 
         // Two-address, computed in xmm13 unless d is free to overwrite.
+        let commutes = matches!(op, BinaryOp::Fadd | BinaryOp::Fmul);
+        let (a, b) = if b == d && commutes { (b, a) } else { (a, b) };
         let dst = if b == d && a != d { FS0 } else { d };
         let (xd, xb) = (xmm(dst), xmm(b));
         if dst != a {
@@ -4265,13 +4375,8 @@ impl<'a> FunctionCompiler<'a> {
         }
         match op {
             BinaryOp::Fadd | BinaryOp::Fsub | BinaryOp::Fmul | BinaryOp::Fdiv => {
-                let mnemonic = match op {
-                    BinaryOp::Fadd => Opcode::Add,
-                    BinaryOp::Fsub => Opcode::Sub,
-                    BinaryOp::Fmul => Opcode::Mul,
-                    _ => Opcode::Div,
-                };
-                self.emit(scalar(mnemonic, ty), [asm_arg(xd), asm_arg(xb)]);
+                let (opcode, _) = arithmetic.expect("float arithmetic");
+                self.emit(opcode, [asm_arg(xd), asm_arg(xb)]);
             }
             // `minsd`/`maxsd` give the second operand for a NaN or two
             // zeros. IEEE minimum wants NaN, and -0 below +0: for equal
@@ -4444,10 +4549,65 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// Float `xmm<a>` to an integer of type `to` in rax, rounding toward
-    /// zero and saturating, with NaN giving 0. `cvttsd2si` itself gives
-    /// the "integer indefinite", the minimum, for NaN and out-of-range
-    /// values, which the compares then correct.
+    /// zero and saturating, with NaN giving 0. `cvttsd2si` gives the minimum
+    /// for NaN and out-of-range values. Outside Size, one branch on such a
+    /// result leaves the saturation to [`Self::saturate`].
     fn float_to_int(&mut self, inst: Inst, signed: bool, from: Type, to: Type, a: u8) {
+        if self.goal == crate::CodegenGoal::Size {
+            self.saturating_float_to_int(inst, signed, from, to, a);
+            return;
+        }
+        let saturation = Saturation {
+            inst,
+            signed,
+            from,
+            to,
+            source: a,
+        };
+        self.saturations.push(saturation);
+        let saturate = self.inst_label(inst, "saturate");
+        // An unsigned 32-bit value is an in-range signed 64-bit one.
+        let rax = if signed { reg(S0, to) } else { r64(S0) };
+        self.emit(
+            scalar(Opcode::Cvttsd2si, from),
+            [asm_arg(rax), asm_arg(xmm(a))],
+        );
+        let cc = match (signed, to == Type::I64) {
+            // Only the minimum minus one overflows.
+            (true, _) => {
+                self.emit(Opcode::Cmp, [asm_arg(rax), asm_arg(1i128)]);
+                0
+            }
+            (false, true) => {
+                self.emit(Opcode::Test, [asm_arg(rax), asm_arg(rax)]);
+                8
+            }
+            (false, false) => {
+                self.emit(Opcode::Mov, [asm_arg(r32(S1)), asm_arg(r32(S0))]);
+                self.emit(Opcode::Cmp, [asm_arg(rax), asm_arg(r64(S1))]);
+                5
+            }
+        };
+        self.emit(Opcode::Jcc(cc), [asm_arg(&saturate)]);
+        self.out.label(self.inst_label(inst, "converted"));
+    }
+
+    /// Converts again, with saturation, and returns to the cast.
+    fn saturate(&mut self, saturation: Saturation) {
+        let Saturation {
+            inst,
+            signed,
+            from,
+            to,
+            source,
+        } = saturation;
+        self.out.label(self.inst_label(inst, "saturate"));
+        self.saturating_float_to_int(inst, signed, from, to, source);
+        self.emit(Opcode::Jmp, [asm_arg(self.inst_label(inst, "converted"))]);
+    }
+
+    /// [`Self::float_to_int`] without the branch: compares correct the result.
+    fn saturating_float_to_int(&mut self, inst: Inst, signed: bool, from: Type, to: Type, a: u8) {
         let xa = xmm(a);
         let to64 = to == Type::I64;
         // The bits of 2^n as a float of type `from`, in xmm14.
@@ -4591,7 +4751,8 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// `lock xadd` adds and gives the old value; `xchg` exchanges. The
+    /// Without a use of the old value, one locked instruction does most
+    /// operations. `lock xadd` adds and gives the old value; `xchg` exchanges. The
     /// other operations have no instruction that gives the old value, so
     /// they loop: compute the new value from the old one in rax, and
     /// `lock cmpxchg` it in if memory still holds the old one (else rax
@@ -4601,6 +4762,21 @@ impl<'a> FunctionCompiler<'a> {
         let a = self.use_reg(args[0], S2);
         let v = self.use_reg(args[1], S3);
         let at = sized(memory(r64(a), 0), ptr(ty));
+        let old = result.and_then(|r| self.defined(r));
+        let locked = match op {
+            RmwOp::Add => Some(Opcode::Add),
+            RmwOp::Sub => Some(Opcode::Sub),
+            RmwOp::And => Some(Opcode::And),
+            RmwOp::Or => Some(Opcode::Or),
+            RmwOp::Xor => Some(Opcode::Xor),
+            _ => None,
+        };
+        if old.is_none()
+            && let Some(opcode) = locked
+        {
+            self.emit_locked(opcode, [asm_arg(at), asm_arg(reg(v, ty))]);
+            return;
+        }
         match op {
             RmwOp::Add | RmwOp::Sub | RmwOp::Xchg => {
                 self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(v))]);
@@ -4649,7 +4825,7 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Opcode::Jcc(5), [asm_arg(retry)]);
             }
         }
-        if let Some(loc) = result.and_then(|r| self.defined(r)) {
+        if let Some(loc) = old {
             self.emit_move(loc, Loc::Reg(S0));
         }
     }
@@ -4962,8 +5138,6 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// Sets flags so that `ne` means `value` is non-zero, at its width; an
-    /// `i128` is non-zero if either half is.
     fn emit_memory_compare_immediate(&mut self, inst: Inst) -> bool {
         let Some(&(addr, ty, imm)) = self.selection.compare_memory_immediate.get(&inst) else {
             return false;
@@ -4973,6 +5147,15 @@ impl<'a> FunctionCompiler<'a> {
         true
     }
 
+    /// Like [`Self::test_value`] for `value`, the condition of the select `inst`.
+    fn test_condition(&mut self, inst: Inst, value: Value) {
+        if !self.emit_mask_test(inst) {
+            self.test_value(value);
+        }
+    }
+
+    /// Sets flags so that `ne` means `value` is non-zero, at its width; an
+    /// `i128` is non-zero if either half is.
     fn test_value(&mut self, value: Value) {
         let ty = self.ty(value);
         if ty == Type::I128 {
@@ -5253,11 +5436,17 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// Resolve every address leaf before the destination write, including
-    /// an address/result register alias. Complete the ordinary i32 spill home.
-    fn signed_byte_load(&mut self, addr: Value, result: Option<Value>) {
-        let at = self.mem(addr, S0, Type::I8);
+    /// an address/result register alias. Complete the ordinary spill home.
+    fn signed_load(&mut self, addr: Value, from: Type, result: Option<Value>) {
+        let at = self.mem(addr, S0, from);
         let d = self.def_reg(result);
-        self.emit(Opcode::Movsx, [asm_arg(r32(d)), asm_arg(at)]);
+        let to = reg(d, result.map_or(Type::I32, |v| self.ty(v)));
+        let op = if from == Type::I32 {
+            Opcode::Movsxd
+        } else {
+            Opcode::Movsx
+        };
+        self.emit(op, [asm_arg(to), asm_arg(at)]);
         self.def_done(result, d);
     }
 
@@ -5816,6 +6005,25 @@ fn condition(cc: &str) -> u8 {
     }
 }
 
+/// The legacy and VEX opcodes of scalar float arithmetic.
+fn float_arithmetic(op: BinaryOp, ty: Type) -> Option<(Opcode, Opcode)> {
+    Some(match (op, ty == Type::F32) {
+        (BinaryOp::Fadd, true) => (Opcode::Addss, Opcode::Vaddss),
+        (BinaryOp::Fadd, false) => (Opcode::Addsd, Opcode::Vaddsd),
+        (BinaryOp::Fsub, true) => (Opcode::Subss, Opcode::Vsubss),
+        (BinaryOp::Fsub, false) => (Opcode::Subsd, Opcode::Vsubsd),
+        (BinaryOp::Fmul, true) => (Opcode::Mulss, Opcode::Vmulss),
+        (BinaryOp::Fmul, false) => (Opcode::Mulsd, Opcode::Vmulsd),
+        (BinaryOp::Fdiv, true) => (Opcode::Divss, Opcode::Vdivss),
+        (BinaryOp::Fdiv, false) => (Opcode::Divsd, Opcode::Vdivsd),
+        _ => return None,
+    })
+}
+
+fn float_literal_label(function: &str, single: bool, bits: u64) -> String {
+    format!(".L{function}_f{}_{bits:x}", if single { 32 } else { 64 })
+}
+
 fn scalar(op: Opcode, ty: Type) -> Opcode {
     if ty != Type::F32 {
         return match op {
@@ -5834,6 +6042,7 @@ fn scalar(op: Opcode, ty: Type) -> Opcode {
         Opcode::Sqrtsd => Opcode::Sqrtss,
         Opcode::Roundsd => Opcode::Roundss,
         Opcode::Ucomisd => Opcode::Ucomiss,
+        Opcode::Cmpsd => Opcode::Cmpss,
         Opcode::Minsd => Opcode::Minss,
         Opcode::Maxsd => Opcode::Maxss,
         Opcode::Cvtsi2sd => Opcode::Cvtsi2ss,

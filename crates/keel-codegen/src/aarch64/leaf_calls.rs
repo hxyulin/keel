@@ -35,24 +35,16 @@ pub(super) fn eligible(func: &Function, symbols: &crate::symbols::Symbols<'_>) -
 
 pub(super) fn prepare(
     symbols: &crate::symbols::Symbols<'_>,
-    pools: &Pools,
-    pipeline: &crate::CodegenPipeline<'_>,
+    request: &crate::Request<'_>,
     structured: bool,
-    unwind_tables: crate::UnwindTables,
 ) -> Result<(Summaries, Prepared), CodegenError> {
-    let (summaries, mut prepared) = prepare_with_chain_output_limits(
-        symbols,
-        pools,
-        pipeline,
-        structured,
-        8 * 1024 * 1024,
-        65_536,
-    )?;
+    let (summaries, mut prepared) =
+        prepare_with_chain_output_limits(symbols, request, structured, 8 * 1024 * 1024, 65_536)?;
     // Charge the existing output budgets with CFI present. Metadata policy must
     // not admit extra call-chain proofs and thereby change register allocation.
     // Eligibility excludes user assembly and personalities, so every CFI line
     // in these cached bodies belongs to the compiler.
-    if unwind_tables == crate::UnwindTables::RequiredOnly {
+    if request.emission.unwind_tables == crate::UnwindTables::RequiredOnly {
         for (body, _) in prepared.values_mut() {
             match body {
                 Output::Text(text) | Output::ElfText(text) => {
@@ -76,8 +68,7 @@ pub(super) fn prepare(
 // this output allowance. Separate limits keep boundary tests small.
 fn prepare_with_chain_output_limits(
     symbols: &crate::symbols::Symbols<'_>,
-    pools: &Pools,
-    pipeline: &crate::CodegenPipeline<'_>,
+    request: &crate::Request<'_>,
     structured: bool,
     mut chain_output_bytes: usize,
     mut chain_output_items: usize,
@@ -178,9 +169,9 @@ fn prepare_with_chain_output_limits(
         for (index, nested_clobbers, is_chain) in ready {
             let original = &module.functions[index];
             let _function_profile = crate::backend_profile::function(&original.name);
-            let func = vector::lower(original);
-            let compiler =
-                FunctionCompiler::new(&func, symbols, pools, pipeline, structured, &summaries)?;
+            let lowered = vector::lower(original);
+            let func = schedule(&lowered, request.emission);
+            let compiler = FunctionCompiler::new(&func, symbols, request, structured, &summaries)?;
             // finish/validate have accounted for defs AND uses, including
             // allocation transfers. Integer ABI shuffles and lowering scratch
             // use x0-x8/x16/x17, outside this proof's x9-x15 bank. Calls are the
@@ -232,6 +223,16 @@ fn prepare_with_chain_output_limits(
 mod tests {
     use super::*;
 
+    fn request() -> crate::Request<'static> {
+        crate::Request::new(
+            crate::Target::Aarch64AppleDarwin,
+            crate::CodegenPipeline {
+                selector: &crate::SelectionTier::Full,
+                allocator: &crate::regalloc::AllocationTier::Full,
+            },
+        )
+    }
+
     fn chain(count: usize) -> String {
         let mut source = String::new();
         for i in 0..count {
@@ -250,17 +251,7 @@ mod tests {
     fn proof(source: &str) -> (Summaries, Prepared) {
         let module = keel_ir::parse(source).unwrap();
         // Also exercise defensive producer guards on verifier-rejected IR.
-        prepare(
-            &crate::symbols::Symbols::new(&module),
-            &REGISTERS,
-            &crate::CodegenPipeline {
-                selector: &crate::SelectionTier::Full,
-                allocator: &crate::regalloc::AllocationTier::Full,
-            },
-            false,
-            crate::UnwindTables::All,
-        )
-        .unwrap()
+        prepare(&crate::symbols::Symbols::new(&module), &request(), false).unwrap()
     }
 
     #[test]
@@ -280,18 +271,9 @@ mod tests {
         let mut reversed = module.clone();
         reversed.functions.reverse();
         let emit = |m: &Module| {
-            prepare(
-                &crate::symbols::Symbols::new(m),
-                &REGISTERS,
-                &crate::CodegenPipeline {
-                    selector: &crate::SelectionTier::Full,
-                    allocator: &crate::regalloc::AllocationTier::Full,
-                },
-                false,
-                crate::UnwindTables::All,
-            )
-            .unwrap()
-            .0
+            prepare(&crate::symbols::Symbols::new(m), &request(), false)
+                .unwrap()
+                .0
         };
         assert_eq!(emit(&module), emit(&reversed));
     }
@@ -426,19 +408,9 @@ block0(v0:i64):
         .unwrap();
         keel_ir::verify_module(&module).unwrap();
         let symbols = crate::symbols::Symbols::new(&module);
-        let pipeline = crate::CodegenPipeline {
-            selector: &crate::SelectionTier::Full,
-            allocator: &crate::regalloc::AllocationTier::Full,
-        };
+        let request = request();
         for structured in [false, true] {
-            let (all_summaries, all_prepared) = prepare(
-                &symbols,
-                &REGISTERS,
-                &pipeline,
-                structured,
-                crate::UnwindTables::All,
-            )
-            .unwrap();
+            let (all_summaries, all_prepared) = prepare(&symbols, &request, structured).unwrap();
             assert_eq!(all_summaries.len(), 6);
             let size = |body: &Output| match body {
                 Output::Text(text) | Output::ElfText(text) => text.len(),
@@ -447,10 +419,9 @@ block0(v0:i64):
             let allowance = size(&all_prepared[&2].0);
             assert!(size(&all_prepared[&1].0) > allowance);
             for limit in [0, allowance - 1, allowance] {
-                let (summaries, prepared) = prepare_with_chain_output_limits(
-                    &symbols, &REGISTERS, &pipeline, structured, limit, limit,
-                )
-                .unwrap();
+                let (summaries, prepared) =
+                    prepare_with_chain_output_limits(&symbols, &request, structured, limit, limit)
+                        .unwrap();
                 assert_eq!(summaries.len(), prepared.len());
                 for name in ["parent", "large"] {
                     assert!(!summaries.contains_key(name));
@@ -508,14 +479,10 @@ block0(v0:i64, v1:i64):
         .unwrap();
         keel_ir::verify_module(&module).unwrap();
         let symbols = crate::symbols::Symbols::new(&module);
-        let pipeline = crate::CodegenPipeline {
-            selector: &crate::SelectionTier::Full,
-            allocator: &crate::regalloc::AllocationTier::Full,
-        };
+        let request = request();
         let moves = |limit| {
             let ((_, prepared), report) = crate::backend_profile::capture(|| {
-                prepare_with_chain_output_limits(&symbols, &REGISTERS, &pipeline, false, limit, 0)
-                    .unwrap()
+                prepare_with_chain_output_limits(&symbols, &request, false, limit, 0).unwrap()
             });
             let counter = crate::backend_profile::Counter::RegisterMoves as usize;
             let swap = report.functions.iter().find(|f| f.name == "swap").unwrap();
@@ -525,6 +492,51 @@ block0(v0:i64, v1:i64):
         let (accepted, kept) = moves(usize::MAX);
         assert!(accepted && kept > 0);
         assert_eq!(moves(0), (false, 0));
+    }
+
+    #[test]
+    fn prepared_bodies_follow_the_emission_options() {
+        // Speed moves the long constant before the loop.
+        let called = "func @leaf(i64) -> i64 cc(fast) local {
+block0(v0:i64):
+ v1 = iconst.i64 0
+ jump block1(v0, v1)
+block1(v2:i64, v3:i64):
+ v4 = iconst.i64 305419896
+ v5 = xor v2, v4
+ v6 = iconst.i64 -100
+ v7 = iadd v3, v5
+ v8 = icmp.slt v7, v6
+ brif v8, block1(v5, v7), block2
+block2:
+ return v7
+}
+func @root(i64) -> i64 {
+block0(v0:i64):
+ v1 = call @leaf(v0)
+ return v1
+}";
+        // Only called functions are prepared.
+        let ordinary = called.replace("call @leaf(v0)", "iadd v0, v0");
+        let mut bodies = Vec::new();
+        for goal in [crate::CodegenGoal::Speed, crate::CodegenGoal::Size] {
+            let options = crate::EmissionOptions {
+                goal,
+                pressure_schedule: goal == crate::CodegenGoal::Speed,
+                ..Default::default()
+            };
+            let request = request().emission(options);
+            let body = |source: &str| {
+                let module = keel_ir::parse(source).unwrap();
+                keel_ir::verify_module(&module).unwrap();
+                let text = request.text(&module).unwrap();
+                let (_, body) = text.split_once("_leaf:\n").unwrap();
+                body.split_once("\tret").unwrap().0.to_owned()
+            };
+            assert_eq!(body(called), body(&ordinary));
+            bodies.push(body(called));
+        }
+        assert_ne!(bodies[0], bodies[1]);
     }
 
     #[test]
@@ -575,18 +587,9 @@ block0(v0:i64, v1:i64):
         let mut module = keel_ir::parse(&source).unwrap();
         let callee = module.functions[1].callees().next().unwrap().0;
         module.functions[1].callee_mut(callee).sig.returns[0].ext = keel_ir::ArgExt::Uext;
-        let summaries = prepare(
-            &crate::symbols::Symbols::new(&module),
-            &REGISTERS,
-            &crate::CodegenPipeline {
-                selector: &crate::SelectionTier::Full,
-                allocator: &crate::regalloc::AllocationTier::Full,
-            },
-            false,
-            crate::UnwindTables::All,
-        )
-        .unwrap()
-        .0;
+        let summaries = prepare(&crate::symbols::Symbols::new(&module), &request(), false)
+            .unwrap()
+            .0;
         assert!(summaries.contains_key("f2"));
         assert!(!summaries.contains_key("f1"));
     }

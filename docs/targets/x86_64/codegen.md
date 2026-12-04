@@ -200,7 +200,9 @@ Unnamed 128-bit variadic values use the SIMD save area when available, then
 `va_arg`.
 
 A single-vector aggregate wrapper uses one XMM, YMM or ZMM register when
-registers remain available. MEMORY aggregates use byval/sret. Wide wrappers
+registers remain available. MEMORY aggregates use byval/sret. A copy of more
+than 128 bytes (48 with the Size goal) is a loop of 32-byte steps, except in
+functions without SSE. Wide wrappers
 with empty members require explicit `x86_vector_abi(gnu)` or
 `x86_vector_abi(clang)` when the producers disagree: GCC uses the vector
 register, while Clang uses MEMORY. Untagged ambiguous wrappers are rejected.
@@ -267,11 +269,19 @@ was already reused. The compiler does not select MULX, PEXT or PDEP.
 
 A single-use scalar comparison can feed a scalar integer or pointer select
 directly, without materializing its Boolean result. The pair must be adjacent,
-or an integer comparison may cross one i32/i64 negation. The latter covers
-absolute-value selects and keeps the comparison inputs live until the select.
-It does not cross memory accesses, source-location or allocation constraints,
-and is disabled in functions with inline assembly. Memory-operand comparisons
-keep their existing staging boundary.
+or the comparison may cross one i32/i64 negation or up to four small integer
+definitions. Its inputs then stay live until the select. It does not cross
+memory accesses, source-location or allocation constraints, or any definition
+in a function with inline assembly. Memory-operand comparisons keep their
+Boolean result. Up to three selects share one comparison when nothing else
+reads it and only ordinary loads and stores stand between them. The result
+register holds one arm and CMOV replaces it with the other; reading either arm
+preserves the flags.
+
+A float select takes a comparison of its own type the same way. `a < b ? a : b`
+and `a > b ? a : b` are MINSD and MAXSD, with their results for NaNs and signed
+zeros. Other comparisons build a mask with CMPSD and blend the arms. Without
+such a comparison a float select branches around a move.
 
 With Bounded allocation in speed mode, an i32 or i64 comparison used only by
 its branch can also cross one stack-address definition in code without debug
@@ -292,7 +302,7 @@ the separate load. Selection without trees and AArch64 are unchanged. Each fold 
 a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
 `x86-compare-memory`, `x86-binary-memory`, `indexed-address`,
 `offset-address`, `x86-packed-wide-load`, `x86-mask-test`,
-`x86-signed-byte-load` and `x86-packed-low-load`, in the order listed below.
+`x86-signed-load` and `x86-packed-low-load`, in the order listed below.
 
 - **Integer compare RHS.** An adjacent single-use i8, i16, i32 or i64 load that
   is the right operand of an integer comparison becomes
@@ -318,23 +328,27 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   `load.i32x4; swiden_low.i64x4` cover uses the same address as one m128
   `vpmovsxdq`. Other vector shapes, 256-bit loads, stores, `i128` (two m64
   accesses) and indexed vector addresses are excluded.
-- **Mask tests.** An i32 `and` with a literal mask whose only use is an Eq or
-  Ne compare against zero in the same block becomes `test r32, imm32`, feeding
-  SETcc, Jcc or CMOV. Size also accepts i64 masks and branches on the AND result
-  directly. It uses the narrowest TEST that preserves the zero result.
+- **Mask tests.** An i32 or i64 `and` with a literal mask becomes TEST when its
+  only use, in the same block, is a branch, a select, or an Eq or Ne compare
+  against zero. TEST has the narrowest width that preserves the zero result. Only
+  Size uses 16 bits, because an imm16 stalls the instruction decoder.
   A single-use ordinary load may feed a branch's TEST memory operand when it
   is adjacent apart from constants and the immediate fits the load's width.
   The memory operand reads the full original width.
   Only constants may sit between AND and its sole user. Selection runs before
   compare/branch/select fusion. Shared AND results and masks that need a
   register keep the AND.
-- **Signed byte loads.** An ordinary `load.i8` followed by `sext.i32`, with one
-  use of the byte and identical source locations, becomes
-  `movsx r32, byte ptr [address]`. The address is read before the destination
-  is written, so they may alias.
+- **Signed loads.** An ordinary i8, i16 or i32 load followed by a sign extension
+  to i32 or i64, with one use of the loaded value and identical source locations,
+  becomes one `movsx` or `movsxd` with a memory operand. The address is read
+  before the destination is written, so they may alias.
 - **Signed dword widening loads.** With SSE4.1, the adjacent chain
   `load.i64; vsplat.i64x2; bitcast.i32x4; swiden_low.i64x2` with single-use
   intermediates becomes `pmovsxdq xmm, m64`.
+
+Outside Size, the other nonzero scalar float constants are also read from
+memory. A function's literals follow its code, like its sign masks. Size builds
+them in a general register.
 
 ## Covers
 
@@ -356,11 +370,14 @@ is used only by that branch.
 | `x86-division-remainder` | selection | `x - (x / y) * y` reads the division's remainder |
 | `x86-lea-mul3` | selection | `x * 3 + c` as one LEA (see below) |
 | `x86-binary-memory`, `x86-compare-memory` | selection | Adjacent load as the memory RHS (see [memory operand folding](#memory-operand-folding)) |
-| `x86-mask-test` | backend | single-use literal `and` in a zero comparison or, in Size, a branch |
+| `x86-mask-test` | backend | single-use literal `and` in a zero comparison, branch or select |
 | `x86-select-compare` | backend | Single-use scalar compare re-emitted at its select (see [scalar compare and select](#scalar-compare-and-select)) |
 | `x86-packed-positive`, `x86-packed-sign` | backend | i64x2 positive filters, clamps and sign selects |
 | `x86-packed-and-not` | backend | single-use packed complement consumed by an AND, as `pandn` |
-| `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-byte-load` | backend | Widening loads |
+| `x86-float-literal` | backend | Single-use float constant as the memory operand of `fadd`, `fsub`, `fmul` or `fdiv` |
+| `x86-wide-extend` | backend | `i128` add, subtract, multiply or logic that reads a `uext` operand before its extension. A 64 by 64-bit product is one `mul`, or one `imul` for `sext` |
+| `x86-wide-extract` | backend | `trunc` of an `i128` right shift by a literal |
+| `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-load` | backend | Widening loads |
 
 ### LEA for multiply by three plus a constant
 
@@ -423,7 +440,8 @@ assembly or an object.
 `lock cmpxchg`, `lock xadd` and `xchg` are full barriers on x86, so only a
 seq_cst store (`xchg`) and a seq_cst fence (`mfence`) depend on the
 ordering. A compare-and-swap's flag is `sete` on the ZF that `lock cmpxchg`
-leaves, or a fused `jne`.
+leaves, or a fused `jne`. An add, sub, and, or or xor whose old value nothing
+reads is one locked instruction.
 
 i128 atomics need CX16 (`--cpu-level v2` or `--target-features cx16`, or a
 function's own `target_features`); without it they are rejected. Every
@@ -454,7 +472,12 @@ Each accessed field must have an exact, non-volatile load or store and a
 known value on every incoming path. Calls and escaping home addresses retain
 ordinary lowering.
 
-Incoming eight-byte byval copies in integer registers can also supply scalar
+Aggregates of only `float` or `double` members use registers the same way when
+their size is 8 or 16 bytes. Each XMM register is one f64 value in the backend's
+signature, so two `float` members share one. Arguments, results and private
+homes at call sites all qualify.
+
+Incoming eight-byte byval copies in argument registers can also supply scalar
 loads directly. The backend checks the ABI locations of all parameters and only
 removes the copy when its address stays private and every access is a
 non-volatile load within a register word.

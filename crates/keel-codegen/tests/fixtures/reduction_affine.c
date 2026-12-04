@@ -4,6 +4,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 extern uint64_t affine(void*,uint64_t,uint64_t,uint64_t,uint64_t);
+extern uint64_t displaced(void*,uint64_t,uint64_t,uint64_t);
 int main(void) {
  long page=sysconf(_SC_PAGESIZE);
  unsigned char *region=mmap(0,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
@@ -21,6 +22,8 @@ int main(void) {
     for(uint64_t i=start;i<n;i++) { uint64_t x; uintptr_t address=base+(offset+i)*8; memcpy(&x,(void*)address,8); want+=x; }
     uint64_t got=affine((void*)base,n,offset,start,seed);
     if(got!=want) { fprintf(stderr,"n=%u start=%u offset=%llu\n",n,start,(unsigned long long)offset); return 1; }
+    /* Reads base[i + 1] through a constant base offset and an index of i - 1. */
+    if(displaced((void*)((uintptr_t)data-8),n,start,seed)!=want) { fprintf(stderr,"displaced n=%u start=%u\n",n,start); return 1; }
     checks++;
    }
   }

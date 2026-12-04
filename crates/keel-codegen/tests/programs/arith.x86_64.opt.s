@@ -736,11 +736,8 @@
 .Lmax64_block0:
 	# v2 = icmp.sgt v0, v1
 	# v4 = select v2, v0, v1
-	mov	rdx, rdi
-	mov	r11, rsi
 	cmp	rsi, rdi
-	cmovg	rdx, r11
-	mov	rsi, rdx
+	cmovle	rsi, rdi
 	# return v4
 	mov	rax, rsi
 	mov	rsp, rbp

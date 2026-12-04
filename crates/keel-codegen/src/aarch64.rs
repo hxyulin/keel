@@ -129,6 +129,8 @@ mod integer_neon;
 mod intrinsic;
 mod leaf_calls;
 mod linux;
+mod local_copies;
+mod loop_constants;
 mod lower_control;
 mod lower_memory;
 mod lower_scalar;
@@ -264,6 +266,12 @@ pub fn compile_program_with_pipeline(
     request(pools, pipeline).program(module)
 }
 
+/// Orders instructions and places long constants before allocation.
+fn schedule(func: &Function, emission: crate::EmissionOptions) -> std::borrow::Cow<'_, Function> {
+    let func = crate::schedule::prepare(func, emission.pressure_schedule);
+    loop_constants::hoist(func, emission.pressure_schedule)
+}
+
 pub(crate) fn compile_output<'module>(
     module: &'module Module,
     pools: &'module Pools<'module>,
@@ -335,13 +343,10 @@ pub(crate) fn compile_output<'module>(
                 leaf_calls::Prepared::default(),
             )
         } else {
-            leaf_calls::prepare(
-                &symbols,
-                pools,
-                pipeline,
-                structured,
-                emission.unwind_tables,
-            )?
+            let request = crate::Request::new(target, *pipeline)
+                .pools(pools)
+                .emission(emission);
+            leaf_calls::prepare(&symbols, &request, structured)?
         };
     let outline = !linux && crate::emission::can_outline_calls(module, emission);
     let mut functions = Vec::new();
@@ -363,8 +368,10 @@ pub(crate) fn compile_output<'module>(
                 Default::default(),
             ));
         }
-        let promoted = crate::aggregate_results::promote(original, debug);
-        let promoted = crate::aggregate_results::promote_exits(&promoted, debug, emission.goal);
+        let pieces = aggregate_inputs::register_pieces;
+        let promoted = crate::aggregate_results::promote(original, debug, pieces);
+        let promoted =
+            crate::aggregate_results::promote_exits(&promoted, debug, emission.goal, pieces);
         let incoming =
             aggregate_inputs::promote(&promoted, debug, linux, emission.pressure_schedule);
         let promoted = crate::aggregate_outputs::promote(&incoming, debug, |sig| {
@@ -375,11 +382,11 @@ pub(crate) fn compile_output<'module>(
             )
         });
         let lowered = vector::lower(&promoted);
-        let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
+        let func = schedule(&lowered, emission);
         let request = crate::Request::new(target, pipeline)
             .pools(pools)
             .emission(emission);
-        let mut compiler = FunctionCompiler::new_for_target(
+        let mut compiler = FunctionCompiler::new(
             &func,
             &function_symbols,
             &request,
@@ -763,7 +770,9 @@ fn folds(
     .map(|(addr, _)| addr);
     out.extend(addr);
     out.extend(folded_imm(func, data, size_comparisons).map(|(v, _)| v));
+    out.extend(fold::null_input(func, data));
     out.extend(folded_divisor(func, data));
+    out.extend(lowering::wide_shift_count(func, data).map(|(v, _)| v));
 }
 
 /// A quotient by a [`reducible_divisor`] never reads the divisor's register.
@@ -817,6 +826,7 @@ const MAX_FRAME_SIZE: usize = (1 << 24) - 16;
 enum BrifTest {
     Flags(&'static str),
     Zero(Reg),
+    Nonzero(Reg),
     Bit { register: u8, bit: u8, set: bool },
 }
 
@@ -850,12 +860,14 @@ struct FunctionCompiler<'a> {
     current_inst: Option<Inst>,
     allocation_index: Option<usize>,
     selection: crate::select::Selection,
+    /// The condition of the last fused select, for `Selection::select_flags`.
+    select_condition: &'static str,
     replicate_loads: HashMap<Inst, Value>,
     /// Vector shifts by a splatted constant, with the count.
     constant_shifts: HashMap<Inst, u32>,
     packed_absolute_values: HashMap<Inst, Value>,
     paired_memory_second: Option<Inst>,
-    size_memory_pairs: bool,
+    memory_pairs: bool,
     size_optimized: bool,
     bit_branches: bool,
     call_setup: Option<outline_calls::Recorder>,
@@ -1006,26 +1018,10 @@ impl<'a> FunctionCompiler<'a> {
         (register, offsets)
     }
 
-    fn new(
-        func: &'a Function,
-        symbols: &'a crate::symbols::Symbols<'a>,
-        pools: &Pools,
-        pipeline: &crate::CodegenPipeline<'_>,
-        structured: bool,
-        leaf_summaries: &leaf_calls::Summaries,
-    ) -> Result<Self, CodegenError> {
-        Self::new_for_target(
-            func,
-            symbols,
-            &crate::Request::new(crate::Target::Aarch64AppleDarwin, *pipeline).pools(pools),
-            structured,
-            leaf_summaries,
-        )
-    }
     /// Checks the function, then plans it in phases: call area, inline
     /// assembly, allocation pools, selection and covers, allocation, spill
     /// area, IR stack slots and the frame size.
-    fn new_for_target(
+    fn new(
         func: &'a Function,
         symbols: &'a crate::symbols::Symbols<'a>,
         request: &crate::Request<'_>,
@@ -1112,10 +1108,11 @@ impl<'a> FunctionCompiler<'a> {
                     Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
                 )
             });
+        let reusable_arguments = plan::extended_argument_bank(func, pools, has_tls_getter);
         let extended_bank = !private_bank
             && (!linux || linux_size_register_abi)
             && pipeline.allocator.call_site_base().is_some()
-            && plan::extended_argument_bank(func, pools, has_tls_getter);
+            && reusable_arguments;
         let allocation_pools =
             plan::AllocationPools::plan(pools, private_bank, extended_bank, &asm, moves_sp);
         let pools = allocation_pools.pools(pools);
@@ -1139,6 +1136,9 @@ impl<'a> FunctionCompiler<'a> {
         }
         crate::backend_profile::count_covers(&covers.selection);
         let bank = extended_bank.then(|| pipeline.allocator.call_site_base().unwrap());
+        let argument_locs = ((size_preset || request.emission.pressure_schedule)
+            && reusable_arguments)
+            .then_some((&param_locs[..], &calls.call_layouts));
         let mut alloc = plan::allocate(
             func,
             &pools,
@@ -1146,6 +1146,7 @@ impl<'a> FunctionCompiler<'a> {
             pipeline,
             bank,
             inline_copies,
+            argument_locs,
         )
         .map_err(err)?;
         let mut spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);
@@ -1176,6 +1177,7 @@ impl<'a> FunctionCompiler<'a> {
                     pipeline,
                     bank,
                     inline_copies,
+                    argument_locs,
                 )
                 .map_err(err)?;
                 spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);
@@ -1272,7 +1274,7 @@ impl<'a> FunctionCompiler<'a> {
             goal != crate::CodegenGoal::Size && pipeline.allocator.name() == "bounded",
         );
         // A dense dispatch executes tight, latency-sensitive case bodies.
-        let size_memory_pairs = size_preset
+        let memory_pairs = (size_preset || request.emission.pressure_schedule)
             && !func.attrs.optnone
             && !func.attrs.preserve_memory_faults
             && !(func.num_blocks() >= 64
@@ -1302,6 +1304,7 @@ impl<'a> FunctionCompiler<'a> {
             current_inst: None,
             allocation_index: None,
             folded_values,
+            select_condition: "ne",
             fused_compares,
             has_inline_asm,
             asm_plans,
@@ -1310,7 +1313,7 @@ impl<'a> FunctionCompiler<'a> {
             replicate_loads,
             constant_shifts,
             paired_memory_second: None,
-            size_memory_pairs,
+            memory_pairs,
             size_optimized,
             bit_branches: false,
             call_setup: None,
@@ -1832,13 +1835,18 @@ impl<'a> FunctionCompiler<'a> {
                 let a = self.use_reg(p.base, S0);
                 let b = self.use_reg(p.index, S1);
                 let d = self.def_reg(result);
+                let b = if p.extend == "lsl" {
+                    Reg::x(b)
+                } else {
+                    Reg::w(b)
+                };
                 self.mach(
-                    "add",
+                    if p.subtract { "sub" } else { "add" },
                     [
                         Reg::x(d).into(),
                         Reg::x(a).into(),
-                        Reg::w(b).into(),
-                        Arg::shift(if p.signed { "sxtw" } else { "uxtw" }, p.shift),
+                        b.into(),
+                        Arg::shift(p.extend, p.shift),
                     ],
                 );
                 self.def_done(result, d);
@@ -1892,6 +1900,19 @@ impl<'a> FunctionCompiler<'a> {
                 self.mach("ldr", [Reg::d(d).into(), at.into()]);
                 self.def_done(result, d);
             }
+            Some(Cover::Aarch64SignedLoad) => {
+                let (addr, ty) = self.selection.signed_loads[&inst];
+                let at = self.mem(addr, S0, ty);
+                let d = self.def_reg(result);
+                let op = match ty {
+                    Type::I8 => "ldrsb",
+                    Type::I16 => "ldrsh",
+                    _ => "ldrsw",
+                };
+                let to = self.ty(self.func.first_result(inst));
+                self.mach(op, [reg(d, to).into(), at.into()]);
+                self.def_done(result, d);
+            }
             Some(Cover::Aarch64ReplicateLoad) => {
                 let addr = self.replicate_loads[&inst];
                 self.vector_replicate_load(addr, result);
@@ -1923,6 +1944,9 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::X86LeaMul3
                 | Cover::X86MemoryIncrement
                 | Cover::X86BinaryMemory
+                | Cover::X86FloatLiteral
+                | Cover::X86WideExtend
+                | Cover::X86WideExtract
                 | Cover::X86CompareMemory
                 | Cover::X86MaskTest
                 | Cover::X86SelectCompare
@@ -1931,7 +1955,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::X86PackedAndNot
                 | Cover::X86PackedLowLoad
                 | Cover::X86PackedWideLoad
-                | Cover::X86SignedByteLoad),
+                | Cover::X86SignedLoad),
             ) => unreachable!("x86 cover {} on AArch64", cover.name()),
             // Generated tree rules and custom selectors.
             None => {
@@ -2235,8 +2259,12 @@ impl<'a> FunctionCompiler<'a> {
                 self.pair_out(result, 4, 5);
             }
             InstData::Binary { op, args } if wide_result => {
-                self.operands(&args);
-                let (lo, hi) = self.binary_i128(inst, op);
+                let count = lowering::wide_shift_count(self.func, data);
+                self.operands(&args[..if count.is_some() { 1 } else { 2 }]);
+                let (lo, hi) = match count {
+                    Some((_, count)) => self.shift_i128_literal(op, count),
+                    None => self.binary_i128(inst, op, args),
+                };
                 self.pair_out(result, lo, hi);
             }
             InstData::Unary { op, arg } if wide_result => {
@@ -2571,7 +2599,7 @@ impl<'a> FunctionCompiler<'a> {
 
     /// `x0:x1 op x2:x3` (or `x0:x1 op x2` for a shift amount), returning
     /// the registers of the result.
-    fn binary_i128(&mut self, inst: Inst, op: BinaryOp) -> (u8, u8) {
+    fn binary_i128(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2]) -> (u8, u8) {
         let pair = |this: &mut Self, lo: &str, hi: &str| {
             this.mach(lo, [Reg::x(4).into(), Reg::x(0).into(), Reg::x(2).into()]);
             this.mach(hi, [Reg::x(5).into(), Reg::x(1).into(), Reg::x(3).into()]);
@@ -2592,24 +2620,12 @@ impl<'a> FunctionCompiler<'a> {
                     "umulh",
                     [(Reg::x(5)).into(), (Reg::x(0)).into(), (Reg::x(2)).into()],
                 );
-                self.mach(
-                    "madd",
-                    [
-                        (Reg::x(5)).into(),
-                        (Reg::x(0)).into(),
-                        (Reg::x(3)).into(),
-                        (Reg::x(5)).into(),
-                    ],
-                );
-                self.mach(
-                    "madd",
-                    [
-                        (Reg::x(5)).into(),
-                        (Reg::x(1)).into(),
-                        (Reg::x(2)).into(),
-                        (Reg::x(5)).into(),
-                    ],
-                );
+                // The cross product of a zero high half adds nothing.
+                for (high, arg, low) in [(3, args[1], 0), (1, args[0], 2)] {
+                    if !lowering::zero_high_half(self.func, arg) {
+                        self.mach("madd", [5, low, high, 5].map(|r| Reg::x(r).into()));
+                    }
+                }
             }
             BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr => {
                 self.mach(
@@ -2674,6 +2690,44 @@ impl<'a> FunctionCompiler<'a> {
                 return (0, 1);
             }
             _ => unreachable!("{op} on i128 is rejected or not an integer operation"),
+        }
+        (4, 5)
+    }
+
+    /// A 128-bit shift of x0:x1 by a literal below 128, and its result.
+    fn shift_i128_literal(&mut self, op: BinaryOp, count: u8) -> (u8, u8) {
+        let left = op == BinaryOp::Shl;
+        let shift = match op {
+            BinaryOp::Shl => "lsl",
+            BinaryOp::Ushr => "lsr",
+            _ => "asr",
+        };
+        // `joined` takes bits from both input halves, `other` from one.
+        let (joined, other) = if left { (5, 4) } else { (4, 5) };
+        let source = |result: u8| Reg::x(result - 4);
+        let part = Arg::imm(i64::from(count % 64));
+        if count >= 64 {
+            self.mach(shift, [Reg::x(joined).into(), source(other).into(), part]);
+            if op == BinaryOp::Sshr {
+                let sign = [Reg::x(other).into(), source(other).into(), Arg::imm(63)];
+                self.mach("asr", sign);
+            } else {
+                self.mach("mov", [Reg::x(other).into(), Arg::imm(0)]);
+            }
+        } else if count == 0 {
+            return (0, 1);
+        } else {
+            // `extr` takes 64 bits of x1:x0 from the given position.
+            let from = if left { 64 - count } else { count };
+            let from = Arg::imm(i64::from(from));
+            let halves = [
+                Reg::x(joined).into(),
+                Reg::x(1).into(),
+                Reg::x(0).into(),
+                from,
+            ];
+            self.mach("extr", halves);
+            self.mach(shift, [Reg::x(other).into(), source(other).into(), part]);
         }
         (4, 5)
     }
@@ -2818,7 +2872,7 @@ impl<'a> FunctionCompiler<'a> {
         }) = sret
         {
             let pair = match regs.as_slice() {
-                [Loc::Reg(lo), Loc::Reg(hi)] if self.size_memory_pairs && layout.size() == 16 => {
+                [Loc::Reg(lo), Loc::Reg(hi)] if self.memory_pairs && layout.size() == 16 => {
                     Some((*lo, *hi))
                 }
                 _ => None,
@@ -2869,7 +2923,7 @@ impl<'a> FunctionCompiler<'a> {
     /// fit.
     fn store_struct_regs(&mut self, regs: &[Loc], layout: &Layout, area: usize) {
         let base = Reg::from(self.base);
-        if self.size_memory_pairs
+        if self.memory_pairs
             && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
             && let Some(address) = Self::word_pair_address(base, area)
         {
@@ -2909,7 +2963,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             StructClass::Gprs { count } => {
-                if self.size_memory_pairs
+                if self.memory_pairs
                     && count == 2
                     && let Some(address) = Self::word_pair_address(base, area)
                 {
@@ -2928,7 +2982,7 @@ impl<'a> FunctionCompiler<'a> {
     /// Loads a struct at `[x<p>]` into argument registers `regs`, reading
     /// exactly its bytes (reading past its end could fault).
     fn load_struct_exact(&mut self, regs: &[Loc], layout: &Layout, p: u8) {
-        if self.size_memory_pairs
+        if self.memory_pairs
             && layout.size() == 16
             && let [Loc::Reg(lo), Loc::Reg(hi)] = regs
         {
@@ -3009,9 +3063,10 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// Copies `size` bytes from `[x<src>]` to `[<base>, #to]` through x17.
-    fn copy_bytes(&mut self, base: &str, to: usize, src: u8, size: u64) {
-        if self.size_memory_pairs
+    /// Copies `size` bytes from `[x<src>]` to `[<base>, #to]` through the
+    /// scratch registers. A large struct takes a loop of 32-byte steps.
+    fn copy_bytes(&mut self, base: &str, mut to: usize, mut src: u8, mut size: u64) {
+        if self.memory_pairs
             && size == 16
             && !matches!(src, S1 | S2)
             && let Some(address) = Self::word_pair_address(Reg::from(base), to)
@@ -3020,12 +3075,36 @@ impl<'a> FunctionCompiler<'a> {
             self.word_pair("stp", [S1, S2], address);
             return;
         }
+        let mut dst = Reg::from(base);
+        if size > lowering::inline_copy_limit(self.size_optimized) {
+            let label = self.copy_label(to);
+            self.address(Loc::Reg(S2), base, to);
+            if src != S0 {
+                self.move_gp(S0, src, true);
+            }
+            self.materialize(S1, size & !31, true);
+            self.out.label(label.clone());
+            for (op, address) in [("ldp", S0), ("stp", S2)] {
+                self.mach(
+                    op,
+                    [
+                        Reg::q(FS0).into(),
+                        Reg::q(FS1).into(),
+                        Address::base(Reg::x(address)).into(),
+                        Arg::imm(32),
+                    ],
+                );
+            }
+            self.mach("sub", [Reg::x(S1).into(), Reg::x(S1).into(), Arg::imm(32)]);
+            self.compare_branch(Reg::x(S1), true, Name::Text(&label));
+            (dst, to, src, size) = (Reg::x(S2), 0, S0, size & 31);
+        }
         for (at, n) in pieces(size) {
             let (load, store) = piece_ops(n);
             let wide = if n == 8 { 'x' } else { 'w' };
             let address = self.stack_arg_address(Reg::x(src), at as usize, n as usize, S2);
             self.mach(load, [Reg::scalar(wide, S1).into(), address.into()]);
-            let address = self.stack_arg_address(Reg::from(base), to + at as usize, n as usize, S2);
+            let address = self.stack_arg_address(dst, to + at as usize, n as usize, S2);
             self.mach(store, [(Reg::scalar(wide, S1)).into(), address.into()]);
         }
     }
@@ -4300,7 +4379,7 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             self.copy_temp.map_or(Loc::Reg(S0), Loc::Stack)
         };
-        if !self.size_memory_pairs || moves.len() < 2 {
+        if !self.memory_pairs || moves.len() < 2 {
             for_each_move(moves, temp, |dst, src| self.emit_move(dst, src));
             return;
         }
@@ -4768,6 +4847,7 @@ impl<'a> FunctionCompiler<'a> {
                 );
             }
             BrifTest::Zero(register) => self.compare_branch(register, truth, target),
+            BrifTest::Nonzero(register) => self.compare_branch(register, !truth, target),
             BrifTest::Bit { register, bit, set } => {
                 self.bit_branches = true;
                 self.out

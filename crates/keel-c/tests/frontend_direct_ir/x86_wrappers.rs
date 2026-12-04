@@ -130,3 +130,27 @@ fn avx512_constant_shift_counts_use_immediate_intrinsics() {
         assert!(f.contains(intrinsic), "{f}");
     }
 }
+
+#[test]
+fn vector_locals_are_values_unless_their_address_is_needed() {
+    let ir = x86_ir(
+        "float dot(const __m128 *a, int n) {\n\
+           __m128 s = _mm_setzero_ps(), k = _mm_set1_ps(2);\n\
+           for (int i = 0; i < n; i++) { __m128 t = a[i] * k; if (t[0] > 1) s += t; }\n\
+           return s[3];\n\
+         }\n\
+         __m256 wide(__m256 a, int n) { __m256 b; if (n) b = a; return b + a; }\n\
+         __m128 pattern(void) { return (__m128){1, 2, 3, 4}; }\n\
+         __m128 lane(__m128 a, float x) { a[1] = x; return a; }\n\
+         __m128 literal(float x) { __m128 *p = &(__m128){x, x, x, x}; return *p; }",
+    );
+    for name in ["dot", "wide", "pattern"] {
+        let f = body(&ir, name);
+        assert!(!f.contains("stack_slot"), "{f}");
+    }
+    assert_eq!(count(body(&ir, "pattern"), "load"), 1);
+    for name in ["lane", "literal"] {
+        let f = body(&ir, name);
+        assert!(f.contains("stack_slot"), "{f}");
+    }
+}

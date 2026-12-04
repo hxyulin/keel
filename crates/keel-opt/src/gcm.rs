@@ -46,17 +46,22 @@
 
 use crate::scratch::Scratch;
 use keel_ir::{
-    BinaryOp, Block, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, IntCC, Type,
-    Value, ValueDef,
+    BinaryOp, Block, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, Type, Value,
+    ValueDef,
 };
 
 /// No instruction or block, in the dense per-instruction arrays below.
 const NONE: u32 = u32::MAX;
 const LARGE_STACK_SLOT_COUNT: usize = 512;
+/// `gcm-balanced` hoists out of loops of at most this many instructions. A
+/// hoisted value holds a register through the whole loop, and in a longer one,
+/// such as an interpreter's, the allocator often spills it.
+const BALANCED_LOOP_LIMIT: u32 = 64;
 
 #[derive(Clone, Copy)]
 enum Policy {
     General,
+    Balanced,
     Size,
     NativeSize,
     X86Size,
@@ -73,6 +78,10 @@ pub(crate) fn observes_x86_flags(data: &InstData) -> bool {
 
 pub fn run(func: &mut Function) -> bool {
     run_with_policy(func, Policy::General)
+}
+
+pub fn run_balanced(func: &mut Function) -> bool {
+    run_with_policy(func, Policy::Balanced)
 }
 
 pub fn run_size(func: &mut Function) -> bool {
@@ -113,66 +122,7 @@ pub(crate) fn run_x86_size_local(func: &mut Function) -> bool {
     let reassociated = reassociate_size_adds(func, &uses);
     let split = split_read_write_offsets(func, &uses);
     let scaled = combine_scaled_fields(func, &uses);
-    let null_compares = compact_null_compares(func);
-    reassociated || split || scaled || null_compares
-}
-
-/// Let x86 fold integer zero into a compare without keeping a null pointer
-/// live in a register. Native pointers have the same bits as their i64 casts.
-fn compact_null_compares(func: &mut Function) -> bool {
-    let null = |value| {
-        let def = crate::ir_match::def(func, value)?;
-        let InstData::Convert {
-            op: ConvertOp::IntToPtr,
-            ty: Type::Ptr,
-            arg,
-        } = *func.inst_data(def)
-        else {
-            return None;
-        };
-        (crate::ir_match::int_const(func, arg) == Some(0)).then(|| func.resolve(arg))
-    };
-    let candidates: Vec<_> = func
-        .layout_insts()
-        .filter_map(|(_, inst)| {
-            let InstData::Icmp {
-                cond: cond @ (IntCC::Eq | IntCC::Ne),
-                args: [lhs, rhs],
-            } = *func.inst_data(inst)
-            else {
-                return None;
-            };
-            let (pointer, zero) = match (null(lhs), null(rhs)) {
-                (None, Some(zero)) => (lhs, zero),
-                (Some(zero), None) => (rhs, zero),
-                _ => return None,
-            };
-            Some((inst, cond, func.resolve(pointer), zero))
-        })
-        .collect();
-    if candidates.is_empty() {
-        return false;
-    }
-    for (inst, cond, pointer, zero) in candidates {
-        let cast = func.insert_inst(
-            InsertPoint::Before(inst),
-            InstData::Convert {
-                op: ConvertOp::PtrToInt,
-                ty: Type::I64,
-                arg: pointer,
-            },
-        );
-        func.set_inst_loc(cast, func.inst_loc(inst));
-        func.replace_inst(
-            inst,
-            InstData::Icmp {
-                cond,
-                args: [func.first_result(cast), zero],
-            },
-        );
-    }
-    crate::dce::run(func);
-    true
+    reassociated || split || scaled
 }
 
 /// Move a scaled unsigned field extraction to i32 when the mask keeps the
@@ -421,13 +371,14 @@ fn split_read_write_offsets(func: &mut Function, uses: &[u32]) -> bool {
 }
 
 fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
-    let preserve_branches = !matches!(policy, Policy::General);
+    let balanced = matches!(policy, Policy::Balanced);
+    let size = !balanced && !matches!(policy, Policy::General);
+    let preserve_branches = size || balanced;
     let native_size = matches!(
         policy,
         Policy::NativeSize | Policy::X86Size | Policy::X86SizeDispatch
     );
-    let keep_stack_addresses =
-        !preserve_branches && func.num_stack_slots() >= LARGE_STACK_SLOT_COUNT;
+    let keep_stack_addresses = !size && func.num_stack_slots() >= LARGE_STACK_SLOT_COUNT;
     // An actual FLAGS observation cannot use the usual assumption that pure
     // arithmetic may freely cross pinned instructions. This is deliberately
     // function-wide until IR has explicit machine-FLAGS resource dependencies.
@@ -451,6 +402,17 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
     let domtree = &analysis.dom;
     let loops = analysis.loops(func);
 
+    // Instructions in the innermost loop around each block.
+    let mut loop_size = Scratch::new();
+    if balanced {
+        loop_size.resize(func.num_blocks(), 0);
+        for l in loops.loops() {
+            let size: usize = l.blocks.iter().map(|&b| func.block_insts(b).len()).sum();
+            for block in l.blocks {
+                loop_size[block.index()] = u32::try_from(size).unwrap_or(u32::MAX);
+            }
+        }
+    }
     // Depth of each block in the dominator tree; the entry is 0.
     let mut dom_depth = Scratch::filled(func.num_blocks(), 0u32);
     // The nearest dominator of each loop block that is in fewer loops. The
@@ -627,6 +589,15 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
             {
                 continue;
             }
+            let home = func.inst_block(inst);
+            if balanced
+                && costly_constant(func, inst)
+                && inst_users
+                    .iter()
+                    .all(|&user| dominates(home, func.inst_block(user)))
+            {
+                continue;
+            }
             changed |= rematerialize(func, inst, &inst_users, &mut groups, preserve_branches);
             continue;
         }
@@ -647,6 +618,17 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         {
             changed |= split_accesses(func, inst, offset, &mut inst_users, &mut marks);
         }
+        // Recomputing the address is free only where accesses fold the offset.
+        let offset = offset.filter(|&offset| {
+            let InstData::Iconst { imm, .. } = *func.inst_data(offset) else {
+                unreachable!("an iconst")
+            };
+            let address = func.first_result(inst);
+            !balanced
+                || inst_users
+                    .iter()
+                    .all(|&user| folds_offset(func, user, address, imm))
+        });
         let mut late = func.inst_block(inst_users[0]);
         for &user in &inst_users[1..] {
             let b = func.inst_block(user);
@@ -662,13 +644,19 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         // their latest common dominator to reduce cross-iteration live ranges.
         while !native_size && offset.is_none() && shallower[best.index()] != NONE {
             let up = Block::new(shallower[best.index()] as usize);
-            if dom_depth[up.index()] < dom_depth[early.index()] {
+            if dom_depth[up.index()] < dom_depth[early.index()]
+                || balanced && loop_size[best.index()] > BALANCED_LOOP_LIMIT
+            {
                 break;
             }
             best = up;
         }
 
-        if best == func.inst_block(inst) {
+        let home = func.inst_block(inst);
+        // Balanced only moves instructions out of loops. Sinking one past a
+        // branch often passes just a loop's exit test, which saves no work and
+        // made lz4 compression slower.
+        if best == home || balanced && loops.depth(best) >= loops.depth(home) {
             continue;
         }
         let at = match first_user(func, best, inst_users.iter().copied()) {
@@ -679,6 +667,16 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Whether computing the constant takes several instructions or a load on some
+/// target.
+fn costly_constant(func: &Function, inst: Inst) -> bool {
+    match *func.inst_data(inst) {
+        InstData::Iconst { imm, .. } => u16::try_from(imm.max(!imm)).is_err(),
+        InstData::Fconst { .. } => true,
+        _ => false,
+    }
 }
 
 fn keep_shared_x86_integer(func: &Function, inst: Inst, users: &[Inst], policy: Policy) -> bool {
@@ -733,7 +731,7 @@ fn fixed_base(func: &Function, inst: Inst, early: &[u32]) -> bool {
 /// Whether `user` loads or stores at most 8 bytes at `address`, without
 /// storing `address` itself, and every backend folds constant offset `k` into
 /// the access. AArch64 needs a non-negative multiple of the access size, below
-/// 4096 times it.
+/// 4096 times it. It also folds -256 to 255, but splitting those saved nothing.
 fn folds_offset(func: &Function, user: Inst, address: Value, k: i64) -> bool {
     let (ty, addr) = match *func.inst_data(user) {
         InstData::Load { ty, addr, .. } => (ty, addr),
@@ -841,8 +839,17 @@ struct Groups {
 /// edge argument. Operand-free materialization can precede either instruction;
 /// inserting it between them forces selection to materialize the boolean.
 fn rematerialization_point(func: &Function, user: Inst, preserve_branches: bool) -> InsertPoint {
-    if preserve_branches
-        && let InstData::Brif { cond, .. } = *func.inst_data(user)
+    if preserve_branches {
+        before_branch(func, user)
+    } else {
+        InsertPoint::Before(user)
+    }
+}
+
+/// Before `user`, or before the comparison a branch `user` decides on when
+/// the two are adjacent.
+pub(crate) fn before_branch(func: &Function, user: Inst) -> InsertPoint {
+    if let InstData::Brif { cond, .. } = *func.inst_data(user)
         && let ValueDef::Result(compare, _) = func.value_def(func.resolve(cond))
         && matches!(
             func.inst_data(compare),

@@ -408,3 +408,24 @@ block0(v0: ptr):
     atomic_store release v1, v0
     return
 }
+
+; Operations whose old value nothing reads, each on its own address. The
+; narrow ones must leave the bytes next to them alone.
+func @k_drop(ptr, i64) cc(c) {
+block0(v0: ptr, v1: i64):
+    v2 = trunc.i8 v1
+    v3 = trunc.i16 v1
+    v4 = trunc.i32 v1
+    v5 = iconst.i64 8
+    v6 = ptradd v0, v5
+    v7 = ptradd v6, v5
+    v8 = ptradd v7, v5
+    v9 = ptradd v8, v5
+    v10 = atomic_rmw.add relaxed v0, v2
+    v11 = atomic_rmw.sub acquire v6, v3
+    v12 = atomic_rmw.and release v7, v4
+    v13 = atomic_rmw.or acq_rel v8, v1
+    v14 = atomic_rmw.xor seq_cst v9, v2
+    v15 = atomic_rmw.umax seq_cst v9, v3
+    return
+}

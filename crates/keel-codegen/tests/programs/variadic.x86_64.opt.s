@@ -49,9 +49,9 @@
 	cmp	esi, 0
 	jle	".Lk_sum_block3"
 .Lk_sum_block2:
-	# v13 = stack_addr ss0
+	# v12 = stack_addr ss0
 	lea	r9, [rbp + -32]
-	# v7 = va_arg.i64 v13
+	# v7 = va_arg.i64 v12
 	mov	ecx, dword ptr [r9]
 	cmp	ecx, 48
 	jae	".Lk_sum_inst7_stack"
@@ -66,17 +66,17 @@
 	mov	qword ptr [r9 + 8], rcx
 .Lk_sum_inst7_load:
 	mov	r9, qword ptr [rax]
-	# v8 = iadd v15, v7
+	# v8 = iadd v14, v7
 	add	rdi, r9
 	# v9 = iconst.i32 1
-	# v10 = iadd v14, v9
+	# v10 = iadd v13, v9
 	add	r8d, 1
-	# v18 = icmp.sgt v0, v10
-	# brif v18, block2(v10, v8), block3(v8)
+	# v17 = icmp.sgt v0, v10
+	# brif v17, block2(v10, v8), block3(v8)
 	cmp	esi, r8d
 	jg	".Lk_sum_block2"
 .Lk_sum_block3:
-	# return v17
+	# return v16
 	mov	rax, rdi
 	mov	rsp, rbp
 	pop	rbp
@@ -135,9 +135,9 @@
 	cmp	esi, 0
 	jle	".Lk_pairs_block3"
 .Lk_pairs_block2:
-	# v16 = stack_addr ss0
+	# v15 = stack_addr ss0
 	lea	r8, [rbp + -32]
-	# v7 = va_arg.i32 v16
+	# v7 = va_arg.i32 v15
 	mov	ecx, dword ptr [r8]
 	cmp	ecx, 48
 	jae	".Lk_pairs_inst7_stack"
@@ -152,7 +152,7 @@
 	mov	qword ptr [r8 + 8], rcx
 .Lk_pairs_inst7_load:
 	mov	r9d, dword ptr [rax]
-	# v8 = va_arg.f64 v16
+	# v8 = va_arg.f64 v15
 	mov	ecx, dword ptr [r8 + 4]
 	cmp	ecx, 176
 	jae	".Lk_pairs_inst8_stack"
@@ -172,17 +172,17 @@
 	cvtsi2sd	xmm2, r9d
 	# v10 = fmul v9, v8
 	mulsd	xmm2, xmm1
-	# v11 = fadd v18, v10
+	# v11 = fadd v17, v10
 	addsd	xmm0, xmm2
 	# v12 = iconst.i32 1
-	# v13 = iadd v17, v12
+	# v13 = iadd v16, v12
 	add	edi, 1
-	# v21 = icmp.sgt v0, v13
-	# brif v21, block2(v13, v11), block3(v11)
+	# v20 = icmp.sgt v0, v13
+	# brif v20, block2(v13, v11), block3(v11)
 	cmp	esi, edi
 	jg	".Lk_pairs_block2"
 .Lk_pairs_block3:
-	# return v20
+	# return v19
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8

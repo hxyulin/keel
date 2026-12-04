@@ -1530,8 +1530,7 @@ impl<'a> Parser<'a> {
         sugar: Sugar<'a>,
         volatile: bool,
     ) -> LocalId {
-        let in_memory =
-            volatile || sugar.is_volatile(&self.typedefs) || !ty.is_scalar() || ty.is_complex();
+        let in_memory = volatile || sugar.is_volatile(&self.typedefs) || !ty.fits_value();
         let align = self.type_alignment(&ty, &sugar);
         let fs = self.fs.as_mut().unwrap();
         fs.locals.push(Local {
@@ -2107,7 +2106,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let local = &mut self.fs.as_mut().unwrap().locals[id];
-                local.in_memory |= !ty.is_scalar() || ty.is_complex();
+                local.in_memory |= !ty.fits_value();
                 local.ty = ty;
                 if ty.runtime_sized() && align > 16 {
                     return Err(Error::new(

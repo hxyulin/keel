@@ -36,15 +36,11 @@
 	mov	rsi, rax
 	# v9 = iconst.i64 6765
 	# v10 = icmp.ne v8, v9
-	cmp	rsi, 6765
-	setne	sil
 	# v11 = iconst.i32 2
 	mov	edi, 2
 	# v12 = select v10, v11, v6
-	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rbx, rax
+	cmp	rsi, 6765
+	cmovne	rbx, rdi
 	# v14 = call @fact(v7)
 	mov	rdi, r12
 	call	"fact"
@@ -52,15 +48,12 @@
 	# v15 = iconst.i64 2432902008176640000
 	movabs	rdi, 2432902008176640000
 	# v16 = icmp.ne v14, v15
-	cmp	rsi, rdi
-	setne	sil
 	# v17 = iconst.i32 3
-	mov	edi, 3
+	mov	r8d, 3
 	# v18 = select v16, v17, v12
-	test	sil, sil
-	mov	rax, rbx
-	cmovne	rax, rdi
-	mov	rsi, rax
+	cmp	rsi, rdi
+	mov	rsi, rbx
+	cmovne	rsi, r8
 	# return v18
 	mov	rax, rsi
 	lea	rsp, [rbp + -16]
@@ -104,8 +97,8 @@
 	mov	rdi, rsi
 	call	"fib"
 	mov	r12, rax
-	# v12 = iconst.i64 2
-	# v6 = isub v0, v12
+	# v11 = iconst.i64 2
+	# v6 = isub v0, v11
 	sub	rbx, 2
 	# v7 = call @fib(v6)
 	mov	rdi, rbx
@@ -154,8 +147,8 @@
 	test	sil, sil
 	jne	".Lfact_block2"
 .Lfact_block1:
-	# v10 = iconst.i64 1
-	# v4 = isub v0, v10
+	# v9 = iconst.i64 1
+	# v4 = isub v0, v9
 	mov	rsi, rbx
 	sub	rsi, 1
 	# v5 = call @fact(v4)

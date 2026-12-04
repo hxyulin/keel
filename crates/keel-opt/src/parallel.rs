@@ -18,10 +18,13 @@ pub(super) fn run_batch<'a>(
     passes: &[&'a dyn Pass],
     context: OptimizationContext,
     workers: usize,
+    repeats: bool,
 ) {
     #[derive(Default, Clone, Copy)]
     struct Outcome {
         clean: u64,
+        /// A pass changed more than the arrangement of values.
+        renewed: bool,
         changed: bool,
     }
 
@@ -64,6 +67,9 @@ pub(super) fn run_batch<'a>(
                     .enumerate()
                 {
                     let index = shard * chunk + offset;
+                    if repeats && input.is_settled(index) {
+                        continue;
+                    }
                     for (bit, &slot) in slots.iter().enumerate() {
                         if input.clean[slot].1.get(index) == Some(&input.version[index]) {
                             outcome.clean |= 1 << bit;
@@ -91,6 +97,7 @@ pub(super) fn run_batch<'a>(
                         let changed = pass.run(func, &context);
                         if changed {
                             outcome.changed = true;
+                            outcome.renewed |= !pass.arranges_values();
                             outcome.clean = 0;
                         } else {
                             outcome.clean |= bit;
@@ -112,8 +119,10 @@ pub(super) fn run_batch<'a>(
     // Only equality between stamps matters. Advance once per function that
     // changed, then publish the passes known clean on its final revision.
     for (index, outcome) in outcomes.into_iter().enumerate() {
-        if outcome.changed {
+        if outcome.renewed {
             versions.renew(index);
+        } else if outcome.changed {
+            versions.rearrange(index);
         }
         for (bit, &slot) in slots.iter().enumerate() {
             if outcome.clean & (1 << bit) != 0 {

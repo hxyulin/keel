@@ -226,7 +226,7 @@ fn narrow_and_wide_truth_tests_keep_mask_and_pair_semantics() {
 }
 
 #[test]
-fn comparisons_and_materialized_booleans_keep_existing_flags_path() {
+fn fused_comparisons_set_flags_and_clean_narrow_values_do_not() {
     for (ty, op) in [("i32", "icmp.eq"), ("i64", "icmp.slt"), ("f64", "fcmp.ne")] {
         let src = format!(
             "func @f({ty}, {ty}) -> i64 {{\nblock0(v0: {ty}, v1: {ty}):\n v2 = {op} v0, v1\n brif v2, block1, block2\nblock1:\n v3 = iconst.i64 37\n return v3\nblock2:\n v4 = iconst.i64 91\n return v4\n}}"
@@ -238,13 +238,20 @@ fn comparisons_and_materialized_booleans_keep_existing_flags_path() {
             "{text}"
         );
     }
-    // An extra use prevents compare fusion. Its i8 result is intentionally
-    // left on the masked truth-test path even though CSET defines 0/1.
-    let src = "func @f(i32, i32) -> i8 uext {\nblock0(v0: i32, v1: i32):\n v2 = icmp.eq v0, v1\n brif v2, block1, block2\nblock1:\n return v2\nblock2:\n return v2\n}";
-    let (text, _) = compile(src, SelectionTier::Full, AllocationTier::Full, &SPILLED);
-    assert!(text.contains("\tcset\t"), "{text}");
-    assert!(text.contains("\ttst\t"), "{text}");
-    assert!(!text.contains("\tcbz\t"), "{text}");
+    // An extra use prevents compare fusion. CSET and LDRB clear the bits above
+    // the i8 that CBZ also reads; an i8 sum does not.
+    for (value, clean) in [
+        ("icmp.eq v0, v1", true),
+        ("load.i8 v2", true),
+        ("iadd v3, v3", false),
+    ] {
+        let src = format!(
+            "func @f(i32, i32, ptr, i8) -> i8 uext {{\nblock0(v0: i32, v1: i32, v2: ptr, v3: i8):\n v4 = {value}\n brif v4, block1, block2\nblock1:\n return v4\nblock2:\n v5 = iconst.i8 3\n return v5\n}}"
+        );
+        let (text, _) = compile(&src, SelectionTier::Full, AllocationTier::Full, &SPILLED);
+        assert_eq!(text.contains("\tcbnz\tw"), clean, "{text}");
+        assert_eq!(text.contains("\ttst\t"), !clean, "{text}");
+    }
 }
 
 #[test]

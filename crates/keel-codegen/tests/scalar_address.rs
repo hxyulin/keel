@@ -48,8 +48,12 @@ fn displacement_limits_and_selection_tiers() {
             ("ptr", 32760, true),
             ("ptr", 32768, false),
             ("i64", 32768, false),
-            ("i64", 7, false),
-            ("i8", -1, false),
+            ("i64", 7, true),
+            ("i64", 255, true),
+            ("i64", 257, false),
+            ("i8", -1, true),
+            ("i64", -256, true),
+            ("i64", -257, false),
             ("i8", -2147483648, false),
             ("i8", -2147483649, false),
             ("i8", 2147483648, false),
@@ -75,10 +79,11 @@ fn displacement_limits_and_selection_tiers() {
                             } else {
                                 i32::try_from(offset).is_ok()
                             };
-                        // The original ptradd is a single add (or an add with a materialized constant).
+                        // The original ptradd is one add or subtraction.
+                        let adds = |asm| ["add", "sub"].map(|op| instruction_count(asm, op));
                         assert_eq!(
-                            instruction_count(&selected, "add"),
-                            instruction_count(&baseline, "add") - usize::from(matches),
+                            adds(&selected).iter().sum::<usize>() + usize::from(matches),
+                            adds(&baseline).iter().sum::<usize>(),
                             "{target:?} {ty} {offset}\n{selected}"
                         );
                     }
@@ -116,7 +121,7 @@ fn narrow_load_sign_extension_is_preserved() {
             let selected = output(&src, target, SelectionOptions::ALL);
             let baseline = output(&src, target, SelectionOptions::default());
             let op = if target == Target::Aarch64AppleDarwin {
-                if ty == "i8" { "sxtb" } else { "sxth" }
+                if ty == "i8" { "ldrsb" } else { "ldrsh" }
             } else {
                 "movsx"
             };

@@ -1,5 +1,5 @@
-//! The generic contract is independent of the fixed-type overflow IR operation.
-use keel_ir::{InstData, Target};
+//! The generic contract is independent of which IR operation computes it.
+use keel_ir::{InstData, OverflowOp, Target, Type};
 
 const TYPES: &[&str] = &[
     "signed char",
@@ -88,4 +88,33 @@ fn generic_overflow_diagnostics() {
     ] {
         keel_c::compile(source, "valid-generic.c", Default::default()).unwrap();
     }
+}
+
+#[test]
+fn generic_overflow_uses_the_result_type_when_it_holds_both_operands() {
+    let source = "
+        _Bool same(int a, int b, int *r) { return __builtin_add_overflow(a, b, r); }
+        _Bool narrow(short a, unsigned char b, int *r) { return __builtin_sub_overflow(a, b, r); }
+        _Bool literal(unsigned long a, unsigned long *r) { return __builtin_mul_overflow(a, 24, r); }
+        _Bool negative(unsigned long a, unsigned long *r) { return __builtin_add_overflow(a, -1, r); }";
+    let module = keel_c::compile(source, "direct.c", Default::default()).unwrap();
+    let direct: Vec<_> = module
+        .functions
+        .iter()
+        .map(|f| {
+            f.layout_insts().find_map(|(_, i)| match f.inst_data(i) {
+                InstData::Overflow { op, args } => Some((*op, f.value_type(args[0]))),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(
+        direct,
+        [
+            Some((OverflowOp::Sadd, Type::I32)),
+            Some((OverflowOp::Ssub, Type::I32)),
+            Some((OverflowOp::Umul, Type::I64)),
+            None,
+        ]
+    );
 }

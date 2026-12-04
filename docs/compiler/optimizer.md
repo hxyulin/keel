@@ -37,7 +37,7 @@ entry. `OptimizationContext::new` gives the native vector targets
 receives a `ModuleContext`. It names the functions the pass may change, collects
 inline sites for a report and records which functions the pass changed.
 Behavior comes from pass properties, never from pass names:
-`requires_canonical_form`, `produces_canonical_form`, `deterministic`,
+`requires_canonical_form`, `produces_canonical_form`, `deterministic`, `arranges_values`,
 `uses_inline_budget` (Full's shared inlining allowance) and `family`, which
 names the function policy (inlining, unrolling or vectorization) that adds the
 pass to or removes it from a function's schedule.
@@ -53,6 +53,12 @@ unchanged, so it hashes a function again only after a reported change.
 `Function::fingerprint` lists the state it covers. Clean-cache
 entries belong to pass instances, so a repeated unchanged instance stays
 skipped until its function changes.
+
+`gvn`, `gcm` and `canonicalize` have the property `arranges_values`. They undo
+part of each other's work in every round, so functions never look unchanged to
+that cache. Where a pipeline repeats a round of passes, the manager therefore
+skips the second one for each function that only these passes changed in the
+first.
 
 `OptimizeOptions` also carries debugging controls. `disabled` skips passes by
 name wherever they appear, including function-attribute schedules.
@@ -139,6 +145,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `simplify-cfg` | Fold constant `brif` and `switch`, compose arguments through jump-only blocks, merge a block into its only predecessor, drop unreachable blocks |
 | `dense-switch` (opt-in) | Re-form dense equality chains as switches over one SSA value or unchanged, nontrapping reads of a fixed stack slot |
 | `switch-membership` | In Size, replace small switches with identical case edges by a guarded bit test |
+| `switch-tables` | In Balanced and Full, replace a dense switch of at least five cases that only picks one constant or data address with a load from a constant table |
 | `x86-switch-values` | Replace constant switch arguments, returns, and paired stores and returns with compact byte lookups when their estimated combined code and data size shrinks |
 | `const-fold` | Evaluate instructions on constants with the machine's semantics; trapping divisions stay. Balanced and Full run it once, before the first inliner, whose admission counts instructions |
 | `instcombine` | Worklist combining; see [scalar simplification](#scalar-simplification) |
@@ -153,6 +160,8 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `gvn`, `gvn-size` | Number pure values over the dominator tree. Native Size keeps constant-offset addresses local to their blocks. On x86, it keeps signed-byte literals of type `i8`, `i16`, or `i32` separate for folding and matches expressions that use equal literals. |
 | `dce` | Mark from pinned instructions; dead block parameters die with their arguments; lifetime markers stay only while another needed instruction addresses their slot |
 | `gcm`, `gcm-size` | Global code motion; Size preserves adjacent compare/branch pairs when rematerializing branch arguments |
+| `gcm-balanced` | Code motion out of loops, upwards only from short ones, that keeps costly constants in place |
+| `loop-addresses` | Compute thread-local addresses outside loops |
 | `x86-size-local` | Shorten wrapping sums, scaled fields, read/write addresses, and null comparisons before x86 instruction selection |
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
 | `terminal-merge`, `terminal-merge-size` | Share equivalent terminal blocks with nonescaping local definitions. Size can pass a few varying scalar inputs on x86 |
@@ -175,6 +184,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `loop-unroll-exact` | Fully unroll tiny literal-trip loops in scalar operation order |
 | `stack-index-unroll` | Expose fixed stack offsets in short readback loops whose arrays can be eliminated |
 | `loop-rotate` | Guarded rotation that copies header tests to the latch and keeps the entry guard |
+| `loop-rotate-reuse` | `loop-rotate`, then CFG cleanup and load reuse in the functions it changed |
 | `loop-unroll-words` | Check the range once per four scalar word comparisons and exit at the first mismatch |
 | `adjacent-abs` | Convert private scalar absolute-value triangles before vectorization |
 | `if-convert` (opt-in) | Bounded scalar if-conversion |
@@ -191,6 +201,8 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `internal-fast-calls` | Final private transport for contained direct calls; see [internal fast calls](#internal-fast-calls) |
 | `tail-calls` | Replace adjacent scalar call/return pairs; see [tail calls](#tail-calls) |
 | `branch-facts` | Fold repeated or complementary integer comparisons established by dominating edges |
+| `range-checks` | Merge two successive tests of one value against constants into one comparison, as in `c >= 'a' && c <= 'z'` |
+| `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants and comparisons; joins of floats convert on AArch64, and on x86-64 after a float comparison |
 | `fold-zero-byte-suffix` | Replace six zero-byte steps in a guarded wrapping xor-and-multiply recurrence with one multiply |
 | `range-facts` (opt-in) | Extend branch facts with scoped constant bounds and bounded integer arithmetic |
 | `outline-cold` | Tail-outline bounded terminal panic records into private cold helpers |
@@ -275,11 +287,12 @@ becomes constant. Rules include:
   and shifts and decides comparisons against type or mask bounds;
 - constant shift pairs, equality through invertible wrapping operations,
   zero-test selects and grouping of single-use offsets;
-- adjacent byte loads assembled as a little-endian i32/i64 value, replaced by
-  one unaligned i16 load and zero extension. Both reads and their extension/
-  shift chain must have one use, and both reads must be `trap_ub` or both
-  `notrap`. A bounded same-block window admits only that chain, literal
-  constants and pointer additions. Other reads, effects, source locations,
+- loads of 2, 4 or 8 consecutive bytes assembled into one integer, and stores
+  of that many consecutive bytes of one value, replaced by one unaligned access
+  of exactly those bytes, with a `bswap` for the reverse order. The assembly
+  must have no other uses, and the accesses must all be `trap_ub` or all
+  `notrap`. A bounded same-block window admits only instructions without
+  effects and, between loads, other movable loads. Effects, source locations,
   volatile accesses and observable faults retain the original byte operations.
 
 `simplify-cfg` folds a `brif` whose two edges reach the same non-self block
@@ -426,6 +439,16 @@ exceptions:
   below 4096 times it. Accesses in a block where another instruction uses the
   address keep the original, which is computed there anyway.
 
+Balanced runs `gcm-balanced` once, on the final IR. Apart from constants and
+the addresses of single accesses, it only moves instructions out of loops.
+Sinking one past a branch often passes just a loop's exit test, which saves no
+work and made lz4 compression slower. A value hoisted from a long loop holds a
+register throughout and is often spilled, so this pass hoists only out of loops
+of at most 64 instructions. It leaves a constant in place when it dominates its
+uses and takes more than one instruction to compute, and hoists a constant-offset
+address that some use cannot fold. A copied constant goes before an adjacent
+comparison and branch, as in `gcm-size`.
+
 Native `gcm-size` places movable expressions at their latest common
 dominator to shorten live ranges. It keeps an existing symbol address when
 another block uses it, avoiding repeated address materialization.
@@ -435,6 +458,10 @@ In x86-64 functions with wide dispatches, code motion splits accesses only
 when the offset fits a signed byte, so repeated accesses can share a longer
 displacement. On x86-64, code motion keeps `i64` literals shared across blocks
 when materializing them in a register would require a full-width `movabs`.
+
+A thread-local address can be a call rather than an instruction or two.
+Balanced and Full end with `loop-addresses`, which moves these addresses out of
+loops again.
 
 Repeating GVN and GCM to a fixed point would undo this placement, so GCM runs
 last in each Full round. Size runs `gcm-size,gvn-size,gcm-size,dce` after its last
@@ -714,10 +741,10 @@ Alignment, `notrap` and `trap_ub` never establish alias freedom.
 Strict floating maps admit lane-wise add, subtract, multiply, divide and absolute
 value without reassociation. Absolute-value maps use the existing range and
 alias guards, including the scalar fallback for partial overlap.
-The `instcombine` byte-load rule may combine two such reads over their exact
-byte footprint; it neither reads extra bytes nor crosses another memory access.
-Fixed-size `memcpy` expansion retains the intrinsic's requirement for valid
-source and destination ranges as `trap_ub` on its loads and stores. Full on
+The `instcombine` byte rules may combine such accesses over their exact byte
+footprint; they neither touch extra bytes nor cross a possible write.
+Fixed-size `memcpy`, `memmove` and `memset` expansion retains the intrinsic's
+requirement for valid ranges as `trap_ub` on its loads and stores. Full on
 AArch64 and x86-64 specializes two kinds of dynamic `memcpy` in large functions. It
 copies one 16-byte record directly when a scaled signed count is one and
 skips an eight-byte-element copy when its byte count is zero. The pass only
@@ -750,6 +777,14 @@ before the store in the store's block or sits in a block that strictly
 dominates the store's: every path from such a start to the load runs the
 store again.
 Stores are removed only when no load from the object remains.
+
+The pass first gives integer copies the types of the fields they move. C struct
+assignment loads and stores an object as `i64` and `i32` words. Such a word
+becomes one `f64`, or an `f32` for each half, when every other access to the
+private bytes it connects is of that floating-point type. A loaded word with a
+use other than a store stays an integer. So does a word of a 16-byte struct that
+a call or return passes in two integer registers. Splitting a word needs stores
+marked `notrap` or `trap_ub`.
 
 With `DataLayout::NATIVE64`, which the native x86-64 and AArch64 contexts
 carry, `stack-forward` also forwards an exact eight-byte `i64` store into a
@@ -904,8 +939,9 @@ Tests: `cargo test -p keel-opt --test bounded_stack_dse`.
 
 ### stack-promote
 
-`stack-promote` promotes scalar i8 to i64 and pointer fields reached only
+`stack-promote` promotes i8 to i64, f32, f64 and pointer fields reached only
 through fixed stack addresses with constant, nonnegative, in-bounds offsets.
+An access of another type keeps only the bytes it covers in memory.
 Accesses to overlapping ranges must agree in offset and type, except that a
 covering integer store of a repeated constant byte may initialize a smaller
 field. Calls, intrinsics, volatile or atomic accesses, address comparisons and
@@ -953,8 +989,6 @@ long-lived loaded words on the outer add of wrapping sums, and gives short
 read/write pairs separate addresses so selection can fold both offsets. It
 combines the extraction and scaling of single-use integer fields in 32 bits
 when the scaled value fits and the scale exceeds the x86 addressing range.
-Pointer equality comparisons with null can use the integer zero encoding
-without allocating a register for the null pointer.
 
 The preceding `x86-interrupt-asm` pass recognizes operand-free `cli` and
 `sti` templates with at most a memory clobber. It expresses them with their
@@ -1135,6 +1169,9 @@ twelve downstream blocks dominated by the original header. Existing edge
 arguments still reach shared tails. Calls in the loop, source locations in
 the loop, debugger variable homes and cyclic bodies reject rotation. Empty
 lexical scopes alone allow rotation.
+
+Balanced runs `loop-rotate-reuse` after its epilogue. A rotated loop can become
+one block, where `load-reuse` keeps a repeatedly stored field in a register.
 
 ### loop-unroll-exact
 

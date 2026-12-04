@@ -4,7 +4,7 @@
 	.p2align	2
 _sum:
 Lsum_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v4=x12 v6=x13 v7=x13 v8=x13 v9=x13 v10=x13 v11=x12 v12=x13 v13=x11 v14=x9
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v4=x12 v6=x13 v7=x13 v8=x13 v10=x13 v11=x12 v12=x13 v13=x11 v14=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -33,9 +33,8 @@ Lsum_block2:
 	; v8 = ptradd v0, v7
 	add	x13, x9, x13
 	; v9 = load.i32 v8
-	ldr	w13, [x13]
 	; v10 = sext.i64 v9
-	sxtw	x13, w13
+	ldrsw	x13, [x13]
 	; v11 = iadd v4, v10
 	add	x12, x12, x13
 	; v12 = iconst.i64 1

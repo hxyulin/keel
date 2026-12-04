@@ -302,7 +302,7 @@ fn check_expansion(pass: &str, op: &str, size: usize, limit: usize) {
     let mut stores = 0;
     let mut vector_loads = 0;
     let expected_flags = MemoryFlags {
-        trap_ub: op == "memcpy",
+        trap_ub: true,
         ..MemoryFlags::default()
     };
     for (_, i) in f.layout_insts() {

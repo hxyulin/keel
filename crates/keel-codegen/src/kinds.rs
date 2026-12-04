@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
-    BinaryOp, ConvertOp, EntityRef, Function, Inst, InstData, Intrinsic, OverflowOp, UnaryOp,
+    BinaryOp, ConvertOp, EntityRef, Function, Inst, InstData, Intrinsic, OverflowOp, Type, UnaryOp,
     Value, VectorType,
 };
 
@@ -34,6 +34,9 @@ pub(crate) struct InstKinds {
     pub atomic_cas: bool,
     /// Any atomic load, store, read-modify-write or compare-and-swap.
     pub atomic: bool,
+    pub float_constant: bool,
+    /// An extension to `i128`, or a truncation from it.
+    pub wide_convert: bool,
     /// `fnearest`, `ffloor`, `fceil` or `ftrunc`.
     pub rounding: bool,
     pub vector_splat: bool,
@@ -92,7 +95,7 @@ fn visit(
 ) {
     data.for_each_operand(|v| {
         let count = &mut uses[func.resolve(v).index()];
-        *count = (*count + 1).min(2);
+        *count = (*count + 1).min(crate::fold::MAX_USES);
     });
     match data {
         InstData::StackAddr { slot } => slots.address(*slot),
@@ -161,9 +164,16 @@ fn visit(
         } => {
             kinds.widen_low = true;
             kinds.signed_widen_low_i64x2 |=
-                *op == ConvertOp::SwidenLow && *ty == keel_ir::Type::Vector(VectorType::I64x2);
+                *op == ConvertOp::SwidenLow && *ty == Type::Vector(VectorType::I64x2);
         }
+        InstData::Convert { ty: Type::I128, .. } => kinds.wide_convert = true,
+        InstData::Convert {
+            op: ConvertOp::Trunc,
+            arg,
+            ..
+        } => kinds.wide_convert |= func.value_type(func.resolve(*arg)) == Type::I128,
         InstData::Fma { .. } => kinds.fma = true,
+        InstData::Fconst { .. } => kinds.float_constant = true,
         _ => {}
     }
 }
@@ -280,7 +290,10 @@ block0(v0: ptr, v1: ptr, v2: i64):
         let load = f.block_insts(entry)[2];
         let add = f.block_insts(entry)[3];
         assert_eq!(facts.machine_uses[f.first_result(load).index()], 2);
-        assert_eq!(facts.machine_uses[f.first_result(add).index()], 2);
+        assert_eq!(
+            facts.machine_uses[f.first_result(add).index()],
+            crate::fold::MAX_USES
+        );
         let raw = facts.raw_uses();
         assert_eq!(raw[target.index()], 3);
         assert_eq!(raw[old.index()], 0);

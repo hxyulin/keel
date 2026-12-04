@@ -296,8 +296,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn check_modifiable_lvalue(&self, e: &Expr<'a>) -> R<()> {
+    fn check_modifiable_lvalue(&mut self, e: &Expr<'a>) -> R<()> {
         self.check_lvalue(e)?;
+        self.mark_modified_lane(e);
         if e.sugar.is_const(&self.typedefs) {
             Err(Error::new(e.loc, "cannot modify a const-qualified object"))
         } else if matches!(e.ty, Ty::Struct(id) if self.structs[id].const_member) {
@@ -785,7 +786,9 @@ impl<'a> Parser<'a> {
                 let lit = self.compound_literal(ty, sugar, loc)?.with_sugar(sugar);
                 if let ExprKind::CompoundLit(id, _) = &lit.kind {
                     self.fs.as_mut().unwrap().locals[*id].sugar = sugar;
-                    self.mark_in_memory(*id);
+                    if !lit.ty.is_vector() {
+                        self.mark_in_memory(*id);
+                    }
                 }
                 return self.postfix_ops(lit);
             }
@@ -1102,11 +1105,18 @@ impl<'a> Parser<'a> {
     /// A local whose address is taken must live in memory.
     fn mark_address_taken(&mut self, e: &Expr<'a>) {
         match &e.kind {
-            ExprKind::Local(id) => self.mark_in_memory(*id),
+            ExprKind::Local(id) | ExprKind::CompoundLit(id, _) => self.mark_in_memory(*id),
             ExprKind::Member { base, .. } | ExprKind::VectorIndex(base, _) => {
                 self.mark_address_taken(base)
             }
             _ => {}
+        }
+    }
+
+    /// Writing one lane needs the vector in memory. Reading one does not.
+    pub(crate) fn mark_modified_lane(&mut self, e: &Expr<'a>) {
+        if let ExprKind::VectorIndex(base, _) = e.kind {
+            self.mark_address_taken(base);
         }
     }
 
@@ -1205,7 +1215,6 @@ impl<'a> Parser<'a> {
                     {
                         return Err(Error::new(loc, "vector subscript is out of range"));
                     }
-                    self.mark_address_taken(&e);
                     let idx = self.cast(idx, LONG);
                     let sugar = e.sugar;
                     e = mk(
@@ -1615,7 +1624,7 @@ impl<'a> Parser<'a> {
         }
         // The name cannot clash: it is not an identifier.
         let name = self.unique_name("compound literal");
-        let id = self.new_local(name, ty, sugar, true);
+        let id = self.new_local(name, ty, sugar, !ty.is_vector());
         self.fs.as_mut().unwrap().locals[id].compound_literal = true;
         mk(ExprKind::CompoundLit(id, self.init_node(init)), ty, loc)
     }

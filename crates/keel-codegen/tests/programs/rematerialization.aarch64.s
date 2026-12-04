@@ -110,23 +110,13 @@ Lremat_shift_begin:
 	mov	x20, x1
 Lremat_shift_block0:
 	; v1 = iconst.i64 7
-	movz	x21, #0x7
 	; call @clobber()
 	bl	_clobber
 	; v2 = shl v0, v1
 	mov	x0, x19
 	mov	x1, x20
-	mov	x2, x21
-	and	x2, x2, #127
-	lsl	x3, x1, x2
-	mvn	w6, w2
-	lsr	x7, x0, #1
-	lsr	x7, x7, x6
-	orr	x3, x3, x7
-	lsl	x7, x0, x2
-	tst	x2, #64
-	csel	x5, x7, x3, ne
-	csel	x4, xzr, x7, ne
+	extr	x5, x1, x0, #57
+	lsl	x4, x0, #7
 	mov	x9, x4
 	mov	x10, x5
 	; return v2

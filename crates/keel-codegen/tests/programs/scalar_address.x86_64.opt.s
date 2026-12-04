@@ -16,9 +16,8 @@
 	# v1 = iconst.i64 8
 	# v2 = ptradd v0, v1
 	# v3 = load.i8 v2
-	movzx	esi, byte ptr [rsi + 8]
 	# v4 = sext.i64 v3
-	movsx	rsi, sil
+	movsx	rsi, byte ptr [rsi + 8]
 	# return v4
 	mov	rax, rsi
 	mov	rsp, rbp
@@ -28,6 +27,51 @@
 .Lscalar_read8_end:
 	.cfi_endproc
 	.size "scalar_read8", .-"scalar_read8"
+	.section	".text","ax",@progbits
+	.globl "scalar_signed"
+	.p2align	4
+	.type	"scalar_signed",@function
+"scalar_signed":
+.Lscalar_signed_begin:
+	.cfi_startproc
+	push	rbp
+	.cfi_def_cfa_offset 16
+	.cfi_offset 6, -16
+	mov	rbp, rsp
+	.cfi_def_cfa_register 6
+	mov	rsi, rdi
+.Lscalar_signed_block0:
+	# v1 = load.i8 v0
+	# v2 = sext.i32 v1
+	movsx	edi, byte ptr [rsi]
+	# v3 = load.i16 v0
+	# v4 = sext.i32 v3
+	movsx	r8d, word ptr [rsi]
+	# v5 = iadd v2, v4
+	add	edi, r8d
+	# v6 = uext.i64 v5
+	# v7 = iconst.i64 2
+	# v8 = ptradd v0, v7
+	add	rsi, 2
+	# v9 = load.i16 v8
+	# v10 = sext.i64 v9
+	movsx	r8, word ptr [rsi]
+	# v12 = load.i32 align 2 v8
+	# v13 = sext.i64 v12
+	movsxd	rsi, dword ptr [rsi]
+	# v14 = isub v10, v13
+	sub	r8, rsi
+	# v15 = iadd v6, v14
+	add	rdi, r8
+	# return v15
+	mov	rax, rdi
+	mov	rsp, rbp
+	pop	rbp
+	.cfi_def_cfa 7, 8
+	ret
+.Lscalar_signed_end:
+	.cfi_endproc
+	.size "scalar_signed", .-"scalar_signed"
 	.section	".text","ax",@progbits
 	.globl "scalar_write16"
 	.p2align	4
@@ -48,9 +92,9 @@
 	# v3 = ptradd v0, v2
 	# store v1, v3
 	mov	word ptr [rsi + 14], di
-	# v12 = iconst.i64 14
-	# v13 = ptradd v0, v12
-	# v6 = load.i16 v13
+	# v10 = iconst.i64 14
+	# v11 = ptradd v0, v10
+	# v6 = load.i16 v11
 	movzx	esi, word ptr [rsi + 14]
 	# v7 = uext.i64 v6
 	# return v7
@@ -85,9 +129,8 @@
 	mov	rdi, rbx
 	call	"scalar_touch"@PLT
 	# v3 = load.i8 v2
-	movzx	esi, byte ptr [rbx + 8]
 	# v4 = sext.i64 v3
-	movsx	rsi, sil
+	movsx	rsi, byte ptr [rbx + 8]
 	# return v4
 	mov	rax, rsi
 	lea	rsp, [rbp + -8]
@@ -224,7 +267,7 @@
 	# v2 = and v0, v1
 	# v3 = iconst.i32 0
 	# v6 = icmp.ne v2, v3
-	test	esi, 15
+	test	sil, 15
 	setne	sil
 	# v7 = uext.i32 v6
 	movzx	esi, sil

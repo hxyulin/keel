@@ -93,8 +93,8 @@ Lfib_block1:
 	mov	x0, x9
 	bl	_fib
 	mov	x20, x0
-	; v12 = iconst.i64 2
-	; v6 = isub v0, v12
+	; v11 = iconst.i64 2
+	; v6 = isub v0, v11
 	sub	x9, x19, #2
 	; v7 = call @fib(v6)
 	mov	x0, x9
@@ -134,11 +134,10 @@ Lfact_block0:
 	; v3 = iconst.i64 1
 	movz	x9, #0x1
 	; brif v2, block2(v3), block1
-	cmp	x19, #0
-	b.eq	Lfact_block2
+	cbz	x19, Lfact_block2
 Lfact_block1:
-	; v10 = iconst.i64 1
-	; v4 = isub v0, v10
+	; v9 = iconst.i64 1
+	; v4 = isub v0, v9
 	sub	x9, x19, #1
 	; v5 = call @fact(v4)
 	mov	x0, x9

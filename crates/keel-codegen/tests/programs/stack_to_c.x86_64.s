@@ -40,9 +40,8 @@
 	# v8 = ptradd v0, v7
 	add	rdi, rbx
 	# v9 = load.i32 v8
-	mov	edi, dword ptr [rdi]
 	# v10 = sext.i64 v9
-	movsxd	rdi, edi
+	movsxd	rdi, dword ptr [rdi]
 	# v11 = iadd v4, v10
 	add	rdi, r12
 	# v12 = iconst.i64 1
@@ -75,17 +74,13 @@
 	mov	rsi, rax
 	# v23 = iconst.i64 285
 	# v24 = icmp.ne v4, v23
-	cmp	r12, 285
-	setne	sil
 	# v25 = iconst.i32 1
-	mov	edi, 1
+	mov	esi, 1
 	# v26 = iconst.i32 0
-	xor	r8d, r8d
+	xor	edi, edi
 	# v27 = select v24, v25, v26
-	test	sil, sil
-	mov	rax, r8
-	cmovne	rax, rdi
-	mov	rsi, rax
+	cmp	r12, 285
+	cmove	rsi, rdi
 	# return v27
 	mov	rax, rsi
 	lea	rsp, [rbp + -16]

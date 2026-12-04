@@ -456,9 +456,6 @@ fn prefers_dispatch_allocation(func: &Function) -> bool {
 }
 
 pub(super) fn mask_test_type(ty: Type, mask: i64, goal: crate::CodegenGoal) -> Option<Type> {
-    if goal != crate::CodegenGoal::Size {
-        return (ty == Type::I32).then_some(Type::I32);
-    }
     let bits = if ty == Type::I32 {
         u64::from(mask as u32)
     } else {
@@ -468,7 +465,8 @@ pub(super) fn mask_test_type(ty: Type, mask: i64, goal: crate::CodegenGoal) -> O
     // no set bits above that width. A 64-bit TEST sign-extends its imm32.
     if u8::try_from(bits).is_ok() {
         Some(Type::I8)
-    } else if u16::try_from(bits).is_ok() {
+    } else if goal == crate::CodegenGoal::Size && u16::try_from(bits).is_ok() {
+        // An imm16 stalls the instruction decoder.
         Some(Type::I16)
     } else if u32::try_from(bits).is_ok() {
         Some(Type::I32)
@@ -558,6 +556,8 @@ pub(super) struct Covers {
     pub packed_sign_values: HashMap<Inst, packed_sign::Plan>,
     pub packed_and_not: HashMap<Inst, [Value; 2]>,
     pub packed_low_loads: HashMap<Inst, Value>,
+    pub literal_operands: HashMap<Inst, (Value, u64)>,
+    pub wide_integers: wide_integer::Plans,
 }
 
 impl Covers {
@@ -610,6 +610,9 @@ impl Covers {
             }
         }
         selection.omitted_defs = crate::kinds::unused_cas_flags(facts);
+        if present.atomic {
+            selection.omitted_defs.extend(unused_rmw_results(facts));
+        }
         selection.large_dispatch_allocation = prefers_dispatch_allocation(func);
         selection.compact_spill_repair = size_preset && !func.attrs.optnone;
         let on = |cover| selection.enabled(cover);
@@ -635,8 +638,7 @@ impl Covers {
             Cover::X86PackedWideLoad,
         ]
         .map(on);
-        let signed_byte = on(Cover::X86SignedByteLoad);
-        let branch_masks = size_preset && present.brif;
+        let signed_load = on(Cover::X86SignedLoad);
         let compact_flags = size_preset
             && !present.inline_asm
             && (!present.intrinsic
@@ -659,12 +661,13 @@ impl Covers {
         if compact_zero_compare && selection.enabled(Cover::X86CompareMemory) {
             fold_memory_compare_immediates(func, uses, &mut selection);
         }
-        if mask_tests && (present.compare || branch_masks) {
+        if mask_tests && (present.compare || present.brif || present.select) {
             selection.fold_mask_tests(
                 func,
                 uses,
                 Cover::X86MaskTest,
-                branch_masks,
+                present.brif,
+                present.select,
                 |ty, mask, _| mask_test_type(ty, mask, goal).is_some(),
             );
         }
@@ -729,9 +732,18 @@ impl Covers {
                 pipeline.selector.x86_features(),
             ));
         }
-        if signed_byte {
-            selection.fold_signed_byte_loads(func, uses);
+        if signed_load {
+            selection.fold_signed_loads(func, uses, Cover::X86SignedLoad);
         }
+        let literal_operands = if present.float_constant
+            && goal != crate::CodegenGoal::Size
+            && selection.enabled(Cover::X86FloatLiteral)
+        {
+            fold_float_literals(func, uses, &mut selection)
+        } else {
+            HashMap::default()
+        };
+        let wide_integers = wide_integer::select(facts, &mut selection);
         Self {
             selection,
             compact_flags,
@@ -741,8 +753,71 @@ impl Covers {
             packed_sign_values,
             packed_and_not,
             packed_low_loads,
+            literal_operands,
+            wide_integers,
         }
     }
+}
+
+/// The old values of atomic operations that nothing reads. They get no
+/// location, which lets the operation be one locked instruction.
+fn unused_rmw_results<'a>(
+    facts: &'a crate::kinds::FunctionFacts<'_>,
+) -> impl Iterator<Item = Value> + 'a {
+    let func = facts.func;
+    func.layout_insts().filter_map(move |(_, inst)| {
+        let InstData::AtomicRmw { args, .. } = *func.inst_data(inst) else {
+            return None;
+        };
+        let result = func.first_result(inst);
+        (func.value_type(func.resolve(args[1])) != Type::I128
+            && facts.machine_uses[result.index()] == 0)
+            .then_some(result)
+    })
+}
+
+/// Reads a float constant with one use from memory at its arithmetic. Both
+/// operand orders of an addition or multiplication give the same value.
+fn fold_float_literals(
+    func: &Function,
+    uses: &[u8],
+    selection: &mut crate::select::Selection,
+) -> HashMap<Inst, (Value, u64)> {
+    let mut literals = HashMap::default();
+    for (_, inst) in func.layout_insts() {
+        let InstData::Binary { op, args } = *func.inst_data(inst) else {
+            continue;
+        };
+        let commutes = match op {
+            BinaryOp::Fadd | BinaryOp::Fmul => true,
+            BinaryOp::Fsub | BinaryOp::Fdiv => false,
+            _ => continue,
+        };
+        let args = args.map(|v| func.resolve(v));
+        for [other, literal] in [args, [args[1], args[0]]]
+            .into_iter()
+            .take(1 + usize::from(commutes))
+        {
+            let ValueDef::Result(fconst, _) = func.value_def(literal) else {
+                continue;
+            };
+            let InstData::Fconst { bits, .. } = *func.inst_data(fconst) else {
+                continue;
+            };
+            if bits != 0
+                && uses[literal.index()] == 1
+                && selection.is_free(inst)
+                && selection.is_free(fconst)
+            {
+                selection.claim(Cover::X86FloatLiteral, inst);
+                selection.cover(fconst);
+                selection.set_operands(inst, vec![other]);
+                literals.insert(inst, (other, bits));
+                break;
+            }
+        }
+    }
+    literals
 }
 
 fn fold_memory_compare_immediates(
