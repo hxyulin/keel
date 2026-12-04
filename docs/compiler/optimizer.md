@@ -403,9 +403,9 @@ and meet the load's alignment contract.
 
 Objects are at most 4096 bytes. Mutable, nonlocal, weak, TLS, explicitly placed
 and relocation-bearing objects remain memory accesses. Volatile and atomic
-loads remain unchanged. Inline assembly and opaque module assembly prevent
-the pass. Module assembly for ELF export records and symbol linkage
-allows folding objects whose names do not appear in those fragments. Opaque
+loads remain unchanged. Opaque module assembly prevents the pass. Inline
+assembly, and module assembly for ELF export records and symbol linkage, prevent
+folding only the objects whose names appear in those fragments. Opaque
 machine-state observers prevent folding within the affected function. The pass
 needs an explicit data layout and honors function optimization policies.
 Balanced and Size run it before their scalar and inlining rounds, so ordinary
@@ -540,7 +540,9 @@ and caller frame restrictions remain active. An existing matching incoming guard
 prevents wrapping the retained call again. Balanced and Size keep their existing
 pipelines.
 A module merged from several inputs gets at least the sum of their Full
-allowances (`Pipeline::inline_allowance`). Reports include the allowance,
+allowances (`Pipeline::inline_allowance`). A frontend can change the size limits
+on a callee, a caller's growth and its number of inlined calls with
+`Pipeline::inline_limits`. Reports include the allowance,
 cumulative ordinary and reserve charges, and each site's admission or first
 rejection reason. The binding-aware variants also admit public definitions
 that carry a [binding promise](function-attributes.md#explicit-non-interposable-binding).
