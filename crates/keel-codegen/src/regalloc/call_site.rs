@@ -320,30 +320,34 @@ fn offer_float_registers(
     }
     let (costs, _) =
         weighted::spill_costs_with_weights(input.func, input.selection, order, &[], weights);
+    // The transfers and the fixed calls before each call. Many values can
+    // cross many calls, so each range takes a difference instead of a walk.
+    let mut totals = vec![(0, 0)];
+    for call in calls {
+        let (traffic, fixed) = totals[totals.len() - 1];
+        let weight = weights[input.func.inst_block(call.inst).index()];
+        totals.push((
+            traffic + 2 * u64::from(weight),
+            fixed + u32::from(!call.split),
+        ));
+    }
     for iv in intervals.iter_mut().filter(|iv| eligible(iv)) {
         let mut traffic = 0;
-        let mut fixed = false;
-        for (_, call) in crossed(calls, &iv.ranges) {
-            fixed |= !call.split;
-            traffic += 2 * u64::from(weights[input.func.inst_block(call.inst).index()]);
+        let mut fixed = 0;
+        for &range in iv.ranges.iter() {
+            let calls = crossed(calls, range);
+            traffic += totals[calls.end].0 - totals[calls.start].0;
+            fixed += totals[calls.end].1 - totals[calls.start].1;
         }
-        iv.crosses_call = fixed || costs[iv.value.index()] <= traffic;
+        iv.crosses_call = fixed != 0 || costs[iv.value.index()] <= traffic;
     }
 }
 
-/// The calls within `ranges` and their indices.
-fn crossed<'a>(
-    calls: &'a [Clobber],
-    ranges: &'a [(u32, u32)],
-) -> impl Iterator<Item = (usize, &'a Clobber)> {
-    ranges.iter().flat_map(move |&(from, to)| {
-        let first = calls.partition_point(|call| call.point <= from);
-        calls
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take_while(move |(_, call)| call.point < to)
-    })
+/// The indices of the calls within a live range.
+fn crossed(calls: &[Clobber], (from, to): (u32, u32)) -> std::ops::Range<usize> {
+    let start = calls.partition_point(|call| call.point <= from);
+    let end = calls.partition_point(|call| call.point < to);
+    start..end.max(start)
 }
 
 fn protect(
@@ -382,7 +386,8 @@ fn protect(
             }
             _ => continue,
         };
-        for (index, call) in crossed(calls, &iv.ranges) {
+        for index in iv.ranges.iter().flat_map(|&range| crossed(calls, range)) {
+            let call = &calls[index];
             if split && call.split && call.preserved & bit == 0 {
                 live[index].push((register, iv_index));
             }
