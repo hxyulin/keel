@@ -15,8 +15,8 @@ use crate::ir_match::{def, int_const};
 use crate::stack_address::{Addresses, max_width};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
-    BinaryOp, Function, InsertPoint, Inst, InstData, MemoryFlags, Purpose, Signature, StackSlot,
-    Type, Value,
+    BinaryOp, Block, Function, InsertPoint, Inst, InstData, MemoryFlags, Purpose, Signature,
+    StackSlot, Type, Value,
 };
 
 /// A byte of a slot.
@@ -162,7 +162,7 @@ pub(crate) fn run(
         }
         work.push((copy, nodes));
     }
-    let mut changed = false;
+    let mut edits = Edits::default();
     for (copy, nodes) in work {
         let kinds = nodes.map(|n| n.map_or(Kind::Unused, |n| *halves.kind(n)));
         let part = |n: usize| {
@@ -179,10 +179,56 @@ pub(crate) fn run(
             [Kind::F32, _] | [_, Kind::F32] if can_split(f, &copy) => vec![part(0), part(1)],
             _ => continue,
         };
-        rewrite(f, addresses, &copy, &parts);
-        changed = true;
+        rewrite(f, addresses, &copy, &parts, &mut edits);
     }
-    changed
+    edits.apply(f)
+}
+
+/// Instructions to replace by new ones. A block can have many, so it is put
+/// together once.
+#[derive(Default)]
+struct Edits {
+    replaced: FxHashMap<Inst, Vec<Inst>>,
+    /// The old length of each block that has its new instructions at the end.
+    lengths: FxHashMap<Block, usize>,
+}
+
+impl Edits {
+    /// Replaces `inst` by what `build` inserts at the point it is given.
+    fn replace<T>(
+        &mut self,
+        f: &mut Function,
+        inst: Inst,
+        build: impl FnOnce(&mut Function, InsertPoint) -> T,
+    ) -> T {
+        let block = f.inst_block(inst);
+        let start = f.block_insts(block).len();
+        self.lengths.entry(block).or_insert(start);
+        let built = build(f, InsertPoint::End(block));
+        let new = &f.block_insts(block)[start..];
+        self.replaced.entry(inst).or_default().extend(new);
+        built
+    }
+
+    fn apply(self, f: &mut Function) -> bool {
+        for (&block, &length) in &self.lengths {
+            let insts = f.block_insts(block)[..length].to_vec();
+            let facts: Vec<_> = (insts.iter())
+                .filter_map(|&i| Some((i, *f.inst_facts(i)?)))
+                .filter(|(i, _)| !self.replaced.contains_key(i))
+                .collect();
+            f.detach_insts(block, 0);
+            for inst in &insts {
+                let new = self.replaced.get(inst);
+                f.attach_insts(block, new.map_or(std::slice::from_ref(inst), |new| new));
+            }
+            for (inst, facts) in facts {
+                f.set_inst_facts(inst, facts)
+                    .expect("the instruction did not change");
+            }
+        }
+        !self.lengths.is_empty()
+    }
 }
 
 /// The place an instruction accesses, in a slot that does not escape.
@@ -334,21 +380,28 @@ fn can_split(f: &Function, copy: &Copy) -> bool {
         })
 }
 
-fn rewrite(f: &mut Function, addresses: &mut Addresses, copy: &Copy, parts: &[(usize, Type)]) {
+fn rewrite(
+    f: &mut Function,
+    addresses: &mut Addresses,
+    copy: &Copy,
+    parts: &[(usize, Type)],
+    edits: &mut Edits,
+) {
     let values: Vec<_> = match copy.word {
         Word::Load(inst) => {
             let InstData::Load { addr, flags, .. } = *f.inst_data(inst) else {
                 unreachable!("a copy starts at a load")
             };
-            let load = |&(delta, ty)| {
-                let (addr, flags) = part(f, addresses, inst, addr, flags, delta);
-                let loc = f.inst_loc(inst);
-                let at = f.ins(InsertPoint::Before(inst)).loc(loc);
-                at.load_with_flags(ty, addr, flags)
-            };
-            parts.iter().map(load).collect()
+            let loc = f.inst_loc(inst);
+            edits.replace(f, inst, |f, at| {
+                let load = |&(delta, ty)| {
+                    let (addr, flags) = part(f, addresses, at, addr, flags, delta);
+                    f.ins(at).loc(loc).load_with_flags(ty, addr, flags)
+                };
+                parts.iter().map(load).collect()
+            })
         }
-        Word::Const(bits) => {
+        Word::Const(bits) => edits.replace(f, copy.stores[0], |f, at| {
             let constant = |&(delta, ty): &(usize, Type)| {
                 let bits = bits >> (delta * 8);
                 let data = match ty {
@@ -359,27 +412,23 @@ fn rewrite(f: &mut Function, addresses: &mut Addresses, copy: &Copy, parts: &[(u
                     },
                     _ => InstData::iconst(ty, bits as i64),
                 };
-                let inst = f.insert_inst(InsertPoint::Before(copy.stores[0]), data);
+                let inst = f.insert_inst(at, data);
                 f.first_result(inst)
             };
             parts.iter().map(constant).collect()
-        }
+        }),
     };
     for &store in &copy.stores {
         let InstData::Store { addr, flags, .. } = *f.inst_data(store) else {
             unreachable!("a copy ends at stores")
         };
-        for (&(delta, _), &value) in parts.iter().zip(&values) {
-            let (addr, flags) = part(f, addresses, store, addr, flags, delta);
-            let loc = f.inst_loc(store);
-            f.ins(InsertPoint::Before(store))
-                .loc(loc)
-                .store_with_flags(value, addr, flags);
-        }
-        f.remove_inst(store);
-    }
-    if let Word::Load(inst) = copy.word {
-        f.remove_inst(inst);
+        let loc = f.inst_loc(store);
+        edits.replace(f, store, |f, at| {
+            for (&(delta, _), &value) in parts.iter().zip(&values) {
+                let (addr, flags) = part(f, addresses, at, addr, flags, delta);
+                f.ins(at).loc(loc).store_with_flags(value, addr, flags);
+            }
+        });
     }
 }
 
@@ -387,7 +436,7 @@ fn rewrite(f: &mut Function, addresses: &mut Addresses, copy: &Copy, parts: &[(u
 fn part(
     f: &mut Function,
     addresses: &mut Addresses,
-    at: Inst,
+    at: InsertPoint,
     addr: Value,
     flags: MemoryFlags,
     delta: usize,
@@ -395,10 +444,8 @@ fn part(
     if delta == 0 {
         return (addr, flags);
     }
-    let offset = f
-        .ins(InsertPoint::Before(at))
-        .iconst(Type::I64, delta as i64);
-    let part = f.ins(InsertPoint::Before(at)).ptradd(addr, offset);
+    let offset = f.ins(at).iconst(Type::I64, delta as i64);
+    let part = f.ins(at).ptradd(addr, offset);
     if let Some(&(slot, base)) = addresses.get(&f.resolve(addr)) {
         addresses.insert(part, (slot, base + delta));
     }

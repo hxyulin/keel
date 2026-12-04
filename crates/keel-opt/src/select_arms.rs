@@ -17,6 +17,10 @@ const SELECTS: usize = 2;
 /// Instructions of both arms together that now always run. Constants cost
 /// little, and a compare becomes the flags of the select that reads it.
 const WORK: usize = 1;
+/// Instructions of an arm besides its jump.
+const BODY: usize = SELECTS + 2 * WORK;
+/// The edge count of a join that the blocks before it absorb at the end.
+const LONG: u32 = u32::MAX;
 
 pub(crate) fn run(f: &mut Function, target: VectorTarget) -> bool {
     let mut edges = Scratch::filled(f.num_blocks(), 0u32);
@@ -34,6 +38,7 @@ pub(crate) fn run(f: &mut Function, target: VectorTarget) -> bool {
     blocks.extend(f.blocks());
     // Emptied blocks leave the layout together at the end.
     let mut dead: Scratch<Block> = Scratch::new();
+    let mut long = false;
     let mut changed = false;
     for &head in blocks.iter().rev() {
         while let Some([yes, no]) = find(f, head, &edges, target) {
@@ -53,26 +58,62 @@ pub(crate) fn run(f: &mut Function, target: VectorTarget) -> bool {
             }
             let args = selects(f, term, cond, &yes.join.args, &no.join.args);
             let join = yes.join.block;
-            // Only an unreachable loop passes the join its own parameter.
-            let own = |arg| f.block_params(join).contains(arg);
-            if edges[join.index()] == 2 && !args.iter().any(own) {
-                for (&param, &arg) in f.block_params(join).to_vec().iter().zip(&args) {
-                    f.replace_all_uses(param, arg);
+            let dest = BlockCall { block: join, args };
+            f.replace_inst(term, InstData::Jump { dest });
+            edges[join.index()] -= 1;
+            if edges[join.index()] == 1 {
+                // A long join cannot become part of an arm. Keep it for the
+                // end: moving a chain of them once takes linear time.
+                if f.block_insts(join).len() > BODY + 1 {
+                    edges[join.index()] = LONG;
+                    long = true;
+                } else if absorb(f, head, join) {
+                    edges[join.index()] = 0;
+                    dead.push(join);
                 }
-                f.remove_inst(term);
-                f.move_insts_to_end(join, 0, head);
-                edges[join.index()] = 0;
-                dead.push(join);
-            } else {
-                let dest = BlockCall { block: join, args };
-                f.replace_inst(term, InstData::Jump { dest });
-                edges[join.index()] -= 1;
             }
             changed = true;
         }
     }
+    for &head in blocks.iter().filter(|_| long) {
+        // A removed arm still has its jump.
+        while edges[head.index()] != 0
+            && let Some(&term) = f.block_insts(head).last()
+            && let InstData::Jump { dest } = f.inst_data(term)
+            && let join = dest.block
+            && edges[join.index()] == LONG
+            && absorb(f, head, join)
+        {
+            edges[join.index()] = 0;
+            dead.push(join);
+        }
+    }
     f.remove_blocks(&dead);
     changed
+}
+
+/// Move the instructions of `join` into `head`, the only block that jumps to it.
+fn absorb(f: &mut Function, head: Block, join: Block) -> bool {
+    let &term = f.block_insts(head).last().expect("a jump");
+    let InstData::Jump { dest } = f.inst_data(term).clone() else {
+        unreachable!("a jump")
+    };
+    // Only an unreachable loop passes the join its own parameter or jumps back.
+    let params = f.block_params(join).to_vec();
+    if head == join
+        || dest
+            .args
+            .iter()
+            .any(|&arg| params.contains(&f.resolve(arg)))
+    {
+        return false;
+    }
+    for (&param, &arg) in params.iter().zip(&dest.args) {
+        f.replace_all_uses(param, arg);
+    }
+    f.remove_inst(term);
+    f.move_insts_to_end(join, 0, head);
+    true
 }
 
 /// Where the arm instructions go. A compare stays next to its selects, so the
@@ -189,7 +230,7 @@ fn arm(f: &Function, dest: &BlockCall, edges: &[u32]) -> Option<Arm> {
     let InstData::Jump { dest: join } = f.inst_data(term) else {
         return None;
     };
-    let cheap = body.len() <= SELECTS + 2 * WORK
+    let cheap = body.len() <= BODY
         && body.iter().all(|&i| {
             (speculatable(f, i) || quiet_float(f, i))
                 && f.inst_results(i).iter().all(|&v| f.resolve(v) == v)
@@ -236,6 +277,38 @@ mod tests {
         assert_eq!(after.functions[0].blocks().count(), 1);
         keel_ir::verify_module(&after).unwrap();
         for x in [i32::MIN, -1, 0, 1, 254, 255, 256, i32::MAX] {
+            let [old, new] =
+                [&before, &after].map(|m| Interpreter::new(m).call("run", &[Val::I32(x as _)]));
+            assert_eq!(old, new, "{x}");
+        }
+    }
+
+    #[test]
+    fn a_chain_of_long_joins_becomes_one_block() {
+        let mut source = String::from("func @run(i32) -> i32 {\nblock0(v0: i32):\n");
+        for n in 0..4 {
+            let (param, join, v) = (10 * n, n + 1, 10 * n + 1);
+            let next = 10 * (n + 1);
+            source += &format!("v{v} = iconst.i32 {n}\n");
+            source += &format!("v{} = icmp.slt v{param}, v{v}\n", v + 1);
+            source += &format!(
+                "brif v{}, block{join}(v{v}), block{join}(v{param})\n",
+                v + 1
+            );
+            source += &format!("block{join}(v{}: i32):\n", v + 2);
+            source += &format!("v{} = imul v{}, v{}\n", v + 3, v + 2, v + 2);
+            source += &format!("v{} = isub v{}, v{}\n", v + 4, v + 3, v + 2);
+            source += &format!("v{} = xor v{}, v{}\n", v + 5, v + 4, v + 2);
+            source += &format!("v{} = iadd v{}, v{}\n", v + 6, v + 5, v + 2);
+            source += &format!("v{next} = isub v{}, v{}\n", v + 6, v + 3);
+        }
+        source += "return v40\n}";
+        let before = keel_ir::parse(&source).unwrap();
+        let mut after = before.clone();
+        assert!(run(&mut after.functions[0], VectorTarget::Portable));
+        assert_eq!(after.functions[0].blocks().count(), 1);
+        keel_ir::verify_module(&after).unwrap();
+        for x in [i32::MIN, -1, 0, 1, 2, 3, i32::MAX] {
             let [old, new] =
                 [&before, &after].map(|m| Interpreter::new(m).call("run", &[Val::I32(x as _)]));
             assert_eq!(old, new, "{x}");

@@ -6,6 +6,8 @@ use keel_ir::{
 };
 
 use crate::ModuleContext;
+use keel_ir::fxhash::FxHashSet;
+use std::cell::LazyCell;
 
 const MIN_CASES: usize = 5;
 /// The largest table, and the largest one that may be sparse.
@@ -147,8 +149,8 @@ fn run(module: &mut Module, context: &mut ModuleContext<'_>) -> bool {
     context.changed.resize(module.functions.len(), false);
     let mut tables: Vec<DataObject> = Vec::new();
     let mut serial = 0;
-    for index in 0..module.functions.len() {
-        let f = &module.functions[index];
+    let mut plans: Vec<(usize, Vec<Plan>)> = Vec::new();
+    for (index, f) in module.functions.iter().enumerate() {
         if !context.enabled(f)
             || f.attrs.optnone
             || f.attrs.naked
@@ -158,21 +160,30 @@ fn run(module: &mut Module, context: &mut ModuleContext<'_>) -> bool {
         {
             continue;
         }
-        let plans: Vec<_> = f
+        let found: Vec<_> = f
             .blocks()
             .filter_map(|b| plan(f, *f.block_insts(b).last()?))
             .collect();
+        if !found.is_empty() {
+            plans.push((index, found));
+        }
+    }
+    let data = LazyCell::new(|| {
+        let local = module.data.iter().filter(|data| !data.thread_local);
+        local
+            .map(|data| data.name.as_str())
+            .collect::<FxHashSet<_>>()
+    });
+    let local = |entry: &Constant| match entry {
+        Constant::Bits(_) => true,
+        Constant::Address(name) => data.contains(name.as_str()),
+    };
+    for (_, plans) in &mut plans {
+        plans.retain(|plan| plan.entries.iter().all(local));
+    }
+    for (index, plans) in plans {
         let mut changed = false;
         for plan in plans {
-            let local = |entry: &Constant| match entry {
-                Constant::Bits(_) => true,
-                Constant::Address(name) => module
-                    .data_object(name)
-                    .is_some_and(|data| !data.thread_local),
-            };
-            if !plan.entries.iter().all(local) {
-                continue;
-            }
             let (ty, init) = table(
                 module.functions[index].value_type(plan.args[plan.picked]),
                 &plan,

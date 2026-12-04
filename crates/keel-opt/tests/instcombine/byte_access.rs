@@ -134,3 +134,30 @@ fn byte_accesses_keep_faults_effects_gaps_and_shared_values() {
         assert_eq!(accesses(&before), accesses(&after), "{source}\n{after}");
     }
 }
+
+#[test]
+fn a_shifted_out_first_byte_keeps_the_loads_apart() {
+    // The wide load gives bytes 1 to 3 of the result only.
+    let (before, after) = super::optimize(
+        "func @f(ptr) -> i32 {
+        block0(v0: ptr):
+            v1 = load.i32 trap_ub v0
+            v2 = bswap v1
+            v3 = iconst.i32 8
+            v4 = shl v2, v3
+            v5 = iconst.i64 4
+            v6 = ptradd v0, v5
+            v7 = load.i8 trap_ub v6
+            v8 = uext.i32 v7
+            v9 = or v4, v8
+            return v9
+        }",
+    );
+    let [old, new] = [&before, &after].map(|module| {
+        let mut interp = Interpreter::new(module);
+        let mem = interp.memory_mut().alloc_bytes(&MEMORY[..5], 1);
+        interp.call("f", &[Val::Ptr(mem)])
+    });
+    assert_eq!(old, Outcome::Return(vec![Val::I32(0x8001_ff34u32 as _)]));
+    assert_eq!(old, new, "{after}");
+}

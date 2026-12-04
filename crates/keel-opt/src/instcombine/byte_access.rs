@@ -4,6 +4,7 @@
 //! access touches exactly their bytes.
 use super::{LazyUsers, Rule, Uses};
 use crate::ir_match::{binary_args, def, int_const};
+use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
     BinaryOp, Block, ConvertOp, Function, InsertPoint, Inst, InstData as D, MemoryEffects,
     MemoryFlags, Type, UnaryOp, Value,
@@ -18,7 +19,7 @@ const MAX_WINDOW: usize = 128;
 /// `base + index + offset`. Only literal offsets are peeled; other address
 /// arithmetic stays an opaque root. Never infer adjacency from alignment or
 /// pointer ordering.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Address {
     root: (Value, Option<Value>),
     offset: i64,
@@ -167,8 +168,9 @@ impl Assembly {
     }
 }
 
-/// The size of a run of consecutive bytes, and whether they are reversed.
-fn run_of(bytes: &[Option<Address>]) -> Option<(usize, bool)> {
+/// The lowest address and the size of a run of consecutive bytes, and whether
+/// they are reversed.
+fn run_of(bytes: &[Option<Address>]) -> Option<(Address, usize, bool)> {
     let size = bytes.iter().take_while(|b| b.is_some()).count();
     if !matches!(size, 2 | 4 | 8) || bytes[size..].iter().any(|b| b.is_some()) {
         return None;
@@ -180,19 +182,26 @@ fn run_of(bytes: &[Option<Address>]) -> Option<(usize, bool)> {
         })
     };
     if follows(1) {
-        Some((size, false))
+        Some((first, size, false))
     } else {
-        follows(-1).then_some((size, true))
+        follows(-1).then_some((bytes[size - 1]?, size, true))
     }
 }
 
-fn combine_loads(f: &mut Function, uses: &LazyUsers, assembly: &mut Assembly, root: Inst) -> bool {
+/// Adds the instructions it replaces to `dead`.
+fn combine_loads(
+    f: &mut Function,
+    uses: &LazyUsers,
+    assembly: &mut Assembly,
+    root: Inst,
+    dead: &mut FxHashSet<Inst>,
+) -> bool {
     assembly.chain.clear();
     assembly.loads.clear();
     let value = f.first_result(root);
     let block = f.inst_block(root);
     let bytes = assembly.bytes(f, block, value);
-    let Some((size, reversed)) = bytes.and_then(|bytes| run_of(&bytes)) else {
+    let Some((lowest, size, reversed)) = bytes.and_then(|bytes| run_of(&bytes)) else {
         return false;
     };
     let Assembly { chain, loads } = assembly;
@@ -203,11 +212,8 @@ fn combine_loads(f: &mut Function, uses: &LazyUsers, assembly: &mut Assembly, ro
     {
         return false;
     }
-    let insts = f.block_insts(block);
-    let Some(end) = insts.iter().position(|&i| i == root) else {
-        return false;
-    };
-    let window = &insts[end.saturating_sub(2 * MAX_WINDOW)..end];
+    let end = f.inst_index(root);
+    let window = &f.block_insts(block)[end.saturating_sub(2 * MAX_WINDOW)..end];
     let position = |inst| window.iter().position(|&i| i == inst);
     let Some(order) = loads
         .iter()
@@ -231,6 +237,10 @@ fn combine_loads(f: &mut Function, uses: &LazyUsers, assembly: &mut Assembly, ro
         _ => unreachable!(),
     };
     loads.sort_by_key(|&i| address(f, access(f, i).0).map(|a| a.offset));
+    // A shift can drop the first bytes of the lowest load.
+    if address(f, access(f, loads[0]).0) != Some(lowest) {
+        return false;
+    }
     let flags: Vec<_> = loads.iter().map(|&i| access(f, i).1).collect();
     let Some(flags) = combined(&flags) else {
         return false;
@@ -252,9 +262,7 @@ fn combine_loads(f: &mut Function, uses: &LazyUsers, assembly: &mut Assembly, ro
         whole = f.ins(at).convert(ConvertOp::Uext, ty, whole);
     }
     f.replace_all_uses(value, whole);
-    for &inst in &*chain {
-        f.remove_inst(inst);
-    }
+    dead.extend(&*chain);
     Rule::ByteLoads.hit();
     true
 }
@@ -310,8 +318,13 @@ fn byte_store(f: &Function, inst: Inst) -> Option<ByteStore> {
     })
 }
 
-/// Combines stores that only pure instructions separate.
-fn combine_stores(f: &mut Function, mut stores: Vec<ByteStore>) -> bool {
+/// Combines stores that only pure instructions separate, and adds those it
+/// replaces to `dead`.
+fn combine_stores(
+    f: &mut Function,
+    mut stores: Vec<ByteStore>,
+    dead: &mut FxHashSet<Inst>,
+) -> bool {
     let Some(at) = stores.last().map(|s| InsertPoint::Before(s.inst)) else {
         return false;
     };
@@ -320,7 +333,7 @@ fn combine_stores(f: &mut Function, mut stores: Vec<ByteStore>) -> bool {
     if stores.windows(2).any(same) {
         return false;
     }
-    let mut replaced = Vec::new();
+    let mut changed = false;
     let mut rest = &stores[..];
     while rest.len() > 1 {
         let found = [8, 4, 2].into_iter().find_map(|size| {
@@ -355,14 +368,22 @@ fn combine_stores(f: &mut Function, mut stores: Vec<ByteStore>) -> bool {
             value = f.ins(at).unary(UnaryOp::Bswap, value);
         }
         f.ins(at).store_with_flags(value, addr, flags);
-        replaced.extend(run.iter().map(|s| s.inst));
+        dead.extend(run.iter().map(|s| s.inst));
+        changed = true;
         Rule::ByteStores.hit();
         rest = left;
     }
-    for &inst in &replaced {
-        f.remove_inst(inst);
+    changed
+}
+
+/// Takes the instructions out of their blocks, each block at once.
+fn remove(f: &mut Function, dead: &FxHashSet<Inst>) {
+    let blocks: FxHashSet<_> = dead.iter().map(|&i| f.inst_block(i)).collect();
+    for block in blocks {
+        let insts = f.block_insts(block).iter().copied();
+        let removed: Vec<_> = insts.filter(|i| dead.contains(i)).collect();
+        f.remove_insts(block, &removed);
     }
-    !replaced.is_empty()
 }
 
 /// Whether `value` looks like one part of an assembly: shifted or extended.
@@ -421,11 +442,15 @@ pub(super) fn run(f: &mut Function) -> bool {
     // last in a block and contain the inner ones.
     let uses = LazyUsers::new(f);
     let mut assembly = Assembly::default();
+    let mut dead = FxHashSet::default();
     for root in assemblies.into_iter().rev() {
-        changed |= !f.is_removed(root) && combine_loads(f, &uses, &mut assembly, root);
+        changed |= !dead.contains(&root) && combine_loads(f, &uses, &mut assembly, root, &mut dead);
     }
     for group in groups {
-        changed |= combine_stores(f, group);
+        changed |= combine_stores(f, group, &mut dead);
+    }
+    if changed {
+        remove(f, &dead);
     }
     changed
 }
