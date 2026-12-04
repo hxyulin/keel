@@ -6,6 +6,8 @@ mod boolean;
 mod byte_access;
 #[path = "instcombine/canonical_constants.rs"]
 mod canonical_constants;
+#[path = "instcombine/conditions.rs"]
+mod conditions;
 #[path = "instcombine/overflow_fold.rs"]
 mod overflow_fold;
 

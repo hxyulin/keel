@@ -11,7 +11,7 @@
 
 use crate::const_fold::constant;
 use crate::scratch::Scratch;
-use keel_ir::{BinaryOp, Block, BlockCall, EntityRef, Function, InstData, ValueDef};
+use keel_ir::{BinaryOp, Block, BlockCall, EntityRef, Function, Inst, InstData, IntCC, ValueDef};
 
 pub fn run(func: &mut Function) -> bool {
     let mut changed = false;
@@ -132,11 +132,47 @@ pub(crate) fn fold_branches(func: &mut Function) -> bool {
             let dest = dest.clone();
             func.replace_inst(term, InstData::Jump { dest });
             changed = true;
-        } else if crate::if_convert::fold_same_destination(func, term) {
+        } else if crate::if_convert::fold_same_destination(func, term)
+            || fold_comparison_switch(func, block, term)
+        {
             changed = true;
         }
     }
     changed
+}
+
+/// A match on the result of a three-way comparison branches on the comparison.
+fn fold_comparison_switch(func: &mut Function, block: Block, term: Inst) -> bool {
+    let Some(found) = crate::instcombine::conditions::switch(func, term) else {
+        return false;
+    };
+    let args = found.args;
+    let test = |func: &mut Function, block, cond, dests| {
+        let icmp = func.append_inst(block, InstData::Icmp { cond, args });
+        func.set_inst_loc(icmp, func.inst_loc(term));
+        let cond = func.first_result(icmp);
+        let dests = Box::new(dests);
+        func.append_inst(block, InstData::Brif { cond, dests });
+    };
+    let [less, equal, greater] = found.dests;
+    let (cond, dests) = if same_call(func, &equal, &greater) {
+        (found.less, [less, greater])
+    } else if same_call(func, &less, &greater) {
+        (IntCC::Eq, [equal, greater])
+    } else if same_call(func, &less, &equal) {
+        (found.less.swapped(), [greater, less])
+    } else {
+        let rest = func.create_block();
+        test(func, rest, IntCC::Eq, [equal, greater]);
+        let rest = BlockCall {
+            block: rest,
+            args: Vec::new(),
+        };
+        (found.less, [less, rest])
+    };
+    func.remove_inst(term);
+    test(func, block, cond, dests);
+    true
 }
 
 /// Whether two block calls go to the same block with the same arguments.
