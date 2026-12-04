@@ -750,7 +750,17 @@ fn keep_value(f: &mut Function, plan: &Plan, held: &Held) -> Block {
         trap_ub: true,
         ..Default::default()
     };
-    // The loop or the block after it always loads the first pointer.
+    // The loop or the block after it always loads the first pointer, but maybe
+    // only the latter.
+    let first_flags = held.reads.iter().fold(flags, |flags, &read| {
+        let D::Load { flags: read, .. } = f.inst_data(read) else {
+            unreachable!("`exit_reads` returns loads")
+        };
+        MemoryFlags {
+            align: flags.align.min(read.align),
+            ..flags
+        }
+    });
     let D::Jump { dest } = f.inst_data(entry).clone() else {
         unreachable!("a preheader jumps to its header")
     };
@@ -758,7 +768,7 @@ fn keep_value(f: &mut Function, plan: &Plan, held: &Held) -> Block {
         keel_ir::InsertPoint::Before(entry),
         D::Load {
             ty,
-            flags,
+            flags: first_flags,
             addr: dest.args[held.index],
         },
     );

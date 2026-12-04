@@ -279,6 +279,21 @@ fn a_kept_pointer_becomes_the_value_it_points_to() {
 }
 
 #[test]
+fn a_kept_pointer_may_be_unaligned_when_the_loop_does_not_run() {
+    let source = POINTER_TO_MAXIMUM
+        .replace("v11 = load.i32 ", "v11 = load.i32 align 4 ")
+        .replace("v12 = load.i32 ", "v12 = load.i32 align 4 ");
+    for target in TARGETS {
+        let m = optimize(&source, target, true);
+        let mut interp = Interpreter::new(&m);
+        let data = interp.memory_mut().alloc_bytes(&[0, 1, 2, 3, 4], 4);
+        let args = [Val::Ptr(data + 1), Val::I64(1), Val::I32(0)];
+        let expected = Outcome::Return(vec![Val::I32(0x0403_0201)]);
+        assert_eq!(interp.call("f", &args), expected);
+    }
+}
+
+#[test]
 fn loops_of_one_function_do_not_disturb_each_other() {
     // Finds the unsigned maximum, then the signed one three times, in an outer
     // loop. Both searches start from the same pointer.
