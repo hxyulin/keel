@@ -143,6 +143,16 @@ fn number(
                 changed = true;
                 continue;
             }
+            if let InstData::Select { args: [cond, a, b] } = *data
+                && affected.as_ref().is_none_or(|flags| flags[cond.index()])
+                && let Some(taken) = truth[func.resolve(cond).index()]
+            {
+                let result = func.first_result(inst);
+                func.replace_all_uses(result, if taken { a } else { b });
+                removed.push(inst);
+                changed = true;
+                continue;
+            }
             let mut has_operand = false;
             if keep_literals {
                 data.for_each_operand(|_| has_operand = true);

@@ -159,6 +159,106 @@ block4:
     }
 }
 #[test]
+fn every_implied_comparison_folds_and_no_other() {
+    const CONDITIONS: [&str; 10] = [
+        "eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge",
+    ];
+    let values = [0u64, 1, 127, 128, 255];
+    for first in CONDITIONS {
+        for second in CONDITIONS {
+            for swapped in [false, true] {
+                let args = if swapped { "v1, v0" } else { "v0, v1" };
+                let original = parse(&format!(
+                    "func @f(i8, i8) -> i8 {{
+block0(v0: i8, v1: i8):
+ v2 = icmp.{first} v0, v1
+ brif v2, block1, block2
+block1:
+ v3 = icmp.{second} {args}
+ v4 = iconst.i8 1
+ v5 = iconst.i8 2
+ v6 = select v3, v4, v5
+ return v6
+block2:
+ v7 = iconst.i8 3
+ return v7
+}}"
+                ))
+                .unwrap();
+                let mut m = original.clone();
+                keel_opt::run_passes(&mut m, &["branch-facts"]).unwrap();
+                verify_module(&m).unwrap();
+                let mut results = std::collections::BTreeSet::new();
+                for a in values {
+                    for b in values {
+                        let expected = support::execute(&original.functions[0], &[a, b]);
+                        assert_eq!(support::execute(&m.functions[0], &[a, b]), expected);
+                        results.insert(expected);
+                    }
+                }
+                let decided = !(results.contains(&1) && results.contains(&2));
+                assert_eq!(!m.to_string().contains("select"), decided, "{m}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rotated_loop_drops_a_check_only_when_both_entries_prove_it() {
+    let source = |guard: &str, latch: &str, limit: &str| {
+        format!(
+            "func @f(i64, i64, i64) -> i64 {{
+block0(v0: i64, v1: i64, v2: i64):
+ v3 = icmp.{guard}
+ brif v3, block1(v0), block4(v0)
+block1(v4: i64):
+ v5 = icmp.ult v4, {limit}
+ brif v5, block2, block3
+block2:
+ v6 = iconst.i64 3
+ v7 = iadd v4, v6
+ v8 = icmp.{latch}
+ brif v8, block1(v7), block4(v7)
+block3:
+ v9 = iconst.i64 -1
+ return v9
+block4(v10: i64):
+ return v10
+}}"
+        )
+    };
+    for (guard, latch, limit, folds) in [
+        ("ult v0, v1", "ult v7, v1", "v1", true),
+        ("ugt v1, v0", "ult v7, v1", "v1", true),
+        ("ne v0, v1", "ult v7, v1", "v1", false),
+        ("ult v0, v1", "ult v2, v1", "v1", false),
+        ("ult v0, v1", "ult v7, v2", "v1", false),
+        ("ult v0, v1", "slt v7, v1", "v1", false),
+        ("ult v0, v1", "ult v7, v1", "v2", false),
+    ] {
+        let original = parse(&source(guard, latch, limit)).unwrap();
+        let mut m = original.clone();
+        keel_opt::run_passes(&mut m, &["branch-facts"]).unwrap();
+        verify_module(&m).unwrap();
+        assert_eq!(
+            branches(&m.functions[0]),
+            if folds { 2 } else { 3 },
+            "{guard} {latch}"
+        );
+        for a in [0, 1, 5, 9] {
+            for b in [0, 4, 9, 10] {
+                for c in [0, 7, 20] {
+                    assert_eq!(
+                        support::execute(&m.functions[0], &[a, b, c]),
+                        support::execute(&original.functions[0], &[a, b, c])
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn duplicate_edges_cannot_establish_comparison_truth() {
     let src = "func @f(i64,i64) -> i64 {
 block0(v0:i64,v1:i64):
