@@ -34,6 +34,25 @@ fn guarded_single_exit_rotation_verifies_and_is_idempotent() {
     assert!(keel_opt::DEFAULT_PIPELINE.contains(&"loop-rotate"));
 }
 #[test]
+fn a_loop_that_tests_for_its_exit_first_is_rotated_too() {
+    let inverted = source()
+        .replace("icmp.ne v2,v3", "icmp.eq v2,v3")
+        .replace("brif v4,block2,block4", "brif v4,block4,block2");
+    let original = keel_ir::parse(&inverted).unwrap();
+    let mut m = original.clone();
+    keel_opt::run_passes(&mut m, &["loop-rotate"]).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let f = &m.functions[0];
+    let tests = |f: &keel_ir::Function| {
+        f.layout_insts()
+            .filter(|(_, i)| matches!(f.inst_data(*i), keel_ir::InstData::Brif { .. }))
+            .count()
+    };
+    assert_eq!(tests(f), tests(&original.functions[0]) + 1, "{m}");
+    assert_eq!(support::execute(f, &[0, 0]), 0);
+}
+
+#[test]
 fn balanced_keeps_a_repeatedly_stored_field_in_a_register() {
     let src = "func @mix(ptr,i64) -> i64 {
 entry(v0:ptr,v1:i64):

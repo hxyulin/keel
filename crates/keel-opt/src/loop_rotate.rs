@@ -59,20 +59,15 @@ fn rotate(f: &mut Function, h: Block, batched: bool) -> bool {
     let D::Brif { dests, .. } = f.inst_data(branch) else {
         return false;
     };
-    let (body, exit) = (dests[0].block, dests[1].block);
-    if body == h
-        || exit == h
-        || body == exit
-        || !f.block_params(body).is_empty()
-        || !dests[0].args.is_empty()
-    {
+    let dests = dests.clone();
+    if dests[0].block == dests[1].block || dests.iter().any(|dest| dest.block == h) {
         return false;
     }
     let analysis = crate::analysis::get(f);
     let (cfg, dom) = (&analysis.cfg, &analysis.dom);
     let preds = cfg.preds(h);
     // Every external predecessor still goes through the original guard.
-    if (!batched && !(2..=3).contains(&preds.len())) || cfg.preds(body) != [h] {
+    if !batched && !(2..=3).contains(&preds.len()) {
         return false;
     }
     // Only cheap total tests may be duplicated. In particular never duplicate a
@@ -118,7 +113,18 @@ fn rotate(f: &mut Function, h: Block, batched: bool) -> bool {
         }
         work.extend(cfg.preds(b).iter().copied());
     }
-    if !region.contains(&body) || region.contains(&exit) {
+    // Either target can enter the body: `while !done()` exits on true.
+    let [first, second] = &*dests;
+    let entry = match (
+        region.contains(&first.block),
+        region.contains(&second.block),
+    ) {
+        (true, false) => first,
+        (false, true) => second,
+        _ => return false,
+    };
+    let body = entry.block;
+    if !entry.args.is_empty() || !f.block_params(body).is_empty() || cfg.preds(body) != [h] {
         return false;
     }
     for b in region.iter().copied().chain([h]) {
