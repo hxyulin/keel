@@ -585,8 +585,19 @@ impl Graph<'_> {
         }
     }
 
-    /// How `next` keeps the smaller or larger of parameter `index` and a value.
-    fn extreme(&self, next: Id, index: usize) -> Option<(IntCC, Id)> {
+    /// The value at the address `id`, which the loop has already loaded.
+    fn pointee(&mut self, ty: Type, id: Id) -> Option<Id> {
+        if let Node::Select([cond, yes, no]) = self.nodes[id] {
+            let yes = self.pointee(ty, yes)?;
+            let no = self.pointee(ty, no)?;
+            return self.select(cond, yes, no);
+        }
+        self.ids.get(&Node::Load(ty, id)).copied()
+    }
+
+    /// How `next` keeps the smaller or larger of `current` and another value.
+    /// `current` is parameter `index` or the value it points to.
+    fn extreme(&self, next: Id, current: Id, index: usize) -> Option<(IntCC, Id)> {
         let Node::Select([cond, yes, no]) = self.nodes[next] else {
             return None;
         };
@@ -599,10 +610,12 @@ impl Graph<'_> {
         } else if [a, b] != [yes, no] {
             return None;
         }
-        let other = match (self.nodes[yes], self.nodes[no]) {
-            (Node::Param(i), _) if i == index => no,
-            (_, Node::Param(i)) if i == index => yes,
-            _ => return None,
+        let other = if yes == current {
+            no
+        } else if no == current {
+            yes
+        } else {
+            return None;
         };
         let cc = match cc {
             IntCC::Slt | IntCC::Sle => IntCC::Slt,
@@ -624,7 +637,223 @@ enum Role {
     Extreme(IntCC, Id),
 }
 
+/// A header parameter that points to the value the loop keeps.
+struct Held {
+    index: usize,
+    /// The node that loads the value.
+    load: Id,
+    /// Loads of the value after the loop.
+    reads: Vec<Inst>,
+}
+
+/// The uses of `pointer` after the loop, if they all load the value the loop
+/// left it at.
+fn exit_reads(
+    f: &Function,
+    lp: &keel_ir::loops::Loop<'_>,
+    exit: Block,
+    pointer: Value,
+    ty: Type,
+) -> Option<Vec<Inst>> {
+    if crate::analysis::get(f).cfg.preds(exit) != [lp.header] {
+        return None;
+    }
+    let mut reads = Vec::new();
+    let mut unwritten = true;
+    for &i in f.block_insts(exit) {
+        match *f.inst_data(i) {
+            D::Load {
+                ty: read,
+                flags,
+                addr,
+            } if f.resolve(addr) == pointer => {
+                if !unwritten || read != ty || flags.volatile || !(flags.trap_ub || flags.notrap) {
+                    return None;
+                }
+                reads.push(i);
+            }
+            D::Load { .. }
+            | D::Binary { .. }
+            | D::Convert { .. }
+            | D::Icmp { .. }
+            | D::Select { .. }
+            | D::Iconst { .. } => {}
+            _ => unwritten = false,
+        }
+    }
+    let mut uses = 0;
+    for (block, i) in f.layout_insts() {
+        if !lp.blocks.contains(&block) {
+            f.inst_data(i)
+                .for_each_operand(|v| uses += usize::from(f.resolve(v) == pointer));
+        }
+    }
+    // The header's own edges are inside the loop, so check them as well.
+    let &branch = f.block_insts(lp.header).last()?;
+    f.inst_data(branch)
+        .for_each_operand(|v| uses += usize::from(f.resolve(v) == pointer));
+    (!reads.is_empty() && uses == reads.len()).then_some(reads)
+}
+
+/// Makes the loop keep the value itself, in one block without branches.
+fn keep_value(f: &mut Function, plan: &Plan, held: &Held) {
+    let &entry = f.block_insts(plan.pre).last().expect("a preheader jumps");
+    let &branch = f
+        .block_insts(plan.header)
+        .last()
+        .expect("a header branches");
+    let ty = plan.types[held.load];
+    let flags = MemoryFlags {
+        align: plan.align,
+        trap_ub: true,
+        ..Default::default()
+    };
+    // The loop or the block after it always loads the first pointer.
+    let D::Jump { dest } = f.inst_data(entry).clone() else {
+        unreachable!("a preheader jumps to its header")
+    };
+    let first = f.insert_inst(
+        keel_ir::InsertPoint::Before(entry),
+        D::Load {
+            ty,
+            flags,
+            addr: dest.args[held.index],
+        },
+    );
+    let first = f.first_result(first);
+    let value = f.append_block_param(plan.header, ty);
+    let mut params = f.block_params(plan.header).to_vec();
+    params.pop();
+
+    let body = f.create_block();
+    let mut scalar = Scalar {
+        nodes: &plan.nodes,
+        params: &params,
+        flags,
+        done: FxHashMap::from_iter([(held.load, value)]),
+    };
+    let mut next: Vec<_> = plan
+        .next
+        .iter()
+        .map(|&id| scalar.emit(f, body, id))
+        .collect();
+    let last = next.remove(held.index);
+    next.push(last);
+    jump(f, body, plan.header, next);
+
+    let mut args = dest.args;
+    args.remove(held.index);
+    args.push(first);
+    *f.inst_data_mut(entry) = D::Jump {
+        dest: BlockCall {
+            block: plan.header,
+            args,
+        },
+    };
+    for dest in f.inst_data_mut(branch).branch_dests_mut() {
+        if plan.body.contains(&dest.block) {
+            *dest = BlockCall {
+                block: body,
+                args: vec![],
+            };
+        }
+    }
+    for &read in &held.reads {
+        f.replace_all_uses(f.first_result(read), value);
+        f.remove_inst(read);
+    }
+    f.remove_blocks(&plan.body);
+    f.remove_block_param(plan.header, held.index);
+}
+
+/// Recomputes nodes as scalars.
+struct Scalar<'a> {
+    nodes: &'a [Node],
+    params: &'a [Value],
+    flags: MemoryFlags,
+    done: FxHashMap<Id, Value>,
+}
+
+impl Scalar<'_> {
+    fn emit(&mut self, f: &mut Function, block: Block, id: Id) -> Value {
+        if let Some(&value) = self.done.get(&id) {
+            return value;
+        }
+        let data = match self.nodes[id] {
+            Node::Param(index) => return self.params[index],
+            Node::Outside(v) => return v,
+            Node::Const(ty, n) => D::iconst(ty, n),
+            Node::Binary(op, args) => D::Binary {
+                op,
+                args: args.map(|arg| self.emit(f, block, arg)),
+            },
+            Node::Convert(op, ty, arg) => D::Convert {
+                op,
+                ty,
+                arg: self.emit(f, block, arg),
+            },
+            Node::Icmp(cond, args) => D::Icmp {
+                cond,
+                args: args.map(|arg| self.emit(f, block, arg)),
+            },
+            Node::Select(args) => D::Select {
+                args: args.map(|arg| self.emit(f, block, arg)),
+            },
+            Node::Load(ty, addr) => D::Load {
+                ty,
+                flags: self.flags,
+                addr: self.emit(f, block, addr),
+            },
+        };
+        let value = emit(f, block, data);
+        self.done.insert(id, value);
+        value
+    }
+}
+
+/// The arguments `pre` passes to `header`, when only one of its edges goes there.
+fn entry_args(f: &Function, pre: Block, header: Block) -> Option<&[Value]> {
+    let &last = f.block_insts(pre).last()?;
+    let mut edges = f
+        .inst_data(last)
+        .branch_dests()
+        .iter()
+        .filter(|dest| dest.block == header);
+    match (edges.next(), edges.next()) {
+        (Some(dest), None) => Some(&dest.args),
+        _ => None,
+    }
+}
+
+/// Gives the loop a block of its own to enter from.
+fn split_entry(f: &mut Function, plan: &mut Plan) {
+    let &last = f
+        .block_insts(plan.pre)
+        .last()
+        .expect("a block ends in a branch");
+    if matches!(f.inst_data(last), D::Jump { .. }) {
+        return;
+    }
+    let pre = f.create_block();
+    for dest in f.inst_data_mut(last).branch_dests_mut() {
+        if dest.block == plan.header {
+            let dest = std::mem::replace(
+                dest,
+                BlockCall {
+                    block: pre,
+                    args: vec![],
+                },
+            );
+            f.append_inst(pre, D::Jump { dest });
+            break;
+        }
+    }
+    plan.pre = pre;
+}
+
 struct Plan {
+    /// The loop's blocks except its header.
+    body: Vec<Block>,
     header: Block,
     pre: Block,
     nodes: Vec<Node>,
@@ -636,6 +865,8 @@ struct Plan {
     bound: Value,
     below: Option<bool>,
     store: Option<[Id; 2]>,
+    next: Vec<Id>,
+    held: Option<Held>,
     /// The addresses accessed, each advancing by its element's size in bytes.
     streams: Vec<(Id, u32)>,
     align: u32,
@@ -676,7 +907,12 @@ impl Plan {
 
         let analysis = crate::analysis::get(f);
         let lp = analysis.loops(f).loop_at(header)?;
-        let pre = lp.preheader?;
+        let mut outside = analysis.cfg.preds(header).iter();
+        let mut outside = outside.by_ref().filter(|pred| !lp.blocks.contains(pred));
+        let (Some(&pre), None) = (outside.next(), outside.next()) else {
+            return None;
+        };
+        let entry = entry_args(f, pre, header)?;
         if !(2..=MAX_BLOCKS).contains(&lp.blocks.len()) {
             return None;
         }
@@ -723,18 +959,46 @@ impl Plan {
         for (index, &param) in params.iter().enumerate() {
             path.values.insert(param, graph.add(Node::Param(index))?);
         }
-        let body = graph.follow(&dests[edge], path)?;
+        let mut body = graph.follow(&dests[edge], path)?;
         if body.store.is_some() != stores {
             return None;
         }
 
         let mut roles = Vec::new();
-        for (index, &next) in body.next.iter().enumerate() {
+        let mut held = None;
+        for index in 0..params.len() {
+            let mut next = body.next[index];
+            let mut current = graph.add(Node::Param(index))?;
+            if f.value_type(params[index]) == Type::Ptr
+                && graph.constant_step(next, index).is_none()
+            {
+                // The loop keeps a pointer to the value it compares.
+                let reads =
+                    |&id: &Id| matches!(graph.nodes[id], Node::Load(_, at) if at == current);
+                let load = body.loads.iter().copied().find(reads)?;
+                if held.is_some() {
+                    return None;
+                }
+                next = graph.pointee(graph.types[load], next)?;
+                body.next[index] = next;
+                current = load;
+                held = Some(Held {
+                    index,
+                    load,
+                    reads: exit_reads(
+                        f,
+                        &lp,
+                        dests[1 - edge].block,
+                        params[index],
+                        graph.types[load],
+                    )?,
+                });
+            }
             roles.push(if let Some(step) = graph.constant_step(next, index) {
                 Role::Step(step)
-            } else if bits(f.value_type(params[index])).is_none_or(|bits| bits < 32) {
+            } else if bits(graph.types[current]).is_none_or(|bits| bits < 32) {
                 return None;
-            } else if let Some((cc, value)) = graph.extreme(next, index) {
+            } else if let Some((cc, value)) = graph.extreme(next, current, index) {
                 Role::Extreme(cc, value)
             } else {
                 Role::Sum(graph.addend(next, index)?)
@@ -766,7 +1030,7 @@ impl Plan {
             match *role {
                 Role::Step(_) => {}
                 Role::Sum(addend) => match graph.nodes[addend] {
-                    // Widened and added in one step; see `Emit::widened_sum`.
+                    // Widened and added in one step; see `Emit::addends`.
                     Node::Convert(ConvertOp::Uext | ConvertOp::Sext, Type::I64, narrow)
                         if types[narrow] == Type::I32 =>
                     {
@@ -812,6 +1076,7 @@ impl Plan {
         };
         let streams = check.streams;
         let plan = Self {
+            body: lp.blocks[1..].to_vec(),
             header,
             pre,
             roles,
@@ -819,6 +1084,8 @@ impl Plan {
             bound,
             below,
             store: body.store,
+            next: body.next,
+            held,
             streams,
             align: graph.align,
             lanes: 16 / narrowest,
@@ -826,7 +1093,7 @@ impl Plan {
             nodes: graph.nodes,
             types: graph.types,
         };
-        (!plan.known_short(f)).then_some(plan)
+        (!plan.known_short(f, entry)).then_some(plan)
     }
 
     /// Scalar iterations per vector iteration.
@@ -834,17 +1101,13 @@ impl Plan {
         i64::from(self.lanes * self.chunks)
     }
 
-    fn known_short(&self, f: &Function) -> bool {
-        let D::Jump { dest } = f.inst_data(*f.block_insts(self.pre).last().unwrap()) else {
-            unreachable!("a preheader jumps to its header")
-        };
+    fn known_short(&self, f: &Function, entry: &[Value]) -> bool {
         let Role::Step(step) = self.roles[self.counter] else {
             unreachable!("the counter steps")
         };
-        let (Some(start), Some(bound)) = (
-            int_const(f, dest.args[self.counter]),
-            int_const(f, self.bound),
-        ) else {
+        let (Some(start), Some(bound)) =
+            (int_const(f, entry[self.counter]), int_const(f, self.bound))
+        else {
             return false;
         };
         let empty = match self.below {
@@ -1010,32 +1273,11 @@ struct Emit<'a> {
     setup: Block,
     vector: Block,
     /// The parameters entering the loop.
-    entry: &'a [Value],
     splats: FxHashMap<(Id, Type), Value>,
     pointers: FxHashMap<Id, Value>,
 }
 
 impl Emit<'_> {
-    /// Computes an address or another scalar for the first iteration.
-    fn scalar(&mut self, id: Id, block: Block) -> Value {
-        match self.plan.nodes[id] {
-            Node::Param(index) => self.entry[index],
-            Node::Outside(v) => v,
-            Node::Const(ty, n) => iconst(self.f, block, ty, n),
-            Node::Binary(op, args) => {
-                let [a, b] = args.map(|arg| self.scalar(arg, block));
-                bin(self.f, block, op, a, b)
-            }
-            Node::Convert(op, ty, arg) => {
-                let arg = self.scalar(arg, block);
-                emit(self.f, block, D::Convert { op, ty, arg })
-            }
-            Node::Icmp(..) | Node::Select(_) | Node::Load(..) => {
-                unreachable!("addresses are linear")
-            }
-        }
-    }
-
     fn splat(&mut self, id: Id, ty: Type) -> Value {
         if let Some(&splat) = self.splats.get(&(id, ty)) {
             return splat;
@@ -1043,7 +1285,8 @@ impl Emit<'_> {
         // A shift's count may have another type than the lanes it shifts.
         let arg = match self.plan.nodes[id] {
             Node::Const(_, n) => iconst(self.f, self.setup, ty, canonical(ty, n)),
-            _ => self.scalar(id, self.setup),
+            Node::Outside(v) => v,
+            _ => unreachable!("only invariants are splat"),
         };
         let splat = self.splat_value(arg);
         self.splats.insert((id, ty), splat);
@@ -1351,16 +1594,21 @@ fn transform(f: &mut Function, plan: &Plan, target: VectorTarget) {
         target,
         setup,
         vector,
-        entry: &entry,
         splats: FxHashMap::default(),
         pointers: FxHashMap::default(),
     };
     let count = resize(e.f, setup, done, Type::I64);
+    let mut scalar = Scalar {
+        nodes: &plan.nodes,
+        params: &entry,
+        flags: e.flags(),
+        done: FxHashMap::default(),
+    };
     let ranges: Vec<_> = plan
         .streams
         .iter()
         .map(|&(stream, bytes)| {
-            let start = e.scalar(stream, setup);
+            let start = scalar.emit(e.f, setup, stream);
             let shift = iconst(e.f, setup, Type::I64, i64::from(bytes.trailing_zeros()));
             let length = bin(e.f, setup, B::Shl, count, shift);
             [start, bin(e.f, setup, B::Ptradd, start, length)]
@@ -1470,10 +1718,20 @@ pub(super) fn run(f: &mut Function, target: VectorTarget, stores: bool) -> bool 
     }
     let mut changed = false;
     for header in f.blocks().collect::<Vec<_>>() {
-        if let Some(plan) = Plan::find(f, header, target, stores) {
-            transform(f, &plan, target);
+        let Some(mut plan) = Plan::find(f, header, target, stores) else {
+            continue;
+        };
+        split_entry(f, &mut plan);
+        if let Some(held) = plan.held.take() {
+            keep_value(f, &plan, &held);
             changed = true;
+            let Some(next) = Plan::find(f, header, target, stores) else {
+                continue;
+            };
+            plan = next;
         }
+        transform(f, &plan, target);
+        changed = true;
     }
     changed
 }

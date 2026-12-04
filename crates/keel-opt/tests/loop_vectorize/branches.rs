@@ -210,6 +210,69 @@ fn minimums_and_maximums_include_the_initial_value() {
     }
 }
 
+/// Returns the last maximum of `v0[..v1]`, kept as a pointer, or -1 when the
+/// array is empty.
+const POINTER_TO_MAXIMUM: &str = "func @f(ptr, i64, i32) -> i32 {
+block0(v0: ptr, v1: i64, v2: i32):
+ brif v1, block1, block2
+block2:
+ v3 = iconst.i32 -1
+ return v3
+block1:
+ v4 = iconst.i64 1
+ jump block3(v4, v0)
+block3(v5: i64, v6: ptr):
+ v7 = icmp.ugt v1, v5
+ brif v7, block4, block5
+block4:
+ v8 = iconst.i64 2
+ v9 = shl v5, v8
+ v10 = ptradd v0, v9
+ v11 = load.i32 trap_ub v6
+ v12 = load.i32 trap_ub v10
+ v13 = icmp.ult v11, v12
+ brif v13, block6(v10), block7
+block7:
+ v14 = icmp.eq v11, v12
+ v15 = select v14, v10, v6
+ jump block6(v15)
+block6(v16: ptr):
+ v17 = iconst.i64 1
+ v18 = iadd v5, v17
+ jump block3(v18, v16)
+block5:
+ v19 = load.i32 trap_ub v6
+ return v19
+}";
+
+#[test]
+fn a_kept_pointer_becomes_the_value_it_points_to() {
+    let words = [3, 9, 1 << 31, 0, u64::MAX, u64::MAX, 7];
+    check_reduction(&TARGETS, POINTER_TO_MAXIMUM, &words, &[Val::I32(0)]);
+    check_reduction(&TARGETS, POINTER_TO_MAXIMUM, &words[..4], &[Val::I32(0)]);
+    // The loop may be entered by one edge of a branch.
+    let source = POINTER_TO_MAXIMUM
+        .replace(
+            " brif v1, block1, block2",
+            " v4 = iconst.i64 1\n brif v1, block3(v4, v0), block2",
+        )
+        .replace("block1:\n v4 = iconst.i64 1\n jump block3(v4, v0)\n", "");
+    check_reduction(&TARGETS, &source, &words, &[Val::I32(0)]);
+    for source in [
+        // The pointer itself is returned.
+        POINTER_TO_MAXIMUM.replace(
+            " return v19",
+            " v30 = ptrtoint.i64 v6\n v31 = trunc.i32 v30\n return v31",
+        ),
+        // The value changes before it is read.
+        POINTER_TO_MAXIMUM.replace("block5:\n", "block5:\n store trap_ub v5, v0\n"),
+    ] {
+        for target in TARGETS {
+            optimize(&source, target, false);
+        }
+    }
+}
+
 #[test]
 fn counters_may_be_signed_start_anywhere_and_end_before_they_start() {
     let source = "func @f(ptr, i32, i32) -> i32 {
