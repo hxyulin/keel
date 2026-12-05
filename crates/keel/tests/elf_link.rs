@@ -777,6 +777,100 @@ fn concrete_glibc_adds_exact_runtime_libraries_from_sysroot() {
 }
 
 #[test]
+fn hosted_links_add_the_c_runtime_and_expand_library_scripts() {
+    let dir = keel_test_support::TempDir::new("elf-cli-hosted");
+    let lib = dir.join("root/usr/lib/x86_64-linux-gnu");
+    let gcc = dir.join("root/usr/lib/gcc/x86_64-linux-gnu");
+    for d in [&lib, &gcc.join("9"), &gcc.join("13")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("root/lib64")).unwrap();
+    let assemble = |s: &str| keel_asm::x86::assemble_object(s).unwrap();
+    let write = |path: std::path::PathBuf, bytes: &[u8]| std::fs::write(path, bytes).unwrap();
+    write(
+        lib.join("crt1.o"),
+        &assemble(".text\n.globl _start\n_start: call main\nret\n"),
+    );
+    write(
+        lib.join("crti.o"),
+        &assemble(".text\n.globl crti\ncrti: ret\n"),
+    );
+    write(
+        lib.join("crtn.o"),
+        &assemble(".text\n.globl crtn\ncrtn: ret\n"),
+    );
+    // Only the newest GCC installation is used; the older one would clash.
+    write(
+        gcc.join("13/crtbegin.o"),
+        &assemble(".text\n.globl crtbegin\ncrtbegin: ret\n"),
+    );
+    write(
+        gcc.join("13/crtend.o"),
+        &assemble(".text\n.globl crtend\ncrtend: ret\n"),
+    );
+    write(
+        gcc.join("9/crtbegin.o"),
+        &assemble(".text\n.globl crti\ncrti: ret\n"),
+    );
+    let library = include_bytes!("../../keel-link/tests/fixtures/gnu-notes/libdefined.so");
+    for name in ["libc.so.6", "libgcc_s.so.1"] {
+        write(lib.join(name), library);
+    }
+    write(dir.join("root/lib64/ld-linux-x86-64.so.2"), library);
+    write(
+        lib.join("libc_nonshared.a"),
+        &keel_link::archive::build(
+            &[keel_link::Input {
+                name: "atexit.o",
+                bytes: &assemble(".text\n.globl atexit\natexit: ret\n"),
+            }],
+            keel_link::archive::Target::X86_64LinuxGnu,
+        )
+        .unwrap(),
+    );
+    // glibc's script names absolute paths, which resolve inside the sysroot.
+    write(
+        lib.join("libc.so"),
+        b"/* GNU ld script */\nOUTPUT_FORMAT(elf64-x86-64)\nGROUP ( /usr/lib/x86_64-linux-gnu/libc.so.6 /usr/lib/x86_64-linux-gnu/libc_nonshared.a AS_NEEDED ( /lib64/ld-linux-x86-64.so.2 ) )\n",
+    );
+    write(
+        dir.join("main.o"),
+        &assemble(".text\n.globl main\nmain: call atexit\ncall crtbegin\ncall crtend\nret\n"),
+    );
+    let link = |extra: &[&str]| {
+        let mut args = vec![
+            "link",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--sysroot",
+            "root",
+            "main.o",
+            "-o",
+            "program",
+        ];
+        args.extend(extra);
+        invoke(dir.path(), &args)
+    };
+    for extra in [&[][..], &["-lc"][..]] {
+        let result = link(extra);
+        assert!(
+            result.status.success(),
+            "{extra:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let result = link(&["-nostdlib"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("atexit"));
+    let result = link(&["-nostartfiles"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("crtbegin"));
+    std::fs::remove_file(lib.join("crti.o")).unwrap();
+    let result = link(&[]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("crti.o"));
+}
+
+#[test]
 fn glibc_nonshared_helpers_are_extracted_after_user_objects() {
     let dir = keel_test_support::TempDir::new("elf-cli-nonshared");
     std::fs::create_dir_all(dir.join("root/usr/lib")).unwrap();
@@ -992,11 +1086,20 @@ int main(int argc, char **argv) {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    for args in [&[][..], &["quick"][..]] {
-        let result = Command::new(dir.join("program"))
-            .args(args)
-            .output()
-            .unwrap();
+    // A hosted link finds the same runtime objects and libraries by itself,
+    // including the libc.so and libm.so linker scripts.
+    let result = invoke(dir.path(), &["link", "main.o", "-lm", "-o", "hosted"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for (program, args) in [
+        ("program", &[][..]),
+        ("program", &["quick"][..]),
+        ("hosted", &[][..]),
+    ] {
+        let result = Command::new(dir.join(program)).args(args).output().unwrap();
         assert!(result.status.success(), "{result:?}");
         assert_eq!(result.stdout, b"ok\n");
     }

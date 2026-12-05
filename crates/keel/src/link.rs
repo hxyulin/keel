@@ -468,6 +468,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     let mut static_libraries = force_static;
     let mut group_depth = 0usize;
     let mut relocatable = false;
+    let mut nostdlib = false;
+    let mut nostartfiles = false;
     let mut args = args.iter();
     while let Some(original) = args.next() {
         // Like GNU ld, read a known multi-letter option after one dash as the
@@ -506,6 +508,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 append_elf_script(&mut options.script, path)?;
             }
             "-r" | "--relocatable" => relocatable = true,
+            "-nostdlib" => nostdlib = true,
+            "-nostartfiles" => nostartfiles = true,
             "--whole-archive" => requests.push(Request::Control(SelectionRequest::WholeArchive)),
             "--no-whole-archive" => {
                 requests.push(Request::Control(SelectionRequest::NoWholeArchive))
@@ -613,31 +617,155 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             directories.push(root.join(dir));
         }
     }
+    fn find_library(
+        name: &str,
+        static_only: bool,
+        directories: &[PathBuf],
+    ) -> Result<PathBuf, String> {
+        if name.is_empty() || name.contains('/') || name.contains('\0') {
+            return Err("library names must be nonempty basenames".into());
+        }
+        let candidates = if let Some(exact) = name.strip_prefix(':') {
+            vec![exact.to_owned()]
+        } else if static_only {
+            vec![format!("lib{name}.a")]
+        } else {
+            vec![format!("lib{name}.so"), format!("lib{name}.a")]
+        };
+        directories
+            .iter()
+            .flat_map(|d| candidates.iter().map(move |n| d.join(n)))
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("library `{name}` not found; pass -L or --sysroot"))
+    }
+    // Resolves `-l` names and replaces library scripts, such as glibc's
+    // `libc.so`, with the inputs they name.
+    fn resolve(
+        request: Request,
+        directories: &[PathBuf],
+        sysroot: Option<&Path>,
+        out: &mut Vec<Request>,
+        depth: usize,
+    ) -> Result<(), String> {
+        use crate::elf_runtime::ScriptItem;
+        let (path, static_only) = match request {
+            Request::Library(name, static_only) => {
+                (find_library(&name, static_only, directories)?, static_only)
+            }
+            Request::Path(path) => (path, false),
+            control => {
+                out.push(control);
+                return Ok(());
+            }
+        };
+        let Some(items) = crate::elf_runtime::read_library_script(&path)? else {
+            out.push(Request::Path(path));
+            return Ok(());
+        };
+        if depth == 8 {
+            return Err(format!(
+                "{}: library scripts nest too deeply",
+                path.display()
+            ));
+        }
+        // Like GNU ld, look for absolute names from a script found inside the
+        // sysroot within the sysroot.
+        let inside = sysroot.filter(|root| path.starts_with(root));
+        for item in items {
+            let request = match item {
+                ScriptItem::StartGroup => Request::Control(SelectionRequest::StartGroup),
+                ScriptItem::EndGroup => Request::Control(SelectionRequest::EndGroup),
+                ScriptItem::Library(name) => Request::Library(name, static_only),
+                ScriptItem::Path(name) => {
+                    let named = PathBuf::from(&name);
+                    Request::Path(match inside {
+                        Some(root) if named.is_absolute() => {
+                            root.join(name.trim_start_matches('/'))
+                        }
+                        _ if named.is_absolute() || named.is_file() => named,
+                        _ => directories
+                            .iter()
+                            .map(|d| d.join(&name))
+                            .find(|p| p.is_file())
+                            .ok_or_else(|| {
+                                format!("{}: input `{name}` not found", path.display())
+                            })?,
+                    })
+                }
+            };
+            resolve(request, directories, sysroot, out, depth + 1)?;
+        }
+        Ok(())
+    }
+    let mut resolved = Vec::new();
+    for request in requests {
+        resolve(request, &directories, sysroot.as_deref(), &mut resolved, 0)?;
+    }
+    let mut requests = resolved;
+    let named = |requests: &[Request], names: &[&str]| {
+        requests.iter().any(|r| {
+            matches!(r, Request::Path(p)
+                if p.file_name().is_some_and(|n| names.iter().any(|name| n == *name)))
+        })
+    };
+    // An object that defines `main` without `_start` makes a hosted C
+    // program: add the C runtime objects and C library a C driver supplies,
+    // as the Mach-O path adds libSystem.
+    let defined = |name: &str| {
+        requests.iter().any(|r| {
+            matches!(r, Request::Path(p)
+                if Source::open(p).is_ok_and(|s| crate::elf_runtime::defines(s.bytes(), name)))
+        })
+    };
+    let hosted = !relocatable
+        && !nostdlib
+        && !force_static
+        && options.script.is_none()
+        && options.entry_override.is_none()
+        && !named(&requests, &["crt1.o", "Scrt1.o", "gcrt1.o"])
+        && defined("main")
+        && !defined("_start");
+    if hosted {
+        let root = sysroot
+            .clone()
+            .or_else(|| cfg!(target_os = "linux").then(|| PathBuf::from("/")))
+            .ok_or(
+                "linking a hosted Linux program needs --sysroot with the target's C library; pass -nostdlib for a freestanding link",
+            )?;
+        let arch = if machine == keel_link::elf::Machine::Aarch64 {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+        let startup = (!nostartfiles)
+            .then(|| crate::elf_runtime::startup(&root, &directories, arch))
+            .transpose()?;
+        let user = std::mem::take(&mut requests);
+        if let Some(startup) = &startup {
+            requests.extend(startup.before.iter().cloned().map(Request::Path));
+        }
+        requests.extend(user);
+        if !named(&requests, &["libc.so.6"]) {
+            resolve(
+                Request::Library("c".into(), false),
+                &directories,
+                sysroot.as_deref(),
+                &mut requests,
+                0,
+            )?;
+        }
+        if let Some(startup) = startup {
+            requests.extend(startup.libgcc.map(Request::Path));
+            requests.extend(startup.after.into_iter().map(Request::Path));
+        }
+    }
     let mut paths = requests
         .iter()
         .map(|r| match r {
-            Request::Control(_) => Ok(None),
-            Request::Path(path) => Ok(Some(path.clone())),
-            Request::Library(name, static_only) => {
-                if name.is_empty() || name.contains('/') || name.contains('\0') {
-                    return Err("library names must be nonempty basenames".into());
-                }
-                let candidates = if let Some(exact) = name.strip_prefix(':') {
-                    vec![exact.to_owned()]
-                } else if *static_only {
-                    vec![format!("lib{name}.a")]
-                } else {
-                    vec![format!("lib{name}.so"), format!("lib{name}.a")]
-                };
-                directories
-                    .iter()
-                    .flat_map(|d| candidates.iter().map(move |n| d.join(n)))
-                    .find(|p| p.is_file())
-                    .map(Some)
-                    .ok_or_else(|| format!("library `{name}` not found; pass -L or --sysroot"))
-            }
+            Request::Path(path) => Some(path.clone()),
+            _ => None,
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Vec<_>>();
     // Concrete glibc input opts into the runtime libraries a C driver supplies.
     // Keep raw freestanding and relocatable links independent of host libraries.
     if !force_static

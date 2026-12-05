@@ -74,8 +74,8 @@ construction, optimization and object emission in other languages.
 | Assembler and disassembler | ✓ | ✓ | ✓ (Intel and AT&T) | — |
 | Linker | ✓ | ✓¹ | ✓¹ | — |
 
-¹ Native ELF links need caller-supplied startup objects; `keel link --system`
-links hosted programs through the system driver.
+¹ Hosted ELF links find the C runtime and C library in `--sysroot`, or on the
+host when it runs Linux. Output is not position-independent.
 
 The C frontend accepts C11 with common GNU extensions: vector types, VLAs,
 attributes, complex numbers, and AArch64 and x86-64 inline assembly. The

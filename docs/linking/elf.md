@@ -33,9 +33,15 @@ target/release/keel link --target x86_64-unknown-linux-gnu start.o -o program
 
 The entry symbol defaults to `_start`. The kernel's initial stack (argc, argv,
 environment, auxiliary vectors) is passed through unchanged; calling `main`,
-exiting and any runtime initialization are the startup code's job unless you
-link the installed CRT objects explicitly (see
-[Installed CRT objects](#installed-crt-objects)).
+exiting and any runtime initialization are the startup code's job. When an
+input object defines `main` and none defines `_start`, `keel link` adds the
+installed C runtime and C library itself (see
+[Hosted C programs](#hosted-c-programs)):
+
+```sh
+keel cc --target x86_64-unknown-linux-gnu --sysroot ubuntu -O --emit-object hello.c -o hello.o
+keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hello
+```
 
 | Option | Meaning |
 | --- | --- |
@@ -51,6 +57,8 @@ link the installed CRT objects explicitly (see
 | `-Bstatic`, `-Bdynamic` | Switch how subsequent `-l` options search. |
 | `--static`, `-static` | Static library search only; shared inputs are rejected. |
 | `--sysroot DIR` | Search target-relative library directories under `DIR`. |
+| `-nostdlib` | Add no C runtime objects or C library to a hosted link. |
+| `-nostartfiles` | Add the C library but no C runtime objects. |
 | `--dynamic-linker PATH` | Interpreter path (default `/lib64/ld-linux-x86-64.so.2`). |
 | `--rpath PATH`, `-rpath PATH` | Emit `DT_RUNPATH`; repeat to join paths with colons. |
 | `--gc-sections`, `--no-gc-sections` | Opt-in section garbage collection (last option wins). |
@@ -118,7 +126,7 @@ For bounded GNU script final linking through the library API, see
 - Dynamic output includes a writable `DT_DEBUG` slot for the loader and
   debugger.
 
-Not supported: automatic libc/CRT startup, static libc, PIE, shared-object
+Not supported: static libc, PIE, shared-object
 output, native IFUNC/GNU-unique definitions, REL
 relocations, other allocated notes, unrestricted GNU scripts, identical-code folding,
 general relaxation and source debugging. Runtime-loader IFUNC resolution and
@@ -201,8 +209,12 @@ relocations into read-only sections are diagnosed. Lazy binding and
 - Default imported GNU symbol versions become `.gnu.version` and
   `.gnu.version_r` requirements; non-default/hidden versions are excluded.
   Explicit `name@VERSION` aliases are unsupported.
-- GNU linker scripts such as glibc's `libc.so` are diagnosed; use
-  `-l:libc.so.6` or a concrete path.
+- Library scripts such as glibc's `libc.so` and `libm.so` are expanded:
+  `INPUT`, `GROUP` and `AS_NEEDED` name the inputs, and `OUTPUT_FORMAT` and
+  `OUTPUT_ARCH` are ignored. As in GNU ld, absolute names in a script found
+  inside the sysroot are looked up inside the sysroot. Every listed DSO,
+  including one inside `AS_NEEDED`, becomes a `DT_NEEDED` entry. Other script
+  commands are errors.
 
 Use `$ORIGIN` to locate adjacent libraries, for example when cross-linking on
 macOS against Linux libraries copied locally:
@@ -510,18 +522,33 @@ rows are allocated.
 SFrame support is bounded metadata lookup, not arbitrary CFI unwinding, PIE
 or general CRT compatibility.
 
-## Installed CRT objects
+## Hosted C programs
 
-Unmodified installed `crt1.o`, `crti.o`, `crtbegin.o`, `crtend.o`, `crtn.o`,
-`libc.so.6` and, where needed, `libgcc.a` can be linked explicitly. The tested
-programs (Clang `-O0` and `-O2`) cover argc/argv and stdio, a signed 128-bit
-division runtime helper, `_DYNAMIC`, out-of-line C++ construction/destruction,
-empty clone-table bounds with optional ITM callbacks from a shared library, and
-C++ template COMDAT selection. Outputs combine GNU property and ABI notes,
-SFrame, unwind data and real CRT lifecycle code. Pass concrete DSO paths to
-avoid installed GNU libc INPUT/GROUP scripts, which remain unsupported.
-Arbitrary C++ exceptions, PIE and drop-in Clang-driver compatibility are out of scope.
-Explicit static GNU layout scripts are covered separately above.
+A link is hosted when an input object defines `main`, no input defines
+`_start`, and the link names no `crt1.o`, entry override, script, `--static`,
+`-r` or `-nostdlib`. The sysroot, or `/` on a Linux host, supplies the inputs
+a GCC-compatible driver adds:
+
+- `crt1.o`, `crti.o` and `crtn.o` from the library search directories;
+- `crtbegin.o`, `crtend.o` and `libgcc.a` from the newest
+  `usr/lib/gcc/<arch>-*linux*/<version>` directory that has them, when one
+  exists;
+- `-lc` unless `libc.so.6` is already an input, followed by the companions
+  listed under [Static archives and shared libraries](#static-archives-and-shared-libraries).
+
+The order is `crt1.o crti.o crtbegin.o`, the user inputs, the C library,
+`libgcc.a`, then `crtend.o crtn.o`. `-nostartfiles` drops the objects and keeps
+the C library. A cross link without `--sysroot` is an error.
+
+Installed objects can also be listed explicitly, which disables the
+automatic runtime. The tested programs (Clang `-O0` and `-O2`) cover
+argc/argv and stdio, a signed 128-bit division runtime helper, `_DYNAMIC`,
+out-of-line C++ construction/destruction, empty clone-table bounds with
+optional ITM callbacks from a shared library, and C++ template COMDAT
+selection. Outputs combine GNU property and ABI notes, SFrame, unwind data and
+real CRT lifecycle code. Arbitrary C++ exceptions, PIE and drop-in
+Clang-driver compatibility are out of scope. Explicit static GNU layout
+scripts are covered separately above.
 
 ## Validation
 
@@ -545,9 +572,9 @@ misalignment and unsupported relocations. Branch veneers are unavailable.
 
 Dynamic links use eager GOT/PLT binding and default to
 `/lib/ld-linux-aarch64.so.1`. Dynamic initialization arrays and TLS use the
-shared ELF metadata. Native linking requires startup code. Use
-`link --system` for automatic libc and CRT startup or to retain full
-executable debug information. Native linking diagnoses omitted linker debug
+shared ELF metadata. [Hosted C programs](#hosted-c-programs) get the
+installed AArch64 C runtime the same way as on x86-64. Use `link --system` to
+retain full executable debug information. Native linking diagnoses omitted linker debug
 inputs. GNU properties are outside the native linker's scope.
 
 ## Thread-local storage

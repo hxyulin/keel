@@ -104,8 +104,7 @@ QEMU is only the execution environment; it does not compile, assemble or link.
 
 The [assembler guide](assembler.md) covers source syntax and relocations.
 The [ELF linker guide](../../linking/elf.md#aarch64-linux) covers native
-executables and the Linux loader. For automatic libc and CRT startup,
-use `link --system`.
+executables, hosted C programs and the Linux loader.
 
 A freestanding assembly/archive example inside the container:
 

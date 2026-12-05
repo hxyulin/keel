@@ -252,9 +252,9 @@ keel archive -o libfoo.a foo.o bar.o
   SDK's `.tbd` interfaces and ad-hoc signs the output. Supports
   `--dead-strip`, `-l`, `--sysroot`, `--debug-map` and `--dsym`; other options
   need `--system`.
-- The [ELF linker](linking/elf.md) links fixed-address executables entered at
-  `_start`, optionally against shared libraries. You supply startup code;
-  for libc/CRT startup use `--system`.
+- The [ELF linker](linking/elf.md) links fixed-address executables, optionally
+  against shared libraries. For an object that defines `main`, it adds the
+  installed C runtime and C library from `--sysroot`, or from the host on Linux.
 - [Archives](linking/archives.md) are deterministic and indexed (GNU format
   for ELF, BSD format for Darwin).
 

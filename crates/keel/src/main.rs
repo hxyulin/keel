@@ -36,6 +36,7 @@ mod asm;
 mod asm_metrics;
 mod c_warnings;
 mod disasm;
+mod elf_runtime;
 mod input;
 mod link;
 mod optimization;
