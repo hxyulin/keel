@@ -100,9 +100,12 @@ when changing CFG mutation or analysis code.
 
 ## Canonical form
 
-Basic, Balanced, Size and Full run `simplify-cfg` and then `canonicalize`
-before scalar consumers. Operand canonicalization does no constant evaluation,
-reassociation, instruction creation or removal, or motion. Its form is:
+Basic runs `simplify-cfg` and then `canonicalize` before scalar consumers.
+Balanced, Size and Full run no standalone `canonicalize`: the manager restores
+the form before each pass that requires it (see below), and `instcombine`
+normalizes the instructions it visits. Operand canonicalization does no
+constant evaluation, reassociation, instruction creation or removal, or
+motion. Its form is:
 
 - Every operand names its resolved SSA value. Aliases can still exist in value
   tables and block parameter definitions.
