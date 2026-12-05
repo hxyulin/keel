@@ -321,8 +321,7 @@ fn rejects_invalid_exports_and_unsupported_contracts() {
             .contains("duplicate export")
     );
     for source in [
-        "decl @missing(i32) -> i32",
-        "decl @missing()\nfunc @f() {\nblock0:\n call @missing()\n return\n}",
+        "decl @missing(i32, ...) -> i32",
         "decl @unused(ptr)",
         "func @f(i16) {\nblock0(v0: i16):\n return\n}",
         "func @f(f80) {\nblock0(v0: f80):\n return\n}",

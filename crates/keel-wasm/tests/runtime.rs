@@ -30,16 +30,27 @@ fn checked(source: &str) -> Module {
     parse(source).unwrap_or_else(|e| panic!("{e}\n{source}"))
 }
 fn execute(module: &Module, opts: &Wasm32RuntimeOptions, assertions: &str) {
+    execute_with(module, opts, "", assertions);
+}
+/// Instantiate with the JavaScript object `imports` as module `env`, or with
+/// no imports at all when it is empty.
+fn execute_with(module: &Module, opts: &Wasm32RuntimeOptions, imports: &str, assertions: &str) {
     let bytes = emit_wasm32_runtime_module(module, opts).unwrap();
     wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::WASM1)
         .validate_all(&bytes)
         .unwrap();
+    let imports = if imports.is_empty() {
+        "(assert.deepEqual(WebAssembly.Module.imports(mod),[]), new WebAssembly.Instance(mod))"
+            .to_string()
+    } else {
+        format!("new WebAssembly.Instance(mod,{{env:{imports}}})")
+    };
     let js = format!(
         r#"
 const fs=require('fs'), assert=require('assert/strict');
 const bytes=fs.readFileSync(0); assert(WebAssembly.validate(bytes));
-const mod=new WebAssembly.Module(bytes); assert.deepEqual(WebAssembly.Module.imports(mod),[]);
-const instance=new WebAssembly.Instance(mod), e=instance.exports;
+const mod=new WebAssembly.Module(bytes), log=[];
+const instance={imports}, e=instance.exports;
 const u=new Uint8Array(e.memory.buffer), dv=new DataView(e.memory.buffer);
 {assertions}
 "#
@@ -129,7 +140,7 @@ fn runtime_rejects_unsupported_data_including_unused_metadata() {
         "data @x = retain align 4 { i32 0 }",
         "data @x = align 8 { rtti_name @x }",
         "data @x = align 4 { ptr @f + 4 }\nfunc @f() {\nblock0:\n return\n}",
-        "data @x = align 4 { ptr @f }\ndecl @f()",
+        "data @x = align 4 { ptr @f }",
         "func @f() align 64 {\nblock0:\n return\n}",
         "decl @f() align 64",
         "data @x = align 4 { ptr @x + 5 }",
@@ -450,7 +461,7 @@ fn runtime_rejects_aggregate_and_variadic_signatures_and_unused_unsupported_cont
     for source in [
         "func @f(ptr sret {i32}) {\nblock0(v0:ptr):\n return\n}",
         "func @f(i8, ...) {\nblock0(v0:i8):\n return\n}",
-        "decl @external()",
+        "decl @external(ptr byval {i32})",
         "func @f() {\nblock0:\n v0=intrinsic stack_save()\n intrinsic stack_restore(v0)\n return\n}",
     ] {
         assert!(
@@ -716,4 +727,74 @@ for (const slot of [0n,3n,4n,-1n])
     );
     // Without memory there are no pointers to call through.
     assert!(emit_module(&m, &Options::default()).is_err());
+}
+
+#[test]
+fn undefined_functions_become_env_imports_in_first_use_order() {
+    let m = checked(
+        r#"
+decl @unused(i32)
+decl @hook(i32) -> i32
+decl @putc(i32) -> i32
+decl @narrow(i8 sext) -> i8 sext
+decl @scale(f64, ptr) -> f64
+data @hooks = align 4 { ptr @hook }
+func @print(i32) -> i32 {
+block0(v0: i32):
+ v1 = call @putc(v0)
+ v2 = trunc.i8 v0
+ v3 = call @narrow(v2)
+ v4 = uext.i32 v3
+ v5 = iadd v1, v4
+ return v5
+}
+func @scaled(f64) -> f64 {
+block0(v0: f64):
+ v1 = symbol_addr @hooks
+ v2 = call @scale(v0, v1)
+ return v2
+}
+func @via_table(i32) -> i32 {
+block0(v0: i32):
+ v1 = symbol_addr @hooks
+ v2 = load.ptr v1
+ v3 = call_indirect v2(v0) : (i32) -> i32
+ return v3
+}
+func @putc_address() -> i64 {
+block0:
+ v0 = symbol_addr @putc
+ v1 = ptrtoint.i64 v0
+ return v1
+}
+"#,
+    );
+    execute_with(
+        &m,
+        &options(&["print", "scaled", "via_table", "putc_address"]),
+        r#"{
+  putc(c){ log.push(c); return 1000; },
+  narrow(c){ log.push(c); return c-1; },
+  scale(x,p){ return x*p; },
+  hook(x){ return x*7; },
+}"#,
+        r#"
+assert.deepEqual(WebAssembly.Module.imports(mod).map(i=>[i.module,i.name,i.kind]),
+  [['env','putc','function'],['env','narrow','function'],['env','scale','function'],['env','hook','function']]);
+// The callee sees the sign-extended argument; the result is masked back.
+assert.equal(e.print(0x1ff),1000+0xfe); assert.deepEqual(log,[0x1ff,-1]);
+assert.equal(e.scaled(1.5),1.5*20);
+// Data and code addresses of imported functions are table slots too.
+assert.equal(e.via_table(6),42); assert.equal(e.putc_address(),2n);
+"#,
+    );
+    // Each used function is imported once; the unused declaration is not.
+    let bytes = emit_wasm32_runtime_module(&m, &options(&[])).unwrap();
+    let mut imports = wasmparser::Parser::new(0)
+        .parse_all(&bytes)
+        .filter_map(|p| match p.unwrap() {
+            wasmparser::Payload::ImportSection(s) => Some(s),
+            _ => None,
+        });
+    assert_eq!(imports.next().unwrap().count(), 4);
 }

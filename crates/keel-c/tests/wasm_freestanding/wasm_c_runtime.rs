@@ -239,3 +239,35 @@ assert.equal(e.narrow_through(0x1ff),-1);
 "#,
     );
 }
+
+#[test]
+fn undefined_functions_are_env_imports() {
+    run(
+        r#"
+int putchar(int c);
+double host_scale(double x, int *out);
+int never_called(int);
+int print(const char *s) {
+    int n = 0;
+    while (*s) { putchar(*s++); n++; }
+    return n;
+}
+double use_scale(double x) { int out = 0; double r = host_scale(x, &out); return r + out; }
+int (*putchar_ptr(void))(int) { return putchar; }
+int call_via(int (*f)(int), int c) { return f(c); }
+static int (*const table[1])(int) = { putchar };
+int via_table(int c) { return table[0](c); }
+"#,
+        &["print", "use_scale", "putchar_ptr", "call_via", "via_table"],
+        "{ putchar(c){ log.push(c); return c; }, host_scale(x,p){ dv.setInt32(p,7,true); return x*2; } }",
+        r#"
+assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).map(i=>i.module+'.'+i.name).sort(),
+  ['env.host_scale','env.putchar']);
+u8.set(Buffer.from('hi!\0'),9000);
+assert.equal(e.print(9000),3); assert.deepEqual(log,[104,105,33]);
+assert.equal(e.use_scale(1.5),10);
+assert.equal(e.call_via(e.putchar_ptr(),65),65); assert.equal(e.via_table(66),66);
+assert.deepEqual(log.slice(3),[65,66]);
+"#,
+    );
+}

@@ -36,12 +36,11 @@ fn complete_preflight_error_parity_without_export_pruning() {
         "decl data @external",
         "data @x = align 4 { ptr @missing }",
         "data @x = align 4 { zero 65536 }",
-        "decl @missing(i32)->i32",
+        "decl @missing(i32, ...)->i32",
         "func @unused(f80) {\nblock0(v0:f80):\n return\n}",
         "func @unused()->i32 {\nblock0:\n v0=iconst.i32 1\n v1=clz v0\n return v1\n}",
         "func @unused() {\n ss0=stack_slot 4, align 32\nblock0:\n return\n}",
         "func @unused() {\n ss0=stack_slot 4294967295, align 16\nblock0:\n return\n}",
-        "decl @missing(i32)->i32\nfunc @unused(i32)->i32 {\nblock0(v0:i32):\n v1=call @missing(v0)\n return v1\n}",
     ] {
         rejected(&parse(source).unwrap(), &options());
     }
@@ -175,10 +174,12 @@ fn diagnostic_precedence_retains_original_admission_order() {
     // This passes placement but fails verification on the real module.
     module.data[0].local = true;
     module.data[0].hidden = true;
+    let mut variadic = keel_ir::Signature::new(&[keel_ir::Type::I32], &[]);
+    variadic.variadic = true;
     module.decls.push(keel_ir::FuncDecl {
         attrs: Default::default(),
         name: "missing".into(),
-        sig: keel_ir::Signature::new(&[], &[]),
+        sig: variadic,
     });
     module.functions[0].attrs.used = true;
     let mut opts = options();
@@ -204,11 +205,7 @@ fn diagnostic_precedence_retains_original_admission_order() {
             .contains("hidden requires a nonlocal definition")
     );
     module.data[0].local = false;
-    assert!(
-        rejected(&module, &opts)
-            .0
-            .contains("undefined function @missing")
-    );
+    assert!(rejected(&module, &opts).0.contains("unsupported signature"));
     module.decls.clear();
     assert!(
         rejected(&module, &opts)

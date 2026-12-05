@@ -238,9 +238,7 @@ impl Gen<'_> {
                 return Err(reject(Loc::default(), "file-scope compound literals"));
             }
             if let Ty::Func(fty) = g.ty {
-                if self.p.target == keel_ir::Target::Wasm32UnknownUnknown && !g.defined {
-                    return Err(reject(Loc::default(), "external functions"));
-                }
+                // An undefined function becomes a Wasm import from `env`.
                 signature(fty, Loc::default())?;
             } else {
                 if !g.defined {
@@ -618,7 +616,7 @@ fn rejection_families_and_prototype_policy() {
         let err = lower(src, false).unwrap_err();
         assert!(err.message.contains(diagnostic), "{src}: {err:?}");
     }
-    // A known plain prototype is IR declaration knowledge, never an import grant.
+    // A prototype without a definition is an import with its exact signature.
     let module = lower("unsigned long ext(unsigned long, long long); unsigned long f(unsigned long x) { return ext(x, 7LL); }", false).unwrap();
     keel_ir::verify_module(&module).unwrap();
     let sig = module.signature("ext").unwrap();

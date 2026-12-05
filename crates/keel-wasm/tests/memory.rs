@@ -410,7 +410,7 @@ fn rejects_unused_contracts_and_unimplemented_operations() {
         "func @f() {\nblock0:\n v0 = iconst.i64 0\n v1 = inttoptr.ptr v0\n v2 = atomic_load.i32 acquire v1\n return\n}",
         "func @f() {\nblock0:\n v0 = intrinsic stack_save()\n return\n}",
         "func @f() {\nblock0:\n return\nblock1:\n v0 = iconst.i32 1\n v1 = popcnt v0\n return\n}",
-        "decl @unused(i32)->i32",
+        "decl @unused(i32, ...)->i32",
     ] {
         let m = checked(source);
         assert!(

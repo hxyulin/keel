@@ -9,9 +9,10 @@ use keel_ir::{
 pub use runtime::Wasm32RuntimeOptions;
 use std::collections::{HashMap, HashSet};
 use wasm_encoder::{
-    BlockType, CodeSection, ConstExpr, ElementSection, Elements, ExportKind, ExportSection,
-    FunctionSection, GlobalSection, GlobalType, Ieee32, Ieee64, Instruction as W, MemArg,
-    MemorySection, MemoryType, RefType, TableSection, TableType, TypeSection, ValType,
+    BlockType, CodeSection, ConstExpr, ElementSection, Elements, EntityType, ExportKind,
+    ExportSection, FunctionSection, GlobalSection, GlobalType, Ieee32, Ieee64, ImportSection,
+    Instruction as W, MemArg, MemorySection, MemoryType, RefType, TableSection, TableType,
+    TypeSection, ValType,
 };
 
 /// WebAssembly 1.0 plus non-trapping float-to-int conversions, which match the
@@ -361,9 +362,12 @@ pub fn validate_wasm32_runtime_module(
 }
 
 struct Prepared<'a> {
+    /// Function indices: imports first, then definitions.
     indices: HashMap<&'a str, u32>,
     frames: Option<Vec<runtime::Frame>>,
     table: Table<'a>,
+    /// Functions imported from module `env` under their own names.
+    imports: Vec<(&'a str, &'a Signature)>,
 }
 
 /// Functions whose address the module takes, in first-use order. A function
@@ -503,22 +507,19 @@ fn prepare<'a>(
     if !module.assembly.is_empty() {
         return Err(reject("module assembly is unsupported by WebAssembly"));
     }
-    let indices: HashMap<_, _> = module
+    let defined: HashMap<_, _> = module
         .functions
         .iter()
-        .enumerate()
-        .map(|(i, f)| (f.name.as_str(), i as u32))
+        .map(|f| (f.name.as_str(), &f.sig))
         .collect();
+    // A declaration without a definition is an import if anything uses it.
     let check_decl = |d: &keel_ir::FuncDecl| -> Result<(), Diagnostic> {
         signature(&d.sig, has_memory)?;
         attrs(&d.attrs)?;
-        let Some(&index) = indices.get(d.name.as_str()) else {
-            return Err(reject(format!(
-                "undefined function @{}; imports are unsupported",
-                d.name
-            )));
-        };
-        if module.functions[index as usize].sig != d.sig {
+        if defined
+            .get(d.name.as_str())
+            .is_some_and(|&sig| *sig != d.sig)
+        {
             return Err(reject(format!("incompatible signature for @{}", d.name)));
         }
         Ok(())
@@ -531,7 +532,7 @@ fn prepare<'a>(
         if !names.insert(&e.name) {
             return Err(reject(format!("duplicate export {:?}", e.name)));
         }
-        if !indices.contains_key(e.function.as_str()) {
+        if !defined.contains_key(e.function.as_str()) {
             return Err(reject(format!(
                 "export {:?} has no defined function @{}",
                 e.name, e.function
@@ -649,15 +650,59 @@ fn prepare<'a>(
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
-    for name in &table.order {
-        if !indices.contains_key(name) {
-            return Err(reject(format!("address of undefined function @{name}")));
+    // Undefined functions that code calls or whose address anything takes,
+    // in first-use order. Unused declarations import nothing.
+    let mut imports: Vec<(&str, &Signature)> = Vec::new();
+    let mut import = |name: &'a str, sig: &'a Signature| -> Result<(), Diagnostic> {
+        if defined.contains_key(name) {
+            return Ok(());
+        }
+        match imports.iter().find(|(n, _)| *n == name) {
+            Some((_, other)) if *other != sig => {
+                Err(reject(format!("incompatible signature for @{name}")))
+            }
+            Some(_) => Ok(()),
+            None => {
+                imports.push((name, sig));
+                Ok(())
+            }
+        }
+    };
+    for f in &module.functions {
+        for b in f.blocks() {
+            for &i in f.block_insts(b) {
+                if let InstData::Call { func, .. }
+                | InstData::SymbolAddr {
+                    symbol: Symbol::Func(func),
+                } = f.inst_data(i)
+                {
+                    let callee = f.callee(*func);
+                    import(&callee.name, &callee.sig)?;
+                }
+            }
         }
     }
+    for &name in &table.order {
+        // Only a declaration gives a data-only reference its signature.
+        let decl = module.decls.iter().find(|d| d.name == name);
+        match decl {
+            Some(d) => import(name, &d.sig)?,
+            None if defined.contains_key(name) => {}
+            None => return Err(reject(format!("address of undefined function @{name}"))),
+        }
+    }
+    let indices = imports
+        .iter()
+        .map(|&(name, _)| name)
+        .chain(module.functions.iter().map(|f| f.name.as_str()))
+        .enumerate()
+        .map(|(i, name)| (name, i as u32))
+        .collect();
     Ok(Prepared {
         indices,
         frames,
         table,
+        imports,
     })
 }
 
@@ -673,6 +718,7 @@ fn encode(
         indices,
         frames,
         table,
+        imports,
     } = prepared;
     // Each distinct function type once, so call_indirect can name it.
     let mut types = TypeSection::new();
@@ -685,6 +731,10 @@ fn encode(
             next
         })
     };
+    let mut import_section = ImportSection::new();
+    for (name, sig) in &imports {
+        import_section.import("env", name, EntityType::Function(intern(sig)));
+    }
     let mut functions = FunctionSection::new();
     for f in &module.functions {
         functions.function(intern(&f.sig));
@@ -707,7 +757,11 @@ fn encode(
         exports.export(&e.name, ExportKind::Func, cx.indices[e.function.as_str()]);
     }
     let mut output = wasm_encoder::Module::new();
-    output.section(&types).section(&functions);
+    output.section(&types);
+    if !imports.is_empty() {
+        output.section(&import_section);
+    }
+    output.section(&functions);
     let slots = cx.table.order.len() as u64 + 1;
     if cx.table.needed() {
         let mut tables = TableSection::new();

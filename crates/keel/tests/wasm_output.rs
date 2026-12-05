@@ -343,7 +343,7 @@ fn frontend_backend_and_memory_errors_preserve_outputs() {
     assert!(failure(compile("cc", &collision, &out, &["--export", "memory"])).contains("collides"));
     for text in [
         "int f(void){return __builtin_popcount(3);}",
-        "extern int external(void);int answer(void){return external();}",
+        "extern int external;int answer(void){return external;}",
         "int broken(",
         "#include <stdio.h>\nint answer(void){return 0;}",
     ] {
@@ -705,7 +705,7 @@ fn basic_rejects_original_unsupported_input_before_pruning_and_preserves_output(
     for extra in [
         "func @unused() {\nblock0:\n v0 = iconst.i32 0\n v1 = popcnt v0\n return\n}\n",
         "func @unused(i128) {\nblock0(v0:i128):\n return\n}\n",
-        "decl @unused(i32) -> i32\n",
+        "decl @unused(i32, ...) -> i32\n",
         "func @unused() {\nblock0:\n v0 = iconst.i8 1\n brif v0, block1, block2\nblock1:\n return\nblock2:\n v1 = iconst.i32 0\n v2 = popcnt v1\n return\n}\n",
     ] {
         let input = t.write("unsupported.keel", &(entry.to_string() + extra));
