@@ -163,7 +163,7 @@ pub(super) fn compile_c(opts: &DriverOptions) -> Result<(), String> {
 
 fn emit(opts: &DriverOptions, module: &Module) -> Result<(), String> {
     // This API verifies with WASM32, preflights the complete module, and validates
-    // the complete bytes as MVP before any output file is opened.
+    // the complete bytes before any output file is opened.
     let runtime = opts.wasm.runtime();
     let optimized;
     let module = if opts.wasm.basic {

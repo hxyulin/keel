@@ -4,7 +4,7 @@ use keel_ir::{DataItem, DataLayout, Module};
 use std::collections::HashMap;
 use wasm_encoder::{ConstExpr, DataSection};
 
-/// Library-only fixed owned-memory layout. No imports, heap, growth or C ABI.
+/// Library-only fixed owned-memory layout. No heap or growth.
 /// Placement reserves `[0, data_floor)`; ordinary accesses can still reach it.
 /// Static data must finish at or below `stack_bottom`. Stack bounds are inclusive
 /// bottom/exclusive top, both aligned to 16, within the configured memory.

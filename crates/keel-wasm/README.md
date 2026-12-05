@@ -1,12 +1,15 @@
 # keel-wasm
 
-`keel-wasm` turns a `keel_ir::Module` into a complete core WebAssembly 1.0 (MVP)
-binary. It is the backend behind `keel cc/compile --target wasm32-unknown-unknown
+`keel-wasm` turns a `keel_ir::Module` into a complete core WebAssembly binary:
+WebAssembly 1.0 plus two WebAssembly 2.0 features, non-trapping float-to-int
+conversions and bulk memory. A module uses them only for float-to-integer
+conversions and memory intrinsics, so other output stays valid 1.0. It is the backend behind `keel cc/compile --target wasm32-unknown-unknown
 --emit-wasm` (see [docs/targets/wasm/README.md](../../docs/targets/wasm/README.md)), and can also be used
 directly as a library.
 
 It does not run an optimizer, does not use the native backend, and produces no
-imports, start function, tables or runtime helpers. Inputs must be raw IR built for
+start function or runtime helpers. Undefined functions become imports, and
+function pointers index one table; see [host interface](#host-interface). Inputs must be raw IR built for
 the wasm32 storage layout; a module carries no target tag, so the caller owns that
 provenance. Native-layout IR must never be relabeled as wasm32.
 
@@ -18,8 +21,8 @@ mutating it and returns either complete, independently validated bytes or a
 
 | Function | Adds |
 | --- | --- |
-| `emit_module(&Module, &Options)` | Scalar integer code, no memory |
-| `emit_wasm32_memory_module(&Module, &Wasm32MemoryOptions)` | One fixed, exported linear memory; loads, stores and pointers ([memory semantics](#memory-semantics)) |
+| `emit_module(&Module, &Options)` | Scalar integer and float code, no memory |
+| `emit_wasm32_memory_module(&Module, &Wasm32MemoryOptions)` | One fixed, exported linear memory; loads, stores, pointers, function pointers and memory intrinsics ([memory semantics](#memory-semantics)) |
 | `emit_wasm32_runtime_module(&Module, &Wasm32RuntimeOptions)` | Static data, pointer fixups and a checked software stack for address-taken locals |
 
 `validate_wasm32_runtime_module(&Module, &Wasm32RuntimeOptions)` runs the same
@@ -50,30 +53,75 @@ function. There are no implicit exports and no underscore decoration.
 
 ## Supported subset
 
-- **Types and signatures:** function parameters and the single optional result are
-  plain i32/i64 with the `cc(c)` spelling, no extension or operand ABI descriptors,
-  no variadics. Pointer, i8/i16 and aggregate signatures are rejected, including on
-  internal functions. Multiple `Return` blocks are fine.
+- **Types and signatures:** i8, i16, i32, i64, f32 and f64 values, and pointers
+  in the memory and runtime profiles. Signatures use the `cc(c)` spelling, at
+  most one result, no operand ABI descriptors and no variadics. i16 values and
+  pointers need memory. Aggregate (`byval`/`sret`), i128, f80 and vector
+  signatures are rejected, including on internal functions and unused
+  declarations. Multiple `Return` blocks are fine.
 - **Integer operations:** i32/i64 arithmetic, bitwise operations, shifts and
   rotates, all ten comparisons, `select`, complement (`bnot`), wrapping negation (`ineg`, computed as
   `0 - x`; negating INT_MIN returns INT_MIN). Division and remainder trap on zero;
   signed division traps on MIN/-1, while signed remainder MIN/-1 is zero.
+- **Float operations:** f32/f64 `fconst`, `fadd`, `fsub`, `fmul`, `fdiv`,
+  `fmin`, `fmax`, `fcopysign`, `fneg`, `fabs`, `fsqrt`, `fceil`, `ffloor`,
+  `ftrunc`, `fnearest`, all eight `fcmp` conditions, `fpext`, `fptrunc`,
+  `sitofp`, `uitofp` (from any integer width), `fptosi` and `fptoui` (to i32 or
+  i64), and same-width `bitcast`. Wasm `min`/`max` match the IR: NaN
+  propagates and -0 orders below +0. `fptosi`/`fptoui` use the saturating
+  `trunc_sat` instructions, so NaN gives 0 and out-of-range values clamp, as
+  the IR defines. `fma` is rejected.
 - **Control flow:** `jump`, `brif`, `switch`, block parameters with per-edge
-  arguments, direct calls to defined functions, recursion. Arbitrary (including
-  irreducible) CFGs are supported.
+  arguments, direct calls, calls through function pointers (`call_indirect`),
+  recursion. Arbitrary (including irreducible) CFGs are supported.
 - **Memory (memory and runtime profiles):** exact-width loads/stores of
-  i8/i16/i32/i64 and 4-byte pointers, narrow-integer conversions, `inttoptr`,
-  `ptrtoint`, `ptradd` and unsigned pointer comparisons.
-- **Runtime profile:** static data (`Module.data`) with pointer fixups, static
-  stack slots and `StackAddr`.
+  i8/i16/i32/i64/f32/f64 and 4-byte pointers, narrow-integer conversions,
+  `inttoptr`, `ptrtoint`, `ptradd`, unsigned pointer comparisons, function
+  addresses (`symbol_addr` of a function), and the `memcpy`, `memmove` and
+  `memset` intrinsics.
+- **Runtime profile:** static data (`Module.data`) with data and function
+  pointer fixups, static stack slots and `StackAddr`.
 
 Lifetime markers are accepted and emit nothing.
 
-Everything else is rejected, including FP, SIMD, i128, atomics, other intrinsics, inline
-assembly, imports, indirect and tail calls, function addresses, dynamic stack
-allocation, exception handling, TLS, weak/ODR linkage, RTTI, explicit sections and
+Everything else is rejected, including SIMD, i128, f80, `fma`, atomics, other
+intrinsics, inline assembly, tail calls, dynamic stack allocation, exception
+handling, TLS, undefined data, weak/ODR linkage, RTTI, explicit sections and
 retain metadata. Rejection is whole-module: unexported functions, unused
 declarations and unreachable blocks are checked before any encoding begins.
+
+## Host interface
+
+Each IR type crosses a function boundary as one Wasm value, following the
+standard wasm32 C ABI (Clang's BasicCABI):
+
+| IR type | Wasm type |
+| --- | --- |
+| i8, i16, i32, pointer | i32 |
+| i64 | i64 |
+| f32, f64 | f32, f64 |
+
+A narrow argument marked `sext` is sign-extended by the caller; one marked
+`uext` or unmarked is zero-extended. A callee masks every narrow parameter to its
+width on entry and every narrow call result after the call, so a host may pass
+any upper bits. Narrow results follow the same `ext` rule when returned, so a
+host sees a `signed char` result of -1 as -1.
+
+**Imports.** A function that the module calls or takes the address of, but does
+not define, is imported from module `env` under its own name with its IR
+signature. Imports take the lowest function indices, in first-use order. A
+declaration that nothing uses imports nothing. Two uses with different
+signatures are rejected. Exports must name defined functions.
+
+**Function pointers.** Every function whose address appears in code or in a
+static data initializer gets a slot in one funcref table, numbered from 1 in
+first-use order; slot 0 stays null. An active element segment fills the table,
+whose minimum and maximum size are equal. A function pointer value is its slot,
+including in static data. A call through a pointer uses `call_indirect` with the
+signature's Wasm type, so the engine traps on a null pointer, an out-of-range
+slot, or a function whose Wasm type differs. Two C types that map to the same
+Wasm type are not distinguished. A function pointer fixup must have a zero
+addend.
 
 ## Memory semantics
 
@@ -84,9 +132,9 @@ function export. Initial and maximum size both equal `pages` (64 KiB units,
 second memory. Address zero is ordinary memory, and the engine traps only when
 a byte of an access lies outside memory.
 
-A host passes an address as an i64 scalar, which IR converts with
-`inttoptr.ptr`; pointer and i8/i16 signatures are rejected. Pointers live in
-i32 locals and occupy four bytes in memory:
+A host passes an address as an i32 pointer parameter, or as an i64 that IR
+converts with `inttoptr.ptr`. Pointers live in i32 locals and occupy four bytes
+in memory:
 
 - `inttoptr.ptr(i64)` keeps the low 32 bits, and `ptrtoint.i64(ptr)`
   zero-extends, so `ptrtoint(inttoptr(x))` loses high bits.
@@ -94,10 +142,11 @@ i32 locals and occupy four bytes in memory:
   Every access uses memarg offset zero, so the wrap happens before the
   engine's non-wrapping address calculation.
 - Pointer `eq`, `ne`, `ult`, `ule`, `ugt` and `uge` compare address bits;
-  signed pointer comparisons are rejected. There are no function addresses.
+  signed pointer comparisons are rejected. A function address is a table slot,
+  not a memory address.
 
-i8, i16, i32 and i64 accesses touch exactly 1, 2, 4 and 8 bytes, and pointers
-4, little endian. Unaligned accesses work; the alignment hint never widens an
+i8, i16, i32 and i64 accesses touch exactly 1, 2, 4 and 8 bytes, f32 and f64
+4 and 8, and pointers 4, little endian. Unaligned accesses work; the alignment hint never widens an
 access or adds a trap. `notrap` does not suppress bounds checks, and no load is
 removed or hoisted because of it. Volatile and ordinary accesses keep IR order.
 i8 and i16 values are zero-extended bit patterns in i32 locals: loads
@@ -105,6 +154,11 @@ zero-extend, `sext` and `uext` convert, `trunc` renormalizes and narrow stores
 write only the low bytes. Narrow `iadd`, `isub`, `imul`, `ineg` and `bnot` wrap
 at their own width, and narrow bitwise operations and comparisons work. Other
 narrow arithmetic, shifts and switches are rejected.
+
+`memcpy` and `memmove` become `memory.copy`, which handles overlap, and
+`memset` becomes `memory.fill`. The length operand is i64: a length above
+`0xffffffff` traps. Like every access, an out-of-bounds range traps before any
+byte is written. A zero-length operation at the end of memory is allowed.
 
 ## Runtime profile
 
@@ -181,8 +235,9 @@ stack checks. Every memory access uses a zero memarg offset so that wrapping
 ## Testing
 
 Tests require `node` on `PATH`. Every generated binary is validated with
-`wasmparser` (WebAssembly 1.0 feature set) and then validated, instantiated and
-executed by Node against independent BigInt and byte-level memory oracles.
+`wasmparser` (WebAssembly 1.0, plus the one 2.0 feature a test needs) and then
+validated, instantiated and executed by Node against independent BigInt, float
+and byte-level memory oracles.
 
 ```sh
 cargo test -p keel-wasm
@@ -191,9 +246,9 @@ cargo test -p keel-wasm --release
 
 | Test | Covers |
 | --- | --- |
-| `scalar` | Integer semantics, CFG shapes, calls, exports, unsupported families |
-| `memory` | Access widths, bounds and OOB traps, pointer normalization, narrow conversions |
-| `runtime` | Data placement and fixups, BSS, frames, recursion, stack exhaustion |
+| `scalar` | Integer and float semantics, CFG shapes, calls, exports, unsupported families |
+| `memory` | Access widths, bounds and OOB traps, pointer normalization, narrow conversions, narrow and pointer signatures, memory intrinsics |
+| `runtime` | Data placement and fixups, BSS, frames, recursion, stack exhaustion, function pointers, imports |
 | `negation` | `ineg` in all three profiles |
 | `preflight` | Admission parity with emission, nonmutation, large sparse BSS |
 | `direct_return`, `terminal_if` | Straight-line and forward-only functions, and the dispatching loop |

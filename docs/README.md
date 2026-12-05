@@ -13,7 +13,7 @@ Start with the [toolchain reference](toolchain.md), the
 - x86-64 and AArch64 assembly/disassembly, with generated ISA metadata.
 - Native object emission, archives, ELF and Mach-O linking, and bounded GNU
   linker-script support.
-- WebAssembly output within its documented scalar and layout subset.
+- WebAssembly output within its documented freestanding subset.
 - LLVM IR import within its documented semantic and ABI subset.
 - The pinned minimal Linux kernel's captured 64-bit compile/link/boot path.
 

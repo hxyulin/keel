@@ -228,8 +228,8 @@ impl UnusedWarnings {
 }
 
 /// Compiles preprocessed C source, read from `path`, to a keel module.
-/// Wasm accepts only the bounded freestanding integer/storage profile and
-/// verifies against WASM32. The caller must retain that layout and avoid native
+/// Wasm accepts only the bounded freestanding profile and verifies against
+/// WASM32. The caller must retain that layout and avoid native
 /// code generation and target-sensitive optimizer passes.
 pub fn compile(src: &str, path: &str, opts: Options) -> Result<keel_ir::Module, Diagnostic> {
     compile_with_binding(src, path, opts, FunctionBinding::SemanticInterposition)

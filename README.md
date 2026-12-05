@@ -69,13 +69,15 @@ construction, optimization and object emission in other languages.
 
 | | macOS arm64 | Linux AArch64 | Linux x86-64 | wasm32 |
 | --- | :---: | :---: | :---: | :---: |
-| C compiler | ✓ | ✓ | ✓ | integer and pointer subset |
+| C compiler | ✓ | ✓ | ✓ | freestanding subset² |
 | Output | Mach-O | ELF | ELF | `.wasm` module |
 | Assembler and disassembler | ✓ | ✓ | ✓ (Intel and AT&T) | — |
 | Linker | ✓ | ✓¹ | ✓¹ | — |
 
 ¹ Hosted ELF links find the C runtime and C library in `--sysroot`, or on the
 host when it runs Linux. Output is not position-independent.
+² No libc, `long double`, atomics or records passed by value; see
+[WebAssembly](docs/targets/wasm/README.md).
 
 The C frontend accepts C11 with common GNU extensions: vector types, VLAs,
 attributes, complex numbers, and AArch64 and x86-64 inline assembly. The

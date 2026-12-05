@@ -1,5 +1,6 @@
-//! Experimental scalar core WebAssembly output with opt-in fixed wasm32 memory.
-//! No native or C ABI or host imports. Runtime placement is a separate opt-in.
+//! Core WebAssembly output with opt-in fixed wasm32 memory. Signatures follow the
+//! wasm32 C ABI, and undefined functions are imported from `env`. Runtime
+//! placement is a separate opt-in.
 mod runtime;
 use keel_ir::{
     AbiParam, ArgExt, BinaryOp, Block, BlockCall, CallConv, ConvertOp, DataItem, DataLayout,
