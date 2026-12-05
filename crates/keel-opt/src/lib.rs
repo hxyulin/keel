@@ -966,9 +966,11 @@ impl OptimizationTier {
     }
 }
 
-const SCALAR_CLEANUP: [&str; 5] = [
+// The release tiers have no standalone `canonicalize`: the pass manager
+// restores canonical form before every pass that requires it, and instcombine
+// normalizes what it visits. Removing it left the suite's code unchanged.
+const SCALAR_CLEANUP: [&str; 4] = [
     "simplify-cfg",
-    "canonicalize",
     "instcombine",
     "call-contracts",
     "simplify-cfg",
@@ -979,10 +981,19 @@ const FAST_PIPELINE: [&str; 7] = concat(&[
     &MEMORY_EXPANSION,
     &["fast-loop-reduce"],
 ]);
-const BASIC_PIPELINE: [&str; 8] = concat(&[&SCALAR_CLEANUP, &MEMORY_EXPANSION]);
+const BASIC_PIPELINE: [&str; 8] = concat(&[
+    &[
+        "simplify-cfg",
+        "canonicalize",
+        "instcombine",
+        "call-contracts",
+        "simplify-cfg",
+    ],
+    &MEMORY_EXPANSION,
+]);
 
-const RELEASE_ROUND_SCALAR: [&str; 6] = concat(&[&SCALAR_CLEANUP, &["gvn"]]);
-const SIZE_ROUND_SCALAR: [&str; 6] = concat(&[&SCALAR_CLEANUP, &["gvn-size"]]);
+const RELEASE_ROUND_SCALAR: [&str; 5] = concat(&[&SCALAR_CLEANUP, &["gvn"]]);
+const SIZE_ROUND_SCALAR: [&str; 5] = concat(&[&SCALAR_CLEANUP, &["gvn-size"]]);
 const fn release_round_memory(promote: &'static str) -> [&'static str; 6] {
     [
         "stack-forward",
@@ -997,10 +1008,9 @@ const BALANCED_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-bal
 const SIZE_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-size");
 const RELEASE_PROLOGUE: [&str; 3] = ["constant-data", "private-aggregate-cleanup", "known-bits"];
 /// Known-bit, call and reachability cleanup closing Balanced and Size.
-const RELEASE_EPILOGUE: [&str; 13] = [
+const RELEASE_EPILOGUE: [&str; 12] = [
     "constant-args",
     "known-bits",
-    "canonicalize",
     "instcombine",
     "simplify-cfg",
     "dce",
@@ -1013,7 +1023,7 @@ const RELEASE_EPILOGUE: [&str; 13] = [
     "tail-calls",
 ];
 
-const BALANCED_ROUND: [&str; 13] = concat(&[
+const BALANCED_ROUND: [&str; 12] = concat(&[
     &["inline-noninterposable"],
     &RELEASE_ROUND_SCALAR,
     &BALANCED_ROUND_MEMORY,
@@ -1047,7 +1057,7 @@ const BALANCED_PARTS: &[&[&str]] = &[
 /// final IR. Loop expansion remains in Full.
 pub const BALANCED_PIPELINE: &[&str] = &concat::<{ total_len(BALANCED_PARTS) }>(BALANCED_PARTS);
 
-const SIZE_ROUND: [&str; 13] = concat(&[&SIZE_ROUND_SCALAR, &["small-memory"], &SIZE_ROUND_MEMORY]);
+const SIZE_ROUND: [&str; 12] = concat(&[&SIZE_ROUND_SCALAR, &["small-memory"], &SIZE_ROUND_MEMORY]);
 
 const SIZE_PARTS: &[&[&str]] = &[
     &RELEASE_PROLOGUE,
@@ -1090,28 +1100,28 @@ pub fn optimize_with_tier(module: &mut Module, tier: OptimizationTier) -> Result
     run_passes(module, tier.pipeline())
 }
 
-const FULL_ROUND_MEMORY: [&str; 8] = concat(&[
+const FULL_ROUND_MEMORY: [&str; 7] = concat(&[
     &["inline-cheap-reserve"],
     &RELEASE_ROUND_SCALAR,
     &["small-memory"],
 ]);
 
-const FULL_ROUND_CLEANUP: [&str; 10] = [
-    "stack-forward",
-    "stack-notrap",
-    "canonicalize",
-    "instcombine",
-    "dce",
-    "gcm",
+const FULL_ROUND_CLEANUP: [&str; 5] =
+    ["stack-forward", "stack-notrap", "instcombine", "dce", "gcm"];
+
+// The abs, dot-product and scalar reduction rewrites find their loops in the
+// first round; later rounds only vectorize loops that inlining exposed.
+const FULL_FIRST_LOOPS: [&str; 4] = [
     "adjacent-abs",
     "fast-loop-dot",
     "loop-vectorize",
     "loop-reduce",
 ];
 
-const FULL_ROUND: [&str; 18] = concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP]);
+const FULL_ROUND: [&str; 13] =
+    concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP, &["loop-vectorize"]]);
 
-const FULL_EPILOGUE: [&str; 45] = [
+const FULL_EPILOGUE: [&str; 39] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1119,24 +1129,18 @@ const FULL_EPILOGUE: [&str; 45] = [
     "simplify-cfg",
     "auto-loop-batch",
     "loop-strength-reduce",
-    "canonicalize",
     "instcombine",
-    "dce",
     "loop-reduce-multi",
     "loop-unroll",
     // Rotation exposes single-block word copies that loop-copy can widen.
     "loop-rotate",
     "loop-copy",
     "phi-simplify",
-    "dce",
     "constant-args",
-    "simplify-cfg",
     "known-bits",
     "simplify-cfg",
-    "dce",
     "loop-unroll-exact",
     "load-reuse",
-    "dce",
     "inline-late-record-copy",
     "short-record-copies",
     "short-memcmp",
@@ -1192,6 +1196,7 @@ const FULL_PARTS: &[&[&str]] = &[
     // The first memory expansion exposes reads of immutable literal bytes.
     &["constant-data"],
     &FULL_ROUND_CLEANUP,
+    &FULL_FIRST_LOOPS,
     // Retire helpers made unreachable by the first inlining round before
     // building the remaining templates. The epilogue handles later changes.
     &["unused-functions"],

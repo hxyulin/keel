@@ -4,7 +4,7 @@
 	.p2align	2
 _hot32p:
 Lhot32p_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v20=x11 v21=x12 v22=x13 v23=x11 v24=x12
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v20=x11 v22=x12 v23=x13 v24=x11 v26=x12
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -25,19 +25,19 @@ Lhot32p_block0:
 	cmp	w9, #0
 	b.ls	Lhot32p_block3
 Lhot32p_block2:
-	; v10 = iadd v21, v23
+	; v10 = iadd v22, v24
 	add	w12, w12, w11
 	; v11 = iconst.i32 1
-	; v14 = iadd v22, v11
+	; v14 = iadd v23, v11
 	add	w13, w13, #1
-	; v20 = iadd v1, v23
+	; v20 = iadd v1, v24
 	add	w11, w10, w11
-	; v27 = icmp.ugt v0, v14
-	; brif v27, block2(v10, v14, v20), block3(v10)
+	; v29 = icmp.ugt v0, v14
+	; brif v29, block2(v10, v14, v20), block3(v10)
 	cmp	w9, w13
 	b.hi	Lhot32p_block2
 Lhot32p_block3:
-	; return v24
+	; return v26
 	mov	x0, x12
 	ldp	x29, x30, [sp], #16
 	ret
@@ -48,7 +48,7 @@ Lhot32p_end:
 	.p2align	2
 _hot32m:
 Lhot32m_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v17=x14 v18=x10 v20=x11 v21=x12 v22=x13 v23=x11 v24=x12
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v17=x14 v18=x10 v20=x11 v22=x12 v23=x13 v24=x11 v26=x12
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -73,19 +73,19 @@ Lhot32m_block0:
 	cmp	w9, #0
 	b.ls	Lhot32m_block3
 Lhot32m_block2:
-	; v10 = iadd v21, v23
+	; v10 = iadd v22, v24
 	add	w12, w12, w11
 	; v13 = iconst.i32 1
-	; v14 = iadd v22, v13
+	; v14 = iadd v23, v13
 	add	w13, w13, #1
-	; v20 = iadd v18, v23
+	; v20 = iadd v18, v24
 	add	w11, w10, w11
-	; v27 = icmp.ugt v0, v14
-	; brif v27, block2(v10, v14, v20), block3(v10)
+	; v29 = icmp.ugt v0, v14
+	; brif v29, block2(v10, v14, v20), block3(v10)
 	cmp	w9, w13
 	b.hi	Lhot32m_block2
 Lhot32m_block3:
-	; return v24
+	; return v26
 	mov	x0, x12
 	ldp	x29, x30, [sp], #16
 	ret
@@ -137,7 +137,7 @@ Lhot32z_end:
 	.p2align	2
 _hot64p:
 Lhot64p_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v20=x11 v21=x12 v22=x13 v23=x11 v24=x12
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v20=x11 v22=x12 v23=x13 v24=x11 v26=x12
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -158,19 +158,19 @@ Lhot64p_block0:
 	cmp	x9, #0
 	b.ls	Lhot64p_block3
 Lhot64p_block2:
-	; v10 = iadd v21, v23
+	; v10 = iadd v22, v24
 	add	x12, x12, x11
 	; v11 = iconst.i64 1
-	; v14 = iadd v22, v11
+	; v14 = iadd v23, v11
 	add	x13, x13, #1
-	; v20 = iadd v1, v23
+	; v20 = iadd v1, v24
 	add	x11, x10, x11
-	; v27 = icmp.ugt v0, v14
-	; brif v27, block2(v10, v14, v20), block3(v10)
+	; v29 = icmp.ugt v0, v14
+	; brif v29, block2(v10, v14, v20), block3(v10)
 	cmp	x9, x13
 	b.hi	Lhot64p_block2
 Lhot64p_block3:
-	; return v24
+	; return v26
 	mov	x0, x12
 	ldp	x29, x30, [sp], #16
 	ret
@@ -181,7 +181,7 @@ Lhot64p_end:
 	.p2align	2
 _hot64m:
 Lhot64m_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v17=x14 v18=x10 v20=x11 v21=x12 v22=x13 v23=x11 v24=x12
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v17=x14 v18=x10 v20=x11 v22=x12 v23=x13 v24=x11 v26=x12
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -206,19 +206,19 @@ Lhot64m_block0:
 	cmp	x9, #0
 	b.ls	Lhot64m_block3
 Lhot64m_block2:
-	; v10 = iadd v21, v23
+	; v10 = iadd v22, v24
 	add	x12, x12, x11
 	; v13 = iconst.i64 1
-	; v14 = iadd v22, v13
+	; v14 = iadd v23, v13
 	add	x13, x13, #1
-	; v20 = iadd v18, v23
+	; v20 = iadd v18, v24
 	add	x11, x10, x11
-	; v27 = icmp.ugt v0, v14
-	; brif v27, block2(v10, v14, v20), block3(v10)
+	; v29 = icmp.ugt v0, v14
+	; brif v29, block2(v10, v14, v20), block3(v10)
 	cmp	x9, x13
 	b.hi	Lhot64m_block2
 Lhot64m_block3:
-	; return v24
+	; return v26
 	mov	x0, x12
 	ldp	x29, x30, [sp], #16
 	ret

@@ -29,19 +29,19 @@
 	cmp	esi, 0
 	jbe	".Lhot32p_block3"
 .Lhot32p_block2:
-	# v10 = iadd v21, v23
+	# v10 = iadd v22, v24
 	add	r9d, r8d
 	# v11 = iconst.i32 1
-	# v14 = iadd v22, v11
+	# v14 = iadd v23, v11
 	add	ebx, 1
-	# v20 = iadd v1, v23
+	# v20 = iadd v1, v24
 	add	r8d, edi
-	# v27 = icmp.ugt v0, v14
-	# brif v27, block2(v10, v14, v20), block3(v10)
+	# v29 = icmp.ugt v0, v14
+	# brif v29, block2(v10, v14, v20), block3(v10)
 	cmp	esi, ebx
 	ja	".Lhot32p_block2"
 .Lhot32p_block3:
-	# return v24
+	# return v26
 	mov	rax, r9
 	lea	rsp, [rbp + -8]
 	pop	rbx
@@ -84,19 +84,19 @@
 	cmp	esi, 0
 	jbe	".Lhot32m_block3"
 .Lhot32m_block2:
-	# v10 = iadd v21, v23
+	# v10 = iadd v22, v24
 	add	r9d, r8d
 	# v13 = iconst.i32 1
-	# v14 = iadd v22, v13
+	# v14 = iadd v23, v13
 	add	ebx, 1
-	# v20 = iadd v18, v23
+	# v20 = iadd v18, v24
 	add	r8d, edi
-	# v27 = icmp.ugt v0, v14
-	# brif v27, block2(v10, v14, v20), block3(v10)
+	# v29 = icmp.ugt v0, v14
+	# brif v29, block2(v10, v14, v20), block3(v10)
 	cmp	esi, ebx
 	ja	".Lhot32m_block2"
 .Lhot32m_block3:
-	# return v24
+	# return v26
 	mov	rax, r9
 	lea	rsp, [rbp + -8]
 	pop	rbx
@@ -189,19 +189,19 @@
 	cmp	rsi, 0
 	jbe	".Lhot64p_block3"
 .Lhot64p_block2:
-	# v10 = iadd v21, v23
+	# v10 = iadd v22, v24
 	add	r9, r8
 	# v11 = iconst.i64 1
-	# v14 = iadd v22, v11
+	# v14 = iadd v23, v11
 	add	rbx, 1
-	# v20 = iadd v1, v23
+	# v20 = iadd v1, v24
 	add	r8, rdi
-	# v27 = icmp.ugt v0, v14
-	# brif v27, block2(v10, v14, v20), block3(v10)
+	# v29 = icmp.ugt v0, v14
+	# brif v29, block2(v10, v14, v20), block3(v10)
 	cmp	rsi, rbx
 	ja	".Lhot64p_block2"
 .Lhot64p_block3:
-	# return v24
+	# return v26
 	mov	rax, r9
 	lea	rsp, [rbp + -8]
 	pop	rbx
@@ -244,19 +244,19 @@
 	cmp	rsi, 0
 	jbe	".Lhot64m_block3"
 .Lhot64m_block2:
-	# v10 = iadd v21, v23
+	# v10 = iadd v22, v24
 	add	r9, r8
 	# v13 = iconst.i64 1
-	# v14 = iadd v22, v13
+	# v14 = iadd v23, v13
 	add	rbx, 1
-	# v20 = iadd v18, v23
+	# v20 = iadd v18, v24
 	add	r8, rdi
-	# v27 = icmp.ugt v0, v14
-	# brif v27, block2(v10, v14, v20), block3(v10)
+	# v29 = icmp.ugt v0, v14
+	# brif v29, block2(v10, v14, v20), block3(v10)
 	cmp	rsi, rbx
 	ja	".Lhot64m_block2"
 .Lhot64m_block3:
-	# return v24
+	# return v26
 	mov	rax, r9
 	lea	rsp, [rbp + -8]
 	pop	rbx

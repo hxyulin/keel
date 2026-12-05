@@ -187,7 +187,7 @@ block0(v0: i64, v1: i64):
         .iter()
         .position(|p| *p == "inline-cheap-reserve")
         .unwrap();
-    assert_eq!(full[inline + 2], "canonicalize");
+    assert_eq!(full[inline + 2], "instcombine");
     assert_eq!(
         keel_opt::OptimizationTier::Basic.pipeline()[0],
         "simplify-cfg"
