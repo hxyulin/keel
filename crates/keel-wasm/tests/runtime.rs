@@ -446,10 +446,10 @@ fn high_bit_static_addresses_and_fixup_bits_without_large_instantiation() {
 }
 
 #[test]
-fn runtime_retains_scalar_call_abi_and_rejects_unused_unsupported_contracts() {
+fn runtime_rejects_aggregate_and_variadic_signatures_and_unused_unsupported_contracts() {
     for source in [
-        "func @f(ptr) {\nblock0(v0:ptr):\n return\n}",
-        "func @f() -> i8 {\nblock0:\n v0=iconst.i8 0\n return v0\n}",
+        "func @f(ptr sret {i32}) {\nblock0(v0:ptr):\n return\n}",
+        "func @f(i8, ...) {\nblock0(v0:i8):\n return\n}",
         "decl @external()",
         "func @f() {\nblock0:\n v0=intrinsic stack_save()\n intrinsic stack_restore(v0)\n return\n}",
     ] {

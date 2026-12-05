@@ -11,17 +11,19 @@ fn integer(ty: &Ty) -> bool {
         .is_some_and(|k| k.size_with_layout(CDataLayout::WASM32) <= 8)
 }
 
+/// The wasm32 C ABI passes integers up to 64 bits and pointers directly.
 fn signature(fty: &FuncTy, loc: Loc) -> R<()> {
     if !fty.has_prototype() || fty.variadic {
         return Err(reject(loc, "unprototyped/variadic signatures"));
     }
-    if std::iter::once(&fty.ret).chain(fty.params).any(|ty| {
-        !matches!(ty, Ty::Void)
-            && !ty
-                .int_kind()
-                .is_some_and(|k| matches!(k.size_with_layout(CDataLayout::WASM32), 4 | 8))
-    }) {
-        return Err(reject(loc, "signatures other than plain i32/i64"));
+    if std::iter::once(&fty.ret)
+        .chain(fty.params)
+        .any(|ty| !matches!(ty, Ty::Void | Ty::Ptr(_)) && !integer(ty))
+    {
+        return Err(reject(
+            loc,
+            "signatures other than integers and pointers (aggregates by value)",
+        ));
     }
     Ok(())
 }
@@ -365,7 +367,6 @@ fn reject_before_pruning() {
         "int f(__int128 x);",
         "static int unused(void) { return __builtin_frame_address(0) != 0; }",
         "static int unused(void) { if (0) return __builtin_popcount(1); return 0; }",
-        "int f(char x);",
         "int f(int x, ...);",
         "int f(void) { return (int)(double)1; }",
     ] {
@@ -583,7 +584,10 @@ fn rejection_families_and_prototype_policy() {
             "int f(); int g(void) { return 0; }",
             "unprototyped/variadic",
         ),
-        ("short f(void);", "plain i32/i64"),
+        (
+            "struct S { int a; }; struct S f(void);",
+            "aggregates by value",
+        ),
         (
             "int f(void) __attribute__((noreturn));",
             "native linkage/function attributes",
@@ -851,8 +855,6 @@ fn storage_data_boundaries_before_pruning() {
         "static int unused(void) { int a[17] = {1}; return 0; }",
         "static int unused(void) { char a[8] = \"test\"; return 0; }",
         "static int *p = (int[]){1}; int f(void) { return 0; }",
-        "int *f(void);",
-        "int f(int *p);",
     ] {
         assert!(lower(src, false).is_err(), "accepted {src}");
     }

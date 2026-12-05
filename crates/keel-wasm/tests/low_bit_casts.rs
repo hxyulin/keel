@@ -304,7 +304,7 @@ for(const addr of [72,65536]) {
 fn unsupported_original_input_and_actual_wasm32_layout_still_gate() {
     for bad in [
         "func @unused(i32)->i32 {\nblock0(v0:i32):\n v1 = popcnt v0\n return v1\n}",
-        "func @unused()->ptr {\nblock0:\n v0 = iconst.i64 0\n v1 = inttoptr.ptr v0\n return v1\n}",
+        "func @unused(i128) {\nblock0(v0:i128):\n return\n}",
     ] {
         let module = parse(&format!("{CHAINS}\n{bad}")).unwrap();
         for profile in [1, 2] {

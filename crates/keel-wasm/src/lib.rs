@@ -2,8 +2,9 @@
 //! No native or C ABI or host imports. Runtime placement is a separate opt-in.
 mod runtime;
 use keel_ir::{
-    ArgExt, BinaryOp, Block, BlockCall, CallConv, ConvertOp, DataLayout, EntityRef, Function,
-    FunctionAttrs, Inst, InstData, IntCC, Module, Purpose, Signature, Symbol, Type, UnaryOp, Value,
+    AbiParam, ArgExt, BinaryOp, Block, BlockCall, CallConv, ConvertOp, DataLayout, EntityRef,
+    Function, FunctionAttrs, Inst, InstData, IntCC, Module, Purpose, Signature, Symbol, Type,
+    UnaryOp, Value,
 };
 pub use runtime::Wasm32RuntimeOptions;
 use std::collections::{HashMap, HashSet};
@@ -28,7 +29,7 @@ pub struct Options {
 /// Explicit opt-in to one owned, unshared, exported wasm32 memory.
 /// Initial and maximum size are both `pages` (64 KiB each, 0..=65536).
 /// `export_name` must be nonempty and distinct from all function export names.
-/// Function signatures retain the scalar i32/i64 contract of `Options`.
+/// Function signatures may also pass pointers as i32.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wasm32MemoryOptions {
     pub scalar: Options,
@@ -86,19 +87,22 @@ fn conversion(op: ConvertOp, from: Type, to: Type) -> bool {
         _ => false,
     }
 }
-fn signature(sig: &Signature) -> Result<(), Diagnostic> {
+/// The wasm32 C ABI (BasicCABI): pointers and i8/i16 cross as i32. A narrow
+/// value's `ext` says how the caller widens it; the callee masks it again.
+fn signature(sig: &Signature, memory: bool) -> Result<(), Diagnostic> {
+    let param = |p: &keel_ir::AbiParam| {
+        p.purpose == Purpose::Normal
+            && check_value_type(p.ty, memory).is_ok()
+            && (p.ext == ArgExt::None || narrow(p.ty))
+    };
     if sig.variadic
         || sig.returns_twice
         || sig.cc != CallConv::C
         || sig.x86_vector_abi.is_some()
         || sig.returns.len() > 1
-        || sig
-            .params
-            .iter()
-            .chain(&sig.returns)
-            .any(|p| !wide(p.ty) || p.ext != ArgExt::None || p.purpose != Purpose::Normal)
+        || !sig.params.iter().chain(&sig.returns).all(param)
     {
-        return Err(reject(format!("unsupported scalar signature {sig}")));
+        return Err(reject(format!("unsupported signature {sig}")));
     }
     Ok(())
 }
@@ -194,9 +198,8 @@ pub fn emit_module(module: &Module, options: &Options) -> Result<Vec<u8>, Diagno
     emit(module, options, None, None, None)
 }
 
-/// Emit raw, unoptimized IR with fixed wasm32 memory. Offsets cross the scalar
-/// export boundary as i64 followed by `inttoptr`, or i32 followed by `uext.i64`
-/// and `inttoptr`. Pointer function signatures, including internal, are rejected.
+/// Emit raw, unoptimized IR with fixed wasm32 memory. Pointer parameters and
+/// results cross every function boundary as i32 addresses.
 pub fn emit_wasm32_memory_module(
     module: &Module,
     options: &Wasm32MemoryOptions,
@@ -328,7 +331,7 @@ fn prepare<'a>(
         .map(|(i, f)| (f.name.as_str(), i as u32))
         .collect();
     let check_decl = |d: &keel_ir::FuncDecl| -> Result<(), Diagnostic> {
-        signature(&d.sig)?;
+        signature(&d.sig, has_memory)?;
         attrs(&d.attrs)?;
         let Some(&index) = indices.get(d.name.as_str()) else {
             return Err(reject(format!(
@@ -358,7 +361,7 @@ fn prepare<'a>(
     }
     for f in &module.functions {
         let check = || -> Result<(), Diagnostic> {
-            signature(&f.sig)?;
+            signature(&f.sig, has_memory)?;
             attrs(&f.attrs)?;
             if f.weak_odr
                 || f.personality.is_some()
@@ -877,6 +880,24 @@ impl<'a> Body<'a> {
             })
         });
     }
+    /// Sign-extend the narrow value on the stack to all 32 bits. MVP shifts,
+    /// rather than the proposal-only extend8/extend16.
+    fn sign_extend(&mut self, ty: Type) {
+        let shift = if ty == Type::I8 { 24 } else { 16 };
+        self.op(W::I32Const(shift));
+        self.op(W::I32Shl);
+        self.op(W::I32Const(shift));
+        self.op(W::I32ShrS);
+    }
+    /// Push call arguments or return values, widened as the ABI says.
+    fn abi_values(&mut self, values: &[Value], params: &[AbiParam]) {
+        for (&v, p) in values.iter().zip(params) {
+            self.get(v);
+            if narrow(p.ty) && p.ext == ArgExt::Sext {
+                self.sign_extend(p.ty);
+            }
+        }
+    }
     /// Clear the bits above a narrow type after arithmetic.
     fn normalize(&mut self, ty: Type) {
         if narrow(ty) {
@@ -906,13 +927,8 @@ impl<'a> Body<'a> {
                 self.normalize(to);
             }
             ConvertOp::Sext | ConvertOp::Uext => {
-                if op == ConvertOp::Sext && matches!(from, Type::I8 | Type::I16) {
-                    // MVP shifts, rather than proposal-only extend8/extend16.
-                    let shift = if from == Type::I8 { 24 } else { 16 };
-                    self.op(W::I32Const(shift));
-                    self.op(W::I32Shl);
-                    self.op(W::I32Const(shift));
-                    self.op(W::I32ShrS);
+                if op == ConvertOp::Sext && narrow(from) {
+                    self.sign_extend(from);
                     self.normalize(to);
                 }
                 if to == Type::I64 {
@@ -983,6 +999,14 @@ impl<'a> Body<'a> {
             self.op(W::End);
             self.op(W::LocalGet(self.frame_base));
             self.op(W::GlobalSet(0));
+        }
+        // A host or a caller that sign-extends may pass any upper bits.
+        for (n, p) in self.ir.sig.params.iter().enumerate() {
+            if narrow(p.ty) {
+                self.op(W::LocalGet(n as u32));
+                self.normalize(p.ty);
+                self.op(W::LocalSet(n as u32));
+            }
         }
         let dispatch = !self.control.entries.is_empty();
         if dispatch {
@@ -1123,10 +1147,12 @@ impl<'a> Body<'a> {
                         self.op(W::Select);
                     }
                     InstData::Call { func, args } => {
-                        for &v in args {
-                            self.get(v);
+                        let callee = self.ir.callee(*func);
+                        self.abi_values(args, &callee.sig.params);
+                        self.op(W::Call(self.indices[callee.name.as_str()]));
+                        for p in &callee.sig.returns {
+                            self.normalize(p.ty);
                         }
-                        self.op(W::Call(self.indices[self.ir.callee(*func).name.as_str()]));
                     }
                     InstData::Jump { dest } => self.edge(dest, from, 0),
                     InstData::Brif { cond, dests } => {
@@ -1149,9 +1175,7 @@ impl<'a> Body<'a> {
                         self.edge(&dests[0], from, 0);
                     }
                     InstData::Return { args } => {
-                        for &v in args {
-                            self.get(v);
-                        }
+                        self.abi_values(args, &self.ir.sig.returns);
                         if self.runtime.is_some() {
                             self.op(W::LocalGet(self.saved_sp));
                             self.op(W::GlobalSet(0));

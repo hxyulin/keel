@@ -9,11 +9,12 @@ impl<'p> Gen<'p> {
         if let Some(name) = self.types().contents(ty).unsupported {
             return Err(name);
         }
-        if self.p.c_layout != CDataLayout::NATIVE_LP64 {
-            // Private preflight admits only plain i32/i64 signatures.
-            return Ok(AbiParam::new(ty.ir_with_layout(self.p.c_layout)));
-        }
+        let wasm = self.p.c_layout != CDataLayout::NATIVE_LP64;
         Ok(match ty {
+            // The Wasm profile preflight rejects aggregates by value.
+            Ty::Struct(_) | Ty::Complex(_) if wasm => {
+                AbiParam::new(ty.ir_with_layout(self.p.c_layout))
+            }
             Ty::Struct(_) | Ty::Complex(_) => AbiParam {
                 ty: Type::Ptr,
                 ext: ArgExt::None,

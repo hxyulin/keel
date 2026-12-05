@@ -400,9 +400,7 @@ fn rejects_unused_contracts_and_unimplemented_operations() {
     for source in [
         "data @unused = align 1 { i8 0 }",
         "decl data @unused",
-        "func @f(ptr) {\nblock0(v0:ptr):\n return\n}",
-        "func @f(i8) {\nblock0(v0:i8):\n return\n}",
-        "func @f()->ptr {\nblock0:\n v0 = iconst.i64 0\n v1 = inttoptr.ptr v0\n return v1\n}",
+        "func @f(ptr byval {i32}) {\nblock0(v0:ptr):\n return\n}",
         "func @f() {\n ss0 = stack_slot 4, align 4\nblock0:\n return\n}",
         "func @f() {\nblock0:\n v0 = iconst.i16 1\n v1 = shl v0,v0\n return\n}",
         "func @f() {\nblock0:\n v0 = iconst.i8 1\n v1 = sdiv v0,v0\n return\n}",
@@ -722,6 +720,57 @@ for(const w of [8,16]) {
 }
 for(const x of [0,1,-1,123456789,-2147483648]) assert.equal(e.bnot32(x),~x);
 for(const x of [0n,1n,-1n,123456789012345n]) assert.equal(e.bnot64(x),~x);
+"#,
+    );
+}
+
+#[test]
+fn narrow_and_pointer_signatures_follow_the_wasm32_c_abi() {
+    // Narrow values cross as i32: callers widen by `ext`, callees mask.
+    execute(
+        r#"
+func @signed(i8 sext)->i8 sext {
+block0(v0:i8):
+ v1 = ineg v0
+ return v1
+}
+func @unsigned(i16 uext)->i16 uext {
+block0(v0:i16):
+ v1 = iconst.i16 1
+ v2 = iadd v0, v1
+ return v2
+}
+func @plain(i8)->i8 {
+block0(v0:i8):
+ return v0
+}
+func @caller(i32)->i32 {
+block0(v0:i32):
+ v1 = trunc.i8 v0
+ v2 = call @signed(v1)
+ v3 = uext.i32 v2
+ return v3
+}
+func @bump(ptr, i64)->ptr {
+block0(v0:ptr, v1:i64):
+ v2 = load.i32 v0
+ v3 = iconst.i32 1
+ v4 = iadd v2, v3
+ store v4, v0
+ v5 = ptradd v0, v1
+ return v5
+}
+"#,
+        &["signed", "unsigned", "plain", "caller", "bump"],
+        r#"
+assert.equal(WebAssembly.Module.exports(mod).length,6);
+assert.equal(e.signed(1),-1); assert.equal(e.signed(0x17f),-127); assert.equal(e.signed(-128),-128);
+assert.equal(e.unsigned(-1),0); assert.equal(e.unsigned(0x1fffe),65535);
+assert.equal(e.plain(-1),255);
+assert.equal(e.caller(2),254); assert.equal(e.caller(0x80),128);
+dv.setInt32(100,41,true);
+assert.equal(e.bump(100,-4n),96); assert.equal(dv.getInt32(100,true),42);
+assert.equal(e.bump(65532,4n),65536);
 "#,
     );
 }

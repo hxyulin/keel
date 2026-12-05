@@ -1,3 +1,5 @@
+#[path = "wasm_freestanding/wasm_c_runtime.rs"]
+mod wasm_c_runtime;
 #[path = "wasm_freestanding/wasm_profile.rs"]
 mod wasm_profile;
 #[path = "wasm_freestanding/wasm_target_unavailable.rs"]

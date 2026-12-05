@@ -382,12 +382,12 @@ fn rename_and_create_failures_leave_destinations_and_clean_temporary() {
 #[test]
 fn verified_unsupported_ir_never_publishes() {
     let t = Temp::new();
-    let text = "func @f(f32) {\nblock0(v0: f32):\n return\n}\n";
+    let text = "func @f(i128) {\nblock0(v0: i128):\n return\n}\n";
     let module = keel_ir::parse(text).unwrap();
     keel_ir::verify_module_with_layout(&module, keel_ir::DataLayout::WASM32).unwrap();
     let ir = t.write("unsupported.keel", text);
     let out = t.write("keep", "sentinel");
-    assert!(failure(compile("compile", &ir, &out, &[])).contains("unsupported scalar signature"));
+    assert!(failure(compile("compile", &ir, &out, &[])).contains("unsupported signature"));
     assert_eq!(std::fs::read(out).unwrap(), b"sentinel");
     t.no_temporary();
 }
