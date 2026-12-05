@@ -4,6 +4,17 @@ use keel_ir::{
     AbiParam, BinaryOp, Block, ConvertOp, Function, Inst, InstData, Purpose, Type, Value, ValueDef,
 };
 
+/// Whether `items` yields at most `limit` items. Stops counting at `limit + 1`.
+pub(crate) fn at_most(items: impl Iterator, limit: usize) -> bool {
+    items.take(limit + 1).count() <= limit
+}
+
+/// Bounds the work of cloning or rescanning a function: its instruction and
+/// value arenas, including dead entries, and its live instructions.
+pub(crate) fn small_clone_source(f: &Function) -> bool {
+    f.num_insts() <= 4096 && f.num_values() <= 4096 && at_most(f.layout_insts(), 256)
+}
+
 /// An integer at most 64 bits wide, or a pointer.
 pub(crate) fn word_or_pointer(ty: Type) -> bool {
     matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr)

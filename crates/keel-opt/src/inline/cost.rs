@@ -1,7 +1,7 @@
 //! Size limits, callee profitability and the cost of inlining one callee.
 use super::InlineLimits;
 use super::clone::{byval_copy_chunks, inline_stack_slots};
-use crate::ir_match::plain_word_or_pointer;
+use crate::ir_match::{at_most, plain_word_or_pointer};
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
     BinaryOp, CallConv, EntityRef, Function, Inst, InstData, Intrinsic, Purpose, Type, ValueDef,
@@ -333,7 +333,7 @@ fn small_pointer_scanner(f: &Function) -> bool {
             .iter()
             .all(|p| p.ty == Type::Ptr && p.purpose == Purpose::Normal)
         || !matches!(f.sig.returns.as_slice(), [p] if p.ty == Type::Ptr && p.purpose == Purpose::Normal)
-        || f.blocks().take(17).count() > 16
+        || !at_most(f.blocks(), 16)
         || f.stack_slots().next().is_some()
     {
         return false;
@@ -390,8 +390,8 @@ pub(super) fn late_record_copy(f: &Function) -> bool {
         || f.sig.params.iter().filter(|p| p.ty == Type::Ptr).count() < 3
         || f.sig.params.iter().any(|p| p.purpose != Purpose::Normal)
         || !matches!(f.sig.returns.as_slice(), [p] if p.ty == Type::I32 && p.purpose == Purpose::Normal)
-        || f.blocks().take(21).count() > 20
-        || f.layout_insts().take(161).count() > 160
+        || !at_most(f.blocks(), 20)
+        || !at_most(f.layout_insts(), 160)
         || f.stack_slots().next().is_some()
     {
         return false;
@@ -450,8 +450,8 @@ fn compact_record_decoder(f: &Function) -> bool {
             .eq([Type::Ptr, Type::I32, Type::Ptr])
         || f.sig.params.iter().any(|p| p.purpose != Purpose::Normal)
         || f.stack_slots().next().is_some()
-        || f.blocks().take(17).count() > 16
-        || code_insts(f).take(209).count() > 208
+        || !at_most(f.blocks(), 16)
+        || !at_most(code_insts(f), 208)
     {
         return false;
     }
@@ -967,7 +967,7 @@ pub(super) fn size_site_fits(
         && f.attrs.frame_pointer
         && !f.attrs.cold
         && (f.local || f.attrs.noninterposable || f.attrs.no_semantic_interposition)
-        && f.layout_insts().take(49).count() <= 48
+        && at_most(f.layout_insts(), 48)
         && readonly_leaf_with_slots(f, true);
     if !(f.attrs.inlinehint || constant_arg || framed_leaf) {
         return false;
@@ -1003,7 +1003,7 @@ pub(super) fn size_promotes_stack_arguments(caller: &Function, call: Inst, f: &F
             .returns
             .iter()
             .any(|p| !plain_word_or_pointer(p) || p.ty == Type::Ptr)
-        || code_insts(f).take(13).count() > 12
+        || !at_most(code_insts(f), 12)
     {
         return false;
     }

@@ -1,5 +1,5 @@
 //! Bounded direct-call versioning of local constant function-pointer tables.
-use crate::ir_match::{def, int_const, plain_word_or_pointer};
+use crate::ir_match::{at_most, def, int_const, plain_word_or_pointer};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp as B, BlockCall, ConvertOp, DataInit, DataItem, DataObject, Function, FunctionAttrs,
@@ -39,7 +39,7 @@ pub(crate) static DEVIRTUALIZE: crate::ModulePass = crate::ModulePass::scoped(
                     && !f.attrs.naked
                     && !f.attrs.interrupt
                     && f.blocks().take(2).count() == 1
-                    && f.layout_insts().take(13).count() <= 12
+                    && at_most(f.layout_insts(), 12)
                     && f.layout_insts().all(|(_, i)| {
                         matches!(
                             f.inst_data(i),

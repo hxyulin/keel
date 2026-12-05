@@ -6,7 +6,7 @@
 //! Runtime range checks permit identical or disjoint streams, rejecting partial
 //! overlap. The original loop handles short inputs, aliasing, and the tail.
 use crate::counted_loop::{CountedLoop, TwoBlockLoop, forward_entry, invariant};
-use crate::ir_match::{def, int_bits, int_const};
+use crate::ir_match::{at_most, def, int_bits, int_const};
 use crate::loop_ir::{bin, branch, cmp, emit, iconst, jump};
 use crate::scratch::Scratch;
 use keel_ir::dominators::DominatorTree;
@@ -98,7 +98,7 @@ pub(crate) static FAST_LOOP_REDUCE: crate::BuiltinPass = crate::BuiltinPass::ser
         // Bound eligibility work before constructing CFG/dominators. Large
         // functions stay on Fast's local-only path. These limits apply before
         // any transformation, not to the scalar loop retained after unrolling.
-        if f.layout_insts().take(257).count() > 256 || f.blocks().take(17).count() > 16 {
+        if !at_most(f.layout_insts(), 256) || !at_most(f.blocks(), 16) {
             return false;
         }
         run_candidates_with_budget(f, context.target, true, true)
@@ -2332,7 +2332,7 @@ fn reachable_cycle(f: &Function) -> bool {
 /// bounded private trial and publish it only after a reduction vectorizes.
 /// Rejected candidates do not leave extra selects or change unrelated layouts.
 fn normalize_conditional_loop(f: &mut Function, target: VectorTarget, multi: bool) -> bool {
-    if f.layout_insts().take(257).count() > 256 || f.blocks().take(17).count() > 16 {
+    if !at_most(f.layout_insts(), 256) || !at_most(f.blocks(), 16) {
         return false;
     }
     if !f

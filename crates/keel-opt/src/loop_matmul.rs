@@ -3,7 +3,7 @@
 //! normalized graph; no unmatched operation is removed or speculated.
 use crate::VectorTarget;
 use crate::counted_loop::{Below, below, unit_step};
-use crate::ir_match::{binary_args as binary, def, int_const};
+use crate::ir_match::{at_most, binary_args as binary, def, int_const};
 use crate::loop_ir::{
     bin, branch_to as branch, cmp, edge, emit, iconst as constant, jump_to as jump,
 };
@@ -160,7 +160,7 @@ fn analyze(original: &Function) -> Option<Plan> {
             .filter(|p| p.ty == Type::I32)
             .count()
             != 1
-        || original.blocks().take(17).count() > 16
+        || !at_most(original.blocks(), 16)
     {
         return None;
     }

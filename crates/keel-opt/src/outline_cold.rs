@@ -1,6 +1,6 @@
 //! Outline bounded terminal panic records without growing their callers' frames.
 use crate::ir_edit::{clone_region, import_with_attrs, outlinable, outlined_attrs};
-use crate::ir_match::{plain_word_or_pointer, uses_outside, word_or_pointer};
+use crate::ir_match::{plain_word_or_pointer, small_clone_source, uses_outside, word_or_pointer};
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
     AbiParam, Block, CallArgs, CallConv, Function, FunctionAttrs, InsertPoint, InstData, Value,
@@ -96,9 +96,7 @@ fn eligible(f: &Function) -> bool {
             .iter()
             .chain(&f.sig.returns)
             .all(plain_word_or_pointer)
-        && f.num_values() <= 4096
-        && f.num_insts() <= 4096
-        && f.layout_insts().take(257).count() <= 256
+        && small_clone_source(f)
         && !f.layout_insts().any(|(_, i)| {
             f.inst_loc(i).is_some()
                 || matches!(

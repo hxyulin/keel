@@ -1,6 +1,7 @@
 //! Bounded constant-argument templates for otherwise unprofitable Full sites.
 use super::InlineLimits;
 use super::cost::{CALL_SITE_COST, acyclic_cfg, inline_cost, profitability_reason};
+use crate::ir_match::{at_most, small_clone_source};
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Function, InsertPoint, Inst, InstData, Purpose, Type, ValueDef};
 
@@ -10,14 +11,12 @@ const MAX_PER_TEMPLATE: usize = 4;
 /// Bound cloning work, including dead arena entries and metadata tables.
 pub(super) fn eligible(f: &Function) -> bool {
     f.num_stack_slots() <= 128
-        && f.num_insts() <= 4096
-        && f.num_values() <= 4096
+        && small_clone_source(f)
         && f.num_blocks() <= 128
-        && f.blocks().take(65).count() <= 64
-        && f.layout_insts().take(257).count() <= 256
-        && f.callees().take(129).count() <= 128
-        && f.data_symbols().take(129).count() <= 128
-        && f.signatures().take(65).count() <= 64
+        && at_most(f.blocks(), 64)
+        && at_most(f.callees(), 128)
+        && at_most(f.data_symbols(), 128)
+        && at_most(f.signatures(), 64)
         && f.debug_scopes.len() <= 64
         && f.debug_vars.is_empty()
         && f.layout_insts().all(|(_, i)| f.inst_loc(i).is_none())

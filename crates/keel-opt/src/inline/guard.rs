@@ -1,4 +1,5 @@
 //! Clone a scalar no-op guard while retaining the original slow call.
+use crate::ir_match::{at_most, small_clone_source};
 use crate::{InlineBudget, InlineSite, ir_match::guard_integer};
 use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::fxhash::FxHashMap;
@@ -46,10 +47,8 @@ fn summarize(f: &Function) -> Option<Guard> {
         || !f.sig.returns.is_empty()
         || f.sig.params.len() > 32
         || f.sig.params.iter().any(|p| p.purpose != Purpose::Normal)
-        || f.num_insts() > 4096
-        || f.num_values() > 4096
-        || f.blocks().take(33).count() > 32
-        || f.layout_insts().take(257).count() > 256
+        || !small_clone_source(f)
+        || !at_most(f.blocks(), 32)
         || f.debug_loc.is_some()
         || !f.debug_vars.is_empty()
         || f.layout_insts().any(|(_, i)| f.inst_loc(i).is_some())

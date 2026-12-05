@@ -4,6 +4,7 @@
 //! cannot persist any operand, but may return it (or a value derived from it).
 //! Calls and all original successful reads stay pinned. Only later redundant
 //! reads disappear; there is no speculation, load motion, or store forwarding.
+use crate::ir_match::at_most;
 use crate::load_reuse::merge_predecessor_facts;
 use crate::memory_forward::{MAX_FACTS, load_result};
 use keel_ir::dominators::ControlFlowGraph;
@@ -79,9 +80,9 @@ fn summary_candidate(f: &Function) -> bool {
         && f.debug_vars.is_empty()
         && f.debug_loc.is_none()
         && f.num_values() <= 512
-        && f.blocks().take(17).count() <= 16
+        && at_most(f.blocks(), 16)
         && f.entry_block().is_some()
-        && f.layout_insts().take(129).count() <= 128
+        && at_most(f.layout_insts(), 128)
         && f.layout_insts().all(|(_, i)| {
             f.inst_loc(i).is_none()
                 && (scalar(f.inst_data(i))
