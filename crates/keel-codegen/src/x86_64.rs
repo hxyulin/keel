@@ -4910,9 +4910,7 @@ impl<'a> FunctionCompiler<'a> {
             let rax = reg(S0, width);
             let in_place = min == 0
                 && x != S1
-                && (width == Type::I64
-                    || narrow_bits(ty).is_some()
-                    || self.zero_extended_i32(arg));
+                && (width == Type::I64 || narrow_bits(ty).is_some() || self.zero_extended_i32(arg));
             let index = if in_place { x } else { S0 };
             if in_place {
             } else if min == 0 {
@@ -4940,7 +4938,8 @@ impl<'a> FunctionCompiler<'a> {
             );
             let mut index = index;
             if let Some((targets, _)) = &compact_table {
-                let byte = offset_memory(&indexed(r64(1), r64(index), 1), (targets.len() * 4) as i128);
+                let byte =
+                    offset_memory(&indexed(r64(1), r64(index), 1), (targets.len() * 4) as i128);
                 self.emit(Opcode::Movzx, [asm_arg(r32(0)), asm_arg(sized(byte, 8))]);
                 index = S0;
             }

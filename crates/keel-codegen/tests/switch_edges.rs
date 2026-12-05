@@ -467,9 +467,12 @@ block5:
     for (index, copies) in [("v0", true), ("v2", false)] {
         let module = keel_ir::parse(&source(index)).unwrap();
         keel_ir::verify_module(&module).unwrap();
-        let assembly =
-            keel_codegen::compile_with_options(&module, Target::X86_64LinuxGnu, SelectionOptions::ALL)
-                .unwrap();
+        let assembly = keel_codegen::compile_with_options(
+            &module,
+            Target::X86_64LinuxGnu,
+            SelectionOptions::ALL,
+        )
+        .unwrap();
         assert_eq!(
             assembly.contains("[rcx + rax * 4]"),
             copies,

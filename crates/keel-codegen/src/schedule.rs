@@ -14,21 +14,60 @@ pub(crate) fn prepare(func: &Function, enabled: bool) -> Cow<'_, Function> {
     if !enabled || !eligible(func) {
         return Cow::Borrowed(func);
     }
-    match reduce(func) {
-        Cow::Borrowed(func) => sink_steps(func),
-        Cow::Owned(func) => Cow::Owned(sink_steps(&func).into_owned()),
+    // Both phases move instructions only within their block, so the counts
+    // stay valid.
+    let uses = Uses::new(func);
+    match reduce(func, uses.count.clone()) {
+        Cow::Borrowed(func) => sink_steps(func, &uses),
+        Cow::Owned(func) => {
+            if let Cow::Owned(sunk) = sink_steps(&func, &uses) {
+                return Cow::Owned(sunk);
+            }
+            Cow::Owned(func)
+        }
+    }
+}
+
+/// Each value's operand uses, and the block that holds all of them.
+struct Uses {
+    count: Vec<u32>,
+    /// The block index, or `SPREAD` when uses are in several blocks.
+    block: Vec<u32>,
+}
+
+impl Uses {
+    const NONE: u32 = u32::MAX;
+    const SPREAD: u32 = u32::MAX - 1;
+
+    fn new(func: &Function) -> Self {
+        let mut count = vec![0u32; func.num_values()];
+        let mut blocks = vec![Self::NONE; func.num_values()];
+        for block in func.blocks() {
+            let here = block.index() as u32;
+            for &inst in func.block_insts(block) {
+                func.inst_data(inst).for_each_operand(|v| {
+                    let i = func.resolve(v).index();
+                    count[i] = count[i].saturating_add(1);
+                    if blocks[i] != here {
+                        blocks[i] = if blocks[i] == Self::NONE {
+                            here
+                        } else {
+                            Self::SPREAD
+                        };
+                    }
+                });
+            }
+        }
+        Self {
+            count,
+            block: blocks,
+        }
     }
 }
 
 /// Move a ready reduction earlier when that lowers the number of live values.
-fn reduce(func: &Function) -> Cow<'_, Function> {
-    let mut remaining = vec![0u32; func.num_values()];
-    for (_, inst) in func.layout_insts() {
-        func.inst_data(inst).for_each_operand(|v| {
-            let count = &mut remaining[func.resolve(v).index()];
-            *count = count.saturating_add(1);
-        });
-    }
+/// `remaining` starts as each value's use count.
+fn reduce(func: &Function, mut remaining: Vec<u32>) -> Cow<'_, Function> {
     let mut result = Cow::Borrowed(func);
     // Positions are block-local and refreshed before each block. Definitions
     // outside the current block are already available on every reachable path.
@@ -103,15 +142,8 @@ fn reduce(func: &Function) -> Cow<'_, Function> {
 /// through `pc` and increments it in place, instead of keeping both pointers
 /// live and copying the new one into the loop-carried register on every back
 /// edge.
-fn sink_steps(func: &Function) -> Cow<'_, Function> {
+fn sink_steps<'f>(func: &'f Function, uses: &Uses) -> Cow<'f, Function> {
     use keel_ir::BinaryOp;
-    let mut uses = vec![0u32; func.num_values()];
-    for (_, inst) in func.layout_insts() {
-        func.inst_data(inst).for_each_operand(|v| {
-            let count = &mut uses[func.resolve(v).index()];
-            *count = count.saturating_add(1);
-        });
-    }
     let uses_value = |func: &Function, inst, value| {
         let mut found = 0u32;
         func.inst_data(inst).for_each_operand(|v| {
@@ -146,7 +178,7 @@ fn sink_steps(func: &Function) -> Cow<'_, Function> {
         (constant && operand != step).then_some(operand)
     };
     let mut result = Cow::Borrowed(func);
-    let mut moved = std::collections::HashSet::new();
+    let mut moved = vec![false; func.num_insts()];
     for block in func.blocks() {
         let mut at = 0;
         loop {
@@ -155,32 +187,38 @@ fn sink_steps(func: &Function) -> Cow<'_, Function> {
                 break;
             };
             at += 1;
-            if moved.contains(&inst) {
-                continue;
-            }
             let Some(operand) = step_operand(&result, inst) else {
                 continue;
             };
+            if moved[inst.index()] {
+                continue;
+            }
+            // An operand used only by its step, or past this block, stays.
+            let total = uses.count[operand.index()];
+            if total < 2 || uses.block[operand.index()] != block.index() as u32 {
+                continue;
+            }
+            // The operand must die at its last use here, before the
+            // terminator.
             let end = (at + WINDOW).min(order.len() - 1);
-            let mut local = 1;
+            let mut remaining = total - 1;
             let mut last = None;
             for (i, &later) in order.iter().enumerate().take(end).skip(at) {
-                let count = uses_value(&result, later, operand);
-                if count != 0 {
-                    local += count;
+                remaining = remaining.saturating_sub(uses_value(&result, later, operand));
+                if remaining == 0 {
                     last = Some(i);
+                    break;
                 }
             }
-            // Two steps from one operand would each sink below the other.
-            if last.is_some_and(|last| step_operand(&result, order[last]) == Some(operand)) {
-                continue;
-            }
-            let output = result.first_result(inst);
-            // The operand must die at its last use here, before the
-            // terminator, and nothing in between may need the result.
-            let Some(last) = last.filter(|_| local == uses[operand.index()]) else {
+            let Some(last) = last else {
                 continue;
             };
+            // Two steps from one operand would each sink below the other.
+            if step_operand(&result, order[last]) == Some(operand) {
+                continue;
+            }
+            // Nothing before the new position may need the result.
+            let output = result.first_result(inst);
             if order[at..=last]
                 .iter()
                 .any(|&later| uses_value(&result, later, output) != 0)
@@ -189,7 +227,7 @@ fn sink_steps(func: &Function) -> Cow<'_, Function> {
             }
             let next = order[last + 1];
             let facts = result.inst_facts(inst).copied();
-            moved.insert(inst);
+            moved[inst.index()] = true;
             let output = result.to_mut();
             output.move_inst(inst, InsertPoint::Before(next));
             if let Some(facts) = facts {
@@ -303,10 +341,16 @@ mod tests {
         assert!(matches!(prepare(&output, true), Cow::Borrowed(_)));
         // A pointer that is still live after the block keeps its order.
         let live = keel_ir::parse("func @f(ptr) -> ptr {\nblock0(v0:ptr):\n v1 = iconst.i64 4\n v2 = ptradd v0, v1\n v3 = load.i32 v0\n store v3, v2\n return v0\n}").unwrap();
-        assert!(matches!(prepare(&live.functions[0], true), Cow::Borrowed(_)));
+        assert!(matches!(
+            prepare(&live.functions[0], true),
+            Cow::Borrowed(_)
+        ));
         // Two steps from one dying operand keep their order.
         let pair = keel_ir::parse("func @f(i64) -> i64 {\nblock0(v0:i64):\n v1 = iconst.i64 1\n v2 = iadd v0, v1\n v3 = iconst.i64 2\n v4 = iadd v0, v3\n v5 = imul v2, v4\n return v5\n}").unwrap();
-        assert!(matches!(prepare(&pair.functions[0], true), Cow::Borrowed(_)));
+        assert!(matches!(
+            prepare(&pair.functions[0], true),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
