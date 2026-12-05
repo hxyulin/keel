@@ -9,6 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Export<'data> {
     pub kind: u8,
     pub version: Option<&'data str>,
+    /// `st_size`, and the alignment implied by the address and its section:
+    /// what a copy relocation needs to reserve.
+    pub size: u64,
+    pub align: u64,
 }
 // Interfaces live only for this link. Borrow validated names/versions from the
 // caller-owned DSO bytes; demand and reference sets can share the same strings.
@@ -145,11 +149,18 @@ impl<'data> Library<'data> {
             } else {
                 None
             };
+            let section_align = s
+                .section_index()
+                .and_then(|i| file.section_by_index(i).ok())
+                .map_or(1, |section| section.align().max(1));
+            let address_align = 1u64 << s.address().trailing_zeros().min(63);
             exports.insert(
                 s.name().map_err(|e| e.to_string())?,
                 Export {
                     kind: st_info & 15,
                     version,
+                    size: s.size(),
+                    align: section_align.min(address_align),
                 },
             );
         }
@@ -431,9 +442,16 @@ pub(super) struct Dynamic {
     version_names: BTreeMap<(usize, String), u32>,
     pub relocations: Vec<(u64, u32, u32, i64)>,
     expected_relocations: usize,
+    /// Imported data that non-PIC code addresses directly, with its offset
+    /// and size in `.dynbss`. The executable defines each one and asks the
+    /// loader to copy the library's initial value with a COPY relocation.
+    copies: BTreeMap<String, (u64, u64)>,
+    dynbss: usize,
+    ibt: bool,
     lifecycle: lifecycle::Plan,
 }
 impl Dynamic {
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         sections: &mut Vec<Section>,
         imports: BTreeMap<String, Import>,
@@ -441,10 +459,13 @@ impl Dynamic {
         libraries: &[Library<'_>],
         options: &super::Options,
         absolute_relocations: usize,
+        copied: &BTreeSet<String>,
+        ibt: bool,
         lifecycle: lifecycle::Plan,
     ) -> Result<Self> {
         let arm = options.machine == super::Machine::Aarch64;
-        let stub_size = if arm { 16 } else { 8 };
+        // IBT stubs start with ENDBR64 and keep the 16-byte PLT entry size.
+        let stub_size = if arm || ibt { 16 } else { 8 };
         let interpreter = &options.interpreter;
         let runpath = &options.runpath;
         let lifecycle_tags = lifecycle.tag_count(sections);
@@ -575,6 +596,35 @@ impl Dynamic {
             .map(|(i, (n, _))| (n.clone(), i as u64 * stub_size))
             .collect::<BTreeMap<_, _>>();
         let got = add(".got.imports", 1, 3, 8, vec![0; slots.len() * 8], 0, 0, 0);
+        let mut dynbss = Section {
+            merge: None,
+            name: ".dynbss".into(),
+            flags: 3,
+            kind: 8,
+            align: 1,
+            size: 0,
+            bss: true,
+            data: Vec::new().into(),
+            offset: 0,
+        };
+        let mut copies = BTreeMap::new();
+        for name in copied {
+            let export = imports[name]
+                .library
+                .and_then(|l| libraries[l].exports.get(name.as_str()))
+                .ok_or("internal copy relocation without a library definition")?;
+            if export.size == 0 {
+                return Err(format!(
+                    "imported data `{name}` has no size to copy; compile its references with -fPIC"
+                )
+                .into());
+            }
+            let offset = dynbss.size.next_multiple_of(export.align);
+            copies.insert(name.clone(), (offset, export.size));
+            dynbss.size = offset + export.size;
+            dynbss.align = dynbss.align.max(export.align);
+        }
+
         let plt = add(
             ".plt",
             1,
@@ -586,7 +636,7 @@ impl Dynamic {
             8,
         );
         let expected_relocations =
-            imports.values().filter(|i| i.kind != 6).count() + absolute_relocations;
+            imports.values().filter(|i| i.kind != 6).count() + absolute_relocations + copies.len();
         let rela = add(
             ".rela.dyn",
             4,
@@ -613,6 +663,8 @@ impl Dynamic {
             0,
             16,
         );
+        let dynbss_index = sections.len();
+        sections.push(dynbss);
         Ok(Self {
             arm,
             imports,
@@ -638,11 +690,28 @@ impl Dynamic {
             version_names,
             relocations: Vec::new(),
             expected_relocations,
+            copies,
+            dynbss: dynbss_index,
+            ibt,
             lifecycle,
         })
     }
+    /// The address that direct references to an import use: its PLT stub, or
+    /// its copy for imported data.
     pub fn stub(&self, name: &str, sections: &[Section]) -> Result<u64> {
-        self.stubs.get(name).map(|o|BASE+sections[self.plt].offset+o).ok_or_else(||format!("imported data `{name}` needs a GOT relocation; copy relocations are unsupported").into())
+        if let Some(address) = self.copy_address(name, sections) {
+            return Ok(address);
+        }
+        self.stubs
+            .get(name)
+            .map(|o| BASE + sections[self.plt].offset + o)
+            .ok_or_else(|| {
+                format!("imported data `{name}` needs a GOT relocation or a copy relocation").into()
+            })
+    }
+    pub fn copy_address(&self, name: &str, sections: &[Section]) -> Option<u64> {
+        let (offset, _) = self.copies.get(name)?;
+        Some(BASE + sections[self.dynbss].offset + offset)
     }
     pub fn slot(&self, name: &str, sections: &[Section]) -> u64 {
         BASE + sections[self.got].offset + self.slots[name]
@@ -688,6 +757,28 @@ impl Dynamic {
                 _ => 1,
             };
             put16(&mut versym, i * 2, version);
+            if let Some(address) = self.copy_address(name, sections) {
+                // The copy is a definition here, so the library's own
+                // references bind to it as well.
+                let section = u16::try_from(self.dynbss + 1)
+                    .ok()
+                    .filter(|i| *i < object::elf::SHN_LORESERVE)
+                    .ok_or("too many sections for a copy relocation")?;
+                dynsym[i * 24 + 4] = (object::elf::STB_GLOBAL << 4) | object::elf::STT_OBJECT;
+                put16(&mut dynsym, i * 24 + 6, section);
+                put64(&mut dynsym, i * 24 + 8, address);
+                put64(&mut dynsym, i * 24 + 16, self.copies[name].1);
+                self.relocations.push((
+                    address,
+                    import.index,
+                    if self.arm {
+                        object::elf::R_AARCH64_COPY
+                    } else {
+                        object::elf::R_X86_64_COPY
+                    },
+                    0,
+                ));
+            }
             if import.kind != 6 {
                 self.relocations.push((
                     self.slot(name, sections),
@@ -759,13 +850,22 @@ impl Dynamic {
                 put32(bytes, start + 12, 0xd61f0220);
                 continue;
             }
+            // `endbr64` when IBT is on, then `jmp *slot(%rip)` and padding.
+            let jump = if self.ibt { start + 4 } else { start };
+            if self.ibt {
+                bytes[start..jump].copy_from_slice(&[0xf3, 0x0f, 0x1e, 0xfa]);
+            }
             let displacement = i32::try_from(
-                i128::from(self.slot(name, sections)) - i128::from(BASE + start as u64 + 6),
+                i128::from(self.slot(name, sections)) - i128::from(BASE + jump as u64 + 6),
             )
             .map_err(|_| "import stub displacement overflow")?;
-            bytes[start..start + 2].copy_from_slice(&[0xff, 0x25]);
-            put32(bytes, start + 2, displacement as u32);
-            bytes[start + 6..start + 8].copy_from_slice(&[0x66, 0x90]);
+            bytes[jump..jump + 2].copy_from_slice(&[0xff, 0x25]);
+            put32(bytes, jump + 2, displacement as u32);
+            if self.ibt {
+                bytes[jump + 6..jump + 12].copy_from_slice(&[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00]);
+            } else {
+                bytes[jump + 6..jump + 8].copy_from_slice(&[0x66, 0x90]);
+            }
         }
         let groups = self
             .version_indices

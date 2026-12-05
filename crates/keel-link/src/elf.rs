@@ -478,7 +478,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         None
     } else {
         let definitions = dynamic_definitions(&units, &ordered, &common_sizes);
-        let absolute = absolute_imports(arm, &units, &sections, &selected)?;
+        let (absolute, copied) = absolute_imports(arm, &units, &sections, &selected, &imports)?;
         let lifecycle = lifecycle::Plan::new(&sections, &units, &globals)?;
         Some(dynamic::Dynamic::prepare(
             &mut sections,
@@ -487,6 +487,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             libraries,
             &options,
             absolute + got.tls.relocation_count(&selected)?,
+            &copied,
+            !arm && notes::ibt(&object_properties),
             lifecycle,
         )?)
     };
@@ -1571,14 +1573,39 @@ fn dynamic_definitions(
     definitions
 }
 
-/// Count absolute 64-bit relocations against imports in writable data, and
-/// reject the import relocations that would need copy or text relocations.
+/// Count absolute 64-bit relocations against imports in writable data, choose
+/// the imported data that needs a copy relocation, and reject import
+/// relocations that would need text relocations.
 fn absolute_imports(
     arm: bool,
     units: &[Unit],
     sections: &[Section],
     selected: &selected::Index<'_>,
-) -> Result<usize> {
+    imports: &BTreeMap<String, dynamic::Import>,
+) -> Result<(usize, BTreeSet<String>)> {
+    // Direct data references from non-PIC or PIE code: absolute and
+    // PC-relative fields, and AArch64 page and low-12 addressing.
+    let direct = |kind: u32, writable: bool| {
+        if arm {
+            matches!(kind, 258 | 260 | 261 | 273..=278 | 284..=286 | 299)
+                || (kind == 257 && !writable)
+        } else {
+            matches!(kind, 2 | 10 | 11 | 24) || (kind == 1 && !writable)
+        }
+    };
+    let mut copied = BTreeSet::new();
+    for (ui, u) in units.iter().enumerate() {
+        for r in &u.relocs {
+            if let Some(name) = selected.get(ui, r.symbol)?.import
+                && imports
+                    .get(name)
+                    .is_some_and(|i| i.kind == object::elf::STT_OBJECT)
+                && direct(r.kind, sections[r.section].flags & 1 != 0)
+            {
+                copied.insert(name.to_owned());
+            }
+        }
+    }
     let mut absolute = 0;
     for (ui, u) in units.iter().enumerate() {
         for r in &u.relocs {
@@ -1592,6 +1619,11 @@ fn absolute_imports(
                         r.kind
                     )
                     .into());
+                }
+                if copied.contains(name) {
+                    // Every reference resolves to the copy at link time;
+                    // GOT loads keep their slot.
+                    continue;
                 }
                 match r.kind {
                     kind if kind == if arm { 257 } else { 1 }
@@ -1611,7 +1643,7 @@ fn absolute_imports(
                     } => {}
                     _ => {
                         return Err(format!(
-                            "{}: relocation {} against import `{name}` requires writable 64-bit data, a PLT32 call, or GOT addressing; use PIC (copy/text relocations are unsupported)",
+                            "{}: relocation {} against imported function `{name}` takes its address directly; compile with -fPIC or -fPIE (canonical PLT entries are unsupported)",
                             u.name, r.kind
                         ).into());
                     }
@@ -1619,7 +1651,7 @@ fn absolute_imports(
             }
         }
     }
-    Ok(absolute)
+    Ok((absolute, copied))
 }
 
 fn is_tls(section: &Section) -> bool {
@@ -1989,6 +2021,7 @@ impl<'a> Placed<'a> {
                 } else {
                     object::elf::R_X86_64_64
                 }
+            && d.copy_address(name, sections).is_none()
         {
             let offset = sections[r.section].offset + r.offset;
             let at = offset as usize - base;

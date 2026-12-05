@@ -479,7 +479,7 @@ fn weak_undefined_does_not_pull_archive_member() {
 // validation separately uses shared libraries produced by the Linux toolchain.
 fn shared_interface() -> Vec<u8> {
     let obj = object(
-        ".text\n.globl _start\n_start:\nret\n.globl answer\n.type answer,@function\nanswer:\nret\n.data\n.globl value\n.type value,@object\nvalue:\n.quad 42\n.section .dynamic,\"aw\",@progbits\n.quad 0\n.quad 0\n",
+        ".text\n.globl _start\n_start:\nret\n.globl answer\n.type answer,@function\nanswer:\nret\n.data\n.globl value\n.type value,@object\nvalue:\n.quad 42\n.size value,8\n.section .dynamic,\"aw\",@progbits\n.quad 0\n.quad 0\n",
     );
     let mut image = link(&[obj]).unwrap().bytes;
     let file = object::File::parse(image.as_slice()).unwrap();
@@ -518,6 +518,49 @@ fn dynamic_metadata_imports_exports_and_writable_pointer_relocations() {
         b"/lib64/ld-linux-x86-64.so.2\0"
     );
     assert_eq!(file.section_by_name(".plt").unwrap().size(), 8);
+}
+#[test]
+fn direct_references_to_imported_data_use_a_copy_relocation() {
+    let main = object(
+        ".text\n.globl _start\n_start:\nmov eax,dword ptr [rip+value]\nmov rax,qword ptr [rip+value@GOTPCREL]\nret\n.section .rodata\n.globl table\ntable:\n.quad value+4\n",
+    );
+    let exe = link(&[main, shared_interface()]).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let dynbss = file.section_by_name(".dynbss").unwrap();
+    assert_eq!(dynbss.size(), 8);
+    let value = file
+        .dynamic_symbols()
+        .find(|s| s.name().unwrap() == "value")
+        .unwrap();
+    assert!(!value.is_undefined());
+    assert_eq!((value.address(), value.size()), (dynbss.address(), 8));
+    // The COPY relocation comes after the GLOB_DAT for the slot.
+    let rela = file.section_by_name(".rela.dyn").unwrap();
+    let records = rela.data().unwrap().as_chunks::<24>().0.to_vec();
+    let copies = records
+        .iter()
+        .filter(|r| u64::from_le_bytes(r[8..16].try_into().unwrap()) as u32 == 5)
+        .map(|r| u64::from_le_bytes(r[..8].try_into().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(copies, [dynbss.address()]);
+    // The PC-relative load and the read-only pointer both reach the copy.
+    let text = file.section_by_name(".text").unwrap();
+    let code = text.data().unwrap();
+    let load = text.address() + 6 + u64::from(u32::from_le_bytes(code[2..6].try_into().unwrap()));
+    assert_eq!(load, dynbss.address());
+    let rodata = file.section_by_name(".rodata").unwrap().data().unwrap();
+    assert_eq!(
+        u64::from_le_bytes(rodata[..8].try_into().unwrap()),
+        dynbss.address() + 4
+    );
+    // A function address still needs PIC code.
+    let pointer = object(".text\n.globl _start\n_start:\nlea rax,[rip+answer]\nret\n");
+    assert!(
+        link(&[pointer, shared_interface()])
+            .unwrap_err()
+            .to_string()
+            .contains("-fPIC")
+    );
 }
 #[test]
 fn dynamic_hash_table_finds_every_symbol() {
@@ -597,20 +640,10 @@ fn undefined_symbols_without_references_need_no_definition() {
     assert!(file.symbols().all(|s| s.name().unwrap() != "nowhere"));
 }
 #[test]
-fn imported_data_needs_pic_and_readonly_pointers_are_rejected() {
+fn readonly_pointers_to_imported_functions_are_rejected() {
     let shared = shared_interface();
-    let direct = object(".text\n.globl _start\n_start:\nmov eax,dword ptr [rip+value]\nret\n");
-    assert!(
-        link(&[direct, shared.clone()])
-            .unwrap_err()
-            .contains("copy/text relocations")
-    );
     let pointer = object(".text\n.globl _start\n_start:\nret\n.section .rodata\n.quad answer\n");
-    assert!(
-        link(&[pointer, shared])
-            .unwrap_err()
-            .contains("copy/text relocations")
-    );
+    assert!(link(&[pointer, shared]).unwrap_err().contains("-fPIC"));
 }
 #[test]
 fn strong_archive_definition_overrides_tentative_common() {
@@ -785,7 +818,7 @@ fn absent_weak_direct_addresses_bind_zero_without_losing_dynamic_lookups() {
     assert!(
         link(&[provided, shared.clone()])
             .unwrap_err()
-            .contains("copy/text relocations")
+            .contains("-fPIC")
     );
     let strong = object(".text\n.globl _start\n_start: mov eax, offset absent\nret\n");
     assert!(

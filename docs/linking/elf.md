@@ -188,10 +188,21 @@ linker reads their dynamic symbol tables, default symbol versions and SONAMEs;
 it does not embed their code. At run time the loader performs eager `GLOB_DAT`
 and writable `R_X86_64_64` relocations. PLT32 calls use short indirect stubs
 through imported GOT slots, and GOT-based function addresses equal the address
-seen inside the DSO. Imported data needs GOT addressing (compile foreign code
-with `-fPIC`); copy relocations, imported direct PC32 addresses and dynamic
-relocations into read-only sections are diagnosed. Lazy binding and
-`GNU_RELRO` are not implemented.
+seen inside the DSO.
+
+Imported `STT_OBJECT` data that non-PIC or PIE code addresses directly gets a
+copy relocation, as GCC's default PIE objects expect for globals such as `stdout` and
+`optind`. Direct references are PC32, 32, 32S, PC64 and read-only 64-bit
+fields on x86-64, and PREL, ABS32, read-only ABS64, ADR, ADRP and low-12
+fields on AArch64. The executable reserves `st_size` bytes in `.dynbss`,
+aligned like the library's definition, defines the symbol there in
+`.dynsym` so the library binds to the copy too, and emits `R_X86_64_COPY` or
+`R_AARCH64_COPY`. Every reference then resolves to the copy at link time;
+GOT loads keep their `GLOB_DAT` slot. Imported data without a size is an
+error. A direct reference to an imported function's address (a canonical
+PLT entry) and dynamic relocations into read-only sections are diagnosed;
+compile such code with `-fPIC`. Lazy binding and `GNU_RELRO` are not
+implemented.
 
 - Visible executable definitions are exported in `.dynsym`, so libraries can
   call back into the executable. Strong undefined references in a shared library
@@ -458,8 +469,9 @@ archive members, but not DSOs): `FEATURE_1_AND` intersects (absence counts as
 zero), `ISA_1_NEEDED` unions, and `ISA_1_USED`/`FEATURE_2_USED` union only when
 present in every object. Only FEATURE_1 bits 0–1, ISA_1 bits 0–3 and
 FEATURE_2_USED bits 0–11 are accepted; FEATURE_2_NEEDED and unknown bits are
-rejected. A surviving IBT bit is rejected until generated stubs carry
-`ENDBR64`; SHSTK is accepted. Mandatory ISA requirements (such as the installed
+rejected. When IBT survives the merge, as it does for objects from GCC with
+`-fcf-protection`, the output keeps it and each 16-byte x86-64 PLT stub
+starts with `ENDBR64`. SHSTK is accepted. Mandatory ISA requirements (such as the installed
 CRT's `ISA_1_NEEDED=0xf`) are kept.
 
 Nonempty results become one sorted `.note.gnu.property` with `PT_GNU_PROPERTY`

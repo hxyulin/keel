@@ -179,6 +179,14 @@ pub(super) fn abi(data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Whether every object marks indirect branch tracking, so generated stubs
+/// must start with `ENDBR64`.
+pub(super) fn ibt(objects: &[Properties]) -> bool {
+    merge(objects, false)
+        .get(&FEATURE_1_AND)
+        .is_some_and(|v| v & 1 != 0)
+}
+
 fn merge(objects: &[Properties], generated_code: bool) -> Properties {
     let mut result = Properties::new();
     let feature1 = objects
@@ -230,9 +238,6 @@ impl Plan {
             }
         }
         let properties = merge(objects, generated_code);
-        if properties.get(&FEATURE_1_AND).is_some_and(|v| v & 1 != 0) {
-            return Err("merged GNU IBT property is unsupported until ENDBR64 generated stubs are implemented".into());
-        }
         if properties.is_empty() {
             return Ok(());
         }
@@ -440,12 +445,9 @@ mod tests {
             let mut expected = Properties::new();
             properties(oracle, &mut expected).unwrap();
             assert_eq!(merge(&objects, false), expected);
+            assert!(ibt(&objects));
             let mut plan = Plan::default();
-            assert!(
-                plan.prepare(&mut Vec::new(), &objects, false)
-                    .unwrap_err()
-                    .contains("merged GNU IBT")
-            );
+            plan.prepare(&mut Vec::new(), &objects, false).unwrap();
         }
     }
 }

@@ -276,10 +276,28 @@ fn retained_crt_note_bytes_preserve_v4_with_unmarked_user_object() {
         output(&link(&objects).unwrap()),
         BTreeMap::from([(NEEDED, 15)])
     );
-    // Without an unmarked object these actual bytes advertise IBT, which this
-    // stage deliberately rejects even for otherwise static output.
+    // Without an unmarked object these actual bytes advertise IBT and SHSTK.
     objects[0] = marked(START, &[(AND, 3)]);
-    assert!(link(&objects).unwrap_err().contains("merged GNU IBT"));
+    assert_eq!(
+        output(&link(&objects).unwrap()),
+        BTreeMap::from([(AND, 3), (NEEDED, 15)])
+    );
+}
+
+#[test]
+fn ibt_output_starts_each_plt_stub_with_endbr64() {
+    let main = marked(&format!("{START}call answer\n"), &[(AND, 1)]);
+    let exe = link(&[main, super::shared_interface()]).unwrap();
+    assert_eq!(output(&exe), BTreeMap::from([(AND, 1)]));
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let plt = file.section_by_name(".plt").unwrap();
+    let stub = plt.data().unwrap();
+    assert_eq!(stub.len(), 16);
+    assert_eq!(&stub[..6], [0xf3, 0x0f, 0x1e, 0xfa, 0xff, 0x25]);
+    // The jump reads the import's GOT slot, relative to the end of the jump.
+    let target = plt.address() + 10 + u64::from(u32at(stub, 6));
+    let got = file.section_by_name(".got.imports").unwrap();
+    assert!((got.address()..got.address() + got.size()).contains(&target));
 }
 
 #[test]
@@ -334,8 +352,7 @@ fn retained_gnu_oracle_matches_split_missing_usedzero_and_isazero() {
                 "{START}{}",
                 section(".note.gnu.property", bytes)
             ))])
-            .unwrap_err()
-            .contains("merged GNU IBT")
+            .is_ok()
         );
     }
 }
@@ -483,10 +500,9 @@ fn malformed_note_descriptors_and_unknown_contracts_fail_closed() {
                 .contains("unsupported bits")
         );
     }
-    assert!(
-        link(&[marked(START, &[(AND, 1)])])
-            .unwrap_err()
-            .contains("merged GNU IBT")
+    assert_eq!(
+        output(&link(&[marked(START, &[(AND, 1)])]).unwrap()),
+        BTreeMap::from([(AND, 1)])
     );
     assert!(link(&[marked(START, &[(AND, 1)]), obj("")]).is_ok());
 }

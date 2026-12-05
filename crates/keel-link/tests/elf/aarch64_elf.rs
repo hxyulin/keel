@@ -116,3 +116,80 @@ fn executes_on_native_arm_linux() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(result.unwrap().code(), Some(42));
 }
+
+#[test]
+fn direct_data_references_use_a_copy_relocation() {
+    let provider = keel_asm::assemble_elf_object(
+        ".text\n.globl _start\n_start: ret\n.data\n.p2align 3\n.globl value\n.type value,%object\n.size value,8\nvalue: .quad 42\n.section .dynamic,\"aw\",%progbits\n.quad 0,0\n",
+    )
+    .unwrap();
+    let mut library = elf::link(
+        &[Input {
+            name: "provider.o",
+            bytes: &provider,
+        }],
+        options(),
+    )
+    .unwrap()
+    .bytes;
+    // Turn the executable into a shared-library interface, as the x86-64
+    // tests do: ET_DYN, a dynamic symbol table and a real `.dynamic`.
+    let f = object::File::parse(library.as_slice()).unwrap();
+    let dynamic = f.section_by_name(".dynamic").unwrap().index().0;
+    let symbols = f.section_by_name(".symtab").unwrap().index().0;
+    let strings = f.section_by_name(".strtab").unwrap().index().0;
+    let shoff = u64::from_le_bytes(library[40..48].try_into().unwrap()) as usize;
+    library[16..18].copy_from_slice(&3u16.to_le_bytes());
+    library[shoff + symbols * 64 + 4..shoff + symbols * 64 + 8]
+        .copy_from_slice(&11u32.to_le_bytes());
+    library[shoff + dynamic * 64 + 4..shoff + dynamic * 64 + 8]
+        .copy_from_slice(&6u32.to_le_bytes());
+    library[shoff + dynamic * 64 + 40..shoff + dynamic * 64 + 44]
+        .copy_from_slice(&(strings as u32).to_le_bytes());
+    library[shoff + dynamic * 64 + 56..shoff + dynamic * 64 + 64]
+        .copy_from_slice(&16u64.to_le_bytes());
+    let main = keel_asm::assemble_elf_object(
+        ".text\n.globl _start\n_start:\nadrp x0, value\nldr x1, [x0, :lo12:value]\nret\n",
+    )
+    .unwrap();
+    let exe = elf::link(
+        &[
+            Input {
+                name: "main.o",
+                bytes: &main,
+            },
+            Input {
+                name: "libvalue.so",
+                bytes: &library,
+            },
+        ],
+        options(),
+    )
+    .unwrap();
+    let f = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let copy = f.section_by_name(".dynbss").unwrap();
+    assert_eq!(copy.size(), 8);
+    let symbol = f
+        .dynamic_symbols()
+        .find(|s| s.name().unwrap() == "value")
+        .unwrap();
+    assert!(!symbol.is_undefined());
+    assert_eq!(symbol.address(), copy.address());
+    let rela = f.section_by_name(".rela.dyn").unwrap().data().unwrap();
+    assert!(rela.as_chunks::<24>().0.iter().any(|r| {
+        u64::from_le_bytes(r[..8].try_into().unwrap()) == copy.address()
+            && u64::from_le_bytes(r[8..16].try_into().unwrap()) as u32
+                == object::elf::R_AARCH64_COPY
+    }));
+    // ADRP selects the copy's page and the load its low 12 bits.
+    let text = f.section_by_name(".text").unwrap();
+    let code = text.data().unwrap();
+    let adrp = u32::from_le_bytes(code[..4].try_into().unwrap());
+    let page = ((adrp >> 29 & 3) | (adrp >> 3 & 0x1f_fffc)) as u64;
+    assert_eq!(
+        (text.address() & !0xfff) + (page << 12),
+        copy.address() & !0xfff
+    );
+    let ldr = u32::from_le_bytes(code[4..8].try_into().unwrap());
+    assert_eq!(u64::from(ldr >> 10 & 0xfff) * 8, copy.address() & 0xfff);
+}

@@ -17,8 +17,8 @@ metadata behavior. They do not strip CRT objects and do not claim full CRT
 linking. ABI-tag bytes test preservation and internal local-symbol relocation
 identity; the output symbol table remains global-only.
 
-`split-alone` and `split-all` check per-object duplicate reduction before the
-explicit surviving-IBT rejection. `split-missing`, `split-usedzero` and
+`split-alone` and `split-all` check per-object duplicate reduction when IBT
+survives the merge. `split-missing`, `split-usedzero` and
 `isazero-gnu` are compared byte for byte with Keel's canonical property note.
 These references come from GNU `as` fixtures assembled with
 `-mx86-used-note=no`, and were not regenerated with a different toolchain.

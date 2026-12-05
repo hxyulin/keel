@@ -1094,10 +1094,43 @@ int main(int argc, char **argv) {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    // Non-PIC code reads libc data through copy relocations. With IBT on, as
+    // in GCC's defaults, the PLT stubs start with ENDBR64.
+    std::fs::write(
+        dir.join("copied.c"),
+        "#include <stdio.h>\n#include <unistd.h>\nint main(void) { fputs(\"ok\\n\", stdout); return optind != 1; }\n",
+    )
+    .unwrap();
+    let result = clang
+        .command()
+        .args([
+            "-fno-pic",
+            "-O2",
+            "-fcf-protection=full",
+            "-c",
+            "copied.c",
+            "-o",
+        ])
+        .arg(dir.join("copied.o"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = invoke(dir.path(), &["link", "copied.o", "-o", "copied"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     for (program, args) in [
         ("program", &[][..]),
         ("program", &["quick"][..]),
         ("hosted", &[][..]),
+        ("copied", &[][..]),
     ] {
         let result = Command::new(dir.join(program)).args(args).output().unwrap();
         assert!(result.status.success(), "{result:?}");
