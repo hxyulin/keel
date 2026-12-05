@@ -129,8 +129,10 @@ fn unused_contract_tables_and_call_descriptors_are_not_pruned() {
                 "callee @unused attributes disagree with module"
             }
             2 => {
-                f.import_signature(Signature::new(&[], &[]));
-                "indirect-call contract"
+                let mut variadic = Signature::new(&[Type::I32], &[]);
+                variadic.variadic = true;
+                f.import_signature(variadic);
+                "unsupported signature"
             }
             3 => {
                 f.attrs.retain = true;

@@ -41,13 +41,6 @@ impl<'a> Visitor<'a> for ScalarProfile<'_> {
     type Error = Error;
 
     fn expression(&mut self, e: &Expr<'a>, use_: ExprUse) -> R<()> {
-        let mut pointer = e.ty;
-        while let Ty::Ptr(inner) = pointer {
-            if matches!(inner, Ty::Func(_)) {
-                return Err(reject(e.loc, "function pointers"));
-            }
-            pointer = *inner;
-        }
         if e.ty != Ty::Void
             && !arithmetic(&e.ty)
             && !matches!(e.ty, Ty::Ptr(_))
@@ -56,9 +49,6 @@ impl<'a> Visitor<'a> for ScalarProfile<'_> {
             return Err(reject(e.loc, "aggregate/unsupported values"));
         }
         match e.kind {
-            ExprKind::Addr(a) if matches!(a.ty, Ty::Func(_)) => {
-                Err(reject(e.loc, "function pointers"))
-            }
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Local(_)
@@ -81,14 +71,12 @@ impl<'a> Visitor<'a> for ScalarProfile<'_> {
             | ExprKind::OpAssign { .. }
             | ExprKind::Cond(..) => walk_expr(self, e),
             ExprKind::Call(callee, args) => {
-                // Only the parser's direct function decay may produce a pointer.
-                let ExprKind::Addr(global) = callee.kind else {
-                    return Err(reject(e.loc, "indirect calls"));
-                };
-                let (ExprKind::Global(_), Ty::Func(fty)) = (global.kind, global.ty) else {
-                    return Err(reject(e.loc, "indirect calls"));
+                // Direct calls decay the function to a pointer too.
+                let Ty::Ptr(Ty::Func(fty)) = callee.ty else {
+                    return Err(reject(e.loc, "calls through non-function pointers"));
                 };
                 signature(fty, e.loc)?;
+                self.expr(callee)?;
                 for arg in args {
                     self.expr(arg)?;
                 }
@@ -133,6 +121,8 @@ impl Gen<'_> {
         match ty {
             ty if arithmetic(ty) => Ok(()),
             Ty::Ptr(Ty::Void) => Ok(()),
+            // A function pointer is a funcref table slot.
+            Ty::Ptr(Ty::Func(fty)) => signature(fty, Loc::default()),
             Ty::Ptr(inner) => self.private_storage(inner, seen),
             Ty::Array(a) if a.vla.is_none() && a.len.is_some() => {
                 self.private_storage(&a.elem, seen)?;
@@ -161,7 +151,7 @@ impl Gen<'_> {
             }
             _ => Err(reject(
                 Loc::default(),
-                "unsupported storage (function pointers/long double/atomic/vector/VLA)",
+                "unsupported storage (long double/atomic/vector/VLA)",
             )),
         }
     }
@@ -198,11 +188,17 @@ impl Gen<'_> {
                                 {
                                     self.types().size(&self.p.globals[id].ty)
                                 }
+                                // A function address has no addend.
+                                Base::Global(id)
+                                    if matches!(self.p.globals[id].ty, Ty::Func(_)) =>
+                                {
+                                    0
+                                }
                                 // String relocations need a separately checked string placement contract.
                                 _ => {
                                     return Err(reject(
                                         expr.loc,
-                                        "symbolic target other than defined data",
+                                        "symbolic target other than defined data or a function",
                                     ));
                                 }
                             };
@@ -574,8 +570,8 @@ fn clang_constant_oracle_and_runtime_shapes() {
 fn rejection_families_and_prototype_policy() {
     for (src, diagnostic) in [
         (
-            "int f(void) { if (0) { (void)&f; } return 0; }",
-            "function pointers",
+            "int f(void) { if (0) { int (*p)(int, ...) = 0; return p(1, 2); } return 0; }",
+            "unprototyped/variadic",
         ),
         (
             "int f(void) { return 0 ? __builtin_popcount(1) : 0; }",
@@ -615,8 +611,8 @@ fn rejection_families_and_prototype_policy() {
             "unmigrated expressions/builtins",
         ),
         (
-            "int f(void) { int (*p)(void) = f; return p(); }",
-            "unsupported storage",
+            "struct S { int a; }; int f(void) { void (*p)(struct S) = 0; return p != 0; }",
+            "aggregates by value",
         ),
     ] {
         let err = lower(src, false).unwrap_err();
@@ -854,7 +850,7 @@ fn storage_data_boundaries_before_pruning() {
         "static _Thread_local int bad; int f(void) { return 0; }",
         "static int bad __attribute__((weak)); int f(void) { return 0; }",
         "static long double bad; int f(void) { return 0; }",
-        "static int (*bad)(void); int f(void) { return 0; }",
+        "static int (*bad)(int, ...); int f(void) { return 0; }",
         "static int unused(void) { struct S { int x; } a, b; a = b; return 0; }",
         "static int unused(void) { struct S { long double x; } a; return 0; }",
         "static int unused(void) { (void)(long double *)0; return 0; }",

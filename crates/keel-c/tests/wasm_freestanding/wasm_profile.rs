@@ -71,7 +71,7 @@ fn unsupported_contracts_are_checked_before_pruning() {
         "static int unused(void) { char a[4]=\"abc\"; return 0; }",
         "static int unused(int n) { int a[n]; return 0; }",
         "static int unused(void) { asm(\"\"); return 0; }",
-        "static int unused(void) { int (*p)(void)=0; return 0; }",
+        "static int unused(void) { int (*p)(int,...)=0; return 0; }",
         "static int x __attribute__((constructor));",
         "typedef int V __attribute__((vector_size(16)));",
         "int f(void) { if (0) return __builtin_popcount(1); return 0; }",

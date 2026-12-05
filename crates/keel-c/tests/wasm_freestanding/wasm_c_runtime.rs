@@ -191,3 +191,51 @@ assert.equal(e.hypot2(3,4),25);
 "#,
     );
 }
+
+#[test]
+fn function_pointers_and_indirect_calls() {
+    run(
+        r#"
+typedef int (*binop)(int, int);
+static int add(int a, int b) { return a + b; }
+static int sub(int a, int b) { return a - b; }
+static int mul(int a, int b) { return a * b; }
+static const binop ops[] = { add, sub, mul };
+int apply(int op, int a, int b) { return ops[op](a, b); }
+static binop pick(int op) { return op ? sub : add; }
+int dynamic(int op, int a, int b) { binop f = pick(op); return f(a, b); }
+struct handler { const char *name; double (*fn)(double); };
+static double twice(double x) { return 2 * x; }
+static double half(double x) { return x / 2; }
+static struct handler handlers[2] = {{0, twice}, {0, half}};
+double run_handler(int i, double x) { return handlers[i].fn(x); }
+void set_handler(int i, int which) { handlers[i].fn = which ? half : twice; }
+int is_null(binop f) { return f == 0; }
+int call_ptr(binop f, int a, int b) { return f(a, b); }
+static signed char narrow_fn(signed char c) { return c; }
+int narrow_through(int x) { signed char (*f)(signed char) = narrow_fn; return f(x); }
+unsigned long address_of_add(void) { return (unsigned long)add; }
+"#,
+        &[
+            "apply",
+            "dynamic",
+            "run_handler",
+            "set_handler",
+            "is_null",
+            "call_ptr",
+            "narrow_through",
+            "address_of_add",
+        ],
+        "{}",
+        r#"
+assert.equal(e.apply(0,6,3),9); assert.equal(e.apply(1,6,3),3); assert.equal(e.apply(2,6,3),18);
+assert.equal(e.dynamic(0,6,3),9); assert.equal(e.dynamic(1,6,3),3);
+assert.equal(e.run_handler(0,3),6); assert.equal(e.run_handler(1,3),1.5);
+e.set_handler(0,1); assert.equal(e.run_handler(0,3),1.5);
+assert.equal(e.is_null(0),1); assert.equal(e.is_null(e.address_of_add()),0);
+assert.equal(e.call_ptr(e.address_of_add(),2,3),5);
+assert.throws(()=>e.call_ptr(0,2,3),WebAssembly.RuntimeError);
+assert.equal(e.narrow_through(0x1ff),-1);
+"#,
+    );
+}

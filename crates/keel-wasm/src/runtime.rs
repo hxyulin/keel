@@ -21,9 +21,15 @@ pub struct Wasm32RuntimeOptions {
 pub(crate) struct Placement<'a> {
     pub addresses: HashMap<&'a str, u32>,
     sizes: HashMap<&'a str, u64>,
+    /// Function table slots, the value of a function pointer.
+    functions: HashMap<&'a str, u32>,
 }
 impl<'a> Placement<'a> {
-    pub fn new(module: &'a Module, options: &Wasm32RuntimeOptions) -> Result<Self, Diagnostic> {
+    pub fn new(
+        module: &'a Module,
+        options: &Wasm32RuntimeOptions,
+        functions: &HashMap<&'a str, u32>,
+    ) -> Result<Self, Diagnostic> {
         let memory_bytes = u64::from(options.memory.pages) * 65536;
         if options.data_floor == 0
             || options.data_floor > options.stack_bottom
@@ -84,7 +90,11 @@ impl<'a> Placement<'a> {
             sizes.insert(data.name.as_str(), size);
             cursor = end;
         }
-        let placement = Self { addresses, sizes };
+        let placement = Self {
+            addresses,
+            sizes,
+            functions: functions.clone(),
+        };
         // Reject all unsupported items and fixups before any segments/buffers
         // are materialized, including those in unreferenced data definitions.
         for data in &module.data {
@@ -118,7 +128,19 @@ impl<'a> Placement<'a> {
         Ok(placement)
     }
     fn fixup(&self, symbol: &str, addend: u32, memory_bytes: u64) -> Result<u32, Diagnostic> {
-        let base = self.addresses.get(symbol).ok_or_else(|| reject(format!("@{symbol}: fixup requires defined data; function pointers and external data are unsupported")))?;
+        if let Some(&slot) = self.functions.get(symbol) {
+            if addend != 0 {
+                return Err(reject(format!(
+                    "@{symbol}: function pointer addend must be zero"
+                )));
+            }
+            return Ok(slot);
+        }
+        let base = self.addresses.get(symbol).ok_or_else(|| {
+            reject(format!(
+                "@{symbol}: fixup requires defined data or a function; external data is unsupported"
+            ))
+        })?;
         if u64::from(addend) > self.sizes[symbol] {
             return Err(reject("data pointer addend is past target object"));
         }

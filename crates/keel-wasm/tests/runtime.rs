@@ -128,7 +128,8 @@ fn runtime_rejects_unsupported_data_including_unused_metadata() {
         "data @x = weak_odr align 4 { i32 0 }",
         "data @x = retain align 4 { i32 0 }",
         "data @x = align 8 { rtti_name @x }",
-        "data @x = align 4 { ptr @f }\nfunc @f() {\nblock0:\n return\n}",
+        "data @x = align 4 { ptr @f + 4 }\nfunc @f() {\nblock0:\n return\n}",
+        "data @x = align 4 { ptr @f }\ndecl @f()",
         "func @f() align 64 {\nblock0:\n return\n}",
         "decl @f() align 64",
         "data @x = align 4 { ptr @x + 5 }",
@@ -394,7 +395,6 @@ fn stack_overflow_metadata_and_unsupported_operations_are_rejected() {
     m.functions[0].create_stack_slot(u32::MAX, 16);
     assert!(emit_wasm32_runtime_module(&m, &options(&[])).is_err());
     for body in [
-        "v0 = symbol_addr @f",
         "v0 = intrinsic stack_save()",
         "v0 = iconst.i64 16\n v1 = intrinsic stack_alloc(v0)",
     ] {
@@ -645,4 +645,75 @@ assert.equal(u[p+5],85);
 assert.equal(u[dv.getUint32(p+1,true)],100);
 "#,
     );
+}
+
+#[test]
+fn function_pointers_use_table_slots_and_checked_indirect_calls() {
+    let m = checked(
+        r#"
+data @ops = align 4 { ptr @add, ptr @sub, ptr @neg8 }
+func @add(i32, i32) -> i32 {
+block0(v0: i32, v1: i32):
+ v2 = iadd v0, v1
+ return v2
+}
+func @sub(i32, i32) -> i32 {
+block0(v0: i32, v1: i32):
+ v2 = isub v0, v1
+ return v2
+}
+func @neg8(i8 sext) -> i8 sext {
+block0(v0: i8):
+ v1 = ineg v0
+ return v1
+}
+func @apply(i32, i32, i32) -> i32 {
+block0(v0: i32, v1: i32, v2: i32):
+ v3 = symbol_addr @ops
+ v4 = sext.i64 v0
+ v5 = iconst.i64 4
+ v6 = imul v4, v5
+ v7 = ptradd v3, v6
+ v8 = load.ptr v7
+ v9 = call_indirect v8(v1, v2) : (i32, i32) -> i32
+ return v9
+}
+func @neg_via(i32) -> i32 {
+block0(v0: i32):
+ v1 = symbol_addr @neg8
+ v2 = trunc.i8 v0
+ v3 = call_indirect v1(v2) : (i8 sext) -> i8 sext
+ v4 = sext.i32 v3
+ return v4
+}
+func @slot() -> i64 {
+block0:
+ v0 = symbol_addr @sub
+ v1 = ptrtoint.i64 v0
+ return v1
+}
+func @call_raw(i64, i32, i32) -> i32 {
+block0(v0: i64, v1: i32, v2: i32):
+ v3 = inttoptr.ptr v0
+ v4 = call_indirect v3(v1, v2) : (i32, i32) -> i32
+ return v4
+}
+"#,
+    );
+    execute(
+        &m,
+        &options(&["apply", "neg_via", "slot", "call_raw"]),
+        r#"
+assert.equal(e.apply(0,5,3),8); assert.equal(e.apply(1,5,3),2);
+assert.equal(e.neg_via(5),-5); assert.equal(e.neg_via(-128),-128); assert.equal(e.neg_via(0x101),-1);
+// Data initializers and code agree on slots, in first-use order from 1.
+assert.equal(e.slot(),2n); assert.equal(dv.getUint32(20,true),1); assert.equal(dv.getUint32(24,true),2);
+assert.equal(e.call_raw(1n,1,2),3);
+// Null, a mismatched Wasm type and an out-of-range slot all trap.
+for (const slot of [0n,3n,4n,-1n])
+  assert.throws(()=>e.call_raw(slot,1,2),WebAssembly.RuntimeError);
+"#,
+    );
+    // Without memory there are no pointers to call through.
+    assert!(emit_module(&m, &Options::default()).is_err());
 }

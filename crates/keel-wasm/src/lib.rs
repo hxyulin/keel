@@ -2,16 +2,16 @@
 //! No native or C ABI or host imports. Runtime placement is a separate opt-in.
 mod runtime;
 use keel_ir::{
-    AbiParam, ArgExt, BinaryOp, Block, BlockCall, CallConv, ConvertOp, DataLayout, EntityRef,
-    FloatCC, Function, FunctionAttrs, Inst, InstData, IntCC, Module, Purpose, Signature, Symbol,
-    Type, UnaryOp, Value,
+    AbiParam, ArgExt, BinaryOp, Block, BlockCall, CallConv, ConvertOp, DataItem, DataLayout,
+    EntityRef, FloatCC, Function, FunctionAttrs, Inst, InstData, IntCC, Module, Purpose, Signature,
+    Symbol, Type, UnaryOp, Value,
 };
 pub use runtime::Wasm32RuntimeOptions;
 use std::collections::{HashMap, HashSet};
 use wasm_encoder::{
-    BlockType, CodeSection, ConstExpr, ExportKind, ExportSection, FunctionSection, GlobalSection,
-    GlobalType, Ieee32, Ieee64, Instruction as W, MemArg, MemorySection, MemoryType, TypeSection,
-    ValType,
+    BlockType, CodeSection, ConstExpr, ElementSection, Elements, ExportKind, ExportSection,
+    FunctionSection, GlobalSection, GlobalType, Ieee32, Ieee64, Instruction as W, MemArg,
+    MemorySection, MemoryType, RefType, TableSection, TableType, TypeSection, ValType,
 };
 
 /// WebAssembly 1.0 plus non-trapping float-to-int conversions, which match the
@@ -363,6 +363,77 @@ pub fn validate_wasm32_runtime_module(
 struct Prepared<'a> {
     indices: HashMap<&'a str, u32>,
     frames: Option<Vec<runtime::Frame>>,
+    table: Table<'a>,
+}
+
+/// Functions whose address the module takes, in first-use order. A function
+/// pointer is its slot in the module's one funcref table. Slot 0 stays null,
+/// so a call through a null pointer traps.
+#[derive(Default)]
+pub(crate) struct Table<'a> {
+    pub slots: HashMap<&'a str, u32>,
+    order: Vec<&'a str>,
+    /// Some function calls through a pointer.
+    indirect: bool,
+}
+impl<'a> Table<'a> {
+    fn new(module: &'a Module) -> Self {
+        let mut table = Self::default();
+        let data: HashSet<&str> = module.data.iter().map(|d| d.name.as_str()).collect();
+        let functions: HashSet<&str> = module
+            .functions
+            .iter()
+            .map(|f| f.name.as_str())
+            .chain(module.decls.iter().map(|d| d.name.as_str()))
+            .collect();
+        for init in module.data.iter().filter_map(|d| d.init.as_ref()) {
+            for item in &init.items {
+                if let DataItem::Ptr { symbol, .. } = item
+                    && !data.contains(symbol.as_str())
+                    && functions.contains(symbol.as_str())
+                {
+                    table.add(symbol);
+                }
+            }
+        }
+        for f in &module.functions {
+            for b in f.blocks() {
+                for &i in f.block_insts(b) {
+                    match f.inst_data(i) {
+                        InstData::SymbolAddr {
+                            symbol: Symbol::Func(callee),
+                        } => table.add(&f.callee(*callee).name),
+                        InstData::CallIndirect { .. } => table.indirect = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        table
+    }
+    fn add(&mut self, name: &'a str) {
+        if !self.slots.contains_key(name) {
+            self.order.push(name);
+            self.slots.insert(name, self.order.len() as u32);
+        }
+    }
+    fn needed(&self) -> bool {
+        self.indirect || !self.order.is_empty()
+    }
+}
+
+/// A WebAssembly function type: parameter and result value types.
+type FuncType = (Vec<ValType>, Vec<ValType>);
+fn func_type(sig: &Signature) -> FuncType {
+    let types = |params: &[AbiParam]| params.iter().map(|p| local_type(p.ty).unwrap()).collect();
+    (types(&sig.params), types(&sig.returns))
+}
+
+/// What every function body needs from the whole module.
+struct Context<'a> {
+    indices: HashMap<&'a str, u32>,
+    types: HashMap<FuncType, u32>,
+    table: Table<'a>,
 }
 
 fn prepare_runtime<'a>(
@@ -370,8 +441,9 @@ fn prepare_runtime<'a>(
     options: &Wasm32RuntimeOptions,
 ) -> Result<(runtime::Placement<'a>, Prepared<'a>), Diagnostic> {
     validate_memory_options(&options.memory)?;
-    let placement = runtime::Placement::new(module, options)?;
-    let prepared = prepare(module, &options.memory.scalar, true, true, true)?;
+    let table = Table::new(module);
+    let placement = runtime::Placement::new(module, options, &table.slots)?;
+    let prepared = prepare(module, &options.memory.scalar, true, true, true, table)?;
     Ok((placement, prepared))
 }
 
@@ -388,6 +460,7 @@ fn emit(
         memory.is_some(),
         placement.is_some(),
         runtime.is_some(),
+        Table::new(module),
     )?;
     encode(module, options, memory, placement, runtime, prepared)
 }
@@ -398,6 +471,7 @@ fn prepare<'a>(
     has_memory: bool,
     has_placement: bool,
     has_runtime: bool,
+    table: Table<'a>,
 ) -> Result<Prepared<'a>, Diagnostic> {
     if let Some((name, _)) = module.x86_target_feature_request() {
         return Err(reject(format!(
@@ -472,11 +546,14 @@ fn prepare<'a>(
                 || f.personality.is_some()
                 || (!has_runtime && f.num_stack_slots() != 0)
                 || (!has_placement && f.data_symbols().next().is_some())
-                || f.signatures().next().is_some()
+                || (!has_memory && f.signatures().next().is_some())
             {
                 return Err(reject(
                     "unsupported linkage, exception, stack, data, or indirect-call contract",
                 ));
+            }
+            for (_, sig) in f.signatures() {
+                signature(sig, has_memory)?;
             }
             for (_, d) in f.callees() {
                 check_decl(d)?;
@@ -539,6 +616,12 @@ fn prepare<'a>(
                         InstData::SymbolAddr {
                             symbol: Symbol::Data(_),
                         } => has_placement,
+                        InstData::SymbolAddr {
+                            symbol: Symbol::Func(_),
+                        } => has_memory,
+                        InstData::CallIndirect { args, .. } => {
+                            has_memory && !args.has_explicit_abi()
+                        }
                         InstData::Select { .. }
                         | InstData::Jump { .. }
                         | InstData::Brif { .. }
@@ -566,7 +649,16 @@ fn prepare<'a>(
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
-    Ok(Prepared { indices, frames })
+    for name in &table.order {
+        if !indices.contains_key(name) {
+            return Err(reject(format!("address of undefined function @{name}")));
+        }
+    }
+    Ok(Prepared {
+        indices,
+        frames,
+        table,
+    })
 }
 
 fn encode(
@@ -577,25 +669,57 @@ fn encode(
     runtime: Option<&Wasm32RuntimeOptions>,
     prepared: Prepared<'_>,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let Prepared { indices, frames } = prepared;
+    let Prepared {
+        indices,
+        frames,
+        table,
+    } = prepared;
+    // Each distinct function type once, so call_indirect can name it.
     let mut types = TypeSection::new();
+    let mut type_indices = HashMap::new();
+    let mut intern = |sig: &Signature| {
+        let ty = func_type(sig);
+        let next = type_indices.len() as u32;
+        *type_indices.entry(ty.clone()).or_insert_with(|| {
+            types.ty().function(ty.0, ty.1);
+            next
+        })
+    };
     let mut functions = FunctionSection::new();
+    for f in &module.functions {
+        functions.function(intern(&f.sig));
+        for (_, sig) in f.signatures() {
+            intern(sig);
+        }
+    }
+    let cx = Context {
+        indices,
+        types: type_indices,
+        table,
+    };
     let mut exports = ExportSection::new();
     let mut code = CodeSection::new();
     for (i, f) in module.functions.iter().enumerate() {
-        types.ty().function(
-            f.sig.params.iter().map(|p| local_type(p.ty).unwrap()),
-            f.sig.returns.iter().map(|p| local_type(p.ty).unwrap()),
-        );
-        functions.function(i as u32);
         let frame = frames.as_ref().map(|frames| &frames[i]);
-        code.function(&Body::new(f, &indices, placement, frame, runtime)?.emit());
+        code.function(&Body::new(f, &cx, placement, frame, runtime)?.emit());
     }
     for e in &options.exports {
-        exports.export(&e.name, ExportKind::Func, indices[e.function.as_str()]);
+        exports.export(&e.name, ExportKind::Func, cx.indices[e.function.as_str()]);
     }
     let mut output = wasm_encoder::Module::new();
     output.section(&types).section(&functions);
+    let slots = cx.table.order.len() as u64 + 1;
+    if cx.table.needed() {
+        let mut tables = TableSection::new();
+        tables.table(TableType {
+            element_type: RefType::FUNCREF,
+            table64: false,
+            minimum: slots,
+            maximum: Some(slots),
+            shared: false,
+        });
+        output.section(&tables);
+    }
     if let Some(memory) = memory {
         let mut memories = MemorySection::new();
         memories.memory(MemoryType {
@@ -620,7 +744,18 @@ fn encode(
         );
         output.section(&globals);
     }
-    output.section(&exports).section(&code);
+    output.section(&exports);
+    if !cx.table.order.is_empty() {
+        let functions: Vec<u32> = cx.table.order.iter().map(|f| cx.indices[f]).collect();
+        let mut elements = ElementSection::new();
+        elements.active(
+            None,
+            &ConstExpr::i32_const(1),
+            Elements::Functions(functions.into()),
+        );
+        output.section(&elements);
+    }
+    output.section(&code);
     if let Some(placement) = placement {
         output.section(&placement.segments(module, u64::from(memory.unwrap().pages) * 65536));
     }
@@ -836,7 +971,7 @@ impl LowBitCasts {
 
 struct Body<'a> {
     ir: &'a Function,
-    indices: &'a HashMap<&'a str, u32>,
+    cx: &'a Context<'a>,
     placement: Option<&'a runtime::Placement<'a>>,
     frame: Option<&'a runtime::Frame>,
     runtime: Option<&'a Wasm32RuntimeOptions>,
@@ -851,7 +986,7 @@ struct Body<'a> {
 impl<'a> Body<'a> {
     fn new(
         ir: &'a Function,
-        indices: &'a HashMap<&'a str, u32>,
+        cx: &'a Context<'a>,
         placement: Option<&'a runtime::Placement<'a>>,
         frame: Option<&'a runtime::Frame>,
         runtime: Option<&'a Wasm32RuntimeOptions>,
@@ -944,7 +1079,7 @@ impl<'a> Body<'a> {
         }
         Ok(Self {
             ir,
-            indices,
+            cx,
             placement,
             frame,
             runtime,
@@ -1151,6 +1286,12 @@ impl<'a> Body<'a> {
                         ));
                         self.op(W::I32Add);
                     }
+                    InstData::SymbolAddr {
+                        symbol: Symbol::Func(callee),
+                    } => {
+                        let name = self.ir.callee(*callee).name.as_str();
+                        self.op(W::I32Const(self.cx.table.slots[name] as i32));
+                    }
                     InstData::SymbolAddr { symbol } => {
                         self.op(W::I32Const(
                             self.placement.unwrap().addresses[self.ir.symbol_name(*symbol)] as i32,
@@ -1300,8 +1441,22 @@ impl<'a> Body<'a> {
                     InstData::Call { func, args } => {
                         let callee = self.ir.callee(*func);
                         self.abi_values(args, &callee.sig.params);
-                        self.op(W::Call(self.indices[callee.name.as_str()]));
+                        self.op(W::Call(self.cx.indices[callee.name.as_str()]));
                         for p in &callee.sig.returns {
+                            self.normalize(p.ty);
+                        }
+                    }
+                    InstData::CallIndirect { sig, callee, args } => {
+                        let sig = self.ir.signature(*sig);
+                        self.abi_values(args, &sig.params);
+                        self.get(*callee);
+                        // The engine traps on a null or out-of-range slot and
+                        // on a function whose Wasm type differs.
+                        self.op(W::CallIndirect {
+                            type_index: self.cx.types[&func_type(sig)],
+                            table_index: 0,
+                        });
+                        for p in &sig.returns {
                             self.normalize(p.ty);
                         }
                     }

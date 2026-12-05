@@ -421,8 +421,11 @@ fn rejects_unused_contracts_and_unimplemented_operations() {
     let mut m = checked("func @f() {\nblock0:\n return\n}");
     m.functions[0].import_function("unused", keel_ir::Signature::new(&[], &[]));
     assert!(emit_wasm32_memory_module(&m, &options(&[])).is_err());
+    // Unused call_indirect signatures are checked like used ones.
     let mut m = checked("func @f() {\nblock0:\n return\n}");
-    m.functions[0].import_signature(keel_ir::Signature::new(&[], &[]));
+    let mut variadic = keel_ir::Signature::new(&[keel_ir::Type::I32], &[]);
+    variadic.variadic = true;
+    m.functions[0].import_signature(variadic);
     assert!(emit_wasm32_memory_module(&m, &options(&[])).is_err());
     let mut m = checked("func @f() {\nblock0:\n return\n}");
     m.functions[0].import_data("unused");
