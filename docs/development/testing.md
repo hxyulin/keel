@@ -57,9 +57,10 @@ and pages under a `tests/` directory. Run it alone after editing docs.
 
 `tools/test.py charts` runs
 `python3 docs/assets/readme-render-charts.py --check --verify-evidence`. It fails
-when a committed chart differs from `docs/assets/readme-benchmarks.json`, when an
-evidence file under `docs/benchmarks/` no longer matches its recorded hash, or
-when a plotted value differs from the evidence. `--changed` selects it for
+when the README results table or `docs/assets/readme-runtime.svg` differs from
+`docs/assets/readme-benchmarks.json`, when an evidence file under
+`docs/benchmarks/` no longer matches its recorded hash, or when a reported value
+differs from the evidence. `--changed` selects it for
 changes under `docs/assets/` and `docs/benchmarks/`.
 
 `tools/test.py generators` runs `generate.py --check` for the x86 tables in

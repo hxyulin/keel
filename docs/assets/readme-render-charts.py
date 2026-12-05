@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Render the README benchmark charts from readme-benchmarks.json.
+"""Render the README results table and runtime chart from readme-benchmarks.json.
 
-  python3 docs/assets/readme-render-charts.py                    # write SVGs
+  python3 docs/assets/readme-render-charts.py                    # write outputs
   python3 docs/assets/readme-render-charts.py --check --verify-evidence
 
---check fails if a committed SVG is out of date. --verify-evidence checks the
-evidence file hashes and that every plotted value matches its JSON pointer.
-Standard library only.
+The table replaces the README block between the results markers. The chart is
+docs/assets/readme-runtime.svg. --check fails if either is out of date.
+--verify-evidence checks the evidence file hashes and that every value matches
+its JSON pointer. Standard library only.
 """
 import argparse
-from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import html
 import json
@@ -18,181 +18,122 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-
-WIDTH, PAD, LABEL_W, VALUE_W = 720, 26, 152, 70
-ROW, BAR = 36, 12
-UNITS = {'ms': (1.0, 'ms'), 'us': (1000.0, 'µs')}
+README = ROOT / 'README.md'
+BEGIN, END = '<!-- results:begin -->', '<!-- results:end -->'
 
 STYLE = """<style>
-svg{--surface:#fff;--ink:#000;--ink-2:#525252;--grid:#e5e5e5;--keel:#0056d6;--other:#737373;--on-blue:#fff}
-@media (prefers-color-scheme:dark){svg{--surface:#000;--ink:#fff;--ink-2:#a3a3a3;--grid:#262626;--keel:#5b9dff;--other:#737373;--on-blue:#000}}
+svg{--surface:#fff;--ink:#191919;--ink-2:#666;--grid:#e7e7e7;--axis:#c2c2c2;--keel:#257de0}
+@media (prefers-color-scheme:dark){svg{--surface:#191919;--ink:#efefef;--ink-2:#9c9c9c;--grid:#303030;--axis:#474747;--keel:#338ced}}
 text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;fill:var(--ink)}
 .muted{fill:var(--ink-2)}
-.number{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums}
+.num{font-variant-numeric:tabular-nums}
 </style>"""
 
 
-def nice_step(limit, target=5):
-    raw = limit / target
-    base = 10 ** math.floor(math.log10(raw))
-    return next(m * base for m in (1, 2, 2.5, 5, 10) if m * base >= raw)
+def cell_values(cell):
+    return [cell] if 'value' in cell else [cell['keel'], cell['other']]
 
 
-def fmt(value):
-    places = '1' if value >= 100 else '0.1' if value >= 10 else '0.01'
-    return str(Decimal(str(value)).quantize(Decimal(places), rounding=ROUND_HALF_UP))
+def fmt_ms(ms):
+    return f'{ms:.2f} ms' if ms < 10 else f'{ms:.1f} ms'
 
 
-def tick(value):
-    return f'{value:g}'
+def fmt_cell(row, cell):
+    if cell is None:
+        return '—'
+    if row['kind'] == 'ratio':
+        return f'**{cell["value"]:.2f}×**'
+    keel, other = cell['keel']['value'], cell['other']['value']
+    return f'**{fmt_ms(keel)}** vs {fmt_ms(other)}'
 
 
-def render(data, chart):
+def render_table(data):
+    hosts = data['hosts']
+    lines = ['| | ' + ' | '.join(h['label'] for h in hosts) + ' |',
+             '| --- |' + ' ---: |' * len(hosts)]
+    for row in data['table']:
+        cells = [fmt_cell(row, row['cells'].get(h['id'])) for h in hosts]
+        lines.append(f'| {row["label"]} | ' + ' | '.join(cells) + ' |')
+    return '\n'.join(lines)
+
+
+def geomean(values):
+    return math.exp(sum(math.log(v) for v in values) / len(values))
+
+
+def render_runtime(data):
     esc = html.escape
-    ratio = chart.get('kind') == 'ratio'
-    if ratio:
-        rows = [(r['label'], r['value'], True) for r in chart['rows']]
-        overall = math.exp(sum(math.log(v) for _, v, _ in rows) / len(rows))
-        headline_text = f'{overall:.2f}×'
-        caption = 'geometric mean'
-        axis = f'{chart.get("metric", "Run time")} relative to {chart["reference"]} · lower is better'
-        label_value = lambda v: f'{v:.2f}×'
-        desc = '; '.join(f'{label}: {v:.2f}×' for label, v, _ in rows)
-        if chart.get('summary', True):
-            desc += f'. Overall {overall:.2f}× the run time of {chart["reference"]}.'
-    else:
-        scale, unit = UNITS[chart['unit']]
-        rows = [(r['label'], r['median_ms'] * scale, r['keel']) for r in chart['rows']]
-        by_label = {label: value for label, value, _ in rows}
-        headline = chart['headline']
-        speedup = by_label[headline['slow']] / by_label[headline['fast']]
-        factor, word = (speedup, 'faster') if speedup >= 1 else (1 / speedup, 'slower')
-        headline_text = f'{factor:.2f}× {word}'
-        caption = f'{headline["fast"]} vs {headline["slow"]}'
-        axis = f'Wall time ({unit}) · lower is better'
-        label_value = lambda v: f'{fmt(v)} {unit}'
-        desc = '; '.join(f'{label}: {fmt(v)} {unit}' for label, v, _ in rows)
-        desc += f'. {headline["fast"]} is {factor:.1f}× {word} than {headline["slow"]}.'
-    machine = chart['machine'] if 'machine' in chart else data['machine']
-    statistic = chart['statistic'] if 'statistic' in chart else data['statistic']
-    desc += f' {machine}, {statistic}.'
+    chart, hosts = data['runtime'], data['hosts']
+    hosts_ids = [h['id'] for h in hosts]
+    overall = {h: geomean([a['values'][h]['value'] for a in chart['apps']]) for h in hosts_ids}
+    # The last row is the overall geometric mean, set apart by a hairline.
+    apps = chart['apps'] + [{'label': 'Overall', 'values': {h: {'value': overall[h]} for h in hosts_ids}}]
+    width, pad, label_w, gap = 720, 24, 92, 28
+    row_h, top = 30, 112
+    panel_w = (width - 2 * pad - label_w - gap) / len(hosts)
+    values = [app['values'][h['id']]['value'] for app in apps for h in hosts]
+    lo = math.floor(min(1, *values) * 10 - 0.5) / 10
+    hi = math.ceil(max(1, *values) * 10 + 0.5) / 10
+    base = top + row_h * len(apps) + 8
+    height = base + 34
 
-    values = [v for _, v, _ in rows]
-    if ratio:
-        low, high = min(1, *values), max(1, *values)
-        step = nice_step(max(high - low, 0.1))
-        start = max(0, step * math.floor((low - step / 3) / step))
-        limit = step * math.ceil((high + step / 3) / step)
-    else:
-        start = 0
-        step = nice_step(max(values))
-        limit = step * math.ceil(max(values) / step)
-    x0 = PAD + LABEL_W
-    plot_w = WIDTH - x0 - PAD - VALUE_W - 12
-    top = 104 if ratio else 86
-    base = top + ROW * len(rows)
-    height = base + 53
+    def row_y(i):
+        return top + i * row_h + row_h / 2 + (8 if i == len(apps) - 1 else 0)
 
-    def x_at(value):
-        return x0 + plot_w * (value - start) / (limit - start)
+    def x_at(panel, value):
+        x0 = pad + label_w + panel * (panel_w + gap)
+        return x0 + 10 + (panel_w - 20) * (value - lo) / (hi - lo)
 
-    cid = chart['id']
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" '
-           f'viewBox="0 0 {WIDTH} {height}" role="img" aria-labelledby="{cid}-t {cid}-d">',
+    desc = '. '.join(
+        f'{h["label"]}: ' + ', '.join(f'{a["label"]} {a["values"][h["id"]]["value"]:.2f}×' for a in apps[:-1])
+        + f'; overall geometric mean {overall[h["id"]]:.2f}×' for h in hosts)
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+           f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="runtime-t runtime-d">',
            STYLE,
-           f'<title id="{cid}-t">{esc(chart["title"])} (lower is better)</title>',
-           f'<desc id="{cid}-d">{esc(desc)}</desc>',
-           f'<rect width="{WIDTH}" height="{height}" fill="var(--surface)"/>',
-           f'<text x="{PAD}" y="44" font-size="21" font-weight="680">{esc(chart["title"])}</text>',
-           f'<text class="muted" x="{PAD}" y="66" font-size="13">'
-           f'{esc(machine)} · {esc(statistic)}</text>']
-    if chart.get('summary', True):
-        out.extend([
-            f'<text class="number" x="{WIDTH - PAD}" y="43" font-size="23" font-weight="700" text-anchor="end">'
-            f'{headline_text}</text>',
-            f'<text class="muted" x="{WIDTH - PAD}" y="64" font-size="11" text-anchor="end">{esc(caption)}</text>',
-        ])
-
-    for i in range(round((limit - start) / step) + 1):
-        value = start + i * step
-        x = x_at(value)
-        out.append(f'<path d="M{x:.1f} {top}V{base}" stroke="var(--grid)"/>')
-        out.append(f'<text class="muted number" x="{x:.1f}" y="{base + 17}" font-size="12" '
-                   f'text-anchor="middle">{tick(value)}{"×" if ratio else ""}</text>')
-    out.append(f'<text class="muted" x="{x0 + plot_w / 2:.1f}" y="{base + 38}" font-size="13" '
-               f'text-anchor="middle">{esc(axis)}</text>')
-    if ratio:
-        x = x_at(1)
-        out.append(f'<path d="M{x:.1f} {top - 10}V{base}" stroke="var(--ink-2)" stroke-dasharray="3 3"/>')
-        out.append(f'<text class="muted" x="{x:.1f}" y="{top - 15}" font-size="11" text-anchor="middle">'
-                   f'{esc(chart["reference"])}</text>')
-
-    for i, (label, v, keel) in enumerate(rows):
-        y = top + i * ROW + ROW / 2
-        x = x_at(v)
-        origin = x_at(1) if ratio else x0
-        weight = ' font-weight="600"' if keel else ''
-        fill = 'var(--keel)' if keel else 'var(--other)'
-        out.append(f'<text x="{PAD}" y="{y + 5:g}" font-size="15"{weight}>'
-                   f'{esc(label)}</text>')
-        out.append(f'<path d="M{origin:.1f} {y:g}H{x:.1f}" stroke="{fill}" '
-                   f'stroke-width="{3 if ratio else BAR}"/>')
-        if ratio:
-            out.append(f'<circle cx="{x:.1f}" cy="{y:g}" r="5" fill="{fill}"/>')
-        out.append(f'<text class="number" x="{WIDTH - PAD}" y="{y + 5:g}" font-size="14" '
-                   f'text-anchor="end"{weight}>'
-                   f'{label_value(v)}</text>')
+           f'<title id="runtime-t">{esc(chart["title"])}</title>',
+           f'<desc id="runtime-d">{esc(desc)}.</desc>',
+           f'<rect width="{width}" height="{height}" fill="var(--surface)"/>',
+           f'<text x="{pad}" y="34" font-size="18" font-weight="650">{esc(chart["title"])}</text>',
+           f'<text class="muted" x="{pad}" y="56" font-size="13">{esc(chart["subtitle"])}</text>']
+    for i, app in enumerate(apps):
+        weight = ' font-weight="600"' if i == len(apps) - 1 else ''
+        out.append(f'<text x="{pad}" y="{row_y(i) + 5:g}" font-size="14"{weight}>{esc(app["label"])}</text>')
+    sep = top + row_h * (len(apps) - 1) + 4
+    out.append(f'<path d="M{pad} {sep}H{width - pad}" stroke="var(--axis)"/>')
+    for p, host in enumerate(hosts):
+        x0 = pad + label_w + p * (panel_w + gap)
+        out.append(f'<text x="{x0:.1f}" y="88" font-size="14" font-weight="600">{esc(host["label"])}</text>')
+        for k in range(round((hi - lo) * 10) + 1):
+            v = lo + k / 10
+            x = x_at(p, v)
+            out.append(f'<path d="M{x:.1f} {top}V{base}" stroke="var(--grid)"/>')
+            out.append(f'<text class="muted num" x="{x:.1f}" y="{base + 18}" font-size="11" '
+                       f'text-anchor="middle">{v:.1f}×</text>')
+        ref = x_at(p, 1)
+        out.append(f'<path d="M{ref:.1f} {top - 6}V{base}" stroke="var(--axis)" stroke-width="1.5"/>')
+        out.append(f'<text class="muted" x="{ref:.1f}" y="{top - 10}" font-size="11" '
+                   f'text-anchor="middle">{esc(chart["reference"])}</text>')
+        for i, app in enumerate(apps):
+            v = app['values'][host['id']]['value']
+            y = row_y(i)
+            x = x_at(p, v)
+            right = v >= 1
+            weight = ' font-weight="600"' if i == len(apps) - 1 else ''
+            out.append(f'<path d="M{ref:.1f} {y:g}H{x:.1f}" stroke="var(--keel)" stroke-width="2"/>')
+            out.append(f'<circle cx="{x:.1f}" cy="{y:g}" r="4.5" fill="var(--keel)" stroke="var(--surface)" '
+                       f'stroke-width="2"><title>{esc(app["label"])}, {esc(host["label"])}: {v:.2f}×</title></circle>')
+            out.append(f'<text class="num" x="{x + (9 if right else -9):.1f}" y="{y + 4:g}" font-size="12" '
+                       f'text-anchor="{"start" if right else "end"}"{weight}>{v:.2f}×</text>')
     out.append('</svg>\n')
     return '\n'.join(out)
 
 
-def render_pipeline():
-    """Toolchain stages and the commands that run them."""
-    esc = html.escape
-    pad = 24
-    stages = ['C frontend', 'Optimizer', 'Backend', 'Assembler', 'Linker']
-    artifacts = ['IR', 'IR', 'asm', '.o']
-    commands = [('keel cc', 0, 3), ('keel compile', 1, 3), ('keel opt', 1, 1),
-                ('keel asm', 3, 3), ('keel link', 4, 4)]
-    rows = [0, 1, 2, 2, 2]
-    box_w, box_h, gap, x0, y0 = 92, 44, 38, 60, 30
-    xs = [x0 + i * (box_w + gap) for i in range(len(stages))]
-    height = y0 + box_h + 34 + 30 * (max(rows) + 1) + 6
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" '
-           f'viewBox="0 0 {WIDTH} {height}" role="img" aria-labelledby="pipeline-t pipeline-d">',
-           STYLE.replace('</style>', 'rect.stage{fill:none;stroke:var(--ink-2);stroke-width:1.25}\n'
-                         '.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\n</style>'),
-           '<title id="pipeline-t">Keel toolchain stages</title>',
-           '<desc id="pipeline-d">C source flows through the C frontend, optimizer, backend, assembler '
-           'and linker to an executable. keel cc runs frontend to assembler; keel compile runs optimizer '
-           'to assembler from Keel IR; keel opt runs the optimizer; keel asm assembles; keel link links.</desc>',
-           f'<rect width="{WIDTH}" height="{height}" rx="10" fill="var(--surface)"/>',
-           '<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" '
-           'orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--ink-2)"/></marker></defs>']
-
-    def arrow(x1, x2, y, label):
-        out.append(f'<path d="M{x1} {y}H{x2}" stroke="var(--ink-2)" stroke-width="1.25" marker-end="url(#arrow)"/>')
-        out.append(f'<text class="muted mono" x="{(x1 + x2) / 2}" y="{y - 8}" font-size="10" '
-                   f'text-anchor="middle">{esc(label)}</text>')
-
-    mid = y0 + box_h / 2
-    arrow(pad, x0 - 4, mid, '.c')
-    for i, (x, name) in enumerate(zip(xs, stages)):
-        out.append(f'<rect class="stage" x="{x}" y="{y0}" width="{box_w}" height="{box_h}" rx="6"/>')
-        out.append(f'<text x="{x + box_w / 2}" y="{mid + 5}" font-size="13" font-weight="600" '
-                   f'text-anchor="middle">{esc(name)}</text>')
-        if i < len(artifacts):
-            arrow(x + box_w + 2, xs[i + 1] - 4, mid, artifacts[i])
-    arrow(xs[-1] + box_w + 2, WIDTH - pad, mid, 'exe')
-
-    for (name, first, last), row in zip(commands, rows):
-        y = y0 + box_h + 26 + row * 30
-        x1, x2 = xs[first] + 4, xs[last] + box_w - 4
-        out.append(f'<rect x="{x1}" y="{y}" width="{x2 - x1}" height="20" rx="4" fill="var(--keel)"/>')
-        out.append(f'<text class="mono" x="{(x1 + x2) / 2}" y="{y + 14}" font-size="12" '
-                   f'text-anchor="middle" style="fill:var(--on-blue)">{esc(name)}</text>')
-    out.append('</svg>\n')
-    return '\n'.join(out)
+def all_cells(data):
+    for app in data['runtime']['apps']:
+        yield app['label'], list(app['values'].values())
+    for row in data['table']:
+        for cell in row['cells'].values():
+            yield row['label'], cell_values(cell)
 
 
 def main():
@@ -207,21 +148,26 @@ def main():
             raw = (ROOT / source['path']).read_bytes()
             assert hashlib.sha256(raw).hexdigest() == source['sha256'], source['path']
             evidence[key] = json.loads(raw)
-        for chart in data['charts']:
-            for row in chart['rows']:
-                value = evidence[row['source']]
-                for part in row['pointer']:
+        for label, cells in all_cells(data):
+            for cell in cells:
+                value = evidence[cell['source']]
+                for part in cell['pointer']:
                     value = value[part]
-                assert value == row.get('median_ms', row.get('value')), row['label']
-    outputs = {f'readme-{chart["id"]}.svg': render(data, chart) for chart in data['charts']}
-    outputs['readme-pipeline.svg'] = render_pipeline()
-    for name, output in outputs.items():
-        path = HERE / name
-        if args.check:
-            assert path.read_text() == output, f'Outdated chart: {path}'
-        else:
-            path.write_text(output)
-    print('README charts are up to date' + (' and match the evidence' if args.verify_evidence else ''))
+                assert value == cell['value'], label
+
+    svg_path = HERE / 'readme-runtime.svg'
+    svg = render_runtime(data)
+    readme = README.read_text()
+    head, rest = readme.split(BEGIN, 1)
+    _, tail = rest.split(END, 1)
+    table = f'{BEGIN}\n{render_table(data)}\n{END}'
+    if args.check:
+        assert svg_path.read_text() == svg, f'Outdated chart: {svg_path}'
+        assert f'{BEGIN}{rest.split(END, 1)[0]}{END}' == table, 'Outdated README results table'
+    else:
+        svg_path.write_text(svg)
+        README.write_text(head + table + tail)
+    print('README results are up to date' + (' and match the evidence' if args.verify_evidence else ''))
 
 
 if __name__ == '__main__':

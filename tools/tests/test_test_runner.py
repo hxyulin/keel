@@ -402,7 +402,7 @@ class ConsumerAndPolicyTests(unittest.TestCase):
             "tools/tests/test_test_runner.py": {"tools"},
             "crates/keel-cranelift/src/lib.rs": {"cranelift"},
             "docs/assets/readme-benchmarks.json": {"charts"},
-            "docs/benchmarks/checkpoint-20261121.json": {"charts"},
+            "docs/benchmarks/checkpoint-20261206.json": {"charts"},
         }
         for path, checks in cases.items():
             with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
