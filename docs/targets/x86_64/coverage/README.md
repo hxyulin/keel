@@ -7,8 +7,8 @@ Machine-readable form records are in [coverage.json](coverage.json).
 Legacy/VEX imported source forms: **3603**, plus **1** local extension.
 Legacy/VEX catalogue: **3563** forms; **41** imported forms excluded.
 Decoder registration enabled: **3562**; disabled by policy: **1**.
-Forms with declarative assembler candidates: **2939**.
-Public binding records: **1029**; without a direct source join: **86** (not an unsupported count).
+Forms with declarative assembler candidates: **2941**.
+Public binding records: **1031**; without a direct source join: **86** (not an unsupported count).
 Tracked compiler declarations: **45**, with **43** regular recipes and **2** hooks.
 ISA policy keys without an explicit feature classification: **69**.
 
@@ -62,7 +62,7 @@ An unclassified key is not automatically baseline; the runtime feature lookup cu
 | `AVX_VNNI_INT8` | 24 | 24 | 24 | 0 | 0 | unclassified |  |
 | `BMI1` | 14 | 14 | 14 | 14 | 0 | bmi1 | v3 |
 | `BMI2` | 32 | 32 | 32 | 32 | 0 | bmi2 | v3 |
-| `CET` | 17 | 17 | 17 | 0 | 0 | unclassified |  |
+| `CET` | 17 | 17 | 17 | 2 | 0 | unclassified |  |
 | `CLDEMOTE` | 1 | 1 | 1 | 0 | 0 | unclassified |  |
 | `CLFLUSHOPT` | 2 | 2 | 2 | 0 | 0 | unclassified |  |
 | `CLFSH` | 2 | 2 | 2 | 2 | 0 | clflush |  |

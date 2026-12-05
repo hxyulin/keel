@@ -91,7 +91,14 @@ impl Options {
         }
         opts.target = resolve_target(target)?;
         let x86 = opts.target == Target::X86_64LinuxGnu;
-        opts.x86_features = opts.x86_options.resolve()?;
+        // Like GNU as, an assembly without a CPU option accepts every
+        // instruction: GCC selects instructions per function with `target`
+        // attributes and does not declare them in its output.
+        opts.x86_features = if opts.x86_options.supplied() {
+            opts.x86_options.resolve()?
+        } else {
+            keel_asm::x86::Features::all_known()
+        };
         if x86 && opts.features != TargetFeatures::default() {
             return Err("--cpu apple-m5 requires the AArch64 assembler target".into());
         }

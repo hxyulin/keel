@@ -1,5 +1,7 @@
 #[allow(dead_code)]
 mod common;
+#[path = "x86_gnu_language/x86_gcc_output.rs"]
+mod x86_gcc_output;
 #[path = "x86_gnu_language/x86_gnu_fill_aliases.rs"]
 mod x86_gnu_fill_aliases;
 #[path = "x86_gnu_language/x86_gnu_prefixes.rs"]

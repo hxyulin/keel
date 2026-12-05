@@ -177,6 +177,8 @@ pub const SYSEXITQ: Opcode = Opcode::Fixed(FixedOpcode::Sysexitq);
 pub const RSM: Opcode = Opcode::Fixed(FixedOpcode::Rsm);
 pub const MONITOR: Opcode = Opcode::Fixed(FixedOpcode::Monitor);
 pub const MWAIT: Opcode = Opcode::Fixed(FixedOpcode::Mwait);
+pub const ENDBR64: Opcode = Opcode::Fixed(FixedOpcode::Endbr64);
+pub const ENDBR32: Opcode = Opcode::Fixed(FixedOpcode::Endbr32);
 pub const ADCX: Opcode = Opcode::Extension(ExtensionOpcode::Adcx);
 pub const ADOX: Opcode = Opcode::Extension(ExtensionOpcode::Adox);
 pub const SHA1MSG1: Opcode = Opcode::Extension(ExtensionOpcode::Sha1msg1);
@@ -1118,6 +1120,8 @@ pub const ALL: &[(&str, Opcode)] = &[
     ("rsm", RSM),
     ("monitor", MONITOR),
     ("mwait", MWAIT),
+    ("endbr64", ENDBR64),
+    ("endbr32", ENDBR32),
     ("adcx", ADCX),
     ("adox", ADOX),
     ("sha1msg1", SHA1MSG1),

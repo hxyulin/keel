@@ -154,6 +154,17 @@ pub(super) fn cfi(a: &mut Assembler, op: &str, args: &str) -> Result<(), String>
                 return Err(format!("duplicate {op}"));
             }
         }
+        // Raw CFA instructions, such as GCC's DW_CFA_def_cfa_expression for
+        // a realigned stack.
+        ".cfi_escape" if !args.trim().is_empty() => {
+            for byte in p {
+                let value = x86::integer(byte)?;
+                f.code.push(
+                    u8::try_from(value)
+                        .map_err(|_| format!(".cfi_escape byte {value} out of range"))?,
+                );
+            }
+        }
         ".cfi_remember_state" if args.is_empty() => {
             f.code.push(0x0a);
             f.saved_offsets.push(f.cfa_offset);

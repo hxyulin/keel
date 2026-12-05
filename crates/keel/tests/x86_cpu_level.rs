@@ -349,3 +349,54 @@ fn optional_pclmul_ir_c_cli_modifiers_and_object_paths() {
         }
     }
 }
+
+#[test]
+fn assembly_without_a_cpu_option_accepts_every_instruction_like_gnu_as() {
+    // GCC emits BMI2 and AVX code for `target` attribute functions without
+    // declaring it; an explicit CPU option still limits the instructions.
+    let dir = std::env::temp_dir().join(format!("keel-asm-features-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("input.s");
+    fs::write(
+        &source,
+        "shlxq %rsi, %rdi, %rax\nvpxor %ymm0, %ymm0, %ymm0\nret\n",
+    )
+    .unwrap();
+    let object = dir.join("output.o");
+    let run = |options: &[&str]| {
+        keel()
+            .args([
+                "asm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--x86-syntax",
+                "att",
+            ])
+            .args(options)
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .unwrap()
+    };
+    success(keel().args([
+        "asm",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--x86-syntax",
+        "att",
+        source.to_str().unwrap(),
+        "-o",
+        object.to_str().unwrap(),
+    ]));
+    assert!(run(&["--cpu-level", "v3"]).status.success());
+    for options in [&["--cpu-level", "v1"][..], &["--target-features", "+bmi2"]] {
+        let result = run(options);
+        assert!(!result.status.success(), "{options:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("requires x86 target features"),
+            "{options:?}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -153,6 +153,7 @@ impl RegisterAliases {
                 | ".weak"
                 | ".local"
                 | ".hidden"
+                | ".internal"
                 | ".protected"
                 | ".type"
                 | ".size"

@@ -198,6 +198,7 @@ impl<'a> Encoding<'a> {
                 (Modifier::None, 4, true) => RelocKind::Abs32S,
                 (Modifier::TpOff, 4, _) => RelocKind::TpOff32,
                 (Modifier::DtpOff, 8, _) => RelocKind::DtpOff64,
+                (Modifier::DtpOff, 4, _) => RelocKind::DtpOff32,
                 _ => return Err("unsupported immediate relocation".into()),
             };
             self.relocation(a, bytes, kind);
@@ -319,6 +320,9 @@ impl<'a> Encoding<'a> {
                     Modifier::None => RelocKind::Pc32,
                     Modifier::GotPcRel => RelocKind::GotPcRel,
                     Modifier::GotTpOff => RelocKind::GotTpOff,
+                    Modifier::TlsGd => RelocKind::TlsGd,
+                    Modifier::TlsLd => RelocKind::TlsLd,
+                    Modifier::TlsDesc => RelocKind::TlsDesc,
                     _ => return Err("invalid RIP-relative modifier".into()),
                 };
                 self.relocation(a, 4, kind);

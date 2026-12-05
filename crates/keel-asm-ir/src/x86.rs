@@ -110,6 +110,12 @@ pub enum Modifier {
     TpOff,
     GotTpOff,
     DtpOff,
+    /// General dynamic TLS: the `__tls_get_addr` argument (`R_X86_64_TLSGD`).
+    TlsGd,
+    /// Local dynamic TLS: the module's `__tls_get_addr` argument.
+    TlsLd,
+    /// TLS descriptor: its GOT slot (`R_X86_64_GOTPC32_TLSDESC`).
+    TlsDesc,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Address {
@@ -333,6 +339,9 @@ pub fn address(s: &str) -> Result<Address, String> {
                 "tpoff" => Modifier::TpOff,
                 "gottpoff" => Modifier::GotTpOff,
                 "dtpoff" => Modifier::DtpOff,
+                "tlsgd" => Modifier::TlsGd,
+                "tlsld" => Modifier::TlsLd,
+                "tlsdesc" => Modifier::TlsDesc,
                 _ => return Err(format!("unsupported relocation modifier `{modifier}`")),
             };
         }
@@ -760,17 +769,62 @@ impl SourceParser {
                 } else if s.starts_with('.') || split_inline(s, '=').len() == 2 {
                     emit(line + 1, SourceItem::Text(s));
                 } else {
-                    emit(
-                        line + 1,
-                        SourceItem::Instruction(
-                            self.instruction(s)
-                                .map_err(|e| format!("line {}: {e}", line + 1))?,
-                        ),
-                    );
+                    let instruction = match self.instruction(s) {
+                        Ok(instruction) => instruction,
+                        Err(e) => {
+                            // GNU as emits a prefix the instruction does not
+                            // take as its own byte first, as in GCC's
+                            // `rep bsf` and `notrack jmp`.
+                            let error = || format!("line {}: {e}", line + 1);
+                            let (prefix, rest) =
+                                s.split_once(char::is_whitespace).ok_or_else(error)?;
+                            let rest = rest.trim();
+                            // A second prefix of any kind is an error, as in GNU as.
+                            let first = rest.split_whitespace().next().unwrap_or("");
+                            if standalone_prefix(first).is_some() || lowercase(first) == "lock" {
+                                return Err(error());
+                            }
+                            let instruction = self.instruction(rest).map_err(|_| error())?;
+                            if !byte_prefix(prefix, &instruction) {
+                                return Err(error());
+                            }
+                            emit(
+                                line + 1,
+                                SourceItem::Text(standalone_prefix(prefix).unwrap()),
+                            );
+                            instruction
+                        }
+                    };
+                    emit(line + 1, SourceItem::Instruction(instruction));
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// Whether GNU as accepts `prefix` before an instruction that does not take
+/// it, emitting the prefix as its own byte: `rep ret`, `repne ret` and
+/// `rep bsf`/`bsr` (TZCNT and LZCNT encodings), `notrack`, `cs` and `ds` on
+/// branches, `data16`, and `rex64 call` from GCC's general
+/// dynamic TLS sequence. A REX prefix must directly precede the opcode, which
+/// holds for `call`.
+fn byte_prefix(prefix: &str, instruction: &Instruction) -> bool {
+    let indirect = matches!(
+        instruction.operands.as_slice(),
+        [Operand::Register(_) | Operand::Memory(_)]
+    );
+    match lowercase(prefix).as_ref() {
+        "rep" | "repe" | "repz" => {
+            matches!(instruction.opcode, Opcode::Ret | Opcode::Bsf | Opcode::Bsr)
+        }
+        "repne" | "repnz" => instruction.opcode == Opcode::Ret,
+        "notrack" => matches!(instruction.opcode, Opcode::Call | Opcode::Jmp) && indirect,
+        // Branch hints. `fs` and `gs` belong in a memory operand instead.
+        "cs" | "ds" => matches!(instruction.opcode, Opcode::Call | Opcode::Jmp),
+        "data16" => true,
+        "rex64" => instruction.opcode == Opcode::Call,
+        _ => false,
     }
 }
 

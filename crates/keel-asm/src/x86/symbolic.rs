@@ -468,22 +468,25 @@ fn register(out: &mut Vec<u8>, r: &Register) {
     out.extend_from_slice(&r.width.to_le_bytes());
     out.push(u8::from(r.high_byte));
 }
-const MODIFIERS: [Modifier; 6] = [
+const MODIFIERS: [Modifier; 9] = [
     Modifier::None,
     Modifier::Plt,
     Modifier::GotPcRel,
     Modifier::TpOff,
     Modifier::GotTpOff,
     Modifier::DtpOff,
+    Modifier::TlsGd,
+    Modifier::TlsLd,
+    Modifier::TlsDesc,
 ];
 fn address(out: &mut Vec<u8>, a: &Address, (add, subtract): (SymId, SymId)) {
     let constant = a.expression.constant;
     let modifier = MODIFIERS.iter().position(|&m| m == a.modifier).unwrap() as u8;
     out.push(
         modifier
-            | u8::from(add != NONE) << 3
-            | u8::from(subtract != NONE) << 4
-            | u8::from(constant != 0) << 5,
+            | u8::from(add != NONE) << 4
+            | u8::from(subtract != NONE) << 5
+            | u8::from(constant != 0) << 6,
     );
     for id in [add, subtract].into_iter().filter(|&id| id != NONE) {
         out.extend_from_slice(&id.to_le_bytes());
@@ -523,9 +526,9 @@ impl Reader<'_> {
     }
     fn address(&mut self) -> Address {
         let flags = self.u8();
-        let add = (flags & 8 != 0).then(|| self.symbol());
-        let subtract = (flags & 16 != 0).then(|| self.symbol());
-        let constant = if flags & 32 != 0 {
+        let add = (flags & 16 != 0).then(|| self.symbol());
+        let subtract = (flags & 32 != 0).then(|| self.symbol());
+        let constant = if flags & 64 != 0 {
             i128::from_le_bytes(self.take())
         } else {
             0
@@ -536,7 +539,7 @@ impl Reader<'_> {
                 subtract,
                 constant,
             },
-            modifier: MODIFIERS[usize::from(flags & 7)],
+            modifier: MODIFIERS[usize::from(flags & 15)],
         }
     }
     fn operand(&mut self) -> Operand {

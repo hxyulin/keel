@@ -70,6 +70,8 @@ pub enum FixedOpcode {
     Rsm,
     Monitor,
     Mwait,
+    Endbr64,
+    Endbr32,
 }
 impl FixedOpcode {
     pub const ALL: &'static [Self] = &[
@@ -142,6 +144,8 @@ impl FixedOpcode {
         Self::Rsm,
         Self::Monitor,
         Self::Mwait,
+        Self::Endbr64,
+        Self::Endbr32,
     ];
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name {
@@ -217,6 +221,8 @@ impl FixedOpcode {
             "rsm" => Self::Rsm,
             "monitor" => Self::Monitor,
             "mwait" => Self::Mwait,
+            "endbr64" => Self::Endbr64,
+            "endbr32" => Self::Endbr32,
             _ => return None,
         })
     }
@@ -291,6 +297,8 @@ impl FixedOpcode {
             Self::Rsm => "rsm",
             Self::Monitor => "monitor",
             Self::Mwait => "mwait",
+            Self::Endbr64 => "endbr64",
+            Self::Endbr32 => "endbr32",
         }
     }
 }

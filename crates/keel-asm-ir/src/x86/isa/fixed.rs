@@ -71,6 +71,8 @@ FixedOpcode::Sysexitq => &[72, 15, 53],
 FixedOpcode::Rsm => &[15, 170],
 FixedOpcode::Monitor => &[15, 1, 200],
 FixedOpcode::Mwait => &[15, 1, 201],
+FixedOpcode::Endbr64 => &[243, 15, 30, 250],
+FixedOpcode::Endbr32 => &[243, 15, 30, 251],
 } }
 #[rustfmt::skip]
 pub const fn source(op: FixedOpcode) -> (&'static str, Option<u16>, bool) { match op {
@@ -143,6 +145,8 @@ FixedOpcode::Sysexitq => ("sysexit", Some(64), false),
 FixedOpcode::Rsm => ("rsm", None, false),
 FixedOpcode::Monitor => ("monitor", None, false),
 FixedOpcode::Mwait => ("mwait", None, false),
+FixedOpcode::Endbr64 => ("endbr64", None, false),
+FixedOpcode::Endbr32 => ("endbr32", None, false),
 } }
 #[rustfmt::skip]
 pub fn fixed_width_mnemonic(source: &str, size: u16) -> Option<&'static str> { match (source, size) {

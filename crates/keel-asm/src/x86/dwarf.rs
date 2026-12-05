@@ -3,7 +3,7 @@
 use super::{Assembler, Expr, Fix, RelocKind, Sym};
 use crate::dwarf_line::{self, File, Format, IS_STMT, Row, StringOffsets};
 use keel_asm_ir::x86::Modifier;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Debug {
@@ -13,6 +13,12 @@ pub(super) struct Debug {
     rows: Vec<Row>,
     pending: Option<Row>,
     stmt_disabled: bool,
+    /// Numbered files equal to the root file. GCC declares the root again as
+    /// file 1 and locates code in it; GNU as accepts that, so locations in a
+    /// folded file use file 0.
+    folded: BTreeSet<u32>,
+    /// The section, address and number of the last location view.
+    view: Option<(usize, u64, u64)>,
 }
 impl Debug {
     pub(super) fn parse_file(&mut self, args: &str) -> Result<(), String> {
@@ -58,7 +64,7 @@ impl Debug {
             });
             return Ok(());
         }
-        if self.files.contains_key(&index) {
+        if self.files.contains_key(&index) || self.folded.contains(&index) {
             return Err("duplicate file index".into());
         }
         if self.root.is_none() && name.is_empty() {
@@ -74,6 +80,7 @@ impl Debug {
                     return Err("source differs from matching root file".into());
                 }
                 // LLVM does not allocate a numbered duplicate of the root file.
+                self.folded.insert(index);
                 return Ok(());
             }
             if dir == self.directories[0] {
@@ -100,15 +107,35 @@ impl Debug {
         );
         Ok(())
     }
-    pub(super) fn loc(&mut self, section: usize, offset: u64, args: &str) -> Result<(), String> {
-        let (row, is_stmt) = dwarf_line::location(Format::Elf, args, section, offset, |file| {
-            self.check_file(file)
-        })?;
+    /// Records a `.loc`. Returns a GNU location view symbol and its number:
+    /// views count consecutive locations at one address from zero.
+    pub(super) fn loc<'a>(
+        &mut self,
+        section: usize,
+        offset: u64,
+        args: &'a str,
+    ) -> Result<Option<(&'a str, u64)>, String> {
+        let (mut row, is_stmt, view) =
+            dwarf_line::location(Format::Elf, args, section, offset, |file| {
+                self.check_file(file)
+            })?;
         if let Some(is_stmt) = is_stmt {
             self.stmt_disabled = !is_stmt;
         }
+        if self.folded.contains(&row.file) {
+            row.file = 0;
+        }
         self.record(row);
-        Ok(())
+        let number = match self.view {
+            Some((s, o, n)) if (s, o) == (section, offset) => n + 1,
+            _ => 0,
+        };
+        self.view = Some((section, offset, number));
+        Ok(match view {
+            None => None,
+            Some(view) if view.parse::<u64>().is_ok() || view == "-0" => None,
+            Some(symbol) => Some((symbol, number)),
+        })
     }
 
     pub(super) fn typed_loc(&mut self, row: Row) -> Result<(), String> {
@@ -118,7 +145,10 @@ impl Debug {
     }
 
     fn check_file(&self, file: u32) -> Result<(), String> {
-        if !(file == 0 && self.root.is_some() || self.files.contains_key(&file)) {
+        if !(file == 0 && self.root.is_some()
+            || self.files.contains_key(&file)
+            || self.folded.contains(&file))
+        {
             return Err("location references undeclared file".into());
         }
         Ok(())
@@ -174,9 +204,16 @@ fn patch32(b: &mut [u8], at: usize, n: usize) -> Result<(), String> {
     Ok(())
 }
 pub(super) fn finish(a: &mut Assembler) -> Result<(), String> {
-    let d = std::mem::take(&mut a.debug);
+    let mut d = std::mem::take(&mut a.debug);
     if d.root.is_none() && d.rows.is_empty() {
         return Ok(());
+    }
+    // A folded file below a later number keeps its slot as a root copy.
+    let last = d.files.keys().next_back().copied().unwrap_or(0);
+    if let Some(root) = &d.root {
+        for &index in d.folded.range(..last) {
+            d.files.insert(index, root.clone());
+        }
     }
     if d.files.keys().copied().ne(1..=d.files.len() as u32) {
         return Err("file indices must be contiguous starting at 1".into());
@@ -190,9 +227,9 @@ pub(super) fn finish(a: &mut Assembler) -> Result<(), String> {
     if let Some(root) = &d.root {
         a.section_metadata(".debug_line_str", Some(0x30), false, 1, None)?;
         let string_section = a.current;
-        if a.offset() != 0 {
-            return Err("generated strings conflict with explicit .debug_line_str".into());
-        }
+        // GCC writes its own `.debug_line_str` strings; GNU as appends the
+        // line table's after them.
+        let base = a.offset();
         let mut strings = Vec::new();
         let mut offsets = StringOffsets::default();
         a.current = line_section;
@@ -205,7 +242,7 @@ pub(super) fn finish(a: &mut Assembler) -> Result<(), String> {
             &d.files,
             source,
             |text, b| {
-                let offset = offsets.intern(&mut strings, text) as u64;
+                let offset = base + offsets.intern(&mut strings, text) as u64;
                 address(a, b, string_section, offset, 4, RelocKind::Abs32.r_type());
                 Ok::<_, String>(())
             },

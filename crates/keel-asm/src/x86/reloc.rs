@@ -30,9 +30,17 @@ pub enum RelocKind {
     GotTpOff = elf::R_X86_64_GOTTPOFF as u8,
     /// `R_X86_64_TPOFF32`: offset from the thread pointer.
     TpOff32 = elf::R_X86_64_TPOFF32 as u8,
+    /// `R_X86_64_TLSGD`: PC-relative GOT pair for `__tls_get_addr`.
+    TlsGd = elf::R_X86_64_TLSGD as u8,
+    /// `R_X86_64_TLSLD`: PC-relative GOT pair for the module's TLS block.
+    TlsLd = elf::R_X86_64_TLSLD as u8,
+    /// `R_X86_64_DTPOFF32`: 32-bit offset in the module's TLS block.
+    DtpOff32 = elf::R_X86_64_DTPOFF32 as u8,
+    /// `R_X86_64_GOTPC32_TLSDESC`: PC-relative TLS descriptor.
+    TlsDesc = elf::R_X86_64_GOTPC32_TLSDESC as u8,
 }
 
-const ALL: [RelocKind; 12] = [
+const ALL: [RelocKind; 16] = [
     RelocKind::Abs64,
     RelocKind::Pc32,
     RelocKind::Plt32,
@@ -45,6 +53,10 @@ const ALL: [RelocKind; 12] = [
     RelocKind::DtpOff64,
     RelocKind::GotTpOff,
     RelocKind::TpOff32,
+    RelocKind::TlsGd,
+    RelocKind::TlsLd,
+    RelocKind::DtpOff32,
+    RelocKind::TlsDesc,
 ];
 
 impl RelocKind {
@@ -70,13 +82,24 @@ impl RelocKind {
             Self::DtpOff64 => "R_X86_64_DTPOFF64",
             Self::GotTpOff => "R_X86_64_GOTTPOFF",
             Self::TpOff32 => "R_X86_64_TPOFF32",
+            Self::TlsGd => "R_X86_64_TLSGD",
+            Self::TlsLd => "R_X86_64_TLSLD",
+            Self::DtpOff32 => "R_X86_64_DTPOFF32",
+            Self::TlsDesc => "R_X86_64_GOTPC32_TLSDESC",
         }
     }
     /// Whether the field counts from the end of the instruction (P).
     pub(super) const fn pc_relative(self) -> bool {
         matches!(
             self,
-            Self::Pc32 | Self::Plt32 | Self::GotPcRel | Self::Pc8 | Self::GotTpOff
+            Self::Pc32
+                | Self::Plt32
+                | Self::GotPcRel
+                | Self::Pc8
+                | Self::GotTpOff
+                | Self::TlsGd
+                | Self::TlsLd
+                | Self::TlsDesc
         )
     }
 }

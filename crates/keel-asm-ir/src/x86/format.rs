@@ -103,6 +103,9 @@ pub fn write_expression<W: Write + ?Sized>(
             Modifier::TpOff => "@TPOFF",
             Modifier::GotTpOff => "@GOTTPOFF",
             Modifier::DtpOff => "@DTPOFF",
+            Modifier::TlsGd => "@TLSGD",
+            Modifier::TlsLd => "@TLSLD",
+            Modifier::TlsDesc => "@TLSDESC",
         })?;
     }
     if let Some(name) = &e.subtract {

@@ -3327,6 +3327,20 @@
       "source_mnemonic": "mwait",
       "size": null,
       "wait": false
+    },
+    {
+      "variant": "Endbr64",
+      "mnemonic": "endbr64",
+      "source_mnemonic": "endbr64",
+      "size": null,
+      "wait": false
+    },
+    {
+      "variant": "Endbr32",
+      "mnemonic": "endbr32",
+      "source_mnemonic": "endbr32",
+      "size": null,
+      "wait": false
     }
   ],
   "feature_opcodes": [
@@ -9164,6 +9178,16 @@
       {
         "variant": "Mwait",
         "mnemonic": "mwait",
+        "aliases": []
+      },
+      {
+        "variant": "Endbr64",
+        "mnemonic": "endbr64",
+        "aliases": []
+      },
+      {
+        "variant": "Endbr32",
+        "mnemonic": "endbr32",
         "aliases": []
       }
     ]

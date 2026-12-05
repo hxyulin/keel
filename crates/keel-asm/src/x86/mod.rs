@@ -55,7 +55,8 @@ struct Sym {
     global: bool,
     local: bool,
     weak: bool,
-    hidden: bool,
+    /// ELF `st_other` visibility: 1 internal, 2 hidden, 3 protected.
+    visibility: u8,
     kind: SymbolKind,
     // Boxed: most symbols are plain labels, and one table entry exists per name.
     size: Option<Box<Expr>>,
@@ -78,7 +79,7 @@ impl Default for Sym {
             global: false,
             local: false,
             weak: false,
-            hidden: false,
+            visibility: 0,
             kind: SymbolKind::Unknown,
             size: None,
             alias: None,
@@ -1543,6 +1544,30 @@ fn symbol_free(a: &Address) -> bool {
 fn num(s: &str) -> Result<u64, String> {
     u64::try_from(x86::integer(s)?).map_err(|_| "expected nonnegative integer".into())
 }
+/// The little-endian bytes of a GNU floating literal: decimal, optionally
+/// behind a `0f`, `0d` or `0e` prefix, or `inf` and `nan`, rounded once to
+/// the directive's precision.
+fn float_bytes(text: &str, double: bool) -> Result<Vec<u8>, String> {
+    let text = text.trim();
+    let digits = ["0f", "0F", "0d", "0D", "0e", "0E"]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text);
+    let invalid = |_| format!("invalid floating-point literal `{text}`");
+    Ok(if double {
+        digits
+            .parse::<f64>()
+            .map_err(invalid)?
+            .to_le_bytes()
+            .to_vec()
+    } else {
+        digits
+            .parse::<f32>()
+            .map_err(invalid)?
+            .to_le_bytes()
+            .to_vec()
+    })
+}
 fn unsupported_directive(op: &str) -> String {
     format!("unsupported ELF directive `{op}`")
 }
@@ -2048,6 +2073,10 @@ impl Assembler {
             8
         } else if name == ".eh_frame" && self.arm.is_none() {
             0x7000_0001
+        } else if name == ".note" || (name.starts_with(".note.") && name != ".note.GNU-stack") {
+            // GNU as types notes by name, except the stack marker; GCC
+            // declares `.note.gnu.property` with flags only.
+            7
         } else {
             1
         });
@@ -2321,6 +2350,7 @@ impl Assembler {
             (Modifier::None, 2) => RelocKind::Abs16,
             (Modifier::None, 1) => RelocKind::Abs8,
             (Modifier::DtpOff, 8) => RelocKind::DtpOff64,
+            (Modifier::DtpOff, 4) => RelocKind::DtpOff32,
             (Modifier::TpOff, 4) => RelocKind::TpOff32,
             _ => return Err("unsupported data relocation".into()),
         }
@@ -2390,7 +2420,7 @@ impl Assembler {
             }
             Directive::ElfHidden(name) => {
                 let id = self.symbols.intern(name);
-                self.symbols.entry(id).hidden = true;
+                self.symbols.entry(id).visibility = 2;
                 Ok(())
             }
             Directive::Size { name, expression } => {
@@ -2652,16 +2682,17 @@ impl Assembler {
             )),
             ".text" | ".data" | ".bss" | ".popsection" | ".previous" | ".section"
             | ".pushsection" => self.section_directive(op, args, &parts),
-            ".globl" | ".global" | ".local" | ".weak" | ".hidden" | ".type" | ".size" | ".set"
-            | ".equ" | ".comm" | ".lcomm" => self.symbol_directive(op, &parts),
+            ".globl" | ".global" | ".local" | ".weak" | ".hidden" | ".internal" | ".protected"
+            | ".type" | ".size" | ".set" | ".equ" | ".comm" | ".lcomm" => {
+                self.symbol_directive(op, &parts)
+            }
             ".p2align" | ".align" | ".balign" | ".prefalign" => {
                 self.alignment_directive(op, &parts, line)
             }
             ".octa" | ".byte" | ".short" | ".word" | ".value" | ".2byte" | ".long" | ".int"
-            | ".4byte" | ".quad" | ".8byte" | ".org" | ".fill" | ".zero" | ".space" | ".skip"
-            | ".ascii" | ".asciz" | ".string" | ".uleb128" | ".sleb128" => {
-                self.data_directive(op, &parts, line)
-            }
+            | ".4byte" | ".quad" | ".8byte" | ".float" | ".single" | ".double" | ".org"
+            | ".fill" | ".zero" | ".space" | ".skip" | ".ascii" | ".asciz" | ".string"
+            | ".uleb128" | ".sleb128" => self.data_directive(op, &parts, line),
             ".file"
             | ".loc"
             | ".ident"
@@ -2677,6 +2708,7 @@ impl Assembler {
             | ".cfi_remember_state"
             | ".cfi_restore_state"
             | ".cfi_adjust_cfa_offset"
+            | ".cfi_escape"
             | ".cfi_personality"
             | ".cfi_lsda" => self.metadata_directive(op, args),
             _ => Err(unsupported_directive(op)),
@@ -2716,7 +2748,7 @@ impl Assembler {
     /// Symbol binding, type, size, value and common definitions.
     fn symbol_directive(&mut self, op: &str, parts: &[&str]) -> Result<(), String> {
         match op {
-            ".globl" | ".global" | ".local" | ".weak" | ".hidden" => {
+            ".globl" | ".global" | ".local" | ".weak" | ".hidden" | ".internal" | ".protected" => {
                 for name in parts {
                     let id = self.symbols.intern(&x86::symbol(name)?);
                     if matches!(op, ".globl" | ".global") {
@@ -2732,7 +2764,9 @@ impl Assembler {
                             s.global = false;
                             s.local = true;
                         }
-                        ".hidden" => s.hidden = true,
+                        ".internal" => s.visibility = 1,
+                        ".hidden" => s.visibility = 2,
+                        ".protected" => s.visibility = 3,
                         ".weak" => s.make_weak(),
                         _ => unreachable!(),
                     }
@@ -2900,6 +2934,12 @@ impl Assembler {
                 }
                 Ok(())
             }
+            ".float" | ".single" | ".double" => {
+                for part in parts {
+                    self.data_bytes(&float_bytes(part, op == ".double")?)?;
+                }
+                Ok(())
+            }
             ".byte" | ".short" | ".word" | ".value" | ".2byte" | ".long" | ".int" | ".4byte"
             | ".quad" | ".8byte" => {
                 let width = match op {
@@ -3049,7 +3089,16 @@ impl Assembler {
                 Ok(())
             }
             ".file" => self.debug.parse_file(args),
-            ".loc" => self.debug.loc(self.current, self.offset(), args),
+            ".loc" => {
+                if let Some((symbol, number)) = self.debug.loc(self.current, self.offset(), args)? {
+                    let id = self.symbols.intern(&x86::symbol(symbol)?);
+                    let e = self
+                        .symbols
+                        .expr(&x86::address(&number.to_string())?.expression);
+                    self.set(id, e)?;
+                }
+                Ok(())
+            }
             ".ident" => {
                 let value = x86::unquote(args)?;
                 let old = self.current;
@@ -3083,6 +3132,7 @@ impl Assembler {
             | ".cfi_remember_state"
             | ".cfi_restore_state"
             | ".cfi_adjust_cfa_offset"
+            | ".cfi_escape"
             | ".cfi_personality"
             | ".cfi_lsda" => metadata::cfi(self, op, args),
             _ => Err(unsupported_directive(op)),
@@ -3255,7 +3305,12 @@ impl Assembler {
                 }
                 if matches!(
                     f.modifier,
-                    Modifier::TpOff | Modifier::GotTpOff | Modifier::DtpOff
+                    Modifier::TpOff
+                        | Modifier::GotTpOff
+                        | Modifier::DtpOff
+                        | Modifier::TlsGd
+                        | Modifier::TlsLd
+                        | Modifier::TlsDesc
                 ) {
                     sym.kind = SymbolKind::Tls;
                 }
@@ -3394,7 +3449,7 @@ impl Assembler {
             name.starts_with(".L")
                 && !s.global
                 && !s.weak
-                && !s.hidden
+                && s.visibility == 0
                 && s.common.is_none()
                 && !tls
                 && !retained.contains(&id)
@@ -3491,7 +3546,7 @@ impl Assembler {
                                 _ => 0,
                             }
                         }),
-                    st_other: if s.hidden { 2 } else { 0 },
+                    st_other: s.visibility,
                 },
             };
             let symbol_id = if let Some((size, align)) = s.common {

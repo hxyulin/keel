@@ -28,6 +28,7 @@ const PROGRAM_PARAMETERS: [u8; 18] = [
     1,
 ];
 
+#[derive(Clone)]
 pub(crate) struct File {
     pub name: Vec<u8>,
     pub directory: u32,
@@ -301,13 +302,17 @@ pub(crate) fn directory_index(directories: &mut Vec<Vec<u8>>, path: Vec<u8>, fir
     index as u32 + first
 }
 
-pub(crate) fn location(
+/// A parsed `.loc`: its row, any `is_stmt` value and, on ELF, the GNU
+/// location view operand.
+pub(crate) type Location<'a> = (Row, Option<bool>, Option<&'a str>);
+
+pub(crate) fn location<'a>(
     order: Format,
-    operands: &str,
+    operands: &'a str,
     section: usize,
     address: u64,
     check_file: impl FnOnce(u32) -> Result<(), String>,
-) -> Result<(Row, Option<bool>), String> {
+) -> Result<Location<'a>, String> {
     let mut args = operands.split_whitespace().peekable();
     let number = |token: Option<&str>, what: &str| match order {
         Format::MachO => token
@@ -330,7 +335,7 @@ pub(crate) fn location(
             *slot = number(args.next(), "line or column")?;
         }
     }
-    let (mut flags, mut isa, mut discriminator, mut is_stmt) = (0, 0, 0, None);
+    let (mut flags, mut isa, mut discriminator, mut is_stmt, mut view) = (0, 0, 0, None, None);
     while let Some(op) = args.next() {
         match op {
             "basic_block" => flags |= BASIC_BLOCK,
@@ -351,6 +356,9 @@ pub(crate) fn location(
             }
             "isa" => isa = number(args.next(), "isa value")?,
             "discriminator" => discriminator = number(args.next(), "discriminator")?,
+            "view" if matches!(order, Format::Elf) => {
+                view = Some(args.next().ok_or("view requires a number or symbol")?);
+            }
             _ => {
                 return Err(match order {
                     Format::MachO => format!("unknown .loc sub-directive `{op}`"),
@@ -371,6 +379,7 @@ pub(crate) fn location(
             discriminator,
         },
         is_stmt,
+        view,
     ))
 }
 

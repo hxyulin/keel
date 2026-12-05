@@ -24,7 +24,10 @@ AArch64 remains the standalone command's default target. AT&T input is
 described [below](#att-syntax).
 
 Optional ISA features are explicit: pass `--target-features avx,bmi1,bmi2` to
-`compile`, `cc`, or `asm`. The default stays baseline x86-64. API callers use
+`compile`, `cc`, or `asm`. `compile` and `cc` default to baseline x86-64.
+`asm` without `--cpu-level` or `--target-features` accepts every instruction it
+can encode, as GNU as does: GCC emits BMI2 or AVX code for functions with a
+`target` attribute and does not declare it in its output. API callers use
 `x86::Features` with the `_with_features` assembler APIs and wrap their codegen
 selector in `keel_codegen::x86_features::FeatureSelector`. BMI gates are independent
 of AVX even where their instructions use VEX prefixes. See [BMI forms](#bmi-forms)
@@ -217,6 +220,14 @@ suffixes select widths, and extension forms such as `movsbl`, `movzwq` and
 two-operand SHLD and SHRD use CL. Base and index registers may be 32-bit, which
 adds the 0x67 address-size prefix. Feature checks apply in both dialects.
 
+Where GNU as accepts a prefix that the instruction does not take, Keel emits
+it as its own byte before the instruction: `rep` before `ret`, `bsf` and `bsr`;
+`repne` before `ret`; `notrack` before an indirect `call` or `jmp`; `cs` and
+`ds` before `call` or `jmp`; and `data16` before any instruction. This covers GCC's
+`notrack jmp *%rax`, `rep bsf`, `rep ret` and the `data16 leaq x@tlsgd(%rip)`
+TLS sequence. `rex64` is accepted this way only before `call`, from the same
+sequence. Other pairs and repeated prefixes are errors, as in GNU as.
+
 ## Signed symbolic immediates
 
 AT&T `movq $symbol+addend,%r64` selects `CoreOpcode::MovImm`, whose form uses
@@ -332,13 +343,19 @@ displacements, scaled indices, RIP-relative symbols, FS/GS and absolute disp32.
 
 ELF handling includes PROGBITS/NOBITS, writable/executable/allocated/TLS flags,
 mergeable/string entry sizes, COMDAT section groups (including relocation
-members), local/global/weak/hidden symbols, types/sizes, common definitions, section-relative
-aliases and same-section symbol differences. Relocations include `64`, `PC32`,
-`PLT32`, `GOTPCREL`, `32`, `32S`, `16`, `8`, `TPOFF32`, `GOTTPOFF` and `DTPOFF64`.
+members), local/global/weak symbols, internal/hidden/protected visibility,
+types/sizes, common definitions, section-relative aliases and same-section
+symbol differences. Relocations include `64`, `PC32`, `PLT32`, `GOTPCREL`, `32`,
+`32S`, `16`, `8`, `TPOFF32`, `GOTTPOFF`, `DTPOFF32`, `DTPOFF64`, `TLSGD`, `TLSLD`
+and `GOTPC32_TLSDESC`, from the `@tlsgd`, `@tlsld`, `@dtpoff` and `@tlsdesc`
+modifiers. `@tlscall` and `@GOTOFF` are not supported. GOT loads use `GOTPCREL`,
+not the relaxable `REX_GOTPCRELX`; Keel's linker relaxes both.
 PC-relative instruction addends account for trailing immediate bytes.
 
-Data directives, strings, space, alignment, constant LEB128, `.set`, `.file`,
-`.loc`, and the backend's CFI directives are handled. DWARF data emitted by the
+Data directives, including `.float`, `.single` and `.double`, strings, space,
+alignment, constant LEB128, `.set`, `.file`, `.loc`, and the backend's CFI
+directives are handled. `.cfi_escape` appends raw call frame instructions, as
+GCC uses for a realigned stack. DWARF data emitted by the
 compiler retains its relocations; the assembler generates DWARF 4 line tables
 and `.eh_frame` CIE/FDE records. CFI register numbers in shared directives use
 x86 DWARF numbering. Source CFI accepts x86 register names too.
@@ -347,9 +364,16 @@ x86 DWARF numbering. Source CFI accepts x86 register names too.
 section; otherwise the table is DWARF 4. The directive rules match the
 [AArch64 assembler](../aarch64/assembler.md#dwarf-5). ELF `line_strp` offsets
 carry `R_X86_64_32` relocations against `.debug_line_str`. `md5` and `source`
-operands require a `.file 0` root, and a generated table or string section that
-conflicts with explicit `.debug_line` or `.debug_line_str` contents is an
-error.
+operands require a `.file 0` root, and a generated table that conflicts with
+explicit `.debug_line` contents is an error. Generated strings follow any
+explicit `.debug_line_str` contents, which GCC writes itself.
+
+Unlike the AArch64 rules, a numbered `.file` equal to the root may be named by
+`.loc`: GCC declares the root again as file 1 and locates code in it. Its rows
+use file 0, and it keeps its slot as a copy of the root when later files
+exist. `.loc ... view` follows GNU location views: a symbol operand is defined
+as the view number, which counts consecutive locations at one address from
+zero.
 
 ELF section declarations accept `a`, `w`, `x`, `T`, `M`, `S`, and `G` flags.
 For example, `.section .rodata.cst8,"aM",@progbits,8` sets `sh_entsize` to 8;
@@ -357,6 +381,8 @@ For example, `.section .rodata.cst8,"aM",@progbits,8` sets `sh_entsize` to 8;
 `.section .text.foo,"axG",@progbits,foo,comdat` and
 `.section .rodata.foo,"aMG",@progbits,8,foo,comdat` share a COMDAT group.
 `%progbits`/`%nobits` spellings and quoted names/signatures are accepted too.
+A section named `.note` or `.note.*` without an explicit type is SHT_NOTE, as in
+GNU as, except `.note.GNU-stack`; GCC declares `.note.gnu.property` that way.
 Repeated declarations must agree on attributes; distinct groups may use the same
 section name. `M` requires a positive entry size, `S` requires `M`, and `G`
 requires a signature and explicit `comdat` selection. Merge/string NOBITS

@@ -403,7 +403,7 @@ impl<'a> Debug<'a> {
             return Ok(true);
         }
         if op == ".loc" {
-            let (row, is_stmt) =
+            let (row, is_stmt, _) =
                 dwarf_line::location(Format::MachO, operands, section, address, |file| {
                     self.check_root_file(file)
                 })?;
