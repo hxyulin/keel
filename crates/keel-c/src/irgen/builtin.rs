@@ -312,6 +312,10 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 if id == Intrinsic::Memset {
                     vals[1] = ins.trunc(Type::I8, vals[1]);
                 }
+                // ILP32 size_t is 32 bits; the intrinsics take an i64 length.
+                if self.b.function().value_type(vals[2]) == Type::I32 {
+                    vals[2] = self.b.ins().uext(Type::I64, vals[2]);
+                }
                 let inst = self.b.ins().intrinsic(id, &vals);
                 if id.info().returns.is_empty() {
                     vals[0]

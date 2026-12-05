@@ -24,7 +24,9 @@ fn checked(source: &str) -> Module {
     m
 }
 fn validate(bytes: &[u8]) {
-    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::WASM1)
+    // Bulk memory is used only by memcpy, memmove and memset.
+    let features = wasmparser::WasmFeatures::WASM1.union(wasmparser::WasmFeatures::BULK_MEMORY);
+    wasmparser::Validator::new_with_features(features)
         .validate_all(bytes)
         .unwrap();
 }
@@ -776,4 +778,47 @@ assert.equal(e.bump(100,-4n),96); assert.equal(dv.getInt32(100,true),42);
 assert.equal(e.bump(65532,4n),65536);
 "#,
     );
+}
+
+#[test]
+fn memory_intrinsics_use_bulk_memory_and_trap_before_writing() {
+    execute(
+        r#"
+func @copy(ptr, ptr, i64) {
+block0(v0: ptr, v1: ptr, v2: i64):
+ intrinsic memcpy(v0, v1, v2)
+ return
+}
+func @move(ptr, ptr, i64) {
+block0(v0: ptr, v1: ptr, v2: i64):
+ intrinsic memmove(v0, v1, v2)
+ return
+}
+func @fill(ptr, i32, i64) {
+block0(v0: ptr, v1: i32, v2: i64):
+ v3 = trunc.i8 v1
+ intrinsic memset(v0, v3, v2)
+ return
+}
+"#,
+        &["copy", "move", "fill"],
+        r#"
+for (let i=0;i<10;i++) u[100+i]=i+1;
+e.copy(200,100,10n); assert.deepEqual([...u.slice(200,211)],[1,2,3,4,5,6,7,8,9,10,0]);
+e.move(101,100,9n); assert.deepEqual([...u.slice(100,110)],[1,1,2,3,4,5,6,7,8,9]);
+e.move(100,101,9n); assert.deepEqual([...u.slice(100,110)],[1,2,3,4,5,6,7,8,9,9]);
+e.fill(300,0x1ab,5n); assert.deepEqual([...u.slice(299,306)],[0,0xab,0xab,0xab,0xab,0xab,0]);
+e.fill(65536,7,0n); e.copy(65536,0,0n);
+const before=u.slice();
+for (const f of [()=>e.copy(65530,0,7n),()=>e.fill(65530,1,7n),()=>e.move(0,65530,7n),
+                 ()=>e.fill(0,1,0x100000000n),()=>e.copy(0,0,-1n)])
+  assert.throws(f,WebAssembly.RuntimeError);
+assert.deepEqual(u,before,'bulk memory checks bounds before writing');
+"#,
+    );
+    // Without memory there is nothing to copy.
+    let m = checked(
+        "func @f(i64) {\nblock0(v0: i64):\n v1 = inttoptr.ptr v0\n intrinsic memcpy(v1, v1, v0)\n return\n}",
+    );
+    assert!(emit_module(&m, &Options::default()).is_err());
 }

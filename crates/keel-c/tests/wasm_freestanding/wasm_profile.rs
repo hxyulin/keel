@@ -65,8 +65,6 @@ fn unsupported_contracts_are_checked_before_pruning() {
         "extern int data;",
         "int external(int, ...); int f(void) { return external(1); }",
         "static int unused(void) { _Atomic int x; return 0; }",
-        "static int unused(void) { int a[17]={1}; return 0; }",
-        "static int unused(void) { char a[4]=\"abc\"; return 0; }",
         "static int unused(int n) { int a[n]; return 0; }",
         "static int unused(void) { asm(\"\"); return 0; }",
         "static int unused(void) { int (*p)(int,...)=0; return 0; }",

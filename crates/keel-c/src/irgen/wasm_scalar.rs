@@ -33,18 +33,28 @@ fn signature(fty: &FuncTy, loc: Loc) -> R<()> {
     Ok(())
 }
 
-struct ScalarProfile<'s> {
-    sizes: &'s [u64],
-}
+struct ScalarProfile;
 
-impl<'a> Visitor<'a> for ScalarProfile<'_> {
+impl<'a> Visitor<'a> for ScalarProfile {
     type Error = Error;
 
     fn expression(&mut self, e: &Expr<'a>, use_: ExprUse) -> R<()> {
+        // A record is copied in memory by assignment or initialization, never
+        // passed by value.
+        let record = matches!(e.ty, Ty::Struct(_))
+            && matches!(
+                e.kind,
+                ExprKind::Local(_)
+                    | ExprKind::Global(_)
+                    | ExprKind::Deref(_)
+                    | ExprKind::Member { .. }
+                    | ExprKind::Assign(..)
+            );
         if e.ty != Ty::Void
             && !arithmetic(&e.ty)
             && !matches!(e.ty, Ty::Ptr(_))
             && use_ != ExprUse::Address
+            && !record
         {
             return Err(reject(e.loc, "aggregate/unsupported values"));
         }
@@ -82,27 +92,24 @@ impl<'a> Visitor<'a> for ScalarProfile<'_> {
                 }
                 Ok(())
             }
+            // Bulk memory copies and fills; the fortified forms keep a bound.
+            ExprKind::Builtin(
+                Builtin::Memory(Intrinsic::Memcpy | Intrinsic::Memmove | Intrinsic::Memset),
+                args,
+            ) if args.len() == 3 => walk_expr(self, e),
             _ => Err(reject(e.loc, "unmigrated expressions/builtins")),
         }
     }
 
     fn statement(&mut self, stmt: &Stmt<'a>) -> R<()> {
         match stmt {
-            Stmt::Init(id, init, loc) => {
-                if self.sizes[*id] > 64 {
-                    return Err(reject(
-                        *loc,
-                        "local initializers above 64 bytes (memory intrinsic path)",
-                    ));
-                }
+            Stmt::Init(_, init, loc) => {
                 for item in init.items {
                     match item {
                         InitItem::Expr {
                             expr, bits: None, ..
                         } => self.expr(expr)?,
-                        InitItem::Bytes { .. } => {
-                            return Err(reject(*loc, "local byte initializers"));
-                        }
+                        InitItem::Bytes { .. } => {}
                         _ => return Err(reject(*loc, "bit-field initializers")),
                     }
                 }
@@ -170,7 +177,7 @@ impl Gen<'_> {
                     expr,
                     bits: None,
                 } => {
-                    ScalarProfile { sizes: &[] }.expr(expr)?;
+                    ScalarProfile.expr(expr)?;
                     let width = self.types().size(&expr.ty);
                     match crate::eval::eval_with_binding_and_layout(
                         expr,
@@ -278,12 +285,7 @@ impl Gen<'_> {
                     return Err(reject(def.loc, "local alignment above 16"));
                 }
             }
-            let sizes: Vec<_> = def
-                .locals
-                .iter()
-                .map(|l| self.types().size(&l.ty))
-                .collect();
-            ScalarProfile { sizes: &sizes }.statements(def.body)?;
+            ScalarProfile.statements(def.body)?;
             // Inspect pointer pointee storage as well, including casts hidden in
             // unused expressions. Direct function decay is checked by Call.
             let mut error = None;
@@ -849,11 +851,8 @@ fn storage_data_boundaries_before_pruning() {
         "static int bad __attribute__((weak)); int f(void) { return 0; }",
         "static long double bad; int f(void) { return 0; }",
         "static int (*bad)(int, ...); int f(void) { return 0; }",
-        "static int unused(void) { struct S { int x; } a, b; a = b; return 0; }",
         "static int unused(void) { struct S { long double x; } a; return 0; }",
         "static int unused(void) { (void)(long double *)0; return 0; }",
-        "static int unused(void) { int a[17] = {1}; return 0; }",
-        "static int unused(void) { char a[8] = \"test\"; return 0; }",
         "static int *p = (int[]){1}; int f(void) { return 0; }",
     ] {
         assert!(lower(src, false).is_err(), "accepted {src}");

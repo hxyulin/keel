@@ -3,8 +3,8 @@
 mod runtime;
 use keel_ir::{
     AbiParam, ArgExt, BinaryOp, Block, BlockCall, CallConv, ConvertOp, DataItem, DataLayout,
-    EntityRef, FloatCC, Function, FunctionAttrs, Inst, InstData, IntCC, Module, Purpose, Signature,
-    Symbol, Type, UnaryOp, Value,
+    EntityRef, FloatCC, Function, FunctionAttrs, Inst, InstData, IntCC, Intrinsic, Module, Purpose,
+    Signature, Symbol, Type, UnaryOp, Value,
 };
 pub use runtime::Wasm32RuntimeOptions;
 use std::collections::{HashMap, HashSet};
@@ -16,9 +16,11 @@ use wasm_encoder::{
 };
 
 /// WebAssembly 1.0 plus non-trapping float-to-int conversions, which match the
-/// IR's saturating `fptosi`/`fptoui`. Both are part of WebAssembly 2.0.
-const FEATURES: wasmparser::WasmFeatures =
-    wasmparser::WasmFeatures::WASM1.union(wasmparser::WasmFeatures::SATURATING_FLOAT_TO_INT);
+/// IR's saturating `fptosi`/`fptoui`, and bulk memory for `memcpy`, `memmove`
+/// and `memset`. Both proposals are part of WebAssembly 2.0.
+const FEATURES: wasmparser::WasmFeatures = wasmparser::WasmFeatures::WASM1
+    .union(wasmparser::WasmFeatures::SATURATING_FLOAT_TO_INT)
+    .union(wasmparser::WasmFeatures::BULK_MEMORY);
 
 /// One explicitly requested function export; names are exact UTF-8 strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -613,7 +615,14 @@ fn prepare<'a>(
                                 && flags.align.is_power_of_two()
                         }
                         InstData::StackAddr { .. } => has_runtime,
-                        InstData::Intrinsic { .. } => d.is_lifetime_marker(),
+                        InstData::Intrinsic { id, .. } => {
+                            d.is_lifetime_marker()
+                                || has_memory
+                                    && matches!(
+                                        id,
+                                        Intrinsic::Memcpy | Intrinsic::Memmove | Intrinsic::Memset
+                                    )
+                        }
                         InstData::SymbolAddr {
                             symbol: Symbol::Data(_),
                         } => has_placement,
@@ -1542,8 +1551,34 @@ impl<'a> Body<'a> {
                         }
                         self.op(W::Return);
                     }
-                    // Lifetime markers, the only intrinsics preflight accepts,
-                    // emit nothing: each slot keeps its own frame bytes.
+                    InstData::Intrinsic {
+                        id: id @ (Intrinsic::Memcpy | Intrinsic::Memmove | Intrinsic::Memset),
+                        args,
+                    } => {
+                        // A length above 32 bits cannot fit in memory; trap
+                        // rather than copy the wrapped length.
+                        self.get(args[2]);
+                        self.op(W::I64Const(u32::MAX.into()));
+                        self.op(W::I64GtU);
+                        self.op(W::If(BlockType::Empty));
+                        self.op(W::Unreachable);
+                        self.op(W::End);
+                        for &v in args {
+                            self.get(v);
+                        }
+                        self.op(W::I32WrapI64);
+                        // memory.copy allows overlap, so it serves memcpy too.
+                        self.op(if *id == Intrinsic::Memset {
+                            W::MemoryFill(0)
+                        } else {
+                            W::MemoryCopy {
+                                src_mem: 0,
+                                dst_mem: 0,
+                            }
+                        });
+                    }
+                    // Lifetime markers emit nothing: each slot keeps its own
+                    // frame bytes.
                     InstData::Intrinsic { .. } => {}
                     _ => unreachable!("preflight"),
                 }

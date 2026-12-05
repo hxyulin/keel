@@ -271,3 +271,52 @@ assert.deepEqual(log.slice(3),[65,66]);
 "#,
     );
 }
+
+#[test]
+fn large_initializers_record_copies_and_memory_builtins() {
+    run(
+        r#"
+struct big { int v[40]; double d; };
+static struct big global_big;
+int big_local(int k) {
+    int a[100] = {1, 2, 3};
+    char s[100] = "hello";
+    char t[8] = "test";
+    a[99] = k;
+    return a[0] + a[2] + a[50] + a[99] + s[4] + s[50] + t[3];
+}
+void copy_big(struct big *dst, const struct big *src) { *dst = *src; }
+int store_global(int k) {
+    struct big b = {{0}};
+    b.v[39] = k;
+    b.d = 1.5;
+    global_big = b;
+    struct big c = global_big;
+    return c.v[39] + (int)c.d;
+}
+void *copy_bytes(void *d, const void *s, unsigned long n) { return __builtin_memcpy(d, s, n); }
+void *fill_bytes(void *d, int c, unsigned long n) { return __builtin_memset(d, c, n); }
+void *move_bytes(void *d, const void *s, unsigned long n) { return __builtin_memmove(d, s, n); }
+"#,
+        &[
+            "big_local",
+            "copy_big",
+            "store_global",
+            "copy_bytes",
+            "fill_bytes",
+            "move_bytes",
+        ],
+        "{}",
+        r#"
+assert.equal(e.big_local(1000),1+3+0+1000+111+0+116);
+for (let i=0;i<168;i++) u8[8192+i]=i;
+e.copy_big(12288,8192); assert.deepEqual(u8.slice(12288,12288+168),u8.slice(8192,8192+168));
+assert.equal(e.store_global(41),42);
+u8.fill(0,20000,20020);
+assert.equal(e.fill_bytes(20001,0x1ff,3),20001); assert.deepEqual([...u8.slice(20000,20005)],[0,255,255,255,0]);
+assert.equal(e.copy_bytes(20010,20001,4),20010); assert.deepEqual([...u8.slice(20010,20014)],[255,255,255,0]);
+assert.equal(e.move_bytes(20002,20001,4),20002); assert.deepEqual([...u8.slice(20000,20007)],[0,255,255,255,255,0,0]);
+assert.throws(()=>e.copy_bytes(65535,0,2),WebAssembly.RuntimeError);
+"#,
+    );
+}
