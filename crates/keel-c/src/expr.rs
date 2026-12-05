@@ -1384,6 +1384,14 @@ impl<'a> Parser<'a> {
                     loc,
                 ))
             }
+            // Wasm declares binary128 `long double` without value support, so a
+            // literal must not silently narrow to `double`.
+            Tok::Float { long: true, .. } if self.target == Target::Wasm32UnknownUnknown => {
+                Err(Error::new(
+                    loc,
+                    "wasm32 freestanding profile rejects long double values",
+                ))
+            }
             Tok::Float {
                 value,
                 single,

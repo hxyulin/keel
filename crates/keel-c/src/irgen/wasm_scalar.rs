@@ -1,4 +1,4 @@
-//! Bounded freestanding integer/pointer storage profile.
+//! Bounded freestanding scalar profile: integers, `float`, `double` and pointers.
 use super::*;
 use crate::ast_visit::{Visitor, walk_expr, walk_stmt};
 
@@ -11,18 +11,23 @@ fn integer(ty: &Ty) -> bool {
         .is_some_and(|k| k.size_with_layout(CDataLayout::WASM32) <= 8)
 }
 
-/// The wasm32 C ABI passes integers up to 64 bits and pointers directly.
+/// Integers up to 64 bits, `float` and `double`.
+fn arithmetic(ty: &Ty) -> bool {
+    integer(ty) || matches!(ty, Ty::Float | Ty::Double)
+}
+
+/// The wasm32 C ABI passes arithmetic values and pointers directly.
 fn signature(fty: &FuncTy, loc: Loc) -> R<()> {
     if !fty.has_prototype() || fty.variadic {
         return Err(reject(loc, "unprototyped/variadic signatures"));
     }
     if std::iter::once(&fty.ret)
         .chain(fty.params)
-        .any(|ty| !matches!(ty, Ty::Void | Ty::Ptr(_)) && !integer(ty))
+        .any(|ty| !matches!(ty, Ty::Void | Ty::Ptr(_)) && !arithmetic(ty))
     {
         return Err(reject(
             loc,
-            "signatures other than integers and pointers (aggregates by value)",
+            "signatures other than scalars and pointers (aggregates by value)",
         ));
     }
     Ok(())
@@ -44,7 +49,7 @@ impl<'a> Visitor<'a> for ScalarProfile<'_> {
             pointer = *inner;
         }
         if e.ty != Ty::Void
-            && !integer(&e.ty)
+            && !arithmetic(&e.ty)
             && !matches!(e.ty, Ty::Ptr(_))
             && use_ != ExprUse::Address
         {
@@ -55,6 +60,7 @@ impl<'a> Visitor<'a> for ScalarProfile<'_> {
                 Err(reject(e.loc, "function pointers"))
             }
             ExprKind::Int(_)
+            | ExprKind::Float(_)
             | ExprKind::Local(_)
             | ExprKind::Global(_)
             | ExprKind::Str(_)
@@ -125,7 +131,7 @@ impl<'a> Visitor<'a> for ScalarProfile<'_> {
 impl Gen<'_> {
     fn private_storage(&self, ty: &Ty<'_>, seen: &mut Vec<usize>) -> R<()> {
         match ty {
-            ty if integer(ty) => Ok(()),
+            ty if arithmetic(ty) => Ok(()),
             Ty::Ptr(Ty::Void) => Ok(()),
             Ty::Ptr(inner) => self.private_storage(inner, seen),
             Ty::Array(a) if a.vla.is_none() && a.len.is_some() => {
@@ -155,7 +161,7 @@ impl Gen<'_> {
             }
             _ => Err(reject(
                 Loc::default(),
-                "unsupported storage (function pointers/FP/atomic/vector/VLA)",
+                "unsupported storage (function pointers/long double/atomic/vector/VLA)",
             )),
         }
     }
@@ -183,6 +189,7 @@ impl Gen<'_> {
                     ) {
                         Some(Const::Int(_))
                             if integer(&expr.ty) || matches!(expr.ty, Ty::Ptr(_)) => {}
+                        Some(Const::Float(_)) if arithmetic(&expr.ty) => {}
                         Some(Const::Addr(base, addend)) if matches!(expr.ty, Ty::Ptr(_)) => {
                             let target_size = match base {
                                 Base::Global(id)
@@ -357,18 +364,17 @@ fn widths_calls_and_storage() {
 #[test]
 fn reject_before_pruning() {
     for src in [
-        "static int unused(void) { float x = 1; return (int)x; } int f(void) { return 0; }",
+        "static int unused(void) { long double x = 1; return (int)x; } int f(void) { return 0; }",
         "static int unused(void) { _Atomic int x; return 0; }",
         "static int unused(int n) { int a[n]; return 0; }",
         "static int unused(void) { int x __attribute__((aligned(32))); return 0; }",
         "static int unused(void) { return __builtin_popcount(1); }",
         "static int unused(void) { __asm__(\"\"); return 0; }",
-        "int f(double x);",
+        "int f(long double x);",
         "int f(__int128 x);",
         "static int unused(void) { return __builtin_frame_address(0) != 0; }",
         "static int unused(void) { if (0) return __builtin_popcount(1); return 0; }",
         "int f(int x, ...);",
-        "int f(void) { return (int)(double)1; }",
     ] {
         assert!(lower(src, false).is_err(), "accepted {src}");
     }
@@ -847,11 +853,11 @@ fn storage_data_boundaries_before_pruning() {
         "static char *bad = \"text\"; int f(void) { return 0; }",
         "static _Thread_local int bad; int f(void) { return 0; }",
         "static int bad __attribute__((weak)); int f(void) { return 0; }",
-        "static float bad; int f(void) { return 0; }",
+        "static long double bad; int f(void) { return 0; }",
         "static int (*bad)(void); int f(void) { return 0; }",
         "static int unused(void) { struct S { int x; } a, b; a = b; return 0; }",
-        "static int unused(void) { struct S { float x; } a; return 0; }",
-        "static int unused(void) { (void)(float *)0; return 0; }",
+        "static int unused(void) { struct S { long double x; } a; return 0; }",
+        "static int unused(void) { (void)(long double *)0; return 0; }",
         "static int unused(void) { int a[17] = {1}; return 0; }",
         "static int unused(void) { char a[8] = \"test\"; return 0; }",
         "static int *p = (int[]){1}; int f(void) { return 0; }",

@@ -48,7 +48,6 @@ fn declaration_only_extended_types_have_wasm_storage() {
 #[test]
 fn unsupported_contracts_are_checked_before_pruning() {
     for source in [
-        "static int unused(void) { double x; return 0; }",
         "static int unused(void) { long double x; return 0; }",
         "static int unused(void) { __builtin_va_list x; return 0; }",
         "static void unused(void) __attribute__((constructor)); static void unused(void) {}",
@@ -60,7 +59,7 @@ fn unsupported_contracts_are_checked_before_pruning() {
         "static int unused(void) __attribute__((visibility(\"hidden\"))); static int unused(void) { return 0; }",
         "static _Thread_local int unused;",
         "int narrow(char);",
-        "double floating(double);",
+        "long double floating(long double);",
         "int varargs(int,...);",
         "struct S { int a; }; struct S aggregate(struct S);",
         "int *pointer(int *);",

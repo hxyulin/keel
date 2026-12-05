@@ -119,3 +119,75 @@ assert.equal(e.distance(9000,','.charCodeAt(0)),5); assert.equal(e.distance(9000
 "#,
     );
 }
+
+#[test]
+fn float_and_double_values() {
+    run(
+        r#"
+#include <float.h>
+double avg(const double *p, int n) {
+    double s = 0;
+    for (int i = 0; i < n; i++) s += p[i];
+    return n ? s / n : 0;
+}
+float scale(float x, float k) { return x * k; }
+double mix(float a, double b, int i, unsigned u, long long l, unsigned long long ul) {
+    return a + b + i + u + l + ul;
+}
+int to_int(double x) { return (int)x; }
+unsigned to_uint(float x) { return (unsigned)x; }
+long long to_ll(double x) { return (long long)x; }
+unsigned long long to_ull(double x) { return (unsigned long long)x; }
+int compare(double a, double b) {
+    return (a < b) | (a <= b) << 1 | (a > b) << 2 | (a >= b) << 3 | (a == b) << 4 | (a != b) << 5;
+}
+static const double table[3] = {1.5, -2.25, DBL_MAX};
+static float ftable[2] = {0.5f, 3.0f};
+double lookup(int i) { return table[i]; }
+float bump(int i) { ftable[i] += 1.0f; return ftable[i]; }
+double negate(double x) { return -x; }
+float narrow_back(double x) { return (float)x; }
+double from_narrow(signed char c, unsigned short s) { return c + (double)s; }
+double magnitude(double x) { return x > 0 ? x : -x; }
+int is_nan(double x) { return x != x; }
+static double square(double x) { return x * x; }
+double hypot2(double a, double b) { double t = square(a); t += square(b); return t; }
+"#,
+        &[
+            "avg",
+            "scale",
+            "mix",
+            "to_int",
+            "to_uint",
+            "to_ll",
+            "to_ull",
+            "compare",
+            "lookup",
+            "bump",
+            "negate",
+            "narrow_back",
+            "from_narrow",
+            "magnitude",
+            "is_nan",
+            "hypot2",
+        ],
+        "{}",
+        r#"
+[1,2,3,4].forEach((x,i)=>dv.setFloat64(8192+8*i,x,true));
+assert.equal(e.avg(8192,4),2.5); assert.equal(e.avg(8192,0),0);
+assert.equal(e.scale(1.5,2),3); assert.equal(e.scale(0.1,3),Math.fround(Math.fround(0.1)*Math.fround(3)));
+assert.equal(e.mix(0.5,0.25,-1,-1,-(2n**40n),2n**63n),0.5+0.25+(-1)+4294967295+(-(2**40))+2**63);
+assert.equal(e.to_int(-3.9),-3); assert.equal(e.to_uint(3.7),3); assert.equal(e.to_uint(4e9)>>>0,4000000000);
+assert.equal(e.to_ll(-1e18),-1000000000000000000n);
+assert.equal(BigInt.asUintN(64,e.to_ull(2**63)),2n**63n);
+assert.equal(e.compare(1,2),35); assert.equal(e.compare(2,2),26); assert.equal(e.compare(NaN,1),32);
+assert.equal(e.lookup(1),-2.25); assert.equal(e.lookup(2),Number.MAX_VALUE);
+assert.equal(e.bump(0),1.5); assert.equal(e.bump(0),2.5); assert.equal(e.bump(1),4);
+assert.ok(Object.is(e.negate(0),-0));
+assert.equal(e.narrow_back(0.1),Math.fround(0.1));
+assert.equal(e.from_narrow(-1,65535),65534); assert.equal(e.from_narrow(0x80,0),-128);
+assert.equal(e.magnitude(-2),2); assert.equal(e.is_nan(NaN),1); assert.equal(e.is_nan(1),0);
+assert.equal(e.hypot2(3,4),25);
+"#,
+    );
+}

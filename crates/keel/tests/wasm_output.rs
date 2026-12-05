@@ -342,7 +342,7 @@ fn frontend_backend_and_memory_errors_preserve_outputs() {
     let collision = t.write("memory.c", "int memory(void){return 0;}");
     assert!(failure(compile("cc", &collision, &out, &["--export", "memory"])).contains("collides"));
     for text in [
-        "float f(void){return 1.0f;}",
+        "int f(void){return __builtin_popcount(3);}",
         "extern int external(void);int answer(void){return external();}",
         "int broken(",
         "#include <stdio.h>\nint answer(void){return 0;}",
@@ -353,7 +353,7 @@ fn frontend_backend_and_memory_errors_preserve_outputs() {
         t.no_temporary();
     }
     for text in [
-        "func @bad() -> f32 {\nblock0:\n v0 = fconst.f32 1.0\n return v0\n}\n",
+        "func @bad() -> i128 {\nblock0:\n v0 = iconst.i128 1\n return v0\n}\n",
         "KEEL-IR-UNIT 4\ntarget aarch64-apple-darwin\nbytes 0\n\n",
         "target wasm32-unknown-unknown\n",
         "not IR",
@@ -703,10 +703,10 @@ fn basic_rejects_original_unsupported_input_before_pruning_and_preserves_output(
     let out = t.write("keep.wasm", "sentinel");
     let entry = "func @entry() {\nblock0:\n return\n}\n";
     for extra in [
-        "func @unused() {\nblock0:\n v0 = fconst.f32 0.0\n return\n}\n",
-        "func @unused(f32) {\nblock0(v0:f32):\n return\n}\n",
+        "func @unused() {\nblock0:\n v0 = iconst.i32 0\n v1 = popcnt v0\n return\n}\n",
+        "func @unused(i128) {\nblock0(v0:i128):\n return\n}\n",
         "decl @unused(i32) -> i32\n",
-        "func @unused() {\nblock0:\n v0 = iconst.i8 1\n brif v0, block1, block2\nblock1:\n return\nblock2:\n v1 = fconst.f32 0.0\n return\n}\n",
+        "func @unused() {\nblock0:\n v0 = iconst.i8 1\n brif v0, block1, block2\nblock1:\n return\nblock2:\n v1 = iconst.i32 0\n v2 = popcnt v1\n return\n}\n",
     ] {
         let input = t.write("unsupported.keel", &(entry.to_string() + extra));
         let plain = failure(compile("compile", &input, &out, &["--export", "entry"]));
@@ -722,7 +722,7 @@ fn basic_rejects_original_unsupported_input_before_pruning_and_preserves_output(
     }
     let c = t.write(
         "unsupported.c",
-        "int entry(void){return 42;} static float unused(void){return 1.0f;}",
+        "int entry(void){return 42;} static int unused(void){return __builtin_popcount(3);}",
     );
     failure(compile(
         "cc",

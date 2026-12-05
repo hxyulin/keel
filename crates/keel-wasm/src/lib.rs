@@ -3,15 +3,21 @@
 mod runtime;
 use keel_ir::{
     AbiParam, ArgExt, BinaryOp, Block, BlockCall, CallConv, ConvertOp, DataLayout, EntityRef,
-    Function, FunctionAttrs, Inst, InstData, IntCC, Module, Purpose, Signature, Symbol, Type,
-    UnaryOp, Value,
+    FloatCC, Function, FunctionAttrs, Inst, InstData, IntCC, Module, Purpose, Signature, Symbol,
+    Type, UnaryOp, Value,
 };
 pub use runtime::Wasm32RuntimeOptions;
 use std::collections::{HashMap, HashSet};
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, ExportKind, ExportSection, FunctionSection, GlobalSection,
-    GlobalType, Instruction as W, MemArg, MemorySection, MemoryType, TypeSection, ValType,
+    GlobalType, Ieee32, Ieee64, Instruction as W, MemArg, MemorySection, MemoryType, TypeSection,
+    ValType,
 };
+
+/// WebAssembly 1.0 plus non-trapping float-to-int conversions, which match the
+/// IR's saturating `fptosi`/`fptoui`. Both are part of WebAssembly 2.0.
+const FEATURES: wasmparser::WasmFeatures =
+    wasmparser::WasmFeatures::WASM1.union(wasmparser::WasmFeatures::SATURATING_FLOAT_TO_INT);
 
 /// One explicitly requested function export; names are exact UTF-8 strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +66,8 @@ fn local_type(t: Type) -> Result<ValType, Diagnostic> {
     match t {
         Type::I8 | Type::I16 | Type::I32 | Type::Ptr => Ok(ValType::I32),
         Type::I64 => Ok(ValType::I64),
+        Type::F32 => Ok(ValType::F32),
+        Type::F64 => Ok(ValType::F64),
         _ => Err(reject(format!("unsupported value type {t}"))),
     }
 }
@@ -72,9 +80,91 @@ fn check_value_type(t: Type, memory: bool) -> Result<(), Diagnostic> {
 fn memory_bytes(t: Type) -> Option<u64> {
     match t {
         Type::Ptr => Some(DataLayout::WASM32.pointer_bytes()),
-        Type::I8 | Type::I16 | Type::I32 | Type::I64 => t.bytes().map(u64::from),
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::F32 | Type::F64 => {
+            t.bytes().map(u64::from)
+        }
         _ => None,
     }
+}
+fn float(t: Type) -> bool {
+    matches!(t, Type::F32 | Type::F64)
+}
+/// The instruction for a conversion that involves a float. Narrow integer
+/// sources are first widened to i32. Float-to-integer conversions saturate and
+/// map NaN to zero, as the IR defines them.
+fn float_conversion(op: ConvertOp, from: Type, to: Type) -> Option<W<'static>> {
+    use ConvertOp::*;
+    use Type::{F32, F64, I32, I64};
+    let from = if matches!(op, Sitofp | Uitofp) && narrow(from) {
+        I32
+    } else {
+        from
+    };
+    Some(match (op, from, to) {
+        (Fpext, F32, F64) => W::F64PromoteF32,
+        (Fptrunc, F64, F32) => W::F32DemoteF64,
+        (Fptosi, F32, I32) => W::I32TruncSatF32S,
+        (Fptosi, F64, I32) => W::I32TruncSatF64S,
+        (Fptosi, F32, I64) => W::I64TruncSatF32S,
+        (Fptosi, F64, I64) => W::I64TruncSatF64S,
+        (Fptoui, F32, I32) => W::I32TruncSatF32U,
+        (Fptoui, F64, I32) => W::I32TruncSatF64U,
+        (Fptoui, F32, I64) => W::I64TruncSatF32U,
+        (Fptoui, F64, I64) => W::I64TruncSatF64U,
+        (Sitofp, I32, F32) => W::F32ConvertI32S,
+        (Sitofp, I64, F32) => W::F32ConvertI64S,
+        (Sitofp, I32, F64) => W::F64ConvertI32S,
+        (Sitofp, I64, F64) => W::F64ConvertI64S,
+        (Uitofp, I32, F32) => W::F32ConvertI32U,
+        (Uitofp, I64, F32) => W::F32ConvertI64U,
+        (Uitofp, I32, F64) => W::F64ConvertI32U,
+        (Uitofp, I64, F64) => W::F64ConvertI64U,
+        (Bitcast, I32, F32) => W::F32ReinterpretI32,
+        (Bitcast, F32, I32) => W::I32ReinterpretF32,
+        (Bitcast, I64, F64) => W::F64ReinterpretI64,
+        (Bitcast, F64, I64) => W::I64ReinterpretF64,
+        _ => return None,
+    })
+}
+fn float_unary(op: UnaryOp, t: Type) -> Option<W<'static>> {
+    use UnaryOp::*;
+    Some(match (op, t) {
+        (Fneg, Type::F32) => W::F32Neg,
+        (Fneg, Type::F64) => W::F64Neg,
+        (Fabs, Type::F32) => W::F32Abs,
+        (Fabs, Type::F64) => W::F64Abs,
+        (Fsqrt, Type::F32) => W::F32Sqrt,
+        (Fsqrt, Type::F64) => W::F64Sqrt,
+        (Fceil, Type::F32) => W::F32Ceil,
+        (Fceil, Type::F64) => W::F64Ceil,
+        (Ffloor, Type::F32) => W::F32Floor,
+        (Ffloor, Type::F64) => W::F64Floor,
+        (Ftrunc, Type::F32) => W::F32Trunc,
+        (Ftrunc, Type::F64) => W::F64Trunc,
+        (Fnearest, Type::F32) => W::F32Nearest,
+        (Fnearest, Type::F64) => W::F64Nearest,
+        _ => return None,
+    })
+}
+/// `ord` and `uno` have no single instruction, so they return `None`; the
+/// emitter tests each operand against itself.
+fn float_comparison(cc: FloatCC, t: Type) -> Option<W<'static>> {
+    use FloatCC::*;
+    Some(match (cc, t) {
+        (Eq, Type::F32) => W::F32Eq,
+        (Eq, Type::F64) => W::F64Eq,
+        (Ne, Type::F32) => W::F32Ne,
+        (Ne, Type::F64) => W::F64Ne,
+        (Lt, Type::F32) => W::F32Lt,
+        (Lt, Type::F64) => W::F64Lt,
+        (Le, Type::F32) => W::F32Le,
+        (Le, Type::F64) => W::F64Le,
+        (Gt, Type::F32) => W::F32Gt,
+        (Gt, Type::F64) => W::F64Gt,
+        (Ge, Type::F32) => W::F32Ge,
+        (Ge, Type::F64) => W::F64Ge,
+        _ => return None,
+    })
 }
 fn conversion(op: ConvertOp, from: Type, to: Type) -> bool {
     match op {
@@ -152,6 +242,21 @@ fn binary(op: BinaryOp, t: Type) -> Option<W<'static>> {
         (Rotl, Type::I64) => W::I64Rotl,
         (Rotr, Type::I32) => W::I32Rotr,
         (Rotr, Type::I64) => W::I64Rotr,
+        (Fadd, Type::F32) => W::F32Add,
+        (Fadd, Type::F64) => W::F64Add,
+        (Fsub, Type::F32) => W::F32Sub,
+        (Fsub, Type::F64) => W::F64Sub,
+        (Fmul, Type::F32) => W::F32Mul,
+        (Fmul, Type::F64) => W::F64Mul,
+        (Fdiv, Type::F32) => W::F32Div,
+        (Fdiv, Type::F64) => W::F64Div,
+        // Wasm min/max propagate NaN and order -0 below +0, like the IR.
+        (Fmin, Type::F32) => W::F32Min,
+        (Fmin, Type::F64) => W::F64Min,
+        (Fmax, Type::F32) => W::F32Max,
+        (Fmax, Type::F64) => W::F64Max,
+        (Fcopysign, Type::F32) => W::F32Copysign,
+        (Fcopysign, Type::F64) => W::F64Copysign,
         _ => return None,
     })
 }
@@ -400,9 +505,11 @@ fn prepare<'a>(
                             matches!(ty, Type::I8 | Type::I32 | Type::I64)
                                 || (has_memory && *ty == Type::I16)
                         }
+                        InstData::Fconst { ty, .. } => float(*ty),
                         InstData::Unary { op, arg } => {
                             matches!(op, UnaryOp::Ineg | UnaryOp::Bnot)
                                 && (wide(ty(*arg)) || narrow(ty(*arg)))
+                                || float_unary(*op, ty(*arg)).is_some()
                         }
                         InstData::Binary { op, args } => {
                             binary(*op, ty(args[0])).is_some()
@@ -414,7 +521,9 @@ fn prepare<'a>(
                         }
                         InstData::Convert { op, ty: to, arg } => {
                             has_memory && conversion(*op, ty(*arg), *to)
+                                || float_conversion(*op, ty(*arg), *to).is_some()
                         }
+                        InstData::Fcmp { args, .. } => float(ty(args[0])),
                         InstData::Load { ty, flags, .. } => {
                             has_memory
                                 && memory_bytes(*ty).is_some()
@@ -517,7 +626,7 @@ fn encode(
     }
     let bytes = output.finish();
     // Keep the output contract independent of the validator's evolving defaults.
-    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::WASM1)
+    wasmparser::Validator::new_with_features(FEATURES)
         .validate_all(&bytes)
         .map_err(|e| reject(format!("generated binary failed validation: {e}")))?;
     Ok(bytes)
@@ -1048,6 +1157,37 @@ impl<'a> Body<'a> {
                         ));
                     }
                     InstData::Iconst { ty, imm } => self.constant(*ty, *imm),
+                    InstData::Fconst { ty, bits } => self.op(if *ty == Type::F32 {
+                        W::F32Const(Ieee32::new(*bits as u32))
+                    } else {
+                        W::F64Const(Ieee64::new(*bits))
+                    }),
+                    InstData::Unary { op, arg } if op.is_float() => {
+                        let ty = self.ir.value_type(self.ir.resolve(*arg));
+                        self.get(*arg);
+                        self.op(float_unary(*op, ty).unwrap());
+                    }
+                    InstData::Fcmp { cond, args } => {
+                        let ty = self.ir.value_type(args[0]);
+                        if let Some(op) = float_comparison(*cond, ty) {
+                            self.get(args[0]);
+                            self.get(args[1]);
+                            self.op(op);
+                        } else {
+                            // A value is NaN exactly when it differs from itself.
+                            let (test, join) = if *cond == FloatCC::Ord {
+                                (FloatCC::Eq, W::I32And)
+                            } else {
+                                (FloatCC::Ne, W::I32Or)
+                            };
+                            for &v in args {
+                                self.get(v);
+                                self.get(v);
+                                self.op(float_comparison(test, ty).unwrap());
+                            }
+                            self.op(join);
+                        }
+                    }
                     InstData::Unary {
                         op: UnaryOp::Ineg,
                         arg,
@@ -1079,8 +1219,15 @@ impl<'a> Body<'a> {
                         self.op(W::I32Add);
                     }
                     InstData::Convert { op, ty, arg } => {
+                        let from = self.ir.value_type(*arg);
                         if let Some(&source) = self.low_bit_casts.sources.get(&i) {
                             self.get(source);
+                        } else if let Some(convert) = float_conversion(*op, from, *ty) {
+                            self.get(*arg);
+                            if *op == ConvertOp::Sitofp && narrow(from) {
+                                self.sign_extend(from);
+                            }
+                            self.op(convert);
                         } else {
                             self.convert(*op, *ty, *arg);
                         }
@@ -1093,6 +1240,8 @@ impl<'a> Body<'a> {
                             Type::I16 => W::I32Load16U(m),
                             Type::I32 | Type::Ptr => W::I32Load(m),
                             Type::I64 => W::I64Load(m),
+                            Type::F32 => W::F32Load(m),
+                            Type::F64 => W::F64Load(m),
                             _ => unreachable!("preflight"),
                         });
                     }
@@ -1106,6 +1255,8 @@ impl<'a> Body<'a> {
                             Type::I16 => W::I32Store16(m),
                             Type::I32 | Type::Ptr => W::I32Store(m),
                             Type::I64 => W::I64Store(m),
+                            Type::F32 => W::F32Store(m),
+                            Type::F64 => W::F64Store(m),
                             _ => unreachable!("preflight"),
                         });
                     }

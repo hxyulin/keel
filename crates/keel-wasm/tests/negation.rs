@@ -207,15 +207,6 @@ fn other_unary_operations_stay_rejected_in_unexported_code() {
             "func @f() {{\nblock0:\n v0 = iconst.i128 1\n v1 = {op} v0\n return\n}}"
         ));
     }
-    for ty in ["f32", "f64"] {
-        for op in [
-            "fneg", "fabs", "fsqrt", "fceil", "ffloor", "ftrunc", "fnearest",
-        ] {
-            sources.push(format!(
-                "func @f() {{\nblock0:\n v0 = fconst.{ty} 1.0\n v1 = {op} v0\n return\n}}"
-            ));
-        }
-    }
     for source in sources {
         let module = parse(&source).unwrap();
         keel_ir::verify_module(&module).unwrap();

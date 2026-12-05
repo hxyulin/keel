@@ -21,7 +21,10 @@ fn execute_options(module: &Module, opts: &Options, assertions: &str) {
     let bytes = emit_module(module, opts).unwrap();
     // An independent parser/validator checks the binary in addition to the
     // emitter's validation; V8 independently validates, compiles and executes.
-    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::WASM1)
+    // Float-to-integer conversions use the non-trapping (saturating) forms.
+    let features =
+        wasmparser::WasmFeatures::WASM1.union(wasmparser::WasmFeatures::SATURATING_FLOAT_TO_INT);
+    wasmparser::Validator::new_with_features(features)
         .validate_all(&bytes)
         .unwrap();
     let js = format!(
@@ -322,9 +325,9 @@ fn rejects_invalid_exports_and_unsupported_contracts() {
         "decl @missing()\nfunc @f() {\nblock0:\n call @missing()\n return\n}",
         "decl @unused(ptr)",
         "func @f(i16) {\nblock0(v0: i16):\n return\n}",
-        "func @f(f32) {\nblock0(v0: f32):\n return\n}",
+        "func @f(f80) {\nblock0(v0: f80):\n return\n}",
         "func @f(i128) {\nblock0(v0: i128):\n return\n}",
-        "func @f() {\nblock0:\n v0 = fconst.f64 1.0\n return\n}",
+        "func @f(f64, f64, f64) -> f64 {\nblock0(v0: f64, v1: f64, v2: f64):\n v3 = fma v0, v1, v2\n return v3\n}",
         "func @f() {\nblock0:\n v0 = iconst.i8 1\n v1 = shl v0, v0\n return\n}",
         "func @f() {\nblock0:\n v0 = iconst.i32 1\n v1 = umulhi v0, v0\n return\n}",
         "func @f() {\nblock0:\n v0 = iconst.i32 1\n v1, v2 = uadd_overflow v0, v0\n return\n}",
@@ -531,7 +534,7 @@ block0(v0: i32, v1: i64, v2: i64, v3: i64):
     v4 = iconst.i32 1
     jump block2(v0, v1, v2, v3)
 block1:
-    v5 = fconst.f64 1.0
+    v5 = clz v4
     return v1
 block2(v6: i32, v7: i64, v8: i64, v9: i64):
     v10 = isub v6, v4
@@ -630,4 +633,164 @@ fn block_local_values_share_locals_and_the_limit_names_the_function() {
     source += " return v0\n}\n";
     let error = emit_module(&parse(&source).unwrap(), &options(&[])).unwrap_err();
     assert!(error.0.contains("@wide: function needs"), "{error}");
+}
+
+#[test]
+fn float_arithmetic_comparisons_and_conversions() {
+    let mut ir = String::new();
+    let mut js = String::from(
+        r#"
+const f32=Math.fround, nan=NaN, inf=Infinity;
+const even=x=>{const r=Math.round(x); return (Math.abs(x%1)===0.5 && r%2!==0)?r-1:r;};
+const same=(a,b,m)=>assert.ok(Object.is(a,b),`${m}: ${a} !== ${b}`);
+"#,
+    );
+    let inputs = "[0,-0,0.5,-0.5,1.5,2.5,-2.5,1e10,-1e10,3.7,-3.7,nan,inf,-inf,f32(0.1)]";
+    for ty in ["f32", "f64"] {
+        let wrap = if ty == "f32" { "f32" } else { "" };
+        for (op, oracle) in [
+            ("fneg", "-x"),
+            ("fabs", "Math.abs(x)"),
+            ("fsqrt", "Math.sqrt(x)"),
+            ("fceil", "Math.ceil(x)"),
+            ("ffloor", "Math.floor(x)"),
+            ("ftrunc", "Math.trunc(x)"),
+            ("fnearest", "even(x)"),
+        ] {
+            ir += &format!(
+                "func @{op}_{ty}({ty}) -> {ty} {{\nblock0(v0: {ty}):\n v1 = {op} v0\n return v1\n}}\n"
+            );
+            js += &format!(
+                "for (const i of {inputs}) {{ const x={wrap}(i); same(e.{op}_{ty}(x),{wrap}({oracle}),'{op}_{ty} '+x); }}\n"
+            );
+        }
+        for (op, oracle) in [
+            ("fadd", "a+b"),
+            ("fsub", "a-b"),
+            ("fmul", "a*b"),
+            ("fdiv", "a/b"),
+            ("fmin", "Math.min(a,b)"),
+            ("fmax", "Math.max(a,b)"),
+            (
+                "fcopysign",
+                "Math.sign(b)<0||Object.is(b,-0)?-Math.abs(a):Math.abs(a)",
+            ),
+        ] {
+            ir += &format!(
+                "func @{op}_{ty}({ty}, {ty}) -> {ty} {{\nblock0(v0: {ty}, v1: {ty}):\n v2 = {op} v0, v1\n return v2\n}}\n"
+            );
+            js += &format!(
+                "for (const i of {inputs}) for (const j of [0,-0,1.5,-3,nan,inf]) {{ const a={wrap}(i), b={wrap}(j); same(e.{op}_{ty}(a,b),{wrap}({oracle}),'{op}_{ty} '+a+','+b); }}\n"
+            );
+        }
+        for (cc, oracle) in [
+            ("eq", "a===b"),
+            ("ne", "a!==b"),
+            ("lt", "a<b"),
+            ("le", "a<=b"),
+            ("gt", "a>b"),
+            ("ge", "a>=b"),
+            ("ord", "a===a&&b===b"),
+            ("uno", "a!==a||b!==b"),
+        ] {
+            ir += &format!(
+                "func @{cc}_{ty}({ty}, {ty}) -> i32 {{\nblock0(v0: {ty}, v1: {ty}):\n v2 = fcmp.{cc} v0, v1\n v3 = iconst.i32 1\n v4 = iconst.i32 0\n v5 = select v2, v3, v4\n return v5\n}}\n"
+            );
+            js += &format!(
+                "for (const a of [0,-0,1,nan]) for (const b of [0,-0,1,nan]) assert.equal(e.{cc}_{ty}(a,b),({oracle})?1:0,'{cc}_{ty} '+a+','+b);\n"
+            );
+        }
+        for (int, op, oracle) in [
+            (
+                "i32",
+                "fptosi",
+                "Number.isNaN(x)?0:Math.max(-2147483648,Math.min(2147483647,Math.trunc(x)))|0",
+            ),
+            (
+                "i32",
+                "fptoui",
+                "Number.isNaN(x)?0:Math.max(0,Math.min(4294967295,Math.trunc(x)))|0",
+            ),
+            (
+                "i64",
+                "fptosi",
+                "Number.isNaN(x)?0n:x>=2**63?2n**63n-1n:x<-(2**63)?-(2n**63n):BigInt(Math.trunc(x))",
+            ),
+            (
+                "i64",
+                "fptoui",
+                "BigInt.asIntN(64,Number.isNaN(x)||x<=-1?0n:x>=2**64?2n**64n-1n:BigInt(Math.trunc(x)))",
+            ),
+        ] {
+            ir += &format!(
+                "func @{op}_{ty}_{int}({ty}) -> {int} {{\nblock0(v0: {ty}):\n v1 = {op}.{int} v0\n return v1\n}}\n"
+            );
+            js += &format!(
+                "for (const i of [...{inputs},1e20,-1e20,4294967295,2**63]) {{ const x={wrap}(i); assert.equal(e.{op}_{ty}_{int}(x),{oracle},'{op}_{ty}_{int} '+x); }}\n"
+            );
+        }
+        for (int, op, oracle) in [
+            ("i32", "sitofp", "x"),
+            ("i32", "uitofp", "x>>>0"),
+            ("i64", "sitofp", "Number(x)"),
+            ("i64", "uitofp", "Number(BigInt.asUintN(64,x))"),
+        ] {
+            let values = if int == "i32" {
+                "[0,1,-1,2147483647,-2147483648,16777217]"
+            } else {
+                "[0n,1n,-1n,2n**63n-1n,-(2n**63n),(1n<<53n)+1n]"
+            };
+            ir += &format!(
+                "func @{op}_{int}_{ty}({int}) -> {ty} {{\nblock0(v0: {int}):\n v1 = {op}.{ty} v0\n return v1\n}}\n"
+            );
+            js += &format!(
+                "for (const x of {values}) same(e.{op}_{int}_{ty}(x),{wrap}({oracle}),'{op}_{int}_{ty} '+x);\n"
+            );
+        }
+    }
+    ir += r#"
+func @widen(f32) -> f64 {
+block0(v0: f32):
+ v1 = fpext.f64 v0
+ return v1
+}
+func @narrow(f64) -> f32 {
+block0(v0: f64):
+ v1 = fptrunc.f32 v0
+ return v1
+}
+func @bits32(f32) -> i32 {
+block0(v0: f32):
+ v1 = bitcast.i32 v0
+ return v1
+}
+func @bits64(i64) -> f64 {
+block0(v0: i64):
+ v1 = bitcast.f64 v0
+ return v1
+}
+func @constants(i32) -> f64 {
+block0(v0: i32):
+ v1 = fconst.f64 -0.0
+ v2 = fconst.f32 0.1
+ v3 = fpext.f64 v2
+ v4 = select v0, v1, v3
+ return v4
+}
+"#;
+    js += r#"
+same(e.widen(f32(0.1)),f32(0.1),'widen'); same(e.narrow(0.1),f32(0.1),'narrow');
+same(e.narrow(1e300),inf,'narrow overflow');
+assert.equal(e.bits32(1),0x3f800000); assert.equal(e.bits32(-0),-0x80000000);
+same(e.bits64(0x4000000000000000n),2,'bits64');
+same(e.constants(1),-0,'-0.0'); same(e.constants(0),f32(0.1),'0.1f');
+"#;
+    let module = parse(&ir).unwrap_or_else(|e| panic!("{e}\n{ir}"));
+    keel_ir::verify_module(&module).unwrap();
+    let names: Vec<_> = module.functions.iter().map(|f| f.name.clone()).collect();
+    execute(
+        &module,
+        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        &js,
+    );
 }

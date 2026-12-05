@@ -37,7 +37,7 @@ fn complete_preflight_error_parity_without_export_pruning() {
         "data @x = align 4 { ptr @missing }",
         "data @x = align 4 { zero 65536 }",
         "decl @missing(i32)->i32",
-        "func @unused(f64) {\nblock0(v0:f64):\n return\n}",
+        "func @unused(f80) {\nblock0(v0:f80):\n return\n}",
         "func @unused()->i32 {\nblock0:\n v0=iconst.i32 1\n v1=clz v0\n return v1\n}",
         "func @unused() {\n ss0=stack_slot 4, align 32\nblock0:\n return\n}",
         "func @unused() {\n ss0=stack_slot 4294967295, align 16\nblock0:\n return\n}",
