@@ -436,6 +436,50 @@ block2(v6:i64):
 }
 
 #[test]
+fn x86_tables_index_a_zero_extended_i32_in_place() {
+    use keel_codegen::{SelectionOptions, Target};
+    // A parameter's upper half is undefined, so the switch zero-extends it
+    // into rax. An `and` wrote its register with a 32-bit instruction, so
+    // the table load indexes that register.
+    let source = |index: &str| {
+        format!(
+            "func @f(i32, i32) -> i32 cc(c) {{
+block0(v0:i32, v1:i32):
+ v2 = and v0, v1
+ switch {index}, block5, [0:block1,1:block2,2:block3,3:block4]
+block1:
+ v3 = iconst.i32 11
+ return v3
+block2:
+ v4 = iconst.i32 22
+ return v4
+block3:
+ v5 = iconst.i32 33
+ return v5
+block4:
+ v6 = iconst.i32 44
+ return v6
+block5:
+ return v2
+}}"
+        )
+    };
+    for (index, copies) in [("v0", true), ("v2", false)] {
+        let module = keel_ir::parse(&source(index)).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let assembly =
+            keel_codegen::compile_with_options(&module, Target::X86_64LinuxGnu, SelectionOptions::ALL)
+                .unwrap();
+        assert_eq!(
+            assembly.contains("[rcx + rax * 4]"),
+            copies,
+            "{index}: {assembly}"
+        );
+        keel_asm::x86::assemble_object(&assembly).unwrap();
+    }
+}
+
+#[test]
 fn switch_bounds_merge_every_argument_even_from_the_same_predecessor() {
     use keel_codegen::{SelectionOptions, Target};
     let source = "func @merged(i64,i64,i32) -> i64 cc(c) {

@@ -4903,9 +4903,19 @@ impl<'a> FunctionCompiler<'a> {
             });
         let table = if plan.jump_table() && short.is_none() {
             // idx = x - min, unsigned; anything above the span is default.
-            // A 32-bit index is zero-extended by writing it.
+            // A 32-bit index is zero-extended by writing it. An index whose
+            // upper half is already clear (64 bits wide, zero-extended from a
+            // narrow type, or written by a 32-bit instruction) indexes the
+            // table in place, unless the table address would overwrite it.
             let rax = reg(S0, width);
-            if min == 0 {
+            let in_place = min == 0
+                && x != S1
+                && (width == Type::I64
+                    || narrow_bits(ty).is_some()
+                    || self.zero_extended_i32(arg));
+            let index = if in_place { x } else { S0 };
+            if in_place {
+            } else if min == 0 {
                 self.emit(Opcode::Mov, [asm_arg(rax), asm_arg(reg(x, width))]);
             } else {
                 let sub = imm(self, min);
@@ -4915,7 +4925,7 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Opcode::Sub, [asm_arg(rax), asm_arg(sub)]);
             }
             if !bounded {
-                self.emit(Opcode::Cmp, [asm_arg(rax), asm_arg(span)]);
+                self.emit(Opcode::Cmp, [asm_arg(reg(index, width)), asm_arg(span)]);
                 self.emit(Opcode::Jcc(7), [asm_arg(&targets[0].label)]);
             }
             let table = self.local_label(inst_name, "table");
@@ -4928,15 +4938,17 @@ impl<'a> FunctionCompiler<'a> {
                     asm_arg(symbol_memory(rip(), &table, Modifier::None)),
                 ],
             );
+            let mut index = index;
             if let Some((targets, _)) = &compact_table {
-                let index = offset_memory(&indexed(r64(1), r64(0), 1), (targets.len() * 4) as i128);
-                self.emit(Opcode::Movzx, [asm_arg(r32(0)), asm_arg(sized(index, 8))]);
+                let byte = offset_memory(&indexed(r64(1), r64(index), 1), (targets.len() * 4) as i128);
+                self.emit(Opcode::Movzx, [asm_arg(r32(0)), asm_arg(sized(byte, 8))]);
+                index = S0;
             }
             self.emit(
                 Opcode::Movsxd,
                 [
                     asm_arg(r64(0)),
-                    asm_arg(sized(indexed(r64(1), r64(0), (4i128) as u8), 32)),
+                    asm_arg(sized(indexed(r64(1), r64(index), (4i128) as u8), 32)),
                 ],
             );
             self.emit(Opcode::Add, [asm_arg(r64(0)), asm_arg(r64(1))]);

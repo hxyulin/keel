@@ -14,6 +14,14 @@ pub(crate) fn prepare(func: &Function, enabled: bool) -> Cow<'_, Function> {
     if !enabled || !eligible(func) {
         return Cow::Borrowed(func);
     }
+    match reduce(func) {
+        Cow::Borrowed(func) => sink_steps(func),
+        Cow::Owned(func) => Cow::Owned(sink_steps(&func).into_owned()),
+    }
+}
+
+/// Move a ready reduction earlier when that lowers the number of live values.
+fn reduce(func: &Function) -> Cow<'_, Function> {
     let mut remaining = vec![0u32; func.num_values()];
     for (_, inst) in func.layout_insts() {
         func.inst_data(inst).for_each_operand(|v| {
@@ -85,6 +93,112 @@ pub(crate) fn prepare(func: &Function, enabled: bool) -> Cow<'_, Function> {
                 let count = &mut remaining[func.resolve(v).index()];
                 *count = count.saturating_sub(1);
             });
+        }
+    }
+    result
+}
+
+/// Sink `d = a op constant` below the remaining uses of `a` in its block when
+/// `a` dies there, so `d` can take `a`'s register. `i = *pc++` then loads
+/// through `pc` and increments it in place, instead of keeping both pointers
+/// live and copying the new one into the loop-carried register on every back
+/// edge.
+fn sink_steps(func: &Function) -> Cow<'_, Function> {
+    use keel_ir::BinaryOp;
+    let mut uses = vec![0u32; func.num_values()];
+    for (_, inst) in func.layout_insts() {
+        func.inst_data(inst).for_each_operand(|v| {
+            let count = &mut uses[func.resolve(v).index()];
+            *count = count.saturating_add(1);
+        });
+    }
+    let uses_value = |func: &Function, inst, value| {
+        let mut found = 0u32;
+        func.inst_data(inst).for_each_operand(|v| {
+            if func.resolve(v) == value {
+                found += 1;
+            }
+        });
+        found
+    };
+    // The operand a step instruction adds a constant to, shifts or masks.
+    let step_operand = |func: &Function, inst| {
+        let InstData::Binary { op, args } = *func.inst_data(inst) else {
+            return None;
+        };
+        if !matches!(
+            op,
+            BinaryOp::Iadd
+                | BinaryOp::Isub
+                | BinaryOp::Ptradd
+                | BinaryOp::And
+                | BinaryOp::Or
+                | BinaryOp::Xor
+                | BinaryOp::Shl
+                | BinaryOp::Ushr
+                | BinaryOp::Sshr
+        ) {
+            return None;
+        }
+        let [operand, step] = args.map(|v| func.resolve(v));
+        let constant = matches!(func.value_def(step), ValueDef::Result(producer, _)
+            if matches!(func.inst_data(producer), InstData::Iconst { .. }));
+        (constant && operand != step).then_some(operand)
+    };
+    let mut result = Cow::Borrowed(func);
+    let mut moved = std::collections::HashSet::new();
+    for block in func.blocks() {
+        let mut at = 0;
+        loop {
+            let order = result.block_insts(block);
+            let Some(&inst) = order.get(at) else {
+                break;
+            };
+            at += 1;
+            if moved.contains(&inst) {
+                continue;
+            }
+            let Some(operand) = step_operand(&result, inst) else {
+                continue;
+            };
+            let end = (at + WINDOW).min(order.len() - 1);
+            let mut local = 1;
+            let mut last = None;
+            for (i, &later) in order.iter().enumerate().take(end).skip(at) {
+                let count = uses_value(&result, later, operand);
+                if count != 0 {
+                    local += count;
+                    last = Some(i);
+                }
+            }
+            // Two steps from one operand would each sink below the other.
+            if last.is_some_and(|last| step_operand(&result, order[last]) == Some(operand)) {
+                continue;
+            }
+            let output = result.first_result(inst);
+            // The operand must die at its last use here, before the
+            // terminator, and nothing in between may need the result.
+            let Some(last) = last.filter(|_| local == uses[operand.index()]) else {
+                continue;
+            };
+            if order[at..=last]
+                .iter()
+                .any(|&later| uses_value(&result, later, output) != 0)
+            {
+                continue;
+            }
+            let next = order[last + 1];
+            let facts = result.inst_facts(inst).copied();
+            moved.insert(inst);
+            let output = result.to_mut();
+            output.move_inst(inst, InsertPoint::Before(next));
+            if let Some(facts) = facts {
+                output
+                    .set_inst_facts(inst, facts)
+                    .expect("unchanged scheduled instruction facts remain valid");
+            }
+            // Another instruction now sits at the old position.
+            at -= 1;
         }
     }
     result
@@ -170,6 +284,29 @@ mod tests {
         f.set_inst_loc(first, None);
         f.sig.returns_twice = true;
         assert!(matches!(prepare(f, true), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn step_sinks_below_the_last_use_of_a_dying_operand() {
+        let module = keel_ir::parse("func @f(ptr) -> i32 {\nblock0(v0:ptr):\n jump block1(v0)\nblock1(v1:ptr):\n v2 = iconst.i64 4\n v3 = ptradd v1, v2\n v4 = load.i32 v1\n v5 = iconst.i32 0\n v6 = icmp.eq v4, v5\n brif v6, block2, block1(v3)\nblock2:\n return v4\n}").unwrap();
+        let func = &module.functions[0];
+        let output = prepare(func, true);
+        let block = func.blocks().nth(1).unwrap();
+        let old = func.block_insts(block);
+        assert_eq!(
+            output.block_insts(block),
+            &[old[0], old[2], old[1], old[3], old[4], old[5]]
+        );
+        let mut verified = module.clone();
+        verified.functions[0] = output.clone().into_owned();
+        keel_ir::verify_module(&verified).unwrap();
+        assert!(matches!(prepare(&output, true), Cow::Borrowed(_)));
+        // A pointer that is still live after the block keeps its order.
+        let live = keel_ir::parse("func @f(ptr) -> ptr {\nblock0(v0:ptr):\n v1 = iconst.i64 4\n v2 = ptradd v0, v1\n v3 = load.i32 v0\n store v3, v2\n return v0\n}").unwrap();
+        assert!(matches!(prepare(&live.functions[0], true), Cow::Borrowed(_)));
+        // Two steps from one dying operand keep their order.
+        let pair = keel_ir::parse("func @f(i64) -> i64 {\nblock0(v0:i64):\n v1 = iconst.i64 1\n v2 = iadd v0, v1\n v3 = iconst.i64 2\n v4 = iadd v0, v3\n v5 = imul v2, v4\n return v5\n}").unwrap();
+        assert!(matches!(prepare(&pair.functions[0], true), Cow::Borrowed(_)));
     }
 
     #[test]
