@@ -595,12 +595,38 @@ fn one_dash_long_options_and_target_spellings() {
         ("-Ttext=0x10000", "`-Ttext=0x10000`; set section addresses"),
         ("-Tdata=0x10000", "`-Tdata=0x10000`; set section addresses"),
         ("-Tbss=0x10000", "`-Tbss=0x10000`; set section addresses"),
+        ("--build-id=md5", "unsupported --build-id style `md5`"),
+        ("--build-id=0xabc", "unsupported --build-id style `0xabc`"),
+        ("-hash-style=old", "unsupported --hash-style `old`"),
     ] {
         let output = link(&[target[0], target[1], option]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{option}");
         assert!(stderr.contains(message), "{option}: {stderr}");
     }
+    for options in [
+        &["--build-id"][..],
+        &["-build-id=0xabcd"],
+        &["--build-id=none", "--hash-style=both"],
+        &["--hash-style=sysv"],
+    ] {
+        let mut args = target.to_vec();
+        args.extend(options);
+        let output = link(&args);
+        assert!(
+            output.status.success(),
+            "{options:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let output = link(&[target[0], target[1], "-build-id=0xabcd"]);
+    assert!(output.status.success());
+    let image = std::fs::read(dir.join("program")).unwrap();
+    assert!(
+        image
+            .windows(20)
+            .any(|w| w == b"\x04\0\0\0\x02\0\0\0\x03\0\0\0GNU\0\xab\xcd\0\0")
+    );
     let mut images = Vec::new();
     for options in [
         &[target[0], target[1]][..],

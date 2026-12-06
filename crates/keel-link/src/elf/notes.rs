@@ -220,6 +220,8 @@ pub(super) struct Plan {
     pub property: Option<usize>,
     pub abi: Option<usize>,
     linux: Vec<usize>,
+    /// The `.note.gnu.build-id` section.
+    pub build_id: Option<usize>,
 }
 impl Plan {
     pub fn prepare(
@@ -227,8 +229,37 @@ impl Plan {
         sections: &mut Vec<Section>,
         objects: &[Properties],
         generated_code: bool,
+        build_id: &super::BuildId,
     ) -> Result<()> {
         self.linux.clear();
+        self.build_id = None;
+        let id_size = match build_id {
+            super::BuildId::None => 0,
+            super::BuildId::Sha1 => 20,
+            super::BuildId::Bytes(bytes) => bytes.len(),
+        };
+        if id_size != 0 {
+            let mut data = vec![0; 16 + id_size.next_multiple_of(4)];
+            put32(&mut data, 0, 4);
+            put32(&mut data, 4, id_size as u32);
+            put32(&mut data, 8, object::elf::NT_GNU_BUILD_ID);
+            data[12..16].copy_from_slice(b"GNU\0");
+            if let super::BuildId::Bytes(bytes) = build_id {
+                data[16..16 + id_size].copy_from_slice(bytes);
+            }
+            self.build_id = Some(sections.len());
+            sections.push(Section {
+                merge: None,
+                name: ".note.gnu.build-id".into(),
+                flags: 2,
+                kind: 7,
+                align: 4,
+                size: data.len() as u64,
+                bss: false,
+                data: data.into(),
+                offset: 0,
+            });
+        }
         for (i, section) in sections.iter().enumerate() {
             if section.name == ".note.Linux" {
                 linux(&section.data)?;
@@ -268,6 +299,7 @@ impl Plan {
     pub fn header_count(&self) -> usize {
         2 * usize::from(self.property.is_some())
             + usize::from(self.abi.is_some())
+            + usize::from(self.build_id.is_some())
             + self.linux.len()
     }
     pub fn headers(&self, sections: &[Section]) -> Vec<(u32, u32, u64, u64, u64, u64)> {
@@ -282,7 +314,7 @@ impl Plan {
             let s = &sections[i];
             headers.push((object::elf::PT_NOTE, 4, s.offset, s.size, s.size, 4));
         }
-        for &i in &self.linux {
+        for &i in self.build_id.iter().chain(&self.linux) {
             let s = &sections[i];
             headers.push((object::elf::PT_NOTE, 4, s.offset, s.size, s.size, 4));
         }
@@ -403,7 +435,8 @@ mod tests {
             linux_section(&unknown, 0x1030),
         ];
         let mut plan = Plan::default();
-        plan.prepare(&mut sections, &[], false).unwrap();
+        plan.prepare(&mut sections, &[], false, &crate::elf::BuildId::None)
+            .unwrap();
         assert_eq!(sections.len(), 3);
         assert_eq!(sections[0].data, LINUX);
         assert_eq!(sections[2].data, unknown);
@@ -413,7 +446,10 @@ mod tests {
             vec![(4, 4, 0x1000, 48, 48, 4), (4, 4, 0x1030, 24, 24, 4)]
         );
         sections[0].data.to_mut().pop();
-        assert!(plan.prepare(&mut sections, &[], false).is_err());
+        assert!(
+            plan.prepare(&mut sections, &[], false, &crate::elf::BuildId::None)
+                .is_err()
+        );
     }
 
     #[test]
@@ -447,7 +483,8 @@ mod tests {
             assert_eq!(merge(&objects, false), expected);
             assert!(ibt(&objects));
             let mut plan = Plan::default();
-            plan.prepare(&mut Vec::new(), &objects, false).unwrap();
+            plan.prepare(&mut Vec::new(), &objects, false, &crate::elf::BuildId::None)
+                .unwrap();
         }
     }
 }

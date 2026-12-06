@@ -1181,3 +1181,67 @@ fn runtime_tables_and_binding_decide_defined_lookups() {
             .contains("duplicate dynamic")
     );
 }
+
+#[test]
+fn build_id_note_hashes_the_file_or_holds_given_bytes() {
+    use sha1::Digest;
+    let build = |build_id| {
+        super::link_with(
+            "notes.o",
+            &[obj(START)],
+            elf::Options {
+                build_id,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .bytes
+    };
+    let none = build(elf::BuildId::None);
+    let file = object::File::parse(none.as_slice()).unwrap();
+    assert!(file.section_by_name(".note.gnu.build-id").is_none());
+    for (style, size) in [
+        (elf::BuildId::Sha1, 20),
+        (elf::BuildId::Bytes(vec![0xde, 0xad, 0xbe]), 3),
+    ] {
+        let mut bytes = build(style.clone());
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let section = file.section_by_name(".note.gnu.build-id").unwrap();
+        let (offset, length) = section.file_range().unwrap();
+        let offset = offset as usize;
+        assert_eq!(length, 16 + (size as u64).next_multiple_of(4));
+        assert_eq!(u32at(&bytes, offset), 4);
+        assert_eq!(u32at(&bytes, offset + 4), size);
+        assert_eq!(u32at(&bytes, offset + 8), object::elf::NT_GNU_BUILD_ID);
+        assert_eq!(&bytes[offset + 12..offset + 16], b"GNU\0");
+        let phnum = u16::from_le_bytes(bytes[56..58].try_into().unwrap()) as usize;
+        assert!((0..phnum).any(|i| {
+            let h = 64 + 56 * i;
+            u32at(&bytes, h) == object::elf::PT_NOTE
+                && u64at(&bytes, h + 8) == offset as u64
+                && u64at(&bytes, h + 32) == length
+        }));
+        let descriptor = offset + 16..offset + 16 + size as usize;
+        match style {
+            elf::BuildId::Bytes(given) => assert_eq!(bytes[descriptor], given),
+            _ => {
+                let id = bytes[descriptor.clone()].to_vec();
+                bytes[descriptor].fill(0);
+                assert_eq!(id, sha1::Sha1::digest(&bytes).as_slice());
+            }
+        }
+    }
+    assert!(
+        super::link_with(
+            "notes.o",
+            &[obj(START)],
+            elf::Options {
+                build_id: elf::BuildId::Sha1,
+                script: Some("SECTIONS { .text : { *(.text) } }".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .contains("--build-id")
+    );
+}

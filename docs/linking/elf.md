@@ -67,6 +67,8 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--merge-constants`, `--no-merge-constants` | Opt-in record and exact string pooling (last option wins). |
 | `-S`, `--strip-debug` | Omit input `.debug_*` sections. |
 | `-E`, `--export-dynamic`, `--no-export-dynamic` | Export every visible definition in `.dynsym`, or only those a linked shared library looks up (the default; last option wins). |
+| `--hash-style=gnu`, `sysv`, `both` | Dynamic symbol hash tables (default `gnu`). |
+| `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). |
 | `--` | End of options. |
 | `--target aarch64-apple-darwin` | Use the [Mach-O linker](macho.md) instead. |
 | `--system ...` | Forward to the Clang driver instead. |
@@ -241,8 +243,7 @@ aligned like the library's definition, defines the symbol there in
 GOT loads keep their `GLOB_DAT` slot. Imported data without a size is an
 error. A direct reference to an imported function's address (a canonical
 PLT entry) and dynamic relocations into read-only sections are diagnosed;
-compile such code with `-fPIC`. Lazy binding and `GNU_RELRO` are not
-implemented.
+compile such code with `-fPIC`. Lazy binding is not implemented.
 
 ### Position-independent executables
 
@@ -264,6 +265,10 @@ object, target and section; compile that code with `-fPIE` or link with
   executable interposes. `-E` exports every visible definition, for libraries
   loaded with `dlopen`. Strong undefined references in a shared library
   can pull definitions from later archives.
+- `.dynsym` lists imports first, then definitions. `.gnu.hash` covers the
+  definitions, which are sorted by its buckets, with four symbols per bucket
+  and 12 Bloom filter bits per symbol. `--hash-style=sysv` writes the SysV
+  `.hash` table instead, and `--hash-style=both` writes both.
 - Every explicitly supplied shared library becomes `DT_NEEDED`, in input order.
   Repeated SONAMEs coalesce; conflicting interfaces for one SONAME are errors.
   A library without a SONAME is named by its input basename. Transitive
@@ -535,6 +540,11 @@ and an 8-byte-aligned `PT_NOTE`; an ABI tag gets its own 4-byte-aligned
 `PT_NOTE`. References into consumed property sections are rejected, since their
 offsets cannot be preserved. Fixtures and GNU reference provenance are in
 `crates/keel-link/tests/fixtures/gnu-notes/README.md`.
+
+`--build-id` adds a `.note.gnu.build-id` note (`NT_GNU_BUILD_ID`) with its
+own 4-byte-aligned `PT_NOTE`. The SHA-1 style hashes the finished file while
+the descriptor is still zero, as GNU ld does, so equal inputs and options give
+equal IDs. Linker-script links reject `--build-id`.
 
 ## Runtime unwind scope
 

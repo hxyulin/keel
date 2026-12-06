@@ -663,39 +663,98 @@ fn direct_references_to_imported_data_use_a_copy_relocation() {
     );
 }
 #[test]
-fn dynamic_hash_table_finds_every_symbol() {
+fn dynamic_hash_tables_find_every_symbol() {
     let functions: String = (0..100)
         .map(|i| format!(".globl f{i}\nf{i}: ret\n"))
         .collect();
-    let exe = export_link(&[
+    let inputs = [
         object(&format!("{START}call answer\n{functions}")),
         shared_interface(),
-    ])
-    .unwrap();
-    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
-    let table: Vec<_> = file
-        .section_by_name(".hash")
+    ];
+    let link_style = |hash_style| {
+        link_with(
+            "fixture.o",
+            &inputs,
+            elf::Options {
+                export_dynamic: true,
+                hash_style,
+                ..Default::default()
+            },
+        )
         .unwrap()
-        .data()
-        .unwrap()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|word| u32::from_le_bytes(*word) as usize)
-        .collect();
-    let buckets = table[0];
+    };
+    let words = |data: &[u8]| -> Vec<u32> {
+        data.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
+            .collect()
+    };
+    let sysv = link_style(elf::HashStyle::Sysv);
+    let file = object::File::parse(sysv.bytes.as_slice()).unwrap();
+    assert!(file.section_by_name(".gnu.hash").is_none());
+    let table = words(file.section_by_name(".hash").unwrap().data().unwrap());
+    let buckets = table[0] as usize;
     assert!(buckets > 50);
     for symbol in file.dynamic_symbols() {
         let hash = symbol.name_bytes().unwrap().iter().fold(0u32, |h, &b| {
             let h = (h << 4) + u32::from(b);
             (h ^ (h >> 28 << 4)) & 0x0fff_ffff
         });
-        let mut at = table[2 + hash as usize % buckets];
+        let mut at = table[2 + hash as usize % buckets] as usize;
         while at != symbol.index().0 {
             assert_ne!(at, 0, "{}", symbol.name().unwrap());
-            at = table[2 + buckets + at];
+            at = table[2 + buckets + at] as usize;
         }
     }
+    // The GNU table hashes only definitions, which follow the imports in
+    // bucket order. A loader rejects names the Bloom filter misses.
+    let both = link_style(elf::HashStyle::Both);
+    let file = object::File::parse(both.bytes.as_slice()).unwrap();
+    assert!(file.section_by_name(".hash").is_some());
+    let gnu = link_style(elf::HashStyle::default());
+    let file = object::File::parse(gnu.bytes.as_slice()).unwrap();
+    assert!(file.section_by_name(".hash").is_none());
+    let data = file.section_by_name(".gnu.hash").unwrap().data().unwrap();
+    let header = words(&data[..16]);
+    let (buckets, first, bloom_words, shift) = (
+        header[0] as usize,
+        header[1] as usize,
+        header[2] as usize,
+        header[3],
+    );
+    let bloom = data[16..16 + 8 * bloom_words]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|w| u64::from_le_bytes(*w))
+        .collect::<Vec<_>>();
+    let rest = words(&data[16 + 8 * bloom_words..]);
+    let (heads, chains) = rest.split_at(buckets);
+    let undefined = file.dynamic_symbols().filter(|s| s.is_undefined()).count();
+    assert_eq!(first, undefined + 1);
+    let mut defined = 0;
+    for symbol in file.dynamic_symbols().filter(|s| !s.is_undefined()) {
+        defined += 1;
+        let hash = symbol.name_bytes().unwrap().iter().fold(5381u32, |h, &b| {
+            h.wrapping_mul(33).wrapping_add(u32::from(b))
+        });
+        let word = bloom[(hash / 64) as usize % bloom_words];
+        assert_ne!(word & 1 << (hash % 64), 0);
+        assert_ne!(word & 1 << ((hash >> shift) % 64), 0);
+        let mut at = heads[hash as usize % buckets] as usize;
+        assert!(at >= first);
+        loop {
+            let entry = chains[at - first];
+            if entry | 1 == hash | 1 && at == symbol.index().0 {
+                break;
+            }
+            assert_eq!(entry & 1, 0, "{}", symbol.name().unwrap());
+            at += 1;
+        }
+    }
+    assert_eq!(defined, 101);
+    assert_eq!(chains.len(), defined);
 }
 #[test]
 fn the_most_constraining_visibility_of_a_name_applies() {

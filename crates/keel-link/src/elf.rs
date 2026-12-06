@@ -96,6 +96,34 @@ pub struct Options {
     /// Export every visible definition in `.dynsym`, not only those a linked
     /// shared library looks up. Disabled by default.
     pub export_dynamic: bool,
+    /// The dynamic symbol hash tables to write.
+    pub hash_style: HashStyle,
+    /// The `.note.gnu.build-id` descriptor, if any.
+    pub build_id: BuildId,
+}
+
+/// Which hash tables let the loader look up symbols in `.dynsym`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HashStyle {
+    /// The SysV `.hash` table.
+    Sysv,
+    /// The GNU `.gnu.hash` table, with a Bloom filter.
+    #[default]
+    Gnu,
+    /// Both tables.
+    Both,
+}
+
+/// How to fill the `.note.gnu.build-id` descriptor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum BuildId {
+    /// Write no build ID note.
+    #[default]
+    None,
+    /// The SHA-1 digest of the output file, with the descriptor zeroed.
+    Sha1,
+    /// These bytes.
+    Bytes(Vec<u8>),
 }
 impl Default for Options {
     fn default() -> Self {
@@ -113,6 +141,8 @@ impl Default for Options {
             pie: false,
             strip_debug: false,
             export_dynamic: false,
+            hash_style: HashStyle::default(),
+            build_id: BuildId::default(),
         }
     }
 }
@@ -548,6 +578,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         &mut sections,
         &object_properties,
         dynamic.as_ref().is_some_and(|d| !d.stubs.is_empty()),
+        &options.build_id,
     )?;
     let protect = dynamic.is_some();
     // Program headers: PHDR, INTERP and DYNAMIC for dynamic output, up to four
@@ -673,6 +704,12 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         };
         header.2 = file_offset(&segments, header.2);
         write_program_header(&mut bytes, index, header, [address, address]);
+    }
+    if let (Some(note), BuildId::Sha1) = (note_plan.build_id, &options.build_id) {
+        // The digest covers the whole file with the descriptor still zero.
+        let at = file_offset(&segments, sections[note].offset) as usize + 16;
+        let digest = <sha1::Sha1 as sha1::Digest>::digest(&bytes);
+        bytes[at..at + digest.len()].copy_from_slice(&digest);
     }
     Ok(Executable { bytes, warnings })
 }
@@ -1383,7 +1420,10 @@ fn link_script(
         return Err("SFrame reconstruction with linker scripts is unsupported".into());
     }
     unwind::merge(&mut sections, &mut units, &mut unwind_sections)?;
-    note_plan.prepare(&mut sections, &object_properties, false)?;
+    if options.build_id != BuildId::None {
+        return Err("--build-id with linker scripts is unsupported".into());
+    }
+    note_plan.prepare(&mut sections, &object_properties, false, &BuildId::None)?;
     script::link(script, sections, units, globals, commons, options, warnings)
 }
 
@@ -1740,8 +1780,6 @@ fn plan_got(
     })
 }
 
-/// The executable's dynamic symbol definitions: every selected global with
-/// default or protected visibility in a retained section.
 /// Which visible executable definitions `.dynsym` exports: every one with
 /// `--export-dynamic`, otherwise those a linked shared library looks up, as
 /// GNU ld and LLD do. Exports are GC roots.
@@ -1767,6 +1805,8 @@ impl<'a> Exports<'a> {
     }
 }
 
+/// The executable's dynamic symbol definitions: every exported global in a
+/// retained section.
 fn dynamic_definitions(
     units: &[Unit],
     ordered: &OrderedGlobals,

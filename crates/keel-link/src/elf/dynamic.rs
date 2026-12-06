@@ -429,7 +429,10 @@ pub(super) struct Dynamic {
     plt: usize,
     dynstr: usize,
     dynsym: usize,
-    hash: usize,
+    /// The SysV `.hash` table.
+    hash: Option<usize>,
+    /// The `.gnu.hash` table, with its bucket and Bloom filter word counts.
+    gnu_hash: Option<(usize, usize, usize)>,
     rela: usize,
     versym: usize,
     verneed: usize,
@@ -456,7 +459,7 @@ impl Dynamic {
     pub fn prepare(
         sections: &mut Vec<Section>,
         imports: BTreeMap<String, Import>,
-        definitions: Vec<Definition>,
+        mut definitions: Vec<Definition>,
         libraries: &[Library<'_>],
         options: &super::Options,
         absolute_relocations: usize,
@@ -475,6 +478,15 @@ impl Dynamic {
         }
         if runpath.iter().any(|s| s.contains('\0')) {
             return Err("invalid runtime library path".into());
+        }
+        let style = options.hash_style;
+        // `.gnu.hash` chains each bucket's definitions as a contiguous run of
+        // `.dynsym`, so definitions go in bucket order after the imports. The
+        // sizes follow LLD: four symbols per bucket and 12 Bloom bits each.
+        let buckets = (definitions.len() / 4).max(1);
+        let bloom_words = (definitions.len() * 12 / 64).max(1).next_power_of_two();
+        if style != super::HashStyle::Sysv {
+            definitions.sort_by_key(|d| gnu_hash(d.name.as_bytes()) as usize % buckets);
         }
         let mut strings = vec![0];
         let needed = libraries
@@ -547,16 +559,32 @@ impl Dynamic {
             1,
             24,
         );
-        let hash = add(
-            ".hash",
-            5,
-            2,
-            4,
-            vec![0; (2 + 2 * symbol_count) * 4],
-            dynsym as u32 + 1,
-            0,
-            4,
-        );
+        let hash = (style != super::HashStyle::Gnu).then(|| {
+            add(
+                ".hash",
+                5,
+                2,
+                4,
+                vec![0; (2 + 2 * symbol_count) * 4],
+                dynsym as u32 + 1,
+                0,
+                4,
+            )
+        });
+        let gnu_hash = (style != super::HashStyle::Sysv).then(|| {
+            let size = 16 + 8 * bloom_words + 4 * (buckets + definitions.len());
+            let index = add(
+                ".gnu.hash",
+                object::elf::SHT_GNU_HASH,
+                2,
+                8,
+                vec![0; size],
+                dynsym as u32 + 1,
+                0,
+                0,
+            );
+            (index, buckets, bloom_words)
+        });
         let versym = add(
             ".gnu.version",
             0x6fffffff,
@@ -648,10 +676,12 @@ impl Dynamic {
             0,
             24,
         );
-        // DT_NEEDED + eight basic tags + DT_DEBUG + version tags + RUNPATH +
-        // DT_FLAGS_1 + NULL.
+        // DT_NEEDED + hash tables + seven basic tags + DT_DEBUG + version
+        // tags + RUNPATH + DT_FLAGS_1 + NULL.
         let count = libraries.len()
-            + 10
+            + usize::from(hash.is_some())
+            + usize::from(gnu_hash.is_some())
+            + 9
             + lifecycle_tags
             + if version_indices.is_empty() { 0 } else { 3 }
             + usize::from(runpath.is_some())
@@ -681,6 +711,7 @@ impl Dynamic {
             dynstr,
             dynsym,
             hash,
+            gnu_hash,
             rela,
             versym,
             verneed,
@@ -818,23 +849,28 @@ impl Dynamic {
         }
         bytes[at(self.dynsym)..at(self.dynsym) + dynsym.len()].copy_from_slice(&dynsym);
         bytes[at(self.versym)..at(self.versym) + versym.len()].copy_from_slice(&versym);
-        // The SysV hash table has one bucket per symbol, because the loader
-        // searches the executable first for every symbol that it binds.
-        let hash = at(self.hash);
-        put32(bytes, hash, symbol_count as u32);
-        put32(bytes, hash + 4, symbol_count as u32);
-        let mut buckets = vec![0; symbol_count];
-        let names = self
-            .imports
-            .keys()
-            .chain(self.definitions.iter().map(|d| &d.name));
-        for (i, name) in (1..).zip(names) {
-            let bucket = &mut buckets[elf_hash(name.as_bytes()) as usize % symbol_count];
-            let next = std::mem::replace(bucket, i as u32);
-            put32(bytes, hash + 8 + (symbol_count + i) * 4, next);
+        if let Some(hash) = self.hash {
+            // The SysV hash table has one bucket per symbol, because the loader
+            // searches the executable first for every symbol that it binds.
+            let hash = at(hash);
+            put32(bytes, hash, symbol_count as u32);
+            put32(bytes, hash + 4, symbol_count as u32);
+            let mut buckets = vec![0; symbol_count];
+            let names = self
+                .imports
+                .keys()
+                .chain(self.definitions.iter().map(|d| &d.name));
+            for (i, name) in (1..).zip(names) {
+                let bucket = &mut buckets[elf_hash(name.as_bytes()) as usize % symbol_count];
+                let next = std::mem::replace(bucket, i as u32);
+                put32(bytes, hash + 8 + (symbol_count + i) * 4, next);
+            }
+            for (i, first) in buckets.into_iter().enumerate() {
+                put32(bytes, hash + 8 + i * 4, first);
+            }
         }
-        for (i, first) in buckets.into_iter().enumerate() {
-            put32(bytes, hash + 8 + i * 4, first);
+        if let Some((table, buckets, bloom_words)) = self.gnu_hash {
+            self.emit_gnu_hash(&mut bytes[at(table)..], buckets, bloom_words);
         }
         for (name, offset) in &self.stubs {
             let start = at(self.plt) + *offset as usize;
@@ -921,8 +957,14 @@ impl Dynamic {
             .iter()
             .map(|n| (1, u64::from(*n)))
             .collect::<Vec<_>>();
+        tags.extend(self.hash.map(|i| (4, BASE + sections[i].offset)));
+        tags.extend(self.gnu_hash.map(|(i, ..)| {
+            (
+                u64::from(object::elf::DT_GNU_HASH),
+                BASE + sections[i].offset,
+            )
+        }));
         tags.extend([
-            (4, BASE + sections[self.hash].offset),
             (5, BASE + sections[self.dynstr].offset),
             (6, BASE + sections[self.dynsym].offset),
             (7, BASE + sections[self.rela].offset),
@@ -962,6 +1004,51 @@ impl Dynamic {
         Ok(())
     }
 }
+impl Dynamic {
+    /// Writes `.gnu.hash` for the definitions, which follow the imports in
+    /// `.dynsym` and are already sorted by bucket. Imports are not hashed.
+    fn emit_gnu_hash(&self, table: &mut [u8], buckets: usize, bloom_words: usize) {
+        const SHIFT: u32 = 26;
+        let first = self.imports.len() + 1;
+        put32(table, 0, buckets as u32);
+        put32(table, 4, first as u32);
+        put32(table, 8, bloom_words as u32);
+        put32(table, 12, SHIFT);
+        let hashes = self
+            .definitions
+            .iter()
+            .map(|d| gnu_hash(d.name.as_bytes()))
+            .collect::<Vec<_>>();
+        let mut bloom = vec![0u64; bloom_words];
+        let mut heads = vec![0u32; buckets];
+        let chains = 16 + 8 * bloom_words + 4 * buckets;
+        for (i, &h) in hashes.iter().enumerate() {
+            bloom[(h / 64) as usize % bloom_words] |= 1 << (h % 64) | 1 << ((h >> SHIFT) % 64);
+            let bucket = h as usize % buckets;
+            if heads[bucket] == 0 {
+                heads[bucket] = (first + i) as u32;
+            }
+            // The low bit marks the last symbol of a bucket's chain.
+            let last = hashes
+                .get(i + 1)
+                .is_none_or(|&next| next as usize % buckets != bucket);
+            put32(table, chains + 4 * i, h & !1 | u32::from(last));
+        }
+        for (i, word) in bloom.into_iter().enumerate() {
+            put64(table, 16 + 8 * i, word);
+        }
+        for (i, head) in heads.into_iter().enumerate() {
+            put32(table, 16 + 8 * bloom_words + 4 * i, head);
+        }
+    }
+}
+
+fn gnu_hash(name: &[u8]) -> u32 {
+    name.iter().fold(5381u32, |h, &b| {
+        h.wrapping_mul(33).wrapping_add(u32::from(b))
+    })
+}
+
 fn elf_hash(name: &[u8]) -> u32 {
     let mut hash = 0u32;
     for &b in name {

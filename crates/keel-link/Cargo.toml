@@ -10,6 +10,7 @@ keel-object = { path = "../keel-object" }
 keel-asm-ir = { path = "../keel-asm-ir" }
 keel-util = { path = "../keel-util" }
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
+sha1 = "0.11.0"
 sha2 = "0.11.1"
 
 [dev-dependencies]

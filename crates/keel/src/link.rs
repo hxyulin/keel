@@ -53,6 +53,7 @@ fn system_selector(args: &[String]) -> Option<usize> {
                         | "-E"
                         | "--export-dynamic"
                         | "--no-export-dynamic"
+                        | "--build-id"
                         | "--static"
                         | "-static"
                         | "-Bstatic"
@@ -70,6 +71,8 @@ fn system_selector(args: &[String]) -> Option<usize> {
                     "-T",
                     "-target=",
                     "--sysroot=",
+                    "--build-id=",
+                    "--hash-style=",
                     "-mmacosx-version-min=",
                     "-l",
                     "-L",
@@ -451,7 +454,31 @@ fn elf_long_option(arg: &str) -> bool {
             | "pie"
             | "no-pie"
             | "strip-debug"
+            | "hash-style"
+            | "build-id"
     )
+}
+
+/// Parses an ELF `--build-id=STYLE` value.
+fn elf_build_id(style: &str) -> Result<keel_link::elf::BuildId, String> {
+    use keel_link::elf::BuildId;
+    match style {
+        "none" => Ok(BuildId::None),
+        "sha1" => Ok(BuildId::Sha1),
+        hex => hex
+            .strip_prefix("0x")
+            .filter(|d| !d.is_empty() && d.len() % 2 == 0)
+            .and_then(|d| {
+                (0..d.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(d.get(i..i + 2)?, 16).ok())
+                    .collect::<Option<Vec<_>>>()
+            })
+            .map(BuildId::Bytes)
+            .ok_or_else(|| {
+                format!("unsupported --build-id style `{style}`; use sha1, none or 0x<hex>")
+            }),
+    }
 }
 
 fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), String> {
@@ -542,6 +569,17 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "-S" | "--strip-debug" => options.strip_debug = true,
             "-E" | "--export-dynamic" => options.export_dynamic = true,
             "--no-export-dynamic" => options.export_dynamic = false,
+            "--build-id" => options.build_id = keel_link::elf::BuildId::Sha1,
+            a if a.starts_with("--build-id=") => options.build_id = elf_build_id(&a[11..])?,
+            a if a.starts_with("--hash-style=") => {
+                use keel_link::elf::HashStyle;
+                options.hash_style = match &a[13..] {
+                    "sysv" => HashStyle::Sysv,
+                    "gnu" => HashStyle::Gnu,
+                    "both" => HashStyle::Both,
+                    style => return Err(format!("unsupported --hash-style `{style}`")),
+                }
+            }
             "--relax-got" => options.relax_got = true,
             "--no-relax-got" => options.relax_got = false,
             "--dynamic-linker" => {
