@@ -14,6 +14,8 @@ mod elf_lifecycle;
 mod elf_merge;
 #[path = "elf/elf_notes.rs"]
 mod elf_notes;
+#[path = "elf/elf_pie.rs"]
+mod elf_pie;
 #[path = "elf/elf_rel8.rs"]
 mod elf_rel8;
 #[path = "elf/elf_relax.rs"]

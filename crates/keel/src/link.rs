@@ -443,6 +443,8 @@ fn elf_long_option(arg: &str) -> bool {
             | "Ttext-segment"
             | "Trodata-segment"
             | "Tldata-segment"
+            | "pie"
+            | "no-pie"
     )
 }
 
@@ -470,6 +472,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     let mut relocatable = false;
     let mut nostdlib = false;
     let mut nostartfiles = false;
+    let mut pie = None;
     let mut args = args.iter();
     while let Some(original) = args.next() {
         // Like GNU ld, read a known multi-letter option after one dash as the
@@ -510,6 +513,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "-r" | "--relocatable" => relocatable = true,
             "-nostdlib" => nostdlib = true,
             "-nostartfiles" => nostartfiles = true,
+            "--pie" => pie = Some(true),
+            "--no-pie" => pie = Some(false),
             "--whole-archive" => requests.push(Request::Control(SelectionRequest::WholeArchive)),
             "--no-whole-archive" => {
                 requests.push(Request::Control(SelectionRequest::NoWholeArchive))
@@ -725,6 +730,13 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
         && !named(&requests, &["crt1.o", "Scrt1.o", "gcrt1.o"])
         && defined("main")
         && !defined("_start");
+    // Like a GCC built with --enable-default-pie, hosted links default to PIE.
+    options.pie = pie.unwrap_or(hosted);
+    if options.pie && force_static {
+        return Err(
+            "static position-independent executables are not supported; pass -no-pie".into(),
+        );
+    }
     if hosted {
         let root = sysroot
             .clone()
@@ -738,7 +750,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "x86_64"
         };
         let startup = (!nostartfiles)
-            .then(|| crate::elf_runtime::startup(&root, &directories, arch))
+            .then(|| crate::elf_runtime::startup(&root, &directories, arch, options.pie))
             .transpose()?;
         let user = std::mem::take(&mut requests);
         if let Some(startup) = &startup {

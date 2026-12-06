@@ -1,3 +1,4 @@
+use object::{Object, ObjectSymbol};
 use std::path::Path;
 use std::process::{Command, Output};
 fn invoke(dir: &Path, args: &[&str]) -> Output {
@@ -787,10 +788,15 @@ fn hosted_links_add_the_c_runtime_and_expand_library_scripts() {
     std::fs::create_dir_all(dir.join("root/lib64")).unwrap();
     let assemble = |s: &str| keel_asm::x86::assemble_object(s).unwrap();
     let write = |path: std::path::PathBuf, bytes: &[u8]| std::fs::write(path, bytes).unwrap();
-    write(
-        lib.join("crt1.o"),
-        &assemble(".text\n.globl _start\n_start: call main\nret\n"),
-    );
+    // A PIE starts from Scrt1.o and GCC's S variants.
+    for name in ["crt1", "Scrt1"] {
+        write(
+            lib.join(format!("{name}.o")),
+            &assemble(&format!(
+                ".text\n.globl _start, {name}\n_start: call main\nret\n{name}: ret\n"
+            )),
+        );
+    }
     write(
         lib.join("crti.o"),
         &assemble(".text\n.globl crti\ncrti: ret\n"),
@@ -800,14 +806,16 @@ fn hosted_links_add_the_c_runtime_and_expand_library_scripts() {
         &assemble(".text\n.globl crtn\ncrtn: ret\n"),
     );
     // Only the newest GCC installation is used; the older one would clash.
-    write(
-        gcc.join("13/crtbegin.o"),
-        &assemble(".text\n.globl crtbegin\ncrtbegin: ret\n"),
-    );
-    write(
-        gcc.join("13/crtend.o"),
-        &assemble(".text\n.globl crtend\ncrtend: ret\n"),
-    );
+    for suffix in ["", "S"] {
+        write(
+            gcc.join(format!("13/crtbegin{suffix}.o")),
+            &assemble(".text\n.globl crtbegin\ncrtbegin: ret\n"),
+        );
+        write(
+            gcc.join(format!("13/crtend{suffix}.o")),
+            &assemble(".text\n.globl crtend\ncrtend: ret\n"),
+        );
+    }
     write(
         gcc.join("9/crtbegin.o"),
         &assemble(".text\n.globl crti\ncrti: ret\n"),
@@ -851,14 +859,29 @@ fn hosted_links_add_the_c_runtime_and_expand_library_scripts() {
         args.extend(extra);
         invoke(dir.path(), &args)
     };
-    for extra in [&[][..], &["-lc"][..]] {
+    // Hosted links are position-independent unless -no-pie asks otherwise.
+    for (extra, kind, start) in [
+        (&[][..], object::elf::ET_DYN, "Scrt1"),
+        (&["-lc"][..], object::elf::ET_DYN, "Scrt1"),
+        (&["-no-pie"][..], object::elf::ET_EXEC, "crt1"),
+    ] {
         let result = link(extra);
         assert!(
             result.status.success(),
             "{extra:?}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
+        let bytes = std::fs::read(dir.join("program")).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([bytes[16], bytes[17]]),
+            kind,
+            "{extra:?}"
+        );
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert!(file.symbols().any(|s| s.name() == Ok(start)), "{extra:?}");
     }
+    let result = link(&["-static", "-pie"]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("-no-pie"));
     let result = link(&["-nostdlib"]);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("atexit"));
@@ -1087,12 +1110,17 @@ int main(int argc, char **argv) {
         String::from_utf8_lossy(&result.stderr)
     );
     // A hosted link finds the same runtime objects and libraries by itself,
-    // including the libc.so and libm.so linker scripts.
+    // including the libc.so and libm.so linker scripts, and writes a PIE.
     let result = invoke(dir.path(), &["link", "main.o", "-lm", "-o", "hosted"]);
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
+    );
+    let hosted = std::fs::read(dir.join("hosted")).unwrap();
+    assert_eq!(
+        u16::from_le_bytes([hosted[16], hosted[17]]),
+        object::elf::ET_DYN
     );
     // Non-PIC code reads libc data through copy relocations. With IBT on, as
     // in GCC's defaults, the PLT stubs start with ENDBR64.
@@ -1120,7 +1148,7 @@ int main(int argc, char **argv) {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let result = invoke(dir.path(), &["link", "copied.o", "-o", "copied"]);
+    let result = invoke(dir.path(), &["link", "-no-pie", "copied.o", "-o", "copied"]);
     assert!(
         result.status.success(),
         "{}",

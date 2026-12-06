@@ -59,6 +59,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--sysroot DIR` | Search target-relative library directories under `DIR`. |
 | `-nostdlib` | Add no C runtime objects or C library to a hosted link. |
 | `-nostartfiles` | Add the C library but no C runtime objects. |
+| `-pie`, `-no-pie` | Write a position-independent executable or a fixed-address one (last option wins). Hosted links default to `-pie`, other links to `-no-pie`. |
 | `--dynamic-linker PATH` | Interpreter path (default `/lib64/ld-linux-x86-64.so.2`). |
 | `--rpath PATH`, `-rpath PATH` | Emit `DT_RUNPATH`; repeat to join paths with colons. |
 | `--gc-sections`, `--no-gc-sections` | Opt-in section garbage collection (last option wins). |
@@ -115,8 +116,8 @@ For bounded GNU script final linking through the library API, see
   canonical-address gap with `PC64`, uses the short wrapped distance. The
   default and script layouts share this encoder.
 - The default layout uses base `0x400000`, 4 KiB segment alignment, separate R/RX/RW LOAD
-  segments, zero-filled BSS and a non-executable `GNU_STACK` header. Output is
-  not PIE. Static output has no interpreter or dynamic relocations.
+  segments, zero-filled BSS and a non-executable `GNU_STACK` header. Static
+  output has no interpreter or dynamic relocations.
 - Section headers and local/global symbol tables for `readelf`, `nm` and
   debugger function bounds. Input debug sections are omitted with a warning;
   other nonallocated metadata is omitted silently.
@@ -126,7 +127,7 @@ For bounded GNU script final linking through the library API, see
 - Dynamic output includes a writable `DT_DEBUG` slot for the loader and
   debugger.
 
-Not supported: static libc, PIE, shared-object
+Not supported: static libc, static PIE, shared-object
 output, native IFUNC/GNU-unique definitions, REL
 relocations, other allocated notes, unrestricted GNU scripts, identical-code folding,
 general relaxation and source debugging. Runtime-loader IFUNC resolution and
@@ -183,7 +184,8 @@ keel link --target x86_64-unknown-linux-gnu start.o libhelpers.a -o program
 keel link --target x86_64-unknown-linux-gnu start.o -L target-libs -lhelpers -o program
 ```
 
-Supplying ELF shared libraries produces a dynamically linked `ET_EXEC`. The
+Supplying ELF shared libraries produces a dynamically linked `ET_EXEC`, or an
+`ET_DYN` with `-pie` (see [Position-independent executables](#position-independent-executables)). The
 linker reads their dynamic symbol tables, default symbol versions and SONAMEs;
 it does not embed their code. At run time the loader performs eager `GLOB_DAT`
 and writable `R_X86_64_64` relocations. PLT32 calls use short indirect stubs
@@ -203,6 +205,21 @@ error. A direct reference to an imported function's address (a canonical
 PLT entry) and dynamic relocations into read-only sections are diagnosed;
 compile such code with `-fPIC`. Lazy binding and `GNU_RELRO` are not
 implemented.
+
+### Position-independent executables
+
+`-pie` writes an `ET_DYN` executable with `DF_1_PIE` in `DT_FLAGS_1`. It
+always has an interpreter and `.dynamic`, even without shared libraries. The
+image keeps the default layout and its `0x400000` link address; the kernel and
+the loader move it by the difference between the load address and the first
+`PT_LOAD`. The linker emits `R_X86_64_RELATIVE` or `R_AARCH64_RELATIVE` for
+each 64-bit pointer into the image and for each GOT slot of a definition in
+the image, including copied library data. `.got` is writable so the loader can
+fill those slots. Absolute symbols, TLS offsets and undefined weak references
+stay fixed. A 64-bit pointer in a read-only section, and any 32-bit or shorter
+absolute field that targets the image, is an error that names the input
+object, target and section; compile that code with `-fPIE` or link with
+`-no-pie`.
 
 - Visible executable definitions are exported in `.dynsym`, so libraries can
   call back into the executable. Strong undefined references in a shared library
@@ -537,19 +554,23 @@ or general CRT compatibility.
 ## Hosted C programs
 
 A link is hosted when an input object defines `main`, no input defines
-`_start`, and the link names no `crt1.o`, entry override, script, `--static`,
-`-r` or `-nostdlib`. The sysroot, or `/` on a Linux host, supplies the inputs
-a GCC-compatible driver adds:
+`_start`, and the link names no `crt1.o`, `Scrt1.o`, entry override, script,
+`--static`, `-r` or `-nostdlib`. Hosted links are position-independent unless
+`-no-pie` is given, like GCC configured with `--enable-default-pie`. The
+sysroot, or `/` on a Linux host, supplies the inputs a GCC-compatible driver
+adds:
 
-- `crt1.o`, `crti.o` and `crtn.o` from the library search directories;
-- `crtbegin.o`, `crtend.o` and `libgcc.a` from the newest
+- `Scrt1.o` (`crt1.o` with `-no-pie`), `crti.o` and `crtn.o` from the library
+  search directories;
+- `crtbeginS.o`, `crtendS.o` (`crtbegin.o`, `crtend.o` with `-no-pie`) and
+  `libgcc.a` from the newest
   `usr/lib/gcc/<arch>-*linux*/<version>` directory that has them, when one
   exists;
 - `-lc` unless `libc.so.6` is already an input, followed by the companions
   listed under [Static archives and shared libraries](#static-archives-and-shared-libraries).
 
-The order is `crt1.o crti.o crtbegin.o`, the user inputs, the C library,
-`libgcc.a`, then `crtend.o crtn.o`. `-nostartfiles` drops the objects and keeps
+The order is `Scrt1.o crti.o crtbeginS.o`, the user inputs, the C library,
+`libgcc.a`, then `crtendS.o crtn.o`. `-nostartfiles` drops the objects and keeps
 the C library. A cross link without `--sysroot` is an error.
 
 Installed objects can also be listed explicitly, which disables the
@@ -558,7 +579,7 @@ argc/argv and stdio, a signed 128-bit division runtime helper, `_DYNAMIC`,
 out-of-line C++ construction/destruction, empty clone-table bounds with
 optional ITM callbacks from a shared library, and C++ template COMDAT
 selection. Outputs combine GNU property and ABI notes, SFrame, unwind data and
-real CRT lifecycle code. Arbitrary C++ exceptions, PIE and drop-in
+real CRT lifecycle code. Arbitrary C++ exceptions and drop-in
 Clang-driver compatibility are out of scope. Explicit static GNU layout
 scripts are covered separately above.
 

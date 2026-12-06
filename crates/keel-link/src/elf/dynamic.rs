@@ -448,6 +448,7 @@ pub(super) struct Dynamic {
     copies: BTreeMap<String, (u64, u64)>,
     dynbss: usize,
     ibt: bool,
+    pie: bool,
     lifecycle: lifecycle::Plan,
 }
 impl Dynamic {
@@ -647,12 +648,14 @@ impl Dynamic {
             0,
             24,
         );
-        // DT_NEEDED + eight basic tags + DT_DEBUG + version tags + RUNPATH + NULL.
+        // DT_NEEDED + eight basic tags + DT_DEBUG + version tags + RUNPATH +
+        // DT_FLAGS_1 + NULL.
         let count = libraries.len()
             + 10
             + lifecycle_tags
             + if version_indices.is_empty() { 0 } else { 3 }
-            + usize::from(runpath.is_some());
+            + usize::from(runpath.is_some())
+            + usize::from(options.pie);
         let table = add(
             ".dynamic",
             6,
@@ -693,6 +696,7 @@ impl Dynamic {
             copies,
             dynbss: dynbss_index,
             ibt,
+            pie: options.pie,
             lifecycle,
         })
     }
@@ -940,6 +944,12 @@ impl Dynamic {
             tags.push((29, u64::from(runpath)));
         }
         tags.extend(self.lifecycle.tags(sections)?);
+        if self.pie {
+            tags.push((
+                u64::from(object::elf::DT_FLAGS_1),
+                u64::from(object::elf::DF_1_PIE),
+            ));
+        }
         tags.push((0, 0));
         if tags.len() * 16 != sections[self.table].size as usize {
             return Err("internal dynamic table size mismatch".into());

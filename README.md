@@ -75,7 +75,7 @@ construction, optimization and object emission in other languages.
 | Linker | ✓ | ✓¹ | ✓¹ | — |
 
 ¹ Hosted ELF links find the C runtime and C library in `--sysroot`, or on the
-host when it runs Linux. Output is not position-independent.
+host when it runs Linux, and write position-independent executables.
 ² No libc, `long double`, atomics or records passed by value; see
 [WebAssembly](docs/targets/wasm/README.md).
 

@@ -135,7 +135,8 @@ pub(crate) fn defines(bytes: &[u8], name: &str) -> bool {
     })
 }
 
-/// The C runtime objects for a hosted link.
+/// The C runtime objects for a hosted link. A position-independent
+/// executable uses the `Scrt1.o`, `crtbeginS.o` and `crtendS.o` variants.
 pub(crate) struct Startup {
     /// `crt1.o`, `crti.o` and, when GCC's runtime is installed, `crtbegin.o`.
     pub before: Vec<PathBuf>,
@@ -149,7 +150,12 @@ pub(crate) struct Startup {
 /// does. `crt1.o`, `crti.o` and `crtn.o` come from the library directories;
 /// `crtbegin.o`, `crtend.o` and `libgcc.a` come from the newest GCC
 /// installation for `arch` when one exists.
-pub(crate) fn startup(root: &Path, directories: &[PathBuf], arch: &str) -> Result<Startup, String> {
+pub(crate) fn startup(
+    root: &Path,
+    directories: &[PathBuf],
+    arch: &str,
+    pie: bool,
+) -> Result<Startup, String> {
     let find = |name: &str| {
         directories
             .iter()
@@ -164,9 +170,10 @@ pub(crate) fn startup(root: &Path, directories: &[PathBuf], arch: &str) -> Resul
     };
     let gcc = gcc_directory(root, arch);
     let gcc_file = |name: &str| gcc.as_ref().map(|d| d.join(name)).filter(|p| p.is_file());
-    let mut before = vec![find("crt1.o")?, find("crti.o")?];
-    before.extend(gcc_file("crtbegin.o"));
-    let mut after = Vec::from_iter(gcc_file("crtend.o"));
+    let s = if pie { "S" } else { "" };
+    let mut before = vec![find(&format!("{s}crt1.o"))?, find("crti.o")?];
+    before.extend(gcc_file(&format!("crtbegin{s}.o")));
+    let mut after = Vec::from_iter(gcc_file(&format!("crtend{s}.o")));
     after.push(find("crtn.o")?);
     Ok(Startup {
         before,

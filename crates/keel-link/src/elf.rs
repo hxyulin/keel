@@ -9,6 +9,7 @@ mod input;
 mod lifecycle;
 mod merge;
 mod notes;
+mod pie;
 mod relax;
 mod reloc;
 pub(crate) use reloc::x86_64::known_width as x86_64_field_width;
@@ -87,6 +88,8 @@ pub struct Options {
     pub entry_override: Option<String>,
     pub interpreter: String,
     pub runpath: Vec<String>,
+    /// Write a position-independent executable (`ET_DYN`). Disabled by default.
+    pub pie: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -101,6 +104,7 @@ impl Default for Options {
             entry_override: None,
             interpreter: "/lib64/ld-linux-x86-64.so.2".into(),
             runpath: Vec::new(),
+            pie: false,
         }
     }
 }
@@ -429,7 +433,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             return Err("shared library architecture does not match output".into());
         }
     }
-    if script.is_some() && (arm || !libraries.is_empty() || options.gc_sections) {
+    if script.is_some() && (arm || !libraries.is_empty() || options.gc_sections || options.pie) {
         return Err("scripts currently require static x86-64 output without --gc-sections".into());
     }
     let mut parsed = parse_units(inputs, arm)?;
@@ -474,11 +478,34 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let selected = selected::Index::new(&units, &globals, &imports);
     check_property_references(&units, &globals, &selected, libraries)?;
     let got = plan_got(&mut sections, &units, &selected, arm)?;
-    let mut dynamic = if libraries.is_empty() {
+    let dynamic_output = !libraries.is_empty() || options.pie;
+    let (absolute, copied) = if dynamic_output {
+        absolute_imports(arm, &units, &sections, &selected, &imports)?
+    } else {
+        Default::default()
+    };
+    let relative = if options.pie {
+        // The loader writes relocated addresses into GOT slots.
+        sections[got.section].flags |= 1;
+        let linker_symbol = |name: &str| {
+            bounds.contains_key(name) || matches!(name, "_GLOBAL_OFFSET_TABLE_" | "_DYNAMIC")
+        };
+        pie::plan(
+            &units,
+            &sections,
+            &selected,
+            &got,
+            &copied,
+            &linker_symbol,
+            arm,
+        )?
+    } else {
+        pie::Plan::default()
+    };
+    let mut dynamic = if !dynamic_output {
         None
     } else {
         let definitions = dynamic_definitions(&units, &ordered, &common_sizes);
-        let (absolute, copied) = absolute_imports(arm, &units, &sections, &selected, &imports)?;
         let lifecycle = lifecycle::Plan::new(&sections, &units, &globals)?;
         Some(dynamic::Dynamic::prepare(
             &mut sections,
@@ -486,7 +513,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             definitions,
             libraries,
             &options,
-            absolute + got.tls.relocation_count(&selected)?,
+            absolute + got.tls.relocation_count(&selected)? + relative.count(),
             &copied,
             !arm && notes::ibt(&object_properties),
             lifecycle,
@@ -514,6 +541,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         linker_symbols: &linker_symbols,
         common_locations: &common_locations,
         common_sizes: &common_sizes,
+        relative: &relative,
+        arm,
     };
     let entry = placed.entry(&options.entry)?;
     let file_end = segments.iter().map(|s| s.file_end).max().unwrap_or(page);
@@ -521,7 +550,10 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let written = placed.write_sections(&mut bytes, &got, dynamic.as_ref(), arm);
     // Report failures in the order of the serial phases: GOT slots, TLS
     // slots, then relocations. Import relocations follow the TLS ones.
-    placed.got_slots(&mut bytes, &got)?;
+    let slot_relocations = placed.got_slots(&mut bytes, &got)?;
+    if let Some(d) = dynamic.as_mut() {
+        d.relocations.extend(slot_relocations);
+    }
     got.tls.emit(&placed, &mut bytes, &mut dynamic)?;
     if let Some((_, error)) = written.error {
         return Err(error);
@@ -565,6 +597,9 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         Some((entry, phdrs.len())),
         (shoff, section_headers),
     );
+    if options.pie {
+        put16(&mut bytes, 16, object::elf::ET_DYN);
+    }
     for (index, header) in phdrs.into_iter().enumerate() {
         let address = if header.0 == object::elf::PT_GNU_STACK {
             0
@@ -1776,6 +1811,8 @@ struct Placed<'a> {
     linker_symbols: &'a BTreeMap<String, (usize, bool)>,
     common_locations: &'a CommonLocations<'a>,
     common_sizes: &'a BTreeMap<&'a str, u64>,
+    relative: &'a pie::Plan,
+    arm: bool,
 }
 
 impl<'a> Placed<'a> {
@@ -2109,14 +2146,34 @@ impl<'a> Placed<'a> {
         };
         let (at, data, width) = result().map_err(|e| format!("{}: {e}", u.name))?;
         bytes[at..at + width].copy_from_slice(&data[..width]);
+        if self.relative.relocations.contains(&(ui, ri)) {
+            let address = BASE + sections[r.section].offset + r.offset;
+            return Ok(Some((
+                address,
+                0,
+                pie::relative_type(arm),
+                i64::from_le_bytes(data),
+            )));
+        }
         Ok(None)
     }
 
-    /// Fill the GOT slots of selected non-import targets.
-    fn got_slots(&self, bytes: &mut [u8], got: &Got) -> Result<()> {
+    /// Fill the GOT slots of selected non-import targets. Returns the
+    /// relative relocations of a position-independent executable's slots.
+    fn got_slots(&self, bytes: &mut [u8], got: &Got) -> Result<Vec<DynamicRelocation>> {
         let sections = self.sections;
+        let mut relocations = Vec::new();
         for (&(ui, si), &offset) in &got.slots {
-            put64(bytes, (sections[got.section].offset + offset) as usize, {
+            let at = sections[got.section].offset + offset;
+            if self.relative.slots.contains(&(ui, si)) {
+                relocations.push((
+                    BASE + at,
+                    0,
+                    pie::relative_type(self.arm),
+                    self.address(ui, si)? as i64,
+                ));
+            }
+            put64(bytes, at as usize, {
                 let selection = self.selected.get(ui, si)?;
                 let value = self.address(ui, si)?;
                 if selection.definition.info & 15 == object::elf::STT_TLS {
@@ -2127,7 +2184,7 @@ impl<'a> Placed<'a> {
                 }
             });
         }
-        Ok(())
+        Ok(relocations)
     }
 
     /// Section index and address of every exported global, for `.dynsym`.
