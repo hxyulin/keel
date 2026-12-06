@@ -84,9 +84,13 @@ at the address where it runs. lldb reads the interface on macOS only after
 `Calls::Slots` and `Hooks` let a frontend replace functions and compile them
 lazily. For each global function an image defines, `Hooks::entry` may give a
 stand-in address: references reach the function through it, while unwind
-records keep naming the body. `Hooks::slot` names the word holding the
+records keep naming the body. For a load with `LoadOptions::replaceable`,
+whose code calls global functions through the GOT and takes their addresses
+only from pointers in data, `Hooks::slot` names the word holding the
 function's current address; GOT loads and stubs use that word instead of an
-image GOT entry. After placing an image the loader calls `Hooks::define` with
+image GOT entry. Other code also takes function addresses through the GOT,
+which must then give the entry, so it loads without slots. Hooks run on the
+thread that called `load`, under the loader's lock. After placing an image the loader calls `Hooks::define` with
 each body. Defining an existing function name again in Slots mode replaces it.
 
 ## Limits

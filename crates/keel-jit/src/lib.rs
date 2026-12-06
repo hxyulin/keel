@@ -67,8 +67,9 @@ pub trait Hooks: Send + Sync {
         let _ = name;
         None
     }
-    /// In [`Calls::Slots`] mode, the 8-byte word holding the current address
-    /// of `name`. GOT loads of the name use this word.
+    /// In [`Calls::Slots`] mode, for a load with
+    /// [`LoadOptions::replaceable`], the 8-byte word holding the current
+    /// address of `name`. GOT loads of the name use this word.
     fn slot(&self, name: &str) -> Option<u64> {
         let _ = name;
         None
@@ -79,6 +80,17 @@ pub trait Hooks: Send + Sync {
     fn define(&self, name: &str, body: u64) {
         let _ = (name, body);
     }
+}
+
+/// Settings for one [`Jit::load_with`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoadOptions {
+    /// Every unit reaches global functions through the GOT only to call
+    /// them, and takes their addresses from pointers in data, as
+    /// replaceable-function code generation does. GOT loads of a name then
+    /// use its [`Hooks::slot`] word. Other code also takes addresses through
+    /// the GOT, which must give the entry, so it loads without slots.
+    pub replaceable: bool,
 }
 
 /// One input to [`Jit::load`].
@@ -137,6 +149,7 @@ impl std::fmt::Debug for Jit {
 /// Resolution of one image's undefined names.
 struct Resolver<'a> {
     calls: Calls,
+    replaceable: bool,
     symbols: &'a HashMap<String, Symbol>,
     hooks: Option<&'a dyn Hooks>,
 }
@@ -167,7 +180,7 @@ impl keel_link::JitSymbols for Resolver<'_> {
         self.hooks?.entry(name)
     }
     fn slot(&mut self, name: &str) -> Option<u64> {
-        if self.calls != Calls::Slots {
+        if self.calls != Calls::Slots || !self.replaceable {
             return None;
         }
         self.hooks?.slot(name)
@@ -252,9 +265,17 @@ impl Jit {
     /// Returns a link error, a duplicate definition in [`Calls::Direct`]
     /// mode, or a mapping failure. A failed load defines nothing.
     pub fn load(&self, units: Vec<Unit>) -> Result<ImageId, String> {
+        self.load_with(units, LoadOptions::default())
+    }
+
+    /// [`Jit::load`] with explicit settings.
+    ///
+    /// # Errors
+    /// As for [`Jit::load`].
+    pub fn load_with(&self, units: Vec<Unit>, options: LoadOptions) -> Result<ImageId, String> {
         let (id, initializers) = {
             let mut state = self.state.lock().expect("JIT state lock");
-            self.load_locked(&mut state, units)?
+            self.load_locked(&mut state, units, options)?
         };
         // Initializers may call back into the JIT, so they run unlocked.
         for initializer in initializers {
@@ -271,6 +292,7 @@ impl Jit {
         &self,
         state: &mut State,
         units: Vec<Unit>,
+        options: LoadOptions,
     ) -> Result<(ImageId, Vec<usize>), String> {
         let mut objects = Vec::new();
         let mut machos = Vec::new();
@@ -293,6 +315,7 @@ impl Jit {
         let base = self.arena.next_image();
         let mut resolver = Resolver {
             calls: self.options.calls,
+            replaceable: options.replaceable,
             symbols: &state.symbols,
             hooks: state.hooks.as_deref(),
         };

@@ -211,3 +211,46 @@ fn cxx_exceptions_unwind_through_jit_frames() {
     );
     assert_eq!(out.status.code(), Some(0));
 }
+
+/// lldb finds JIT code through the GDB JIT interface: it names the JIT
+/// functions and backtraces through them into keel.
+#[test]
+fn lldb_symbolizes_jit_frames() {
+    if Command::new("lldb").arg("--version").output().is_err() {
+        skip!("lldb is required");
+    }
+    let work = TempDir::new("jit-run-lldb");
+    std::fs::write(
+        work.join("trap.c"),
+        "int inner(int x) { __builtin_debugtrap(); return x + 1; }\n\
+         int outer(int x) { return inner(x * 2) + 1; }\n\
+         int main(void) { return outer(20); }\n",
+    )
+    .unwrap();
+    let out = Command::new("lldb")
+        .args(["--batch", "--no-lldbinit"])
+        .args(["-o", "settings set plugin.jit-loader.gdb.enable on"])
+        .args(["-o", "run", "-k", "bt 4", "-k", "process kill"])
+        .arg(env!("CARGO_BIN_EXE_keel"))
+        .args(["--", "run", "trap.c"])
+        .current_dir(work.path())
+        // After a stop, lldb reads further commands from its input.
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let backtrace = text.split("(lldb) bt 4").nth(1).unwrap_or("");
+    let frames: Vec<_> = backtrace
+        .lines()
+        .filter(|l| l.contains("frame #"))
+        .map(|l| l.split('`').nth(1).unwrap_or(""))
+        .collect();
+    assert!(
+        frames.len() >= 4
+            && frames[0].starts_with("inner + ")
+            && frames[1].starts_with("outer + ")
+            && frames[2].starts_with("main + ")
+            && frames[3].contains("run_main"),
+        "{text}"
+    );
+}
