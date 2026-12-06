@@ -10,6 +10,7 @@
 //! data @name = weak_odr hidden const align 1 { b"Name\0" }
 //! data @rtti = weak_odr hidden const align 8 { rtti_name @name }
 //! data @internal = hidden align 4 { i32 0 }
+//! data @.L.str.0 = local literal const align 1 { b"text\0" }
 //! decl data thread_local @errno_value
 //! ```
 //!
@@ -42,6 +43,10 @@ pub struct DataObject {
     /// extern).
     pub hidden: bool,
     pub retain: bool,
+    /// A local constant whose address carries no identity, like a C string
+    /// literal: it may share storage with equal data. A name that starts
+    /// with `.L` keeps it out of the object's symbol table.
+    pub literal: bool,
     pub section: Option<crate::SectionName>,
     pub init: Option<DataInit>,
 }
@@ -154,6 +159,9 @@ impl fmt::Display for DataObject {
         )?;
         if self.retain {
             f.write_str("retain ")?;
+        }
+        if self.literal {
+            f.write_str("literal ")?;
         }
         if let Some(section) = self.section {
             write!(f, "section {section} ")?;

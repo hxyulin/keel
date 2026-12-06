@@ -7,5 +7,6 @@ verifier errors:
   @wide: data integers must be i8 to i64, got i128
   @dangling: points to @nowhere, which is not declared
   @past_end: @bad_align + 2 is past the end of @bad_align (1 bytes)
+  @shared: a literal must be a local constant without retain or section
   @f inst1 `v2 = call_indirect v1(v0) : (ptr) -> i64 cc(c)`: call_indirect callee must be ptr, got i64
   @f inst2 `v3 = call_indirect v0(v1) : (ptr) -> i64 cc(c)`: the signature takes (ptr), got (i64)

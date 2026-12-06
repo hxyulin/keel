@@ -5,6 +5,7 @@ decl data @environ
 
 data @msg = const align 1 { b"Hi; \"keel\"\n\0", b"\t\\\x7f\xff" }
 data @counter = align 8 { i64 -1 }
+data @.L.str.0 = local literal const align 1 { b"Hi\0" }
 data @mixed = const align 4 {
     i8 255, i8 -1, i16 772,
     i32 7, zero 4

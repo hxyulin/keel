@@ -10,7 +10,9 @@ use keel_ir::{DataInit, DataItem, DataObject};
 /// - mutable: `__DATA,__data`;
 /// - constant with pointers: `__DATA,__const`, since the loader writes the
 ///   pointers at startup and then makes the pages read-only;
-/// - constant without pointers: `__TEXT,__const`, read-only from the start.
+/// - constant without pointers: `__TEXT,__const`, read-only from the start;
+/// - a literal C string: `__TEXT,__cstring`, where the linker merges equal
+///   strings.
 ///
 /// Objects are exported (`.globl`) unless local, like functions; hidden ones
 /// are also `.private_extern`.
@@ -108,10 +110,29 @@ pub(crate) fn emit_macho(
         .as_ref()
         .map(|s| s.as_str().split_once(',').unwrap())
         .unwrap_or((segment, section));
-    out.section(segment, section, SectionKind::Data);
+    if string_unit(data, init) == Some(1) {
+        out.section("__TEXT", "__cstring", SectionKind::CString);
+    } else {
+        out.section(segment, section, SectionKind::Data);
+    }
     out.align(alignment);
     out.label(name);
     emit_items(out, init, Format::MachO);
+}
+/// The character size of a literal that is one string of 1-, 2- or 4-byte
+/// units ending in its only zero unit, as string-merging sections require.
+fn string_unit(data: &DataObject, init: &DataInit) -> Option<u32> {
+    let [DataItem::Bytes(bytes)] = init.items.as_slice() else {
+        return None;
+    };
+    let unit = init.align as usize;
+    if !data.literal || !matches!(unit, 1 | 2 | 4) || !bytes.len().is_multiple_of(unit) {
+        return None;
+    }
+    let mut units = bytes.chunks(unit);
+    let last = units.next_back()?;
+    let zero = |u: &[u8]| u.iter().all(|&b| b == 0);
+    (zero(last) && !units.any(zero)).then_some(init.align)
 }
 fn emit_items(out: &mut impl Sink, init: &DataInit, format: Format) {
     for item in &init.items {
@@ -147,7 +168,8 @@ fn emit_items(out: &mut impl Sink, init: &DataInit, format: Format) {
 /// thread's copy is made from; the code finds its copy from the thread
 /// pointer. Each symbol gets its type and size, which debuggers and
 /// `nm` show. With `own`, a non-thread-local object without a section
-/// attribute gets a section of its own, named after it.
+/// attribute gets a section of its own, named after it. A literal string of
+/// N-byte units goes in the mergeable `.rodata.strN.N`, as with clang.
 pub(crate) fn emit_elf(out: &mut impl Sink, data: &DataObject, init: &DataInit, own: bool) {
     let name = data.name.clone();
     let (section, mut flags, mut nobits) = match (data.thread_local, init.constant, init.is_zero())
@@ -186,7 +208,16 @@ pub(crate) fn emit_elf(out: &mut impl Sink, data: &DataObject, init: &DataInit, 
             init,
         )) == keel_ir::section::Placement::Note
     });
-    if note {
+    if let Some(unit) = string_unit(data, init) {
+        out.directive(Directive::ElfSectionMetadata {
+            name: format!(".rodata.str{unit}.{unit}"),
+            // SHF_ALLOC | SHF_MERGE | SHF_STRINGS
+            flags: 0x32,
+            nobits: false,
+            entry_size: unit.into(),
+            group: None,
+        });
+    } else if note {
         out.directive(Directive::ElfNoteSection {
             name: section,
             retain: data.retain,
@@ -274,5 +305,61 @@ mod tests {
             elf,
             "\t.byte\t0, 255\n\t.byte\t255\n\t.short\t65534\n\t.space\t0\n\t.space\t3\n\t.quad\tvalue+7\n"
         );
+    }
+
+    #[test]
+    fn literal_strings_go_in_merging_sections_with_private_labels() {
+        let literal = |bytes: &[u8], align| DataObject {
+            name: ".L.str.0".into(),
+            local: true,
+            literal: true,
+            init: Some(DataInit {
+                constant: true,
+                align,
+                items: vec![DataItem::Bytes(bytes.to_vec())],
+            }),
+            ..DataObject::default()
+        };
+        let module = keel_ir::Module::default();
+        let symbols = crate::symbols::Symbols::new(&module);
+        let macho = |data: DataObject| {
+            let mut out = String::new();
+            emit_macho(&mut out, &data, data.init.as_ref().unwrap(), &symbols);
+            out
+        };
+        let elf = |data: DataObject| {
+            let mut out = String::new();
+            emit_elf(&mut out, &data, data.init.as_ref().unwrap(), true);
+            out
+        };
+        let text = macho(literal(b"hi\0", 1));
+        assert!(text.contains("__TEXT,__cstring,cstring_literals"), "{text}");
+        assert!(text.contains("l_.str.0:"), "{text}");
+        // An interior NUL, a missing terminator or a plain constant stays in
+        // __const.
+        for data in [
+            literal(b"a\0b\0", 1),
+            literal(b"ab", 1),
+            DataObject {
+                literal: false,
+                ..literal(b"hi\0", 1)
+            },
+        ] {
+            let text = macho(data);
+            assert!(text.contains("__TEXT,__const"), "{text}");
+        }
+        let text = elf(literal(b"hi\0", 1));
+        assert!(
+            text.contains(".rodata.str1.1\",\"aMS\",@progbits,1"),
+            "{text}"
+        );
+        assert!(text.contains(".L.str.0:"), "{text}");
+        let text = elf(literal(b"h\0i\0\0\0", 2));
+        assert!(
+            text.contains(".rodata.str2.2\",\"aMS\",@progbits,2"),
+            "{text}"
+        );
+        let text = elf(literal(b"h\0\0\0i\0", 2));
+        assert!(text.contains(".rodata..L.str.0\""), "{text}");
     }
 }

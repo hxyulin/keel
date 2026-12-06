@@ -485,6 +485,7 @@ impl<'p> Gen<'p> {
                     weak_odr: false,
                     hidden: false,
                     retain: false,
+                    literal: false,
                     section: None,
                     init: None,
                 }),
@@ -646,7 +647,7 @@ impl<'p> Gen<'p> {
     }
 
     fn string_symbol(&mut self, i: usize) -> String {
-        let name = format!(".str.{i}");
+        let name = format!(".L.str.{i}");
         if !self.strings_used[i] {
             self.strings_used[i] = true;
             let s = &self.p.strings[i];
@@ -658,6 +659,7 @@ impl<'p> Gen<'p> {
                 weak_odr: false,
                 hidden: false,
                 retain: false,
+                literal: true,
                 section: None,
                 init: Some(DataInit {
                     constant: true,
@@ -683,6 +685,7 @@ impl<'p> Gen<'p> {
             weak_odr: false,
             hidden: false,
             retain: false,
+            literal: false,
             section: None,
             init: Some(DataInit {
                 constant: true,
@@ -1729,7 +1732,7 @@ mod alignment_tests {
         p.globals[0].align = 8;
         p.globals[1].symbol = "shared";
         p.globals[1].align = 64;
-        p.globals[2].symbol = ".str.0";
+        p.globals[2].symbol = ".L.str.0";
         p.globals[2].align = 16;
         p.strings.push(crate::parse::StrLit {
             bytes: b"a\0",
@@ -1764,6 +1767,7 @@ mod alignment_tests {
         DataObject {
             section: None,
             retain: false,
+            literal: false,
             name: name.into(),
             local: true,
             weak: false,
@@ -1798,9 +1802,9 @@ mod alignment_tests {
         g.push_generated_data(data("no_initializer", Some(64)));
         for name in [
             "shared",
-            ".str.0",
-            ".str.1",
-            ".str.2",
+            ".L.str.0",
+            ".L.str.1",
+            ".L.str.2",
             &init,
             "duplicate",
             "no_initializer",
@@ -1808,8 +1812,8 @@ mod alignment_tests {
         ] {
             assert_eq!(g.symbol_alignment(name), old_alignment(&g, name), "{name}");
         }
-        assert_eq!(g.symbol_alignment(".str.0"), 16);
-        assert_eq!(g.symbol_alignment(".str.1"), 4);
+        assert_eq!(g.symbol_alignment(".L.str.0"), 16);
+        assert_eq!(g.symbol_alignment(".L.str.1"), 4);
         assert_eq!(g.symbol_alignment("duplicate"), 32);
         assert_eq!(g.symbol_alignment("no_initializer"), 1);
     }

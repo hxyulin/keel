@@ -255,6 +255,7 @@ impl<'p> Gen<'p> {
             weak_odr: false,
             hidden: global.hidden(),
             retain: global.retain.is_some(),
+            literal: false,
             section: global.section,
             init: Some(DataInit {
                 constant: global.is_const && !global.thread_local,

@@ -429,6 +429,12 @@ decl data @environ
   known to the linker or loader, so the IR keeps the symbol name.
 - `const` objects may go in read-only memory. Storing to them is not
   allowed (not checked yet).
+- A `literal` object (`data @.L.str.0 = local literal const align 1
+  { b"hi\0" }`) is a local constant whose address carries no identity, such
+  as a C string literal, so the linker may merge it with equal data. It cannot
+  have `retain` or `section`. A name that starts with `.L` stays out of the
+  object's symbol table: ELF spells it as written, and Mach-O as `l_.str.0`,
+  which linkers also leave out of the image.
 - The verifier checks alignment (a power of two up to 4096), that objects
   are non-empty, that integers fit, that pointers name a symbol, and that
   pointers are 8-byte aligned, which Mach-O requires because the loader
@@ -436,7 +442,9 @@ decl data @environ
 - On Apple arm64, constant data without pointers goes in `__TEXT,__const`,
   constant data with pointers in `__DATA,__const` (the loader writes the
   pointers, then makes the page read-only), mutable data in `__DATA,__data`,
-  and all-zero mutable data in zero-fill `__bss`. Data is exported unless
+  and all-zero mutable data in zero-fill `__bss`. A literal byte string that
+  ends in its only NUL goes in `__TEXT,__cstring`; on ELF, a literal string of
+  N-byte units ends up in the mergeable `.rodata.strN.N`. Data is exported unless
   `local`, like functions.
 - Code finds a symbol relative to the program counter (`adrp` + `add`), since
   the executable loads at a random address. Symbols from other images

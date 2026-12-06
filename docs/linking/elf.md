@@ -389,7 +389,8 @@ compile with `-ffunction-sections -fdata-sections`. `keel cc` and
 function then goes in `.text.<name>`, `.text.hot.<name>` or
 `.text.unlikely.<name>`, and each data object in `.data.<name>`,
 `.rodata.<name>`, `.data.rel.ro.<name>` or `.bss.<name>`. Thread-local data
-keeps sharing `.tdata` and `.tbss`. Functions and objects with a `section` or
+keeps sharing `.tdata` and `.tbss`, and string literals keep sharing the
+mergeable `.rodata.strN.N`. Functions and objects with a `section` or
 `retain` attribute keep their names. Selected COMDAT
 groups are atomic liveness units. Commons are reached individually; only live
 commons enter `.bss.common`.

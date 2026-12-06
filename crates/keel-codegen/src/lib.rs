@@ -594,7 +594,13 @@ impl Format {
     /// an underscore; ELF quotes names to disambiguate Intel syntax keywords.
     pub(crate) fn symbol(self, name: &str) -> String {
         match self {
-            Format::MachO => format!("_{name}"),
+            // An IR name that starts with `.L` is private to the object.
+            // Mach-O spells it with `l`, which keeps it out of linked
+            // symbol tables, as clang's `l_.str`.
+            Format::MachO => match name.strip_prefix(".L") {
+                Some(rest) => format!("l_{rest}"),
+                None => format!("_{name}"),
+            },
             Format::Elf => name.to_owned(),
         }
     }

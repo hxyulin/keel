@@ -157,6 +157,7 @@ fn parse_module(src: &str, ir_path: Option<&str>) -> Result<Module, ParseError> 
                     weak_odr: false,
                     hidden: false,
                     retain: false,
+                    literal: false,
                     section: None,
                     init: None,
                 });
@@ -1413,7 +1414,8 @@ impl Parser {
     }
 
     /// Everything after `data`:
-    /// `@name = [local] [weak] [weak_odr] [hidden] [thread_local] [const] align <n> { item, ... }`, where an item is
+    /// `@name = [local] [weak] [weak_odr] [hidden] [thread_local] [retain] [literal]
+    /// [section "<name>"] [const] align <n> { item, ... }`, where an item is
     /// `b"..."`, `<int type> <n>`, `zero <n>` or `ptr @sym [+ <n>]`. Items
     /// may continue over several lines.
     fn data_definition(&mut self) -> Result<DataObject, ParseError> {
@@ -1425,6 +1427,7 @@ impl Parser {
         let hidden = self.eat(&Tok::Ident("hidden".into()));
         let thread_local = self.eat(&Tok::Ident("thread_local".into()));
         let retain = self.eat(&Tok::Ident("retain".into()));
+        let literal = self.eat(&Tok::Ident("literal".into()));
         let section = if self.eat(&Tok::Ident("section".into())) {
             let name = self.string("a section name")?;
             Some(crate::SectionName::new(&name).map_err(|e| self.unexpected(e))?)
@@ -1454,6 +1457,7 @@ impl Parser {
             weak_odr,
             hidden,
             retain,
+            literal,
             section,
             init: Some(DataInit {
                 constant,

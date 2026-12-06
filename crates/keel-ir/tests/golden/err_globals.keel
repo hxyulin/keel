@@ -8,6 +8,7 @@ data @misaligned = align 8 { i32 0, ptr @f }
 data @under_aligned = align 4 { ptr @f }
 data @past_end = const align 8 { ptr @bad_align + 2 }
 data @f = align 1 { i8 0 }
+data @shared = literal const align 1 { b"x\0" }
 
 func @f(ptr) -> i64 {
 block0(v0: ptr):

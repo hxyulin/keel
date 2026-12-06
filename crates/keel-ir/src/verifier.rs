@@ -189,6 +189,18 @@ pub fn verify_module_with_layout(
                 message: "thread-local data cannot be const".into(),
             });
         }
+        if data.literal
+            && !(data.local
+                && !data.thread_local
+                && !data.retain
+                && data.section.is_none()
+                && data.init.as_ref().is_some_and(|init| init.constant))
+        {
+            errors.push(VerifierError {
+                location: format!("@{}", data.name),
+                message: "a literal must be a local constant without retain or section".into(),
+            });
+        }
         if data.local && data.init.is_none() {
             errors.push(VerifierError {
                 location: format!("@{}", data.name),
@@ -2153,6 +2165,7 @@ mod name_tests {
             weak_odr: false,
             hidden: false,
             retain: false,
+            literal: false,
             section: None,
             init: init.map(|n| DataInit {
                 constant: false,
