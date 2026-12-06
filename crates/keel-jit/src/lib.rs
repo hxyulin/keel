@@ -11,6 +11,7 @@
 #![cfg(all(target_arch = "aarch64", target_os = "macos"))]
 
 pub mod compile;
+mod dladdr;
 mod gdb;
 mod image;
 pub mod lazy;
@@ -172,7 +173,11 @@ impl keel_link::JitSymbols for Resolver<'_> {
             }
             return Some(symbol.address);
         }
-        self.hooks.and_then(|h| h.lookup(name))
+        if let Some(address) = self.hooks.and_then(|h| h.lookup(name)) {
+            return Some(address);
+        }
+        // dyld cannot describe JIT addresses; the replacement can.
+        (name == "_dladdr").then(dladdr::address)
     }
     fn system(&mut self, name: &str) -> Option<u64> {
         dlsym(name)
@@ -336,6 +341,9 @@ impl Jit {
         units: Vec<Unit>,
         options: LoadOptions,
     ) -> Result<(ImageId, Vec<usize>), String> {
+        let image_name = units.first().map_or_else(String::new, |unit| match unit {
+            Unit::Object { name, .. } | Unit::MachO { name, .. } => name.clone(),
+        });
         let mut objects = Vec::new();
         let mut machos = Vec::new();
         for unit in units {
@@ -450,6 +458,16 @@ impl Jit {
             unwind_info: section("__unwind_info"),
         })?;
         gdb::register(base, size);
+        dladdr::register(
+            base,
+            end,
+            &image_name,
+            image
+                .symbols
+                .iter()
+                .filter(|(name, _)| !is_linker_name(name))
+                .map(|(name, address)| (name.as_str(), *address)),
+        );
         let initializers = image
             .sections
             .iter()

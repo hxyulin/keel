@@ -232,6 +232,44 @@ fn native_libraries_load_like_ld() {
     );
 }
 
+/// `dladdr` in JIT code names the JIT image and the symbol at or before an
+/// address in it, and still describes addresses in system libraries.
+#[test]
+fn dladdr_describes_jit_code() {
+    let work = TempDir::new("jit-run-dladdr");
+    std::fs::write(
+        work.join("main.c"),
+        r#"
+        #include <dlfcn.h>
+        #include <stdio.h>
+        #include <string.h>
+        int visible(int x) { return x * 3 + 1; }
+        int main(void) {
+            Dl_info info;
+            int (*volatile f)(int) = visible;
+            if (!dladdr((const char *)f + 4, &info)) return 1;
+            printf("%s %d %d\n", info.dli_sname, info.dli_saddr == (void *)f,
+                   info.dli_fbase != 0 && (char *)info.dli_fbase < (char *)f);
+            printf("%s\n", strrchr(info.dli_fname, '/') ? strrchr(info.dli_fname, '/') + 1 : info.dli_fname);
+            if (!dladdr((void *)printf, &info)) return 2;
+            printf("%s\n", info.dli_sname);
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O"] {
+        let out = keel_run(&[level, "main.c"], work.path());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "visible 1 1\nmain.c\nprintf\n",
+            "{level}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(0));
+    }
+}
+
 #[test]
 fn cxx_exceptions_unwind_through_jit_frames() {
     let Some(clang) = clang() else {

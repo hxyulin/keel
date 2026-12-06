@@ -89,6 +89,14 @@ symbol file, since it is a complete Mach-O dylib with a symbol table, linked
 at the address where it runs. lldb reads the interface on macOS only after
 `settings set plugin.jit-loader.gdb.enable on`.
 
+dyld cannot describe JIT addresses, so the loader resolves JIT references to
+`dladdr` to its own function before trying `dlsym`. For an address inside a
+JIT image it reports the image's first unit name and base address, and the
+nearest symbol at or before the address from the image's symbol table, local
+or external. Other addresses go to the real `dladdr`. Units given as
+`keel_object::Object` carry no names for local functions, so such an address
+reports the nearest external symbol before it.
+
 ## Replaceable functions
 
 `Calls::Slots` and `Hooks` let a frontend replace functions and compile them

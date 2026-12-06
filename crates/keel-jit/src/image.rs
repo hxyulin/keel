@@ -42,6 +42,9 @@ pub(crate) struct Image {
     pub segments: Vec<Segment>,
     pub sections: Vec<Section>,
     pub definitions: Vec<Definition>,
+    /// Every symbol defined in a section, local or external, with its
+    /// address.
+    pub symbols: Vec<(String, usize)>,
 }
 
 fn u32_at(b: &[u8], at: usize) -> Result<u32, String> {
@@ -105,6 +108,7 @@ pub(crate) fn parse(b: &[u8]) -> Result<Image, String> {
         at = at.checked_add(size).ok_or("bad load command size")?;
     }
     let mut definitions = Vec::new();
+    let mut symbols = Vec::new();
     if let Some([symoff, nsyms, stroff, strsize]) = symtab {
         let strings = b
             .get(stroff as usize..(stroff as usize).saturating_add(strsize as usize))
@@ -112,8 +116,8 @@ pub(crate) fn parse(b: &[u8]) -> Result<Image, String> {
         for i in 0..nsyms as usize {
             let n = symoff as usize + i * 16;
             let kind = *b.get(n + 4).ok_or("truncated JIT symbol table")?;
-            // External symbols defined in a section.
-            if kind & 0xe0 != 0 || kind & 0x0e != 0x0e || kind & 1 == 0 {
+            // Symbols defined in a section, not debugging entries.
+            if kind & 0xe0 != 0 || kind & 0x0e != 0x0e {
                 continue;
             }
             let strx = u32_at(b, n)? as usize;
@@ -121,10 +125,16 @@ pub(crate) fn parse(b: &[u8]) -> Result<Image, String> {
             let end = tail.iter().position(|&c| c == 0).unwrap_or(tail.len());
             let name = String::from_utf8(tail[..end].to_vec())
                 .map_err(|_| "non-UTF-8 symbol in JIT image")?;
+            let address = u64_at(b, n + 8)? as usize;
+            if kind & 1 == 0 {
+                symbols.push((name, address));
+                continue;
+            }
+            symbols.push((name.clone(), address));
             let desc = u16::from_le_bytes(b[n + 6..n + 8].try_into().unwrap());
             definitions.push(Definition {
                 name,
-                address: u64_at(b, n + 8)? as usize,
+                address,
                 section: usize::from(b[n + 5]),
                 weak: desc & 0x80 != 0,
             });
@@ -134,5 +144,6 @@ pub(crate) fn parse(b: &[u8]) -> Result<Image, String> {
         segments,
         sections,
         definitions,
+        symbols,
     })
 }
