@@ -619,6 +619,8 @@ impl Linker<'_> {
             let live_commons = self.collect()?;
             commons.retain(|name, _| live_commons.contains(name));
         }
+        // Each output's C strings, by contents, at their placed offsets.
+        let mut strings: BTreeMap<usize, crate::fx::Map<Box<[u8]>, usize>> = BTreeMap::new();
         for oi in 0..self.objects.len() {
             for si in 0..self.objects[oi].sections.len() {
                 if self.discarded.contains(&(oi, si)) {
@@ -663,7 +665,33 @@ impl Linker<'_> {
                 let out = &mut self.outputs[id];
                 let offset = align(out.size, 1 << s.alignment);
                 // Plan placement now; append bytes once after relocation.
-                let end = if s.atoms.is_empty() {
+                let end = if s.flags & 255 == 2
+                    && let Some(atoms) = s.string_atoms()
+                {
+                    // Like ld64, equal C strings share one copy. A string may
+                    // reuse an earlier copy whose offset meets its alignment.
+                    s.atoms = atoms;
+                    let a = 1 << s.alignment;
+                    let strings = strings.entry(id).or_default();
+                    let mut cursor = out.size;
+                    for atom in s.atoms.iter_mut().filter(|atom| atom.live) {
+                        let bytes = &s.data[atom.start..atom.end];
+                        if let Some(&at) = strings.get(bytes)
+                            && at % a == 0
+                        {
+                            atom.offset = at;
+                            continue;
+                        }
+                        atom.offset = align(cursor, a);
+                        strings.insert(bytes.into(), atom.offset);
+                        cursor = atom
+                            .offset
+                            .checked_add(atom.end - atom.start)
+                            .filter(|&end| end <= 512 * 1024 * 1024)
+                            .ok_or("merged section exceeds 512 MiB")?;
+                    }
+                    cursor
+                } else if s.atoms.is_empty() {
                     offset.checked_add(s.size).ok_or("section size overflow")?
                 } else {
                     // Each live atom keeps its offset modulo the section

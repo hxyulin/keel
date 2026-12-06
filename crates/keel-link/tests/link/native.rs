@@ -356,6 +356,76 @@ fn got_loads_of_fixed_addresses_become_adds() {
 }
 
 #[test]
+fn equal_c_strings_share_one_copy() {
+    use object::{Object, ObjectSection};
+    // `_main` returns 42 when the other object's "same", its own "same" and
+    // a data pointer to its second "same" all hold one address.
+    let main = keel_asm::assemble_object(
+        r#".globl _main
+_main:
+stp x29,x30,[sp,#-16]!
+mov x29,sp
+bl _other
+adrp x8,Lsame@PAGE
+add x8,x8,Lsame@PAGEOFF
+adrp x9,Lpointer@PAGE
+ldr x9,[x9,Lpointer@PAGEOFF]
+mov w10,#1
+mov w11,#42
+cmp x0,x8
+ccmp x9,x8,#0,eq
+csel w0,w11,w10,eq
+ldp x29,x30,[sp],#16
+ret
+.section __TEXT,__cstring,cstring_literals
+Lsame:
+.asciz "same"
+Lonly:
+.asciz "only main"
+Lagain:
+.asciz "same"
+.data
+.p2align 3
+Lpointer:
+.quad Lagain
+"#,
+    )
+    .unwrap();
+    let other = keel_asm::assemble_object(
+        ".globl _other\n_other:\nadrp x0,Lsame@PAGE\nadd x0,x0,Lsame@PAGEOFF\nret\n.section __TEXT,__cstring,cstring_literals\nLb:\n.asciz \"b\"\nLsame:\n.asciz \"same\"\n",
+    )
+    .unwrap();
+    let exe = keel_link::link(
+        &[
+            Input {
+                name: "main.o",
+                bytes: &main,
+            },
+            Input {
+                name: "other.o",
+                bytes: &other,
+            },
+        ],
+        Options {
+            dylibs: vec![Dylib {
+                install_name: "/usr/lib/libSystem.B.dylib".into(),
+                exports: Default::default(),
+                weak_exports: Default::default(),
+            }],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let strings = file.section_by_name("__cstring").unwrap();
+    assert_eq!(strings.data().unwrap(), b"same\0only main\0b\0");
+    let path = std::env::temp_dir().join(format!("keel-cstring-{}", std::process::id()));
+    keel_link::write_signed(&exe, &path).unwrap();
+    assert_eq!(Command::new(&path).status().unwrap().code(), Some(42));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn data_const_is_read_only_after_fixups() {
     // The rebased pointer reads back; writing it faults once dyld protects
     // __DATA_CONST.

@@ -185,7 +185,8 @@ pub(crate) struct Section<'a> {
     pub output: Option<usize>,
     pub offset: usize,
     /// The atoms of a section that dead stripping split, when some of them
-    /// are dead. Empty when the section is placed whole.
+    /// are dead, or the strings of a C-string section. Empty when the
+    /// section is placed whole.
     pub atoms: Vec<Atom>,
 }
 /// A byte range of an input section that the linker places on its own.
@@ -216,6 +217,26 @@ impl Section<'_> {
     /// Whether the bytes or label at `offset` survive dead stripping.
     pub fn live_at(&self, offset: usize) -> bool {
         self.atom(offset).is_none_or(|a| a.live)
+    }
+    /// One atom per NUL-terminated string of a `cstring_literals` section,
+    /// live where the section's bytes are live. `None` if the section does
+    /// not end in NUL.
+    pub(crate) fn string_atoms(&self) -> Option<Vec<Atom>> {
+        if self.data.last() != Some(&0) {
+            return None;
+        }
+        let mut start = 0;
+        let atoms = self.data.split_inclusive(|&b| b == 0).map(|string| {
+            let atom = Atom {
+                start,
+                end: start + string.len(),
+                live: self.live_at(start),
+                offset: 0,
+            };
+            start = atom.end;
+            atom
+        });
+        Some(atoms.collect())
     }
     /// The output-section offset of input offset `offset`.
     pub fn place(&self, offset: usize) -> Result<usize> {
