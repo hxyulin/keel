@@ -92,7 +92,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             } else {
                 units.push(keel_jit::Unit::MachO {
                     name: input.clone(),
-                    bytes,
+                    bytes: bytes.into(),
                 });
             }
             continue;

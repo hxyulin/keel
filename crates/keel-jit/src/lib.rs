@@ -101,14 +101,19 @@ pub struct LoadOptions {
 
 /// One input to [`Jit::load`].
 #[derive(Debug)]
-pub enum Unit {
+pub enum Unit<'a> {
     /// An owned link unit from keel-asm.
     Object {
         name: String,
         object: keel_object::Object,
     },
-    /// Mach-O object bytes, such as clang output.
-    MachO { name: String, bytes: Vec<u8> },
+    /// Mach-O object bytes, such as clang output. The bytes may be borrowed,
+    /// for example from a mapped file: the loader reads them only during
+    /// [`Jit::load`].
+    MachO {
+        name: String,
+        bytes: std::borrow::Cow<'a, [u8]>,
+    },
 }
 
 /// A symbol defined by a loaded image.
@@ -317,7 +322,7 @@ impl Jit {
     /// # Errors
     /// Returns a link error, a duplicate definition in [`Calls::Direct`]
     /// mode, or a mapping failure. A failed load defines nothing.
-    pub fn load(&self, units: Vec<Unit>) -> Result<ImageId, String> {
+    pub fn load(&self, units: Vec<Unit<'_>>) -> Result<ImageId, String> {
         self.load_with(units, LoadOptions::default())
     }
 
@@ -325,7 +330,7 @@ impl Jit {
     ///
     /// # Errors
     /// As for [`Jit::load`].
-    pub fn load_with(&self, units: Vec<Unit>, options: LoadOptions) -> Result<ImageId, String> {
+    pub fn load_with(&self, units: Vec<Unit<'_>>, options: LoadOptions) -> Result<ImageId, String> {
         let (id, initializers) = {
             let mut state = self.state.lock().expect("JIT state lock");
             self.load_locked(&mut state, units, options)?
@@ -344,7 +349,7 @@ impl Jit {
     fn load_locked(
         &self,
         state: &mut State,
-        units: Vec<Unit>,
+        units: Vec<Unit<'_>>,
         options: LoadOptions,
     ) -> Result<(ImageId, Vec<usize>), String> {
         let image_name = units.first().map_or_else(String::new, |unit| match unit {

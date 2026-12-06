@@ -12,7 +12,7 @@ fn object(name: &str, source: &str) -> keel_object::Object {
     keel_jit::compile::module(&module, &Default::default()).expect("codegen")
 }
 
-fn unit(name: &str, source: &str) -> Unit {
+fn unit(name: &str, source: &str) -> Unit<'static> {
     Unit::Object {
         name: name.into(),
         object: object(name, source),
