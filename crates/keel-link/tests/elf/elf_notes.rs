@@ -434,11 +434,17 @@ fn abi_bytes_and_local_symbol_addresses_retain_original_unit_identity() {
             .address()
     };
     assert_eq!(
-        u64at(&exe.bytes, (symbol("abi_pointer") - 0x400000) as usize),
+        u64at(
+            &exe.bytes,
+            super::file_at(&exe.bytes, symbol("abi_pointer"))
+        ),
         abi.address() + 7
     );
     assert_eq!(
-        u64at(&exe.bytes, (symbol("other_pointer") - 0x400000) as usize),
+        u64at(
+            &exe.bytes,
+            super::file_at(&exe.bytes, symbol("other_pointer"))
+        ),
         f.section_by_name(".rodata").unwrap().address()
     );
     let locals: Vec<_> = f

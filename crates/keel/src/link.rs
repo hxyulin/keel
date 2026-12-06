@@ -50,6 +50,9 @@ fn system_selector(args: &[String]) -> Option<usize> {
                         | "--no-relax-got"
                         | "-S"
                         | "--strip-debug"
+                        | "-E"
+                        | "--export-dynamic"
+                        | "--no-export-dynamic"
                         | "--static"
                         | "-static"
                         | "-Bstatic"
@@ -537,6 +540,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "--merge-constants" => options.merge_constants = true,
             "--no-merge-constants" => options.merge_constants = false,
             "-S" | "--strip-debug" => options.strip_debug = true,
+            "-E" | "--export-dynamic" => options.export_dynamic = true,
+            "--no-export-dynamic" => options.export_dynamic = false,
             "--relax-got" => options.relax_got = true,
             "--no-relax-got" => options.relax_got = false,
             "--dynamic-linker" => {

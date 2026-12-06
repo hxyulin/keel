@@ -41,7 +41,8 @@ fn tags(file: &object::File<'_>) -> BTreeMap<u64, u64> {
         .collect()
 }
 fn words(exe: &[u8], start: u64, size: u64) -> Vec<u64> {
-    exe[(start - 0x400000) as usize..(start - 0x400000 + size) as usize]
+    let at = super::file_at(exe, start);
+    exe[at..at + size as usize]
         .as_chunks::<8>()
         .0
         .iter()
@@ -162,7 +163,7 @@ fn legacy_code_fragments_are_joined_with_nop_alignment_and_dynamic_tags() {
         // Both fragments share one output section; the second ends it.
         let section = f.section_by_name(name).unwrap();
         assert_eq!(t[&tag], section.address());
-        let start = (section.address() - 0x400000) as usize;
+        let start = super::file_at(&exe.bytes, section.address());
         let tail = start + section.size() as usize - 2;
         assert_eq!(exe.bytes[start], 0x55);
         assert!(exe.bytes[start + 1..tail].iter().all(|b| *b == 0x90));

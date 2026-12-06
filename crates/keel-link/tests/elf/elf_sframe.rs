@@ -83,7 +83,8 @@ fn notes_abi_sframe_unwind_and_dynamic_share_final_headers_and_addresses() {
             let phnum = u16::from_le_bytes(exe.bytes[56..58].try_into().unwrap()) as usize;
             let headers = exe.bytes[64..64 + 56 * phnum].as_chunks::<56>().0;
             assert!(64 + 56 * phnum <= 4096);
-            assert_eq!(phnum, 3 + 1 + 1 + 1 + 3 + if dynamic { 3 } else { 0 });
+            // Dynamic links add PHDR, INTERP, DYNAMIC, the RELRO load and GNU_RELRO.
+            assert_eq!(phnum, 3 + 1 + 1 + 1 + 3 + if dynamic { 5 } else { 0 });
             for (kind, name, alignment) in [
                 (object::elf::PT_GNU_PROPERTY, ".note.gnu.property", 8),
                 (object::elf::PT_NOTE, ".note.gnu.property", 8),
@@ -127,7 +128,10 @@ fn notes_abi_sframe_unwind_and_dynamic_share_final_headers_and_addresses() {
                     .address()
             };
             assert_eq!(
-                u64_at(&exe.bytes, (symbol("abi_pointer") - 0x400000) as usize),
+                u64_at(
+                    &exe.bytes,
+                    super::file_at(&exe.bytes, symbol("abi_pointer"))
+                ),
                 f.section_by_name(".note.ABI-tag").unwrap().address() + 7
             );
             let s = f.section_by_name(".sframe").unwrap();
@@ -811,7 +815,7 @@ fn gc_registration_boundaries_and_pointer_relocations_drive_final_code_order() {
         records.iter().map(|r| r.0).collect::<Vec<_>>(),
         ["first", "last", "middle"].map(|n| symbol_address(&exe, n).unwrap())
     );
-    let p = (symbol_address(&exe, "pointers").unwrap() - 0x400000) as usize;
+    let p = super::file_at(&exe.bytes, symbol_address(&exe, "pointers").unwrap());
     assert_eq!(u64_at(&exe.bytes, p), records[0].0);
     assert_eq!(u64_at(&exe.bytes, p + 8), records[1].0 + 8);
     assert_eq!(u64_at(&exe.bytes, p + 16), records[2].0);

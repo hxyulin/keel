@@ -584,8 +584,13 @@ fn one_dash_long_options_and_target_spellings() {
     let target = ["--target", "x86_64-unknown-linux-gnu"];
     // GNU ld long options keep their name instead of becoming `-e` or `-T`
     // with an attached value.
+    let output = link(&[target[0], target[1], "-export-dynamic"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     for (option, message) in [
-        ("-export-dynamic", "option `-export-dynamic`"),
         ("-eh-frame-hdr", "option `-eh-frame-hdr`"),
         ("-Ttext=0x10000", "`-Ttext=0x10000`; set section addresses"),
         ("-Tdata=0x10000", "`-Tdata=0x10000`; set section addresses"),

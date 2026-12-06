@@ -11,6 +11,18 @@ fn link(objects: &[Vec<u8>], gc: bool) -> Result<elf::Executable, keel_link::Err
         },
     )
 }
+/// Links with `--gc-sections -E`, so every visible definition is an export root.
+fn export_link(objects: &[Vec<u8>]) -> Result<elf::Executable, keel_link::Error> {
+    super::link_with(
+        "gc.o",
+        objects,
+        elf::Options {
+            gc_sections: true,
+            export_dynamic: true,
+            ..Default::default()
+        },
+    )
+}
 fn names(exe: &elf::Executable) -> Vec<String> {
     object::File::parse(exe.bytes.as_slice())
         .unwrap()
@@ -58,7 +70,7 @@ fn retain_roots_but_plain_used_section_does_not() {
 /// The first code byte of symbol `name`.
 fn code_at(exe: &keel_link::elf::Executable, file: &object::File<'_>, name: &str) -> u8 {
     let address = file.symbol_by_name(name).unwrap().address();
-    exe.bytes[(address - 0x400000) as usize]
+    exe.bytes[super::file_at(&exe.bytes, address)]
 }
 #[test]
 fn weak_loser_relocations_use_strong_winner() {
@@ -194,7 +206,10 @@ fn dead_import_and_got_do_not_allocate_but_visible_exports_are_roots() {
     let o = object(&format!(
         "{START}.section .text.dead,\"ax\"\ndead: call answer\nmov rax, [rip + value@GOTPCREL]\nret\n.section .text.export,\"ax\"\n.globl exported\nexported: ret\n"
     ));
-    let exe = link(&[o, shared_interface()], true).unwrap();
+    let exe = link(&[o.clone(), shared_interface()], true).unwrap();
+    let f = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert!(!f.symbols().any(|s| s.name().unwrap() == "exported"));
+    let exe = export_link(&[o, shared_interface()]).unwrap();
     let f = object::File::parse(exe.bytes.as_slice()).unwrap();
     assert_eq!(f.dynamic_symbols().filter(|s| s.is_undefined()).count(), 0);
     assert!(f.dynamic_symbols().any(|s| s.name().unwrap() == "exported"));
@@ -300,7 +315,7 @@ fn same_named_local_targets_keep_their_original_object_identity() {
     assert_eq!(pointers.len(), 2);
     let read = |address: u64| {
         u64::from_le_bytes(
-            exe.bytes[(address - 0x400000) as usize..(address - 0x400000 + 8) as usize]
+            exe.bytes[super::file_at(&exe.bytes, address)..super::file_at(&exe.bytes, address) + 8]
                 .try_into()
                 .unwrap(),
         )
@@ -419,7 +434,7 @@ fn deep_reverse_order_chain_reaches_cycle_and_discards_unreachable_cycle() {
         .map(|s| (s.name().unwrap(), s.address()))
         .collect();
     for i in 0..COUNT {
-        let at = (addresses[format!("node{i}").as_str()] - 0x400000) as usize;
+        let at = super::file_at(&exe.bytes, addresses[format!("node{i}").as_str()]);
         let data = &exe.bytes[at..at + 16];
         let next = addresses[format!("node{}", (i + 1) % COUNT).as_str()];
         assert_eq!(u64::from_le_bytes(data[..8].try_into().unwrap()), next);
@@ -675,7 +690,7 @@ fn rewritten_target_checks_preserve_reference_and_invalid_symbol_precedence() {
         let symbol = rela as usize + offset * 24 + 12;
         bytes[symbol..symbol + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(
-            link(&[bytes.clone(), shared_interface()], true).unwrap_err(),
+            export_link(&[bytes.clone(), shared_interface()]).unwrap_err(),
             "--gc-sections exports into rewritten .eh_frame are unsupported",
             "export must precede reference scanning: {target} / {invalid_first}"
         );

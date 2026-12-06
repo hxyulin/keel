@@ -207,7 +207,7 @@ impl ReferenceTargets {
 
 pub(super) struct Roots<'a> {
     pub entry: &'a str,
-    pub dynamic: bool,
+    pub exports: super::Exports<'a>,
 }
 
 pub(super) fn collect(
@@ -219,7 +219,7 @@ pub(super) fn collect(
     sframe: &mut Option<(usize, sframe::Table)>,
     sframe_targets: &mut Option<sframe::Bindings>,
 ) -> Result<Vec<Option<usize>>> {
-    let Roots { entry, dynamic } = roots;
+    let Roots { entry, exports } = roots;
     let (lookups, selected) = selected_symbols(units, globals);
     let canonical = |u: usize, s: usize| -> Result<usize> {
         let id = lookups[u].get(s).ok_or("invalid GC relocation symbol")?;
@@ -239,13 +239,11 @@ pub(super) fn collect(
     if let Some(&(u, s)) = globals.get(entry) {
         mark_symbol(lookups[u].get(s).expect("entry symbol"), &mut live);
     }
-    // Match the existing dynamic-export policy, including common symbols.
-    if dynamic {
-        for &(u, s) in globals.values() {
-            let id = lookups[u].get(s).expect("export symbol");
-            if matches!(selected[id].symbol.other & 3, 0 | 3) {
-                mark_symbol(id, &mut live);
-            }
+    // Dynamic exports, including common symbols, are roots.
+    for (&name, &(u, s)) in globals.iter() {
+        let id = lookups[u].get(s).expect("export symbol");
+        if exports.contains(name, selected[id].symbol.other) {
+            mark_symbol(id, &mut live);
         }
     }
     for (i, s) in sections.iter().enumerate() {
@@ -385,12 +383,10 @@ pub(super) fn collect(
         .copied()
         .chain(sframe.as_ref().map(|(i, _)| *i))
     {
-        if dynamic
-            && globals.values().any(|&key| {
-                target(lookups[key.0].get(key.1).expect("export symbol")) == Some(section)
-                    && matches!(units[key.0].symbols[&key.1].other & 3, 0 | 3)
-            })
-        {
+        if globals.iter().any(|(&name, &key)| {
+            target(lookups[key.0].get(key.1).expect("export symbol")) == Some(section)
+                && exports.contains(name, units[key.0].symbols[&key.1].other)
+        }) {
             return Err(format!(
                 "--gc-sections exports into rewritten {} are unsupported",
                 sections[section].name
@@ -640,7 +636,7 @@ mod tests {
             &mut globals,
             Roots {
                 entry: "_start",
-                dynamic: false,
+                exports: crate::elf::Exports::default(),
             },
             &mut None,
             &mut None,
@@ -822,7 +818,7 @@ mod tests {
             &mut globals,
             Roots {
                 entry: "_start",
-                dynamic: false,
+                exports: crate::elf::Exports::default(),
             },
             &mut None,
             &mut None,

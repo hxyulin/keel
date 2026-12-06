@@ -346,7 +346,7 @@ fn merge_absorbs_terminators_and_padding_and_rebases_local_section_targets() {
                 };
                 let pointer = symbol(&file, &format!("{name}_pointer"));
                 assert_eq!(
-                    u64_at(&exe.bytes, (pointer - 0x400000) as usize),
+                    u64_at(&exe.bytes, super::file_at(&exe.bytes, pointer)),
                     section.address() + at as u64 + 8
                 );
                 fdes += 1;

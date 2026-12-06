@@ -6,7 +6,7 @@ fn link(objects: &[Vec<u8>]) -> Result<elf::Executable, keel_link::Error> {
 }
 fn word(exe: &elf::Executable, name: &str) -> u64 {
     let f = object::File::parse(exe.bytes.as_slice()).unwrap();
-    let at = (value(&f, name) - 0x400000) as usize;
+    let at = super::file_at(&exe.bytes, value(&f, name));
     u64::from_le_bytes(exe.bytes[at..at + 8].try_into().unwrap())
 }
 const START: &str = ".text\n.globl _start\n_start: ret\n";
@@ -121,7 +121,7 @@ fn clang_cpp_template_inline_data_and_mixed_unwind() {
                 .count(),
             1
         );
-        let at = (value(&f, "shared") - 0x400000) as usize;
+        let at = super::file_at(&exe.bytes, value(&f, "shared"));
         assert_eq!(
             u32::from_le_bytes(exe.bytes[at..at + 4].try_into().unwrap()),
             19

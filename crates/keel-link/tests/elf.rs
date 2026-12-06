@@ -42,6 +42,17 @@ fn object(source: &str) -> Vec<u8> {
 fn link(objects: &[Vec<u8>]) -> Result<elf::Executable, keel_link::Error> {
     link_with("fixture.o", objects, elf::Options::default())
 }
+/// Links like `link` with `-E`, exporting every visible definition.
+fn export_link(objects: &[Vec<u8>]) -> Result<elf::Executable, keel_link::Error> {
+    link_with(
+        "fixture.o",
+        objects,
+        elf::Options {
+            export_dynamic: true,
+            ..Default::default()
+        },
+    )
+}
 /// Links `objects`, each named `name` in diagnostics.
 fn link_with(
     name: &str,
@@ -62,8 +73,24 @@ fn value(file: &object::File<'_>, name: &str) -> u64 {
         .unwrap()
         .address()
 }
+/// The file offset of `address` in an executable, through its LOAD headers.
+fn file_at(bytes: &[u8], address: u64) -> usize {
+    let read = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let phoff = read(32) as usize;
+    let phnum = u16::from_le_bytes(bytes[56..58].try_into().unwrap()) as usize;
+    (0..phnum)
+        .map(|i| phoff + i * 56)
+        .filter(|&h| u32::from_le_bytes(bytes[h..h + 4].try_into().unwrap()) == 1)
+        .find_map(|h| {
+            let (offset, vaddr, memsz) = (read(h + 8), read(h + 16), read(h + 40));
+            (vaddr..vaddr + memsz)
+                .contains(&address)
+                .then(|| (offset + address - vaddr) as usize)
+        })
+        .unwrap_or_else(|| panic!("{address:#x} is outside every LOAD"))
+}
 fn word(bytes: &[u8], address: u64) -> u64 {
-    let at = (address - 0x400000) as usize;
+    let at = file_at(bytes, address);
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 const START: &str = ".text\n.globl _start\n_start:\nmov eax,60\nmov edi,42\nsyscall\n";
@@ -117,7 +144,7 @@ fn common_merges_and_strong_overrides_weak_in_both_orders() {
                 .size(),
             64
         );
-        let at = (value(&file, "answer") - 0x400000) as usize;
+        let at = file_at(&exe.bytes, value(&file, "answer"));
         assert_eq!(&exe.bytes[at..at + 5], &[0xb8, 42, 0, 0, 0]);
         assert_eq!(file.section_by_name(".bss").unwrap().size(), 64);
     }
@@ -506,7 +533,7 @@ fn dynamic_metadata_imports_exports_and_writable_pointer_relocations() {
         ".text\n.globl _start\n_start:\ncall answer\nmov rax,qword ptr [rip+value@GOTPCREL]\nret\n.data\n.globl pointer\npointer:\n.quad answer+1\n",
     );
     let shared = shared_interface();
-    let exe = link(&[main, shared]).unwrap();
+    let exe = export_link(&[main, shared]).unwrap();
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
     assert_eq!(
         file.dynamic_symbols().filter(|s| s.is_undefined()).count(),
@@ -522,6 +549,75 @@ fn dynamic_metadata_imports_exports_and_writable_pointer_relocations() {
         b"/lib64/ld-linux-x86-64.so.2\0"
     );
     assert_eq!(file.section_by_name(".plt").unwrap().size(), 8);
+}
+#[test]
+fn executables_export_what_libraries_reference_unless_exporting_all() {
+    // The GNU-built library has an undefined reference to `prop`.
+    let library = include_bytes!("fixtures/gnu-notes/libundefined.so").to_vec();
+    let main = object(&format!(
+        "{START}.globl prop, internal\nprop: ret\ninternal: ret\n"
+    ));
+    let exported = |options: elf::Options| {
+        let exe = link_with("fixture.o", &[main.clone(), library.clone()], options).unwrap();
+        let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+        let mut names = file
+            .dynamic_symbols()
+            .filter(|s| !s.is_undefined())
+            .map(|s| s.name().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    assert_eq!(exported(elf::Options::default()), ["prop"]);
+    assert_eq!(
+        exported(elf::Options {
+            export_dynamic: true,
+            ..Default::default()
+        }),
+        ["_start", "internal", "prop"]
+    );
+}
+#[test]
+fn relro_covers_dynamic_tables_and_loads_share_file_pages() {
+    let main = object(
+        ".text\n.globl _start\n_start:\ncall answer\nmov rax,qword ptr [rip+value@GOTPCREL]\nret\n.section .data.rel.ro,\"aw\"\nfixed: .quad answer\n.data\nmutable: .quad 1\n",
+    );
+    let exe = link(&[main, shared_interface()]).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let phnum = u16::from_le_bytes(exe.bytes[56..58].try_into().unwrap()) as usize;
+    let headers = exe.bytes[64..64 + 56 * phnum].as_chunks::<56>().0;
+    let field = |h: &[u8; 56], at: usize| u64::from_le_bytes(h[at..at + 8].try_into().unwrap());
+    let kind = |h: &[u8; 56]| u32::from_le_bytes(h[..4].try_into().unwrap());
+    let relro = headers.iter().find(|h| kind(h) == 0x6474_e552).unwrap();
+    let (start, end) = (field(relro, 16), field(relro, 16) + field(relro, 40));
+    assert_eq!(end % 4096, 0);
+    // The local GOT holds link-time constants and stays read-only, so the
+    // writable tables are the dynamic section, import slots and relocated data.
+    let writable = file
+        .sections()
+        .filter(
+            |s| matches!(s.flags(), object::SectionFlags::Elf { sh_flags } if sh_flags & 1 != 0),
+        )
+        .map(|s| s.name().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    for name in [".dynamic", ".got.imports", ".data.rel.ro"] {
+        assert!(writable.iter().any(|w| w == name), "{name}");
+        let s = file.section_by_name(name).unwrap();
+        assert!(
+            start <= s.address() && s.address() + s.size() <= end,
+            "{name}"
+        );
+    }
+    let data = file.section_by_name(".data").unwrap();
+    assert!(data.address() >= end);
+    // Each load maps from a file offset congruent to its address, while
+    // segments other than code continue the file instead of padding to a page.
+    let loads = headers.iter().filter(|h| kind(h) == 1).collect::<Vec<_>>();
+    assert_eq!(loads.len(), 4);
+    for h in &loads {
+        assert_eq!(field(h, 8) % 4096, field(h, 16) % 4096);
+    }
+    assert!(exe.bytes.len() < 4 * 4096, "{}", exe.bytes.len());
 }
 #[test]
 fn direct_references_to_imported_data_use_a_copy_relocation() {
@@ -571,7 +667,7 @@ fn dynamic_hash_table_finds_every_symbol() {
     let functions: String = (0..100)
         .map(|i| format!(".globl f{i}\nf{i}: ret\n"))
         .collect();
-    let exe = link(&[
+    let exe = export_link(&[
         object(&format!("{START}call answer\n{functions}")),
         shared_interface(),
     ])
@@ -611,7 +707,7 @@ fn the_most_constraining_visibility_of_a_name_applies() {
     };
     let definition = object(".data\n.globl value\nvalue: .quad 4\n");
     for (visibility, exported) in [(".globl", true), (".hidden", false)] {
-        let exe = link(&[main(visibility), definition.clone(), shared.clone()]).unwrap();
+        let exe = export_link(&[main(visibility), definition.clone(), shared.clone()]).unwrap();
         let file = object::File::parse(exe.bytes.as_slice()).unwrap();
         assert_eq!(
             file.dynamic_symbols().any(|s| s.name().unwrap() == "value"),
@@ -719,7 +815,7 @@ fn tls_template_and_x86_offsets() {
         };
         let actual = if kind == 22 {
             let got = f.section_by_name(".got.tls").unwrap();
-            let at = (value(&f, "tls_offset") - 0x400000) as usize;
+            let at = file_at(&exe.bytes, value(&f, "tls_offset"));
             let delta = i32::from_le_bytes(exe.bytes[at..at + 4].try_into().unwrap());
             assert_eq!(
                 (value(&f, "tls_offset") as i64 + i64::from(delta)) as u64,
@@ -856,7 +952,7 @@ fn extended_output_section_indexes_round_trip() {
         }
     }
     source.push_str(".section .dynamic,\"aw\",@progbits\n.quad 0,0\n.section .data.last,\"aw\",@progbits\n.globl last_section\nlast_section: .quad 7\n.globl absolute\n.set absolute, 65521\n");
-    let exe = link(&[object(&source), shared_interface()]).unwrap();
+    let exe = export_link(&[object(&source), shared_interface()]).unwrap();
     let f = object::File::parse(exe.bytes.as_slice()).unwrap();
     let symbol = f
         .symbols()

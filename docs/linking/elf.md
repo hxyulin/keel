@@ -66,13 +66,14 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--relax-got`, `--no-relax-got` | Opt-in x86-64 GOT-load relaxation (last option wins). |
 | `--merge-constants`, `--no-merge-constants` | Opt-in record and exact string pooling (last option wins). |
 | `-S`, `--strip-debug` | Omit input `.debug_*` sections. |
+| `-E`, `--export-dynamic`, `--no-export-dynamic` | Export every visible definition in `.dynsym`, or only those a linked shared library looks up (the default; last option wins). |
 | `--` | End of options. |
 | `--target aarch64-apple-darwin` | Use the [Mach-O linker](macho.md) instead. |
 | `--system ...` | Forward to the Clang driver instead. |
 
 Other options are rejected. As in GNU ld, a known multi-letter option may take
-one dash: `-entry=SYM` is `--entry=SYM`, and `-export-dynamic` is rejected as
-an option rather than read as `-e xport-dynamic`. `-Ttext=`, `-Tdata=` and
+one dash: `-entry=SYM` is `--entry=SYM`, and `-export-dynamic` is
+`--export-dynamic` rather than `-e xport-dynamic`. `-Ttext=`, `-Tdata=` and
 `-Tbss=` are rejected; set section addresses in a linker script. `--target`
 also accepts `--target=TRIPLE` and `-target TRIPLE`. Native Linux links also search the conventional
 x86-64 Linux library directories. Cross links consult only explicit paths and
@@ -122,9 +123,15 @@ For bounded GNU script final linking through the library API, see
   reference across the top of the address space, or across the
   canonical-address gap with `PC64`, uses the short wrapped distance. The
   default and script layouts share this encoder.
-- The default layout uses base `0x400000`, 4 KiB segment alignment, separate R/RX/RW LOAD
-  segments, zero-filled BSS and a non-executable `GNU_STACK` header. Static
-  output has no interpreter or dynamic relocations.
+- The default layout uses base `0x400000` and the maximum page size (4 KiB on
+  x86-64, 64 KiB on AArch64) for LOAD alignment. The file and program headers
+  are followed by read-only data, code, the RELRO data of dynamic output, then
+  the other writable data and zero-filled BSS. Each LOAD starts on a new page
+  in the address space. The code LOAD also starts and ends on a page boundary
+  in the file, as GNU ld's `-z separate-code` does, so no data is mapped
+  executable. The other LOADs continue the file where the previous one ended,
+  at an address one or more pages further on. There is a non-executable
+  `GNU_STACK` header. Static output has no interpreter or dynamic relocations.
 - Section headers and local/global symbol tables for `readelf`, `nm` and
   debugger function bounds. Input `.debug_*` sections are kept; see
   [Debug information](#debug-information). Other nonallocated metadata is
@@ -133,7 +140,10 @@ For bounded GNU script final linking through the library API, see
   with a generated `.eh_frame_hdr` and `PT_GNU_EH_FRAME` search index. See
   [Runtime unwind scope](#runtime-unwind-scope).
 - Dynamic output includes a writable `DT_DEBUG` slot for the loader and
-  debugger.
+  debugger. Its `.dynamic`, GOTs, `.data.rel.ro` and preinit/init/fini arrays
+  form a `PT_GNU_RELRO` range that ends on a 4 KiB boundary, so the loader
+  makes them read-only once relocations are applied. Imports bind eagerly, so
+  their GOT is part of the range.
 
 Not supported: static libc, static PIE, shared-object
 output, native IFUNC/GNU-unique definitions, REL
@@ -249,8 +259,10 @@ absolute field that targets the image, is an error that names the input
 object, target and section; compile that code with `-fPIE` or link with
 `-no-pie`.
 
-- Visible executable definitions are exported in `.dynsym`, so libraries can
-  call back into the executable. Strong undefined references in a shared library
+- A visible executable definition is exported in `.dynsym` when a linked shared
+  library looks it up: an undefined reference, or a preemptible definition the
+  executable interposes. `-E` exports every visible definition, for libraries
+  loaded with `dlopen`. Strong undefined references in a shared library
   can pull definitions from later archives.
 - Every explicitly supplied shared library becomes `DT_NEEDED`, in input order.
   Repeated SONAMEs coalesce; conflicting interfaces for one SONAME are errors.
@@ -352,9 +364,8 @@ Roots:
 - Every preinit/init/fini array, `.init`, `.fini` and admitted empty
   `.tm_clone_table`, together with their relocation targets. The selected
   `.note.ABI-tag` stays.
-- When any shared library is linked, every default/protected-visible executable
-  definition (preserving the existing export-all policy). Hidden definitions
-  are reached only through references.
+- Every dynamic export (see [Static archives and shared libraries](#static-archives-and-shared-libraries)).
+  Hidden definitions are reached only through references.
 
 A **live** undefined `__start_NAME`/`__stop_NAME` reference retains every
 contribution named `NAME` (C-identifier names only, matching GNU ld's default;
@@ -624,8 +635,8 @@ Format references: [System V ELF ABI](https://gabi.xinuos.com/elf/) and
 
 ## AArch64 Linux
 
-The native linker produces fixed-address ELF executables with 64 KiB load
-alignment and a non-executable GNU stack. It uses `_start` by default and
+The native linker produces fixed-address or position-independent ELF
+executables with 64 KiB load alignment and a non-executable GNU stack. It uses `_start` by default and
 accepts `-e` to select another entry symbol. The linker supports ABS64/32,
 PREL64/32, branch and literal-load relocations, ADR, ADRP, ADD low-12,
 load/store low-12 and GOT page/load references. It diagnoses overflow,
@@ -634,9 +645,9 @@ misalignment and unsupported relocations. Branch veneers are unavailable.
 Dynamic links use eager GOT/PLT binding and default to
 `/lib/ld-linux-aarch64.so.1`. Dynamic initialization arrays and TLS use the
 shared ELF metadata. [Hosted C programs](#hosted-c-programs) get the
-installed AArch64 C runtime the same way as on x86-64. Use `link --system` to
-retain full executable debug information. Native linking diagnoses omitted linker debug
-inputs. GNU properties are outside the native linker's scope.
+installed AArch64 C runtime the same way as on x86-64. [Debug
+information](#debug-information) is kept as on x86-64. GNU properties are
+outside the native linker's scope.
 
 ## Thread-local storage
 

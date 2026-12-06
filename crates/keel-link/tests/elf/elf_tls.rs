@@ -175,7 +175,7 @@ fn executable_definitions_use_static_tls_records() {
         assert_eq!(word(&exe.bytes, got + 32), 0);
         assert_eq!(word(&exe.bytes, got + 48), tp);
         // The descriptor resolver returns the TP offset the descriptor holds.
-        let resolver = (word(&exe.bytes, got + 40) - 0x400000) as usize;
+        let resolver = super::file_at(&exe.bytes, word(&exe.bytes, got + 40));
         let stub: &[u8] = if arm {
             &[0x00, 0x04, 0x40, 0xf9, 0xc0, 0x03, 0x5f, 0xd6]
         } else {

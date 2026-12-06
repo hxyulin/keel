@@ -9,7 +9,7 @@ fn word(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 fn pointer(exe: &[u8], file: &object::File<'_>, name: &str) -> u64 {
-    word(exe, (value(file, name) - 0x400000) as usize)
+    word(exe, super::file_at(exe, value(file, name)))
 }
 fn interface() -> Vec<u8> {
     let mut image=link(&[obj(".text\n.globl _start\n_start: ret\n.data\n.globl _DYNAMIX\n_DYNAMIX: .quad 0\n.section .dynamic,\"aw\",@progbits\n.quad 0,0\n")]).unwrap().bytes;

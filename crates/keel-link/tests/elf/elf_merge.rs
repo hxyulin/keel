@@ -257,7 +257,17 @@ fn clang_objects_match_an_independent_elf_linker_and_export_remapped_addresses()
         String::from_utf8_lossy(&output.stderr)
     );
     let library = std::fs::read(dir.join("helper.so")).unwrap();
-    let candidate = link(&[input, library], true, true);
+    let candidate = link_with(
+        "merge.o",
+        &[input, library],
+        elf::Options {
+            merge_constants: true,
+            gc_sections: true,
+            export_dynamic: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let file = object::File::parse(candidate.bytes.as_slice()).unwrap();
     for name in ["first", "second", "text", "duplicate"] {
         let exported = file

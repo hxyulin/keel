@@ -746,6 +746,7 @@ impl Dynamic {
         bytes: &mut [u8],
         sections: &[Section],
         definitions: &BTreeMap<&str, (u64, u32)>,
+        headers: &[usize],
     ) -> Result<()> {
         let at = |i: usize| sections[i].offset as usize;
         let symbol_count = self.imports.len() + self.definitions.len() + 1;
@@ -764,7 +765,7 @@ impl Dynamic {
             if let Some(address) = self.copy_address(name, sections) {
                 // The copy is a definition here, so the library's own
                 // references bind to it as well.
-                let section = u16::try_from(self.dynbss + 1)
+                let section = u16::try_from(headers[self.dynbss])
                     .ok()
                     .filter(|i| *i < object::elf::SHN_LORESERVE)
                     .ok_or("too many sections for a copy relocation")?;

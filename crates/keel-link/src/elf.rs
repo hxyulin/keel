@@ -93,6 +93,9 @@ pub struct Options {
     pub pie: bool,
     /// Omit input `.debug_*` sections. Disabled by default.
     pub strip_debug: bool,
+    /// Export every visible definition in `.dynsym`, not only those a linked
+    /// shared library looks up. Disabled by default.
+    pub export_dynamic: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -109,6 +112,7 @@ impl Default for Options {
             runpath: Vec::new(),
             pie: false,
             strip_debug: false,
+            export_dynamic: false,
         }
     }
 }
@@ -271,11 +275,25 @@ impl Unit<'_> {
         });
     }
 }
+/// A LOAD segment. `offset`, `file_end` and `memory_end` are image offsets
+/// (addresses minus `BASE`); the segment's bytes start at file offset
+/// `offset - skip`.
 struct Segment {
     flags: u32,
     offset: u64,
     file_end: u64,
     memory_end: u64,
+    skip: u64,
+}
+
+/// The file offset of image offset `at`: the image without the address
+/// gaps between segments.
+fn file_offset(segments: &[Segment], at: u64) -> u64 {
+    segments
+        .iter()
+        .rev()
+        .find(|s| s.offset <= at)
+        .map_or(at, |s| at - s.skip)
 }
 fn align(n: u64, a: u64) -> Result<u64> {
     if !a.is_power_of_two() || a > LIMIT {
@@ -451,7 +469,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         &mut globals,
         &mut commons,
         &options,
-        !libraries.is_empty(),
+        Exports::new(&options, libraries),
     )?;
     merge_metadata(&mut parsed, &mut sframe_targets, options.gc_sections)?;
     let ordered = ordered(&globals);
@@ -510,7 +528,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let mut dynamic = if !dynamic_output {
         None
     } else {
-        let definitions = dynamic_definitions(&units, &ordered, &common_sizes);
+        let exports = Exports::new(&options, libraries);
+        let definitions = dynamic_definitions(&units, &ordered, &common_sizes, exports);
         let lifecycle = lifecycle::Plan::new(&sections, &units, &globals)?;
         Some(dynamic::Dynamic::prepare(
             &mut sections,
@@ -530,7 +549,21 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         &object_properties,
         dynamic.as_ref().is_some_and(|d| !d.stubs.is_empty()),
     )?;
-    let (segments, placement) = layout(&mut sections, page)?;
+    let protect = dynamic.is_some();
+    // Program headers: PHDR, INTERP and DYNAMIC for dynamic output, up to four
+    // LOADs, TLS, GNU_EH_FRAME, GNU_SFRAME, notes, GNU_RELRO and GNU_STACK.
+    let phnum = 4
+        + usize::from(tls_header(&sections).is_some())
+        + usize::from(unwind_header.is_some())
+        + usize::from(sframe_section.is_some())
+        + note_plan.header_count()
+        + if protect { 5 } else { 1 };
+    let header_space = (64 + 56 * phnum) as u64;
+    let Layout {
+        segments,
+        placement,
+        relro,
+    } = layout(&mut sections, page, header_space, protect)?;
     let mut linker_symbols = bounds;
     linker_symbols.insert("_GLOBAL_OFFSET_TABLE_".into(), (got.section, false));
     if let Some(d) = &dynamic {
@@ -549,10 +582,15 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         common_sizes: &common_sizes,
         relative: &relative,
         headers: &headers,
+        segments: &segments,
         arm,
     };
     let entry = placed.entry(&options.entry)?;
-    let file_end = segments.iter().map(|s| s.file_end).max().unwrap_or(page);
+    let file_end = segments
+        .iter()
+        .map(|s| s.file_end)
+        .max()
+        .unwrap_or(header_space);
     let mut bytes = placed.blank_image(file_end, arm);
     let written = placed.write_sections(&mut bytes, &got, dynamic.as_ref(), arm);
     // Report failures in the order of the serial phases: GOT slots, TLS
@@ -582,21 +620,40 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         )?;
     }
     if let Some(d) = dynamic.as_mut() {
-        d.emit(&mut bytes, &sections, &placed.dynamic_exports()?)?;
+        d.emit(
+            &mut bytes,
+            &sections,
+            &placed.dynamic_exports()?,
+            &headers.of,
+        )?;
     }
     if let Some(header) = unwind_header {
         unwind::emit(&mut bytes, &sections, &unwind_sections, header)?;
     }
+    // Close the address gaps between segments. Copying in segment order is
+    // safe because each segment moves down by at least as much as the last.
+    let mut file_end = 0;
+    for segment in &segments {
+        let at = segment.offset as usize;
+        let to = at - segment.skip as usize;
+        // Padding between segments stays zero.
+        bytes[file_end..to].fill(0);
+        bytes.copy_within(at..segment.file_end as usize, to);
+        file_end = to + (segment.file_end - segment.offset) as usize;
+    }
+    bytes.truncate(file_end);
     let debug = (!options.strip_debug).then(|| debug::Layout::new(&units));
     let (shoff, section_headers) = placed.tables(&mut bytes, dynamic.as_ref(), debug.as_ref())?;
     let phdrs = program_headers(
         &sections,
         &segments,
         page,
+        header_space,
         dynamic.as_ref(),
         unwind_header,
         sframe_section.as_ref().map(|(section, _)| *section),
         &note_plan,
+        relro,
     )?;
     write_file_header(
         &mut bytes,
@@ -608,12 +665,13 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     if options.pie {
         put16(&mut bytes, 16, object::elf::ET_DYN);
     }
-    for (index, header) in phdrs.into_iter().enumerate() {
+    for (index, mut header) in phdrs.into_iter().enumerate() {
         let address = if header.0 == object::elf::PT_GNU_STACK {
             0
         } else {
             BASE + header.2
         };
+        header.2 = file_offset(&segments, header.2);
         write_program_header(&mut bytes, index, header, [address, address]);
     }
     Ok(Executable { bytes, warnings })
@@ -1338,7 +1396,7 @@ fn collect(
     globals: &mut Globals,
     commons: &mut Commons,
     options: &Options,
-    dynamic: bool,
+    exports: Exports,
 ) -> Result<Option<sframe::Bindings>> {
     let Parsed {
         sections,
@@ -1361,7 +1419,7 @@ fn collect(
             globals,
             gc::Roots {
                 entry: &options.entry,
-                dynamic,
+                exports,
             },
             sframe_section,
             &mut sframe_targets,
@@ -1684,15 +1742,41 @@ fn plan_got(
 
 /// The executable's dynamic symbol definitions: every selected global with
 /// default or protected visibility in a retained section.
+/// Which visible executable definitions `.dynsym` exports: every one with
+/// `--export-dynamic`, otherwise those a linked shared library looks up, as
+/// GNU ld and LLD do. Exports are GC roots.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Exports<'a> {
+    all: bool,
+    libraries: &'a [dynamic::Library<'a>],
+}
+
+impl<'a> Exports<'a> {
+    fn new(options: &Options, libraries: &'a [dynamic::Library<'a>]) -> Self {
+        Self {
+            all: options.export_dynamic,
+            libraries,
+        }
+    }
+
+    /// Whether a definition named `name` with `st_other` visibility `other`
+    /// is exported.
+    pub(super) fn contains(&self, name: &str, other: u8) -> bool {
+        matches!(other & 3, 0 | 3)
+            && (self.all || self.libraries.iter().any(|l| l.references.contains(name)))
+    }
+}
+
 fn dynamic_definitions(
     units: &[Unit],
     ordered: &OrderedGlobals,
     common_sizes: &BTreeMap<&str, u64>,
+    exports: Exports,
 ) -> Vec<dynamic::Definition> {
     let mut definitions = Vec::new();
     for &(name, (ui, si)) in ordered {
         let s = &units[ui].symbols[&si];
-        if s.other & 3 == 2 || s.other & 3 == 1 {
+        if !exports.contains(name, s.other) {
             continue;
         }
         if matches!(s.section,SymbolSection::Section(i) if !units[ui].sections.contains_key(&i.0)) {
@@ -1835,38 +1919,98 @@ fn output_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// Assign each section its image offset. Returns the LOAD segments and the
-/// sections in the order they were placed.
-fn layout(sections: &mut [Section], page: u64) -> Result<(Vec<Segment>, Vec<usize>)> {
+/// The smallest unit of memory protection RELRO plans for; GNU ld and LLD
+/// use the same common page size.
+const RELRO_PAGE: u64 = 4096;
+
+/// Whether a writable section is only written while relocations are applied,
+/// so the loader can make it read-only afterwards (GNU_RELRO). Imports bind
+/// eagerly, so the import GOT qualifies.
+fn relro_section(s: &Section) -> bool {
+    let name = output_name(&s.name);
+    s.flags & 1 != 0
+        && !s.bss
+        && !is_tls(s)
+        && (matches!(
+            name,
+            ".data.rel.ro" | ".dynamic" | ".got" | ".got.tls" | ".got.imports"
+        ) || [
+            ".init_array",
+            ".fini_array",
+            ".preinit_array",
+            ".ctors",
+            ".dtors",
+        ]
+        .iter()
+        .any(|p| name == *p || name.strip_prefix(p).is_some_and(|r| r.starts_with('.'))))
+}
+
+struct Layout {
+    segments: Vec<Segment>,
+    /// Every section, in the order it was placed.
+    placement: Vec<usize>,
+    /// The image offset and size of the GNU_RELRO range.
+    relro: Option<(u64, u64)>,
+}
+
+/// Assign each section its image offset (its address minus `BASE`).
+///
+/// The first `header_space` bytes hold the file and program headers. The
+/// segments are read-only data, code, RELRO data when `protect` is set, then
+/// the other writable data and BSS. Each segment starts on a new page of the
+/// address space. The code segment also starts and ends on a page boundary in
+/// the file, so no data is mapped executable. Other segments continue the file
+/// where the previous one ended: file offsets and addresses stay congruent
+/// modulo the page size, and the address gap is the segment's `skip`.
+fn layout(sections: &mut [Section], page: u64, header_space: u64, protect: bool) -> Result<Layout> {
     let has_tdata = sections.iter().any(|s| is_tls(s) && !s.bss);
+    let tls_align = sections
+        .iter()
+        .filter(|s| is_tls(s))
+        .map(|s| s.align)
+        .max()
+        .unwrap_or(1);
     let registration_alignments = bounds::alignments(sections);
-    let mut segments = Vec::new();
-    let mut placement = Vec::with_capacity(sections.len());
-    // Header space holds three LOADs and a non-executable GNU_STACK header.
-    let mut cursor = page;
+    // (permissions, initialized sections, zero-filled sections) per segment.
+    let mut classes = Vec::new();
     for permissions in [4, 5, 6] {
-        let start = if permissions == 4 {
-            0
-        } else {
-            align(cursor, page)?
-        };
-        cursor = if permissions == 4 { page } else { start };
-        let mut file_end = cursor;
-        for bss in [false, true] {
-            let mut order = bounds::order(sections, lifecycle::order(sections, permissions, bss));
-            order.sort_by_key(|&i| {
-                if bss {
-                    !is_tls(&sections[i])
+        let [mut data, mut zero] = [false, true]
+            .map(|bss| bounds::order(sections, lifecycle::order(sections, permissions, bss)));
+        // TLS data ends the initialized sections and TLS zero-fill begins the
+        // zero-filled ones, so the TLS template is contiguous.
+        data.sort_by_key(|&i| is_tls(&sections[i]));
+        zero.sort_by_key(|&i| !is_tls(&sections[i]));
+        if permissions == 6 && protect {
+            let (relro, rest): (Vec<_>, Vec<_>) =
+                data.into_iter().partition(|&i| relro_section(&sections[i]));
+            classes.push((permissions, relro, Vec::new()));
+            data = rest;
+        }
+        classes.push((permissions, data, zero));
+    }
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut placement = Vec::with_capacity(sections.len());
+    let mut relro = None;
+    let mut cursor = header_space;
+    for (class, (permissions, data, zero)) in classes.into_iter().enumerate() {
+        let relro_class = protect && class == 2;
+        let (start, skip) = match segments.last() {
+            None => (0, 0),
+            Some(last) => {
+                let file_end = last.file_end - last.skip;
+                let file = if permissions == 5 || last.flags == 5 {
+                    align(file_end, page)?
                 } else {
-                    is_tls(&sections[i])
-                }
-            });
-            let tls_align = sections
-                .iter()
-                .filter(|s| is_tls(s))
-                .map(|s| s.align)
-                .max()
-                .unwrap_or(1);
+                    file_end
+                };
+                // The first address on a new page congruent with `file`.
+                let skip = align(align(cursor, page)?.saturating_sub(file), page)?;
+                cursor = end(file, skip)?;
+                (cursor, skip)
+            }
+        };
+        let mut file_end = cursor;
+        for (bss, order) in [(false, data), (true, zero)] {
             let mut first_tls = true;
             for index in order {
                 let section = &mut sections[index];
@@ -1892,16 +2036,26 @@ fn layout(sections: &mut [Section], page: u64) -> Result<(Vec<Segment>, Vec<usiz
                 }
             }
         }
-        if cursor > start {
+        if cursor > start || segments.is_empty() {
+            if relro_class {
+                // Protect through the end of the last page RELRO data uses.
+                let size = align_mapped(cursor, RELRO_PAGE)? - start;
+                relro = Some((start, size));
+            }
             segments.push(Segment {
                 flags: permissions,
                 offset: start,
                 file_end,
                 memory_end: cursor,
+                skip,
             });
         }
     }
-    Ok((segments, placement))
+    Ok(Layout {
+        segments,
+        placement,
+        relro,
+    })
 }
 
 /// `(r_offset, symbol, r_type, r_addend)` of a dynamic relocation.
@@ -1937,6 +2091,7 @@ struct Placed<'a> {
     common_sizes: &'a BTreeMap<&'a str, u64>,
     relative: &'a pie::Plan,
     headers: &'a Headers,
+    segments: &'a [Segment],
     arm: bool,
 }
 
@@ -2454,7 +2609,7 @@ impl<'a> Placed<'a> {
                 kind,
                 flags,
                 BASE + first.offset,
-                first.offset,
+                file_offset(self.segments, first.offset),
                 last.offset + last.size - first.offset,
                 link,
                 info,
@@ -2565,14 +2720,17 @@ fn local_symbols<'a, 'b>(units: &'b [Unit<'a>]) -> impl Iterator<Item = (usize, 
 
 /// Program headers, in file order: PHDR and INTERP for dynamic output, the LOAD
 /// segments, DYNAMIC, GNU_EH_FRAME, GNU_SFRAME, notes and GNU_STACK.
+#[allow(clippy::too_many_arguments)]
 fn program_headers(
     sections: &[Section],
     segments: &[Segment],
     page: u64,
+    header_space: u64,
     dynamic: Option<&dynamic::Dynamic>,
     unwind_header: Option<usize>,
     sframe_section: Option<usize>,
     note_plan: &notes::Plan,
+    relro: Option<(u64, u64)>,
 ) -> Result<Vec<ProgramHeader>> {
     let tls = tls_header(sections);
     let phnum = segments.len()
@@ -2581,9 +2739,10 @@ fn program_headers(
         + usize::from(unwind_header.is_some())
         + usize::from(sframe_section.is_some())
         + note_plan.header_count()
+        + usize::from(relro.is_some())
         + if dynamic.is_some() { 3 } else { 0 };
-    if 64 + 56 * phnum > page as usize {
-        return Err("ELF program headers exceed the reserved first page".into());
+    if 64 + 56 * phnum as u64 > header_space {
+        return Err("ELF program headers exceed their reserved space".into());
     }
     let mut phdrs = Vec::new();
     if let Some(d) = dynamic {
@@ -2617,6 +2776,9 @@ fn program_headers(
         phdrs.push(tls);
     }
     phdrs.extend(note_plan.headers(sections));
+    if let Some((start, size)) = relro {
+        phdrs.push((object::elf::PT_GNU_RELRO, 4, start, size, size, 1));
+    }
     phdrs.push((0x6474e551, 6, 0, 0, 0, 16));
     if phdrs.len() != phnum {
         return Err("inconsistent ELF program header count".into());
