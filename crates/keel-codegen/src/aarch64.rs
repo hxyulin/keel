@@ -4713,12 +4713,12 @@ impl<'a> FunctionCompiler<'a> {
             // Stores may already hold a spilled value in S0 and use S1 for
             // their base. S2 is distinct from both and from allocated GPRs.
             let index = self.use_reg(address.index, S2);
-            return Address::index(
-                Reg::x(base),
-                Reg::x(index),
-                "lsl",
-                Some(address.shift.into()),
-            );
+            let (index, extend) = match address.extend {
+                None => (Reg::x(index), "lsl"),
+                Some(true) => (Reg::w(index), "sxtw"),
+                Some(false) => (Reg::w(index), "uxtw"),
+            };
+            return Address::index(Reg::x(base), index, extend, Some(address.shift.into()));
         }
         Address::base(Reg::x(self.use_reg(addr, scratch)))
     }

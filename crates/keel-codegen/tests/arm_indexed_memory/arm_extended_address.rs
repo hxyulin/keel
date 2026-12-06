@@ -264,3 +264,110 @@ fn native_signed_unsigned_wraparound_and_spilled_leaves_match_integer_oracle() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+fn access_source(name: &str, signed: bool, shift: u8, store: bool) -> String {
+    let ext = if signed { "sext" } else { "uext" };
+    let (params, access) = if store {
+        ("ptr,i32,i64", "store v6,v5\n v7 = iconst.i64 0\n return v7")
+    } else {
+        ("ptr,i32", "v7 = load.i64 v5\n return v7")
+    };
+    let block = if store {
+        "v0:ptr,v1:i32,v6:i64"
+    } else {
+        "v0:ptr,v1:i32"
+    };
+    format!(
+        "func @{name}({params})->i64 cc(c) {{
+block0({block}):
+ v2 = {ext}.i64 v1
+ v3 = iconst.i64 {shift}
+ v4 = shl v2,v3
+ v5 = ptradd v0,v4
+ {access}
+}}"
+    )
+}
+#[test]
+fn loads_and_stores_extend_a_single_use_w_index() {
+    // The access's own scale; at shift 0 the extended add cover takes the
+    // address first.
+    let shift = 3;
+    for signed in [false, true] {
+        let extend = if signed { "sxtw" } else { "uxtw" };
+        let operand = format!(", {extend} #{shift}]");
+        for store in [false, true] {
+            let src = access_source("f", signed, shift, store);
+            for pools in [&EMPTY, &keel_codegen::aarch64::REGISTERS] {
+                let (s, _) = compile(&src, SelectionTier::Full, AllocationTier::Full, pools);
+                assert!(s.contains(&operand), "{s}");
+                assert!(!s.contains(&format!("\t{extend}\t")), "{s}");
+            }
+            // Without tree selection, the access keeps a plain base.
+            let (s, _) = compile(&src, SelectionTier::Covers, AllocationTier::Full, &EMPTY);
+            assert!(!s.contains(&operand), "{s}");
+        }
+    }
+    // A second use keeps the extension materialized.
+    let shared =
+        access_source("f", true, 3, false).replace(" return v7", " v8 = iadd v7,v2\n return v8");
+    let (s, _) = compile(&shared, SelectionTier::Full, AllocationTier::Full, &EMPTY);
+    assert!(!s.contains(", sxtw #3]"), "{s}");
+}
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn native_extended_w_index_loads_and_stores_match_c() {
+    use std::{fs, process::Command};
+    let dir = std::env::temp_dir().join(format!("keel-extended-access-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut ir = String::new();
+    let mut declarations = String::new();
+    let mut checks = String::new();
+    let shift = 3;
+    for signed in [false, true] {
+        let ld = format!("ld{}_{shift}", u8::from(signed));
+        let st = format!("st{}_{shift}", u8::from(signed));
+        ir.push_str(&access_source(&ld, signed, shift, false));
+        ir.push('\n');
+        ir.push_str(&access_source(&st, signed, shift, true));
+        ir.push('\n');
+        declarations.push_str(&format!(
+            "extern int64_t {ld}(void*,int32_t);\nextern int64_t {st}(void*,int32_t,int64_t);\n"
+        ));
+        // Unsigned indexes stay non-negative; signed ones also go below
+        // the base, which only SXTW addresses correctly.
+        let low = if signed { -8 } else { 0 };
+        checks.push_str(&format!(
+            "for(int32_t i={low};i<=8;i++){{char*p=mid+((int64_t)i<<{shift});int64_t v;memcpy(&v,p,8);if({ld}(mid,i)!=v)return __LINE__;{st}(mid,i,v^0x5a5a);int64_t w;memcpy(&w,p,8);if(w!=(v^0x5a5a))return __LINE__;}}\n"
+        ));
+    }
+    let c = format!(
+        "#include <stdint.h>\n#include <string.h>\n{declarations}\nint main(void){{ static int64_t a[64];for(int j=0;j<64;j++)a[j]=(int64_t)0x9e3779b97f4a7c15*(j+1);char*mid=(char*)&a[32];\n{checks}return 0;}}"
+    );
+    fs::write(dir.join("driver.c"), c).unwrap();
+    for (n, pools) in [&EMPTY, &keel_codegen::aarch64::REGISTERS]
+        .into_iter()
+        .enumerate()
+    {
+        let (_, obj) = compile(&ir, SelectionTier::Full, AllocationTier::Full, pools);
+        fs::write(dir.join("f.o"), obj).unwrap();
+        let exe = dir.join(format!("run{n}"));
+        assert!(
+            Command::new("/usr/bin/clang")
+                .arg("-O2")
+                .arg(dir.join("driver.c"))
+                .arg(dir.join("f.o"))
+                .arg("-o")
+                .arg(&exe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let status = Command::new(&exe).status().unwrap();
+        assert!(
+            status.success(),
+            "driver failed at line {:?}",
+            status.code()
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

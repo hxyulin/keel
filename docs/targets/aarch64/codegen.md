@@ -440,8 +440,10 @@ volatile accesses; atomics and 128-bit and vector accesses keep their own
 lowering. Both address leaves are published before allocation, with separate
 scratch registers for spilled bases, indices and store values. Shared shifts
 stay materialized; shared or cross-block addresses and distinct debug source
-lines prevent the fold. Narrow index extension is not folded. Stack offsets
-depend on the spill frame, so stack address folding is finalized after
+lines prevent the fold. A single-use, same-block `sext` or `uext` of an i32
+index, under any absorbed shift, becomes an `sxtw` or `uxtw` register offset
+that reads the W register. Narrower index extensions are not folded. Stack
+offsets depend on the spill frame, so stack address folding is finalized after
 allocation.
 
 Size mode and pressure scheduling, which `-O2` and `-O3` select, pair

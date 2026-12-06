@@ -108,6 +108,9 @@ pub(crate) struct IndexedAddress {
     pub base: Value,
     pub index: Value,
     pub shift: u8,
+    /// AArch64 only: `index` is an i32 that the access sign-extends (`true`,
+    /// SXTW) or zero-extends (`false`, UXTW) to 64 bits before scaling.
+    pub extend: Option<bool>,
 }
 /// Dense instruction indices, sparse operand lists. Fusion makes overrides
 /// common enough that hashing every instruction in each liveness pass is costly.
@@ -535,12 +538,39 @@ impl Selection {
             shift = amount;
             self.cover(producer);
         }
+        // AArch64 register offsets extend a W index themselves.
+        let mut extend = None;
+        if target == Target::Aarch64
+            && uses[index.index()] == 1
+            && let ValueDef::Result(producer, _) = func.value_def(index)
+            && func.inst_block(producer) == func.inst_block(inst)
+            && !self.covered(producer)
+            && !func.is_removed(producer)
+            && same_source(producer)
+            && let InstData::Convert {
+                op: op @ (ConvertOp::Sext | ConvertOp::Uext),
+                ty: Type::I64,
+                arg,
+            } = *func.inst_data(producer)
+            && func.value_type(func.resolve(arg)) == Type::I32
+        {
+            index = func.resolve(arg);
+            extend = Some(op == ConvertOp::Sext);
+            self.cover(producer);
+        }
         let mut operands = self.operands(func, inst);
         let position = operands.iter().position(|&v| v == addr).unwrap();
         operands.splice(position..=position, [base, index]);
         self.set_operands(inst, operands);
-        self.indexed_addresses
-            .insert(addr, IndexedAddress { base, index, shift });
+        self.indexed_addresses.insert(
+            addr,
+            IndexedAddress {
+                base,
+                index,
+                shift,
+                extend,
+            },
+        );
         self.claim(Cover::IndexedAddress, address);
         self.cover(address);
         true
