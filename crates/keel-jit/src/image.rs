@@ -42,9 +42,23 @@ pub(crate) struct Image {
     pub segments: Vec<Segment>,
     pub sections: Vec<Section>,
     pub definitions: Vec<Definition>,
-    /// Every symbol defined in a section, local or external, with its
-    /// address.
-    pub symbols: Vec<(String, usize)>,
+    /// The symbol table: file offsets of the entries and the strings, and
+    /// the number of entries.
+    pub symtab: Symtab,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Symtab {
+    pub symbols: usize,
+    pub count: usize,
+    pub strings: usize,
+    pub strings_size: usize,
+}
+
+/// Whether an `nlist` type byte describes a definition in a section rather
+/// than a debugging entry, an undefined or an absolute symbol.
+pub(crate) fn in_section(kind: u8) -> bool {
+    kind & 0xe0 == 0 && kind & 0x0e == 0x0e
 }
 
 fn u32_at(b: &[u8], at: usize) -> Result<u32, String> {
@@ -72,6 +86,7 @@ pub(crate) fn parse(b: &[u8]) -> Result<Image, String> {
     let mut segments = Vec::new();
     let mut sections = Vec::new();
     let mut symtab = None;
+    let mut external = None;
     for _ in 0..count {
         let (cmd, size) = (u32_at(b, at)?, u32_at(b, at + 4)? as usize);
         match cmd {
@@ -103,47 +118,52 @@ pub(crate) fn parse(b: &[u8]) -> Result<Image, String> {
                     u32_at(b, at + 20)?,
                 ])
             }
+            // LC_DYSYMTAB: the defined external symbols' range.
+            0xb => external = Some((u32_at(b, at + 16)?, u32_at(b, at + 20)?)),
             _ => {}
         }
         at = at.checked_add(size).ok_or("bad load command size")?;
     }
     let mut definitions = Vec::new();
-    let mut symbols = Vec::new();
-    if let Some([symoff, nsyms, stroff, strsize]) = symtab {
-        let strings = b
-            .get(stroff as usize..(stroff as usize).saturating_add(strsize as usize))
-            .ok_or("truncated JIT string table")?;
-        for i in 0..nsyms as usize {
-            let n = symoff as usize + i * 16;
-            let kind = *b.get(n + 4).ok_or("truncated JIT symbol table")?;
-            // Symbols defined in a section, not debugging entries.
-            if kind & 0xe0 != 0 || kind & 0x0e != 0x0e {
-                continue;
-            }
-            let strx = u32_at(b, n)? as usize;
-            let tail = strings.get(strx..).ok_or("bad JIT symbol name")?;
-            let end = tail.iter().position(|&c| c == 0).unwrap_or(tail.len());
-            let name = String::from_utf8(tail[..end].to_vec())
-                .map_err(|_| "non-UTF-8 symbol in JIT image")?;
-            let address = u64_at(b, n + 8)? as usize;
-            if kind & 1 == 0 {
-                symbols.push((name, address));
-                continue;
-            }
-            symbols.push((name.clone(), address));
-            let desc = u16::from_le_bytes(b[n + 6..n + 8].try_into().unwrap());
-            definitions.push(Definition {
-                name,
-                address,
-                section: usize::from(b[n + 5]),
-                weak: desc & 0x80 != 0,
-            });
+    let [symoff, nsyms, stroff, strsize] = symtab.ok_or("JIT image has no symbol table")?;
+    // Only the external definitions; locals stay in the image for
+    // debuggers and `dladdr`.
+    let (first, defined) = external.ok_or("JIT image has no dynamic symbol table")?;
+    if first.checked_add(defined).is_none_or(|end| end > nsyms) {
+        return Err("JIT dynamic symbol table outside the symbol table".into());
+    }
+    let strings = b
+        .get(stroff as usize..(stroff as usize).saturating_add(strsize as usize))
+        .ok_or("truncated JIT string table")?;
+    for i in first as usize..(first + defined) as usize {
+        let n = symoff as usize + i * 16;
+        let kind = *b.get(n + 4).ok_or("truncated JIT symbol table")?;
+        if !in_section(kind) || kind & 1 == 0 {
+            continue;
         }
+        let strx = u32_at(b, n)? as usize;
+        let tail = strings.get(strx..).ok_or("bad JIT symbol name")?;
+        let end = tail.iter().position(|&c| c == 0).unwrap_or(tail.len());
+        let name =
+            String::from_utf8(tail[..end].to_vec()).map_err(|_| "non-UTF-8 symbol in JIT image")?;
+        let address = u64_at(b, n + 8)? as usize;
+        let desc = u16::from_le_bytes(b[n + 6..n + 8].try_into().unwrap());
+        definitions.push(Definition {
+            name,
+            address,
+            section: usize::from(b[n + 5]),
+            weak: desc & 0x80 != 0,
+        });
     }
     Ok(Image {
         segments,
         sections,
         definitions,
-        symbols,
+        symtab: Symtab {
+            symbols: symoff as usize,
+            count: nsyms as usize,
+            strings: stroff as usize,
+            strings_size: strsize as usize,
+        },
     })
 }

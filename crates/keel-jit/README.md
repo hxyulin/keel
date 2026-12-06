@@ -93,7 +93,9 @@ dyld cannot describe JIT addresses, so the loader resolves JIT references to
 `dladdr` to its own function before trying `dlsym`. For an address inside a
 JIT image it reports the image's first unit name and base address, and the
 nearest symbol at or before the address from the image's symbol table, local
-or external. Other addresses go to the real `dladdr`. Units given as
+or external. The first lookup in an image sorts its symbols by address;
+the names stay in the image's string table. Other addresses go to the real
+`dladdr`. Units given as
 `keel_object::Object` carry no names for local functions, so such an address
 reports the nearest external symbol before it.
 

@@ -464,16 +464,12 @@ impl Jit {
             unwind_info: section("__unwind_info"),
         })?;
         gdb::register(base, size);
-        dladdr::register(
-            base,
-            end,
-            &image_name,
-            image
-                .symbols
-                .iter()
-                .filter(|(name, _)| !is_linker_name(name))
-                .map(|(name, address)| (name.as_str(), *address)),
-        );
+        let linkedit = image
+            .segments
+            .iter()
+            .find(|s| s.name == "__LINKEDIT")
+            .ok_or("JIT image has no __LINKEDIT")?;
+        dladdr::register(base, end, &image_name, linkedit, image.symtab)?;
         let initializers = image
             .sections
             .iter()
@@ -646,7 +642,7 @@ impl Jit {
 }
 
 /// Names the linker defines for its own use, never published.
-fn is_linker_name(name: &str) -> bool {
+pub(crate) fn is_linker_name(name: &str) -> bool {
     matches!(name, "__mh_dylib_header" | "___dso_handle")
         || name.starts_with("section$start$")
         || name.starts_with("section$end$")
