@@ -397,8 +397,8 @@ impl<'a, 'data> Graph<'a, 'data> {
             match linker.global_target(oi, si) {
                 Some(Target::Definition(o, s)) => (o, s),
                 Some(Target::Header) => return Ok(None),
-                None if self.common_ids.contains_key(s.name.as_str()) => {
-                    return Ok(Some(Place::Common(s.name.as_str())));
+                None if self.common_ids.contains_key(s.name.as_ref()) => {
+                    return Ok(Some(Place::Common(s.name.as_ref())));
                 }
                 None => return Ok(None), // imports and synthesized boundaries resolve after GC
                 _ => return fail("dead_strip: unexpected pre-layout symbol target"),
@@ -824,7 +824,7 @@ impl Linker<'_> {
             .iter()
             .flat_map(|o| &o.symbols)
             .filter(|c| c.kind & 0xe == 0 && c.value != 0)
-            .map(|c| c.name.as_str())
+            .map(|c| c.name.as_ref())
             .collect();
         // Parse record extents first, so all symbol references can be mapped to
         // records even when a CIE or an FDE is shared or appears out of order.
@@ -1108,7 +1108,7 @@ impl Linker<'_> {
                 for (si, s) in o.symbols.iter().enumerate() {
                     if s.kind & 0xe == 0 && s.value != 0 {
                         common_decls
-                            .entry(s.name.as_str())
+                            .entry(s.name.as_ref())
                             .or_default()
                             .push((oi, si));
                     }
@@ -1426,7 +1426,7 @@ mod tests {
             atoms: Vec::new(),
         }
     }
-    fn symbol(name: &str, kind: u8, desc: u16) -> Symbol {
+    fn symbol(name: &str, kind: u8, desc: u16) -> Symbol<'_> {
         Symbol {
             name: name.into(),
             kind,

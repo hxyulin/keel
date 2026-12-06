@@ -61,12 +61,12 @@ impl<'a, 'o> Resolution<'a, 'o> {
         for s in &object.symbols {
             if s.kind & 1 != 0 && (s.kind & 0xe != 0 || s.value != 0) {
                 let new = self.defined.insert(&s.name);
-                self.needed.remove(s.name.as_str());
+                self.needed.remove(s.name.as_ref());
                 if s.kind & 0xe != 0 {
-                    self.tentative.remove(s.name.as_str());
+                    self.tentative.remove(s.name.as_ref());
                 } else if new {
                     self.tentative.insert(&s.name);
-                    if let Some(&index) = self.data_providers.get(s.name.as_str()) {
+                    if let Some(&index) = self.data_providers.get(s.name.as_ref()) {
                         self.ready_data.insert(index);
                     }
                 }
@@ -80,7 +80,7 @@ impl<'a, 'o> Resolution<'a, 'o> {
         member
             .symbols
             .iter()
-            .any(|s| definition(s) && self.needed.contains(s.name.as_str()))
+            .any(|s| definition(s) && self.needed.contains(s.name.as_ref()))
     }
 
     fn wants_data(&self, member: &Object) -> bool {
@@ -88,7 +88,7 @@ impl<'a, 'o> Resolution<'a, 'o> {
             && member
                 .symbols
                 .iter()
-                .any(|s| self.tentative.contains(s.name.as_str()) && data_definition(member, s))
+                .any(|s| self.tentative.contains(s.name.as_ref()) && data_definition(member, s))
     }
 }
 
@@ -218,7 +218,7 @@ mod tests {
             symbols: symbols
                 .iter()
                 .map(|&(name, kind, desc, value)| Symbol {
-                    name: name.into(),
+                    name: name.to_owned().into(),
                     kind,
                     section: 0,
                     desc,
@@ -242,18 +242,18 @@ mod tests {
                 .iter()
                 .flat_map(|o| &o.symbols)
                 .filter(|s| s.kind & 1 != 0 && (s.kind & 0xe != 0 || s.value != 0))
-                .map(|s| s.name.as_str())
+                .map(|s| s.name.as_ref())
                 .collect();
             let needed: BTreeSet<_> = objects
                 .iter()
                 .flat_map(|o| &o.symbols)
-                .filter(|s| s.kind & 0xe == 0 && s.value == 0 && !defined.contains(s.name.as_str()))
-                .map(|s| s.name.as_str())
+                .filter(|s| s.kind & 0xe == 0 && s.value == 0 && !defined.contains(s.name.as_ref()))
+                .map(|s| s.name.as_ref())
                 .chain((!defined.contains("_main")).then_some("_main"))
                 .collect();
             let Some(index) = remaining.iter().position(|(_, o)| {
                 o.symbols.iter().any(|s| {
-                    s.kind & 1 != 0 && s.kind & 0xe != 0 && needed.contains(s.name.as_str())
+                    s.kind & 1 != 0 && s.kind & 0xe != 0 && needed.contains(s.name.as_ref())
                 })
             }) else {
                 return selected;
@@ -353,7 +353,7 @@ mod tests {
                                 _ => (0xe, 0, 0),
                             };
                             Symbol {
-                                name,
+                                name: name.into(),
                                 kind,
                                 section: 0,
                                 desc,

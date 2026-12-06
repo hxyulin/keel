@@ -366,12 +366,12 @@ fn link_to_hashed<W: std::io::Write + std::io::Seek>(
     prepare_linker(inputs, options)?.emit_to(output, |_, _| {})
 }
 
-fn prepare_linker(inputs: &[Input<'_>], options: Options) -> Result<Linker<'static>> {
+fn prepare_linker<'a>(inputs: &[Input<'a>], options: Options) -> Result<Linker<'a>> {
     prepare_with_objects(inputs, Vec::new(), options)
 }
 
 fn prepare_with_objects<'a>(
-    inputs: &[Input<'_>],
+    inputs: &[Input<'a>],
     objects: Vec<Object<'a>>,
     options: Options,
 ) -> Result<Linker<'a>> {
@@ -381,7 +381,7 @@ fn prepare_with_objects<'a>(
 /// Prepare a file link, or with `jit` an image at that base whose undefined
 /// names resolve through the given symbols.
 fn prepare_inputs<'a>(
-    inputs: &[Input<'_>],
+    inputs: &[Input<'a>],
     mut objects: Vec<Object<'a>>,
     options: Options,
     mut jit: Option<(u64, &mut dyn JitSymbols)>,
@@ -600,7 +600,7 @@ impl Linker<'_> {
             {
                 if s.kind & 0xe == 0 {
                     if s.value != 0 {
-                        let c = commons.entry(s.name.clone()).or_insert((0, 0, true));
+                        let c = commons.entry(s.name.to_string()).or_insert((0, 0, true));
                         c.0 = c.0.max(s.value);
                         c.1 = c.1.max(u32::from((s.desc >> 8) & 15));
                         c.2 &= s.kind & 0x10 != 0;
@@ -608,7 +608,7 @@ impl Linker<'_> {
                     continue;
                 }
                 if s.desc & 0x80 != 0 {
-                    self.weak_names.insert(s.name.clone());
+                    self.weak_names.insert(s.name.to_string());
                 }
                 let id = self.symbol_globals[oi][si].expect("external symbol has global ID");
                 let private_weak = |s: &Symbol| s.desc & 0x80 != 0 && s.kind & 0x10 != 0;
@@ -796,7 +796,7 @@ impl Linker<'_> {
                     }
                     let entry = &mut undefined[id.index()];
                     if entry.is_none() && self.globals.target(id).is_none() {
-                        imports.push((s.name.clone(), id));
+                        imports.push((s.name.to_string(), id));
                     }
                     let weak = entry.get_or_insert(true);
                     *weak &= s.desc & 0x40 != 0;
@@ -932,7 +932,7 @@ impl Linker<'_> {
                                 if r.kind == 2 {
                                     branch_seen[symbol] = true;
                                     let next = self.stubs.len();
-                                    self.stubs.entry(sym.name.clone()).or_insert(next);
+                                    self.stubs.entry(sym.name.to_string()).or_insert(next);
                                 }
                                 continue;
                             }
@@ -945,7 +945,7 @@ impl Linker<'_> {
                             branch_seen[symbol] = true;
                             if stub {
                                 let next = self.stubs.len();
-                                self.stubs.entry(sym.name.clone()).or_insert(next);
+                                self.stubs.entry(sym.name.to_string()).or_insert(next);
                             }
                         }
                     }
@@ -1150,7 +1150,7 @@ impl Linker<'_> {
             .get(si)
             .ok_or("invalid GOT symbol index")?;
         Ok(if s.kind & 1 != 0 || s.kind & 0xe == 0 {
-            s.name.clone()
+            s.name.to_string()
         } else {
             format!("\x01{oi}:{si}")
         })

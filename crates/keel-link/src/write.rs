@@ -1448,7 +1448,7 @@ impl<'data> Linker<'data> {
                             if r.external {
                                 let name = &self.objects[oi].symbols[r.symbol as usize].name;
                                 if target.is_some_and(|t| self.coalesces(t, name)) {
-                                    weak_binds.push((location, (name.clone(), raw as i64)));
+                                    weak_binds.push((location, (name.to_string(), raw as i64)));
                                 }
                             }
                         }
@@ -1479,7 +1479,7 @@ impl<'data> Linker<'data> {
                                 return fail("TLVP relocation must reference a TLS descriptor");
                             }
                         }
-                        let symbol = &self.objects[oi].symbols[r.symbol as usize].name;
+                        let symbol: &str = &self.objects[oi].symbols[r.symbol as usize].name;
                         if matches!(r.kind, 2 | 3 | 5 | 7 | 8) != r.pc {
                             return fail("invalid PC-relative relocation flag");
                         }
@@ -2202,10 +2202,12 @@ mod tests {
                 ".globl _helper\n_helper:\nbl _puts\nb _main\n.globl _weak\n.weak_definition _weak\n_weak:\nret\n.data\n_other:\n.quad _helper\n",
             ]
         };
-        let bytes: Vec<_> = sources
+        // The linker borrows its inputs; the fixture returns it.
+        let bytes: &'static [Vec<u8>] = sources
             .iter()
             .map(|s| keel_asm::assemble_object(s).unwrap())
-            .collect();
+            .collect::<Vec<_>>()
+            .leak();
         let inputs: Vec<_> = bytes
             .iter()
             .enumerate()

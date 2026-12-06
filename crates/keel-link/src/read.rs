@@ -21,6 +21,14 @@ impl<'a> Reader<'a> {
             .map_err(|_| "non-UTF8 Mach-O name")?
             .into())
     }
+    /// The NUL-terminated name at `at`, borrowed from the input.
+    pub fn name(&self, at: usize) -> Result<&'a str> {
+        let bytes = self.0.get(at..).ok_or("truncated Mach-O input")?;
+        std::ffi::CStr::from_bytes_until_nul(bytes)
+            .map_err(|_| "unterminated symbol name")?
+            .to_str()
+            .map_err(|_| "non-UTF8 Mach-O name".into())
+    }
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -46,8 +54,9 @@ pub(crate) struct Reloc {
     pub aux: u32,
 }
 #[derive(Debug, Clone)]
-pub(crate) struct Symbol {
-    pub name: String,
+pub(crate) struct Symbol<'a> {
+    /// Borrowed from the input's string table, owned for native objects.
+    pub name: Cow<'a, str>,
     pub kind: u8,
     pub section: usize,
     pub desc: u16,
@@ -251,7 +260,7 @@ impl Section<'_> {
 pub(crate) struct Object<'a> {
     pub name: String,
     pub sections: Vec<Section<'a>>,
-    pub symbols: Vec<Symbol>,
+    pub symbols: Vec<Symbol<'a>>,
     pub unwind: Vec<NativeUnwind>,
     pub minimum: u32,
     pub debug_bytes: Option<Vec<u8>>,
@@ -384,10 +393,10 @@ impl<'a> Object<'a> {
         Ok(())
     }
 
-    pub fn parse(name: &str, bytes: &[u8], retain_debug: bool) -> Result<Self> {
+    pub fn parse(name: &str, bytes: &'a [u8], retain_debug: bool) -> Result<Self> {
         Self::read(name, bytes, retain_debug, true).map_err(|e| format!("{name}: {e}").into())
     }
-    fn read(name: &str, bytes: &[u8], retain_debug: bool, materialize: bool) -> Result<Self> {
+    fn read(name: &str, bytes: &'a [u8], retain_debug: bool, materialize: bool) -> Result<Self> {
         let r = Reader(bytes);
         if r.u32(0)? != 0xfeedfacf || r.u32(4)? != 0x100000c || r.u32(12)? != 1 {
             return fail("expected a thin little-endian arm64 MH_OBJECT");
@@ -529,9 +538,7 @@ impl<'a> Object<'a> {
             let desc = u16::from_le_bytes(r.bytes(s + 6, 2)?.try_into().unwrap());
             symbol_shape(kind, section, desc)?;
             let value = r.u64(s + 8)?;
-            if !strings.bytes(strx, sl - strx)?.contains(&0) {
-                return fail("unterminated symbol name");
-            }
+            let name = strings.name(strx)?;
             if kind & 0xe == 0xe {
                 let sec = sections
                     .get(section.wrapping_sub(1))
@@ -541,7 +548,7 @@ impl<'a> Object<'a> {
                 }
             }
             symbols.push(Symbol {
-                name: strings.string(strx, sl - strx)?,
+                name: Cow::Borrowed(name),
                 kind,
                 section,
                 desc,
@@ -564,10 +571,7 @@ impl<'a> Object<'a> {
 
 /// Validate every member in input order, retaining symbol/section summaries but
 /// borrowing payloads until extraction. Archive indexes are never trusted.
-pub(crate) fn archive<'a>(
-    name: &str,
-    bytes: &'a [u8],
-) -> Result<(Vec<Object<'static>>, Vec<&'a [u8]>)> {
+pub(crate) fn archive<'a>(name: &str, bytes: &'a [u8]) -> Result<(Vec<Object<'a>>, Vec<&'a [u8]>)> {
     let r = Reader(bytes);
     if r.bytes(0, 8)? != b"!<arch>\n" {
         return fail("expected BSD ar archive");
@@ -722,7 +726,7 @@ struct NativeMap {
 fn native_symbols(
     atoms: &[keel_object::Atom],
     named: impl ExactSizeIterator<Item = keel_object::Symbol>,
-) -> Result<(Vec<Symbol>, NativeMap)> {
+) -> Result<(Vec<Symbol<'static>>, NativeMap)> {
     use keel_object::Definition;
     for a in atoms {
         a.section
@@ -751,7 +755,7 @@ fn native_symbols(
             }
         };
         symbols.push(Symbol {
-            name: s.name,
+            name: s.name.into(),
             kind: kind | if s.private { 0x10 } else { 0 },
             section,
             value,
@@ -767,7 +771,7 @@ fn native_symbols(
     }
     for a in atoms {
         symbols.push(Symbol {
-            name: String::new(),
+            name: Cow::Borrowed(""),
             kind: 0xe,
             section: a.section as usize + 1,
             value: a.offset as u64,
