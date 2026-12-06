@@ -77,11 +77,14 @@ fn name_at(b: &[u8], at: usize, len: usize) -> Result<String, String> {
     String::from_utf8(bytes[..end].to_vec()).map_err(|_| "non-UTF-8 name in JIT image".into())
 }
 
-pub(crate) fn parse(b: &[u8]) -> Result<Image, String> {
-    if u32_at(b, 0)? != 0xfeedfacf {
+/// Parse the image whose bytes in file layout `file(offset, len)` returns.
+pub(crate) fn parse<'a>(file: impl Fn(usize, usize) -> Option<&'a [u8]>) -> Result<Image, String> {
+    let header = file(0, 32).ok_or("truncated JIT image")?;
+    if u32_at(header, 0)? != 0xfeedfacf {
         return Err("JIT image is not a 64-bit Mach-O".into());
     }
-    let count = u32_at(b, 16)? as usize;
+    let count = u32_at(header, 16)? as usize;
+    let b = file(0, 32 + u32_at(header, 20)? as usize).ok_or("truncated JIT load commands")?;
     let mut at = 32;
     let mut segments = Vec::new();
     let mut sections = Vec::new();
@@ -132,12 +135,12 @@ pub(crate) fn parse(b: &[u8]) -> Result<Image, String> {
     if first.checked_add(defined).is_none_or(|end| end > nsyms) {
         return Err("JIT dynamic symbol table outside the symbol table".into());
     }
-    let strings = b
-        .get(stroff as usize..(stroff as usize).saturating_add(strsize as usize))
-        .ok_or("truncated JIT string table")?;
-    for i in first as usize..(first + defined) as usize {
-        let n = symoff as usize + i * 16;
-        let kind = *b.get(n + 4).ok_or("truncated JIT symbol table")?;
+    let strings = file(stroff as usize, strsize as usize).ok_or("truncated JIT string table")?;
+    let b = file(symoff as usize + first as usize * 16, defined as usize * 16)
+        .ok_or("truncated JIT symbol table")?;
+    for i in 0..defined as usize {
+        let n = i * 16;
+        let kind = b[n + 4];
         if !in_section(kind) || kind & 1 == 0 {
             continue;
         }

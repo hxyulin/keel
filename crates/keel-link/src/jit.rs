@@ -46,20 +46,103 @@ pub(crate) struct State {
     pub slots: std::collections::BTreeMap<String, u64>,
 }
 
+/// One segment of a JIT image: its bytes in file layout and where it
+/// belongs in memory. VM bytes past the file bytes are zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JitSegment {
+    pub name: &'static str,
+    pub file_offset: usize,
+    pub file_size: usize,
+    pub address: u64,
+    pub vm_size: usize,
+}
+
+/// Where [`link_jit`] writes an image.
+pub trait JitOutput {
+    /// Called once, before any write, with the image's segments and its
+    /// size in file layout.
+    ///
+    /// # Errors
+    /// An error ends the link with that message.
+    fn layout(&mut self, segments: &[JitSegment], size: usize) -> Result<()>;
+    /// Write `data` at `offset` in file layout. A write may cross from one
+    /// segment's file range into the next.
+    ///
+    /// # Errors
+    /// An error ends the link with that message.
+    fn write(&mut self, offset: usize, data: &[u8]) -> Result<()>;
+}
+
+/// The image bytes in file layout.
+impl JitOutput for Vec<u8> {
+    fn layout(&mut self, _: &[JitSegment], size: usize) -> Result<()> {
+        self.reserve(size);
+        Ok(())
+    }
+    fn write(&mut self, offset: usize, data: &[u8]) -> Result<()> {
+        let end = offset
+            .checked_add(data.len())
+            .ok_or("JIT image too large")?;
+        if self.len() < end {
+            self.resize(end, 0);
+        }
+        self[offset..end].copy_from_slice(data);
+        Ok(())
+    }
+}
+
+/// A seekable writer over a [`JitOutput`].
+struct Sink<'a> {
+    output: &'a mut dyn JitOutput,
+    position: usize,
+}
+
+impl std::io::Write for Sink<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.output
+            .write(self.position, data)
+            .map_err(|e| std::io::Error::other(e.message().to_owned()))?;
+        self.position += data.len();
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl std::io::Seek for Sink<'_> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        match to {
+            std::io::SeekFrom::Start(at) => {
+                self.position = usize::try_from(at).map_err(std::io::Error::other)?;
+            }
+            // The writer seeks only to absolute positions.
+            _ => {
+                return Err(std::io::Error::other(
+                    "JIT output seeks only from the start",
+                ));
+            }
+        }
+        Ok(self.position as u64)
+    }
+}
+
 /// Link owned units and Mach-O object or archive bytes into an image laid
-/// out at `base`, a multiple of 16 KiB. Archive members are extracted only
-/// for names that neither the inputs nor `symbols.prior` define. Returns the
-/// image bytes in file layout: each segment's file range belongs at its
-/// `vmaddr`, and the rest of its VM size is zero.
+/// out at `base`, a multiple of 16 KiB, and write it to `output`. Archive
+/// members are extracted only for names that neither the inputs nor
+/// `symbols.prior` define. Each segment's file range belongs at its
+/// address, and the rest of its VM size is zero.
 ///
 /// # Errors
-/// Returns a link error for invalid inputs or names nothing resolves.
+/// Returns a link error for invalid inputs, names nothing resolves, or an
+/// error from `output`.
 pub fn link_jit(
     objects: Vec<ObjectInput>,
     inputs: &[Input<'_>],
     base: u64,
     symbols: &mut dyn JitSymbols,
-) -> Result<Vec<u8>> {
+    output: &mut dyn JitOutput,
+) -> Result<()> {
     if !base.is_multiple_of(crate::PAGE as u64) {
         return fail("JIT image base must be 16 KiB aligned");
     }
@@ -76,7 +159,12 @@ pub fn link_jit(
         ..Options::default()
     };
     let linker = crate::prepare_inputs(inputs, objects, options, Some((base, symbols)))?;
-    let mut image = std::io::Cursor::new(Vec::new());
-    linker.emit_to(&mut image, |image, size| image.get_mut().reserve(size))?;
-    Ok(image.into_inner())
+    let mut sink = Sink {
+        output,
+        position: 0,
+    };
+    linker.emit_to(&mut sink, |sink, segments, size| {
+        sink.output.layout(segments, size)
+    })?;
+    Ok(())
 }

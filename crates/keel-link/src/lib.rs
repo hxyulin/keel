@@ -19,7 +19,7 @@ mod symbols;
 mod tbd;
 mod unwind;
 mod write;
-pub use jit::{JitSymbols, link_jit};
+pub use jit::{JitOutput, JitSegment, JitSymbols, link_jit};
 use read::{Object, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -328,8 +328,9 @@ fn link_with_objects(
 ) -> Result<Executable> {
     let mut image = std::io::Cursor::new(Vec::new());
     let (artifacts, _) =
-        prepare_with_objects(inputs, objects, options)?.emit_to(&mut image, |image, size| {
+        prepare_with_objects(inputs, objects, options)?.emit_to(&mut image, |image, _, size| {
             image.get_mut().reserve(size);
+            Ok(())
         })?;
     Ok(Executable {
         bytes: image.into_inner(),
@@ -363,7 +364,7 @@ fn link_to_hashed<W: std::io::Write + std::io::Seek>(
     {
         return fail("link output must be empty");
     }
-    prepare_linker(inputs, options)?.emit_to(output, |_, _| {})
+    prepare_linker(inputs, options)?.emit_to(output, |_, _, _| Ok(()))
 }
 
 fn prepare_linker<'a>(inputs: &[Input<'a>], options: Options) -> Result<Linker<'a>> {

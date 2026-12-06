@@ -217,7 +217,7 @@ impl<'data> Linker<'data> {
     pub(crate) fn emit_to<W: std::io::Write + std::io::Seek>(
         mut self,
         output: &mut W,
-        reserve: impl FnOnce(&mut W, usize),
+        reserve: impl FnOnce(&mut W, &[crate::JitSegment], usize) -> Result<()>,
     ) -> Result<(LinkArtifacts, Vec<[u8; 32]>)> {
         // Plan before committing any relocations. Gap entries can change when
         // later sections move as unwind shrinks. Iterate provisional layouts,
@@ -454,7 +454,19 @@ impl<'data> Linker<'data> {
             .checked_add(linkedit.len())
             .ok_or("image size overflow")?;
         // The byte API can reserve exactly once; file sinks need no buffer.
-        reserve(output, image_size);
+        // A JIT output places the segments before any byte is written.
+        let placed: Vec<_> = segments
+            .iter()
+            .filter(|s| s.name != "__PAGEZERO")
+            .map(|s| crate::JitSegment {
+                name: s.name,
+                file_offset: s.file,
+                file_size: s.size,
+                address: s.address,
+                vm_size: s.vm,
+            })
+            .collect();
+        reserve(output, &placed, image_size)?;
         let mut bytes = Vec::with_capacity(32 + commands.len());
         // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL, then MH_PIE for an
         // executable or MH_NO_REEXPORTED_DYLIBS for a dylib.

@@ -113,6 +113,12 @@ references use it and unwind records keep the body. `slot` gives an 8-byte
 word outside the image that GOT loads and stubs use instead of an image GOT
 entry; such loads are never relaxed to `adrp`/`add`.
 
+The image goes to a `JitOutput`. Its `layout` call receives every segment's
+file range and address before any byte is written, so a loader can claim and
+map the memory and then take each `write` straight at the segment's address.
+`Vec<u8>` implements `JitOutput` and collects the image in file layout. A JIT
+image has no code signature, and its UUID comes from its base address.
+
 ### Owned link inputs and compilation caches
 
 For in-process AArch64 Darwin builds, `Assembly::into_object` or

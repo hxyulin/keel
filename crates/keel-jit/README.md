@@ -11,7 +11,9 @@ an executable. The crate is empty on other hosts.
 
 1. keel-link's Mach-O linker links the units in its JIT mode
    (`keel_link::link_jit`). The image is an `MH_DYLIB` laid out at its final
-   address in the JIT arena, so it needs no rebasing. Symbol resolution,
+   address in the JIT arena, so it needs no rebasing. Once the layout is
+   known, the loader claims the arena range and maps the data pages, and the
+   linker writes each segment straight to its address. Symbol resolution,
    archive extraction, commons, weak definitions, C-string merging, GOT and
    stubs, TLV descriptors and `__unwind_info` are the file linker's.
 2. Names the units leave undefined resolve, in order, to earlier images, to
@@ -20,8 +22,7 @@ an executable. The crate is empty on other hosts.
    writes the resolved addresses into GOT entries, pointers and direct
    references, so the image has no dyld binds or rebases. A branch that cannot
    reach its target goes through the image's stub.
-3. The loader copies the segments into the arena, gives the image's
-   thread-locals a key, makes `__DATA_CONST` and `__LINKEDIT` read-only,
+3. The loader gives the image's thread-locals a key, makes `__DATA_CONST` and `__LINKEDIT` read-only,
    registers unwind information and the debugger entry, publishes the
    image's external definitions and runs its `__mod_init_func` initializers.
 

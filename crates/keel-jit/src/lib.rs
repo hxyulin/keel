@@ -167,6 +167,88 @@ struct Resolver<'a> {
     hooks: Option<&'a dyn Hooks>,
 }
 
+/// The arena range of an image being linked. Layout claims the range and
+/// maps its data pages; writes go to each segment's address.
+struct ArenaOutput<'a> {
+    arena: &'a Arena,
+    base: usize,
+    /// The claimed size, a multiple of [`PAGE`].
+    size: usize,
+    segments: Vec<keel_link::JitSegment>,
+}
+
+impl ArenaOutput<'_> {
+    /// The segment whose file bytes include `offset`.
+    fn segment(&self, offset: usize) -> Option<&keel_link::JitSegment> {
+        self.segments
+            .iter()
+            .find(|s| offset >= s.file_offset && offset - s.file_offset < s.file_size)
+    }
+
+    /// The image's bytes at `offset` in file layout, within one segment.
+    fn read(&self, offset: usize, len: usize) -> Option<&[u8]> {
+        let s = self.segment(offset)?;
+        (offset - s.file_offset)
+            .checked_add(len)?
+            .le(&s.file_size)
+            .then(|| {
+                // SAFETY: layout mapped the segment's pages, which hold its file
+                // bytes, and they stay mapped while the arena lives.
+                unsafe {
+                    std::slice::from_raw_parts(
+                        (s.address as usize + offset - s.file_offset) as *const u8,
+                        len,
+                    )
+                }
+            })
+    }
+}
+
+impl keel_link::JitOutput for ArenaOutput<'_> {
+    fn layout(&mut self, segments: &[keel_link::JitSegment], _: usize) -> keel_link::Result<()> {
+        let mut end = self.base;
+        for s in segments {
+            let address = usize::try_from(s.address).map_err(|_| "JIT segment address")?;
+            let size = s.vm_size.next_multiple_of(PAGE);
+            if address < self.base
+                || s.file_size > s.vm_size
+                || !address.is_multiple_of(PAGE)
+                || !self.arena.contains(address, size)
+            {
+                return Err("JIT segment outside its image".into());
+            }
+            end = end.max(address + size);
+        }
+        self.size = end - self.base;
+        self.arena.claim_image(self.base, self.size)?;
+        // `__TEXT` stays in MAP_JIT memory; the other segments become
+        // ordinary data pages.
+        for s in segments.iter().filter(|s| s.name != "__TEXT") {
+            self.arena
+                .map_data(s.address as usize, s.vm_size.next_multiple_of(PAGE))?;
+        }
+        self.segments = segments.to_vec();
+        Ok(())
+    }
+
+    fn write(&mut self, mut offset: usize, mut data: &[u8]) -> keel_link::Result<()> {
+        while !data.is_empty() {
+            let s = *self
+                .segment(offset)
+                .ok_or("JIT image write outside its segments")?;
+            let count = data.len().min(s.file_offset + s.file_size - offset);
+            let to = (s.address as usize + offset - s.file_offset) as *mut u8;
+            let _scope = (s.name == "__TEXT").then(WriteScope::new);
+            // SAFETY: layout claimed this image's range and mapped its
+            // pages; text is writable for this thread inside the scope.
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), to, count) };
+            offset += count;
+            data = &data[count..];
+        }
+        Ok(())
+    }
+}
+
 impl keel_link::JitSymbols for Resolver<'_> {
     fn prior(&mut self, name: &str) -> Option<u64> {
         if name == "__tlv_bootstrap" {
@@ -383,27 +465,24 @@ impl Jit {
             symbols: &symbols,
             hooks: state.hooks.as_deref(),
         };
-        let bytes = keel_link::link_jit(objects, &inputs, base as u64, &mut resolver)
+        // The linker writes the image straight into the arena.
+        let mut output = ArenaOutput {
+            arena: &self.arena,
+            base,
+            size: 0,
+            segments: Vec::new(),
+        };
+        keel_link::link_jit(objects, &inputs, base as u64, &mut resolver, &mut output)
             .map_err(|e| e.message().to_owned())?;
-        let image = image::parse(&bytes)?;
-        let end = image
-            .segments
-            .iter()
-            .map(|s| s.address + s.vm_size)
-            .max()
-            .ok_or("JIT image has no segments")?;
-        let size = end - base;
-        if image.segments.iter().any(|s| {
-            s.address < base
-                || s.file_offset
-                    .checked_add(s.file_size)
-                    .is_none_or(|e| e > bytes.len())
-                || s.file_size > s.vm_size
-        }) {
-            return Err("JIT image segment outside its image".into());
+        let size = output.size;
+        if let Some(text) = output.segments.iter().find(|s| s.name == "__TEXT") {
+            invalidate_icache(text.address as usize, text.file_size);
         }
+        let image = image::parse(|offset, len| output.read(offset, len))?;
+        let end = base + size;
         let slots = self.options.calls == Calls::Slots;
-        // Check names before mapping anything, so a failed load defines nothing.
+        // Check names before publishing anything, so a failed load defines
+        // nothing.
         let mut definitions = Vec::new();
         for d in &image.definitions {
             if is_linker_name(&d.name) {
@@ -431,8 +510,6 @@ impl Jit {
                 },
             ));
         }
-        self.arena.claim_image(base, size)?;
-        self.place(&image, &bytes, base)?;
         let tls = self.thread_locals(&image)?;
         if let Some(key) = tls {
             for s in image.sections.iter().filter(|s| s.kind() == 0x13) {
@@ -500,42 +577,6 @@ impl Jit {
             .extend(definitions);
         state.images.push((base, size));
         Ok((ImageId(state.images.len() - 1), initializers))
-    }
-
-    /// Copy the image's segments to their addresses. `__TEXT` stays in
-    /// `MAP_JIT` memory; the other segments become ordinary data pages.
-    fn place(&self, image: &image::Image, bytes: &[u8], base: usize) -> Result<(), String> {
-        for segment in &image.segments {
-            let size = segment.vm_size.next_multiple_of(PAGE);
-            if !self.arena.contains(segment.address, size) || segment.address < base {
-                return Err("JIT segment outside its image".into());
-            }
-            let contents = &bytes[segment.file_offset..segment.file_offset + segment.file_size];
-            if segment.name == "__TEXT" {
-                let _scope = WriteScope::new();
-                // SAFETY: the range was claimed for this image and is
-                // writable for this thread inside the scope.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        contents.as_ptr(),
-                        segment.address as *mut u8,
-                        contents.len(),
-                    );
-                }
-                invalidate_icache(segment.address, contents.len());
-            } else {
-                self.arena.map_data(segment.address, size)?;
-                // SAFETY: freshly mapped, zeroed, writable pages of this image.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        contents.as_ptr(),
-                        segment.address as *mut u8,
-                        contents.len(),
-                    );
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Register the image's TLS template and return its key, if it has
