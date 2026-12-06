@@ -532,7 +532,11 @@ fn option_name(raw: &str) -> &str {
 }
 
 fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, String> {
-    let mut opts = Options::default();
+    // Like GCC and Clang, C compilations default to the GNU dialect.
+    let mut opts = Options {
+        gnu11: true,
+        ..Options::default()
+    };
     let mut warning_groups = c_warnings::Groups::default();
     let mut optimize_preset = None;
     let mut explicit_allocation = false;

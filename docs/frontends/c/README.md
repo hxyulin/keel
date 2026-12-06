@@ -62,8 +62,10 @@ directive have no effect. Includes and macro argument nesting are limited to
 200 levels, and each expansion has a token and work limit. `-D` and `-U` apply
 in command-line order after the predefined macros.
 
-`-std=gnu11` omits `__STRICT_ANSI__` and allows conditionals within
-function-like macro arguments. `-include FILE` loads forced headers in
+`keel cc` defaults to `-std=gnu11`, which omits `__STRICT_ANSI__`, allows
+conditionals within function-like macro arguments, and treats an empty
+argument to a macro whose only parameter is `...` as omitted. `-std=c11` defines
+`__STRICT_ANSI__` and turns these extensions off. `-include FILE` loads forced headers in
 command-line order after `-D` and `-U`. `-nostdinc` keeps explicit search
 directories and skips embedded headers and host SDK discovery.
 `-fmacro-prefix-map=FROM=TO` rewrites file-name macro expansions. When

@@ -199,6 +199,25 @@ int b = NEXT(40,
 }
 
 #[test]
+fn c_compilations_default_to_gnu11() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-default-gnu11");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.c"),
+        "#ifdef __STRICT_ANSI__\nint strict;\n#else\nint gnu;\n#endif\n",
+    )
+    .unwrap();
+    for (args, expected) in [
+        (&["cc", "-E", "main.c"][..], "int gnu"),
+        (&["cc", "-E", "-std=gnu11", "main.c"][..], "int gnu"),
+        (&["cc", "-E", "-std=c11", "main.c"][..], "int strict"),
+    ] {
+        let output = success(invoke(&dir, args));
+        assert!(output.contains(expected), "{args:?}: {output}");
+    }
+}
+
+#[test]
 fn kernel_warning_errors_are_scoped_to_the_requested_diagnostic() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-kernel-errors");
     std::fs::create_dir_all(&dir).unwrap();
