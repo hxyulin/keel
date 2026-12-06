@@ -88,14 +88,7 @@ impl FunctionCompiler<'_> {
                 }
                 let sret = self.move_args(args, &decl.sig.params);
                 let call_at = self.call_setup.as_ref().map(|_| self.out.position());
-                self.out.branch_name(
-                    true,
-                    if self.linux {
-                        Name::Text(&decl.name)
-                    } else {
-                        Name::Symbol(&decl.name)
-                    },
-                );
+                self.branch_to_function(true, &decl.name);
                 if let (Some(start), Some(setup)) = (call_at, &mut self.call_setup) {
                     setup.end_call(start, self.out.position(), &decl.name);
                 }
@@ -116,15 +109,9 @@ impl FunctionCompiler<'_> {
                     func.name,
                     func.inst_name(inst)
                 );
+                let through = self.load_function(&decl.name);
                 self.out.label(format!("{site}_begin"));
-                self.out.branch_name(
-                    true,
-                    if self.linux {
-                        Name::Text(&decl.name)
-                    } else {
-                        Name::Symbol(&decl.name)
-                    },
-                );
+                self.branch_through(true, through, &decl.name);
                 self.out.label(format!("{site}_end"));
                 let pad = self.block_label(dests[1].block);
                 self.eh.sites.push((site, pad, dests[1].block));
@@ -159,14 +146,7 @@ impl FunctionCompiler<'_> {
                 let decl = func.callee(callee);
                 self.move_args(args, &decl.sig.params);
                 self.epilogue();
-                self.out.branch_name(
-                    false,
-                    if self.linux {
-                        Name::Text(&decl.name)
-                    } else {
-                        Name::Symbol(&decl.name)
-                    },
-                );
+                self.branch_to_function(false, &decl.name);
                 self.resume_frame();
             }
             InstData::ReturnCallIndirect {
@@ -294,5 +274,45 @@ impl FunctionCompiler<'_> {
             out.write_str("ret")
         });
         self.resume_frame();
+    }
+}
+
+impl FunctionCompiler<'_> {
+    /// A call (`link`) or tail call to the global function `name`.
+    pub(super) fn branch_to_function(&mut self, link: bool, name: &str) {
+        let through = self.load_function(name);
+        self.branch_through(link, through, name);
+    }
+
+    /// With replaceable functions, loads `name`'s address from the GOT into
+    /// x16, which no argument uses, and returns true.
+    pub(super) fn load_function(&mut self, name: &str) -> bool {
+        if !self.replaceable_functions {
+            return false;
+        }
+        self.out.symbolic(Symbolic::PageAddress {
+            register: S0,
+            kind: PageKind::Got,
+            target: self.symbol(name),
+        });
+        self.out.symbolic(Symbolic::PageOffset {
+            register: S0,
+            base: S0,
+            load: true,
+            kind: PageKind::Got,
+            target: self.symbol(name),
+        });
+        true
+    }
+
+    /// The branch after [`Self::load_function`].
+    pub(super) fn branch_through(&mut self, link: bool, through: bool, name: &str) {
+        if through {
+            self.mach(if link { "blr" } else { "br" }, [Reg::x(S0).into()]);
+        } else if self.linux {
+            self.out.branch_name(link, Name::Text(name));
+        } else {
+            self.out.branch_name(link, Name::Symbol(name));
+        }
     }
 }

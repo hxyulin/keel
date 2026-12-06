@@ -10,6 +10,7 @@ pub(crate) fn can_outline_calls(module: &Module, options: EmissionOptions) -> bo
     const MAX_BUFFERED_IR: usize = 500_000;
 
     if options.goal != CodegenGoal::Size
+        || options.replaceable_functions
         || options.backend_mode != BackendMode::Standard
         || options.unwind_tables != UnwindTables::All
         || options.function_sections
@@ -104,6 +105,11 @@ pub struct EmissionOptions {
     pub pressure_schedule: bool,
     /// Report static frames larger than this limit in module order.
     pub stack_frame_warning: Option<StackFrameWarning>,
+    /// Let a JIT replace any global function by changing one word. Calls and
+    /// tail calls to global functions load the target from the GOT into x16
+    /// and branch through it, and code assumes nothing about a callee's body
+    /// (no preserved-register proofs, no call outlining). AArch64 only.
+    pub replaceable_functions: bool,
 }
 
 /// A diagnostic callback for the final native frame layout.
@@ -311,6 +317,12 @@ pub(crate) fn compile_with_executor<'module>(
         return Err(CodegenError {
             func: "<target>".into(),
             message: "x86 code model requires x86_64-unknown-linux-gnu".into(),
+        });
+    }
+    if options.replaceable_functions && target == Target::X86_64LinuxGnu {
+        return Err(CodegenError {
+            func: "<target>".into(),
+            message: "replaceable functions are not supported on x86-64".into(),
         });
     }
     if options.x86_stack_alignment.is_some() && target != Target::X86_64LinuxGnu {

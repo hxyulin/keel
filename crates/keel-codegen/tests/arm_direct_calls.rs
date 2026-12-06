@@ -237,16 +237,21 @@ fn native_direct_calls_and_unwind_through_fallback_match_c() {
     } else {
         keel_test_support::skip!("requires native AArch64 host");
     };
-    let Some(clang) = keel_test_support::clang() else {
-        keel_test_support::skip!(keel_test_support::NO_CLANG);
-    };
     let program = request(target, UnwindTables::All)
         .program(&module())
         .unwrap();
-    let dir = keel_test_support::TempDir::new("arm-direct-calls");
+    run_oracle(target, &program, "arm-direct-calls");
+}
+
+/// Links `program` with the C oracle for these calls and runs it.
+fn run_oracle(target: Target, program: &keel_asm_ir::Program, tag: &str) {
+    let Some(clang) = keel_test_support::clang() else {
+        keel_test_support::skip!(keel_test_support::NO_CLANG);
+    };
+    let dir = keel_test_support::TempDir::new(tag);
     fs::write(
         dir.join("calls.o"),
-        keel_asm::assemble_program_for(target, &program).unwrap(),
+        keel_asm::assemble_program_for(target, program).unwrap(),
     )
     .unwrap();
     fs::write(
@@ -280,6 +285,87 @@ fn native_direct_calls_and_unwind_through_fallback_match_c() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+#[test]
+fn replaceable_functions_call_through_the_got_and_match_c() {
+    let native = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(Target::Aarch64AppleDarwin)
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some(Target::Aarch64LinuxGnu)
+    } else {
+        None
+    };
+    let tail = keel_ir::parse(
+        "decl @g(i64)->i64
+func @tail(i64)->i64 {
+block0(v0:i64):
+ return_call @g(v0)
+}",
+    )
+    .unwrap();
+    for target in [Target::Aarch64AppleDarwin, Target::Aarch64LinuxGnu] {
+        for (mode, goal) in [
+            (BackendMode::Standard, keel_codegen::CodegenGoal::Speed),
+            (BackendMode::CompileSpeed, keel_codegen::CodegenGoal::Speed),
+            (BackendMode::Standard, keel_codegen::CodegenGoal::Size),
+        ] {
+            let mut emission = EmissionOptions::default();
+            emission.backend_mode = mode;
+            emission.goal = goal;
+            emission.replaceable_functions = true;
+            let request = Request::new(
+                target,
+                CodegenPipeline {
+                    selector: &SelectionTier::Baseline,
+                    allocator: &AllocationTier::Fast,
+                },
+            )
+            .emission(emission);
+            let (got, calls, branch) = if target == Target::Aarch64AppleDarwin {
+                (
+                    "adrp\tx16, _recursive@GOTPAGE\n\tldr\tx16, [x16, _recursive@GOTPAGEOFF]",
+                    "\tbl\t_",
+                    "adrp\tx16, _g@GOTPAGE",
+                )
+            } else {
+                (
+                    "adrp\tx16, :got:recursive\n\tldr\tx16, [x16, :got_lo12:recursive]",
+                    "\tbl\t",
+                    "adrp\tx16, :got:g",
+                )
+            };
+            let text = request.text(&module()).unwrap();
+            assert_eq!(text.matches(got).count(), 2, "{text}");
+            // Only helper calls, such as the division in `fallback_div`, stay direct.
+            assert!(
+                text.lines()
+                    .filter(|l| l.starts_with(calls))
+                    .all(|l| l.contains("__")),
+                "{text}"
+            );
+            let tail_text = request.text(&tail).unwrap();
+            assert!(
+                tail_text.contains(branch) && tail_text.contains("\tbr\tx16\n"),
+                "{tail_text}"
+            );
+            let program = request.program(&module()).unwrap();
+            assert_eq!(
+                keel_asm::assemble_program_for(target, &program).unwrap(),
+                if target == Target::Aarch64AppleDarwin {
+                    keel_asm::assemble_object(&text).unwrap()
+                } else {
+                    keel_asm::assemble_elf_object(&text).unwrap()
+                }
+            );
+            if Some(target) == native
+                && mode == BackendMode::Standard
+                && goal == keel_codegen::CodegenGoal::Speed
+            {
+                run_oracle(target, &program, "arm-replaceable-calls");
+            }
+        }
+    }
+}
+
 #[test]
 fn unsupported_call_shapes_remain_transactional_fallback() {
     for source in [

@@ -337,18 +337,20 @@ pub(crate) fn compile_output<'module>(
     }
     let debug = dwarf::emit_files(&mut out, module);
     let symbols = std::sync::Arc::new(crate::symbols::Symbols::new(module));
-    let (leaf_summaries, prepared_leaves) =
-        if linux || emission.backend_mode == crate::BackendMode::CompileSpeed {
-            (
-                leaf_calls::Summaries::default(),
-                leaf_calls::Prepared::default(),
-            )
-        } else {
-            let request = crate::Request::new(target, *pipeline)
-                .pools(pools)
-                .emission(emission);
-            leaf_calls::prepare(&symbols, &request, structured)?
-        };
+    let (leaf_summaries, prepared_leaves) = if linux
+        || emission.backend_mode == crate::BackendMode::CompileSpeed
+        || emission.replaceable_functions
+    {
+        (
+            leaf_calls::Summaries::default(),
+            leaf_calls::Prepared::default(),
+        )
+    } else {
+        let request = crate::Request::new(target, *pipeline)
+            .pools(pools)
+            .emission(emission);
+        leaf_calls::prepare(&symbols, &request, structured)?
+    };
     let outline = !linux && crate::emission::can_outline_calls(module, emission);
     let mut functions = Vec::new();
     let function_symbols = std::sync::Arc::clone(&symbols);
@@ -356,8 +358,10 @@ pub(crate) fn compile_output<'module>(
                                  pipeline: crate::CodegenPipeline<'_>,
                                  out: &mut Output|
           -> Result<_, CodegenError> {
+        // Direct emission sizes every call as one `bl`.
         if emission.backend_mode == crate::BackendMode::CompileSpeed
             && !debug
+            && !emission.replaceable_functions
             && let Some(static_bytes) =
                 direct::emit(original, &function_symbols, out, linux, emission)
         {
@@ -397,6 +401,7 @@ pub(crate) fn compile_output<'module>(
         compiler.debug = debug;
         compiler.unwind_tables = emission.unwind_tables;
         compiler.function_sections = emission.function_sections;
+        compiler.replaceable_functions = emission.replaceable_functions;
         let (frame_register, slots) = if debug {
             compiler.slot_frame_offsets()
         } else {
@@ -944,6 +949,8 @@ struct FunctionCompiler<'a> {
     unwind_tables: crate::UnwindTables,
     /// Whether an ELF function gets a section of its own.
     function_sections: bool,
+    /// Call global functions through the GOT: [`crate::EmissionOptions`].
+    replaceable_functions: bool,
     source_locs: dwarf::SourceLocations,
     /// The moves of a call's arguments or an edge's block arguments, kept
     /// between parallel copies rather than allocated for each.
@@ -1359,6 +1366,7 @@ impl<'a> FunctionCompiler<'a> {
             debug: false,
             unwind_tables: crate::UnwindTables::All,
             function_sections: false,
+            replaceable_functions: false,
             source_locs: dwarf::SourceLocations::default(),
             copies: Vec::new(),
         })
@@ -1428,14 +1436,7 @@ impl<'a> FunctionCompiler<'a> {
         {
             // The arguments are already in place: jump with no frame.
             self.cfi(Cfi::DefCfaOffset(0));
-            self.out.branch_name(
-                false,
-                if self.linux {
-                    Name::Text(callee)
-                } else {
-                    Name::Symbol(callee)
-                },
-            );
+            self.branch_to_function(false, callee);
             return self.finish(out, start);
         }
         if self.frameless {
