@@ -185,6 +185,10 @@ signatures leave the destination unchanged and remove the temporary file.
   `__LINKEDIT`. File-backed data precedes zero-fill data. Section alignment up
   to 64 KiB is retained. Individual and merged sections are limited to 512 MiB;
   out-of-range branches are diagnosed rather than given branch islands.
+- Code starts right after the load commands, as in ld64 output, not at the
+  next page. The header keeps 32 bytes of padding, ld64's and LLD's default,
+  besides the 16 bytes the signer needs. An `install_name_tool` edit that
+  needs more load-command space fails; relink with the new names instead.
 - `LC_MAIN` enters `_main` through dyld's normal libSystem startup and return
   convention; there is no synthetic crt trampoline. `_main` may be in any
   file-backed `__TEXT` section marked `S_ATTR_PURE_INSTRUCTIONS` or
@@ -203,7 +207,7 @@ signatures leave the destination unchanged and remove the temporary file.
   applications can look up their own symbols with `dlsym`.
 - The symbol table includes local functions and data, so backtraces name static
   functions. Assembler labels that start with `L` or `l` are left out. `strip`
-  and `install_name_tool` accept the file.
+  accepts the file.
 - Fixups use `LC_DYLD_INFO_ONLY` opcode streams rather than
   `LC_DYLD_CHAINED_FIXUPS`. Load commands include `LC_BUILD_VERSION`, `LC_MAIN`,
   a content-derived SHA-256 `LC_UUID` (current dyld refuses to launch without
@@ -235,9 +239,8 @@ install names are also accepted. Load commands record compatibility version
 1.0.0 for every library, which any library version satisfies.
 
 Output favors correctness and diagnostics over size: uncompressed exports and
-unwind tables, eager binding and generous header padding make executables
-larger than Apple's linker produces. No link-speed or
-startup performance claim is made.
+unwind tables and eager binding make some executables larger than Apple's
+linker produces. No link-speed or startup performance claim is made.
 
 ## Input contract
 

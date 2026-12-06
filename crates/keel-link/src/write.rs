@@ -94,6 +94,26 @@ fn string_cmd(v: &mut Vec<u8>, kind: u32, s: &str, versions: Option<(u32, u32)>)
     v.extend_from_slice(s.as_bytes());
     v.resize(v.len() + size - header - s.len(), 0);
 }
+/// Header padding after the load commands, as ld64 and LLD leave by default,
+/// besides the 16 bytes the signer needs for `LC_CODE_SIGNATURE`.
+const HEADER_PAD: usize = 32;
+
+/// The values load commands record. Command sizes do not depend on them, so
+/// layout measures the header with `Tables::default()`.
+#[derive(Default)]
+struct Tables {
+    /// Rebase, bind, weak-bind and export (offset, size) pairs.
+    dyld_info: Vec<(u32, u32)>,
+    /// Symbol table offset and count, string table offset and size.
+    symtab: [u32; 4],
+    locals: u32,
+    defined: u32,
+    /// Indirect symbol table offset and count.
+    indirect: [u32; 2],
+    /// `LC_MAIN` entry offset from the image base.
+    entry: u64,
+}
+
 struct Segment {
     name: &'static str,
     address: u64,
@@ -396,81 +416,7 @@ impl<'data> Linker<'data> {
             prot: 1,
             sections: vec![],
         });
-        let mut commands = Vec::new();
-        for seg in &segments {
-            seg.write(&mut commands, &self.outputs);
-        }
-        cmd(
-            &mut commands,
-            0x80000022,
-            &[
-                ranges[0].0,
-                ranges[0].1,
-                ranges[1].0,
-                ranges[1].1,
-                ranges[2].0,
-                ranges[2].1,
-                0,
-                0,
-                ranges[3].0,
-                ranges[3].1,
-            ],
-        );
-        cmd(
-            &mut commands,
-            2,
-            &[
-                symoff as u32,
-                (symbols.len() / 16) as u32,
-                stroff as u32,
-                strsize as u32,
-            ],
-        );
-        cmd(
-            &mut commands,
-            0xb,
-            &[
-                0,
-                locals,
-                locals,
-                defined,
-                locals + defined,
-                self.imports.len() as u32,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                indirectoff as u32,
-                indirectcount as u32,
-                0,
-                0,
-                0,
-                0,
-            ],
-        );
-        // Segments, LC_DYLD_INFO_ONLY, LC_SYMTAB, LC_DYSYMTAB, then LC_ID_DYLIB
-        // or LC_LOAD_DYLINKER, the libraries and the rpaths.
-        let mut count = segments.len() + 4 + self.options.dylibs.len() + self.options.rpaths.len();
-        if let Some(library) = &self.options.library {
-            let versions = (library.current_version, library.compatibility_version);
-            string_cmd(&mut commands, 0xd, &library.install_name, Some(versions));
-        } else {
-            string_cmd(&mut commands, 0xe, "/usr/lib/dyld", None);
-        }
-        for dylib in &self.options.dylibs {
-            string_cmd(
-                &mut commands,
-                0xc,
-                &dylib.install_name,
-                Some((0x10000, 0x10000)),
-            );
-        }
-        for path in &self.options.rpaths {
-            string_cmd(&mut commands, 0x8000001c, path, None);
-        }
-        if self.options.library.is_none() {
+        let entry = if self.options.library.is_none() {
             let main = *self
                 .globals
                 .get("_main")
@@ -485,26 +431,27 @@ impl<'data> Linker<'data> {
             }) {
                 return fail("_main is not a text definition");
             }
-            u32le(&mut commands, 0x80000028);
-            u32le(&mut commands, 24);
-            u64le(&mut commands, entry - BASE);
-            u64le(&mut commands, 0);
-            count += 1;
-        }
-        count += 2; // LC_BUILD_VERSION and LC_UUID
-        cmd(
-            &mut commands,
-            0x32,
-            &[1, self.options.minimum_macos, self.options.sdk_version, 0],
-        );
-        // Current dyld requires LC_UUID even for small executables. Fill a
-        // deterministic content-derived UUID after assembling the image.
-        let uuid_offset = 32 + commands.len() + 8;
-        cmd(&mut commands, 0x1b, &[0, 0, 0, 0]);
-        // Space after load commands lets the signer add LC_CODE_SIGNATURE without
-        // shifting mapped code or invalidating PC-relative relocations.
-        if 32 + commands.len() + 16 > PAGE {
-            return fail("load commands exceed reserved header page");
+            entry - BASE
+        } else {
+            0
+        };
+        let tables = Tables {
+            dyld_info: ranges,
+            symtab: [
+                symoff as u32,
+                (symbols.len() / 16) as u32,
+                stroff as u32,
+                strsize as u32,
+            ],
+            locals,
+            defined,
+            indirect: [indirectoff as u32, indirectcount as u32],
+            entry,
+        };
+        let (commands, count, uuid_offset) = self.load_commands(&segments, &tables);
+        // Layout reserved this much, plus room for LC_CODE_SIGNATURE.
+        if 32 + commands.len() + 16 > self.header_size() {
+            return fail("internal load command size exceeds reserved header");
         }
         let image_size = file
             .checked_add(linkedit.len())
@@ -539,7 +486,7 @@ impl<'data> Linker<'data> {
             0x100000c,
             0,
             if self.options.library.is_some() { 6 } else { 2 },
-            count as u32,
+            count,
             commands.len() as u32,
             flags,
             0,
@@ -798,6 +745,124 @@ impl<'data> Linker<'data> {
         }
         self.reloc_target(oi, r)
     }
+    /// The load commands, their count and the file offset of the UUID.
+    fn load_commands(&self, segments: &[Segment], t: &Tables) -> (Vec<u8>, u32, usize) {
+        let mut commands = Vec::new();
+        for seg in segments {
+            seg.write(&mut commands, &self.outputs);
+        }
+        let mut count = segments.len() + 3;
+        let mut info = [0; 10];
+        for (i, &(offset, size)) in t.dyld_info.iter().enumerate() {
+            // The lazy-binding pair (words 6 and 7) stays empty.
+            let at = if i == 3 { 8 } else { 2 * i };
+            info[at] = offset;
+            info[at + 1] = size;
+        }
+        cmd(&mut commands, 0x80000022, &info);
+        cmd(&mut commands, 2, &t.symtab);
+        let imports = self.imports.len() as u32;
+        let (locals, defined) = (t.locals, t.defined);
+        let [indirect, indirect_count] = t.indirect;
+        #[rustfmt::skip]
+        cmd(&mut commands, 0xb, &[
+            0, locals, locals, defined, locals + defined, imports,
+            0, 0, 0, 0, 0, 0, indirect, indirect_count, 0, 0, 0, 0,
+        ]);
+        if let Some(library) = &self.options.library {
+            let versions = (library.current_version, library.compatibility_version);
+            string_cmd(&mut commands, 0xd, &library.install_name, Some(versions));
+        } else {
+            string_cmd(&mut commands, 0xe, "/usr/lib/dyld", None);
+        }
+        count += 1;
+        for dylib in &self.options.dylibs {
+            let versions = Some((0x10000, 0x10000));
+            string_cmd(&mut commands, 0xc, &dylib.install_name, versions);
+            count += 1;
+        }
+        for path in &self.options.rpaths {
+            string_cmd(&mut commands, 0x8000001c, path, None);
+            count += 1;
+        }
+        if self.options.library.is_none() {
+            u32le(&mut commands, 0x80000028);
+            u32le(&mut commands, 24);
+            u64le(&mut commands, t.entry);
+            u64le(&mut commands, 0);
+            count += 1;
+        }
+        cmd(
+            &mut commands,
+            0x32,
+            &[1, self.options.minimum_macos, self.options.sdk_version, 0],
+        );
+        // Current dyld requires LC_UUID even for small executables. Fill a
+        // deterministic content-derived UUID after assembling the image.
+        let uuid_offset = 32 + commands.len() + 8;
+        cmd(&mut commands, 0x1b, &[0, 0, 0, 0]);
+        count += 2;
+        (commands, count as u32, uuid_offset)
+    }
+
+    /// Output sections by segment, in layout order. TLS template data
+    /// precedes TLS zero fill, which precedes ordinary zero fill.
+    fn segment_plan(&self) -> Vec<(&'static str, u32, Vec<usize>)> {
+        [("__TEXT", 5), ("__DATA", 3)]
+            .into_iter()
+            .map(|(segment, prot)| {
+                let mut ids: Vec<_> = (0..self.outputs.len())
+                    .filter(|&id| self.outputs[id].segment == segment)
+                    .collect();
+                ids.sort_by_key(|&id| {
+                    let rank = match self.outputs[id].flags & 255 {
+                        0x11 => 1,
+                        0x12 => 2,
+                        1 => 3,
+                        _ => 0,
+                    };
+                    (rank, id)
+                });
+                (segment, prot, ids)
+            })
+            .collect()
+    }
+
+    /// Bytes reserved at the start of `__TEXT` for the Mach-O header, load
+    /// commands, `LC_CODE_SIGNATURE` and padding. Code follows directly,
+    /// as ld64 lays it out, rather than at the next page.
+    fn header_size(&self) -> usize {
+        let mut segments: Vec<_> = self
+            .segment_plan()
+            .into_iter()
+            .map(|(name, prot, sections)| Segment {
+                name,
+                address: 0,
+                vm: 0,
+                file: 0,
+                size: 0,
+                prot,
+                sections,
+            })
+            .collect();
+        let extra = usize::from(self.options.library.is_none()) + 1; // __PAGEZERO, __LINKEDIT
+        segments.extend((0..extra).map(|_| Segment {
+            name: "__LINKEDIT",
+            address: 0,
+            vm: 0,
+            file: 0,
+            size: 0,
+            prot: 1,
+            sections: Vec::new(),
+        }));
+        let tables = Tables {
+            dyld_info: vec![(0, 0); 4],
+            ..Tables::default()
+        };
+        let (commands, _, _) = self.load_commands(&segments, &tables);
+        32 + commands.len() + 16 + HEADER_PAD
+    }
+
     fn layout(&mut self) -> Result<(Vec<Segment>, usize, u64)> {
         let mut segments = Vec::new();
         if self.options.library.is_none() {
@@ -814,30 +879,16 @@ impl<'data> Linker<'data> {
         let mut file = 0;
         let mut address = self.base();
         let mut ordinal = 1u16;
-        for (seg, prot) in [("__TEXT", 5), ("__DATA", 3)] {
-            let mut ids: Vec<_> = self
-                .outputs
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.segment == seg)
-                .map(|(id, _)| id)
-                .collect();
-            ids.sort_by_key(|&id| {
-                (
-                    match self.outputs[id].flags & 255 {
-                        0x11 => 1,
-                        0x12 => 2,
-                        1 => 3,
-                        _ => 0,
-                    },
-                    id,
-                )
-            });
+        let header = self.header_size();
+        if header > PAGE {
+            return fail("load commands exceed the first page");
+        }
+        for (seg, prot, ids) in self.segment_plan() {
             let start = file;
             let vmstart = address;
             if seg == "__TEXT" {
-                file = PAGE;
-                address += PAGE as u64;
+                file = header;
+                address += header as u64;
             }
             let mut file_end = file;
             let tls_alignment = ids

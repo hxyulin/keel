@@ -18,6 +18,16 @@ fn link(source: &str) -> keel_link::Result<keel_link::Executable> {
         },
     )
 }
+/// `source` with code padding before `_main` so that `_main` starts at image
+/// offset 0x4000, where these fixtures' absolute addresses expect it. The
+/// header, which code follows directly, is smaller than that.
+fn at_0x4000(source: &str, link: impl Fn(&str) -> keel_link::Executable) -> String {
+    let padded = |pad: u64| source.replacen(".text\n", &format!(".text\n.space {pad}\n"), 1);
+    let exe = link(&padded(0));
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let main = file.symbols().find(|s| s.name() == Ok("_main")).unwrap();
+    padded(0x1_0000_4000 - main.address())
+}
 fn word(b: &[u8], at: usize) -> usize {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize
 }
@@ -157,6 +167,7 @@ fn planning_accounts_for_address_dependent_gap_changes() {
     // At the conservative size __DATA starts at 0xc000. Shrinking unwind moves
     // it to 0x8000 and removes the gap following _f2. Another plan is required.
     let source = ".text\n.globl _main\n_main:\nret\n_f1:\nret\n_f2:\nret\n.space 16268\n.data\n_f3:\n.long 0\n.quad _main\n.section __LD,__compact_unwind\n.quad _main\n.long 4\n.long 0x02001000\n.quad 0\n.quad 0\n.quad _f1\n.long 4\n.long 0x02001000\n.quad 0\n.quad 0\n.quad _f2\n.long 16376\n.long 0x02001000\n.quad 0\n.quad 0\n.quad _f3\n.long 4\n.long 0x02001000\n.quad 0\n.quad 0\n";
+    let source = at_0x4000(source, |source| link(source).unwrap());
     for (length, expected_size, data_address, range_count, boundary) in [
         (16376, 92, 0x8000, 4, false),
         (16380, 148, 0xc000, 5, false),
@@ -287,36 +298,8 @@ fn weak_copies_keep_their_own_dwarf_unwind_entries() {
 #[test]
 fn tlv_metadata_replans_when_an_untracked_tls_template_moves() {
     let source = ".text\n.globl _main\n_main:\nret\n.section __TEXT,__txttls\n.quad 0\n.tbss _tls,8,3\n.section __LD,__compact_unwind\n.quad _main\n.long 4\n.long 0\n.quad 0\n.quad 0\n.quad 0x100004004\n.long 124\n.long 0\n.quad 0\n.quad 0\n.quad _tls+4294967552\n.long 0\n.long 0\n.quad 0\n.quad 0\n";
-    let mut bytes = keel_asm::assemble_object(source).unwrap();
-    // The assembler does not spell these unusual section types. Each padded
-    // section name occurs once in this fixture's Mach-O section headers.
-    for (name, flags) in [("__txttls", 0x11u32), ("__compact_unwind", 0x13u32)] {
-        let mut padded = [0; 16];
-        padded[..name.len()].copy_from_slice(name.as_bytes());
-        let offsets: Vec<_> = bytes
-            .windows(16)
-            .enumerate()
-            .filter_map(|(i, b)| (b == padded).then_some(i))
-            .collect();
-        assert_eq!(offsets.len(), 1);
-        let at = offsets[0] + 64;
-        bytes[at..at + 4].copy_from_slice(&flags.to_le_bytes());
-    }
-    let exe = keel_link::link(
-        &[Input {
-            name: "tlv-metadata.o",
-            bytes: &bytes,
-        }],
-        Options {
-            dylibs: vec![Dylib {
-                install_name: "/usr/lib/libSystem.B.dylib".into(),
-                exports: Default::default(),
-                weak_exports: Default::default(),
-            }],
-            ..Options::default()
-        },
-    )
-    .unwrap();
+    let source = at_0x4000(source, tlv_metadata);
+    let exe = tlv_metadata(&source);
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
     let unwind = file
         .section_by_name("__unwind_info")
@@ -335,6 +318,41 @@ fn tlv_metadata_replans_when_an_untracked_tls_template_moves() {
         file.section_by_name("__txttls").unwrap().address(),
         0x1_0000_4060
     );
+}
+
+/// Links the TLV fixture after giving its sections their TLS and compact
+/// unwind types.
+fn tlv_metadata(source: &str) -> keel_link::Executable {
+    let mut bytes = keel_asm::assemble_object(source).unwrap();
+    // The assembler does not spell these unusual section types. Each padded
+    // section name occurs once in this fixture's Mach-O section headers.
+    for (name, flags) in [("__txttls", 0x11u32), ("__compact_unwind", 0x13u32)] {
+        let mut padded = [0; 16];
+        padded[..name.len()].copy_from_slice(name.as_bytes());
+        let offsets: Vec<_> = bytes
+            .windows(16)
+            .enumerate()
+            .filter_map(|(i, b)| (b == padded).then_some(i))
+            .collect();
+        assert_eq!(offsets.len(), 1);
+        let at = offsets[0] + 64;
+        bytes[at..at + 4].copy_from_slice(&flags.to_le_bytes());
+    }
+    keel_link::link(
+        &[Input {
+            name: "tlv-metadata.o",
+            bytes: &bytes,
+        }],
+        Options {
+            dylibs: vec![Dylib {
+                install_name: "/usr/lib/libSystem.B.dylib".into(),
+                exports: Default::default(),
+                weak_exports: Default::default(),
+            }],
+            ..Options::default()
+        },
+    )
+    .unwrap()
 }
 
 #[test]

@@ -197,8 +197,8 @@ pub(crate) fn sign_hashed<W: Read + Write + Seek>(
             // The new command must only consume reserved header padding.
             for section in (at + 72..at + size).step_by(80) {
                 let offset = le32(&header, section + 48) as usize;
-                if offset != 0 && offset < PAGE {
-                    return fail("Mach-O section overlaps reserved header page");
+                if offset != 0 && offset < end + 16 {
+                    return fail("Mach-O section overlaps reserved header padding");
                 }
             }
             if &header[at + 8..at + 24] == b"__TEXT\0\0\0\0\0\0\0\0\0\0"
