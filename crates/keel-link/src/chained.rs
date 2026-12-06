@@ -127,7 +127,10 @@ pub(crate) fn encode<'a>(
         table.resize(table.len().next_multiple_of(8), 0);
         let at = table.len();
         put32(&mut table, image + 4 + 4 * i, (at - image) as u32);
-        let pages = size.div_ceil(PAGE) as usize;
+        // End the page list at the last page with a fixup, as ld64 does.
+        // Listing the zero-fill pages after it, even as NO_START, left a
+        // nonzero word in a SQLite `__bss` page before `main`.
+        let pages = ((here[here.len() - 1].0 - address) / PAGE + 1) as usize;
         if pages > u16::MAX as usize {
             return fail("segment has too many pages for chained fixups");
         }
@@ -210,7 +213,9 @@ mod tests {
             (data + 16, import("_puts", 8)),
             (data + 0x4000, import("_puts", 0)),
         ];
-        let segments = [(base, 0x8000), (data, 0x8000)];
+        // The data segment's VM size reaches two zero-fill pages past the
+        // last fixup; the page list stops before them.
+        let segments = [(base, 0x8000), (data, 0x10000)];
         let chains = encode(&fixups, &segments, base).unwrap().unwrap();
         assert_eq!(
             chains.records,
