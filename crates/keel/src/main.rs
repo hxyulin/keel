@@ -1844,19 +1844,33 @@ fn preprocess_c_cached(
 ) -> Result<String, String> {
     profiling::scope!("c-preprocessing");
     let target = opts.target()?;
+    let sysroot = if opts.no_standard_includes {
+        None
+    } else {
+        opts.preprocessing_sysroot(target)?
+    };
+    // Clang's order: the flag, `MACOSX_DEPLOYMENT_TARGET`, then the SDK version.
+    let darwin_deployment = opts.darwin_deployment.clone().or_else(|| {
+        (target == Target::Aarch64AppleDarwin)
+            .then(|| {
+                std::env::var("MACOSX_DEPLOYMENT_TARGET")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| {
+                        let sdk = link::sdk_version(sysroot.as_deref()?);
+                        (sdk >= 11 << 16).then(|| match sdk & 0xff {
+                            0 => format!("{}.{}", sdk >> 16, sdk >> 8 & 0xff),
+                            patch => format!("{}.{}.{patch}", sdk >> 16, sdk >> 8 & 0xff),
+                        })
+                    })
+            })
+            .flatten()
+    });
     let preprocessing = keel_c::PreprocessOptions {
         include_dirs: opts.include_dirs.clone(),
         system_include_dirs: opts.system_include_dirs.clone(),
-        sysroot: if opts.no_standard_includes {
-            None
-        } else {
-            opts.preprocessing_sysroot(target)?
-        },
-        darwin_deployment: opts.darwin_deployment.clone().or_else(|| {
-            (target == Target::Aarch64AppleDarwin)
-                .then(|| std::env::var("MACOSX_DEPLOYMENT_TARGET").ok())
-                .flatten()
-        }),
+        sysroot,
+        darwin_deployment,
         defines: opts.preprocessing_defines(),
         target,
         x86_baseline: Some(opts.x86_features),

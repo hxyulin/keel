@@ -32,7 +32,7 @@ exports it, in command-line order. Supported options:
 | `-current_version V`, `-compatibility_version V` | The dylib's `X[.Y[.Z]]` versions (default 1.0.0). |
 | `-rpath PATH` | Add an `LC_RPATH` entry for `@rpath/` install names. |
 | `--sysroot SDK`, `-syslibroot SDK` | macOS SDK to read interfaces from. |
-| `-mmacosx-version-min VERSION` | Minimum deployment version (raised to the greatest input minimum). |
+| `-mmacosx-version-min VERSION` | Minimum deployment version, raised to the greatest input minimum. Without it, keel uses `MACOSX_DEPLOYMENT_TARGET`, then the SDK version, as Clang does. |
 | `--dead-strip`, `-dead_strip` | Opt-in garbage collection of unreferenced functions, data and sections. |
 | `--require-export SYMBOL` | Extra dead-strip root for symbols used only at runtime. |
 | `--debug-map DIR` | Retain object snapshots in `DIR` for LLDB source debugging. |
@@ -218,8 +218,8 @@ signatures leave the destination unchanged and remove the temporary file.
   import entries. Weak-coalescing slots bind through dyld's weak lookup, which
   finds a strong definition in any image before a weak one. Exports go in
   `LC_DYLD_EXPORTS_TRIE`. Older targets, and images with a pointer that is not
-  4-byte aligned, get `LC_DYLD_INFO_ONLY` opcode streams instead. Keel's own
-  objects record macOS 11, so pass `-mmacosx-version-min` to get chains.
+  4-byte aligned, get `LC_DYLD_INFO_ONLY` opcode streams instead. The default
+  minimum is the SDK version, so links against a current SDK get chains.
 - `LC_FUNCTION_STARTS` lists every named function in code sections, so
   profilers and crash reporters find functions in stripped images. Assembler
   temporaries and stubs are left out.

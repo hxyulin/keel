@@ -199,7 +199,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut dsym: Option<PathBuf> = None;
     let mut dead_strip = false;
     let mut required_exports = Vec::new();
-    let mut minimum = 11 << 16;
+    let mut minimum = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -245,12 +245,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 rpaths.push(args.next().ok_or("-rpath requires a path")?.clone())
             }
             "-mmacosx-version-min" => {
-                minimum = version(args.next().ok_or("minimum version required")?)?
+                minimum = Some(version(args.next().ok_or("minimum version required")?)?)
             }
             a if a.starts_with("-l") => libraries.push(Ok(a[2..].into())),
             a if a.starts_with("-L") => search.push(PathBuf::from(&a[2..])),
             a if a.starts_with("-mmacosx-version-min=") => {
-                minimum = version(a.strip_prefix("-mmacosx-version-min=").unwrap())?
+                minimum = Some(version(a.strip_prefix("-mmacosx-version-min=").unwrap())?)
             }
             a if a.starts_with('-') => {
                 return Err(format!(
@@ -335,6 +335,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         })
         .transpose()?;
+    // Like Clang, default the deployment target to `MACOSX_DEPLOYMENT_TARGET`,
+    // then to the SDK version. macOS 11 is the floor for an unknown SDK.
+    let sdk = sdk_version(&root);
+    let minimum = match minimum {
+        Some(minimum) => minimum,
+        None => match std::env::var("MACOSX_DEPLOYMENT_TARGET") {
+            Ok(value) if !value.is_empty() => {
+                version(&value).map_err(|e| format!("MACOSX_DEPLOYMENT_TARGET: {e}"))?
+            }
+            _ => sdk.max(11 << 16),
+        },
+    };
     let warnings = keel_link::link_signed(
         &inputs,
         keel_link::Options {
@@ -342,7 +354,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             dead_strip,
             required_exports,
             minimum_macos: minimum,
-            sdk_version: sdk_version(&root),
+            sdk_version: sdk,
             debug_directory,
             // ld64 records the output path as given when no name is set.
             library: dylib.then(|| keel_link::Library {
@@ -481,7 +493,7 @@ fn version(s: &str) -> Result<u32, String> {
         | (parts.get(1).copied().unwrap_or(0) << 8)
         | parts.get(2).copied().unwrap_or(0))
 }
-fn sdk_version(root: &Path) -> u32 {
+pub(crate) fn sdk_version(root: &Path) -> u32 {
     // Build-version SDK is informational; 0 means unspecified when the SDK
     // metadata isn't available, rather than guessing from a symlink name.
     let Ok(text) = std::fs::read_to_string(root.join("SDKSettings.json")) else {

@@ -637,6 +637,41 @@ fn default_environment_uses_sysroot_and_embedded_headers_without_clang() {
 }
 
 #[test]
+fn darwin_deployment_defaults_to_environment_then_sdk_version() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-deployment");
+    std::fs::create_dir_all(dir.join("sdk")).unwrap();
+    std::fs::write(dir.join("sdk/SDKSettings.json"), r#"{"Version":"14.2.1"}"#).unwrap();
+    std::fs::write(dir.join("empty.c"), "").unwrap();
+    let minimum = |environment: Option<&str>, flag: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_keel"));
+        command
+            .current_dir(&dir)
+            .env_remove("MACOSX_DEPLOYMENT_TARGET");
+        if let Some(value) = environment {
+            command.env("MACOSX_DEPLOYMENT_TARGET", value);
+        }
+        let out = success(
+            command
+                .args(["cc", "-E", "-dM", "--target", "aarch64-apple-darwin"])
+                .args(["--sysroot", "sdk", "empty.c"])
+                .args(flag)
+                .output()
+                .unwrap(),
+        );
+        out.lines()
+            .find_map(|l| l.strip_prefix("#define __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ "))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(minimum(None, &[]), "140201");
+    assert_eq!(minimum(Some("13"), &[]), "130000");
+    assert_eq!(
+        minimum(Some("13"), &["-mmacosx-version-min=12.1"]),
+        "120100"
+    );
+}
+
+#[test]
 fn macro_dump_reports_target_abi_and_compatibility_identity() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-macros");
     std::fs::create_dir_all(&dir).unwrap();

@@ -364,3 +364,55 @@ fn dylib_output_links_through_search_paths_and_rpath() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn deployment_target_defaults_to_environment_then_sdk_version() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("macho-cli-deployment");
+    std::fs::create_dir_all(dir.join("sdk/usr/lib")).unwrap();
+    std::fs::write(dir.join("sdk/usr/lib/libSystem.tbd"), "--- !tapi-tbd\ntbd-version: 4\ntargets: [arm64-macos]\ninstall-name: '/usr/lib/libSystem.B.dylib'\n").unwrap();
+    std::fs::write(dir.join("sdk/SDKSettings.json"), r#"{"Version":"14.2"}"#).unwrap();
+    let object =
+        keel_asm::assemble_object(".text\n.globl _main\n_main:\nmov w0,#42\nret\n").unwrap();
+    std::fs::write(dir.join("main.o"), object).unwrap();
+    // Returns the build-version minimum and whether fixups are chained.
+    let link = |environment: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_keel"));
+        command
+            .current_dir(&dir)
+            .env_remove("SDKROOT")
+            .env_remove("MACOSX_DEPLOYMENT_TARGET");
+        if let Some(value) = environment {
+            command.env("MACOSX_DEPLOYMENT_TARGET", value);
+        }
+        let output = command
+            .args([
+                "link",
+                "--target",
+                "aarch64-apple-darwin",
+                "--sysroot",
+                "sdk",
+            ])
+            .args(["main.o", "-o", "program"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let image = std::fs::read(dir.join("program")).unwrap();
+        let le32 = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+        let (mut at, mut minimum, mut chained) = (32, 0, false);
+        for _ in 0..le32(16) {
+            match le32(at) {
+                0x32 => minimum = le32(at + 12),
+                0x8000_0034 => chained = true,
+                _ => {}
+            }
+            at += le32(at + 4) as usize;
+        }
+        (minimum, chained)
+    };
+    assert_eq!(link(None), (14 << 16 | 2 << 8, true));
+    assert_eq!(link(Some("11.0")), (11 << 16, false));
+}

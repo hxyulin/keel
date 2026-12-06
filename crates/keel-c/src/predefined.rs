@@ -466,8 +466,9 @@ pub(crate) fn predefined_macros_with_character_types(
             def(name, "1");
         }
         def("__APPLE_CC__", "6000");
-        // A deployment target is a build setting, not a property of the host OS.
-        // 11.0 is the first macOS release supporting this target.
+        // The driver supplies the deployment target, defaulting to the SDK
+        // version. 11.0, the first macOS release for this target, is the
+        // fallback without one.
         let version = deployment_version(darwin_deployment.unwrap_or("11.0"))?;
         for name in [
             "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__",

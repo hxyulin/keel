@@ -31,7 +31,8 @@ pub struct PreprocessOptions {
     pub system_include_dirs: Vec<PathBuf>,
     /// Root of the target's SDK/filesystem. User -I/-isystem paths are not rebased.
     pub sysroot: Option<PathBuf>,
-    /// macOS minimum deployment version, independent of SDK version (native default 11.0).
+    /// macOS minimum deployment version. `None` means 11.0; the `keel` driver
+    /// passes the SDK version when no flag or `MACOSX_DEPLOYMENT_TARGET` sets one.
     pub darwin_deployment: Option<String>,
     /// Definitions/undefinitions applied in order, after predefined macros.
     pub defines: Vec<(String, Option<String>)>,

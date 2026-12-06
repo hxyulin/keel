@@ -59,7 +59,7 @@ libc headers (`stdio.h`, `stdlib.h`, ...) come from the target SDK or sysroot.
 | `-I dir`, `-D name[=value]`, `-U name` | usual meaning; joined or separate |
 | `-isystem dir` | add a system header directory |
 | `--sysroot dir`, `-isysroot dir` | target SDK or sysroot |
-| `-mmacosx-version-min=X` | macOS deployment target (default 11.0; also `MACOSX_DEPLOYMENT_TARGET`) |
+| `-mmacosx-version-min=X` | macOS deployment target; the default is `MACOSX_DEPLOYMENT_TARGET`, then the SDK version, then 11.0 |
 | `--target <triple>` | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`, `wasm32-unknown-unknown`; default is the host |
 
 Without `--sysroot`, macOS uses `SDKROOT` or the SDK that `xcrun --sdk macosx
