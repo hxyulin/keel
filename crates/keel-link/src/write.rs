@@ -78,14 +78,16 @@ fn cmd(v: &mut Vec<u8>, kind: u32, values: &[u32]) {
         u32le(v, *x);
     }
 }
-fn string_cmd(v: &mut Vec<u8>, kind: u32, s: &str, dylib: bool) {
-    let header = if dylib { 24 } else { 12 };
+/// A load command holding one string. `versions` holds a dylib command's
+/// current and compatibility versions; other commands have none.
+fn string_cmd(v: &mut Vec<u8>, kind: u32, s: &str, versions: Option<(u32, u32)>) {
+    let header = if versions.is_some() { 24 } else { 12 };
     let size = align(header + s.len() + 1, 8);
     u32le(v, kind);
     u32le(v, size as u32);
     u32le(v, header as u32);
-    if dylib {
-        for n in [0, 0x10000, 0x10000] {
+    if let Some((current, compatibility)) = versions {
+        for n in [0, current, compatibility] {
             u32le(v, n);
         }
     }
@@ -328,6 +330,7 @@ impl<'data> Linker<'data> {
                     (kind, symbol.desc & 0x80)
                 }
                 Target::Common(_) if self.private_commons.contains(symbol) => (0x1f, 0),
+                Target::Header if !self.exported_header(symbol) => (0x1f, 0),
                 Target::Common(_) | Target::Header => (15, 0),
                 Target::SectionBoundary(..) => (0x1f, 0),
                 Target::Import(_) => unreachable!(),
@@ -447,28 +450,48 @@ impl<'data> Linker<'data> {
                 0,
             ],
         );
-        string_cmd(&mut commands, 0xe, "/usr/lib/dyld", false);
+        // Segments, LC_DYLD_INFO_ONLY, LC_SYMTAB, LC_DYSYMTAB, then LC_ID_DYLIB
+        // or LC_LOAD_DYLINKER, the libraries and the rpaths.
+        let mut count = segments.len() + 4 + self.options.dylibs.len() + self.options.rpaths.len();
+        if let Some(library) = &self.options.library {
+            let versions = (library.current_version, library.compatibility_version);
+            string_cmd(&mut commands, 0xd, &library.install_name, Some(versions));
+        } else {
+            string_cmd(&mut commands, 0xe, "/usr/lib/dyld", None);
+        }
         for dylib in &self.options.dylibs {
-            string_cmd(&mut commands, 0xc, &dylib.install_name, true);
+            string_cmd(
+                &mut commands,
+                0xc,
+                &dylib.install_name,
+                Some((0x10000, 0x10000)),
+            );
         }
-        let main = *self
-            .globals
-            .get("_main")
-            .ok_or("missing entry symbol `_main`")?;
-        let entry = self.address(main)?;
-        if !self.outputs.iter().any(|s| {
-            s.segment == "__TEXT"
-                && !zero_fill(s.flags)
-                && s.flags & 0x80000400 != 0
-                && entry >= s.address
-                && entry < s.address + s.size as u64
-        }) {
-            return fail("_main is not a text definition");
+        for path in &self.options.rpaths {
+            string_cmd(&mut commands, 0x8000001c, path, None);
         }
-        u32le(&mut commands, 0x80000028);
-        u32le(&mut commands, 24);
-        u64le(&mut commands, entry - BASE);
-        u64le(&mut commands, 0);
+        if self.options.library.is_none() {
+            let main = *self
+                .globals
+                .get("_main")
+                .ok_or("missing entry symbol `_main`")?;
+            let entry = self.address(main)?;
+            if !self.outputs.iter().any(|s| {
+                s.segment == "__TEXT"
+                    && !zero_fill(s.flags)
+                    && s.flags & 0x80000400 != 0
+                    && entry >= s.address
+                    && entry < s.address + s.size as u64
+            }) {
+                return fail("_main is not a text definition");
+            }
+            u32le(&mut commands, 0x80000028);
+            u32le(&mut commands, 24);
+            u64le(&mut commands, entry - BASE);
+            u64le(&mut commands, 0);
+            count += 1;
+        }
+        count += 2; // LC_BUILD_VERSION and LC_UUID
         cmd(
             &mut commands,
             0x32,
@@ -489,7 +512,14 @@ impl<'data> Linker<'data> {
         // The byte API can reserve exactly once; file sinks need no buffer.
         reserve(output, image_size);
         let mut bytes = Vec::with_capacity(32 + commands.len());
-        let mut flags = 0x200085; // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
+        // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL, then MH_PIE for an
+        // executable or MH_NO_REEXPORTED_DYLIBS for a dylib.
+        let mut flags = 0x85;
+        flags |= if self.options.library.is_some() {
+            0x100000
+        } else {
+            0x200000
+        };
         if self
             .weak_names
             .iter()
@@ -508,8 +538,8 @@ impl<'data> Linker<'data> {
             0xfeedfacf,
             0x100000c,
             0,
-            2,
-            (segments.len() + 7 + self.options.dylibs.len()) as u32,
+            if self.options.library.is_some() { 6 } else { 2 },
+            count as u32,
             commands.len() as u32,
             flags,
             0,
@@ -769,17 +799,20 @@ impl<'data> Linker<'data> {
         self.reloc_target(oi, r)
     }
     fn layout(&mut self) -> Result<(Vec<Segment>, usize, u64)> {
-        let mut segments = vec![Segment {
-            name: "__PAGEZERO",
-            address: 0,
-            vm: BASE as usize,
-            file: 0,
-            size: 0,
-            prot: 0,
-            sections: vec![],
-        }];
+        let mut segments = Vec::new();
+        if self.options.library.is_none() {
+            segments.push(Segment {
+                name: "__PAGEZERO",
+                address: 0,
+                vm: BASE as usize,
+                file: 0,
+                size: 0,
+                prot: 0,
+                sections: vec![],
+            });
+        }
         let mut file = 0;
-        let mut address = BASE;
+        let mut address = self.base();
         let mut ordinal = 1u16;
         for (seg, prot) in [("__TEXT", 5), ("__DATA", 3)] {
             let mut ids: Vec<_> = self
@@ -1406,6 +1439,9 @@ impl<'data> Linker<'data> {
             if matches!(target, Target::Common(_)) && self.private_commons.contains(symbol) {
                 continue;
             }
+            if matches!(target, Target::Header) && !self.exported_header(symbol) {
+                continue;
+            }
             if let Target::Definition(o, s) = target
                 && self.objects[o].symbols[s].kind & 0x10 != 0
             {
@@ -1428,7 +1464,7 @@ impl<'data> Linker<'data> {
             );
             leb128::unsigned(
                 &mut term,
-                (self.address(target)? - if absolute { 0 } else { BASE }).into(),
+                (self.address(target)? - if absolute { 0 } else { self.base() }).into(),
             );
             entries.push((symbol.as_bytes(), term));
         }

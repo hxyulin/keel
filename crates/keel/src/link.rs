@@ -26,6 +26,10 @@ fn native_value_option(arg: &str) -> bool {
             | "--debug-map"
             | "--dsym"
             | "-mmacosx-version-min"
+            | "-install_name"
+            | "-dylib_install_name"
+            | "-current_version"
+            | "-compatibility_version"
     )
 }
 
@@ -58,6 +62,8 @@ fn system_selector(args: &[String]) -> Option<usize> {
                         | "--build-id"
                         | "-shared"
                         | "--shared"
+                        | "-dylib"
+                        | "-dynamiclib"
                         | "--static"
                         | "-static"
                         | "-Bstatic"
@@ -179,7 +185,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let args = &native_args;
 
     let mut inputs = Vec::new();
-    let mut libraries = Vec::new();
+    // `-l` names and dylib or TBD paths, in command-line order.
+    let mut libraries: Vec<Result<String, PathBuf>> = Vec::new();
+    let mut search = Vec::new();
+    let mut rpaths = Vec::new();
+    let mut dylib = false;
+    let mut install_name = None;
+    let mut current_version = 0x10000;
+    let mut compatibility_version = 0x10000;
     let mut output = PathBuf::from("a.out");
     let mut root = None;
     let mut debug_directory = None;
@@ -212,11 +225,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     args.next().ok_or("--sysroot requires a path")?,
                 ))
             }
-            "-l" => libraries.push(args.next().ok_or("-l requires a library")?.clone()),
+            "-l" => libraries.push(Ok(args.next().ok_or("-l requires a library")?.clone())),
+            "-L" => search.push(PathBuf::from(args.next().ok_or("-L requires a directory")?)),
+            "-dylib" | "-dynamiclib" | "-shared" | "--shared" => dylib = true,
+            "-install_name" | "-dylib_install_name" => {
+                install_name = Some(args.next().ok_or("-install_name requires a name")?.clone())
+            }
+            "-current_version" => {
+                current_version =
+                    version(args.next().ok_or("-current_version requires a version")?)?
+            }
+            "-compatibility_version" => {
+                compatibility_version = version(
+                    args.next()
+                        .ok_or("-compatibility_version requires a version")?,
+                )?
+            }
+            "-rpath" | "--rpath" => {
+                rpaths.push(args.next().ok_or("-rpath requires a path")?.clone())
+            }
             "-mmacosx-version-min" => {
                 minimum = version(args.next().ok_or("minimum version required")?)?
             }
-            a if a.starts_with("-l") => libraries.push(a[2..].into()),
+            a if a.starts_with("-l") => libraries.push(Ok(a[2..].into())),
+            a if a.starts_with("-L") => search.push(PathBuf::from(&a[2..])),
             a if a.starts_with("-mmacosx-version-min=") => {
                 minimum = version(a.strip_prefix("-mmacosx-version-min=").unwrap())?
             }
@@ -225,11 +257,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     "unsupported native linker option `{a}`; use `keel link --system` for the Clang link path"
                 ));
             }
+            a if a.ends_with(".dylib") || a.ends_with(".tbd") => {
+                libraries.push(Err(PathBuf::from(a)))
+            }
             _ => inputs.push(PathBuf::from(arg)),
         }
     }
     if inputs.is_empty() {
-        return Err("usage: keel link [--system] [--sysroot SDK] [-l NAME] <input.o|input.a>... -o executable".into());
+        return Err("usage: keel link [--system] [--sysroot SDK] [-dylib] [-L DIR] [-l NAME] <input.o|input.a|lib.dylib>... -o output".into());
+    }
+    if !dylib
+        && (install_name.is_some()
+            || current_version != 0x10000
+            || compatibility_version != 0x10000)
+    {
+        return Err("-install_name and dylib versions require -dylib".into());
     }
     let root = match root.or_else(|| {
         std::env::var_os("SDKROOT")
@@ -248,10 +290,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     // Imports bind to the first library that exports them, so libSystem comes
     // last, where Clang puts it. An explicit library can replace its functions.
-    libraries.push("System".to_owned());
-    let dylibs = load_dylibs(&root, &libraries, |path, root| {
-        keel_link::Dylib::from_tbd(path, root).map_err(String::from)
-    })?;
+    libraries.push(Ok("System".to_owned()));
+    let mut interfaces = Vec::new();
+    for library in libraries {
+        match library {
+            Ok(name) => {
+                let path = find_library(&search, &root, &name)?;
+                if path.extension().is_some_and(|e| e == "a") {
+                    inputs.push(path);
+                } else {
+                    interfaces.push(path);
+                }
+            }
+            Err(path) => interfaces.push(path),
+        }
+    }
+    let dylibs = load_dylibs(&root, &interfaces, read_interface)?;
     let owned: Vec<_> = inputs
         .iter()
         .map(|p| {
@@ -290,6 +344,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             minimum_macos: minimum,
             sdk_version: sdk_version(&root),
             debug_directory,
+            // ld64 records the output path as given when no name is set.
+            library: dylib.then(|| keel_link::Library {
+                install_name: install_name.unwrap_or_else(|| output.to_string_lossy().into_owned()),
+                current_version,
+                compatibility_version,
+            }),
+            rpaths,
         },
         &output,
     )?;
@@ -345,9 +406,35 @@ fn xcrun_sdk() -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
 }
 
+/// The file `-lNAME` names: `libNAME.tbd`, `.dylib` or `.a` in the first
+/// `-L` directory that has one, as ld64 searches, then the SDK's TBD.
+fn find_library(search: &[PathBuf], root: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || name.contains('/') {
+        return Err("library names must be nonempty basenames".into());
+    }
+    for dir in search {
+        for extension in ["tbd", "dylib", "a"] {
+            let path = dir.join(format!("lib{name}.{extension}"));
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+    }
+    Ok(root.join("usr/lib").join(format!("lib{name}.tbd")))
+}
+
+/// A TBD file's interface, or a built dylib's.
+fn read_interface(path: &Path, root: &Path) -> Result<keel_link::Dylib, String> {
+    if path.extension().is_some_and(|e| e == "tbd") {
+        return keel_link::Dylib::from_tbd(path, root).map_err(String::from);
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    keel_link::Dylib::from_macho(&path.to_string_lossy(), &bytes).map_err(String::from)
+}
+
 fn load_dylibs(
     root: &Path,
-    libraries: &[String],
+    libraries: &[PathBuf],
     mut read: impl FnMut(&Path, &Path) -> Result<keel_link::Dylib, String>,
 ) -> Result<Vec<keel_link::Dylib>, String> {
     let mut dylibs = Vec::new();
@@ -356,18 +443,14 @@ fn load_dylibs(
     // for aliases of that file, never for another file with the same install
     // name. Keep parsing the requested path so diagnostics retain its spelling.
     let mut parsed_files = std::collections::BTreeSet::new();
-    for library in libraries {
-        if library.is_empty() || library.contains('/') {
-            return Err("library names must be nonempty basenames".into());
-        }
-        let path = root.join("usr/lib").join(format!("lib{library}.tbd"));
+    for path in libraries {
         // Identity lookup is only an optimization. Let the reader report any
         // failure using its existing error handling rather than canonicalize's.
         let identity = path.canonicalize().ok();
         if identity.as_ref().is_some_and(|p| parsed_files.contains(p)) {
             continue;
         }
-        let interface = read(&path, root)?;
+        let interface = read(path, root)?;
         if let Some(identity) = identity {
             parsed_files.insert(identity);
         }
@@ -1040,7 +1123,10 @@ mod tbd_tests {
         }
         fn load(&self, names: &[&str]) -> Result<(Vec<keel_link::Dylib>, Vec<PathBuf>), String> {
             let mut reads = Vec::new();
-            let libraries = names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let libraries = names
+                .iter()
+                .map(|name| find_library(&[], &self.0, name))
+                .collect::<Result<Vec<_>, _>>()?;
             let dylibs = load_dylibs(&self.0, &libraries, |path, root| {
                 reads.push(path.to_owned());
                 keel_link::Dylib::from_tbd(path, root).map_err(String::from)

@@ -1,5 +1,7 @@
 #[path = "link/dead_strip.rs"]
 mod dead_strip;
+#[path = "link/dylib.rs"]
+mod dylib;
 #[path = "link/file_output.rs"]
 mod file_output;
 #[path = "link/native.rs"]

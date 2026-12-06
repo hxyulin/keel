@@ -940,18 +940,34 @@ impl Linker<'_> {
             next[id] += 1;
         }
         let mut pending = Vec::new();
-        let main = self
-            .globals
-            .get("_main")
-            .ok_or("missing entry symbol `_main`")?;
-        if let Target::Definition(o, s) = *main {
-            pending.extend(g.symbol(o, s)?);
+        // A dylib's roots are its exports: public definitions and commons.
+        let mut exports = Vec::new();
+        if self.options.library.is_some() {
+            for (name, target) in &self.globals {
+                match *target {
+                    Target::Definition(o, s) if self.objects[o].symbols[s].kind & 0x10 == 0 => {
+                        pending.extend(g.symbol(o, s)?)
+                    }
+                    Target::Common(_) if !self.private_commons.contains(name) => {
+                        exports.push(name.clone())
+                    }
+                    _ => {}
+                }
+            }
         } else {
-            return fail("_main is not a text definition");
+            let main = self
+                .globals
+                .get("_main")
+                .ok_or("missing entry symbol `_main`")?;
+            if let Target::Definition(o, s) = *main {
+                pending.extend(g.symbol(o, s)?);
+            } else {
+                return fail("_main is not a text definition");
+            }
         }
         // Each common's declarations, in input order.
         let mut common_decls: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
-        if !self.options.required_exports.is_empty() {
+        if !self.options.required_exports.is_empty() || !exports.is_empty() {
             for (oi, o) in self.objects.iter().enumerate() {
                 for (si, s) in o.symbols.iter().enumerate() {
                     if s.kind & 0xe == 0 && s.value != 0 {
@@ -963,7 +979,7 @@ impl Linker<'_> {
                 }
             }
         }
-        for name in &self.options.required_exports {
+        for name in self.options.required_exports.iter().chain(&exports) {
             if name.is_empty() || name.contains('\0') {
                 return fail("required export must be a nonempty symbol name without NUL");
             }

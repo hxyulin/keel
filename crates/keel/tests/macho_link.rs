@@ -277,3 +277,90 @@ fn exported_weak_odr_addresses_agree_across_objects() {
         Some(0)
     );
 }
+
+#[test]
+fn dylib_output_links_through_search_paths_and_rpath() {
+    use object::Object;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("macho-cli-dylib");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sdk/usr/lib")).unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::write(dir.join("sdk/usr/lib/libSystem.tbd"), "--- !tapi-tbd\ntbd-version: 4\ntargets: [arm64-macos]\ninstall-name: '/usr/lib/libSystem.B.dylib'\n").unwrap();
+    for (name, source) in [
+        ("lib.o", ".globl _value\n_value:\nmov w0,#40\nret\n"),
+        ("helper.o", ".globl _helper\n_helper:\nmov w0,#2\nret\n"),
+        (
+            "main.o",
+            ".globl _main\n_main:\nstp x29,x30,[sp,#-16]!\nbl _value\nmov w19,w0\nbl _helper\nadd w0,w0,w19\nldp x29,x30,[sp],#16\nret\n",
+        ),
+    ] {
+        std::fs::write(dir.join(name), keel_asm::assemble_object(source).unwrap()).unwrap();
+    }
+    let keel = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_keel"))
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let link = [
+        "link",
+        "--target",
+        "aarch64-apple-darwin",
+        "--sysroot",
+        "sdk",
+    ];
+    let (ok, stderr) = keel(&[&link[..], &["-install_name", "x", "lib.o", "-o", "out/x"]].concat());
+    assert!(!ok && stderr.contains("require -dylib"), "{stderr}");
+    let (ok, stderr) = keel(
+        &[
+            &link[..],
+            &["-dylib", "lib.o", "-install_name", "@rpath/libvalue.dylib"],
+            &["-current_version", "1.2", "-o", "out/libvalue.dylib"],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{stderr}");
+    let (ok, stderr) = keel(&["archive", "-o", "out/libhelper.a", "helper.o"]);
+    assert!(ok, "{stderr}");
+    let (ok, stderr) = keel(
+        &[
+            &link[..],
+            &[
+                "main.o",
+                "-Lout",
+                "-lvalue",
+                "-lhelper",
+                "-rpath",
+                "@executable_path/out",
+            ],
+            &["-o", "program"],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{stderr}");
+    let image = std::fs::read(dir.join("program")).unwrap();
+    let image = object::File::parse(&*image).unwrap();
+    let imports: Vec<_> = image
+        .imports()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                String::from_utf8(i.name().to_vec()).unwrap(),
+                String::from_utf8(i.library().to_vec()).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(imports, [("_value".into(), "@rpath/libvalue.dylib".into())]);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    assert_eq!(
+        Command::new(dir.join("program")).status().unwrap().code(),
+        Some(42)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -76,9 +76,12 @@ impl<'a> Resolution<'a> {
     }
 }
 
-fn selection(objects: &[Object], members: &[Object]) -> Vec<usize> {
+/// Members selected to a fixed point. An executable also needs `_main`.
+fn selection(objects: &[Object], members: &[Object], executable: bool) -> Vec<usize> {
     let mut resolution = Resolution::default();
-    resolution.need("_main");
+    if executable {
+        resolution.need("_main");
+    }
     for object in objects {
         resolution.include(object);
     }
@@ -155,11 +158,12 @@ pub(crate) fn archives<'a>(
     members: Vec<Object<'a>>,
     bodies: Vec<&[u8]>,
     retain_debug: bool,
+    executable: bool,
 ) -> crate::Result<()> {
     if members.is_empty() {
         return Ok(());
     }
-    let selected = selection(objects, &members);
+    let selected = selection(objects, &members, executable);
     // Selection uses validated summaries only. Materialize selected members in
     // the same fixed-point order; unused section bytes, relocation arrays and
     // debug snapshots never need owned copies. Caller keeps input bytes stable.
@@ -236,9 +240,9 @@ mod tests {
     fn no_demand_and_single_member_preserve_roots_and_current_predicate() {
         let main = object("main", &[("_main", 15, 0, 0)]);
         let entry = object("entry", &[("_main", 15, 0, 0), ("_missing", 1, 0, 0)]);
-        assert_eq!(selection(&[], &[entry]), vec![0]);
+        assert_eq!(selection(&[], &[entry], true), vec![0]);
         let unused = object("unused", &[("_main", 15, 0, 0)]);
-        assert!(selection(&[main], &[unused]).is_empty());
+        assert!(selection(&[main], &[unused], true).is_empty());
 
         for direct_kind in 0..=255 {
             for provider_kind in 0..=255 {
@@ -253,7 +257,7 @@ mod tests {
                             &[("_f", provider_kind, 0x80, provider_value), ("_g", 1, 0, 0)],
                         )];
                         assert_eq!(
-                            selection(&objects, &members),
+                            selection(&objects, &members, true),
                             original(&objects, &members),
                             "kinds={direct_kind}/{provider_kind}, values={direct_value}/{provider_value}"
                         );
@@ -279,8 +283,11 @@ mod tests {
                 &[("_f", 15, 0, 0), ("_g", 15, 0, 0), ("_back", 1, 0, 0)],
             ),
         ];
-        assert_eq!(selection(&objects, &members), vec![3, 4, 0]);
-        assert_eq!(selection(&objects, &members), original(&objects, &members));
+        assert_eq!(selection(&objects, &members, true), vec![3, 4, 0]);
+        assert_eq!(
+            selection(&objects, &members, true),
+            original(&objects, &members)
+        );
     }
 
     #[test]
@@ -333,7 +340,7 @@ mod tests {
                 .collect();
             let (objects, members) = objects.split_at(direct);
             assert_eq!(
-                selection(objects, members),
+                selection(objects, members, true),
                 original(objects, members),
                 "case {case}"
             );

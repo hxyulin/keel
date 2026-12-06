@@ -159,14 +159,15 @@ impl Linker<'_> {
         for data in payloads {
             for bytes in compact_records(&data)? {
                 let r = Reader(bytes);
-                let (start, end) = function_range(r.u64(0)?, r.u32(8)?)?;
+                let (start, end) = function_range(r.u64(0)?, r.u32(8)?, self.base())?;
                 entries.push(Entry::unencoded(start, end));
                 lsdas += usize::from(r.u32(12)? & 0x40000000 != 0);
             }
         }
         for (oi, o) in self.objects.iter().enumerate() {
             for u in &o.unwind {
-                let (start, end) = function_range(self.native_unwind_start(oi, u)?, u.length)?;
+                let (start, end) =
+                    function_range(self.native_unwind_start(oi, u)?, u.length, self.base())?;
                 entries.push(Entry::unencoded(start, end));
                 lsdas += usize::from(u.lsda.is_some());
             }
@@ -398,7 +399,7 @@ impl Linker<'_> {
             invalid_personality,
             lsda,
         } = raw;
-        let (start, end) = function_range(address, length)?;
+        let (start, end) = function_range(address, length, self.base())?;
         if encoding & 0x30000000 != 0 {
             return fail("input unwind encoding already has personality index");
         }
@@ -417,8 +418,8 @@ impl Linker<'_> {
         if let Some(si) = personality {
             let got = self.outputs[self.got_section].address
                 + self.got[&self.got_key(oi, si)?] as u64 * 8;
-            let offset =
-                u32::try_from(got - BASE).map_err(|_| "personality GOT offset exceeds 32 bits")?;
+            let offset = u32::try_from(got - self.base())
+                .map_err(|_| "personality GOT offset exceeds 32 bits")?;
             let index = if let Some(i) = personalities.iter().position(|v| *v == offset) {
                 i
             } else {
@@ -436,7 +437,7 @@ impl Linker<'_> {
         let lsda = if lsda == 0 {
             0
         } else {
-            u32::try_from(lsda.checked_sub(BASE).ok_or("LSDA below image")?)
+            u32::try_from(lsda.checked_sub(self.base()).ok_or("LSDA below image")?)
                 .map_err(|_| "LSDA offset overflow")?
         };
         Ok(Entry {
@@ -458,10 +459,10 @@ struct CompactEntry {
     lsda: u64,
 }
 
-fn function_range(address: u64, length: u32) -> Result<(u32, u32)> {
+fn function_range(address: u64, length: u32, base: u64) -> Result<(u32, u32)> {
     let start = u32::try_from(
         address
-            .checked_sub(BASE)
+            .checked_sub(base)
             .ok_or("unwind function below image")?,
     )
     .map_err(|_| "unwind address exceeds 32 bits")?;
@@ -798,7 +799,7 @@ mod tests {
         assert!(Layout::new(0, usize::MAX, 0).is_err());
         assert!(Layout::new(0, 0, usize::MAX).is_err());
         assert!(Layout::new(1 << 29, 0, 0).is_err());
-        assert!(function_range(BASE - 1, 0).is_err());
-        assert!(function_range(BASE + u32::MAX as u64, 1).is_err());
+        assert!(function_range(BASE - 1, 0, BASE).is_err());
+        assert!(function_range(BASE + u32::MAX as u64, 1, BASE).is_err());
     }
 }

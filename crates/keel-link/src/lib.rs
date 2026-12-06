@@ -4,6 +4,7 @@
 //! produce linker ad-hoc signatures in process on any host and install atomically.
 mod aarch64_fields;
 pub mod archive;
+mod dylib;
 pub mod elf;
 pub mod elf_selection;
 mod extract;
@@ -111,6 +112,18 @@ pub struct Options {
     /// Use a distinct directory for each executable; keep it for debug-map use,
     /// or explicitly run dsymutil before removing it.
     pub debug_directory: Option<std::path::PathBuf>,
+    /// Write an `MH_DYLIB` with this identity instead of an executable.
+    pub library: Option<Library>,
+    /// `LC_RPATH` entries that dyld substitutes for `@rpath/` in install names.
+    pub rpaths: Vec<String>,
+}
+/// The identity a dylib records in `LC_ID_DYLIB`. Versions use the packed
+/// `X.Y.Z` form: `X << 16 | Y << 8 | Z`.
+#[derive(Clone, Debug)]
+pub struct Library {
+    pub install_name: String,
+    pub current_version: u32,
+    pub compatibility_version: u32,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -121,6 +134,8 @@ impl Default for Options {
             minimum_macos: 11 << 16,
             sdk_version: 0,
             debug_directory: None,
+            library: None,
+            rpaths: Vec::new(),
         }
     }
 }
@@ -355,11 +370,16 @@ fn prepare_with_objects<'a>(
     }
     let mut install_names = BTreeSet::new();
     for dylib in &options.dylibs {
-        if !dylib.install_name.starts_with('/')
+        let located = ["/", "@rpath/", "@executable_path/", "@loader_path/"]
+            .iter()
+            .any(|prefix| dylib.install_name.starts_with(prefix));
+        if !located
             || dylib.install_name.contains('\0')
             || !install_names.insert(&dylib.install_name)
         {
-            return fail("dylib interfaces need unique absolute install names without NUL bytes");
+            return fail(
+                "dylib interfaces need unique absolute or @rpath, @executable_path or @loader_path install names without NUL bytes",
+            );
         }
         if dylib
             .exports
@@ -368,6 +388,18 @@ fn prepare_with_objects<'a>(
         {
             return fail("dylib interface contains an invalid export name");
         }
+    }
+    if let Some(library) = &options.library
+        && (library.install_name.is_empty() || library.install_name.contains('\0'))
+    {
+        return fail("dylib install name must be nonempty without NUL bytes");
+    }
+    if options
+        .rpaths
+        .iter()
+        .any(|path| path.is_empty() || path.contains('\0'))
+    {
+        return fail("rpaths must be nonempty without NUL bytes");
     }
     let mut archives = Vec::new();
     let mut archive_bodies = Vec::new();
@@ -389,6 +421,7 @@ fn prepare_with_objects<'a>(
         archives,
         archive_bodies,
         options.debug_directory.is_some(),
+        options.library.is_none(),
     )?;
     if objects.is_empty() {
         return fail("no input objects");
@@ -460,9 +493,40 @@ impl Linker<'_> {
         });
         Ok(id)
     }
+    /// The address of the Mach-O header. Executables reserve the low 4 GiB
+    /// for `__PAGEZERO`; dylibs start at 0 and dyld slides them.
+    pub(crate) fn base(&self) -> u64 {
+        if self.options.library.is_some() {
+            0
+        } else {
+            BASE
+        }
+    }
+    /// Only the executable header is exported. `__mh_dylib_header` and
+    /// `___dso_handle` are private extern, as ld64 makes them.
+    pub(crate) fn exported_header(&self, name: &str) -> bool {
+        self.options.library.is_none() && name == "__mh_execute_header"
+    }
     fn prepare(&mut self) -> Result<()> {
-        self.globals
-            .insert("__mh_execute_header".into(), Target::Header)?;
+        let header = if self.options.library.is_some() {
+            "__mh_dylib_header"
+        } else {
+            "__mh_execute_header"
+        };
+        self.globals.insert(header.into(), Target::Header)?;
+        // C++ static destructors pass `___dso_handle` to `__cxa_atexit`.
+        // Define it only when an input refers to it and none defines it.
+        let (mut used, mut defined) = (false, false);
+        for s in self.objects.iter().flat_map(|o| &o.symbols) {
+            if s.name == "___dso_handle" && s.kind & 1 != 0 {
+                used |= s.kind & 0xe == 0 && s.value == 0;
+                defined |= s.kind & 0xe != 0 || s.value != 0;
+            }
+        }
+        if used && !defined {
+            self.globals
+                .insert("___dso_handle".into(), Target::Header)?;
+        }
         for o in &self.objects {
             let end = o
                 .symbols
@@ -904,7 +968,7 @@ impl Linker<'_> {
         match target {
             Target::Definition(oi, si) => self.symbol_address(oi, &self.objects[oi].symbols[si]),
             Target::Common(off) => Ok(self.outputs[self.common_section].address + off as u64),
-            Target::Header => Ok(BASE),
+            Target::Header => Ok(self.base()),
             Target::SectionBoundary(id, end) => {
                 let section = &self.outputs[id];
                 Ok(section.address + if end { section.size as u64 } else { 0 })

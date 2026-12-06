@@ -152,8 +152,10 @@ pub(crate) fn sign_hashed<W: Read + Write + Seek>(
     image.rewind().map_err(|e| e.to_string())?;
     let mut header = [0; PAGE];
     image.read_exact(&mut header).map_err(|e| e.to_string())?;
-    if le32(&header, 0) != 0xfeedfacf || le32(&header, 4) != 0x100000c || le32(&header, 12) != 2 {
-        return fail("signing requires a thin arm64 Mach-O executable");
+    let filetype = le32(&header, 12);
+    if le32(&header, 0) != 0xfeedfacf || le32(&header, 4) != 0x100000c || !matches!(filetype, 2 | 6)
+    {
+        return fail("signing requires a thin arm64 Mach-O executable or dylib");
     }
     let count = le32(&header, 16);
     let commands_size = le32(&header, 20) as usize;
@@ -260,7 +262,7 @@ pub(crate) fn sign_hashed<W: Read + Write + Seek>(
     cd[36..40].copy_from_slice(&[32, 2, 0, 12]); // SHA256, 4 KiB pages
     put64(cd, 64, text_file);
     put64(cd, 72, text_size);
-    put64(cd, 80, 1); // CS_EXECSEG_MAIN_BINARY
+    put64(cd, 80, u64::from(filetype == 2)); // CS_EXECSEG_MAIN_BINARY
     cd[DIRECTORY_HEADER..DIRECTORY_HEADER + IDENTIFIER.len()].copy_from_slice(IDENTIFIER);
     image
         .seek(SeekFrom::Start(code_limit))

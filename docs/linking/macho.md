@@ -1,7 +1,7 @@
 # Native macOS arm64 linker
 
 `keel link` links arm64 Mach-O objects and archives into a signed, runnable
-macOS executable without invoking Apple's `ld`, `lld` or `codesign`. It is an
+macOS executable or dylib without invoking Apple's `ld`, `lld` or `codesign`. It is an
 explicit, opt-in path: `keel cc`/`keel compile` output and the suite's Clang
 link path are unchanged, and native errors never silently switch linkers.
 
@@ -18,13 +18,19 @@ target/release/keel link main.o libhelpers.a -lc++ -o program
 ```
 
 On macOS the default link target is `aarch64-apple-darwin`; libSystem is always
-linked, after the `-l` libraries. An import binds to the first library that
-exports it. Supported options:
+linked, after the other libraries. An import binds to the first library that
+exports it, in command-line order. Supported options:
 
 | Option | Meaning |
 | --- | --- |
-| `-o PATH` | Output executable (default `a.out`). |
-| `-l NAME`, `-lNAME` | Link `usr/lib/libNAME.tbd` from the SDK. |
+| `-o PATH` | Output file (default `a.out`). |
+| `-l NAME`, `-lNAME` | Link `libNAME.tbd`, `libNAME.dylib` or `libNAME.a` from the first `-L` directory that has one, else `usr/lib/libNAME.tbd` from the SDK. |
+| `-L DIR`, `-LDIR` | Add a library search directory. |
+| `PATH.dylib`, `PATH.tbd` | Link a built dylib or a TAPI interface directly. |
+| `-dylib`, `-dynamiclib`, `-shared` | Write an `MH_DYLIB` instead of an executable. |
+| `-install_name NAME` | The dylib's install name (default: the `-o` path as given). |
+| `-current_version V`, `-compatibility_version V` | The dylib's `X[.Y[.Z]]` versions (default 1.0.0). |
+| `-rpath PATH` | Add an `LC_RPATH` entry for `@rpath/` install names. |
 | `--sysroot SDK`, `-syslibroot SDK` | macOS SDK to read interfaces from. |
 | `-mmacosx-version-min VERSION` | Minimum deployment version (raised to the greatest input minimum). |
 | `--dead-strip`, `-dead_strip` | Opt-in garbage collection of unreferenced functions, data and sections. |
@@ -50,7 +56,8 @@ running the output requires macOS arm64.
 ### Library API
 
 The `keel-link` crate takes named object/archive bytes and explicit `Dylib`
-interfaces. `link` returns a **not yet signed** Mach-O image plus warnings.
+interfaces, from `Dylib::from_tbd` or `Dylib::from_macho`. `link` returns a
+**not yet signed** Mach-O image plus warnings.
 `write_signed` and the streaming `link_signed` write a sibling temporary file,
 sign it in process, and atomically install the executable only after
 signing succeeds. `Input.name` is only a diagnostic label and is never opened.
@@ -149,7 +156,8 @@ LLVM's [lld CodeSignatureSection](https://github.com/llvm/llvm-project/blob/main
 `LC_CODE_SIGNATURE` points to an embedded SuperBlob containing one version
 0x20400 CodeDirectory, SHA-256 hashes of 4 KiB file pages (the last page hashes
 only its actual bytes), identifier `keel.native`, `CS_ADHOC | CS_LINKER_SIGNED`,
-and the `__TEXT` executable segment extent with `CS_EXECSEG_MAIN_BINARY`. There
+and the `__TEXT` executable segment extent, with `CS_EXECSEG_MAIN_BINARY` for
+executables only. There
 are no special slots, entitlements, requirements, CMS identity, certificate
 chain or timestamp. This supports local execution and integrity checking; it
 provides no Developer ID identity, notarization or Gatekeeper trust, and it is
@@ -184,8 +192,10 @@ signatures leave the destination unchanged and remove the temporary file.
   zerofill.
 - `S_MOD_INIT_FUNC_POINTERS` sections are retained for dyld initializers. C
   destructors use private initializer thunks calling libSystem `atexit`; see
-  [C lifecycle](../frontends/c/extensions.md). Clang destructor thunks that need
-  `___dso_handle` are diagnosed as undefined.
+  [C lifecycle](../frontends/c/extensions.md). When an input refers to
+  `___dso_handle` and none defines it, the linker defines it as a private
+  extern at the image header, so C++ static destructors can call
+  `__cxa_atexit`.
 - Imports use eager non-lazy binding, one GOT slot per referenced symbol and
   12-byte `ADRP/LDR/BR x16` stubs for external calls. Imported pointers and
   local PIE pointers are described by dyld bind/rebase streams, and indirect
@@ -202,6 +212,27 @@ signatures leave the destination unchanged and remove the temporary file.
   no-unwind gaps, a three-slot personality table pointing at GOT slots, LSDA
   indexes and DWARF FDE section offsets. Without dead stripping, whole
   `__eh_frame` sections keep their CIE/FDE relative layout.
+
+### Dylibs
+
+`-dylib` (or `Options.library`) writes a thin `MH_DYLIB` with
+`MH_NO_REEXPORTED_DYLIBS` instead of `MH_PIE`. `__TEXT` starts at address 0,
+with no `__PAGEZERO`, and dyld slides the image. `LC_ID_DYLIB` records the
+install name and versions; there is no `LC_LOAD_DYLINKER` or `LC_MAIN`, and no
+`_main` is required. Every public definition is exported and is a dead-strip
+root. `__mh_dylib_header` is private extern.
+
+References inside the dylib bind directly, as two-level namespace lookup
+requires: an executable cannot interpose on them. Public weak definitions go
+through the GOT and the weak-binding stream, so dyld coalesces them with
+another image's copy, and a strong definition in the executable wins. Undefined
+symbols must resolve through a linked library, as for executables.
+
+An executable links against a dylib through its install name. A name that
+starts with `@rpath/` needs an `-rpath` entry in the loading image, such as
+`@executable_path` or `@loader_path`. `@executable_path/` and `@loader_path/`
+install names are also accepted. Load commands record compatibility version
+1.0.0 for every library, which any library version satisfies.
 
 Output favors correctness and diagnostics over size: uncompressed exports and
 unwind tables, eager binding and generous header padding make executables
@@ -236,7 +267,14 @@ Objects must be thin little-endian arm64 `MH_OBJECT` files, as produced by
 
 ## Dylib interfaces
 
-Libraries are read from `usr/lib/libNAME.tbd` in the SDK. Only TAPI v4 is
+A built dylib, thin arm64 or the arm64 slice of a universal file, provides its
+`LC_ID_DYLIB` install name and the names in its export trie, from
+`LC_DYLD_INFO_ONLY` or `LC_DYLD_EXPORTS_TRIE`. Weak trie entries are weak
+exports. Symbols that a dylib re-exports through `LC_REEXPORT_DYLIB` without
+trie entries of its own are not visible; link the re-exported library too.
+
+TBD interfaces are read from `-L` directories and `usr/lib/libNAME.tbd` in the
+SDK. Only TAPI v4 is
 accepted, in the YAML subset TAPI writes: block and flow collections, plain and
 quoted scalars and comments. Anchors, aliases, block scalars, multi-line
 scalars and escapes are rejected. Only arm64-macos and compatible
@@ -386,7 +424,7 @@ a section-relative difference into a section with several atoms, is an error.
 When no atom of a section dies, the section is placed exactly as without
 `--dead-strip`.
 
-Roots are `_main`, the atoms of symbols marked `N_NO_DEAD_STRIP`, sections
+Roots are `_main` (for a dylib, every public definition), the atoms of symbols marked `N_NO_DEAD_STRIP`, sections
 marked `S_ATTR_NO_DEAD_STRIP`, module-init sections, and `--require-export`
 symbols. Exported symbols are not roots, so an unreferenced global function
 goes even when its neighbours stay.
@@ -448,9 +486,10 @@ truncate a mapped inode.
 
 ## Not supported
 
-No general ld64 compatibility is claimed. Not supported: dylib, bundle or static
-executable output; framework search; arbitrary dylib parsing; rpaths; custom
-entry points; legacy `S_COALESCED` sections (other than `__eh_frame`);
+No general ld64 compatibility is claimed. Not supported: bundle or static
+executable output; re-exporting libraries from a dylib; `-undefined
+dynamic_lookup` and flat namespaces; framework search; reading
+`LC_REEXPORT_DYLIB` targets; custom entry points; legacy `S_COALESCED` sections (other than `__eh_frame`);
 local/absolute weak definitions; symbol aliases and resolvers; general
 interposition; Objective-C metadata; legacy TLS initializer sections;
 arm64e/PAC; chained fixups; function-starts/data-in-code synthesis; splitting
