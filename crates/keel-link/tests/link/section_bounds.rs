@@ -182,16 +182,20 @@ fn elf_rejects_incompatible_groups_and_does_not_bound_dotted_names() {
 }
 
 #[test]
-fn macho_contributions_deferred_bounds_and_data_const_aliases() {
+fn macho_contributions_deferred_bounds_and_data_const_mapping() {
+    // __DATA,__const joins __DATA_CONST,__const, so either spelling bounds it.
     let a = macho_obj(
-        ".text\n.globl _main\n_main:\nadrp x0, section$start$__DATA_CONST$registry@PAGE\nadd x0,x0,section$start$__DATA_CONST$registry@PAGEOFF\nadrp x1, section$end$__DATA$registry@GOTPAGE\nldr x1,[x1,section$end$__DATA$registry@GOTPAGEOFF]\nmov w0,#0\nret\n.section __DATA_CONST,registry\n.globl _first\n_first: .quad _target\n.byte 7\n.data\n.p2align 3\n.globl _begin,_end,_target\n_begin: .quad section$start$__DATA_CONST$registry\n_end: .quad section$end$__DATA$registry\n_target: .quad 42\n",
+        ".text\n.globl _main\n_main:\nadrp x0, section$start$__DATA_CONST$__const@PAGE\nadd x0,x0,section$start$__DATA_CONST$__const@PAGEOFF\nadrp x1, section$end$__DATA$__const@GOTPAGE\nldr x1,[x1,section$end$__DATA$__const@GOTPAGEOFF]\nmov w0,#0\nret\n.section __DATA_CONST,__const\n.globl _first\n_first: .quad _target\n.byte 7\n.data\n.p2align 3\n.globl _begin,_end,_target\n_begin: .quad section$start$__DATA_CONST$__const\n_end: .quad section$end$__DATA$__const\n_target: .quad 42\n",
     );
     let b = macho_obj(
-        ".section __DATA,registry\n.p2align 5\n.globl _last\n_last: .quad _first\n.byte 8\n",
+        ".section __DATA,__const\n.p2align 5\n.globl _last\n_last: .quad _first\n.byte 8\n",
     );
     let image = macho_link(&[a, b]).unwrap();
     let f = object::File::parse(image.as_slice()).unwrap();
-    let section = f.section_by_name("registry").unwrap();
+    let section = f
+        .sections()
+        .find(|s| s.name() == Ok("__const") && s.segment_name() == Ok(Some("__DATA_CONST")))
+        .unwrap();
     assert_eq!(pointer(&f, "_begin"), section.address());
     assert_eq!(pointer(&f, "_end"), section.address() + section.size());
     assert_eq!(section.size(), 41);
@@ -199,8 +203,8 @@ fn macho_contributions_deferred_bounds_and_data_const_aliases() {
     assert_eq!(pointer(&f, "_first"), value(&f, "_target"));
     assert_eq!(pointer(&f, "_last"), value(&f, "_first"));
     for name in [
-        "section$start$__DATA_CONST$registry",
-        "section$end$__DATA$registry",
+        "section$start$__DATA_CONST$__const",
+        "section$end$__DATA$__const",
     ] {
         let symbol = f.symbols().find(|s| s.name().unwrap() == name).unwrap();
         assert_eq!(symbol.scope(), object::SymbolScope::Linkage);

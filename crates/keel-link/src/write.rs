@@ -121,6 +121,8 @@ struct Segment {
     file: usize,
     size: usize,
     prot: u32,
+    /// `SG_READ_ONLY` (0x10) asks dyld to protect the segment after fixups.
+    flags: u32,
     sections: Vec<usize>,
 }
 impl Segment {
@@ -136,7 +138,7 @@ impl Segment {
         ] {
             u64le(v, n);
         }
-        for n in [self.prot, self.prot, self.sections.len() as u32, 0] {
+        for n in [self.prot, self.prot, self.sections.len() as u32, self.flags] {
             u32le(v, n);
         }
         for &id in &self.sections {
@@ -414,6 +416,7 @@ impl<'data> Linker<'data> {
             file,
             size: linkedit.len(),
             prot: 1,
+            flags: 0,
             sections: vec![],
         });
         let entry = if self.options.library.is_none() {
@@ -807,25 +810,29 @@ impl<'data> Linker<'data> {
 
     /// Output sections by segment, in layout order. TLS template data
     /// precedes TLS zero fill, which precedes ordinary zero fill.
-    fn segment_plan(&self) -> Vec<(&'static str, u32, Vec<usize>)> {
-        [("__TEXT", 5), ("__DATA", 3)]
-            .into_iter()
-            .map(|(segment, prot)| {
-                let mut ids: Vec<_> = (0..self.outputs.len())
-                    .filter(|&id| self.outputs[id].segment == segment)
-                    .collect();
-                ids.sort_by_key(|&id| {
-                    let rank = match self.outputs[id].flags & 255 {
-                        0x11 => 1,
-                        0x12 => 2,
-                        1 => 3,
-                        _ => 0,
-                    };
-                    (rank, id)
-                });
-                (segment, prot, ids)
-            })
-            .collect()
+    fn segment_plan(&self) -> Vec<(&'static str, u32, u32, Vec<usize>)> {
+        [
+            ("__TEXT", 5, 0),
+            ("__DATA_CONST", 3, 0x10),
+            ("__DATA", 3, 0),
+        ]
+        .into_iter()
+        .map(|(segment, prot, flags)| {
+            let mut ids: Vec<_> = (0..self.outputs.len())
+                .filter(|&id| self.outputs[id].segment == segment)
+                .collect();
+            ids.sort_by_key(|&id| {
+                let rank = match self.outputs[id].flags & 255 {
+                    0x11 => 1,
+                    0x12 => 2,
+                    1 => 3,
+                    _ => 0,
+                };
+                (rank, id)
+            });
+            (segment, prot, flags, ids)
+        })
+        .collect()
     }
 
     /// Bytes reserved at the start of `__TEXT` for the Mach-O header, load
@@ -835,13 +842,14 @@ impl<'data> Linker<'data> {
         let mut segments: Vec<_> = self
             .segment_plan()
             .into_iter()
-            .map(|(name, prot, sections)| Segment {
+            .map(|(name, prot, flags, sections)| Segment {
                 name,
                 address: 0,
                 vm: 0,
                 file: 0,
                 size: 0,
                 prot,
+                flags,
                 sections,
             })
             .collect();
@@ -853,6 +861,7 @@ impl<'data> Linker<'data> {
             file: 0,
             size: 0,
             prot: 1,
+            flags: 0,
             sections: Vec::new(),
         }));
         let tables = Tables {
@@ -873,6 +882,7 @@ impl<'data> Linker<'data> {
                 file: 0,
                 size: 0,
                 prot: 0,
+                flags: 0,
                 sections: vec![],
             });
         }
@@ -883,7 +893,7 @@ impl<'data> Linker<'data> {
         if header > PAGE {
             return fail("load commands exceed the first page");
         }
-        for (seg, prot, ids) in self.segment_plan() {
+        for (seg, prot, flags, ids) in self.segment_plan() {
             let start = file;
             let vmstart = address;
             if seg == "__TEXT" {
@@ -932,6 +942,7 @@ impl<'data> Linker<'data> {
                 file: start,
                 size: file - start,
                 prot,
+                flags,
                 sections: ids,
             });
         }

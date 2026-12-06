@@ -310,3 +310,52 @@ fn compact_lsda_and_dwarf_exception_frames_work_after_a_regular_page_boundary() 
     }
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn data_const_is_read_only_after_fixups() {
+    // The rebased pointer reads back; writing it faults once dyld protects
+    // __DATA_CONST.
+    let source = r#"
+.globl _main
+_main:
+adrp x8, _table@PAGE
+add x8, x8, _table@PAGEOFF
+cmp w0, #1
+b.eq Lread
+str xzr, [x8]
+Lread:
+ldr x9, [x8]
+ldr w0, [x9]
+ret
+.section __DATA,__const
+.p2align 3
+_table:
+.quad _value
+.data
+_value:
+.long 7
+"#;
+    let object = keel_asm::assemble_object(source).unwrap();
+    let exe = keel_link::link(
+        &[Input {
+            name: "const.o",
+            bytes: &object,
+        }],
+        Options {
+            dylibs: vec![Dylib {
+                install_name: "/usr/lib/libSystem.B.dylib".into(),
+                exports: Default::default(),
+                weak_exports: Default::default(),
+            }],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!("keel-data-const-{}", std::process::id()));
+    keel_link::write_signed(&exe, &path).unwrap();
+    assert_eq!(Command::new(&path).status().unwrap().code(), Some(7));
+    let status = Command::new(&path).arg("write").status().unwrap();
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(status.signal(), Some(10), "{status:?}"); // SIGBUS
+    std::fs::remove_file(path).unwrap();
+}

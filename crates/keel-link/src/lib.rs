@@ -205,6 +205,17 @@ pub(crate) struct Linker<'a> {
     symbol_globals: Vec<Vec<Option<GlobalId>>>,
 }
 
+/// The output segment of an input section. Constant data that only dyld
+/// writes, while it applies fixups, goes to `__DATA_CONST`, which dyld then
+/// makes read-only, as ld64 does: `__DATA,__const` and initializer pointers.
+pub(crate) fn output_segment<'s>(segment: &'s str, name: &str, flags: u32) -> &'s str {
+    if segment == "__DATA" && (name == "__const" || flags & 255 == 9) {
+        "__DATA_CONST"
+    } else {
+        segment
+    }
+}
+
 // These names are assembler labels: no C ABI underscore is added.
 fn section_boundary(name: &str) -> Result<Option<(&str, &str, bool)>> {
     let (rest, end) = if let Some(rest) = name.strip_prefix("section$start$") {
@@ -633,14 +644,7 @@ impl Linker<'_> {
                 if s.flags & 0xff == 0xb && !(s.segment == "__TEXT" && s.name == "__eh_frame") {
                     return fail("coalesced sections require the system linker");
                 }
-                // Writable relocatable constants stay in __DATA until a future
-                // chained-fixup/SG_READ_ONLY implementation.
-                let seg = if s.segment == "__DATA_CONST" {
-                    "__DATA"
-                } else {
-                    &s.segment
-                }
-                .to_owned();
+                let seg = output_segment(&s.segment, &s.name, s.flags).to_owned();
                 // Only metadata crosses the mutable output lookup; cloning
                 // Section here would also duplicate its payload and relocations.
                 let name = s.name.clone();
@@ -751,15 +755,12 @@ impl Linker<'_> {
                 .any(|d| d.exports.contains(&name))
                 && let Some((segment, section, end)) = section_boundary(&name)?
             {
-                // Match the same mapping used for admitted input contributions.
-                let segment = if segment == "__DATA_CONST" {
-                    "__DATA"
-                } else {
-                    segment
-                };
-                if !matches!(segment, "__TEXT" | "__DATA") {
+                if !matches!(segment, "__TEXT" | "__DATA" | "__DATA_CONST") {
                     return fail(format!("unsupported boundary segment `{segment}`"));
                 }
+                // Match the mapping of input contributions. Boundaries of
+                // initializer sections are rejected below as special.
+                let segment = output_segment(segment, section, 0);
                 if matches!(section, "__stubs" | "__got" | "__unwind_info" | "__common") {
                     return fail(format!(
                         "boundary for reserved linker section `{section}` is unsupported"
@@ -904,7 +905,7 @@ impl Linker<'_> {
                 }
             }
         }
-        self.got_section = self.output("__DATA", "__got", 6, 3)?;
+        self.got_section = self.output("__DATA_CONST", "__got", 6, 3)?;
         self.outputs[self.got_section].size = self.got.len() * 8;
         self.outputs[self.got_section].data = vec![0; self.got.len() * 8];
         self.stub_section = self.output("__TEXT", "__stubs", 0x80000408, 2)?;

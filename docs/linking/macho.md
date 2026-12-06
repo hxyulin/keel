@@ -181,8 +181,11 @@ signatures leave the destination unchanged and remove the temporary file.
 ## Output format
 
 - One thin `MH_EXECUTE`, arm64 ALL, PIE/two-level namespace, base 4 GiB, 16 KiB
-  segment pages, inaccessible `__PAGEZERO`, RX `__TEXT`, RW `__DATA` and R
-  `__LINKEDIT`. File-backed data precedes zero-fill data. Section alignment up
+  segment pages, inaccessible `__PAGEZERO`, RX `__TEXT`, `__DATA_CONST`, RW
+  `__DATA` and R `__LINKEDIT`. As in ld64 output, `__DATA_CONST` holds
+  `__DATA,__const`, every input `__DATA_CONST` section, initializer pointers
+  and the GOT. It carries `SG_READ_ONLY`, so dyld write-protects it after
+  applying fixups. File-backed data precedes zero-fill data. Section alignment up
   to 64 KiB is retained. Individual and merged sections are limited to 512 MiB;
   out-of-range branches are diagnosed rather than given branch islands.
 - Code starts right after the load commands, as in ld64 output, not at the
@@ -396,8 +399,9 @@ precedence over synthesis, and a name exported by a selected dylib resolves as
 an import first, as in ld64.
 
 Only `__TEXT`, `__DATA` and `__DATA_CONST` segment names are accepted.
-`__DATA_CONST` maps into writable `__DATA`, so either spelling addresses the
-merged section. TLS and other special or reserved sections are excluded. A
+`__DATA,__const` merges into `__DATA_CONST,__const`, so either spelling
+addresses it; other `__DATA` and `__DATA_CONST` sections of the same name stay
+separate, as in ld64. TLS and other special or reserved sections are excluded. A
 request for an absent ordinary section creates an empty section with equal
 start and end, even for a weak reference, and does not extract archive members.
 This follows [ld64's boundary atoms](https://github.com/apple-oss-distributions/ld64/blob/main/src/ld/Resolver.cpp)

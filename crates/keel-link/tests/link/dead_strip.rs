@@ -98,7 +98,7 @@ _used:
     assert!(!n.contains("_used") && !n.contains("_dead_common"));
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
     let registry = file.section_by_name("registry").unwrap();
-    assert_eq!(registry.segment_name().unwrap(), Some("__DATA"));
+    assert_eq!(registry.segment_name().unwrap(), Some("__DATA_CONST"));
     assert_eq!(registry.size(), 8);
     assert!(file.section_by_name("__callback").is_some());
     assert!(file.section_by_name("__used").is_none());
