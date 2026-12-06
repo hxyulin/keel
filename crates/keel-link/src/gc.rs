@@ -1085,7 +1085,7 @@ impl Linker<'_> {
                         pending.extend(g.symbol(o, s)?)
                     }
                     Target::Common(_) if !self.private_commons.contains(name) => {
-                        exports.push(name.clone())
+                        exports.push(name.to_owned())
                     }
                     _ => {}
                 }

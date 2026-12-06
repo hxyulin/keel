@@ -351,14 +351,11 @@ impl<'data> Linker<'data> {
                 Target::Import(_) => unreachable!(),
             };
             let sect = self.symbol_ordinal(target, "export in discarded section")?;
-            while wanted
-                .get(next_wanted)
-                .is_some_and(|w| *w < symbol.as_str())
-            {
+            while wanted.get(next_wanted).is_some_and(|w| *w < symbol) {
                 next_wanted += 1;
             }
-            if wanted.get(next_wanted) == Some(&symbol.as_str()) {
-                indices.insert(symbol.as_str(), locals + defined);
+            if wanted.get(next_wanted) == Some(&symbol) {
+                indices.insert(symbol, locals + defined);
             }
             defined += 1;
             nlist(&mut symbols, &mut strings, symbol, kind, sect, desc, addr);

@@ -1020,7 +1020,7 @@ impl Linker<'_> {
             {
                 redirects.insert((o, s), address);
                 if let Some(slot) = symbols.slot(name) {
-                    slots.insert(name.clone(), slot);
+                    slots.insert(name.to_owned(), slot);
                 }
             }
         }
