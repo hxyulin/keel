@@ -54,7 +54,7 @@ fn dead_cycles_undefined_imports_and_shared_sections() {
         assert!(!n.contains(dead), "{dead}");
     }
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
-    assert_eq!(file.section_by_name("__stubs").unwrap().size(), 0);
+    assert!(file.section_by_name("__stubs").is_none());
     let mut opts = options(true);
     opts.required_exports.push("_dead".into());
     assert!(link(&objects, opts).err().unwrap().contains("_missing"));
@@ -774,8 +774,7 @@ fn section_size(exe: &Executable, name: &str) -> u64 {
     object::File::parse(exe.bytes.as_slice())
         .unwrap()
         .section_by_name(name)
-        .unwrap()
-        .size()
+        .map_or(0, |s| s.size())
 }
 
 /// With subsections, each function is an atom: a dead one goes, with its

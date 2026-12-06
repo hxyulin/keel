@@ -163,7 +163,8 @@ fn page_boundaries_gaps_personalities_lsdas_and_final_relocations_are_exact() {
                     );
                 }
             }
-            let got = file.section_by_name("__got").unwrap();
+            // Without personalities there is no GOT section.
+            let got = file.section_by_name("__got").map_or(0, |s| s.address());
             let mut personality_offsets: Vec<_> = (0..personalities)
                 .map(|i| word(b, word(b, 12) + i * 4))
                 .collect();
@@ -171,7 +172,7 @@ fn page_boundaries_gaps_personalities_lsdas_and_final_relocations_are_exact() {
             assert_eq!(
                 personality_offsets,
                 (0..personalities)
-                    .map(|i| (got.address() - 0x1_0000_0000) as usize + i * 8)
+                    .map(|i| (got - 0x1_0000_0000) as usize + i * 8)
                     .collect::<Vec<_>>()
             );
             assert_eq!(

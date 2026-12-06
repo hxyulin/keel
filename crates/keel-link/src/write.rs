@@ -967,17 +967,33 @@ impl<'data> Linker<'data> {
         ]
         .into_iter()
         .map(|(segment, prot, flags)| {
+            // Like ld64, leave out linker-made sections with nothing in them.
+            let empty = |id: usize| {
+                self.outputs[id].size == 0
+                    && [self.common_section, self.got_section, self.stub_section].contains(&id)
+            };
             let mut ids: Vec<_> = (0..self.outputs.len())
-                .filter(|&id| self.outputs[id].segment == segment)
+                .filter(|&id| self.outputs[id].segment == segment && !empty(id))
                 .collect();
             ids.sort_by_key(|&id| {
-                let rank = match self.outputs[id].flags & 255 {
+                let s = &self.outputs[id];
+                let rank = match s.flags & 255 {
                     0x11 => 1,
                     0x12 => 2,
                     1 => 3,
                     _ => 0,
                 };
-                (rank, id)
+                // ld64's __TEXT order: __text, other code, __stubs, the rest
+                // in input order, then __unwind_info and __eh_frame.
+                let text = match (segment, s.name.as_str()) {
+                    ("__TEXT", "__text") => 0,
+                    ("__TEXT", _) if id == self.stub_section => 2,
+                    ("__TEXT", _) if id == self.unwind_section => 4,
+                    ("__TEXT", "__eh_frame") => 5,
+                    ("__TEXT", _) if s.flags & 0x8000_0000 != 0 => 1,
+                    _ => 3,
+                };
+                (rank, text, id)
             });
             (segment, prot, flags, ids)
         })
