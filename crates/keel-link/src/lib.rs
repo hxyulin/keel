@@ -11,6 +11,7 @@ pub mod elf_selection;
 mod extract;
 mod fx;
 mod gc;
+mod jit;
 mod parallel;
 mod read;
 mod sign;
@@ -18,6 +19,7 @@ mod symbols;
 mod tbd;
 mod unwind;
 mod write;
+pub use jit::{JitSymbols, link_jit};
 use read::{Object, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -206,6 +208,8 @@ pub(crate) struct Linker<'a> {
     warnings: Vec<String>,
     /// Interned identities through each object's last non-local symbol.
     symbol_globals: Vec<Vec<Option<GlobalId>>>,
+    /// Resolved addresses for an in-process image; `None` for a file.
+    jit: Option<jit::State>,
 }
 
 /// The output segment of an input section. Constant data that only dyld
@@ -368,8 +372,19 @@ fn prepare_linker(inputs: &[Input<'_>], options: Options) -> Result<Linker<'stat
 
 fn prepare_with_objects<'a>(
     inputs: &[Input<'_>],
+    objects: Vec<Object<'a>>,
+    options: Options,
+) -> Result<Linker<'a>> {
+    prepare_inputs(inputs, objects, options, None)
+}
+
+/// Prepare a file link, or with `jit` an image at that base whose undefined
+/// names resolve through the given symbols.
+fn prepare_inputs<'a>(
+    inputs: &[Input<'_>],
     mut objects: Vec<Object<'a>>,
     options: Options,
+    mut jit: Option<(u64, &mut dyn JitSymbols)>,
 ) -> Result<Linker<'a>> {
     if let Some(directory) = &options.debug_directory
         && (!directory.is_absolute() || directory.to_str().is_none_or(|p| p.contains('\0')))
@@ -379,7 +394,7 @@ fn prepare_with_objects<'a>(
     if options.minimum_macos < 11 << 16 {
         return fail("arm64 executables require macOS 11 or newer");
     }
-    if options.dylibs.is_empty() {
+    if options.dylibs.is_empty() && jit.is_none() {
         return fail("explicit libSystem TBD interface is required");
     }
     let mut install_names = BTreeSet::new();
@@ -430,12 +445,18 @@ fn prepare_with_objects<'a>(
             )?);
         }
     }
+    // A JIT image does not extract members for names earlier images define.
+    let mut outside = |name: &str| {
+        jit.as_mut()
+            .is_some_and(|(_, symbols)| symbols.prior(name).is_some())
+    };
     extract::archives(
         &mut objects,
         archives,
         archive_bodies,
         options.debug_directory.is_some(),
         options.library.is_none(),
+        &mut outside,
     )?;
     if objects.is_empty() {
         return fail("no input objects");
@@ -465,6 +486,10 @@ fn prepare_with_objects<'a>(
         options,
         warnings: Vec::new(),
         symbol_globals: Vec::new(),
+        jit: jit.as_ref().map(|&(base, _)| jit::State {
+            base,
+            ..jit::State::default()
+        }),
     };
     // Embedded LLVM bitcode (`__LLVM,__bitcode` and `__LLVM,__cmdline`, as
     // in Rust's prebuilt standard library) is input for LLVM's tools, never
@@ -476,7 +501,7 @@ fn prepare_with_objects<'a>(
             }
         }
     }
-    l.prepare()?;
+    l.prepare(jit.map(|(_, symbols)| symbols))?;
     Ok(l)
 }
 impl Linker<'_> {
@@ -511,7 +536,9 @@ impl Linker<'_> {
     /// The address of the Mach-O header. Executables reserve the low 4 GiB
     /// for `__PAGEZERO`; dylibs start at 0 and dyld slides them.
     pub(crate) fn base(&self) -> u64 {
-        if self.options.library.is_some() {
+        if let Some(jit) = &self.jit {
+            jit.base
+        } else if self.options.library.is_some() {
             0
         } else {
             BASE
@@ -522,7 +549,7 @@ impl Linker<'_> {
     pub(crate) fn exported_header(&self, name: &str) -> bool {
         self.options.library.is_none() && name == "__mh_execute_header"
     }
-    fn prepare(&mut self) -> Result<()> {
+    fn prepare(&mut self, mut jit: Option<&mut dyn JitSymbols>) -> Result<()> {
         let header = if self.options.library.is_some() {
             "__mh_dylib_header"
         } else {
@@ -779,6 +806,36 @@ impl Linker<'_> {
         imports.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (name, global) in imports {
             let weak = undefined[global.index()].expect("demanded import has reference flags");
+            if let Some(symbols) = jit.as_deref_mut() {
+                let address = match symbols.prior(&name) {
+                    Some(address) => address,
+                    None => {
+                        if let Some((segment, section, end)) = section_boundary(&name)? {
+                            self.boundary(global, segment, section, end)?;
+                            continue;
+                        }
+                        match symbols.system(&name) {
+                            Some(address) => address,
+                            None if weak => 0,
+                            None => return fail(format!("undefined symbol `{name}`")),
+                        }
+                    }
+                };
+                let id = self.imports.len();
+                if weak {
+                    self.weak_imports.insert(id);
+                }
+                // Flat lookup: the loader, not dyld, resolved the name.
+                let slot = symbols.slot(&name);
+                let state = self.jit.as_mut().expect("JIT state");
+                state.imports.push(address);
+                if let Some(slot) = slot {
+                    state.slots.insert(name.clone(), slot);
+                }
+                self.imports.push((name, -2));
+                self.globals.set(global, Target::Import(id));
+                continue;
+            }
             // ld64 searches selected libraries before inventing boundary atoms.
             if !self
                 .options
@@ -787,33 +844,7 @@ impl Linker<'_> {
                 .any(|d| d.exports.contains(&name))
                 && let Some((segment, section, end)) = section_boundary(&name)?
             {
-                if !matches!(segment, "__TEXT" | "__DATA" | "__DATA_CONST") {
-                    return fail(format!("unsupported boundary segment `{segment}`"));
-                }
-                // Match the mapping of input contributions. Boundaries of
-                // initializer sections are rejected below as special.
-                let segment = output_segment(segment, section, 0);
-                if matches!(section, "__stubs" | "__got" | "__unwind_info" | "__common") {
-                    return fail(format!(
-                        "boundary for reserved linker section `{section}` is unsupported"
-                    ));
-                }
-                let id = if let Some(id) = self
-                    .outputs
-                    .iter()
-                    .position(|s| s.segment == segment && s.name == section)
-                {
-                    if !matches!(self.outputs[id].flags & 255, 0 | 1) {
-                        return fail(format!(
-                            "boundary for special section `{section}` is unsupported"
-                        ));
-                    }
-                    id
-                } else {
-                    // Like ld64/lld, a missing section denotes an empty span.
-                    self.output(segment, section, 0, 0)?
-                };
-                self.globals.set(global, Target::SectionBoundary(id, end));
+                self.boundary(global, segment, section, end)?;
                 continue;
             }
             let ordinal = match self
@@ -858,6 +889,9 @@ impl Linker<'_> {
         }
         // Private extern definitions coalesce statically, never across images.
         self.weak_names.retain(|name| !matches!(self.globals.get(name), Some(Target::Definition(o,s)) if self.objects[*o].symbols[*s].kind & 0x10 != 0));
+        if let Some(symbols) = jit {
+            self.redirect(symbols);
+        }
         self.got_direct = self.direct_got_keys()?;
         for (oi, o) in self.objects.iter().enumerate() {
             // GOT use and branch use are independent: a static branch may need
@@ -886,10 +920,20 @@ impl Linker<'_> {
                         let target = self.symbol_target(oi, symbol)?;
                         let stub = r.kind == 2
                             && (matches!(target, Target::Import(_))
-                                || self.coalesces(target, &sym.name));
+                                || self.coalesces(target, &sym.name)
+                                || self.redirected(target));
                         if (r.kind != 2 || stub) && !got_seen[symbol] {
                             let key = self.got_key(oi, symbol)?;
                             if matches!(r.kind, 5 | 6) && self.got_direct.contains(&key) {
+                                continue;
+                            }
+                            if self.jit_slot(&key).is_some() {
+                                got_seen[symbol] = true;
+                                if r.kind == 2 {
+                                    branch_seen[symbol] = true;
+                                    let next = self.stubs.len();
+                                    self.stubs.entry(sym.name.clone()).or_insert(next);
+                                }
                                 continue;
                             }
                             let next = self.got.len();
@@ -950,6 +994,96 @@ impl Linker<'_> {
         self.unwind_section = self.output("__TEXT", "__unwind_info", 0, 2)?;
         Ok(())
     }
+    /// Ask which global function definitions references reach through a
+    /// stand-in address instead of the body.
+    fn redirect(&mut self, symbols: &mut dyn JitSymbols) {
+        let mut redirects = BTreeMap::new();
+        let mut slots = BTreeMap::new();
+        for (name, &target) in &self.globals {
+            let Target::Definition(o, s) = target else {
+                continue;
+            };
+            let symbol = &self.objects[o].symbols[s];
+            let code = self.objects[o]
+                .sections
+                .get(symbol.section.wrapping_sub(1))
+                .is_some_and(|section| section.flags & 0x8000_0400 != 0);
+            if code
+                && symbol.kind & 0xe == 0xe
+                && let Some(address) = symbols.redirect(name)
+            {
+                redirects.insert((o, s), address);
+                if let Some(slot) = symbols.slot(name) {
+                    slots.insert(name.clone(), slot);
+                }
+            }
+        }
+        let state = self.jit.as_mut().expect("JIT state");
+        state.redirects = redirects;
+        state.slots.extend(slots);
+    }
+    /// The outside GOT word that replaces this key's image GOT entry.
+    pub(crate) fn jit_slot(&self, key: &str) -> Option<u64> {
+        self.jit.as_ref()?.slots.get(key).copied()
+    }
+    fn redirected(&self, target: Target) -> bool {
+        matches!(target, Target::Definition(o, s)
+            if self.jit.as_ref().is_some_and(|jit| jit.redirects.contains_key(&(o, s))))
+    }
+    /// The address that references to `target` use: the resolved address of
+    /// a JIT import, the stand-in of a redirected definition, or else the
+    /// target's own address.
+    pub(crate) fn reference_address(&self, target: Target) -> Result<u64> {
+        if let Some(jit) = &self.jit {
+            match target {
+                Target::Import(i) => return Ok(jit.imports[i]),
+                Target::Definition(o, s) => {
+                    if let Some(&address) = jit.redirects.get(&(o, s)) {
+                        return Ok(address);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.address(target)
+    }
+    /// Define a `section$start$` or `section$end$` name as a section boundary.
+    fn boundary(
+        &mut self,
+        global: GlobalId,
+        segment: &str,
+        section: &str,
+        end: bool,
+    ) -> Result<()> {
+        if !matches!(segment, "__TEXT" | "__DATA" | "__DATA_CONST") {
+            return fail(format!("unsupported boundary segment `{segment}`"));
+        }
+        // Match the mapping of input contributions. Boundaries of
+        // initializer sections are rejected below as special.
+        let segment = output_segment(segment, section, 0);
+        if matches!(section, "__stubs" | "__got" | "__unwind_info" | "__common") {
+            return fail(format!(
+                "boundary for reserved linker section `{section}` is unsupported"
+            ));
+        }
+        let id = if let Some(id) = self
+            .outputs
+            .iter()
+            .position(|s| s.segment == segment && s.name == section)
+        {
+            if !matches!(self.outputs[id].flags & 255, 0 | 1) {
+                return fail(format!(
+                    "boundary for special section `{section}` is unsupported"
+                ));
+            }
+            id
+        } else {
+            // Like ld64/lld, a missing section denotes an empty span.
+            self.output(segment, section, 0, 0)?
+        };
+        self.globals.set(global, Target::SectionBoundary(id, end));
+        Ok(())
+    }
     /// Like ld64, a GOT load of an address fixed at link time becomes
     /// `adrp` + `add`, and needs no slot unless other references use it. The
     /// target must be in this image and not coalesce with other images, and
@@ -990,7 +1124,7 @@ impl Linker<'_> {
                         || s.data.get(at..at + 4).is_some_and(|w| {
                             u32::from_le_bytes(w.try_into().unwrap()) & 0xffc0_0000 == 0xf940_0000
                         });
-                    if fixed && load {
+                    if fixed && load && self.jit_slot(&key).is_none() {
                         direct.insert(key);
                     } else {
                         indirect.insert(key);

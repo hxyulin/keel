@@ -271,7 +271,14 @@ impl<'data> Linker<'data> {
         self.rebases.dedup();
         // ld64 switches to chained fixups at macOS 12. Chains cannot hold a
         // pointer that is not 4-byte aligned; such images keep the opcodes.
-        let chains = if self.options.minimum_macos >= 12 << 16 {
+        // A JIT image is linked at its final address with every name
+        // resolved, so it carries no fixups at all.
+        if self.jit.is_some() {
+            self.rebases.clear();
+            self.binds.clear();
+            self.weak_binds.clear();
+        }
+        let chains = if self.options.minimum_macos >= 12 << 16 && self.jit.is_none() {
             let fixups = self.fixups()?;
             let ranges: Vec<_> = segments
                 .iter()
@@ -707,7 +714,9 @@ impl<'data> Linker<'data> {
             let t = self.symbol_target(oi, r.symbol as usize)?;
             Ok((
                 Some(t),
-                if matches!(t, Target::Import(_)) {
+                if self.jit.is_some() {
+                    self.reference_address(t)?
+                } else if matches!(t, Target::Import(_)) {
                     0
                 } else {
                     self.address(t)?
@@ -1421,7 +1430,7 @@ impl<'data> Linker<'data> {
                                 .checked_sub(template)
                                 .ok_or("TLV offset precedes template")?;
                         }
-                        if !metadata && !difference && !tls_offset {
+                        if !metadata && !difference && !tls_offset && self.jit.is_none() {
                             if let Some(Target::Import(import)) = target {
                                 binds.push((location, (import, raw as i64)));
                                 value = 0;
@@ -1485,13 +1494,32 @@ impl<'data> Linker<'data> {
                                 word = 0x9100_0000 | (word & 0x3ff);
                             }
                         } else if matches!(r.kind, 5..=9) {
-                            value = self.outputs[self.got_section].address
-                                + *self
-                                    .got
-                                    .get(&self.got_key(oi, r.symbol as usize)?)
-                                    .ok_or("missing GOT slot")?
-                                    as u64
-                                    * 8;
+                            let key = self.got_key(oi, r.symbol as usize)?;
+                            value = if let Some(slot) = self.jit_slot(&key) {
+                                slot
+                            } else {
+                                self.outputs[self.got_section].address
+                                    + *self.got.get(&key).ok_or("missing GOT slot")? as u64 * 8
+                            };
+                        } else if self.jit.is_some()
+                            && target.is_some_and(|t| {
+                                matches!(t, Target::Import(_)) || self.redirected(t)
+                            })
+                        {
+                            // `value` is the resolved address. A branch that
+                            // cannot reach it goes through this image's stub.
+                            let encoded = if r.operation != Operation::Foreign {
+                                0
+                            } else {
+                                (((word & 0x3ffffff) as i32) << 6 >> 4) as i64
+                            };
+                            let delta = value as i64 + extra + encoded - location as i64;
+                            if r.kind == 2
+                                && aarch64_fields::branch26(word, i128::from(delta)).is_none()
+                            {
+                                value = self.outputs[self.stub_section].address
+                                    + self.stubs[symbol] as u64 * 12;
+                            }
                         } else if matches!(target, Some(Target::Import(_)))
                             || target.is_some_and(|t| self.coalesces(t, symbol))
                         {
@@ -1639,7 +1667,7 @@ impl<'data> Linker<'data> {
             let addr = self.outputs[self.got_section].address + index as u64 * 8;
             let target = self.got_targets[symbol];
             let value = match target {
-                Target::Import(i) => {
+                Target::Import(i) if self.jit.is_none() => {
                     self.binds.insert(addr, (i, 0));
                     0
                 }
@@ -1648,7 +1676,7 @@ impl<'data> Linker<'data> {
                     {
                         self.rebases.push(addr);
                     }
-                    self.address(target)?
+                    self.reference_address(target)?
                 }
             };
             if self.coalesces(target, symbol) {
@@ -1659,7 +1687,10 @@ impl<'data> Linker<'data> {
         }
         for (symbol, &index) in &self.stubs {
             let addr = self.outputs[self.stub_section].address + index as u64 * 12;
-            let got = self.outputs[self.got_section].address + self.got[symbol] as u64 * 8;
+            let got = match self.jit_slot(symbol) {
+                Some(slot) => slot,
+                None => self.outputs[self.got_section].address + self.got[symbol] as u64 * 8,
+            };
             let adrp = aarch64_fields::adrp(0x90000010, got as i64, addr as i64)
                 .ok_or("stub ADRP out of range")?;
             let ldr = aarch64_fields::imm12(0xf9400210, (got as u32 & 4095) / 8);

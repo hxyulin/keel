@@ -16,8 +16,9 @@ fn data_definition(o: &Object, s: &Symbol) -> bool {
             .is_some_and(|section| section.flags & 0x8000_0400 == 0)
 }
 
-#[derive(Default)]
-struct Resolution<'a> {
+struct Resolution<'a, 'o> {
+    /// Names defined outside the link, which members never provide.
+    outside: &'o mut dyn FnMut(&str) -> bool,
     defined: BTreeSet<&'a str>,
     needed: BTreeSet<&'a str>,
     /// Names that only commons define so far.
@@ -28,9 +29,24 @@ struct Resolution<'a> {
     ready_data: BTreeSet<usize>,
 }
 
-impl<'a> Resolution<'a> {
+impl<'a, 'o> Resolution<'a, 'o> {
+    fn new(outside: &'o mut dyn FnMut(&str) -> bool) -> Self {
+        Self {
+            outside,
+            defined: BTreeSet::new(),
+            needed: BTreeSet::new(),
+            tentative: BTreeSet::new(),
+            providers: BTreeMap::new(),
+            ready: BTreeSet::new(),
+            data_providers: BTreeMap::new(),
+            ready_data: BTreeSet::new(),
+        }
+    }
+
     fn need(&mut self, name: &'a str) {
         if !self.defined.contains(name)
+            && !self.needed.contains(name)
+            && !(self.outside)(name)
             && self.needed.insert(name)
             && let Some(&index) = self.providers.get(name)
         {
@@ -77,8 +93,19 @@ impl<'a> Resolution<'a> {
 }
 
 /// Members selected to a fixed point. An executable also needs `_main`.
+#[cfg(test)]
 fn selection(objects: &[Object], members: &[Object], executable: bool) -> Vec<usize> {
-    let mut resolution = Resolution::default();
+    selection_outside(objects, members, executable, &mut |_| false)
+}
+
+/// [`selection`], where `outside` names are already defined.
+fn selection_outside(
+    objects: &[Object],
+    members: &[Object],
+    executable: bool,
+    outside: &mut dyn FnMut(&str) -> bool,
+) -> Vec<usize> {
+    let mut resolution = Resolution::new(outside);
     if executable {
         resolution.need("_main");
     }
@@ -159,11 +186,12 @@ pub(crate) fn archives<'a>(
     bodies: Vec<&[u8]>,
     retain_debug: bool,
     executable: bool,
+    outside: &mut dyn FnMut(&str) -> bool,
 ) -> crate::Result<()> {
     if members.is_empty() {
         return Ok(());
     }
-    let selected = selection(objects, &members, executable);
+    let selected = selection_outside(objects, &members, executable, outside);
     // Selection uses validated summaries only. Materialize selected members in
     // the same fixed-point order; unused section bytes, relocation arrays and
     // debug snapshots never need owned copies. Caller keeps input bytes stable.
