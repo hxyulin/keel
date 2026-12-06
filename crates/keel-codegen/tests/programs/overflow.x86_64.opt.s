@@ -9,7 +9,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_uadd_i8_block0:
 	# v3, v4 = uadd_overflow v0, v1
@@ -19,12 +19,9 @@
 	movzx	ecx, al
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_uadd_i8_end:
@@ -40,7 +37,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_sadd_i8_block0:
 	# v3, v4 = sadd_overflow v0, v1
@@ -50,12 +47,9 @@
 	movsx	ecx, al
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movsx	eax, al
 	ret
 .Lk_sadd_i8_end:
@@ -71,7 +65,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_usub_i8_block0:
 	# v3, v4 = usub_overflow v0, v1
@@ -81,12 +75,9 @@
 	movzx	ecx, al
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_usub_i8_end:
@@ -102,7 +93,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_ssub_i8_block0:
 	# v3, v4 = ssub_overflow v0, v1
@@ -112,12 +103,9 @@
 	movsx	ecx, al
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movsx	eax, al
 	ret
 .Lk_ssub_i8_end:
@@ -143,12 +131,9 @@
 	movzx	ecx, al
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_umul_i8_end:
@@ -164,7 +149,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_smul_i8_block0:
 	# v3, v4 = smul_overflow v0, v1
@@ -174,12 +159,9 @@
 	movsx	ecx, al
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movsx	eax, al
 	ret
 .Lk_smul_i8_end:
@@ -195,7 +177,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_uadd_i16_block0:
 	# v3, v4 = uadd_overflow v0, v1
@@ -205,12 +187,9 @@
 	movzx	ecx, ax
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_uadd_i16_end:
@@ -226,7 +205,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_sadd_i16_block0:
 	# v3, v4 = sadd_overflow v0, v1
@@ -236,12 +215,9 @@
 	movsx	ecx, ax
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movsx	eax, ax
 	ret
 .Lk_sadd_i16_end:
@@ -257,7 +233,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_usub_i16_block0:
 	# v3, v4 = usub_overflow v0, v1
@@ -267,12 +243,9 @@
 	movzx	ecx, ax
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_usub_i16_end:
@@ -288,7 +261,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_ssub_i16_block0:
 	# v3, v4 = ssub_overflow v0, v1
@@ -298,12 +271,9 @@
 	movsx	ecx, ax
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movsx	eax, ax
 	ret
 .Lk_ssub_i16_end:
@@ -329,12 +299,9 @@
 	movzx	ecx, ax
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_umul_i16_end:
@@ -350,7 +317,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_smul_i16_block0:
 	# v3, v4 = smul_overflow v0, v1
@@ -360,12 +327,9 @@
 	movsx	ecx, ax
 	cmp	eax, ecx
 	setne	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	movsx	eax, ax
 	ret
 .Lk_smul_i16_end:
@@ -381,19 +345,16 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_uadd_i32_block0:
 	# v3, v4 = uadd_overflow v0, v1
-	mov	rax, rsi
+	mov	eax, esi
 	add	eax, edi
 	setb	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_uadd_i32_end:
 	.cfi_endproc
@@ -408,19 +369,16 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_sadd_i32_block0:
 	# v3, v4 = sadd_overflow v0, v1
-	mov	rax, rsi
+	mov	eax, esi
 	add	eax, edi
 	seto	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_sadd_i32_end:
 	.cfi_endproc
@@ -435,19 +393,16 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_usub_i32_block0:
 	# v3, v4 = usub_overflow v0, v1
-	mov	rax, rsi
+	mov	eax, esi
 	sub	eax, edi
 	setb	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_usub_i32_end:
 	.cfi_endproc
@@ -462,19 +417,16 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_ssub_i32_block0:
 	# v3, v4 = ssub_overflow v0, v1
-	mov	rax, rsi
+	mov	eax, esi
 	sub	eax, edi
 	seto	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_ssub_i32_end:
 	.cfi_endproc
@@ -496,12 +448,9 @@
 	mov	rax, rsi
 	mul	edi
 	setb	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_umul_i32_end:
 	.cfi_endproc
@@ -516,19 +465,16 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_smul_i32_block0:
 	# v3, v4 = smul_overflow v0, v1
-	mov	rax, rsi
+	mov	eax, esi
 	imul	eax, edi
 	seto	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_smul_i32_end:
 	.cfi_endproc
@@ -550,12 +496,9 @@
 	mov	rax, rsi
 	add	rax, rdi
 	setb	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_uadd_i64_end:
 	.cfi_endproc
@@ -577,12 +520,9 @@
 	mov	rax, rsi
 	add	rax, rdi
 	seto	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_sadd_i64_end:
 	.cfi_endproc
@@ -604,12 +544,9 @@
 	mov	rax, rsi
 	sub	rax, rdi
 	setb	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_usub_i64_end:
 	.cfi_endproc
@@ -631,12 +568,9 @@
 	mov	rax, rsi
 	sub	rax, rdi
 	seto	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_ssub_i64_end:
 	.cfi_endproc
@@ -658,12 +592,9 @@
 	mov	rax, rsi
 	mul	rdi
 	setb	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_umul_i64_end:
 	.cfi_endproc
@@ -685,12 +616,9 @@
 	mov	rax, rsi
 	imul	rax, rdi
 	seto	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v2
-	mov	byte ptr [r8], dil
+	mov	byte ptr [r8], cl
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_smul_i64_end:
 	.cfi_endproc
@@ -723,14 +651,9 @@
 	mov	rdx, rdi
 	adc	rdx, r9
 	setb	cl
-	mov	rsi, rax
-	mov	rdi, rdx
-	mov	r8, rcx
 	# store v4, v2
-	mov	byte ptr [rbx], r8b
+	mov	byte ptr [rbx], cl
 	# return v3
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -767,14 +690,9 @@
 	mov	rdx, rdi
 	adc	rdx, r9
 	seto	cl
-	mov	rsi, rax
-	mov	rdi, rdx
-	mov	r8, rcx
 	# store v4, v2
-	mov	byte ptr [rbx], r8b
+	mov	byte ptr [rbx], cl
 	# return v3
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -811,14 +729,9 @@
 	mov	rdx, rdi
 	sbb	rdx, r9
 	setb	cl
-	mov	rsi, rax
-	mov	rdi, rdx
-	mov	r8, rcx
 	# store v4, v2
-	mov	byte ptr [rbx], r8b
+	mov	byte ptr [rbx], cl
 	# return v3
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -855,14 +768,9 @@
 	mov	rdx, rdi
 	sbb	rdx, r9
 	seto	cl
-	mov	rsi, rax
-	mov	rdi, rdx
-	mov	r8, rcx
 	# store v4, v2
-	mov	byte ptr [rbx], r8b
+	mov	byte ptr [rbx], cl
 	# return v3
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp

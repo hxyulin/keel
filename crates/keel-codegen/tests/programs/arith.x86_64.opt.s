@@ -18,9 +18,7 @@
 	xor	edx, edx
 	div	edi
 .Ludiv32_inst0_div:
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Ludiv32_trap:
 	ud2
@@ -52,9 +50,7 @@
 	cqo
 	idiv	rdi
 .Lsdiv64_inst0_div:
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lsdiv64_trap:
 	ud2
@@ -85,9 +81,8 @@
 	cdq
 	idiv	edi
 .Lsrem32_inst0_div:
-	mov	rsi, rdx
 	# return v2
-	mov	rax, rsi
+	mov	rax, rdx
 	ret
 .Lsrem32_trap:
 	ud2
@@ -113,9 +108,8 @@
 	xor	edx, edx
 	div	rdi
 .Lurem64_inst0_div:
-	mov	rsi, rdx
 	# return v2
-	mov	rax, rsi
+	mov	rax, rdx
 	ret
 .Lurem64_trap:
 	ud2
@@ -149,11 +143,9 @@
 	cdq
 	idiv	ecx
 .Lsdiv8_inst2_div:
-	mov	rsi, rax
 	# v5 = sext.i32 v4
-	movsx	esi, sil
+	movsx	eax, al
 	# return v5
-	mov	rax, rsi
 	ret
 .Lsdiv8_trap:
 	ud2
@@ -169,7 +161,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Ladd8_block0:
 	# v2 = trunc.i8 v0
@@ -177,9 +169,8 @@
 	# v4 = iadd v2, v3
 	add	esi, edi
 	# v5 = sext.i32 v4
-	movsx	esi, sil
+	movsx	eax, sil
 	# return v5
-	mov	rax, rsi
 	ret
 .Ladd8_end:
 	.cfi_endproc
@@ -193,13 +184,13 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lmul32_block0:
 	# v2 = imul v0, v1
 	imul	esi, edi
 	# return v2
-	mov	rax, rsi
+	mov	eax, esi
 	ret
 .Lmul32_end:
 	.cfi_endproc
@@ -213,7 +204,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lshl8_block0:
 	# v2 = trunc.i8 v0
@@ -223,9 +214,8 @@
 	and	ecx, 7
 	shl	esi, cl
 	# v5 = uext.i32 v4
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v5
-	mov	rax, rsi
 	ret
 .Lshl8_end:
 	.cfi_endproc
@@ -239,7 +229,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lushr8_block0:
 	# v2 = trunc.i8 v0
@@ -247,13 +237,11 @@
 	# v4 = ushr v2, v3
 	mov	ecx, edi
 	and	ecx, 7
-	movzx	eax, sil
-	mov	rsi, rax
+	movzx	esi, sil
 	shr	esi, cl
 	# v5 = uext.i32 v4
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v5
-	mov	rax, rsi
 	ret
 .Lushr8_end:
 	.cfi_endproc
@@ -267,7 +255,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lsshr16_block0:
 	# v2 = trunc.i16 v0
@@ -275,13 +263,11 @@
 	# v4 = sshr v2, v3
 	mov	ecx, edi
 	and	ecx, 15
-	movsx	eax, si
-	mov	rsi, rax
+	movsx	esi, si
 	sar	esi, cl
 	# v5 = sext.i32 v4
-	movsx	esi, si
+	movsx	eax, si
 	# return v5
-	mov	rax, rsi
 	ret
 .Lsshr16_end:
 	.cfi_endproc
@@ -343,7 +329,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lslt8_block0:
 	# v2 = trunc.i8 v0
@@ -352,9 +338,8 @@
 	cmp	sil, dil
 	setl	sil
 	# v5 = uext.i32 v4
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v5
-	mov	rax, rsi
 	ret
 .Lslt8_end:
 	.cfi_endproc
@@ -368,7 +353,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lult16_block0:
 	# v2 = trunc.i16 v0
@@ -377,9 +362,8 @@
 	cmp	si, di
 	setb	sil
 	# v5 = uext.i32 v4
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v5
-	mov	rax, rsi
 	ret
 .Lult16_end:
 	.cfi_endproc
@@ -400,9 +384,8 @@
 	cmp	rsi, rdi
 	seta	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lugt64_end:
 	.cfi_endproc
@@ -415,13 +398,12 @@
 .Lsext_low_byte_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lsext_low_byte_block0:
 	# v1 = trunc.i8 v0
 	# v2 = sext.i64 v1
-	movsx	rsi, sil
+	movsx	rax, sil
 	# return v2
-	mov	rax, rsi
 	ret
 .Lsext_low_byte_end:
 	.cfi_endproc
@@ -434,13 +416,12 @@
 .Luext32_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Luext32_block0:
 	# v1 = trunc.i32 v0
 	# v2 = uext.i64 v1
-	mov	esi, esi
+	mov	eax, esi
 	# return v2
-	mov	rax, rsi
 	ret
 .Luext32_end:
 	.cfi_endproc
@@ -455,9 +436,8 @@
 	.cfi_def_cfa 7, 8
 .Lbig_const_block0:
 	# v0 = iconst.i64 1311768467463790320
-	movabs	rsi, 1311768467463790320
+	movabs	rax, 1311768467463790320
 	# return v0
-	mov	rax, rsi
 	ret
 .Lbig_const_end:
 	.cfi_endproc
@@ -472,9 +452,8 @@
 	.cfi_def_cfa 7, 8
 .Lneg_const_block0:
 	# v0 = iconst.i64 -2
-	mov	rsi, -2
+	mov	rax, -2
 	# return v0
-	mov	rax, rsi
 	ret
 .Lneg_const_end:
 	.cfi_endproc
@@ -510,10 +489,9 @@
 	mov	rsi, rdi
 .Lload_u8_block0:
 	# v1 = load.i8 v0
-	movzx	esi, byte ptr [rsi]
+	movzx	eax, byte ptr [rsi]
 	# v2 = uext.i32 v1
 	# return v2
-	mov	rax, rsi
 	ret
 .Lload_u8_end:
 	.cfi_endproc

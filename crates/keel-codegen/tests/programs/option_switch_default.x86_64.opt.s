@@ -20,9 +20,8 @@
 	jne	".Loption_code_block3"
 .Loption_code_block4:
 	# v3 = iconst.i64 -1
-	mov	rsi, -1
+	mov	rdi, -1
 	# jump block1(v3)
-	mov	rdi, rsi
 .Loption_code_block1:
 	# return v2
 	mov	rax, rdi

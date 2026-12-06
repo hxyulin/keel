@@ -29,7 +29,7 @@
 	movaps	xmmword ptr [rbp + -64], xmm6
 	movaps	xmmword ptr [rbp + -48], xmm7
 .Lk_sum_saved:
-	mov	rsi, rdi
+	mov	esi, edi
 .Lk_sum_block0:
 	# v1 = stack_addr ss0
 	lea	rdi, [rbp + -32]
@@ -46,7 +46,7 @@
 	xor	r8d, r8d
 	# v6 = icmp.sgt v0, v3
 	# brif v6, block2(v3, v2), block3(v2)
-	cmp	esi, 0
+	cmp	esi, edi
 	jle	".Lk_sum_block3"
 .Lk_sum_block2:
 	# v12 = stack_addr ss0
@@ -65,9 +65,8 @@
 	lea	rcx, [rax + 8]
 	mov	qword ptr [r9 + 8], rcx
 .Lk_sum_inst7_load:
-	mov	r9, qword ptr [rax]
 	# v8 = iadd v14, v7
-	add	rdi, r9
+	add	rdi, qword ptr [rax]
 	# v9 = iconst.i32 1
 	# v10 = iadd v13, v9
 	add	r8d, 1
@@ -132,7 +131,7 @@
 	xor	edi, edi
 	# v6 = icmp.sgt v0, v3
 	# brif v6, block2(v3, v2), block3(v2)
-	cmp	esi, 0
+	cmp	esi, edi
 	jle	".Lk_pairs_block3"
 .Lk_pairs_block2:
 	# v15 = stack_addr ss0
@@ -304,11 +303,9 @@
 	mov	rdx, rdi
 	mov	rdi, r9
 	mov	rcx, r8
-	mov	eax, 0
+	lea	eax, [rdi + -3]
 	call	"k_sum"
-	mov	rsi, rax
 	# return v4
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8

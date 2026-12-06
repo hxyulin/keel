@@ -9,9 +9,8 @@
 	.cfi_def_cfa 7, 8
 .Lfolding_duplicate_block0:
 	# v1 = iconst.i64 14
-	mov	esi, 14
+	mov	eax, 14
 	# return v1
-	mov	rax, rsi
 	ret
 .Lfolding_duplicate_end:
 	.cfi_endproc

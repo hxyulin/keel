@@ -17,10 +17,9 @@
 	# v2 = iconst.i64 16
 	# v3 = ptradd v0, v2
 	# v4 = load.i64 v3
-	mov	r8, qword ptr [rsi + 16]
 	# v5, v6 = uadd_overflow v1, v4
 	mov	rax, rdi
-	add	rax, r8
+	add	rax, qword ptr [rsi + 16]
 	setb	cl
 	mov	rdi, rax
 	mov	r8, rcx
@@ -40,9 +39,8 @@
 	mov	rsi, qword ptr [rsi]
 	# v18 = ptradd v17, v5
 	# v19 = load.i8 v18
-	movzx	esi, byte ptr [rsi + rdi * 1]
+	movzx	eax, byte ptr [rsi + rdi * 1]
 	# return v19
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -50,9 +48,8 @@
 	.cfi_def_cfa 6, 16
 .Lchecked_peek_block3:
 	# v15 = iconst.i8 0
-	xor	esi, esi
+	xor	eax, eax
 	# return v15
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -88,9 +85,7 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"checked_peek"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, al
 	mov	rsp, rbp
 	pop	rbp

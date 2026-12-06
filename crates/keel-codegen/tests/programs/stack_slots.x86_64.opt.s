@@ -76,22 +76,20 @@
 	# v31 = stack_addr ss4
 	lea	r8, [rbp + -32]
 	# v33 = ptrtoint.i64 v30
-	mov	r9, rdi
 	# v34 = iconst.i64 7
 	# v35 = and v33, v34
 	# v37 = iconst.i32 2
 	mov	ebx, 2
 	# v38 = select v35, v37, v29
-	test	r9b, 7
+	test	dil, 7
 	cmovne	rsi, rbx
 	# v39 = ptrtoint.i64 v31
-	mov	r9, r8
 	# v40 = iconst.i64 15
 	# v41 = and v39, v40
 	# v43 = iconst.i32 3
-	mov	ebx, 3
+	lea	ebx, [rbx + 1]
 	# v44 = select v41, v43, v38
-	test	r9b, 15
+	test	r8b, 15
 	cmovne	rsi, rbx
 	# v45 = iconst.i32 287454020
 	# store notrap v45, v30
@@ -145,7 +143,7 @@
 	# v81 = iconst.i64 5000
 	# v82 = icmp.ult v80, v81
 	# v83 = iconst.i32 8
-	mov	edi, 8
+	lea	edi, [r9 + 3]
 	# v84 = select v82, v83, v57
 	cmp	r8, 5000
 	cmovb	rsi, rdi

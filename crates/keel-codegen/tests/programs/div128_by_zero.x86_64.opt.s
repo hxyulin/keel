@@ -14,16 +14,14 @@
 .Lmain_block0:
 	# v0 = iconst.i128 7
 	mov	eax, 7
-	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
+	xor	edi, edi
+	mov	esi, eax
 	# v1 = iconst.i128 0
 	xor	eax, eax
 	xor	edx, edx
 	mov	r8, rax
 	mov	r9, rdx
 	# v2 = udiv v0, v1
-	mov	rax, r8
 	or	rax, r9
 	je	".Lmain_trap"
 	mov	rdx, r8
@@ -32,11 +30,8 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"__udivti3"@PLT
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v3 = trunc.i32 v2
 	# return v3
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8

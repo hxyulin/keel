@@ -20,11 +20,7 @@
 	vmovdqa	xmm13, xmmword ptr [rsi]
 	vmovq	rax, xmm13
 	vpextrq	rdx, xmm13, 1
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v1
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -54,11 +50,7 @@
 	vmovdqa	xmm13, xmmword ptr [rsi]
 	vmovq	rax, xmm13
 	vpextrq	rdx, xmm13, 1
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v1
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -88,11 +80,7 @@
 	vmovdqa	xmm13, xmmword ptr [rsi]
 	vmovq	rax, xmm13
 	vpextrq	rdx, xmm13, 1
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v1
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -236,17 +224,11 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	sete	cl
 	mov	rbx, qword ptr [rbp + -32]
-	mov	rsi, rax
-	mov	rdi, rdx
-	mov	r8, rcx
 	# store v4, v3
-	mov	rax, rsi
 	mov	qword ptr [r12], rax
-	mov	rax, rdi
-	mov	qword ptr [r12 + 8], rax
+	mov	qword ptr [r12 + 8], rdx
 	# return v5
-	mov	rax, r8
-	movzx	eax, al
+	movzx	eax, cl
 	lea	rsp, [rbp + -16]
 	pop	r12
 	pop	rbx
@@ -291,17 +273,11 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	sete	cl
 	mov	rbx, qword ptr [rbp + -32]
-	mov	rsi, rax
-	mov	rdi, rdx
-	mov	r8, rcx
 	# store v4, v3
-	mov	rax, rsi
 	mov	qword ptr [r12], rax
-	mov	rax, rdi
-	mov	qword ptr [r12 + 8], rax
+	mov	qword ptr [r12 + 8], rdx
 	# return v5
-	mov	rax, r8
-	movzx	eax, al
+	movzx	eax, cl
 	lea	rsp, [rbp + -16]
 	pop	r12
 	pop	rbx
@@ -346,17 +322,11 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	sete	cl
 	mov	rbx, qword ptr [rbp + -32]
-	mov	rsi, rax
-	mov	rdi, rdx
-	mov	r8, rcx
 	# store v4, v3
-	mov	rax, rsi
 	mov	qword ptr [r12], rax
-	mov	rax, rdi
-	mov	qword ptr [r12 + 8], rax
+	mov	qword ptr [r12 + 8], rdx
 	# return v5
-	mov	rax, r8
-	movzx	eax, al
+	movzx	eax, cl
 	lea	rsp, [rbp + -16]
 	pop	r12
 	pop	rbx
@@ -401,17 +371,11 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	sete	cl
 	mov	rbx, qword ptr [rbp + -32]
-	mov	rsi, rax
-	mov	rdi, rdx
-	mov	r8, rcx
 	# store v4, v3
-	mov	rax, rsi
 	mov	qword ptr [r12], rax
-	mov	rax, rdi
-	mov	qword ptr [r12 + 8], rax
+	mov	qword ptr [r12 + 8], rdx
 	# return v5
-	mov	rax, r8
-	movzx	eax, al
+	movzx	eax, cl
 	lea	rsp, [rbp + -16]
 	pop	r12
 	pop	rbx
@@ -454,11 +418,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_add_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -500,11 +460,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_sub_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -546,11 +502,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_and_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -592,11 +544,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_or_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -638,11 +586,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_xor_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -682,11 +626,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_xchg_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -731,11 +671,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_umin_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -780,11 +716,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_umax_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -829,11 +761,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_smin_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -878,11 +806,7 @@
 	lock cmpxchg16b	xmmword ptr [r11]
 	jne	".Lk_smax_inst0_retry"
 	mov	rbx, qword ptr [rbp + -16]
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -922,38 +846,28 @@
 .Lk_bump_block1:
 	# v3 = iconst.i128 1
 	mov	eax, 1
-	xor	edx, edx
+	xor	ebx, ebx
 	mov	r9, rax
-	mov	rbx, rdx
 	# v4 = iadd v2, v3
 	mov	rax, rdi
 	add	rax, r9
 	mov	rdx, r8
 	adc	rdx, rbx
-	mov	r9, rax
-	mov	rbx, rdx
 	# v5 = iconst.i128 64
 	# v6 = shl v4, v5
-	mov	rdx, r9
+	mov	rdx, rax
 	xor	eax, eax
-	mov	r9, rax
-	mov	rbx, rdx
 	# v7 = ushr v6, v5
-	mov	rax, rbx
+	mov	rax, rdx
 	xor	edx, edx
 	mov	r9, rax
-	mov	rbx, rdx
+	mov	ebx, edx
 	# v8 = bnot v7
-	mov	rax, r9
-	mov	rdx, rbx
 	not	rax
 	not	rdx
-	mov	r12, rax
-	mov	r13, rdx
 	# v9 = shl v8, v5
-	mov	rdx, r12
-	xor	eax, eax
-	mov	r12, rax
+	mov	rdx, rax
+	xor	r12d, r12d
 	mov	r13, rdx
 	# v10 = or v7, v9
 	or	r9, r12

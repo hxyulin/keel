@@ -45,9 +45,7 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"vprintf"@PLT
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8

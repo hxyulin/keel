@@ -211,7 +211,6 @@
 	# v80 = ptradd v1, v79
 	# v81 = load.i32 v80
 	# v82 = imul v77, v81
-	mov	rcx, qword ptr [rbp + -80]
 	imul	r8d, dword ptr [rcx + r13 * 4]
 	# v83 = iadd v98, v82
 	add	r15d, r8d
@@ -232,7 +231,7 @@
 	jmp	".Lk_matmul_block11"
 .Lk_matmul_inst86_else:
 	mov	r8, rdi
-	mov	rdi, rbx
+	mov	edi, ebx
 .Lk_matmul_block12:
 	# v87 = iadd v101, v102
 	add	edi, r15d
@@ -349,7 +348,7 @@
 	xor	r12d, r12d
 	# v22 = isub v2, v4
 	mov	r13, r8
-	sub	r13d, 0
+	sub	r13d, ebx
 	# v23 = iconst.i32 2
 	# v24 = icmp.sge v22, v23
 	# brif v24, block5(v4, v3, v48), block6(v4, v3, v48)
@@ -480,7 +479,7 @@
 	xor	r12d, r12d
 	# v21 = isub v2, v4
 	mov	r13, r8
-	sub	r13, 0
+	sub	r13, rbx
 	# v22 = iconst.i64 2
 	# v23 = icmp.sge v21, v22
 	# brif v23, block5(v4, v3, v45), block6(v4, v3, v45)
@@ -605,7 +604,7 @@
 	xor	ebx, ebx
 	# v7 = icmp.sgt v2, v4
 	# brif v7, block2(v4, v4), block3(v4)
-	cmp	r8, 0
+	cmp	r8, rbx
 	jle	".Ldiv_loop_block3"
 	mov	r12, rbx
 .Ldiv_loop_block2:

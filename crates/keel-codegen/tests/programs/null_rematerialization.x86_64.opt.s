@@ -87,9 +87,8 @@
 .Lnull_return_block0:
 	# v0 = iconst.i64 0
 	# v1 = inttoptr.ptr v0
-	xor	esi, esi
+	xor	eax, eax
 	# return v1
-	mov	rax, rsi
 	ret
 .Lnull_return_end:
 	.cfi_endproc
@@ -146,15 +145,13 @@
 	je	".Lnull_branch_block1"
 .Lnull_branch_block2:
 	# v5 = iconst.i64 91
-	mov	esi, 91
+	mov	eax, 91
 	# return v5
-	mov	rax, rsi
 	ret
 .Lnull_branch_block1:
 	# v4 = iconst.i64 37
-	mov	esi, 37
+	mov	eax, 37
 	# return v4
-	mov	rax, rsi
 	ret
 .Lnull_branch_end:
 	.cfi_endproc
@@ -179,9 +176,8 @@
 	cmp	rdi, 0
 	setne	sil
 	# v5 = uext.i64 v4
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v5
-	mov	rax, rsi
 	ret
 .Lnull_clear_end:
 	.cfi_endproc
@@ -215,7 +211,7 @@
 	# v2 = inttoptr.ptr v1
 	xor	esi, esi
 	# return v2
-	mov	rax, rsi
+	mov	eax, esi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -262,7 +258,7 @@
 	sub	rsp, rax
 	lea	rsi, [rsp]
 	# store v2, v4
-	mov	qword ptr [rsi], 0
+	mov	qword ptr [rsi], rbx
 	# call @clobber()
 	call	"clobber"@PLT
 	# intrinsic stack_restore(v3)

@@ -14,9 +14,8 @@
 	# v2 = iconst.i32 34
 	# v3 = shl v1, v2
 	# v4 = iadd v0, v3
-	lea	esi, [rsi + rdi * 4]
+	lea	eax, [rsi + rdi * 4]
 	# return v4
-	mov	rax, rsi
 	ret
 .Ltree_iadd32_end:
 	.cfi_endproc
@@ -30,7 +29,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Ltree_isub32_block0:
 	# v2 = iconst.i32 34
@@ -39,7 +38,7 @@
 	# v4 = isub v0, v3
 	sub	esi, edi
 	# return v4
-	mov	rax, rsi
+	mov	eax, esi
 	ret
 .Ltree_isub32_end:
 	.cfi_endproc
@@ -53,7 +52,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Ltree_and32_block0:
 	# v2 = iconst.i32 34
@@ -62,7 +61,7 @@
 	# v4 = and v0, v3
 	and	esi, edi
 	# return v4
-	mov	rax, rsi
+	mov	eax, esi
 	ret
 .Ltree_and32_end:
 	.cfi_endproc
@@ -76,7 +75,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Ltree_or32_block0:
 	# v2 = iconst.i32 34
@@ -85,7 +84,7 @@
 	# v4 = or v0, v3
 	or	esi, edi
 	# return v4
-	mov	rax, rsi
+	mov	eax, esi
 	ret
 .Ltree_or32_end:
 	.cfi_endproc
@@ -99,7 +98,7 @@
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Ltree_xor32_block0:
 	# v2 = iconst.i32 34
@@ -108,7 +107,7 @@
 	# v4 = xor v0, v3
 	xor	esi, edi
 	# return v4
-	mov	rax, rsi
+	mov	eax, esi
 	ret
 .Ltree_xor32_end:
 	.cfi_endproc
@@ -123,7 +122,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Ltree_muladd32_block0:
 	# v3 = imul v0, v1
@@ -146,7 +145,7 @@
 	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Ltree_mulsub32_block0:
 	# v3 = imul v0, v1
@@ -174,9 +173,8 @@
 	# v2 = iconst.i64 66
 	# v3 = shl v1, v2
 	# v4 = iadd v0, v3
-	lea	rsi, [rsi + rdi * 4]
+	lea	rax, [rsi + rdi * 4]
 	# return v4
-	mov	rax, rsi
 	ret
 .Ltree_iadd64_end:
 	.cfi_endproc

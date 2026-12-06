@@ -106,20 +106,15 @@
 	call	r10
 	mov	rsi, rax
 	# v40 = iadd v4, v39
-	mov	rax, qword ptr [rbp + -144]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -144]
 	# v41 = iadd v6, v40
-	mov	rax, qword ptr [rbp + -136]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -136]
 	# v42 = iadd v8, v41
-	mov	rax, qword ptr [rbp + -128]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -128]
 	# v43 = iadd v10, v42
-	mov	rax, qword ptr [rbp + -120]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -120]
 	# v44 = iadd v12, v43
-	mov	rax, qword ptr [rbp + -112]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -112]
 	# v45 = iadd v14, v44
 	add	rbx, rsi
 	# v46 = iadd v16, v45
@@ -158,9 +153,8 @@
 	cmp	rax, 1
 	jo	".Lk_through_inst54_saturate"
 .Lk_through_inst54_converted:
-	mov	rsi, rax
 	# v58 = iadd v49, v57
-	add	r15, rsi
+	add	r15, rax
 	# return v58
 	mov	rax, r15
 	lea	rsp, [rbp + -40]
@@ -180,7 +174,7 @@
 	ucomisd	xmm0, xmm14
 	movabs	rcx, 9223372036854775807
 	cmovae	rax, rcx
-	mov	ecx, 0
+	lea	ecx, [rcx + 1]
 	cmovp	rax, rcx
 	jmp	".Lk_through_inst54_converted"
 .Lk_through_end:

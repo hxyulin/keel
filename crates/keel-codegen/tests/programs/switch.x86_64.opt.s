@@ -31,38 +31,34 @@
 	.long ".Ldense_block2"-".Ldense_inst1_table"
 	.long ".Ldense_inst1_edge7"-".Ldense_inst1_table"
 .Ldense_inst1_edge7:
-	mov	rsi, rdi
+	mov	esi, edi
 	jmp	".Ldense_block3"
 .Ldense_block4:
 	# v7 = iconst.i32 50
-	mov	esi, 50
+	mov	eax, 50
 	# return v7
-	mov	rax, rsi
 	ret
 .Ldense_block3:
 	# v5 = iconst.i32 1000
 	# v6 = iadd v4, v5
 	add	esi, 1000
 	# return v6
-	mov	rax, rsi
+	mov	eax, esi
 	ret
 .Ldense_block2:
 	# v3 = iconst.i32 20
-	mov	esi, 20
+	mov	eax, 20
 	# return v3
-	mov	rax, rsi
 	ret
 .Ldense_block1:
 	# v2 = iconst.i32 10
-	mov	esi, 10
+	mov	eax, 10
 	# return v2
-	mov	rax, rsi
 	ret
 .Ldense_block5:
 	# v8 = iconst.i32 -1
-	mov	esi, 4294967295
+	mov	eax, 4294967295
 	# return v8
-	mov	rax, rsi
 	ret
 .Ldense_end:
 	.cfi_endproc
@@ -96,9 +92,8 @@
 	.long ".Ldense_off_block2"-".Ldense_off_inst0_table"
 .Ldense_off_block1:
 	# v1 = iconst.i64 7
-	mov	esi, 7
+	mov	eax, 7
 	# return v1
-	mov	rax, rsi
 	ret
 .Ldense_off_block2:
 	# v5 = iconst.i64 1
@@ -123,9 +118,9 @@
 	# v1 = iconst.i32 1
 	mov	edi, 1
 	# v2 = iconst.i32 2
-	mov	r8d, 2
+	lea	r8d, [rdi + 1]
 	# v3 = iconst.i32 3
-	mov	r9d, 3
+	lea	r9d, [rdi + 2]
 	# switch v0, block2(v0), [70000: block2(v1), 70001: block2(v2), 70002: block2(v3), 70003: block1, 70004: block2(v1)]
 	mov	eax, esi
 	sub	eax, 70000
@@ -156,9 +151,8 @@
 	jmp	".Ldense_big_block2"
 .Ldense_big_block1:
 	# v4 = iconst.i32 99
-	mov	esi, 99
+	mov	eax, 99
 	# return v4
-	mov	rax, rsi
 	ret
 .Ldense_big_block2:
 	# return v5
@@ -190,27 +184,23 @@
 	jmp	".Lsparse_block4"
 .Lsparse_block3:
 	# v3 = iconst.i64 33
-	mov	esi, 33
+	mov	eax, 33
 	# return v3
-	mov	rax, rsi
 	ret
 .Lsparse_block2:
 	# v2 = iconst.i64 22
-	mov	esi, 22
+	mov	eax, 22
 	# return v2
-	mov	rax, rsi
 	ret
 .Lsparse_block1:
 	# v1 = iconst.i64 11
-	mov	esi, 11
+	mov	eax, 11
 	# return v1
-	mov	rax, rsi
 	ret
 .Lsparse_block4:
 	# v4 = iconst.i64 44
-	mov	esi, 44
+	mov	eax, 44
 	# return v4
-	mov	rax, rsi
 	ret
 .Lsparse_end:
 	.cfi_endproc
@@ -223,7 +213,7 @@
 .Lnarrow_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lnarrow_block0:
 	# switch v0, block3, [-128: block1, 255: block2, 0: block1, 127: block2]
 	movzx	eax, sil
@@ -238,21 +228,18 @@
 	jmp	".Lnarrow_block3"
 .Lnarrow_block2:
 	# v2 = iconst.i32 2
-	mov	esi, 2
+	mov	eax, 2
 	# return v2
-	mov	rax, rsi
 	ret
 .Lnarrow_block1:
 	# v1 = iconst.i32 1
-	mov	esi, 1
+	mov	eax, 1
 	# return v1
-	mov	rax, rsi
 	ret
 .Lnarrow_block3:
 	# v3 = iconst.i32 3
-	mov	esi, 3
+	mov	eax, 3
 	# return v3
-	mov	rax, rsi
 	ret
 .Lnarrow_end:
 	.cfi_endproc
@@ -308,14 +295,13 @@
 	# v26 = iconst.i64 1
 	mov	r8d, 1
 	# v10 = iadd v4, v26
-	add	r9, 1
+	add	r9, r8
 	# jump block1(v7, v26, v10)
 	jmp	".Lmachine_block1"
 .Lmachine_block6:
 	# v22 = iconst.i64 -1
-	mov	rsi, -1
+	mov	r9, -1
 	# jump block7(v22)
-	mov	r9, rsi
 .Lmachine_block7:
 	# return v23
 	mov	rax, r9
@@ -333,9 +319,8 @@
 	.cfi_def_cfa 7, 8
 .Lconstant_block0:
 	# v2 = iconst.i32 1
-	mov	esi, 1
+	mov	eax, 1
 	# return v2
-	mov	rax, rsi
 	ret
 .Lconstant_end:
 	.cfi_endproc

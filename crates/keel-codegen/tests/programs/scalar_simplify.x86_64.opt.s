@@ -27,13 +27,12 @@
 .Lscalar_casts_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lscalar_casts_block0:
 	# v1 = trunc.i8 v0
 	# v5 = uext.i64 v1
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v5
-	mov	rax, rsi
 	ret
 .Lscalar_casts_end:
 	.cfi_endproc
@@ -46,15 +45,14 @@
 .Lscalar_mixed_casts_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lscalar_mixed_casts_block0:
 	# v1 = trunc.i8 v0
 	# v2 = sext.i16 v1
 	movsx	esi, sil
 	# v3 = uext.i64 v2
-	movzx	esi, si
+	movzx	eax, si
 	# return v3
-	mov	rax, rsi
 	ret
 .Lscalar_mixed_casts_end:
 	.cfi_endproc

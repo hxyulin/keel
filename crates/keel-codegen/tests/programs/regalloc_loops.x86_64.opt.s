@@ -155,7 +155,6 @@
 	# jump block1(v0, v5, v7, v9, v11, v13, v15, v17, v19, v21, v23, v25, v27, v29, v31, v33, v35, v37, v39, v41, v1)
 	mov	qword ptr [rbp + -48], rbx
 	mov	rbx, qword ptr [rbp + -112]
-	mov	rax, qword ptr [rbp + -56]
 	mov	qword ptr [rbp + -112], rax
 	mov	qword ptr [rbp + -56], r9
 	mov	r9, qword ptr [rbp + -120]
@@ -259,63 +258,51 @@
 	# v85 = imul v84, v67
 	imul	rsi, rsi, 31
 	# v86 = iadd v50, v85
-	mov	rax, qword ptr [rbp + -136]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -136]
 	# v87 = imul v86, v67
 	imul	rsi, rsi, 31
 	# v88 = iadd v51, v87
-	mov	rax, qword ptr [rbp + -128]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -128]
 	# v89 = imul v88, v67
 	imul	rsi, rsi, 31
 	# v90 = iadd v52, v89
-	mov	rax, qword ptr [rbp + -120]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -120]
 	# v91 = imul v90, v67
 	imul	rsi, rsi, 31
 	# v92 = iadd v53, v91
-	mov	rax, qword ptr [rbp + -112]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -112]
 	# v93 = imul v92, v67
 	imul	rsi, rsi, 31
 	# v94 = iadd v54, v93
-	mov	rax, qword ptr [rbp + -104]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -104]
 	# v95 = imul v94, v67
 	imul	rsi, rsi, 31
 	# v96 = iadd v55, v95
-	mov	rax, qword ptr [rbp + -96]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -96]
 	# v97 = imul v96, v67
 	imul	rsi, rsi, 31
 	# v98 = iadd v56, v97
-	mov	rax, qword ptr [rbp + -88]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -88]
 	# v99 = imul v98, v67
 	imul	rsi, rsi, 31
 	# v100 = iadd v57, v99
-	mov	rax, qword ptr [rbp + -80]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -80]
 	# v101 = imul v100, v67
 	imul	rsi, rsi, 31
 	# v102 = iadd v58, v101
-	mov	rax, qword ptr [rbp + -72]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -72]
 	# v103 = imul v102, v67
 	imul	rsi, rsi, 31
 	# v104 = iadd v59, v103
-	mov	rax, qword ptr [rbp + -64]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -64]
 	# v105 = imul v104, v67
 	imul	rsi, rsi, 31
 	# v106 = iadd v60, v105
-	mov	rax, qword ptr [rbp + -56]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -56]
 	# v107 = imul v106, v67
 	imul	rsi, rsi, 31
 	# v108 = iadd v61, v107
-	mov	rax, qword ptr [rbp + -48]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -48]
 	# return v108
 	mov	rax, rsi
 	lea	rsp, [rbp + -40]
@@ -361,7 +348,7 @@
 	# v24 = iconst.i64 0
 	# v10 = icmp.eq v1, v24
 	# brif v10, block3(v6), block2(v1, v6)
-	cmp	rdi, 0
+	cmp	rdi, r9
 	je	".Linvariant_block3"
 .Linvariant_block2:
 	# v11 = iadd v3, v26

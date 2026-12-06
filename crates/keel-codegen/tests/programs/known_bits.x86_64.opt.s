@@ -7,13 +7,12 @@
 .Lknown_bits_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lknown_bits_block0:
 	# v1 = trunc.i8 v0
 	# v2 = uext.i64 v1
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v2
-	mov	rax, rsi
 	ret
 .Lknown_bits_end:
 	.cfi_endproc
@@ -37,12 +36,9 @@
 	mov	rax, rsi
 	add	rax, 16
 	mov	rdx, 0
-	adc	rdx, 0
-	mov	rsi, rax
-	mov	rdi, rdx
+	adc	rdx, rdx
 	# v8 = trunc.i64 v5
 	# return v8
-	mov	rax, rsi
 	ret
 .Lknown_add_end:
 	.cfi_endproc

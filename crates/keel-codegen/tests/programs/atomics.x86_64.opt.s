@@ -14,9 +14,7 @@
 	# v2 = atomic_rmw.add relaxed v0, v1
 	mov	rax, rdi
 	lock xadd	byte ptr [rsi], al
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_add_i8_end:
@@ -38,9 +36,7 @@
 	mov	rax, rdi
 	neg	al
 	lock xadd	byte ptr [rsi], al
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_sub_i8_end:
@@ -61,13 +57,11 @@
 	# v2 = atomic_rmw.and release v0, v1
 	movzx	eax, byte ptr [rsi]
 .Lk_and_i8_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	and	ecx, edi
 	lock cmpxchg	byte ptr [rsi], cl
 	jne	".Lk_and_i8_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_and_i8_end:
@@ -88,13 +82,11 @@
 	# v2 = atomic_rmw.or acq_rel v0, v1
 	movzx	eax, byte ptr [rsi]
 .Lk_or_i8_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	or	ecx, edi
 	lock cmpxchg	byte ptr [rsi], cl
 	jne	".Lk_or_i8_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_or_i8_end:
@@ -115,13 +107,11 @@
 	# v2 = atomic_rmw.xor seq_cst v0, v1
 	movzx	eax, byte ptr [rsi]
 .Lk_xor_i8_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	xor	ecx, edi
 	lock cmpxchg	byte ptr [rsi], cl
 	jne	".Lk_xor_i8_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_xor_i8_end:
@@ -142,9 +132,7 @@
 	# v2 = atomic_rmw.xchg relaxed v0, v1
 	mov	rax, rdi
 	xchg	byte ptr [rsi], al
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_xchg_i8_end:
@@ -165,14 +153,12 @@
 	# v2 = atomic_rmw.umin acquire v0, v1
 	movzx	eax, byte ptr [rsi]
 .Lk_umin_i8_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	cl, dil
 	cmova	ecx, edi
 	lock cmpxchg	byte ptr [rsi], cl
 	jne	".Lk_umin_i8_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_umin_i8_end:
@@ -193,14 +179,12 @@
 	# v2 = atomic_rmw.umax release v0, v1
 	movzx	eax, byte ptr [rsi]
 .Lk_umax_i8_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	cl, dil
 	cmovb	ecx, edi
 	lock cmpxchg	byte ptr [rsi], cl
 	jne	".Lk_umax_i8_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_umax_i8_end:
@@ -221,14 +205,12 @@
 	# v2 = atomic_rmw.smin acq_rel v0, v1
 	movzx	eax, byte ptr [rsi]
 .Lk_smin_i8_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	cl, dil
 	cmovg	ecx, edi
 	lock cmpxchg	byte ptr [rsi], cl
 	jne	".Lk_smin_i8_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movsx	eax, al
 	ret
 .Lk_smin_i8_end:
@@ -249,14 +231,12 @@
 	# v2 = atomic_rmw.smax seq_cst v0, v1
 	movzx	eax, byte ptr [rsi]
 .Lk_smax_i8_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	cl, dil
 	cmovl	ecx, edi
 	lock cmpxchg	byte ptr [rsi], cl
 	jne	".Lk_smax_i8_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movsx	eax, al
 	ret
 .Lk_smax_i8_end:
@@ -278,9 +258,7 @@
 	# v3, v4 = atomic_cas relaxed relaxed v0, v1, v2
 	mov	rax, rdi
 	lock cmpxchg	byte ptr [rsi], r8b
-	mov	rsi, rax
 	# return v3
-	mov	rax, rsi
 	movzx	eax, al
 	ret
 .Lk_cas_i8_end:
@@ -307,8 +285,7 @@
 	# fence seq_cst
 	mfence
 	# return v2
-	mov	rax, r8
-	movzx	eax, al
+	movzx	eax, r8b
 	ret
 .Lk_swap_i8_end:
 	.cfi_endproc
@@ -328,9 +305,7 @@
 	# v2 = atomic_rmw.add release v0, v1
 	mov	rax, rdi
 	lock xadd	word ptr [rsi], ax
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_add_i16_end:
@@ -352,9 +327,7 @@
 	mov	rax, rdi
 	neg	ax
 	lock xadd	word ptr [rsi], ax
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_sub_i16_end:
@@ -375,13 +348,11 @@
 	# v2 = atomic_rmw.and seq_cst v0, v1
 	movzx	eax, word ptr [rsi]
 .Lk_and_i16_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	and	ecx, edi
 	lock cmpxchg	word ptr [rsi], cx
 	jne	".Lk_and_i16_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_and_i16_end:
@@ -402,13 +373,11 @@
 	# v2 = atomic_rmw.or relaxed v0, v1
 	movzx	eax, word ptr [rsi]
 .Lk_or_i16_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	or	ecx, edi
 	lock cmpxchg	word ptr [rsi], cx
 	jne	".Lk_or_i16_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_or_i16_end:
@@ -429,13 +398,11 @@
 	# v2 = atomic_rmw.xor acquire v0, v1
 	movzx	eax, word ptr [rsi]
 .Lk_xor_i16_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	xor	ecx, edi
 	lock cmpxchg	word ptr [rsi], cx
 	jne	".Lk_xor_i16_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_xor_i16_end:
@@ -456,9 +423,7 @@
 	# v2 = atomic_rmw.xchg release v0, v1
 	mov	rax, rdi
 	xchg	word ptr [rsi], ax
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_xchg_i16_end:
@@ -479,14 +444,12 @@
 	# v2 = atomic_rmw.umin acq_rel v0, v1
 	movzx	eax, word ptr [rsi]
 .Lk_umin_i16_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	cx, di
 	cmova	ecx, edi
 	lock cmpxchg	word ptr [rsi], cx
 	jne	".Lk_umin_i16_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_umin_i16_end:
@@ -507,14 +470,12 @@
 	# v2 = atomic_rmw.umax seq_cst v0, v1
 	movzx	eax, word ptr [rsi]
 .Lk_umax_i16_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	cx, di
 	cmovb	ecx, edi
 	lock cmpxchg	word ptr [rsi], cx
 	jne	".Lk_umax_i16_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_umax_i16_end:
@@ -535,14 +496,12 @@
 	# v2 = atomic_rmw.smin relaxed v0, v1
 	movzx	eax, word ptr [rsi]
 .Lk_smin_i16_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	cx, di
 	cmovg	ecx, edi
 	lock cmpxchg	word ptr [rsi], cx
 	jne	".Lk_smin_i16_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movsx	eax, ax
 	ret
 .Lk_smin_i16_end:
@@ -563,14 +522,12 @@
 	# v2 = atomic_rmw.smax acquire v0, v1
 	movzx	eax, word ptr [rsi]
 .Lk_smax_i16_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	cx, di
 	cmovl	ecx, edi
 	lock cmpxchg	word ptr [rsi], cx
 	jne	".Lk_smax_i16_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	movsx	eax, ax
 	ret
 .Lk_smax_i16_end:
@@ -592,9 +549,7 @@
 	# v3, v4 = atomic_cas release relaxed v0, v1, v2
 	mov	rax, rdi
 	lock cmpxchg	word ptr [rsi], r8w
-	mov	rsi, rax
 	# return v3
-	mov	rax, rsi
 	movzx	eax, ax
 	ret
 .Lk_cas_i16_end:
@@ -621,8 +576,7 @@
 	# fence seq_cst
 	mfence
 	# return v2
-	mov	rax, r8
-	movzx	eax, ax
+	movzx	eax, r8w
 	ret
 .Lk_swap_i16_end:
 	.cfi_endproc
@@ -642,9 +596,7 @@
 	# v2 = atomic_rmw.add seq_cst v0, v1
 	mov	rax, rdi
 	lock xadd	dword ptr [rsi], eax
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_add_i32_end:
 	.cfi_endproc
@@ -662,12 +614,10 @@
 	mov	rdi, r11
 .Lk_sub_i32_block0:
 	# v2 = atomic_rmw.sub relaxed v0, v1
-	mov	rax, rdi
+	mov	eax, edi
 	neg	eax
 	lock xadd	dword ptr [rsi], eax
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_sub_i32_end:
 	.cfi_endproc
@@ -687,13 +637,11 @@
 	# v2 = atomic_rmw.and acquire v0, v1
 	mov	eax, dword ptr [rsi]
 .Lk_and_i32_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	and	ecx, edi
 	lock cmpxchg	dword ptr [rsi], ecx
 	jne	".Lk_and_i32_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_and_i32_end:
 	.cfi_endproc
@@ -713,13 +661,11 @@
 	# v2 = atomic_rmw.or release v0, v1
 	mov	eax, dword ptr [rsi]
 .Lk_or_i32_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	or	ecx, edi
 	lock cmpxchg	dword ptr [rsi], ecx
 	jne	".Lk_or_i32_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_or_i32_end:
 	.cfi_endproc
@@ -739,13 +685,11 @@
 	# v2 = atomic_rmw.xor acq_rel v0, v1
 	mov	eax, dword ptr [rsi]
 .Lk_xor_i32_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	xor	ecx, edi
 	lock cmpxchg	dword ptr [rsi], ecx
 	jne	".Lk_xor_i32_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_xor_i32_end:
 	.cfi_endproc
@@ -765,9 +709,7 @@
 	# v2 = atomic_rmw.xchg seq_cst v0, v1
 	mov	rax, rdi
 	xchg	dword ptr [rsi], eax
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_xchg_i32_end:
 	.cfi_endproc
@@ -787,14 +729,12 @@
 	# v2 = atomic_rmw.umin relaxed v0, v1
 	mov	eax, dword ptr [rsi]
 .Lk_umin_i32_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	ecx, edi
 	cmova	ecx, edi
 	lock cmpxchg	dword ptr [rsi], ecx
 	jne	".Lk_umin_i32_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_umin_i32_end:
 	.cfi_endproc
@@ -814,14 +754,12 @@
 	# v2 = atomic_rmw.umax acquire v0, v1
 	mov	eax, dword ptr [rsi]
 .Lk_umax_i32_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	ecx, edi
 	cmovb	ecx, edi
 	lock cmpxchg	dword ptr [rsi], ecx
 	jne	".Lk_umax_i32_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_umax_i32_end:
 	.cfi_endproc
@@ -841,14 +779,12 @@
 	# v2 = atomic_rmw.smin release v0, v1
 	mov	eax, dword ptr [rsi]
 .Lk_smin_i32_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	ecx, edi
 	cmovg	ecx, edi
 	lock cmpxchg	dword ptr [rsi], ecx
 	jne	".Lk_smin_i32_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_smin_i32_end:
 	.cfi_endproc
@@ -868,14 +804,12 @@
 	# v2 = atomic_rmw.smax acq_rel v0, v1
 	mov	eax, dword ptr [rsi]
 .Lk_smax_i32_inst0_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	ecx, edi
 	cmovl	ecx, edi
 	lock cmpxchg	dword ptr [rsi], ecx
 	jne	".Lk_smax_i32_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_smax_i32_end:
 	.cfi_endproc
@@ -896,9 +830,7 @@
 	# v3, v4 = atomic_cas seq_cst seq_cst v0, v1, v2
 	mov	rax, rdi
 	lock cmpxchg	dword ptr [rsi], r8d
-	mov	rsi, rax
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_cas_i32_end:
 	.cfi_endproc
@@ -944,9 +876,7 @@
 	# v2 = atomic_rmw.add acquire v0, v1
 	mov	rax, rdi
 	lock xadd	qword ptr [rsi], rax
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_add_i64_end:
 	.cfi_endproc
@@ -967,9 +897,7 @@
 	mov	rax, rdi
 	neg	rax
 	lock xadd	qword ptr [rsi], rax
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_sub_i64_end:
 	.cfi_endproc
@@ -993,9 +921,7 @@
 	and	rcx, rdi
 	lock cmpxchg	qword ptr [rsi], rcx
 	jne	".Lk_and_i64_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_and_i64_end:
 	.cfi_endproc
@@ -1019,9 +945,7 @@
 	or	rcx, rdi
 	lock cmpxchg	qword ptr [rsi], rcx
 	jne	".Lk_or_i64_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_or_i64_end:
 	.cfi_endproc
@@ -1045,9 +969,7 @@
 	xor	rcx, rdi
 	lock cmpxchg	qword ptr [rsi], rcx
 	jne	".Lk_xor_i64_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_xor_i64_end:
 	.cfi_endproc
@@ -1067,9 +989,7 @@
 	# v2 = atomic_rmw.xchg acquire v0, v1
 	mov	rax, rdi
 	xchg	qword ptr [rsi], rax
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_xchg_i64_end:
 	.cfi_endproc
@@ -1094,9 +1014,7 @@
 	cmova	rcx, rdi
 	lock cmpxchg	qword ptr [rsi], rcx
 	jne	".Lk_umin_i64_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_umin_i64_end:
 	.cfi_endproc
@@ -1121,9 +1039,7 @@
 	cmovb	rcx, rdi
 	lock cmpxchg	qword ptr [rsi], rcx
 	jne	".Lk_umax_i64_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_umax_i64_end:
 	.cfi_endproc
@@ -1148,9 +1064,7 @@
 	cmovg	rcx, rdi
 	lock cmpxchg	qword ptr [rsi], rcx
 	jne	".Lk_smin_i64_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_smin_i64_end:
 	.cfi_endproc
@@ -1175,9 +1089,7 @@
 	cmovl	rcx, rdi
 	lock cmpxchg	qword ptr [rsi], rcx
 	jne	".Lk_smax_i64_inst0_retry"
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lk_smax_i64_end:
 	.cfi_endproc
@@ -1198,9 +1110,7 @@
 	# v3, v4 = atomic_cas acquire acquire v0, v1, v2
 	mov	rax, rdi
 	lock cmpxchg	qword ptr [rsi], r8
-	mov	rsi, rax
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_cas_i64_end:
 	.cfi_endproc
@@ -1252,9 +1162,7 @@
 	# v4, v5 = atomic_cas acq_rel acquire v0, v3, v2
 	mov	rax, r8
 	lock cmpxchg	qword ptr [rsi], rdi
-	mov	rsi, rax
 	# return v4
-	mov	rax, rsi
 	ret
 .Lk_xchg_ptr_end:
 	.cfi_endproc
@@ -1275,7 +1183,7 @@
 	xor	r8d, r8d
 	# v4 = icmp.ugt v1, v2
 	# brif v4, block2(v2), block3
-	cmp	rdi, 0
+	cmp	rdi, r8
 	jbe	".Lk_count_block3"
 .Lk_count_block2:
 	# v5 = iconst.i64 1
@@ -1313,10 +1221,9 @@
 	# v3, v4 = atomic_cas acquire acquire v0, v1, v2
 	mov	rax, r8
 	lock cmpxchg	dword ptr [rsi], edi
-	mov	rdi, rax
 	# v5 = icmp.eq v3, v1
 	# brif v5, block2, block1
-	cmp	edi, 0
+	cmp	eax, 0
 	jne	".Lk_lock_block1"
 .Lk_lock_block2:
 	# return
@@ -1343,7 +1250,6 @@
 	# v3, v4 = atomic_cas weak acquire relaxed v0, v1, v2
 	mov	rax, r8
 	lock cmpxchg	dword ptr [rsi], edi
-	mov	rdi, rax
 	# brif v4, block2, block1
 	jne	".Lk_lock_flag_block1"
 .Lk_lock_flag_block2:
@@ -1371,13 +1277,10 @@
 	mov	rax, rdi
 	lock cmpxchg	byte ptr [rsi], r8b
 	sete	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v5, v3
-	mov	byte ptr [r9], sil
+	mov	byte ptr [r9], al
 	# return v6
-	mov	rax, rdi
-	movzx	eax, al
+	movzx	eax, cl
 	ret
 .Lk_cas_flag_i8_end:
 	.cfi_endproc
@@ -1401,13 +1304,10 @@
 	mov	rax, rdi
 	lock cmpxchg	word ptr [rsi], r8w
 	sete	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v5, v3
-	mov	word ptr [r9], si
+	mov	word ptr [r9], ax
 	# return v6
-	mov	rax, rdi
-	movzx	eax, al
+	movzx	eax, cl
 	ret
 .Lk_cas_flag_i16_end:
 	.cfi_endproc
@@ -1430,13 +1330,10 @@
 	mov	rax, rdi
 	lock cmpxchg	dword ptr [rsi], r8d
 	sete	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v3
-	mov	dword ptr [r9], esi
+	mov	dword ptr [r9], eax
 	# return v5
-	mov	rax, rdi
-	movzx	eax, al
+	movzx	eax, cl
 	ret
 .Lk_cas_flag_i32_end:
 	.cfi_endproc
@@ -1459,13 +1356,10 @@
 	mov	rax, rdi
 	lock cmpxchg	qword ptr [rsi], r8
 	sete	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v3
-	mov	qword ptr [r9], rsi
+	mov	qword ptr [r9], rax
 	# return v5
-	mov	rax, rdi
-	movzx	eax, al
+	movzx	eax, cl
 	ret
 .Lk_cas_flag_i64_end:
 	.cfi_endproc
@@ -1488,13 +1382,10 @@
 	mov	rax, rdi
 	lock cmpxchg	qword ptr [rsi], r8
 	sete	cl
-	mov	rsi, rax
-	mov	rdi, rcx
 	# store v4, v3
-	mov	qword ptr [r9], rsi
+	mov	qword ptr [r9], rax
 	# return v5
-	mov	rax, rdi
-	movzx	eax, al
+	movzx	eax, cl
 	ret
 .Lk_cas_flag_ptr_end:
 	.cfi_endproc
@@ -1573,7 +1464,7 @@
 	# v15 = atomic_rmw.umax seq_cst v9, v3
 	movzx	eax, word ptr [r15]
 .Lk_drop_inst13_retry:
-	mov	rcx, rax
+	mov	ecx, eax
 	cmp	cx, r9w
 	cmovb	ecx, r9d
 	lock cmpxchg	word ptr [r15], cx

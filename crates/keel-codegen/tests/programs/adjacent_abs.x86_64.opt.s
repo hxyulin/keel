@@ -21,10 +21,10 @@
 	# v4 = iconst.i64 0
 	xor	r8d, r8d
 	# v5 = iconst.i64 1
-	mov	r9d, 1
+	lea	r9d, [r8 + 1]
 	# v6 = icmp.ugt v3, v5
 	# brif v6, block2(v5, v4), block3(v4)
-	cmp	rdi, 1
+	cmp	rdi, r9
 	jbe	".Lrk_adjacent_block3"
 .Lrk_adjacent_block2:
 	# v9 = iconst.i64 2

@@ -28,7 +28,7 @@
 	xor	r9d, r9d
 	# v12 = icmp.ugt v1, v5
 	# brif v12, block2(v5, v5, v5, v3), block3(v5, v5, v3)
-	cmp	rdi, 0
+	cmp	rdi, r8
 	jbe	".Lprivate_acc_inst14_else"
 	mov	rbx, r9
 	mov	r12, r8

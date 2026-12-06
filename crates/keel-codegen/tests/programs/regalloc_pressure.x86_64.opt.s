@@ -147,78 +147,63 @@
 	# v69 = imul v68, v49
 	imul	r15, r15, 3
 	# v70 = iadd v30, v69
-	mov	rax, qword ptr [rbp + -48]
 	lea	rsi, [rax + r15 * 1]
 	# v71 = imul v70, v49
 	imul	rsi, rsi, 3
 	# v72 = iadd v28, v71
-	mov	rax, qword ptr [rbp + -56]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -56]
 	# v73 = imul v72, v49
 	imul	rsi, rsi, 3
 	# v74 = iadd v26, v73
-	mov	rax, qword ptr [rbp + -64]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -64]
 	# v75 = imul v74, v49
 	imul	rsi, rsi, 3
 	# v76 = iadd v24, v75
-	mov	rax, qword ptr [rbp + -72]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -72]
 	# v77 = imul v76, v49
 	imul	rsi, rsi, 3
 	# v78 = iadd v22, v77
-	mov	rax, qword ptr [rbp + -80]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -80]
 	# v79 = imul v78, v49
 	imul	rsi, rsi, 3
 	# v80 = iadd v20, v79
-	mov	rax, qword ptr [rbp + -88]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -88]
 	# v81 = imul v80, v49
 	imul	rsi, rsi, 3
 	# v82 = iadd v18, v81
-	mov	rax, qword ptr [rbp + -96]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -96]
 	# v83 = imul v82, v49
 	imul	rsi, rsi, 3
 	# v84 = iadd v16, v83
-	mov	rax, qword ptr [rbp + -104]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -104]
 	# v85 = imul v84, v49
 	imul	rsi, rsi, 3
 	# v86 = iadd v14, v85
-	mov	rax, qword ptr [rbp + -112]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -112]
 	# v87 = imul v86, v49
 	imul	rsi, rsi, 3
 	# v88 = iadd v12, v87
-	mov	rax, qword ptr [rbp + -120]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -120]
 	# v89 = imul v88, v49
 	imul	rsi, rsi, 3
 	# v90 = iadd v10, v89
-	mov	rax, qword ptr [rbp + -128]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -128]
 	# v91 = imul v90, v49
 	imul	rsi, rsi, 3
 	# v92 = iadd v8, v91
-	mov	rax, qword ptr [rbp + -136]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -136]
 	# v93 = imul v92, v49
 	imul	rsi, rsi, 3
 	# v94 = iadd v6, v93
-	mov	rax, qword ptr [rbp + -144]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -144]
 	# v95 = imul v94, v49
 	imul	rsi, rsi, 3
 	# v96 = iadd v4, v95
-	mov	rax, qword ptr [rbp + -152]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -152]
 	# v97 = imul v96, v49
 	imul	rsi, rsi, 3
 	# v98 = iadd v2, v97
-	mov	rax, qword ptr [rbp + -160]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -160]
 	# return v98
 	mov	rax, rsi
 	lea	rsp, [rbp + -40]
@@ -378,93 +363,75 @@
 	# v63 = imul v62, v49
 	imul	rsi, rsi, 3
 	# v64 = iadd v36, v63
-	mov	rax, qword ptr [rbp + -56]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -56]
 	# v65 = imul v64, v49
 	imul	rsi, rsi, 3
 	# v66 = iadd v34, v65
-	mov	rax, qword ptr [rbp + -64]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -64]
 	# v67 = imul v66, v49
 	imul	rsi, rsi, 3
 	# v68 = iadd v32, v67
-	mov	rax, qword ptr [rbp + -72]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -72]
 	# v69 = imul v68, v49
 	imul	rsi, rsi, 3
 	# v70 = iadd v30, v69
-	mov	rax, qword ptr [rbp + -80]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -80]
 	# v71 = imul v70, v49
 	imul	rsi, rsi, 3
 	# v72 = iadd v28, v71
-	mov	rax, qword ptr [rbp + -88]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -88]
 	# v73 = imul v72, v49
 	imul	rsi, rsi, 3
 	# v74 = iadd v26, v73
-	mov	rax, qword ptr [rbp + -96]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -96]
 	# v75 = imul v74, v49
 	imul	rsi, rsi, 3
 	# v76 = iadd v24, v75
-	mov	rax, qword ptr [rbp + -104]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -104]
 	# v77 = imul v76, v49
 	imul	rsi, rsi, 3
 	# v78 = iadd v22, v77
-	mov	rax, qword ptr [rbp + -112]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -112]
 	# v79 = imul v78, v49
 	imul	rsi, rsi, 3
 	# v80 = iadd v20, v79
-	mov	rax, qword ptr [rbp + -120]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -120]
 	# v81 = imul v80, v49
 	imul	rsi, rsi, 3
 	# v82 = iadd v18, v81
-	mov	rax, qword ptr [rbp + -128]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -128]
 	# v83 = imul v82, v49
 	imul	rsi, rsi, 3
 	# v84 = iadd v16, v83
-	mov	rax, qword ptr [rbp + -136]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -136]
 	# v85 = imul v84, v49
 	imul	rsi, rsi, 3
 	# v86 = iadd v14, v85
-	mov	rax, qword ptr [rbp + -144]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -144]
 	# v87 = imul v86, v49
 	imul	rsi, rsi, 3
 	# v88 = iadd v12, v87
-	mov	rax, qword ptr [rbp + -152]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -152]
 	# v89 = imul v88, v49
 	imul	rsi, rsi, 3
 	# v90 = iadd v10, v89
-	mov	rax, qword ptr [rbp + -160]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -160]
 	# v91 = imul v90, v49
 	imul	rsi, rsi, 3
 	# v92 = iadd v8, v91
-	mov	rax, qword ptr [rbp + -168]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -168]
 	# v93 = imul v92, v49
 	imul	rsi, rsi, 3
 	# v94 = iadd v6, v93
-	mov	rax, qword ptr [rbp + -176]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -176]
 	# v95 = imul v94, v49
 	imul	rsi, rsi, 3
 	# v96 = iadd v4, v95
-	mov	rax, qword ptr [rbp + -184]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -184]
 	# v97 = imul v96, v49
 	imul	rsi, rsi, 3
 	# v98 = iadd v2, v97
-	mov	rax, qword ptr [rbp + -192]
-	add	rsi, rax
+	add	rsi, qword ptr [rbp + -192]
 	# return v98
 	mov	rax, rsi
 	lea	rsp, [rbp + -40]

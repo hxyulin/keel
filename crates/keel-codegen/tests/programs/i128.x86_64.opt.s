@@ -70,11 +70,7 @@
 	mov	rcx, rdi
 	imul	rcx, r8
 	add	rdx, rcx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_imul_end:
 	.cfi_endproc
@@ -107,11 +103,7 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"__udivti3"@PLT
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -161,11 +153,7 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"__divti3"@PLT
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -204,11 +192,7 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"__umodti3"@PLT
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -247,11 +231,7 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"__modti3"@PLT
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -359,11 +339,7 @@
 	mov	rdx, rax
 	xor	eax, eax
 .Lk_shl_inst0_shifted:
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_shl_end:
 	.cfi_endproc
@@ -393,11 +369,7 @@
 	mov	rax, rdx
 	xor	edx, edx
 .Lk_ushr_inst0_shifted:
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_ushr_end:
 	.cfi_endproc
@@ -427,11 +399,7 @@
 	mov	rax, rdx
 	sar	rdx, 63
 .Lk_sshr_inst0_shifted:
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_sshr_end:
 	.cfi_endproc
@@ -461,11 +429,7 @@
 	mov	r11, rax
 	shld	rax, rdx, cl
 	shld	rdx, r11, cl
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_rotl_end:
 	.cfi_endproc
@@ -495,11 +459,7 @@
 	mov	r11, rax
 	shrd	rax, rdx, cl
 	shrd	rdx, r11, cl
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v2
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_rotr_end:
 	.cfi_endproc
@@ -522,11 +482,7 @@
 	neg	rax
 	adc	rdx, 0
 	neg	rdx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v1
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_ineg_end:
 	.cfi_endproc
@@ -548,11 +504,7 @@
 	mov	rdx, rdi
 	not	rax
 	not	rdx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v1
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_bnot_end:
 	.cfi_endproc
@@ -585,11 +537,7 @@
 	add	eax, 64
 .Lk_clz_inst0_counted:
 	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v1
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_clz_end:
 	.cfi_endproc
@@ -617,14 +565,10 @@
 	bsf	rax, rdx
 	mov	ecx, 64
 	cmove	eax, ecx
-	add	eax, 64
+	add	eax, ecx
 .Lk_ctz_inst0_counted:
 	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v1
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_ctz_end:
 	.cfi_endproc
@@ -701,11 +645,7 @@
 	movq	rcx, xmm15
 	add	rax, rcx
 	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v1
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_popcnt_end:
 	.cfi_endproc
@@ -727,11 +667,7 @@
 	mov	rdx, rsi
 	bswap	rax
 	bswap	rdx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v1
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_bswap_end:
 	.cfi_endproc
@@ -758,9 +694,8 @@
 	or	rax, rdx
 	sete	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_eq_end:
 	.cfi_endproc
@@ -787,9 +722,8 @@
 	or	rax, rdx
 	setne	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_ne_end:
 	.cfi_endproc
@@ -809,15 +743,13 @@
 	mov	rdi, r11
 .Lk_slt_block0:
 	# v2 = icmp.slt v0, v1
-	mov	rax, rsi
-	cmp	rax, r8
+	cmp	rsi, r8
 	mov	rdx, rdi
 	sbb	rdx, r9
 	setl	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_slt_end:
 	.cfi_endproc
@@ -837,15 +769,13 @@
 	mov	rdi, r11
 .Lk_sle_block0:
 	# v2 = icmp.sle v0, v1
-	mov	rax, r8
-	cmp	rax, rsi
+	cmp	r8, rsi
 	mov	rdx, r9
 	sbb	rdx, rdi
 	setge	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_sle_end:
 	.cfi_endproc
@@ -865,15 +795,13 @@
 	mov	rdi, r11
 .Lk_sgt_block0:
 	# v2 = icmp.sgt v0, v1
-	mov	rax, r8
-	cmp	rax, rsi
+	cmp	r8, rsi
 	mov	rdx, r9
 	sbb	rdx, rdi
 	setl	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_sgt_end:
 	.cfi_endproc
@@ -893,15 +821,13 @@
 	mov	rdi, r11
 .Lk_sge_block0:
 	# v2 = icmp.sge v0, v1
-	mov	rax, rsi
-	cmp	rax, r8
+	cmp	rsi, r8
 	mov	rdx, rdi
 	sbb	rdx, r9
 	setge	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_sge_end:
 	.cfi_endproc
@@ -921,15 +847,13 @@
 	mov	rdi, r11
 .Lk_ult_block0:
 	# v2 = icmp.ult v0, v1
-	mov	rax, rsi
-	cmp	rax, r8
+	cmp	rsi, r8
 	mov	rdx, rdi
 	sbb	rdx, r9
 	setb	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_ult_end:
 	.cfi_endproc
@@ -949,15 +873,13 @@
 	mov	rdi, r11
 .Lk_ule_block0:
 	# v2 = icmp.ule v0, v1
-	mov	rax, r8
-	cmp	rax, rsi
+	cmp	r8, rsi
 	mov	rdx, r9
 	sbb	rdx, rdi
 	setae	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_ule_end:
 	.cfi_endproc
@@ -977,15 +899,13 @@
 	mov	rdi, r11
 .Lk_ugt_block0:
 	# v2 = icmp.ugt v0, v1
-	mov	rax, r8
-	cmp	rax, rsi
+	cmp	r8, rsi
 	mov	rdx, r9
 	sbb	rdx, rdi
 	setb	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_ugt_end:
 	.cfi_endproc
@@ -1005,15 +925,13 @@
 	mov	rdi, r11
 .Lk_uge_block0:
 	# v2 = icmp.uge v0, v1
-	mov	rax, rsi
-	cmp	rax, r8
+	cmp	rsi, r8
 	mov	rdx, rdi
 	sbb	rdx, r9
 	setae	sil
 	# v3 = uext.i32 v2
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_uge_end:
 	.cfi_endproc
@@ -1049,11 +967,7 @@
 	cmovne	rax, r8
 	mov	rdx, r12
 	cmovne	rdx, r9
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v3
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -16]
 	pop	r12
 	pop	rbx
@@ -1082,7 +996,7 @@
 	mov	rbx, r8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lk_select32_block0:
 	# v3 = select v0, v1, v2
@@ -1091,11 +1005,7 @@
 	cmovne	rax, rdi
 	mov	rdx, rbx
 	cmovne	rdx, r8
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v3
-	mov	rax, rsi
-	mov	rdx, rdi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -1192,7 +1102,6 @@
 	# v13 = iconst.i128 13
 	# v14 = imul v4, v9
 	mov	ecx, 3
-	mov	rax, rsi
 	mul	rcx
 	mov	rsi, rax
 	mov	r12, rdx
@@ -1225,11 +1134,9 @@
 	add	rax, rsi
 	mov	rdx, qword ptr [rbp + -56]
 	adc	rdx, r12
-	mov	rsi, rax
-	mov	r12, rdx
 	# v20 = iadd v15, v19
-	add	r13, rsi
-	adc	r14, r12
+	add	r13, rax
+	adc	r14, rdx
 	# v21 = iadd v16, v20
 	add	rdi, r13
 	adc	r15, r14
@@ -1241,11 +1148,7 @@
 	add	rax, rbx
 	mov	rdx, qword ptr [rbp + -48]
 	adc	rdx, r9
-	mov	r8, rax
-	mov	rsi, rdx
 	# return v23
-	mov	rax, r8
-	mov	rdx, rsi
 	lea	rsp, [rbp + -40]
 	pop	r15
 	pop	r14
@@ -1268,7 +1171,6 @@
 	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
-	mov	rdi, r11
 .Lk_lo_block0:
 	# v1 = trunc.i64 v0
 	# return v1
@@ -1285,16 +1187,13 @@
 .Lk_hi_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	r11, rsi
-	mov	rsi, rdi
-	mov	rdi, r11
+	mov	rdi, rsi
 .Lk_hi_block0:
 	# v1 = iconst.i32 64
 	# v2 = ushr v0, v1
 	# v3 = trunc.i64 v2
-	mov	rsi, rdi
 	# return v3
-	mov	rax, rsi
+	mov	rax, rdi
 	ret
 .Lk_hi_end:
 	.cfi_endproc
@@ -1324,27 +1223,21 @@
 .Lk_mem_block0:
 	# v2 = load.i128 v0
 	mov	rax, qword ptr [rsi]
-	mov	rdx, qword ptr [rsi + 8]
+	mov	r9, qword ptr [rsi + 8]
 	mov	r8, rax
-	mov	r9, rdx
 	# v3 = load.i128 v1
 	mov	rax, qword ptr [rdi]
-	mov	rdx, qword ptr [rdi + 8]
+	mov	rbx, qword ptr [rdi + 8]
 	mov	rdi, rax
-	mov	rbx, rdx
 	# v4 = iconst.i128 1
 	mov	eax, 1
 	xor	edx, edx
-	mov	r12, rax
-	mov	r13, rdx
 	# v5 = iadd v3, v4
-	add	rdi, r12
-	adc	rbx, r13
+	add	rdi, rax
+	adc	rbx, rdx
 	# store v5, v0
-	mov	rax, rdi
-	mov	qword ptr [rsi], rax
-	mov	rax, rbx
-	mov	qword ptr [rsi + 8], rax
+	mov	qword ptr [rsi], rdi
+	mov	qword ptr [rsi + 8], rbx
 	# return v2
 	mov	rax, r8
 	mov	rdx, r9
@@ -1369,12 +1262,8 @@
 .Lk_minus_one_block0:
 	# v0 = iconst.i128 -1
 	mov	rax, -1
-	mov	rdx, -1
-	mov	rsi, rax
-	mov	rdi, rdx
+	mov	rdx, rax
 	# return v0
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_minus_one_end:
 	.cfi_endproc
@@ -1401,10 +1290,8 @@
 	mov	rdi, r11
 .Lk_args_block0:
 	# v3 = sext.i128 v0
-	mov	rax, rsi
-	mov	rdx, rax
+	mov	rdx, rsi
 	sar	rdx, 63
-	mov	rsi, rax
 	mov	rbx, rdx
 	# v4 = iconst.i128 3
 	# v5 = imul v1, v4
@@ -1413,20 +1300,15 @@
 	mul	rcx
 	imul	rcx, r8
 	add	rdx, rcx
-	mov	rdi, rax
-	mov	r8, rdx
 	# v6 = iadd v3, v5
-	add	rsi, rdi
-	adc	rbx, r8
+	add	rsi, rax
+	adc	rbx, rdx
 	# v7 = sext.i128 v2
-	mov	rax, r9
-	mov	rdx, rax
+	mov	rdx, r9
 	sar	rdx, 63
-	mov	rdi, rax
-	mov	r8, rdx
 	# v8 = isub v6, v7
-	sub	rsi, rdi
-	sbb	rbx, r8
+	sub	rsi, r9
+	sbb	rbx, rdx
 	# return v8
 	mov	rax, rsi
 	mov	rdx, rbx
@@ -1487,10 +1369,9 @@
 	# v14 = iadd v6, v13
 	add	r13, r12
 	# v15 = sext.i128 v14
-	mov	rax, r13
-	mov	rdx, rax
+	mov	rdx, r13
 	sar	rdx, 63
-	mov	rsi, rax
+	mov	rsi, r13
 	mov	rdi, rdx
 	# v16 = iconst.i128 1000
 	# v17 = imul v7, v16
@@ -1510,11 +1391,9 @@
 	mov	ecx, 7
 	mov	rax, qword ptr [rbp + -48]
 	imul	rcx
-	mov	r8, rax
-	mov	r9, rdx
 	# v22 = iadd v18, v21
-	add	rsi, r8
-	adc	rdi, r9
+	add	rsi, rax
+	adc	rdi, rdx
 	# return v22
 	mov	rax, rsi
 	mov	rdx, rdi
@@ -1559,7 +1438,7 @@
 	# v1 = iconst.i64 1
 	mov	r13d, 1
 	# v2 = iconst.i64 2
-	mov	r14d, 2
+	lea	r14d, [r13 + 1]
 	# v3 = call @c_args(v1, v0, v2)
 	mov	rdi, r13
 	mov	rsi, rbx
@@ -1571,24 +1450,24 @@
 	# v4 = iconst.i64 3
 	mov	esi, 3
 	# v5 = iconst.i64 4
-	mov	edi, 4
+	lea	edi, [rsi + 1]
 	# v6 = iconst.i64 5
-	mov	r8d, 5
+	lea	r8d, [rsi + 2]
 	# v7 = iconst.i64 6
-	mov	r9d, 6
+	lea	r9d, [rsi + 3]
 	# v8 = iconst.i64 7
-	mov	r15d, 7
+	lea	r15d, [rsi + 4]
 	# v9 = iconst.i64 -5
-	mov	r12, -5
+	lea	r12, [rsi + -8]
 	# v10 = call @c_tail(v1, v2, v4, v5, v6, v7, v8, v0, v9)
 	mov	qword ptr [rsp], r15
 	mov	qword ptr [rsp + 16], rbx
 	mov	rax, qword ptr [rbp + -64]
 	mov	qword ptr [rsp + 24], rax
 	mov	qword ptr [rsp + 32], r12
-	mov	rdx, rsi
+	mov	edx, esi
 	mov	rsi, r14
-	mov	rcx, rdi
+	mov	ecx, edi
 	mov	rdi, r13
 	call	"c_tail"@PLT
 	mov	rsi, rax
@@ -1605,11 +1484,7 @@
 	add	rax, rsi
 	mov	rdx, qword ptr [rbp + -64]
 	adc	rdx, rdi
-	mov	rbx, rax
-	mov	rsi, rdx
 	# return v12
-	mov	rax, rbx
-	mov	rdx, rsi
 	lea	rsp, [rbp + -40]
 	pop	r15
 	pop	r14
@@ -1651,7 +1526,7 @@
 	mov	eax, 1
 	xor	edx, edx
 	mov	r9, rax
-	mov	rbx, rdx
+	mov	ebx, edx
 	# jump block1(v0, v1, v2)
 .Lk_pow_block1:
 	# brif v4, block2, block3
@@ -1769,10 +1644,9 @@
 	# v19 = iadd v16, v18
 	add	r14, r15
 	# v20 = sext.i128 v19
-	mov	rax, r14
-	mov	rdx, rax
+	mov	rdx, r14
 	sar	rdx, 63
-	mov	rsi, rax
+	mov	rsi, r14
 	mov	rdi, rdx
 	# v21 = iconst.i128 1000
 	# v22 = imul v9, v21
@@ -1781,11 +1655,9 @@
 	mul	rcx
 	imul	rcx, qword ptr [rbp + -56]
 	add	rdx, rcx
-	mov	r8, rax
-	mov	r9, rdx
 	# v23 = iadd v20, v22
-	add	rsi, r8
-	adc	rdi, r9
+	add	rsi, rax
+	adc	rdi, rdx
 	# return v23
 	mov	rax, rsi
 	mov	rdx, rdi
@@ -1839,23 +1711,18 @@
 	mov	rdx, r13
 	mov	rcx, r14
 	call	"__umodti3"@PLT
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v4 = iadd v0, v3
-	add	rbx, rsi
-	adc	r12, rdi
+	add	rbx, rax
+	adc	r12, rdx
 	# v5 = iadd v1, v4
 	add	r13, rbx
 	adc	r14, r12
 	# v6 = sext.i128 v2
-	mov	rax, r15
-	mov	rdx, rax
+	mov	rdx, r15
 	sar	rdx, 63
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v7 = iadd v5, v6
-	add	r13, rsi
-	adc	r14, rdi
+	add	r13, r15
+	adc	r14, rdx
 	# return v7
 	mov	rax, r13
 	mov	rdx, r14
@@ -1903,16 +1770,11 @@
 	sub	rsi, rdi
 	sbb	r9, 0
 	# v9 = imul v6, v8
-	mov	ecx, r8d
 	mov	rax, rsi
 	mul	rcx
 	imul	rcx, r9
 	add	rdx, rcx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v9
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_wide_unsigned_end:
 	.cfi_endproc
@@ -1935,11 +1797,7 @@
 	movsxd	rcx, edi
 	mov	rax, rsi
 	imul	rcx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# return v4
-	mov	rax, rsi
-	mov	rdx, rdi
 	ret
 .Lk_wide_signed_end:
 	.cfi_endproc
@@ -2014,17 +1872,14 @@
 	# v4 = shl v0, v3
 	mov	rdx, rsi
 	xor	eax, eax
-	mov	rbx, rax
-	mov	r12, rdx
 	# v5 = isub v2, v4
-	sub	r8, rbx
-	sbb	r9, r12
+	sub	r8, rax
+	sbb	r9, rdx
 	# v6 = iconst.i128 70
 	# v7 = shl v0, v6
-	mov	rdx, rsi
 	xor	eax, eax
 	shl	rdx, 6
-	mov	rbx, rax
+	mov	ebx, eax
 	mov	r12, rdx
 	# v8 = isub v5, v7
 	sub	r8, rbx
@@ -2034,11 +1889,9 @@
 	mov	rdx, rdi
 	shrd	rax, rdx, 13
 	shr	rdx, 13
-	mov	rbx, rax
-	mov	r12, rdx
 	# v11 = isub v8, v10
-	sub	r8, rbx
-	sbb	r9, r12
+	sub	r8, rax
+	sbb	r9, rdx
 	# v13 = ushr v0, v6
 	mov	rax, rdi
 	xor	edx, edx
@@ -2053,22 +1906,17 @@
 	mov	rdx, rdi
 	shrd	rax, rdx, 13
 	sar	rdx, 13
-	mov	rbx, rax
-	mov	r12, rdx
 	# v17 = isub v14, v16
-	sub	r8, rbx
-	sbb	r9, r12
+	sub	r8, rax
+	sbb	r9, rdx
 	# v19 = sshr v0, v3
 	mov	rax, rdi
 	mov	rdx, rax
 	sar	rdx, 63
-	mov	rbx, rax
-	mov	r12, rdx
 	# v20 = isub v17, v19
-	sub	r8, rbx
-	sbb	r9, r12
+	sub	r8, rax
+	sbb	r9, rdx
 	# v22 = sshr v0, v6
-	mov	rax, rdi
 	mov	rdx, rax
 	sar	rdx, 63
 	sar	rax, 6
@@ -2105,19 +1953,15 @@
 	mov	rcx, rax
 	shrd	rax, rdx, 13
 	shrd	rdx, rcx, 13
-	mov	rbx, rax
-	mov	r12, rdx
 	# v32 = isub v29, v31
-	sub	r8, rbx
-	sbb	r9, r12
+	sub	r8, rax
+	sbb	r9, rdx
 	# v34 = rotr v0, v3
-	mov	rax, rdi
 	mov	rdx, rsi
-	mov	rsi, rax
-	mov	rdi, rdx
+	mov	rsi, rdi
 	# v35 = isub v32, v34
 	sub	r8, rsi
-	sbb	r9, rdi
+	sbb	r9, rdx
 	# return v35
 	mov	rax, r8
 	mov	rdx, r9

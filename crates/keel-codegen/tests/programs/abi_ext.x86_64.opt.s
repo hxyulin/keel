@@ -11,22 +11,19 @@
 	.cfi_offset 6, -16
 	mov	rbp, rsp
 	.cfi_def_cfa_register 6
-	mov	rsi, rdi
+	mov	esi, edi
 .Lk_pass_block0:
 	# v1 = trunc.i8 v0
-	mov	rdi, rsi
 	# v2 = trunc.i16 v0
 	# v3 = call @c_raw(v1, v2, v1, v2)
-	mov	rdx, rdi
-	mov	rcx, rsi
-	movsx	edi, dil
+	mov	edx, esi
+	mov	ecx, esi
+	movsx	edi, sil
 	movsx	esi, si
 	movzx	edx, dl
 	movzx	ecx, cx
 	call	"c_raw"@PLT
-	mov	rsi, rax
 	# return v3
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -62,15 +59,10 @@
 	mov	qword ptr [rsp + 24], r8
 	mov	qword ptr [rsp + 32], rdi
 	mov	qword ptr [rsp + 40], r9
-	mov	rdi, rsi
 	mov	rdx, rsi
 	mov	rcx, rsi
-	mov	r8, rsi
-	mov	r9, rsi
 	call	"c_stack"@PLT
-	mov	rsi, rax
 	# return v4
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -86,12 +78,11 @@
 .Lk_ret_s8_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lk_ret_s8_block0:
 	# v1 = trunc.i8 v0
 	# return v1
-	mov	rax, rsi
-	movsx	eax, al
+	movsx	eax, sil
 	ret
 .Lk_ret_s8_end:
 	.cfi_endproc
@@ -104,12 +95,11 @@
 .Lk_ret_u8_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lk_ret_u8_block0:
 	# v1 = trunc.i8 v0
 	# return v1
-	mov	rax, rsi
-	movzx	eax, al
+	movzx	eax, sil
 	ret
 .Lk_ret_u8_end:
 	.cfi_endproc
@@ -122,12 +112,11 @@
 .Lk_ret_s16_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lk_ret_s16_block0:
 	# v1 = trunc.i16 v0
 	# return v1
-	mov	rax, rsi
-	movsx	eax, ax
+	movsx	eax, si
 	ret
 .Lk_ret_s16_end:
 	.cfi_endproc
@@ -140,12 +129,11 @@
 .Lk_ret_u16_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lk_ret_u16_block0:
 	# v1 = trunc.i16 v0
 	# return v1
-	mov	rax, rsi
-	movzx	eax, ax
+	movzx	eax, si
 	ret
 .Lk_ret_u16_end:
 	.cfi_endproc
@@ -165,14 +153,13 @@
 .Lk_use_ret_block0:
 	# v0 = call @c_ret_s8()
 	call	"c_ret_s8"@PLT
-	mov	rsi, rax
 	# v1 = sext.i32 v0
-	movsx	esi, sil
+	movsx	esi, al
 	# v2 = iconst.i32 1
 	# v3 = iadd v1, v2
 	add	esi, 1
 	# return v3
-	mov	rax, rsi
+	mov	eax, esi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8

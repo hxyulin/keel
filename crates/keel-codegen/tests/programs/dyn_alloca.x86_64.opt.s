@@ -169,13 +169,13 @@
 	# v91 = iconst.i64 0
 	xor	r9d, r9d
 	# v92 = iconst.i64 3
-	mov	r15d, 3
+	lea	r15d, [r8 + -5]
 	# v18 = call @c_many(v5, v0, v1, v88, v91, v16, v92, v2, v0, v1)
 	mov	qword ptr [rsp], r15
 	mov	qword ptr [rsp + 8], r14
 	mov	qword ptr [rsp + 16], rbx
 	mov	qword ptr [rsp + 24], rdi
-	mov	rdx, rdi
+	mov	edx, edi
 	mov	rdi, r13
 	mov	rcx, r8
 	mov	r8, r9
@@ -244,7 +244,7 @@
 	xor	edi, edi
 	# v4 = icmp.ugt v0, v1
 	# brif v4, block2(v1, v1), block3(v1)
-	cmp	rsi, 0
+	cmp	rsi, rdi
 	jbe	".Lk_loop_block3"
 	mov	r8, rdi
 .Lk_loop_block2:
@@ -306,9 +306,8 @@
 	# v3 = call @k_vla(v0)
 	mov	rdi, rsi
 	call	"k_vla"
-	mov	rsi, rax
 	# v4 = iadd v2, v3
-	add	rbx, rsi
+	add	rbx, rax
 	# return v4
 	mov	rax, rbx
 	lea	rsp, [rbp + -8]

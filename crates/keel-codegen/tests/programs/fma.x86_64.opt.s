@@ -128,9 +128,8 @@
 	.cfi_def_cfa 7, 8
 .Lk_const_copysign_block0:
 	# v3 = iconst.i64 -2251799813684957
-	movabs	rsi, 18444492273895866659
+	movabs	rax, 18444492273895866659
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_const_copysign_end:
 	.cfi_endproc
@@ -145,9 +144,8 @@
 	.cfi_def_cfa 7, 8
 .Lk_const_copysign_f32_block0:
 	# v3 = iconst.i32 2143289410
-	mov	esi, 2143289410
+	mov	eax, 2143289410
 	# return v3
-	mov	rax, rsi
 	ret
 .Lk_const_copysign_f32_end:
 	.cfi_endproc

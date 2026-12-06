@@ -16,13 +16,13 @@
 	sub	rsp, 8
 	mov	r8, rdx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lsparse_default_block0:
 	# v3 = iconst.i32 17
 	mov	r9d, 17
 	# v4 = iconst.i32 29
-	mov	ebx, 29
+	lea	ebx, [r9 + 12]
 	# switch v0, block1, [259: block2(v3), 260: block2(v4), 288: block2(v0)]
 	cmp	esi, 259
 	je	".Lsparse_default_block2"
@@ -39,16 +39,14 @@
 	jmp	".Lsparse_default_block2"
 .Lsparse_default_block1:
 	# v5 = iconst.i32 41
-	mov	esi, 41
+	mov	r9d, 41
 	# jump block2(v5)
-	mov	r9, rsi
 .Lsparse_default_block2:
 	# store v6, v1
 	mov	dword ptr [rdi], r9d
 	# v7 = load.i32 v2
-	mov	esi, dword ptr [r8]
+	mov	eax, dword ptr [r8]
 	# return v7
-	mov	rax, rsi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp

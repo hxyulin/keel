@@ -44,6 +44,13 @@ fn fused(text: &str) -> usize {
         .filter(|l| l.starts_with("\tmovsx") && l.contains(" ptr ["))
         .count()
 }
+/// Byte reads of memory. Late cleanup may fold a volatile, acquire or
+/// constrained load into the extension after allocation, also past
+/// independent register work; the fold keeps one read of the same width and
+/// never crosses another memory access.
+fn byte_reads(text: &str) -> usize {
+    text.matches("byte ptr [").count()
+}
 
 #[test]
 fn every_source_and_result_width() {
@@ -109,6 +116,15 @@ fn exact_shape_and_negative_gates() {
             for src in [
                 SOURCE.replace("load.i8 align", "load.i8 volatile align"),
                 SOURCE.replace("load.i8 align 1", "atomic_load.i8 acquire"),
+                SOURCE.replace(" v3 =", " v4 = iconst.i64 2\n v5 = iadd v4,v4\n v3 ="),
+            ] {
+                assert_eq!(
+                    byte_reads(&compile(&src, sel, alloc, pools, features).0),
+                    1,
+                    "{src}"
+                );
+            }
+            for src in [
                 SOURCE.replace("sext.i32", "uext.i32"),
                 SOURCE.replace(" v3 =", " fence seq_cst\n v3 ="),
                 SOURCE.replace(" v3 =", " store v2,v1\n v3 ="),
@@ -118,7 +134,6 @@ fn exact_shape_and_negative_gates() {
                     "decl @clobber()\nfunc",
                     1,
                 ),
-                SOURCE.replace(" v3 =", " v4 = iconst.i64 2\n v5 = iadd v4,v4\n v3 ="),
                 SOURCE.replace(" return", " store v2,v1\n return"),
                 SOURCE.replace(
                     " v3 =",
@@ -364,7 +379,7 @@ fn debug_locations_and_constraints_remain_boundaries() {
                 &p,
             )
             .unwrap();
-            assert_eq!(fused(&text), 0, "{text}");
+            assert_eq!(byte_reads(&text), 1, "{text}");
         }
     }
     for boundary in 0..7 {

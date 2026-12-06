@@ -152,9 +152,10 @@ fn duplicate_immediate_operand_keeps_its_register_definition() {
                     } else {
                         format!("e{register}")
                     };
+                    // Late cleanup may reuse the register for the immediate.
                     (operands[0] == inputs[0] || operands[0] == narrow)
                         && operands[1] == "7"
-                        && inputs[1] == "7"
+                        && (inputs[1] == "7" || inputs[1] == inputs[0])
                 }
             };
             initialized.then_some(*line)

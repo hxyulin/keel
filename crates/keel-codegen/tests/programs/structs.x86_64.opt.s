@@ -19,9 +19,7 @@
 	mov	qword ptr [rbp + -16], rax
 	mov	rdi, qword ptr [rbp + -16]
 	call	"c_s8"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -52,9 +50,7 @@
 	mov	rdi, qword ptr [rbp + -16]
 	mov	rsi, qword ptr [rbp + -8]
 	call	"c_s16"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -85,9 +81,7 @@
 	mov	rax, qword ptr [rsi + 16]
 	mov	qword ptr [rsp + 16], rax
 	call	"c_s24"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -114,9 +108,7 @@
 	movsd	xmm0, qword ptr [rsi]
 	movsd	xmm1, qword ptr [rsi + 8]
 	call	"c_d2"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -143,9 +135,7 @@
 	movsd	xmm0, qword ptr [rsi]
 	movss	xmm1, dword ptr [rsi + 8]
 	call	"c_f3"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -172,9 +162,7 @@
 	movsd	xmm0, qword ptr [rsi]
 	movsd	xmm1, qword ptr [rsi + 8]
 	call	"c_f4"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -203,9 +191,7 @@
 	mov	rdi, qword ptr [rbp + -16]
 	movsd	xmm0, qword ptr [rsi]
 	call	"c_dl"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -236,9 +222,7 @@
 	mov	qword ptr [rbp + -16], rax
 	mov	rdi, qword ptr [rbp + -16]
 	call	"c_c3"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -266,9 +250,7 @@
 	mov	qword ptr [rbp + -16], rax
 	mov	rdi, qword ptr [rbp + -16]
 	call	"c_n8"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -303,9 +285,7 @@
 	mov	rax, qword ptr [rsi + 32]
 	mov	qword ptr [rsp + 32], rax
 	call	"c_big"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -332,9 +312,7 @@
 	# v1 = call @h_s8(v0)
 	mov	rdi, rsi
 	call	"h_s8"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -362,9 +340,7 @@
 	# v1 = call @h_s16(v0)
 	mov	rdi, rsi
 	call	"h_s16"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -389,9 +365,7 @@
 	# v1 = call @h_s24(v0)
 	mov	rdi, rsi
 	call	"h_s24"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -419,9 +393,7 @@
 	# v1 = call @h_d2(v0)
 	mov	rdi, rsi
 	call	"h_d2"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -449,9 +421,7 @@
 	# v1 = call @h_f3(v0)
 	mov	rdi, rsi
 	call	"h_f3"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -479,9 +449,7 @@
 	# v1 = call @h_f4(v0)
 	mov	rdi, rsi
 	call	"h_f4"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -509,9 +477,7 @@
 	# v1 = call @h_dl(v0)
 	mov	rdi, rsi
 	call	"h_dl"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -538,9 +504,7 @@
 	# v1 = call @h_c3(v0)
 	mov	rdi, rsi
 	call	"h_c3"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -567,9 +531,7 @@
 	# v1 = call @h_n8(v0)
 	mov	rdi, rsi
 	call	"h_n8"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -594,9 +556,7 @@
 	# v1 = call @h_big(v0)
 	mov	rdi, rsi
 	call	"h_big"@PLT
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -650,9 +610,7 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"h_after7"@PLT
-	mov	rsi, rax
 	# return v9
-	mov	rax, rsi
 	lea	rsp, [rbp + -40]
 	pop	r15
 	pop	r14
@@ -682,9 +640,7 @@
 	# v9 = call @h_fafter(v0, v1, v2, v3, v4, v5, v6, v7, v8)
 	mov	rdi, rsi
 	call	"h_fafter"@PLT
-	mov	rsi, rax
 	# return v9
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -752,9 +708,7 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"h_after8"@PLT
-	mov	rsi, rax
 	# return v12
-	mov	rax, rsi
 	lea	rsp, [rbp + -40]
 	pop	r15
 	pop	r14
@@ -795,19 +749,19 @@
 	# v1 = iconst.i64 1
 	mov	edi, 1
 	# v2 = iconst.i64 2
-	mov	r8d, 2
+	lea	r8d, [rdi + 1]
 	# v3 = iconst.i64 3
-	mov	r9d, 3
+	lea	r9d, [rdi + 2]
 	# v4 = iconst.i64 4
-	mov	ebx, 4
+	lea	ebx, [rdi + 3]
 	# v5 = iconst.i64 5
-	mov	r12d, 5
+	lea	r12d, [rbx + 1]
 	# v6 = iconst.i64 6
-	mov	r13d, 6
+	lea	r13d, [rbx + 2]
 	# v7 = iconst.i64 7
-	mov	r14d, 7
+	lea	r14d, [rbx + 3]
 	# v8 = iconst.i64 8
-	mov	r15d, 8
+	lea	r15d, [rbx + 4]
 	# v9 = call @c_after7(v1, v2, v3, v4, v5, v6, v7, v0, v8)
 	mov	qword ptr [rsp], r14
 	mov	rax, qword ptr [rsi]
@@ -817,13 +771,11 @@
 	mov	qword ptr [rsp + 24], r15
 	mov	rsi, r8
 	mov	rdx, r9
-	mov	rcx, rbx
+	mov	ecx, ebx
 	mov	r8, r12
 	mov	r9, r13
 	call	"c_after7"@PLT
-	mov	rsi, rax
 	# return v9
-	mov	rax, rsi
 	lea	rsp, [rbp + -40]
 	pop	r15
 	pop	r14
@@ -873,9 +825,7 @@
 	mov	rax, qword ptr [rsi + 8]
 	mov	qword ptr [rsp + 8], rax
 	call	"c_fafter"@PLT
-	mov	rsi, rax
 	# return v9
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -931,21 +881,21 @@
 	# v3 = iconst.i64 1
 	mov	r9d, 1
 	# v4 = iconst.i64 2
-	mov	ebx, 2
+	lea	ebx, [r9 + 1]
 	# v5 = iconst.i64 3
-	mov	r12d, 3
+	lea	r12d, [rbx + 1]
 	# v6 = iconst.i64 4
-	mov	r13d, 4
+	lea	r13d, [rbx + 2]
 	# v7 = iconst.i64 5
-	mov	r14d, 5
+	lea	r14d, [rbx + 3]
 	# v8 = iconst.i64 6
-	mov	r15d, 6
+	lea	r15d, [rbx + 4]
 	# v9 = iconst.i64 7
-	mov	r8d, 7
+	lea	r8d, [rbx + 5]
 	# v10 = iconst.i64 8
-	mov	edi, 8
+	lea	edi, [rbx + 6]
 	# v11 = iconst.i32 -9
-	mov	esi, 4294967287
+	lea	esi, [rbx + -11]
 	# v12 = call @c_after8(v3, v4, v5, v6, v7, v8, v9, v10, v0, v1, v2, v11)
 	mov	qword ptr [rsp], r8
 	mov	qword ptr [rsp + 8], rdi
@@ -967,7 +917,7 @@
 	mov	qword ptr [rsp + 56], rax
 	mov	qword ptr [rsp + 64], rsi
 	mov	rdi, r9
-	mov	rsi, rbx
+	mov	esi, ebx
 	mov	rdx, r12
 	mov	rcx, r13
 	mov	r8, r14
@@ -977,9 +927,7 @@
 	mov	rax, qword ptr [rbp + -72]
 	movss	xmm1, dword ptr [rax + 8]
 	call	"c_after8"@PLT
-	mov	rsi, rax
 	# return v12
-	mov	rax, rsi
 	lea	rsp, [rbp + -40]
 	pop	r15
 	pop	r14
@@ -1015,9 +963,7 @@
 	mov	rdi, rsi
 	movq	rsi, xmm14
 	call	"h_fstack"@PLT
-	mov	rsi, rax
 	# return v11
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -1071,9 +1017,7 @@
 	mov	eax, dword ptr [rdi + 8]
 	mov	dword ptr [rsp + 32], eax
 	call	"c_fstack"@PLT
-	mov	rsi, rax
 	# return v11
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -1126,9 +1070,7 @@
 	# v2 = call @h_big(v0)
 	mov	rdi, rbx
 	call	"h_big"@PLT
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -1164,9 +1106,7 @@
 	# v2 = call @h_s16(v0)
 	mov	rdi, rbx
 	call	"h_s16"@PLT
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -1198,9 +1138,7 @@
 	mov	rdi, qword ptr [rbp + -16]
 	mov	rsi, qword ptr [rbp + -8]
 	call	"k_s16"
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -1241,9 +1179,7 @@
 	# v2 = call @h_big(v0)
 	mov	rdi, rbx
 	call	"h_big"@PLT
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -1640,9 +1576,8 @@
 	mov	rax, qword ptr [r13 + 32]
 	mov	qword ptr [rsp + 32], rax
 	call	"k_big"
-	mov	rsi, rax
 	# v5 = iadd v3, v4
-	add	rbx, rsi
+	add	rbx, rax
 	# return v5
 	mov	rax, rbx
 	lea	rsp, [rbp + -24]
@@ -1689,9 +1624,7 @@
 	mov	rsi, r11
 	movsd	xmm0, qword ptr [rbx]
 	call	"c_late"@PLT
-	mov	rsi, rax
 	# return v5
-	mov	rax, rsi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp

@@ -30,7 +30,6 @@
 	# v2 = call @puts(v1)
 	mov	rdi, r12
 	call	"puts"@PLT
-	mov	rsi, rax
 	# v3 = symbol_addr @tail
 	lea	rsi, [rip + "tail"]
 	# v4 = load.ptr v3
@@ -38,14 +37,12 @@
 	# v5 = call @puts(v4)
 	mov	rdi, rsi
 	call	"puts"@PLT
-	mov	rsi, rax
 	# v6 = symbol_addr @puts
 	mov	rsi, qword ptr [rip + "puts"@GOTPCREL]
 	# v7 = call_indirect v6(v1) : (ptr) -> i32 cc(c)
 	mov	rdi, r12
 	mov	r10, rsi
 	call	r10
-	mov	rsi, rax
 	# v8 = symbol_addr @counter
 	lea	rsi, [rip + "counter"]
 	# v9 = load.i64 v8
@@ -54,59 +51,54 @@
 	mov	eax, 2
 	mov	qword ptr [rbp + -64], rax
 	# v11 = iadd v9, v10
-	add	rdi, 2
+	add	rdi, rax
 	# store v11, v8
 	mov	qword ptr [rsi], rdi
 	# v12 = call @c_read_counter()
 	call	"c_read_counter"@PLT
-	mov	rsi, rax
 	# v13 = iconst.i64 42
 	# v14 = icmp.ne v12, v13
 	# v15 = iconst.i32 3
 	mov	edi, 3
 	# v16 = select v14, v15, v0
-	cmp	rsi, 42
+	cmp	rax, 42
 	cmovne	rbx, rdi
 	# v17 = symbol_addr @ops
 	lea	r13, [rip + "ops"]
 	# v18 = iconst.i64 8
-	mov	eax, 8
+	lea	eax, [rdi + 5]
 	mov	qword ptr [rbp + -56], rax
 	# v19 = ptradd v17, v18
 	# v20 = load.ptr v19
-	mov	rsi, qword ptr [r13 + 8]
+	mov	r10, qword ptr [r13 + 8]
 	# v21 = iconst.i64 10
-	mov	r15d, 10
+	lea	r15d, [rax + 2]
 	# v22 = iconst.i64 3
-	mov	r14d, 3
+	mov	r14d, edi
 	# v23 = call_indirect v20(v21, v22) : (i64, i64) -> i64 cc(c)
 	mov	rdi, r15
-	mov	r10, rsi
 	mov	rsi, r14
 	call	r10
-	mov	rsi, rax
 	# v24 = iconst.i64 7
 	mov	r12d, 7
 	# v25 = icmp.ne v23, v24
 	# v26 = iconst.i32 4
 	mov	edi, 4
 	# v27 = select v25, v26, v16
-	cmp	rsi, 7
+	cmp	rax, r12
 	cmovne	rbx, rdi
 	# v28 = load.ptr v17
-	mov	rsi, qword ptr [r13]
+	mov	r10, qword ptr [r13]
 	# v29 = call_indirect v28(v21, v22) : (i64, i64) -> i64 cc(c)
 	mov	rdi, r15
-	mov	r10, rsi
 	mov	rsi, r14
 	call	r10
-	mov	rsi, rax
 	# v30 = iconst.i64 13
 	# v31 = icmp.ne v29, v30
 	# v32 = iconst.i32 5
 	mov	edi, 5
 	# v33 = select v31, v32, v27
-	cmp	rsi, 13
+	cmp	rax, 13
 	mov	rsi, rbx
 	cmovne	rsi, rdi
 	# v34 = symbol_addr @c_counter
@@ -124,31 +116,29 @@
 	mov	qword ptr [rdi], 8
 	# v39 = call @c_read_c_counter()
 	call	"c_read_c_counter"@PLT
-	mov	rsi, rax
 	# v40 = icmp.ne v39, v18
 	# v41 = iconst.i32 7
 	mov	edi, 7
 	# v42 = select v40, v41, v38
-	cmp	rsi, 8
+	cmp	rax, 8
 	cmovne	rbx, rdi
 	# v43 = symbol_addr @c_double
 	mov	rsi, qword ptr [rip + "c_double"@GOTPCREL]
 	# v44 = iconst.i64 21
-	mov	edi, 21
+	lea	edi, [rdi + 14]
 	# v45 = call_indirect v43(v44) : (i64) -> i64 cc(c)
 	mov	r10, rsi
 	call	r10
-	mov	rsi, rax
 	# v46 = icmp.ne v45, v13
 	# v47 = iconst.i32 8
 	mov	edi, 8
 	# v48 = select v46, v47, v42
-	cmp	rsi, 42
+	cmp	rax, 42
 	cmovne	rbx, rdi
 	# v49 = symbol_addr @add
 	lea	r14, [rip + "add"]
 	# v50 = iconst.i64 40
-	mov	r15d, 40
+	lea	r15d, [rdi + 32]
 	# v51 = call @c_apply(v49, v50, v10)
 	mov	rdi, r14
 	mov	rsi, r15
@@ -163,19 +153,17 @@
 	cmovne	rbx, rdi
 	# v55 = call @c_get_mul()
 	call	"c_get_mul"@PLT
-	mov	rsi, rax
 	# v56 = iconst.i64 6
 	mov	edi, 6
 	# v57 = call_indirect v55(v56, v24) : (i64, i64) -> i64 cc(c)
-	mov	r10, rsi
+	mov	r10, rax
 	mov	rsi, r12
 	call	r10
-	mov	rsi, rax
 	# v58 = icmp.ne v57, v13
 	# v59 = iconst.i32 10
 	mov	edi, 10
 	# v60 = select v58, v59, v54
-	cmp	rsi, 42
+	cmp	rax, 42
 	mov	rsi, rbx
 	cmovne	rsi, rdi
 	# v61 = symbol_addr @scratch
@@ -196,13 +184,12 @@
 	cmovne	rbx, rdi
 	# v71 = call @c_check_mixed()
 	call	"c_check_mixed"@PLT
-	mov	rsi, rax
 	# v72 = iconst.i32 1
 	# v73 = icmp.ne v71, v72
 	# v74 = iconst.i32 12
 	mov	edi, 12
 	# v75 = select v73, v74, v70
-	cmp	esi, 1
+	cmp	eax, 1
 	mov	rsi, rbx
 	cmovne	rsi, rdi
 	# v76 = symbol_addr @mixed
@@ -226,7 +213,7 @@
 	# v88 = iconst.i64 -2
 	# v89 = icmp.ne v87, v88
 	# v90 = iconst.i32 14
-	mov	r8d, 14
+	lea	r8d, [r9 + 1]
 	# v91 = select v89, v90, v83
 	cmp	rdi, -2
 	mov	rbx, rsi
@@ -234,35 +221,31 @@
 	# v92 = symbol_addr @fp
 	lea	r12, [rip + "fp"]
 	# v93 = load.ptr v92
-	mov	rsi, qword ptr [r12]
+	mov	r10, qword ptr [r12]
 	# v94 = iconst.i64 50
-	mov	edi, 50
+	lea	edi, [r8 + 36]
 	# v95 = call_indirect v93(v94, v18) : (i64, i64) -> i64 cc(c)
-	mov	r10, rsi
 	mov	rsi, qword ptr [rbp + -56]
 	call	r10
-	mov	rsi, rax
 	# v96 = icmp.ne v95, v13
 	# v97 = iconst.i32 15
 	mov	edi, 15
 	# v98 = select v96, v97, v91
-	cmp	rsi, 42
+	cmp	rax, 42
 	cmovne	rbx, rdi
 	# store v49, v92
 	mov	qword ptr [r12], r14
 	# v99 = load.ptr v92
-	mov	rsi, qword ptr [r12]
+	mov	r10, qword ptr [r12]
 	# v100 = call_indirect v99(v50, v10) : (i64, i64) -> i64 cc(c)
 	mov	rdi, r15
-	mov	r10, rsi
 	mov	rsi, qword ptr [rbp + -64]
 	call	r10
-	mov	rsi, rax
 	# v101 = icmp.ne v100, v13
 	# v102 = iconst.i32 16
 	mov	edi, 16
 	# v103 = select v101, v102, v98
-	cmp	rsi, 42
+	cmp	rax, 42
 	cmovne	rbx, rdi
 	# v104 = symbol_addr @bump
 	lea	rsi, [rip + "bump"]
@@ -282,13 +265,12 @@
 	# v110 = call @chain(v17)
 	mov	rdi, r13
 	call	"chain"
-	mov	rsi, rax
 	# v111 = iconst.i64 18
 	# v112 = icmp.ne v110, v111
 	# v113 = iconst.i32 18
 	mov	edi, 18
 	# v114 = select v112, v113, v109
-	cmp	rsi, 18
+	cmp	rax, rdi
 	mov	rsi, rbx
 	cmovne	rsi, rdi
 	# return v114
@@ -336,29 +318,25 @@
 	# v6 = iconst.i64 1
 	mov	esi, 1
 	# v7 = iconst.i64 10
-	mov	r13d, 10
+	lea	r13d, [rsi + 9]
 	# v8 = iconst.i64 3
-	mov	r14d, 3
+	lea	r14d, [rsi + 2]
 	# v9 = call_indirect v3(v6, v7) : (i64, i64) -> i64 cc(c)
-	mov	rdi, rsi
+	mov	edi, esi
 	mov	rsi, r13
 	mov	r10, rbx
 	call	r10
-	mov	rsi, rax
 	# v10 = call_indirect v4(v9, v8) : (i64, i64) -> i64 cc(c)
-	mov	rdi, rsi
+	mov	rdi, rax
 	mov	rsi, r14
 	mov	r10, r12
 	call	r10
-	mov	rsi, rax
 	# v11 = call_indirect v3(v10, v7) : (i64, i64) -> i64 cc(c)
-	mov	rdi, rsi
+	mov	rdi, rax
 	mov	rsi, r13
 	mov	r10, rbx
 	call	r10
-	mov	rsi, rax
 	# return v11
-	mov	rax, rsi
 	lea	rsp, [rbp + -32]
 	pop	r14
 	pop	r13

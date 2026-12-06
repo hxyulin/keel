@@ -13,9 +13,8 @@
 	# v2 = ptradd v0, v1
 	# v3 = load.i8 v2
 	# v4 = sext.i64 v3
-	movsx	rsi, byte ptr [rsi + 8]
+	movsx	rax, byte ptr [rsi + 8]
 	# return v4
-	mov	rax, rsi
 	ret
 .Lscalar_read8_end:
 	.cfi_endproc
@@ -77,10 +76,9 @@
 	# v10 = iconst.i64 14
 	# v11 = ptradd v0, v10
 	# v6 = load.i16 v11
-	movzx	esi, word ptr [rsi + 14]
+	movzx	eax, word ptr [rsi + 14]
 	# v7 = uext.i64 v6
 	# return v7
-	mov	rax, rsi
 	ret
 .Lscalar_write16_end:
 	.cfi_endproc
@@ -109,9 +107,8 @@
 	call	"scalar_touch"@PLT
 	# v3 = load.i8 v2
 	# v4 = sext.i64 v3
-	movsx	rsi, byte ptr [rbx + 8]
+	movsx	rax, byte ptr [rbx + 8]
 	# return v4
-	mov	rax, rsi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -225,7 +222,7 @@
 .Lscalar_bool_value_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lscalar_bool_value_block0:
 	# v1 = iconst.i32 15
 	# v2 = and v0, v1
@@ -234,9 +231,8 @@
 	test	sil, 15
 	setne	sil
 	# v7 = uext.i32 v6
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v7
-	mov	rax, rsi
 	ret
 .Lscalar_bool_value_end:
 	.cfi_endproc

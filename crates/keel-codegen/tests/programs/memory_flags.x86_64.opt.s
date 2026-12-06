@@ -17,9 +17,8 @@
 	# store volatile align 8 v3, v0
 	mov	qword ptr [rsi], rdi
 	# v4 = load.i64 align 8 notrap v0
-	mov	rsi, qword ptr [rsi]
+	mov	rax, qword ptr [rsi]
 	# return v4
-	mov	rax, rsi
 	ret
 .Lmemory_flags_end:
 	.cfi_endproc

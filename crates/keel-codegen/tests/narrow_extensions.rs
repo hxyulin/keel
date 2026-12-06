@@ -121,7 +121,13 @@ fn unknown_upper_bits_and_truncations_still_extend() {
             for selector in [SelectionTier::Baseline, SelectionTier::Full] {
                 for (i, source) in sources.iter().enumerate() {
                     let output = assembly(source, target, selector, allocator, false);
-                    let expected = if target == Target::X86_64LinuxGnu && [2, 4, 5].contains(&i) {
+                    // Late cleanup at Full sees the atomic load's clean upper
+                    // bits and shortens its extension to a 32-bit move.
+                    let atomic_cleaned = i == 5 && selector == SelectionTier::Full;
+                    let expected = if target == Target::X86_64LinuxGnu
+                        && [2, 4, 5].contains(&i)
+                        && !atomic_cleaned
+                    {
                         2
                     } else {
                         1

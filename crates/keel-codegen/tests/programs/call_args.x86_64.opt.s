@@ -59,9 +59,8 @@
 	add	rsi, r13
 	# v27 = shl v7, v11
 	# v28 = iadd v25, v27
-	lea	rsi, [rsi + r14 * 8]
+	lea	rax, [rsi + r14 * 8]
 	# return v28
-	mov	rax, rsi
 	lea	rsp, [rbp + -32]
 	pop	r14
 	pop	r13
@@ -84,7 +83,7 @@
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lmixed_block0:
 	# v4 = load.i64 v2
@@ -152,22 +151,22 @@
 	mov	eax, 1
 	mov	qword ptr [rbp + -96], rax
 	# v2 = iconst.i64 2
-	mov	eax, 2
+	lea	eax, [rax + 1]
 	mov	qword ptr [rbp + -88], rax
 	# v3 = iconst.i64 3
-	mov	eax, 3
+	lea	eax, [rax + 1]
 	mov	qword ptr [rbp + -80], rax
 	# v4 = iconst.i64 4
-	mov	eax, 4
+	lea	eax, [rax + 1]
 	mov	qword ptr [rbp + -72], rax
 	# v5 = iconst.i64 5
-	mov	r15d, 5
+	lea	r15d, [rax + 1]
 	# v6 = iconst.i64 6
-	mov	ebx, 6
+	lea	ebx, [rax + 2]
 	# v7 = iconst.i64 7
-	mov	r12d, 7
+	lea	r12d, [rax + 3]
 	# v8 = iconst.i64 8
-	mov	r13d, 8
+	lea	r13d, [rax + 4]
 	# v9 = call @weigh(v1, v2, v3, v4, v5, v6, v7, v8)
 	mov	qword ptr [rsp], r12
 	mov	qword ptr [rsp + 8], r13
@@ -178,14 +177,12 @@
 	mov	r8, r15
 	mov	r9, rbx
 	call	"weigh"
-	mov	rsi, rax
 	# v10 = iconst.i64 204
 	# v11 = icmp.ne v9, v10
-	cmp	rsi, 204
+	cmp	rax, 204
 	setne	al
 	mov	qword ptr [rbp + -64], rax
 	# v13 = uext.i32 v11
-	mov	rax, qword ptr [rbp + -64]
 	movzx	r14d, al
 	# v14 = call @weigh(v8, v7, v6, v5, v4, v3, v2, v1)
 	mov	rax, qword ptr [rbp + -88]
@@ -199,13 +196,12 @@
 	mov	r8, qword ptr [rbp + -72]
 	mov	r9, qword ptr [rbp + -80]
 	call	"weigh"
-	mov	rsi, rax
 	# v15 = iconst.i64 120
 	# v16 = icmp.ne v14, v15
 	# v17 = iconst.i32 2
 	mov	edi, 2
 	# v18 = select v16, v17, v13
-	cmp	rsi, 120
+	cmp	rax, 120
 	mov	rbx, r14
 	cmovne	rbx, rdi
 	# v19 = stack_addr ss0
@@ -218,27 +214,25 @@
 	# v21 = iconst.i32 -5
 	mov	esi, 4294967291
 	# v22 = iconst.i8 -3
-	mov	edi, 253
+	mov	r11d, 253
 	# v23 = iconst.i64 100000
 	mov	r8d, 100000
 	# v24 = call @mixed(v21, v22, v19, v23)
 	mov	rdx, r12
 	mov	rcx, r8
-	mov	r11, rdi
-	mov	rdi, rsi
+	mov	edi, esi
 	mov	rsi, r11
 	call	"mixed"
-	mov	rsi, rax
 	# v25 = iconst.i64 100992
 	# v26 = icmp.ne v24, v25
 	# v27 = iconst.i32 4
 	mov	edi, 4
 	# v28 = select v26, v27, v18
-	cmp	rsi, 100992
+	cmp	rax, 100992
 	mov	rsi, rbx
 	cmovne	rsi, rdi
 	# v30 = iconst.i32 5
-	mov	edi, 5
+	lea	edi, [rdi + 1]
 	# v31 = select v11, v30, v28
 	mov	rax, qword ptr [rbp + -64]
 	test	al, al

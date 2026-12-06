@@ -31,9 +31,15 @@ fn module(source: &str) -> keel_ir::Module {
     m
 }
 
+/// Compares that read an IR load's memory. Late cleanup may fold a reload
+/// from an `rbp` spill slot into a compare; that is not a fused IR load.
 fn memory_compares(text: &str) -> usize {
     text.lines()
-        .filter(|line| line.trim_start().starts_with("cmp\t") && line.contains("qword ptr"))
+        .filter(|line| {
+            line.trim_start().starts_with("cmp\t")
+                && line.contains("qword ptr")
+                && !line.contains("[rbp")
+        })
         .count()
 }
 

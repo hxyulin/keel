@@ -25,7 +25,7 @@
 	xor	r9d, r9d
 	# v19 = isub v1, v2
 	mov	rbx, rdi
-	sub	rbx, 0
+	sub	rbx, r8
 	# v20 = iconst.i64 2
 	# v21 = icmp.uge v19, v20
 	# brif v21, block5(v2, v2, v39), block6(v2, v2, v39)

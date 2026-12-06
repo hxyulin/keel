@@ -96,9 +96,8 @@
 	# v6 = call @across(v2)
 	mov	rdi, r12
 	call	"across"
-	mov	rsi, rax
 	# v7 = iadd v5, v6
-	add	r13, rsi
+	add	r13, rax
 	# v8 = iadd v2, v7
 	add	r12, r13
 	# v9 = iadd v4, v8
@@ -156,9 +155,8 @@
 	# v8 = call @twice(v5)
 	mov	rdi, r13
 	call	"twice"@PLT
-	mov	rsi, rax
 	# v9 = iadd v6, v8
-	add	r14, rsi
+	add	r14, rax
 	# v10 = iadd v4, v9
 	lea	rsi, [r12 + r14 * 1]
 	# v11 = iconst.i64 1
@@ -202,14 +200,13 @@
 	xor	edi, edi
 	# v6 = icmp.ugt v0, v3
 	# brif v6, block2(v3, v3), block3(v3)
-	cmp	rsi, 0
+	cmp	rsi, rdi
 	jbe	".Lmemset_loop_block3"
 	mov	r8, rdi
 .Lmemset_loop_block2:
 	# v7 = trunc.i8 v15
-	mov	r9, rdi
 	# v12 = uext.i64 v7
-	movzx	r9d, r9b
+	movzx	r9d, dil
 	# v13 = iconst.i64 72340172838076673
 	movabs	rbx, 72340172838076673
 	# v14 = imul v12, v13

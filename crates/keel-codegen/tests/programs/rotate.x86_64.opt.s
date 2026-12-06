@@ -9,9 +9,8 @@
 	.cfi_def_cfa 7, 8
 .Lmain_block0:
 	# v0 = iconst.i32 0
-	xor	esi, esi
+	xor	eax, eax
 	# return v0
-	mov	rax, rsi
 	ret
 .Lmain_end:
 	.cfi_endproc

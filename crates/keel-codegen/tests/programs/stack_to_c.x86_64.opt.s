@@ -18,16 +18,15 @@
 	# v0 = stack_addr ss0
 	lea	rsi, [rbp + -64]
 	# v1 = iconst.i64 10
-	mov	edi, 10
+	mov	r11d, 10
 	# call @fill_squares(v0, v1)
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"fill_squares"@PLT
 	# v2 = iconst.i64 0
 	xor	esi, esi
 	# jump block2(v2, v2)
-	mov	rdi, rsi
+	mov	edi, esi
 .Lmain_block2:
 	# v28 = iconst.i64 2
 	# v7 = shl v33, v28
@@ -67,15 +66,14 @@
 	# v22 = call @puts(v14)
 	mov	rdi, rsi
 	call	"puts"@PLT
-	mov	rsi, rax
+	mov	esi, eax
 	# v23 = iconst.i64 285
 	# v24 = icmp.ne v36, v23
 	cmp	rbx, 285
 	setne	sil
 	# v27 = uext.i32 v24
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v27
-	mov	rax, rsi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp

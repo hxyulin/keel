@@ -29,9 +29,9 @@
 	xor	eax, eax
 	mov	qword ptr [rbp + -48], rax
 	# v3 = iconst.i64 17
-	mov	r14d, 17
+	lea	r14d, [rax + 17]
 	# v4 = iconst.i64 31
-	mov	r15d, 31
+	lea	r15d, [rax + 31]
 	# v5 = iconst.i64 255
 	mov	r12d, 255
 	# v6 = iconst.i64 65535
@@ -42,8 +42,7 @@
 	mov	rax, qword ptr [rbp + -64]
 	test	rax, rax
 	mov	r13, qword ptr [rbp + -56]
-	mov	rdx, qword ptr [rbp + -48]
-	cmovne	r13, rdx
+	cmovne	r13, qword ptr [rbp + -48]
 	# v9 = call @remat_sum(v8, v3, v4, v5, v6, v2, v3, v4, v5, v6)
 	mov	qword ptr [rsp], r14
 	mov	qword ptr [rsp + 8], r15
@@ -68,9 +67,8 @@
 	add	r13, rdi
 	# v16 = iadd v1, v15
 	mov	rax, qword ptr [rbp + -56]
-	lea	rsi, [rax + r13 * 1]
+	lea	rax, [rax + r13 * 1]
 	# return v16
-	mov	rax, rsi
 	lea	rsp, [rbp + -40]
 	pop	r15
 	pop	r14
@@ -110,11 +108,7 @@
 	mov	rdx, r12
 	shld	rdx, rax, 7
 	shl	rax, 7
-	mov	rbx, rax
-	mov	r12, rdx
 	# return v2
-	mov	rax, rbx
-	mov	rdx, r12
 	lea	rsp, [rbp + -16]
 	pop	r12
 	pop	rbx

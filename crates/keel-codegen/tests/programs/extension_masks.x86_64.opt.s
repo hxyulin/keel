@@ -7,13 +7,12 @@
 .Lmask_uext32_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lmask_uext32_block0:
 	# v1 = trunc.i32 v0
 	# v2 = uext.i64 v1
-	mov	esi, esi
+	mov	eax, esi
 	# return v2
-	mov	rax, rsi
 	ret
 .Lmask_uext32_end:
 	.cfi_endproc
@@ -26,7 +25,7 @@
 .Lmask_sext32_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lmask_sext32_block0:
 	# v1 = trunc.i32 v0
 	# v2 = iconst.i32 2147483647
@@ -34,7 +33,7 @@
 	and	esi, 2147483647
 	# v4 = uext.i64 v3
 	# return v4
-	mov	rax, rsi
+	mov	eax, esi
 	ret
 .Lmask_sext32_end:
 	.cfi_endproc
@@ -47,16 +46,15 @@
 .Lmask_sign32_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lmask_sign32_block0:
 	# v1 = trunc.i32 v0
 	# v2 = iconst.i32 -2147483648
 	# v3 = and v1, v2
 	and	esi, 2147483648
 	# v4 = sext.i64 v3
-	movsxd	rsi, esi
+	movsxd	rax, esi
 	# return v4
-	mov	rax, rsi
 	ret
 .Lmask_sign32_end:
 	.cfi_endproc
@@ -69,13 +67,12 @@
 .Lmask_wide8_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lmask_wide8_block0:
 	# v1 = trunc.i8 v0
 	# v5 = uext.i64 v1
-	movzx	esi, sil
+	movzx	eax, sil
 	# return v5
-	mov	rax, rsi
 	ret
 .Lmask_wide8_end:
 	.cfi_endproc
@@ -92,11 +89,8 @@
 	# v5 = iconst.i128 0
 	xor	eax, eax
 	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v6 = trunc.i64 v5
 	# return v6
-	mov	rax, rsi
 	ret
 .Lmask_wide_sign_end:
 	.cfi_endproc

@@ -236,11 +236,9 @@
 	lea	rax, [rsi + 1]
 	mov	qword ptr [rbp + -72], rax
 	# v4 = iadd v3, v2
-	mov	rax, qword ptr [rbp + -72]
 	add	rax, 1
 	mov	qword ptr [rbp + -64], rax
 	# v5 = iadd v4, v2
-	mov	rax, qword ptr [rbp + -64]
 	lea	rbx, [rax + 1]
 	# v6 = iadd v5, v2
 	lea	r12, [rbx + 1]
@@ -365,9 +363,8 @@
 	mov	rsi, rdi
 .Lk_call_c_many_block0:
 	# v1 = symbol_addr @c_many
-	mov	rdi, qword ptr [rip + "c_many"@GOTPCREL]
+	mov	r11, qword ptr [rip + "c_many"@GOTPCREL]
 	# v2 = call @k_call_many(v0, v1)
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"k_call_many"
@@ -418,17 +415,17 @@
 	# v5 = iconst.i32 -1
 	mov	ebx, 4294967295
 	# v6 = iconst.i32 2
-	mov	r12d, 2
+	lea	r12d, [rbx + 3]
 	# v7 = iconst.i32 3
-	mov	r13d, 3
+	lea	r13d, [rbx + 4]
 	# v8 = iconst.i32 4
-	mov	r14d, 4
+	lea	r14d, [rbx + 5]
 	# v9 = iconst.i32 5
-	mov	r15d, 5
+	lea	r15d, [rbx + 6]
 	# v10 = iconst.i32 6
-	mov	esi, 6
+	lea	esi, [rbx + 7]
 	# v12 = iconst.i32 8
-	mov	r8d, 8
+	lea	r8d, [rbx + 9]
 	# v13 = call @printf(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v1, v12)
 	mov	qword ptr [rsp], r13
 	mov	qword ptr [rsp + 8], r14
@@ -436,22 +433,20 @@
 	mov	qword ptr [rsp + 24], rsi
 	mov	qword ptr [rsp + 32], rdi
 	mov	qword ptr [rsp + 40], r8
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, qword ptr [rbp + -64]
 	mov	rdx, qword ptr [rbp + -56]
 	mov	rcx, r9
 	mov	r8, rbx
 	mov	r9, r12
-	mov	eax, 1
+	lea	eax, [rbx + 2]
 	call	"printf"@PLT
-	mov	rsi, rax
 	# v14 = symbol_addr @plain
 	lea	rsi, [rip + "plain"]
 	# v15 = call @printf(v14)
 	mov	rdi, rsi
 	mov	eax, 0
 	call	"printf"@PLT
-	mov	rsi, rax
 	# return
 	lea	rsp, [rbp + -40]
 	pop	r15
@@ -493,26 +488,23 @@
 	# v3 = iconst.i64 3
 	mov	r8d, 3
 	# v4 = iconst.i32 -4
-	mov	r9d, 4294967292
+	lea	r9d, [r8 + -7]
 	# v5 = fconst.f64 0.25
 	movsd	xmm1, qword ptr [rip + ".Lk_vsum_f64_3fd0000000000000"]
 	# v6 = fconst.f64 -1.0
 	movsd	xmm2, qword ptr [rip + ".Lk_vsum_f64_bff0000000000000"]
 	# v7 = symbol_addr @c_vsum
-	mov	rbx, qword ptr [rip + "c_vsum"@GOTPCREL]
+	mov	r10, qword ptr [rip + "c_vsum"@GOTPCREL]
 	# v8 = call_indirect v7(v0, v1, v2, v3, v0, v4, v5, v6) : (ptr, ...) -> i64 cc(c)
 	mov	rdx, r8
 	mov	rcx, rsi
 	mov	r8, r9
-	mov	r10, rbx
 	movq	xmm14, rdi
 	mov	rdi, rsi
 	movq	rsi, xmm14
 	mov	eax, 3
 	call	r10
-	mov	rsi, rax
 	# return v8
-	mov	rax, rsi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
@@ -545,9 +537,9 @@
 	# v0 = iconst.i64 1
 	mov	esi, 1
 	# v1 = iconst.i32 -9
-	mov	edi, 4294967287
+	lea	edi, [rsi + -10]
 	# v2 = iconst.i64 100
-	mov	r8d, 100
+	lea	r8d, [rsi + 99]
 	# v3 = fconst.f64 0.5
 	movsd	xmm0, qword ptr [rip + ".Lk_vtail_f64_3fe0000000000000"]
 	# v4 = iconst.i32 3
@@ -558,16 +550,14 @@
 	mov	qword ptr [rsp + 16], rdi
 	mov	qword ptr [rsp + 24], r8
 	mov	qword ptr [rsp + 32], r9
-	mov	rdi, rsi
-	mov	rdx, rsi
-	mov	rcx, rsi
+	mov	edi, esi
+	mov	edx, esi
+	mov	ecx, esi
 	mov	r8, rsi
 	mov	r9, rsi
 	mov	eax, 1
 	call	"c_vtail"@PLT
-	mov	rsi, rax
 	# return v5
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -658,23 +648,20 @@
 	# v3 = iconst.i8 5
 	mov	r9d, 5
 	# v4 = trunc.i32 v0
-	mov	rbx, rsi
 	# v5 = call @k_small(v0, v0, v0, v0, v0, v0, v0, v0, v1, v2, v3, v4)
 	mov	qword ptr [rsp], rsi
 	mov	qword ptr [rsp + 8], rsi
 	mov	qword ptr [rsp + 16], rdi
 	mov	qword ptr [rsp + 24], r8
 	mov	qword ptr [rsp + 32], r9
-	mov	qword ptr [rsp + 40], rbx
+	mov	qword ptr [rsp + 40], rsi
 	mov	rdi, rsi
 	mov	rdx, rsi
 	mov	rcx, rsi
 	mov	r8, rsi
 	mov	r9, rsi
 	call	"k_small"
-	mov	rsi, rax
 	# return v5
-	mov	rax, rsi
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp

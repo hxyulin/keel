@@ -682,6 +682,11 @@ addition to the Size IR pipeline:
   when rematerializing an operand before a conditional move. Constants that
   already fit a zero-extended or sign-extended 32-bit move keep that form.
 
+Tree selection also runs the post-allocation cleanup from this list at the
+speed goal: spill-home load reuse, constant reuse, copy forwarding, dead
+write removal, 32-bit copy and extension shortening, and load folding. The
+other items stay size-only.
+
 Leaf-frame removal can shorten frame-pointer backtraces, and these choices can
 cost runtime. Call sites keep SysV alignment. The last `-O` preset selects the
 codegen goal; `--opt-tier` and `-p` override IR passes independently. For

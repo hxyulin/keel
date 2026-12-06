@@ -24,9 +24,7 @@
 	cdq
 	idiv	edi
 .Lmain_inst2_div:
-	mov	rsi, rax
 	# return v2
-	mov	rax, rsi
 	ret
 .Lmain_trap:
 	ud2

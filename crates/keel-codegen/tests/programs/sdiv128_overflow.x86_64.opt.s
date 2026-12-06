@@ -15,22 +15,19 @@
 	# v0 = iconst.i128 1
 	mov	eax, 1
 	xor	edx, edx
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v1 = iconst.i32 127
 	# v2 = shl v0, v1
-	mov	rdx, rsi
+	mov	edx, eax
 	xor	eax, eax
 	shl	rdx, 63
-	mov	rsi, rax
+	mov	esi, eax
 	mov	rdi, rdx
 	# v3 = iconst.i128 -1
-	mov	rax, -1
-	mov	rdx, -1
+	lea	rax, [rax + -1]
+	mov	rdx, rax
 	mov	r8, rax
 	mov	r9, rdx
 	# v4 = sdiv v2, v3
-	mov	rax, r8
 	or	rax, r9
 	je	".Lmain_trap"
 	mov	rax, r8
@@ -50,11 +47,8 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"__divti3"@PLT
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v5 = trunc.i32 v4
 	# return v5
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8

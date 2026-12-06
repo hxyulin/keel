@@ -131,7 +131,6 @@
 	mov	rdi, r12
 	mov	rsi, rbx
 	call	"c_pair"@PLT
-	mov	rsi, rax
 	mov	rdi, rdx
 	# v8 = iconst.i64 7
 	# v9 = imul v4, v8
@@ -178,10 +177,9 @@
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"c_sized"@PLT
-	mov	rsi, rax
 	mov	rdi, rdx
 	# v4 = sext.i64 v2
-	movsxd	rsi, esi
+	movsxd	rsi, eax
 	# v5 = iconst.i64 100
 	# v6 = imul v4, v5
 	imul	rsi, rsi, 100
@@ -248,13 +246,11 @@
 	mov	r10, rsi
 	mov	rsi, r8
 	call	r10
-	mov	rsi, rax
-	mov	rdi, rdx
 	# v5 = iconst.i64 5
 	# v6 = imul v3, v5
-	imul	rsi, rsi, 5
+	imul	rsi, rax, 5
 	# v7 = isub v6, v4
-	sub	rsi, rdi
+	sub	rsi, rdx
 	# return v7
 	mov	rax, rsi
 	mov	rsp, rbp
@@ -469,25 +465,22 @@
 	movaps	xmm6, xmm7
 	movaps	xmm7, xmm14
 	call	"fast_many"
-	mov	rbx, rcx
 	mov	r12, r8
 	mov	r8, rdi
-	mov	rdi, rdx
 	mov	r13, r9
 	mov	r9, rsi
-	mov	rsi, rax
 	# v47 = shl v33, v2
 	# v48 = imul v34, v4
 	imul	r8, r8, 3
 	# v49 = shl v35, v3
 	# v50 = imul v36, v6
-	imul	rbx, rbx, 5
+	imul	rbx, rcx, 5
 	# v51 = imul v37, v7
 	imul	r12, r12, 6
 	# v52 = imul v38, v8
 	imul	r13, r13, 7
 	# v53 = iadd v32, v47
-	lea	rsi, [rsi + rdi * 2]
+	lea	rsi, [rax + rdx * 2]
 	# v54 = iadd v48, v53
 	add	r8, rsi
 	# v55 = iadd v49, v54
@@ -561,7 +554,7 @@
 	ucomisd	xmm0, xmm14
 	movabs	rcx, 9223372036854775807
 	cmovae	rax, rcx
-	mov	ecx, 0
+	lea	ecx, [rcx + 1]
 	cmovp	rax, rcx
 	jmp	".Lk_fast_inst57_converted"
 .Lk_fast_end:

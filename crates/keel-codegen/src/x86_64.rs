@@ -1637,12 +1637,15 @@ impl<'a> FunctionCompiler<'a> {
         let symbol = name.clone();
         function_entry(func, out, self.function_sections, self.goal);
         let merge_tails = self.late_tail_merge && !self.debug;
-        let compact_moves = self.size_preset
+        // Copy, reload and constant cleanup after allocation. Optimized speed
+        // code also runs it; only Size biases the frame.
+        let compact_moves = (self.size_preset || self.selection.trees)
             && !func.attrs.optnone
             && !self.debug
             && !self.has_inline_asm
             && self.symbols.module.assembly.is_empty();
         let bias_frame = compact_moves
+            && self.size_preset
             && self.frame_size >= 128
             && !self.frameless
             && self.frame_register.is_none()

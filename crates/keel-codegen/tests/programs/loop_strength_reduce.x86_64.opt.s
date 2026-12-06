@@ -17,7 +17,7 @@
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lhot32p_block0:
 	# v4 = iconst.i32 0
@@ -69,7 +69,7 @@
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lhot32m_block0:
 	# v4 = iconst.i32 0
@@ -125,14 +125,14 @@
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Lhot32z_block0:
 	# v4 = iconst.i32 0
 	xor	ebx, ebx
 	# v8 = icmp.ugt v0, v4
 	# brif v8, block2(v3, v4), block3(v3)
-	cmp	esi, 0
+	cmp	esi, ebx
 	jbe	".Lhot32z_block3"
 .Lhot32z_block2:
 	# v9 = imul v1, v2
@@ -292,7 +292,7 @@
 	xor	ebx, ebx
 	# v8 = icmp.ugt v0, v4
 	# brif v8, block2(v3, v4), block3(v3)
-	cmp	rsi, 0
+	cmp	rsi, rbx
 	jbe	".Lhot64z_block3"
 .Lhot64z_block2:
 	# v9 = imul v1, v2
@@ -338,18 +338,18 @@
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
-	mov	rsi, rdi
+	mov	esi, edi
 	mov	rdi, r11
 .Loffset32_block0:
 	# v4 = iconst.i32 0
 	xor	ebx, ebx
 	# v5 = iconst.i64 17
-	mov	r12d, 17
+	lea	r12d, [rbx + 17]
 	# v17 = iadd v2, v3
 	add	r8d, r9d
 	# v9 = icmp.ugt v0, v4
 	# brif v9, block2(v17, v4, v5), block3(v5)
-	cmp	esi, 0
+	cmp	esi, ebx
 	jbe	".Loffset32_block3"
 .Loffset32_block2:
 	# v11 = sext.i64 v18
@@ -402,12 +402,12 @@
 	# v4 = iconst.i64 0
 	xor	ebx, ebx
 	# v5 = iconst.i64 17
-	mov	r12d, 17
+	lea	r12d, [rbx + 17]
 	# v16 = iadd v2, v3
 	add	r8, r9
 	# v9 = icmp.ugt v0, v4
 	# brif v9, block2(v16, v4, v5), block3(v5)
-	cmp	rsi, 0
+	cmp	rsi, rbx
 	jbe	".Loffset64_block3"
 .Loffset64_block2:
 	# v11 = iadd v17, v19

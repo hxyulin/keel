@@ -15,9 +15,8 @@
 	# intrinsic debugtrap()
 	int3
 	# v0 = iconst.i32 0
-	xor	esi, esi
+	xor	eax, eax
 	# return v0
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8

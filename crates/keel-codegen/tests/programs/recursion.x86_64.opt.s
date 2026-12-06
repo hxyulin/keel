@@ -19,7 +19,7 @@
 	# v1 = iconst.i64 10
 	mov	esi, 10
 	# v2 = call @fib(v1)
-	mov	rdi, rsi
+	mov	edi, esi
 	call	"fib"
 	mov	rsi, rax
 	# v3 = iconst.i64 55
@@ -44,14 +44,13 @@
 	# v14 = call @fact(v7)
 	mov	rdi, r12
 	call	"fact"
-	mov	rsi, rax
 	# v15 = iconst.i64 2432902008176640000
 	movabs	rdi, 2432902008176640000
 	# v16 = icmp.ne v14, v15
 	# v17 = iconst.i32 3
 	mov	r8d, 3
 	# v18 = select v16, v17, v12
-	cmp	rsi, rdi
+	cmp	rax, rdi
 	mov	rsi, rbx
 	cmovne	rsi, r8
 	# return v18
@@ -103,9 +102,8 @@
 	# v7 = call @fib(v6)
 	mov	rdi, rbx
 	call	"fib"
-	mov	rsi, rax
 	# v8 = iadd v5, v7
-	add	r12, rsi
+	add	r12, rax
 	# jump block2(v8)
 	mov	rbx, r12
 .Lfib_block2:
@@ -154,9 +152,8 @@
 	# v5 = call @fact(v4)
 	mov	rdi, rsi
 	call	"fact"
-	mov	rsi, rax
 	# v6 = imul v0, v5
-	imul	rbx, rsi
+	imul	rbx, rax
 	# jump block2(v6)
 	mov	rdi, rbx
 .Lfact_block2:

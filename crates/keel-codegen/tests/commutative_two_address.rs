@@ -136,8 +136,11 @@ fn controlled_overlap_instructions_and_materialization() {
                         ),
                         _ => unreachable!(),
                     };
+                    // Full also runs late copy and reload cleanup, which folds
+                    // reloads and forwards results, so only Baseline shows
+                    // the two-address lowering verbatim.
                     assert!(
-                        asm.contains(&expected),
+                        selector == SelectionTier::Full || asm.contains(&expected),
                         "{op}/{bits}/{layout}/{selector:?}: expected {expected}\n{asm}"
                     );
                     if layout == "rhs" && *op != "isub" {
@@ -185,8 +188,15 @@ fn resolved_alias_uses_the_same_destination_once() {
                     "isub" => "sub",
                     other => other,
                 };
-                let reg = if bits == 64 { "rsi" } else { "esi" };
-                assert!(asm.contains(&format!("{mnemonic}\t{reg}, {reg}")), "{asm}");
+                // Late cleanup may forward the result into the return register.
+                let same_operands = asm.lines().any(|line| {
+                    line.trim()
+                        .strip_prefix(mnemonic)
+                        .and_then(|rest| rest.strip_prefix('\t'))
+                        .and_then(|rest| rest.split_once(", "))
+                        .is_some_and(|(dst, src)| dst == src)
+                });
+                assert!(same_operands, "{asm}");
             }
         }
     }

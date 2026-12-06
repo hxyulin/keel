@@ -11,15 +11,14 @@
 	# v0 = iconst.i64 9223372036854775807
 	movabs	rsi, 9223372036854775807
 	# v1 = iconst.i64 1
-	mov	edi, 1
+	lea	edi, [rsi + 2]
 	# v4, v5 = sadd_overflow v0, v1
 	mov	rax, rsi
 	add	rax, rdi
 	seto	cl
 	mov	rsi, rax
-	mov	rdi, rcx
 	# v6 = uext.i64 v5
-	movzx	edi, dil
+	movzx	edi, cl
 	# v7 = xor v4, v6
 	xor	rsi, rdi
 	# return v7

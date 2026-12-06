@@ -77,9 +77,8 @@
 	.cfi_def_cfa 6, 16
 .Lk_even_block1:
 	# v3 = iconst.i32 1
-	mov	esi, 1
+	mov	eax, 1
 	# return v3
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -119,9 +118,8 @@
 	.cfi_def_cfa 6, 16
 .Lk_odd_block1:
 	# v3 = iconst.i32 0
-	xor	esi, esi
+	xor	eax, eax
 	# return v3
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -166,9 +164,8 @@
 	.cfi_def_cfa 6, 16
 .Lk_indirect_block1:
 	# v4 = iconst.i64 77
-	mov	esi, 77
+	mov	eax, 77
 	# return v4
-	mov	rax, rsi
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
@@ -207,11 +204,9 @@
 	add	rax, 1
 	mov	qword ptr [rbp + -56], rax
 	# v10 = iadd v9, v8
-	mov	rax, qword ptr [rbp + -56]
 	add	rax, 1
 	mov	qword ptr [rbp + -48], rax
 	# v11 = iadd v10, v8
-	mov	rax, qword ptr [rbp + -48]
 	lea	r14, [rax + 1]
 	# v12 = iadd v11, v8
 	lea	r15, [r14 + 1]
@@ -313,13 +308,12 @@
 .Lk_negate_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lk_negate_block0:
 	# v1 = ineg v0
 	neg	esi
 	# return v1
-	mov	rax, rsi
-	movsx	eax, al
+	movsx	eax, sil
 	ret
 .Lk_negate_end:
 	.cfi_endproc

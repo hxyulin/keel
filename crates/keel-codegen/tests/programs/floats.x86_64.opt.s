@@ -156,7 +156,7 @@
 	movaps	xmm1, xmm0
 	movsd	xmm0, qword ptr [rbp + -32]
 	movq	xmm14, rdi
-	mov	rdi, rsi
+	mov	edi, esi
 	movq	rsi, xmm14
 	call	"c_mix"@PLT
 	movsd	qword ptr [rbp + -16], xmm0
@@ -245,8 +245,7 @@
 	test	rcx, rcx
 	jne	".Lunary_inst4_round_normal_small"
 	stmxcsr	dword ptr [rbp + -16]
-	mov	ecx, dword ptr [rbp + -16]
-	test	ecx, 64
+	test	dword ptr [rbp + -16], 64
 	je	".Lunary_inst4_round_normal_small"
 	xor	eax, eax
 	jmp	".Lunary_inst4_round_sign"
@@ -315,8 +314,7 @@
 	test	rcx, rcx
 	jne	".Lunary_inst7_round_normal_small"
 	stmxcsr	dword ptr [rbp + -16]
-	mov	ecx, dword ptr [rbp + -16]
-	test	ecx, 64
+	test	dword ptr [rbp + -16], 64
 	je	".Lunary_inst7_round_normal_small"
 	xor	eax, eax
 	jmp	".Lunary_inst7_round_sign"
@@ -382,13 +380,11 @@
 	test	rcx, rcx
 	jne	".Lunary_inst10_round_normal_small"
 	stmxcsr	dword ptr [rbp + -16]
-	mov	ecx, dword ptr [rbp + -16]
-	test	ecx, 64
+	test	dword ptr [rbp + -16], 64
 	je	".Lunary_inst10_round_normal_small"
 	xor	eax, eax
 	jmp	".Lunary_inst10_round_sign"
 .Lunary_inst10_round_normal_small:
-	mov	rcx, rax
 	xor	eax, eax
 	jmp	".Lunary_inst10_round_small_done"
 	movabs	rax, 4607182418800017408
@@ -453,8 +449,7 @@
 	test	rcx, rcx
 	jne	".Lunary_inst13_round_normal_small"
 	stmxcsr	dword ptr [rbp + -16]
-	mov	ecx, dword ptr [rbp + -16]
-	test	ecx, 64
+	test	dword ptr [rbp + -16], 64
 	je	".Lunary_inst13_round_normal_small"
 	xor	eax, eax
 	jmp	".Lunary_inst13_round_sign"
@@ -574,8 +569,7 @@
 	test	rcx, rcx
 	jne	".Lunary32_inst4_round_normal_small"
 	stmxcsr	dword ptr [rbp + -16]
-	mov	ecx, dword ptr [rbp + -16]
-	test	ecx, 64
+	test	dword ptr [rbp + -16], 64
 	je	".Lunary32_inst4_round_normal_small"
 	xor	eax, eax
 	jmp	".Lunary32_inst4_round_sign"
@@ -811,7 +805,7 @@
 	# v8 = or v4, v7
 	or	esi, edi
 	# return v8
-	mov	rax, rsi
+	mov	eax, esi
 	ret
 .Lcompare32_end:
 	.cfi_endproc
@@ -832,9 +826,8 @@
 	cmp	eax, 1
 	jo	".Lto_int_inst1_saturate"
 .Lto_int_inst1_converted:
-	mov	rdi, rax
 	# v4 = sext.i64 v3
-	movsxd	rdi, edi
+	movsxd	rdi, eax
 	# store v4, v1
 	mov	qword ptr [rsi], rdi
 	# v5 = ptradd v1, v2
@@ -844,9 +837,8 @@
 	cmp	rax, 1
 	jo	".Lto_int_inst5_saturate"
 .Lto_int_inst5_converted:
-	mov	rdi, rax
 	# store v6, v5
-	mov	qword ptr [rsi], rdi
+	mov	qword ptr [rsi], rax
 	# v7 = ptradd v5, v2
 	add	rsi, 8
 	# v8 = fptoui.i32 v0
@@ -855,9 +847,8 @@
 	cmp	rax, rcx
 	jne	".Lto_int_inst8_saturate"
 .Lto_int_inst8_converted:
-	mov	rdi, rax
 	# v9 = uext.i64 v8
-	mov	edi, edi
+	mov	edi, eax
 	# store v9, v7
 	mov	qword ptr [rsi], rdi
 	# v10 = ptradd v7, v2
@@ -866,9 +857,8 @@
 	test	rax, rax
 	js	".Lto_int_inst12_saturate"
 .Lto_int_inst12_converted:
-	mov	rdi, rax
 	# store v11, v10
-	mov	qword ptr [rsi + 8], rdi
+	mov	qword ptr [rsi + 8], rax
 	# return
 	ret
 .Lto_int_inst1_saturate:
@@ -888,7 +878,7 @@
 	ucomisd	xmm0, xmm14
 	movabs	rcx, 9223372036854775807
 	cmovae	rax, rcx
-	mov	ecx, 0
+	lea	ecx, [rcx + 1]
 	cmovp	rax, rcx
 	jmp	".Lto_int_inst5_converted"
 .Lto_int_inst8_saturate:
@@ -896,7 +886,7 @@
 	mov	ecx, 0
 	test	rax, rax
 	cmovs	rax, rcx
-	mov	ecx, 4294967295
+	lea	ecx, [rcx + -1]
 	cmp	rax, rcx
 	cmova	rax, rcx
 	movabs	r11, 4751297606875873280
@@ -943,9 +933,7 @@
 	cmp	eax, 1
 	jo	".Lto_int32_inst0_saturate"
 .Lto_int32_inst0_converted:
-	mov	rsi, rax
 	# return v1
-	mov	rax, rsi
 	ret
 .Lto_int32_inst0_saturate:
 	cvttss2si	eax, xmm0
@@ -985,7 +973,6 @@
 	# v6 = uitofp.f64 v0
 	xorps	xmm0, xmm0
 	movzx	eax, sil
-	mov	eax, eax
 	cvtsi2sd	xmm0, rax
 	# store v6, v5
 	movsd	qword ptr [r8], xmm0
@@ -1065,7 +1052,7 @@
 .Lfrom_bits32_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lfrom_bits32_block0:
 	# v1 = bitcast.f32 v0
 	movd	xmm0, esi
@@ -1174,7 +1161,7 @@
 .Lselect_f_begin:
 	.cfi_startproc
 	.cfi_def_cfa 7, 8
-	mov	rsi, rdi
+	mov	esi, edi
 .Lselect_f_block0:
 	# v3 = select v0, v1, v2
 	test	esi, esi
@@ -1204,7 +1191,7 @@
 	mov	edi, 1
 	# v5 = icmp.sge v0, v2
 	# brif v5, block2(v2, v1), block3(v1)
-	cmp	rsi, 1
+	cmp	rsi, rdi
 	jl	".Lharmonic_block3"
 .Lharmonic_block2:
 	# v6 = sitofp.f64 v13
@@ -1246,7 +1233,7 @@
 	xor	edi, edi
 	# v7 = icmp.ugt v2, v3
 	# brif v7, block2(v0, v1, v3), block3(v0, v1)
-	cmp	rsi, 0
+	cmp	rsi, rdi
 	jbe	".Lswaps_block3"
 .Lswaps_block2:
 	# v8 = iconst.i64 1
