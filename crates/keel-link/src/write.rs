@@ -504,7 +504,13 @@ impl<'data> Linker<'data> {
         spans.sort_by_key(|&(offset, _)| offset);
         spans.insert(0, (0, bytes.as_slice()));
         spans.push((file, linkedit.as_slice()));
-        let parallel_pages = crate::sign::parallel_hash(&spans, file + linkedit.len());
+        // A JIT image is never signed, so it skips the page hashes.
+        let jit = self.jit.is_some();
+        let parallel_pages = if jit {
+            Some(Vec::new())
+        } else {
+            crate::sign::parallel_hash(&spans, file + linkedit.len())
+        };
         let mut pages = crate::sign::PageHashes::default();
         let mut write = |data: &[u8]| -> Result<()> {
             output.write_all(data).map_err(|e| e.to_string())?;
@@ -536,8 +542,13 @@ impl<'data> Linker<'data> {
         }
         let pages = parallel_pages.unwrap_or_else(|| pages.finish());
         // The page hashes cover the image with a zero UUID, so they
-        // determine it.
-        let digest = Sha256::digest(pages.as_flattened());
+        // determine it. A JIT image's address is unique in its process and
+        // names it instead, so debuggers tell images apart.
+        let digest = if jit {
+            Sha256::digest(self.base().to_le_bytes())
+        } else {
+            Sha256::digest(pages.as_flattened())
+        };
         let mut uuid = [0u8; 16];
         uuid.copy_from_slice(&digest[..16]);
         uuid[6] = (uuid[6] & 15) | 0x80; // UUID version 8
