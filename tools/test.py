@@ -28,6 +28,7 @@ SCOPES = {
     "llvm": {"keel-llvm"},
     "util": {"keel-util"},
     "ffi": {"keel-ffi"},
+    "jit": {"keel-jit"},
     "frontend": {"keel-c", "keel-frontend"},
     "optimizer": {"keel-opt"},
     "codegen": {"keel-codegen"},

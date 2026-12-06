@@ -1,0 +1,545 @@
+//! In-process loader for keel's arm64 macOS link units.
+//!
+//! [`Jit::load`] links units with `keel_link::link_jit` into a Mach-O image
+//! laid out at its final address in the JIT arena, copies it there and makes
+//! it runnable: thread-local descriptors get a key, libunwind and debuggers
+//! learn about the image, and initializers run. Names an image leaves
+//! undefined resolve to earlier images, then [`Hooks::lookup`], then members
+//! of archives added with [`Jit::add_archive`], then system libraries
+//! through `dlsym`. See `README.md` for the design. The crate is empty on
+//! hosts other than arm64 macOS.
+#![cfg(all(target_arch = "aarch64", target_os = "macos"))]
+
+pub mod compile;
+mod gdb;
+mod image;
+pub mod memory;
+mod tlv;
+mod unwind;
+
+use memory::{Arena, PAGE, WriteScope, invalidate_icache};
+use std::collections::HashMap;
+use std::ffi::{CString, c_char, c_int};
+use std::sync::{Arc, Mutex, RwLock};
+
+/// How references between JIT functions are resolved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Calls {
+    /// References reach function bodies directly. A name is defined once.
+    #[default]
+    Direct,
+    /// References to JIT-defined global functions go through the stand-in
+    /// addresses [`Hooks::entry`] returns, so a later image can replace a
+    /// function by defining its name again.
+    Slots,
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub calls: Calls,
+    /// Bytes of address space for images and code blocks. At most 4 GiB,
+    /// so that ADRP reaches across the whole arena.
+    pub arena_size: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            calls: Calls::Direct,
+            arena_size: 2 << 30,
+        }
+    }
+}
+
+/// Callbacks for replaceable and lazily compiled functions. Names are
+/// Mach-O symbol names, with the C underscore.
+pub trait Hooks: Send + Sync {
+    /// The address of a name that no image defines, such as a function the
+    /// frontend declared but has not compiled. Asked before archives and
+    /// system libraries.
+    fn lookup(&self, name: &str) -> Option<u64> {
+        let _ = name;
+        None
+    }
+    /// In [`Calls::Slots`] mode, the stand-in address for a JIT-defined
+    /// global function, asked while the image that defines it is linked.
+    fn entry(&self, name: &str) -> Option<u64> {
+        let _ = name;
+        None
+    }
+    /// In [`Calls::Slots`] mode, the 8-byte word holding the current address
+    /// of `name`. GOT loads of the name use this word.
+    fn slot(&self, name: &str) -> Option<u64> {
+        let _ = name;
+        None
+    }
+    /// In [`Calls::Slots`] mode, called after an image is written and
+    /// before its symbols are published, with the body of each function
+    /// that [`Hooks::entry`] gave an address.
+    fn define(&self, name: &str, body: u64) {
+        let _ = (name, body);
+    }
+}
+
+/// One input to [`Jit::load`].
+#[derive(Debug)]
+pub enum Unit {
+    /// An owned link unit from keel-asm.
+    Object {
+        name: String,
+        object: keel_object::Object,
+    },
+    /// Mach-O object bytes, such as clang output.
+    MachO { name: String, bytes: Vec<u8> },
+}
+
+/// A symbol defined by a loaded image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    pub address: u64,
+    pub code: bool,
+    pub weak: bool,
+}
+
+/// A loaded image, by load order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageId(pub usize);
+
+#[derive(Default)]
+struct State {
+    symbols: HashMap<String, Symbol>,
+    archives: Vec<(String, Arc<[u8]>)>,
+    /// `(base, size)` of each image, by [`ImageId`].
+    images: Vec<(usize, usize)>,
+    hooks: Option<Arc<dyn Hooks>>,
+}
+
+/// A JIT session: an arena, the symbols its images define, and the archives
+/// later images may draw members from. Shareable across threads; loads are
+/// serialized.
+pub struct Jit {
+    arena: Arena,
+    options: Options,
+    state: Mutex<State>,
+    /// Symbols, readable without waiting for a load.
+    published: RwLock<HashMap<String, Symbol>>,
+}
+
+impl std::fmt::Debug for Jit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Jit")
+            .field("arena", &self.arena)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Resolution of one image's undefined names.
+struct Resolver<'a> {
+    calls: Calls,
+    symbols: &'a HashMap<String, Symbol>,
+    hooks: Option<&'a dyn Hooks>,
+}
+
+impl keel_link::JitSymbols for Resolver<'_> {
+    fn prior(&mut self, name: &str) -> Option<u64> {
+        if name == "__tlv_bootstrap" {
+            return Some(tlv::thunk());
+        }
+        if let Some(symbol) = self.symbols.get(name) {
+            if self.calls == Calls::Slots
+                && symbol.code
+                && let Some(entry) = self.hooks.and_then(|h| h.entry(name))
+            {
+                return Some(entry);
+            }
+            return Some(symbol.address);
+        }
+        self.hooks.and_then(|h| h.lookup(name))
+    }
+    fn system(&mut self, name: &str) -> Option<u64> {
+        dlsym(name)
+    }
+    fn redirect(&mut self, name: &str) -> Option<u64> {
+        if self.calls != Calls::Slots {
+            return None;
+        }
+        self.hooks?.entry(name)
+    }
+    fn slot(&mut self, name: &str) -> Option<u64> {
+        if self.calls != Calls::Slots {
+            return None;
+        }
+        self.hooks?.slot(name)
+    }
+}
+
+/// Look up a Mach-O symbol name in the process's loaded libraries.
+pub fn dlsym(name: &str) -> Option<u64> {
+    // Mach-O names carry the C underscore; dlsym takes C names.
+    let c = CString::new(name.strip_prefix('_')?).ok()?;
+    // SAFETY: dlsym with a NUL-terminated name.
+    let address = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c.as_ptr()) };
+    (!address.is_null()).then_some(address as u64)
+}
+
+impl Jit {
+    /// # Errors
+    /// Returns an error if the arena cannot be mapped.
+    pub fn new(options: Options) -> Result<Self, String> {
+        if options.arena_size > 4 << 30 {
+            return Err("JIT arena must be at most 4 GiB".into());
+        }
+        Ok(Self {
+            arena: Arena::new(options.arena_size)?,
+            options,
+            state: Mutex::new(State::default()),
+            published: RwLock::new(HashMap::new()),
+        })
+    }
+
+    pub fn arena(&self) -> &Arena {
+        &self.arena
+    }
+
+    pub fn options(&self) -> &Options {
+        &self.options
+    }
+
+    pub fn set_hooks(&self, hooks: Arc<dyn Hooks>) {
+        self.state.lock().expect("JIT state lock").hooks = Some(hooks);
+    }
+
+    /// Make an archive's members available to later loads. A load extracts
+    /// a member when it defines a name the load's units need and no image
+    /// or hook defines.
+    pub fn add_archive(&self, name: impl Into<String>, bytes: impl Into<Arc<[u8]>>) {
+        self.state
+            .lock()
+            .expect("JIT state lock")
+            .archives
+            .push((name.into(), bytes.into()));
+    }
+
+    /// The address range `(start, size)` of a loaded image.
+    pub fn image_range(&self, id: ImageId) -> Option<(usize, usize)> {
+        self.state
+            .lock()
+            .expect("JIT state lock")
+            .images
+            .get(id.0)
+            .copied()
+    }
+
+    /// The symbol an image defines under the Mach-O name `name`.
+    pub fn symbol(&self, name: &str) -> Option<Symbol> {
+        self.published
+            .read()
+            .expect("JIT symbol lock")
+            .get(name)
+            .copied()
+    }
+
+    /// The address of a symbol an image defines, or of a system symbol.
+    pub fn lookup(&self, name: &str) -> Option<u64> {
+        self.symbol(name).map(|s| s.address).or_else(|| dlsym(name))
+    }
+
+    /// Link `units` into one image, place it in the arena and run its
+    /// initializers.
+    ///
+    /// # Errors
+    /// Returns a link error, a duplicate definition in [`Calls::Direct`]
+    /// mode, or a mapping failure. A failed load defines nothing.
+    pub fn load(&self, units: Vec<Unit>) -> Result<ImageId, String> {
+        let (id, initializers) = {
+            let mut state = self.state.lock().expect("JIT state lock");
+            self.load_locked(&mut state, units)?
+        };
+        // Initializers may call back into the JIT, so they run unlocked.
+        for initializer in initializers {
+            // SAFETY: the image's initializer table holds function
+            // pointers into the loaded image, which takes no arguments that
+            // its C compiler relied on.
+            let f: extern "C" fn() = unsafe { std::mem::transmute(initializer) };
+            f();
+        }
+        Ok(id)
+    }
+
+    fn load_locked(
+        &self,
+        state: &mut State,
+        units: Vec<Unit>,
+    ) -> Result<(ImageId, Vec<usize>), String> {
+        let mut objects = Vec::new();
+        let mut machos = Vec::new();
+        for unit in units {
+            match unit {
+                Unit::Object { name, object } => {
+                    objects.push(keel_link::ObjectInput { name, object })
+                }
+                Unit::MachO { name, bytes } => machos.push((name, bytes)),
+            }
+        }
+        let inputs: Vec<_> = machos
+            .iter()
+            .map(|(name, bytes)| keel_link::Input { name, bytes })
+            .chain(state.archives.iter().map(|(name, bytes)| keel_link::Input {
+                name,
+                bytes: bytes.as_ref(),
+            }))
+            .collect();
+        let base = self.arena.next_image();
+        let mut resolver = Resolver {
+            calls: self.options.calls,
+            symbols: &state.symbols,
+            hooks: state.hooks.as_deref(),
+        };
+        let bytes = keel_link::link_jit(objects, &inputs, base as u64, &mut resolver)
+            .map_err(|e| e.message().to_owned())?;
+        let image = image::parse(&bytes)?;
+        let end = image
+            .segments
+            .iter()
+            .map(|s| s.address + s.vm_size)
+            .max()
+            .ok_or("JIT image has no segments")?;
+        let size = end - base;
+        if image.segments.iter().any(|s| {
+            s.address < base
+                || s.file_offset
+                    .checked_add(s.file_size)
+                    .is_none_or(|e| e > bytes.len())
+                || s.file_size > s.vm_size
+        }) {
+            return Err("JIT image segment outside its image".into());
+        }
+        let slots = self.options.calls == Calls::Slots;
+        // Check names before mapping anything, so a failed load defines nothing.
+        let mut definitions = Vec::new();
+        for d in &image.definitions {
+            if is_linker_name(&d.name) {
+                continue;
+            }
+            let code = image
+                .sections
+                .get(d.section.wrapping_sub(1))
+                .is_some_and(|s| s.flags & 0x8000_0400 != 0);
+            if let Some(old) = state.symbols.get(&d.name) {
+                if old.weak || d.weak {
+                    // The first weak definition wins, as in a static link.
+                    continue;
+                }
+                if !(slots && code && old.code) {
+                    return Err(format!("duplicate definition `{}`", d.name));
+                }
+            }
+            definitions.push((
+                d.name.clone(),
+                Symbol {
+                    address: d.address as u64,
+                    code,
+                    weak: d.weak,
+                },
+            ));
+        }
+        self.arena.claim_image(base, size)?;
+        self.place(&image, &bytes, base)?;
+        let tls = self.thread_locals(&image)?;
+        if let Some(key) = tls {
+            for s in image.sections.iter().filter(|s| s.kind() == 0x13) {
+                for at in (s.address..s.address + s.size).step_by(24) {
+                    // SAFETY: descriptors are 24-byte triples in this image's
+                    // writable data, which nothing has used yet.
+                    unsafe { ((at + 8) as *mut u64).write(key) };
+                }
+            }
+        }
+        // Read-only after placement, as dyld leaves them.
+        for segment in image
+            .segments
+            .iter()
+            .filter(|s| matches!(s.name.as_str(), "__DATA_CONST" | "__LINKEDIT"))
+        {
+            self.arena
+                .protect_read_only(segment.address, segment.vm_size)?;
+        }
+        let text = image
+            .segments
+            .iter()
+            .find(|s| s.name == "__TEXT")
+            .ok_or("JIT image has no __TEXT")?;
+        let section = |name: &str| {
+            image
+                .sections
+                .iter()
+                .find(|s| s.segment == "__TEXT" && s.name == name)
+                .map_or((0, 0), |s| (s.address, s.size))
+        };
+        unwind::register(unwind::Image {
+            start: text.address,
+            end: text.address + text.vm_size,
+            base,
+            eh_frame: section("__eh_frame"),
+            unwind_info: section("__unwind_info"),
+        })?;
+        gdb::register(base, size);
+        let initializers = image
+            .sections
+            .iter()
+            .filter(|s| s.kind() == 9)
+            .flat_map(|s| (s.address..s.address + s.size).step_by(8))
+            // SAFETY: initializer sections hold resolved function pointers.
+            .map(|at| unsafe { (at as *const usize).read() })
+            .collect();
+        if slots && let Some(hooks) = &state.hooks {
+            for (name, symbol) in &definitions {
+                if symbol.code && hooks.entry(name).is_some() {
+                    hooks.define(name, symbol.address);
+                }
+            }
+        }
+        let mut published = self.published.write().expect("JIT symbol lock");
+        for (name, symbol) in definitions {
+            published.insert(name.clone(), symbol);
+            state.symbols.insert(name, symbol);
+        }
+        drop(published);
+        state.images.push((base, size));
+        Ok((ImageId(state.images.len() - 1), initializers))
+    }
+
+    /// Copy the image's segments to their addresses. `__TEXT` stays in
+    /// `MAP_JIT` memory; the other segments become ordinary data pages.
+    fn place(&self, image: &image::Image, bytes: &[u8], base: usize) -> Result<(), String> {
+        for segment in &image.segments {
+            let size = segment.vm_size.next_multiple_of(PAGE);
+            if !self.arena.contains(segment.address, size) || segment.address < base {
+                return Err("JIT segment outside its image".into());
+            }
+            let contents = &bytes[segment.file_offset..segment.file_offset + segment.file_size];
+            if segment.name == "__TEXT" {
+                let _scope = WriteScope::new();
+                // SAFETY: the range was claimed for this image and is
+                // writable for this thread inside the scope.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        contents.as_ptr(),
+                        segment.address as *mut u8,
+                        contents.len(),
+                    );
+                }
+                invalidate_icache(segment.address, contents.len());
+            } else {
+                self.arena.map_data(segment.address, size)?;
+                // SAFETY: freshly mapped, zeroed, writable pages of this image.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        contents.as_ptr(),
+                        segment.address as *mut u8,
+                        contents.len(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Register the image's TLS template and return its key, if it has
+    /// thread-locals.
+    fn thread_locals(&self, image: &image::Image) -> Result<Option<u64>, String> {
+        let template: Vec<_> = image
+            .sections
+            .iter()
+            .filter(|s| matches!(s.kind(), 0x11 | 0x12))
+            .collect();
+        if !image.sections.iter().any(|s| s.kind() == 0x13) {
+            return Ok(None);
+        }
+        if image.sections.iter().any(|s| s.kind() == 0x15) {
+            return Err("thread-local initializer functions are unsupported".into());
+        }
+        let Some(start) = template.iter().map(|s| s.address).min() else {
+            // Descriptors without template data: every variable is empty.
+            return tlv::register(Vec::new(), 0, 1).map(Some);
+        };
+        let end = template.iter().map(|s| s.address + s.size).max().unwrap();
+        let data_end = template
+            .iter()
+            .filter(|s| s.kind() == 0x11)
+            .map(|s| s.address + s.size)
+            .max()
+            .unwrap_or(start);
+        let alignment = template
+            .iter()
+            .map(|s| 1usize << s.alignment)
+            .max()
+            .unwrap_or(1);
+        // SAFETY: the template lies in this image's mapped data.
+        let data =
+            unsafe { std::slice::from_raw_parts(start as *const u8, data_end - start) }.to_vec();
+        tlv::register(data, end - start, alignment).map(Some)
+    }
+
+    /// Call the C `main` of a loaded image with `args` (including the
+    /// program name) and the process environment, and return its status.
+    /// The process's `_NSGetArgv` and `getprogname` report these arguments.
+    ///
+    /// # Errors
+    /// Returns an error when no image defines `_main` or an argument holds
+    /// a NUL byte.
+    pub fn run_main(&self, args: &[String]) -> Result<i32, String> {
+        let main = self
+            .symbol("_main")
+            .filter(|s| s.code)
+            .ok_or("no loaded image defines `main`")?;
+        let args: Vec<CString> = args
+            .iter()
+            .map(|a| CString::new(a.as_str()).map_err(|_| "argument contains a NUL byte"))
+            .collect::<Result<_, _>>()?;
+        // argv must outlive main, which may store it; leak it.
+        let argv: &'static mut [*mut c_char] = Box::leak(
+            args.into_iter()
+                .map(CString::into_raw)
+                .chain([std::ptr::null_mut()])
+                .collect(),
+        );
+        let argc = (argv.len() - 1) as c_int;
+        unsafe extern "C" {
+            fn _NSGetArgc() -> *mut c_int;
+            fn _NSGetArgv() -> *mut *mut *mut c_char;
+            fn _NSGetEnviron() -> *mut *mut *mut c_char;
+            fn setprogname(name: *const c_char);
+        }
+        // SAFETY: these return pointers to the process's own argument and
+        // environment variables; this thread updates them before main runs.
+        let envp = unsafe {
+            *_NSGetArgc() = argc;
+            *_NSGetArgv() = argv.as_mut_ptr();
+            if argc > 0 {
+                setprogname(argv[0]);
+            }
+            *_NSGetEnviron()
+        };
+        let apple: [*const c_char; 1] = [std::ptr::null()];
+        type Main = unsafe extern "C" fn(
+            c_int,
+            *mut *mut c_char,
+            *mut *mut c_char,
+            *const *const c_char,
+        ) -> c_int;
+        // SAFETY: `_main` is a code symbol of a loaded image with the C
+        // signature of main.
+        let main: Main = unsafe { std::mem::transmute(main.address as usize) };
+        // SAFETY: argv and envp are NUL-terminated arrays of C strings.
+        Ok(unsafe { main(argc, argv.as_mut_ptr(), envp, apple.as_ptr()) })
+    }
+}
+
+/// Names the linker defines for its own use, never published.
+fn is_linker_name(name: &str) -> bool {
+    matches!(name, "__mh_dylib_header" | "___dso_handle")
+        || name.starts_with("section$start$")
+        || name.starts_with("section$end$")
+}

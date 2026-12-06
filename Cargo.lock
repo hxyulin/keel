@@ -385,7 +385,9 @@ dependencies = [
  "keel-codegen",
  "keel-disasm",
  "keel-ir",
+ "keel-jit",
  "keel-link",
+ "keel-object",
  "keel-opt",
  "keel-test-support",
  "keel-util",
@@ -504,6 +506,22 @@ name = "keel-ir-interp"
 version = "0.1.0"
 dependencies = [
  "keel-ir",
+]
+
+[[package]]
+name = "keel-jit"
+version = "0.1.0"
+dependencies = [
+ "keel-asm",
+ "keel-asm-ir",
+ "keel-c",
+ "keel-codegen",
+ "keel-ir",
+ "keel-link",
+ "keel-object",
+ "keel-opt",
+ "keel-test-support",
+ "libc",
 ]
 
 [[package]]

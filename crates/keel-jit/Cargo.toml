@@ -1,0 +1,23 @@
+[package]
+name = "keel-jit"
+description = "In-process loader that links and runs keel link units on arm64 macOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+keel-asm = { path = "../keel-asm" }
+keel-asm-ir = { path = "../keel-asm-ir" }
+keel-codegen = { path = "../keel-codegen" }
+keel-ir = { path = "../keel-ir" }
+keel-link = { path = "../keel-link" }
+keel-object = { path = "../keel-object" }
+libc = "0.2"
+
+[dev-dependencies]
+keel-c = { path = "../keel-c" }
+keel-opt = { path = "../keel-opt" }
+keel-test-support = { path = "../keel-test-support" }
+
+[lints]
+workspace = true
