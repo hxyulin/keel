@@ -187,7 +187,9 @@ mod tests {
         ];
         for (target, bytes) in fixtures {
             let input = temp.0.join(format!("{target}.o"));
-            let output = temp.0.join(format!("{target}.exe"));
+            // The same file name, because Mach-O signatures record it.
+            let output = temp.0.join("out").join(format!("{target}.o"));
+            std::fs::create_dir_all(output.parent().unwrap()).unwrap();
             std::fs::write(&input, &bytes).unwrap();
             let source = Source::open(&input).unwrap();
             assert!(matches!(source, Source::Mapped(_)));
