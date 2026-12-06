@@ -93,7 +93,11 @@ pub(super) fn shorten(program: &mut Program, tables: &[String]) {
         else {
             continue;
         };
-        if *dest != r64(0) || *address != sized(indexed(r64(1), r64(0), 4), 32) {
+        // A zero-extended switch value indexes the table in its own register.
+        let Some(table_index) = address.index else {
+            continue;
+        };
+        if *dest != r64(0) || *address != sized(indexed(r64(1), table_index, 4), 32) {
             continue;
         }
         if let Some(index_load) = index_load {
