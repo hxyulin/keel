@@ -612,6 +612,7 @@ mod tests {
                 }],
                 consumed_properties: BTreeSet::new(),
                 groups: BTreeMap::new(),
+                debug: Vec::new(),
             },
             Unit {
                 name: "strong.o".into(),
@@ -624,6 +625,7 @@ mod tests {
                 relocs: vec![],
                 consumed_properties: BTreeSet::new(),
                 groups: BTreeMap::new(),
+                debug: Vec::new(),
             },
         ];
         let mut globals = crate::elf::Globals::from_iter([
@@ -721,6 +723,7 @@ mod tests {
                 relocs: vec![],
                 consumed_properties: BTreeSet::new(),
                 groups: BTreeMap::new(),
+                debug: Vec::new(),
             });
         }
         let globals = crate::elf::Globals::from_iter([("choice", (1, 1000)), ("common", (0, 2))]);
@@ -809,6 +812,7 @@ mod tests {
                 .collect(),
             consumed_properties: BTreeSet::new(),
             groups: BTreeMap::new(),
+            debug: Vec::new(),
         }];
         let mut globals = crate::elf::Globals::from_iter([("_start", (0, 1))]);
         let remap = collect(
@@ -918,6 +922,7 @@ mod tests {
                 .collect(),
             consumed_properties: BTreeSet::new(),
             groups: BTreeMap::new(),
+            debug: Vec::new(),
         };
         let units = [
             unit(&[(2, 40), (2, 32), (2, 16), (2, 40), (2, 32), (3, 16)]),

@@ -1023,6 +1023,7 @@ mod tests {
             relocs: vec![],
             consumed_properties: BTreeSet::new(),
             groups: BTreeMap::new(),
+            debug: Vec::new(),
         };
         let mut units = vec![unit(0), unit(8)];
         units[0].relocs.push(Reloc {

@@ -4,6 +4,8 @@ mod aarch64_elf;
 mod elf_comdat;
 #[path = "elf/elf_crt_symbols.rs"]
 mod elf_crt_symbols;
+#[path = "elf/elf_debug.rs"]
+mod elf_debug;
 #[path = "elf/elf_debugger.rs"]
 mod elf_debugger;
 #[path = "elf/elf_gc.rs"]

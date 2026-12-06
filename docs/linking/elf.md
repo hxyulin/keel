@@ -65,6 +65,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--gc-sections`, `--no-gc-sections` | Opt-in section garbage collection (last option wins). |
 | `--relax-got`, `--no-relax-got` | Opt-in x86-64 GOT-load relaxation (last option wins). |
 | `--merge-constants`, `--no-merge-constants` | Opt-in record and exact string pooling (last option wins). |
+| `-S`, `--strip-debug` | Omit input `.debug_*` sections. |
 | `--` | End of options. |
 | `--target aarch64-apple-darwin` | Use the [Mach-O linker](macho.md) instead. |
 | `--system ...` | Forward to the Clang driver instead. |
@@ -119,8 +120,9 @@ For bounded GNU script final linking through the library API, see
   segments, zero-filled BSS and a non-executable `GNU_STACK` header. Static
   output has no interpreter or dynamic relocations.
 - Section headers and local/global symbol tables for `readelf`, `nm` and
-  debugger function bounds. Input debug sections are omitted with a warning;
-  other nonallocated metadata is omitted silently.
+  debugger function bounds. Input `.debug_*` sections are kept; see
+  [Debug information](#debug-information). Other nonallocated metadata is
+  omitted silently.
 - `.eh_frame` inputs (PROGBITS or `SHT_X86_64_UNWIND`) merge into one section,
   with a generated `.eh_frame_hdr` and `PT_GNU_EH_FRAME` search index. See
   [Runtime unwind scope](#runtime-unwind-scope).
@@ -129,8 +131,8 @@ For bounded GNU script final linking through the library API, see
 
 Not supported: static libc, static PIE, shared-object
 output, native IFUNC/GNU-unique definitions, REL
-relocations, other allocated notes, unrestricted GNU scripts, identical-code folding,
-general relaxation and source debugging. Runtime-loader IFUNC resolution and
+relocations, other allocated notes, unrestricted GNU scripts, identical-code folding
+and general relaxation. Runtime-loader IFUNC resolution and
 constructors inside input shared libraries do work. Unsupported sections,
 flags, relocations and options are errors. This is not a general GNU ld
 replacement.
@@ -140,6 +142,26 @@ GNU ld's default coalescing and unwind compaction, so intermediate files and
 some final addresses differ from GNU. It preserves COMDAT groups, common and
 weak selection and linked section indices. It rejects REL relocations and
 extended section-index output, and scripted partial links are unsupported.
+
+## Debug information
+
+Each `.debug_*` output section concatenates the input sections of that name
+in input order, as GNU ld does, after the loaded image and with address 0.
+DWARF offsets between debug sections are section-symbol relocations, so each
+unit's debug data stays consistent. In `SHF_MERGE | SHF_STRINGS` sections such
+as `.debug_str` and `.debug_line_str`, equal strings are stored once; suffixes
+of longer strings are not shared.
+
+Supported debug relocations are x86-64 `R_X86_64_64`, `32`, `32S`, `DTPOFF64`
+and `DTPOFF32`, and AArch64 `R_AARCH64_ABS64` and `ABS32`. Debug relocations do
+not extract archive members or keep sections alive under `--gc-sections`. A
+field naming code or data that COMDAT selection or GC discarded holds 0, or 1
+in `.debug_ranges` and `.debug_loc`, where 0 would end a list.
+
+An object whose debug sections are compressed, use another relocation type or
+have unexpected flags keeps none of them, and the link warns. `-S` omits all
+debug sections from executables; `-r` output keeps them with their
+relocations. Linker-script links keep no debug sections.
 
 ## Static archives and shared libraries
 

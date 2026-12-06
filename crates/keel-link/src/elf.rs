@@ -2,6 +2,7 @@
 //! See docs/linking/elf.md for the supported input and execution contract.
 pub(crate) mod aarch64;
 mod bounds;
+mod debug;
 mod dynamic;
 mod gc;
 mod groups;
@@ -90,6 +91,8 @@ pub struct Options {
     pub runpath: Vec<String>,
     /// Write a position-independent executable (`ET_DYN`). Disabled by default.
     pub pie: bool,
+    /// Omit input `.debug_*` sections. Disabled by default.
+    pub strip_debug: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -105,6 +108,7 @@ impl Default for Options {
             interpreter: "/lib64/ld-linux-x86-64.so.2".into(),
             runpath: Vec::new(),
             pie: false,
+            strip_debug: false,
         }
     }
 }
@@ -255,6 +259,7 @@ struct Unit<'a> {
     relocs: Vec<Reloc>,
     consumed_properties: BTreeSet<usize>,
     groups: BTreeMap<usize, usize>,
+    debug: Vec<debug::Input<'a>>,
 }
 impl Unit<'_> {
     fn rewrite_metadata_symbols(&mut self, section: usize, offset: impl Fn(u64) -> Option<u64>) {
@@ -580,7 +585,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     if let Some(header) = unwind_header {
         unwind::emit(&mut bytes, &sections, &unwind_sections, header)?;
     }
-    let (shoff, section_headers) = placed.tables(&mut bytes, dynamic.as_ref())?;
+    let debug = (!options.strip_debug).then(|| debug::Layout::new(&units));
+    let (shoff, section_headers) = placed.tables(&mut bytes, dynamic.as_ref(), debug.as_ref())?;
     let phdrs = program_headers(
         &sections,
         &segments,
@@ -768,7 +774,10 @@ impl<'a> Parsed<'a> {
             relocs: Vec::new(),
             consumed_properties: BTreeSet::new(),
             groups: group_plan.membership.clone(),
+            debug: Vec::new(),
         };
+        // The first reason this object's debug sections cannot be kept.
+        let mut debug_error = None;
         for section in file.sections() {
             if group_plan.discarded.contains(&section.index().0) {
                 continue;
@@ -882,7 +891,10 @@ impl<'a> Parsed<'a> {
             }
             if sh_flags & 2 == 0 {
                 if name.starts_with(".debug") || name.starts_with(".zdebug") {
-                    warnings.push(format!("{}: omitted debug section {name}", input.name));
+                    match debug_input(&section, name, data, sh_flags, kind, arm) {
+                        Ok(debug) => unit.debug.push(debug),
+                        Err(reason) => debug_error = debug_error.or(Some(reason)),
+                    }
                 }
                 continue;
             }
@@ -1047,6 +1059,11 @@ impl<'a> Parsed<'a> {
                     .require_relocations(&sframe_relocations)?;
             }
         }
+        if let Some(reason) = debug_error {
+            // A unit's debug sections refer to each other, so keep all or none.
+            unit.debug.clear();
+            warnings.push(format!("{}: omitted debug sections: {reason}", input.name));
+        }
         unit.symbols.insert(
             0,
             Symbol {
@@ -1146,6 +1163,79 @@ impl<'a> Parsed<'a> {
     }
 }
 
+/// Read a nonallocated `.debug_*` section and its relocations, or say why it
+/// cannot be kept.
+fn debug_input<'a>(
+    section: &object::read::elf::ElfSection64<'a, '_, object::Endianness>,
+    name: String,
+    data: &'a [u8],
+    flags: u64,
+    kind: u32,
+    arm: bool,
+) -> std::result::Result<debug::Input<'a>, String> {
+    use object::elf::{SHF_COMPRESSED, SHF_GROUP, SHF_MERGE, SHF_STRINGS, SHT_PROGBITS};
+    if name.starts_with(".zdebug") || flags & u64::from(SHF_COMPRESSED) != 0 {
+        return Err(format!("{name} is compressed"));
+    }
+    let kept = u64::from(SHF_MERGE | SHF_STRINGS);
+    if kind != SHT_PROGBITS || flags & !(kept | u64::from(SHF_GROUP)) != 0 {
+        return Err(format!("{name} has type {kind} and flags {flags:#x}"));
+    }
+    if data.len() as u64 != section.size() {
+        return Err(format!("{name} has no file contents"));
+    }
+    let align = section.align().max(1);
+    if !align.is_power_of_two() {
+        return Err(format!("{name} has alignment {align}"));
+    }
+    section.elf_linked_rela().map_err(|e| e.to_string())?;
+    let mut relocs = Vec::new();
+    for (offset, r) in section.relocations() {
+        let RelocationFlags::Elf { r_type } = r.flags() else {
+            unreachable!()
+        };
+        if r_type == 0 {
+            continue;
+        }
+        let RelocationTarget::Symbol(symbol) = r.target() else {
+            return Err(format!("{name} has a relocation without a symbol"));
+        };
+        if !debug::supported(r_type, arm) || r.has_implicit_addend() {
+            return Err(format!("{name} has unsupported relocation {r_type}"));
+        }
+        let width = if matches!(r_type, 1 | 17 | 257) { 8 } else { 4 };
+        if offset
+            .checked_add(width)
+            .is_none_or(|end| end > data.len() as u64)
+        {
+            return Err(format!("{name} has a relocation outside its contents"));
+        }
+        relocs.push(Reloc {
+            section: 0,
+            offset,
+            symbol: symbol.0,
+            kind: r_type,
+            addend: r.addend(),
+        });
+    }
+    let flags = flags & kept;
+    Ok(debug::Input {
+        section: section.index().0,
+        name,
+        flags,
+        entsize: if flags == 0 {
+            0
+        } else {
+            section
+                .elf_section_header()
+                .sh_entsize(object::Endianness::Little)
+        },
+        align,
+        data,
+        relocs,
+    })
+}
+
 /// Choose the definition each global name binds to, as `(unit, symbol)`, and
 /// the largest size and alignment requested for each common symbol. The chosen
 /// definition gets the most constraining visibility of all symbols of its name.
@@ -1217,10 +1307,18 @@ fn link_script(
         mut units,
         mut unwind_sections,
         sframe_section,
-        warnings,
+        mut warnings,
         mut note_plan,
         object_properties,
     } = parsed;
+    for unit in &units {
+        if !unit.debug.is_empty() && !options.strip_debug {
+            warnings.push(format!(
+                "{}: omitted debug sections: linker scripts do not keep them",
+                unit.name
+            ));
+        }
+    }
     if sframe_section.is_some() {
         return Err("SFrame reconstruction with linker scripts is unsupported".into());
     }
@@ -1862,6 +1960,27 @@ impl<'a> Placed<'a> {
         self.definition_address(selection.key.0, selection.definition)
     }
 
+    /// The value of a debug section field that holds symbol `si` of unit
+    /// `ui` plus `addend`: an offset into an output debug section, an address,
+    /// or `None` when the definition was discarded.
+    fn debug_address(
+        &self,
+        layout: &debug::Layout,
+        ui: usize,
+        si: usize,
+        addend: i64,
+    ) -> Option<u64> {
+        let s = self.units[ui].symbols.get(&si)?;
+        if !s.global()
+            && let SymbolSection::Section(index) = s.section
+            && let Some(offset) =
+                layout.offset(self.units, ui, index.0, s.value.checked_add_signed(addend)?)
+        {
+            return Some(offset);
+        }
+        Some(self.address(ui, si).ok()?.wrapping_add_signed(addend))
+    }
+
     /// The entry address, which must lie inside an executable section.
     fn entry(&self, name: &str) -> Result<u64> {
         let Self {
@@ -2225,6 +2344,7 @@ impl<'a> Placed<'a> {
         &self,
         bytes: &mut Vec<u8>,
         dynamic: Option<&dynamic::Dynamic>,
+        debug: Option<&debug::Layout>,
     ) -> Result<(u64, usize)> {
         let Self {
             sections,
@@ -2235,8 +2355,6 @@ impl<'a> Placed<'a> {
             common_sizes,
             ..
         } = self;
-        // Section headers and a global symbol table make readelf/nm useful without
-        // promising source debugging or retaining input debug sections.
         let mut names = vec![0];
         let mut headers = vec![[0u8; 64]];
         for (index, s) in sections.iter().enumerate() {
@@ -2256,6 +2374,11 @@ impl<'a> Placed<'a> {
                 s.align,
                 entsize,
             ));
+        }
+        if let Some(layout) = debug {
+            layout.emit(units, bytes, &mut headers, &mut names, |ui, si, addend| {
+                self.debug_address(layout, ui, si, addend)
+            })?;
         }
         if let Some(d) = dynamic {
             let (symtab, indexes) = d.extended_sections(&self.dynamic_exports()?);

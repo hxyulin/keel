@@ -112,6 +112,7 @@ mod tests {
             }],
             consumed_properties: BTreeSet::new(),
             groups: BTreeMap::new(),
+            debug: Vec::new(),
         }
     }
 

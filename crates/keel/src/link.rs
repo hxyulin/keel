@@ -48,6 +48,8 @@ fn system_selector(args: &[String]) -> Option<usize> {
                         | "--no-merge-constants"
                         | "--relax-got"
                         | "--no-relax-got"
+                        | "-S"
+                        | "--strip-debug"
                         | "--static"
                         | "-static"
                         | "-Bstatic"
@@ -445,6 +447,7 @@ fn elf_long_option(arg: &str) -> bool {
             | "Tldata-segment"
             | "pie"
             | "no-pie"
+            | "strip-debug"
     )
 }
 
@@ -533,6 +536,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "--no-gc-sections" => options.gc_sections = false,
             "--merge-constants" => options.merge_constants = true,
             "--no-merge-constants" => options.merge_constants = false,
+            "-S" | "--strip-debug" => options.strip_debug = true,
             "--relax-got" => options.relax_got = true,
             "--no-relax-got" => options.relax_got = false,
             "--dynamic-linker" => {

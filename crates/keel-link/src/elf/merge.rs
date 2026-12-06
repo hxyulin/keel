@@ -1,5 +1,5 @@
 //! Bounded, exact ELF merge-record pooling after selection and GC.
-use super::{Globals, Section, Symbol, Unit};
+use super::{Globals, Reloc, Section, Symbol, Unit};
 use std::collections::BTreeMap;
 
 // Bound auxiliary maps independently of the executable's 512 MiB size limit.
@@ -137,7 +137,9 @@ pub(super) fn constants(sections: &mut [Section], units: &mut [Unit], globals: &
         }
     }
     for (ui, unit) in units.iter().enumerate() {
-        for reloc in &unit.relocs {
+        // Debug fields name merged records too and are rewritten the same way.
+        let debug = unit.debug.iter().flat_map(|d| &d.relocs);
+        for reloc in unit.relocs.iter().chain(debug) {
             let Some((owner, symbol)) = selected(units, globals, ui, reloc.symbol) else {
                 continue;
             };
@@ -176,22 +178,25 @@ pub(super) fn constants(sections: &mut [Section], units: &mut [Unit], globals: &
         }
     }
     // Symbols retain original values until every relocation has been adjusted.
+    let addend = |units: &[Unit], ui: usize, reloc: &Reloc| -> Option<i64> {
+        let (owner, symbol) = selected(units, globals, ui, reloc.symbol)?;
+        let map = maps[symbol.mapped_section(&units[owner].sections)?].as_ref()?;
+        let value = map.offset(symbol.value).expect("admitted symbol offset");
+        let target = target(map, symbol, reloc.addend, reloc.kind).expect("admitted relocation");
+        Some(target as i64 - value as i64)
+    };
     for ui in 0..units.len() {
         for ri in 0..units[ui].relocs.len() {
-            let reloc = &units[ui].relocs[ri];
-            let Some((owner, symbol)) = selected(units, globals, ui, reloc.symbol) else {
-                continue;
-            };
-            let Some(index) = symbol.mapped_section(&units[owner].sections) else {
-                continue;
-            };
-            let Some(map) = &maps[index] else {
-                continue;
-            };
-            let value = map.offset(symbol.value).expect("admitted symbol offset");
-            let target =
-                target(map, symbol, reloc.addend, reloc.kind).expect("admitted relocation");
-            units[ui].relocs[ri].addend = target as i64 - value as i64;
+            if let Some(addend) = addend(units, ui, &units[ui].relocs[ri]) {
+                units[ui].relocs[ri].addend = addend;
+            }
+        }
+        for di in 0..units[ui].debug.len() {
+            for ri in 0..units[ui].debug[di].relocs.len() {
+                if let Some(addend) = addend(units, ui, &units[ui].debug[di].relocs[ri]) {
+                    units[ui].debug[di].relocs[ri].addend = addend;
+                }
+            }
         }
     }
     for unit in units {

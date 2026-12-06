@@ -1,0 +1,135 @@
+use super::object;
+use keel_link::{Input, elf};
+use object::{Object, ObjectSection, ObjectSymbol};
+
+fn link(objects: &[Vec<u8>], options: elf::Options) -> elf::Executable {
+    let inputs = objects
+        .iter()
+        .map(|bytes| Input {
+            name: "debug.o",
+            bytes,
+        })
+        .collect::<Vec<_>>();
+    elf::link(&inputs, options).unwrap()
+}
+
+/// A unit whose `.debug_info` holds a function address, an offset into
+/// `.debug_str` and an offset into its own `.debug_abbrev`.
+fn unit(function: &str, string: &str, extra: &str) -> Vec<u8> {
+    object(&format!(
+        ".section .text.{function},\"ax\",@progbits\n.globl {function}\n{function}: nop\nret\n\
+         .section .debug_abbrev,\"\",@progbits\n.Labbrev: .byte 1, 0\n\
+         .section .debug_str,\"MS\",@progbits,1\n.Lshared: .asciz \"shared\"\n.Lown: .asciz \"{string}\"\n\
+         .section .debug_info,\"\",@progbits\n.quad {function}\n.long .Lshared\n.long .Lown\n.long .Labbrev\n{extra}"
+    ))
+}
+
+fn section<'a>(file: &'a object::File<'a>, name: &str) -> &'a [u8] {
+    file.section_by_name(name).unwrap().data().unwrap()
+}
+
+fn read32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn read64(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+fn string(strings: &[u8], at: u32) -> &str {
+    let tail = &strings[at as usize..];
+    std::str::from_utf8(&tail[..tail.iter().position(|&b| b == 0).unwrap()]).unwrap()
+}
+
+#[test]
+fn debug_sections_are_concatenated_relocated_and_pooled() {
+    let start = object(".text\n.globl _start\n_start: call first\ncall second\nret\n");
+    let exe = link(
+        &[start, unit("first", "a", ""), unit("second", "b", "")],
+        Default::default(),
+    );
+    assert!(exe.warnings.is_empty(), "{:?}", exe.warnings);
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let info = section(&file, ".debug_info");
+    let strings = section(&file, ".debug_str");
+    assert_eq!(info.len(), 40);
+    // Equal strings are stored once.
+    assert_eq!(strings, b"shared\0a\0b\0");
+    let header = file.section_by_name(".debug_str").unwrap();
+    assert_eq!(header.address(), 0);
+    let address = |name| {
+        file.symbols()
+            .find(|s| s.name() == Ok(name))
+            .unwrap()
+            .address()
+    };
+    for (record, (function, own)) in [("first", "a"), ("second", "b")].into_iter().enumerate() {
+        let at = record * 20;
+        assert_eq!(read64(info, at), address(function));
+        assert_eq!(string(strings, read32(info, at + 8)), "shared");
+        assert_eq!(string(strings, read32(info, at + 12)), own);
+        // Each unit's abbreviations follow the previous unit's.
+        assert_eq!(read32(info, at + 16), 2 * record as u32);
+    }
+}
+
+#[test]
+fn fields_naming_collected_code_hold_tombstones() {
+    let start = object(".text\n.globl _start\n_start: ret\n");
+    let ranges = ".section .debug_ranges,\"\",@progbits\n.quad dead\n";
+    let options = elf::Options {
+        gc_sections: true,
+        ..Default::default()
+    };
+    let exe = link(&[start, unit("dead", "a", ranges)], options);
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert!(file.symbols().all(|s| s.name() != Ok("dead")));
+    assert_eq!(read64(section(&file, ".debug_info"), 0), 0);
+    // Zero would end a range list, so collected code there reads as 1.
+    assert_eq!(read64(section(&file, ".debug_ranges"), 0), 1);
+}
+
+#[test]
+fn strip_debug_and_unsupported_relocations_omit_debug_sections() {
+    let start = object(".text\n.globl _start\n_start: call first\nret\n");
+    let objects = [start, unit("first", "a", "")];
+    let stripped = link(
+        &objects,
+        elf::Options {
+            strip_debug: true,
+            ..Default::default()
+        },
+    );
+    assert!(stripped.warnings.is_empty());
+    let file = object::File::parse(stripped.bytes.as_slice()).unwrap();
+    assert!(
+        file.sections()
+            .all(|s| !s.name().unwrap().starts_with(".debug"))
+    );
+
+    let relative = object(&format!(
+        "{}.section .debug_line,\"\",@progbits\n.long _start - .\n",
+        ".text\n.globl _start\n_start: ret\n"
+    ));
+    let exe = link(&[relative], Default::default());
+    assert_eq!(
+        exe.warnings,
+        ["debug.o: omitted debug sections: .debug_line has unsupported relocation 2"]
+    );
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert!(file.section_by_name(".debug_line").is_none());
+}
+
+#[test]
+fn thread_local_debug_locations_are_module_offsets() {
+    let exe = link(
+        &[object(
+            ".text\n.globl _start\n_start: ret\n\
+             .section .tbss,\"awT\",@nobits\n.zero 16\ncounter: .zero 8\n\
+             .section .debug_info,\"\",@progbits\n.quad counter@dtpoff\n",
+        )],
+        Default::default(),
+    );
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert_eq!(read64(section(&file, ".debug_info"), 0), 16);
+}
