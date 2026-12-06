@@ -181,6 +181,10 @@ have unexpected flags keeps none of them, and the link warns. `-S` omits all
 debug sections from executables; `-r` output keeps them with their
 relocations. Linker-script links keep no debug sections.
 
+`.symtab` keeps input local symbols for debuggers and profilers, except `.L`
+temporaries in mergeable sections, which GNU ld and LLD also drop. Hidden and
+internal definitions become local symbols, as the gABI requires.
+
 ## Static archives and shared libraries
 
 Regular GNU/BSD `ar` archives (for example from [`keel archive`](archives.md))
@@ -505,7 +509,7 @@ symbols are not implemented.
 
 Undefined `_GLOBAL_OFFSET_TABLE_` resolves to Keel's `.got` anchor, and in
 dynamic output `_DYNAMIC` resolves to `.dynamic`. These names never extract
-archive members or become imports, appear as hidden `.symtab` symbols, and
+archive members or become imports, appear as hidden local `.symtab` symbols, and
 cannot be defined by inputs. A strong `_DYNAMIC` reference requires dynamic
 output; a weak one in static output is zero. Shared libraries requiring either
 anchor from the executable are rejected. This does not enable `R_X86_64_GOTPC32`,

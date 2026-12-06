@@ -2680,8 +2680,21 @@ impl<'a> Placed<'a> {
         let mut strings = vec![0];
         let mut symbols = vec![0; 24];
         let mut extended = vec![0u32];
-        let mut record = |ui: usize, name, s: &Symbol<'_>| -> Result<bool> {
-            // Nonallocated metadata symbols are not part of the executable image.
+        let mut push = |name: &str, entry: Entry| -> Result<()> {
+            let (info, other, index, absolute, value, size) = entry;
+            symbols.extend_from_slice(&symbol_record(
+                string(&mut strings, name),
+                info,
+                other,
+                symbol_section(index, absolute, &mut extended)?,
+                value,
+                size,
+            ));
+            Ok(())
+        };
+        // The output header, address and size of an input symbol. Nonallocated
+        // metadata symbols are not part of the executable image.
+        let resolve = |ui: usize, name, s: &Symbol<'_>| -> Result<Option<(usize, u64, u64)>> {
             let index = match s.section {
                 SymbolSection::Absolute => 0xfff1,
                 SymbolSection::Common if s.global() => common_locations
@@ -2692,32 +2705,60 @@ impl<'a> Placed<'a> {
                     .mapped_section(&units[ui].sections)
                     .map_or(0, |i| self.headers.of[i]),
             };
-            if index != 0 {
-                symbols.extend_from_slice(&symbol_record(
-                    string(&mut strings, name),
-                    s.info,
-                    s.other,
-                    symbol_section(index, s.section == SymbolSection::Absolute, &mut extended)?,
-                    self.definition_address(ui, s)?,
-                    if s.global() {
-                        common_sizes.get(name).copied().unwrap_or(s.size)
-                    } else {
-                        s.size
-                    },
-                ));
+            if index == 0 {
+                return Ok(None);
             }
-            Ok(index != 0)
+            let size = if s.global() {
+                common_sizes.get(name).copied().unwrap_or(s.size)
+            } else {
+                s.size
+            };
+            Ok(Some((index, self.definition_address(ui, s)?, size)))
         };
+        let record = |ui, name, s: &Symbol<'_>, binding: u8| -> Result<Option<Entry>> {
+            Ok(resolve(ui, name, s)?.map(|(index, value, size)| {
+                let absolute = s.section == SymbolSection::Absolute;
+                (
+                    binding << 4 | s.info & 0xf,
+                    s.other,
+                    index,
+                    absolute,
+                    value,
+                    size,
+                )
+            }))
+        };
+        // A hidden or internal definition binds within the executable, so
+        // the gABI makes it local in the output.
+        let hidden = |s: &Symbol<'_>| matches!(s.other & 3, 1 | 2);
         // Keep local names for debugger function bounds and prologue unwinding.
         // ELF requires all local records to precede the first nonlocal record.
         let mut locals = 1usize;
         for (ui, symbol) in local_symbols(units) {
-            locals += usize::from(record(ui, symbol.name, symbol)?);
+            // GAS keeps `.L` temporaries only where relocations must name a
+            // position in a mergeable section. GNU ld and LLD drop them.
+            if symbol.name.starts_with(".L")
+                && symbol
+                    .mapped_section(&units[ui].sections)
+                    .is_some_and(|i| sections[i].merge.is_some())
+            {
+                continue;
+            }
+            if let Some(entry) = record(ui, symbol.name, symbol, 0)? {
+                push(symbol.name, entry)?;
+                locals += 1;
+            }
         }
-        let first_global = u32::try_from(locals).map_err(|_| "too many local symbols")?;
         for &(name, (ui, si)) in *ordered {
-            record(ui, name, &units[ui].symbols[&si])?;
+            let symbol = &units[ui].symbols[&si];
+            if hidden(symbol)
+                && let Some(entry) = record(ui, name, symbol, 0)?
+            {
+                push(name, entry)?;
+                locals += 1;
+            }
         }
+        // Linker-defined section bounds are hidden too, and absent from .dynsym.
         for (name, &(index, stop)) in *linker_symbols {
             if !units.iter().any(|u| {
                 u.symbols
@@ -2726,15 +2767,19 @@ impl<'a> Placed<'a> {
             }) {
                 continue;
             }
-            // GLOBAL, hidden and absent from .dynsym.
-            symbols.extend_from_slice(&symbol_record(
-                string(&mut strings, name),
-                if linker_owned(name) { 0x11 } else { 0x10 },
-                2,
-                symbol_section(self.headers.of[index], false, &mut extended)?,
-                BASE + sections[index].offset + if stop { sections[index].size } else { 0 },
-                0,
-            ));
+            let value = BASE + sections[index].offset + if stop { sections[index].size } else { 0 };
+            let kind = u8::from(linker_owned(name));
+            push(name, (kind, 2, self.headers.of[index], false, value, 0))?;
+            locals += 1;
+        }
+        let first_global = u32::try_from(locals).map_err(|_| "too many local symbols")?;
+        for &(name, (ui, si)) in *ordered {
+            let symbol = &units[ui].symbols[&si];
+            if !hidden(symbol)
+                && let Some(entry) = record(ui, name, symbol, symbol.info >> 4)?
+            {
+                push(name, entry)?;
+            }
         }
         let shoff = symbol_and_section_tables(
             bytes,
@@ -3019,6 +3064,10 @@ fn extended_symbol_sections(
     Ok(())
 }
 /// One Elf64_Sym record.
+/// A `.symtab` record before its name and section index are encoded:
+/// `(st_info, st_other, header, absolute, st_value, st_size)`.
+type Entry = (u8, u8, usize, bool, u64, u64);
+
 fn symbol_record(name: u32, info: u8, other: u8, section: u16, value: u64, size: u64) -> [u8; 24] {
     let mut record = [0u8; 24];
     put32(&mut record, 0, name);

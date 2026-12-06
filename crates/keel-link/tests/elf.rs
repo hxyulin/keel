@@ -578,6 +578,33 @@ fn executables_export_what_libraries_reference_unless_exporting_all() {
     );
 }
 #[test]
+fn symtab_localizes_hidden_definitions_and_drops_merge_temporaries() {
+    let input = object(&format!(
+        "{START}lea rax, [rip + .LC0]\n.globl shown, concealed\n.hidden concealed\nshown: ret\nconcealed: ret\n\
+         .section .rodata.str1.1,\"aMS\",@progbits,1\n.LC0: .asciz \"text\"\n"
+    ));
+    // Like GAS, the assembler keeps the temporary because it is in a
+    // mergeable section.
+    let symbols = object::File::parse(input.as_slice()).unwrap();
+    assert!(symbols.symbols().any(|s| s.name().unwrap() == ".LC0"));
+    let exe = link(&[input]).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let find = |name: &str| file.symbols().find(|s| s.name().unwrap() == name);
+    assert!(find(".LC0").is_none());
+    assert!(find("shown").unwrap().is_global());
+    let concealed = find("concealed").unwrap();
+    assert!(concealed.is_local());
+    // Every local record precedes sh_info, the first global.
+    let symtab = file.section_by_name(".symtab").unwrap();
+    let shoff = u64::from_le_bytes(exe.bytes[40..48].try_into().unwrap()) as usize;
+    let header = shoff + symtab.index().0 * 64;
+    let first_global = u32::from_le_bytes(exe.bytes[header + 44..header + 48].try_into().unwrap());
+    assert!(
+        file.symbols()
+            .all(|s| s.is_local() == (s.index().0 < first_global as usize))
+    );
+}
+#[test]
 fn relro_covers_dynamic_tables_and_loads_share_file_pages() {
     let main = object(
         ".text\n.globl _start\n_start:\ncall answer\nmov rax,qword ptr [rip+value@GOTPCREL]\nret\n.section .data.rel.ro,\"aw\"\nfixed: .quad answer\n.data\nmutable: .quad 1\n",
