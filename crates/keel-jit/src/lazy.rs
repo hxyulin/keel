@@ -253,7 +253,12 @@ impl Hooks for Functions {
 }
 
 /// Called by the thunk with the chunk's owner word and x16 (`entry + LAZY`).
-extern "C" fn resolve(owner: *const Functions, lazy: u64) -> u64 {
+/// The thunk names it by symbol rather than through an asm operand.
+///
+/// # Safety
+/// `owner` is the owner word of the chunk that holds `lazy`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn keel_jit_lazy_resolve(owner: *const Functions, lazy: u64) -> u64 {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: the owner word of a chunk points at the `Functions` that
         // made it, which outlives JIT code.
@@ -301,7 +306,7 @@ std::arch::global_asm!(
     "and x9, x16, #0xffffffffffffc000",
     "ldr x0, [x9, #8]",
     "mov x1, x16",
-    "bl {resolve}",
+    "bl _keel_jit_lazy_resolve",
     "mov x16, x0",
     "ldp q6, q7, [sp, #176]",
     "ldp q4, q5, [sp, #144]",
@@ -316,7 +321,6 @@ std::arch::global_asm!(
     "ldp x29, x30, [sp], #16",
     "br x16",
     ".cfi_endproc",
-    resolve = sym resolve,
 );
 
 #[cfg(test)]
