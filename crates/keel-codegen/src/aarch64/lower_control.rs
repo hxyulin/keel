@@ -4,7 +4,7 @@ use crate::select::MaskTestSource;
 
 impl FunctionCompiler<'_> {
     fn compare_bit_test(&mut self, compare: Inst) -> Option<BrifTest> {
-        if !self.size_optimized
+        if !(self.size_optimized || self.selection.trees && !self.func.attrs.optnone)
             || self.has_inline_asm
             || self.selection.conditions.contains_key(&compare)
         {

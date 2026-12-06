@@ -417,9 +417,9 @@ Size mode uses `cmn` for signed and unsigned 32- or 64-bit comparisons
 against a negative constant whose magnitude fits the immediate encoding.
 Subtracting that constant and adding its magnitude set the same flags.
 
-When a branch tests an integer sign or a single mask bit, Size mode can
-use `tbz` or `tbnz` without materializing a predicate. Functions containing
-inline assembly keep explicit flag definitions. A target outside the
+When a branch tests an integer sign or a single mask bit, Size mode and tree
+selection use `tbz` or `tbnz` without materializing a predicate. Functions
+containing inline assembly keep explicit flag definitions. A target outside the
 signed 14-bit instruction range uses an inverted bit test over a long
 branch.
 

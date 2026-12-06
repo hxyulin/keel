@@ -527,7 +527,17 @@ fn masked_equality_tests_fuse_with_spills_and_native_execution() {
                     &[&SPILLED, &keel_codegen::aarch64::REGISTERS],
                 ) {
                     let (text, object) = compile(&src, tier, alloc, pools);
-                    assert!(text.contains("\ttst\t"), "{text}");
+                    // Tree selection branches on a single-bit mask directly.
+                    let width_mask = u64::MAX >> (64 - bits);
+                    let bit_test = tier == SelectionTier::Full
+                        && branch
+                        && (mask as u64 & width_mask).count_ones() == 1;
+                    let test = if bit_test {
+                        if cc == "eq" { "\ttbz\t" } else { "\ttbnz\t" }
+                    } else {
+                        "\ttst\t"
+                    };
+                    assert!(text.contains(test), "{text}");
                     assert!(!text.contains("\tand\t"), "{text}");
                     assert!(!text.contains("\tcmp\t"), "{text}");
                     oracle.run(&object, &text);

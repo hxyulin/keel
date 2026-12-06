@@ -34,8 +34,7 @@ Lprivate_acc_block2:
 	; v51 = iconst.i64 0
 	; v18 = icmp.slt v16, v51
 	; brif v18, block5, block4
-	cmp	x15, #0
-	b.lt	Lprivate_acc_block5
+	tbnz	x15, #63, Lprivate_acc_block5
 Lprivate_acc_block4:
 	; v36 = iadd v16, v74
 	add	x13, x15, x13

@@ -541,7 +541,8 @@ impl Covers {
         };
         // TST changes NZCV differently from CMP for non-equality flags.
         // Inline assembly can observe those flags without declaring inputs.
-        let branch_masks = size_comparisons && present.brif && compare_branch;
+        let branch_masks =
+            (size || selection.trees) && !func.attrs.optnone && present.brif && compare_branch;
         if (present.compare || branch_masks)
             && !present.inline_asm
             && selection.enabled(Cover::Aarch64MaskTest)
