@@ -130,7 +130,6 @@ pub struct ImageId(pub usize);
 
 #[derive(Default)]
 struct State {
-    symbols: HashMap<String, Symbol>,
     archives: Vec<(String, Arc<[u8]>)>,
     /// `(base, size)` of each image, by [`ImageId`].
     images: Vec<(usize, usize)>,
@@ -144,7 +143,8 @@ pub struct Jit {
     arena: Arena,
     options: Options,
     state: Mutex<State>,
-    /// Symbols, readable without waiting for a load.
+    /// Symbols, readable without waiting for a load. Only a load, which
+    /// holds `state`, writes them.
     published: RwLock<HashMap<String, Symbol>>,
 }
 
@@ -374,10 +374,11 @@ impl Jit {
             }))
             .collect();
         let base = self.arena.next_image();
+        let symbols = self.published.read().expect("JIT symbol lock");
         let mut resolver = Resolver {
             calls: self.options.calls,
             replaceable: options.replaceable,
-            symbols: &state.symbols,
+            symbols: &symbols,
             hooks: state.hooks.as_deref(),
         };
         let bytes = keel_link::link_jit(objects, &inputs, base as u64, &mut resolver)
@@ -410,7 +411,7 @@ impl Jit {
                 .sections
                 .get(d.section.wrapping_sub(1))
                 .is_some_and(|s| s.flags & 0x8000_0400 != 0);
-            if let Some(old) = state.symbols.get(&d.name) {
+            if let Some(old) = symbols.get(&d.name) {
                 if old.weak || d.weak {
                     // The first weak definition wins, as in a static link.
                     continue;
@@ -490,12 +491,11 @@ impl Jit {
                 }
             }
         }
-        let mut published = self.published.write().expect("JIT symbol lock");
-        for (name, symbol) in definitions {
-            published.insert(name.clone(), symbol);
-            state.symbols.insert(name, symbol);
-        }
-        drop(published);
+        drop(symbols);
+        self.published
+            .write()
+            .expect("JIT symbol lock")
+            .extend(definitions);
         state.images.push((base, size));
         Ok((ImageId(state.images.len() - 1), initializers))
     }
