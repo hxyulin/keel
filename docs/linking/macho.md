@@ -155,7 +155,8 @@ The in-process signer implements the narrow linker ad-hoc contract used by
 LLVM's [lld CodeSignatureSection](https://github.com/llvm/llvm-project/blob/main/lld/MachO/SyntheticSections.cpp):
 `LC_CODE_SIGNATURE` points to an embedded SuperBlob containing one version
 0x20400 CodeDirectory, SHA-256 hashes of 4 KiB file pages (the last page hashes
-only its actual bytes), identifier `keel.native`, `CS_ADHOC | CS_LINKER_SIGNED`,
+only its actual bytes), the output file name as identifier (as in ld64),
+`CS_ADHOC | CS_LINKER_SIGNED`,
 and the `__TEXT` executable segment extent, with `CS_EXECSEG_MAIN_BINARY` for
 executables only. There
 are no special slots, entitlements, requirements, CMS identity, certificate
@@ -188,6 +189,11 @@ signatures leave the destination unchanged and remove the temporary file.
   applying fixups. File-backed data precedes zero-fill data. Section alignment up
   to 64 KiB is retained. Individual and merged sections are limited to 512 MiB;
   out-of-range branches are diagnosed rather than given branch islands.
+- `__TEXT` sections follow ld64's order: `__text`, other code, `__stubs`, the
+  rest in input order, then `__unwind_info` and `__eh_frame`. Linker-made
+  `__got`, `__stubs` and `__common` sections are omitted when empty.
+- Equal NUL-terminated strings in `S_CSTRING_LITERALS` sections, such as
+  `__TEXT,__cstring`, share one copy across all inputs, as in ld64.
 - Code starts right after the load commands, as in ld64 output, not at the
   next page. The header keeps 32 bytes of padding, ld64's and LLD's default,
   besides the 16 bytes the signer needs. An `install_name_tool` edit that
@@ -204,10 +210,13 @@ signatures leave the destination unchanged and remove the temporary file.
   extern at the image header, so C++ static destructors can call
   `__cxa_atexit`.
 - Imports use eager non-lazy binding, one GOT slot per referenced symbol and
-  12-byte `ADRP/LDR/BR x16` stubs for external calls. dyld binds imported
+  12-byte `ADRP/LDR/BR x16` stubs for external calls. As in ld64, a GOT load
+  (`ADRP` plus `LDR x`) of an address fixed inside the image becomes
+  `ADRP/ADD`, and the symbol gets no slot unless something else needs it. dyld binds imported
   pointers and rebases local PIE pointers, and indirect symbol tables describe
   GOT and stubs. Exports use a deterministic trie, so
-  applications can look up their own symbols with `dlsym`.
+  applications can look up their own symbols with `dlsym`. The trie's node
+  order and padding match ld64's.
 - The symbol table includes local functions and data, so backtraces name static
   functions. Assembler labels that start with `L` or `l` are left out. `strip`
   accepts the file.
@@ -226,8 +235,10 @@ signatures leave the destination unchanged and remove the temporary file.
 - Load commands include `LC_BUILD_VERSION`, `LC_SOURCE_VERSION` (0), `LC_MAIN`,
   a content-derived SHA-256 `LC_UUID` (current dyld refuses to launch without
   one) and `LC_CODE_SIGNATURE`.
-- The linker builds a version-1 `__unwind_info` with regular pages, explicit
-  no-unwind gaps, a three-slot personality table pointing at GOT slots, LSDA
+- The linker builds a version-1 `__unwind_info` the way ld64 does: adjacent
+  entries with equal encodings fold, encodings used twice or more go in the
+  common table, and each page is compressed when that holds more entries. It
+  has explicit no-unwind gaps, a three-slot personality table pointing at GOT slots, LSDA
   indexes and DWARF FDE section offsets. Without dead stripping, whole
   `__eh_frame` sections keep their CIE/FDE relative layout.
 
@@ -277,8 +288,8 @@ Objects must be thin little-endian arm64 `MH_OBJECT` files, as produced by
   personality/typeinfo references. Personality and typeinfo symbols must resolve
   through selected dylib interfaces, e.g. `-lc++`. Foreign implicit FDE fixups
   are rejected and need the system linker.
-- `LC_LINKER_OPTIMIZATION_HINT` is accepted and ignored (no instruction
-  sequences are relaxed). Data-in-code payloads are rejected.
+- `LC_LINKER_OPTIMIZATION_HINT` is accepted and ignored (hinted instruction
+  sequences are not relaxed). Data-in-code payloads are rejected.
 - Regular custom code/data sections and `N_NO_DEAD_STRIP` symbols are accepted;
   see [C sections and retain](../frontends/c/extensions.md).
 
@@ -330,7 +341,7 @@ slots; local descriptor pointers rebase and dylib descriptor imports bind
 normally. Export trie entries carry the thread-local kind, and TAPI
 `thread-local-symbols` are imported.
 
-There is no instruction relaxation or synthesized TLS runtime; per-thread
+TLV accesses are not relaxed, and there is no synthesized TLS runtime; per-thread
 allocation follows dyld's TLV implementation, with no extra guarantee for
 over-aligned data. Legacy `S_THREAD_LOCAL_INIT_FUNCTION_POINTERS` is rejected
 (on the tested OS neither Apple-linked nor native-linked probes called its
@@ -511,8 +522,9 @@ dynamic_lookup` and flat namespaces; framework search; reading
 `LC_REEXPORT_DYLIB` targets; custom entry points; legacy `S_COALESCED` sections (other than `__eh_frame`);
 local/absolute weak definitions; symbol aliases and resolvers; general
 interposition; Objective-C metadata; legacy TLS initializer sections;
-arm64e/PAC; data-in-code synthesis; splitting
-literal sections by content or deduplicating them; ICF; relaxation; LOH optimization; branch islands; linker
+arm64e/PAC; data-in-code synthesis;
+`__literal4`, `__literal8` and `__literal16` deduplication; ICF; relaxation
+other than GOT loads; LOH optimization; branch islands; linker
 scripts and order files. Unsupported options and forms are diagnosed.
 
 Only macOS 27 with the macOS 27 SDK has been tested; an older minimum version in
