@@ -90,8 +90,74 @@ only from pointers in data, `Hooks::slot` names the word holding the
 function's current address; GOT loads and stubs use that word instead of an
 image GOT entry. Other code also takes function addresses through the GOT,
 which must then give the entry, so it loads without slots. Hooks run on the
-thread that called `load`, under the loader's lock. After placing an image the loader calls `Hooks::define` with
-each body. Defining an existing function name again in Slots mode replaces it.
+thread that called `load`, under the loader's lock. After placing an image
+the loader calls `Hooks::define` with each body. Defining an existing
+function name again in Slots mode replaces it.
+
+`lazy::Functions` implements these hooks. `Functions::attach` installs it on
+a `Jit` in Slots mode.
+
+### Entries
+
+Every global function gets a 24-byte entry in `MAP_JIT` memory, allocated in
+16 KiB chunks from the arena:
+
+```text
+entry+0   ldr  x16, entry+16    load the slot
+entry+4   br   x16
+entry+8   ldr  x17, chunk+0     lazy path: load the resolver thunk
+entry+12  br   x17              x16 = entry+8 names the function
+entry+16  .quad body            the slot; entry+8 until compiled
+```
+
+The entry is the function's address: references to it from any image, and
+function pointers, use the entry, so they stay equal across replacements.
+`Functions::replace` compiles a module and loads it; each function it
+defines that already exists gets one atomic 8-byte store to its slot. The
+store is to data, so it needs no instruction cache maintenance. Calls that
+start afterwards run the new body, while threads already in an old body
+finish there. Old bodies are never freed.
+
+### Calls through the slot
+
+Code compiled without changes reaches another image's function with a `bl`
+to its entry, which then jumps to the body. `CompileOptions::replaceable()`
+instead sets keel-codegen's `replaceable_functions`: calls and tail calls to
+global functions load the callee from the GOT into x16 and branch through
+it, and the replaceable load makes that GOT word the slot. Codegen then also
+drops what assumes a callee's body: module-local preserved-register proofs,
+call-setup outlining and the compile-speed direct emitter. `compile::module`
+rewrites each `symbol_addr` of a function in such code into a load from a
+private pointer word, which the loader resolves to the entry, so that the
+GOT carries only calls.
+
+On an Apple M-series core, a clang-built recursive `fib` costs 3.5% more per
+call through the slot than with a direct `bl`, and 21-23% more with a `bl`
+to an entry (whether the entry loads the slot or is a patched `b`). On keel
+code under the JIT (`fib`, a loop calling a small hash step, and building
+and freeing binary trees, each over 16 code placements), calls through the
+slot are within 2.2% of direct calls. A `bl` to an entry ranges from 24%
+faster than direct (the hash loop) to equal, so it depends more on the code
+around it.
+
+The frontend must not inline one global function into another: a caller
+that inlined a callee keeps the old body after a replacement. Lowering one
+function per module guarantees that.
+
+### Lazy compilation
+
+`Functions::declare` gives a function an entry whose slot points at the
+entry's own lazy path. The first call reaches a thunk with x16 naming the
+entry. The thunk saves x0-x8 and q0-q7, calls the resolver, restores them
+and jumps to the body, so the call continues with its register arguments,
+its stack arguments and its return address. The resolver asks the
+`Source` set with `Functions::set_source` for the function's keel IR,
+compiles it and loads it, which defines the body. One thread compiles a
+function; other threads that call it meanwhile wait for that compile. A
+thread that calls a function while it is compiling that same function gets
+an error. A call cannot return an error to JIT code, so the resolver prints
+the error and aborts the process. `Functions::prefetch` compiles a declared
+function on a new thread ahead of its first call.
 
 ## Limits
 
@@ -101,3 +167,8 @@ each body. Defining an existing function name again in Slots mode replaces it.
 - Images are never unloaded, and initializers run but terminators
   (`__mod_term_func`) do not; `atexit` handlers run at process exit.
 - Weak definitions do not coalesce across images.
+- Replacement swaps code only. A replacement that changes a function's
+  signature or the layout of data it shares with old code is the
+  frontend's to handle; data definitions cannot be replaced.
+- `Functions` must outlive every thread that runs JIT code, since entry
+  chunks hold a pointer to it.
