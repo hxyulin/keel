@@ -49,6 +49,23 @@ struct Parts {
     split: bool,
     buckets: Buckets,
 }
+/// The edges of a section's units, found before marking. Unit `ui` has
+/// `nodes[starts[ui]..starts[ui + 1]]` and the undefined symbols it demands,
+/// `demands[demand_starts[ui]..demand_starts[ui + 1]]`.
+struct Known {
+    starts: Vec<u32>,
+    nodes: Vec<NodeId>,
+    demand_starts: Vec<u32>,
+    demands: Vec<u32>,
+}
+impl Known {
+    fn nodes(&self, ui: usize) -> &[NodeId] {
+        &self.nodes[self.starts[ui] as usize..self.starts[ui + 1] as usize]
+    }
+    fn demands(&self, ui: usize) -> &[u32] {
+        &self.demands[self.demand_starts[ui] as usize..self.demand_starts[ui + 1] as usize]
+    }
+}
 /// Native fixups are disjoint and ordered, so each unit needs only a range.
 /// Foreign records may be unordered and include prefixes and subtractor pairs.
 enum Buckets {
@@ -242,6 +259,110 @@ impl<'a, 'data> Graph<'a, 'data> {
             }
         }
     }
+    /// [`Graph::symbol`] without caching or demanding it.
+    fn resolved(&self, oi: usize, si: usize) -> Result<Option<NodeId>> {
+        match self.targets[oi]
+            .get(si)
+            .ok_or("relocation symbol index out of range")?
+        {
+            Some(node) => Ok(*node),
+            None => self.place(oi, si)?.map(|p| self.node(p)).transpose(),
+        }
+    }
+    /// What [`Graph::edges`] finds for each unit of a section, without side
+    /// effects. `None` when a unit's edges would fail, so that marking reports
+    /// the error in traversal order.
+    fn known(&self, oi: usize, si: usize) -> Option<Known> {
+        let object = &self.linker.objects[oi];
+        let s = &object.sections[si];
+        let p = &self.parts[oi][si];
+        if s.segment == "__DWARF" {
+            return None;
+        }
+        let records = p.records;
+        let mut known = Known {
+            starts: vec![0],
+            nodes: Vec::new(),
+            demand_starts: vec![0],
+            demands: Vec::new(),
+        };
+        // Graph::edge_node.
+        let edge = |known: &mut Known, r: &Reloc, pointer: bool| -> Option<()> {
+            let node = if r.external {
+                let symbol = object.symbols.get(r.symbol as usize)?;
+                if records && symbol.kind & 0xe == 0xe {
+                    self.definition(oi, r.symbol as usize)
+                        .map(|p| self.node(p))
+                        .transpose()
+                        .ok()?
+                } else {
+                    if symbol.kind & 0xe == 0 && symbol.value == 0 {
+                        known.demands.push(r.symbol);
+                    }
+                    self.resolved(oi, r.symbol as usize).ok()?
+                }
+            } else {
+                let place = self.local_target(oi, r, &s.data, pointer).ok()?;
+                place.map(|p| self.node(p)).transpose().ok()?
+            };
+            known.nodes.extend(node);
+            Some(())
+        };
+        // A difference against a local anchor in unwind metadata's own
+        // section is arithmetic, not an edge.
+        let anchored = |minus: u32| -> Option<bool> {
+            let anchor = object.symbols.get(minus as usize)?;
+            Some(
+                records
+                    && anchor.kind & 0xe == 0xe
+                    && anchor.kind & 1 == 0
+                    && anchor.section == si + 1,
+            )
+        };
+        // Graph::native_edges.
+        let native = |known: &mut Known, r: &Reloc| -> Option<()> {
+            if r.operation == Operation::Difference && !anchored(r.aux)? {
+                let mut minus = r.clone();
+                minus.symbol = r.aux;
+                minus.kind = 1;
+                edge(known, &minus, false)?;
+            }
+            edge(known, r, false)
+        };
+        for ui in 0..p.units.len() {
+            if let Buckets::Ordered(ranges) = &p.buckets {
+                for r in &s.relocs[ranges.get(ui)?.clone()] {
+                    native(&mut known, r)?;
+                }
+            } else {
+                let mut i = 0;
+                while let Some(at) = p.buckets.fixup(ui, i) {
+                    i += 1;
+                    match read::fixups(&s.relocs[at..], 0..usize::MAX).next()?.ok()? {
+                        Fixup::Difference { minus, plus } => {
+                            if !anchored(minus.symbol)? {
+                                edge(&mut known, minus, false)?;
+                            }
+                            edge(&mut known, plus, false)?;
+                        }
+                        Fixup::Native(r) => native(&mut known, r)?,
+                        Fixup::Single { reloc: r, .. } => {
+                            if r.kind > 9 {
+                                return None;
+                            }
+                            let pointer = r.kind == read::UNSIGNED && (r.width as usize) == 8;
+                            edge(&mut known, r, pointer)?;
+                        }
+                    }
+                }
+            }
+            known.starts.push(u32::try_from(known.nodes.len()).ok()?);
+            known
+                .demand_starts
+                .push(u32::try_from(known.demands.len()).ok()?);
+        }
+        Some(known)
+    }
     #[inline]
     fn symbol(&mut self, oi: usize, si: usize) -> Result<Option<NodeId>> {
         let cached = self.targets[oi]
@@ -261,12 +382,17 @@ impl<'a, 'data> Graph<'a, 'data> {
         Ok(node)
     }
     fn symbol_place(&mut self, oi: usize, si: usize) -> Result<Option<Place<'a>>> {
+        let place = self.place(oi, si)?;
+        self.demanded[oi][si] = true;
+        Ok(place)
+    }
+    /// Where symbol `si` of object `oi` is defined, without demanding it.
+    fn place(&self, oi: usize, si: usize) -> Result<Option<Place<'a>>> {
         let linker = self.linker;
         let s = linker.objects[oi]
             .symbols
             .get(si)
             .ok_or("relocation symbol index out of range")?;
-        self.demanded[oi][si] = true;
         let (oi, si) = if s.kind & 1 != 0 || s.kind & 0xe == 0 {
             match linker.global_target(oi, si) {
                 Some(Target::Definition(o, s)) => (o, s),
@@ -304,6 +430,16 @@ impl<'a, 'data> Graph<'a, 'data> {
         if r.external {
             return self.symbol_place(oi, r.symbol as usize);
         }
+        self.local_target(oi, r, data, pointer)
+    }
+    /// [`Graph::target`] of a section-relative relocation.
+    fn local_target(
+        &self,
+        oi: usize,
+        r: &Reloc,
+        data: &[u8],
+        pointer: bool,
+    ) -> Result<Option<Place<'a>>> {
         let si = (r.symbol as usize)
             .checked_sub(1)
             .ok_or("relocation section ordinal out of range")?;
@@ -1020,6 +1156,17 @@ impl Linker<'_> {
                 }
             }
         }
+        // Most edges are found in parallel; marking then only follows them.
+        let known: Vec<Vec<Option<Known>>> = crate::parallel::map(
+            (0..self.objects.len()).collect(),
+            |&oi| object_cost(&self.objects[oi]),
+            32768,
+            |oi| {
+                (0..self.objects[oi].sections.len())
+                    .map(|si| g.known(oi, si))
+                    .collect()
+            },
+        );
         let mut live = vec![false; g.nodes.len()];
         let mut commons = BTreeSet::new();
         let mut edges = Vec::new();
@@ -1031,7 +1178,15 @@ impl Linker<'_> {
             pending.extend_from_slice(&g.owners[g.owner_starts[id]..g.owner_starts[id + 1]]);
             match g.nodes[id] {
                 Node::Unit(oi, si, ui) if g.records(oi, si) => {
-                    g.edges(oi, si, ui, &mut edges)?;
+                    if let Some(known) = &known[oi][si] {
+                        for &demand in known.demands(ui) {
+                            g.demanded[oi][demand as usize] = true;
+                        }
+                        edges.clear();
+                        edges.extend_from_slice(known.nodes(ui));
+                    } else {
+                        g.edges(oi, si, ui, &mut edges)?;
+                    }
                     pending.append(&mut edges);
                     if let Some(cie) = g.parts[oi][si].units[ui].cie {
                         let c = g.parts[oi][si].starting_at(cie).unwrap();
@@ -1043,9 +1198,17 @@ impl Linker<'_> {
                     if s.segment == "__DWARF" {
                         return fail("dead_strip: live reference into debug metadata");
                     }
-                    g.edges(oi, si, ui, &mut edges).map_err(|e| {
-                        format!("{}: {},{}: {e}", self.objects[oi].name, s.segment, s.name)
-                    })?;
+                    if let Some(known) = &known[oi][si] {
+                        for &demand in known.demands(ui) {
+                            g.demanded[oi][demand as usize] = true;
+                        }
+                        edges.clear();
+                        edges.extend_from_slice(known.nodes(ui));
+                    } else {
+                        g.edges(oi, si, ui, &mut edges).map_err(|e| {
+                            format!("{}: {},{}: {e}", self.objects[oi].name, s.segment, s.name)
+                        })?;
+                    }
                     if edges
                         .iter()
                         .any(|n| matches!(g.nodes[n.index()], Node::Unit(o, sec, _) if g.records(o, sec)))
