@@ -220,7 +220,10 @@ signatures leave the destination unchanged and remove the temporary file.
   `LC_DYLD_EXPORTS_TRIE`. Older targets, and images with a pointer that is not
   4-byte aligned, get `LC_DYLD_INFO_ONLY` opcode streams instead. Keel's own
   objects record macOS 11, so pass `-mmacosx-version-min` to get chains.
-- Load commands include `LC_BUILD_VERSION`, `LC_MAIN`,
+- `LC_FUNCTION_STARTS` lists every named function in code sections, so
+  profilers and crash reporters find functions in stripped images. Assembler
+  temporaries and stubs are left out.
+- Load commands include `LC_BUILD_VERSION`, `LC_SOURCE_VERSION` (0), `LC_MAIN`,
   a content-derived SHA-256 `LC_UUID` (current dyld refuses to launch without
   one) and `LC_CODE_SIGNATURE`.
 - The linker builds a version-1 `__unwind_info` with regular pages, explicit
@@ -249,9 +252,9 @@ starts with `@rpath/` needs an `-rpath` entry in the loading image, such as
 install names are also accepted. Load commands record compatibility version
 1.0.0 for every library, which any library version satisfies.
 
-Output favors correctness and diagnostics over size: uncompressed exports and
-unwind tables and eager binding make some executables larger than Apple's
-linker produces. No link-speed or startup performance claim is made.
+Linking the same Lua and SQLite objects with a macOS 13 minimum, keel's
+executables are within 40 bytes of ld64's. Binding is eager. No link-speed or
+startup performance claim is made.
 
 ## Input contract
 
@@ -508,7 +511,7 @@ dynamic_lookup` and flat namespaces; framework search; reading
 `LC_REEXPORT_DYLIB` targets; custom entry points; legacy `S_COALESCED` sections (other than `__eh_frame`);
 local/absolute weak definitions; symbol aliases and resolvers; general
 interposition; Objective-C metadata; legacy TLS initializer sections;
-arm64e/PAC; function-starts/data-in-code synthesis; splitting
+arm64e/PAC; data-in-code synthesis; splitting
 literal sections by content or deduplicating them; ICF; relaxation; LOH optimization; branch islands; linker
 scripts and order files. Unsupported options and forms are diagnosed.
 

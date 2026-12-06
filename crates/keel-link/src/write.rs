@@ -106,6 +106,8 @@ struct Tables {
     /// weak-bind and export for `LC_DYLD_INFO_ONLY`, or chained fixups and
     /// exports.
     fixups: Vec<(u32, u32)>,
+    /// (offset, size) of the `LC_FUNCTION_STARTS` table.
+    function_starts: (u32, u32),
     /// Symbol table offset and count, string table offset and size.
     symtab: [u32; 4],
     locals: u32,
@@ -281,13 +283,14 @@ impl<'data> Linker<'data> {
             None
         };
         let exports = self.exports()?;
-        let tables = if let Some(chains) = chains {
+        let mut tables = if let Some(chains) = chains {
             self.store_records(&chains.records)?;
             vec![chains.table, exports]
         } else {
             let [rebase, binding, weak_binding] = self.dyld_info(&segments)?;
             vec![rebase, binding, weak_binding, exports]
         };
+        tables.push(self.function_starts()?);
         let mut linkedit = Vec::new();
         let mut ranges = Vec::new();
         // strip, install_name_tool and codesign only edit a __LINKEDIT with
@@ -300,6 +303,7 @@ impl<'data> Linker<'data> {
             ranges.push(((file + off) as u32, (linkedit.len() - off) as u32));
         }
         drop(tables);
+        let function_starts = ranges.pop().unwrap();
         let mut strings = vec![0];
         let mut symbols = Vec::new();
         let debug_objects = self.debug_map(&mut symbols, &mut strings)?;
@@ -422,6 +426,7 @@ impl<'data> Linker<'data> {
         };
         let tables = Tables {
             fixups: ranges,
+            function_starts,
             symtab: [
                 symoff as u32,
                 (symbols.len() / 16) as u32,
@@ -823,6 +828,47 @@ impl<'data> Linker<'data> {
         Ok(fixups.into_iter().collect())
     }
 
+    /// The `LC_FUNCTION_STARTS` table: ULEB128 deltas between the sorted
+    /// starts of named functions in code sections, the first from the image
+    /// base, ending with 0. Profilers and crash reporters use it to find
+    /// functions in stripped images. Assembler temporaries are not functions.
+    fn function_starts(&self) -> Result<Vec<u8>> {
+        let code = |out: usize| {
+            let s = &self.outputs[out];
+            s.flags & 0x80000400 != 0 && s.name != "__stubs" && !zero_fill(s.flags)
+        };
+        let mut starts = Vec::new();
+        for (oi, object) in self.objects.iter().enumerate() {
+            for (si, symbol) in object.symbols.iter().enumerate() {
+                // Owned inputs give atoms anonymous symbols; the symbol
+                // table leaves them out too.
+                if symbol.kind & 0xe != 0xe
+                    || symbol.name.is_empty()
+                    || symbol.name.starts_with(['L', 'l'])
+                    || self.discarded.contains(&(oi, symbol.section - 1))
+                {
+                    continue;
+                }
+                let section = &object.sections[symbol.section - 1];
+                if section.output.is_some_and(code)
+                    && section.live_at((symbol.value - section.address) as usize)
+                {
+                    starts.push(self.address(Target::Definition(oi, si))?);
+                }
+            }
+        }
+        starts.sort_unstable();
+        starts.dedup();
+        let mut table = Vec::new();
+        let mut previous = self.base();
+        for start in starts {
+            leb128::unsigned(&mut table, (start - previous).into());
+            previous = start;
+        }
+        table.push(0);
+        Ok(table)
+    }
+
     /// Stores chained-fixup records in the output section data.
     fn store_records(&mut self, records: &[(u64, u64)]) -> Result<()> {
         let mut ids: Vec<_> = (0..self.outputs.len())
@@ -894,6 +940,10 @@ impl<'data> Linker<'data> {
             u64le(&mut commands, 0);
             count += 1;
         }
+        let (starts, starts_size) = t.function_starts;
+        cmd(&mut commands, 0x26, &[starts, starts_size]); // LC_FUNCTION_STARTS
+        cmd(&mut commands, 0x2a, &[0, 0]); // LC_SOURCE_VERSION 0
+        count += 2;
         cmd(
             &mut commands,
             0x32,

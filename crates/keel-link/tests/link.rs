@@ -387,40 +387,85 @@ fn a_common_extracts_the_member_with_its_data_definition() {
 #[test]
 fn linkedit_tables_are_contiguous_and_in_the_order_apple_tools_require() {
     let main = object(
-        ".globl _main\n_main: bl _puts\nret\n.data\n.globl _p\n_p: .quad _main\n.quad _puts\n",
+        ".globl _main\n_main: bl _puts\nbl _helper\nret\n_helper: ret\nLtemp: ret\n.data\n.globl _p\n_p: .quad _main\n.quad _puts\n",
     );
-    let image = keel_link::link(
-        &[Input {
-            name: "main.o",
-            bytes: &main,
-        }],
-        options(),
-    )
-    .unwrap()
-    .bytes;
-    let u32le = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap()) as usize;
-    let mut command = std::collections::BTreeMap::new();
-    let mut at = 32;
-    for _ in 0..u32le(16) {
-        command.insert(u32le(at), at);
-        at += u32le(at + 4);
+    // macOS 11 gets opcode streams, macOS 13 chained fixups.
+    for minimum in [11 << 16, 13 << 16] {
+        let image = keel_link::link(
+            &[Input {
+                name: "main.o",
+                bytes: &main,
+            }],
+            Options {
+                minimum_macos: minimum,
+                ..options()
+            },
+        )
+        .unwrap()
+        .bytes;
+        let u32le = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap()) as usize;
+        let mut command = std::collections::BTreeMap::new();
+        let mut at = 32;
+        for _ in 0..u32le(16) {
+            command.insert(u32le(at), at);
+            at += u32le(at + 4);
+        }
+        let symtab = command[&2];
+        let dysymtab = command[&0xb];
+        let data = |kind: usize| {
+            let at = command[&kind];
+            (u32le(at + 8), u32le(at + 12))
+        };
+        let mut tables: Vec<_> = if let Some(&info) = command.get(&0x80000022) {
+            [8, 16, 24, 40]
+                .map(|field| (u32le(info + field), u32le(info + field + 4)))
+                .into()
+        } else {
+            vec![data(0x80000034), data(0x80000033)]
+        };
+        assert_eq!(command.contains_key(&0x80000034), minimum >= 12 << 16);
+        let (starts, size) = data(0x26);
+        tables.push((starts, size));
+        tables.push((u32le(symtab + 8), u32le(symtab + 12) * 16));
+        tables.push((u32le(dysymtab + 56), u32le(dysymtab + 60) * 4));
+        tables.push((u32le(symtab + 16), u32le(symtab + 20)));
+        for pair in tables.windows(2) {
+            assert!(pair[0].1 != 0, "{tables:x?}");
+            let end = pair[0].0 + pair[0].1;
+            assert_eq!(end.next_multiple_of(8), pair[1].0, "{tables:x?}");
+        }
+        let last = tables.last().unwrap();
+        assert_eq!(last.0 + last.1, image.len());
+        // Function starts name _main and _helper, not the Ltemp label.
+        let file = object::File::parse(image.as_slice()).unwrap();
+        let address = |name| {
+            use object::{Object, ObjectSymbol};
+            file.symbols()
+                .find(|s| s.name() == Ok(name))
+                .unwrap()
+                .address()
+        };
+        let mut decoded = Vec::new();
+        let (mut at, mut previous) = (starts, 0x1_0000_0000);
+        loop {
+            let (mut delta, mut shift) = (0u64, 0);
+            loop {
+                let byte = image[at];
+                at += 1;
+                delta |= u64::from(byte & 0x7f) << shift;
+                shift += 7;
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+            if delta == 0 {
+                break;
+            }
+            previous += delta;
+            decoded.push(previous);
+        }
+        assert_eq!(decoded, [address("_main"), address("_helper")]);
     }
-    let info = command[&0x80000022];
-    let symtab = command[&2];
-    let dysymtab = command[&0xb];
-    let mut tables: Vec<_> = [8, 16, 24, 40]
-        .map(|field| (u32le(info + field), u32le(info + field + 4)))
-        .into();
-    tables.push((u32le(symtab + 8), u32le(symtab + 12) * 16));
-    tables.push((u32le(dysymtab + 56), u32le(dysymtab + 60) * 4));
-    tables.push((u32le(symtab + 16), u32le(symtab + 20)));
-    for pair in tables.windows(2) {
-        assert!(pair[0].1 != 0, "{tables:x?}");
-        let end = pair[0].0 + pair[0].1;
-        assert_eq!(end.next_multiple_of(8), pair[1].0, "{tables:x?}");
-    }
-    let last = tables.last().unwrap();
-    assert_eq!(last.0 + last.1, image.len());
 }
 
 #[test]
