@@ -159,11 +159,11 @@ fn legacy_code_fragments_are_joined_with_nop_alignment_and_dynamic_tags() {
     let f = object::File::parse(exe.bytes.as_slice()).unwrap();
     let t = tags(&f);
     for (name, tag) in [(".init", 12), (".fini", 13)] {
-        let mut spans: Vec<_> = f.sections().filter(|s| s.name().unwrap() == name).collect();
-        spans.sort_by_key(|s| s.address());
-        assert_eq!(t[&tag], spans[0].address());
-        let start = (spans[0].address() - 0x400000) as usize;
-        let tail = (spans[1].address() - 0x400000) as usize;
+        // Both fragments share one output section; the second ends it.
+        let section = f.section_by_name(name).unwrap();
+        assert_eq!(t[&tag], section.address());
+        let start = (section.address() - 0x400000) as usize;
+        let tail = start + section.size() as usize - 2;
         assert_eq!(exe.bytes[start], 0x55);
         assert!(exe.bytes[start + 1..tail].iter().all(|b| *b == 0x90));
         assert_eq!(&exe.bytes[tail..tail + 2], &[0x5d, 0xc3]);

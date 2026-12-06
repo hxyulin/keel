@@ -1,4 +1,4 @@
-//! Registration-table boundaries without merging input section identities.
+//! Registration-table boundaries and the grouping of sections by output name.
 use super::{Result, Section, Unit};
 use object::SymbolSection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,23 +14,22 @@ pub(super) fn ordinary(s: &Section) -> bool {
     identifier(&s.name) && matches!(s.kind, 1 | 8)
 }
 
-/// Use the first occurrence's position, preserving input order within a name.
-/// All indices, symbols and relocations still refer to their original section.
+/// Gather sections that share an output section name (see
+/// [`super::output_name`]) at the first one's position, preserving input
+/// order within a name. All indices, symbols and relocations still refer to
+/// their original section.
 pub(super) fn order(sections: &[Section], indices: Vec<usize>) -> Vec<usize> {
     let mut groups: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for &i in &indices {
-        if ordinary(&sections[i]) {
-            groups.entry(&sections[i].name).or_default().push(i);
-        }
+        groups
+            .entry(super::output_name(&sections[i].name))
+            .or_default()
+            .push(i);
     }
     let mut result = Vec::with_capacity(indices.len());
     for i in indices {
-        if ordinary(&sections[i]) {
-            if let Some(members) = groups.remove(sections[i].name.as_str()) {
-                result.extend(members);
-            }
-        } else {
-            result.push(i);
+        if let Some(members) = groups.remove(super::output_name(&sections[i].name)) {
+            result.extend(members);
         }
     }
     result

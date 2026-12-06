@@ -91,9 +91,15 @@ For bounded GNU script final linking through the library API, see
 
 - Little-endian x86-64 ELF64 `ET_REL` objects with the System V/Linux OS ABI.
 - Allocated PROGBITS code, read-only constants, writable data and NOBITS BSS.
-  Input sections are kept independently, in input order within each
-  permission/zero-fill class. Mergeable strings and constants are kept without
-  deduplication. Power-of-two alignment is bounded by the 512 MiB image limit.
+  Within each permission/zero-fill class, input sections are grouped by output
+  section name in input order, at the first contribution's position. As in the
+  GNU ld default script, `.text.*` goes in `.text`, `.rodata.*` in `.rodata`,
+  `.data.rel.ro.*` in `.data.rel.ro`, other `.data.*` in `.data`, and likewise
+  `.bss`, `.tdata`, `.tbss` and `.gcc_except_table`; other names are their own
+  output section. Adjacent contributions with the same output name, type and
+  permissions share one section header. Each contribution keeps its own
+  alignment, symbols and relocations. Mergeable strings and constants are kept
+  without deduplication unless `--merge-constants` is given. Power-of-two alignment is bounded by the 512 MiB image limit.
 - Local, global, absolute, common and weak symbols. Strong definitions override
   commons and weak definitions; commons combine maximum size and alignment; the
   first weak definition wins. Undefined weak references resolve to zero. Strong
@@ -431,8 +437,8 @@ Allocated PROGBITS/NOBITS sections with C-identifier names (for example
 `registry`, but not `.registry`) are placed contiguously by name, in input
 order, at the first contribution's position within their permission class.
 Same-name contributions must agree on type and WRITE/ALLOC/EXEC flags. Each
-contribution keeps its own section index, symbols, relocations and alignment;
-inter-contribution padding belongs to the span.
+contribution keeps its own symbols, relocations and alignment, and one section
+header spans them, including the padding between them.
 
 Undefined `__start_registry`/`__stop_registry` resolve to the first byte and one
 past the last contribution. They are hidden global NOTYPE symbols, never

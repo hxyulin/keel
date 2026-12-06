@@ -530,12 +530,13 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         &object_properties,
         dynamic.as_ref().is_some_and(|d| !d.stubs.is_empty()),
     )?;
-    let segments = layout(&mut sections, page)?;
+    let (segments, placement) = layout(&mut sections, page)?;
     let mut linker_symbols = bounds;
     linker_symbols.insert("_GLOBAL_OFFSET_TABLE_".into(), (got.section, false));
     if let Some(d) = &dynamic {
         linker_symbols.insert("_DYNAMIC".into(), (d.table, false));
     }
+    let headers = Headers::new(&sections, placement, dynamic.as_ref());
     let placed = Placed {
         tls: tls_header(&sections),
         sections: &sections,
@@ -547,6 +548,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         common_locations: &common_locations,
         common_sizes: &common_sizes,
         relative: &relative,
+        headers: &headers,
         arm,
     };
     let entry = placed.entry(&options.entry)?;
@@ -1813,10 +1815,33 @@ fn tls_header(sections: &[Section]) -> Option<ProgramHeader> {
 }
 
 /// Assign file offsets, keeping initialized and zero-filled TLS adjacent.
-fn layout(sections: &mut [Section], page: u64) -> Result<Vec<Segment>> {
+/// The output section an input section belongs to, following the GNU ld
+/// default script: `.text.*` goes in `.text`, `.rodata.*` in `.rodata`, and so
+/// on. Other names, including lifecycle arrays, are their own output section.
+fn output_name(name: &str) -> &str {
+    const PREFIXES: [&str; 8] = [
+        ".text",
+        ".rodata",
+        ".data.rel.ro",
+        ".data",
+        ".bss",
+        ".tdata",
+        ".tbss",
+        ".gcc_except_table",
+    ];
+    PREFIXES
+        .into_iter()
+        .find(|p| name == *p || name.strip_prefix(p).is_some_and(|s| s.starts_with('.')))
+        .unwrap_or(name)
+}
+
+/// Assign each section its image offset. Returns the LOAD segments and the
+/// sections in the order they were placed.
+fn layout(sections: &mut [Section], page: u64) -> Result<(Vec<Segment>, Vec<usize>)> {
     let has_tdata = sections.iter().any(|s| is_tls(s) && !s.bss);
     let registration_alignments = bounds::alignments(sections);
     let mut segments = Vec::new();
+    let mut placement = Vec::with_capacity(sections.len());
     // Header space holds three LOADs and a non-executable GNU_STACK header.
     let mut cursor = page;
     for permissions in [4, 5, 6] {
@@ -1860,6 +1885,7 @@ fn layout(sections: &mut [Section], page: u64) -> Result<Vec<Segment>> {
                         .unwrap_or(section.align),
                 )?;
                 section.offset = cursor;
+                placement.push(index);
                 cursor = end(cursor, section.size)?;
                 if !bss {
                     file_end = cursor;
@@ -1875,7 +1901,7 @@ fn layout(sections: &mut [Section], page: u64) -> Result<Vec<Segment>> {
             });
         }
     }
-    Ok(segments)
+    Ok((segments, placement))
 }
 
 /// `(r_offset, symbol, r_type, r_addend)` of a dynamic relocation.
@@ -1910,7 +1936,48 @@ struct Placed<'a> {
     common_locations: &'a CommonLocations<'a>,
     common_sizes: &'a BTreeMap<&'a str, u64>,
     relative: &'a pie::Plan,
+    headers: &'a Headers,
     arm: bool,
+}
+
+/// Output section headers. Laid-out sections that are adjacent and share an
+/// output name, type and permissions share one header, as GNU ld output
+/// sections do.
+struct Headers {
+    /// The header index of each section, counting the null header.
+    of: Vec<usize>,
+    /// Each header's sections, in address order.
+    groups: Vec<Vec<usize>>,
+}
+
+impl Headers {
+    fn new(
+        sections: &[Section],
+        placement: Vec<usize>,
+        dynamic: Option<&dynamic::Dynamic>,
+    ) -> Self {
+        let alone = |i: usize| dynamic.is_some_and(|d| d.section_header(i).is_some());
+        let key = |i: usize| {
+            let s = &sections[i];
+            (output_name(&s.name), s.kind, s.flags & 0x407)
+        };
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for i in placement {
+            match groups.last_mut() {
+                Some(last) if !alone(i) && !alone(last[0]) && key(last[0]) == key(i) => {
+                    last.push(i)
+                }
+                _ => groups.push(vec![i]),
+            }
+        }
+        let mut of = vec![0; sections.len()];
+        for (header, members) in groups.iter().enumerate() {
+            for &i in members {
+                of[i] = header + 1;
+            }
+        }
+        Self { of, groups }
+    }
 }
 
 impl<'a> Placed<'a> {
@@ -2319,10 +2386,13 @@ impl<'a> Placed<'a> {
             let s = &units[ui].symbols[&si];
             let index = match s.section {
                 SymbolSection::Absolute => u32::MAX as usize,
-                SymbolSection::Common => {
-                    common_locations.get(name).map(|(i, _)| i + 1).unwrap_or(0)
-                }
-                _ => s.mapped_section(&units[ui].sections).map_or(0, |i| i + 1),
+                SymbolSection::Common => common_locations
+                    .get(name)
+                    .map(|(i, _)| self.headers.of[*i])
+                    .unwrap_or(0),
+                _ => s
+                    .mapped_section(&units[ui].sections)
+                    .map_or(0, |i| self.headers.of[i]),
             };
             if index == 0 {
                 continue;
@@ -2357,21 +2427,42 @@ impl<'a> Placed<'a> {
         } = self;
         let mut names = vec![0];
         let mut headers = vec![[0u8; 64]];
-        for (index, s) in sections.iter().enumerate() {
-            let name = string(&mut names, &s.name);
+        for members in &self.headers.groups {
+            let first = &sections[members[0]];
+            let last = &sections[members[members.len() - 1]];
+            let flags = members.iter().fold(!0, |f, &i| f & sections[i].flags);
+            let entsize = match first.merge {
+                Some((size, _)) if members.iter().all(|&i| sections[i].merge == first.merge) => {
+                    size
+                }
+                _ if matches!(first.kind, 14..=16) => 8,
+                _ => 0,
+            };
             let (kind, link, info, entsize) = dynamic
-                .and_then(|d| d.section_header(index))
-                .unwrap_or((s.kind, 0, 0, if matches!(s.kind, 14..=16) { 8 } else { 0 }));
+                .and_then(|d| d.section_header(members[0]))
+                .map(|(kind, link, info, entsize)| {
+                    let link = if link == 0 {
+                        0
+                    } else {
+                        self.headers.of[link as usize - 1]
+                    };
+                    (kind, link as u32, info, entsize)
+                })
+                .unwrap_or((first.kind, 0, 0, entsize));
             headers.push(shdr(
-                name,
+                string(&mut names, output_name(&first.name)),
                 kind,
-                s.flags,
-                BASE + s.offset,
-                s.offset,
-                s.size,
+                flags,
+                BASE + first.offset,
+                first.offset,
+                last.offset + last.size - first.offset,
                 link,
                 info,
-                s.align,
+                members
+                    .iter()
+                    .map(|&i| sections[i].align)
+                    .max()
+                    .unwrap_or(1),
                 entsize,
             ));
         }
@@ -2387,7 +2478,7 @@ impl<'a> Placed<'a> {
                 &mut headers,
                 &mut names,
                 &indexes,
-                symtab,
+                self.headers.of[symtab - 1],
                 ".dynsym_shndx",
             )?;
         }
@@ -2398,10 +2489,13 @@ impl<'a> Placed<'a> {
             // Nonallocated metadata symbols are not part of the executable image.
             let index = match s.section {
                 SymbolSection::Absolute => 0xfff1,
-                SymbolSection::Common if s.global() => {
-                    common_locations.get(name).map(|(i, _)| i + 1).unwrap_or(0)
-                }
-                _ => s.mapped_section(&units[ui].sections).map_or(0, |i| i + 1),
+                SymbolSection::Common if s.global() => common_locations
+                    .get(name)
+                    .map(|(i, _)| self.headers.of[*i])
+                    .unwrap_or(0),
+                _ => s
+                    .mapped_section(&units[ui].sections)
+                    .map_or(0, |i| self.headers.of[i]),
             };
             if index != 0 {
                 symbols.extend_from_slice(&symbol_record(
@@ -2442,7 +2536,7 @@ impl<'a> Placed<'a> {
                 string(&mut strings, name),
                 if linker_owned(name) { 0x11 } else { 0x10 },
                 2,
-                symbol_section(index + 1, false, &mut extended)?,
+                symbol_section(self.headers.of[index], false, &mut extended)?,
                 BASE + sections[index].offset + if stop { sections[index].size } else { 0 },
                 0,
             ));

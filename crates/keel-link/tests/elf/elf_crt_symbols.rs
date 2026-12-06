@@ -164,12 +164,14 @@ fn empty_clone_tables_share_one_address_despite_intervening_arrays_and_data() {
         pointer(&exe.bytes, &f, "list_pointer"),
         value(&f, "__TMC_END__")
     );
+    // Both empty contributions share one empty output section.
     let tables: Vec<_> = f
         .sections()
         .filter(|s| s.name().unwrap() == ".tm_clone_table")
         .collect();
-    assert_eq!(tables.len(), 2);
-    assert_eq!(tables[0].address(), tables[1].address());
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].size(), 0);
+    assert_eq!(tables[0].address(), value(&f, "__TMC_END__"));
     let bad = obj(
         ".text\n.globl _start\n_start: ret\n.section .tm_clone_table,\"aw\",@progbits\n.p2align 3\n.quad 0,0\n",
     );

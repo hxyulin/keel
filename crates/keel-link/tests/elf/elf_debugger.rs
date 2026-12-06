@@ -29,10 +29,16 @@ fn local_symbols_keep_identity_bounds_and_precede_globals() {
         assert!(helper.is_local());
         assert_eq!(helper.kind(), object::SymbolKind::Text);
         assert_eq!(helper.size(), 2);
+        // Each object's helper follows its own one-byte entry.
+        let entry = file
+            .symbols()
+            .filter(|s| matches!(s.name(), Ok("_start" | "other")))
+            .find(|s| s.address() + 1 == helper.address());
+        assert!(entry.is_some());
         let section = file
             .section_by_index(helper.section_index().unwrap())
             .unwrap();
-        assert_eq!(helper.address(), section.address() + 1);
+        assert_eq!(section.name(), Ok(".text"));
     }
     assert!(!file.symbols().any(|s| s.name().unwrap() == "omitted"));
     let symtab = file.section_by_name(".symtab").unwrap();

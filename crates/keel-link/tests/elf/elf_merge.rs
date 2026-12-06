@@ -44,8 +44,10 @@ fn records_strings_and_absolute_section_addends_share_actual_entries() {
     assert_eq!(word(&candidate.bytes, ptr + 8), value(&file, "first") + 8);
     assert_eq!(word(&candidate.bytes, ptr + 16), value(&file, "hello") + 2);
     assert_eq!(word(&candidate.bytes, ptr + 24), value(&file, "hello") + 2);
-    assert_eq!(rodata(&baseline.bytes), 64);
-    assert_eq!(rodata(&candidate.bytes), 36);
+    // Four contributions of 24, 18, 16 and 6 bytes, with alignment padding.
+    assert_eq!(rodata(&baseline.bytes), 70);
+    // Pools of 24 and 12 bytes and the alignment padding between them.
+    assert_eq!(rodata(&candidate.bytes), 40);
     eprintln!(
         "merge fixture: rodata {} -> {}; image {} -> {}",
         rodata(&baseline.bytes),

@@ -174,10 +174,14 @@ fn executable_definitions_use_static_tls_records() {
         assert_eq!(word(&exe.bytes, got + 24), 1);
         assert_eq!(word(&exe.bytes, got + 32), 0);
         assert_eq!(word(&exe.bytes, got + 48), tp);
-        assert_eq!(
-            word(&exe.bytes, got + 40),
-            f.section_by_name(".text.tls").unwrap().address()
-        );
+        // The descriptor resolver returns the TP offset the descriptor holds.
+        let resolver = (word(&exe.bytes, got + 40) - 0x400000) as usize;
+        let stub: &[u8] = if arm {
+            &[0x00, 0x04, 0x40, 0xf9, 0xc0, 0x03, 0x5f, 0xd6]
+        } else {
+            &[0x48, 0x8b, 0x40, 8, 0xc3]
+        };
+        assert_eq!(&exe.bytes[resolver..resolver + stub.len()], stub);
         assert_eq!(value(&f, "tls"), 0);
     }
 }

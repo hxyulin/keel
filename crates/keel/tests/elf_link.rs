@@ -694,7 +694,7 @@ fn elf_cli_constant_merging_is_explicit_and_rejected_for_partial_links() {
     assert!(result.status.success());
     let baseline = std::fs::read(dir.join("program")).unwrap();
     let file = object::File::parse(baseline.as_slice()).unwrap();
-    assert_eq!(file.section_by_name(".rodata.cst8").unwrap().size(), 16);
+    assert_eq!(file.section_by_name(".rodata").unwrap().size(), 16);
     let result = invoke(&dir, &args);
     assert!(
         result.status.success(),
@@ -703,7 +703,7 @@ fn elf_cli_constant_merging_is_explicit_and_rejected_for_partial_links() {
     );
     let image = std::fs::read(dir.join("program")).unwrap();
     let file = object::File::parse(image.as_slice()).unwrap();
-    assert_eq!(file.section_by_name(".rodata.cst8").unwrap().size(), 8);
+    assert_eq!(file.section_by_name(".rodata").unwrap().size(), 8);
     args.push("-r");
     let result = invoke(&dir, &args);
     assert!(!result.status.success());

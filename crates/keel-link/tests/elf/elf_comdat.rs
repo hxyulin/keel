@@ -24,12 +24,8 @@ fn atomic_first_signature_selection_and_local_targets() {
         assert_eq!(word(&exe, "local_ptr"), value(&f, "payload") + 8);
         let hdr = f.section_by_name(".eh_frame_hdr").unwrap().data().unwrap();
         assert_eq!(u32::from_le_bytes(hdr[8..12].try_into().unwrap()), 1);
-        assert_eq!(
-            f.sections()
-                .filter(|s| s.name().unwrap() == ".data.choice")
-                .count(),
-            1
-        );
+        // One copy of the group's 24 data bytes.
+        assert_eq!(f.section_by_name(".data").unwrap().size(), 24);
         assert!(f.sections().all(|s| !matches!(s.flags(), object::SectionFlags::Elf { sh_flags } if sh_flags & 0x200 != 0)));
     }
 }
@@ -441,7 +437,7 @@ fn nobits_members_are_selected_with_initialized_companions() {
     let f = object::File::parse(exe.bytes.as_slice()).unwrap();
     let bss: Vec<_> = f
         .sections()
-        .filter(|s| s.name().unwrap() == ".bss.choice")
+        .filter(|s| s.name().unwrap() == ".bss")
         .collect();
     assert_eq!(bss.len(), 1);
     assert_eq!(bss[0].size(), 64);

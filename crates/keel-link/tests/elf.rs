@@ -119,7 +119,7 @@ fn common_merges_and_strong_overrides_weak_in_both_orders() {
         );
         let at = (value(&file, "answer") - 0x400000) as usize;
         assert_eq!(&exe.bytes[at..at + 5], &[0xb8, 42, 0, 0, 0]);
-        assert_eq!(file.section_by_name(".bss.common").unwrap().size(), 64);
+        assert_eq!(file.section_by_name(".bss").unwrap().size(), 64);
     }
 }
 
@@ -846,7 +846,7 @@ fn extended_output_section_indexes_round_trip() {
     use std::fmt::Write;
     let mut source = String::from(".text\n.globl _start\n_start: ret\n");
     for i in 0..256_000 {
-        writeln!(source, ".section .data.large{i},\"aw\",@progbits\n.byte 1").unwrap();
+        writeln!(source, ".section .large{i},\"aw\",@progbits\n.byte 1").unwrap();
         if matches!(i, 0xfefe | 0xfeff | 0xffef | 0xfff0 | 0xffff | 0x10000) {
             writeln!(
                 source,
@@ -868,7 +868,7 @@ fn extended_output_section_indexes_round_trip() {
     }) {
         let index = symbol.section_index().unwrap();
         let section = f.section_by_index(index).unwrap();
-        assert!(section.name().unwrap().starts_with(".data.large"));
+        assert!(section.name().unwrap().starts_with(".large"));
         assert!(symbol.address() >= section.address());
         assert!(symbol.address() < section.address() + section.size());
     }

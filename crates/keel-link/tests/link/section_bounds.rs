@@ -89,12 +89,9 @@ fn elf_interleaved_contributions_keep_identity_alignment_and_relocations() {
     assert_eq!(pointer(&f, "first"), value(&f, "target"));
     assert_eq!(pointer(&f, "last"), begin);
     assert!(value(&f, "unrelated") >= end);
-    assert_eq!(
-        f.sections()
-            .filter(|s| s.name().unwrap() == "registry")
-            .count(),
-        2
-    );
+    // One output section spans both contributions.
+    let registry = f.section_by_name("registry").unwrap();
+    assert_eq!((registry.address(), registry.size()), (begin, end - begin));
     assert_eq!(
         u64::from_le_bytes(
             f.section_by_name(".got").unwrap().data().unwrap()[..8]

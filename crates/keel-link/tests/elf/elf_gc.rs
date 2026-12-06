@@ -55,6 +55,11 @@ fn retain_roots_but_plain_used_section_does_not() {
     assert!(ns.iter().any(|s| s == "target"));
     assert!(!ns.iter().any(|s| s == "used"));
 }
+/// The first code byte of symbol `name`.
+fn code_at(exe: &keel_link::elf::Executable, file: &object::File<'_>, name: &str) -> u8 {
+    let address = file.symbol_by_name(name).unwrap().address();
+    exe.bytes[(address - 0x400000) as usize]
+}
 #[test]
 fn weak_loser_relocations_use_strong_winner() {
     let a = object(
@@ -63,8 +68,9 @@ fn weak_loser_relocations_use_strong_winner() {
     let b = object(".section .text.strong,\"ax\"\n.globl choice\nchoice: ret\n");
     let exe = link(&[a, b], true).unwrap();
     let f = object::File::parse(exe.bytes.as_slice()).unwrap();
-    assert!(f.section_by_name(".text.weak").is_none());
-    assert!(f.section_by_name(".text.strong").is_some());
+    // Only `_start` and the strong `ret` remain.
+    assert_eq!(code_at(&exe, &f, "choice"), 0xc3);
+    assert!(!names(&exe).iter().any(|s| s == "absent"));
 }
 #[test]
 fn live_undefined_still_errors_and_common_is_individual() {
@@ -81,7 +87,7 @@ fn live_undefined_still_errors_and_common_is_individual() {
     assert!(ns.iter().any(|s| s == "used"));
     assert!(!ns.iter().any(|s| s == "dead"));
     let f = object::File::parse(exe.bytes.as_slice()).unwrap();
-    assert_eq!(f.section_by_name(".bss.common").unwrap().size(), 8);
+    assert_eq!(f.section_by_name(".bss").unwrap().size(), 8);
 }
 #[test]
 fn constructor_and_live_boundaries_root_selected_contributions() {
@@ -356,7 +362,7 @@ fn common_resolution_keeps_maximum_size_and_alignment_only_for_live_names() {
     let other = object(".comm shared,64,32\n");
     let exe = link(&[root, other], true).unwrap();
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
-    let common = file.section_by_name(".bss.common").unwrap();
+    let common = file.section_by_name(".bss").unwrap();
     assert_eq!(common.size(), 64);
     assert_eq!(common.align(), 32);
     assert!(!names(&exe).iter().any(|s| s == "unused"));
@@ -369,8 +375,8 @@ fn first_weak_winner_drops_loser_code_and_its_dependencies() {
     let second = object(".section .text.second,\"ax\"\n.weak choice\nchoice: call absent\nret\n");
     let exe = link(&[root, first, second], true).unwrap();
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
-    assert!(file.section_by_name(".text.first").is_some());
-    assert!(file.section_by_name(".text.second").is_none());
+    assert_eq!(code_at(&exe, &file, "choice"), 0xc3);
+    assert!(!names(&exe).iter().any(|s| s == "absent"));
 }
 
 #[test]
@@ -413,11 +419,8 @@ fn deep_reverse_order_chain_reaches_cycle_and_discards_unreachable_cycle() {
         .map(|s| (s.name().unwrap(), s.address()))
         .collect();
     for i in 0..COUNT {
-        let data = file
-            .section_by_name(&format!(".data.node{i}"))
-            .unwrap()
-            .data()
-            .unwrap();
+        let at = (addresses[format!("node{i}").as_str()] - 0x400000) as usize;
+        let data = &exe.bytes[at..at + 16];
         let next = addresses[format!("node{}", (i + 1) % COUNT).as_str()];
         assert_eq!(u64::from_le_bytes(data[..8].try_into().unwrap()), next);
         assert_eq!(u64::from_le_bytes(data[8..].try_into().unwrap()), next);
@@ -705,9 +708,9 @@ fn live_raw_reference_to_discarded_weak_definition_keeps_selected_winner() {
     let winner = object(".section .text.strong,\"ax\"\n.globl choice\nchoice: ret\n");
     let exe = link(&[loser, winner], true).unwrap();
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
-    assert!(file.section_by_name(".text.weak").is_none());
+    assert_eq!(code_at(&exe, &file, "choice"), 0xc3);
     assert!(!file.symbols().any(|s| s.name().unwrap() == "absent"));
-    let pointer = file.section_by_name(".data.keep").unwrap().data().unwrap();
+    let pointer = file.section_by_name(".data").unwrap().data().unwrap();
     assert_eq!(
         u64::from_le_bytes(pointer.try_into().unwrap()),
         file.symbol_by_name("choice").unwrap().address()

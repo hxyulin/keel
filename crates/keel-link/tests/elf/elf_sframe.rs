@@ -987,12 +987,7 @@ fn gc_comdat_code_with_ordinary_sframe_has_normal_ownership() {
     let roots = object(".section .data.keep,\"awR\"\n.quad first\n");
     let exe = gc_link(&[fixture(["first", "middle", "last"]), code.clone(), roots]).unwrap();
     assert_eq!(output_records(&exe).len(), 1);
-    assert!(
-        object::File::parse(exe.bytes.as_slice())
-            .unwrap()
-            .section_by_name(".text.peer")
-            .is_some()
-    );
+    assert!(symbol_address(&exe, "peer").is_some());
     let exe = gc_link(&[fixture(["first", "middle", "last"]), code]).unwrap();
     assert!(output_records(&exe).is_empty());
 }
@@ -1047,12 +1042,19 @@ fn gc_local_code_identity_survives_same_named_global_and_compaction() {
     let other = object(".section .text.other,\"ax\"\n.globl local_code\nlocal_code: .zero 80\n");
     let exe = gc_link(&[metadata, other]).unwrap();
     let f = object::File::parse(exe.bytes.as_slice()).unwrap();
-    let address = f.section_by_name(".text.local").unwrap().address();
+    let address = f
+        .symbols()
+        .find(|s| s.name() == Ok("local_code") && s.is_local())
+        .unwrap()
+        .address();
     assert_eq!(
         output_records(&exe).iter().map(|r| r.0).collect::<Vec<_>>(),
         [address, address + 48, address + 64]
     );
-    assert!(f.section_by_name(".text.other").is_none());
+    assert!(
+        f.symbols()
+            .all(|s| s.name() != Ok("local_code") || s.is_local())
+    );
 }
 
 #[test]
@@ -1065,8 +1067,9 @@ fn gc_sorts_records_for_lifecycle_code_contribution_groups() {
     let mut objects = vec![fixture(["first", "middle", "last"])];
     objects.extend(code);
     let exe = gc_link(&objects).unwrap();
+    // Records follow the code: `.text` contributions precede `.init`.
     assert_eq!(
         output_records(&exe).iter().map(|r| r.0).collect::<Vec<_>>(),
-        ["first", "last", "middle"].map(|n| symbol_address(&exe, n).unwrap())
+        ["middle", "first", "last"].map(|n| symbol_address(&exe, n).unwrap())
     );
 }
