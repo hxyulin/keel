@@ -35,30 +35,52 @@ fn pointer(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 // Read every referenced format extent, including sentinel/LSDA indexes and the
-// final regular page. Checking the last nonzero byte would miss unused entries.
+// final page. Checking the last nonzero byte would miss unused entries.
+// Compressed entries decode to their function start and full encoding.
 type ParsedTable = (Vec<(usize, usize)>, usize, Vec<(usize, usize)>, usize);
 fn table(b: &[u8]) -> ParsedTable {
     assert_eq!(word(b, 0), 1);
-    assert_eq!(word(b, 8), 0);
+    assert_eq!(word(b, 4), 28);
+    let common: Vec<usize> = (0..word(b, 8)).map(|i| word(b, 28 + 4 * i)).collect();
     let index = word(b, 20);
     let count = word(b, 24);
+    let half = |at: usize| u16::from_le_bytes(b[at..at + 2].try_into().unwrap()) as usize;
     let mut entries = Vec::new();
     let mut lsdas = Vec::new();
     let mut used = index + count * 12;
     for i in 0..count - 1 {
         let at = index + i * 12;
         let page = word(b, at + 4);
-        assert_eq!(word(b, page), 2);
-        let offset = u16::from_le_bytes(b[page + 4..page + 6].try_into().unwrap()) as usize;
-        let n = u16::from_le_bytes(b[page + 6..page + 8].try_into().unwrap()) as usize;
-        assert!(n > 0 && n <= 511);
-        assert_eq!(word(b, at), word(b, page + offset));
-        used = used.max(page + offset + n * 8);
-        for j in 0..n {
-            entries.push((
-                word(b, page + offset + j * 8),
-                word(b, page + offset + j * 8 + 4),
-            ));
+        let offset = half(page + 4);
+        let n = half(page + 6);
+        assert!(n > 0);
+        let first = word(b, at);
+        match word(b, page) {
+            2 => {
+                assert!(n <= 511);
+                assert_eq!(first, word(b, page + offset));
+                used = used.max(page + offset + n * 8);
+                for j in 0..n {
+                    entries.push((
+                        word(b, page + offset + j * 8),
+                        word(b, page + offset + j * 8 + 4),
+                    ));
+                }
+            }
+            3 => {
+                let local = page + half(page + 8);
+                used = used.max(local + 4 * half(page + 10));
+                for j in 0..n {
+                    let e = word(b, page + offset + j * 4);
+                    let k = e >> 24;
+                    let encoding = common
+                        .get(k)
+                        .copied()
+                        .unwrap_or_else(|| word(b, local + 4 * (k - common.len())));
+                    entries.push((first + (e & 0xff_ffff), encoding));
+                }
+            }
+            kind => panic!("unknown second-level page kind {kind}"),
         }
         let start = word(b, at + 8);
         let end = word(b, at + 20);
@@ -73,7 +95,7 @@ fn table(b: &[u8]) -> ParsedTable {
 }
 
 #[test]
-fn regular_pages_gaps_personalities_lsdas_and_final_relocations_are_exact() {
+fn page_boundaries_gaps_personalities_lsdas_and_final_relocations_are_exact() {
     for count in [0usize, 1, 510, 511, 512, 1022, 1023] {
         for gaps in [false, true] {
             let mut source = String::from(".text\n.globl _main\n_main:\n");
@@ -114,10 +136,14 @@ fn regular_pages_gaps_personalities_lsdas_and_final_relocations_are_exact() {
             assert_eq!(word(b, 16), personalities);
             let lsda_count = count.div_ceil(3);
             assert_eq!(lsdas.len(), lsda_count);
-            assert_eq!(
-                b.len(),
-                40 + personalities * 4 + ranges.div_ceil(511) * 20 + ranges * 8 + lsda_count * 8
-            );
+            // Repeated encodings are shared, so pages may be compressed. The
+            // table is never larger than regular pages.
+            let regular =
+                40 + personalities * 4 + ranges.div_ceil(511) * 20 + ranges * 8 + lsda_count * 8;
+            assert!(b.len() <= regular);
+            if count >= 510 {
+                assert!(b.len() < regular);
+            }
             assert_eq!(used, b.len(), "no unreferenced reservation tail");
             assert_eq!(unwind.size() as usize, b.len());
             for i in 0..count {
@@ -138,8 +164,9 @@ fn regular_pages_gaps_personalities_lsdas_and_final_relocations_are_exact() {
                 }
             }
             let got = file.section_by_name("__got").unwrap();
-            let mut personality_offsets: Vec<_> =
-                (0..personalities).map(|i| word(b, 28 + i * 4)).collect();
+            let mut personality_offsets: Vec<_> = (0..personalities)
+                .map(|i| word(b, word(b, 12) + i * 4))
+                .collect();
             personality_offsets.sort_unstable();
             assert_eq!(
                 personality_offsets,
@@ -166,7 +193,8 @@ fn regular_pages_gaps_personalities_lsdas_and_final_relocations_are_exact() {
 fn planning_accounts_for_address_dependent_gap_changes() {
     // At the conservative size __DATA starts at 0xc000. Shrinking unwind moves
     // it to 0x8000 and removes the gap following _f2. Another plan is required.
-    let source = ".text\n.globl _main\n_main:\nret\n_f1:\nret\n_f2:\nret\n.space 16268\n.data\n_f3:\n.long 0\n.quad _main\n.section __LD,__compact_unwind\n.quad _main\n.long 4\n.long 0x02001000\n.quad 0\n.quad 0\n.quad _f1\n.long 4\n.long 0x02001000\n.quad 0\n.quad 0\n.quad _f2\n.long 16376\n.long 0x02001000\n.quad 0\n.quad 0\n.quad _f3\n.long 4\n.long 0x02001000\n.quad 0\n.quad 0\n";
+    // Unique encodings keep every range unfolded and the page regular.
+    let source = ".text\n.globl _main\n_main:\nret\n_f1:\nret\n_f2:\nret\n.space 16268\n.data\n_f3:\n.long 0\n.quad _main\n.section __LD,__compact_unwind\n.quad _main\n.long 4\n.long 0x02001000\n.quad 0\n.quad 0\n.quad _f1\n.long 4\n.long 0x02002000\n.quad 0\n.quad 0\n.quad _f2\n.long 16376\n.long 0x02003000\n.quad 0\n.quad 0\n.quad _f3\n.long 4\n.long 0x02004000\n.quad 0\n.quad 0\n";
     let source = at_0x4000(source, |source| link(source).unwrap());
     for (length, expected_size, data_address, range_count, boundary) in [
         (16376, 92, 0x8000, 4, false),
@@ -297,7 +325,8 @@ fn weak_copies_keep_their_own_dwarf_unwind_entries() {
 
 #[test]
 fn tlv_metadata_replans_when_an_untracked_tls_template_moves() {
-    let source = ".text\n.globl _main\n_main:\nret\n.section __TEXT,__txttls\n.quad 0\n.tbss _tls,8,3\n.section __LD,__compact_unwind\n.quad _main\n.long 4\n.long 0\n.quad 0\n.quad 0\n.quad 0x100004004\n.long 124\n.long 0\n.quad 0\n.quad 0\n.quad _tls+4294967552\n.long 0\n.long 0\n.quad 0\n.quad 0\n";
+    // Unique encodings keep every range unfolded and the page regular.
+    let source = ".text\n.globl _main\n_main:\nret\n.section __TEXT,__txttls\n.quad 0\n.tbss _tls,8,3\n.section __LD,__compact_unwind\n.quad _main\n.long 4\n.long 0x02001000\n.quad 0\n.quad 0\n.quad 0x100004004\n.long 124\n.long 0x02002000\n.quad 0\n.quad 0\n.quad _tls+4294967552\n.long 0\n.long 0x02003000\n.quad 0\n.quad 0\n";
     let source = at_0x4000(source, tlv_metadata);
     let exe = tlv_metadata(&source);
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();

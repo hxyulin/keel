@@ -226,10 +226,11 @@ fn compact_lsda_and_dwarf_exception_frames_work_after_a_regular_page_boundary() 
     std::fs::create_dir_all(&temp).unwrap();
     let mut source = String::from(".text\n");
     // Dead stripping removes unreferenced functions, so the padding is kept
-    // explicitly.
+    // explicitly. Equal compact encodings would fold into one entry, so each
+    // padding function gets its own FDE, which also keeps the page regular.
     for i in 0..512 {
         source.push_str(&format!(
-            ".no_dead_strip _padding{i}\n_padding{i}:\n.cfi_startproc\nret\n.cfi_endproc\n"
+            ".no_dead_strip _padding{i}\n_padding{i}:\n.cfi_startproc\n.cfi_remember_state\n.cfi_restore_state\nret\n.cfi_endproc\n"
         ));
     }
     // Force only the throwing frame to DWARF without changing its machine

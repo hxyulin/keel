@@ -2,44 +2,240 @@ use crate::*;
 use read::{COMPACT_UNWIND_SIZE, Operation, Reader};
 use write::u32le;
 
-const ENTRIES_PER_PAGE: usize = 511;
+const REGULAR_ENTRIES: usize = 511;
+const PAGE_SIZE: usize = 4096;
+/// ld64's cap on the shared encoding table; compressed entries index it and
+/// the page's own encodings with 8 bits.
+const MAX_COMMON: usize = 127;
 
-// All arrays and regular pages are 4-byte aligned. Keep sizing and emission on
-// the same checked format layout; no final address or encoding affects widths.
-struct Layout {
-    index: usize,
-    lsda: usize,
-    pages: usize,
-    page_count: usize,
-    size: usize,
-}
-impl Layout {
-    fn new(entries: usize, personalities: usize, lsdas: usize) -> Result<Self> {
-        let page_count = entries.div_ceil(ENTRIES_PER_PAGE);
-        let add = |base: usize, count: usize, width: usize| {
-            base.checked_add(count.checked_mul(width).ok_or("unwind size overflow")?)
-                .ok_or("unwind size overflow")
-        };
-        let index = add(28, personalities, 4)?;
-        let lsda = add(
-            index,
-            page_count.checked_add(1).ok_or("unwind size overflow")?,
-            12,
-        )?;
-        let pages = add(lsda, lsdas, 8)?;
-        let size = add(add(pages, page_count, 8)?, entries, 8)?;
-        u32::try_from(size).map_err(|_| "unwind section exceeds 32-bit offsets")?;
-        if size > 512 * 1024 * 1024 {
-            return fail("unwind section exceeds 512 MiB");
-        }
-        Ok(Self {
-            index,
-            lsda,
-            pages,
-            page_count,
-            size,
-        })
+/// The size of regular pages for every range, which the serialized table
+/// never exceeds: it falls back to that form when compression would not
+/// pay for the shared encoding table.
+fn bound(ranges: usize, personalities: usize, lsdas: usize) -> Result<usize> {
+    let pages = ranges.div_ceil(REGULAR_ENTRIES);
+    let size = [
+        (1, 28),
+        (personalities, 4),
+        (pages + 1, 12),
+        (lsdas, 8),
+        (pages, 8),
+        (ranges, 8),
+    ]
+    .into_iter()
+    .try_fold(0usize, |size, (count, width)| {
+        size.checked_add(count.checked_mul(width)?)
+    })
+    .ok_or("unwind size overflow")?;
+    u32::try_from(size).map_err(|_| "unwind section exceeds 32-bit offsets")?;
+    if size > 512 * 1024 * 1024 {
+        return fail("unwind section exceeds 512 MiB");
     }
+    Ok(size)
+}
+
+fn is_dwarf(encoding: u32) -> bool {
+    encoding & 0x0f00_0000 == 0x0300_0000
+}
+
+enum Page {
+    Regular(std::ops::Range<usize>),
+    /// Page-local encodings and each entry's encoding index.
+    Compressed(std::ops::Range<usize>, Vec<u32>, Vec<u8>),
+}
+impl Page {
+    fn range(&self) -> std::ops::Range<usize> {
+        match self {
+            Page::Regular(r) | Page::Compressed(r, _, _) => r.clone(),
+        }
+    }
+    fn size(&self) -> usize {
+        match self {
+            Page::Regular(r) => 8 + 8 * r.len(),
+            Page::Compressed(r, encodings, _) => 12 + 4 * (r.len() + encodings.len()),
+        }
+    }
+}
+
+/// Merge adjacent ranges that unwind the same way, as ld64 does. DWARF
+/// encodings name one FDE each, and LSDAs belong to one function.
+fn fold(ranges: Vec<Entry>) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::with_capacity(ranges.len());
+    for e in ranges {
+        if let Some(last) = out.last_mut()
+            && last.encoding == e.encoding
+            && last.lsda == 0
+            && e.lsda == 0
+            && !is_dwarf(e.encoding)
+        {
+            last.end = e.end;
+            continue;
+        }
+        out.push(e);
+    }
+    out
+}
+
+/// Encodings that two or more entries use, most used first, then in order of
+/// first use.
+fn common_encodings(entries: &[Entry]) -> Vec<u32> {
+    let mut counts: Vec<(u32, usize)> = Vec::new();
+    let mut seen = BTreeMap::new();
+    for e in entries.iter().filter(|e| !is_dwarf(e.encoding)) {
+        let at = *seen.entry(e.encoding).or_insert_with(|| {
+            counts.push((e.encoding, 0));
+            counts.len() - 1
+        });
+        counts[at].1 += 1;
+    }
+    counts.retain(|&(_, count)| count > 1);
+    counts.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    counts.truncate(MAX_COMMON);
+    counts.into_iter().map(|(encoding, _)| encoding).collect()
+}
+
+/// Fill pages front to back. A page is compressed when that holds more
+/// entries than a regular page, or as many in no more bytes. A compressed
+/// page is bounded by its size, 256 encoding indexes and 24-bit offsets.
+fn paginate(entries: &[Entry], common: &[u32]) -> Vec<Page> {
+    let common_index: BTreeMap<u32, u8> = (0u8..).zip(common).map(|(i, &e)| (e, i)).collect();
+    let mut pages = Vec::new();
+    let mut i = 0;
+    while i < entries.len() {
+        let first = entries[i].start;
+        let mut local = Vec::new();
+        let mut local_index = BTreeMap::new();
+        let mut indexes = Vec::new();
+        for e in &entries[i..] {
+            if e.start - first >= 1 << 24 {
+                break;
+            }
+            let known = if is_dwarf(e.encoding) {
+                None
+            } else {
+                common_index
+                    .get(&e.encoding)
+                    .or_else(|| local_index.get(&e.encoding))
+                    .copied()
+            };
+            let new = usize::from(known.is_none());
+            if common.len() + local.len() + new > 256
+                || 12 + 4 * (indexes.len() + 1 + local.len() + new) > PAGE_SIZE
+            {
+                break;
+            }
+            let index = known.unwrap_or_else(|| {
+                let index = (common.len() + local.len()) as u8;
+                local.push(e.encoding);
+                if !is_dwarf(e.encoding) {
+                    local_index.insert(e.encoding, index);
+                }
+                index
+            });
+            indexes.push(index);
+        }
+        let regular = (entries.len() - i).min(REGULAR_ENTRIES);
+        let n = indexes.len();
+        let page = if n > regular || n == regular && 12 + 4 * (n + local.len()) <= 8 + 8 * n {
+            Page::Compressed(i..i + n, local, indexes)
+        } else {
+            Page::Regular(i..i + regular)
+        };
+        i = page.range().end;
+        pages.push(page);
+    }
+    pages
+}
+
+/// The `__unwind_info` section for sorted, gap-filled ranges.
+fn serialize(ranges: Vec<Entry>, personalities: &[u32]) -> Result<Vec<u8>> {
+    let sentinel = ranges.last().map_or(0, |e| e.end);
+    let entries = fold(ranges);
+    let lsdas = entries.iter().filter(|e| e.lsda != 0).count();
+    let mut common = common_encodings(&entries);
+    let mut pages = paginate(&entries, &common);
+    let regular: Vec<_> = (0..entries.len())
+        .step_by(REGULAR_ENTRIES)
+        .map(|i| Page::Regular(i..(i + REGULAR_ENTRIES).min(entries.len())))
+        .collect();
+    let pages_size = |pages: &[Page]| pages.iter().map(Page::size).sum::<usize>();
+    if 4 * common.len() + pages_size(&pages) > pages_size(&regular) {
+        common.clear();
+        pages = regular;
+    }
+    let personality_off = 28 + 4 * common.len();
+    let index_off = personality_off + 4 * personalities.len();
+    let lsda_off = index_off + 12 * (pages.len() + 1);
+    let pages_off = lsda_off + 8 * lsdas;
+    let size = pages_off + pages.iter().map(Page::size).sum::<usize>();
+    if size > bound(entries.len(), personalities.len(), lsdas)? {
+        return fail("internal unwind table exceeds its bound");
+    }
+    let mut out = Vec::with_capacity(size);
+    for n in [
+        1,
+        28,
+        common.len(),
+        personality_off,
+        personalities.len(),
+        index_off,
+        pages.len() + 1,
+    ] {
+        u32le(&mut out, n as u32);
+    }
+    for &n in common.iter().chain(personalities) {
+        u32le(&mut out, n);
+    }
+    let mut lsda_cursor = lsda_off;
+    let mut page_cursor = pages_off;
+    for page in &pages {
+        let range = page.range();
+        for n in [
+            entries[range.start].start,
+            page_cursor as u32,
+            lsda_cursor as u32,
+        ] {
+            u32le(&mut out, n);
+        }
+        lsda_cursor += entries[range].iter().filter(|e| e.lsda != 0).count() * 8;
+        page_cursor += page.size();
+    }
+    for n in [sentinel, 0, lsda_cursor as u32] {
+        u32le(&mut out, n);
+    }
+    for e in entries.iter().filter(|e| e.lsda != 0) {
+        u32le(&mut out, e.start);
+        u32le(&mut out, e.lsda);
+    }
+    let u16le = |out: &mut Vec<u8>, n: usize| out.extend_from_slice(&(n as u16).to_le_bytes());
+    for page in &pages {
+        match page {
+            Page::Regular(range) => {
+                u32le(&mut out, 2);
+                u16le(&mut out, 8);
+                u16le(&mut out, range.len());
+                for e in &entries[range.clone()] {
+                    u32le(&mut out, e.start);
+                    u32le(&mut out, e.encoding);
+                }
+            }
+            Page::Compressed(range, local, indexes) => {
+                u32le(&mut out, 3);
+                u16le(&mut out, 12);
+                u16le(&mut out, range.len());
+                u16le(&mut out, 12 + 4 * range.len());
+                u16le(&mut out, local.len());
+                let first = entries[range.start].start;
+                for (e, &index) in entries[range.clone()].iter().zip(indexes) {
+                    u32le(&mut out, u32::from(index) << 24 | (e.start - first));
+                }
+                for &encoding in local {
+                    u32le(&mut out, encoding);
+                }
+            }
+        }
+    }
+    debug_assert_eq!(out.len(), size);
+    Ok(out)
 }
 #[derive(Clone)]
 struct Entry {
@@ -101,7 +297,7 @@ impl Linker<'_> {
         let ranges = records
             .checked_add(records.saturating_sub(1))
             .ok_or("unwind range count overflow")?;
-        Ok((Layout::new(ranges, count, records)?.size, count))
+        Ok((bound(ranges, count, records)?, count))
     }
 
     // Reuse a successful size calculation only for ordinary pointer records.
@@ -144,99 +340,74 @@ impl Linker<'_> {
     // Preview compact unwind patches in input order with the final relocation
     // validator. No input or output state is changed by provisional layout.
     pub(crate) fn planned_unwind_size(&self, personalities: usize) -> Result<usize> {
-        let mut payloads = Vec::new();
+        // Final encodings hold FDE offsets and GOT-based personality indexes
+        // that layout has not fixed yet. The table's size depends only on
+        // which encodings are equal, so stand-ins with the same equalities
+        // give the same size: each DWARF entry is unique, and a personality is
+        // its GOT key.
+        let mut keys: Vec<String> = Vec::new();
+        let mut dwarf = 0u32;
+        let mut stand_in = |encoding: u32, personality: Option<String>| {
+            if is_dwarf(encoding) {
+                dwarf += 1;
+                return 0x0300_0000 | (dwarf & 0xff_ffff);
+            }
+            let index = personality.map_or(0, |key| {
+                let at = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
+                    keys.push(key);
+                    keys.len() - 1
+                });
+                (at.min(2) + 1) as u32
+            });
+            encoding & !0x3000_0000 | index << 28
+        };
+        let mut entries = Vec::new();
         for (oi, o) in self.objects.iter().enumerate() {
             for (si, s) in o.sections.iter().enumerate() {
-                if s.is_compact_unwind() {
-                    payloads.push(self.preview_compact_unwind(oi, si)?);
+                if !s.is_compact_unwind() {
+                    continue;
+                }
+                let data = self.preview_compact_unwind(oi, si)?;
+                let mut keyed = BTreeMap::new();
+                for rel in s.compact_personalities() {
+                    keyed
+                        .entry(rel.offset as usize)
+                        .or_insert(self.got_key(oi, rel.symbol as usize)?);
+                }
+                for (index, bytes) in compact_records(&data)?.iter().enumerate() {
+                    let r = Reader(bytes);
+                    let (start, end) = function_range(r.u64(0)?, r.u32(8)?, self.base())?;
+                    let encoding = r.u32(12)?;
+                    let key = keyed.get(&(index * COMPACT_UNWIND_SIZE + 16)).cloned();
+                    entries.push(Entry {
+                        start,
+                        end,
+                        encoding: stand_in(encoding, key),
+                        lsda: encoding >> 30 & 1,
+                    });
                 }
             }
-        }
-        // There is at most one LSDA per record, and unwind_bound checked the
-        // total record count before layout. Relocation does not resize records.
-        let mut lsdas = 0;
-        let mut entries = Vec::new();
-        for data in payloads {
-            for bytes in compact_records(&data)? {
-                let r = Reader(bytes);
-                let (start, end) = function_range(r.u64(0)?, r.u32(8)?, self.base())?;
-                entries.push(Entry::unencoded(start, end));
-                lsdas += usize::from(r.u32(12)? & 0x40000000 != 0);
-            }
-        }
-        for (oi, o) in self.objects.iter().enumerate() {
             for u in &o.unwind {
                 let (start, end) =
                     function_range(self.native_unwind_start(oi, u)?, u.length, self.base())?;
-                entries.push(Entry::unencoded(start, end));
-                lsdas += usize::from(u.lsda.is_some());
+                let key = u.personality.map(|si| self.got_key(oi, si)).transpose()?;
+                entries.push(Entry {
+                    start,
+                    end,
+                    encoding: stand_in(u.encoding, key),
+                    lsda: u32::from(u.lsda.is_some()),
+                });
             }
         }
-        Ok(Layout::new(function_ranges(entries)?.len(), personalities, lsdas)?.size)
+        debug_assert!(keys.len() <= personalities);
+        Ok(serialize(function_ranges(entries)?, &vec![0; personalities])?.len())
     }
 
     pub(crate) fn unwind(&self) -> Result<Vec<u8>> {
         let bytes = self.objects.iter().map(dwarf_unwind_bytes).sum();
         let fdes = self.unwind_fdes(crate::parallel::workers(bytes, 64 * 1024))?;
         let (ranges, personalities) = self.unwind_entries(&fdes)?;
-        let sentinel = ranges.last().map_or(0, |e| e.end);
-        let layout = Layout::new(
-            ranges.len(),
-            personalities.len(),
-            ranges.iter().filter(|e| e.lsda != 0).count(),
-        )?;
-        let personality_off = 28;
-        let index_off = layout.index;
-        let lsda_off = layout.lsda;
-        let pages_off = layout.pages;
-        let page_count = layout.page_count;
-        let mut out = Vec::with_capacity(layout.size);
-        for n in [
-            1,
-            28,
-            0,
-            personality_off as u32,
-            personalities.len() as u32,
-            index_off as u32,
-            (page_count + 1) as u32,
-        ] {
-            u32le(&mut out, n);
-        }
-        for p in personalities {
-            u32le(&mut out, p);
-        }
-        let mut lsda_cursor = lsda_off;
-        let mut page_cursor = pages_off;
-        for chunk in ranges.chunks(ENTRIES_PER_PAGE) {
-            for n in [chunk[0].start, page_cursor as u32, lsda_cursor as u32] {
-                u32le(&mut out, n);
-            }
-            lsda_cursor += chunk.iter().filter(|e| e.lsda != 0).count() * 8;
-            page_cursor += 8 + chunk.len() * 8;
-        }
-        for n in [sentinel, 0, lsda_cursor as u32] {
-            u32le(&mut out, n);
-        }
-        for e in &ranges {
-            if e.lsda != 0 {
-                u32le(&mut out, e.start);
-                u32le(&mut out, e.lsda);
-            }
-        }
-        out.resize(pages_off, 0);
-        for chunk in ranges.chunks(ENTRIES_PER_PAGE) {
-            u32le(&mut out, 2);
-            out.extend_from_slice(&8u16.to_le_bytes());
-            out.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
-            for e in chunk {
-                u32le(&mut out, e.start);
-                u32le(&mut out, e.encoding);
-            }
-        }
-        if out.len() != layout.size {
-            return fail("internal unwind serialization size mismatch");
-        }
-        Ok(out)
+        serialize(ranges, &personalities)
     }
 
     // Decode independent object contributions before restoring input order.
@@ -795,11 +966,116 @@ mod tests {
 
     #[test]
     fn size_and_function_range_overflows_are_errors() {
-        assert!(Layout::new(usize::MAX, 0, 0).is_err());
-        assert!(Layout::new(0, usize::MAX, 0).is_err());
-        assert!(Layout::new(0, 0, usize::MAX).is_err());
-        assert!(Layout::new(1 << 29, 0, 0).is_err());
+        assert!(bound(usize::MAX, 0, 0).is_err());
+        assert!(bound(0, usize::MAX, 0).is_err());
+        assert!(bound(0, 0, usize::MAX).is_err());
+        assert!(bound(1 << 29, 0, 0).is_err());
         assert!(function_range(BASE - 1, 0, BASE).is_err());
         assert!(function_range(BASE + u32::MAX as u64, 1, BASE).is_err());
+    }
+
+    fn entry(start: u32, encoding: u32, lsda: u32) -> Entry {
+        Entry {
+            start,
+            end: start + 4,
+            encoding,
+            lsda,
+        }
+    }
+    /// Contiguous 4-byte functions with the given encodings.
+    fn entries(encodings: impl IntoIterator<Item = u32>) -> Vec<Entry> {
+        (0u32..)
+            .zip(encodings)
+            .map(|(i, e)| entry(i * 4, e, 0))
+            .collect()
+    }
+    /// Each page's kind and its decoded (start, encoding) entries.
+    fn decode(b: &[u8]) -> Vec<(u32, Vec<(u32, u32)>)> {
+        let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let half = |at: usize| u16::from_le_bytes(b[at..at + 2].try_into().unwrap()) as usize;
+        let common: Vec<u32> = (0..word(8) as usize).map(|i| word(28 + 4 * i)).collect();
+        let index = word(20) as usize;
+        (0..word(24) as usize - 1)
+            .map(|i| {
+                let page = word(index + 12 * i + 4) as usize;
+                let first = word(index + 12 * i);
+                let kind = word(page);
+                let (entries, count) = (page + half(page + 4), half(page + 6));
+                let decoded = (0..count)
+                    .map(|j| {
+                        if kind == 2 {
+                            return (word(entries + 8 * j), word(entries + 8 * j + 4));
+                        }
+                        let e = word(entries + 4 * j);
+                        let k = (e >> 24) as usize;
+                        let encoding = common.get(k).copied().unwrap_or_else(|| {
+                            word(page + half(page + 8) + 4 * (k - common.len()))
+                        });
+                        (first + (e & 0xff_ffff), encoding)
+                    })
+                    .collect();
+                (kind, decoded)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn adjacent_equal_encodings_fold_and_repeated_ones_are_common() {
+        let mut ranges = entries([0x0400_0000, 0x0400_0000, 0x0200_0000, 0x0300_0010]);
+        ranges.extend([entry(16, 0x0300_0020, 0), entry(20, 0x0200_0000, 0)]);
+        ranges.extend([entry(24, 0x4200_0000, 8), entry(28, 0x4200_0000, 16)]);
+        ranges.push(entry(32, 0x0200_1000, 0));
+        let b = serialize(ranges, &[]).unwrap();
+        // Ties keep first-use order. LSDA entries never fold, so theirs repeats.
+        let common: Vec<_> = b[28..36]
+            .chunks(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!((b[8], common), (2, vec![0x0200_0000, 0x4200_0000]));
+        assert_eq!(
+            decode(&b),
+            [(
+                3,
+                vec![
+                    (0, 0x0400_0000),
+                    (8, 0x0200_0000),
+                    (12, 0x0300_0010),
+                    (16, 0x0300_0020),
+                    (20, 0x0200_0000),
+                    (24, 0x4200_0000),
+                    (28, 0x4200_0000),
+                    (32, 0x0200_1000),
+                ]
+            )]
+        );
+        // The sentinel ends the last function, folded or not.
+        let sentinel = u32::from_le_bytes(b[48..52].try_into().unwrap());
+        assert_eq!(sentinel, 36);
+    }
+
+    #[test]
+    fn pages_pick_the_kind_that_holds_more_entries() {
+        // Unique DWARF encodings fill a compressed page's 256 indexes, so a
+        // regular page holds more; the last 89 cost fewer bytes regular too.
+        let dwarf = serialize(entries((0..600).map(|i| 0x0300_0000 | i)), &[]).unwrap();
+        let pages = decode(&dwarf);
+        assert_eq!(
+            pages.iter().map(|p| (p.0, p.1.len())).collect::<Vec<_>>(),
+            [(2, 511), (2, 89)]
+        );
+        assert_eq!(dwarf.len(), bound(600, 0, 0).unwrap());
+        // Alternating common encodings fit 1021 entries in one compressed page.
+        let alternating = (0..1500).map(|i| 0x0200_0000 | (i % 2) << 12);
+        let b = serialize(entries(alternating), &[]).unwrap();
+        let pages = decode(&b);
+        assert_eq!(
+            pages.iter().map(|p| (p.0, p.1.len())).collect::<Vec<_>>(),
+            [(3, 1021), (3, 479)]
+        );
+        assert!(b.len() < bound(1500, 0, 0).unwrap());
+        // A compressed page's entry offsets are 24 bits.
+        let far = vec![entry(0, 0x0200_0000, 0), entry(1 << 24, 0x0400_0000, 0)];
+        let pages = decode(&serialize(far, &[]).unwrap());
+        assert_eq!(pages, [(2, vec![(0, 0x0200_0000), (1 << 24, 0x0400_0000)])]);
     }
 }
