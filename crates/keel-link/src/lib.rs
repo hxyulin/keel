@@ -430,19 +430,25 @@ fn prepare_inputs<'a>(
     {
         return fail("rpaths must be nonempty without NUL bytes");
     }
+    let is_archive = |input: &Input| input.bytes.starts_with(b"!<arch>\n");
+    let retain_debug = options.debug_directory.is_some();
+    // Objects parse in parallel; errors still surface in input order.
+    let mut parsed = parallel::map(
+        inputs.iter().filter(|input| !is_archive(input)).collect(),
+        |input| input.bytes.len(),
+        1 << 20,
+        |input| Object::parse(input.name, input.bytes, retain_debug),
+    )
+    .into_iter();
     let mut archives = Vec::new();
     let mut archive_bodies = Vec::new();
     for input in inputs {
-        if input.bytes.starts_with(b"!<arch>\n") {
+        if is_archive(input) {
             let (members, bodies) = read::archive(input.name, input.bytes)?;
             archives.extend(members);
             archive_bodies.extend(bodies);
         } else {
-            objects.push(Object::parse(
-                input.name,
-                input.bytes,
-                options.debug_directory.is_some(),
-            )?);
+            objects.push(parsed.next().expect("one result per object")?);
         }
     }
     // A JIT image does not extract members for names earlier images define.
