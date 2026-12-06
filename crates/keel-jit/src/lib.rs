@@ -12,6 +12,7 @@
 
 pub mod compile;
 mod dladdr;
+mod executable;
 mod gdb;
 mod image;
 pub mod lazy;
@@ -176,8 +177,13 @@ impl keel_link::JitSymbols for Resolver<'_> {
         if let Some(address) = self.hooks.and_then(|h| h.lookup(name)) {
             return Some(address);
         }
-        // dyld cannot describe JIT addresses; the replacement can.
-        (name == "_dladdr").then(dladdr::address)
+        // Replacements for what dyld answers about the process, which
+        // differs for JIT code.
+        match name {
+            "_dladdr" => Some(dladdr::address()),
+            "__NSGetExecutablePath" => Some(executable::address()),
+            _ => None,
+        }
     }
     fn system(&mut self, name: &str) -> Option<u64> {
         dlsym(name)
@@ -563,6 +569,25 @@ impl Jit {
         let data =
             unsafe { std::slice::from_raw_parts(start as *const u8, data_end - start) }.to_vec();
         tlv::register(data, end - start, alignment).map(Some)
+    }
+
+    /// Set the path `_NSGetExecutablePath` reports to JIT code, or with
+    /// `None` restore the process's own. Code outside JIT images always
+    /// sees the process's path. Like the arguments [`Jit::run_main`] sets,
+    /// the path belongs to the process, so it applies to the JIT code of
+    /// every `Jit`.
+    ///
+    /// # Errors
+    /// Returns an error when the path holds a NUL byte.
+    pub fn set_executable_path(&self, path: Option<&std::path::Path>) -> Result<(), String> {
+        let path = path
+            .map(|path| {
+                CString::new(path.as_os_str().as_encoded_bytes())
+                    .map_err(|_| format!("{}: path contains a NUL byte", path.display()))
+            })
+            .transpose()?;
+        executable::set(path);
+        Ok(())
     }
 
     /// Call the C `main` of a loaded image with `args` (including the

@@ -62,6 +62,52 @@ fn libc_calls_data_and_function_pointers() {
 }
 
 #[test]
+fn executable_path_is_settable_for_jit_code() {
+    let jit = Jit::new(Options::default()).unwrap();
+    jit.load(vec![unit(
+        "exe.c",
+        r#"
+        int _NSGetExecutablePath(char *buf, unsigned *bufsize);
+        int executable_path(char *buf, unsigned *bufsize) {
+            return _NSGetExecutablePath(buf, bufsize);
+        }
+        "#,
+    )])
+    .unwrap();
+    let path: extern "C" fn(*mut u8, *mut u32) -> i32 = function(&jit, "_executable_path");
+    let host = std::env::current_exe().unwrap();
+    let mut buffer = [0u8; 4096];
+    let mut size = buffer.len() as u32;
+    assert_eq!(path(buffer.as_mut_ptr(), &mut size), 0);
+    let unset = std::ffi::CStr::from_bytes_until_nul(&buffer)
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        std::fs::canonicalize(unset.to_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&host).unwrap()
+    );
+
+    let image = std::path::Path::new("/tmp/keel jit/program.image");
+    jit.set_executable_path(Some(image)).unwrap();
+    let needed = image.as_os_str().len() as u32 + 1;
+    let mut size = needed - 1;
+    assert_eq!(path(buffer.as_mut_ptr(), &mut size), -1);
+    assert_eq!(size, needed);
+    assert_eq!(path(buffer.as_mut_ptr(), &mut size), 0);
+    assert_eq!(&buffer[..needed as usize], b"/tmp/keel jit/program.image\0");
+    // Code outside JIT images keeps the process's path.
+    assert_eq!(std::env::current_exe().unwrap(), host);
+
+    jit.set_executable_path(None).unwrap();
+    let mut size = buffer.len() as u32;
+    assert_eq!(path(buffer.as_mut_ptr(), &mut size), 0);
+    assert_eq!(
+        std::ffi::CStr::from_bytes_until_nul(&buffer).unwrap(),
+        &*unset
+    );
+}
+
+#[test]
 fn thread_locals_are_per_thread() {
     let jit = Jit::new(Options::default()).unwrap();
     jit.load(vec![unit(

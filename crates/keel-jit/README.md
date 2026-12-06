@@ -97,6 +97,15 @@ or external. Other addresses go to the real `dladdr`. Units given as
 `keel_object::Object` carry no names for local functions, so such an address
 reports the nearest external symbol before it.
 
+The loader also replaces `_NSGetExecutablePath` for JIT code. After
+`Jit::set_executable_path(Some(path))`, it reports `path` with the real
+function's contract: 0 and the NUL-terminated path when `*bufsize` is large
+enough, otherwise -1 with `*bufsize` set to the size needed. A host that runs
+programs from its own image files sets this so that a program that starts
+itself again starts the image. The path belongs to the process, as the
+arguments `run_main` sets do. Code outside JIT images always gets the real
+function.
+
 ## Replaceable functions
 
 `Calls::Slots` and `Hooks` let a frontend replace functions and compile them
