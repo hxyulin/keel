@@ -359,3 +359,68 @@ _value:
     assert_eq!(status.signal(), Some(10), "{status:?}"); // SIGBUS
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn chained_fixups_rebase_bind_and_carry_large_addends() {
+    // macOS 12 and later get chained fixups. The second pointer binds with an
+    // addend too large for a bind record, so it needs a 64-bit import entry.
+    let source = r#"
+.globl _main
+_main:
+adrp x8, _table@PAGE
+add x8, x8, _table@PAGEOFF
+ldr x10, [x8, #8]
+adrp x11, ___stdoutp@GOTPAGE
+ldr x11, [x11, ___stdoutp@GOTPAGEOFF]
+add x11, x11, #2048
+cmp x10, x11
+b.ne Lfail
+ldr x9, [x8]
+ldr w0, [x9]
+ret
+Lfail:
+mov w0, #1
+ret
+.section __DATA,__const
+.p2align 3
+_table:
+.quad _value
+.quad ___stdoutp+2048
+.data
+_value:
+.long 7
+"#;
+    let sdk = checked(Command::new("xcrun").args(["--show-sdk-path"]));
+    let sdk = PathBuf::from(String::from_utf8(sdk.stdout).unwrap().trim());
+    let object = keel_asm::assemble_object(source).unwrap();
+    for (minimum, chained) in [(11 << 16, false), (13 << 16, true)] {
+        let exe = keel_link::link(
+            &[Input {
+                name: "chained.o",
+                bytes: &object,
+            }],
+            Options {
+                dylibs: vec![Dylib::from_tbd(&sdk.join("usr/lib/libSystem.tbd"), &sdk).unwrap()],
+                minimum_macos: minimum,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        use object::read::macho::{LoadCommandVariant, MachOFile64};
+        let file = MachOFile64::<object::Endianness>::parse(exe.bytes.as_slice()).unwrap();
+        let mut commands = file.macho_load_commands().unwrap();
+        let mut found = false;
+        while let Some(command) = commands.next().unwrap() {
+            found |= command.cmd() == object::macho::LC_DYLD_CHAINED_FIXUPS;
+            if let LoadCommandVariant::DyldInfo(_) = command.variant().unwrap() {
+                assert!(!chained);
+            }
+        }
+        assert_eq!(found, chained);
+        let path =
+            std::env::temp_dir().join(format!("keel-chained-{}-{minimum}", std::process::id()));
+        keel_link::write_signed(&exe, &path).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(), Some(7));
+        std::fs::remove_file(path).unwrap();
+    }
+}

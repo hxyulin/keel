@@ -4,6 +4,7 @@
 //! produce linker ad-hoc signatures in process on any host and install atomically.
 mod aarch64_fields;
 pub mod archive;
+mod chained;
 mod dylib;
 pub mod elf;
 pub mod elf_selection;

@@ -102,8 +102,10 @@ const HEADER_PAD: usize = 32;
 /// layout measures the header with `Tables::default()`.
 #[derive(Default)]
 struct Tables {
-    /// Rebase, bind, weak-bind and export (offset, size) pairs.
-    dyld_info: Vec<(u32, u32)>,
+    /// (offset, size) of the fixup and export tables: rebase, bind,
+    /// weak-bind and export for `LC_DYLD_INFO_ONLY`, or chained fixups and
+    /// exports.
+    fixups: Vec<(u32, u32)>,
     /// Symbol table offset and count, string table offset and size.
     symtab: [u32; 4],
     locals: u32,
@@ -261,63 +263,43 @@ impl<'data> Linker<'data> {
             return fail("internal unwind plan exhausted");
         }
         u.data[..unwind.len()].copy_from_slice(&unwind);
-        let mut linkedit = Vec::new();
-        let mut ranges = Vec::new();
-        let mut rebase = Vec::new();
         // Contributions append independently; dyld needs one record per
         // address in file order, so sort and deduplicate once after merging.
         self.rebases.sort_unstable();
         self.rebases.dedup();
-        for &addr in &self.rebases {
-            let (seg, off) = segment_offset(&segments, addr)?;
-            rebase.push(0x11);
-            rebase.push(0x20 | seg);
-            leb128::unsigned(&mut rebase, off.into());
-            rebase.push(0x51);
-        }
-        rebase.push(0);
-        let mut binding = Vec::new();
-        for (&addr, &(import, addend)) in &self.binds {
-            let (symbol, ordinal) = &self.imports[import];
-            if *ordinal < 0 {
-                binding.push(0x30 | (*ordinal as u8 & 15));
-            } else {
-                binding.push(0x20);
-                leb128::unsigned(&mut binding, *ordinal as u128);
-            }
-            binding.push(0x40 | u8::from(self.weak_imports.contains(&import)));
-            binding.extend_from_slice(symbol.as_bytes());
-            binding.push(0);
-            bind_at(&mut binding, &segments, addr, addend)?;
-        }
-        binding.push(0);
-        let mut weak_binding = Vec::new();
-        let mut weak_binds: BTreeMap<&str, Vec<(u64, i64)>> = BTreeMap::new();
-        for (&addr, (symbol, addend)) in &self.weak_binds {
-            weak_binds.entry(symbol).or_default().push((addr, *addend));
-        }
-        // dyld requires weak binding records in symbol-name order.
-        for name in &self.weak_names {
-            let strong = matches!(self.globals.get(name), Some(Target::Definition(o, s)) if self.objects[*o].symbols[*s].desc & 0x80 == 0);
-            weak_binding.push(0x40 | if strong { 8 } else { 0 });
-            weak_binding.extend_from_slice(name.as_bytes());
-            weak_binding.push(0);
-            for &(addr, addend) in weak_binds.get(name.as_str()).into_iter().flatten() {
-                bind_at(&mut weak_binding, &segments, addr, addend)?;
-            }
-        }
-        weak_binding.push(0);
-        drop(weak_binds);
+        // ld64 switches to chained fixups at macOS 12. Chains cannot hold a
+        // pointer that is not 4-byte aligned; such images keep the opcodes.
+        let chains = if self.options.minimum_macos >= 12 << 16 {
+            let fixups = self.fixups()?;
+            let ranges: Vec<_> = segments
+                .iter()
+                .map(|s| (s.address, s.vm as u64))
+                .chain([(address, 0)])
+                .collect();
+            chained::encode(&fixups, &ranges, self.base())?
+        } else {
+            None
+        };
         let exports = self.exports()?;
+        let tables = if let Some(chains) = chains {
+            self.store_records(&chains.records)?;
+            vec![chains.table, exports]
+        } else {
+            let [rebase, binding, weak_binding] = self.dyld_info(&segments)?;
+            vec![rebase, binding, weak_binding, exports]
+        };
+        let mut linkedit = Vec::new();
+        let mut ranges = Vec::new();
         // strip, install_name_tool and codesign only edit a __LINKEDIT with
         // these tables in this order. Padding belongs to the table before it,
         // except that the strings start at the next multiple of 8.
-        for data in [&rebase, &binding, &weak_binding, &exports] {
+        for data in &tables {
             let off = linkedit.len();
             linkedit.extend_from_slice(data);
             linkedit.resize(align(linkedit.len(), 8), 0);
             ranges.push(((file + off) as u32, (linkedit.len() - off) as u32));
         }
+        drop(tables);
         let mut strings = vec![0];
         let mut symbols = Vec::new();
         let debug_objects = self.debug_map(&mut symbols, &mut strings)?;
@@ -439,7 +421,7 @@ impl<'data> Linker<'data> {
             0
         };
         let tables = Tables {
-            dyld_info: ranges,
+            fixups: ranges,
             symtab: [
                 symoff as u32,
                 (symbols.len() / 16) as u32,
@@ -748,6 +730,117 @@ impl<'data> Linker<'data> {
         }
         self.reloc_target(oi, r)
     }
+    /// The `LC_DYLD_INFO_ONLY` rebase, bind and weak-bind opcode streams.
+    fn dyld_info(&self, segments: &[Segment]) -> Result<[Vec<u8>; 3]> {
+        let mut rebase = Vec::new();
+        for &addr in &self.rebases {
+            let (seg, off) = segment_offset(segments, addr)?;
+            rebase.push(0x11);
+            rebase.push(0x20 | seg);
+            leb128::unsigned(&mut rebase, off.into());
+            rebase.push(0x51);
+        }
+        rebase.push(0);
+        let mut binding = Vec::new();
+        for (&addr, &(import, addend)) in &self.binds {
+            let (symbol, ordinal) = &self.imports[import];
+            if *ordinal < 0 {
+                binding.push(0x30 | (*ordinal as u8 & 15));
+            } else {
+                binding.push(0x20);
+                leb128::unsigned(&mut binding, *ordinal as u128);
+            }
+            binding.push(0x40 | u8::from(self.weak_imports.contains(&import)));
+            binding.extend_from_slice(symbol.as_bytes());
+            binding.push(0);
+            bind_at(&mut binding, segments, addr, addend)?;
+        }
+        binding.push(0);
+        let mut weak_binding = Vec::new();
+        let mut weak_binds: BTreeMap<&str, Vec<(u64, i64)>> = BTreeMap::new();
+        for (&addr, (symbol, addend)) in &self.weak_binds {
+            weak_binds.entry(symbol).or_default().push((addr, *addend));
+        }
+        // dyld requires weak binding records in symbol-name order.
+        for name in &self.weak_names {
+            let strong = matches!(self.globals.get(name), Some(Target::Definition(o, s)) if self.objects[*o].symbols[*s].desc & 0x80 == 0);
+            weak_binding.push(0x40 | if strong { 8 } else { 0 });
+            weak_binding.extend_from_slice(name.as_bytes());
+            weak_binding.push(0);
+            for &(addr, addend) in weak_binds.get(name.as_str()).into_iter().flatten() {
+                bind_at(&mut weak_binding, segments, addr, addend)?;
+            }
+        }
+        weak_binding.push(0);
+        Ok([rebase, binding, weak_binding])
+    }
+
+    /// Every location dyld fixes, by address. A weak-coalescing binding
+    /// replaces the rebase or bind at its address, as dyld's weak-bind pass
+    /// would override it.
+    fn fixups(&self) -> Result<Vec<(u64, chained::Fixup<'_>)>> {
+        use chained::{Fixup, Import};
+        let mut fixups = BTreeMap::new();
+        let mut sections: Vec<_> = self
+            .outputs
+            .iter()
+            .filter(|s| !zero_fill(s.flags) && s.size != 0)
+            .collect();
+        sections.sort_by_key(|s| s.address);
+        for &address in &self.rebases {
+            let i = sections.partition_point(|s| s.address <= address);
+            let value = i
+                .checked_sub(1)
+                .map(|i| sections[i])
+                .and_then(|s| {
+                    let at = (address - s.address) as usize;
+                    s.data.get(at..at + 8)
+                })
+                .ok_or("rebase outside file-backed sections")?;
+            let value = u64::from_le_bytes(value.try_into().unwrap());
+            fixups.insert(address, Fixup::Rebase(value));
+        }
+        for (&address, &(i, addend)) in &self.binds {
+            let (name, ordinal) = &self.imports[i];
+            let weak = self.weak_imports.contains(&i);
+            let import = Import {
+                name,
+                ordinal: *ordinal,
+                weak,
+                addend,
+            };
+            fixups.insert(address, Fixup::Bind(import));
+        }
+        for (&address, (name, addend)) in &self.weak_binds {
+            let import = Import {
+                name,
+                ordinal: -3, // BIND_SPECIAL_DYLIB_WEAK_LOOKUP
+                weak: false,
+                addend: *addend,
+            };
+            fixups.insert(address, Fixup::Bind(import));
+        }
+        Ok(fixups.into_iter().collect())
+    }
+
+    /// Stores chained-fixup records in the output section data.
+    fn store_records(&mut self, records: &[(u64, u64)]) -> Result<()> {
+        let mut ids: Vec<_> = (0..self.outputs.len())
+            .filter(|&id| !zero_fill(self.outputs[id].flags) && self.outputs[id].size != 0)
+            .collect();
+        ids.sort_by_key(|&id| self.outputs[id].address);
+        for &(address, record) in records {
+            let i = ids.partition_point(|&id| self.outputs[id].address <= address);
+            let s = &mut self.outputs[ids[i.checked_sub(1).ok_or("fixup outside sections")?]];
+            let at = (address - s.address) as usize;
+            s.data
+                .get_mut(at..at + 8)
+                .ok_or("fixup outside file-backed sections")?
+                .copy_from_slice(&record.to_le_bytes());
+        }
+        Ok(())
+    }
+
     /// The load commands, their count and the file offset of the UUID.
     fn load_commands(&self, segments: &[Segment], t: &Tables) -> (Vec<u8>, u32, usize) {
         let mut commands = Vec::new();
@@ -755,14 +848,20 @@ impl<'data> Linker<'data> {
             seg.write(&mut commands, &self.outputs);
         }
         let mut count = segments.len() + 3;
-        let mut info = [0; 10];
-        for (i, &(offset, size)) in t.dyld_info.iter().enumerate() {
-            // The lazy-binding pair (words 6 and 7) stays empty.
-            let at = if i == 3 { 8 } else { 2 * i };
-            info[at] = offset;
-            info[at + 1] = size;
+        if let [(fixups, fixups_size), (exports, exports_size)] = t.fixups[..] {
+            cmd(&mut commands, 0x80000034, &[fixups, fixups_size]); // LC_DYLD_CHAINED_FIXUPS
+            cmd(&mut commands, 0x80000033, &[exports, exports_size]); // LC_DYLD_EXPORTS_TRIE
+            count += 1;
+        } else {
+            let mut info = [0; 10];
+            for (i, &(offset, size)) in t.fixups.iter().enumerate() {
+                // The lazy-binding pair (words 6 and 7) stays empty.
+                let at = if i == 3 { 8 } else { 2 * i };
+                info[at] = offset;
+                info[at + 1] = size;
+            }
+            cmd(&mut commands, 0x80000022, &info);
         }
-        cmd(&mut commands, 0x80000022, &info);
         cmd(&mut commands, 2, &t.symtab);
         let imports = self.imports.len() as u32;
         let (locals, defined) = (t.locals, t.defined);
@@ -864,8 +963,10 @@ impl<'data> Linker<'data> {
             flags: 0,
             sections: Vec::new(),
         }));
+        // Opcode streams take one command and 16 more bytes than chained
+        // fixups' two, so reserve for them whichever the image uses.
         let tables = Tables {
-            dyld_info: vec![(0, 0); 4],
+            fixups: vec![(0, 0); 4],
             ..Tables::default()
         };
         let (commands, _, _) = self.load_commands(&segments, &tables);

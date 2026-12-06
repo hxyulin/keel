@@ -204,15 +204,23 @@ signatures leave the destination unchanged and remove the temporary file.
   extern at the image header, so C++ static destructors can call
   `__cxa_atexit`.
 - Imports use eager non-lazy binding, one GOT slot per referenced symbol and
-  12-byte `ADRP/LDR/BR x16` stubs for external calls. Imported pointers and
-  local PIE pointers are described by dyld bind/rebase streams, and indirect
-  symbol tables describe GOT and stubs. Exports use a deterministic trie, so
+  12-byte `ADRP/LDR/BR x16` stubs for external calls. dyld binds imported
+  pointers and rebases local PIE pointers, and indirect symbol tables describe
+  GOT and stubs. Exports use a deterministic trie, so
   applications can look up their own symbols with `dlsym`.
 - The symbol table includes local functions and data, so backtraces name static
   functions. Assembler labels that start with `L` or `l` are left out. `strip`
   accepts the file.
-- Fixups use `LC_DYLD_INFO_ONLY` opcode streams rather than
-  `LC_DYLD_CHAINED_FIXUPS`. Load commands include `LC_BUILD_VERSION`, `LC_MAIN`,
+- With a minimum macOS version of 12 or later, the fixups are chained, as
+  ld64 writes them: `LC_DYLD_CHAINED_FIXUPS` lists each page's chain start and
+  the imports, and each pointer holds its rebase offset or import index
+  (`DYLD_CHAINED_PTR_64_OFFSET`). Bind addends outside 0 to 255 use 64-bit
+  import entries. Weak-coalescing slots bind through dyld's weak lookup, which
+  finds a strong definition in any image before a weak one. Exports go in
+  `LC_DYLD_EXPORTS_TRIE`. Older targets, and images with a pointer that is not
+  4-byte aligned, get `LC_DYLD_INFO_ONLY` opcode streams instead. Keel's own
+  objects record macOS 11, so pass `-mmacosx-version-min` to get chains.
+- Load commands include `LC_BUILD_VERSION`, `LC_MAIN`,
   a content-derived SHA-256 `LC_UUID` (current dyld refuses to launch without
   one) and `LC_CODE_SIGNATURE`.
 - The linker builds a version-1 `__unwind_info` with regular pages, explicit
@@ -231,7 +239,7 @@ root. `__mh_dylib_header` is private extern.
 
 References inside the dylib bind directly, as two-level namespace lookup
 requires: an executable cannot interpose on them. Public weak definitions go
-through the GOT and the weak-binding stream, so dyld coalesces them with
+through the GOT and weak bindings, so dyld coalesces them with
 another image's copy, and a strong definition in the executable wins. Undefined
 symbols must resolve through a linked library, as for executables.
 
@@ -335,10 +343,11 @@ callback); use compiler guard/wrapper initialization instead.
   object, so unwind lookups do not mix copies. Private-extern weak definitions coalesce only statically.
 - Weak dylib exports keep their TAPI identity. A strong interface is preferred
   over a weak one. Weak exports carry the export-trie flag and `N_WEAK_DEF`;
-  coalescible calls go through stubs/GOT, and pointer slots participate in
-  sorted dyld weak-binding streams. Strong executable overrides get
-  `NON_WEAK_DEFINITION` records and `MH_WEAK_DEFINES`; weak binding locations
-  set `MH_BINDS_TO_WEAK`. Direct page references that cannot take part in
+  coalescible calls go through stubs/GOT, and pointer slots take weak
+  bindings: sorted weak-binding streams, or chained binds to dyld's weak
+  lookup. Strong executable overrides set `MH_WEAK_DEFINES`, and opcode
+  streams also get `NON_WEAK_DEFINITION` records; weak binding locations set
+  `MH_BINDS_TO_WEAK`. Direct page references that cannot take part in
   dynamic coalescing are diagnosed, unless some object defines the symbol as a
   private extern weak definition. Such an object, usually built with
   `-fvisibility=hidden`, addresses this image's copy.
@@ -499,7 +508,7 @@ dynamic_lookup` and flat namespaces; framework search; reading
 `LC_REEXPORT_DYLIB` targets; custom entry points; legacy `S_COALESCED` sections (other than `__eh_frame`);
 local/absolute weak definitions; symbol aliases and resolvers; general
 interposition; Objective-C metadata; legacy TLS initializer sections;
-arm64e/PAC; chained fixups; function-starts/data-in-code synthesis; splitting
+arm64e/PAC; function-starts/data-in-code synthesis; splitting
 literal sections by content or deduplicating them; ICF; relaxation; LOH optimization; branch islands; linker
 scripts and order files. Unsupported options and forms are diagnosed.
 

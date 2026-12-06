@@ -49,6 +49,8 @@ fn library(dead_strip: bool) -> Vec<u8> {
         Options {
             dylibs: vec![system()],
             dead_strip,
+            // macOS 13 selects chained fixups, including a weak-coalescing bind.
+            minimum_macos: 13 << 16,
             library: Some(Library {
                 install_name: "@rpath/libsum.dylib".into(),
                 current_version: 2 << 16 | 1 << 8,
@@ -171,6 +173,7 @@ ret
         Options {
             dylibs: vec![interface, system()],
             rpaths: vec!["@executable_path".into()],
+            minimum_macos: 13 << 16,
             ..Options::default()
         },
     )
