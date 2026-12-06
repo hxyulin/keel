@@ -6,11 +6,7 @@
 "forward":
 .Lforward_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -25,9 +21,6 @@
 	add	rsi, rdi
 	# return v10
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lforward_end:
 	.cfi_endproc

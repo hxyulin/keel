@@ -6,11 +6,7 @@ _scalar_simplify:
 Lscalar_simplify_begin:
 	; regalloc: v0=x9 v1=x10 v4=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lscalar_simplify_block0:
@@ -18,7 +14,6 @@ Lscalar_simplify_block0:
 	eor	x9, x9, x10
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_simplify_end:
 	.cfi_endproc
@@ -29,11 +24,7 @@ _scalar_casts:
 Lscalar_casts_begin:
 	; regalloc: v0=x9 v1=x9 v5=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lscalar_casts_block0:
 	; v1 = trunc.i8 v0
@@ -41,7 +32,6 @@ Lscalar_casts_block0:
 	uxtb	w9, w9
 	; return v5
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_casts_end:
 	.cfi_endproc
@@ -52,11 +42,7 @@ _scalar_mixed_casts:
 Lscalar_mixed_casts_begin:
 	; regalloc: v0=x9 v1=x9 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lscalar_mixed_casts_block0:
 	; v1 = trunc.i8 v0
@@ -66,7 +52,6 @@ Lscalar_mixed_casts_block0:
 	uxth	w9, w9
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_mixed_casts_end:
 	.cfi_endproc
@@ -77,11 +62,7 @@ _scalar_algebra:
 Lscalar_algebra_begin:
 	; regalloc: v1=x9 v7=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x1
 Lscalar_algebra_block0:
 	; v8 = iconst.i64 44
@@ -89,7 +70,6 @@ Lscalar_algebra_block0:
 	add	x9, x9, #44
 	; return v7
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_algebra_end:
 	.cfi_endproc

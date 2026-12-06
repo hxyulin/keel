@@ -74,18 +74,13 @@ _null_return:
 Lnull_return_begin:
 	; regalloc: v0=x9 v1=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 Lnull_return_block0:
 	; v0 = iconst.i64 0
 	; v1 = inttoptr.ptr v0
 	movz	x9, #0x0
 	; return v1
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lnull_return_end:
 	.cfi_endproc
@@ -96,11 +91,7 @@ _null_cycle:
 Lnull_cycle_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v5=x9 v6=x10 v7=x11 v10=x11 v15=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -121,7 +112,6 @@ Lnull_cycle_block2:
 	sub	x9, x9, x10
 	; return v15
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lnull_cycle_end:
 	.cfi_endproc
@@ -132,11 +122,7 @@ _null_branch:
 Lnull_branch_begin:
 	; regalloc: v0=x9 v1=x10 v4=x9 v5=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lnull_branch_block0:
 	; v1 = iconst.i64 0
@@ -149,14 +135,12 @@ Lnull_branch_block2:
 	movz	x9, #0x5b
 	; return v5
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lnull_branch_block1:
 	; v4 = iconst.i64 37
 	movz	x9, #0x25
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lnull_branch_end:
 	.cfi_endproc
@@ -167,11 +151,7 @@ _null_clear:
 Lnull_clear_begin:
 	; regalloc: v0=x9 v1=x10 v3=x10 v4=x9 v5=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lnull_clear_block0:
 	; v1 = iconst.i64 0
@@ -186,7 +166,6 @@ Lnull_clear_block0:
 	; v5 = uext.i64 v4
 	; return v5
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lnull_clear_end:
 	.cfi_endproc

@@ -6,11 +6,7 @@
 "known_bits":
 .Lknown_bits_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lknown_bits_block0:
 	# v1 = trunc.i8 v0
@@ -18,9 +14,6 @@
 	movzx	esi, sil
 	# return v2
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lknown_bits_end:
 	.cfi_endproc
@@ -32,11 +25,7 @@
 "known_add":
 .Lknown_add_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lknown_add_block0:
 	# v1 = iconst.i64 15
@@ -54,9 +43,6 @@
 	# v8 = trunc.i64 v5
 	# return v8
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lknown_add_end:
 	.cfi_endproc

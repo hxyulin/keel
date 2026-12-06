@@ -6,11 +6,7 @@
 "dense":
 .Ldense_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Ldense_block0:
 	# v1 = iconst.i32 100
@@ -42,50 +38,31 @@
 	mov	esi, 50
 	# return v7
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Ldense_block3:
 	# v5 = iconst.i32 1000
 	# v6 = iadd v4, v5
 	add	esi, 1000
 	# return v6
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Ldense_block2:
 	# v3 = iconst.i32 20
 	mov	esi, 20
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Ldense_block1:
 	# v2 = iconst.i32 10
 	mov	esi, 10
 	# return v2
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Ldense_block5:
 	# v8 = iconst.i32 -1
 	mov	esi, 4294967295
 	# return v8
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ldense_end:
 	.cfi_endproc
@@ -97,11 +74,7 @@
 "dense_off":
 .Ldense_off_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Ldense_off_block0:
 	# switch v0, block2, [1000: block1, 1001: block2, 1002: block1, 1003: block1, 1005: block2]
@@ -126,20 +99,13 @@
 	mov	esi, 7
 	# return v1
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Ldense_off_block2:
 	# v5 = iconst.i64 1
 	# v4 = shl v0, v5
 	shl	rsi, 1
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ldense_off_end:
 	.cfi_endproc
@@ -151,11 +117,7 @@
 "dense_big":
 .Ldense_big_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Ldense_big_block0:
 	# v1 = iconst.i32 1
@@ -197,17 +159,10 @@
 	mov	esi, 99
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Ldense_big_block2:
 	# return v5
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ldense_big_end:
 	.cfi_endproc
@@ -219,11 +174,7 @@
 "sparse":
 .Lsparse_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lsparse_block0:
 	# switch v0, block4, [-1: block1, 4886718345: block2, 5000: block3, 3: block1]
@@ -242,39 +193,24 @@
 	mov	esi, 33
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lsparse_block2:
 	# v2 = iconst.i64 22
 	mov	esi, 22
 	# return v2
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lsparse_block1:
 	# v1 = iconst.i64 11
 	mov	esi, 11
 	# return v1
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lsparse_block4:
 	# v4 = iconst.i64 44
 	mov	esi, 44
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lsparse_end:
 	.cfi_endproc
@@ -286,11 +222,7 @@
 "narrow":
 .Lnarrow_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lnarrow_block0:
 	# switch v0, block3, [-128: block1, 255: block2, 0: block1, 127: block2]
@@ -309,29 +241,18 @@
 	mov	esi, 2
 	# return v2
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lnarrow_block1:
 	# v1 = iconst.i32 1
 	mov	esi, 1
 	# return v1
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lnarrow_block3:
 	# v3 = iconst.i32 3
 	mov	esi, 3
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lnarrow_end:
 	.cfi_endproc
@@ -343,11 +264,7 @@
 "machine":
 .Lmachine_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lmachine_block0:
 	# v1 = iconst.i64 0
@@ -402,9 +319,6 @@
 .Lmachine_block7:
 	# return v23
 	mov	rax, r9
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmachine_end:
 	.cfi_endproc
@@ -416,19 +330,12 @@
 "constant":
 .Lconstant_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lconstant_block0:
 	# v2 = iconst.i32 1
 	mov	esi, 1
 	# return v2
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lconstant_end:
 	.cfi_endproc

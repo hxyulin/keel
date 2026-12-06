@@ -6,11 +6,7 @@
 "strength":
 .Lstrength_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lstrength_block0:
 	# v11 = iconst.i64 -8
@@ -23,9 +19,6 @@
 	add	rsi, rdi
 	# return v5
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lstrength_end:
 	.cfi_endproc

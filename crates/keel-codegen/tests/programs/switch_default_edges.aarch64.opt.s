@@ -6,11 +6,7 @@ _sparse_default:
 Lsparse_default_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x9 v6=x12 v7=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -45,7 +41,6 @@ Lsparse_default_block2:
 	ldr	w9, [x11]
 	; return v7
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lsparse_default_end:
 	.cfi_endproc
@@ -56,11 +51,7 @@ _trap_default:
 Ltrap_default_begin:
 	; regalloc: v0=x9 v1=x10 v2=x10 v3=x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Ltrap_default_block0:
 	; v1 = iconst.i32 1
@@ -80,7 +71,6 @@ Ltrap_default_block2:
 Ltrap_default_block3:
 	; return v0
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ltrap_default_block4:
 	; trap

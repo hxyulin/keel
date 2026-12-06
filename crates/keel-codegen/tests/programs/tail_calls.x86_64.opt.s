@@ -312,11 +312,7 @@
 "k_negate":
 .Lk_negate_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lk_negate_block0:
 	# v1 = ineg v0
@@ -324,9 +320,6 @@
 	# return v1
 	mov	rax, rsi
 	movsx	eax, al
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_negate_end:
 	.cfi_endproc

@@ -85,20 +85,13 @@
 "k_ret_s8":
 .Lk_ret_s8_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lk_ret_s8_block0:
 	# v1 = trunc.i8 v0
 	# return v1
 	mov	rax, rsi
 	movsx	eax, al
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ret_s8_end:
 	.cfi_endproc
@@ -110,20 +103,13 @@
 "k_ret_u8":
 .Lk_ret_u8_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lk_ret_u8_block0:
 	# v1 = trunc.i8 v0
 	# return v1
 	mov	rax, rsi
 	movzx	eax, al
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ret_u8_end:
 	.cfi_endproc
@@ -135,20 +121,13 @@
 "k_ret_s16":
 .Lk_ret_s16_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lk_ret_s16_block0:
 	# v1 = trunc.i16 v0
 	# return v1
 	mov	rax, rsi
 	movsx	eax, ax
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ret_s16_end:
 	.cfi_endproc
@@ -160,20 +139,13 @@
 "k_ret_u16":
 .Lk_ret_u16_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lk_ret_u16_block0:
 	# v1 = trunc.i16 v0
 	# return v1
 	mov	rax, rsi
 	movzx	eax, ax
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ret_u16_end:
 	.cfi_endproc

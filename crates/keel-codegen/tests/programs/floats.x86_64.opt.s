@@ -6,11 +6,7 @@
 "poly":
 .Lpoly_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lpoly_block0:
 	# v1 = fconst.f64 3.0
 	# v2 = fmul v0, v0
@@ -28,9 +24,6 @@
 	addsd	xmm1, qword ptr [rip + ".Lpoly_f64_3fe0000000000000"]
 	# return v8
 	movaps	xmm0, xmm1
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lpoly_end:
 	.cfi_endproc
@@ -49,11 +42,7 @@
 "poly32":
 .Lpoly32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lpoly32_block0:
 	# v1 = fconst.f32 3.0
 	# v2 = fmul v0, v0
@@ -71,9 +60,6 @@
 	addss	xmm1, dword ptr [rip + ".Lpoly32_f32_3f000000"]
 	# return v8
 	movaps	xmm0, xmm1
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lpoly32_end:
 	.cfi_endproc
@@ -92,11 +78,7 @@
 "mixed":
 .Lmixed_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	movq	xmm14, rsi
 	mov	rsi, rdi
@@ -131,9 +113,6 @@
 	addsd	xmm2, xmm0
 	# return v18
 	movaps	xmm0, xmm2
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmixed_end:
 	.cfi_endproc
@@ -653,11 +632,7 @@
 "minmax":
 .Lminmax_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lminmax_block0:
 	# v3 = fmin v0, v1
@@ -692,9 +667,6 @@
 	# store v6, v5
 	movsd	qword ptr [rsi + 8], xmm0
 	# return
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lminmax_end:
 	.cfi_endproc
@@ -821,11 +793,7 @@
 "compare32":
 .Lcompare32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lcompare32_block0:
 	# v2 = fcmp.lt v0, v1
 	ucomiss	xmm1, xmm0
@@ -844,9 +812,6 @@
 	or	esi, edi
 	# return v8
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lcompare32_end:
 	.cfi_endproc
@@ -858,11 +823,7 @@
 "to_int":
 .Lto_int_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lto_int_block0:
 	# v2 = iconst.i64 8
@@ -909,11 +870,7 @@
 	# store v11, v10
 	mov	qword ptr [rsi + 8], rdi
 	# return
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lto_int_inst1_saturate:
 	cvttsd2si	eax, xmm0
 	movabs	r11, 4746794007248502784
@@ -979,11 +936,7 @@
 "to_int32":
 .Lto_int32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lto_int32_block0:
 	# v1 = fptosi.i32 v0
 	cvttss2si	eax, xmm0
@@ -993,11 +946,7 @@
 	mov	rsi, rax
 	# return v1
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lto_int32_inst0_saturate:
 	cvttss2si	eax, xmm0
 	movabs	r11, 1325400064
@@ -1018,11 +967,7 @@
 "from_int":
 .Lfrom_int_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -1091,9 +1036,6 @@
 	# store v13, v11
 	movsd	qword ptr [r8 + 8], xmm0
 	# return
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lfrom_int_end:
 	.cfi_endproc
@@ -1105,19 +1047,12 @@
 "bits":
 .Lbits_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lbits_block0:
 	# v1 = bitcast.i64 v0
 	movq	rsi, xmm0
 	# return v1
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lbits_end:
 	.cfi_endproc
@@ -1129,19 +1064,12 @@
 "from_bits32":
 .Lfrom_bits32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lfrom_bits32_block0:
 	# v1 = bitcast.f32 v0
 	movd	xmm0, esi
 	# return v1
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lfrom_bits32_end:
 	.cfi_endproc
@@ -1153,18 +1081,11 @@
 "narrow":
 .Lnarrow_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lnarrow_block0:
 	# v1 = fptrunc.f32 v0
 	cvtsd2ss	xmm0, xmm0
 	# return v1
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lnarrow_end:
 	.cfi_endproc
@@ -1176,18 +1097,11 @@
 "neg_zero":
 .Lneg_zero_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lneg_zero_block0:
 	# v0 = fconst.f64 -0.0
 	movsd	xmm0, qword ptr [rip + ".Lneg_zero_f64_8000000000000000"]
 	# return v0
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lneg_zero_end:
 	.cfi_endproc
@@ -1202,18 +1116,11 @@
 "snan":
 .Lsnan_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lsnan_block0:
 	# v0 = fconst.f64 0x7ff0000000000001
 	movsd	xmm0, qword ptr [rip + ".Lsnan_f64_7ff0000000000001"]
 	# return v0
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lsnan_end:
 	.cfi_endproc
@@ -1228,18 +1135,11 @@
 "tiny":
 .Ltiny_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Ltiny_block0:
 	# v0 = fconst.f64 5e-324
 	movsd	xmm0, qword ptr [rip + ".Ltiny_f64_1"]
 	# return v0
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltiny_end:
 	.cfi_endproc
@@ -1254,18 +1154,11 @@
 "tenth32":
 .Ltenth32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Ltenth32_block0:
 	# v0 = fconst.f32 0.1
 	movss	xmm0, dword ptr [rip + ".Ltenth32_f32_3dcccccd"]
 	# return v0
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltenth32_end:
 	.cfi_endproc
@@ -1280,11 +1173,7 @@
 "select_f":
 .Lselect_f_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lselect_f_block0:
 	# v3 = select v0, v1, v2
@@ -1295,9 +1184,6 @@
 .Lselect_f_inst0_select:
 	movaps	xmm0, xmm13
 	# return v3
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lselect_f_end:
 	.cfi_endproc
@@ -1309,11 +1195,7 @@
 "harmonic":
 .Lharmonic_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lharmonic_block0:
 	# v1 = fconst.f64 0.0
@@ -1343,9 +1225,6 @@
 	jge	".Lharmonic_block2"
 .Lharmonic_block3:
 	# return v16
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lharmonic_end:
 	.cfi_endproc
@@ -1360,11 +1239,7 @@
 "swaps":
 .Lswaps_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lswaps_block0:
 	# v3 = iconst.i64 0
@@ -1396,9 +1271,6 @@
 	# v12 = fadd v11, v17
 	addsd	xmm0, xmm1
 	# return v12
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lswaps_end:
 	.cfi_endproc
@@ -1578,11 +1450,7 @@
 "consts":
 .Lconsts_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lconsts_block0:
 	# v1 = iconst.i64 8
@@ -1643,9 +1511,6 @@
 	# store v35, v32
 	mov	qword ptr [rsi + 8], 0
 	# return
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lconsts_end:
 	.cfi_endproc

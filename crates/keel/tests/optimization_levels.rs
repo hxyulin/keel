@@ -207,7 +207,10 @@ fn size_preset_controls_codegen_independently_of_pass_and_stage_overrides() {
         args.extend(flags);
         let text = String::from_utf8(successful(&dir, &args)).unwrap();
         assert_eq!(text.contains(".p2align\t4"), !size, "{args:?}: {text}");
-        assert_eq!(text.contains("push\trbp"), !size, "{args:?}: {text}");
+        // Size omits the leaf frame for every selection tier.
+        if size {
+            assert!(!text.contains("push\trbp"), "{args:?}: {text}");
+        }
     }
     fs::remove_dir_all(dir).unwrap();
 }

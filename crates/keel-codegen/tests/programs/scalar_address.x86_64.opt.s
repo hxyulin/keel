@@ -6,11 +6,7 @@
 "scalar_read8":
 .Lscalar_read8_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lscalar_read8_block0:
 	# v1 = iconst.i64 8
@@ -20,9 +16,6 @@
 	movsx	rsi, byte ptr [rsi + 8]
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_read8_end:
 	.cfi_endproc
@@ -34,11 +27,7 @@
 "scalar_signed":
 .Lscalar_signed_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lscalar_signed_block0:
 	# v1 = load.i8 v0
@@ -65,9 +54,6 @@
 	add	rdi, r8
 	# return v15
 	mov	rax, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_signed_end:
 	.cfi_endproc
@@ -79,11 +65,7 @@
 "scalar_write16":
 .Lscalar_write16_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -99,9 +81,6 @@
 	# v7 = uext.i64 v6
 	# return v7
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_write16_end:
 	.cfi_endproc
@@ -218,11 +197,7 @@
 "scalar_bool":
 .Lscalar_bool_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -234,17 +209,10 @@
 .Lscalar_bool_block2:
 	# return v1
 	mov	rax, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lscalar_bool_block1:
 	# return v0
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_bool_end:
 	.cfi_endproc
@@ -256,11 +224,7 @@
 "scalar_bool_value":
 .Lscalar_bool_value_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lscalar_bool_value_block0:
 	# v1 = iconst.i32 15
@@ -273,9 +237,6 @@
 	movzx	esi, sil
 	# return v7
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_bool_value_end:
 	.cfi_endproc

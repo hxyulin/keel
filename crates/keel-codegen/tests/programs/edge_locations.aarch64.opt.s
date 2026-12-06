@@ -6,11 +6,7 @@ _edge_locations:
 Ledge_locations_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v4=x9 v5=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -22,7 +18,6 @@ Ledge_locations_block0:
 	add	x9, x10, x9
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ledge_locations_end:
 	.cfi_endproc
@@ -33,11 +28,7 @@ _empty_branch:
 Lempty_branch_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x9 v4=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -49,14 +40,12 @@ Lempty_branch_block2:
 	add	x9, x10, x11
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lempty_branch_block1:
 	; v3 = isub v1, v2
 	sub	x9, x10, x11
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lempty_branch_end:
 	.cfi_endproc
@@ -67,11 +56,7 @@ _empty_switch:
 Lempty_switch_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x9 v4=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -94,14 +79,12 @@ Lempty_switch_block2:
 	add	x9, x10, x11
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lempty_switch_block1:
 	; v3 = isub v1, v2
 	sub	x9, x10, x11
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lempty_switch_end:
 	.cfi_endproc

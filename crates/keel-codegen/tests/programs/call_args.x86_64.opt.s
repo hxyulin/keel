@@ -80,11 +80,7 @@
 "mixed":
 .Lmixed_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -105,9 +101,6 @@
 	add	r9, rdi
 	# return v9
 	mov	rax, r9
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmixed_end:
 	.cfi_endproc
@@ -119,11 +112,7 @@
 "poke":
 .Lpoke_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -131,9 +120,6 @@
 	# store v1, v0
 	mov	qword ptr [rsi], rdi
 	# return
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lpoke_end:
 	.cfi_endproc

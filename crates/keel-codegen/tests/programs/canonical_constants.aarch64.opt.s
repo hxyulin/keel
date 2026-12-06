@@ -6,11 +6,7 @@ _canonical_constants:
 Lcanonical_constants_begin:
 	; regalloc: v0=x9 v2=x9 v4=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lcanonical_constants_block0:
 	; v1 = iconst.i64 37
@@ -21,7 +17,6 @@ Lcanonical_constants_block0:
 	eor	x9, x9, #0x3f
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lcanonical_constants_end:
 	.cfi_endproc
@@ -32,11 +27,7 @@ _canonical_compare:
 Lcanonical_compare_begin:
 	; regalloc: v0=x9 v2=x10 v3=x9 v4=x10 v5=x9 v8=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lcanonical_compare_block0:
 	; v1 = iconst.i64 37
@@ -54,7 +45,6 @@ Lcanonical_compare_block0:
 	orr	x9, x10, x9, lsl #1
 	; return v8
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lcanonical_compare_end:
 	.cfi_endproc

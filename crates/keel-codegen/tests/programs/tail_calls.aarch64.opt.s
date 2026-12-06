@@ -259,11 +259,7 @@ _k_negate:
 Lk_negate_begin:
 	; regalloc: v0=x9 v1=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lk_negate_block0:
 	; v1 = ineg v0
@@ -271,7 +267,6 @@ Lk_negate_block0:
 	; return v1
 	mov	x0, x9
 	sxtb	w0, w0
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_negate_end:
 	.cfi_endproc

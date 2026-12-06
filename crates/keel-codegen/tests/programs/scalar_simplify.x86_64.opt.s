@@ -6,11 +6,7 @@
 "scalar_simplify":
 .Lscalar_simplify_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -19,9 +15,6 @@
 	xor	rsi, rdi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_simplify_end:
 	.cfi_endproc
@@ -33,11 +26,7 @@
 "scalar_casts":
 .Lscalar_casts_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lscalar_casts_block0:
 	# v1 = trunc.i8 v0
@@ -45,9 +34,6 @@
 	movzx	esi, sil
 	# return v5
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_casts_end:
 	.cfi_endproc
@@ -59,11 +45,7 @@
 "scalar_mixed_casts":
 .Lscalar_mixed_casts_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lscalar_mixed_casts_block0:
 	# v1 = trunc.i8 v0
@@ -73,9 +55,6 @@
 	movzx	esi, si
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_mixed_casts_end:
 	.cfi_endproc
@@ -87,20 +66,13 @@
 "scalar_algebra":
 .Lscalar_algebra_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lscalar_algebra_block0:
 	# v8 = iconst.i64 44
 	# v7 = iadd v1, v8
 	add	rsi, 44
 	# return v7
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lscalar_algebra_end:
 	.cfi_endproc

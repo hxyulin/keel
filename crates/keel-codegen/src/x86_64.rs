@@ -1441,7 +1441,7 @@ impl<'a> FunctionCompiler<'a> {
         let frameless = register_only_frame
             || plan::frameless(
                 func,
-                goal,
+                goal == crate::CodegenGoal::Size || covers.selection.trees,
                 simple_leaf,
                 spills.has_vectors,
                 frame_size,

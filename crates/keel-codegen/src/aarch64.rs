@@ -1221,7 +1221,7 @@ impl<'a> FunctionCompiler<'a> {
             frame_size,
             incoming,
             &alloc,
-            goal,
+            goal == crate::CodegenGoal::Size || covers.selection.trees,
             inline_copies,
         );
         let share_returns = !func.attrs.optnone

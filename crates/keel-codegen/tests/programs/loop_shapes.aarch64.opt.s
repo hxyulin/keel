@@ -6,11 +6,7 @@ _k_isort:
 Lk_isort_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v8=x12 v20=x11 v22=x14 v26=x15 v38=x13 v39=x13
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_isort_block0:
@@ -77,7 +73,6 @@ Lk_isort_block6:
 	b	Lk_isort_block1
 Lk_isort_block3:
 	; return
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_isort_end:
 	.cfi_endproc

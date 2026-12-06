@@ -6,11 +6,7 @@
 "k_mixed":
 .Lk_mixed_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lk_mixed_block0:
 	# v2 = fconst.f64 0.5
@@ -18,9 +14,6 @@
 	addsd	xmm0, qword ptr [rip + ".Lk_mixed_f64_3fe0000000000000"]
 	# return v3, v0
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_mixed_end:
 	.cfi_endproc
@@ -35,18 +28,11 @@
 "k_narrow_float":
 .Lk_narrow_float_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lk_narrow_float_block0:
 	# return v0, v1
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_narrow_float_end:
 	.cfi_endproc
@@ -58,16 +44,9 @@
 "k_two_sse":
 .Lk_two_sse_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lk_two_sse_block0:
 	# return v0, v1
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_two_sse_end:
 	.cfi_endproc

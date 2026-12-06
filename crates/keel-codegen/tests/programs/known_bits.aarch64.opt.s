@@ -6,11 +6,7 @@ _known_bits:
 Lknown_bits_begin:
 	; regalloc: v0=x9 v1=x9 v2=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lknown_bits_block0:
 	; v1 = trunc.i8 v0
@@ -18,7 +14,6 @@ Lknown_bits_block0:
 	uxtb	w9, w9
 	; return v2
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lknown_bits_end:
 	.cfi_endproc
@@ -29,11 +24,7 @@ _known_add:
 Lknown_add_begin:
 	; regalloc: v0=x9 v2=x9 v3=x9:x10 v4=x11:x12 v5=x9:x10 v8=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lknown_add_block0:
 	; v1 = iconst.i64 15
@@ -62,7 +53,6 @@ Lknown_add_block0:
 	; v8 = trunc.i64 v5
 	; return v8
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lknown_add_end:
 	.cfi_endproc

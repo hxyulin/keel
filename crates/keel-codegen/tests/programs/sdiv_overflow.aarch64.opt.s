@@ -6,11 +6,7 @@ _main:
 Lmain_begin:
 	; regalloc: v0=x9 v1=x10 v2=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 Lmain_block0:
 	; v0 = iconst.i32 -2147483648
 	movz	w9, #0x8000, lsl #16
@@ -24,7 +20,6 @@ Lmain_block0:
 	sdiv	w9, w9, w10
 	; return v2
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lmain_trap:
 	brk	#1

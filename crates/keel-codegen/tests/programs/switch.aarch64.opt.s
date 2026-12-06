@@ -6,11 +6,7 @@ _dense:
 Ldense_begin:
 	; regalloc: v0=x9 v1=x10 v2=x9 v3=x9 v4=x9 v6=x9 v7=x9 v8=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Ldense_block0:
 	; v1 = iconst.i32 100
@@ -40,7 +36,6 @@ Ldense_block4:
 	movz	w9, #0x32
 	; return v7
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ldense_block3:
 	; v5 = iconst.i32 1000
@@ -48,28 +43,24 @@ Ldense_block3:
 	add	w9, w9, #1000
 	; return v6
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ldense_block2:
 	; v3 = iconst.i32 20
 	movz	w9, #0x14
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ldense_block1:
 	; v2 = iconst.i32 10
 	movz	w9, #0xa
 	; return v2
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ldense_block5:
 	; v8 = iconst.i32 -1
 	movn	w9, #0x0
 	; return v8
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ldense_end:
 	.cfi_endproc
@@ -80,11 +71,7 @@ _dense_off:
 Ldense_off_begin:
 	; regalloc: v0=x9 v1=x9 v4=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Ldense_off_block0:
 	; switch v0, block2, [1000: block1, 1001: block2, 1002: block1, 1003: block1, 1005: block2]
@@ -107,7 +94,6 @@ Ldense_off_block1:
 	movz	x9, #0x7
 	; return v1
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ldense_off_block2:
 	; v5 = iconst.i64 1
@@ -115,7 +101,6 @@ Ldense_off_block2:
 	lsl	x9, x9, #1
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ldense_off_end:
 	.cfi_endproc
@@ -126,11 +111,7 @@ _dense_big:
 Ldense_big_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x9 v5=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Ldense_big_block0:
 	; v1 = iconst.i32 1
@@ -172,12 +153,10 @@ Ldense_big_block1:
 	movz	w9, #0x63
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ldense_big_block2:
 	; return v5
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ldense_big_end:
 	.cfi_endproc
@@ -188,11 +167,7 @@ _sparse:
 Lsparse_begin:
 	; regalloc: v0=x9 v1=x9 v2=x9 v3=x9 v4=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lsparse_block0:
 	; switch v0, block4, [-1: block1, 4886718345: block2, 5000: block3, 3: block1]
@@ -215,28 +190,24 @@ Lsparse_block3:
 	movz	x9, #0x21
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lsparse_block2:
 	; v2 = iconst.i64 22
 	movz	x9, #0x16
 	; return v2
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lsparse_block1:
 	; v1 = iconst.i64 11
 	movz	x9, #0xb
 	; return v1
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lsparse_block4:
 	; v4 = iconst.i64 44
 	movz	x9, #0x2c
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lsparse_end:
 	.cfi_endproc
@@ -247,11 +218,7 @@ _narrow:
 Lnarrow_begin:
 	; regalloc: v0=x9 v1=x9 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lnarrow_block0:
 	; switch v0, block3, [-128: block1, 255: block2, 0: block1, 127: block2]
@@ -270,21 +237,18 @@ Lnarrow_block2:
 	movz	w9, #0x2
 	; return v2
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lnarrow_block1:
 	; v1 = iconst.i32 1
 	movz	w9, #0x1
 	; return v1
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lnarrow_block3:
 	; v3 = iconst.i32 3
 	movz	w9, #0x3
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lnarrow_end:
 	.cfi_endproc
@@ -295,11 +259,7 @@ _machine:
 Lmachine_begin:
 	; regalloc: v0=x9 v1=x10 v2=x10 v3=x11 v4=x12 v7=x10 v10=x12 v13=x11 v14=x12 v15=x11 v18=x12 v22=x9 v23=x12 v26=x11 v27=x11
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lmachine_block0:
 	; v1 = iconst.i64 0
@@ -355,7 +315,6 @@ Lmachine_block6:
 Lmachine_block7:
 	; return v23
 	mov	x0, x12
-	ldp	x29, x30, [sp], #16
 	ret
 Lmachine_end:
 	.cfi_endproc
@@ -366,17 +325,12 @@ _constant:
 Lconstant_begin:
 	; regalloc: v2=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 Lconstant_block0:
 	; v2 = iconst.i32 1
 	movz	w9, #0x1
 	; return v2
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lconstant_end:
 	.cfi_endproc

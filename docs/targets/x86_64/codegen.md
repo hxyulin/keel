@@ -493,11 +493,12 @@ original System V ABI.
 
 ## Frames
 
-The SysV backend omits the frame for `cc(c)` SIMD leaves and `cc(fast)`
-leaves. Scalar C leaves keep their frames, except under the size goal below.
-An eligible function needs no stack storage, incoming stack arguments,
-callee-saved registers, special-purpose parameters, TLS addresses, debug files
-or exception personality. Calls, including helper calls for wide division and
+The SysV backend omits the frame for `cc(fast)` leaves and `cc(c)` SIMD
+leaves. Scalar C leaves also omit it with tree selection or at the size
+goal; the Covers tier keeps their frames. An eligible function needs no
+stack storage, incoming stack arguments, callee-saved registers,
+special-purpose parameters, TLS addresses, debug files or exception
+personality. Calls, including helper calls for wide division and
 software FMA, intrinsics, inline assembly and exception instructions keep the
 frame.
 

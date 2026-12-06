@@ -6,11 +6,7 @@ _sum:
 Lsum_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v10=x13 v11=x12 v13=x11 v19=x13 v26=x14 v27=x12 v29=x11 v34=x14 v35=x13 v37=x11 v38=x12 v39=x12 v40=x11 v41=x12 v43=x12 v45=x11 v46=x12 v47=x13 v48=x11 v49=x12 v50=x13 v51=x14
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lsum_block0:
@@ -88,7 +84,6 @@ Lsum_block2:
 Lsum_block3:
 	; return v43
 	mov	x0, x12
-	ldp	x29, x30, [sp], #16
 	ret
 Lsum_end:
 	.cfi_endproc

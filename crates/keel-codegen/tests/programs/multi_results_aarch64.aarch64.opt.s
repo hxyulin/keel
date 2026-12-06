@@ -6,11 +6,7 @@ _k_hfa4:
 Lk_hfa4_begin:
 	; regalloc: v0=d19 v1=d20 v2=d21 v3=d22
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	fmov	d19, d0
 	fmov	d20, d1
 	fmov	d21, d2
@@ -21,7 +17,6 @@ Lk_hfa4_block0:
 	fmov	d1, d21
 	fmov	d2, d22
 	fmov	d3, d19
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_hfa4_end:
 	.cfi_endproc

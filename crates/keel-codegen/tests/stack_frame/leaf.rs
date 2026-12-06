@@ -129,14 +129,33 @@ int main(void) {
 }
 
 #[test]
-fn size_leaf_frame_omission_obeys_function_policy_and_frame_dependencies() {
-    for (attrs, default, frame) in [
-        ("", CodegenGoal::Speed, true),
-        ("", CodegenGoal::Size, false),
-        ("cold", CodegenGoal::Speed, false),
-        ("optimize(\"Os\")", CodegenGoal::Speed, false),
-        ("optimize(2)", CodegenGoal::Size, true),
-        ("optnone", CodegenGoal::Size, true),
+fn leaf_frame_omission_obeys_function_policy_and_frame_dependencies() {
+    // Covers keeps speed frames; tree selection omits them at either goal.
+    // A function's `optimize(2)` selects with trees whatever the tier.
+    for (selector, attrs, default, frame) in [
+        (SelectionTier::Covers, "", CodegenGoal::Speed, true),
+        (SelectionTier::Covers, "", CodegenGoal::Size, false),
+        (SelectionTier::Covers, "cold", CodegenGoal::Speed, false),
+        (
+            SelectionTier::Covers,
+            "optimize(\"Os\")",
+            CodegenGoal::Speed,
+            false,
+        ),
+        (
+            SelectionTier::Covers,
+            "optimize(2)",
+            CodegenGoal::Size,
+            false,
+        ),
+        (
+            SelectionTier::Covers,
+            "optimize(0)",
+            CodegenGoal::Size,
+            true,
+        ),
+        (SelectionTier::Full, "", CodegenGoal::Speed, false),
+        (SelectionTier::Full, "optnone", CodegenGoal::Size, true),
     ] {
         let text = SOURCE.replacen("-> i64 {", &format!("-> i64 {attrs} {{"), 1);
         let module = keel_ir::parse(&text).unwrap();
@@ -145,7 +164,7 @@ fn size_leaf_frame_omission_obeys_function_policy_and_frame_dependencies() {
         let text = Request::new(
             Target::Aarch64AppleDarwin,
             CodegenPipeline {
-                selector: &SelectionTier::Full,
+                selector: &selector,
                 allocator: &AllocationTier::Full,
             },
         )
@@ -155,7 +174,7 @@ fn size_leaf_frame_omission_obeys_function_policy_and_frame_dependencies() {
         assert_eq!(
             body(&text, Target::Aarch64AppleDarwin, "leaf").contains("x29"),
             frame,
-            "{attrs} {default:?}: {text}"
+            "{selector:?} {attrs} {default:?}: {text}"
         );
     }
     for source in [

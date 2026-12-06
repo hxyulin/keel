@@ -6,11 +6,7 @@
 "checked_fold":
 .Lchecked_fold_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lchecked_fold_block0:
 	# v0 = iconst.i64 9223372036854775807
 	movabs	rsi, 9223372036854775807
@@ -28,9 +24,6 @@
 	xor	rsi, rdi
 	# return v7
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lchecked_fold_end:
 	.cfi_endproc

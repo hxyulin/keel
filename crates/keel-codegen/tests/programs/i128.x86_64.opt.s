@@ -6,11 +6,7 @@
 "k_iadd":
 .Lk_iadd_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -23,9 +19,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_iadd_end:
 	.cfi_endproc
@@ -37,11 +30,7 @@
 "k_isub":
 .Lk_isub_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -54,9 +43,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_isub_end:
 	.cfi_endproc
@@ -68,11 +54,7 @@
 "k_imul":
 .Lk_imul_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -93,9 +75,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_imul_end:
 	.cfi_endproc
@@ -290,11 +269,7 @@
 "k_and":
 .Lk_and_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -307,9 +282,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_and_end:
 	.cfi_endproc
@@ -321,11 +293,7 @@
 "k_or":
 .Lk_or_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -338,9 +306,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_or_end:
 	.cfi_endproc
@@ -352,11 +317,7 @@
 "k_xor":
 .Lk_xor_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -369,9 +330,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_xor_end:
 	.cfi_endproc
@@ -383,11 +341,7 @@
 "k_shl":
 .Lk_shl_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -410,9 +364,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_shl_end:
 	.cfi_endproc
@@ -424,11 +375,7 @@
 "k_ushr":
 .Lk_ushr_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -451,9 +398,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ushr_end:
 	.cfi_endproc
@@ -465,11 +409,7 @@
 "k_sshr":
 .Lk_sshr_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -492,9 +432,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_sshr_end:
 	.cfi_endproc
@@ -506,11 +443,7 @@
 "k_rotl":
 .Lk_rotl_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -533,9 +466,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_rotl_end:
 	.cfi_endproc
@@ -547,11 +477,7 @@
 "k_rotr":
 .Lk_rotr_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -574,9 +500,6 @@
 	# return v2
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_rotr_end:
 	.cfi_endproc
@@ -588,11 +511,7 @@
 "k_ineg":
 .Lk_ineg_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -608,9 +527,6 @@
 	# return v1
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ineg_end:
 	.cfi_endproc
@@ -622,11 +538,7 @@
 "k_bnot":
 .Lk_bnot_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -641,9 +553,6 @@
 	# return v1
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_bnot_end:
 	.cfi_endproc
@@ -655,11 +564,7 @@
 "k_clz":
 .Lk_clz_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -685,9 +590,6 @@
 	# return v1
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_clz_end:
 	.cfi_endproc
@@ -699,11 +601,7 @@
 "k_ctz":
 .Lk_ctz_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -727,9 +625,6 @@
 	# return v1
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ctz_end:
 	.cfi_endproc
@@ -741,11 +636,7 @@
 "k_popcnt":
 .Lk_popcnt_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -815,9 +706,6 @@
 	# return v1
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_popcnt_end:
 	.cfi_endproc
@@ -829,11 +717,7 @@
 "k_bswap":
 .Lk_bswap_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -848,9 +732,6 @@
 	# return v1
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_bswap_end:
 	.cfi_endproc
@@ -862,11 +743,7 @@
 "k_eq":
 .Lk_eq_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -884,9 +761,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_eq_end:
 	.cfi_endproc
@@ -898,11 +772,7 @@
 "k_ne":
 .Lk_ne_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -920,9 +790,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ne_end:
 	.cfi_endproc
@@ -934,11 +801,7 @@
 "k_slt":
 .Lk_slt_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -955,9 +818,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_slt_end:
 	.cfi_endproc
@@ -969,11 +829,7 @@
 "k_sle":
 .Lk_sle_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -990,9 +846,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_sle_end:
 	.cfi_endproc
@@ -1004,11 +857,7 @@
 "k_sgt":
 .Lk_sgt_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -1025,9 +874,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_sgt_end:
 	.cfi_endproc
@@ -1039,11 +885,7 @@
 "k_sge":
 .Lk_sge_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -1060,9 +902,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_sge_end:
 	.cfi_endproc
@@ -1074,11 +913,7 @@
 "k_ult":
 .Lk_ult_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -1095,9 +930,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ult_end:
 	.cfi_endproc
@@ -1109,11 +941,7 @@
 "k_ule":
 .Lk_ule_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -1130,9 +958,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ule_end:
 	.cfi_endproc
@@ -1144,11 +969,7 @@
 "k_ugt":
 .Lk_ugt_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -1165,9 +986,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_ugt_end:
 	.cfi_endproc
@@ -1179,11 +997,7 @@
 "k_uge":
 .Lk_uge_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -1200,9 +1014,6 @@
 	movzx	esi, sil
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_uge_end:
 	.cfi_endproc
@@ -1300,11 +1111,7 @@
 "k_truth":
 .Lk_truth_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -1327,20 +1134,13 @@
 	add	r8, 4
 	# return v7
 	mov	rax, r8
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lk_truth_block1:
 	# v4 = iconst.i64 2
 	# v5 = iadd v3, v4
 	add	r8, 2
 	# return v5
 	mov	rax, r8
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_truth_end:
 	.cfi_endproc
@@ -1465,11 +1265,7 @@
 "k_lo":
 .Lk_lo_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -1477,9 +1273,6 @@
 	# v1 = trunc.i64 v0
 	# return v1
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_lo_end:
 	.cfi_endproc
@@ -1491,11 +1284,7 @@
 "k_hi":
 .Lk_hi_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -1506,9 +1295,6 @@
 	mov	rsi, rdi
 	# return v3
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_hi_end:
 	.cfi_endproc
@@ -1579,11 +1365,7 @@
 "k_minus_one":
 .Lk_minus_one_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lk_minus_one_block0:
 	# v0 = iconst.i128 -1
 	mov	rax, -1
@@ -1593,9 +1375,6 @@
 	# return v0
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_minus_one_end:
 	.cfi_endproc
@@ -2102,11 +1881,7 @@
 "k_wide_unsigned":
 .Lk_wide_unsigned_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -2138,9 +1913,6 @@
 	# return v9
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_wide_unsigned_end:
 	.cfi_endproc
@@ -2152,11 +1924,7 @@
 "k_wide_signed":
 .Lk_wide_signed_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -2172,9 +1940,6 @@
 	# return v4
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_wide_signed_end:
 	.cfi_endproc
@@ -2186,11 +1951,7 @@
 "k_extract":
 .Lk_extract_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -2217,9 +1978,6 @@
 	xor	rsi, r8
 	# return v11
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_extract_end:
 	.cfi_endproc

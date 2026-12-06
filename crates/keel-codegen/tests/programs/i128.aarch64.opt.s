@@ -6,11 +6,7 @@ _k_iadd:
 Lk_iadd_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -28,7 +24,6 @@ Lk_iadd_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_iadd_end:
 	.cfi_endproc
@@ -39,11 +34,7 @@ _k_isub:
 Lk_isub_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -61,7 +52,6 @@ Lk_isub_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_isub_end:
 	.cfi_endproc
@@ -72,11 +62,7 @@ _k_imul:
 Lk_imul_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -96,7 +82,6 @@ Lk_imul_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_imul_end:
 	.cfi_endproc
@@ -259,11 +244,7 @@ _k_and:
 Lk_and_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -281,7 +262,6 @@ Lk_and_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_and_end:
 	.cfi_endproc
@@ -292,11 +272,7 @@ _k_or:
 Lk_or_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -314,7 +290,6 @@ Lk_or_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_or_end:
 	.cfi_endproc
@@ -325,11 +300,7 @@ _k_xor:
 Lk_xor_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -347,7 +318,6 @@ Lk_xor_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_xor_end:
 	.cfi_endproc
@@ -358,11 +328,7 @@ _k_shl:
 Lk_shl_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -388,7 +354,6 @@ Lk_shl_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_shl_end:
 	.cfi_endproc
@@ -399,11 +364,7 @@ _k_ushr:
 Lk_ushr_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -430,7 +391,6 @@ Lk_ushr_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_ushr_end:
 	.cfi_endproc
@@ -441,11 +401,7 @@ _k_sshr:
 Lk_sshr_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -472,7 +428,6 @@ Lk_sshr_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_sshr_end:
 	.cfi_endproc
@@ -483,11 +438,7 @@ _k_rotl:
 Lk_rotl_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -527,7 +478,6 @@ Lk_rotl_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_rotl_end:
 	.cfi_endproc
@@ -538,11 +488,7 @@ _k_rotr:
 Lk_rotr_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -582,7 +528,6 @@ Lk_rotr_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_rotr_end:
 	.cfi_endproc
@@ -593,11 +538,7 @@ _k_ineg:
 Lk_ineg_begin:
 	; regalloc: v0=x9:x10 v1=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_ineg_block0:
@@ -611,7 +552,6 @@ Lk_ineg_block0:
 	; return v1
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_ineg_end:
 	.cfi_endproc
@@ -622,11 +562,7 @@ _k_bnot:
 Lk_bnot_begin:
 	; regalloc: v0=x9:x10 v1=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_bnot_block0:
@@ -640,7 +576,6 @@ Lk_bnot_block0:
 	; return v1
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_bnot_end:
 	.cfi_endproc
@@ -651,11 +586,7 @@ _k_clz:
 Lk_clz_begin:
 	; regalloc: v0=x9:x10 v1=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_clz_block0:
@@ -673,7 +604,6 @@ Lk_clz_block0:
 	; return v1
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_clz_end:
 	.cfi_endproc
@@ -684,11 +614,7 @@ _k_ctz:
 Lk_ctz_begin:
 	; regalloc: v0=x9:x10 v1=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_ctz_block0:
@@ -708,7 +634,6 @@ Lk_ctz_block0:
 	; return v1
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_ctz_end:
 	.cfi_endproc
@@ -719,11 +644,7 @@ _k_popcnt:
 Lk_popcnt_begin:
 	; regalloc: v0=x9:x10 v1=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_popcnt_block0:
@@ -745,7 +666,6 @@ Lk_popcnt_block0:
 	; return v1
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_popcnt_end:
 	.cfi_endproc
@@ -756,11 +676,7 @@ _k_bswap:
 Lk_bswap_begin:
 	; regalloc: v0=x9:x10 v1=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_bswap_block0:
@@ -774,7 +690,6 @@ Lk_bswap_block0:
 	; return v1
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_bswap_end:
 	.cfi_endproc
@@ -785,11 +700,7 @@ _k_eq:
 Lk_eq_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -806,7 +717,6 @@ Lk_eq_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_eq_end:
 	.cfi_endproc
@@ -817,11 +727,7 @@ _k_ne:
 Lk_ne_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -838,7 +744,6 @@ Lk_ne_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_ne_end:
 	.cfi_endproc
@@ -849,11 +754,7 @@ _k_slt:
 Lk_slt_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -870,7 +771,6 @@ Lk_slt_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_slt_end:
 	.cfi_endproc
@@ -881,11 +781,7 @@ _k_sle:
 Lk_sle_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -902,7 +798,6 @@ Lk_sle_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_sle_end:
 	.cfi_endproc
@@ -913,11 +808,7 @@ _k_sgt:
 Lk_sgt_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -934,7 +825,6 @@ Lk_sgt_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_sgt_end:
 	.cfi_endproc
@@ -945,11 +835,7 @@ _k_sge:
 Lk_sge_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -966,7 +852,6 @@ Lk_sge_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_sge_end:
 	.cfi_endproc
@@ -977,11 +862,7 @@ _k_ult:
 Lk_ult_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -998,7 +879,6 @@ Lk_ult_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_ult_end:
 	.cfi_endproc
@@ -1009,11 +889,7 @@ _k_ule:
 Lk_ule_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -1030,7 +906,6 @@ Lk_ule_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_ule_end:
 	.cfi_endproc
@@ -1041,11 +916,7 @@ _k_ugt:
 Lk_ugt_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -1062,7 +933,6 @@ Lk_ugt_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_ugt_end:
 	.cfi_endproc
@@ -1073,11 +943,7 @@ _k_uge:
 Lk_uge_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x9 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -1094,7 +960,6 @@ Lk_uge_block0:
 	; v3 = uext.i32 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_uge_end:
 	.cfi_endproc
@@ -1105,11 +970,7 @@ _k_select:
 Lk_select_begin:
 	; regalloc: v0=x9:x10 v1=x11:x12 v2=x13:x14 v3=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -1133,7 +994,6 @@ Lk_select_block0:
 	; return v3
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_select_end:
 	.cfi_endproc
@@ -1144,11 +1004,7 @@ _k_select32:
 Lk_select32_begin:
 	; regalloc: v0=x9 v1=x10:x11 v2=x12:x13 v3=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -1169,7 +1025,6 @@ Lk_select32_block0:
 	; return v3
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_select32_end:
 	.cfi_endproc
@@ -1180,11 +1035,7 @@ _k_truth:
 Lk_truth_begin:
 	; regalloc: v0=x9:x10 v1=x11 v2=x12 v3=x11 v5=x9 v7=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_truth_block0:
@@ -1206,7 +1057,6 @@ Lk_truth_block2:
 	add	x9, x11, #4
 	; return v7
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_truth_block1:
 	; v4 = iconst.i64 2
@@ -1214,7 +1064,6 @@ Lk_truth_block1:
 	add	x9, x11, #2
 	; return v5
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_truth_end:
 	.cfi_endproc
@@ -1425,18 +1274,13 @@ _k_lo:
 Lk_lo_begin:
 	; regalloc: v0=x9:x10 v1=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_lo_block0:
 	; v1 = trunc.i64 v0
 	; return v1
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_lo_end:
 	.cfi_endproc
@@ -1447,11 +1291,7 @@ _k_hi:
 Lk_hi_begin:
 	; regalloc: v0=x9:x10 v2=x9:x10 v3=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_hi_block0:
@@ -1466,7 +1306,6 @@ Lk_hi_block0:
 	; v3 = trunc.i64 v2
 	; return v3
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_hi_end:
 	.cfi_endproc
@@ -1477,11 +1316,7 @@ _k_mem:
 Lk_mem_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11:x12 v3=x10:x13 v4=x14:x15 v5=x10:x13
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_mem_block0:
@@ -1515,7 +1350,6 @@ Lk_mem_block0:
 	; return v2
 	mov	x0, x11
 	mov	x1, x12
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_mem_end:
 	.cfi_endproc
@@ -1526,11 +1360,7 @@ _k_minus_one:
 Lk_minus_one_begin:
 	; regalloc: v0=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 Lk_minus_one_block0:
 	; v0 = iconst.i128 -1
 	movn	x4, #0x0
@@ -1540,7 +1370,6 @@ Lk_minus_one_block0:
 	; return v0
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_minus_one_end:
 	.cfi_endproc
@@ -1551,11 +1380,7 @@ _k_args:
 Lk_args_begin:
 	; regalloc: v0=x9 v1=x10:x11 v2=x12 v3=x9:x13 v4=x14:x15 v5=x10:x11 v6=x9:x10 v7=x11:x12 v8=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -1609,7 +1434,6 @@ Lk_args_block0:
 	; return v8
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_args_end:
 	.cfi_endproc
@@ -2071,11 +1895,7 @@ _k_wide_unsigned:
 Lk_wide_unsigned_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x9:x12 v4=x10:x13 v5=x9:x12 v6=x11:x14 v7=x9:x12 v8=x9:x10 v9=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -2138,7 +1958,6 @@ Lk_wide_unsigned_block0:
 	; return v9
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_wide_unsigned_end:
 	.cfi_endproc
@@ -2149,11 +1968,7 @@ _k_wide_signed:
 Lk_wide_signed_begin:
 	; regalloc: v0=x9 v1=x10 v2=x9:x11 v3=x10:x12 v4=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_wide_signed_block0:
@@ -2183,7 +1998,6 @@ Lk_wide_signed_block0:
 	; return v4
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_wide_signed_end:
 	.cfi_endproc
@@ -2194,11 +2008,7 @@ _k_extract:
 Lk_extract_begin:
 	; regalloc: v0=x9:x10 v2=x11:x12 v3=x11 v5=x12:x13 v6=x12 v8=x9:x10 v9=x9 v10=x10 v11=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_extract_block0:
@@ -2235,7 +2045,6 @@ Lk_extract_block0:
 	eor	x9, x9, x10
 	; return v11
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lk_extract_end:
 	.cfi_endproc

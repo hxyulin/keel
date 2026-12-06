@@ -2081,12 +2081,12 @@ pub(super) fn register_only_frame(
         })
 }
 
-/// Size mode also omits eligible scalar C leaf frames. Speed mode
-/// keeps its existing layout, which was measured with scalar frames.
-/// Keep frames for stack observers and functions needing frame storage.
+/// Size mode and tree selection (`optimized`) also omit eligible C leaf
+/// frames, as do vector leaves. Keep frames for stack observers and
+/// functions needing frame storage.
 pub(super) fn frameless(
     func: &Function,
-    goal: crate::CodegenGoal,
+    optimized: bool,
     simple_leaf: bool,
     has_vectors: bool,
     frame_size: usize,
@@ -2095,7 +2095,7 @@ pub(super) fn frameless(
 ) -> bool {
     !func.attrs.frame_pointer
         && (func.sig.cc == CallConv::Fast
-            || (func.sig.cc == CallConv::C && (has_vectors || goal == crate::CodegenGoal::Size)))
+            || (func.sig.cc == CallConv::C && (has_vectors || optimized)))
         && simple_leaf
         && frame_size == 0
         && named.stack == 0

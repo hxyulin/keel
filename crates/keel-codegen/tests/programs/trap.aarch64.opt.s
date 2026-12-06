@@ -6,11 +6,7 @@ _main:
 Lmain_begin:
 	; regalloc:
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 Lmain_block0:
 	; trap
 	brk	#1

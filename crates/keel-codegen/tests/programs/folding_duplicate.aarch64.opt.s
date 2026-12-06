@@ -6,17 +6,12 @@ _folding_duplicate:
 Lfolding_duplicate_begin:
 	; regalloc: v1=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 Lfolding_duplicate_block0:
 	; v1 = iconst.i64 14
 	movz	x9, #0xe
 	; return v1
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lfolding_duplicate_end:
 	.cfi_endproc

@@ -6,11 +6,7 @@
 "tree_iadd32":
 .Ltree_iadd32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -21,9 +17,6 @@
 	lea	esi, [rsi + rdi * 4]
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_iadd32_end:
 	.cfi_endproc
@@ -35,11 +28,7 @@
 "tree_isub32":
 .Ltree_isub32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -51,9 +40,6 @@
 	sub	esi, edi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_isub32_end:
 	.cfi_endproc
@@ -65,11 +51,7 @@
 "tree_and32":
 .Ltree_and32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -81,9 +63,6 @@
 	and	esi, edi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_and32_end:
 	.cfi_endproc
@@ -95,11 +74,7 @@
 "tree_or32":
 .Ltree_or32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -111,9 +86,6 @@
 	or	esi, edi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_or32_end:
 	.cfi_endproc
@@ -125,11 +97,7 @@
 "tree_xor32":
 .Ltree_xor32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -141,9 +109,6 @@
 	xor	esi, edi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_xor32_end:
 	.cfi_endproc
@@ -155,11 +120,7 @@
 "tree_muladd32":
 .Ltree_muladd32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -171,9 +132,6 @@
 	add	r8d, esi
 	# return v4
 	mov	rax, r8
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_muladd32_end:
 	.cfi_endproc
@@ -185,11 +143,7 @@
 "tree_mulsub32":
 .Ltree_mulsub32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -201,9 +155,6 @@
 	sub	r8d, esi
 	# return v4
 	mov	rax, r8
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_mulsub32_end:
 	.cfi_endproc
@@ -215,11 +166,7 @@
 "tree_iadd64":
 .Ltree_iadd64_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -230,9 +177,6 @@
 	lea	rsi, [rsi + rdi * 4]
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_iadd64_end:
 	.cfi_endproc
@@ -244,11 +188,7 @@
 "tree_isub64":
 .Ltree_isub64_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -260,9 +200,6 @@
 	sub	rsi, rdi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_isub64_end:
 	.cfi_endproc
@@ -274,11 +211,7 @@
 "tree_and64":
 .Ltree_and64_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -290,9 +223,6 @@
 	and	rsi, rdi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_and64_end:
 	.cfi_endproc
@@ -304,11 +234,7 @@
 "tree_or64":
 .Ltree_or64_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -320,9 +246,6 @@
 	or	rsi, rdi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_or64_end:
 	.cfi_endproc
@@ -334,11 +257,7 @@
 "tree_xor64":
 .Ltree_xor64_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -350,9 +269,6 @@
 	xor	rsi, rdi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_xor64_end:
 	.cfi_endproc
@@ -364,11 +280,7 @@
 "tree_muladd64":
 .Ltree_muladd64_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -380,9 +292,6 @@
 	add	r8, rsi
 	# return v4
 	mov	rax, r8
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_muladd64_end:
 	.cfi_endproc
@@ -394,11 +303,7 @@
 "tree_mulsub64":
 .Ltree_mulsub64_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -410,9 +315,6 @@
 	sub	r8, rsi
 	# return v4
 	mov	rax, r8
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_mulsub64_end:
 	.cfi_endproc
@@ -463,11 +365,7 @@
 "tree_shared":
 .Ltree_shared_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -481,9 +379,6 @@
 	xor	rsi, r8
 	# return v5
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_shared_end:
 	.cfi_endproc
@@ -495,11 +390,7 @@
 "tree_constant":
 .Ltree_constant_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -511,9 +402,6 @@
 	add	rdi, rsi
 	# return v4
 	mov	rax, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ltree_constant_end:
 	.cfi_endproc

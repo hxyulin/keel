@@ -6,11 +6,7 @@
 "memory_forward":
 .Lmemory_forward_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -32,9 +28,6 @@
 	add	r9, rdi
 	# return v9
 	mov	rax, r9
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmemory_forward_end:
 	.cfi_endproc

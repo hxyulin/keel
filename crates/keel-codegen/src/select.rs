@@ -231,6 +231,8 @@ pub struct Selection {
     /// Covers the selection options turned off. Empty by default, so a
     /// custom selector's plan runs every backend cover.
     disabled: CoverSet,
+    /// Tree selection ran, so later covers may fuse across instructions.
+    pub(crate) trees: bool,
     /// Results that get no location: a compare-and-swap's unused flag. The
     /// lowering computes a result only when it has a location.
     pub(crate) omitted_defs: HashSet<Value>,
@@ -1202,6 +1204,7 @@ impl Selection {
     ) -> Self {
         let mut plan = Self {
             disabled: CoverSet::ALL.difference(options.covers),
+            trees: options.trees,
             ..Self::default()
         };
         if !options.trees && !options.register_hints {

@@ -6,11 +6,7 @@ _compare:
 Lcompare_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v4=x9 v6=x10 v8=x9 v10=x10 v11=x9 v12=x9 v13=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lcompare_block0:
@@ -33,7 +29,6 @@ Lcompare_block0:
 	add	x9, x10, x9
 	; return v13
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lcompare_end:
 	.cfi_endproc

@@ -6,11 +6,7 @@
 "mask_uext32":
 .Lmask_uext32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lmask_uext32_block0:
 	# v1 = trunc.i32 v0
@@ -18,9 +14,6 @@
 	mov	esi, esi
 	# return v2
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmask_uext32_end:
 	.cfi_endproc
@@ -32,11 +25,7 @@
 "mask_sext32":
 .Lmask_sext32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lmask_sext32_block0:
 	# v1 = trunc.i32 v0
@@ -46,9 +35,6 @@
 	# v4 = uext.i64 v3
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmask_sext32_end:
 	.cfi_endproc
@@ -60,11 +46,7 @@
 "mask_sign32":
 .Lmask_sign32_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lmask_sign32_block0:
 	# v1 = trunc.i32 v0
@@ -75,9 +57,6 @@
 	movsxd	rsi, esi
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmask_sign32_end:
 	.cfi_endproc
@@ -89,11 +68,7 @@
 "mask_wide8":
 .Lmask_wide8_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lmask_wide8_block0:
 	# v1 = trunc.i8 v0
@@ -101,9 +76,6 @@
 	movzx	esi, sil
 	# return v5
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmask_wide8_end:
 	.cfi_endproc
@@ -115,11 +87,7 @@
 "mask_wide_sign":
 .Lmask_wide_sign_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lmask_wide_sign_block0:
 	# v5 = iconst.i128 0
 	xor	eax, eax
@@ -129,9 +97,6 @@
 	# v6 = trunc.i64 v5
 	# return v6
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmask_wide_sign_end:
 	.cfi_endproc

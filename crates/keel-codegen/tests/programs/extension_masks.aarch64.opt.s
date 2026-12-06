@@ -6,11 +6,7 @@ _mask_uext32:
 Lmask_uext32_begin:
 	; regalloc: v0=x9 v1=x9 v2=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lmask_uext32_block0:
 	; v1 = trunc.i32 v0
@@ -18,7 +14,6 @@ Lmask_uext32_block0:
 	mov	w9, w9
 	; return v2
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lmask_uext32_end:
 	.cfi_endproc
@@ -29,11 +24,7 @@ _mask_sext32:
 Lmask_sext32_begin:
 	; regalloc: v0=x9 v1=x9 v3=x9 v4=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lmask_sext32_block0:
 	; v1 = trunc.i32 v0
@@ -43,7 +34,6 @@ Lmask_sext32_block0:
 	; v4 = uext.i64 v3
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lmask_sext32_end:
 	.cfi_endproc
@@ -54,11 +44,7 @@ _mask_sign32:
 Lmask_sign32_begin:
 	; regalloc: v0=x9 v1=x9 v3=x9 v4=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lmask_sign32_block0:
 	; v1 = trunc.i32 v0
@@ -69,7 +55,6 @@ Lmask_sign32_block0:
 	sxtw	x9, w9
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lmask_sign32_end:
 	.cfi_endproc
@@ -80,11 +65,7 @@ _mask_wide8:
 Lmask_wide8_begin:
 	; regalloc: v0=x9 v1=x9 v5=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lmask_wide8_block0:
 	; v1 = trunc.i8 v0
@@ -92,7 +73,6 @@ Lmask_wide8_block0:
 	uxtb	w9, w9
 	; return v5
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lmask_wide8_end:
 	.cfi_endproc
@@ -103,11 +83,7 @@ _mask_wide_sign:
 Lmask_wide_sign_begin:
 	; regalloc: v5=x9:x10 v6=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 Lmask_wide_sign_block0:
 	; v5 = iconst.i128 0
 	movz	x4, #0x0
@@ -117,7 +93,6 @@ Lmask_wide_sign_block0:
 	; v6 = trunc.i64 v5
 	; return v6
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lmask_wide_sign_end:
 	.cfi_endproc

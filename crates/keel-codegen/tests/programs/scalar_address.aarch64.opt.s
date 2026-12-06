@@ -6,11 +6,7 @@ _scalar_read8:
 Lscalar_read8_begin:
 	; regalloc: v0=x9 v4=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lscalar_read8_block0:
 	; v1 = iconst.i64 8
@@ -20,7 +16,6 @@ Lscalar_read8_block0:
 	ldrsb	x9, [x9, #8]
 	; return v4
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_read8_end:
 	.cfi_endproc
@@ -31,11 +26,7 @@ _scalar_signed:
 Lscalar_signed_begin:
 	; regalloc: v0=x9 v2=x10 v4=x11 v5=x10 v6=x10 v8=x9 v10=x11 v13=x9 v14=x9 v15=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lscalar_signed_block0:
 	; v1 = load.i8 v0
@@ -62,7 +53,6 @@ Lscalar_signed_block0:
 	add	x9, x10, x9
 	; return v15
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_signed_end:
 	.cfi_endproc
@@ -73,11 +63,7 @@ _scalar_write16:
 Lscalar_write16_begin:
 	; regalloc: v0=x9 v1=x10 v6=x9 v7=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lscalar_write16_block0:
@@ -92,7 +78,6 @@ Lscalar_write16_block0:
 	; v7 = uext.i64 v6
 	; return v7
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_write16_end:
 	.cfi_endproc
@@ -135,11 +120,7 @@ _scalar_pressure:
 Lscalar_pressure_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x14 v13=x9 v14=x10 v15=x11 v16=x12 v17=x13 v18=x14 v19=x9 v20=x10 v21=x11 v22=x12 v23=x13 v24=x14 v25=x9 v26=x10 v27=x11 v28=x9 v29=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -184,7 +165,6 @@ Lscalar_pressure_block0:
 	add	x9, x11, x9
 	; return v29
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_pressure_end:
 	.cfi_endproc
@@ -195,11 +175,7 @@ _scalar_bool:
 Lscalar_bool_begin:
 	; regalloc: v0=x9 v1=x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lscalar_bool_block0:
@@ -210,12 +186,10 @@ Lscalar_bool_block0:
 Lscalar_bool_block2:
 	; return v1
 	mov	x0, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_bool_block1:
 	; return v0
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_bool_end:
 	.cfi_endproc
@@ -226,11 +200,7 @@ _scalar_bool_value:
 Lscalar_bool_value_begin:
 	; regalloc: v0=x9 v6=x9 v7=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lscalar_bool_value_block0:
 	; v1 = iconst.i32 15
@@ -242,7 +212,6 @@ Lscalar_bool_value_block0:
 	; v7 = uext.i32 v6
 	; return v7
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_bool_value_end:
 	.cfi_endproc

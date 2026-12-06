@@ -6,11 +6,7 @@
 "option_code":
 .Loption_code_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -30,11 +26,7 @@
 .Loption_code_block1:
 	# return v2
 	mov	rax, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Loption_code_block3:
 	# trap
 	ud2

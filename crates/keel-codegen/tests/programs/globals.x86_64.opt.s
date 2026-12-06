@@ -377,11 +377,7 @@
 "add":
 .Ladd_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -390,9 +386,6 @@
 	add	rsi, rdi
 	# return v2
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ladd_end:
 	.cfi_endproc
@@ -404,11 +397,7 @@
 "sub":
 .Lsub_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -417,9 +406,6 @@
 	sub	rsi, rdi
 	# return v2
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lsub_end:
 	.cfi_endproc
@@ -431,11 +417,7 @@
 "bump":
 .Lbump_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lbump_block0:
 	# v0 = symbol_addr @counter
 	lea	rsi, [rip + "counter"]
@@ -447,9 +429,6 @@
 	# store v3, v0
 	mov	qword ptr [rsi], rdi
 	# return
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lbump_end:
 	.cfi_endproc

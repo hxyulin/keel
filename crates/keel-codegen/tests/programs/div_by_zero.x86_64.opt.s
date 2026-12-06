@@ -6,11 +6,7 @@
 "main":
 .Lmain_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lmain_block0:
 	# v0 = iconst.i32 1
 	mov	esi, 1
@@ -26,11 +22,7 @@
 	mov	rsi, rax
 	# return v2
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lmain_trap:
 	ud2
 .Lmain_end:

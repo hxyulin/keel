@@ -83,20 +83,13 @@
 "null_return":
 .Lnull_return_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lnull_return_block0:
 	# v0 = iconst.i64 0
 	# v1 = inttoptr.ptr v0
 	xor	esi, esi
 	# return v1
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lnull_return_end:
 	.cfi_endproc
@@ -108,11 +101,7 @@
 "null_cycle":
 .Lnull_cycle_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -135,9 +124,6 @@
 	sub	rsi, rdi
 	# return v15
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lnull_cycle_end:
 	.cfi_endproc
@@ -149,11 +135,7 @@
 "null_branch":
 .Lnull_branch_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lnull_branch_block0:
 	# v1 = iconst.i64 0
@@ -167,19 +149,12 @@
 	mov	esi, 91
 	# return v5
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lnull_branch_block1:
 	# v4 = iconst.i64 37
 	mov	esi, 37
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lnull_branch_end:
 	.cfi_endproc
@@ -191,11 +166,7 @@
 "null_clear":
 .Lnull_clear_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lnull_clear_block0:
 	# v1 = iconst.i64 0
@@ -211,9 +182,6 @@
 	movzx	esi, sil
 	# return v5
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lnull_clear_end:
 	.cfi_endproc

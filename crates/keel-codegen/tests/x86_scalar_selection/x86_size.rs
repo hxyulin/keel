@@ -882,7 +882,12 @@ fn smaller_layout_frames_and_shared_returns_preserve_transport_parity() {
                     assert_eq!(shared.matches("\tret\n").count(), 1, "{text}");
                     assert!(shared.contains(".Lchoose_return"), "{text}");
                 } else {
-                    assert!(function(&text, "leaf").contains("push\trbp"), "{text}");
+                    // Speed keeps a leaf's frame only without tree selection.
+                    assert_eq!(
+                        function(&text, "leaf").contains("push\trbp"),
+                        selection == SelectionTier::Baseline,
+                        "{text}"
+                    );
                     assert!(text.contains(".p2align\t5"), "{text}");
                     assert_eq!(
                         text,

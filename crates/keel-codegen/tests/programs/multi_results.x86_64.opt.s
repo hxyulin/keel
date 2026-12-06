@@ -6,11 +6,7 @@
 "k_swap":
 .Lk_swap_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -18,9 +14,6 @@
 	# return v1, v0
 	mov	rax, rdi
 	mov	rdx, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_swap_end:
 	.cfi_endproc
@@ -32,11 +25,7 @@
 "k_narrow":
 .Lk_narrow_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
@@ -45,9 +34,6 @@
 	# return v2, v1
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_narrow_end:
 	.cfi_endproc
@@ -59,11 +45,7 @@
 "k_padded":
 .Lk_padded_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lk_padded_block0:
 	# v1 = trunc.i32 v0
@@ -74,9 +56,6 @@
 	# return v3, v1
 	mov	rax, rsi
 	mov	rdx, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_padded_end:
 	.cfi_endproc
@@ -88,11 +67,7 @@
 "k_floats":
 .Lk_floats_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 .Lk_floats_block0:
 	# v2 = fadd v0, v1
 	movaps	xmm2, xmm0
@@ -101,9 +76,6 @@
 	subsd	xmm0, xmm1
 	# return v3, v2
 	movaps	xmm1, xmm2
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_floats_end:
 	.cfi_endproc
@@ -115,19 +87,12 @@
 "k_twice":
 .Lk_twice_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lk_twice_block0:
 	# return v0, v0
 	mov	rax, rsi
 	mov	rdx, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lk_twice_end:
 	.cfi_endproc

@@ -6,11 +6,7 @@
 "edge_locations":
 .Ledge_locations_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -24,9 +20,6 @@
 	add	rdi, rsi
 	# return v4
 	mov	rax, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Ledge_locations_end:
 	.cfi_endproc
@@ -38,11 +31,7 @@
 "empty_branch":
 .Lempty_branch_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -56,19 +45,12 @@
 	add	rdi, r8
 	# return v4
 	mov	rax, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lempty_branch_block1:
 	# v3 = isub v1, v2
 	sub	rdi, r8
 	# return v3
 	mov	rax, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lempty_branch_end:
 	.cfi_endproc
@@ -80,11 +62,7 @@
 "empty_switch":
 .Lempty_switch_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	r8, rdx
 	mov	r11, rsi
 	mov	rsi, rdi
@@ -110,19 +88,12 @@
 	add	rdi, r8
 	# return v4
 	mov	rax, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Lempty_switch_block1:
 	# v3 = isub v1, v2
 	sub	rdi, r8
 	# return v3
 	mov	rax, rdi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lempty_switch_end:
 	.cfi_endproc

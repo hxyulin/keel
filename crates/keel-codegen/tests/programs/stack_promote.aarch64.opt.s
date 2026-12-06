@@ -6,11 +6,7 @@ _private_acc:
 Lprivate_acc_begin:
 	; regalloc: v0=x9 v1=x10 v3=x11 v5=x12 v16=x15 v21=x10 v26=x9 v30=x10 v31=x9 v36=x13 v39=x11 v45=x14 v47=x12 v59=x11 v65=x13 v72=x12 v73=x11 v74=x13 v75=x14 v77=x12 v78=x9 v79=x11
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lprivate_acc_block0:
@@ -75,7 +71,6 @@ Lprivate_acc_block3:
 	add	x9, x9, x10
 	; return v31
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lprivate_acc_end:
 	.cfi_endproc

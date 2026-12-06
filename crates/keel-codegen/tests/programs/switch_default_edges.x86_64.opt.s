@@ -64,11 +64,7 @@
 "trap_default":
 .Ltrap_default_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Ltrap_default_block0:
 	# v1 = iconst.i32 1
@@ -89,11 +85,7 @@
 .Ltrap_default_block3:
 	# return v0
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
-	.cfi_def_cfa 6, 16
 .Ltrap_default_block4:
 	# trap
 	ud2

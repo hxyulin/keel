@@ -6,11 +6,7 @@ _hot32p:
 Lhot32p_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v20=x11 v22=x12 v23=x13 v24=x11 v26=x12
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -39,7 +35,6 @@ Lhot32p_block2:
 Lhot32p_block3:
 	; return v26
 	mov	x0, x12
-	ldp	x29, x30, [sp], #16
 	ret
 Lhot32p_end:
 	.cfi_endproc
@@ -50,11 +45,7 @@ _hot32m:
 Lhot32m_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v17=x14 v18=x10 v20=x11 v22=x12 v23=x13 v24=x11 v26=x12
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -87,7 +78,6 @@ Lhot32m_block2:
 Lhot32m_block3:
 	; return v26
 	mov	x0, x12
-	ldp	x29, x30, [sp], #16
 	ret
 Lhot32m_end:
 	.cfi_endproc
@@ -98,11 +88,7 @@ _hot32z:
 Lhot32z_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x12 v17=x13 v18=x12
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -128,7 +114,6 @@ Lhot32z_block2:
 Lhot32z_block3:
 	; return v18
 	mov	x0, x12
-	ldp	x29, x30, [sp], #16
 	ret
 Lhot32z_end:
 	.cfi_endproc
@@ -139,11 +124,7 @@ _hot64p:
 Lhot64p_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v20=x11 v22=x12 v23=x13 v24=x11 v26=x12
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -172,7 +153,6 @@ Lhot64p_block2:
 Lhot64p_block3:
 	; return v26
 	mov	x0, x12
-	ldp	x29, x30, [sp], #16
 	ret
 Lhot64p_end:
 	.cfi_endproc
@@ -183,11 +163,7 @@ _hot64m:
 Lhot64m_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x11 v17=x14 v18=x10 v20=x11 v22=x12 v23=x13 v24=x11 v26=x12
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -220,7 +196,6 @@ Lhot64m_block2:
 Lhot64m_block3:
 	; return v26
 	mov	x0, x12
-	ldp	x29, x30, [sp], #16
 	ret
 Lhot64m_end:
 	.cfi_endproc
@@ -231,11 +206,7 @@ _hot64z:
 Lhot64z_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v10=x12 v14=x13 v16=x12 v17=x13 v18=x12
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -261,7 +232,6 @@ Lhot64z_block2:
 Lhot64z_block3:
 	; return v18
 	mov	x0, x12
-	ldp	x29, x30, [sp], #16
 	ret
 Lhot64z_end:
 	.cfi_endproc
@@ -272,11 +242,7 @@ _offset32:
 Loffset32_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x14 v11=x12 v12=x14 v13=x11 v15=x13 v17=x11 v18=x11 v19=x13 v20=x14 v23=x14
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -309,7 +275,6 @@ Loffset32_block2:
 Loffset32_block3:
 	; return v23
 	mov	x0, x14
-	ldp	x29, x30, [sp], #16
 	ret
 Loffset32_end:
 	.cfi_endproc
@@ -320,11 +285,7 @@ _offset64:
 Loffset64_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x14 v11=x14 v12=x11 v14=x13 v16=x11 v17=x11 v18=x13 v19=x14 v22=x14
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -355,7 +316,6 @@ Loffset64_block2:
 Loffset64_block3:
 	; return v22
 	mov	x0, x14
-	ldp	x29, x30, [sp], #16
 	ret
 Loffset64_end:
 	.cfi_endproc

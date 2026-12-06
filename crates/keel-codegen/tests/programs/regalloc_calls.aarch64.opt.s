@@ -171,11 +171,7 @@ _memset_loop:
 Lmemset_loop_begin:
 	; regalloc: v0=x9 v3=x10 v7=x12 v9=x11 v11=x10 v12=x12 v13=x13 v15=x10 v16=x11 v18=x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lmemset_loop_block0:
 	; v3 = iconst.i64 0
@@ -209,7 +205,6 @@ Lmemset_loop_block2:
 Lmemset_loop_block3:
 	; return v18
 	mov	x0, x10
-	ldp	x29, x30, [sp], #16
 	ret
 Lmemset_loop_end:
 	.cfi_endproc

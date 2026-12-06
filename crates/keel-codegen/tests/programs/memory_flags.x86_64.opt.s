@@ -6,11 +6,7 @@
 "memory_flags":
 .Lmemory_flags_begin:
 	.cfi_startproc
-	push	rbp
-	.cfi_def_cfa_offset 16
-	.cfi_offset 6, -16
-	mov	rbp, rsp
-	.cfi_def_cfa_register 6
+	.cfi_def_cfa 7, 8
 	mov	rsi, rdi
 .Lmemory_flags_block0:
 	# v1 = load.i64 volatile align 8 v0
@@ -24,9 +20,6 @@
 	mov	rsi, qword ptr [rsi]
 	# return v4
 	mov	rax, rsi
-	mov	rsp, rbp
-	pop	rbp
-	.cfi_def_cfa 7, 8
 	ret
 .Lmemory_flags_end:
 	.cfi_endproc

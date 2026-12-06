@@ -6,11 +6,7 @@ _phi_loop:
 Lphi_loop_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v5=x11 v7=x11
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lphi_loop_block0:
@@ -31,7 +27,6 @@ Lphi_loop_block2:
 Lphi_loop_block3:
 	; return v0
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Lphi_loop_end:
 	.cfi_endproc
@@ -42,11 +37,7 @@ _edge_transfers:
 Ledge_transfers_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x13 v6=x11 v7=x12 v10=x14 v13=x12 v14=x11 v15=x12 v16=x11 v18=x13 v19=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
-	.cfi_def_cfa x29, 16
-	.cfi_offset x30, -8
-	.cfi_offset x29, -16
+	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -91,7 +82,6 @@ Ledge_transfers_block6:
 	eor	x9, x11, x12
 	; return v19
 	mov	x0, x9
-	ldp	x29, x30, [sp], #16
 	ret
 Ledge_transfers_end:
 	.cfi_endproc

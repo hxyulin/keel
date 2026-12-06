@@ -793,19 +793,20 @@ impl SpillArea {
 }
 
 /// A leaf that neither needs nor observes a stack frame.
-/// `incoming` is the bytes of stack parameters.
+/// `incoming` is the bytes of stack parameters. C leaves qualify only when
+/// `optimized`, meaning Size mode or tree selection.
 pub(super) fn frameless(
     func: &Function,
     has_tls_or_debug: bool,
     frame_size: usize,
     incoming: u32,
     alloc: &Allocation,
-    goal: crate::CodegenGoal,
+    optimized: bool,
     inline_copies: bool,
 ) -> bool {
     !func.attrs.frame_pointer
         && (func.sig.cc == CallConv::Fast
-            || (goal == crate::CodegenGoal::Size
+            || (optimized
                 && !func.attrs.optnone
                 && !func.attrs.naked
                 && !func.attrs.interrupt
