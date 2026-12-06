@@ -434,8 +434,10 @@ fn linkedit_tables_are_contiguous_and_in_the_order_apple_tools_require() {
             let end = pair[0].0 + pair[0].1;
             assert_eq!(end.next_multiple_of(8), pair[1].0, "{tables:x?}");
         }
+        // The strings end at 8 bytes; the signature goes at the next 16.
         let last = tables.last().unwrap();
-        assert_eq!(last.0 + last.1, image.len());
+        assert_eq!(last.1 % 8, 0);
+        assert_eq!((last.0 + last.1).next_multiple_of(16), image.len());
         // Function starts name _main and _helper, not the Ltemp label.
         let file = object::File::parse(image.as_slice()).unwrap();
         let address = |name| {

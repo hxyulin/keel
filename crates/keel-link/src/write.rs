@@ -393,8 +393,11 @@ impl<'data> Linker<'data> {
         linkedit.resize(align(linkedit.len(), 8), 0);
         let stroff = file + linkedit.len();
         linkedit.extend_from_slice(&strings);
-        linkedit.resize(align(linkedit.len(), 16), 0);
+        // ld64 pads the strings to 8 bytes; the signature then starts at the
+        // next multiple of 16, outside the string table.
+        linkedit.resize(align(linkedit.len(), 8), 0);
         let strsize = linkedit.len() + file - stroff;
+        linkedit.resize(align(linkedit.len(), 16), 0);
         segments.push(Segment {
             name: "__LINKEDIT",
             address,
@@ -1756,20 +1759,48 @@ fn export_trie(entries: &[(&[u8], Vec<u8>)]) -> Vec<u8> {
             at = end;
         }
     }
+    // ld64's order: the root, then each other node after its children, so
+    // most child offsets are small. Its root reserves 5-byte offsets and
+    // pads what the ULEB128 leaves unused.
+    let mut order = vec![0];
+    let mut stack = vec![(0, 0)];
+    while let Some((node, edge)) = stack.pop() {
+        if let Some(&(_, child)) = nodes[node].edges.get(edge) {
+            stack.push((node, edge + 1));
+            stack.push((child, 0));
+        } else if node != 0 {
+            order.push(node);
+        }
+    }
+    let root = &nodes[0];
+    let mut root_size = Vec::new();
+    leb128::unsigned(&mut root_size, root.terminal.len() as u128);
+    let root_size = root_size.len()
+        + root.terminal.len()
+        + 1
+        + root
+            .edges
+            .iter()
+            .map(|(label, _)| label.len() + 6)
+            .sum::<usize>();
     // Child offsets are ULEB128, so iterate until every node's offset is stable.
     let mut offsets = vec![0; nodes.len()];
     loop {
         let mut out = Vec::new();
-        let mut new = Vec::with_capacity(nodes.len());
-        for n in &nodes {
-            new.push(out.len());
+        let mut new = vec![0; nodes.len()];
+        for &id in &order {
+            let n = &nodes[id];
+            new[id] = out.len();
             leb128::unsigned(&mut out, n.terminal.len() as u128);
             out.extend_from_slice(n.terminal);
             out.push(n.edges.len() as u8);
-            for &(label, id) in &n.edges {
+            for &(label, child) in &n.edges {
                 out.extend_from_slice(label);
                 out.push(0);
-                leb128::unsigned(&mut out, offsets[id] as u128);
+                leb128::unsigned(&mut out, offsets[child] as u128);
+            }
+            if id == 0 {
+                out.resize(root_size, 0);
             }
         }
         if new == offsets {
@@ -1830,8 +1861,8 @@ mod tests {
                 shift += 7;
             }
         }
-        fn visit(trie: &[u8], at: usize, name: Vec<u8>, out: &mut Vec<(Vec<u8>, Vec<u8>)>) {
-            let mut at = at;
+        fn visit(trie: &[u8], node: usize, name: Vec<u8>, out: &mut Vec<(Vec<u8>, Vec<u8>)>) {
+            let mut at = node;
             let size = uleb(trie, &mut at);
             if size != 0 {
                 out.push((name.clone(), trie[at..at + size].to_vec()));
@@ -1845,6 +1876,8 @@ mod tests {
                 child.extend_from_slice(&trie[at..end]);
                 at = end + 1;
                 let offset = uleb(trie, &mut at);
+                // Every node but the root follows its children.
+                assert!(node == 0 || offset < node);
                 visit(trie, offset, child, out);
             }
         }
@@ -1875,6 +1908,13 @@ mod tests {
         // A run without branches is one edge: "_bce_long_tail" adds one node.
         assert_eq!(trie.windows(10).filter(|w| w == b"_long_tail").count(), 1);
         assert!(export_trie(&[]).len() <= 2);
+        // ld64's root reserves a 5-byte offset for its one "_" edge.
+        let underscored: Vec<(&[u8], Vec<u8>)> = vec![(b"_a", vec![0, 1]), (b"_b", vec![0, 2])];
+        let trie = export_trie(&underscored);
+        assert_eq!(&trie[..4], &[0, 1, b'_', 0]);
+        assert_eq!(&trie[5..9], &[0; 4]);
+        // The root, two 4-byte leaves, then their parent.
+        assert_eq!(trie[4], 17);
     }
 
     #[test]
