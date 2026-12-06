@@ -1,6 +1,6 @@
 //! Fixed-point Mach-O archive extraction over eagerly validated members.
 use crate::read::{Object, Symbol};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 fn definition(s: &Symbol) -> bool {
     s.kind & 1 != 0 && s.kind & 0xe != 0
@@ -16,16 +16,19 @@ fn data_definition(o: &Object, s: &Symbol) -> bool {
             .is_some_and(|section| section.flags & 0x8000_0400 == 0)
 }
 
+/// Selection state. Only names some member defines can pull a member, so
+/// the sets track just those names: a link with large objects and small
+/// archives does not index every object's symbols.
 struct Resolution<'a, 'o> {
     /// Names defined outside the link, which members never provide.
     outside: &'o mut dyn FnMut(&str) -> bool,
-    defined: BTreeSet<&'a str>,
-    needed: BTreeSet<&'a str>,
+    defined: HashSet<&'a str>,
+    needed: HashSet<&'a str>,
     /// Names that only commons define so far.
-    tentative: BTreeSet<&'a str>,
-    providers: BTreeMap<&'a str, usize>,
+    tentative: HashSet<&'a str>,
+    providers: HashMap<&'a str, usize>,
     ready: BTreeSet<usize>,
-    data_providers: BTreeMap<&'a str, usize>,
+    data_providers: HashMap<&'a str, usize>,
     ready_data: BTreeSet<usize>,
 }
 
@@ -33,22 +36,41 @@ impl<'a, 'o> Resolution<'a, 'o> {
     fn new(outside: &'o mut dyn FnMut(&str) -> bool) -> Self {
         Self {
             outside,
-            defined: BTreeSet::new(),
-            needed: BTreeSet::new(),
-            tentative: BTreeSet::new(),
-            providers: BTreeMap::new(),
+            defined: HashSet::new(),
+            needed: HashSet::new(),
+            tentative: HashSet::new(),
+            providers: HashMap::new(),
             ready: BTreeSet::new(),
-            data_providers: BTreeMap::new(),
+            data_providers: HashMap::new(),
             ready_data: BTreeSet::new(),
         }
     }
 
+    /// Index the members' definitions. Only the earliest defining member is
+    /// needed: whenever its name is needed, it is eligible. If already
+    /// included, its definition would have satisfied that name permanently.
+    /// A later provider can still be pulled by another name; weak/strong
+    /// precedence and duplicates remain prepare's responsibility. Commons
+    /// cannot pull a member, even though included commons satisfy names.
+    fn index(&mut self, members: &'a [Object<'_>]) {
+        for (index, member) in members.iter().enumerate() {
+            for s in member.symbols.iter().filter(|s| definition(s)) {
+                self.providers.entry(&s.name).or_insert(index);
+                if data_definition(member, s) {
+                    self.data_providers.entry(&s.name).or_insert(index);
+                }
+            }
+        }
+    }
+
     fn need(&mut self, name: &'a str) {
+        let Some(&index) = self.providers.get(name) else {
+            return;
+        };
         if !self.defined.contains(name)
             && !self.needed.contains(name)
             && !(self.outside)(name)
             && self.needed.insert(name)
-            && let Some(&index) = self.providers.get(name)
         {
             self.ready.insert(index);
         }
@@ -60,6 +82,10 @@ impl<'a, 'o> Resolution<'a, 'o> {
         // here; their precedence and duplicate diagnostics belong to prepare.
         for s in &object.symbols {
             if s.kind & 1 != 0 && (s.kind & 0xe != 0 || s.value != 0) {
+                // Data providers are providers too.
+                if !self.providers.contains_key(s.name.as_ref()) {
+                    continue;
+                }
                 let new = self.defined.insert(&s.name);
                 self.needed.remove(s.name.as_ref());
                 if s.kind & 0xe != 0 {
@@ -106,6 +132,7 @@ fn selection_outside(
     outside: &mut dyn FnMut(&str) -> bool,
 ) -> Vec<usize> {
     let mut resolution = Resolution::new(outside);
+    resolution.index(members);
     if executable {
         resolution.need("_main");
     }
@@ -124,30 +151,7 @@ fn selection_outside(
             Vec::new()
         };
     }
-    // Build our own index from parsed symbols, never from the archive's index.
-    // Commons cannot pull a member, even though included commons satisfy names.
-    // Only the earliest defining member is needed: whenever its name is needed,
-    // it is eligible. If already included, its definition would have satisfied
-    // that name permanently. A later provider can still be pulled by another
-    // name; weak/strong precedence and duplicates remain prepare's responsibility.
-    for (index, member) in members.iter().enumerate() {
-        for s in member.symbols.iter().filter(|s| definition(s)) {
-            resolution.providers.entry(&s.name).or_insert(index);
-            if data_definition(member, s) {
-                resolution.data_providers.entry(&s.name).or_insert(index);
-            }
-        }
-    }
-    for name in &resolution.needed {
-        if let Some(&index) = resolution.providers.get(name) {
-            resolution.ready.insert(index);
-        }
-    }
-    for name in &resolution.tentative {
-        if let Some(&index) = resolution.data_providers.get(name) {
-            resolution.ready_data.insert(index);
-        }
-    }
+    // The index comes from parsed symbols, never from the archive's index.
     let mut selected = Vec::new();
     let mut included = vec![false; members.len()];
     loop {
