@@ -147,8 +147,8 @@ fn main() {
                 }
                 let start = Instant::now();
                 match mode {
-                    "core_memory" => sign::sign(&mut memory).unwrap(),
-                    "core_file" => sign::sign(file.as_mut().unwrap()).unwrap(),
+                    "core_memory" => sign::sign(&mut memory, b"bench").unwrap(),
+                    "core_file" => sign::sign(file.as_mut().unwrap(), b"bench").unwrap(),
                     "unsigned_atomic" => unsigned_atomic(&exe.bytes, &path),
                     "write_signed" => keel_link::write_signed(&exe, &path).unwrap(),
                     "apple_sign" => checked(

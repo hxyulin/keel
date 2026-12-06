@@ -1097,14 +1097,14 @@ fn install_output(
     // Never mmap the output: Darwin can cache a signature at mmap time. The
     // helper closes this fully signed inode before it replaces the
     // destination, so a running executable keeps its previous inode intact.
+    // ld64 names the code after the output file.
+    let identifier = path
+        .file_name()
+        .map_or(&b"a.out"[..], |name| name.as_encoded_bytes());
     keel_util::fs::replace(path, sign, |file| {
         let pages = write(file).map_err(std::io::Error::other)?;
         if sign {
-            match pages {
-                Some(pages) => sign::sign_hashed(file, Some(&pages)),
-                None => sign::sign(file),
-            }
-            .map_err(std::io::Error::other)?;
+            sign::sign_hashed(file, identifier, pages.as_deref()).map_err(std::io::Error::other)?;
         }
         Ok(())
     })

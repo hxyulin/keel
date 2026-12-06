@@ -111,14 +111,17 @@ fn direct_signed_output_matches_buffered_and_failure_preserves_destination() {
         bytes: &bytes,
     }];
     let expected = keel_link::link(&inputs, options(false)).unwrap();
-    let old = root.join("buffered");
-    let new = root.join("direct");
+    // The signature names the file, so both outputs share a name.
+    std::fs::create_dir_all(root.join("buffered")).unwrap();
+    std::fs::create_dir_all(root.join("direct")).unwrap();
+    let old = root.join("buffered/program");
+    let new = root.join("direct/program");
     keel_link::write_signed(&expected, &old).unwrap();
     let warnings = keel_link::link_signed(&inputs, options(false), &new).unwrap();
     assert_eq!(warnings, expected.warnings);
     let signed = std::fs::read(&new).unwrap();
     assert_eq!(signed, std::fs::read(&old).unwrap());
-    check_signature(&signed);
+    check_signature(&signed, b"program");
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         assert!(
@@ -162,7 +165,8 @@ fn direct_signed_output_matches_buffered_and_failure_preserves_destination() {
 }
 
 // Independently decode the embedded structure and hash the final file bytes.
-fn check_signature(bytes: &[u8]) {
+/// `name` is the output file's name, which identifies the code as in ld64.
+fn check_signature(bytes: &[u8], name: &[u8]) {
     use sha2::{Digest, Sha256};
     let le32 = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
     let le64 = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
@@ -192,10 +196,13 @@ fn check_signature(bytes: &[u8]) {
     let (file, len, vm) = linkedit.unwrap();
     assert_eq!(file + len, bytes.len());
     assert_eq!(vm, len.div_ceil(16384) * 16384);
-    let blob = &bytes[offset..];
+    // ld64 pads the SuperBlob to 8 bytes in the file.
+    let length = u32::from_be_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
+    assert_eq!(length.next_multiple_of(8), size);
+    assert!(bytes[offset + length..].iter().all(|b| *b == 0));
+    let blob = &bytes[offset..offset + length];
     let be32 = |at| u32::from_be_bytes(blob[at..at + 4].try_into().unwrap()) as usize;
     assert_eq!(be32(0), 0xfade0cc0);
-    assert_eq!(be32(4), size);
     assert_eq!(be32(8), 1);
     assert_eq!(be32(12), 0);
     let cd = &blob[be32(16)..];
@@ -209,7 +216,12 @@ fn check_signature(bytes: &[u8]) {
     assert_eq!(be32(28), offset.div_ceil(4096));
     assert_eq!(be32(32), offset);
     assert_eq!(&cd[36..40], &[32, 2, 0, 12]);
-    assert_eq!(&cd[be32(20)..be32(20) + 12], b"keel.native\0");
+    assert_eq!(&cd[be32(20)..be32(20) + name.len()], name);
+    assert_eq!(
+        be32(16),
+        be32(20) + name.len() + 1,
+        "hashes follow the identifier"
+    );
     assert_eq!((be64(64), be64(72)), text.unwrap());
     assert_eq!(be64(80), 1);
     assert_eq!(be32(16) + be32(28) * 32, cd.len());
@@ -299,6 +311,7 @@ fn signatures_cover_multiple_read_batches_and_partial_final_pages() {
     assert_ne!(unsigned.bytes.len() % 4096, 0);
     let path = std::env::temp_dir().join(format!("keel-sign-large-{}", std::process::id()));
     keel_link::link_signed(&inputs, options(false), &path).unwrap();
-    check_signature(&std::fs::read(&path).unwrap());
+    let name = path.file_name().unwrap().as_encoded_bytes();
+    check_signature(&std::fs::read(&path).unwrap(), name);
     std::fs::remove_file(path).unwrap();
 }

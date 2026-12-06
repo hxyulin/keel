@@ -6,11 +6,14 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom, Write};
 
 const BLOCK: usize = 4096;
-const IDENTIFIER: &[u8] = b"keel.native\0";
 const BLOB_HEADER: usize = 20;
 const DIRECTORY_HEADER: usize = 88; // CS_SUPPORTSEXECSEG (0x20400)
-// Align the first hash to 16 bytes from the start of the SuperBlob, like lld.
-const HASH_START: usize = (BLOB_HEADER + DIRECTORY_HEADER + IDENTIFIER.len() + 15) & !15;
+
+/// Where the hashes start in the SuperBlob: right after the NUL-terminated
+/// identifier, as ld64 places them.
+fn hash_start(identifier: &[u8]) -> usize {
+    BLOB_HEADER + DIRECTORY_HEADER + identifier.len() + 1
+}
 
 fn le32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
@@ -24,11 +27,14 @@ fn put32(bytes: &mut [u8], at: usize, value: u32) {
 fn put64(bytes: &mut [u8], at: usize, value: u64) {
     bytes[at..at + 8].copy_from_slice(&value.to_be_bytes());
 }
-fn sizes(code_limit: u64) -> Result<(u32, u32)> {
+/// The page count, the SuperBlob's length and the signature's length in the
+/// file, which ld64 pads to 8 bytes.
+fn sizes(code_limit: u64, hash_start: usize) -> Result<(u32, u32, u32)> {
     let slots = code_limit.div_ceil(BLOCK as u64);
-    let size = (HASH_START as u64)
+    let blob = (hash_start as u64)
         .checked_add(slots.checked_mul(32).ok_or("signature size overflow")?)
         .ok_or("signature size overflow")?;
+    let size = blob.next_multiple_of(8);
     // LC_CODE_SIGNATURE uses 32-bit offsets and lengths. Bound the complete
     // image too, rather than silently truncating either Mach-O field.
     if code_limit == 0
@@ -38,7 +44,7 @@ fn sizes(code_limit: u64) -> Result<(u32, u32)> {
     {
         return fail("signed Mach-O exceeds 32-bit file bounds");
     }
-    Ok((slots as u32, size as u32))
+    Ok((slots as u32, blob as u32, size as u32))
 }
 
 /// SHA-256 of each 4 KiB page of a stream, the last page unpadded, as the
@@ -129,20 +135,29 @@ pub(crate) fn parallel_hash(spans: &[(usize, &[u8])], size: usize) -> Option<Vec
     Some(chunks.into_iter().flatten().collect())
 }
 
-/// Signs an unsigned Keel image, reading it back to hash every page.
-pub(crate) fn sign<W: Read + Write + Seek>(image: &mut W) -> Result<()> {
-    sign_hashed(image, None)
+/// Signs an unsigned Keel image, reading it back to hash every page. The
+/// library signs with known page hashes; tests and `examples/sign_bench.rs`
+/// use this form.
+#[allow(dead_code)]
+pub(crate) fn sign<W: Read + Write + Seek>(image: &mut W, identifier: &[u8]) -> Result<()> {
+    sign_hashed(image, identifier, None)
 }
 
 /// Signs an unsigned Keel image. `pages`, if given, must be the page hashes
 /// of the image as written. Signing rewrites the header page, so its hashes
 /// are always recomputed; the others are trusted.
+/// `identifier` names the code, as ld64 names it after the output file.
 pub(crate) fn sign_hashed<W: Read + Write + Seek>(
     image: &mut W,
+    identifier: &[u8],
     pages: Option<&[[u8; 32]]>,
 ) -> Result<()> {
+    if identifier.is_empty() || identifier.contains(&0) {
+        return fail("code signature identifier must be nonempty without NUL bytes");
+    }
+    let hash_start = hash_start(identifier);
     let code_limit = image.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
-    let (slots, signature_size) = sizes(code_limit)?;
+    let (slots, blob_size, signature_size) = sizes(code_limit, hash_start)?;
     if pages.is_some_and(|pages| pages.len() != slots as usize) {
         return fail("page hashes do not match the unsigned image");
     }
@@ -244,18 +259,18 @@ pub(crate) fn sign_hashed<W: Read + Write + Seek>(
     // page hashing; never patch a hashed byte after this point.
     image.rewind().map_err(|e| e.to_string())?;
     image.write_all(&header).map_err(|e| e.to_string())?;
-    let mut signature = [0; HASH_START];
+    let mut signature = vec![0; hash_start];
     put32(&mut signature, 0, 0xfade0cc0); // CSMAGIC_EMBEDDED_SIGNATURE
-    put32(&mut signature, 4, signature_size);
+    put32(&mut signature, 4, blob_size);
     put32(&mut signature, 8, 1);
     put32(&mut signature, 12, 0); // CSSLOT_CODEDIRECTORY
     put32(&mut signature, 16, BLOB_HEADER as u32);
     let cd = &mut signature[BLOB_HEADER..];
     put32(cd, 0, 0xfade0c02);
-    put32(cd, 4, signature_size - BLOB_HEADER as u32);
+    put32(cd, 4, blob_size - BLOB_HEADER as u32);
     put32(cd, 8, 0x20400);
     put32(cd, 12, 0x20002); // CS_ADHOC | CS_LINKER_SIGNED
-    put32(cd, 16, (HASH_START - BLOB_HEADER) as u32);
+    put32(cd, 16, (hash_start - BLOB_HEADER) as u32);
     put32(cd, 20, DIRECTORY_HEADER as u32);
     put32(cd, 28, slots);
     put32(cd, 32, code_limit as u32);
@@ -263,7 +278,7 @@ pub(crate) fn sign_hashed<W: Read + Write + Seek>(
     put64(cd, 64, text_file);
     put64(cd, 72, text_size);
     put64(cd, 80, u64::from(filetype == 2)); // CS_EXECSEG_MAIN_BINARY
-    cd[DIRECTORY_HEADER..DIRECTORY_HEADER + IDENTIFIER.len()].copy_from_slice(IDENTIFIER);
+    cd[DIRECTORY_HEADER..DIRECTORY_HEADER + identifier.len()].copy_from_slice(identifier);
     image
         .seek(SeekFrom::Start(code_limit))
         .map_err(|e| e.to_string())?;
@@ -293,7 +308,7 @@ pub(crate) fn sign_hashed<W: Read + Write + Seek>(
         }
         image
             .seek(SeekFrom::Start(
-                code_limit + HASH_START as u64 + position / BLOCK as u64 * 32,
+                code_limit + hash_start as u64 + position / BLOCK as u64 * 32,
             ))
             .map_err(|e| e.to_string())?;
         image
@@ -305,23 +320,31 @@ pub(crate) fn sign_hashed<W: Read + Write + Seek>(
         let rest = pages[(reread / BLOCK as u64) as usize..].as_flattened();
         image
             .seek(SeekFrom::Start(
-                code_limit + HASH_START as u64 + reread / BLOCK as u64 * 32,
+                code_limit + hash_start as u64 + reread / BLOCK as u64 * 32,
             ))
             .map_err(|e| e.to_string())?;
         image.write_all(rest).map_err(|e| e.to_string())?;
     }
+    image
+        .seek(SeekFrom::Start(code_limit + u64::from(blob_size)))
+        .map_err(|e| e.to_string())?;
+    image
+        .write_all(&[0; 8][..(signature_size - blob_size) as usize])
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const ID: &[u8] = b"test";
     #[test]
     fn signature_sizes_bound_the_complete_image_without_overflow() {
-        assert_eq!(sizes(4096).unwrap(), (1, (HASH_START + 32) as u32));
-        assert_eq!(sizes(4097).unwrap().0, 2);
+        // 113 header and identifier bytes, one hash, padded to 8.
+        assert_eq!(sizes(4096, hash_start(ID)).unwrap(), (1, 145, 152));
+        assert_eq!(sizes(4097, hash_start(ID)).unwrap().0, 2);
         for limit in [0, u32::MAX as u64, u64::MAX] {
-            assert!(sizes(limit).is_err());
+            assert!(sizes(limit, hash_start(ID)).is_err());
         }
     }
     #[test]
@@ -340,14 +363,14 @@ mod tests {
             .collect();
         assert_eq!(pages, expected);
         let mut read_back = std::io::Cursor::new(image.clone());
-        sign(&mut read_back).unwrap();
+        sign(&mut read_back, ID).unwrap();
         // Signing rewrites the header page, so its stale hashes are ignored.
         pages[0] = [0xff; 32];
         let mut hashed = std::io::Cursor::new(image.clone());
-        sign_hashed(&mut hashed, Some(&pages)).unwrap();
+        sign_hashed(&mut hashed, ID, Some(&pages)).unwrap();
         assert_eq!(hashed.into_inner(), read_back.into_inner());
         pages.pop();
-        let error = sign_hashed(&mut std::io::Cursor::new(image), Some(&pages)).unwrap_err();
+        let error = sign_hashed(&mut std::io::Cursor::new(image), ID, Some(&pages)).unwrap_err();
         assert!(error.contains("page hashes"), "{error}");
     }
     fn unsigned() -> Vec<u8> {
@@ -420,17 +443,17 @@ mod tests {
             at += le32(&bytes, at + 4) as usize;
         }
         let mut expected = std::io::Cursor::new(bytes.clone());
-        sign(&mut expected).unwrap();
+        sign(&mut expected, ID).unwrap();
         let mut io = ShortIo {
             bytes: std::io::Cursor::new(bytes.clone()),
             read_budget: usize::MAX,
             write_budget: usize::MAX,
         };
-        sign(&mut io).unwrap();
+        sign(&mut io, ID).unwrap();
         assert_eq!(io.bytes.get_ref(), expected.get_ref());
         assert_eq!(io.bytes.position(), io.bytes.get_ref().len() as u64);
         let result = io.bytes.into_inner();
-        let hashes = &result[end + HASH_START..];
+        let hashes = &result[end + hash_start(ID)..][..end / BLOCK * 32];
         assert_eq!(hashes.len(), end / BLOCK * 32);
         for (page, hash) in result[..end]
             .chunks(BLOCK)
@@ -440,14 +463,14 @@ mod tests {
         }
         for (read_budget, write_budget, error) in [
             (PAGE + 1, usize::MAX, "read failure"),
-            (usize::MAX, PAGE + HASH_START + 1, "write failure"),
+            (usize::MAX, PAGE + hash_start(ID) + 1, "write failure"),
         ] {
             let mut io = ShortIo {
                 bytes: std::io::Cursor::new(bytes.clone()),
                 read_budget,
                 write_budget,
             };
-            assert!(sign(&mut io).unwrap_err().contains(error));
+            assert!(sign(&mut io, ID).unwrap_err().contains(error));
         }
     }
 
@@ -457,11 +480,11 @@ mod tests {
         for offset in [0, 4, 12, 16, 20, 36] {
             let mut damaged = bytes.clone();
             damaged[offset..offset + 4].fill(255);
-            assert!(sign(&mut std::io::Cursor::new(damaged)).is_err());
+            assert!(sign(&mut std::io::Cursor::new(damaged), ID).is_err());
         }
         let mut image = std::io::Cursor::new(bytes);
-        sign(&mut image).unwrap();
-        assert!(sign(&mut image).is_err());
+        sign(&mut image, ID).unwrap();
+        assert!(sign(&mut image, ID).is_err());
     }
     #[test]
     fn parallel_page_hashes_match_streaming_with_gaps_and_partial_pages() {
