@@ -1455,8 +1455,17 @@ impl<'data> Linker<'data> {
                         if matches!(r.kind, 2 | 3 | 5 | 7 | 8) != r.pc {
                             return fail("invalid PC-relative relocation flag");
                         }
-                        let word = Reader(&data).u32(at)?;
-                        if matches!(r.kind, 5..=9) {
+                        let mut word = Reader(&data).u32(at)?;
+                        let direct = matches!(r.kind, 5 | 6)
+                            && self
+                                .got_direct
+                                .contains(&self.got_key(oi, r.symbol as usize)?);
+                        if direct {
+                            // `ldr xT, [xN, slot]` becomes `add xT, xN, target`.
+                            if r.kind == 6 {
+                                word = 0x9100_0000 | (word & 0x3ff);
+                            }
+                        } else if matches!(r.kind, 5..=9) {
                             value = self.outputs[self.got_section].address
                                 + *self
                                     .got
@@ -2076,7 +2085,13 @@ mod tests {
                 )
                 .unwrap()
             };
-            assert_eq!(linker.got.len(), 3, "native={native}");
+            // `_local`'s GOT load becomes `adrp` + `add`, so only the
+            // import and the coalescing definition keep slots.
+            assert_eq!(
+                linker.got.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["_puts", "_weak"],
+                "native={native}"
+            );
             assert_eq!(
                 linker.stubs.keys().map(String::as_str).collect::<Vec<_>>(),
                 ["_puts", "_weak"]

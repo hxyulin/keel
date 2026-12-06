@@ -313,6 +313,49 @@ fn compact_lsda_and_dwarf_exception_frames_work_after_a_regular_page_boundary() 
 }
 
 #[test]
+fn got_loads_of_fixed_addresses_become_adds() {
+    use object::{Object, ObjectSection};
+    let main = keel_asm::assemble_object(
+        ".globl _main\n_main:\nadrp x8, _value@GOTPAGE\nldr x8, [x8, _value@GOTPAGEOFF]\nldr w0, [x8]\nadrp x9, _other@GOTPAGE\nldr x9, [x9, _other@GOTPAGEOFF]\nldr w1, [x9]\nadd w0, w0, w1\nret\n",
+    )
+    .unwrap();
+    let data = keel_asm::assemble_object(
+        ".data\n.globl _value\n_value:\n.long 40\n.globl _other\n_other:\n.long 2\n",
+    )
+    .unwrap();
+    let exe = keel_link::link(
+        &[
+            Input {
+                name: "main.o",
+                bytes: &main,
+            },
+            Input {
+                name: "data.o",
+                bytes: &data,
+            },
+        ],
+        Options {
+            dylibs: vec![Dylib {
+                install_name: "/usr/lib/libSystem.B.dylib".into(),
+                exports: Default::default(),
+                weak_exports: Default::default(),
+            }],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert_eq!(file.section_by_name("__got").map_or(0, |s| s.size()), 0);
+    let text = file.section_by_name("__text").unwrap().data().unwrap();
+    let word = |at: usize| u32::from_le_bytes(text[at..at + 4].try_into().unwrap());
+    assert_eq!(word(4) & 0xffc0_0000, 0x9100_0000, "ldr became add");
+    let path = std::env::temp_dir().join(format!("keel-got-direct-{}", std::process::id()));
+    keel_link::write_signed(&exe, &path).unwrap();
+    assert_eq!(Command::new(&path).status().unwrap().code(), Some(42));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn data_const_is_read_only_after_fixups() {
     // The rebased pointer reads back; writing it faults once dyld protects
     // __DATA_CONST.

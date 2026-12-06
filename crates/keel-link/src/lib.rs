@@ -193,6 +193,8 @@ pub(crate) struct Linker<'a> {
     got: BTreeMap<String, usize>,
     stubs: BTreeMap<String, usize>,
     got_targets: BTreeMap<String, Target>,
+    /// GOT keys whose `adrp`/`ldr` pairs address the target directly.
+    got_direct: BTreeSet<String>,
     got_section: usize,
     stub_section: usize,
     unwind_section: usize,
@@ -452,6 +454,7 @@ fn prepare_with_objects<'a>(
         got: BTreeMap::new(),
         stubs: BTreeMap::new(),
         got_targets: BTreeMap::new(),
+        got_direct: BTreeSet::new(),
         got_section: 0,
         stub_section: 0,
         unwind_section: 0,
@@ -827,6 +830,7 @@ impl Linker<'_> {
         }
         // Private extern definitions coalesce statically, never across images.
         self.weak_names.retain(|name| !matches!(self.globals.get(name), Some(Target::Definition(o,s)) if self.objects[*o].symbols[*s].kind & 0x10 != 0));
+        self.got_direct = self.direct_got_keys()?;
         for (oi, o) in self.objects.iter().enumerate() {
             // GOT use and branch use are independent: a static branch may need
             // no entry, while a later page or personality reference still does.
@@ -857,6 +861,9 @@ impl Linker<'_> {
                                 || self.coalesces(target, &sym.name));
                         if (r.kind != 2 || stub) && !got_seen[symbol] {
                             let key = self.got_key(oi, symbol)?;
+                            if matches!(r.kind, 5 | 6) && self.got_direct.contains(&key) {
+                                continue;
+                            }
                             let next = self.got.len();
                             self.got.entry(key.clone()).or_insert(next);
                             self.got_targets.insert(key, target);
@@ -914,6 +921,56 @@ impl Linker<'_> {
         self.outputs[self.stub_section].data = vec![0; self.stubs.len() * 12];
         self.unwind_section = self.output("__TEXT", "__unwind_info", 0, 2)?;
         Ok(())
+    }
+    /// Like ld64, a GOT load of an address fixed at link time becomes
+    /// `adrp` + `add`, and needs no slot unless other references use it. The
+    /// target must be in this image and not coalesce with other images, and
+    /// every page-offset use must be a 64-bit `ldr` that can become an `add`.
+    fn direct_got_keys(&self) -> Result<BTreeSet<String>> {
+        let mut direct = BTreeSet::new();
+        let mut indirect = BTreeSet::new();
+        for (oi, o) in self.objects.iter().enumerate() {
+            for (si, s) in o.sections.iter().enumerate() {
+                if self.discarded.contains(&(oi, si)) || s.segment == "__DWARF" {
+                    continue;
+                }
+                for r in s
+                    .relocs
+                    .iter()
+                    .filter(|r| r.external && matches!(r.kind, 5 | 6))
+                {
+                    if !s.live_at(r.offset as usize) {
+                        continue;
+                    }
+                    let symbol = r.symbol as usize;
+                    let key = self.got_key(oi, symbol)?;
+                    let name = &o
+                        .symbols
+                        .get(symbol)
+                        .ok_or("relocation symbol index out of range")?
+                        .name;
+                    let fixed = match self.symbol_target(oi, symbol)? {
+                        Target::Import(_) => false,
+                        Target::Definition(o, s) => {
+                            self.objects[o].symbols[s].kind & 0xe != 2
+                                && !self.coalesces(Target::Definition(o, s), name)
+                        }
+                        Target::Common(_) | Target::Header | Target::SectionBoundary(..) => true,
+                    };
+                    let at = r.offset as usize;
+                    let load = r.kind == 5
+                        || s.data.get(at..at + 4).is_some_and(|w| {
+                            u32::from_le_bytes(w.try_into().unwrap()) & 0xffc0_0000 == 0xf940_0000
+                        });
+                    if fixed && load {
+                        direct.insert(key);
+                    } else {
+                        indirect.insert(key);
+                    }
+                }
+            }
+        }
+        Ok(&direct - &indirect)
     }
     fn coalesces(&self, target: Target, name: &str) -> bool {
         match target {
