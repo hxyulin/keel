@@ -15,6 +15,10 @@ const STRIDE: u64 = 4;
 const NO_START: u16 = 0xffff;
 /// Rebase targets have 36 bits.
 const TARGET_LIMIT: u64 = 1 << 36;
+/// A rebase record keeps the pointer's top byte in `high8`, bits 36-43,
+/// which dyld puts back above the rebased address. On arm64 Apple, clang
+/// sets the top bit of a type-info name pointer to mark a non-unique name.
+const HIGH8_SHIFT: u32 = 56;
 
 pub(crate) enum Fixup<'a> {
     /// The pointer currently holds this absolute address.
@@ -92,10 +96,14 @@ pub(crate) fn encode<'a>(
             _ => 0,
         };
         let record = match fixup {
-            Fixup::Rebase(target) => target
-                .checked_sub(base)
-                .filter(|&offset| offset < TARGET_LIMIT)
-                .ok_or_else(|| format!("pointer at {address:#x} targets outside the image"))?,
+            Fixup::Rebase(target) => {
+                let high8 = target >> HIGH8_SHIFT;
+                let offset = (target & ((1 << HIGH8_SHIFT) - 1))
+                    .checked_sub(base)
+                    .filter(|&offset| offset < TARGET_LIMIT)
+                    .ok_or_else(|| format!("pointer at {address:#x} targets outside the image"))?;
+                offset | high8 << 36
+            }
             Fixup::Bind(import) => {
                 let (entry, addend) = key(import);
                 index[&entry] as u64 | (addend as u64) << 24 | 1 << 63
@@ -210,6 +218,7 @@ mod tests {
         let data = base + 0x8000;
         let fixups = [
             (data, Fixup::Rebase(base + 0x4abc)),
+            (data + 8, Fixup::Rebase((base + 0x10) | (1 << 63))),
             (data + 16, import("_puts", 8)),
             (data + 0x4000, import("_puts", 0)),
         ];
@@ -220,7 +229,8 @@ mod tests {
         assert_eq!(
             chains.records,
             [
-                (data, 0x4abc | 4 << 51),
+                (data, 0x4abc | 2 << 51),
+                (data + 8, 0x10 | 0x80 << 36 | 2 << 51),
                 (data + 16, 1 << 63 | 8 << 24),
                 (data + 0x4000, 1 << 63),
             ]

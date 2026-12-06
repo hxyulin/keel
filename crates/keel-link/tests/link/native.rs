@@ -426,6 +426,58 @@ Lpointer:
 }
 
 #[test]
+fn rebased_pointers_keep_their_top_byte() {
+    // clang marks a non-unique C++ type-info name by setting the top bit of
+    // its pointer. `_main` returns 42 when the rebased pointer is `_value`
+    // with that bit set.
+    let source = r#"
+.globl _main
+_main:
+adrp x8, _tagged@PAGE
+ldr x8, [x8, _tagged@PAGEOFF]
+adrp x9, _value@PAGE
+add x9, x9, _value@PAGEOFF
+orr x9, x9, #0x8000000000000000
+mov w10, #1
+mov w11, #42
+cmp x8, x9
+csel w0, w11, w10, eq
+ret
+.section __DATA,__const
+.p2align 3
+_tagged:
+.quad _value + 0x8000000000000000
+.data
+_value:
+.long 7
+"#;
+    let object = keel_asm::assemble_object(source).unwrap();
+    // macOS 11 rebases with opcodes; 12 and later with chained fixups.
+    for minimum_macos in [11 << 16, 12 << 16] {
+        let exe = keel_link::link(
+            &[Input {
+                name: "tagged.o",
+                bytes: &object,
+            }],
+            Options {
+                dylibs: vec![Dylib {
+                    install_name: "/usr/lib/libSystem.B.dylib".into(),
+                    exports: Default::default(),
+                    weak_exports: Default::default(),
+                }],
+                minimum_macos,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("keel-tagged-{}", std::process::id()));
+        keel_link::write_signed(&exe, &path).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(), Some(42));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn data_const_is_read_only_after_fixups() {
     // The rebased pointer reads back; writing it faults once dyld protects
     // __DATA_CONST.
