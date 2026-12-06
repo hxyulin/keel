@@ -7,7 +7,7 @@
 //! keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> -o <output.o>                 assembly to native object
 //! keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s>... --out-dir <directory>      batch assembly
 //! keel asm-metrics [--target <triple>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> [-o <metrics.json>]     exact instruction locations and sizes
-//! keel run [cc options] <input.c> [arguments]    compile C and run it in process (arm64 macOS)
+//! keel run [cc options] [-L dir] [-l name] [-F dir] [-framework name] <input.c> [arguments]    compile C and run it in process (arm64 macOS)
 //! keel run [cc options] <input.c|.o|.a>... -- [arguments]
 //! keel passes                                      list the passes
 //! ```
@@ -57,7 +57,7 @@ const USAGE: &str = "usage:
   keel compile|cc [--codegen-report <new-report.json>] <input> [-o <output>]
   keel compile|cc [--codegen-threads <n>] <input> [-o <output>]
   keel compile|cc [--emit-object] <input> -o <output.o>  (AArch64 Mach-O or AArch64/x86-64 ELF)
-  keel run [cc options] <input.c> [arguments]    compile C and run it in process (arm64 macOS)
+  keel run [cc options] [-L dir] [-l name] [-F dir] [-framework name] <input.c> [arguments]    compile C and run it in process (arm64 macOS)
   keel run [cc options] <input.c|.i|.o|.a>... -- [arguments]
   keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> -o <output.o>
   keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s>... --out-dir <directory>

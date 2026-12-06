@@ -6,7 +6,9 @@
 //! Inputs are C sources (`.c`, `.i`), arm64 Mach-O objects (`.o`) and static
 //! archives (`.a`). C sources compile as `keel cc` would compile them for an
 //! executable; all inputs load as one image, archive members on demand, and
-//! the rest resolves against the process's system libraries.
+//! the rest resolves against the process's system libraries. `-l<name>`,
+//! `-framework <name>`, `-L<dir>` and `-F<dir>` name further libraries, found
+//! as `ld` finds them, in the given directories and then the SDK.
 
 /// Whether `arg` names an input rather than an option or option value.
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -15,6 +17,44 @@ fn is_input(arg: &str) -> bool {
         && [".c", ".i", ".o", ".a"]
             .iter()
             .any(|extension| arg.ends_with(extension))
+}
+
+/// Libraries and their search directories, taken out of the cc options.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[derive(Default)]
+struct Libraries {
+    names: Vec<(String, keel_jit::LibraryKind)>,
+    library_dirs: Vec<std::path::PathBuf>,
+    framework_dirs: Vec<std::path::PathBuf>,
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn take_libraries(options: Vec<String>) -> Result<(Vec<String>, Libraries), String> {
+    use keel_jit::LibraryKind;
+    let mut libraries = Libraries::default();
+    let mut rest = Vec::new();
+    let mut args = options.into_iter();
+    while let Some(arg) = args.next() {
+        let mut value = |flag: &str| -> Result<String, String> {
+            match arg.strip_prefix(flag).filter(|v| !v.is_empty()) {
+                Some(value) => Ok(value.to_owned()),
+                None => args.next().ok_or(format!("`{flag}` needs a value")),
+            }
+        };
+        if arg == "-framework" {
+            let name = args.next().ok_or("`-framework` needs a name")?;
+            libraries.names.push((name, LibraryKind::Framework));
+        } else if arg.starts_with("-l") {
+            libraries.names.push((value("-l")?, LibraryKind::Dylib));
+        } else if arg.starts_with("-L") {
+            libraries.library_dirs.push(value("-L")?.into());
+        } else if arg.starts_with("-F") {
+            libraries.framework_dirs.push(value("-F")?.into());
+        } else {
+            rest.push(arg);
+        }
+    }
+    Ok((rest, libraries))
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -33,6 +73,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if inputs.is_empty() {
         return Err("`keel run` needs an input".into());
     }
+    let (options, libraries) = take_libraries(options)?;
     let mut opts = super::parse_options(&options, super::OptionCommand::Cc)?;
     if opts.target()? != keel_codegen::Target::Aarch64AppleDarwin {
         return Err("`keel run` supports arm64 macOS only".into());
@@ -64,6 +105,20 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             name: input.clone(),
             object,
         });
+    }
+    let sdk = opts.sysroot.or_else(super::link::macos_sdk);
+    let mut library_dirs = libraries.library_dirs;
+    let mut framework_dirs = libraries.framework_dirs;
+    if let Some(sdk) = &sdk {
+        library_dirs.push(sdk.join("usr/lib"));
+        framework_dirs.push(sdk.join("System/Library/Frameworks"));
+    }
+    for (name, kind) in &libraries.names {
+        let dirs = match kind {
+            keel_jit::LibraryKind::Dylib => &library_dirs,
+            keel_jit::LibraryKind::Framework => &framework_dirs,
+        };
+        jit.load_library(name, *kind, dirs)?;
     }
     jit.load(units)?;
     // argv[0] names the program after its first input, as `cc -o` would.

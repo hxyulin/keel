@@ -32,6 +32,16 @@ second strong definition of a name is an error. The first weak definition
 wins; a later image's references to its own weak copy stay with that copy.
 A failed load publishes nothing, but its arena range is not reused.
 
+`Jit::load_library` makes a native library available to later loads. It
+searches the given directories as ld64 searches for `-l<name>`
+(`lib<name>.tbd`, `.dylib`, then `.a` in each directory) or for
+`-framework <name>` (`<name>.framework/<name>.tbd`, then the binary). It
+opens a dylib or framework binary with `dlopen(RTLD_NOW | RTLD_GLOBAL)`, so
+`dlsym` finds its names. A text stub opens by its `install-name`, which dyld
+finds in the shared cache. An archive is added as with `Jit::add_archive`. A
+name in no directory opens as `/usr/lib/lib<name>.dylib` or
+`/System/Library/Frameworks/<name>.framework/<name>`.
+
 ## Memory
 
 The arena (2 GiB by default, at most 4 GiB so ADRP reaches across it) is one

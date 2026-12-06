@@ -273,9 +273,12 @@ keel run -O a.c b.c x.o libfoo.a -- arg1      # several inputs, then arguments
 
 Without `--`, the first `.c`, `.i`, `.o` or `.a` operand is the only input.
 Objects and archives are arm64 Mach-O; archive members load when the program
-needs them, and other names resolve to the process's system libraries. To
-debug JIT code in lldb, run `settings set plugin.jit-loader.gdb.enable on`
-first.
+needs them, and other names resolve to the process's system libraries.
+`-l<name>` and `-framework <name>` open further libraries before the program
+loads. keel searches `-L` and `-F` directories first, then the SDK's
+`usr/lib` and `System/Library/Frameworks`, as `ld` does. Library options go
+before the input, because arguments after it belong to the program. To debug
+JIT code in lldb, run `settings set plugin.jit-loader.gdb.enable on` first.
 
 ## Library API
 

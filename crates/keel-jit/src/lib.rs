@@ -14,11 +14,13 @@ pub mod compile;
 mod gdb;
 mod image;
 pub mod lazy;
+mod library;
 pub mod memory;
 mod slots;
 mod tlv;
 mod unwind;
 
+pub use library::{Library, LibraryKind};
 use memory::{Arena, PAGE, WriteScope, invalidate_icache};
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int};
@@ -234,6 +236,44 @@ impl Jit {
             .expect("JIT state lock")
             .archives
             .push((name.into(), bytes.into()));
+    }
+
+    /// Find a native library as ld64 finds `-l<name>` (with
+    /// [`LibraryKind::Dylib`]) or `-framework <name>`, searching
+    /// `search_paths` in order, and make it available to later loads. A
+    /// dylib, framework or text stub is opened with `dlopen` (a stub by its
+    /// install name), so its symbols resolve through `dlsym`. A static
+    /// archive is added as with [`Jit::add_archive`]. A name no search path
+    /// has opens as a system library from the dyld shared cache, at
+    /// `/usr/lib/lib<name>.dylib` or
+    /// `/System/Library/Frameworks/<name>.framework/<name>`.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid name, an unreadable file, or a
+    /// library dyld cannot open.
+    pub fn load_library(
+        &self,
+        name: &str,
+        kind: LibraryKind,
+        search_paths: &[std::path::PathBuf],
+    ) -> Result<Library, String> {
+        if name.is_empty() || name.contains('/') || name.contains('\0') {
+            return Err(format!("invalid library name `{name}`"));
+        }
+        let path = match library::find(name, kind, search_paths) {
+            Some(path) if path.extension().is_some_and(|e| e == "a") => {
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                self.add_archive(path.to_string_lossy(), bytes);
+                return Ok(Library::Archive(path));
+            }
+            Some(path) if path.extension().is_some_and(|e| e == "tbd") => {
+                library::install_name(&path)?
+            }
+            Some(path) => path,
+            None => library::system_path(name, kind),
+        };
+        library::open(&path)?;
+        Ok(Library::Opened(path))
     }
 
     /// The address range `(start, size)` of a loaded image.

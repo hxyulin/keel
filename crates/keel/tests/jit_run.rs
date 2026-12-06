@@ -139,6 +139,99 @@ fn arguments_environment_and_exit_status_pass_through() {
 
 /// A C++ exception thrown and caught in clang-built code from an archive
 /// unwinds through a frame keel compiled, all under the JIT.
+/// `-l`, `-framework` and `-L` open native libraries as `ld` finds them:
+/// `.tbd` stubs for libraries in the dyld shared cache, framework binaries
+/// and dylibs in a given directory.
+#[test]
+fn native_libraries_load_like_ld() {
+    let work = TempDir::new("jit-run-libraries");
+    std::fs::write(
+        work.join("iconv.c"),
+        r#"
+        #include <iconv.h>
+        #include <stdio.h>
+        #include <string.h>
+        int main(void) {
+            iconv_t cd = iconv_open("UTF-16BE", "UTF-8");
+            if (cd == (iconv_t)-1) return 1;
+            char in[] = "h\xc3\xa9", out[16], *ip = in, *op = out;
+            size_t il = strlen(in), ol = sizeof out;
+            if (iconv(cd, &ip, &il, &op, &ol) == (size_t)-1) return 2;
+            for (char *p = out; p < op; p++) printf("%02x", (unsigned char)*p);
+            printf("\n");
+            return iconv_close(cd);
+        }
+        "#,
+    )
+    .unwrap();
+    let out = keel_run(&["-liconv", "iconv.c"], work.path());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "006800e9\n");
+    assert_eq!(out.status.code(), Some(0));
+
+    // keel itself links libiconv, so zlib and CoreFoundation show that the
+    // libraries are opened rather than already present.
+    std::fs::write(
+        work.join("zcf.c"),
+        r#"
+        #include <CoreFoundation/CoreFoundation.h>
+        #include <stdio.h>
+        #include <zlib.h>
+        int main(void) {
+            CFStringRef s = CFStringCreateWithCString(NULL, "keel", kCFStringEncodingUTF8);
+            printf("%lu %ld\n", crc32(0, (const Bytef *)"keel", 4), (long)CFStringGetLength(s));
+            CFRelease(s);
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+    let out = keel_run(&["zcf.c"], work.path());
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("undefined symbol"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = keel_run(
+        &["-lz", "-framework", "CoreFoundation", "zcf.c"],
+        work.path(),
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "3757118532 4\n");
+    assert_eq!(out.status.code(), Some(0));
+
+    let out = keel_run(&["-lkeel_no_such_library", "iconv.c"], work.path());
+    assert!(!out.status.success());
+
+    let Some(clang) = clang() else {
+        skip!("clang is required to build the dylib");
+    };
+    std::fs::create_dir(work.join("lib")).unwrap();
+    std::fs::write(work.join("greet.c"), "int greet(void) { return 42; }").unwrap();
+    let out = clang
+        .command()
+        .args(["-dynamiclib", "-o", "lib/libgreet.dylib", "greet.c"])
+        .current_dir(work.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::write(
+        work.join("main.c"),
+        "int greet(void);\nint main(void) { return greet(); }",
+    )
+    .unwrap();
+    let out = keel_run(&["-L", "lib", "-lgreet", "main.c"], work.path());
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn cxx_exceptions_unwind_through_jit_frames() {
     let Some(clang) = clang() else {
