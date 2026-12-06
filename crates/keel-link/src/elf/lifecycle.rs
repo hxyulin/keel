@@ -1,6 +1,6 @@
 //! Executable initialization/finalization contributions. Layout keeps each
 //! input's symbol/relocation identity while placing runtime spans together.
-use super::{BASE, Result, Section, Unit};
+use super::{Result, Section, Unit};
 use object::SymbolSection;
 
 const ARRAYS: [(&str, u32, u64, u64); 3] = [
@@ -165,11 +165,11 @@ impl Plan {
                 .count()
                 * 2
     }
-    pub(super) fn tags(&self, sections: &[Section]) -> Result<Vec<(u64, u64)>> {
+    pub(super) fn tags(&self, sections: &[Section], base: u64) -> Result<Vec<(u64, u64)>> {
         let mut tags: Vec<_> = self
             .functions
             .iter()
-            .map(|&(tag, index, value)| (tag, BASE + sections[index].offset + value))
+            .map(|&(tag, index, value)| (tag, base + sections[index].offset + value))
             .collect();
         for g in 2..5 {
             let mut contributions: Vec<_> = sections
@@ -192,7 +192,7 @@ impl Plan {
             }
             let (_, _, address_tag, size_tag) = ARRAYS[g - 2];
             tags.extend([
-                (address_tag, BASE + first.offset),
+                (address_tag, base + first.offset),
                 (size_tag, end - first.offset),
             ]);
         }

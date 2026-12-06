@@ -30,6 +30,8 @@ mod elf_script;
 mod elf_selection;
 #[path = "elf/elf_sframe.rs"]
 mod elf_sframe;
+#[path = "elf/elf_shared.rs"]
+mod elf_shared;
 #[path = "elf/elf_tls.rs"]
 mod elf_tls;
 #[path = "elf/elf_unwind.rs"]
@@ -661,6 +663,9 @@ fn direct_references_to_imported_data_use_a_copy_relocation() {
         .unwrap();
     assert!(!value.is_undefined());
     assert_eq!((value.address(), value.size()), (dynbss.address(), 8));
+    // The library binds to the copy, so `.gnu.hash` must find it.
+    let gnu_hash = file.section_by_name(".gnu.hash").unwrap().data().unwrap();
+    assert!(value.index().0 >= u32::from_le_bytes(gnu_hash[4..8].try_into().unwrap()) as usize);
     // The COPY relocation comes after the GLOB_DAT for the slot.
     let rela = file.section_by_name(".rela.dyn").unwrap();
     let records = rela.data().unwrap().as_chunks::<24>().0.to_vec();

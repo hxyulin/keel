@@ -9,6 +9,8 @@ fn native_value_option(arg: &str) -> bool {
     matches!(
         arg,
         "-o" | "-e"
+            | "-h"
+            | "--soname"
             | "--entry"
             | "-T"
             | "-z"
@@ -54,6 +56,8 @@ fn system_selector(args: &[String]) -> Option<usize> {
                         | "--export-dynamic"
                         | "--no-export-dynamic"
                         | "--build-id"
+                        | "-shared"
+                        | "--shared"
                         | "--static"
                         | "-static"
                         | "-Bstatic"
@@ -73,6 +77,8 @@ fn system_selector(args: &[String]) -> Option<usize> {
                     "--sysroot=",
                     "--build-id=",
                     "--hash-style=",
+                    "--soname=",
+                    "-soname=",
                     "-mmacosx-version-min=",
                     "-l",
                     "-L",
@@ -456,6 +462,8 @@ fn elf_long_option(arg: &str) -> bool {
             | "strip-debug"
             | "hash-style"
             | "build-id"
+            | "shared"
+            | "soname"
     )
 }
 
@@ -570,6 +578,11 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "-E" | "--export-dynamic" => options.export_dynamic = true,
             "--no-export-dynamic" => options.export_dynamic = false,
             "--build-id" => options.build_id = keel_link::elf::BuildId::Sha1,
+            "--shared" => options.shared = true,
+            "--soname" | "-h" => {
+                options.soname = Some(args.next().ok_or("--soname requires a name")?.clone())
+            }
+            a if a.starts_with("--soname=") => options.soname = Some(a[9..].into()),
             a if a.starts_with("--build-id=") => options.build_id = elf_build_id(&a[11..])?,
             a if a.starts_with("--hash-style=") => {
                 use keel_link::elf::HashStyle;
@@ -769,16 +782,22 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 if Source::open(p).is_ok_and(|s| crate::elf_runtime::defines(s.bytes(), name)))
         })
     };
+    // A shared library gets the C runtime objects and C library that
+    // `gcc -shared` adds, without a program entry.
     let hosted = !relocatable
         && !nostdlib
         && !force_static
         && options.script.is_none()
-        && options.entry_override.is_none()
-        && !named(&requests, &["crt1.o", "Scrt1.o", "gcrt1.o"])
-        && defined("main")
-        && !defined("_start");
+        && (options.shared
+            || (options.entry_override.is_none()
+                && !named(&requests, &["crt1.o", "Scrt1.o", "gcrt1.o"])
+                && defined("main")
+                && !defined("_start")));
+    if options.shared && (force_static || relocatable) {
+        return Err("-shared cannot be combined with -static or -r".into());
+    }
     // Like a GCC built with --enable-default-pie, hosted links default to PIE.
-    options.pie = pie.unwrap_or(hosted);
+    options.pie = !options.shared && pie.unwrap_or(hosted);
     if options.pie && force_static {
         return Err(
             "static position-independent executables are not supported; pass -no-pie".into(),
@@ -797,7 +816,9 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "x86_64"
         };
         let startup = (!nostartfiles)
-            .then(|| crate::elf_runtime::startup(&root, &directories, arch, options.pie))
+            .then(|| {
+                crate::elf_runtime::startup(&root, &directories, arch, options.pie, options.shared)
+            })
             .transpose()?;
         let user = std::mem::take(&mut requests);
         if let Some(startup) = &startup {

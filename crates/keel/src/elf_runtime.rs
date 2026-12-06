@@ -136,7 +136,8 @@ pub(crate) fn defines(bytes: &[u8], name: &str) -> bool {
 }
 
 /// The C runtime objects for a hosted link. A position-independent
-/// executable uses the `Scrt1.o`, `crtbeginS.o` and `crtendS.o` variants.
+/// executable uses the `Scrt1.o`, `crtbeginS.o` and `crtendS.o` variants, and
+/// a shared library the last two without a startup object.
 pub(crate) struct Startup {
     /// `crt1.o`, `crti.o` and, when GCC's runtime is installed, `crtbegin.o`.
     pub before: Vec<PathBuf>,
@@ -155,6 +156,7 @@ pub(crate) fn startup(
     directories: &[PathBuf],
     arch: &str,
     pie: bool,
+    shared: bool,
 ) -> Result<Startup, String> {
     let find = |name: &str| {
         directories
@@ -170,8 +172,12 @@ pub(crate) fn startup(
     };
     let gcc = gcc_directory(root, arch);
     let gcc_file = |name: &str| gcc.as_ref().map(|d| d.join(name)).filter(|p| p.is_file());
-    let s = if pie { "S" } else { "" };
-    let mut before = vec![find(&format!("{s}crt1.o"))?, find("crti.o")?];
+    let s = if pie || shared { "S" } else { "" };
+    let mut before = Vec::new();
+    if !shared {
+        before.push(find(&format!("{s}crt1.o"))?);
+    }
+    before.push(find("crti.o")?);
     before.extend(gcc_file(&format!("crtbegin{s}.o")));
     let mut after = Vec::from_iter(gcc_file(&format!("crtend{s}.o")));
     after.push(find("crtn.o")?);

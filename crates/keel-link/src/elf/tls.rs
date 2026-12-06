@@ -1,5 +1,5 @@
 //! TLS GOT records keep access models separate even for the same symbol.
-use super::{BASE, Got, Placed, Reloc, Section, Unit, dynamic, put64, selected};
+use super::{Got, Placed, Reloc, Section, Unit, dynamic, put64, selected};
 use crate::Result;
 use object::elf::{
     R_AARCH64_TLS_DTPMOD, R_AARCH64_TLS_DTPREL, R_AARCH64_TLS_TPREL, R_AARCH64_TLSDESC,
@@ -42,6 +42,9 @@ pub(super) struct Plan {
     slots: BTreeMap<((usize, usize), Model), u64>,
     resolver: Option<usize>,
     arm: bool,
+    /// In a shared library, the loader supplies the module ID and the
+    /// thread-pointer offset of the image's own TLS block.
+    pub shared: bool,
 }
 impl Plan {
     pub fn prepare(
@@ -49,9 +52,11 @@ impl Plan {
         units: &[Unit],
         selected: &selected::Index<'_>,
         arm: bool,
+        shared: bool,
     ) -> Result<Self> {
         let mut plan = Self {
             arm,
+            shared,
             ..Self::default()
         };
         let mut size = 0;
@@ -96,7 +101,8 @@ impl Plan {
         });
         let mut needs_resolver = false;
         for &(key, model) in plan.slots.keys() {
-            if model == Model::Descriptor && selected.get(key.0, key.1)?.import.is_none() {
+            if model == Model::Descriptor && !shared && selected.get(key.0, key.1)?.import.is_none()
+            {
                 needs_resolver = true;
             }
         }
@@ -156,21 +162,32 @@ impl Plan {
         }
         Ok(())
     }
-    pub fn relocation_count(&self, selected: &selected::Index<'_>) -> Result<usize> {
+    pub fn relocation_count(&self, selected: &selected::Index<'_>, shared: bool) -> Result<usize> {
         let mut count = 0;
         for &(key, model) in self.slots.keys() {
             if model == Model::Local {
+                count += usize::from(shared);
                 continue;
             }
             if selected.get(key.0, key.1)?.import.is_some() {
                 count += if model == Model::General { 2 } else { 1 };
+            } else if shared {
+                // The module ID, thread-pointer offset or descriptor of the
+                // image's own block. A DTPOFF word stays fixed.
+                count += 1;
             }
         }
         Ok(count)
     }
-    pub fn address(&self, sections: &[Section], key: (usize, usize), model: Model) -> u64 {
+    pub fn address(
+        &self,
+        sections: &[Section],
+        key: (usize, usize),
+        model: Model,
+        base: u64,
+    ) -> u64 {
         let key = if model == Model::Local { (0, 0) } else { key };
-        BASE + sections[self.section].offset + self.slots[&(key, model)]
+        base + sections[self.section].offset + self.slots[&(key, model)]
     }
     pub fn emit(
         &self,
@@ -184,7 +201,15 @@ impl Plan {
                 if placed.tls.is_none() {
                     return Err("TLSLD requires an executable TLS template".into());
                 }
-                put64(bytes, at, 1);
+                if self.shared {
+                    let d = dynamic
+                        .as_mut()
+                        .ok_or("shared TLS requires dynamic output")?;
+                    d.relocations
+                        .push((placed.base + at as u64, 0, R_X86_64_DTPMOD64, 0));
+                } else {
+                    put64(bytes, at, 1);
+                }
                 continue;
             }
             let selection = placed.selected.get(key.0, key.1)?;
@@ -193,7 +218,7 @@ impl Plan {
                     .as_mut()
                     .ok_or("imported TLS requires dynamic output")?;
                 let symbol = d.imports[name].index;
-                let address = BASE + at as u64;
+                let address = placed.base + at as u64;
                 match model {
                     Model::Initial => d.relocations.push((
                         address,
@@ -239,6 +264,24 @@ impl Plan {
                     )),
                     Model::Local => unreachable!(),
                 }
+            } else if self.shared {
+                // Symbol 0 names the image itself, and the addend is the
+                // variable's offset in its TLS block.
+                let offset = placed.definition_address(key.0, selection.definition)?;
+                let d = dynamic
+                    .as_mut()
+                    .ok_or("shared TLS requires dynamic output")?;
+                let address = placed.base + at as u64;
+                let (kind, addend) = match model {
+                    Model::Initial => (R_X86_64_TPOFF64, offset),
+                    Model::General => {
+                        put64(bytes, at + 8, offset);
+                        (R_X86_64_DTPMOD64, 0)
+                    }
+                    Model::Descriptor => (R_X86_64_TLSDESC, offset),
+                    Model::Local => unreachable!(),
+                };
+                d.relocations.push((address, 0, kind, addend as i64));
             } else {
                 let offset = placed.definition_address(key.0, selection.definition)?;
                 let tls = placed.tls.ok_or("TLS GOT without template")?;
@@ -247,7 +290,9 @@ impl Plan {
                 } else {
                     offset.wrapping_sub(super::align(tls.4, tls.5)?)
                 };
-                let resolver = self.resolver.map(|i| BASE + placed.sections[i].offset);
+                let resolver = self
+                    .resolver
+                    .map(|i| placed.base + placed.sections[i].offset);
                 write_static(bytes, at, model, offset, tp, resolver)?;
             }
         }
@@ -286,9 +331,11 @@ pub(super) fn value(
     model: Model,
 ) -> Result<i128> {
     let selection = placed.selected.get(ui, r.symbol)?;
-    let address = got.tls.address(placed.sections, selection.key, model);
+    let address = got
+        .tls
+        .address(placed.sections, selection.key, model, placed.base);
     let value = if got.tls.arm && matches!(r.kind, 515 | 516 | 520 | 521 | 539 | 540 | 565 | 566) {
-        i128::from(address) - i128::from(BASE + placed.sections[got.section].offset)
+        i128::from(address) - i128::from(placed.base + placed.sections[got.section].offset)
     } else {
         i128::from(address)
     };

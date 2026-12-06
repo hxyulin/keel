@@ -619,6 +619,26 @@ fn one_dash_long_options_and_target_spellings() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    let output = link(&[
+        target[0],
+        target[1],
+        "-shared",
+        "-soname",
+        "libx.so",
+        "-nostdlib",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let image = std::fs::read(dir.join("program")).unwrap();
+    assert_eq!(u16::from_le_bytes([image[16], image[17]]), 3);
+    assert!(
+        image
+            .windows(9)
+            .any(|w| w == b"libx.so\0\0" || w == b"\0libx.so\0")
+    );
     let output = link(&[target[0], target[1], "-build-id=0xabcd"]);
     assert!(output.status.success());
     let image = std::fs::read(dir.join("program")).unwrap();

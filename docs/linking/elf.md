@@ -67,6 +67,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--merge-constants`, `--no-merge-constants` | Opt-in record and exact string pooling (last option wins). |
 | `-S`, `--strip-debug` | Omit input `.debug_*` sections. |
 | `-E`, `--export-dynamic`, `--no-export-dynamic` | Export every visible definition in `.dynsym`, or only those a linked shared library looks up (the default; last option wins). |
+| `-shared`, `-soname NAME`, `-h NAME` | Write an x86-64 shared library; see [Shared libraries](#shared-libraries). |
 | `--hash-style=gnu`, `sysv`, `both` | Dynamic symbol hash tables (default `gnu`). |
 | `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). |
 | `--` | End of options. |
@@ -147,7 +148,7 @@ For bounded GNU script final linking through the library API, see
   makes them read-only once relocations are applied. Imports bind eagerly, so
   their GOT is part of the range.
 
-Not supported: static libc, static PIE, shared-object
+Not supported: static libc, static PIE, AArch64 shared-object
 output, native IFUNC/GNU-unique definitions, REL
 relocations, other allocated notes, unrestricted GNU scripts, identical-code folding
 and general relaxation. Runtime-loader IFUNC resolution and
@@ -269,9 +270,10 @@ object, target and section; compile that code with `-fPIE` or link with
   executable interposes. `-E` exports every visible definition, for libraries
   loaded with `dlopen`. Strong undefined references in a shared library
   can pull definitions from later archives.
-- `.dynsym` lists imports first, then definitions. `.gnu.hash` covers the
-  definitions, which are sorted by its buckets, with four symbols per bucket
-  and 12 Bloom filter bits per symbol. `--hash-style=sysv` writes the SysV
+- `.dynsym` lists undefined imports first, then definitions, including copies
+  of library data. `.gnu.hash` covers the definitions, which are sorted by
+  its buckets, with four symbols per bucket and 12 Bloom filter bits per
+  symbol. `--hash-style=sysv` writes the SysV
   `.hash` table instead, and `--hash-style=both` writes both.
 - Every explicitly supplied shared library becomes `DT_NEEDED`, in input order.
   Repeated SONAMEs coalesce; conflicting interfaces for one SONAME are errors.
@@ -305,6 +307,33 @@ libc calls (`puts`, `memcpy` including glibc IFUNC, `exit`) are tested with
 custom startup; this does not establish support for arbitrary libc APIs. The C
 frontend emits ordinary weak definitions and references; see
 [C weak symbols](../frontends/c/extensions.md).
+
+### Shared libraries
+
+`-shared` writes an x86-64 `ET_DYN` shared library with no interpreter, and
+`-soname NAME` (or `-h NAME`) sets `DT_SONAME`. The library is linked at
+address 0, so the loader picks its address. Without `-nostdlib`, the link adds
+`crti.o`, `crtbeginS.o`, the C library, `crtendS.o` and `crtn.o`, as
+`gcc -shared` does. An entry symbol is optional.
+
+- Every visible definition is exported. A default-visibility definition stays
+  preemptible, as in GNU ld without `-Bsymbolic`: GOT loads of it use a
+  `GLOB_DAT` slot, calls go through a stub, and 64-bit pointers to it in
+  writable data become `R_X86_64_64` relocations against it. An executable's
+  copy relocation or an `LD_PRELOAD` definition therefore replaces it inside
+  the library too. Hidden and protected definitions bind directly.
+- Undefined symbols become imports that the loader resolves, whether or not a
+  linked library provides them.
+- Other pointers into the library get `R_X86_64_RELATIVE`.
+- The library's own TLS uses symbol 0 in `R_X86_64_DTPMOD64`,
+  `R_X86_64_TPOFF64` and `R_X86_64_TLSDESC` relocations. General- and
+  local-dynamic accesses are not relaxed.
+- A PC-relative or absolute 32-bit reference to a preemptible or imported
+  symbol, and a local-exec TLS relocation, are errors; compile such code with
+  `-fPIC`.
+
+Not supported: AArch64 shared libraries, symbol versioning, version scripts,
+`-Bsymbolic`, lazy binding and `--no-undefined`.
 
 ## Opt-in constant and string merging
 

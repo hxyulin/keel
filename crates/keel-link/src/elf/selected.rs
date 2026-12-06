@@ -176,6 +176,9 @@ mod tests {
                     weak: true,
                     library: None,
                     version: None,
+                    defined: false,
+                    slot: true,
+                    stub: true,
                 },
             )]);
             if !relocations {

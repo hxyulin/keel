@@ -1,6 +1,6 @@
 //! Bounded .eh_frame record parsing and a runtime-discoverable search index.
 //! CFI instructions remain opaque; this is not an unwind instruction validator.
-use super::{BASE, Section, Unit, align, end, put32};
+use super::{Section, Unit, align, end, put32};
 use crate::Result;
 use std::collections::BTreeMap;
 
@@ -426,12 +426,12 @@ pub(super) fn prepare(
 /// in one section even when two executable sections are adjacent.
 struct ExecutableRanges(Vec<(u64, u64)>);
 impl ExecutableRanges {
-    fn new(sections: &[Section]) -> Self {
+    fn new(sections: &[Section], base: u64) -> Self {
         let mut ranges: Vec<_> = sections
             .iter()
             .filter(|s| s.flags & 4 != 0 && s.size != 0)
             // Layout has already bounded offset + size to the image limit.
-            .map(|s| (BASE + s.offset, BASE + s.offset + s.size))
+            .map(|s| (base + s.offset, base + s.offset + s.size))
             .collect();
         ranges.sort_unstable();
         Self(ranges)
@@ -448,12 +448,13 @@ pub(super) fn emit(
     sections: &[Section],
     frames: &BTreeMap<usize, Frames>,
     header: usize,
+    base: u64,
 ) -> Result<()> {
-    let executable = ExecutableRanges::new(sections);
+    let executable = ExecutableRanges::new(sections, base);
     let mut entries = Vec::new();
     for (&index, records) in frames {
         let section = &sections[index];
-        let address = BASE + section.offset;
+        let address = base + section.offset;
         let data = &bytes[section.offset as usize..(section.offset + section.size) as usize];
         for f in &records.frames {
             let pc = f.pc.value(data, address)?;
@@ -475,7 +476,7 @@ pub(super) fn emit(
         return Err("duplicate unwind FDE start address is unsupported".into());
     }
     let section = &sections[header];
-    let address = BASE + section.offset;
+    let address = base + section.offset;
     let out = &mut bytes[section.offset as usize..(section.offset + section.size) as usize];
     // version 1, pcrel sdata4 eh_frame pointer, udata4 count, datarel sdata4 table.
     out[..4].copy_from_slice(&[1, 0x1b, 3, 0x3b]);
@@ -488,7 +489,7 @@ pub(super) fn emit(
     put32(
         out,
         4,
-        relative(BASE + sections[*first].offset, address + 4)?,
+        relative(base + sections[*first].offset, address + 4)?,
     );
     put32(
         out,
@@ -684,6 +685,7 @@ impl Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::elf::BASE;
 
     fn section(offset: u64, size: u64, flags: u64) -> Section<'static> {
         Section {
@@ -717,7 +719,7 @@ mod tests {
         ];
         for len in 0..=sections.len() {
             let sections = &sections[..len];
-            let lookup = ExecutableRanges::new(sections);
+            let lookup = ExecutableRanges::new(sections, BASE);
             for offset in 0..=48 {
                 let pc = BASE + offset;
                 for range in 0..=48 {

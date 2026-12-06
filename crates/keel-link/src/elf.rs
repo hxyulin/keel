@@ -100,6 +100,11 @@ pub struct Options {
     pub hash_style: HashStyle,
     /// The `.note.gnu.build-id` descriptor, if any.
     pub build_id: BuildId,
+    /// Write an x86-64 shared library (`ET_DYN` without an interpreter)
+    /// instead of an executable. Disabled by default.
+    pub shared: bool,
+    /// The shared library's `DT_SONAME`.
+    pub soname: Option<String>,
 }
 
 /// Which hash tables let the loader look up symbols in `.dynsym`.
@@ -143,6 +148,8 @@ impl Default for Options {
             export_dynamic: false,
             hash_style: HashStyle::default(),
             build_id: BuildId::default(),
+            shared: false,
+            soname: None,
         }
     }
 }
@@ -306,7 +313,7 @@ impl Unit<'_> {
     }
 }
 /// A LOAD segment. `offset`, `file_end` and `memory_end` are image offsets
-/// (addresses minus `BASE`); the segment's bytes start at file offset
+/// (addresses minus the image base); the segment's bytes start at file offset
 /// `offset - skip`.
 struct Segment {
     flags: u32,
@@ -333,11 +340,17 @@ fn align(n: u64, a: u64) -> Result<u64> {
         .filter(|v| *v <= LIMIT)
         .ok_or("ELF image exceeds 512 MiB limit".into())
 }
+/// The address of image offset 0. A shared library is linked at 0, so the
+/// loader picks its address; glibc would otherwise map it at `BASE` when that
+/// range is free.
+fn image_base(options: &Options) -> u64 {
+    if options.shared { 0 } else { BASE }
+}
 /// The first image offset from `cursor` whose address is a multiple of `a`.
-/// Offsets and addresses differ by `BASE`, which is only 4 MiB aligned.
-fn align_mapped(cursor: u64, a: u64) -> Result<u64> {
+/// Offsets and addresses differ by `base`, which may be only 4 MiB aligned.
+fn align_mapped(cursor: u64, a: u64, base: u64) -> Result<u64> {
     align(0, a)?;
-    Some((BASE + cursor).next_multiple_of(a) - BASE)
+    Some((base + cursor).next_multiple_of(a) - base)
         .filter(|v| *v <= LIMIT)
         .ok_or("ELF image exceeds 512 MiB limit".into())
 }
@@ -486,7 +499,12 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             return Err("shared library architecture does not match output".into());
         }
     }
-    if script.is_some() && (arm || !libraries.is_empty() || options.gc_sections || options.pie) {
+    if options.shared && arm {
+        return Err("shared library output is only supported for x86-64".into());
+    }
+    if script.is_some()
+        && (arm || !libraries.is_empty() || options.gc_sections || options.pie || options.shared)
+    {
         return Err("scripts currently require static x86-64 output without --gc-sections".into());
     }
     let mut parsed = parse_units(inputs, arm)?;
@@ -518,11 +536,13 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let (common_locations, common_sizes) =
         allocate_commons(&mut sections, &units, &globals, commons)?;
     let bounds = bounds::symbols(&sections, &units, &globals)?;
-    if !arm {
+    // A shared library's TLS block has no fixed thread-pointer offset, so
+    // general- and local-dynamic accesses stay as they are.
+    if !arm && !options.shared {
         relax::tls_general(&mut sections, &mut units, &globals)?;
         relax::tls_local(&mut sections, &mut units);
     }
-    let imports = plan_imports(&units, &globals, &bounds, libraries, arm)?;
+    let imports = plan_imports(&units, &globals, &bounds, libraries, arm, options.shared)?;
     if options.relax_got {
         relax::got_loads(&mut sections, &mut units, &globals, &imports)?;
     }
@@ -530,14 +550,15 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     // Build after the final symbol/section rewrites; address validation stays lazy.
     let selected = selected::Index::new(&units, &globals, &imports);
     check_property_references(&units, &globals, &selected, libraries)?;
-    let got = plan_got(&mut sections, &units, &selected, arm)?;
-    let dynamic_output = !libraries.is_empty() || options.pie;
+    let got = plan_got(&mut sections, &units, &selected, arm, options.shared)?;
+    let moves = options.pie || options.shared;
+    let dynamic_output = !libraries.is_empty() || moves;
     let (absolute, copied) = if dynamic_output {
-        absolute_imports(arm, &units, &sections, &selected, &imports)?
+        absolute_imports(arm, &units, &sections, &selected, &imports, options.shared)?
     } else {
         Default::default()
     };
-    let relative = if options.pie {
+    let relative = if moves {
         // The loader writes relocated addresses into GOT slots.
         sections[got.section].flags |= 1;
         let linker_symbol = |name: &str| {
@@ -567,7 +588,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             definitions,
             libraries,
             &options,
-            absolute + got.tls.relocation_count(&selected)? + relative.count(),
+            absolute + got.tls.relocation_count(&selected, options.shared)? + relative.count(),
             &copied,
             !arm && notes::ibt(&object_properties),
             lifecycle,
@@ -581,6 +602,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         &options.build_id,
     )?;
     let protect = dynamic.is_some();
+    let base = image_base(&options);
     // Program headers: PHDR, INTERP and DYNAMIC for dynamic output, up to four
     // LOADs, TLS, GNU_EH_FRAME, GNU_SFRAME, notes, GNU_RELRO and GNU_STACK.
     let phnum = 4
@@ -594,7 +616,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         segments,
         placement,
         relro,
-    } = layout(&mut sections, page, header_space, protect)?;
+    } = layout(&mut sections, page, header_space, protect, base)?;
     let mut linker_symbols = bounds;
     linker_symbols.insert("_GLOBAL_OFFSET_TABLE_".into(), (got.section, false));
     if let Some(d) = &dynamic {
@@ -612,11 +634,17 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         common_locations: &common_locations,
         common_sizes: &common_sizes,
         relative: &relative,
+        base,
         headers: &headers,
         segments: &segments,
         arm,
     };
-    let entry = placed.entry(&options.entry)?;
+    // A shared library needs no entry point.
+    let entry = if options.shared && !globals.contains_key(options.entry.as_str()) {
+        0
+    } else {
+        placed.entry(&options.entry)?
+    };
     let file_end = segments
         .iter()
         .map(|s| s.file_end)
@@ -648,6 +676,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             *section,
             &sections,
             sframe_targets.as_ref().unwrap(),
+            base,
         )?;
     }
     if let Some(d) = dynamic.as_mut() {
@@ -659,7 +688,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         )?;
     }
     if let Some(header) = unwind_header {
-        unwind::emit(&mut bytes, &sections, &unwind_sections, header)?;
+        unwind::emit(&mut bytes, &sections, &unwind_sections, header, base)?;
     }
     // Close the address gaps between segments. Copying in segment order is
     // safe because each segment moves down by at least as much as the last.
@@ -693,14 +722,14 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         Some((entry, phdrs.len())),
         (shoff, section_headers),
     );
-    if options.pie {
+    if options.pie || options.shared {
         put16(&mut bytes, 16, object::elf::ET_DYN);
     }
     for (index, mut header) in phdrs.into_iter().enumerate() {
         let address = if header.0 == object::elf::PT_GNU_STACK {
             0
         } else {
-            BASE + header.2
+            base + header.2
         };
         header.2 = file_offset(&segments, header.2);
         write_program_header(&mut bytes, index, header, [address, address]);
@@ -1572,6 +1601,7 @@ fn plan_imports(
     bounds: &BTreeMap<String, (usize, bool)>,
     libraries: &[dynamic::Library<'_>],
     arm: bool,
+    shared: bool,
 ) -> Result<BTreeMap<String, dynamic::Import>> {
     // Non-PIC executable startup objects take direct addresses of optional
     // functions. With no DSO provider, these references bind to zero, as in GNU
@@ -1639,9 +1669,12 @@ fn plan_imports(
                 if !referenced(si) {
                     continue;
                 }
-                return Err(format!("{}: undefined symbol `{}`", u.name, s.name).into());
+                // A shared library leaves its undefined symbols to the loader.
+                if !shared {
+                    return Err(format!("{}: undefined symbol `{}`", u.name, s.name).into());
+                }
             }
-            if libraries.is_empty()
+            if (libraries.is_empty() && !shared)
                 || (export.is_none() && s.weak() && direct_weak.contains(s.name))
                 || (s.weak() && hidden.contains(s.name))
             {
@@ -1677,13 +1710,91 @@ fn plan_imports(
                     weak: s.weak(),
                     library,
                     version,
+                    defined: false,
+                    slot: false,
+                    stub: false,
                 });
         }
     }
+    if shared {
+        preemptible_definitions(units, globals, bounds, &mut imports);
+    }
+    plan_bindings(units, arm, &mut imports);
     for (i, import) in imports.values_mut().enumerate() {
         import.index = (i + 1) as u32;
     }
     Ok(imports)
+}
+
+/// Adds a shared library's default-visibility definitions, which another
+/// module can preempt, as imports that keep their definition. Hidden and
+/// protected definitions bind locally.
+fn preemptible_definitions(
+    units: &[Unit],
+    globals: &Globals,
+    bounds: &BTreeMap<String, (usize, bool)>,
+    imports: &mut BTreeMap<String, dynamic::Import>,
+) {
+    for (&name, &(ui, si)) in globals {
+        let s = &units[ui].symbols[&si];
+        let kind = s.info & 15;
+        let retained = match s.section {
+            SymbolSection::Section(i) => units[ui].sections.contains_key(&i.0),
+            SymbolSection::Common => true,
+            _ => false,
+        };
+        if s.other & 3 != object::elf::STV_DEFAULT
+            || !retained
+            || !matches!(kind, 0 | 1 | 2 | 6 | 10)
+            || bounds.contains_key(name)
+            || linker_owned(name)
+        {
+            continue;
+        }
+        imports.insert(
+            name.to_owned(),
+            dynamic::Import {
+                index: 0,
+                kind,
+                weak: s.weak(),
+                library: None,
+                version: None,
+                defined: true,
+                slot: false,
+                stub: false,
+            },
+        );
+    }
+}
+
+/// Gives each import the GOT slot and stub its references use. A load of
+/// the address uses the slot, and any other non-TLS reference except an
+/// absolute word uses the stub, which jumps through the slot.
+fn plan_bindings(units: &[Unit], arm: bool, imports: &mut BTreeMap<String, dynamic::Import>) {
+    for u in units {
+        for r in &u.relocs {
+            let Some(s) = u.symbols.get(&r.symbol).filter(|s| s.global()) else {
+                continue;
+            };
+            let Some(import) = imports.get_mut(s.name) else {
+                continue;
+            };
+            let (got, absolute) = if arm {
+                (aarch64::got(r.kind), r.kind == object::elf::R_AARCH64_ABS64)
+            } else {
+                (
+                    reloc::x86_64::uses_got(r.kind),
+                    r.kind == object::elf::R_X86_64_64,
+                )
+            };
+            if import.kind == object::elf::STT_TLS || tls::model(r.kind, arm).is_some() || absolute
+            {
+                continue;
+            }
+            import.slot = true;
+            import.stub |= !got;
+        }
+    }
 }
 
 /// Reject references, from inputs or shared libraries, into GNU property
@@ -1742,8 +1853,9 @@ fn plan_got(
     units: &[Unit],
     selected: &selected::Index<'_>,
     arm: bool,
+    shared: bool,
 ) -> Result<Got> {
-    let tls = tls::Plan::prepare(sections, units, selected, arm)?;
+    let tls = tls::Plan::prepare(sections, units, selected, arm, shared)?;
     let mut got = BTreeMap::new();
     for (ui, u) in units.iter().enumerate() {
         for r in &u.relocs {
@@ -1792,7 +1904,7 @@ pub(super) struct Exports<'a> {
 impl<'a> Exports<'a> {
     fn new(options: &Options, libraries: &'a [dynamic::Library<'a>]) -> Self {
         Self {
-            all: options.export_dynamic,
+            all: options.export_dynamic || options.shared,
             libraries,
         }
     }
@@ -1841,7 +1953,15 @@ fn absolute_imports(
     sections: &[Section],
     selected: &selected::Index<'_>,
     imports: &BTreeMap<String, dynamic::Import>,
+    shared: bool,
 ) -> Result<(usize, BTreeSet<String>)> {
+    let pic = |u: &Unit, kind: u32, name: &str| -> crate::Error {
+        format!(
+            "{}: relocation {kind} against `{name}` cannot be used in a shared library; compile with -fPIC",
+            u.name
+        )
+        .into()
+    };
     // Direct data references from non-PIC or PIE code: absolute and
     // PC-relative fields, and AArch64 page and low-12 addressing.
     let direct = |kind: u32, writable: bool| {
@@ -1861,6 +1981,10 @@ fn absolute_imports(
                     .is_some_and(|i| i.kind == object::elf::STT_OBJECT)
                 && direct(r.kind, sections[r.section].flags & 1 != 0)
             {
+                // A shared library cannot ask for a copy of another module's data.
+                if shared {
+                    return Err(pic(u, r.kind, name));
+                }
                 copied.insert(name.to_owned());
             }
         }
@@ -1900,6 +2024,7 @@ fn absolute_imports(
                     } else {
                         matches!(kind, 9 | 41 | 42)
                     } => {}
+                    _ if shared => return Err(pic(u, r.kind, name)),
                     _ => {
                         return Err(format!(
                             "{}: relocation {} against imported function `{name}` takes its address directly; compile with -fPIC or -fPIE (canonical PLT entries are unsupported)",
@@ -1993,7 +2118,7 @@ struct Layout {
     relro: Option<(u64, u64)>,
 }
 
-/// Assign each section its image offset (its address minus `BASE`).
+/// Assign each section its image offset (its address minus the image base).
 ///
 /// The first `header_space` bytes hold the file and program headers. The
 /// segments are read-only data, code, RELRO data when `protect` is set, then
@@ -2002,7 +2127,13 @@ struct Layout {
 /// the file, so no data is mapped executable. Other segments continue the file
 /// where the previous one ended: file offsets and addresses stay congruent
 /// modulo the page size, and the address gap is the segment's `skip`.
-fn layout(sections: &mut [Section], page: u64, header_space: u64, protect: bool) -> Result<Layout> {
+fn layout(
+    sections: &mut [Section],
+    page: u64,
+    header_space: u64,
+    protect: bool,
+    base: u64,
+) -> Result<Layout> {
     let has_tdata = sections.iter().any(|s| is_tls(s) && !s.bss);
     let tls_align = sections
         .iter()
@@ -2057,7 +2188,7 @@ fn layout(sections: &mut [Section], page: u64, header_space: u64, protect: bool)
                 if is_tls(section) && first_tls {
                     // Align the template base to every TLS contribution.
                     if !bss || !has_tdata {
-                        cursor = align_mapped(cursor, tls_align)?;
+                        cursor = align_mapped(cursor, tls_align, base)?;
                     }
                     first_tls = false;
                 }
@@ -2067,6 +2198,7 @@ fn layout(sections: &mut [Section], page: u64, header_space: u64, protect: bool)
                         .get(&index)
                         .copied()
                         .unwrap_or(section.align),
+                    base,
                 )?;
                 section.offset = cursor;
                 placement.push(index);
@@ -2079,7 +2211,7 @@ fn layout(sections: &mut [Section], page: u64, header_space: u64, protect: bool)
         if cursor > start || segments.is_empty() {
             if relro_class {
                 // Protect through the end of the last page RELRO data uses.
-                let size = align_mapped(cursor, RELRO_PAGE)? - start;
+                let size = align_mapped(cursor, RELRO_PAGE, base)? - start;
                 relro = Some((start, size));
             }
             segments.push(Segment {
@@ -2130,6 +2262,8 @@ struct Placed<'a> {
     common_locations: &'a CommonLocations<'a>,
     common_sizes: &'a BTreeMap<&'a str, u64>,
     relative: &'a pie::Plan,
+    /// The address of image offset 0.
+    base: u64,
     headers: &'a Headers,
     segments: &'a [Segment],
     arm: bool,
@@ -2190,14 +2324,18 @@ impl<'a> Placed<'a> {
             SymbolSection::Absolute => Ok(s.value),
             SymbolSection::Undefined if s.global() && linker_symbols.contains_key(s.name) => {
                 let (index, stop) = linker_symbols[s.name];
-                Ok(BASE + sections[index].offset + if stop { sections[index].size } else { 0 })
+                Ok(
+                    self.base
+                        + sections[index].offset
+                        + if stop { sections[index].size } else { 0 },
+                )
             }
             SymbolSection::Undefined if s.weak() || s.name == TLS_MODULE_BASE => Ok(0),
             SymbolSection::Common => {
                 let (section, offset) = common_locations
                     .get(&s.name)
                     .ok_or("unallocated common symbol")?;
-                Ok(BASE + sections[*section].offset + offset)
+                Ok(self.base + sections[*section].offset + offset)
             }
             SymbolSection::Section(index) => {
                 let out = units[ui].sections.get(&index.0).ok_or_else(|| {
@@ -2210,7 +2348,7 @@ impl<'a> Placed<'a> {
                     let tls = self.tls.ok_or("TLS symbol without template")?;
                     Ok(sections[*out].offset - tls.2 + s.value)
                 } else {
-                    Ok(BASE + sections[*out].offset + s.value)
+                    Ok(self.base + sections[*out].offset + s.value)
                 }
             }
             _ => Err(format!("{}: unresolved symbol `{}`", units[ui].name, s.name).into()),
@@ -2445,7 +2583,7 @@ impl<'a> Placed<'a> {
             let at = offset as usize - base;
             bytes[at..at + 8].fill(0);
             return Ok(Some((
-                BASE + offset,
+                self.base + offset,
                 d.imports[name].index,
                 if arm {
                     object::elf::R_AARCH64_ABS64
@@ -2464,7 +2602,7 @@ impl<'a> Placed<'a> {
         let result = || -> Result<(usize, [u8; 8], usize)> {
             let offset = sections[r.section].offset + r.offset;
             let at = offset as usize - base;
-            let p = i128::from(BASE + offset);
+            let p = i128::from(self.base + offset);
             let mut value = if let Some(model) = tls::model(r.kind, arm) {
                 tls::value(self, got, r, ui, model)?
             } else if let (Some(name), Some(d)) = (import, dynamic) {
@@ -2482,7 +2620,7 @@ impl<'a> Placed<'a> {
             } else {
                 reloc::x86_64::uses_got(r.kind)
             } {
-                i128::from(BASE + sections[got.section].offset + got.slots[&selection.key])
+                i128::from(self.base + sections[got.section].offset + got.slots[&selection.key])
             } else {
                 i128::from(self.definition_address(selection.key.0, selection.definition)?)
             } + i128::from(r.addend);
@@ -2496,6 +2634,12 @@ impl<'a> Placed<'a> {
             } else if tls_reloc {
                 if selection.definition.info & 15 != object::elf::STT_TLS || import.is_some() {
                     return Err("TLS relocation requires a defined TLS symbol".into());
+                }
+                if got.tls.shared && matches!(r.kind, 18 | 23) {
+                    return Err(
+                        "local-exec TLS relocations cannot be used in a shared library; compile with -fPIC"
+                            .into(),
+                    );
                 }
                 let tls = self.tls.ok_or("TLS relocation without template")?;
                 if arm && matches!(r.kind, 544..=559 | 570 | 571) {
@@ -2514,7 +2658,7 @@ impl<'a> Placed<'a> {
                 return Ok((at, data, width));
             }
             let field =
-                reloc::x86_64::encode(r.kind, value, BASE + offset).map_err(|e| match e {
+                reloc::x86_64::encode(r.kind, value, self.base + offset).map_err(|e| match e {
                     reloc::x86_64::Error::Unsupported => {
                         format!("unsupported x86-64 relocation {}", r.kind)
                     }
@@ -2528,7 +2672,7 @@ impl<'a> Placed<'a> {
         let (at, data, width) = result().map_err(|e| format!("{}: {e}", u.name))?;
         bytes[at..at + width].copy_from_slice(&data[..width]);
         if self.relative.relocations.contains(&(ui, ri)) {
-            let address = BASE + sections[r.section].offset + r.offset;
+            let address = self.base + sections[r.section].offset + r.offset;
             return Ok(Some((
                 address,
                 0,
@@ -2548,7 +2692,7 @@ impl<'a> Placed<'a> {
             let at = sections[got.section].offset + offset;
             if self.relative.slots.contains(&(ui, si)) {
                 relocations.push((
-                    BASE + at,
+                    self.base + at,
                     0,
                     pie::relative_type(self.arm),
                     self.address(ui, si)? as i64,
@@ -2648,7 +2792,7 @@ impl<'a> Placed<'a> {
                 string(&mut names, output_name(&first.name)),
                 kind,
                 flags,
-                BASE + first.offset,
+                self.base + first.offset,
                 file_offset(self.segments, first.offset),
                 last.offset + last.size - first.offset,
                 link,
@@ -2767,7 +2911,8 @@ impl<'a> Placed<'a> {
             }) {
                 continue;
             }
-            let value = BASE + sections[index].offset + if stop { sections[index].size } else { 0 };
+            let value =
+                self.base + sections[index].offset + if stop { sections[index].size } else { 0 };
             let kind = u8::from(linker_owned(name));
             push(name, (kind, 2, self.headers.of[index], false, value, 0))?;
             locals += 1;
@@ -2825,15 +2970,17 @@ fn program_headers(
         + usize::from(sframe_section.is_some())
         + note_plan.header_count()
         + usize::from(relro.is_some())
-        + if dynamic.is_some() { 3 } else { 0 };
+        + dynamic.map_or(0, |d| 2 + usize::from(d.interp.is_some()));
     if 64 + 56 * phnum as u64 > header_space {
         return Err("ELF program headers exceed their reserved space".into());
     }
     let mut phdrs = Vec::new();
     if let Some(d) = dynamic {
         phdrs.push((6, 4, 64, (phnum * 56) as u64, (phnum * 56) as u64, 8));
-        let s = &sections[d.interp];
-        phdrs.push((3, 4, s.offset, s.size, s.size, 1));
+        if let Some(interp) = d.interp {
+            let s = &sections[interp];
+            phdrs.push((3, 4, s.offset, s.size, s.size, 1));
+        }
     }
     for s in segments {
         phdrs.push((

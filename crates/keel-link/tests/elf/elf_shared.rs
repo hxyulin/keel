@@ -1,0 +1,206 @@
+use super::object;
+use keel_link::{Input, elf};
+use object::{Object, ObjectSection, ObjectSymbol};
+
+fn shared(objects: &[Vec<u8>], soname: Option<&str>) -> Result<Vec<u8>, keel_link::Error> {
+    let inputs = objects
+        .iter()
+        .map(|bytes| Input {
+            name: "lib.o",
+            bytes,
+        })
+        .collect::<Vec<_>>();
+    elf::link(
+        &inputs,
+        elf::Options {
+            shared: true,
+            soname: soname.map(str::to_owned),
+            ..Default::default()
+        },
+    )
+    .map(|e| e.bytes)
+}
+
+/// `.rela.dyn` records as (offset, symbol name, type, addend).
+fn relocations(file: &object::File<'_>) -> Vec<(u64, String, u32, i64)> {
+    let names = file
+        .dynamic_symbols()
+        .map(|s| (s.index().0 as u32, s.name().unwrap().to_owned()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let data = file.section_by_name(".rela.dyn").unwrap().data().unwrap();
+    data.as_chunks::<24>()
+        .0
+        .iter()
+        .map(|r| {
+            let info = u64::from_le_bytes(r[8..16].try_into().unwrap());
+            let symbol = (info >> 32) as u32;
+            (
+                u64::from_le_bytes(r[..8].try_into().unwrap()),
+                names.get(&symbol).cloned().unwrap_or_default(),
+                info as u32,
+                i64::from_le_bytes(r[16..].try_into().unwrap()),
+            )
+        })
+        .collect()
+}
+
+fn dynamic_tag(bytes: &[u8], file: &object::File<'_>, tag: u32) -> Option<u64> {
+    let (offset, size) = file
+        .section_by_name(".dynamic")
+        .unwrap()
+        .file_range()
+        .unwrap();
+    bytes[offset as usize..(offset + size) as usize]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|e| {
+            (
+                u64::from_le_bytes(e[..8].try_into().unwrap()),
+                u64::from_le_bytes(e[8..].try_into().unwrap()),
+            )
+        })
+        .find(|&(t, _)| t == u64::from(tag))
+        .map(|(_, v)| v)
+}
+
+#[test]
+fn shared_libraries_bind_default_definitions_at_run_time() {
+    let library = object(
+        ".text\n.globl api, internal, guarded\n.hidden internal\n.protected guarded\n\
+         api:\ncall internal\ncall guarded\ncall api\nmov rax, qword ptr [rip + counter@GOTPCREL]\nmov rax, qword ptr [rip + external@GOTPCREL]\ncall missing\nret\n\
+         internal: ret\nguarded: ret\nlocal_function: ret\n\
+         .data\n.globl counter\ncounter: .quad 5\n\
+         .section .data.rel.ro,\"aw\"\ntable: .quad api, local_function, internal\n",
+    );
+    let bytes = shared(&[library], Some("libapi.so.1")).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    assert_eq!(
+        u16::from_le_bytes(bytes[16..18].try_into().unwrap()),
+        object::elf::ET_DYN
+    );
+    let phnum = u16::from_le_bytes(bytes[56..58].try_into().unwrap()) as usize;
+    assert!((0..phnum).all(|i| {
+        u32::from_le_bytes(bytes[64 + 56 * i..68 + 56 * i].try_into().unwrap())
+            != object::elf::PT_INTERP
+    }));
+    assert!(file.section_by_name(".interp").is_none());
+    let soname = dynamic_tag(&bytes, &file, object::elf::DT_SONAME).unwrap();
+    let dynstr = file.section_by_name(".dynstr").unwrap().data().unwrap();
+    assert!(dynstr[soname as usize..].starts_with(b"libapi.so.1\0"));
+    assert!(dynamic_tag(&bytes, &file, object::elf::DT_DEBUG).is_none());
+    // Visible definitions are exported; hidden ones are not.
+    let exported = |name: &str| {
+        file.dynamic_symbols()
+            .find(|s| s.name().unwrap() == name)
+            .map(|s| !s.is_undefined())
+    };
+    for name in ["api", "guarded", "counter"] {
+        assert_eq!(exported(name), Some(true), "{name}");
+    }
+    assert_eq!(exported("internal"), None);
+    assert_eq!(exported("external"), Some(false));
+    assert_eq!(exported("missing"), Some(false));
+    // Preemptible references bind through symbolic relocations; the protected
+    // and hidden calls and the local pointer bind inside the library.
+    let relocations = relocations(&file);
+    let named = |name: &str, kind: u32| {
+        relocations
+            .iter()
+            .filter(|r| r.1 == name && r.2 == kind)
+            .count()
+    };
+    assert_eq!(named("api", object::elf::R_X86_64_GLOB_DAT), 1);
+    assert_eq!(named("api", object::elf::R_X86_64_64), 1);
+    assert_eq!(named("counter", object::elf::R_X86_64_GLOB_DAT), 1);
+    assert_eq!(named("external", object::elf::R_X86_64_GLOB_DAT), 1);
+    assert_eq!(named("missing", object::elf::R_X86_64_GLOB_DAT), 1);
+    assert_eq!(named("guarded", object::elf::R_X86_64_GLOB_DAT), 0);
+    assert_eq!(named("", object::elf::R_X86_64_RELATIVE), 2);
+    // Calls to `api` and `missing` go through stubs; the rest are direct.
+    assert_eq!(file.section_by_name(".plt").unwrap().size(), 16);
+    let text = file.section_by_name(".text").unwrap();
+    let code = text.data().unwrap();
+    let target = |at: usize| {
+        (text.address() + at as u64 + 5).wrapping_add_signed(i64::from(i32::from_le_bytes(
+            code[at + 1..at + 5].try_into().unwrap(),
+        )))
+    };
+    let address = |name: &str| file.symbol_by_name(name).unwrap().address();
+    assert_eq!(target(0), address("internal"));
+    assert_eq!(target(5), address("guarded"));
+    let plt = file.section_by_name(".plt").unwrap();
+    assert!((plt.address()..plt.address() + plt.size()).contains(&target(10)));
+    // `.gnu.hash` covers every definition, including the preemptible ones.
+    let gnu_hash = file.section_by_name(".gnu.hash").unwrap().data().unwrap();
+    let first = u32::from_le_bytes(gnu_hash[4..8].try_into().unwrap()) as usize;
+    for symbol in file.dynamic_symbols() {
+        assert_eq!(symbol.index().0 >= first, !symbol.is_undefined());
+    }
+}
+
+#[test]
+fn shared_libraries_reject_non_pic_references_and_local_exec_tls() {
+    let direct = object(
+        ".text\n.globl api\napi: mov eax, dword ptr [rip + counter]\nret\n.data\n.globl counter\ncounter: .long 1\n",
+    );
+    let error = shared(&[direct], None).unwrap_err().to_string();
+    assert!(error.contains("compile with -fPIC"), "{error}");
+    let external = object(".text\n.globl api\napi: mov eax, dword ptr [rip + external]\nret\n");
+    let error = shared(&[external], None).unwrap_err().to_string();
+    assert!(error.contains("compile with -fPIC"), "{error}");
+    let local_exec = object(
+        ".text\n.globl api\napi: mov eax, dword ptr fs:[value@TPOFF]\nret\n\
+         .section .tbss,\"awT\",@nobits\nvalue: .zero 4\n",
+    );
+    let error = shared(&[local_exec], None).unwrap_err().to_string();
+    assert!(error.contains("local-exec"), "{error}");
+}
+
+#[test]
+fn shared_library_tls_uses_loader_module_and_offsets() {
+    let library = object(
+        ".text\n.globl api\napi:\n\
+         .byte 0x66\nlea rdi, [rip + shared_tls@TLSGD]\n.byte 0x66, 0x66, 0x48\ncall __tls_get_addr@PLT\n\
+         lea rdi, [rip + local_tls@TLSLD]\ncall __tls_get_addr@PLT\nmov eax, dword ptr [rax + local_tls@DTPOFF]\n\
+         mov rax, qword ptr [rip + hidden_tls@GOTTPOFF]\nret\n\
+         .section .tdata,\"awT\",@progbits\n.globl shared_tls, hidden_tls\n.hidden hidden_tls\n\
+         .type shared_tls,@object\nshared_tls: .long 1\n.type local_tls,@object\nlocal_tls: .long 2\n.type hidden_tls,@object\nhidden_tls: .long 3\n",
+    );
+    let bytes = shared(&[library], None).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let relocations = relocations(&file);
+    let kinds = |name: &str| {
+        let mut kinds = relocations
+            .iter()
+            .filter(|r| r.1 == name)
+            .map(|r| (r.2, r.3))
+            .collect::<Vec<_>>();
+        kinds.sort();
+        kinds
+    };
+    assert_eq!(
+        kinds("shared_tls"),
+        [
+            (object::elf::R_X86_64_DTPMOD64, 0),
+            (object::elf::R_X86_64_DTPOFF64, 0)
+        ]
+    );
+    // Symbol 0 names the library's own module, with the offset as addend.
+    let mut own = kinds("")
+        .into_iter()
+        .filter(|&(kind, _)| kind != object::elf::R_X86_64_GLOB_DAT)
+        .collect::<Vec<_>>();
+    own.sort();
+    assert_eq!(
+        own,
+        [
+            (object::elf::R_X86_64_DTPMOD64, 0),
+            (object::elf::R_X86_64_TPOFF64, 8)
+        ]
+    );
+    assert!(
+        file.dynamic_symbols()
+            .any(|s| s.is_undefined() && s.name().unwrap() == "__tls_get_addr")
+    );
+}

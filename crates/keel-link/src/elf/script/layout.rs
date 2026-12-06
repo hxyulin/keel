@@ -693,7 +693,7 @@ pub(in crate::elf) fn link(
     }
     let imports = BTreeMap::new();
     let selected = crate::elf::selected::Index::new(&units, &globals, &imports);
-    let tls_plan = crate::elf::tls::Plan::prepare(&mut sections, &units, &selected, false)?;
+    let tls_plan = crate::elf::tls::Plan::prepare(&mut sections, &units, &selected, false, false)?;
     // Bound orphan placement to the two compiler-generated classes present in
     // the pinned aggregate. Other orphans remain errors rather than guesses.
     for (name, anchors) in [

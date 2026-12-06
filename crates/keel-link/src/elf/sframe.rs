@@ -1,7 +1,7 @@
 //! Single-producer AMD64 SFrame v3, using the packed binutils-2_47 layout.
 //! Decode/validate -> owned records -> reconstruction plan -> code binding -> final fixups.
 //! GC filters and orders records before layout; non-GC preserves the input order.
-use super::{BASE, LIMIT, Section, Unit};
+use super::{LIMIT, Section, Unit};
 use crate::Result;
 use object::SymbolSection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -630,6 +630,7 @@ impl Table {
         section: usize,
         sections: &[Section],
         targets: &Bindings,
+        base: u64,
     ) -> Result<()> {
         if targets.functions.len() != self.functions.len() {
             return Err(".sframe: binding count disagrees with function count".into());
@@ -647,7 +648,7 @@ impl Table {
         }
         let mut previous_end = None;
         for (entry, binding) in self.functions.iter().zip(&targets.functions) {
-            let p = BASE
+            let p = base
                 .checked_add(section.offset)
                 .and_then(|n| n.checked_add(entry.field as u64))
                 .ok_or(".sframe: relocated field address overflow")?;
@@ -658,7 +659,7 @@ impl Table {
                 .checked_add(u64::from(entry.size))
                 .ok_or(".sframe: relocated code range overflow")?;
             let code = &sections[binding.section];
-            let start = BASE
+            let start = base
                 .checked_add(code.offset)
                 .ok_or(".sframe: code address overflow")?;
             let expected = start
