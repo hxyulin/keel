@@ -7,6 +7,8 @@
 //! keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> -o <output.o>                 assembly to native object
 //! keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s>... --out-dir <directory>      batch assembly
 //! keel asm-metrics [--target <triple>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> [-o <metrics.json>]     exact instruction locations and sizes
+//! keel run [cc options] <input.c> [arguments]    compile C and run it in process (arm64 macOS)
+//! keel run [cc options] <input.c|.o|.a>... -- [arguments]
 //! keel passes                                      list the passes
 //! ```
 //!
@@ -40,6 +42,7 @@ mod elf_runtime;
 mod input;
 mod link;
 mod optimization;
+mod run;
 mod target;
 mod unwind_options;
 mod wasm;
@@ -54,6 +57,8 @@ const USAGE: &str = "usage:
   keel compile|cc [--codegen-report <new-report.json>] <input> [-o <output>]
   keel compile|cc [--codegen-threads <n>] <input> [-o <output>]
   keel compile|cc [--emit-object] <input> -o <output.o>  (AArch64 Mach-O or AArch64/x86-64 ELF)
+  keel run [cc options] <input.c> [arguments]    compile C and run it in process (arm64 macOS)
+  keel run [cc options] <input.c|.i|.o|.a>... -- [arguments]
   keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> -o <output.o>
   keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s>... --out-dir <directory>
   keel asm-metrics [--target <triple>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> [-o <metrics.json>]
@@ -1476,6 +1481,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         "asm" => asm::run(rest),
         "disasm" => disasm::run(rest),
         "link" => link::run(rest),
+        "run" => run::run(rest),
         "archive" => archive::run(rest),
         "compile" => {
             let mut opts = parse_options(rest, OptionCommand::Compile)?;
@@ -1578,7 +1584,27 @@ fn run(args: Vec<String>) -> Result<(), String> {
 /// Produce source or an object without crossing a process or filesystem boundary.
 /// The module is released as soon as code generation no longer needs it.
 fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
+    emit_module_to(opts, module, None)
+}
+
+/// Generate code for `module` into an owned arm64 macOS link unit, as
+/// `--emit-object` would, without encoding a Mach-O file.
+fn module_unit(opts: &Options, module: Module) -> Result<keel_object::Object, String> {
+    let mut unit = None;
+    emit_module_to(opts, module, Some(&mut unit))?;
+    unit.ok_or_else(|| "code generation produced no unit".into())
+}
+
+/// [`emit_module`], or with `unit` an owned link unit instead of output.
+fn emit_module_to(
+    opts: &Options,
+    module: Module,
+    unit: Option<&mut Option<keel_object::Object>>,
+) -> Result<(), String> {
     let target = opts.target()?;
+    if unit.is_some() && target != Target::Aarch64AppleDarwin {
+        return Err("owned link units support arm64 macOS only".into());
+    }
     let selector = keel_codegen::tuning::TunedSelector {
         options: opts.selection,
         cpu: opts.tuning,
@@ -1630,12 +1656,13 @@ fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
         workers: threads.min(budget),
         budget,
     };
-    if opts.emit_object {
-        let output = opts
-            .output
-            .as_ref()
-            .ok_or("`--emit-object` requires `-o <output.o>`")?;
-        if opts.save_temps {
+    if opts.emit_object || unit.is_some() {
+        let output = match (&unit, &opts.output) {
+            (Some(_), _) => "",
+            (None, Some(output)) => output,
+            (None, None) => return Err("`--emit-object` requires `-o <output.o>`".into()),
+        };
+        if opts.save_temps && unit.is_none() {
             let path = std::path::Path::new(output).with_extension("s");
             let mut emission = request.emission;
             emission.stack_frame_warning = None;
@@ -1696,6 +1723,11 @@ fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
             })
         })?;
         drop(module);
+        if let Some(unit) = unit {
+            profiling::scope!("object-finalization");
+            *unit = Some(assembler.finish_object().map_err(|e| e.to_string())?);
+            return Ok(());
+        }
         let object = {
             profiling::scope!("object-finalization");
             assembler.finish().map_err(|e| e.to_string())?

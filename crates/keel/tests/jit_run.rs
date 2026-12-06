@@ -1,0 +1,213 @@
+//! `keel run`: programs compiled and run in process under keel-jit behave
+//! as the same programs built by clang.
+#![cfg(all(target_arch = "aarch64", target_os = "macos"))]
+use keel_test_support::{TempDir, clang, skip};
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn keel_run(args: &[&str], dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_keel"))
+        .arg("run")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("keel runs")
+}
+
+/// Every `keel-c/tests/programs/*.c` prints the same output and exits with
+/// the same status under `keel run`, unoptimized and with `-O`, as when
+/// clang builds it.
+#[test]
+fn c_programs_match_clang() {
+    let Some(clang) = clang() else {
+        skip!("clang is required for the reference programs");
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../keel-c/tests/programs");
+    let work = TempDir::new("jit-run");
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "c"))
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty());
+    let mut failures = Vec::new();
+    for path in &paths {
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let reference = work.join(&stem);
+        let built = clang
+            .command()
+            .args(["-std=c11", "-w", "-o"])
+            .arg(&reference)
+            .arg(path)
+            .arg("-lm")
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "clang failed on {stem}");
+        let want = Command::new(&reference).output().unwrap();
+        for options in [&[][..], &["-O"]] {
+            let mut args = options.to_vec();
+            args.push(path.to_str().unwrap());
+            let got = keel_run(&args, work.path());
+            if got.status.code() != want.status.code() || got.stdout != want.stdout {
+                failures.push(format!(
+                    "{stem} {options:?}: exit {:?}, expected {:?}\n--- keel run:\n{}{}--- clang:\n{}",
+                    got.status.code(),
+                    want.status.code(),
+                    String::from_utf8_lossy(&got.stdout),
+                    String::from_utf8_lossy(&got.stderr),
+                    String::from_utf8_lossy(&want.stdout),
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Arguments, environment, constructors, `atexit` handlers and the exit
+/// status pass through, and `.o` and `.a` inputs load beside C sources.
+#[test]
+fn arguments_environment_and_exit_status_pass_through() {
+    let Some(clang) = clang() else {
+        skip!("clang is required to build the object inputs");
+    };
+    let work = TempDir::new("jit-run-args");
+    std::fs::write(
+        work.join("main.c"),
+        r#"
+        #include <stdio.h>
+        #include <stdlib.h>
+        int from_object(void);
+        int from_archive(void);
+        static int ready;
+        __attribute__((constructor)) static void init(void) { ready = 1; }
+        static void bye(void) { puts("atexit"); }
+        int main(int argc, char **argv) {
+            atexit(bye);
+            for (int i = 0; i < argc; i++) printf("%s|", argv[i]);
+            printf("\n%s %d %d %d\n", getenv("KEEL_RUN_TEST"), ready, from_object(), from_archive());
+            return argc;
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(work.join("object.c"), "int from_object(void) { return 7; }").unwrap();
+    std::fs::write(
+        work.join("member.c"),
+        "int from_archive(void) { return 9; }",
+    )
+    .unwrap();
+    for name in ["object", "member"] {
+        let out = clang
+            .command()
+            .args(["-c", "-o", &format!("{name}.o"), &format!("{name}.c")])
+            .current_dir(work.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    let member = std::fs::read(work.join("member.o")).unwrap();
+    let archive = keel_link::archive::build(
+        &[keel_link::Input {
+            name: "member.o",
+            bytes: &member,
+        }],
+        keel_codegen::Target::Aarch64AppleDarwin,
+    )
+    .unwrap();
+    std::fs::write(work.join("libmember.a"), archive).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_keel"))
+        .args(["run", "main.c", "object.o", "libmember.a", "--", "a b", "c"])
+        .env("KEEL_RUN_TEST", "set")
+        .current_dir(work.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "main|a b|c|\nset 1 7 9\natexit\n"
+    );
+    assert_eq!(out.status.code(), Some(3));
+    // Without `--`, the first input is the program and the rest are arguments.
+    let out = keel_run(&["object.c", "main.c"], work.path());
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no loaded image defines `main`"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A C++ exception thrown and caught in clang-built code from an archive
+/// unwinds through a frame keel compiled, all under the JIT.
+#[test]
+fn cxx_exceptions_unwind_through_jit_frames() {
+    let Some(clang) = clang() else {
+        skip!("clang is required to build the C++ member");
+    };
+    let work = TempDir::new("jit-run-cxx");
+    std::fs::write(
+        work.join("throw.cpp"),
+        r#"
+        #include <string>
+        extern "C" int cxx_throw(int x) { if (x > 2) throw std::string(x, '!'); return x; }
+        extern "C" int cxx_catch(int (*f)(int), int x) {
+            try { return f(x); } catch (const std::string &s) { return -(int)s.size(); }
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("main.c"),
+        r#"
+        #include <stdio.h>
+        int cxx_throw(int);
+        int cxx_catch(int (*)(int), int);
+        static int finished;
+        int through(int x) { int r = cxx_throw(x) * 10; finished++; return r; }
+        int main(void) {
+            int returned = cxx_catch(through, 2);
+            int thrown = cxx_catch(through, 5);
+            printf("%d %d %d\n", returned, thrown, finished);
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+    let out = clang
+        .command()
+        .args([
+            "-x",
+            "c++",
+            "-std=c++17",
+            "-c",
+            "-o",
+            "throw.o",
+            "throw.cpp",
+        ])
+        .current_dir(work.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let member = std::fs::read(work.join("throw.o")).unwrap();
+    let archive = keel_link::archive::build(
+        &[keel_link::Input {
+            name: "throw.o",
+            bytes: &member,
+        }],
+        keel_codegen::Target::Aarch64AppleDarwin,
+    )
+    .unwrap();
+    std::fs::write(work.join("libthrow.a"), archive).unwrap();
+    let out = keel_run(&["main.c", "libthrow.a", "--"], work.path());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "20 -5 1\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0));
+}

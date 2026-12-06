@@ -96,6 +96,23 @@ deduplicates the merged addresses once. Unwind generation decodes each object's
 FDEs independently, then builds a sorted flat address index. Equal function
 addresses retain the later input FDE; decoding errors retain input order.
 
+### JIT images
+
+`link_jit` links owned units and object or archive bytes into an image for an
+in-process loader such as [keel-jit](../../crates/keel-jit/README.md). The
+image is an `MH_DYLIB` laid out at a caller-chosen base, a multiple of
+16 KiB, with every segment at its final address. It names no dylibs.
+`JitSymbols` resolves each name the inputs leave undefined: `prior` first
+(earlier images; archive extraction treats these names as defined), then
+archive members and section boundaries, then `system`. The linker writes the
+resolved addresses into GOT entries, pointers and page references, so the
+image has no rebases, binds or chained fixups. A branch to a resolved name is
+direct when it is within range and goes through the image's stub otherwise.
+`redirect` gives a stand-in address for a global function the image defines:
+references use it and unwind records keep the body. `slot` gives an 8-byte
+word outside the image that GOT loads and stubs use instead of an image GOT
+entry; such loads are never relaxed to `adrp`/`add`.
+
 ### Owned link inputs and compilation caches
 
 For in-process AArch64 Darwin builds, `Assembly::into_object` or

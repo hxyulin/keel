@@ -28,6 +28,7 @@ too.
 | `keel disasm` | AArch64 or x86-64 Mach-O/ELF | assembly listing |
 | `keel archive` | `.o` | static archive |
 | `keel link` | `.o`, `.a`, `.so` | executable |
+| `keel run` | `.c`, `.i`, `.o`, `.a` (arm64 macOS) | runs the program in process |
 | `keel asm-metrics` | `.s` | instruction metrics JSON |
 
 Every subcommand that takes `--target` defaults to the host target, like `cc`.
@@ -257,6 +258,24 @@ keel archive -o libfoo.a foo.o bar.o
   installed C runtime and C library from `--sysroot`, or from the host on Linux.
 - [Archives](linking/archives.md) are deterministic and indexed (GNU format
   for ELF, BSD format for Darwin).
+
+## Running in process
+
+`keel run` compiles C as `keel cc` does for an executable, loads the result
+into its own process with the [JIT loader](../crates/keel-jit/README.md) and
+calls `main`. Arguments, environment, standard streams and the exit status
+belong to the program. arm64 macOS only.
+
+```sh
+keel run -O hello.c arg1 arg2                 # one file; the rest are arguments
+keel run -O a.c b.c x.o libfoo.a -- arg1      # several inputs, then arguments
+```
+
+Without `--`, the first `.c`, `.i`, `.o` or `.a` operand is the only input.
+Objects and archives are arm64 Mach-O; archive members load when the program
+needs them, and other names resolve to the process's system libraries. To
+debug JIT code in lldb, run `settings set plugin.jit-loader.gdb.enable on`
+first.
 
 ## Library API
 
