@@ -615,13 +615,12 @@ fn elf_weak_identity_and_archive_extraction_with_gc() {
                 ]);
             }
             let native = keel_link::elf::link(&inputs, Default::default()).unwrap();
-            // Native links preserve every included section, but archive selection
-            // still follows symbol demand.
+            // Native links keep every section of an included member, but
+            // archive selection still follows symbol demand.
             assert_eq!(
-                object::File::parse(native.bytes.as_slice())
-                    .unwrap()
-                    .sections()
-                    .any(|s| s.name().unwrap().contains("archived_root")),
+                symbol_names(&native.bytes)
+                    .iter()
+                    .any(|s| s == "archived_root"),
                 demanded
             );
         }

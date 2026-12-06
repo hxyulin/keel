@@ -369,8 +369,7 @@ fn arm64_lifecycle_system_native_multi_tu_and_archive() {
             assert_eq!(run(&mut Command::new(&exe)).stdout, want);
         }
     }
-    // Clang's modern Darwin destructor ABI needs a linker-synthesized DSO
-    // handle, which the existing native executable linker does not provide.
+    // Clang's Darwin destructor ABI needs a linker-synthesized DSO handle.
     let clang_other = dir.join("clang-other.o");
     run(Command::new("clang")
         .arg("-c")
@@ -394,17 +393,20 @@ fn arm64_lifecycle_system_native_multi_tu_and_archive() {
             bytes: b,
         })
         .collect();
-    let error = match keel_link::link(
+    let native = dir.join("mixed-lifecycle-native");
+    keel_link::link_signed(
         &inputs,
         keel_link::Options {
             dylibs: vec![libc],
             ..Default::default()
         },
-    ) {
-        Ok(_) => panic!("native linker unexpectedly supplies Clang DSO handle"),
-        Err(e) => e,
-    };
-    assert!(error.contains("___dso_handle"), "{error}");
+        &native,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut Command::new(&native)).stdout,
+        b"start\nother-start\nmain\nother-stop\nstop\n"
+    );
 }
 
 #[test]
