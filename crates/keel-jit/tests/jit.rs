@@ -108,6 +108,35 @@ fn executable_path_is_settable_for_jit_code() {
 }
 
 #[test]
+fn units_borrow_from_a_mapped_file_at_any_offset() {
+    let object = keel_asm::assemble_object(".globl _seven\n_seven:\nmov w0, #7\nret\n").unwrap();
+    let dir = keel_test_support::TempDir::new("jit-mapped");
+    let path = dir.join("image");
+    // One leading byte leaves the object unaligned.
+    std::fs::write(&path, [&[0xff][..], &object].concat()).unwrap();
+    let file = keel_jit::MappedFile::open(&path).unwrap();
+    assert_eq!(&file.bytes()[1..], &object[..]);
+    let jit = Jit::new(Options::default()).unwrap();
+    jit.load(vec![Unit::MachO {
+        name: "seven.o".into(),
+        bytes: file.bytes()[1..].into(),
+    }])
+    .unwrap();
+    let seven: extern "C" fn() -> i32 = function(&jit, "_seven");
+    assert_eq!(seven(), 7);
+
+    let empty = dir.join("empty");
+    std::fs::write(&empty, []).unwrap();
+    assert!(
+        keel_jit::MappedFile::open(&empty)
+            .unwrap()
+            .bytes()
+            .is_empty()
+    );
+    assert!(keel_jit::MappedFile::open(&dir.join("missing")).is_err());
+}
+
+#[test]
 fn thread_locals_are_per_thread() {
     let jit = Jit::new(Options::default()).unwrap();
     jit.load(vec![unit(

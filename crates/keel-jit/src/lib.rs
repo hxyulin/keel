@@ -17,12 +17,14 @@ mod gdb;
 mod image;
 pub mod lazy;
 mod library;
+mod mapped;
 pub mod memory;
 mod slots;
 mod tlv;
 mod unwind;
 
 pub use library::{Library, LibraryKind};
+pub use mapped::MappedFile;
 use memory::{Arena, PAGE, WriteScope, invalidate_icache};
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int};
