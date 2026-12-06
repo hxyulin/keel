@@ -13,7 +13,9 @@
 pub mod compile;
 mod gdb;
 mod image;
+pub mod lazy;
 pub mod memory;
+mod slots;
 mod tlv;
 mod unwind;
 

@@ -1,6 +1,10 @@
 //! Loading C units compiled by keel and running them in this process.
 #![cfg(all(target_arch = "aarch64", target_os = "macos"))]
+use keel_jit::compile::CompileOptions;
+use keel_jit::lazy::{Functions, Source};
 use keel_jit::{Calls, Jit, Options, Unit};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 fn object(name: &str, source: &str) -> keel_object::Object {
     let mut module = keel_c::compile(source, name, Default::default()).expect("C compiles");
@@ -189,40 +193,121 @@ fn rust_panics_unwind_through_jit_frames() {
     assert_eq!(outer(callback, 1), 15);
 }
 
+fn ir(name: &str, source: &str) -> keel_ir::Module {
+    let mut module = keel_c::compile(source, name, Default::default()).expect("C compiles");
+    keel_opt::optimize(&mut module).expect("optimizes");
+    module
+}
+
+fn slots(options: CompileOptions) -> (Arc<Jit>, Arc<Functions>) {
+    let jit = Arc::new(
+        Jit::new(Options {
+            calls: Calls::Slots,
+            ..Options::default()
+        })
+        .unwrap(),
+    );
+    let functions = Functions::attach(&jit, options).unwrap();
+    (jit, functions)
+}
+
+fn entry<T: Copy>(functions: &Functions, name: &str) -> T {
+    let address = functions
+        .entry(name)
+        .unwrap_or_else(|| panic!("`{name}` has an entry"));
+    assert_eq!(std::mem::size_of::<T>(), 8);
+    // SAFETY: tests name C functions whose signature matches T.
+    unsafe { std::mem::transmute_copy(&(address as usize)) }
+}
+
 #[test]
-fn slots_mode_asks_hooks_for_entries() {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-    /// Entries are the bodies themselves here; the test checks the calls.
-    #[derive(Default)]
-    struct Recorder {
-        defined: Mutex<HashMap<String, u64>>,
+fn replacing_a_function_redirects_a_running_loop() {
+    // Callers compiled either way see the replacement: through the slot, or
+    // with a direct call to the entry.
+    for options in [CompileOptions::replaceable(), CompileOptions::default()] {
+        let (jit, functions) = slots(options);
+        functions
+            .replace(&ir("value.c", "int value(void) { return 1; }"))
+            .unwrap();
+        functions
+            .replace(&ir(
+                "spin.c",
+                "int value(void);
+                void *address(void) { return (void *)value; }
+                long spin(void) { long n = 0; while (value() != 2) n++; return n; }",
+            ))
+            .unwrap();
+        let address: extern "C" fn() -> u64 = entry(&functions, "address");
+        let spin: extern "C" fn() -> i64 = entry(&functions, "spin");
+        let identity = address();
+        assert_eq!(identity, functions.entry("value").unwrap());
+        let old = jit.symbol("_value").unwrap().address;
+        let running = std::thread::spawn(move || spin());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(
+            !running.is_finished(),
+            "spin returned before the replacement"
+        );
+        functions
+            .replace(&ir("value2.c", "int value(void) { return 2; }"))
+            .unwrap();
+        assert!(running.join().unwrap() > 0);
+        // The function keeps its address, and the old body stays mapped.
+        assert_eq!(address(), identity);
+        assert_ne!(jit.symbol("_value").unwrap().address, old);
+        // SAFETY: `old` is the first body of `int value(void)`.
+        let old: extern "C" fn() -> i32 = unsafe { std::mem::transmute(old as usize) };
+        assert_eq!(old(), 1);
     }
-    impl keel_jit::Hooks for Recorder {
-        fn lookup(&self, name: &str) -> Option<u64> {
-            (name == "_lazy").then_some(lazy as *const () as u64)
+}
+
+/// C sources by function name, lowered on demand.
+struct Program {
+    sources: HashMap<&'static str, &'static str>,
+    lowered: Mutex<Vec<String>>,
+}
+
+impl Source for Program {
+    fn lower(&self, name: &str) -> Result<keel_ir::Module, String> {
+        self.lowered.lock().unwrap().push(name.to_owned());
+        let source = self.sources.get(name).ok_or("no such function")?;
+        Ok(ir(&format!("{name}.c"), source))
+    }
+}
+
+#[test]
+fn a_program_compiles_lazily_from_main() {
+    let program = Arc::new(Program {
+        sources: HashMap::from([
+            (
+                "main",
+                "int fib(int); int twice(int); unsigned long strlen(const char *);
+                int main(void) { return twice(fib(20)) == 13530 && strlen(\"keel\") == 4 ? 0 : 1; }",
+            ),
+            (
+                "fib",
+                "int add(int, int); int fib(int n) { return n < 2 ? n : add(fib(n - 1), fib(n - 2)); }",
+            ),
+            ("add", "int add(int a, int b) { return a + b; }"),
+            ("twice", "int add(int, int); int twice(int x) { return add(x, x); }"),
+            ("unused", "int unused(void) { return 7; }"),
+        ]),
+        lowered: Mutex::new(Vec::new()),
+    });
+    for options in [CompileOptions::replaceable(), CompileOptions::default()] {
+        program.lowered.lock().unwrap().clear();
+        let (_jit, functions) = slots(options);
+        functions.set_source(program.clone()).unwrap();
+        for name in program.sources.keys() {
+            functions.declare(name).unwrap();
         }
-        fn define(&self, name: &str, body: u64) {
-            self.defined.lock().unwrap().insert(name.into(), body);
-        }
+        let main: extern "C" fn() -> i32 = entry(&functions, "main");
+        assert_eq!(main(), 0);
+        assert_eq!(main(), 0);
+        // Each called function compiled once, in call order; `unused` never.
+        assert_eq!(
+            *program.lowered.lock().unwrap(),
+            ["main", "fib", "add", "twice"]
+        );
     }
-    extern "C" fn lazy(x: i32) -> i32 {
-        x + 100
-    }
-    let jit = Jit::new(Options {
-        calls: Calls::Slots,
-        ..Options::default()
-    })
-    .unwrap();
-    let hooks = Arc::new(Recorder::default());
-    jit.set_hooks(hooks.clone());
-    jit.load(vec![unit(
-        "lazy.c",
-        "int lazy(int); int g(int x) { return lazy(x); }",
-    )])
-    .unwrap();
-    let g: extern "C" fn(i32) -> i32 = function(&jit, "_g");
-    assert_eq!(g(1), 101);
-    // Without entries, nothing is redirected or defined through the hooks.
-    assert!(hooks.defined.lock().unwrap().is_empty());
 }
