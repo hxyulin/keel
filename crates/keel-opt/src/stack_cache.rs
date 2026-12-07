@@ -12,9 +12,7 @@
 //! barriers for other slots.
 use crate::ir_match::word_or_pointer;
 use crate::stack_address::{self, access_end, max_width};
-use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::loops::LoopInfo;
 use keel_ir::{
     BinaryOp, EntityRef, Function, InsertPoint, InstData as D, MemoryFlags, StackSlot, Type, Value,
 };
@@ -181,12 +179,12 @@ pub fn promote(f: &mut Function) -> bool {
     if fields.is_empty() || fields.len() > 32 {
         return false;
     }
-    let cfg = ControlFlowGraph::compute(f);
-    if !cfg.preds(entry).is_empty() || cfg.reverse_postorder(f).len() != blocks.len() {
+    let analysis = crate::analysis::get(f);
+    let cfg = &analysis.cfg;
+    if !cfg.preds(entry).is_empty() || analysis.dom.rpo().len() != blocks.len() {
         return false;
     }
-    let dom = DominatorTree::compute(f, &cfg);
-    let loops = LoopInfo::compute(f, &cfg, &dom);
+    let loops = analysis.loops(f);
     let selected: Vec<_> = fields
         .iter()
         .copied()

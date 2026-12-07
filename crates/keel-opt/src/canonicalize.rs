@@ -8,7 +8,7 @@ use crate::scratch::Scratch;
 use keel_ir::{BinaryOp, Block, ConvertOp, Function, InstData, Type, UnaryOp, Value, ValueDef};
 
 fn literal(func: &Function, value: Value) -> bool {
-    match func.value_def(func.resolve(value)) {
+    match func.value_def(value) {
         ValueDef::Result(inst, _) => match *func.inst_data(inst) {
             InstData::Iconst { .. } => true,
             // A constant pointer, such as null.
@@ -24,7 +24,8 @@ fn literal(func: &Function, value: Value) -> bool {
 }
 
 /// Whether `(literal, value)` orders `a` after `b`, so the pair needs a swap.
-/// Decides on the value IDs first, which spares one or both literal lookups.
+/// Both operands are resolved. Decides on the value IDs first, which spares
+/// one or both literal lookups.
 fn out_of_order(func: &Function, a: Value, b: Value) -> bool {
     match a.cmp(&b) {
         std::cmp::Ordering::Equal => false,
@@ -36,15 +37,17 @@ fn out_of_order(func: &Function, a: Value, b: Value) -> bool {
 // Keep the shifted value at its full width; arithmetic right shifts do not
 // form rotates. Count expressions are interpreted using IR's modulo rule.
 fn shift(func: &Function, value: Value, expected: BinaryOp) -> Option<(Value, Value)> {
-    let value = func.resolve(value);
     let ValueDef::Result(inst, 0) = func.value_def(value) else {
         return None;
     };
     let InstData::Binary { op, args } = *func.inst_data(inst) else {
         return None;
     };
+    if op != expected {
+        return None;
+    }
     let [source, count] = args.map(|v| func.resolve(v));
-    if op != expected || func.value_type(value) != func.value_type(source) {
+    if func.value_type(value) != func.value_type(source) {
         return None;
     }
     Some((source, count))

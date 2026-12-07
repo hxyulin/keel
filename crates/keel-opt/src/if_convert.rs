@@ -4,6 +4,7 @@
 //! point, exception operations and aliased definitions are never speculated.
 use crate::ir_match::{uses_outside, word_or_pointer};
 use crate::loop_ir::{remap, remapped};
+use crate::scratch::Scratch;
 use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
@@ -19,9 +20,14 @@ const BLOCK_BUDGET: usize = 8;
 /// if-conversion. Counts are defined at zero in IR. Each arm must contain
 /// exactly its value and a jump, with no parameters or other predecessors.
 pub(crate) fn fold_count_guards(f: &mut Function) -> bool {
+    if f.blocks().nth(3).is_none() {
+        return false;
+    }
     let mut changed = false;
     let mut cfg = None;
-    for head in f.blocks().collect::<Vec<_>>() {
+    let mut heads = Scratch::new();
+    heads.extend(f.blocks());
+    for &head in &heads {
         let Some(&term) = f.block_insts(head).last() else {
             continue;
         };
@@ -29,7 +35,13 @@ pub(crate) fn fold_count_guards(f: &mut Function) -> bool {
             continue;
         };
         let (cond, targets) = (*cond, [dests[0].block, dests[1].block]);
-        if dests.iter().any(|d| !d.args.is_empty()) {
+        if targets[0] == targets[1]
+            || targets.contains(&head)
+            || dests.iter().any(|d| !d.args.is_empty())
+            || targets
+                .iter()
+                .any(|&b| !f.block_params(b).is_empty() || f.block_insts(b).len() != 2)
+        {
             continue;
         }
         let mut source = f.resolve(cond);
@@ -45,14 +57,6 @@ pub(crate) fn fold_count_guards(f: &mut Function) -> bool {
             nonzero = usize::from(cc == IntCC::Eq);
         }
         let arms = [targets[nonzero], targets[1 - nonzero]];
-        if arms[0] == arms[1]
-            || arms.contains(&head)
-            || arms
-                .iter()
-                .any(|&b| !f.block_params(b).is_empty() || f.block_insts(b).len() != 2)
-        {
-            continue;
-        }
         let count = f.block_insts(arms[0])[0];
         let literal = f.block_insts(arms[1])[0];
         let D::Unary {
@@ -111,26 +115,33 @@ pub fn run(f: &mut Function) -> bool {
     // Visit children first, independent of layout order. Each original head is
     // considered once; newly exposed outer shapes retain the same arm budgets
     // (including selects already introduced by inner conversions).
-    let heads = crate::analysis::get(f).dom.rpo().to_vec();
-    for head in heads.into_iter().rev() {
+    let initial = crate::analysis::get(f);
+    let mut heads = Scratch::new();
+    heads.extend(initial.dom.rpo().iter().copied());
+    let mut analysis = Some(initial);
+    for &head in heads.iter().rev() {
         if !f.is_block_inserted(head) {
             continue;
         }
         let Some(&term) = f.block_insts(head).last() else {
             continue;
         };
-        let D::Brif { cond, dests } = f.inst_data(term).clone() else {
+        let D::Brif { cond, dests } = f.inst_data(term) else {
             continue;
         };
-        let analysis = crate::analysis::get(f);
-        let cfg = &analysis.cfg;
-        if !analysis.dom.is_reachable(head) {
+        let cond = *cond;
+        let current = analysis.get_or_insert_with(|| crate::analysis::get(f));
+        if !current.dom.is_reachable(head) {
             continue;
         }
         if dests[0].block == dests[1].block {
-            changed |= fold_same_destination(f, term);
+            if fold_same_destination(f, term) {
+                analysis = None;
+                changed = true;
+            }
             continue;
         }
+        let cfg = &current.cfg;
         let paths = [
             paths(f, cfg, head, &dests[0]),
             paths(f, cfg, head, &dests[1]),
@@ -166,6 +177,8 @@ pub fn run(f: &mut Function) -> bool {
         if uses_outside(f, |b| arms.contains(&b), |v| defs.contains(&v)) {
             continue;
         }
+        // The rewrite can change reachability and predecessor lists.
+        analysis = None;
         let mut edges = [left.edge.clone(), right.edge.clone()];
         for (n, path) in [left, right].into_iter().enumerate() {
             // Each path was planned without mutation, using simultaneous

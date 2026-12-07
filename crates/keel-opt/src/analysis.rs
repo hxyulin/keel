@@ -150,13 +150,17 @@ pub(crate) fn get(func: &Function) -> Rc<Analysis> {
         .as_ref()
         .and_then(|cache| cache.borrow().get(&key).cloned());
     if let Some(analysis) = cached {
-        if analysis.stamp.get() == func.cfg_stamp() || analysis.matches(func) {
+        let stamp = func.cfg_stamp();
+        let old_stamp = analysis.stamp.get();
+        if old_stamp == stamp || analysis.matches(func) {
             #[cfg(feature = "audit-analysis")]
             assert!(
                 analysis.same_as_fresh(func),
                 "cached analyses differ from fresh computations"
             );
-            analysis.stamp.set(func.cfg_stamp());
+            if old_stamp != stamp {
+                analysis.stamp.set(stamp);
+            }
             return analysis;
         }
         // Release the stale arrays to the dominator pool before recomputing.
