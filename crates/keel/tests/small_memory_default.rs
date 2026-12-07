@@ -1,4 +1,5 @@
-//! Full and Size expand bounded intrinsics on both backends.
+//! Full and Size expand bounded intrinsics on both backends; -O0 expands them
+//! before code generation without changing its IR.
 use std::{fs, path::Path, process::Command};
 
 #[test]
@@ -8,8 +9,10 @@ fn implicit_release_pipelines_expand_16_bytes_and_preserve_fallbacks() {
     for (target, level) in [
         ("aarch64-apple-darwin", "-O"),
         ("aarch64-apple-darwin", "-Os"),
+        ("aarch64-apple-darwin", "-O0"),
         ("x86_64-unknown-linux-gnu", "-O"),
         ("x86_64-unknown-linux-gnu", "-Os"),
+        ("x86_64-unknown-linux-gnu", "-O0"),
     ] {
         for length in ["16", "33", "n"] {
             fs::write(dir.join("copy.c"), format!(
@@ -34,9 +37,11 @@ fn implicit_release_pipelines_expand_16_bytes_and_preserve_fallbacks() {
                     String::from_utf8_lossy(&output.stderr)
                 );
                 let text = String::from_utf8(output.stdout).unwrap();
+                // -O0 output IR keeps the call; only its native code expands.
+                let unoptimized_ir = level == "-O0" && emit == "--emit-ir";
                 assert_eq!(
                     text.contains("memcpy"),
-                    length != "16",
+                    length != "16" || unoptimized_ir,
                     "{target} {level} {length} {emit}: {text}"
                 );
             }
@@ -79,8 +84,10 @@ void fill7(void *d, int v) { memset(d, v, 7); }
     for (target, level) in [
         ("aarch64-apple-darwin", "-O"),
         ("aarch64-apple-darwin", "-Os"),
+        ("aarch64-apple-darwin", "-O0"),
         ("x86_64-unknown-linux-gnu", "-O"),
         ("x86_64-unknown-linux-gnu", "-Os"),
+        ("x86_64-unknown-linux-gnu", "-O0"),
     ] {
         let assembly = run(Command::new(env!("CARGO_BIN_EXE_keel"))
             .current_dir(&dir)

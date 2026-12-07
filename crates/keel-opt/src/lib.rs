@@ -1097,6 +1097,21 @@ const SIZE_PARTS: &[&[&str]] = &[
 /// This is an IR growth policy, not a guarantee about final machine-code size.
 pub const SIZE_PIPELINE: &[&str] = &concat::<{ total_len(SIZE_PARTS) }>(SIZE_PARTS);
 
+/// Replaces memcpy, memmove and memset of a constant 0 to 32 bytes with loads
+/// and stores, as `small-memory` does, outside any pass pipeline. `-O0` runs
+/// it before code generation; the IR optimization tier stays None.
+/// `scalar_only` keeps the expansion out of vector registers.
+pub fn expand_small_memory(module: &mut Module, scalar_only: bool) {
+    if module.special_entry_contract().is_some() {
+        return;
+    }
+    for function in &mut module.functions {
+        if small_memory::run(function, small_memory::MAX_BYTES, scalar_only) {
+            function.compact();
+        }
+    }
+}
+
 pub fn optimize_with_tier(module: &mut Module, tier: OptimizationTier) -> Result<(), OptError> {
     run_passes(module, tier.pipeline())
 }

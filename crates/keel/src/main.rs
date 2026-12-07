@@ -344,6 +344,15 @@ impl Options {
             })
     }
 
+    /// `-O0` runs no IR pass, but code generation still expands constant
+    /// copies and fills of at most 32 bytes, so they do not call libc. The
+    /// compile-speed preset and explicit pipelines keep the intrinsics.
+    fn expands_small_memory(&self) -> bool {
+        self.optimization == keel_opt::OptimizationTier::None
+            && self.passes.is_none()
+            && self.optimization_level != Some(optimization::Level::Speed)
+    }
+
     /// Explicit pipelines override tier presets, independently of flag order.
     fn optimize(&self, module: &mut Module) -> Result<(), String> {
         if self.fast_math || !self.optimization_defaults.is_empty() {
@@ -1615,10 +1624,16 @@ fn module_unit(opts: &Options, module: Module) -> Result<keel_object::Object, St
 /// [`emit_module`], or with `unit` an owned link unit instead of output.
 fn emit_module_to(
     opts: &Options,
-    module: Module,
+    mut module: Module,
     unit: Option<&mut Option<keel_object::Object>>,
 ) -> Result<(), String> {
     let target = opts.target()?;
+    if opts.expands_small_memory() {
+        keel_opt::expand_small_memory(
+            &mut module,
+            opts.x86_code_model == Some(keel_codegen::x86_64::CodeModel::Kernel),
+        );
+    }
     if unit.is_some() && target != Target::Aarch64AppleDarwin {
         return Err("owned link units support arm64 macOS only".into());
     }

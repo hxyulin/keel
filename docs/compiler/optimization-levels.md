@@ -33,7 +33,7 @@ runtime performance for every program. Existing `-O1` and `-Os` remain available
 
 | Flag | IR policy | Selection | Allocation | Intended use |
 |---|---|---|---|---|
-| `-O0` | None | Covers | Full | Inspect unoptimized IR and debug. |
+| `-O0` | None, then constant memory expansion | Covers | Full | Inspect unoptimized IR and debug. |
 | `-O1` | Fast | Trees | Fast | Short builds with bounded cleanup. |
 | `-O2` | Balanced | Full | Bounded + caller saves | Three bounded inlining rounds, scalar/memory optimization, loop rotation and one code motion pass. |
 | `-O3`, `-O` | Full | Full | Bounded | Three inlining rounds and guarded loop transformations. |
@@ -70,7 +70,11 @@ The exact pass lists are `OptimizationTier::pipeline`,
 each pass's contract. The Basic tier, available through `--opt-tier basic`,
 runs scalar CFG and combining cleanup without inlining. Fast and Basic expand
 constant memory copies and fills of at most 128 bytes into loads and stores;
-Balanced, Size and Full expand at most 32 bytes; None leaves them unchanged.
+Balanced, Size and Full expand at most 32 bytes. The None tier leaves them in
+the IR, but `-O0` code generation expands those of at most 32 bytes with the
+`small-memory` rules, so they do not call libc. `-O0 --emit-ir` and `keel opt`
+still show the intrinsics. The `speed` mode and an explicit `-p` pipeline do
+not expand them.
 
 On AArch64 and x86-64, Full also batches ordered floating sums and absolute-value sums
 when a literal count or existing dominating guards prove at least 32 trips.
