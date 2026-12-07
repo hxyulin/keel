@@ -27,6 +27,9 @@ earlier one.
    Linux. Retired instructions vary little between runs, but repeat the run
    before reading a difference under one percent. Wall time on a shared machine
    does not decide a compile-time change.
+   A change that adds parallelism is the exception: it trades instructions for
+   elapsed time, so wall time decides it. Take medians of interleaved runs on a
+   quiet machine and state the added instructions and memory in the commit.
    Time built compiler binaries directly. Shell wrappers and `env` startup
    contribute their own retired instructions. Wrappers can select prototype
    options for output and application-runtime comparisons, but those counts
