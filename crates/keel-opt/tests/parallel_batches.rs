@@ -1,7 +1,9 @@
 //! Large-module batching preserves function order and diagnostic behavior.
 
 use keel_ir::{Function, Module};
-use keel_opt::{OptimizationContext, OptimizationReport, OptimizeOptions, Pass, Pipeline};
+use keel_opt::{
+    OptimizationContext, OptimizationReport, OptimizeOptions, Pass, Pipeline, VectorTarget,
+};
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
@@ -155,5 +157,27 @@ fn respects_worker_budget_and_keeps_diagnostics_serial() {
             assert_eq!(trace.lines().count(), FUNCTIONS);
             assert_eq!(trace.lines().next(), Some("bisect: 1 record-threads @f0"));
         }
+    }
+}
+
+#[test]
+fn batches_x86_modules_with_uniform_target_policy() {
+    let mut module = large_module();
+    let context = VectorTarget::X86Sse2.into();
+    for no_sse in [false, true] {
+        module.functions[0].attrs.x86_no_sse = no_sse;
+        let pass = RecordThreads::default();
+        Pipeline::new(&[&pass])
+            .context(context)
+            .workers(FOUR)
+            .run(&mut module)
+            .unwrap();
+        let expect_parallel = !cfg!(any(
+            debug_assertions,
+            feature = "profile-with-tracy",
+            feature = "verify-each"
+        )) && !no_sse;
+        let threads = pass.0.into_inner().unwrap();
+        assert_eq!(threads.len(), if expect_parallel { FOUR.get() } else { 1 });
     }
 }

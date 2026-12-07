@@ -190,7 +190,8 @@ pub trait Pass: Sync {
 
     /// Whether this deterministic function pass can run independently on each
     /// function, in any cross-function order. A batch skips the module hook,
-    /// so an eligible pass must always use the default module hook.
+    /// so an eligible pass must always use the default module hook and
+    /// preserve per-function target attributes.
     #[doc(hidden)]
     fn parallel_function_pass(&self) -> bool {
         false
@@ -1708,8 +1709,7 @@ fn execute_sequence(
         && trace.out.is_none()
         && options.bisect_limit.is_none()
         && !options.traces()
-        && !cfg!(feature = "profile-with-tracy")
-        && target != VectorTarget::X86Sse2;
+        && !cfg!(feature = "profile-with-tracy");
     let repeated = repeated_round(passes);
     let first_round = repeated.start - repeated.len();
     let mut remaining = passes.iter().copied().enumerate().peekable();
@@ -1728,6 +1728,11 @@ fn execute_sequence(
         if can_batch
             && module.functions.len() >= parallel::MIN_FUNCTIONS
             && pass.parallel_function_pass()
+            && (target != VectorTarget::X86Sse2
+                || module
+                    .functions
+                    .iter()
+                    .all(|func| !func.attrs.x86_no_sse && func.attrs.target_features.is_empty()))
         {
             let mut batch = vec![pass];
             while batch.len() < parallel::MAX_PASSES

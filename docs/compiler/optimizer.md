@@ -80,11 +80,13 @@ invocations stay in a partial report when their verification fails, and
 skipped invocations keep pipeline order with zero timings. All exits release
 analysis and scratch caches.
 
-Callers that own a worker budget can set `Pipeline::workers` (`--opt-threads`
-on `cc`, `compile` and `opt`). The default is one worker. For large modules,
-the optimizer can batch consecutive independent function passes while keeping
-module passes in pipeline order. Verification, reports, tracing, bisection,
-debug builds, and the x86 per-function target path keep the serial schedule.
+For modules with at least 1,024 functions, the optimizer can batch consecutive
+independent function passes while keeping module passes in pipeline order.
+`cc`, `compile` and `opt` default to the available parallelism capped at eight
+workers. Use `--opt-threads 1` for serial optimization. Library callers can set
+`Pipeline::workers`, which defaults to one worker. Verification, reports,
+tracing, bisection, debug builds and x86 modules with per-function target
+overrides use the serial schedule.
 
 Each pipeline invocation owns a scoped cache of CFG, dominator and loop-depth
 analyses. Pass kernels reach it through a thread-local weak reference; nested

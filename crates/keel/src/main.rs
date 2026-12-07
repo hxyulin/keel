@@ -88,7 +88,8 @@ const USAGE: &str = "usage:
   cc -flto compiles several C files the same way: each to unoptimized IR, then merged into one output.
   --opt-tier none|fast|basic|balanced|full|size controls IR optimization; -p overrides its pipeline in either order.
   opt without a level runs the -O tier.
-  --opt-threads n allows up to n optimizer workers for large unobserved modules. The default is 1.
+  --opt-threads n sets the optimizer worker budget. Large modules default to
+  up to 8 available workers. Use --opt-threads 1 for serial optimization.
   --opt-bisect-limit n runs only the first n pass invocations (one per function, or one per module pass);
   --opt-bisect-verbose and --print-changed trace invocations and changed functions to stderr.
   fast runs bounded local/CFG cleanup and small single-stream sum reductions; allocator/selection defaults are independent.
@@ -416,12 +417,18 @@ impl Options {
         names: &[&str],
         target: keel_opt::VectorTarget,
     ) -> Result<(), String> {
+        const DEFAULT_MAX_WORKERS: std::num::NonZeroUsize = std::num::NonZeroUsize::new(8).unwrap();
+        let workers = self.opt_threads.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .unwrap_or(std::num::NonZeroUsize::MIN)
+                .min(DEFAULT_MAX_WORKERS)
+        });
         let context = self.optimization_context(target)?;
         let pipeline = keel_opt::Pipeline::named(names)
             .map_err(|e| e.to_string())?
             .context(context)
             .options(self.optimizer_options())
-            .workers(self.opt_threads.unwrap_or(std::num::NonZeroUsize::MIN))
+            .workers(workers)
             .inline_allowance(self.inline_allowance);
         let Some(path) = &self.opt_report else {
             return pipeline.run(module).map_err(|e| e.to_string());
