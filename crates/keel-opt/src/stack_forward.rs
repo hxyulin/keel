@@ -54,9 +54,11 @@ pub(crate) fn run_with_layout(
     let mut restore = false;
     // Most functions have no lifetime markers; they skip every marker check.
     let mut has_markers = false;
+    let mut has_store = false;
     for (_, inst) in func.layout_insts() {
         match *func.inst_data(inst) {
             InstData::StackAddr { slot } => stack_address::seed(func, inst, slot, &mut addresses),
+            InstData::Store { .. } => has_store = true,
             InstData::Binary {
                 op: BinaryOp::Ptradd,
                 ..
@@ -84,8 +86,8 @@ pub(crate) fn run_with_layout(
             _ => {}
         }
     }
-    // Every rewrite below starts from a fixed slot address.
-    if addresses.is_empty() || observer || aliased_mark {
+    // Forwarding, discarding and retyping all need a store and a slot address.
+    if !has_store || addresses.is_empty() || observer || aliased_mark {
         return false;
     }
     stack_address::propagate(func, offsets.iter().copied(), &mut addresses, None);

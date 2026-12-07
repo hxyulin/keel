@@ -16,6 +16,14 @@ use keel_ir::{BinaryOp, Block, BlockCall, EntityRef, Function, Inst, InstData, I
 pub fn run(func: &mut Function) -> bool {
     let mut changed = false;
     loop {
+        if func.blocks().nth(1).is_none()
+            && func
+                .entry_block()
+                .and_then(|block| func.block_insts(block).last())
+                .is_none_or(|&term| func.inst_data(term).branch_dests().is_empty())
+        {
+            return changed;
+        }
         let round = crate::if_convert::fold_count_guards(func)
             | fold_branches(func)
             | skip_forwarding_blocks(func);

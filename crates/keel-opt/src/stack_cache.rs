@@ -23,12 +23,12 @@ type Field = (StackSlot, usize, Type);
 
 /// Remove suffix stores only when all possible observers are excluded.
 pub fn promote(f: &mut Function) -> bool {
-    if f.stack_slots().next().is_none() {
+    if f.num_stack_slots() == 0 {
         return false;
     }
     let blocks: Vec<_> = f.blocks().take(65).collect();
     let instructions: Vec<_> = f.layout_insts().take(2049).collect();
-    if blocks.is_empty()
+    if blocks.len() < 2
         || blocks.len() > 64
         || instructions.len() > 2048
         || !f.debug_vars.is_empty()
@@ -51,13 +51,12 @@ pub fn promote(f: &mut Function) -> bool {
     }) {
         return false;
     }
-    let cfg = ControlFlowGraph::compute(f);
     let entry = f.entry_block().unwrap();
-    if !cfg.preds(entry).is_empty() || cfg.reverse_postorder(f).len() != blocks.len() {
-        return false;
-    }
     // Bound address discovery rather than chasing arbitrary pointer chains.
     let addresses = stack_address::discover(f, instructions.iter().map(|&(_, i)| i), Some(8));
+    if addresses.is_empty() {
+        return false;
+    }
     let field = |addr: Value, ty: Type| -> Option<Field> {
         if !word_or_pointer(ty) {
             return None;
@@ -85,6 +84,19 @@ pub fn promote(f: &mut Function) -> bool {
     let Some(&anchor) = entry_insts.get(cut) else {
         return false;
     };
+    let mut captured = keel_ir::fxhash::FxHashSet::default();
+    for &i in &entry_insts[..cut] {
+        if matches!(f.inst_data(i), D::Call { .. } | D::CallIndirect { .. }) {
+            f.inst_data(i).for_each_operand(|v| {
+                if let Some(&(slot, _)) = addresses.get(&f.resolve(v)) {
+                    captured.insert(slot);
+                }
+            });
+        }
+    }
+    if captured.is_empty() {
+        return false;
+    }
     if instructions.iter().any(|&(b, i)| b != entry && barrier(i)) {
         return false;
     }
@@ -166,21 +178,15 @@ pub fn promote(f: &mut Function) -> bool {
             }
         }
     }
-    if fields.len() > 32 {
+    if fields.is_empty() || fields.len() > 32 {
+        return false;
+    }
+    let cfg = ControlFlowGraph::compute(f);
+    if !cfg.preds(entry).is_empty() || cfg.reverse_postorder(f).len() != blocks.len() {
         return false;
     }
     let dom = DominatorTree::compute(f, &cfg);
     let loops = LoopInfo::compute(f, &cfg, &dom);
-    let mut captured = keel_ir::fxhash::FxHashSet::default();
-    for &i in &entry_insts[..cut] {
-        if matches!(f.inst_data(i), D::Call { .. } | D::CallIndirect { .. }) {
-            f.inst_data(i).for_each_operand(|v| {
-                if let Some(&(slot, _)) = addresses.get(&f.resolve(v)) {
-                    captured.insert(slot);
-                }
-            });
-        }
-    }
     let selected: Vec<_> = fields
         .iter()
         .copied()

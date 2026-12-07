@@ -22,6 +22,25 @@ use keel_ir::{
 mod fp;
 
 pub fn run(func: &mut Function) -> bool {
+    // Before the first fold, a candidate's operands must already be
+    // constants. Only the condition matters for a select.
+    let is_constant = |value| constant_ref(func, value).is_some();
+    if !func
+        .layout_insts()
+        .any(|(_, inst)| match *func.inst_data(inst) {
+            InstData::Binary { args, .. }
+            | InstData::Overflow { args, .. }
+            | InstData::Icmp { args, .. }
+            | InstData::Fcmp { args, .. } => args.into_iter().all(is_constant),
+            InstData::Fma { args } => args.into_iter().all(is_constant),
+            InstData::Unary { arg, .. }
+            | InstData::Convert { arg, .. }
+            | InstData::Select { args: [arg, ..] } => is_constant(arg),
+            _ => false,
+        })
+    {
+        return false;
+    }
     let analysis = crate::analysis::get(func);
     let domtree = &analysis.dom;
     let mut changed = false;

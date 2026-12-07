@@ -2278,6 +2278,18 @@ fn run_candidates_with_context(
     changed
 }
 pub fn run(f: &mut Function, target: VectorTarget) -> bool {
+    // Every cycle has at least one edge that does not increase the block
+    // number, regardless of where the blocks occur in the layout.
+    if !f.blocks().any(|block| {
+        f.block_insts(block).last().is_some_and(|&term| {
+            f.inst_data(term)
+                .branch_dests()
+                .iter()
+                .any(|dest| dest.block <= block)
+        })
+    }) {
+        return false;
+    }
     let mut changed = run_candidates(f, target, false);
     changed |= region::run(f, target, true);
     scan::run(f) || changed

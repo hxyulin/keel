@@ -1723,11 +1723,13 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
     // Start with definitions first within the usual layout; dependency
     // notifications make the final result independent of layout order.
     work.reverse();
-    let mut queued = Scratch::filled(func.num_insts(), true);
+    let mut queued: Option<Scratch<bool>> = None;
     let mut changed = reused_quotients || combined_bytes;
     let mut waiting: Scratch<Inst> = Scratch::new();
     while let Some(inst) = work.pop() {
-        queued[inst.index()] = false;
+        if let Some(queued) = &mut queued {
+            queued[inst.index()] = false;
+        }
         if func.is_removed(inst) {
             continue;
         }
@@ -1741,7 +1743,8 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
             if let Some(data) = simplify_branch(func, inst) {
                 let users = lazy.get_mut(func);
                 users.resize(func.num_values());
-                queue_new(func, insts, users, &mut queued, &mut work);
+                let queued = queued.get_or_insert_with(|| queue_membership(func, &work));
+                queue_new(func, insts, users, queued, &mut work);
                 // A terminator has no result users to notify, but its new
                 // condition must notify it if that producer changes later.
                 func.inst_data(inst)
@@ -1761,6 +1764,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
         let Some((rule, fold)) = fold else {
             continue;
         };
+        let queued = queued.get_or_insert_with(|| queue_membership(func, &work));
         let users = lazy.get_mut(func);
         let result = func.first_result(inst);
         waiting.clear();
@@ -1793,7 +1797,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
                 users.resize(func.num_values());
                 func.inst_data(inst)
                     .for_each_operand(|v| users.push(func.resolve(v), inst));
-                queue_new(func, insts, users, &mut queued, &mut work);
+                queue_new(func, insts, users, queued, &mut work);
                 // Revisit the rewritten instruction (e.g. shift by zero).
                 queued[inst.index()] = true;
                 work.push(inst);
@@ -1809,6 +1813,15 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Membership is needed once rules start adding to the initial worklist.
+fn queue_membership(func: &Function, work: &[Inst]) -> Scratch<bool> {
+    let mut queued = Scratch::filled(func.num_insts(), false);
+    for &inst in work {
+        queued[inst.index()] = true;
+    }
+    queued
 }
 
 /// Lists and queues the comparisons that a rewrite inserted after `insts`

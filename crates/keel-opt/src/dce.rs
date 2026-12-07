@@ -19,14 +19,21 @@ use crate::{incoming_edges::IncomingEdges, scratch::Scratch};
 use keel_ir::{Block, EntityRef, Function, Inst, InstData, Value, ValueDef};
 
 pub fn run(func: &mut Function) -> bool {
-    let incoming = IncomingEdges::new(func, |_| {});
     let mut live_value = Scratch::filled(func.num_values(), false);
     let mut live_inst = Scratch::filled(func.num_insts(), false);
     let mut worklist: Scratch<Value> = Scratch::new();
     let mut markers: Scratch<Inst> = Scratch::new();
+    let mut has_edge_args = false;
 
     // Roots: the operands of pinned instructions, minus branch arguments.
     for block in func.blocks() {
+        if !has_edge_args && let Some(&term) = func.block_insts(block).last() {
+            has_edge_args = func
+                .inst_data(term)
+                .branch_dests()
+                .iter()
+                .any(|dest| !dest.args.is_empty());
+        }
         for &inst in func.block_insts(block) {
             let data = func.inst_data(inst);
             let dead_read_eligible = matches!(data, InstData::Load { flags, .. }
@@ -43,6 +50,8 @@ pub fn run(func: &mut Function) -> bool {
             }
         }
     }
+    let incoming = has_edge_args.then(|| IncomingEdges::new(func, |_| {}));
+    let incoming_for = |block| incoming.as_ref().map_or(&[][..], |edges| edges.get(block));
     // Entry parameters are the function's arguments, so they stay.
     if let Some(entry) = func.entry_block() {
         for &value in func.block_params(entry) {
@@ -61,7 +70,7 @@ pub fn run(func: &mut Function) -> bool {
             }
             // A needed parameter needs the argument every branch passes it.
             ValueDef::Param(block, n) => {
-                for &(branch, i) in incoming.get(block) {
+                for &(branch, i) in incoming_for(block) {
                     let arg = func.inst_data(branch).branch_dests()[i].args[n as usize];
                     enqueue(func, arg, &mut live_value, &mut worklist);
                 }
@@ -75,21 +84,22 @@ pub fn run(func: &mut Function) -> bool {
 
     let mut changed = false;
     let mut dead_insts: Scratch<Inst> = Scratch::new();
-    let layout: Vec<_> = func.blocks().collect();
-    for block in layout {
+    let mut layout: Scratch<Block> = Scratch::new();
+    layout.extend(func.blocks());
+    for &block in &layout {
         dead_insts.clear();
         for &inst in func.block_insts(block) {
             if !live_inst[inst.index()] {
                 dead_insts.push(inst);
             }
         }
-        changed |= !dead_insts.is_empty();
-        func.remove_insts(block, &dead_insts);
+        if !dead_insts.is_empty() {
+            func.remove_insts(block, &dead_insts);
+            changed = true;
+        }
     }
 
-    let mut blocks: Scratch<Block> = Scratch::new();
-    blocks.extend(func.blocks().skip(1));
-    for &block in blocks.iter() {
+    for &block in layout.iter().skip(1) {
         // Back to front, so earlier indices stay valid.
         for n in (0..func.block_params(block).len()).rev() {
             let param = func.block_params(block)[n];
@@ -97,7 +107,7 @@ pub fn run(func: &mut Function) -> bool {
                 continue;
             }
             func.remove_block_param(block, n);
-            for &(branch, edge) in incoming.get(block) {
+            for &(branch, edge) in incoming_for(block) {
                 func.remove_branch_arg(branch, edge, n);
             }
             changed = true;

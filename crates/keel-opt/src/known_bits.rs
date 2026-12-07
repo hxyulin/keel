@@ -96,6 +96,34 @@ fn comparison(cond: IntCC, a: Bits, b: Bits, width: u32) -> Option<bool> {
 
 type Incoming = Vec<Vec<(Inst, usize)>>;
 
+fn propagates_bits(data: &InstData) -> bool {
+    matches!(
+        data,
+        InstData::Icmp { .. }
+            | InstData::Select { .. }
+            | InstData::Unary {
+                op: UnaryOp::Bnot | UnaryOp::Ineg,
+                ..
+            }
+            | InstData::Binary {
+                op: BinaryOp::Urem
+                    | BinaryOp::Iadd
+                    | BinaryOp::Isub
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Xor
+                    | BinaryOp::Shl
+                    | BinaryOp::Ushr
+                    | BinaryOp::Sshr,
+                ..
+            }
+            | InstData::Convert {
+                op: ConvertOp::Trunc | ConvertOp::Uext | ConvertOp::Sext,
+                ..
+            }
+    )
+}
+
 fn infer(func: &Function, value: Value, facts: &[Bits], incoming: &Incoming) -> Bits {
     let get = |v| facts[func.resolve(v).index()];
     let w = width(func.value_type(value)).unwrap();
@@ -280,35 +308,18 @@ fn analyze(func: &Function) -> Vec<Bits> {
     for (_, inst) in func.layout_insts() {
         let results = func.inst_results(inst);
         let integer_result = |v: Value| width(func.value_type(v)).is_some() && func.resolve(v) == v;
-        work.extend(results.iter().copied().filter(|&v| integer_result(v)));
         let data = func.inst_data(inst);
-        // Arithmetic we do not model cannot gain facts from its operands.
-        // Do not build or traverse dependencies that can never refine it.
-        if matches!(
-            data,
-            InstData::Icmp { .. }
-                | InstData::Select { .. }
-                | InstData::Unary {
-                    op: UnaryOp::Bnot | UnaryOp::Ineg,
-                    ..
-                }
-                | InstData::Binary {
-                    op: BinaryOp::Urem
-                        | BinaryOp::Iadd
-                        | BinaryOp::Isub
-                        | BinaryOp::And
-                        | BinaryOp::Or
-                        | BinaryOp::Xor
-                        | BinaryOp::Shl
-                        | BinaryOp::Ushr
-                        | BinaryOp::Sshr,
-                    ..
-                }
-                | InstData::Convert {
-                    op: ConvertOp::Trunc | ConvertOp::Uext | ConvertOp::Sext,
-                    ..
-                }
-        ) {
+        let propagates = propagates_bits(data);
+        // Definitions outside these cases always infer unknown bits.
+        if propagates
+            || matches!(
+                data,
+                InstData::Iconst { .. } | InstData::Fcmp { .. } | InstData::Overflow { .. }
+            )
+        {
+            work.extend(results.iter().copied().filter(|&v| integer_result(v)));
+        }
+        if propagates {
             data.for_each_operand(|arg| {
                 users[func.resolve(arg).index()]
                     .extend(results.iter().copied().filter(|&v| integer_result(v)));
@@ -411,11 +422,19 @@ pub(crate) fn replace_checked_with_plain(
 }
 
 pub fn run(func: &mut Function) -> bool {
+    // Constants and the high zero bits of floating-point comparisons can
+    // supply facts, but only the following instructions can be rewritten.
+    if !func.layout_insts().any(|(_, inst)| {
+        let data = func.inst_data(inst);
+        propagates_bits(data) || matches!(data, InstData::Overflow { .. })
+    }) {
+        return false;
+    }
     let facts = analyze(func);
-    let interval_seeds = bounds_for_values(func, &facts);
     let get = |v| facts[func.resolve(v).index()];
     let mut replacements = Vec::new();
     let mut unchecked = Vec::new();
+    let mut needs_intervals = false;
     for (_, inst) in func.layout_insts() {
         let data = func.inst_data(inst);
         if let InstData::Overflow { op, args } = *data {
@@ -447,6 +466,8 @@ pub fn run(func: &mut Function) -> bool {
             };
             if let Some(op) = plain {
                 unchecked.push((inst, op, args));
+            } else {
+                needs_intervals = true;
             }
             continue;
         }
@@ -495,6 +516,7 @@ pub fn run(func: &mut Function) -> bool {
             replacements.push((inst, None, Some(InstData::Iconst { ty, imm })));
         }
     }
+    let interval_seeds = needs_intervals.then(|| bounds_for_values(func, &facts));
     let changed = !replacements.is_empty() || !unchecked.is_empty();
     for (inst, op, args) in unchecked {
         replace_checked_with_plain(func, inst, op, args);
@@ -507,7 +529,8 @@ pub fn run(func: &mut Function) -> bool {
             *func.inst_data_mut(inst) = data;
         }
     }
-    crate::branch_facts::run_checked_ranges(func, interval_seeds) || changed
+    interval_seeds.is_some_and(|seeds| crate::branch_facts::run_checked_ranges(func, seeds))
+        || changed
 }
 
 #[cfg(test)]

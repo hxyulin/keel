@@ -227,6 +227,14 @@ pub fn run(f: &mut Function) -> bool {
     let Some(entry) = f.entry_block() else {
         return false;
     };
+    if !f.layout_insts().any(|(_, inst)| match *f.inst_data(inst) {
+        InstData::Brif { cond, .. } | InstData::Select { args: [cond, ..] } => {
+            comparison(f, cond).is_some()
+        }
+        _ => false,
+    }) {
+        return false;
+    }
     let analysis = crate::analysis::get(f);
     let children = analysis.dom.children();
     let mut facts = Facts {

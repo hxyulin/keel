@@ -47,7 +47,7 @@ fn promote_private(
     allow_empty_barriers: bool,
     call_crossing_limit: Option<usize>,
 ) -> bool {
-    if f.stack_slots().next().is_none() {
+    if f.num_stack_slots() == 0 {
         return false;
     }
     let block_limit = if large { 8192 } else { BLOCK_LIMIT };
@@ -70,15 +70,10 @@ fn promote_private(
     {
         return false;
     }
-    let analysis = crate::analysis::get(f);
-    let (cfg, rpo) = (&analysis.cfg, analysis.dom.rpo());
-    let entry = rpo[0];
-    // Avoid fabricating edge values for unreachable predecessors. Cleanup can
-    // remove those blocks before this pass. Entry backedges need an entry phi.
-    if rpo.len() != blocks.len() || !cfg.preds(entry).is_empty() {
+    let addresses = stack_address::discover(f, insts.iter().copied(), None);
+    if addresses.is_empty() {
         return false;
     }
-    let addresses = stack_address::discover(f, insts.iter().copied(), None);
     let mut escaped = stack_address::observable_slots(f);
     let mut accesses: FxHashMap<_, Field> = FxHashMap::default();
     let mut fields = Vec::new();
@@ -131,7 +126,7 @@ fn promote_private(
             by_slot.entry(field.0).or_default().push((i, Some(field)));
         }
     }
-    if !large && fields.len() > 64 {
+    if fields.is_empty() || !large && fields.len() > 64 {
         return false;
     }
     // A repeated byte has the same representation at every offset on either
@@ -167,6 +162,17 @@ fn promote_private(
             })
         })
         .collect();
+    if eligible.is_empty() {
+        return false;
+    }
+    let analysis = crate::analysis::get(f);
+    let (cfg, rpo) = (&analysis.cfg, analysis.dom.rpo());
+    let entry = rpo[0];
+    // Avoid fabricating edge values for unreachable predecessors. Cleanup can
+    // remove those blocks before this pass. Entry backedges need an entry phi.
+    if rpo.len() != blocks.len() || !cfg.preds(entry).is_empty() {
+        return false;
+    }
     if large && (blocks.len() > BLOCK_LIMIT || insts.len() > INST_LIMIT || fields.len() > 64) {
         let mut traffic = FxHashMap::<Field, usize>::default();
         for field in accesses.values() {
