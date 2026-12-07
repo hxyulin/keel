@@ -81,6 +81,12 @@ pub(super) fn forward(
 ) {
     let mut live = across_blocks.then(|| live_after(&program.items, return_gprs, call_inputs));
     let mut removed = Vec::new();
+    let mut edits = Vec::new();
+    let size = |instruction: &Instruction| {
+        keel_asm::x86::instruction_size_with_features(instruction, features)
+            .ok()
+            .flatten()
+    };
     for start in 0..program.items.len() {
         let (head, tail) = program.items.split_at_mut(start + 1);
         let Some((Opcode::Mov, Operand::Register(dst), Operand::Register(src))) =
@@ -91,19 +97,11 @@ pub(super) fn forward(
         if dst.width != src.width || dst == src || matches!(src.number, 4 | 5) {
             continue;
         }
-        let mut edits = Vec::new();
-        let size = |instruction: &Instruction| {
-            keel_asm::x86::instruction_size_with_features(instruction, features)
-                .ok()
-                .flatten()
-        };
+        edits.clear();
         let Item::X86Instruction(copy) = &head[start] else {
             unreachable!("recognized a register copy");
         };
-        let Some(bytes) = size(copy) else {
-            continue;
-        };
-        let mut budget = bytes as i32;
+        let mut budget = None;
         let mut source_unchanged = true;
         let destination = register_mask(*dst);
         let source = register_mask(*src);
@@ -175,6 +173,15 @@ pub(super) fn forward(
                 ) {
                     break;
                 }
+                let remaining = match budget {
+                    Some(bytes) => bytes,
+                    None => {
+                        let Some(bytes) = size(copy) else {
+                            break;
+                        };
+                        bytes as i32
+                    }
+                };
                 let mut replacement = inst.clone();
                 if !replacement.operands[read_start..]
                     .iter_mut()
@@ -185,10 +192,11 @@ pub(super) fn forward(
                 let (Some(original), Some(new)) = (size(inst), size(&replacement)) else {
                     break;
                 };
-                budget += original as i32 - new as i32;
-                if budget <= 0 {
+                let remaining = remaining + original as i32 - new as i32;
+                if remaining <= 0 {
                     break;
                 }
+                budget = Some(remaining);
                 edits.push((index, replacement));
             }
             if writes_dst {
@@ -198,6 +206,10 @@ pub(super) fn forward(
             source_unchanged &= write.is_none_or(|reg| register_mask(reg) & source == 0);
         }
         if removed.last() == Some(&start) {
+            if budget.is_none() && size(copy).is_none() {
+                removed.pop();
+                continue;
+            }
             if let Some(live) = &mut live
                 && let Some(&(last, _)) = edits.last()
             {
@@ -213,7 +225,7 @@ pub(super) fn forward(
                     *after |= source_bits;
                 }
             }
-            for (index, inst) in edits {
+            for (index, inst) in edits.drain(..) {
                 tail[index] = Item::X86Instruction(inst);
             }
         }
@@ -400,8 +412,30 @@ struct Flow {
     reads: u64,
     writes: u64,
     fallthrough: bool,
+    label: bool,
     target: Option<usize>,
-    copy_upper: Option<(u64, u64)>,
+    copy_upper: [u32; 2],
+}
+
+impl Flow {
+    fn update(&self, index: usize, before: &mut [u64], after: &mut [u64]) -> bool {
+        let live = (if self.fallthrough {
+            before[index + 1]
+        } else {
+            0
+        }) | self.target.map_or(0, |target| before[target]);
+        after[index] = live;
+        let [dst, src] = self.copy_upper;
+        let upper_source = if live & upper_half(dst) != 0 {
+            upper_half(src)
+        } else {
+            0
+        };
+        let value = self.reads | upper_source | (live & !self.writes);
+        let changed = value != before[index];
+        before[index] = value;
+        changed
+    }
 }
 
 fn upper_half(mask: u32) -> u64 {
@@ -560,19 +594,21 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
             _ => None,
         })
         .collect();
+    let mut incoming = FxHashMap::<_, Vec<_>>::default();
     let flow: Vec<_> = items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(index, item)| {
             let mut info = Flow {
                 reads: ALL_GPRS,
                 writes: 0,
                 fallthrough: true,
+                label: matches!(item, Item::Label(_)),
                 target: None,
-                copy_upper: None,
+                copy_upper: [0; 2],
             };
             let Item::X86Instruction(inst) = item else {
-                if matches!(item, Item::Label(_) | Item::Directive(Directive::Cfi(_)))
-                    || comment(item)
+                if info.label || matches!(item, Item::Directive(Directive::Cfi(_))) || comment(item)
                 {
                     info.reads = 0;
                 }
@@ -598,6 +634,7 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
                     {
                         info.target = Some(target);
                         info.reads = 0;
+                        incoming.entry(target).or_default().push(index);
                     }
                 }
                 Opcode::Call => {
@@ -625,9 +662,9 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
                         if let Some([dst, src]) = copy_registers(inst) {
                             // A copy's upper input bits only matter when some
                             // continuation observes its upper output bits.
-                            let source = upper_half(register_mask(src));
-                            info.reads &= !source;
-                            info.copy_upper = Some((upper_half(register_mask(dst)), source));
+                            let source = register_mask(src);
+                            info.reads &= !upper_half(source);
+                            info.copy_upper = [register_mask(dst), source];
                         }
                     }
                 }
@@ -637,36 +674,42 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
         .collect();
     let mut before = vec![0; items.len() + 1];
     let mut after = vec![0; items.len()];
-    let mut incoming = FxHashMap::<_, Vec<_>>::default();
-    for (i, entry) in flow.iter().enumerate() {
-        if let Some(target) = entry.target {
-            incoming.entry(target).or_default().push(i);
+    before[items.len()] = ALL_GPRS;
+    let mut pending = Vec::new();
+    let mut queued = vec![false; items.len()];
+    let enqueue = |label, first, pending: &mut Vec<usize>, queued: &mut [bool]| {
+        if let Some(branches) = incoming.get(&label) {
+            for &branch in branches {
+                if branch >= first && !std::mem::replace(&mut queued[branch], true) {
+                    pending.push(branch);
+                }
+            }
+        }
+    };
+    // The initial reverse sweep already visits fallthrough predecessors and
+    // forward branches after their successors. Revisit only back edges.
+    for (index, entry) in flow.iter().enumerate().rev() {
+        if entry.update(index, &mut before, &mut after) && entry.label {
+            enqueue(index, index + 1, &mut pending, &mut queued);
         }
     }
-    before[items.len()] = ALL_GPRS;
-    let mut pending: Vec<_> = (0..items.len()).collect();
-    let mut queued = vec![true; items.len()];
-    while let Some(i) = pending.pop() {
-        queued[i] = false;
-        let inst = &flow[i];
-        after[i] = (if inst.fallthrough { before[i + 1] } else { 0 })
-            | inst.target.map_or(0, |target| before[target]);
-        let upper_source = inst
-            .copy_upper
-            .map_or(0, |(dst, src)| if after[i] & dst == 0 { 0 } else { src });
-        let value = inst.reads | upper_source | (after[i] & !inst.writes);
-        if value == before[i] {
-            continue;
-        }
-        before[i] = value;
-        let previous = i.checked_sub(1).filter(|&prev| flow[prev].fallthrough);
-        for prev in previous
-            .into_iter()
-            .chain(incoming.get(&i).into_iter().flatten().copied())
-        {
-            if !std::mem::replace(&mut queued[prev], true) {
-                pending.push(prev);
+    // Propagate changes through fallthrough directly. Only branches need
+    // queue entries, including forward branches whose targets change again.
+    while let Some(branch) = pending.pop() {
+        queued[branch] = false;
+        let mut index = branch;
+        loop {
+            let entry = &flow[index];
+            if !entry.update(index, &mut before, &mut after) {
+                break;
             }
+            if entry.label {
+                enqueue(index, 0, &mut pending, &mut queued);
+            }
+            if index == 0 || !flow[index - 1].fallthrough {
+                break;
+            }
+            index -= 1;
         }
     }
     after
@@ -1100,6 +1143,14 @@ mod tests {
         let mut program = loop_head.clone();
         forward(&mut program, Features::default(), true, C_RETURN_GPRS, &[]);
         assert_eq!(program, loop_head);
+    }
+
+    #[test]
+    fn liveness_revisits_forward_branches_into_changed_blocks() {
+        let program =
+            parse_program("jmp .Llate\n.Lread:\nmov rax, rsi\nret\n.Llate:\njmp .Lread").unwrap();
+        let live = live_after(&program.items, C_RETURN_GPRS, &[]);
+        assert_eq!(live[0] & gpr_read(6, true), gpr_read(6, true));
     }
 
     #[test]
