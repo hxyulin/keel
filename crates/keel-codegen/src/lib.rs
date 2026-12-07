@@ -646,35 +646,15 @@ pub(crate) fn pieces(n: u64) -> impl Iterator<Item = (u64, u64)> {
     })
 }
 
-/// Targets must not silently truncate a newly introduced SIMD value width or
-/// widen a narrow load/store to a 16-byte memory access.
-pub(crate) fn validate_vector_width(
-    module: &Module,
-    minimum: u32,
-    maximum: u32,
-) -> Result<(), CodegenError> {
-    validate_vector_width_with_memory_policy(module, minimum, maximum, |_, _, _| false)
-}
-
-/// A target may omit ABI layout leaves only after proving byte-copy MEMORY
-/// transport. Ordinary scalar/SSA widths and every other target stay unchanged.
-pub(crate) fn validate_vector_width_with_memory_policy(
-    module: &Module,
-    minimum: u32,
-    maximum: u32,
-    byte_copy: impl Fn(Option<keel_ir::X86VectorAbi>, &keel_ir::Layout, bool) -> bool,
-) -> Result<(), CodegenError> {
-    validate_vector_width_per_function(module, minimum, |_, _| Ok(maximum), byte_copy)
-}
-
 /// Validate each function and both ends of direct calls using their own width.
 pub(crate) fn validate_vector_width_per_function(
     module: &Module,
     minimum: u32,
+    abi_insts: &[Vec<keel_ir::Inst>],
     maximum: impl Fn(&str, &keel_ir::FunctionAttrs) -> Result<u32, CodegenError>,
     byte_copy: impl Fn(Option<keel_ir::X86VectorAbi>, &keel_ir::Layout, bool) -> bool,
 ) -> Result<(), CodegenError> {
-    use keel_ir::{EntityRef, InstData};
+    use keel_ir::InstData;
     fn referenced(function: &keel_ir::Function) -> keel_ir::fxhash::FxHashSet<&str> {
         function
             .layout_insts()
@@ -736,7 +716,7 @@ pub(crate) fn validate_vector_width_per_function(
         }
         check_signature(&decl.name, &decl.sig, decl_maximum)?;
     }
-    for f in &module.functions {
+    for (index, f) in module.functions.iter().enumerate() {
         let caller_maximum = maximum(&f.name, &f.attrs)?;
         check_signature(&f.name, &f.sig, caller_maximum)?;
         let references = f
@@ -758,27 +738,23 @@ pub(crate) fn validate_vector_width_per_function(
         for (_, sig) in f.signatures() {
             check_signature(&f.name, sig, caller_maximum)?;
         }
-        // The value-type check below reports the last unsupported type, with
-        // block parameters visited before instruction values. It shares this
-        // walk, keeping the instructions' last type ahead of the parameters'.
-        // Every checked value is in the value table: without an unsupported
-        // type there, only the ABI types need the walk.
-        let check_values = (0..f.num_values())
-            .any(|i| unsupported(f.value_type(keel_ir::Value::new(i)), caller_maximum));
+        // Every current value has an entry in the value table. A table
+        // without unsupported types rules out the need to visit operands and
+        // results. When they do need checking, report the last unsupported
+        // type in layout order. ABI operands are tracked separately because
+        // pointers can hide unsupported types.
+        let check_values = f.value_types().any(|ty| unsupported(ty, caller_maximum));
         let mut bad_value = None;
-        let mut check_value = |value| {
-            let ty = f.value_type(f.resolve(value));
-            if unsupported(ty, caller_maximum) {
-                bad_value = Some(ty);
-            }
-        };
-        for (_, i) in f.layout_insts() {
+        if check_values {
+            for_each_current_value_type(f, |ty| {
+                if unsupported(ty, caller_maximum) {
+                    bad_value = Some(ty);
+                }
+            });
+        }
+        for &i in abi_insts.get(index).into_iter().flatten() {
             let mut bad = None;
             let data = f.inst_data(i);
-            if check_values {
-                data.for_each_operand(&mut check_value);
-                f.inst_results(i).iter().copied().for_each(&mut check_value);
-            }
             let sig = match data {
                 InstData::Call { func, .. }
                 | InstData::ReturnCall { func, .. }
@@ -816,14 +792,7 @@ pub(crate) fn validate_vector_width_per_function(
                 });
             }
         }
-        let bad = bad_value.or_else(|| {
-            f.blocks()
-                .flat_map(|block| f.block_params(block))
-                .map(|&value| f.value_type(f.resolve(value)))
-                .filter(|&ty| unsupported(ty, caller_maximum))
-                .last()
-        });
-        if let Some(ty) = bad {
+        if let Some(ty) = bad_value {
             return Err(CodegenError {
                 func: f.name.clone(),
                 message: format!(
@@ -857,7 +826,10 @@ fn for_each_current_value_type(f: &keel_ir::Function, mut visit: impl FnMut(keel
 
 /// Until the matching target transport is implemented, never silently discard
 /// an explicit producer ABI, including declarations and indirect signatures.
-pub(crate) fn reject_x86_vector_abi(module: &Module, target: &str) -> Result<(), CodegenError> {
+pub(crate) fn reject_x86_vector_abi_signatures(
+    module: &Module,
+    target: &str,
+) -> Result<(), CodegenError> {
     for (name, sig) in module
         .decls
         .iter()
@@ -877,31 +849,10 @@ pub(crate) fn reject_x86_vector_abi(module: &Module, target: &str) -> Result<(),
             });
         }
     }
-    for f in &module.functions {
-        if f.layout_insts().any(|(_, i)| {
-            matches!(
-                f.inst_data(i),
-                keel_ir::InstData::VaArg {
-                    x86_vector_abi: Some(_),
-                    ..
-                } | keel_ir::InstData::AggregateVaArg {
-                    x86_vector_abi: Some(_),
-                    ..
-                }
-            )
-        }) {
-            return Err(CodegenError {
-                func: f.name.clone(),
-                message: format!(
-                    "explicit x86 vector ABI transport is not implemented on {target}"
-                ),
-            });
-        }
-    }
     Ok(())
 }
 
-/// Reject extended values before reaching scalar SIMD lowering on unsupported targets.
+/// Reject extended values after the target has rejected all explicit ABI operands.
 pub(crate) fn reject_f80(module: &Module, target: &str) -> Result<(), CodegenError> {
     use keel_ir::Type;
     let signature_has_f80 = |sig: &keel_ir::Signature| {
@@ -922,17 +873,13 @@ pub(crate) fn reject_f80(module: &Module, target: &str) -> Result<(), CodegenErr
     }
     for f in &module.functions {
         let mut value_has_f80 = false;
-        for_each_current_value_type(f, |ty| value_has_f80 |= ty == Type::F80);
+        if f.value_types().any(|ty| ty == Type::F80) {
+            for_each_current_value_type(f, |ty| value_has_f80 |= ty == Type::F80);
+        }
         if signature_has_f80(&f.sig)
             || f.callees().any(|(_, d)| signature_has_f80(&d.sig))
             || f.signatures().any(|(_, s)| signature_has_f80(s))
             || value_has_f80
-            || f.layout_insts().any(|(_, i)| {
-                let mut found = false;
-                f.inst_data(i)
-                    .for_each_abi_type(|t| found |= t == Type::F80);
-                found
-            })
         {
             return Err(error(&f.name));
         }

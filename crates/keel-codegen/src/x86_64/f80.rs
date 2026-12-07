@@ -15,7 +15,7 @@ pub(super) fn validate(module: &Module) -> Result<(), CodegenError> {
     for f in &module.functions {
         // Every checked instruction has an F80 result or operand. Scanning the
         // value types is cheaper than walking every operand of a function without one.
-        if !(0..f.num_values()).any(|i| f.value_type(Value::new(i)) == Type::F80) {
+        if !f.value_types().any(|ty| ty == Type::F80) {
             continue;
         }
         for (_, i) in f.layout_insts() {
@@ -230,7 +230,7 @@ pub(super) fn validate_homes(
     // Every checked operand and parameter is an F80 value. Scanning the value
     // types is cheaper than walking every operand of a function without one.
     let f = input.func;
-    if !(0..f.num_values()).any(|i| f.value_type(Value::new(i)) == Type::F80) {
+    if !f.value_types().any(|ty| ty == Type::F80) {
         return Ok(());
     }
     for (_, inst) in input.func.layout_insts() {

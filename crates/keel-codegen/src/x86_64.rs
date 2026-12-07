@@ -371,11 +371,12 @@ pub(crate) fn compile_output<'module>(
         });
     }
     crate::validate_sections_and_linkage(module, crate::Target::X86_64LinuxGnu)?;
-    validate_vector_abi(module)?;
+    let abi_insts = validate_vector_abi(module)?;
     f80::validate(module)?;
     crate::validate_vector_width_per_function(
         module,
         8,
+        &abi_insts,
         |name, attrs| {
             crate::x86_features::function_features(name, attrs, pipeline.selector.x86_features())
                 .map(|features| {
@@ -555,7 +556,7 @@ pub(crate) fn compile_output<'module>(
 
 // Vector scalars and single-vector aggregate wrappers share one physical SIMD
 // register. Larger mixed vector aggregates use the MEMORY convention.
-fn validate_vector_abi(module: &Module) -> Result<(), CodegenError> {
+fn validate_vector_abi(module: &Module) -> Result<Vec<Vec<Inst>>, CodegenError> {
     fn contains(l: &Layout) -> bool {
         match l {
             Layout::Scalar(t) => t.is_vector(),
@@ -669,7 +670,9 @@ fn validate_vector_abi(module: &Module) -> Result<(), CodegenError> {
     for d in &module.decls {
         check(&d.name, &d.sig, &[])?;
     }
+    let mut abi_insts = Vec::with_capacity(module.functions.len());
     for f in &module.functions {
+        let mut abi = Vec::new();
         check(&f.name, &f.sig, &[])?;
         for (_, d) in f.callees() {
             check(&f.name, &d.sig, &[])?;
@@ -699,8 +702,11 @@ fn validate_vector_abi(module: &Module) -> Result<(), CodegenError> {
                 }
             }
             if let Some((args, sig)) = lowering::call_operands(f, inst) {
-                let extra: Vec<_> = (0..args.len()).filter_map(|i| args.abi(i)).collect();
-                check(&f.name, sig, &extra)?;
+                if args.has_explicit_abi() {
+                    abi.push(inst);
+                    let extra: Vec<_> = (0..args.len()).filter_map(|i| args.abi(i)).collect();
+                    check(&f.name, sig, &extra)?;
+                }
                 if sig.cc == CallConv::C
                     && sig.x86_vector_abi.is_none()
                     && args
@@ -720,6 +726,7 @@ fn validate_vector_abi(module: &Module) -> Result<(), CodegenError> {
                 ..
             } = f.inst_data(inst)
             {
+                abi.push(inst);
                 let param = AbiParam {
                     ty: Type::Ptr,
                     ext: ArgExt::None,
@@ -743,8 +750,9 @@ fn validate_vector_abi(module: &Module) -> Result<(), CodegenError> {
                 }
             }
         }
+        abi_insts.push(abi);
     }
-    Ok(())
+    Ok(abi_insts)
 }
 
 /// What this backend does not handle yet, if `inst` needs it.
@@ -1527,9 +1535,12 @@ impl<'a> FunctionCompiler<'a> {
             alloc,
             current_inst: None,
             allocation_index: None,
-            folded_values: fold::folded_values(func, &selection, |data, out| {
-                fold_into(func, data, out)
-            }),
+            folded_values: fold::folded_values(
+                func,
+                &selection,
+                facts.fold_candidates,
+                |data, out| fold_into(func, data, out),
+            ),
             select_condition: "ne",
             fused_compares,
             packed_low_loads,

@@ -54,7 +54,10 @@ impl InstKinds {
     /// The kinds, and in the same walk the machine-relevant IR use counts of
     /// [`crate::fold::use_counts`], the calls and the slot uses of frame
     /// layout.
-    fn walk(func: &Function) -> (Self, Vec<u8>, Vec<Inst>, SlotUses) {
+    fn walk(
+        func: &Function,
+        fold_candidates: &mut crate::fold::ValueSet,
+    ) -> (Self, Vec<u8>, Vec<Inst>, SlotUses) {
         let mut kinds = Self::default();
         let mut uses = vec![0u8; func.num_values()];
         let mut calls = Vec::new();
@@ -63,6 +66,7 @@ impl InstKinds {
             slots.enter_block();
             for &inst in func.block_insts(block) {
                 let data = func.inst_data(inst);
+                fold_candidates.add_fold_candidates(func, inst, data);
                 if let InstData::Intrinsic {
                     id: id @ (Intrinsic::LifetimeStart | Intrinsic::LifetimeEnd),
                     ..
@@ -203,18 +207,21 @@ pub(crate) struct FunctionFacts<'a> {
     /// The calls, invokes and tail calls, in layout order.
     pub calls: Vec<Inst>,
     pub slots: SlotUses,
+    pub fold_candidates: crate::fold::ValueSet,
     raw_uses: OnceCell<Vec<u8>>,
 }
 
 impl<'a> FunctionFacts<'a> {
     pub fn new(func: &'a Function) -> Self {
-        let (kinds, machine_uses, calls, slots) = InstKinds::walk(func);
+        let mut fold_candidates = crate::fold::ValueSet::default();
+        let (kinds, machine_uses, calls, slots) = InstKinds::walk(func, &mut fold_candidates);
         Self {
             func,
             kinds,
             machine_uses,
             calls,
             slots,
+            fold_candidates,
             raw_uses: OnceCell::new(),
         }
     }

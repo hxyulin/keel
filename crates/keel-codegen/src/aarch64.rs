@@ -301,19 +301,36 @@ pub(crate) fn compile_output<'module>(
     } else {
         crate::Target::Aarch64AppleDarwin
     };
+    let mut tagged_va_arg = None;
     for f in &module.functions {
-        if f.layout_insts().any(|(_, i)| {
-            matches!(f.inst_data(i), keel_ir::InstData::AggregateVaArg { .. })
-                || f.inst_data(i)
-                    .call_args()
-                    .is_some_and(|a| a.has_explicit_abi())
-        }) {
-            return Err(CodegenError { func: f.name.clone(), message: "explicit call operand ABI and aggregate va_arg homes are unsupported by AArch64".into() });
+        for (_, inst) in f.layout_insts() {
+            let data = f.inst_data(inst);
+            if matches!(data, InstData::AggregateVaArg { .. })
+                || data.call_args().is_some_and(|args| args.has_explicit_abi())
+            {
+                return Err(CodegenError {
+                    func: f.name.clone(),
+                    message: "explicit call operand ABI and aggregate va_arg homes are unsupported by AArch64".into(),
+                });
+            }
+            if let InstData::VaArg {
+                x86_vector_abi: Some(_),
+                ..
+            } = data
+            {
+                tagged_va_arg.get_or_insert(&f.name);
+            }
         }
     }
-    crate::reject_x86_vector_abi(module, "AArch64")?;
+    crate::reject_x86_vector_abi_signatures(module, "AArch64")?;
+    if let Some(name) = tagged_va_arg {
+        return Err(CodegenError {
+            func: name.clone(),
+            message: "explicit x86 vector ABI transport is not implemented on AArch64".into(),
+        });
+    }
     crate::reject_f80(module, "AArch64")?;
-    crate::validate_vector_width(module, 8, 16)?;
+    crate::validate_vector_width_per_function(module, 8, &[], |_, _| Ok(16), |_, _, _| false)?;
     crate::validate_sections_and_linkage(module, target)?;
     backend_scope!(Module);
     pipeline.validate_target(target)?;
@@ -1271,7 +1288,7 @@ impl<'a> FunctionCompiler<'a> {
 
             {
                 backend_scope!(FoldValues);
-                fold::folded_values(func, &selection, |data, out| {
+                fold::folded_values(func, &selection, facts.fold_candidates, |data, out| {
                     folds(func, &stack_slot_offsets, data, out, size_optimized);
                     if inline_copies {
                         out.extend(intrinsic::inline_copy(func, data).map(|(length, _)| length));

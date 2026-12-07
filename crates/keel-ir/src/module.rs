@@ -97,30 +97,23 @@ impl Module {
     /// A name defined more than once takes its last entry: functions after
     /// declarations, later ones after earlier ones.
     pub fn sync_function_attrs(&mut self) {
-        let mut attrs =
-            std::collections::HashMap::with_capacity(self.decls.len() + self.functions.len());
-        for (name, a) in self
-            .decls
-            .iter()
-            .map(|d| (d.name.as_str(), &d.attrs))
-            .chain(self.functions.iter().map(|f| (f.name.as_str(), &f.attrs)))
-        {
-            attrs.insert(name, a);
+        let mut attrs = crate::fxhash::FxHashMap::with_capacity_and_hasher(
+            self.decls.len() + self.functions.len(),
+            Default::default(),
+        );
+        for decl in &self.decls {
+            attrs.insert(decl.name.as_str(), &decl.attrs);
         }
-        // Only callee tables change, so every lookup sees the original attrs.
-        let attrs = &attrs;
-        let updates: Vec<_> = self
-            .functions
-            .iter()
-            .enumerate()
-            .flat_map(|(i, f)| {
-                f.callees().filter_map(move |(r, d)| {
-                    attrs.get(d.name.as_str()).map(|a| (i, r, (*a).clone()))
-                })
-            })
-            .collect();
-        for (i, r, a) in updates {
-            self.functions[i].set_callee_attrs(r, a);
+        let mut imports = Vec::with_capacity(self.functions.len());
+        for function in &mut self.functions {
+            let (name, definition, callees) = function.split_callee_attrs();
+            attrs.insert(name, definition);
+            imports.push(callees);
+        }
+        for callee in imports.into_iter().flatten() {
+            if let Some(attrs) = attrs.get(callee.name.as_str()) {
+                callee.attrs.clone_from(attrs);
+            }
         }
     }
 

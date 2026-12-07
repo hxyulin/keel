@@ -191,6 +191,28 @@ pub(crate) struct ValueSet {
 }
 
 impl ValueSet {
+    #[inline]
+    pub(crate) fn add_fold_candidates(&mut self, func: &Function, inst: Inst, data: &InstData) {
+        if matches!(data, InstData::StackAddr { .. } | InstData::Iconst { .. })
+            || null_input(func, data).is_some()
+        {
+            if self.members.is_empty() {
+                self.members.resize(func.num_values(), false);
+            }
+            for &value in func.inst_results(inst) {
+                self.members[value.index()] = true;
+            }
+        }
+    }
+
+    fn fold_candidates(func: &Function) -> Self {
+        let mut values = Self::default();
+        for (_, inst) in func.layout_insts() {
+            values.add_fold_candidates(func, inst, func.inst_data(inst));
+        }
+        values
+    }
+
     pub(crate) fn contains(&self, value: &Value) -> bool {
         self.members.get(value.index()).copied().unwrap_or(false)
     }
@@ -209,9 +231,10 @@ impl ValueSet {
 pub(crate) fn folded_values(
     func: &Function,
     selection: &crate::select::Selection,
+    candidates: ValueSet,
     folds: impl Fn(&InstData, &mut Vec<Value>),
 ) -> ValueSet {
-    scan_folded_values(func, selection, folds, None)
+    scan_folded_values(func, selection, candidates, folds, None)
 }
 
 /// What `folds` gave each instruction reading a `stack_addr` or `iconst`
@@ -229,32 +252,24 @@ pub(crate) fn folded_values_recording(
     folds: impl Fn(&InstData, &mut Vec<Value>),
     record: &mut FoldRecord,
 ) -> ValueSet {
-    scan_folded_values(func, selection, folds, Some(record))
+    scan_folded_values(
+        func,
+        selection,
+        ValueSet::fold_candidates(func),
+        folds,
+        Some(record),
+    )
 }
 
 #[inline]
 fn scan_folded_values(
     func: &Function,
     selection: &crate::select::Selection,
+    ValueSet { mut members }: ValueSet,
     folds: impl Fn(&InstData, &mut Vec<Value>),
     mut record: Option<&mut FoldRecord>,
 ) -> ValueSet {
-    // Only these results can be folded: start with all of them, and drop each
-    // as soon as some use needs it materialized.
-    let mut members = vec![false; func.num_values()];
-    let mut candidates = false;
-    for (_, inst) in func.layout_insts() {
-        let data = func.inst_data(inst);
-        if matches!(data, InstData::StackAddr { .. } | InstData::Iconst { .. })
-            || null_input(func, data).is_some()
-        {
-            for &v in func.inst_results(inst) {
-                members[v.index()] = true;
-                candidates = true;
-            }
-        }
-    }
-    if !candidates {
+    if members.is_empty() {
         return ValueSet { members };
     }
     // Record uses of original candidates even if an earlier use needed the
@@ -530,9 +545,12 @@ block0(v0: i64):
             for target in [crate::select::Target::Aarch64, crate::select::Target::X86] {
                 for selection in [Selection::default(), Selection::compute(&func, target)] {
                     assert_eq!(
-                        folded_values(&func, &selection, |data, out| {
-                            out.extend(immediates(&func, data))
-                        })
+                        folded_values(
+                            &func,
+                            &selection,
+                            ValueSet::fold_candidates(&func),
+                            |data, out| { out.extend(immediates(&func, data)) }
+                        )
                         .iter()
                         .collect::<HashSet<_>>(),
                         reference_folded(&func, &selection)
@@ -563,10 +581,15 @@ block0:
         for _ in 0..2 {
             selection.fold_operands(&func, |data| immediates(&func, data));
             assert_eq!(selection.operands(&func, insts[1]), vec![constant]);
-            let folded = folded_values(&func, &selection, |data, out| match *data {
-                InstData::Load { addr, .. } => out.push(addr),
-                _ => out.extend(immediates(&func, data)),
-            });
+            let folded = folded_values(
+                &func,
+                &selection,
+                ValueSet::fold_candidates(&func),
+                |data, out| match *data {
+                    InstData::Load { addr, .. } => out.push(addr),
+                    _ => out.extend(immediates(&func, data)),
+                },
+            );
             assert_eq!(
                 folded.iter().collect::<HashSet<_>>(),
                 HashSet::from_iter([address])
@@ -592,9 +615,14 @@ block0:
             })
             .unwrap();
         selection.cover(binary);
-        folded_values(&func, &selection, |data, _| {
-            assert!(!matches!(data, InstData::Binary { .. }));
-        });
+        folded_values(
+            &func,
+            &selection,
+            ValueSet::fold_candidates(&func),
+            |data, _| {
+                assert!(!matches!(data, InstData::Binary { .. }));
+            },
+        );
     }
 
     fn reference_compares(func: &Function) -> HashSet<Value> {

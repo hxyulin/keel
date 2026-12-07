@@ -885,6 +885,13 @@ impl Function {
         self.callees.iter()
     }
 
+    /// Borrows the definition contract and the independently mutable imports.
+    pub(crate) fn split_callee_attrs(
+        &mut self,
+    ) -> (&str, &FunctionAttrs, impl Iterator<Item = &mut FuncDecl>) {
+        (&self.name, &self.attrs, self.callees.values_mut())
+    }
+
     /// Drops declarations not referenced by layout instructions and renumbers the
     /// remaining direct-call and symbol references. External `FuncRef` handles
     /// are invalidated. Call-site contracts and instruction facts are preserved.
@@ -2226,6 +2233,12 @@ impl Function {
     #[inline]
     pub fn value_type(&self, value: Value) -> Type {
         self.values[value].ty
+    }
+
+    /// Types in the value table, including values from removed instructions.
+    #[inline]
+    pub fn value_types(&self) -> impl Iterator<Item = Type> + '_ {
+        self.values.iter().map(|(_, value)| value.ty)
     }
 
     #[inline]

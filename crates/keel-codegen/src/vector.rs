@@ -63,9 +63,11 @@ pub(crate) fn lower(
     func: &Function,
     keep: impl Fn(&Function, &InstData) -> bool,
 ) -> Cow<'_, Function> {
-    if !func
-        .layout_insts()
-        .any(|(_, i)| needs_lowering(func, func.inst_data(i), &keep))
+    // Every legalization candidate has a vector operand or result.
+    if !func.value_types().any(Type::is_vector)
+        || !func
+            .layout_insts()
+            .any(|(_, i)| needs_lowering(func, func.inst_data(i), &keep))
     {
         return Cow::Borrowed(func);
     }
