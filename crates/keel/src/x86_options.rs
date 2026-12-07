@@ -2,7 +2,7 @@
 //! separate from the capability set, including explicit baseline requests.
 use keel_asm::x86::{CpuLevel, Features};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct X86Options {
     level: Option<CpuLevel>,
     architecture: Option<CpuLevel>,

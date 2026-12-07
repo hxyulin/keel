@@ -46,6 +46,7 @@ See the [toolchain reference](docs/toolchain.md#building).
 ```sh
 keel cc -O --emit-object hello.c -o hello.o
 keel link hello.o -o hello
+keel cc -O2 -c -j 4 a.c b.c    # write a.o and b.o in the current directory
 ```
 
 Each stage is a separate command, so a build can start or stop anywhere:

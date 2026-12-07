@@ -4,6 +4,7 @@ use keel_ir::{Module, Target};
 use keel_wasm::{Export, Wasm32MemoryOptions, Wasm32RuntimeOptions};
 use std::{io::Write, path::Path};
 
+#[derive(Clone)]
 pub(super) struct Options {
     pub exports: Vec<String>,
     pub basic: bool,

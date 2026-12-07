@@ -26,7 +26,7 @@ too.
 
 | Command | Input | Output |
 | --- | --- | --- |
-| `keel cc` | `.c`, `.i`; several with `-flto` | assembly, object (`--emit-object`), IR (`--emit-ir`), preprocessed text (`-E`) |
+| `keel cc` | `.c`, `.i`; several with `-c` or `-flto` | assembly, object (`-c`, `--emit-object`), IR (`--emit-ir`), preprocessed text (`-E`) |
 | `keel compile` | `.keel` IR, one or several | assembly or object |
 | `keel opt` | `.keel` IR, one or several | optimized IR |
 | `keel passes` | | list of optimizer passes |
@@ -154,6 +154,32 @@ workers. With two or more, eligible raw C inputs preprocess on one worker
 while the main thread lexes and parses. Set the count to one for a serial
 frontend. See the [C frontend guide](frontends/c/README.md#preprocessing) for
 the input cutoff and text-only modes.
+
+### Compiling independent objects
+
+`keel cc -c -j 4 src/a.c src/b.c` writes `a.o` and `b.o` in the current
+directory. Arguments apply to every input. With several inputs, Keel rejects
+`-o`, duplicate output names and inputs other than `.c` and `.i`. Each object
+matches the bytes produced by a separate invocation with the same compilation
+flags. Keel prints each input's diagnostics together in command-line order.
+It compiles the remaining inputs after a failure, exits with a nonzero
+status, and replaces each object only after writing it in full.
+
+`-j N` sets the process-wide worker budget for independent object compilation.
+A batch defaults to the number of available CPUs and starts larger sources
+first. Every queued input has first claim on one worker. A running input can
+borrow surplus workers for its current stage, subject to that stage's
+`--frontend-threads`, `--opt-threads` and `--codegen-threads` limits. With at
+least eight workers, the largest raw input can keep a second worker for
+preprocessing when its source is at least 1 MiB. `-j 1` runs all stages
+serially. Single-input invocations without `-j` use their usual stage defaults.
+
+For raw C inputs, `-MMD` writes one `.d` file per object with its
+non-system dependencies. `-save-temps=obj` keeps each input's `.i` and `.s`
+beside its object. Keel rejects `-MD`, `-MF` and `-MT`. The explicit
+`-Wp,-MMD,FILE` form requires one input. Separate assembly, preprocessing,
+IR, Wasm and report outputs are unsupported in a batch. `--reuse-header-lexing`
+is available on the whole-program path below.
 
 ### Whole-program compilation
 

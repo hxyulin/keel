@@ -5,6 +5,35 @@ use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Write a regular file and rename it over `path`. If the destination cannot
+/// be replaced atomically, return the error without writing to it in place.
+pub fn replace_regular(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular output file",
+            ));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "output path has no file name")
+    })?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let (temporary, mut file) = Temporary::create(parent, name, false)?;
+    write(&mut file)?;
+    drop(file);
+    std::fs::rename(&temporary.0, path)
+}
+
 /// Write a new file with `write` and rename it over `path`.
 ///
 /// The temporary file sits in the destination's directory, so the rename

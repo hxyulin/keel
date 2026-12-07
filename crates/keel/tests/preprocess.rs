@@ -1,5 +1,7 @@
 #[path = "preprocess/incbin.rs"]
 mod incbin;
+#[path = "preprocess/object_batch.rs"]
+mod object_batch;
 
 use std::path::Path;
 use std::process::{Command, Output};

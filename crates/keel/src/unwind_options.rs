@@ -1,6 +1,7 @@
 //! Driver unwind requests. Synchronous and asynchronous flags are independent.
 use keel_codegen::UnwindTables;
 
+#[derive(Clone)]
 pub(crate) struct UnwindOptions {
     synchronous: bool,
     asynchronous: bool,

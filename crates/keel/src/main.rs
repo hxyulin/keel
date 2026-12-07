@@ -36,6 +36,7 @@ use target::{parse_target, resolve_target};
 mod archive;
 mod asm;
 mod asm_metrics;
+mod batch_objects;
 mod c_warnings;
 mod disasm;
 mod elf_runtime;
@@ -57,6 +58,7 @@ const USAGE: &str = "usage:
   keel compile|cc [--codegen-report <new-report.json>] <input> [-o <output>]
   keel compile|cc [--codegen-threads <n>] <input> [-o <output>]
   keel cc [--frontend-threads <n>] <input> [-o <output>]
+  keel cc -c [-j <n>] <input.c|input.i>...  (one .o per input)
   keel compile|cc [--emit-object] <input> -o <output.o>  (AArch64 Mach-O or AArch64/x86-64 ELF)
   keel run [cc options] [-L dir] [-l name] [-F dir] [-framework name] <input.c> [arguments]    compile C and run it in process (arm64 macOS)
   keel run [cc options] <input.c|.i|.o|.a>... -- [arguments]
@@ -158,10 +160,10 @@ enum CLinkIntent {
 }
 
 /// Command-line flags shared by the subcommands.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Options {
     input: Option<String>,
-    /// Further `compile` inputs, merged with the first into one module.
+    /// Further inputs in command-line order.
     more_inputs: Vec<String>,
     /// `--internalize`: after merging, only these symbols stay global.
     internalize: Option<Vec<String>>,
@@ -202,6 +204,10 @@ struct Options {
     data_sections: bool,
     unwind: unwind_options::UnwindOptions,
     emit_object: bool,
+    compile_only: bool,
+    jobs: Option<std::num::NonZeroUsize>,
+    codegen_slots: Option<std::num::NonZeroUsize>,
+    atomic_object: bool,
     emit_wasm: bool,
     wasm: wasm::Options,
     preprocess_only: bool,
@@ -216,6 +222,7 @@ struct Options {
     forced_includes: Vec<std::path::PathBuf>,
     macro_prefix_maps: Vec<(String, String)>,
     dependency_file: Option<String>,
+    user_dependencies: bool,
     save_temps: bool,
     gnu11: bool,
     error_date_time: bool,
@@ -321,7 +328,7 @@ impl Options {
             self.frame_warning_limit.map(|limit| keel_codegen::StackFrameWarning {
                 limit,
                 report: |function, bytes, limit| {
-                    eprintln!("warning: {function}: stack frame of {bytes} bytes exceeds {limit} bytes [-Wframe-larger-than]");
+                    batch_objects::diagnostic(format_args!("warning: {function}: stack frame of {bytes} bytes exceeds {limit} bytes [-Wframe-larger-than]"));
                 },
             });
         emission.pressure_schedule = self.pressure_schedule.unwrap_or(matches!(
@@ -431,13 +438,9 @@ impl Options {
         names: &[&str],
         target: keel_opt::VectorTarget,
     ) -> Result<(), String> {
-        const DEFAULT_MAX_WORKERS: std::num::NonZeroUsize = std::num::NonZeroUsize::new(8).unwrap();
-        let workers = self.opt_threads.unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .unwrap_or(std::num::NonZeroUsize::MIN)
-                .min(DEFAULT_MAX_WORKERS)
-        });
+        let workers = batch_objects::optimizer_workers(self);
         let context = self.optimization_context(target)?;
+        let mut trace = Vec::new();
         let pipeline = keel_opt::Pipeline::named(names)
             .map_err(|e| e.to_string())?
             .context(context)
@@ -445,6 +448,12 @@ impl Options {
             .workers(workers)
             .inline_allowance(self.inline_allowance);
         let Some(path) = &self.opt_report else {
+            if self.atomic_object && (self.optimizer.bisect_verbose || self.optimizer.print_changed)
+            {
+                let result = pipeline.trace(&mut trace).run(module);
+                batch_objects::append_trace(&trace);
+                return result.map_err(|e| e.to_string());
+            }
             return pipeline.run(module).map_err(|e| e.to_string());
         };
         let mut report = keel_opt::OptimizationReport::default();
@@ -542,6 +551,9 @@ fn option_name(raw: &str) -> &str {
     }
     for (prefix, name) in [
         ("-Wp,-MMD,", "-Wp,-MMD"),
+        ("-MF", "-MF"),
+        ("-MT", "-MT"),
+        ("-j", "-j"),
         ("-fno-builtin-", "-fno-builtin-function"),
         ("-I", "-I"),
         ("-D", "-D"),
@@ -568,7 +580,7 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
     let mut explicit_allocation = false;
     let mut explicit_selection = false;
     let mut supplied = Vec::new();
-    let mut compile_only = false;
+    let mut assembly_only = false;
     let c_compilation = command == OptionCommand::Cc;
     let codegen = matches!(command, OptionCommand::Cc | OptionCommand::Compile);
     let optimization = codegen || command == OptionCommand::Opt;
@@ -588,7 +600,20 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
             supplied.push(flag);
         }
         match flag {
-            "-c" if c_compilation => compile_only = true,
+            "-c" if c_compilation => opts.compile_only = true,
+            "-S" if c_compilation => assembly_only = true,
+            "-j" if c_compilation => {
+                let count = raw
+                    .strip_prefix("-j")
+                    .filter(|count| !count.is_empty())
+                    .or_else(|| args.next().map(String::as_str))
+                    .ok_or("`-j` needs a count")?;
+                opts.jobs = Some(
+                    count
+                        .parse()
+                        .map_err(|_| format!("`-j` needs a positive count, got `{count}`"))?,
+                );
+            }
             "-nostdinc" if c_compilation => opts.no_standard_includes = true,
             "-fsigned-char" if c_compilation => {
                 opts.c_language.character_types.plain_char_signed = Some(true)
@@ -638,6 +663,15 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
                     return Err("`-Wp,-MMD` needs one dependency path".into());
                 }
                 opts.dependency_file = Some(path.into());
+            }
+            "-MMD" if c_compilation => opts.user_dependencies = true,
+            "-MD" if c_compilation => {
+                return Err("`-MD` is unsupported; `-MMD` records non-system dependencies".into());
+            }
+            "-MF" | "-MT" if c_compilation => {
+                return Err(format!(
+                    "`{flag}` is unsupported; `-MMD` uses the object's name"
+                ));
             }
             "-save-temps=obj" if c_compilation => opts.save_temps = true,
             "-Werror=strict-prototypes" if c_compilation => {
@@ -1116,20 +1150,54 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
             _ => return Err(format!("unexpected argument `{arg}`\n{USAGE}")),
         }
     }
-    opts.emit_object |= compile_only && !opts.preprocess_only;
-    if compile_only
-        && opts.emit_object
-        && opts.output.is_none()
-        && let Some(input) = &opts.input
-    {
-        opts.output = std::path::Path::new(input).file_name().map(|name| {
-            std::path::Path::new(name)
-                .with_extension("o")
-                .to_string_lossy()
-                .into_owned()
-        });
+    let independent_objects = opts.compile_only && !opts.lto && !opts.more_inputs.is_empty();
+    if !opts.lto && !opts.more_inputs.is_empty() && (assembly_only || opts.preprocess_only) {
+        let flag = if assembly_only { "-S" } else { "-E/-dM" };
+        return Err(format!("`{flag}` is unsupported with several inputs"));
     }
-    if opts.dependency_file.is_some() || opts.save_temps {
+    if assembly_only {
+        return Err(format!("unknown flag `-S`\n{USAGE}"));
+    }
+    if independent_objects {
+        if opts.output.is_some() {
+            return Err("cannot use `-o` with `-c` and several inputs".into());
+        }
+        for (flag, used) in [
+            ("--emit-ir", opts.emit_ir),
+            ("--emit-wasm", opts.emit_wasm),
+            ("--opt-report", opts.opt_report.is_some()),
+            ("--codegen-report", opts.codegen_report.is_some()),
+            ("--reuse-header-lexing", opts.reuse_header_lexing),
+            ("-Wp,-MMD,FILE", opts.dependency_file.is_some()),
+        ] {
+            if used {
+                return Err(format!(
+                    "`{flag}` is unsupported with `-c` and several inputs"
+                ));
+            }
+        }
+    }
+    if opts.jobs.is_some()
+        && (!opts.compile_only || opts.lto || opts.preprocess_only || opts.emit_wasm)
+    {
+        return Err("`-j` requires independent native `-c` output".into());
+    }
+    opts.emit_object |= opts.compile_only && !opts.preprocess_only;
+    if !independent_objects && opts.compile_only && opts.emit_object && opts.output.is_none() {
+        opts.output = opts.input.as_deref().and_then(batch_objects::object_name);
+    }
+    if opts.user_dependencies && opts.dependency_file.is_some() {
+        return Err("`-MMD` and `-Wp,-MMD,FILE` cannot be combined".into());
+    }
+    if opts.user_dependencies && !independent_objects {
+        let output = opts
+            .output
+            .as_deref()
+            .filter(|_| opts.emit_object)
+            .ok_or("`-MMD` needs native object output")?;
+        opts.dependency_file = Some(batch_objects::dependency_name(output));
+    }
+    if !independent_objects && (opts.dependency_file.is_some() || opts.save_temps) {
         let (Some(input), Some(output)) = (&opts.input, &opts.output) else {
             return Err("dependency and temporary files require an input and object output".into());
         };
@@ -1533,13 +1601,16 @@ fn run(args: Vec<String>) -> Result<(), String> {
             {
                 return Err("C function binding modes require a native target".into());
             }
-            if let Some(extra) = opts.more_inputs.first().filter(|_| !opts.lto) {
-                return Err(format!(
-                    "unexpected argument `{extra}`: compiling several files at once needs `-flto`"
-                ));
-            }
             if opts.internalize.is_some() && !opts.lto {
                 return Err("`--internalize` needs `-flto`".into());
+            }
+            if opts.compile_only && !opts.lto && !opts.more_inputs.is_empty() {
+                return batch_objects::run(opts);
+            }
+            if let Some(extra) = opts.more_inputs.first().filter(|_| !opts.lto) {
+                return Err(format!(
+                    "unexpected argument `{extra}`: compiling several files without `-c` needs `-flto`"
+                ));
             }
             if opts.lto
                 && (opts.emit_wasm
@@ -1563,6 +1634,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 let preprocessed = preprocess_c(&opts, &input, text)?;
                 drop(src);
                 return write_output(&opts, &preprocessed);
+            }
+            if let Some(jobs) = opts.jobs {
+                batch_objects::limit_frontend(&mut opts, jobs);
+                batch_objects::limit_optimizer(&mut opts, jobs);
+                opts.codegen_slots = Some(jobs);
             }
             let mut cache = opts.reuse_header_lexing.then(keel_c::PreprocessCache::new);
             let mut module = c_module(&opts, &input, cache.as_mut())?;
@@ -1671,6 +1747,19 @@ fn emit_module_to(
     };
     let request = keel_codegen::Request::new(target, pipeline).emission(opts.emission_options());
     let threads = codegen_threads(opts, &module);
+    let parallel_workers = match opts.codegen_slots {
+        // Backend workers exclude the thread that encodes their output.
+        // Frame warnings use the input worker's diagnostic buffer.
+        Some(slots)
+            if slots.get() == 1 || opts.atomic_object && opts.frame_warning_limit.is_some() =>
+        {
+            None
+        }
+        Some(slots) if threads.get() > 1 => {
+            std::num::NonZeroUsize::new(threads.get().min(slots.get() - 1))
+        }
+        _ => (threads.get() > 1).then_some(threads),
+    };
     // A large function at the head of the queue holds back the output;
     // the other workers keep compiling up to this many functions ahead.
     // On sqlite3.c at -O, object codegen took 20% longer with 64 than
@@ -1686,7 +1775,9 @@ fn emit_module_to(
         emission: opts.emission_options(),
         pools: None,
         // More workers than that would only wait.
-        workers: threads.min(budget),
+        workers: parallel_workers
+            .unwrap_or(std::num::NonZeroUsize::MIN)
+            .min(budget),
         budget,
     };
     if opts.emit_object || unit.is_some() {
@@ -1696,10 +1787,14 @@ fn emit_module_to(
             (None, None) => return Err("`--emit-object` requires `-o <output.o>`".into()),
         };
         if opts.save_temps && unit.is_none() {
-            let path = std::path::Path::new(output).with_extension("s");
+            let path = if opts.atomic_object {
+                batch_objects::side_path(output, "s")
+            } else {
+                std::path::Path::new(output).with_extension("s")
+            };
             let mut emission = request.emission;
             emission.stack_frame_warning = None;
-            stream_output(Some(&path.to_string_lossy()), |sink| {
+            stream_output(opts, Some(&path.to_string_lossy()), |sink| {
                 request
                     .emission(emission)
                     .text_chunks(&module, sink)
@@ -1721,20 +1816,19 @@ fn emit_module_to(
         } else {
             keel_asm::TargetFeatures::default()
         };
-        if target == Target::X86_64LinuxGnu && threads.get() == 1 {
+        if target == Target::X86_64LinuxGnu && parallel_workers.is_none() {
             // Serial x86-64 codegen hands each item straight to the assembler.
             let assembler = keel_asm::x86::ProgramAssembler::new(encoding_features);
             let assembler = with_codegen_report(opts, target, || {
                 request.assemble_x86(&module, assembler, Box::new(input::binary_input))
             })?;
-            // This is the final output of the process. Reclaim the IR at exit.
-            std::mem::forget(module);
+            release_emitted_module(opts, module);
             let object = {
                 profiling::scope!("object-finalization");
                 assembler.finish().map_err(|e| e.to_string())?
             };
             profiling::scope!("object-write");
-            return std::fs::write(output, object).map_err(|e| format!("{output}: {e}"));
+            return write_artifact(opts, output, &object);
         }
         let mut assembler =
             keel_asm::ObjectAssembler::with_features(target, aarch64_features, encoding_features)
@@ -1744,7 +1838,7 @@ fn emit_module_to(
             assembler.push_with_binary_inputs(program, &mut input::binary_input)
         };
         with_codegen_report(opts, target, || {
-            if threads.get() == 1 {
+            if parallel_workers.is_none() {
                 return request.program_chunks(&module, &mut sink);
             }
             std::thread::scope(|scope| {
@@ -1763,18 +1857,17 @@ fn emit_module_to(
             *unit = Some(assembler.finish_object().map_err(|e| e.to_string())?);
             return Ok(());
         }
-        // The process exits after this final object is written.
-        std::mem::forget(module);
+        release_emitted_module(opts, module);
         let object = {
             profiling::scope!("object-finalization");
             assembler.finish().map_err(|e| e.to_string())?
         };
         profiling::scope!("object-write");
-        std::fs::write(output, object).map_err(|e| format!("{output}: {e}"))
+        write_artifact(opts, output, &object)
     } else {
-        let written = stream_output(opts.output.as_deref(), |sink| {
+        let written = stream_output(opts, opts.output.as_deref(), |sink| {
             with_codegen_report(opts, target, || {
-                if threads.get() == 1 {
+                if parallel_workers.is_none() {
                     return request.text_chunks(&module, sink);
                 }
                 std::thread::scope(|scope| {
@@ -1794,11 +1887,29 @@ fn emit_module_to(
     }
 }
 
+fn release_emitted_module(opts: &Options, module: Module) {
+    if !opts.atomic_object {
+        // The process exits after a single output. Skip walking the IR.
+        std::mem::forget(module);
+    }
+}
+
+fn write_artifact(opts: &Options, output: &str, bytes: &[u8]) -> Result<(), String> {
+    if opts.atomic_object {
+        use std::io::Write;
+        keel_util::fs::replace_regular(std::path::Path::new(output), |file| file.write_all(bytes))
+    } else {
+        std::fs::write(output, bytes)
+    }
+    .map_err(|e| format!("{output}: {e}"))
+}
+
 /// Writes the text that `produce` hands its sink piece by piece: to stdout
 /// without `-o`, otherwise to the output file. A regular file is replaced
 /// whole, and only if `produce` succeeds. A link to it stays a link, as with the
 /// other kinds of output. Devices and FIFOs are written in place.
 fn stream_output(
+    opts: &Options,
     output: Option<&str>,
     produce: impl FnOnce(&mut dyn FnMut(&str)) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -1822,6 +1933,9 @@ fn stream_output(
     };
     let written = match output {
         None => write(&mut std::io::stdout().lock()),
+        Some(path) if opts.atomic_object => {
+            keel_util::fs::replace_regular(std::path::Path::new(path), |file| write(file))
+        }
         Some(path) => {
             let path = std::path::Path::new(path);
             match keel_util::fs::open_stream(path) {
@@ -1944,7 +2058,7 @@ fn preprocess_c_cached(
             push_make_path(&mut rule, &dependency.to_string_lossy());
         }
         rule.push('\n');
-        std::fs::write(path, rule).map_err(|e| format!("{path}: {e}"))?;
+        write_artifact(opts, path, rule.as_bytes())?;
     }
     Ok(text)
 }
@@ -1998,10 +2112,10 @@ fn c_preprocessing_options(
 }
 
 fn print_c_warning(warning: keel_c::Diagnostic) {
-    eprintln!(
+    batch_objects::diagnostic(format_args!(
         "{}:{}:{}: warning: {}",
         warning.file, warning.line, warning.col, warning.message
-    );
+    ));
 }
 
 fn push_make_path(rule: &mut String, path: &str) {
@@ -2047,12 +2161,7 @@ fn c_module(
             x86_baseline: Some(opts.x86_features),
         };
         let mut warnings = Vec::new();
-        let workers = opts.frontend_threads.unwrap_or_else(|| {
-            const CAP: std::num::NonZeroUsize = std::num::NonZeroUsize::new(2).unwrap();
-            std::thread::available_parallelism()
-                .unwrap_or(std::num::NonZeroUsize::MIN)
-                .min(CAP)
-        });
+        let workers = batch_objects::frontend_workers(opts);
         let language = keel_c::LanguageOptions {
             share_inline_regions: opts.optimization == keel_opt::OptimizationTier::Size
                 && opts.passes.is_none()
@@ -2103,11 +2212,13 @@ fn c_module(
             } else {
                 preprocessed = preprocess_c_cached(opts, input, text, cache)?;
                 if opts.save_temps {
-                    let path =
-                        std::path::Path::new(opts.output.as_ref().expect("validated output"))
-                            .with_extension("i");
-                    std::fs::write(&path, &preprocessed)
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    let output = opts.output.as_ref().expect("validated output");
+                    let path = if opts.atomic_object {
+                        batch_objects::side_path(output, "i")
+                    } else {
+                        std::path::Path::new(output).with_extension("i")
+                    };
+                    write_artifact(opts, &path.to_string_lossy(), preprocessed.as_bytes())?;
                 }
                 drop(src);
                 &preprocessed
