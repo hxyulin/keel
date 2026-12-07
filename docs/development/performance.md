@@ -136,3 +136,38 @@ on what was tried.
 A compile-time `perf` commit has no trailer. Its body states the codegen-diff
 result (identical assembly) and the change in retired instructions and peak
 RSS.
+
+## Build the compiler with PGO
+
+Use `llvm-profdata` from the LLVM release reported by `rustc -vV`. Use the same
+Rust toolchain, Keel revision, Cargo profile and features for instrumentation,
+training and the final build.
+
+This example runs on macOS AArch64. Set `linux_sysroot` to an x86-64 Linux
+header root. On x86-64 Linux, supply a macOS SDK via `--aarch64-sysroot`.
+
+```sh
+linux_sysroot=/path/to/linux-root
+host=$(rustc -vV | sed -n 's/^host: //p')
+mkdir -p target
+pgo=$(mktemp -d "$PWD/target/keel-pgo.XXXXXX")
+mkdir "$pgo/raw"
+
+CARGO_ENCODED_RUSTFLAGS="-Cprofile-generate=$pgo/raw" \
+    cargo build --locked --profile dist --target "$host" -p keel
+keel="$PWD/target/$host/dist/keel"
+LLVM_PROFILE_FILE="$pgo/raw/keel-%8m.profraw" \
+    cargo suite codegen-diff -j 4 --baseline "$keel" --candidate "$keel" \
+    --x86-64-sysroot "$linux_sysroot" --expect-identical --out "$pgo/train"
+
+llvm-profdata merge -o "$pgo/keel.profdata" "$pgo/raw/"*.profraw
+CARGO_ENCODED_RUSTFLAGS="-Cprofile-use=$pgo/keel.profdata" \
+    cargo build --locked --profile dist --target "$host" -p keel
+```
+
+The suite compiles each translation unit at `-O0` and `-O` for both targets.
+It runs the instrumented binary on both sides to collect the profile. To
+hold out SQLite, repeat with a fresh profile directory and append
+`lua lz4 quickjs yyjson zstd` to the training command. Compare the final binary
+with a plain release build using the generated-code gate above. Keep the
+profile data under `target/`.
