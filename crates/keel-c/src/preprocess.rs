@@ -2545,11 +2545,11 @@ impl<'a> std::ops::Index<usize> for ExpansionInput<'_, 'a> {
 
 /// The index ranges of an invocation's arguments, and the index after its
 /// `)`. Single comma tokens separate consecutive ranges.
-type Arguments = (Vec<Range<usize>>, usize);
+type Arguments = (smallvec::SmallVec<[Range<usize>; 4]>, usize);
 
 /// The arguments of the invocation whose `(` is at `open`.
 fn arguments(ts: &ExpansionInput<'_, '_>, open: usize) -> Result<Arguments, Diagnostic> {
-    let mut args = Vec::new();
+    let mut args = smallvec::SmallVec::new();
     let mut start = open + 1;
     let mut depth = 0;
     let n = ts.stack.len();
