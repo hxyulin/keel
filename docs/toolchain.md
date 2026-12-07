@@ -8,10 +8,16 @@ introduction see the [README](../README.md); for internals see the
 ## Building
 
 ```sh
-cargo build --release -p keel            # target/release/keel
-cargo install --path crates/keel         # or install it on PATH
-cargo build --profile dist -p keel       # fat LTO, ~2-5% faster compiler, slower build
+cargo build --locked --release -p keel       # target/release/keel
+cargo build --locked --profile dist -p keel  # target/dist/keel
+cargo install --locked --profile dist --path crates/keel
 ```
+
+Use `release` for routine optimized builds. Use `dist` for installed binaries
+and distribution builds. It uses ThinLTO and one codegen unit to reduce the
+time Keel spends compiling. Match the profile named by a published benchmark
+when reproducing its results. The [December 6 checkpoint](benchmarks/checkpoint-20261206.md)
+uses `release`.
 
 Examples below assume `keel` is on `PATH`; `cargo run -p keel -- <args>` works
 too.
