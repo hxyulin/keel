@@ -529,8 +529,7 @@ fn compile_c_input(
         let text = crate::strings::Strings::new(&arena);
         let mut parser = if let Some((receiver, storage)) = chunks.zip(chunk_storage.as_ref()) {
             let mut text = text;
-            let lexer =
-                lex::Lexer::new("", path, &mut text).with_chunks(lex::Chunks { receiver, storage });
+            let lexer = lex::Lexer::new("", path, &mut text).with_chunks(receiver, storage);
             parse::Parser::with_lexer(lexer, opts.target, text, language)
         } else {
             parse::Parser::with_language(source, path, opts.target, text, language)

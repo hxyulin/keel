@@ -10,6 +10,8 @@
 use crate::strings::Strings;
 use crate::{Error, Loc};
 use keel_ir::fxhash::FxHashMap as HashMap;
+use std::borrow::Cow;
+use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tok<'a> {
@@ -296,16 +298,17 @@ pub fn tokenize<'a>(
     }
 }
 
-/// Keeps the chunks that token spellings and pack labels borrow.
-pub(crate) struct Chunks<'a> {
-    pub receiver: std::sync::mpsc::Receiver<String>,
-    pub storage: &'a typed_arena::Arena<String>,
+struct Chunks<'a> {
+    receiver: Receiver<String>,
+    storage: &'a typed_arena::Arena<String>,
+    /// Small units can borrow spellings from their input. Cap what larger
+    /// units retain so most of their output can be freed as it is read.
+    remaining: usize,
 }
 
 pub struct Lexer<'a> {
-    source: &'a str,
+    source: Cow<'a, str>,
     chunks: Option<Chunks<'a>>,
-    src: &'a [u8],
     pos: usize,
     line: u32,
     line_start: usize,
@@ -331,9 +334,8 @@ impl<'a> Lexer<'a> {
         let mut file_ids = HashMap::default();
         file_ids.insert(path, 0);
         Lexer {
-            source: src,
+            source: Cow::Borrowed(src),
             chunks: None,
-            src: src.as_bytes(),
             pos: 0,
             line: 1,
             line_start: 0,
@@ -348,23 +350,41 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    pub(crate) fn with_chunks(mut self, chunks: Chunks<'a>) -> Self {
+    pub(crate) fn with_chunks(
+        mut self,
+        receiver: Receiver<String>,
+        storage: &'a typed_arena::Arena<String>,
+    ) -> Self {
+        const RETAINED_CAPACITY: usize = 512 * 1024;
         debug_assert!(self.source.is_empty());
-        self.chunks = Some(chunks);
+        self.chunks = Some(Chunks {
+            receiver,
+            storage,
+            remaining: RETAINED_CAPACITY,
+        });
         self
     }
 
     pub(crate) fn close_input(&mut self) {
-        self.chunks = None;
+        if self.chunks.take().is_some() {
+            self.source = Cow::Borrowed("");
+        }
     }
 
     #[cold]
     fn refill(&mut self) -> bool {
-        if let Some(chunks) = &self.chunks
+        if let Some(chunks) = &mut self.chunks
             && let Ok(chunk) = chunks.receiver.recv()
         {
-            self.source = chunks.storage.alloc(chunk);
-            self.src = self.source.as_bytes();
+            // Spellings from later chunks are interned into the compilation
+            // arena so each chunk can be dropped when the next one arrives.
+            self.source = if let Some(remaining) = chunks.remaining.checked_sub(chunk.capacity()) {
+                chunks.remaining = remaining;
+                Cow::Borrowed(chunks.storage.alloc(chunk))
+            } else {
+                chunks.remaining = 0;
+                Cow::Owned(chunk)
+            };
             self.pos = 0;
             self.line_start = 0;
             return true;
@@ -410,7 +430,11 @@ impl<'a> Lexer<'a> {
     }
 
     fn peek(&self, n: usize) -> u8 {
-        self.src.get(self.pos + n).copied().unwrap_or(0)
+        self.source
+            .as_bytes()
+            .get(self.pos + n)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn loc(&self) -> Loc {
@@ -437,20 +461,21 @@ impl<'a> Lexer<'a> {
     fn skip_space(&mut self, text: &mut Strings<'a>) -> Result<u8, Error> {
         // Most tokens follow the last directly, after one blank, or at the
         // start of the next line after its indentation.
+        let bytes = self.source.as_bytes();
         let mut pos = self.pos;
-        if self.src.get(pos) == Some(&b' ') {
+        if bytes.get(pos) == Some(&b' ') {
             pos += 1;
         }
-        if self.src.get(pos) == Some(&b'\n') {
+        if bytes.get(pos) == Some(&b'\n') {
             pos += 1;
             self.line += 1;
             self.line_start = pos;
-            while self.src.get(pos) == Some(&b' ') {
+            while bytes.get(pos) == Some(&b' ') {
                 pos += 1;
             }
         }
         self.pos = pos;
-        let c = self.src.get(pos).copied().unwrap_or(0);
+        let c = bytes.get(pos).copied().unwrap_or(0);
         if !SPACE[c as usize] {
             return Ok(c);
         }
@@ -474,11 +499,11 @@ impl<'a> Lexer<'a> {
                     self.newline();
                 }
                 b'/' if self.peek(1) == b'/' => {
-                    self.pos += line_end::<true>(&self.src[self.pos..]);
+                    self.pos += line_end::<true>(&self.source.as_bytes()[self.pos..]);
                 }
                 b'/' if self.peek(1) == b'*' => {
                     self.pos += 2;
-                    let rest = &self.src[self.pos..];
+                    let rest = &self.source.as_bytes()[self.pos..];
                     let end = block_comment_end(rest);
                     let contents = &rest[..end.unwrap_or(rest.len())];
                     let nul = memchr::memchr(0, contents);
@@ -493,7 +518,7 @@ impl<'a> Lexer<'a> {
                     }
                     self.pos += 2;
                 }
-                b'#' if self.src[self.line_start..self.pos]
+                b'#' if self.source.as_bytes()[self.line_start..self.pos]
                     .iter()
                     .all(|c| c.is_ascii_whitespace()) =>
                 {
@@ -509,11 +534,12 @@ impl<'a> Lexer<'a> {
     /// ignored.
     fn directive(&mut self, strings: &mut Strings<'a>) {
         let start = self.pos + 1;
-        self.pos += line_end::<true>(&self.src[self.pos..]);
+        self.pos += line_end::<true>(&self.source.as_bytes()[self.pos..]);
         let text = &self.source[start..self.pos];
         let text = text.trim_start();
         if let Some(rest) = text.strip_prefix("pragma") {
-            self.pragma(rest);
+            self.pragma(self.pos - rest.len(), strings);
+            return;
         }
         let text = text.strip_prefix("line").unwrap_or(text).trim_start();
         let end = text.bytes().take_while(u8::is_ascii_digit).count();
@@ -544,8 +570,8 @@ impl<'a> Lexer<'a> {
 
     /// `#pragma pack([push | pop][, label][, limit])`. A malformed one has no
     /// effect, as in Clang.
-    fn pragma(&mut self, text: &'a str) {
-        let Some(args) = text
+    fn pragma(&mut self, start: usize, strings: &mut Strings<'a>) {
+        let Some(args) = self.source[start..self.pos]
             .trim_start()
             .strip_prefix("pack")
             .and_then(|rest| rest.trim_start().strip_prefix('('))
@@ -581,7 +607,7 @@ impl<'a> Lexer<'a> {
             return;
         }
         match action {
-            Some("push") => self.pack_saved.push((label, self.pack)),
+            Some("push") => self.pack_saved.push((strings.intern(label), self.pack)),
             Some(_) => {
                 let saved = if label.is_empty() {
                     self.pack_saved.len().checked_sub(1)
@@ -621,13 +647,16 @@ impl<'a> Lexer<'a> {
                 }
                 Start::Ident | Start::Prefix => {
                     let start = self.pos;
-                    self.pos += identifier_len::<false>(&self.src[start..]);
+                    self.pos += identifier_len::<false>(&self.source.as_bytes()[start..]);
                     let spelling = &self.source[start..self.pos];
                     // GNU extension markers have no semantics; skip them before interning.
                     if spelling == "__extension__" {
                         continue;
                     }
-                    Tok::Ident(text.intern_source(spelling))
+                    Tok::Ident(match self.source {
+                        Cow::Borrowed(source) => text.intern_source(&source[start..self.pos]),
+                        Cow::Owned(_) => text.intern(spelling),
+                    })
                 }
                 Start::Digit => self.number(text)?,
                 Start::Dot if self.peek(1).is_ascii_digit() => self.number(text)?,
@@ -635,7 +664,7 @@ impl<'a> Lexer<'a> {
                 // Only a synthetic end of buffer can be followed by
                 // another chunk. A NUL byte ends the input as usual.
                 Start::Nul
-                    if self.pos == self.src.len() && self.chunks.is_some() && self.refill() =>
+                    if self.pos == self.source.len() && self.chunks.is_some() && self.refill() =>
                 {
                     continue;
                 }
@@ -645,7 +674,7 @@ impl<'a> Lexer<'a> {
                     Tok::Punct(SINGLE[c as usize])
                 }
                 Start::Dot | Start::Other => {
-                    let rest = &self.src[self.pos..];
+                    let rest = &self.source.as_bytes()[self.pos..];
                     let Some(p) = punctuation(rest) else {
                         return Err(self.error(format!("unexpected character `{}`", c as char)));
                     };
@@ -661,7 +690,7 @@ impl<'a> Lexer<'a> {
     /// A preprocessing number, then its value.
     fn number(&mut self, strings: &mut Strings<'a>) -> Result<Tok<'a>, Error> {
         let start = self.pos;
-        self.pos += number_len::<false>(&self.src[start..]);
+        self.pos += number_len::<false>(&self.source.as_bytes()[start..]);
         let text = &self.source[start..self.pos];
         // Most constants are short plain decimals, which cannot overflow.
         if text.len() < 20
@@ -688,16 +717,22 @@ impl<'a> Lexer<'a> {
         let string = quote == b'"';
         let short_wide = wide && self.character_types.short_wchar;
         if string && !wide {
-            let rest = &self.src[self.pos..];
+            let rest = &self.source.as_bytes()[self.pos..];
             let n = memchr::memchr3(b'"', b'\\', b'\n', rest).unwrap_or(rest.len());
             if rest.get(n) == Some(&b'"') {
                 if let Some(at) = memchr::memchr(0, &rest[..n]) {
                     self.pos += at;
                     return Err(self.error("unterminated literal"));
                 }
+                let start = self.pos;
                 self.pos += n + 1;
                 return Ok(Tok::Str {
-                    bytes: text.bytes_source(&rest[..n]),
+                    bytes: match self.source {
+                        Cow::Borrowed(source) => {
+                            text.bytes_source(&source.as_bytes()[start..start + n])
+                        }
+                        Cow::Owned(_) => text.bytes(&rest[..n]),
+                    },
                     wide: false,
                 });
             }
@@ -728,14 +763,15 @@ impl<'a> Lexer<'a> {
                         0xe0..=0xef => 3,
                         _ => 4,
                     };
-                    let end = (self.pos + width).min(self.src.len());
-                    let text = std::str::from_utf8(&self.src[self.pos..end]).unwrap_or("\u{fffd}");
+                    let bytes = self.source.as_bytes();
+                    let end = (self.pos + width).min(bytes.len());
+                    let text = std::str::from_utf8(&bytes[self.pos..end]).unwrap_or("\u{fffd}");
                     let ch = text.chars().next().unwrap_or('\u{fffd}');
                     self.pos += ch.len_utf8();
                     ch as u32
                 }
                 _ if string => {
-                    let rest = &self.src[self.pos..];
+                    let rest = &self.source.as_bytes()[self.pos..];
                     let end = memchr::memchr3(quote, b'\\', b'\n', rest).unwrap_or(rest.len());
                     let span = &rest[..end];
                     if let Some(at) = memchr::memchr(0, span) {
@@ -1223,6 +1259,40 @@ mod tests {
             assert_eq!(bytes[0], b"ab");
             assert!(bytes.iter().all(|b| std::ptr::eq(*b, bytes[0])));
         }
+    }
+
+    #[test]
+    fn spellings_and_pack_labels_survive_consumed_chunks() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        for chunk in [
+            "first\n",
+            "#pragma pack(push, saved, 4)\nname \"value\"\n",
+            "#pragma pack(pop, saved)\nname \"value\"\n",
+        ] {
+            sender.send(chunk.to_owned()).unwrap();
+        }
+        drop(sender);
+        let arena = bumpalo::Bump::new();
+        let mut strings = Strings::new(&arena);
+        let storage = typed_arena::Arena::new();
+        let mut lexer = Lexer::new("", "chunks.i", &mut strings).with_chunks(receiver, &storage);
+        lexer.chunks.as_mut().unwrap().remaining = 0;
+        let mut tokens = Vec::new();
+        assert!(lexer.tokens(&mut strings, &mut tokens, 8).unwrap());
+        lexer.close_input();
+        assert_eq!(tokens[0].tok, Tok::Ident("first"));
+        assert_eq!(tokens[1].tok, Tok::Ident("name"));
+        assert_eq!(
+            tokens[2].tok,
+            Tok::Str {
+                bytes: b"value",
+                wide: false
+            }
+        );
+        assert_eq!(tokens[1].tok, tokens[3].tok);
+        assert_eq!(tokens[2].tok, tokens[4].tok);
+        assert_eq!(lexer.pack_limit(tokens[1].pack), Some(4));
+        assert_eq!(lexer.pack_limit(tokens[3].pack), None);
     }
 
     #[test]
