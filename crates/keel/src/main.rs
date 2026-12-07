@@ -33,6 +33,14 @@ use keel_codegen::Target;
 use keel_ir::Module;
 use std::process::ExitCode;
 use target::{parse_target, resolve_target};
+
+/// Compiler allocations are short-lived and come from many worker threads.
+/// Only the binary selects an allocator, so programs that link the library
+/// crates keep their own.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod archive;
 mod asm;
 mod asm_metrics;

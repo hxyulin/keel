@@ -19,6 +19,13 @@ time Keel spends compiling. Match the profile named by a published benchmark
 when reproducing its results. The [December 6 checkpoint](benchmarks/checkpoint-20261206.md)
 uses `release`.
 
+The `keel` binary uses the mimalloc allocator through its default `mimalloc`
+feature, so the build needs a C compiler for the host. On large inputs it
+compiles 3 to 8% faster than the system allocator and uses about 20% more
+peak memory; a multi-input batch uses about 45% more. Add
+`--no-default-features` to build with the system allocator. The library
+crates never select an allocator.
+
 Examples below assume `keel` is on `PATH`; `cargo run -p keel -- <args>` works
 too.
 

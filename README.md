@@ -35,8 +35,9 @@ holds every sample.
 cargo install --path crates/keel
 ```
 
-Keel needs a Rust toolchain with edition 2024 support. Hosted programs also
-need the target platform's C library and headers.
+Keel needs a Rust toolchain with edition 2024 support and a C compiler for
+the bundled allocator. Hosted programs also need the target platform's C
+library and headers.
 
 For the distribution build, add `--profile dist` to the install command.
 See the [toolchain reference](docs/toolchain.md#building).

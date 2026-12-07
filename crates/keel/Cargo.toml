@@ -6,12 +6,15 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
 verify-each = ["keel-opt/verify-each"]
 experimental-regalloc = ["keel-codegen/experimental-regalloc"]
 profile-with-tracy = ["profiling/profile-with-tracy", "keel-opt/profile-with-tracy", "keel-codegen/profile-with-tracy", "dep:tracy-client"]
 
 [dependencies]
 memmap2 = "0.9"
+mimalloc = { version = "0.1.52", optional = true }
 simdutf8 = "0.1"
 profiling.workspace = true
 serde_json = "1"
