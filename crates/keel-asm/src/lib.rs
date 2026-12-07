@@ -650,29 +650,21 @@ fn encode_record(
         return Err(format!("wrong number of fields for `{name}`"));
     }
     let mut word = encoding.base;
-    let mut seen = 0u128;
-    for (id, value) in values {
-        // Each input names one unique field. Validating uniqueness once avoids
-        // scanning the full operand list twice for every encoding field.
-        let Some((index, field)) = encoding
-            .fields
-            .iter()
-            .enumerate()
-            .find(|(_, field)| field.id == *id)
-        else {
-            return encode_invalid_fields(encoding, values);
-        };
-        let bit = 1u128 << index;
-        if seen & bit != 0 {
-            return encode_invalid_fields(encoding, values);
-        }
-        seen |= bit;
-        if u64::from(*value) >= 1u64 << field.width {
-            // Keep diagnostics in encoding-field order for invalid operands.
-            return encode_invalid_fields(encoding, values);
-        }
-        let span = (((1u64 << field.width) - 1) as u32) << field.start;
-        word = (word & !span) | (value << field.start);
+    // The common compiler forms supply fields from low to high bit. The
+    // generated records for these forms list them in the opposite order.
+    // Matching the lists in lockstep also establishes field uniqueness.
+    let ordered = values
+        .iter()
+        .zip(encoding.fields.iter().rev())
+        .try_for_each(|(&(id, value), field)| {
+            if field.id != id {
+                return None;
+            }
+            word = field.insert(word, value)?;
+            Some(())
+        });
+    if ordered.is_none() {
+        word = encode_unordered_fields(encoding, values)?;
     }
     if word & encoding.mask != encoding.base {
         return Err(format!("reserved field value for `{name}`"));
@@ -681,6 +673,44 @@ fn encode_record(
         if !requirement.satisfied(values, features) {
             return Err(format!("`{name}` requires {requirement}"));
         }
+    }
+    Ok(word)
+}
+
+impl Field {
+    #[inline]
+    fn insert(&self, word: u32, value: u32) -> Option<u32> {
+        let limit = 1u64 << self.width;
+        if u64::from(value) >= limit {
+            return None;
+        }
+        let span = ((limit - 1) as u32) << self.start;
+        Some((word & !span) | (value << self.start))
+    }
+}
+
+fn encode_unordered_fields(encoding: &Encoding, values: &[(FieldId, u32)]) -> Result<u32, String> {
+    let mut word = encoding.base;
+    let mut seen = 0u128;
+    for &(id, value) in values {
+        let Some((index, field)) = encoding
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, field)| field.id == id)
+        else {
+            return encode_invalid_fields(encoding, values);
+        };
+        let bit = 1u128 << index;
+        if seen & bit != 0 {
+            return encode_invalid_fields(encoding, values);
+        }
+        seen |= bit;
+        let Some(updated) = field.insert(word, value) else {
+            // Keep diagnostics in encoding-field order for invalid operands.
+            return encode_invalid_fields(encoding, values);
+        };
+        word = updated;
     }
     Ok(word)
 }

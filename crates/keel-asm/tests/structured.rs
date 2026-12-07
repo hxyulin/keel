@@ -77,6 +77,38 @@ fn inline_macro_fallback_preserves_direct_words_and_cfi() {
 }
 
 #[test]
+fn typed_backward_branches_preserve_opcode_bits_and_signed_displacements() {
+    use keel_asm_ir::SymbolicInstruction as S;
+
+    let mut program = Program::new();
+    program.label("Lback");
+    program.instruction(Instruction::new(Opcode::NOP_HI_hints, []));
+    program.branch(false, "Lback");
+    program.branch(true, "Lback");
+    program.symbolic(S::Conditional {
+        condition: 6,
+        target: "Lback".into(),
+    });
+    program.symbolic(S::Compare {
+        register: 19,
+        is64: true,
+        nonzero: true,
+        target: "Lback".into(),
+    });
+    program.symbolic(S::TestBit {
+        register: 7,
+        bit: 37,
+        nonzero: true,
+        target: "Lback".into(),
+    });
+    let reference = "Lback: nop\nb Lback\nbl Lback\nb.vs Lback\ncbnz x19,Lback\ntbnz x7,#37,Lback";
+    assert_eq!(
+        assemble_program_object(&program, TargetFeatures::default()).unwrap(),
+        assemble_object(reference).unwrap()
+    );
+}
+
+#[test]
 fn oversized_functions_keep_existing_far_branch_relaxation() {
     let body = "nop\\n".repeat(265_000);
     let source = format!(

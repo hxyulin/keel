@@ -156,24 +156,18 @@ pub(super) fn instruction(a: &mut Assembly, section: usize, bytes: &[u8]) -> Res
 pub(super) fn instructions(
     a: &mut Assembly,
     section: usize,
-    words: &[u32],
+    words: &[[u8; 4]],
     line: usize,
 ) -> Result<(), super::Error> {
     if section != 0 {
         a.sections[section - 1].contains_instructions = true;
     }
     match bytes_mut(a, section) {
-        Ok(bytes) => {
-            bytes.reserve(4 * words.len());
-            for word in words {
-                bytes.extend_from_slice(&word.to_le_bytes());
-            }
-        }
+        Ok(bytes) => bytes.extend_from_slice(words.as_flattened()),
         // Zero-fill contents fail at the first nonzero word.
         Err(_) => {
             for (i, word) in words.iter().enumerate() {
-                append(a, section, &word.to_le_bytes())
-                    .map_err(|e| super::Error::new(line + i, e))?;
+                append(a, section, word).map_err(|e| super::Error::new(line + i, e))?;
             }
         }
     }

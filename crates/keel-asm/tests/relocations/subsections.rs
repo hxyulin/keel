@@ -59,6 +59,28 @@ fn cross_atom_relocations_preserve_temporary_label_ownership() {
     assert!(file.symbols().all(|s| !s.name().unwrap().starts_with('L')));
 }
 #[test]
+fn atom_ownership_survives_interleaved_sections_at_the_same_offset() {
+    let assembly = assemble(
+        ".subsections_via_symbols
+_one: nop
+Lend:
+.data
+Lbegin:
+.text
+_two: ret
+.data
+_start: .quad Lend, Lbegin
+",
+    )
+    .unwrap();
+    let [end, begin] = assembly.relocations.as_slice() else {
+        panic!("expected two pointer relocations");
+    };
+    assert_eq!((end.symbol.as_str(), end.addend), ("_one", 4));
+    assert_eq!((begin.symbol.as_str(), begin.addend), ("_start", 0));
+}
+
+#[test]
 fn fixed_displacements_require_one_atom() {
     for instruction in [
         "adr x0,Lother",

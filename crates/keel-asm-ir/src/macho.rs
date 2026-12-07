@@ -25,7 +25,7 @@ pub fn is_bare_symbol(name: &str) -> bool {
 /// # Errors
 /// Returns an error for empty names, NUL bytes, or line endings.
 pub fn validate_symbol(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.contains(['\0', '\r', '\n']) {
+    if name.is_empty() || memchr::memchr3(0, b'\r', b'\n', name.as_bytes()).is_some() {
         return Err(format!("invalid symbol `{name}`"));
     }
     Ok(())

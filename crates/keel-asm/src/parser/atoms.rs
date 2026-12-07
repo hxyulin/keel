@@ -24,6 +24,15 @@ pub(super) struct Atoms<'a> {
     /// fall in the same atom as the one before.
     hint: Cell<usize>,
 }
+#[derive(Default)]
+struct SectionAtoms<'a> {
+    offset: u64,
+    owner: Option<u32>,
+    at_boundary: bool,
+    /// Temporary labels at this offset before the next atom starts here.
+    leading: Vec<&'a str>,
+}
+
 impl<'a> Atoms<'a> {
     pub(super) fn new(
         arena: &'a Bump,
@@ -44,50 +53,48 @@ impl<'a> Atoms<'a> {
         if !enabled {
             return result;
         }
-        // Each label's owner, in source order.
-        let mut owners = Vec::with_capacity(order.len());
-        let mut boundaries = FxHashMap::default();
-        let mut current = BTreeMap::new();
-        for (name, location) in order {
-            if !bindings.is_temporary(name) {
-                // Aliases at one address share an atom.
-                let next = result.names.len() as u32;
-                let owner = *boundaries
-                    .entry((location.section, location.offset))
-                    .or_insert(next);
-                if owner == next {
-                    result.names.push(*name);
+        // Layout only grows each section, including when it interleaves
+        // with another section. Assignments insert aliases beside their target.
+        // Only labels immediately before an atom at the same offset can have
+        // a different source-order owner from the owner at their address.
+        let mut sections = Vec::<SectionAtoms<'_>>::new();
+        for &(name, location) in order {
+            let section = location.section;
+            if section >= sections.len() {
+                sections.resize_with(section + 1, SectionAtoms::default);
+            }
+            let state = &mut sections[section];
+            debug_assert!(state.offset <= location.offset);
+            if state.offset != location.offset {
+                state.offset = location.offset;
+                state.at_boundary = false;
+                state.leading.clear();
+            }
+            if bindings.is_temporary(name) {
+                if state.owner.is_none() {
+                    state.owner = Some(result.default(section, prefix));
                 }
-                // A leading temporary label can precede its public alias.
-                // Both denote the initial atom at offset zero.
-                if location.offset == 0
-                    && let Some(default) = result.defaults.remove(&location.section)
-                {
-                    for previous in &mut owners {
-                        if *previous == default {
-                            *previous = owner;
-                        }
+                if !state.at_boundary {
+                    state.leading.push(name);
+                }
+            } else if !state.at_boundary {
+                if let Some(previous) = state.owner {
+                    if location.offset == 0 {
+                        // The offset-zero labels already belong to this atom.
+                        result.defaults.remove(&section);
+                    } else {
+                        result
+                            .exceptions
+                            .extend(state.leading.drain(..).map(|name| (name, previous)));
                     }
                 }
-                current.insert(location.section, owner);
-            }
-            let owner = current
-                .get(&location.section)
-                .cloned()
-                .unwrap_or_else(|| result.default(location.section, prefix));
-            owners.push(owner);
-        }
-        // Only a temporary label can precede the atom starting at its address.
-        for ((name, location), owner) in order.iter().zip(owners) {
-            if name.starts_with('L')
-                && boundaries
-                    .get(&(location.section, location.offset))
-                    .is_some_and(|&atom| atom != owner)
-            {
-                result.exceptions.insert(*name, owner);
+                let owner = result.names.len() as u32;
+                result.names.push(name);
+                result.boundaries.push(((section, location.offset), owner));
+                state.owner = Some(owner);
+                state.at_boundary = true;
             }
         }
-        result.boundaries = boundaries.into_iter().collect();
         result.boundaries.sort_unstable();
         for (section, &atom) in &result.defaults {
             labels.insert(

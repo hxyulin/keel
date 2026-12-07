@@ -16,10 +16,11 @@ pub(super) enum Entry<'a> {
     Instruction(&'a Instruction),
     /// Consecutive instructions encoded when they entered a [`Compact`]
     /// program, one statement each.
-    Words(&'a [u32]),
+    Words(&'a [[u8; 4]]),
     Directive(&'a Directive),
     Cfi(&'a Cfi),
-    Symbolic(&'a SymbolicInstruction),
+    /// A symbolic instruction with its zero-displacement word, when encoded.
+    Symbolic(&'a SymbolicInstruction, Option<u32>),
     Branch(bool, &'a str),
 }
 /// A structured item, borrowed from a [`Program`] or a [`Compact`] program.
@@ -27,7 +28,7 @@ pub(super) enum Entry<'a> {
 enum ItemRef<'a> {
     Label(&'a str),
     Branch(bool, &'a str),
-    Symbolic(&'a SymbolicInstruction),
+    Symbolic(&'a SymbolicInstruction, Option<u32>),
     Directive(&'a Directive),
     Cfi(&'a Cfi),
     Instruction(&'a Instruction),
@@ -39,7 +40,7 @@ impl<'a> ItemRef<'a> {
         match item {
             Item::Label(s) => Self::Label(s),
             Item::Branch { link, target } => Self::Branch(*link, target),
-            Item::Symbolic(s) => Self::Symbolic(s),
+            Item::Symbolic(s) => Self::Symbolic(s, None),
             Item::Directive(Directive::Cfi(cfi)) => Self::Cfi(cfi),
             Item::Directive(d) => Self::Directive(d),
             Item::Instruction(i) => Self::Instruction(i),
@@ -85,7 +86,7 @@ impl<'a> Input<'a> {
                     ItemRef::Instruction(_) | ItemRef::X86Instruction => false,
                     ItemRef::Directive(d) => d.contains(needle),
                     ItemRef::Cfi(cfi) => cfi.contains(needle),
-                    ItemRef::Symbolic(s) => found(s.target()),
+                    ItemRef::Symbolic(s, _) => found(s.target()),
                 })
             }
         }
@@ -145,11 +146,11 @@ pub(crate) struct Compact {
     items: Vec<Stored>,
     /// `gaps[i]` words precede `items[i]`; the last entry counts trailing words.
     gaps: Vec<u32>,
-    words: Vec<u32>,
+    words: Vec<[u8; 4]>,
     /// Label and branch names, each followed by [`SEPARATOR`] so that a
     /// search of the whole buffer finds only matches within one name.
     names: String,
-    symbolic: Vec<SymbolicInstruction>,
+    symbolic: Vec<(SymbolicInstruction, Option<u32>)>,
     directives: Vec<Directive>,
     cfi: Vec<Cfi>,
     other: Vec<Item>,
@@ -183,7 +184,7 @@ impl Reservations {
         match item {
             ItemRef::Label(_) | ItemRef::Directive(Directive::ZeroFill { .. }) => self.labels += 1,
             ItemRef::Branch(..)
-            | ItemRef::Symbolic(S::Conditional { .. } | S::Compare { .. } | S::TestBit { .. }) => {
+            | ItemRef::Symbolic(S::Conditional { .. } | S::Compare { .. } | S::TestBit { .. }, _) => {
                 self.branches += 1
             }
             ItemRef::Cfi(Cfi::Start) => self.frames += 1,
@@ -241,7 +242,7 @@ impl Compact {
         let finder = memchr::memmem::Finder::new(needle);
         let found = |s: &str| finder.find(s.as_bytes()).is_some();
         found(&self.names)
-            || self.symbolic.iter().any(|s| found(s.target()))
+            || self.symbolic.iter().any(|(s, _)| found(s.target()))
             || self.directives.iter().any(|d| d.contains(needle))
             || self.cfi.iter().any(|cfi| cfi.contains(needle))
             || self
@@ -255,7 +256,10 @@ impl Compact {
         match *stored {
             Stored::Label { start, len } => ItemRef::Label(name(start, len)),
             Stored::Branch { link, start, len } => ItemRef::Branch(link, name(start, len)),
-            Stored::Symbolic(i) => ItemRef::Symbolic(&self.symbolic[i as usize]),
+            Stored::Symbolic(i) => {
+                let (instruction, word) = &self.symbolic[i as usize];
+                ItemRef::Symbolic(instruction, *word)
+            }
             Stored::Directive(i) => ItemRef::Directive(&self.directives[i as usize]),
             Stored::Cfi(i) => ItemRef::Cfi(&self.cfi[i as usize]),
             Stored::Other(i) => ItemRef::of(&self.other[i as usize]),
@@ -263,33 +267,45 @@ impl Compact {
     }
     /// Encoding failures keep their item, to be diagnosed at its position.
     pub(crate) fn push(&mut self, program: Program) {
+        let mut run = self.gaps.pop().expect("trailing word count");
         for item in program.items {
-            if let Item::Instruction(i) = &item
-                && let Ok(word) = crate::encode_instruction(i, self.features)
-            {
-                self.words.push(word);
-                *self.gaps.last_mut().unwrap() += 1;
-                continue;
-            }
-            self.reservations.count(ItemRef::of(&item));
             let stored = match item {
+                Item::Instruction(i) => match crate::encode_instruction(&i, self.features) {
+                    Ok(word) => {
+                        self.words.push(word.to_le_bytes());
+                        run += 1;
+                        continue;
+                    }
+                    Err(_) => {
+                        self.other.push(Item::Instruction(i));
+                        Stored::Other(index(self.other.len() - 1))
+                    }
+                },
                 Item::Label(name) => {
+                    self.reservations.labels += 1;
                     let (start, len) = self.name(&name);
                     Stored::Label { start, len }
                 }
                 Item::Branch { link, target } => {
+                    self.reservations.branches += 1;
                     let (start, len) = self.name(&target);
                     Stored::Branch { link, start, len }
                 }
                 Item::Symbolic(s) => {
-                    self.symbolic.push(s);
+                    self.reservations.count(ItemRef::Symbolic(&s, None));
+                    // Preserve validation order during layout. A failed
+                    // speculative encoding is retried at its statement.
+                    let word = crate::encode_instruction(&s.zero_instruction(), self.features).ok();
+                    self.symbolic.push((s, word));
                     Stored::Symbolic(index(self.symbolic.len() - 1))
                 }
                 Item::Directive(Directive::Cfi(cfi)) => {
+                    self.reservations.count(ItemRef::Cfi(&cfi));
                     self.cfi.push(cfi);
                     Stored::Cfi(index(self.cfi.len() - 1))
                 }
                 Item::Directive(d) => {
+                    self.reservations.count(ItemRef::Directive(&d));
                     self.directives.push(d);
                     Stored::Directive(index(self.directives.len() - 1))
                 }
@@ -299,8 +315,9 @@ impl Compact {
                 }
             };
             self.items.push(stored);
-            self.gaps.push(0);
+            self.gaps.push(std::mem::take(&mut run));
         }
+        self.gaps.push(run);
     }
 }
 
@@ -309,7 +326,7 @@ pub(super) struct Lines<'a> {
     items: Items<'a>,
     /// Compact input: the word count following each remaining item.
     gaps: std::slice::Iter<'a, u32>,
-    words: &'a [u32],
+    words: &'a [[u8; 4]],
     /// Words to yield before the next item.
     pending: u32,
     arena: &'a Bump,
@@ -346,7 +363,7 @@ impl<'a> Iterator for Lines<'a> {
             match item {
                 ItemRef::Directive(d) => return Some(Ok((line, Entry::Directive(d)))),
                 ItemRef::Cfi(cfi) => return Some(Ok((line, Entry::Cfi(cfi)))),
-                ItemRef::Symbolic(s) => return Some(Ok((line, Entry::Symbolic(s)))),
+                ItemRef::Symbolic(s, word) => return Some(Ok((line, Entry::Symbolic(s, word)))),
                 ItemRef::Branch(link, target) => {
                     return Some(Ok((line, Entry::Branch(link, target))));
                 }
@@ -377,7 +394,7 @@ pub(super) fn materialize(
 ) -> Result<String, Error> {
     use fmt::Write;
     use keel_asm_ir::macho::{Symbol, validate_symbol};
-    let (gaps, mut words): (&[u32], &[u32]) = match input {
+    let (gaps, mut words): (&[u32], &[[u8; 4]]) = match input {
         Input::Text(_) => unreachable!("only structured programs are materialized"),
         Input::Program(_) => (&[], &[]),
         Input::Compact(c) => (&c.gaps, &c.words),
@@ -389,7 +406,7 @@ pub(super) fn materialize(
         // Encoded words keep the spelling of an instruction item below.
         let (before, rest) = words.split_at(gaps.next().map_or(0, |&n| n as usize));
         for word in before {
-            writeln!(text, ".long {word}").unwrap();
+            writeln!(text, ".long {}", u32::from_le_bytes(*word)).unwrap();
         }
         words = rest;
         let Some(item) = items.next() else {
@@ -419,11 +436,13 @@ pub(super) fn materialize(
                 cfi.write_macho_to(&mut text).unwrap();
                 text.push('\n');
             }
-            ItemRef::Symbolic(s) => {
+            ItemRef::Symbolic(s, word) => {
                 s.validate().map_err(|e| Error::new(0, e))?;
                 validate_symbol(s.target()).map_err(|e| Error::new(0, e))?;
-                crate::encode_instruction(&s.zero_instruction(), features)
-                    .map_err(|e| Error::new(0, e))?;
+                if word.is_none() {
+                    crate::encode_instruction(&s.zero_instruction(), features)
+                        .map_err(|e| Error::new(0, e))?;
+                }
                 writeln!(text, "{s}").unwrap();
             }
             ItemRef::Instruction(i) => {

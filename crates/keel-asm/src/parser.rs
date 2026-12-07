@@ -493,9 +493,18 @@ struct Branch<'a> {
     section: usize,
     line: usize,
     offset: usize,
-    /// A decoded structured target, which can be used directly.
-    symbol: bool,
-    spec: control::Branch<'a>,
+    spec: BranchSpec<'a>,
+}
+
+enum BranchSpec<'a> {
+    Text(control::Branch<'a>),
+    /// An encoded B, BL, conditional, compare or test-bit branch whose
+    /// immediate is still zero. Its target is already a decoded symbol.
+    Encoded {
+        word: u32,
+        width: u32,
+        target: &'a str,
+    },
 }
 
 struct DataFixup<'a> {
@@ -899,6 +908,7 @@ fn assemble_pass(
     let mut loh = BumpVec::new_in(&arena);
     let mut addresses = BumpVec::new_in(&arena);
     let mut data_fixups = BumpVec::new_in(&arena);
+    // Lines are needed only for relocations that name an undefined local.
     let mut relocation_lines = FxHashMap::default();
     for (statement, raw) in source.lines(&arena).enumerate() {
         let (line, raw) = raw?;
@@ -1033,40 +1043,31 @@ fn assemble_pass(
                 }
                 continue;
             }
-            program::Entry::Symbolic(spec) => {
+            program::Entry::Symbolic(spec, word) => {
                 use keel_asm_ir::{PageKind as P, SymbolicInstruction as S};
                 spec.validate().map_err(err)?;
                 validate_macho_symbol(spec.target()).map_err(err)?;
                 let offset = instruction_position(&result, current).map_err(err)?;
-                let instruction = spec.zero_instruction();
-                let word = crate::encode_instruction(&instruction, features).map_err(err)?;
+                let word = match word {
+                    Some(word) => word,
+                    None => crate::encode_instruction(&spec.zero_instruction(), features)
+                        .map_err(err)?,
+                };
                 record_instructions(line, current, offset, 1);
                 let offset = offset as usize;
                 match spec {
                     S::Conditional { .. } | S::Compare { .. } | S::TestBit { .. } => {
-                        let (field, width) = if matches!(spec, S::TestBit { .. }) {
-                            (FieldId::imm14, 14)
-                        } else {
-                            (FieldId::imm19, 19)
-                        };
-                        let mut fields = BumpVec::new_in(&arena);
-                        fields.extend(
-                            instruction
-                                .fields
-                                .iter()
-                                .copied()
-                                .filter(|(f, _)| *f != field),
-                        );
                         branches.push(Branch {
                             section: current,
                             line,
                             offset,
-                            symbol: true,
-                            spec: control::Branch {
-                                encoding: instruction.opcode,
-                                field,
-                                width,
-                                fields,
+                            spec: BranchSpec::Encoded {
+                                word,
+                                width: if matches!(spec, S::TestBit { .. }) {
+                                    14
+                                } else {
+                                    19
+                                },
                                 target: spec.target(),
                             },
                         });
@@ -1094,7 +1095,9 @@ fn assemble_pass(
                         };
                         let offset = u32::try_from(offset)
                             .map_err(|_| err("relocation offset exceeds 32 bits".into()))?;
-                        relocation_lines.insert((current, offset), line);
+                        if spec.target().starts_with('L') {
+                            relocation_lines.insert((current, offset), line);
+                        }
                         result.relocations.push(crate::Relocation {
                             section: current,
                             size: 4,
@@ -1113,20 +1116,18 @@ fn assemble_pass(
                 validate_macho_symbol(target).map_err(err)?;
                 let offset = instruction_position(&result, current).map_err(err)?;
                 record_instructions(line, current, offset, 1);
+                let opcode = if link {
+                    keel_asm_ir::Opcode::BL_only_branch_imm
+                } else {
+                    keel_asm_ir::Opcode::B_only_branch_imm
+                };
                 branches.push(Branch {
                     section: current,
                     line,
                     offset: offset as usize,
-                    symbol: true,
-                    spec: control::Branch {
-                        encoding: if link {
-                            keel_asm_ir::Opcode::BL_only_branch_imm
-                        } else {
-                            keel_asm_ir::Opcode::B_only_branch_imm
-                        },
-                        field: FieldId::imm26,
+                    spec: BranchSpec::Encoded {
+                        word: crate::generated::ENCODINGS[opcode.index()].base,
                         width: 26,
-                        fields: BumpVec::new_in(&arena),
                         target,
                     },
                 });
@@ -1463,8 +1464,7 @@ fn assemble_pass(
                 section: current,
                 line,
                 offset: offset as usize,
-                symbol: false,
-                spec,
+                spec: BranchSpec::Text(spec),
             });
             data::instruction(&mut result, current, &[0; 4]).map_err(err)?;
             continue;
@@ -1476,7 +1476,9 @@ fn assemble_pass(
             relocation.offset = offset
                 .try_into()
                 .map_err(|_| err("text offset exceeds 32 bits".into()))?;
-            relocation_lines.insert((current, relocation.offset), line);
+            if relocation.symbol.starts_with('L') {
+                relocation_lines.insert((current, relocation.offset), line);
+            }
             result.relocations.push(relocation);
             data::instruction(&mut result, current, &word.to_le_bytes()).map_err(err)?;
             continue;
@@ -1786,38 +1788,50 @@ fn fix_branches<'a>(
     let arena = branches.bump();
     for branch in branches {
         let err = |message| Error::new(branch.line, message);
-        let kind = control::Kind(branch.spec.encoding);
-        let displacement = if branch.symbol {
+        let (kind, width, target, symbol) = match &branch.spec {
+            BranchSpec::Text(spec) => {
+                (control::Kind(spec.encoding), spec.width, spec.target, false)
+            }
+            BranchSpec::Encoded { width, target, .. } => (
+                control::Kind(keel_asm_ir::Opcode::B_only_branch_imm),
+                *width,
+                *target,
+                true,
+            ),
+        };
+        let displacement = if symbol {
             None
         } else {
-            relocate::displacement(branch.spec.target).map_err(err)?
+            relocate::displacement(target).map_err(err)?
         };
         let delta = if let Some(delta) = displacement {
             delta
         } else {
-            let expr = if branch.symbol {
+            let expr = if symbol {
                 relocate::Expression {
-                    name: branch.spec.target,
+                    name: target,
                     modifier: None,
                     addend: 0,
                 }
             } else {
-                relocate::expression(branch.spec.target, arena).map_err(err)?
+                relocate::expression(target, arena).map_err(err)?
             };
             let target = labels.get(expr.name);
-            let local = bindings.is_temporary(expr.name);
-            if branch.spec.width == 26
-                && (target.is_some_and(|t| {
-                    t.section != branch.section
-                        || (result.subsections_via_symbols
-                            && !atoms.contains(
-                                data::Location {
-                                    section: branch.section,
-                                    offset: branch.offset as u64,
-                                },
-                                (expr.name, *t),
-                            ))
-                }) || (target.is_none() && !local))
+            let same_atom = |target: &data::Location| {
+                target.section == branch.section
+                    && (!result.subsections_via_symbols
+                        || atoms.contains(
+                            data::Location {
+                                section: branch.section,
+                                offset: branch.offset as u64,
+                            },
+                            (expr.name, *target),
+                        ))
+            };
+            let in_atom = target.is_some_and(same_atom);
+            if width == 26
+                && (target.is_some() && !in_atom
+                    || target.is_none() && !bindings.is_temporary(expr.name))
             {
                 if expr.addend % 4 != 0 {
                     return Err(err("branch addend must be 4-byte aligned".into()));
@@ -1826,7 +1840,9 @@ fn fix_branches<'a>(
                     .offset
                     .try_into()
                     .map_err(|_| err("text offset exceeds 32 bits".into()))?;
-                relocation_lines.insert((branch.section, offset), branch.line);
+                if expr.name.starts_with('L') {
+                    relocation_lines.insert((branch.section, offset), branch.line);
+                }
                 result.relocations.push(crate::Relocation {
                     section: branch.section,
                     size: 4,
@@ -1845,15 +1861,7 @@ fn fix_branches<'a>(
                         "{kind} targets must be in the same executable section"
                     )));
                 }
-                if result.subsections_via_symbols
-                    && !atoms.contains(
-                        data::Location {
-                            section: branch.section,
-                            offset: branch.offset as u64,
-                        },
-                        (expr.name, *target),
-                    )
-                {
+                if !in_atom {
                     return Err(err(format!(
                         "{kind} requires a target in the same linker atom"
                     )));
@@ -1861,7 +1869,15 @@ fn fix_branches<'a>(
                 target.offset as i64 + expr.addend - branch.offset as i64
             }
         };
-        let word = branch.spec.encode(delta, features).map_err(err)?;
+        let word = match branch.spec {
+            BranchSpec::Text(spec) => spec.encode(delta, features).map_err(err)?,
+            BranchSpec::Encoded { word, .. } => {
+                // B/BL start imm26 at bit zero. Conditional, compare and
+                // test-bit branches start their immediate at bit five.
+                let shift = if width == 26 { 0 } else { 5 };
+                word | (control::branch_immediate(delta, width, kind).map_err(err)? << shift)
+            }
+        };
         data::bytes_mut(result, branch.section).map_err(err)?[branch.offset..branch.offset + 4]
             .copy_from_slice(&word.to_le_bytes());
     }
@@ -1960,7 +1976,9 @@ fn fix_data<'a>(
             }
             let offset = u32::try_from(fixup.location.offset)
                 .map_err(|_| Error::new(fixup.line, "GOT relocation offset exceeds 32 bits"))?;
-            relocation_lines.insert((fixup.location.section, offset), fixup.line);
+            if target.starts_with('L') {
+                relocation_lines.insert((fixup.location.section, offset), fixup.line);
+            }
             result.relocations.push(crate::Relocation {
                 section: fixup.location.section,
                 size: 4,
@@ -2034,13 +2052,16 @@ fn fix_data<'a>(
                 fixup.location.offset.try_into().map_err(|_| {
                     Error::new(fixup.line, "data relocation offset exceeds 32 bits")
                 })?;
-            relocation_lines.insert((fixup.location.section, offset), fixup.line);
+            let target = expr.add.unwrap();
+            if target.starts_with('L') || expr.subtract.is_some_and(|name| name.starts_with('L')) {
+                relocation_lines.insert((fixup.location.section, offset), fixup.line);
+            }
             result.relocations.push(crate::Relocation {
                 section: fixup.location.section,
                 size: fixup.width,
                 subtract_symbol: expr.subtract.map(str::to_string),
                 offset,
-                symbol: expr.add.unwrap().to_string(),
+                symbol: target.to_string(),
                 kind: crate::RelocationKind::Unsigned,
                 addend: constant as i64,
             });
