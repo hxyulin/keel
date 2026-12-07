@@ -49,10 +49,10 @@ impl<'p> Gen<'p> {
             .try_for_each(|def| unit.validate_definition(def))
     }
 
-    pub(super) fn lowering_pool(&self, requested: NonZeroUsize) -> Option<rayon::ThreadPool> {
+    pub(super) fn lowering_workers(&self, requested: NonZeroUsize) -> usize {
         const TREE_BYTES_PER_WORKER: usize = 1 << 20;
         if requested.get() == 1 || self.funcs.len() < 16 {
-            return None;
+            return 0;
         }
         let tree_bytes: usize = self
             .funcs
@@ -62,7 +62,7 @@ impl<'p> Gen<'p> {
             .sum();
         let workers = requested.get().min(tree_bytes / TREE_BYTES_PER_WORKER);
         if workers < 2 {
-            return None;
+            return 0;
         }
         // Local placeholder names must not alias an imported C symbol.
         if self
@@ -71,13 +71,45 @@ impl<'p> Gen<'p> {
             .iter()
             .any(|g| g.symbol.starts_with(".init."))
         {
-            return None;
+            return 0;
         }
+        workers
+    }
+
+    pub(super) fn lowering_pool(workers: usize) -> rayon::ThreadPoolBuilder {
         rayon::ThreadPoolBuilder::new()
             .num_threads(workers)
             .stack_size(16 << 20)
-            .build()
-            .ok()
+    }
+
+    pub(super) fn with_lowering_pool<T>(
+        &mut self,
+        schedule: Option<(&keel_util::workers::BorrowWorkers<'_>, usize)>,
+        pool: Option<&rayon::ThreadPool>,
+        run: impl FnOnce(&mut Self, Option<&rayon::ThreadPool>) -> T,
+    ) -> T {
+        if let Some((borrow, count)) = schedule {
+            let slots = borrow(count);
+            let count = count.min(slots.count());
+            if count >= 2 {
+                return std::thread::scope(|scope| {
+                    let threads =
+                        std::cell::RefCell::new(keel_util::workers::WorkerJoins::default());
+                    let pool = Self::lowering_pool(count)
+                        .spawn_handler(|thread| {
+                            let worker = std::thread::Builder::new()
+                                .stack_size(16 << 20)
+                                .spawn_scoped(scope, || thread.run())?;
+                            threads.borrow_mut().push(worker);
+                            Ok(())
+                        })
+                        .build()
+                        .ok();
+                    run(self, pool.as_ref())
+                });
+            }
+        }
+        run(self, pool)
     }
 
     pub(super) fn lower_bodies(

@@ -136,7 +136,7 @@ pub(super) fn run(
     defaults: &[&dyn Pass],
     context: OptimizationContext,
     mut report: Option<&mut OptimizationReport>,
-    trace: &mut Trace<'_, '_>,
+    trace: &mut Trace<'_, '_, '_>,
 ) -> Option<Result<(), OptError>> {
     if !module
         .functions

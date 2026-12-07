@@ -118,6 +118,46 @@ impl fmt::Display for Diagnostic {
 
 impl std::error::Error for Diagnostic {}
 
+/// Limits frontend concurrency and optionally borrows workers as phases start.
+#[derive(Clone, Copy)]
+pub struct FrontendWorkers<'a> {
+    limit: std::num::NonZeroUsize,
+    borrow: Option<&'a keel_util::workers::BorrowWorkers<'a>>,
+}
+
+impl<'a> FrontendWorkers<'a> {
+    /// Request one extra worker for preprocessing, and request workers again
+    /// after parsing and before body lowering. The lowering pool runs beside
+    /// its waiting caller, so every pool thread needs its own slot.
+    pub fn scheduled(
+        limit: std::num::NonZeroUsize,
+        borrow: &'a keel_util::workers::BorrowWorkers<'a>,
+    ) -> Self {
+        Self {
+            limit,
+            borrow: Some(borrow),
+        }
+    }
+}
+
+impl From<std::num::NonZeroUsize> for FrontendWorkers<'_> {
+    fn from(limit: std::num::NonZeroUsize) -> Self {
+        Self {
+            limit,
+            borrow: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for FrontendWorkers<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrontendWorkers")
+            .field("limit", &self.limit)
+            .field("scheduled", &self.borrow.is_some())
+            .finish()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
     /// Default relaxed floating-point mode; explicit function policies override it.
@@ -331,7 +371,7 @@ pub fn compile_with_diagnostics(
     clippy::too_many_arguments,
     reason = "extends the serial API with a worker budget"
 )]
-pub fn compile_with_diagnostics_and_workers(
+pub fn compile_with_diagnostics_and_workers<'a>(
     src: &str,
     path: &str,
     opts: Options,
@@ -339,7 +379,7 @@ pub fn compile_with_diagnostics_and_workers(
     builtins: LibraryBuiltins,
     language: LanguageOptions,
     warnings: &mut Vec<Diagnostic>,
-    workers: std::num::NonZeroUsize,
+    workers: impl Into<FrontendWorkers<'a>>,
 ) -> Result<keel_ir::Module, Diagnostic> {
     compile_c_input(
         CompileSource::Text(src),
@@ -349,7 +389,7 @@ pub fn compile_with_diagnostics_and_workers(
         builtins,
         language,
         warnings,
-        workers,
+        workers.into(),
     )
 }
 
@@ -362,13 +402,13 @@ pub fn compile_with_diagnostics_and_workers(
 /// # Errors
 ///
 /// Returns the first error in serial phase order, starting with preprocessing.
-pub fn compile_raw_with_diagnostics_and_workers(
+pub fn compile_raw_with_diagnostics_and_workers<'a>(
     input: RawInput<'_>,
     dialect: &PreprocessDialect,
     builtins: LibraryBuiltins,
     language: LanguageOptions,
     warnings: &mut Vec<Diagnostic>,
-    workers: std::num::NonZeroUsize,
+    workers: impl Into<FrontendWorkers<'a>>,
 ) -> Result<keel_ir::Module, Diagnostic> {
     let RawInput {
         source,
@@ -377,9 +417,14 @@ pub fn compile_raw_with_diagnostics_and_workers(
         options,
         binding,
     } = input;
-    if workers.get() > 1
+    let workers = workers.into();
+    if workers.limit.get() > 1
         && !preprocessing.dump_macros
         && let Some(result) = std::thread::scope(|scope| {
+            let slots = workers.borrow.map(|borrow| borrow(1));
+            if slots.as_ref().is_some_and(|slots| slots.count() == 0) {
+                return None;
+            }
             let (send, receive) = std::sync::mpsc::sync_channel(2);
             let producer = std::thread::Builder::new()
                 // The preprocessor recurses through includes and expansions.
@@ -389,7 +434,13 @@ pub fn compile_raw_with_diagnostics_and_workers(
                 })
                 .ok()?;
             Some(compile_c_input(
-                CompileSource::Chunks(receive, producer),
+                CompileSource::Chunks(
+                    receive,
+                    Preprocessing {
+                        producer: Some(producer),
+                        _slots: slots,
+                    },
+                ),
                 path,
                 options,
                 binding,
@@ -414,8 +465,31 @@ enum CompileSource<'text, 'scope> {
     Text(&'text str),
     Chunks(
         std::sync::mpsc::Receiver<String>,
-        std::thread::ScopedJoinHandle<'scope, Result<Vec<Diagnostic>, Diagnostic>>,
+        Preprocessing<'scope, 'text>,
     ),
+}
+
+struct Preprocessing<'scope, 'budget> {
+    producer: Option<std::thread::ScopedJoinHandle<'scope, Result<Vec<Diagnostic>, Diagnostic>>>,
+    _slots: Option<keel_util::workers::WorkerSlots<'budget>>,
+}
+
+impl Preprocessing<'_, '_> {
+    fn finish(mut self) -> Result<Vec<Diagnostic>, Diagnostic> {
+        match self.producer.take().expect("preprocessor started").join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+}
+
+impl Drop for Preprocessing<'_, '_> {
+    fn drop(&mut self) {
+        // If parsing panics, its receiver is dropped before this guard.
+        if let Some(producer) = self.producer.take() {
+            let _ = producer.join();
+        }
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "shared compilation entry point")]
@@ -427,7 +501,7 @@ fn compile_c_input(
     builtins: LibraryBuiltins,
     language: LanguageOptions,
     warnings: &mut Vec<Diagnostic>,
-    workers: std::num::NonZeroUsize,
+    workers: FrontendWorkers<'_>,
 ) -> Result<keel_ir::Module, Diagnostic> {
     let wasm = opts.target == keel_ir::Target::Wasm32UnknownUnknown;
     let error = if wasm && opts.fast_math {
@@ -471,10 +545,7 @@ fn compile_c_input(
     // fails. Close the receiver even if lexing stopped early, then wait for
     // the producer to scan the rest and determine its own first error.
     if let Some(producer) = producer {
-        warnings.extend(match producer.join() {
-            Ok(result) => result?,
-            Err(panic) => std::panic::resume_unwind(panic),
-        });
+        warnings.extend(producer.finish()?);
     }
     let (mut parser, parsed) = parsed?;
     let diagnostic = |files: &[&str], e: Error| Diagnostic {

@@ -25,6 +25,7 @@ keel-ir = { path = "../keel-ir" }
 keel-asm-ir = { path = "../keel-asm-ir" }
 keel-frontend = { path = "../keel-frontend" }
 keel-opt = { path = "../keel-opt" }
+keel-util = { path = "../keel-util" }
 
 [dev-dependencies]
 keel-wasm = { path = "../keel-wasm" }

@@ -56,6 +56,7 @@ impl<'a> Pipeline<'a> {
 pub(crate) struct Execution<'exec, 'a> {
     pipeline: Pipeline<'a>,
     spawn: &'exec dyn Fn(Job<'a>),
+    borrow: Option<&'exec dyn Fn(usize) -> usize>,
     workers: NonZeroUsize,
     budget: NonZeroUsize,
 }
@@ -114,7 +115,34 @@ pub fn program_chunks<'module>(
     spawn: &dyn Fn(Job<'module>),
     sink: &mut dyn FnMut(keel_asm_ir::Program),
 ) -> Result<(), CodegenError> {
-    let execution = (!crate::backend_profile::is_active()).then(|| execution(options, spawn));
+    let execution = (!crate::backend_profile::is_active()).then(|| execution(options, spawn, None));
+    emission::chunks(
+        module,
+        &request(options),
+        Sink::Program(sink),
+        execution.as_ref(),
+    )
+}
+
+/// Like [program_chunks], but requests additional workers as functions are
+/// emitted. `borrow` grants up to the requested number of extra workers,
+/// and the caller keeps those reservations until it joins the jobs.
+/// Compiles on the caller while no worker is available.
+///
+/// # Errors
+/// As [program_chunks].
+///
+/// # Panics
+/// As [program_chunks].
+pub fn program_chunks_growing<'module>(
+    module: &'module keel_ir::Module,
+    options: Options<'module>,
+    spawn: &dyn Fn(Job<'module>),
+    borrow: &dyn Fn(usize) -> usize,
+    sink: &mut dyn FnMut(keel_asm_ir::Program),
+) -> Result<(), CodegenError> {
+    let execution =
+        (!crate::backend_profile::is_active()).then(|| execution(options, spawn, Some(borrow)));
     emission::chunks(
         module,
         &request(options),
@@ -138,7 +166,7 @@ pub fn text_chunks<'module>(
     sink: &mut dyn FnMut(&str),
 ) -> Result<(), CodegenError> {
     profiling::scope!("codegen", options.target.triple());
-    let execution = (!crate::backend_profile::is_active()).then(|| execution(options, spawn));
+    let execution = (!crate::backend_profile::is_active()).then(|| execution(options, spawn, None));
     emission::chunks(
         module,
         &request(options),
@@ -157,10 +185,12 @@ fn request(options: Options<'_>) -> SerialRequest<'_> {
 fn execution<'exec, 'a>(
     options: Options<'a>,
     spawn: &'exec dyn Fn(Job<'a>),
+    borrow: Option<&'exec dyn Fn(usize) -> usize>,
 ) -> Execution<'exec, 'a> {
     Execution {
         pipeline: options.pipeline,
         spawn,
+        borrow,
         workers: options.workers,
         budget: options.budget,
     }
@@ -182,7 +212,11 @@ pub(crate) fn ordered<'job, T: Send + 'job>(
             next: 0,
             base: 0,
             results: VecDeque::new(),
-            workers,
+            workers: if execution.borrow.is_some() {
+                0
+            } else {
+                workers
+            },
             stop: false,
         }),
         ready: Condvar::new(),
@@ -192,12 +226,15 @@ pub(crate) fn ordered<'job, T: Send + 'job>(
     let _stop = Stop(&window);
     let compile = Arc::new(compile);
     let pipeline = execution.pipeline;
-    for _ in 0..workers {
+    let spawn = || {
         let window = Arc::clone(&window);
         let compile = Arc::clone(&compile);
         // Dropped with the job, run or not, so the consumer never waits
         // for a worker that will not start.
         let alive = Alive(Arc::clone(&window));
+        if execution.borrow.is_some() {
+            window.lock().workers += 1;
+        }
         (execution.spawn)(Job::new(move || {
             let _alive = alive;
             while let Some(index) = window.claim(count, budget) {
@@ -207,8 +244,31 @@ pub(crate) fn ordered<'job, T: Send + 'job>(
                 window.finish(index, result);
             }
         }));
+    };
+    let mut started = 0;
+    if execution.borrow.is_none() {
+        for _ in 0..workers {
+            spawn();
+        }
+        started = workers;
     }
     for index in 0..count {
+        if let Some(borrow) = execution.borrow {
+            let additional = workers.min(count - index).saturating_sub(started);
+            // Poll once per group of functions to keep scheduling out of
+            // the sink's hottest loop. The initial poll also covers index 0.
+            if additional > 0 && index.is_multiple_of(16) {
+                let granted = borrow(additional).min(additional);
+                for _ in 0..granted {
+                    spawn();
+                }
+                started += granted;
+            }
+            if started == 0 {
+                let claimed = window.claim(count, budget).expect("work remains");
+                window.finish(claimed, Ok(compile(claimed, pipeline.serial())));
+            }
+        }
         let result = match window.take() {
             Ok(result) => result,
             Err(panic) => std::panic::resume_unwind(panic),

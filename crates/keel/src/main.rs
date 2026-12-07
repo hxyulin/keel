@@ -363,6 +363,14 @@ impl Options {
 
     /// Explicit pipelines override tier presets, independently of flag order.
     fn optimize(&self, module: &mut Module) -> Result<(), String> {
+        self.optimize_with_schedule(module, None)
+    }
+
+    fn optimize_with_schedule<'batch>(
+        &self,
+        module: &mut Module,
+        batch_schedule: Option<&'batch keel_util::workers::BorrowWorkers<'batch>>,
+    ) -> Result<(), String> {
         if self.fast_math || !self.optimization_defaults.is_empty() {
             let mut changed = false;
             for function in &mut module.functions {
@@ -397,7 +405,7 @@ impl Options {
             .as_ref()
             .map(|names| names.iter().map(String::as_str).collect())
             .unwrap_or_else(|| self.optimization.pipeline().to_vec());
-        self.run_optimization(module, &names, self.vector_target())
+        self.run_optimization(module, &names, self.vector_target(), batch_schedule)
     }
 
     fn optimization_context(
@@ -432,11 +440,12 @@ impl Options {
         Ok(context)
     }
 
-    fn run_optimization(
+    fn run_optimization<'batch>(
         &self,
         module: &mut Module,
         names: &[&str],
         target: keel_opt::VectorTarget,
+        batch_schedule: Option<&'batch keel_util::workers::BorrowWorkers<'batch>>,
     ) -> Result<(), String> {
         let workers = batch_objects::optimizer_workers(self);
         let context = self.optimization_context(target)?;
@@ -453,6 +462,11 @@ impl Options {
                 let result = pipeline.trace(&mut trace).run(module);
                 batch_objects::append_trace(&trace);
                 return result.map_err(|e| e.to_string());
+            }
+            if let Some(borrow) = batch_schedule {
+                return pipeline
+                    .run_with_schedule(module, borrow)
+                    .map_err(|e| e.to_string());
             }
             return pipeline.run(module).map_err(|e| e.to_string());
         };
@@ -1687,14 +1701,14 @@ fn run(args: Vec<String>) -> Result<(), String> {
 /// Produce source or an object without crossing a process or filesystem boundary.
 /// The module is released as soon as code generation no longer needs it.
 fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
-    emit_module_to(opts, module, None)
+    emit_module_to(opts, module, None, None)
 }
 
 /// Generate code for `module` into an owned arm64 macOS link unit, as
 /// `--emit-object` would, without encoding a Mach-O file.
 fn module_unit(opts: &Options, module: Module) -> Result<keel_object::Object, String> {
     let mut unit = None;
-    emit_module_to(opts, module, Some(&mut unit))?;
+    emit_module_to(opts, module, Some(&mut unit), None)?;
     unit.ok_or_else(|| "code generation produced no unit".into())
 }
 
@@ -1703,6 +1717,7 @@ fn emit_module_to(
     opts: &Options,
     mut module: Module,
     unit: Option<&mut Option<keel_object::Object>>,
+    codegen_schedule: Option<&keel_util::workers::BorrowWorkers<'_>>,
 ) -> Result<(), String> {
     let target = opts.target()?;
     if opts.expands_small_memory() {
@@ -1760,6 +1775,7 @@ fn emit_module_to(
         }
         _ => (threads.get() > 1).then_some(threads),
     };
+    let codegen_schedule = codegen_schedule.filter(|_| parallel_workers.is_some());
     // A large function at the head of the queue holds back the output;
     // the other workers keep compiling up to this many functions ahead.
     // On sqlite3.c at -O, object codegen took 20% longer with 64 than
@@ -1841,13 +1857,28 @@ fn emit_module_to(
             if parallel_workers.is_none() {
                 return request.program_chunks(&module, &mut sink);
             }
+            // Even on error, the scope joins the workers before these slots
+            // are returned to the batch.
+            let loans = std::cell::RefCell::new(Vec::new());
             std::thread::scope(|scope| {
-                keel_codegen::parallel::program_chunks(
-                    &module,
-                    parallel,
-                    &worker_spawner(scope),
-                    &mut sink,
-                )
+                let spawn = worker_spawner(scope);
+                if let Some(borrow) = codegen_schedule {
+                    return keel_codegen::parallel::program_chunks_growing(
+                        &module,
+                        parallel,
+                        &spawn,
+                        &|requested| {
+                            let slots = borrow(requested);
+                            let count = slots.count();
+                            if count != 0 {
+                                loans.borrow_mut().push(slots);
+                            }
+                            count
+                        },
+                        &mut sink,
+                    );
+                }
+                keel_codegen::parallel::program_chunks(&module, parallel, &spawn, &mut sink)
             })
         })?;
         if let Some(unit) = unit {
@@ -1963,6 +1994,7 @@ fn worker_spawner<'scope>(
 ) -> impl Fn(keel_codegen::parallel::Job<'scope>) {
     let started = std::cell::Cell::new(false);
     let refused = std::cell::Cell::new(false);
+    let threads = std::cell::RefCell::new(keel_util::workers::WorkerJoins::default());
     move |job| {
         if refused.get() {
             return;
@@ -1971,7 +2003,10 @@ fn worker_spawner<'scope>(
             .stack_size(8 << 20)
             .spawn_scoped(scope, move || job.run());
         match worker {
-            Ok(_) => started.set(true),
+            Ok(worker) => {
+                started.set(true);
+                threads.borrow_mut().push(worker);
+            }
             Err(error) if !started.get() => {
                 panic!("cannot start a code generation thread: {error}")
             }
@@ -2149,6 +2184,22 @@ fn c_module(
     input: &str,
     cache: Option<&mut keel_c::PreprocessCache>,
 ) -> Result<Module, String> {
+    c_module_with_workers(
+        opts,
+        input,
+        cache,
+        batch_objects::frontend_workers(opts),
+        None,
+    )
+}
+
+fn c_module_with_workers<'batch>(
+    opts: &Options,
+    input: &str,
+    cache: Option<&mut keel_c::PreprocessCache>,
+    limit: std::num::NonZeroUsize,
+    schedule: Option<&'batch keel_util::workers::BorrowWorkers<'batch>>,
+) -> Result<Module, String> {
     let mut module = {
         let src = input::Source::open(input).map_err(|e| format!("{input}: {e}"))?;
         let text = src.text().map_err(|e| format!("{input}: {e}"))?;
@@ -2161,7 +2212,10 @@ fn c_module(
             x86_baseline: Some(opts.x86_features),
         };
         let mut warnings = Vec::new();
-        let workers = batch_objects::frontend_workers(opts);
+        let workers = schedule.map_or_else(
+            || limit.into(),
+            |borrow| keel_c::FrontendWorkers::scheduled(limit, borrow),
+        );
         let language = keel_c::LanguageOptions {
             share_inline_regions: opts.optimization == keel_opt::OptimizationTier::Size
                 && opts.passes.is_none()
@@ -2181,7 +2235,7 @@ fn c_module(
         };
         // A tiny source such as hello world cannot repay thread startup.
         const MIN_OVERLAP_BYTES: usize = 256;
-        let result = if workers.get() > 1
+        let result = if limit.get() > 1
             && text.len() >= MIN_OVERLAP_BYTES
             && !input.ends_with(".i")
             && !opts.save_temps
@@ -3196,7 +3250,7 @@ mod vector_context_tests {
         assert_eq!(context.target, keel_opt::VectorTarget::Portable);
         assert_eq!(context.capabilities, keel_ir::VectorCapabilities::BASELINE);
         let mut module = keel_ir::parse("func @f() {\nblock0:\n return\n}").unwrap();
-        opts.run_optimization(&mut module, &["dce"], context.target)
+        opts.run_optimization(&mut module, &["dce"], context.target, None)
             .unwrap();
     }
 

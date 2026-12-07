@@ -6,9 +6,12 @@ use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, ScopedJoinHandle};
 
-use super::{Options, c_module, codegen_threads, emit_module};
+use keel_util::workers::WorkerSlots;
+
+use super::{Options, c_module_with_workers, codegen_threads, emit_module, emit_module_to};
 
 thread_local! {
     // Only input workers install a buffer. Single-file and LTO diagnostics
@@ -59,6 +62,9 @@ struct Job {
     size: u64,
     result: OnceLock<(bool, Vec<u8>)>,
 }
+
+const LARGE_SOURCE: u64 = 64 << 10;
+const VERY_LARGE_SOURCE: u64 = 1 << 20;
 
 pub(super) fn run(mut opts: Options) -> Result<(), String> {
     let mut jobs = Vec::new();
@@ -121,31 +127,25 @@ pub(super) fn run(mut opts: Options) -> Result<(), String> {
     let mut order: Vec<_> = jobs.iter().collect();
     // Give larger files a head start. Only the result drain uses input order.
     order.sort_by_key(|job| Reverse(job.size));
-    // A large TU can spend longer in its frontend than the rest of the queue
-    // spends compiling. Keep its preprocessing overlap even under load.
-    const LARGE_SOURCE: u64 = 1 << 20;
-    let reserve_frontend = total.get() >= 8
-        && jobs.len() >= total.get()
-        && order[0].size >= LARGE_SOURCE
-        && !order[0].input.ends_with(".i")
-        && !opts.save_temps
-        && !opts.user_dependencies
-        && frontend_workers(&opts).get() > 1;
-    let budget = Budget {
-        order: &order,
-        reserve_frontend,
-        dispatch: Mutex::new(Dispatch {
-            next: 0,
-            free: total.get(),
-        }),
-        released: Condvar::new(),
-    };
+    let second_large = order
+        .get(1)
+        .is_some_and(|job| job.size >= VERY_LARGE_SOURCE);
+    // Unoptimized builds with several very large inputs can use a larger
+    // share of the budget to lower and generate code for those inputs.
+    let runners = if second_large && !opts.optimizes() {
+        total.get().div_ceil(2)
+    } else if opts.jobs.is_none() || order[0].size >= LARGE_SOURCE {
+        total.get() - total.get() / 3
+    } else {
+        total.get()
+    }
+    .min(jobs.len());
     opts.atomic_object = true;
-    let worker = || {
+    let worker = |budget: &Budget<'_, '_>| {
         profiling::register_thread!("keel C input");
-        while let Some((job, _slot, frontend)) = budget.take() {
+        while let Some(job) = budget.take() {
             DIAGNOSTICS.with(|buffer| *buffer.borrow_mut() = Some(Vec::new()));
-            let result = compile(job, &opts, &budget, frontend);
+            let result = compile(job, &opts, budget);
             if let Err(error) = &result {
                 diagnostic(format_args!("keel: {error}"));
             }
@@ -157,18 +157,34 @@ pub(super) fn run(mut opts: Options) -> Result<(), String> {
             );
         }
     };
-    std::thread::scope(|scope| {
-        for _ in 1..jobs.len().min(total.get()) {
-            if std::thread::Builder::new()
+    thread::scope(|scope| {
+        let budget = Arc::new(Budget {
+            order: &order,
+            total: total.get(),
+            dispatch: Mutex::new(Dispatch {
+                next: 0,
+                borrowed: 0,
+                starting: runners - 1,
+                runners: Vec::with_capacity(runners - 1),
+            }),
+        });
+        for _ in 1..runners {
+            let budget_for_runner = Arc::clone(&budget);
+            let runner = thread::Builder::new()
                 .stack_size(16 << 20)
-                .spawn_scoped(scope, worker)
-                .is_err()
-            {
-                // The caller and any workers already started drain the queue.
-                break;
+                .spawn_scoped(scope, move || worker(&budget_for_runner));
+            let mut dispatch = budget.dispatch.lock().expect("dispatch lock poisoned");
+            dispatch.starting -= 1;
+            match runner {
+                Ok(thread) => dispatch.runners.push(thread),
+                Err(_) => {
+                    // The caller and any workers already started drain the queue.
+                    dispatch.starting = 0;
+                    break;
+                }
             }
         }
-        worker();
+        worker(&budget);
     });
 
     let mut success = true;
@@ -196,42 +212,43 @@ fn path_key(path: &Path) -> std::path::PathBuf {
     }
 }
 
-fn compile(
-    job: &Job,
-    common: &Options,
-    budget: &Budget<'_>,
-    frontend: Option<Slots<'_>>,
-) -> Result<(), String> {
+fn compile(job: &Job, common: &Options, budget: &Budget<'_, '_>) -> Result<(), String> {
     let mut opts = common.clone();
     opts.output = Some(job.output.clone());
     if opts.user_dependencies {
         opts.dependency_file = Some(dependency_name(&job.output));
     }
-    let mut module = {
-        let slots = frontend.unwrap_or_else(|| budget.lend(frontend_workers(&opts)));
-        opts.frontend_threads = Some(slots.workers());
-        c_module(&opts, &job.input, None)?
-    };
-    {
-        let slots = budget.lend(optimizer_workers(&opts));
-        opts.opt_threads = Some(slots.workers());
-        opts.optimize(&mut module)
-            .map_err(|e| format!("{}: {e}", job.input))?;
+    let parallel = budget.total > 1 && job.size >= LARGE_SOURCE;
+    let moderate_batch =
+        budget.order.len() <= budget.total / 4 && budget.order[0].size < VERY_LARGE_SOURCE;
+    if !parallel {
+        opts.frontend_threads = Some(NonZeroUsize::MIN);
+        opts.opt_threads = Some(NonZeroUsize::MIN);
+    } else if job.size >= VERY_LARGE_SOURCE && budget.order[1].size < VERY_LARGE_SOURCE {
+        // A lone large input can keep lowering while the small jobs drain.
+        opts.frontend_threads
+            .get_or_insert(NonZeroUsize::new(4).unwrap());
+    } else if moderate_batch {
+        opts.opt_threads
+            .get_or_insert(NonZeroUsize::new(2).unwrap());
     }
-    let requested = if opts.frame_warning_limit.is_some() {
-        NonZeroUsize::MIN
-    } else {
-        let threads = codegen_threads(&opts, &module);
-        opts.codegen_threads = Some(threads);
-        if threads == NonZeroUsize::MIN {
-            threads
-        } else {
-            threads.saturating_add(1)
+    let borrow = |requested| budget.lend(requested);
+    let schedule: Option<&keel_util::workers::BorrowWorkers<'_>> = parallel.then_some(&borrow);
+    let mut module =
+        c_module_with_workers(&opts, &job.input, None, frontend_workers(&opts), schedule)?;
+    opts.optimize_with_schedule(&mut module, schedule)
+        .map_err(|e| format!("{}: {e}", job.input))?;
+    if parallel && opts.frame_warning_limit.is_none() {
+        if opts.codegen_threads.is_none() {
+            let cap = NonZeroUsize::new(if moderate_batch { 4 } else { 8 }).unwrap();
+            opts.codegen_threads = Some(codegen_threads(&opts, &module).min(cap));
         }
-    };
-    let slots = budget.lend(requested);
-    opts.codegen_slots = Some(slots.workers());
-    emit_module(&opts, module).map_err(|e| format!("{}: {e}", job.input))
+        emit_module_to(&opts, module, None, schedule)
+    } else {
+        opts.codegen_slots = Some(NonZeroUsize::MIN);
+        emit_module(&opts, module)
+    }
+    .map_err(|e| format!("{}: {e}", job.input))
 }
 
 pub(super) fn limit_frontend(opts: &mut Options, limit: NonZeroUsize) {
@@ -256,78 +273,140 @@ pub(super) fn optimizer_workers(opts: &Options) -> NonZeroUsize {
         .unwrap_or_else(|| available_workers().min(NonZeroUsize::new(8).unwrap()))
 }
 
-struct Budget<'a> {
+struct Budget<'a, 'scope> {
     order: &'a [&'a Job],
-    reserve_frontend: bool,
-    dispatch: Mutex<Dispatch>,
-    released: Condvar,
+    total: usize,
+    dispatch: Mutex<Dispatch<'scope>>,
 }
 
-struct Dispatch {
+struct Dispatch<'scope> {
     next: usize,
-    free: usize,
+    borrowed: usize,
+    starting: usize,
+    runners: Vec<ScopedJoinHandle<'scope, ()>>,
 }
 
-impl Budget<'_> {
-    fn take(&self) -> Option<(&Job, Slots<'_>, Option<Slots<'_>>)> {
+impl Budget<'_, '_> {
+    fn take(&self) -> Option<&Job> {
         let mut dispatch = self.dispatch.lock().expect("dispatch lock poisoned");
-        while dispatch.free == 0 && dispatch.next < self.order.len() {
-            dispatch = self
-                .released
-                .wait(dispatch)
-                .expect("dispatch lock poisoned");
-        }
         let job = self.order.get(dispatch.next)?;
-        let frontend = (dispatch.next == 0 && self.reserve_frontend).then(|| self.slots(1));
         dispatch.next += 1;
-        dispatch.free -= 1 + usize::from(frontend.is_some());
-        Some((job, self.slots(1), frontend))
+        Some(job)
     }
 
-    // Each queued input has first claim on one slot. A running input can
-    // borrow surplus slots for its current stage using the existing stage
-    // workers. It releases them before starting the next stage. A borrower
-    // never waits for another input to finish or starts another input runner.
-    fn lend(&self, requested: NonZeroUsize) -> Slots<'_> {
+    // Every input runner holds a slot, including the calling thread. Reuse
+    // its slot only after joining it, even if it has finished compiling.
+    fn lend(&self, requested: usize) -> WorkerSlots<'_> {
+        if requested == 0 {
+            return WorkerSlots::empty();
+        }
         let mut dispatch = self.dispatch.lock().expect("dispatch lock poisoned");
-        let queued = self.order.len() - dispatch.next;
-        let count = dispatch
-            .free
-            .saturating_sub(queued)
-            .min(requested.get() - 1);
-        dispatch.free -= count;
-        self.slots(count)
-    }
-
-    fn slots(&self, count: usize) -> Slots<'_> {
-        Slots {
-            dispatch: &self.dispatch,
-            released: &self.released,
-            count,
-        }
-    }
-}
-
-struct Slots<'a> {
-    dispatch: &'a Mutex<Dispatch>,
-    released: &'a Condvar,
-    count: usize,
-}
-
-impl Slots<'_> {
-    fn workers(&self) -> NonZeroUsize {
-        NonZeroUsize::new(self.count + 1).expect("includes the input worker")
-    }
-}
-
-impl Drop for Slots<'_> {
-    fn drop(&mut self) {
-        if self.count != 0 {
-            let mut dispatch = self.dispatch.lock().expect("dispatch lock poisoned");
-            if dispatch.free == 0 {
-                self.released.notify_one();
+        if dispatch.next == self.order.len() {
+            let mut index = 0;
+            while index < dispatch.runners.len() {
+                if dispatch.runners[index].is_finished() {
+                    if let Err(panic) = dispatch.runners.swap_remove(index).join() {
+                        drop(dispatch);
+                        std::panic::resume_unwind(panic);
+                    }
+                } else {
+                    index += 1;
+                }
             }
-            dispatch.free += self.count;
         }
+        let inputs = 1 + dispatch.starting + dispatch.runners.len();
+        let count = (self.total - inputs - dispatch.borrowed).min(requested);
+        if count == 0 {
+            return WorkerSlots::empty();
+        }
+        dispatch.borrowed += count;
+        WorkerSlots::new(count, move || {
+            self.dispatch
+                .lock()
+                .expect("dispatch lock poisoned")
+                .borrowed -= count;
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::mpsc::{self, Receiver};
+
+    #[test]
+    fn joins_input_runners_before_reusing_their_slots() {
+        let job = Job {
+            input: "bad.c".into(),
+            output: "bad.o".into(),
+            size: 0,
+            result: OnceLock::new(),
+        };
+        let running = AtomicUsize::new(1); // The caller.
+        let peak = AtomicUsize::new(1);
+        thread::scope(|scope| {
+            let (ready, arrived) = mpsc::channel();
+            let observe = |stop: Receiver<()>| {
+                let ready = ready.clone();
+                let running = &running;
+                let peak = &peak;
+                move || {
+                    peak.fetch_max(running.fetch_add(1, Relaxed) + 1, Relaxed);
+                    ready.send(()).unwrap();
+                    let _ = stop.recv();
+                    running.fetch_sub(1, Relaxed);
+                }
+            };
+            let (stop_runner, run_input) = mpsc::channel();
+            let budget = Budget {
+                order: &[&job],
+                total: 4,
+                dispatch: Mutex::new(Dispatch {
+                    next: 0,
+                    borrowed: 0,
+                    starting: 0,
+                    runners: vec![scope.spawn(observe(run_input))],
+                }),
+            };
+            assert!(budget.take().is_some());
+            arrived.recv().unwrap();
+            let fail_input = || -> Result<(), &'static str> {
+                let stage = budget.lend(4);
+                assert_eq!(stage.count(), 2);
+                thread::scope(|scope| {
+                    let mut workers = keel_util::workers::WorkerJoins::default();
+                    let mut stops = Vec::new();
+                    for _ in 0..stage.count() {
+                        let (stop, run) = mpsc::channel();
+                        stops.push(stop);
+                        workers.push(scope.spawn(observe(run)));
+                    }
+                    for _ in 0..stage.count() {
+                        arrived.recv().unwrap();
+                    }
+                    assert_eq!(budget.lend(1).count(), 0);
+                });
+                // Returning an input error also drops the stage reservation.
+                Err("failed input")
+            };
+            assert_eq!(fail_input(), Err("failed input"));
+            assert_eq!(peak.load(Relaxed), 4);
+            assert_eq!(budget.lend(4).count(), 2);
+            drop(stop_runner);
+            // The runner may still be shutting down. A future stage can use
+            // its slot as soon as it has joined.
+            loop {
+                let next_stage = budget.lend(4);
+                if next_stage.count() == 3 {
+                    assert_eq!(running.load(Relaxed), 1);
+                    break;
+                }
+                assert_eq!(next_stage.count(), 2);
+                thread::yield_now();
+            }
+            assert_eq!(budget.lend(4).count(), 3);
+            assert!(budget.take().is_none());
+        });
     }
 }

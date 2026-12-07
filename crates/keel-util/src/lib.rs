@@ -5,3 +5,4 @@ pub mod fs;
 pub mod fxhash;
 pub mod leb128;
 pub mod string_table;
+pub mod workers;

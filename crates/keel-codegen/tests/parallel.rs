@@ -185,6 +185,29 @@ block2:
         bytes,
         keel_asm::assemble_program_for(target, &program).unwrap()
     );
+    let mut growing = keel_asm_ir::Program::new();
+    let polls = std::cell::Cell::new(0);
+    std::thread::scope(|scope| {
+        parallel::program_chunks_growing(
+            &module,
+            config,
+            &|job| {
+                scope.spawn(move || job.run());
+            },
+            &|requested| {
+                let poll = polls.get();
+                polls.set(poll + 1);
+                if poll == 0 { 0 } else { requested }
+            },
+            &mut |part| growing.append(part),
+        )
+    })
+    .unwrap();
+    assert_eq!(polls.get(), 2);
+    assert_eq!(
+        bytes,
+        keel_asm::assemble_program_for(target, &growing).unwrap()
+    );
     let mut threaded_text = String::new();
     std::thread::scope(|scope| {
         parallel::text_chunks(

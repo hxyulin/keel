@@ -851,16 +851,17 @@ impl OptimizeOptions {
 
 /// Invocation numbering, the bisect limit, the trace sink and the inlining
 /// allowance and limits.
-struct Trace<'a, 'o> {
+struct Trace<'a, 'o, 'batch> {
     options: &'o OptimizeOptions,
     out: Option<&'a mut dyn std::io::Write>,
     invocations: usize,
     inline_allowance: usize,
     inline_limits: InlineLimits,
     workers: std::num::NonZeroUsize,
+    batch_schedule: Option<&'batch keel_util::workers::BorrowWorkers<'batch>>,
 }
 
-impl Trace<'_, '_> {
+impl Trace<'_, '_, '_> {
     /// Whether the bisect limit leaves no invocation to run.
     fn exhausted(&self) -> bool {
         self.options
@@ -1405,7 +1406,25 @@ impl<'a> Pipeline<'a> {
     /// [compacts](Function::compact) every function, so instruction handles
     /// from before the run are invalid afterwards; instructions keep their
     /// printed names ([`Function::inst_name`]).
-    pub fn run(mut self, module: &mut Module) -> Result<(), OptError> {
+    pub fn run(self, module: &mut Module) -> Result<(), OptError> {
+        self.run_using(module, None)
+    }
+
+    /// Like [Self::run], borrowing additional workers for each eligible
+    /// function-pass batch up to the limit set by [Self::workers].
+    pub fn run_with_schedule<'batch>(
+        self,
+        module: &mut Module,
+        borrow: &'batch keel_util::workers::BorrowWorkers<'batch>,
+    ) -> Result<(), OptError> {
+        self.run_using(module, Some(borrow))
+    }
+
+    fn run_using<'batch>(
+        mut self,
+        module: &mut Module,
+        batch_schedule: Option<&'batch keel_util::workers::BorrowWorkers<'batch>>,
+    ) -> Result<(), OptError> {
         validate_cleanup(&self.passes, &[]);
         if module.special_entry_contract().is_some() {
             return Ok(());
@@ -1447,6 +1466,7 @@ impl<'a> Pipeline<'a> {
             inline_allowance: self.inline_allowance,
             inline_limits: self.inline_limits,
             workers: self.workers,
+            batch_schedule,
         };
         let result = match function_policy::run(
             module,
@@ -1675,7 +1695,7 @@ fn execute_pipeline(
     passes: &[&dyn Pass],
     context: OptimizationContext,
     report: Option<&mut OptimizationReport>,
-    trace: &mut Trace<'_, '_>,
+    trace: &mut Trace<'_, '_, '_>,
 ) -> Result<(), OptError> {
     execute_sequence(module, passes, context, report, trace, None, None)
 }
@@ -1685,7 +1705,7 @@ fn execute_sequence(
     passes: &[&dyn Pass],
     context: OptimizationContext,
     mut report: Option<&mut OptimizationReport>,
-    trace: &mut Trace<'_, '_>,
+    trace: &mut Trace<'_, '_, '_>,
     parent_index: Option<usize>,
     scope: Option<&dyn Fn(&Function) -> bool>,
 ) -> Result<(), OptError> {
@@ -1730,6 +1750,19 @@ fn execute_sequence(
         && options.bisect_limit.is_none()
         && !options.traces()
         && !cfg!(feature = "profile-with-tracy");
+    let min_functions = if can_batch
+        && trace.batch_schedule.is_some()
+        && module
+            .functions
+            .iter()
+            .map(Function::num_insts)
+            .sum::<usize>()
+            >= 8_192
+    {
+        32
+    } else {
+        parallel::MIN_FUNCTIONS
+    };
     let repeated = repeated_round(passes);
     let first_round = repeated.start - repeated.len();
     let mut remaining = passes.iter().copied().enumerate().peekable();
@@ -1746,7 +1779,7 @@ fn execute_sequence(
             continue;
         }
         if can_batch
-            && module.functions.len() >= parallel::MIN_FUNCTIONS
+            && module.functions.len() >= min_functions
             && pass.parallel_function_pass()
             && (target != VectorTarget::X86Sse2
                 || module
@@ -1766,13 +1799,22 @@ fn execute_sequence(
                     batch.push(pass);
                 }
             }
+            let slots = trace
+                .batch_schedule
+                .map(|borrow| borrow(parallel_workers - 1));
+            let workers = match &slots {
+                Some(slots) => {
+                    parallel::Workers::Borrowed(1 + slots.count().min(parallel_workers - 1))
+                }
+                None => parallel::Workers::Fixed(parallel_workers),
+            };
             parallel::run_batch(
                 &mut module.functions,
                 &mut canonical,
                 &mut versions,
                 &batch,
                 context,
-                parallel_workers,
+                workers,
                 repeats,
             );
             continue;

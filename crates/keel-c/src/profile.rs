@@ -69,7 +69,7 @@ pub fn compile(
         .run(
             &mut Vec::new(),
             &mut keel_opt::InlineBranchHints::default(),
-            std::num::NonZeroUsize::MIN,
+            std::num::NonZeroUsize::MIN.into(),
         )
         .map_err(|e| diagnostic(&files, e))?;
     crate::apply_function_binding(&mut module, opts.target, crate::FunctionBinding::default());

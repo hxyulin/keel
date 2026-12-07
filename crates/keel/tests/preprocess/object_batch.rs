@@ -68,7 +68,12 @@ fn batch_groups_warnings_and_errors_in_order_and_continues() {
         dir.join("first.c"),
         "#if FIRST_MISSING\n#endif\nint first(void) { volatile int a[32]; a[1] = 0; return a[1]; }\n",
     ).unwrap();
-    fs::write(dir.join("bad.c"), "#error BAD_INPUT\n").unwrap();
+    // Qualify for a frontend helper before failing in preprocessing.
+    fs::write(
+        dir.join("bad.c"),
+        format!("/*{}*/\n#error BAD_INPUT\n", " padding".repeat(8 * 1024)),
+    )
+    .unwrap();
     fs::write(
         dir.join("last.c"),
         "#if LAST_MISSING\n#endif\nint last(void) { return 3; }\n",

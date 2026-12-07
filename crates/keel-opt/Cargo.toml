@@ -13,6 +13,7 @@ profile-with-tracy = ["profiling/profile-with-tracy"]
 [dependencies]
 profiling.workspace = true
 keel-ir = { path = "../keel-ir" }
+keel-util = { path = "../keel-util" }
 
 [dev-dependencies]
 keel-ir-interp = { path = "../keel-ir-interp" }

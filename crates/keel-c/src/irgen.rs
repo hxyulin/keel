@@ -245,14 +245,18 @@ impl<'p> Gen<'p> {
         mut self,
         warnings: &mut Vec<Error>,
         branch_hints: &mut keel_opt::InlineBranchHints,
-        workers: std::num::NonZeroUsize,
+        workers: crate::FrontendWorkers<'_>,
     ) -> R<Module> {
         self.module.assembly = self.p.assembly.to_vec();
         if self.p.c_layout != CDataLayout::NATIVE_LP64 {
             self.check_private_scalar_profile()?;
         }
-        let pool = self.lowering_pool(workers);
-        self.validate_definitions(pool.as_ref())?;
+        let count = self.lowering_workers(workers.limit);
+        let schedule = workers.borrow.map(|borrow| (borrow, count));
+        let pool = (schedule.is_none() && count > 0)
+            .then(|| Self::lowering_pool(count).build().ok())
+            .flatten();
+        self.with_lowering_pool(schedule, pool.as_ref(), Self::validate_definitions)?;
         for global in self.p.globals {
             if global.defined && !global.compound_literal && !matches!(global.ty, Ty::Func(_)) {
                 self.p.check_value_type(&global.ty, Loc::default())?;
@@ -403,10 +407,13 @@ impl<'p> Gen<'p> {
                 self.use_global(g);
             }
         }
-        let mut lowered = pool
-            .as_ref()
-            .filter(|_| !self.worklist.is_empty())
-            .map(|pool| self.lower_bodies(pool));
+        let mut lowered = if self.worklist.is_empty() {
+            None
+        } else {
+            self.with_lowering_pool(schedule, pool.as_ref(), |generator, pool| {
+                pool.map(|pool| generator.lower_bodies(pool))
+            })
+        };
         drop(pool);
         // Emit in source order, then whatever those refer to.
         self.worklist.reverse();

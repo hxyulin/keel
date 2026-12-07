@@ -167,12 +167,26 @@ status, and replaces each object only after writing it in full.
 
 `-j N` sets the process-wide worker budget for independent object compilation.
 A batch defaults to the number of available CPUs and starts larger sources
-first. Every queued input has first claim on one worker. A running input can
-borrow surplus workers for its current stage, subject to that stage's
-`--frontend-threads`, `--opt-threads` and `--codegen-threads` limits. With at
-least eight workers, the largest raw input can keep a second worker for
-preprocessing when its source is at least 1 MiB. `-j 1` runs all stages
-serially. Single-input invocations without `-j` use their usual stage defaults.
+first. By default, about two thirds of the budget run inputs and the rest
+are available to their stages. An explicit budget can all go to inputs
+under 64 KiB, which run their stages serially. An unoptimized batch with
+multiple inputs of at least 1 MiB uses about half its budget for input
+workers.
+
+Larger inputs request extra workers for preprocessing, validation, body
+lowering, each eligible optimizer batch and during native code generation.
+These requests use the available slots immediately. Finishing stages return
+their slots after joining their workers. Input workers return their slots
+after they finish and are joined. The budget includes the driver and every
+worker, including threads waiting for a stage or for ordered output.
+
+The stage flags cap each eligible stage. Without overrides, batch code
+generation uses up to eight helpers. A batch with at most one input per
+four slots and no input of at least 1 MiB limits code generation to four
+helpers and optimization to two workers. If only one source in the batch
+is at least 1 MiB, it can use up to four frontend helpers. `-j 1` runs all
+stages serially.
+Single-input invocations without `-j` use their usual stage defaults.
 
 For raw C inputs, `-MMD` writes one `.d` file per object with its
 non-system dependencies. `-save-temps=obj` keeps each input's `.i` and `.s`

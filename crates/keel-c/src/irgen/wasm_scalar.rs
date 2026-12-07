@@ -324,7 +324,7 @@ pub(crate) fn lower(src: &str, debug: bool) -> R<Module> {
     let module = Gen::new(&p, funcs, &files, debug).run(
         &mut Vec::new(),
         &mut keel_opt::InlineBranchHints::default(),
-        std::num::NonZeroUsize::MIN,
+        std::num::NonZeroUsize::MIN.into(),
     )?;
     keel_ir::verify_module_with_layout(&module, keel_ir::DataLayout::WASM32).map_err(|e| {
         Error::new(

@@ -4,6 +4,7 @@ use keel_ir::{Function, Module};
 use keel_opt::{
     OptimizationContext, OptimizationReport, OptimizeOptions, Pass, Pipeline, VectorTarget,
 };
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
@@ -157,6 +158,41 @@ fn respects_worker_budget_and_keeps_diagnostics_serial() {
             assert_eq!(trace.lines().count(), FUNCTIONS);
             assert_eq!(trace.lines().next(), Some("bisect: 1 record-threads @f0"));
         }
+    }
+}
+
+#[test]
+fn borrows_fresh_workers_after_a_module_pass() {
+    use keel_util::workers::WorkerSlots;
+
+    let mut module = large_module();
+    let first = RecordThreads::default();
+    let second = RecordThreads::default();
+    let barrier = keel_opt::find_pass("compact-unused-functions").unwrap();
+    let granted = Cell::new(0);
+    let active = Cell::new(false);
+    let borrow = |max| {
+        assert!(!active.replace(true));
+        let count = granted.replace(max);
+        WorkerSlots::new(count, || active.set(false))
+    };
+    Pipeline::new(&[&first, barrier, &second])
+        .workers(FOUR)
+        .run_with_schedule(&mut module, &borrow)
+        .unwrap();
+    assert!(!active.get());
+    let can_batch = !cfg!(any(
+        debug_assertions,
+        feature = "profile-with-tracy",
+        feature = "verify-each"
+    ));
+    assert_eq!(first.0.into_inner().unwrap().len(), 1);
+    if can_batch {
+        assert_eq!(granted.get(), 3);
+        assert!(second.0.into_inner().unwrap().len() > 1);
+    } else {
+        assert_eq!(granted.get(), 0);
+        assert_eq!(second.0.into_inner().unwrap().len(), 1);
     }
 }
 
