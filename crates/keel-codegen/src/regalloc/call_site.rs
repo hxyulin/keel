@@ -36,6 +36,7 @@ fn scan(
             } else {
                 weighted::LengthPenalty::Linear
             },
+            pass_through_homes: tier == AllocationTier::Bounded,
         },
     )
     .0

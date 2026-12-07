@@ -886,6 +886,15 @@ On x86-64, for functions with large dense switches, its spill score
 divides weighted operand traffic by the integer square root of live interval
 length. Its spill homes use Compact's copy preferences to reduce moves
 along dispatch edges.
+In every function, Bounded then gives a block parameter whose only uses are
+block-call arguments the spill home of a spilled argument or parameter it
+exchanges values with. The parameter leaves its register only when no owner of
+that home is live at the same time, and only when neither the loop-weighted cost
+of the copies into it nor of the copies out of it rises. Each value still has
+one location. A value that only passes through such a block then stays in its
+slot with no copy: in `sqlite3VdbeExec`, the join block before the next opcode
+no longer reloads five loop-carried values on every handler edge and stores
+them back on the back edge.
 The x86-64 policy also covers a local function with at least 128 blocks
 when it has one embedded dense switch with at least 24 cases and an incoming
 backedge from a block it dominates.

@@ -40,6 +40,7 @@ pub(super) fn allocate(input: &AllocationInput<'_>) -> Allocation {
         weighted::ScanOptions {
             length_penalty: penalty,
             compact_homes: large_dispatch,
+            pass_through_homes: true,
             ..Default::default()
         },
     );

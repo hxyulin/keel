@@ -16,6 +16,8 @@ pub(super) struct ScanOptions {
     pub compact_homes: bool,
     pub callee_first: bool,
     pub length_penalty: LengthPenalty,
+    /// Move pass-through block parameters into a partner's spill home.
+    pub pass_through_homes: bool,
 }
 
 pub(super) fn block_weights(func: &Function, cfg: &ControlFlowGraph, order: &[Block]) -> Vec<u32> {
@@ -115,7 +117,241 @@ pub(super) fn allocate<'a>(
     } else {
         assign_spill_slots(&mut spills, &mut locs)
     };
+    if options.pass_through_homes && !spills.is_empty() {
+        pass_through_homes(
+            func, selection, &order, intervals, &spills, weights, &mut locs,
+        );
+    }
     (baseline_allocation(order, locs, slots, pools), spills)
+}
+
+/// Rounds for a chain of pass-through parameters to follow one another.
+const ROUNDS: usize = 4;
+
+/// Weighted cost of one edge transfer: a register move, a load or store,
+/// or a load and store through a scratch register.
+fn transfer_cost(dst: Loc, src: Loc) -> u64 {
+    match (dst, src) {
+        _ if dst == src => 0,
+        (Loc::Stack(_), Loc::Stack(_)) => 3,
+        (Loc::Stack(_), _) | (_, Loc::Stack(_)) => 2,
+        _ => 1,
+    }
+}
+
+/// A block parameter in a register whose only uses are block-call
+/// arguments only carries a value between edges. When its incoming
+/// arguments or the parameters it feeds are spilled, keeping it in a
+/// register costs a load on the way in and a store on the way out. Give it
+/// a partner's spill home instead when no owner of that home is live at
+/// the same time, the loop-weighted transfer cost falls, and neither the
+/// copies into it nor the copies out of it cost more. A value that passes
+/// through unchanged then stays in memory with no copy at all.
+fn pass_through_homes(
+    func: &Function,
+    selection: &crate::select::Selection,
+    order: &[Block],
+    intervals: &[Interval],
+    spills: &[&Interval],
+    weights: &[u32],
+    locs: &mut [Vec<Option<Loc>>; 2],
+) {
+    let n = func.num_values();
+    // Block-call edges as (weight, parameter, argument). Only terminators
+    // branch, so the scan stays off ordinary instructions.
+    let mut edges = Vec::new();
+    let mut invoke_edges = Vec::new();
+    for &block in order {
+        let Some(&last) = func.block_insts(block).last() else {
+            continue;
+        };
+        let data = func.inst_data(last);
+        let weight = u64::from(weights[block.index()]);
+        for dest in data.branch_dests() {
+            let edge = weight.min(u64::from(weights[dest.block.index()]));
+            for (&param, &arg) in func.block_params(dest.block).iter().zip(&dest.args) {
+                let arg = func.resolve(arg);
+                if matches!(data, InstData::Invoke { .. }) {
+                    invoke_edges.push((param, arg));
+                }
+                edges.push((edge, param, arg));
+            }
+        }
+    }
+    // Candidates: parameters in registers with a spilled partner.
+    let spilled = |v: Value| matches!(locs[0][v.index()], Some(Loc::Stack(_)));
+    let in_register = |v: Value| matches!(locs[0][v.index()], Some(Loc::Reg(_) | Loc::FReg(_)));
+    let is_param = |v: Value| matches!(func.value_def(v), keel_ir::ValueDef::Param(..));
+    let mut candidate = vec![false; n];
+    let mut any = false;
+    for &(_, param, arg) in &edges {
+        if in_register(param) && spilled(arg) {
+            candidate[param.index()] = true;
+            any = true;
+        }
+        if in_register(arg) && spilled(param) && is_param(arg) {
+            candidate[arg.index()] = true;
+            any = true;
+        }
+    }
+    if !any {
+        return;
+    }
+    // A parameter next to a candidate can follow it into memory.
+    for _ in 1..ROUNDS {
+        let mut grown = false;
+        for &(_, param, arg) in &edges {
+            for (a, b) in [(param, arg), (arg, param)] {
+                if candidate[b.index()] && !candidate[a.index()] && in_register(a) && is_param(a) {
+                    candidate[a.index()] = true;
+                    grown = true;
+                }
+            }
+        }
+        if !grown {
+            break;
+        }
+    }
+    for (param, arg) in invoke_edges {
+        candidate[param.index()] = false;
+        candidate[arg.index()] = false;
+    }
+    // A candidate used only as block arguments carries a value between edges.
+    let mut uses = vec![0u32; n];
+    for &block in order {
+        for &inst in func.block_insts(block) {
+            selection.for_each_operand(func, inst, |v| {
+                if candidate[v.index()] {
+                    uses[v.index()] += 1;
+                }
+            });
+        }
+    }
+    for &(_, _, arg) in &edges {
+        // Wrapping keeps a selection that drops an argument operand from
+        // qualifying: its count no longer reaches zero.
+        if candidate[arg.index()] {
+            uses[arg.index()] = uses[arg.index()].wrapping_sub(1);
+        }
+    }
+    // (edge weight, partner), sorted by candidate: incoming arguments per
+    // parameter and the parameters each candidate feeds.
+    let mut incoming: Vec<(Value, u64, Value)> = Vec::new();
+    let mut outgoing: Vec<(Value, u64, Value)> = Vec::new();
+    for &(weight, param, arg) in &edges {
+        if candidate[param.index()] {
+            incoming.push((param, weight, arg));
+        }
+        if candidate[arg.index()] {
+            outgoing.push((arg, weight, param));
+        }
+    }
+    incoming.sort_unstable_by_key(|e| e.0);
+    outgoing.sort_unstable_by_key(|e| e.0);
+    let slice = |list: &'_ [(Value, u64, Value)], v: Value| {
+        let start = list.partition_point(|e| e.0 < v);
+        let end = list.partition_point(|e| e.0 <= v);
+        list[start..end]
+            .iter()
+            .map(|&(_, w, partner)| (w, partner))
+            .collect::<Vec<_>>()
+    };
+    let mut by_value = vec![usize::MAX; n];
+    for (i, iv) in intervals.iter().enumerate() {
+        if iv.half == 0 {
+            by_value[iv.value.index()] = i;
+        }
+    }
+    // Every interval that owns each spill home.
+    let mut owners: std::collections::HashMap<u32, Vec<&Interval>> = Default::default();
+    for &iv in spills {
+        if let Some(Loc::Stack(slot)) = locs[iv.half][iv.value.index()] {
+            owners.entry(slot).or_default().push(iv);
+        }
+    }
+    // Weighted transfer cost into the parameter and out of it, kept apart:
+    // loop depth cannot tell a hot edge from a cold one at the same depth, so
+    // a new home must not make either side more expensive.
+    let cost = |locs: &[Vec<Option<Loc>>; 2],
+                into_edges: &[(u64, Value)],
+                out_edges: &[(u64, Value)],
+                home: Loc|
+     -> Option<(u64, u64)> {
+        let mut into = 0;
+        for &(weight, arg) in into_edges {
+            into += weight * transfer_cost(home, locs[0][arg.index()]?);
+        }
+        let mut out = 0;
+        for &(weight, param) in out_edges {
+            out += weight * transfer_cost(locs[0][param.index()]?, home);
+        }
+        Some((into, out))
+    };
+    // A chain of pass-through blocks moves one link per round.
+    for _ in 0..ROUNDS {
+        let mut changed = false;
+        for &block in order {
+            for &param in func.block_params(block) {
+                let p = param.index();
+                let Some(current @ (Loc::Reg(_) | Loc::FReg(_))) = locs[0][p] else {
+                    continue;
+                };
+                if !candidate[p]
+                    || uses[p] != 0
+                    || func.value_type(param) == Type::I128
+                    || by_value[p] == usize::MAX
+                {
+                    continue;
+                }
+                let into_edges = slice(&incoming, param);
+                let out_edges = slice(&outgoing, param);
+                if into_edges.is_empty() {
+                    continue;
+                }
+                let interval = &intervals[by_value[p]];
+                let Some(before) = cost(locs, &into_edges, &out_edges, current) else {
+                    continue;
+                };
+                let mut best = None;
+                for &(_, partner) in into_edges.iter().chain(&out_edges) {
+                    let Some(home @ Loc::Stack(slot)) = locs[0][partner.index()] else {
+                        continue;
+                    };
+                    if best.is_some_and(|(_, h, _)| h == home) {
+                        continue;
+                    }
+                    let same_width = by_value[partner.index()] != usize::MAX
+                        && intervals[by_value[partner.index()]].spill_units == interval.spill_units;
+                    if !same_width
+                        || owners
+                            .get(&slot)
+                            .is_some_and(|o| o.iter().any(|owner| owner.intersects(interval)))
+                    {
+                        continue;
+                    }
+                    let Some(after) = cost(locs, &into_edges, &out_edges, home) else {
+                        continue;
+                    };
+                    let total = after.0 + after.1;
+                    if after.0 <= before.0
+                        && after.1 <= before.1
+                        && total < before.0 + before.1
+                        && best.is_none_or(|(c, _, _)| total < c)
+                    {
+                        best = Some((total, home, slot));
+                    }
+                }
+                if let Some((_, home, slot)) = best {
+                    locs[0][p] = Some(home);
+                    owners.entry(slot).or_default().push(interval);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]

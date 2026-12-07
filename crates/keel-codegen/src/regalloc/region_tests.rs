@@ -341,3 +341,82 @@ block0(v0: i64, v1: i64):
         }
     }
 }
+
+// A loop header's carried values are spilled under pressure, and a join block
+// only passes two of them back. With pass-through homes the join parameters
+// take the header parameters' slots, so neither edge copies them.
+#[test]
+fn pass_through_parameters_share_their_partners_spill_homes() {
+    let module = keel_ir::parse(
+        "func @f(ptr,i64,i64,i64) -> i64 {
+block0(v0:ptr,v1:i64,v2:i64,v3:i64):
+ jump block1(v1,v2,v3)
+block1(v4:i64,v5:i64,v6:i64):
+ v7=load.i64 v0
+ v8=load.i64 v0
+ v9=load.i64 v0
+ v10=iadd v7,v8
+ v11=iadd v10,v9
+ brif v11, block2, block3
+block2:
+ v12=iadd v4,v5
+ jump block4(v5,v6,v12)
+block3:
+ v13=isub v4,v6
+ jump block4(v5,v6,v13)
+block4(v14:i64,v15:i64,v16:i64):
+ v17=load.i64 v0
+ brif v17, block1(v16,v14,v15), block5
+block5:
+ return v16
+}",
+    )
+    .unwrap();
+    let func = &module.functions[0];
+    let selection = Selection::default();
+    let pools = Pools {
+        caller_saved: &[9, 10, 11],
+        callee_saved: &[],
+        float_caller_saved: &[],
+        float_callee_saved: &[],
+    };
+    let input = AllocationInput {
+        func,
+        selection: &selection,
+        pools: &pools,
+        is_call: &|d| matches!(d, InstData::Call { .. }),
+        returns_twice: &|_| false,
+    };
+    let cfg = ControlFlowGraph::compute(func);
+    let (order, weights) = allocation_order(func, &cfg, AllocationTier::Full);
+    let intervals = input.intervals(&cfg, &order);
+    let scan = |pass_through_homes| {
+        weighted::allocate(
+            &input,
+            order.clone(),
+            &intervals,
+            &weights,
+            weighted::ScanOptions {
+                pass_through_homes,
+                ..Default::default()
+            },
+        )
+        .0
+    };
+    let without = scan(false);
+    let with = scan(true);
+    for (param, partner) in [(14, 5), (15, 6)] {
+        assert!(
+            matches!(without.locs[0][partner], Some(Loc::Stack(_))),
+            "the header parameter must be spilled for this test"
+        );
+        assert!(matches!(without.locs[0][param], Some(Loc::Reg(_))));
+        assert_eq!(with.locs[0][param], with.locs[0][partner]);
+    }
+    let bounded = allocate(&input);
+    assert_eq!(bounded.locs[0][14], bounded.locs[0][5]);
+    bounded.validate(&input).unwrap();
+    for seed in 0..32 {
+        transfer_tests::check(&input, &bounded, seed);
+    }
+}
