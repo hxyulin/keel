@@ -654,6 +654,59 @@ fn spliced_diagnostics_keep_physical_line_and_column() {
 }
 
 #[test]
+fn spliced_header_diagnostic_keeps_physical_location() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-spliced-error");
+    std::fs::create_dir_all(&dir).unwrap();
+    let header = dir.join("continued.h");
+    std::fs::write(
+        &header,
+        "/* starts here\nends here *\\\r\n/  #error after splice\n",
+    )
+    .unwrap();
+    let path = dir.join("main.c");
+    let source = "#include \"continued.h\"\n";
+    let error = preprocess(
+        source,
+        path.to_str().unwrap(),
+        &PreprocessOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (error.file.as_str(), error.line, error.col),
+        (header.to_str().unwrap(), 3, 5)
+    );
+    assert_eq!(error.message, "after splice");
+}
+
+#[test]
+fn spliced_guard_and_inactive_lines_survive_header_reuse() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-spliced-guard");
+    std::fs::create_dir_all(&dir).unwrap();
+    let header = dir.join("continued.h");
+    std::fs::write(
+        &header,
+        "#ifn\\\ndef GU\\\nARD\n#define GU\\\nARD\nfirst __LINE__\n#endif\n#if defined(REPLAY)\n /* comment\n with a split end *\\\n/ tail\\\n_token __LINE__\n#else\nfallback __LINE__\n#endif\n",
+    )
+    .unwrap();
+    let path = dir.join("main.c");
+    let path = path.to_str().unwrap();
+    let source = "#include \"continued.h\"\n#define REPLAY\n#include \"continued.h\"\n";
+    let options = PreprocessOptions::default();
+    let got = preprocess(source, path, &options).unwrap();
+    let name = header.display();
+    let gap = "\n".repeat(8);
+    assert_eq!(
+        got,
+        format!("# 6 \"{name}\"\nfirst 6 {gap}fallback 14 \n# 11 \"{name}\"\ntail_token \n12 \n")
+    );
+    let mut cache = keel_c::PreprocessCache::new();
+    for _ in 0..2 {
+        assert_eq!(cache.preprocess(source, path, &options).unwrap(), got);
+    }
+    assert!(cache.lexical_hits() > 0);
+}
+
+#[test]
 fn cached_headers_reexpand_with_current_macros_and_file_spelling() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-cached-state");
     std::fs::create_dir_all(&dir).unwrap();

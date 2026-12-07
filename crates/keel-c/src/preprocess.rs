@@ -437,7 +437,8 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
                     .into(),
         });
     }
-    let arena = Bump::new();
+    // Reserve an initial chunk for predefined macros and their tokens.
+    let arena = Bump::with_capacity(32 * 1024);
     let sources = typed_arena::Arena::new();
     let mut pp = Preprocessor::<TRACK, CHUNKED> {
         arena: &arena,
@@ -473,6 +474,7 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
         file_sources: HashMap::default(),
         included: HashMap::default(),
         chunks: Vec::new(),
+        continued: ContinuedLine::default(),
         counter: 0,
         output: String::new(),
         output_chunks: chunks,
@@ -596,6 +598,8 @@ struct Preprocessor<'a, const TRACK: bool, const CHUNKED: bool> {
     included: HashMap<(FileId, bool), Included<'a>>,
     /// Token buffers for the chunks of files being processed.
     chunks: Vec<Vec<Token<'a>>>,
+    /// Reused between source files and header replays.
+    continued: ContinuedLine,
     counter: u64,
     output: String,
     output_chunks: Option<&'a SyncSender<String>>,
@@ -630,12 +634,11 @@ struct Included<'a> {
 }
 
 /// A header's tokens kept for later inclusions. A token with empty text
-/// stands for the lines of an inactive group, unscanned, at the logical
-/// offsets `line..col` of `text`, the spliced source.
+/// stands for the lines of an inactive group, unscanned, at the physical
+/// byte offsets `line..col` in the original source.
 struct Kept<'a> {
+    source: &'a str,
     tokens: Vec<Token<'a>>,
-    text: &'a str,
-    removed: Vec<(usize, usize)>,
     /// The tokens of the lines of each placeholder scanned so far, by the
     /// placeholder's start.
     scanned: RefCell<HashMap<usize, Rc<[Token<'a>]>>>,
@@ -881,121 +884,55 @@ fn ident(s: &str) -> bool {
         && c.all(|c| c == '_' || c.is_alphanumeric())
 }
 
-/// Logical offsets where phase 2 removed bytes, and the cumulative removal.
-/// Most input can be scanned directly, without a byte-sized location table.
-struct Spliced<'a> {
-    bytes: Cow<'a, [u8]>,
-    removed: Vec<(usize, usize)>,
+/// Phase 2 removes a backslash and newline, allowing blanks (including CR)
+/// between them. Search the original bytes so removal never exposes a new
+/// splice on a line that has already been visited.
+fn next_splice(bytes: &[u8], mut from: usize) -> Option<Range<usize>> {
+    while let Some(offset) = find_byte(b'\\', &bytes[from..]) {
+        let start = from + offset;
+        let after = start + 1;
+        let newline = after + horizontal_space_end(&bytes[after..]);
+        if bytes.get(newline) == Some(&b'\n') {
+            return Some(start..newline + 1);
+        }
+        from = after;
+    }
+    None
 }
 
-fn splice(src: &[u8]) -> Spliced<'_> {
-    let mut removed = Vec::new();
-    let mut output = Vec::new();
-    let mut copied = 0;
-    let mut search = 0;
-    while let Some(offset) = find_byte(b'\\', &src[search..]) {
-        let at = search + offset;
-        // As in GCC and Clang, blanks may precede the newline.
-        let blanks = horizontal_space_end(&src[at + 1..]);
-        if src.get(at + 1 + blanks) != Some(&b'\n') {
-            search = at + 1;
-            continue;
-        }
-        let len = blanks + 2;
-        if removed.is_empty() {
-            output.reserve(src.len());
-        }
-        output.extend_from_slice(&src[copied..at]);
-        copied = at + len;
-        removed.push((output.len(), copied - output.len()));
-        search = copied;
-    }
-    if removed.is_empty() {
-        Spliced {
-            bytes: Cow::Borrowed(src),
-            removed,
-        }
-    } else {
-        output.extend_from_slice(&src[copied..]);
-        Spliced {
-            bytes: Cow::Owned(output),
-            removed,
-        }
-    }
-}
-
-/// Advances only over consumed source spans. Sparse splice events translate
-/// logical token offsets back to physical offsets, including adjacent splices.
-#[derive(Default)]
+/// Advances over physical offsets, including the newlines removed by phase 2.
 struct Locations<'a> {
     source: &'a [u8],
-    removed: Vec<(usize, usize)>,
-    next: usize,
-    skipped: usize,
-    next_newline: Option<usize>,
-    next_event: usize,
+    next_line: usize,
     line: u32,
     line_start: usize,
 }
 impl<'a> Locations<'a> {
-    fn new(source: &'a str, removed: Vec<(usize, usize)>) -> Self {
-        let mut locations = Self {
+    fn new(source: &'a str) -> Self {
+        Self {
             source: source.as_bytes(),
-            removed,
-            next: 0,
-            skipped: 0,
-            next_newline: find_byte(b'\n', source.as_bytes()),
-            next_event: 0,
+            next_line: find_byte(b'\n', source.as_bytes()).map_or(usize::MAX, |n| n + 1),
             line: 1,
             line_start: 0,
-        };
-        locations.update_next_event();
-        locations
-    }
-
-    fn update_next_event(&mut self) {
-        let splice = self
-            .removed
-            .get(self.next)
-            .map_or(usize::MAX, |&(offset, _)| offset);
-        // A newline still belongs to the line at its own physical offset.
-        let newline = self
-            .next_newline
-            .map_or(usize::MAX, |offset| offset + 1 - self.skipped);
-        self.next_event = splice.min(newline);
+        }
     }
 
     #[inline]
-    fn at(&mut self, logical: usize) -> (u32, u32) {
-        if logical >= self.next_event {
-            self.advance(logical);
+    fn at(&mut self, physical: usize) -> (u32, u32) {
+        if physical >= self.next_line {
+            self.advance(physical);
         }
-        (
-            self.line,
-            (logical + self.skipped - self.line_start + 1) as u32,
-        )
+        (self.line, (physical - self.line_start + 1) as u32)
     }
 
     #[cold]
-    fn advance(&mut self, logical: usize) {
-        while let Some(&(offset, skipped)) = self.removed.get(self.next) {
-            if offset > logical {
-                break;
-            }
-            self.skipped = skipped;
-            self.next += 1;
-        }
-        let physical = logical + self.skipped;
-        while let Some(newline) = self.next_newline {
-            if newline >= physical {
-                break;
-            }
+    fn advance(&mut self, physical: usize) {
+        while self.next_line <= physical {
             self.line += 1;
-            self.line_start = newline + 1;
-            self.next_newline =
-                find_byte(b'\n', &self.source[newline + 1..]).map(|offset| newline + 1 + offset);
+            self.line_start = self.next_line;
+            self.next_line = find_byte(b'\n', &self.source[self.line_start..])
+                .map_or(usize::MAX, |n| self.line_start + n + 1);
         }
-        self.update_next_event();
     }
 }
 
@@ -1004,22 +941,37 @@ impl<'a> Locations<'a> {
 fn find_byte(needle: u8, bytes: &[u8]) -> Option<usize> {
     memchr::memchr(needle, bytes)
 }
-fn after_literal(bytes: &[u8], start: usize) -> Option<usize> {
-    let quote = bytes[start];
-    let mut pos = start + 1;
-    loop {
-        pos += memchr::memchr3(quote, b'\\', b'\n', bytes.get(pos..)?)?;
-        match bytes[pos] {
-            end if end == quote => return Some(pos + 1),
-            b'\\' => pos += 2,
-            _ => return None,
-        }
-    }
+enum LiteralEnd {
+    Closed(usize),
+    Unterminated,
+    EscapedNewline(u8),
 }
 
-fn block_comment(bytes: &[u8], start: usize) -> Option<Range<usize>> {
-    let content = start + 2;
-    Some(content..content + block_comment_end(&bytes[content..])?)
+fn literal_end<const SPAN: bool>(bytes: &[u8], quote: u8, mut pos: usize) -> LiteralEnd {
+    while let Some(offset) = bytes
+        .get(pos..)
+        .and_then(|tail| memchr::memchr3(quote, b'\\', b'\n', tail))
+    {
+        pos += offset;
+        match bytes[pos] {
+            end if end == quote => return LiteralEnd::Closed(pos + 1),
+            b'\\' => {
+                pos += 2;
+                if SPAN && pos == bytes.len() && bytes[pos - 1] == b'\n' {
+                    return LiteralEnd::EscapedNewline(quote);
+                }
+            }
+            _ => break,
+        }
+    }
+    LiteralEnd::Unterminated
+}
+
+fn after_literal(bytes: &[u8], start: usize) -> Option<usize> {
+    match literal_end::<false>(bytes, bytes[start], start + 1) {
+        LiteralEnd::Closed(end) => Some(end),
+        _ => None,
+    }
 }
 
 fn digraph(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
@@ -1047,56 +999,81 @@ fn scan<'a>(
 ) -> Result<Vec<Token<'a>>, Diagnostic> {
     let mut scanner = Scanner::new(src, file, arena);
     let mut out = Vec::new();
-    scanner.fill(&mut out, usize::MAX, false)?;
+    scanner.fill(&mut out, usize::MAX, false, &mut ContinuedLine::default())?;
     Ok(out)
 }
 
-/// Scans one file incrementally. Each `fill` resumes where the previous one
-/// stopped, so a file's tokens can be processed in line-aligned chunks.
+/// Scans one file incrementally. Ordinary spans end before a continued line,
+/// so they can use contiguous byte searches. Comments can cross spans.
 struct Scanner<'a> {
-    text: &'a str,
+    source: &'a str,
     file: FileName<'a>,
+    arena: &'a Bump,
+    position: ScanPosition<'a>,
+    splice: Option<Range<usize>>,
+    raw_end: usize,
+}
+
+struct ScanPosition<'a> {
     locations: Locations<'a>,
     i: usize,
     space: bool,
 }
 
-impl<'a> Scanner<'a> {
-    fn new(src: &'a str, file: FileName<'a>, arena: &'a Bump) -> Self {
-        let input = splice(src.as_bytes());
-        // Phase 2 removes only complete ASCII sequences, preserving UTF-8.
-        // Validate the spliced buffer once rather than validating every token.
-        let text: &'a str = match &input.bytes {
-            Cow::Borrowed(_) => src,
-            Cow::Owned(bytes) => arena.alloc_str(
-                simdutf8::basic::from_utf8(bytes).expect("line splicing preserves UTF-8"),
-            ),
-        };
-        Self {
-            text,
-            file,
-            locations: Locations::new(src, input.removed),
-            i: 0,
-            space: false,
+#[derive(Default)]
+struct ContinuedLine {
+    text: String,
+    /// Logical offsets and cumulative physical bytes removed at each one.
+    removed: Vec<(usize, usize)>,
+}
+
+struct ScanSpan<'a, 's> {
+    source: &'a str,
+    arena: &'a Bump,
+    text: &'s str,
+    start: usize,
+    removed: &'s [(usize, usize)],
+}
+
+struct FillChunk<'a, 'o> {
+    out: &'o mut Vec<Token<'a>>,
+    file: FileName<'a>,
+    min: usize,
+    split_conditionals: bool,
+    line_start: usize,
+}
+
+enum FillStop<'a> {
+    Chunk,
+    Span,
+    /// The opener is needed if no later span closes the comment.
+    Comment(Token<'a>),
+    Literal {
+        start: usize,
+        quote: u8,
+    },
+}
+
+impl<'a> ScanSpan<'a, '_> {
+    #[inline]
+    fn physical<const SPLICED: bool>(&self, i: usize) -> usize {
+        if SPLICED {
+            let n = self.removed.partition_point(|&(offset, _)| offset <= i);
+            self.start + i + n.checked_sub(1).map_or(0, |last| self.removed[last].1)
+        } else {
+            i
         }
     }
 
-    /// Appends tokens to `out`, stopping after a physical newline once `out`
-    /// holds at least `min` tokens, or with `split_conditionals`, after a
-    /// line that starts with a directive that can begin an inactive group.
-    /// Returns whether the input has ended.
-    fn fill(
-        &mut self,
-        out: &mut Vec<Token<'a>>,
-        min: usize,
-        split_conditionals: bool,
-    ) -> Result<bool, Diagnostic> {
-        let (text, file) = (self.text, self.file);
-        let b = text.as_bytes();
-        // Locals keep the cursor in registers; an error ends the scan.
-        let mut locations = std::mem::take(&mut self.locations);
-        let (mut i, mut space) = (self.i, self.space);
-        let mut line_start = out.len();
+    fn fill<const SPLICED: bool>(
+        &self,
+        mut i: usize,
+        position: &mut ScanPosition<'a>,
+        chunk: &mut FillChunk<'a, '_>,
+    ) -> Result<FillStop<'a>, Diagnostic> {
+        let b = self.text.as_bytes();
+        let file = chunk.file;
+        let mut space = position.space;
         while i < b.len() {
             let first = b[i];
             // Whitespace needs no token location. Advance the cursor once for the
@@ -1107,7 +1084,7 @@ impl<'a> Scanner<'a> {
                 continue;
             }
             let start = i;
-            let (line, col) = locations.at(i);
+            let (line, col) = position.locations.at(self.physical::<SPLICED>(i));
             let token = |text: &'a str, space| Token {
                 text,
                 space,
@@ -1119,19 +1096,20 @@ impl<'a> Scanner<'a> {
                 col,
             };
             if first == b'\n' {
-                out.push(Token {
+                chunk.out.push(Token {
                     emission: Emission::Newline,
                     ..token("\n", true)
                 });
                 i += 1;
                 space = true;
-                if out.len() >= min || (split_conditionals && conditional(&out[line_start..])) {
-                    self.locations = locations;
-                    self.i = i;
-                    self.space = space;
-                    return Ok(false);
+                if chunk.out.len() >= chunk.min
+                    || (chunk.split_conditionals && conditional(&chunk.out[chunk.line_start..]))
+                {
+                    position.i = self.physical::<SPLICED>(i);
+                    position.space = space;
+                    return Ok(FillStop::Chunk);
                 }
-                line_start = out.len();
+                chunk.line_start = chunk.out.len();
                 continue;
             }
             if first == b'/' {
@@ -1144,9 +1122,13 @@ impl<'a> Scanner<'a> {
                     Some(b'*') => {
                         // A comment is one space, even if it spans lines: it
                         // ends neither a directive nor a line of text.
-                        let comment = block_comment(b, i)
-                            .ok_or_else(|| token("", false).error("unterminated comment"))?;
-                        i = comment.end + 2;
+                        let content = i + 2;
+                        let Some(end) = block_comment_end(&b[content..]) else {
+                            position.i = self.physical::<SPLICED>(b.len());
+                            position.space = true;
+                            return Ok(FillStop::Comment(token("", false)));
+                        };
+                        i = content + end + 2;
                         space = true;
                         continue;
                     }
@@ -1165,7 +1147,14 @@ impl<'a> Scanner<'a> {
             };
             let mut normalized = None;
             let mut emission = Emission::Plain;
-            if let Some(end) = quote.and_then(|quote| after_literal(b, quote)) {
+            let literal = quote.map(|q| literal_end::<SPLICED>(b, b[q], q + 1));
+            if let Some(LiteralEnd::EscapedNewline(quote)) = literal
+                && self.physical::<SPLICED>(b.len()) < self.source.len()
+            {
+                position.space = space;
+                return Ok(FillStop::Literal { start, quote });
+            }
+            if let Some(LiteralEnd::Closed(end)) = literal {
                 i = end;
             } else if quote == Some(i) {
                 // Directives and inactive groups can contain unmatched quotes.
@@ -1189,119 +1178,263 @@ impl<'a> Scanner<'a> {
             } else {
                 i += punctuation(&b[i..]).map_or(1, str::len);
             }
-            let raw = text
-                .get(start..i)
-                .ok_or_else(|| token("", false).error("invalid UTF-8 token"))?;
+            let raw = if SPLICED {
+                let physical_start = self.physical::<true>(start);
+                let physical_end = self.physical::<true>(i - 1) + 1;
+                if physical_end - physical_start == i - start {
+                    self.source.get(physical_start..physical_end)
+                } else {
+                    self.text.get(start..i).map(|s| &*self.arena.alloc_str(s))
+                }
+            } else {
+                self.source.get(start..i)
+            }
+            .ok_or_else(|| token("", false).error("invalid UTF-8 token"))?;
             let mut t = token(normalized.unwrap_or(raw), space);
             t.digraph = normalized.is_some();
             t.emission = emission;
-            out.push(t);
+            chunk.out.push(t);
             space = false;
         }
-        self.locations = locations;
-        self.i = i;
-        self.space = space;
-        Ok(true)
+        position.i = self.physical::<SPLICED>(i);
+        position.space = space;
+        Ok(FillStop::Span)
+    }
+}
+
+impl<'a> Scanner<'a> {
+    fn new(source: &'a str, file: FileName<'a>, arena: &'a Bump) -> Self {
+        Self::at(source, file, arena, 0, false, Locations::new(source))
     }
 
-    /// Skips the lines of an inactive group up to the `#elif`, `#else` or
-    /// `#endif` line that may end it, which it scans with `fill` and stops
-    /// after. Processing ignores the skipped lines, but their literals and
-    /// comments are scanned as `fill` scans them, and the conditional
-    /// directive lines of nested groups are scanned and kept. A line whose
-    /// comment does not end is scanned with `fill` instead, which reports it.
-    /// With `lazy`, a placeholder token, followed by a newline, stands for
-    /// each run of skipped lines; see [`Kept`].
-    fn skip(&mut self, out: &mut Vec<Token<'a>>, lazy: bool) -> Result<bool, Diagnostic> {
-        let b = self.text.as_bytes();
-        let lazy = lazy && u32::try_from(b.len()).is_ok();
-        let mut i = self.i;
-        let mut from = i;
-        let mut depth = 0usize;
-        'lines: while i < b.len() {
-            let line = i;
-            let mut leading = true;
-            loop {
-                if leading {
-                    i += horizontal_space_end(&b[i..]);
-                    let marker = match b.get(i) {
-                        Some(b'#') if b.get(i + 1) != Some(&b'#') => 1,
-                        Some(b'%') if b[i..].starts_with(b"%:") && !b[i..].starts_with(b"%:%:") => {
-                            2
-                        }
-                        _ => 0,
-                    };
-                    if marker != 0 {
-                        let after_marker = i + marker;
-                        let name = after_marker + horizontal_space_end(&b[after_marker..]);
-                        let j = name + identifier_len::<true>(&b[name..]);
-                        // Other directives have no effect in an inactive group.
-                        if name < j
-                            && pp_identifier_start(b[name])
-                            && !matches!(
-                                &b[name..j],
-                                b"if" | b"ifdef" | b"ifndef" | b"elif" | b"else" | b"endif"
-                            )
-                        {
-                            i = j;
-                            leading = false;
-                            continue;
-                        }
-                        self.skipped(lazy, from..line, out);
-                        let start = out.len();
-                        let done = self.fill_line(line, out)?;
-                        from = self.i;
-                        match out.get(start + 1).map(|t| t.text) {
-                            Some("if" | "ifdef" | "ifndef") => depth += 1,
-                            Some("elif" | "else" | "endif") if depth == 0 => return Ok(done),
-                            Some("endif") => depth -= 1,
-                            Some("elif" | "else") => {}
-                            _ => {
-                                out.truncate(start);
-                                from = line;
-                            }
-                        }
-                        if done {
-                            return Ok(true);
-                        }
-                        i = self.i;
-                        continue 'lines;
-                    }
-                } else {
-                    let rest = &b[i..];
-                    let stop = memchr::memchr3(b'\n', b'"', b'\'', rest).unwrap_or(rest.len());
-                    i += find_byte(b'/', &rest[..stop]).unwrap_or(stop);
+    fn at(
+        source: &'a str,
+        file: FileName<'a>,
+        arena: &'a Bump,
+        i: usize,
+        space: bool,
+        locations: Locations<'a>,
+    ) -> Self {
+        let mut scanner = Self {
+            source,
+            file,
+            arena,
+            position: ScanPosition {
+                locations,
+                i,
+                space,
+            },
+            splice: next_splice(source.as_bytes(), i),
+            raw_end: 0,
+        };
+        scanner.set_raw_end(i);
+        scanner
+    }
+
+    /// Ordinary spans end after the newline before the next splice. A
+    /// cursor inside a continued line has an empty ordinary span.
+    fn set_raw_end(&mut self, from: usize) {
+        self.raw_end = self.splice.as_ref().map_or(self.source.len(), |splice| {
+            let prefix = &self.source.as_bytes()[from..splice.start];
+            from + memchr::memrchr(b'\n', prefix).map_or(0, |n| n + 1)
+        });
+    }
+
+    /// Appends tokens until a logical newline after the requested token count,
+    /// or after a conditional that can begin an inactive group.
+    fn fill(
+        &mut self,
+        out: &mut Vec<Token<'a>>,
+        min: usize,
+        split_conditionals: bool,
+        continued: &mut ContinuedLine,
+    ) -> Result<bool, Diagnostic> {
+        let line_start = out.len();
+        let mut chunk = FillChunk {
+            out,
+            file: self.file,
+            min,
+            split_conditionals,
+            line_start,
+        };
+        while self.position.i < self.source.len() {
+            let stop = if self.position.i < self.raw_end {
+                let span = ScanSpan {
+                    text: &self.source[..self.raw_end],
+                    source: self.source,
+                    arena: self.arena,
+                    start: 0,
+                    removed: &[],
+                };
+                span.fill::<false>(self.position.i, &mut self.position, &mut chunk)?
+            } else {
+                self.fill_continued(&mut chunk, continued)?
+            };
+            match stop {
+                FillStop::Chunk => return Ok(false),
+                FillStop::Span => {}
+                FillStop::Literal { .. } => {
+                    unreachable!("continued literals are handled within their span")
                 }
-                match b.get(i) {
-                    None => break 'lines,
-                    Some(b'\n') => {
-                        i += 1;
-                        continue 'lines;
+                FillStop::Comment(opener) => {
+                    if !self.finish_comment() {
+                        return Err(opener.error("unterminated comment"));
                     }
-                    Some(b'/') if b.get(i + 1) == Some(&b'/') => i += line_end::<false>(&b[i..]),
-                    Some(b'/') if b.get(i + 1) == Some(&b'*') => {
-                        let Some(comment) = block_comment(b, i) else {
-                            self.skipped(lazy, from..line, out);
-                            return self.fill_line(line, out);
-                        };
-                        i = comment.end + 2;
-                    }
-                    Some(b'"' | b'\'') => {
-                        i = after_literal(b, i).unwrap_or(i + line_end::<false>(&b[i..]));
-                        leading = false;
-                    }
-                    Some(b'/') => {
-                        i += 1;
-                        leading = false;
-                    }
-                    Some(_) => leading = false,
                 }
             }
         }
-        self.skipped(lazy, from..b.len(), out);
-        self.i = b.len();
-        self.space = true;
         Ok(true)
+    }
+
+    #[cold]
+    fn fill_continued(
+        &mut self,
+        chunk: &mut FillChunk<'a, '_>,
+        continued: &mut ContinuedLine,
+    ) -> Result<FillStop<'a>, Diagnostic> {
+        let start = self.position.i;
+        continued.text.clear();
+        continued.removed.clear();
+        let mut end = self.append_continued_line(start, start, continued);
+        let mut offset = 0;
+        loop {
+            let span = ScanSpan {
+                source: self.source,
+                arena: self.arena,
+                text: &continued.text,
+                start,
+                removed: &continued.removed,
+            };
+            let stop = span.fill::<true>(offset, &mut self.position, chunk)?;
+            let FillStop::Literal {
+                start: token,
+                quote,
+            } = stop
+            else {
+                if self.position.i < end {
+                    // A literal with a surviving escaped newline was still
+                    // unterminated, so scanning may stop before its lookahead.
+                    self.splice = next_splice(self.source.as_bytes(), self.position.i);
+                }
+                self.set_raw_end(self.position.i);
+                return Ok(stop);
+            };
+            // Only an actual escape in a literal can join surviving logical
+            // lines. Look at each added line once before rescanning the token.
+            offset = token;
+            loop {
+                let previous = continued.text.len();
+                end = self.append_continued_line(start, end, continued);
+                if !matches!(
+                    literal_end::<true>(&continued.text.as_bytes()[previous..], quote, 0),
+                    LiteralEnd::EscapedNewline(_)
+                ) {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn append_continued_line(
+        &mut self,
+        start: usize,
+        mut from: usize,
+        continued: &mut ContinuedLine,
+    ) -> usize {
+        let source = self.source;
+        // A splice starts and ends at ASCII bytes. The remaining fragments
+        // can be concatenated as UTF-8 without revalidating the buffer.
+        loop {
+            let next = self.splice.as_ref().map_or(source.len(), |r| r.start);
+            let fragment = &source[from..next];
+            if let Some(newline) = find_byte(b'\n', fragment.as_bytes()) {
+                continued.text.push_str(&fragment[..=newline]);
+                return from + newline + 1;
+            }
+            continued.text.push_str(fragment);
+            let Some(splice) = self.splice.take() else {
+                return next;
+            };
+            from = splice.end;
+            let logical = continued.text.len();
+            continued.removed.push((logical, from - start - logical));
+            self.splice = next_splice(source.as_bytes(), from);
+        }
+    }
+
+    /// Continues searching a block comment after a span that ended at a
+    /// newline. A closing delimiter can straddle one or more splices.
+    #[cold]
+    fn finish_comment(&mut self) -> bool {
+        let mut i = self.position.i;
+        let mut star = false;
+        loop {
+            let next = self.splice.as_ref().map_or(self.source.len(), |r| r.start);
+            let bytes = &self.source.as_bytes()[i..next];
+            let end = if star && bytes.first() == Some(&b'/') {
+                Some(i + 1)
+            } else {
+                block_comment_end(bytes).map(|n| i + n + 2)
+            };
+            if let Some(end) = end {
+                self.position.i = end;
+                self.set_raw_end(end);
+                return true;
+            }
+            if let Some(&last) = bytes.last() {
+                star = last == b'*';
+            }
+            let Some(splice) = self.splice.take() else {
+                return false;
+            };
+            i = splice.end;
+            self.splice = next_splice(self.source.as_bytes(), i);
+        }
+    }
+
+    /// Skips an inactive group up to a directive that may end it. Nested
+    /// conditionals are scanned and kept. With `lazy`, placeholders stand
+    /// for skipped lines so a later inclusion can scan them if needed.
+    fn skip(
+        &mut self,
+        out: &mut Vec<Token<'a>>,
+        lazy: bool,
+        continued: &mut ContinuedLine,
+    ) -> Result<bool, Diagnostic> {
+        let lazy = lazy && u32::try_from(self.source.len()).is_ok();
+        let mut from = self.position.i;
+        let mut depth = 0usize;
+        loop {
+            let line = skip_plain_lines(self.source.as_bytes(), self.position.i, self.raw_end);
+            if line == self.source.len() {
+                self.skipped(lazy, from..line, out);
+                self.position.i = line;
+                self.position.space = true;
+                return Ok(true);
+            }
+            let start = out.len();
+            self.skipped(lazy, from..line, out);
+            let directive = out.len();
+            let done = self.fill_line(line, out, continued)?;
+            let name = match out.get(directive..) {
+                Some([marker, name, ..]) if marker.text == "#" => name.text,
+                _ => "",
+            };
+            match name {
+                "if" | "ifdef" | "ifndef" => depth += 1,
+                "elif" | "else" | "endif" if depth == 0 => return Ok(done),
+                "endif" => depth -= 1,
+                "elif" | "else" => {}
+                _ => out.truncate(start),
+            }
+            if out.len() != start {
+                from = self.position.i;
+            }
+            if done {
+                self.skipped(lazy, from..self.position.i, out);
+                return Ok(true);
+            }
+        }
     }
 
     /// With `lazy`, appends a placeholder for the skipped lines at `span`,
@@ -1331,11 +1464,82 @@ impl<'a> Scanner<'a> {
     }
 
     /// Scans from `line`, the start of a line, with `fill` until a newline.
-    fn fill_line(&mut self, line: usize, out: &mut Vec<Token<'a>>) -> Result<bool, Diagnostic> {
-        self.i = line;
-        self.space = true;
-        self.fill(out, out.len() + 1, false)
+    fn fill_line(
+        &mut self,
+        line: usize,
+        out: &mut Vec<Token<'a>>,
+        continued: &mut ContinuedLine,
+    ) -> Result<bool, Diagnostic> {
+        self.position.i = line;
+        self.position.space = true;
+        self.fill(out, out.len() + 1, false, continued)
     }
+}
+
+/// Finds the first line that needs tokenization in an ordinary span.
+fn skip_plain_lines(bytes: &[u8], mut i: usize, end: usize) -> usize {
+    let b = &bytes[..end];
+    'lines: while i < b.len() {
+        let line = i;
+        let mut leading = true;
+        loop {
+            if leading {
+                i += horizontal_space_end(&b[i..]);
+                let marker = match b.get(i) {
+                    Some(b'#') if b.get(i + 1) != Some(&b'#') => 1,
+                    Some(b'%') if b[i..].starts_with(b"%:") && !b[i..].starts_with(b"%:%:") => 2,
+                    _ => 0,
+                };
+                if marker != 0 {
+                    let after_marker = i + marker;
+                    let name = after_marker + horizontal_space_end(&b[after_marker..]);
+                    let j = name + identifier_len::<true>(&b[name..]);
+                    // Other directives have no effect in an inactive group.
+                    if name < j
+                        && pp_identifier_start(b[name])
+                        && !matches!(
+                            &b[name..j],
+                            b"if" | b"ifdef" | b"ifndef" | b"elif" | b"else" | b"endif"
+                        )
+                    {
+                        i = j;
+                        leading = false;
+                        continue;
+                    }
+                    return line;
+                }
+            } else {
+                let rest = &b[i..];
+                let stop = memchr::memchr3(b'\n', b'"', b'\'', rest).unwrap_or(rest.len());
+                i += find_byte(b'/', &rest[..stop]).unwrap_or(stop);
+            }
+            match b.get(i) {
+                None => break 'lines,
+                Some(b'\n') => {
+                    i += 1;
+                    continue 'lines;
+                }
+                Some(b'/') if b.get(i + 1) == Some(&b'/') => i += line_end::<false>(&b[i..]),
+                Some(b'/') if b.get(i + 1) == Some(&b'*') => {
+                    let content = i + 2;
+                    let Some(end) = block_comment_end(&b[content..]) else {
+                        return line;
+                    };
+                    i = content + end + 2;
+                }
+                Some(b'"' | b'\'') => {
+                    i = after_literal(b, i).unwrap_or(i + line_end::<false>(&b[i..]));
+                    leading = false;
+                }
+                Some(b'/') => {
+                    i += 1;
+                    leading = false;
+                }
+                Some(_) => leading = false,
+            }
+        }
+    }
+    end
 }
 
 /// Whether `line` starts with a directive that can begin an inactive group.
@@ -1642,9 +1846,8 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         {
             tokens = self.restore(*key, src, name).map(|tokens| {
                 Rc::new(Kept {
+                    source: src,
                     tokens: tokens.into_vec(),
-                    text: "",
-                    removed: Vec::new(),
                     scanned: RefCell::default(),
                 })
             });
@@ -1655,7 +1858,6 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 self.stats.token_bytes += std::mem::size_of_val(rest.tokens.as_slice());
             }
             state.skipped = Some(Skipped {
-                source: src,
                 kept: Rc::clone(&rest),
                 locations: None,
             });
@@ -1687,9 +1889,8 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 );
             }
             kept = tokens.map(|tokens| Kept {
+                source: src,
                 tokens,
-                text: scanner.text,
-                removed: std::mem::take(&mut scanner.locations.removed),
                 scanned: RefCell::default(),
             });
         }
@@ -1745,9 +1946,9 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 Some(_) => (true, kept.is_some(), self.stream_chunk),
             };
             let done = if skippable && state.stack.last().is_some_and(|c| !c.active) {
-                scanner.skip(chunk, lazy)?
+                scanner.skip(chunk, lazy, &mut self.continued)?
             } else {
-                scanner.fill(chunk, min, skippable)?
+                scanner.fill(chunk, min, skippable, &mut self.continued)?
             };
             let was = state.guard.as_ref().map(|scan| scan.state);
             if let Err(error) = self.lines(chunk, state) {
@@ -1755,7 +1956,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 // directive error, as when the whole file was scanned first.
                 loop {
                     chunk.clear();
-                    if scanner.fill(chunk, self.stream_chunk, false)? {
+                    if scanner.fill(chunk, self.stream_chunk, false, &mut self.continued)? {
                         return Err(error);
                     }
                 }
@@ -2032,18 +2233,19 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         } else {
             // Placeholders are in source order, so one location table
             // serves all of them.
-            let locations = (skipped.locations.take())
-                .unwrap_or_else(|| Locations::new(skipped.source, skipped.kept.removed.clone()));
-            let mut scanner = Scanner {
-                text: &skipped.kept.text[..span.end],
+            let locations =
+                (skipped.locations.take()).unwrap_or_else(|| Locations::new(skipped.kept.source));
+            let mut scanner = Scanner::at(
+                &skipped.kept.source[..span.end],
                 file,
+                self.arena,
+                span.start,
+                true,
                 locations,
-                i: span.start,
-                space: true,
-            };
+            );
             let mut tokens = Vec::new();
-            scanner.fill(&mut tokens, usize::MAX, false)?;
-            skipped.locations = Some(scanner.locations);
+            scanner.fill(&mut tokens, usize::MAX, false, &mut self.continued)?;
+            skipped.locations = Some(scanner.position.locations);
             let tokens: Rc<[Token<'a>]> = tokens.into();
             let scanned = &skipped.kept.scanned;
             scanned.borrow_mut().insert(span.start, Rc::clone(&tokens));
@@ -2360,7 +2562,6 @@ struct FileState<'a> {
 }
 /// What scanning the lines that placeholders stand for needs.
 struct Skipped<'a> {
-    source: &'a str,
     kept: Rc<Kept<'a>>,
     /// The locations scanning has reached.
     locations: Option<Locations<'a>>,
@@ -3219,9 +3420,10 @@ mod scanner_tests {
     }
 
     #[test]
-    fn sparse_splice_locations_match_physical_source_bytes() {
-        // An independent phase-2 oracle records every surviving byte's physical
-        // position. Include adjacent splices, CRLF, UTF-8, and tail boundaries.
+    fn continued_spans_match_phase_two_oracle() {
+        let escaped_newline = concat!("\"a", "\\\\", "\n\nb\"\n");
+        let surviving_newline = concat!("\\\\", "\n\n", "u\\\n8\"b\"\n");
+        let escaped_at_eof = concat!("\"a", "\\\\", "\n\n");
         for source in [
             "",
             "hello\nworld",
@@ -3233,9 +3435,20 @@ mod scanner_tests {
             "\\",
             "\\\r",
             "\n\\\n\n",
+            "/\\\n* one\n two *\\\n\\\n/ tail\n",
+            "before /* one\n two *\\\n\\\n/ tail\n",
+            "/\\\n/ continued\\\n comment\nnext",
+            "u\\\n8\"a\\\nb\" .\\\n2e\\\n+3 %:\\\n%: <\\\n<=\n",
+            "\\\\\n\n",
+            escaped_newline,
+            surviving_newline,
+            escaped_at_eof,
         ] {
+            // Build phase 2 independently and record the location of each
+            // surviving byte, then tokenize the result with the plain scanner.
             let bytes = source.as_bytes();
-            let mut expected = Vec::new();
+            let mut spelling = Vec::new();
+            let mut offsets = Vec::new();
             let (mut i, mut line, mut col) = (0, 1, 1);
             while i < bytes.len() {
                 let blank = |b: &&u8| matches!(**b, b' ' | b'\t' | b'\r');
@@ -3246,7 +3459,8 @@ mod scanner_tests {
                     col = 1;
                     continue;
                 }
-                expected.push((bytes[i], line, col));
+                spelling.push(bytes[i]);
+                offsets.push((line, col));
                 if bytes[i] == b'\n' {
                     line += 1;
                     col = 1;
@@ -3255,23 +3469,80 @@ mod scanner_tests {
                 }
                 i += 1;
             }
-            let input = splice(bytes);
-            assert_eq!(
-                input.bytes.as_ref(),
-                expected.iter().map(|x| x.0).collect::<Vec<_>>()
-            );
-            let mut locations = Locations::new(source, input.removed);
-            for (offset, &(_, line, col)) in expected.iter().enumerate() {
-                assert_eq!(locations.at(offset), (line, col), "{source:?} at {offset}");
-            }
-            // The scanner also jumps over whitespace, literals and comments.
-            for stride in [2, 3, 7] {
-                let mut locations = Locations::new(source, splice(bytes).removed);
-                for (offset, &(_, line, col)) in expected.iter().enumerate().step_by(stride) {
-                    assert_eq!(locations.at(offset), (line, col), "{source:?} at {offset}");
+            let plain = std::str::from_utf8(&spelling).unwrap();
+            let line_starts: Vec<_> = std::iter::once(0)
+                .chain(plain.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            let arena = Bump::new();
+            let file = &"splice.c";
+            let expected = ScanSpan {
+                source: plain,
+                text: plain,
+                arena: &arena,
+                start: 0,
+                removed: &[],
+            };
+            let mut position = ScanPosition {
+                locations: Locations::new(plain),
+                i: 0,
+                space: false,
+            };
+            let mut tokens = Vec::new();
+            let mut chunk = FillChunk {
+                out: &mut tokens,
+                file,
+                min: usize::MAX,
+                split_conditionals: false,
+                line_start: 0,
+            };
+            assert!(matches!(
+                expected
+                    .fill::<false>(0, &mut position, &mut chunk)
+                    .unwrap(),
+                FillStop::Span
+            ));
+            let tokens: Vec<_> = tokens
+                .iter()
+                .map(|t| {
+                    let physical = offsets[line_starts[t.line as usize - 1] + t.col as usize - 1];
+                    (t.spelling(), physical, t.space, t.emission)
+                })
+                .collect();
+            // A one-token chunk also exercises resuming at the span boundary.
+            for min in [1, usize::MAX] {
+                let mut scanner = Scanner::new(source, file, &arena);
+                let mut got = Vec::new();
+                let mut actual = Vec::new();
+                let mut continued = ContinuedLine::default();
+                loop {
+                    let done = scanner.fill(&mut got, min, false, &mut continued).unwrap();
+                    actual.extend(
+                        got.drain(..)
+                            .map(|t| (t.spelling(), (t.line, t.col), t.space, t.emission)),
+                    );
+                    if done {
+                        break;
+                    }
                 }
+                assert_eq!(actual, tokens, "{source:?}");
             }
         }
+    }
+
+    #[test]
+    fn exposed_newlines_outside_literals_stay_in_separate_spans() {
+        let source = concat!("#define UNUSED ", "\\\\", "\n\n").repeat(128);
+        let arena = Bump::new();
+        let mut scanner = Scanner::new(&source, &"continued.c", &arena);
+        let mut out = Vec::new();
+        let mut continued = ContinuedLine::default();
+        assert!(
+            scanner
+                .fill(&mut out, usize::MAX, false, &mut continued)
+                .unwrap()
+        );
+        assert_eq!(out.iter().filter(|t| t.text == "\n").count(), 128);
+        assert!(continued.text.capacity() <= 256);
     }
 
     #[test]
