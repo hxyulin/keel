@@ -833,13 +833,13 @@ fn build_fast_intervals(
             } else {
                 u64::MAX
             };
-            lifetimes.for_each_range(index, cfg, order, |from, to| {
-                let (start, _) = *range.get_or_insert((from, to));
-                range = Some((start, to));
+            lifetimes.for_each_range::<false>(index, cfg, order, |from, to| {
+                let (start, end) = *range.get_or_insert((from, to));
+                range = Some((start.min(from), end.max(to)));
                 // Classify before collapsing the envelope. Calls in holes
                 // cannot restrict registers or pin a returns-twice lifetime.
-                across_call |= crosses_call(calls, from, to);
-                across_twice |= crosses_call(twice, from, to);
+                across_call = across_call || crosses_call(calls, from, to);
+                across_twice = across_twice || crosses_call(twice, from, to);
                 if preserved != 0 {
                     preserved &= call_preserves(preserved_calls, &[(from, to)]);
                 }
@@ -986,14 +986,14 @@ struct Lifetimes {
 }
 
 impl Lifetimes {
-    /// Visits the points `value` occupies in each block, in block order.
+    /// Visits the points `value` occupies in each block, optionally in block order.
     ///
     /// A value is live into exactly the blocks from which a use is reachable
     /// without passing its definition, so this walks backwards from its
     /// upward-exposed uses. Block arguments are ordinary operands of the
     /// predecessor's terminator, and parameters are definitions, so block
     /// arguments need no special case (phi nodes would).
-    fn for_each_range(
+    fn for_each_range<const ORDERED: bool>(
         &mut self,
         value: usize,
         cfg: &ControlFlowGraph,
@@ -1012,7 +1012,11 @@ impl Lifetimes {
         } = self;
         let mark = value as u32;
         live.clear();
-        let mut next = chains[value].0;
+        let first = chains[value].0;
+        if first == NO_SEGMENT {
+            return;
+        }
+        let mut next = first;
         while let Some(segment) = segments.get(next as usize) {
             // Most values never leave their block.
             if segment.next == NO_SEGMENT && live.is_empty() && segment.from % 2 == 1 {
@@ -1044,6 +1048,40 @@ impl Lifetimes {
                 }
             }
         }
+        let extend = |block: usize, (mut from, mut to): (u32, u32), (live_in, live_out)| {
+            let (header, end) = bounds[block];
+            if live_in == mark {
+                from = header;
+                to = to.max(header);
+            }
+            if live_out == mark {
+                from = from.min(end);
+                to = end;
+            }
+            (from, to)
+        };
+        if !ORDERED {
+            // Fast takes the envelope and tests call crossings block by block.
+            // Emit the blocks with local uses first, clearing their live marks
+            // so that the remaining walk only sees blocks without local uses.
+            let mut next = first;
+            while let Some(segment) = segments.get(next as usize) {
+                let block = segment.block as usize;
+                let (from, to) = extend(block, (segment.from, segment.to), marks[block]);
+                marks[block] = (u32::MAX, u32::MAX);
+                visit(from, to);
+                next = segment.next;
+            }
+            for &block in live.iter() {
+                let block = block as usize;
+                let (live_in, live_out) = marks[block];
+                if live_in == mark || live_out == mark {
+                    let (from, to) = extend(block, (u32::MAX, 0), (live_in, live_out));
+                    visit(from, to);
+                }
+            }
+            return;
+        }
         if live.len() >= marks.len() / 8 {
             // The marks already have them in order.
             live.clear();
@@ -1071,16 +1109,8 @@ impl Lifetimes {
                 next = segment.next;
             }
             if live.next_if_eq(&block).is_some() {
-                let (header, end) = bounds[block as usize];
-                let (live_in, live_out) = marks[block as usize];
-                if live_in == mark {
-                    from = header;
-                    to = to.max(header);
-                }
-                if live_out == mark {
-                    from = from.min(end);
-                    to = end;
-                }
+                let block = block as usize;
+                (from, to) = extend(block, (from, to), marks[block]);
             }
             visit(from, to);
         }
@@ -1173,7 +1203,7 @@ fn liveness(
         live_out: vec![Vec::new(); func.num_blocks()],
     };
     for value in 0..func.num_values() {
-        lifetimes.for_each_range(value, cfg, order, |_, _| ());
+        lifetimes.for_each_range::<true>(value, cfg, order, |_, _| ());
         for &position in &lifetimes.live {
             let block = order[position as usize].index();
             let (live_in, live_out) = lifetimes.marks[position as usize];
@@ -1385,7 +1415,7 @@ fn intervals_from_liveness(
     let mut intervals = Vec::new();
     for i in 0..func.num_values() {
         list.clear();
-        lifetimes.for_each_range(i, cfg, order, |from, to| match list.last_mut() {
+        lifetimes.for_each_range::<true>(i, cfg, order, |from, to| match list.last_mut() {
             // A value live out of the previous block and into this one
             // continues its range. No instruction owns the intervening point.
             Some((_, last_to)) if *last_to + 2 >= from => *last_to = to,
