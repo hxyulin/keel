@@ -115,6 +115,33 @@ fn unmatched_quotes_matter_only_in_program_text() {
 }
 
 #[test]
+fn substituted_quote_diagnostics_survive_header_token_reuse() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-cached-quote");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("quote.h"), "#define BAD \"unterminated\n").unwrap();
+    let options = PreprocessOptions {
+        include_dirs: vec![dir],
+        ..Default::default()
+    };
+    let mut cache = keel_c::PreprocessCache::new();
+    cache
+        .preprocess("#include <quote.h>\n", "seed.c", &options)
+        .unwrap();
+    let diagnostic = cache
+        .preprocess(
+            "#include <quote.h>\n#line 20 \"virtual.c\"\nBAD\n",
+            "cached.c",
+            &options,
+        )
+        .unwrap_err();
+    assert_eq!(cache.lexical_hits(), 1);
+    assert_eq!(
+        diagnostic.to_string(),
+        "virtual.c:20:1: error: unterminated literal"
+    );
+}
+
+#[test]
 fn directives_ignore_what_gcc_and_clang_ignore() {
     parity(
         "#include <stdalign.h>;\n#undef alignas;\n#ifdef alignas 1\n#endif\n#ifndef alignas extra\nint a;\n#endif x\n# 33 \"it.c\" 1 3\n__LINE__ __FILE__\n# 0 \"b.c\"\n\n__LINE__\n",

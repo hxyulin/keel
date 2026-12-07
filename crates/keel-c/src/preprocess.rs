@@ -92,9 +92,31 @@ struct Token<'a> {
     space: bool,
     /// Whether the source spelled the token as a digraph.
     digraph: bool,
+    emission: Emission,
     /// Whether the token named a macro during that macro's own expansion, so
     /// that it never expands.
     no_expand: bool,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Emission {
+    Plain,
+    Newline,
+    UnterminatedLiteral,
+}
+impl Emission {
+    /// Text created during expansion has not passed through the scanner.
+    fn of(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        if matches!(bytes.first(), Some(b'"' | b'\''))
+            && after_literal(bytes, 0) != Some(bytes.len())
+        {
+            Self::UnterminatedLiteral
+        } else if text.contains('\n') {
+            Self::Newline
+        } else {
+            Self::Plain
+        }
+    }
 }
 const _: () = assert!(std::mem::size_of::<Token<'static>>() == 40);
 impl<'a> Token<'a> {
@@ -108,8 +130,10 @@ impl<'a> Token<'a> {
     }
     fn with_text(&self, arena: &'a Bump, text: impl AsRef<str>) -> Self {
         let mut t = *self;
-        t.text = arena.alloc_str(text.as_ref());
+        let text = text.as_ref();
+        t.text = arena.alloc_str(text);
         t.digraph = false;
+        t.emission = Emission::of(text);
         t
     }
     /// The source spelling.
@@ -168,6 +192,7 @@ struct CachedHeader {
 struct LexicalToken {
     text: Range<usize>,
     digraph: bool,
+    emission: Emission,
     space: bool,
     line: u32,
     col: u32,
@@ -217,6 +242,7 @@ impl CachedHeader {
             .map(|t| LexicalToken {
                 text: save(t.text),
                 digraph: t.digraph,
+                emission: t.emission,
                 space: t.space,
                 line: t.line,
                 col: t.col,
@@ -236,6 +262,7 @@ impl CachedHeader {
             .map(|t| Token {
                 text: &text[t.text.clone()],
                 digraph: t.digraph,
+                emission: t.emission,
                 space: t.space,
                 file: path,
                 line: t.line,
@@ -844,22 +871,51 @@ struct Locations<'a> {
     next: usize,
     skipped: usize,
     next_newline: Option<usize>,
+    next_event: usize,
     line: u32,
     line_start: usize,
 }
 impl<'a> Locations<'a> {
     fn new(source: &'a str, removed: Vec<(usize, usize)>) -> Self {
-        Self {
+        let mut locations = Self {
             source: source.as_bytes(),
             removed,
             next: 0,
             skipped: 0,
             next_newline: find_byte(b'\n', source.as_bytes()),
+            next_event: 0,
             line: 1,
             line_start: 0,
-        }
+        };
+        locations.update_next_event();
+        locations
     }
+
+    fn update_next_event(&mut self) {
+        let splice = self
+            .removed
+            .get(self.next)
+            .map_or(usize::MAX, |&(offset, _)| offset);
+        // A newline still belongs to the line at its own physical offset.
+        let newline = self
+            .next_newline
+            .map_or(usize::MAX, |offset| offset + 1 - self.skipped);
+        self.next_event = splice.min(newline);
+    }
+
+    #[inline]
     fn at(&mut self, logical: usize) -> (u32, u32) {
+        if logical >= self.next_event {
+            self.advance(logical);
+        }
+        (
+            self.line,
+            (logical + self.skipped - self.line_start + 1) as u32,
+        )
+    }
+
+    #[cold]
+    fn advance(&mut self, logical: usize) {
         while let Some(&(offset, skipped)) = self.removed.get(self.next) {
             if offset > logical {
                 break;
@@ -877,7 +933,7 @@ impl<'a> Locations<'a> {
             self.next_newline =
                 find_byte(b'\n', &self.source[newline + 1..]).map(|offset| newline + 1 + offset);
         }
-        (self.line, (physical - self.line_start + 1) as u32)
+        self.update_next_event();
     }
 }
 
@@ -897,13 +953,6 @@ fn after_literal(bytes: &[u8], start: usize) -> Option<usize> {
             _ => return None,
         }
     }
-}
-
-/// Whether `text` is the rest of a line after an unmatched quote. Processing
-/// ignores such a token in an inactive group and in `#error` and `#pragma`.
-fn unmatched_quote(text: &str) -> bool {
-    let b = text.as_bytes();
-    matches!(b[0], b'"' | b'\'') && after_literal(b, 0) != Some(b.len())
 }
 
 fn block_comment(bytes: &[u8], start: usize) -> Option<Range<usize>> {
@@ -957,7 +1006,9 @@ impl<'a> Scanner<'a> {
         // Validate the spliced buffer once rather than validating every token.
         let text: &'a str = match &input.bytes {
             Cow::Borrowed(_) => src,
-            Cow::Owned(bytes) => arena.alloc_str(std::str::from_utf8(bytes).unwrap()),
+            Cow::Owned(bytes) => arena.alloc_str(
+                simdutf8::basic::from_utf8(bytes).expect("line splicing preserves UTF-8"),
+            ),
         };
         Self {
             text,
@@ -985,9 +1036,10 @@ impl<'a> Scanner<'a> {
         let (mut i, mut space) = (self.i, self.space);
         let mut line_start = out.len();
         while i < b.len() {
+            let first = b[i];
             // Whitespace needs no token location. Advance the cursor once for the
             // entire span; physical newlines remain explicit preprocessing tokens.
-            if b[i] != b'\n' && b[i].is_ascii_whitespace() {
+            if first != b'\n' && first.is_ascii_whitespace() {
                 i += 1 + horizontal_space_end(&b[i + 1..]);
                 space = true;
                 continue;
@@ -999,12 +1051,16 @@ impl<'a> Scanner<'a> {
                 space,
                 digraph: false,
                 no_expand: false,
+                emission: Emission::Plain,
                 file,
                 line,
                 col,
             };
-            if b[i] == b'\n' {
-                out.push(token("\n", true));
+            if first == b'\n' {
+                out.push(Token {
+                    emission: Emission::Newline,
+                    ..token("\n", true)
+                });
                 i += 1;
                 space = true;
                 if out.len() >= min || (split_conditionals && conditional(&out[line_start..])) {
@@ -1016,41 +1072,55 @@ impl<'a> Scanner<'a> {
                 line_start = out.len();
                 continue;
             }
-            if b.get(i..i + 2) == Some(b"//") {
-                i += line_end::<false>(&b[i..]);
-                space = true;
-                continue;
+            if first == b'/' {
+                match b.get(i + 1) {
+                    Some(b'/') => {
+                        i += line_end::<false>(&b[i..]);
+                        space = true;
+                        continue;
+                    }
+                    Some(b'*') => {
+                        // A comment is one space, even if it spans lines: it
+                        // ends neither a directive nor a line of text.
+                        let comment = block_comment(b, i)
+                            .ok_or_else(|| token("", false).error("unterminated comment"))?;
+                        i = comment.end + 2;
+                        space = true;
+                        continue;
+                    }
+                    _ => {}
+                }
             }
-            if b.get(i..i + 2) == Some(b"/*") {
-                // A comment is one space, even if it spans lines: it ends
-                // neither a directive nor a line of text.
-                let comment = block_comment(b, i)
-                    .ok_or_else(|| token("", false).error("unterminated comment"))?;
-                i = comment.end + 2;
-                space = true;
-                continue;
-            }
-            let prefix = match b[i] {
+            let quote = match first {
+                b'"' | b'\'' => Some(i),
                 b'u' if b.get(i + 1) == Some(&b'8')
                     && matches!(b.get(i + 2), Some(b'"' | b'\'')) =>
                 {
-                    2
+                    Some(i + 2)
                 }
-                b'L' | b'u' | b'U' if matches!(b.get(i + 1), Some(b'"' | b'\'')) => 1,
-                _ => 0,
+                b'L' | b'u' | b'U' if matches!(b.get(i + 1), Some(b'"' | b'\'')) => Some(i + 1),
+                _ => None,
             };
             let mut normalized = None;
-            let literal = matches!(b.get(i + prefix), Some(b'"' | b'\''));
-            if literal && let Some(end) = after_literal(b, i + prefix) {
+            let mut emission = Emission::Plain;
+            if let Some(end) = quote.and_then(|quote| after_literal(b, quote)) {
                 i = end;
-            } else if literal && prefix == 0 {
+            } else if quote == Some(i) {
+                // Directives and inactive groups can contain unmatched quotes.
+                // Emit the error only if this token reaches program text.
+                emission = Emission::UnterminatedLiteral;
                 i += b[i..i + line_end::<false>(&b[i..])].trim_ascii_end().len();
-            } else if b[i].is_ascii_digit()
-                || (b[i] == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
+            } else if first.is_ascii_digit()
+                || (first == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
             {
                 i += number_len::<true>(&b[i..]);
-            } else if pp_identifier_start(b[i]) {
+            } else if pp_identifier_start(first) {
                 i += 1 + identifier_len::<true>(&b[i + 1..]);
+            } else if matches!(
+                first,
+                b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'~' | b'?' | b';' | b','
+            ) {
+                i += 1;
             } else if let Some((raw, canonical)) = digraph(&b[i..]) {
                 i += raw.len();
                 normalized = Some(canonical);
@@ -1062,6 +1132,7 @@ impl<'a> Scanner<'a> {
                 .ok_or_else(|| token("", false).error("invalid UTF-8 token"))?;
             let mut t = token(normalized.unwrap_or(raw), space);
             t.digraph = normalized.is_some();
+            t.emission = emission;
             out.push(t);
             space = false;
         }
@@ -1185,11 +1256,13 @@ impl<'a> Scanner<'a> {
             space: true,
             digraph: false,
             no_expand: false,
+            emission: Emission::Plain,
         };
         out.extend([
             placeholder,
             Token {
                 text: "\n",
+                emission: Emission::Newline,
                 ..placeholder
             },
         ]);
@@ -1370,7 +1443,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             if t.text.is_empty() {
                 continue;
             }
-            if unmatched_quote(t.text) {
+            if t.emission == Emission::UnterminatedLiteral {
                 return Err(t.error("unterminated literal"));
             }
             if !prev.is_some_and(|(file, line)| line == t.line && same_file(file, t.file)) {
@@ -1397,7 +1470,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             }
             self.output.push_str(t.text);
             self.output.push(' ');
-            if t.text.contains('\n') {
+            if t.emission == Emission::Newline {
                 prev = None;
                 self.output_next = None;
             }
@@ -2530,8 +2603,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                 None
             };
             if let Some(value) = builtin {
-                let mut t = input.pop().unwrap();
-                t.text = self.arena.alloc_str(&value);
+                let t = input.pop().unwrap().with_text(self.arena, value);
                 out.push(t);
                 continue;
             }
@@ -2777,6 +2849,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                     }
                     result.text = check[0].text;
                     result.digraph = check[0].digraph;
+                    result.emission = check[0].emission;
                 }
                 // A placemarker leaves the other operand as it is.
                 result.no_expand = match (left.text, right.text) {
@@ -3059,17 +3132,16 @@ mod scanner_tests {
                 input.bytes.as_ref(),
                 expected.iter().map(|x| x.0).collect::<Vec<_>>()
             );
-            let mut locations = Locations {
-                source: bytes,
-                removed: input.removed,
-                next: 0,
-                skipped: 0,
-                next_newline: find_byte(b'\n', bytes),
-                line: 1,
-                line_start: 0,
-            };
+            let mut locations = Locations::new(source, input.removed);
             for (offset, &(_, line, col)) in expected.iter().enumerate() {
                 assert_eq!(locations.at(offset), (line, col), "{source:?} at {offset}");
+            }
+            // The scanner also jumps over whitespace, literals and comments.
+            for stride in [2, 3, 7] {
+                let mut locations = Locations::new(source, splice(bytes).removed);
+                for (offset, &(_, line, col)) in expected.iter().enumerate().step_by(stride) {
+                    assert_eq!(locations.at(offset), (line, col), "{source:?} at {offset}");
+                }
             }
         }
     }
