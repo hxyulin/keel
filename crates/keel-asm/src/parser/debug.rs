@@ -28,18 +28,47 @@ pub(super) struct Debug<'a> {
     is_stmt: bool,
     rows: BumpVec<'a, Row>,
     frames: BumpVec<'a, Frame<'a>>,
-    active: Option<Frame<'a>>,
+    active: Option<ActiveFrame<'a>>,
+    events: Vec<(u64, Event)>,
+    rules: Vec<Rule>,
 }
 struct Frame<'a> {
     section: usize,
     start: u64,
     end: u64,
     line: usize,
-    events: BumpVec<'a, (u64, BumpVec<'a, u8>)>,
-    rules: BumpVec<'a, Rule>,
+    events: &'a [(u64, Event)],
+    encoding: Option<u32>,
+    personality: Option<&'a str>,
+    lsda: Option<&'a str>,
+}
+struct ActiveFrame<'a> {
+    section: usize,
+    start: u64,
+    line: usize,
     saved: usize,
     personality: Option<&'a str>,
     lsda: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+enum Event {
+    Rule(FrameRule),
+    Byte(u8),
+    Register(u8, u8),
+}
+
+impl Event {
+    fn emit(self, out: &mut Vec<u8>) {
+        match self {
+            Self::Rule(rule) => rule.emit(out),
+            Self::Byte(byte) => out.push(byte),
+            Self::Register(opcode, register) => {
+                out.push(opcode);
+                leb128::unsigned(out, register.into());
+            }
+        }
+    }
 }
 /// The DWARF number of an AArch64 register name or number.
 pub(crate) fn dwarf_register(s: &str) -> Result<u8, String> {
@@ -73,7 +102,7 @@ pub(crate) fn dwarf_register(s: &str) -> Result<u8, String> {
     }
 }
 impl<'a> Debug<'a> {
-    pub(super) fn new(arena: &'a Bump) -> Self {
+    pub(super) fn new(arena: &'a Bump, frames: usize) -> Self {
         Self {
             arena,
             files: BTreeMap::new(),
@@ -83,8 +112,10 @@ impl<'a> Debug<'a> {
             source: false,
             is_stmt: true,
             rows: BumpVec::new_in(arena),
-            frames: BumpVec::new_in(arena),
+            frames: BumpVec::with_capacity_in(frames, arena),
             active: None,
+            events: Vec::new(),
+            rules: Vec::new(),
         }
     }
     pub(super) fn file(&mut self, index: u32, path: Vec<u8>) -> Result<(), String> {
@@ -282,13 +313,10 @@ impl<'a> Debug<'a> {
                 if self.active.is_some() {
                     return Err("invalid or nested .cfi_startproc".into());
                 }
-                self.active = Some(Frame {
+                self.active = Some(ActiveFrame {
                     section,
                     start: address,
-                    end: address,
                     line,
-                    events: BumpVec::new_in(self.arena),
-                    rules: BumpVec::new_in(self.arena),
                     saved: 0,
                     personality: None,
                     lsda: None,
@@ -296,15 +324,33 @@ impl<'a> Debug<'a> {
                 return Ok(());
             }
             C::End => {
-                let mut frame = self
+                let frame = self
                     .active
                     .take()
                     .ok_or(".cfi_endproc without .cfi_startproc")?;
                 if frame.saved != 0 {
                     return Err("unbalanced CFI state stack".into());
                 }
-                frame.end = address;
-                self.frames.push(frame);
+                let encoding = compact::encoding(&self.rules, frame.personality);
+                // Compact unwind needs no DWARF instructions. Keep only the
+                // events of procedures that will need an FDE.
+                let events: &[_] = if encoding.is_some() {
+                    &[]
+                } else {
+                    self.arena.alloc_slice_copy(&self.events)
+                };
+                self.events.clear();
+                self.rules.clear();
+                self.frames.push(Frame {
+                    section: frame.section,
+                    start: frame.start,
+                    end: address,
+                    line: frame.line,
+                    events,
+                    encoding,
+                    personality: frame.personality,
+                    lsda: frame.lsda,
+                });
                 return Ok(());
             }
             _ => {}
@@ -313,8 +359,7 @@ impl<'a> Debug<'a> {
             .active
             .as_mut()
             .ok_or("CFI directive outside a procedure")?;
-        let mut bytes = BumpVec::new_in(self.arena);
-        let rule = match cfi {
+        let (event, rule) = match cfi {
             C::Personality(name) | C::Lsda(name) => {
                 keel_asm_ir::macho::validate_symbol(name)?;
                 let slot = if matches!(cfi, C::Personality(_)) {
@@ -334,30 +379,30 @@ impl<'a> Debug<'a> {
                 }
                 return Ok(());
             }
-            C::DefCfaOffset(offset) => {
-                FrameRule::CfaOffset((*offset).into()).emit(&mut bytes);
-                Rule::CfaOffset(*offset)
-            }
+            C::DefCfaOffset(offset) => (
+                Event::Rule(FrameRule::CfaOffset((*offset).into())),
+                Rule::CfaOffset(*offset),
+            ),
             C::DefCfaRegister(register) => {
                 if *register > 95 {
                     return Err("invalid CFI register".into());
                 }
-                FrameRule::CfaRegister(*register).emit(&mut bytes);
-                Rule::Other
+                (Event::Rule(FrameRule::CfaRegister(*register)), Rule::Other)
             }
             C::DefCfa { register, offset } => {
                 if *register > 95 {
                     return Err("invalid CFI register".into());
                 }
-                FrameRule::Cfa(*register, (*offset).into()).emit(&mut bytes);
-                Rule::Cfa(u64::from(*register), *offset)
+                (
+                    Event::Rule(FrameRule::Cfa(*register, (*offset).into())),
+                    Rule::Cfa(u64::from(*register), *offset),
+                )
             }
             C::Restore(register) => {
                 if *register > 95 {
                     return Err("invalid CFI register".into());
                 }
-                FrameRule::Restore(*register).emit(&mut bytes);
-                Rule::Other
+                (Event::Rule(FrameRule::Restore(*register)), Rule::Other)
             }
             C::Offset { register, offset } => {
                 if *register > 95 {
@@ -366,13 +411,18 @@ impl<'a> Debug<'a> {
                 if *offset > 0 || offset % 8 != 0 {
                     return Err("CFI offset must be a nonpositive multiple of 8".into());
                 }
-                FrameRule::Save(*register, (offset.unsigned_abs() / 8).into()).emit(&mut bytes);
-                Rule::Offset(u64::from(*register), *offset)
+                (
+                    Event::Rule(FrameRule::Save(
+                        *register,
+                        (offset.unsigned_abs() / 8).into(),
+                    )),
+                    Rule::Offset(u64::from(*register), *offset),
+                )
             }
             _ => unreachable!(),
         };
-        frame.rules.push(rule);
-        frame.events.push((address, bytes));
+        self.rules.push(rule);
+        self.events.push((address, event));
         Ok(())
     }
     pub(super) fn directive(
@@ -473,49 +523,40 @@ impl<'a> Debug<'a> {
         if frame.section != section {
             return Err("CFI procedure cannot span sections".into());
         }
-        let mut bytes = BumpVec::new_in(self.arena);
         let mut rule = Rule::Other;
-        match (op, args.as_slice()) {
+        let event = match (op, args.as_slice()) {
             (".cfi_def_cfa_register", [r]) => {
-                FrameRule::CfaRegister(dwarf_register(r)?).emit(&mut bytes);
+                Event::Rule(FrameRule::CfaRegister(dwarf_register(r)?))
             }
             (".cfi_def_cfa_offset", [n]) => {
                 let n: u64 = n.parse().map_err(|_| "invalid CFA offset")?;
-                FrameRule::CfaOffset(n.into()).emit(&mut bytes);
                 rule = Rule::CfaOffset(n);
+                Event::Rule(FrameRule::CfaOffset(n.into()))
             }
-            (".cfi_restore", [r]) => {
-                FrameRule::Restore(dwarf_register(r)?).emit(&mut bytes);
-            }
-            (".cfi_same_value", [r]) => {
-                bytes.push(0x08);
-                leb128::unsigned(&mut bytes, u128::from(dwarf_register(r)?));
-            }
-            (".cfi_undefined", [r]) => {
-                bytes.push(0x07);
-                leb128::unsigned(&mut bytes, u128::from(dwarf_register(r)?));
-            }
+            (".cfi_restore", [r]) => Event::Rule(FrameRule::Restore(dwarf_register(r)?)),
+            (".cfi_same_value", [r]) => Event::Register(0x08, dwarf_register(r)?),
+            (".cfi_undefined", [r]) => Event::Register(0x07, dwarf_register(r)?),
             (".cfi_negate_ra_state", []) => {
                 // DW_CFA_AARCH64_negate_ra_state. Rule::Other keeps the
                 // signed return-address state in DWARF instead of discarding
                 // it through compact-unwind selection.
-                bytes.push(0x2d);
+                Event::Byte(0x2d)
             }
             (".cfi_remember_state", []) => {
-                bytes.push(0x0a);
                 frame.saved += 1;
+                Event::Byte(0x0a)
             }
             (".cfi_restore_state", []) => {
                 if frame.saved == 0 {
                     return Err("CFI state stack underflow".into());
                 }
                 frame.saved -= 1;
-                bytes.push(0x0b);
+                Event::Byte(0x0b)
             }
             _ => return Err(format!("unsupported CFI directive or operands `{op}`")),
-        }
-        frame.rules.push(rule);
-        frame.events.push((address, bytes));
+        };
+        self.rules.push(rule);
+        self.events.push((address, event));
         Ok(true)
     }
     pub(super) fn finish(
@@ -554,13 +595,8 @@ impl<'a> Debug<'a> {
                 ));
             }
             a.sections[compact - 1].alignment = 3;
-            let mut index = Vec::new();
-            let encodings: Vec<_> = self
-                .frames
-                .iter()
-                .map(|frame| compact::encoding(&frame.rules, frame.personality))
-                .collect();
-            for (frame, encoding) in self.frames.iter().zip(&encodings) {
+            let mut index = Vec::with_capacity(self.frames.len() * 32);
+            for frame in &self.frames {
                 references.address(
                     &mut index,
                     compact,
@@ -575,7 +611,8 @@ impl<'a> Debug<'a> {
                     Error::new(frame.line, "unwind function length exceeds 32 bits")
                 })?;
                 index.extend_from_slice(&length.to_le_bytes());
-                let encoding = encoding
+                let encoding = frame
+                    .encoding
                     .map(|e| e | if frame.lsda.is_some() { 0x4000_0000 } else { 0 })
                     .unwrap_or(0x0300_0000);
                 index.extend_from_slice(&encoding.to_le_bytes());
@@ -595,14 +632,14 @@ impl<'a> Debug<'a> {
                 }
             }
             a.sections[compact - 1].contents = crate::SectionContents::Bytes(index);
-            if encodings.iter().any(Option::is_none) {
+            if self.frames.iter().any(|frame| frame.encoding.is_none()) {
                 let section = data::select(a, "__TEXT", "__eh_frame", SectionKind::EhFrame)
                     .map_err(|s| Error::new(0, s))?;
                 a.sections[section - 1].alignment = 3;
                 let mut bytes = Vec::new();
                 let mut cies = BTreeMap::new();
-                for (frame, encoding) in self.frames.into_iter().zip(encodings) {
-                    if encoding.is_some() {
+                for frame in self.frames {
+                    if frame.encoding.is_some() {
                         continue;
                     }
                     let key = (frame.personality, frame.lsda.is_some());
@@ -649,11 +686,11 @@ impl<'a> Debug<'a> {
                         references.symbol(&mut bytes, section, lsda.to_string(), true, a);
                     }
                     let mut position = frame.start;
-                    for (address, event) in frame.events {
+                    for &(address, event) in frame.events {
                         let delta = address - position;
                         advance(delta, &mut bytes)
                             .map_err(|message| Error::new(frame.line, message))?;
-                        bytes.extend(event);
+                        event.emit(&mut bytes);
                         position = address;
                     }
                     while bytes.len() % 8 != 0 {

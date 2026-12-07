@@ -148,6 +148,38 @@ impl Cfi {
         self.write_with_symbols(f, SymbolSyntax::Bare)
     }
 
+    /// Write CFI using Mach-O symbol spelling.
+    pub fn write_macho_to<W: Write + ?Sized>(&self, out: &mut W) -> fmt::Result {
+        self.write_with_symbols(out, SymbolSyntax::MachO)
+    }
+
+    /// Whether a personality or LSDA symbol contains this substring.
+    pub fn contains(&self, needle: &str) -> bool {
+        matches!(self, Self::Personality(name) | Self::Lsda(name) if name.contains(needle))
+    }
+
+    /// Validate this directive's Mach-O symbol and register operands.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid symbol or register.
+    pub fn validate_macho(&self) -> Result<(), String> {
+        self.validate_with_symbols(SymbolSyntax::MachO)
+    }
+
+    fn validate_with_symbols(&self, syntax: SymbolSyntax) -> Result<(), String> {
+        match self {
+            Self::Personality(name) | Self::Lsda(name) => syntax.validate(name),
+            Self::DefCfa { register, .. }
+            | Self::Offset { register, .. }
+            | Self::Restore(register)
+                if *register > 95 =>
+            {
+                Err("invalid CFI register".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn write_with_symbols<W: Write + ?Sized>(
         &self,
         f: &mut W,
@@ -684,7 +716,7 @@ impl Directive {
                 expression.contains(s)
             }
             Self::Set { name, expression } => name.contains(s) || expression.contains(s),
-            Self::Cfi(Cfi::Personality(n) | Cfi::Lsda(n)) => n.contains(s),
+            Self::Cfi(cfi) => cfi.contains(s),
             _ => false,
         }
     }
@@ -760,14 +792,7 @@ impl Directive {
                     return Err("invalid file number or NUL path".into());
                 }
             }
-            Self::Cfi(Cfi::Personality(s) | Cfi::Lsda(s)) => syntax.validate(s)?,
-            Self::Cfi(
-                Cfi::DefCfa { register, .. }
-                | Cfi::Offset { register, .. }
-                | Cfi::Restore(register),
-            ) if *register > 95 => {
-                return Err("invalid CFI register".into());
-            }
+            Self::Cfi(cfi) => cfi.validate_with_symbols(syntax)?,
             _ => {}
         }
         if let Self::Align(n) | Self::ZeroFill { alignment: n, .. } = self

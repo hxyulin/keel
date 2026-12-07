@@ -50,6 +50,7 @@ pub(crate) fn append_cie(
     personality_slot
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Rule {
     CfaOffset(u128),
     CfaRegister(u8),

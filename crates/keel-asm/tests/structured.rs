@@ -53,14 +53,27 @@ fn direct_fields_still_validate_and_share_cpu_gates() {
 }
 
 #[test]
-fn inline_macro_fallback_preserves_direct_words() {
+fn inline_macro_fallback_preserves_direct_words_and_cfi() {
+    use keel_asm_ir::{Cfi, Directive};
+
     let mut program = Program::new();
+    program.directive(Directive::Cfi(Cfi::Start));
+    program.directive(Directive::Cfi(Cfi::DefCfaOffset(24)));
     program.instruction(Instruction::new(Opcode::NOP_HI_hints, []));
     program.text(".macro extra\nret\n.endm\nextra\n");
+    program.directive(Directive::Cfi(Cfi::End));
+
+    let expected =
+        assemble_object(".cfi_startproc\n.cfi_def_cfa_offset 24\nnop\nret\n.cfi_endproc\n")
+            .unwrap();
     assert_eq!(
         assemble_program_object(&program, TargetFeatures::default()).unwrap(),
-        assemble_object("nop\nret\n").unwrap()
+        expected
     );
+
+    let mut assembler = keel_asm::ProgramAssembler::new(TargetFeatures::default());
+    assembler.push(program);
+    assert_eq!(assembler.finish().unwrap(), expected);
 }
 
 #[test]

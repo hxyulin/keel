@@ -1,7 +1,7 @@
 //! Adapter for source and structured inputs sharing layout/fixup/object logic.
 use super::{Error, scanning};
 use bumpalo::Bump;
-use keel_asm_ir::{Directive, Instruction, Item, Program, SymbolicInstruction};
+use keel_asm_ir::{Cfi, Directive, Instruction, Item, Program, SymbolicInstruction};
 use std::fmt;
 
 #[derive(Clone, Copy)]
@@ -18,6 +18,7 @@ pub(super) enum Entry<'a> {
     /// program, one statement each.
     Words(&'a [u32]),
     Directive(&'a Directive),
+    Cfi(&'a Cfi),
     Symbolic(&'a SymbolicInstruction),
     Branch(bool, &'a str),
 }
@@ -28,6 +29,7 @@ enum ItemRef<'a> {
     Branch(bool, &'a str),
     Symbolic(&'a SymbolicInstruction),
     Directive(&'a Directive),
+    Cfi(&'a Cfi),
     Instruction(&'a Instruction),
     Text(&'a str),
     X86Instruction,
@@ -38,6 +40,7 @@ impl<'a> ItemRef<'a> {
             Item::Label(s) => Self::Label(s),
             Item::Branch { link, target } => Self::Branch(*link, target),
             Item::Symbolic(s) => Self::Symbolic(s),
+            Item::Directive(Directive::Cfi(cfi)) => Self::Cfi(cfi),
             Item::Directive(d) => Self::Directive(d),
             Item::Instruction(i) => Self::Instruction(i),
             Item::Text(s) => Self::Text(s),
@@ -81,6 +84,7 @@ impl<'a> Input<'a> {
                     ItemRef::Text(s) | ItemRef::Label(s) | ItemRef::Branch(_, s) => found(s),
                     ItemRef::Instruction(_) | ItemRef::X86Instruction => false,
                     ItemRef::Directive(d) => d.contains(needle),
+                    ItemRef::Cfi(cfi) => cfi.contains(needle),
                     ItemRef::Symbolic(s) => found(s.target()),
                 })
             }
@@ -147,6 +151,7 @@ pub(crate) struct Compact {
     names: String,
     symbolic: Vec<SymbolicInstruction>,
     directives: Vec<Directive>,
+    cfi: Vec<Cfi>,
     other: Vec<Item>,
     /// [`Input::reservations`], counted as items arrive.
     reservations: Reservations,
@@ -163,6 +168,7 @@ impl fmt::Debug for Compact {
     }
 }
 const SEPARATOR: char = '\0';
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Reservations {
     pub labels: usize,
@@ -173,14 +179,14 @@ pub(super) struct Reservations {
 }
 impl Reservations {
     fn count(&mut self, item: ItemRef<'_>) {
-        use keel_asm_ir::{Cfi, SymbolicInstruction as S};
+        use keel_asm_ir::SymbolicInstruction as S;
         match item {
             ItemRef::Label(_) | ItemRef::Directive(Directive::ZeroFill { .. }) => self.labels += 1,
             ItemRef::Branch(..)
             | ItemRef::Symbolic(S::Conditional { .. } | S::Compare { .. } | S::TestBit { .. }) => {
                 self.branches += 1
             }
-            ItemRef::Directive(Directive::Cfi(Cfi::Start)) => self.frames += 1,
+            ItemRef::Cfi(Cfi::Start) => self.frames += 1,
             _ => {}
         }
     }
@@ -199,6 +205,7 @@ enum Stored {
     },
     Symbolic(u32),
     Directive(u32),
+    Cfi(u32),
     Other(u32),
 }
 const _: () = assert!(std::mem::size_of::<Stored>() == 12);
@@ -214,6 +221,7 @@ impl Compact {
             names: String::new(),
             symbolic: Vec::new(),
             directives: Vec::new(),
+            cfi: Vec::new(),
             other: Vec::new(),
             reservations: Reservations::default(),
             features,
@@ -235,6 +243,7 @@ impl Compact {
         found(&self.names)
             || self.symbolic.iter().any(|s| found(s.target()))
             || self.directives.iter().any(|d| d.contains(needle))
+            || self.cfi.iter().any(|cfi| cfi.contains(needle))
             || self
                 .other
                 .iter()
@@ -248,6 +257,7 @@ impl Compact {
             Stored::Branch { link, start, len } => ItemRef::Branch(link, name(start, len)),
             Stored::Symbolic(i) => ItemRef::Symbolic(&self.symbolic[i as usize]),
             Stored::Directive(i) => ItemRef::Directive(&self.directives[i as usize]),
+            Stored::Cfi(i) => ItemRef::Cfi(&self.cfi[i as usize]),
             Stored::Other(i) => ItemRef::of(&self.other[i as usize]),
         }
     }
@@ -274,6 +284,10 @@ impl Compact {
                 Item::Symbolic(s) => {
                     self.symbolic.push(s);
                     Stored::Symbolic(index(self.symbolic.len() - 1))
+                }
+                Item::Directive(Directive::Cfi(cfi)) => {
+                    self.cfi.push(cfi);
+                    Stored::Cfi(index(self.cfi.len() - 1))
                 }
                 Item::Directive(d) => {
                     self.directives.push(d);
@@ -331,6 +345,7 @@ impl<'a> Iterator for Lines<'a> {
             self.next_line += 1;
             match item {
                 ItemRef::Directive(d) => return Some(Ok((line, Entry::Directive(d)))),
+                ItemRef::Cfi(cfi) => return Some(Ok((line, Entry::Cfi(cfi)))),
                 ItemRef::Symbolic(s) => return Some(Ok((line, Entry::Symbolic(s)))),
                 ItemRef::Branch(link, target) => {
                     return Some(Ok((line, Entry::Branch(link, target))));
@@ -397,6 +412,11 @@ pub(super) fn materialize(
             ItemRef::Directive(d) => {
                 d.validate_macho().map_err(|e| Error::new(0, e))?;
                 d.write_macho_to(&mut text).unwrap();
+                text.push('\n');
+            }
+            ItemRef::Cfi(cfi) => {
+                cfi.validate_macho().map_err(|e| Error::new(0, e))?;
+                cfi.write_macho_to(&mut text).unwrap();
                 text.push('\n');
             }
             ItemRef::Symbolic(s) => {

@@ -876,7 +876,7 @@ fn assemble_pass(
         relocations: Vec::new(),
         sections: Vec::new(),
     };
-    let mut debug = debug::Debug::new(&arena);
+    let mut debug = debug::Debug::new(&arena, reservations.frames);
     let mut prefix = String::from("Lkeel_metadata_");
     while source.contains(&prefix) {
         prefix.push('_');
@@ -904,6 +904,16 @@ fn assemble_pass(
         let (line, raw) = raw?;
         let err = |message| Error::new(line, message);
         let raw = match raw {
+            program::Entry::Cfi(cfi) => {
+                cfi.validate_macho().map_err(err)?;
+                if !data::is_code(&result, current) {
+                    return Err(err("CFI requires an executable section".into()));
+                }
+                debug
+                    .cfi(cfi, current, data::position(&result, current), line)
+                    .map_err(err)?;
+                continue;
+            }
             program::Entry::Directive(d) => {
                 use keel_asm_ir::Directive as D;
                 d.validate_macho().map_err(err)?;
@@ -1019,14 +1029,7 @@ fn assemble_pass(
                             )
                             .map_err(err)?;
                     }
-                    D::Cfi(cfi) => {
-                        if !data::is_code(&result, current) {
-                            return Err(err("CFI requires an executable section".into()));
-                        }
-                        debug
-                            .cfi(cfi, current, data::position(&result, current), line)
-                            .map_err(err)?;
-                    }
+                    D::Cfi(_) => unreachable!("CFI uses its own entry"),
                 }
                 continue;
             }
