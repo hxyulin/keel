@@ -534,6 +534,128 @@ fn c_warning_groups_enable_diagnostics_and_respect_specific_overrides() {
     assert!(suppressed.contains("[-Wreturn-type]"), "{suppressed}");
 }
 
+fn compare_frontend_workers(dir: &Path, source: &str, debug: bool) -> Output {
+    let run = |workers| {
+        let mut args = vec![
+            "cc",
+            "--target=x86_64-linux-gnu",
+            "-nostdinc",
+            "--emit-ir",
+            "-Wundef",
+            "-Wmissing-prototypes",
+            "--frontend-threads",
+            workers,
+            source,
+        ];
+        if debug {
+            args.push("-g");
+        }
+        invoke(dir, &args)
+    };
+    let serial = run("1");
+    let parallel = run("2");
+    assert_eq!(serial.status.code(), parallel.status.code());
+    assert_eq!(serial.stdout, parallel.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&serial.stderr),
+        String::from_utf8_lossy(&parallel.stderr),
+        "{source}"
+    );
+    serial
+}
+
+#[test]
+fn overlapping_preprocessing_preserves_diagnostic_priority() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-preprocess-overlap");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("outer.h"), "#include \"inner.h\"\n").unwrap();
+    std::fs::write(dir.join("inner.h"), "#error nested directive\n").unwrap();
+
+    let directive = ("#error directive failure\n", "directive failure");
+    let lexical = ("@\n", "unexpected character");
+    let parse = ("int broken = ;\n", "expected an expression");
+    let nested = (
+        "#include \"outer.h\"\n",
+        "inner.h:1:2: error: nested directive",
+    );
+    let scan = ("/*", "unterminated comment");
+    let cases = [
+        (directive, None),
+        (lexical, None),
+        (parse, None),
+        (nested, None),
+        (directive, Some(lexical)),
+        (lexical, Some(directive)),
+        (directive, Some(parse)),
+        (parse, Some(directive)),
+        (lexical, Some(parse)),
+        (parse, Some(lexical)),
+        (lexical, Some(nested)),
+        (directive, Some(scan)),
+        (scan, Some(directive)),
+        (parse, Some(("\0\n", "expected an expression"))),
+    ];
+    // Exceed the queue capacity even if the lexer stops at the first error.
+    let padding = "extern int padding;\n".repeat(4096);
+    for (i, (first, second)) in cases.into_iter().enumerate() {
+        let name = format!("diagnostic-{i}.c");
+        let input = format!(
+            "#if PP_BEFORE\n#endif\nint before(void) {{ return 1; }}\n{}{padding}{}\n#if PP_AFTER\n#endif\nint after(void) {{ return 2; }}\n",
+            first.0,
+            second.map_or("", |error| error.0),
+        );
+        std::fs::write(dir.join(&name), input).unwrap();
+        let output = compare_frontend_workers(&dir, &name, false);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        assert!(output.stdout.is_empty(), "{name}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let expected = match second {
+            _ if first == scan => scan.1,
+            Some(error) if error == scan || error == directive || error == nested => error.1,
+            Some(error) if error == lexical && first == parse => error.1,
+            _ => first.1,
+        };
+        let last = stderr.lines().last().unwrap();
+        assert!(last.contains(expected), "{name}: {stderr}");
+        if expected.contains("directive") || expected == scan.1 {
+            assert_eq!(stderr.lines().count(), 1, "{name}: {stderr}");
+        } else {
+            let warnings: Vec<_> = stderr.lines().take(3).collect();
+            assert!(warnings[0].contains("PP_BEFORE"), "{stderr}");
+            assert!(warnings[1].contains("PP_AFTER"), "{stderr}");
+            assert!(warnings[2].contains("before"), "{stderr}");
+            assert!(!stderr.contains("for `after`"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn overlapping_preprocessing_preserves_lookahead_locations_and_pack() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-preprocess-overlap-lookahead");
+    std::fs::create_dir_all(&dir).unwrap();
+    let literal = "x".repeat(16 * 1024);
+    let input = format!(
+        "#pragma pack(push, saved, 1)\nconst char joined[] = \"{literal}\"\n\"tail\";\n\
+         #line 70 \"mapped.h\"\nstruct packed {{ char a; int b; }};\n\
+         _Static_assert(sizeof(joined) == {}, \"adjacent strings\");\n\
+         _Static_assert(sizeof(struct packed) == 5, \"pack survived\");\n\
+         _Pragma(\"pack(pop, saved)\")\nstruct natural {{ char a; int b; }};\n\
+         _Static_assert(sizeof(struct natural) == 8, \"pack restored\");\n",
+        literal.len() + 5,
+    );
+    std::fs::write(dir.join("lookahead.c"), &input).unwrap();
+    success(compare_frontend_workers(&dir, "lookahead.c", true));
+
+    // A file name in a generated line marker can itself introduce a
+    // multiline comment. Its EOF location still uses the whole output.
+    let file = "marker\n/*source.c";
+    std::fs::create_dir_all(dir.join("marker\n")).unwrap();
+    std::fs::write(dir.join(file), input).unwrap();
+    let output = compare_frontend_workers(&dir, file, false);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unterminated comment"));
+}
+
 #[test]
 fn raw_c_preprocess_compile_and_preprocessed_input() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-preprocess");

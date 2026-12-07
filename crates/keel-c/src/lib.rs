@@ -341,26 +341,142 @@ pub fn compile_with_diagnostics_and_workers(
     warnings: &mut Vec<Diagnostic>,
     workers: std::num::NonZeroUsize,
 ) -> Result<keel_ir::Module, Diagnostic> {
-    if opts.target == keel_ir::Target::Wasm32UnknownUnknown && opts.fast_math {
-        return Err(Diagnostic {
-            file: path.into(),
-            line: 1,
-            col: 1,
-            message: "fast math requires a native target".into(),
-        });
-    }
-    if opts.target == keel_ir::Target::Wasm32UnknownUnknown
-        && binding == FunctionBinding::NoSemanticInterposition
+    compile_c_input(
+        CompileSource::Text(src),
+        path,
+        opts,
+        binding,
+        builtins,
+        language,
+        warnings,
+        workers,
+    )
+}
+
+/// Compiles raw C and appends preprocessing and frontend warnings in order.
+/// With at least two workers, the preprocessor can run alongside the parser.
+/// With one worker, or if the producer thread cannot start, preprocessing
+/// completes before compilation. Batch callers can use [BatchCompiler] to
+/// share a worker budget across translation units.
+///
+/// # Errors
+///
+/// Returns the first error in serial phase order, starting with preprocessing.
+pub fn compile_raw_with_diagnostics_and_workers(
+    input: RawInput<'_>,
+    dialect: &PreprocessDialect,
+    builtins: LibraryBuiltins,
+    language: LanguageOptions,
+    warnings: &mut Vec<Diagnostic>,
+    workers: std::num::NonZeroUsize,
+) -> Result<keel_ir::Module, Diagnostic> {
+    let RawInput {
+        source,
+        path,
+        preprocessing,
+        options,
+        binding,
+    } = input;
+    if workers.get() > 1
+        && !preprocessing.dump_macros
+        && let Some(result) = std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::sync_channel(2);
+            let producer = std::thread::Builder::new()
+                // The preprocessor recurses through includes and expansions.
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    preprocess::preprocess_chunks(source, path, preprocessing, dialect, send)
+                })
+                .ok()?;
+            Some(compile_c_input(
+                CompileSource::Chunks(receive, producer),
+                path,
+                options,
+                binding,
+                builtins,
+                language,
+                warnings,
+                workers,
+            ))
+        })
     {
-        return Err(Diagnostic {
+        return result;
+    }
+    let (text, artifacts) =
+        preprocess_with_artifacts(source, path, preprocessing, dialect, None, false)?;
+    warnings.extend(artifacts.warnings);
+    compile_with_diagnostics_and_workers(
+        &text, path, options, binding, builtins, language, warnings, workers,
+    )
+}
+
+enum CompileSource<'text, 'scope> {
+    Text(&'text str),
+    Chunks(
+        std::sync::mpsc::Receiver<String>,
+        std::thread::ScopedJoinHandle<'scope, Result<Vec<Diagnostic>, Diagnostic>>,
+    ),
+}
+
+#[expect(clippy::too_many_arguments, reason = "shared compilation entry point")]
+fn compile_c_input(
+    source: CompileSource<'_, '_>,
+    path: &str,
+    opts: Options,
+    binding: FunctionBinding,
+    builtins: LibraryBuiltins,
+    language: LanguageOptions,
+    warnings: &mut Vec<Diagnostic>,
+    workers: std::num::NonZeroUsize,
+) -> Result<keel_ir::Module, Diagnostic> {
+    let wasm = opts.target == keel_ir::Target::Wasm32UnknownUnknown;
+    let error = if wasm && opts.fast_math {
+        Some("fast math requires a native target")
+    } else if wasm && binding == FunctionBinding::NoSemanticInterposition {
+        Some("C function binding modes require a native target")
+    } else {
+        None
+    };
+    let (source, chunks, producer) = match source {
+        CompileSource::Text(source) => (source, None, None),
+        CompileSource::Chunks(chunks, producer) => ("", Some(chunks), Some(producer)),
+    };
+    let arena = bumpalo::Bump::new();
+    let chunk_storage = chunks.as_ref().map(|_| typed_arena::Arena::new());
+    let parsed = if let Some(message) = error {
+        drop(chunks);
+        Err(Diagnostic {
             file: path.into(),
             line: 1,
             col: 1,
-            message: "C function binding modes require a native target".into(),
+            message: message.into(),
+        })
+    } else {
+        let text = crate::strings::Strings::new(&arena);
+        let mut parser = if let Some((receiver, storage)) = chunks.zip(chunk_storage.as_ref()) {
+            let mut text = text;
+            let lexer =
+                lex::Lexer::new("", path, &mut text).with_chunks(lex::Chunks { receiver, storage });
+            parse::Parser::with_lexer(lexer, opts.target, text, language)
+        } else {
+            parse::Parser::with_language(source, path, opts.target, text, language)
+        };
+        parser.set_x86_features(opts.x86_features);
+        parser.set_x86_baseline(opts.x86_baseline);
+        let parsed = parser.translation_unit();
+        parser.close_input();
+        Ok((parser, parsed))
+    };
+    // The serial driver suppresses all frontend diagnostics if preprocessing
+    // fails. Close the receiver even if lexing stopped early, then wait for
+    // the producer to scan the rest and determine its own first error.
+    if let Some(producer) = producer {
+        warnings.extend(match producer.join() {
+            Ok(result) => result?,
+            Err(panic) => std::panic::resume_unwind(panic),
         });
     }
-    let arena = bumpalo::Bump::new();
-    let text = crate::strings::Strings::new(&arena);
+    let (mut parser, parsed) = parsed?;
     let diagnostic = |files: &[&str], e: Error| Diagnostic {
         file: files
             .get(e.loc.file as usize)
@@ -370,10 +486,6 @@ pub fn compile_with_diagnostics_and_workers(
         col: e.loc.col,
         message: e.message,
     };
-    let mut parser = parse::Parser::with_language(src, path, opts.target, text, language);
-    parser.set_x86_features(opts.x86_features);
-    parser.set_x86_baseline(opts.x86_baseline);
-    let parsed = parser.translation_unit();
     let files = parser.take_files();
     warnings.extend(parser.warnings.drain(..).map(|e| diagnostic(&files, e)));
     parsed.map_err(|e| diagnostic(&files, e))?;
@@ -403,7 +515,7 @@ pub fn compile_with_diagnostics_and_workers(
         (language.share_inline_regions && !opts.debug_info).then_some(&branch_hints),
     )
     .map_err(|message| diagnostic(&files, Error::new(Loc::default(), message)))?;
-    if opts.target == keel_ir::Target::Wasm32UnknownUnknown {
+    if wasm {
         keel_ir::verify_module_with_layout(&module, keel_ir::DataLayout::WASM32).map_err(|e| {
             diagnostic(
                 &files,

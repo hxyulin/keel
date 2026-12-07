@@ -847,7 +847,17 @@ impl<'a> Parser<'a> {
         mut text: Strings<'a>,
         language: crate::LanguageOptions,
     ) -> Self {
-        let lexer = Lexer::new(src, path, &mut text).with_character_types(language.character_types);
+        let lexer = Lexer::new(src, path, &mut text);
+        Self::with_lexer(lexer, target, text, language)
+    }
+
+    pub(crate) fn with_lexer(
+        lexer: Lexer<'a>,
+        target: Target,
+        text: Strings<'a>,
+        language: crate::LanguageOptions,
+    ) -> Self {
+        let lexer = lexer.with_character_types(language.character_types);
         let arena = text.arena();
         let mut p = Self {
             lexer,
@@ -903,6 +913,10 @@ impl<'a> Parser<'a> {
         };
         p.fill();
         p
+    }
+
+    pub(crate) fn close_input(&mut self) {
+        self.lexer.close_input();
     }
 
     pub(crate) fn plain_char(&self) -> Ty<'a> {

@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc::SyncSender};
 
 // The two constants are also used for controlled profiling ablations.
 const CACHE_HEADERS: bool = true;
@@ -380,6 +380,53 @@ fn preprocess_inner<const TRACK: bool>(
     stream_chunk: usize,
     artifacts: Option<&mut PreprocessArtifacts>,
 ) -> Result<(String, PreprocessStats), Diagnostic> {
+    preprocess_to::<TRACK, false>(
+        src,
+        path,
+        options,
+        dialect,
+        batch_cache,
+        stream_chunk,
+        artifacts,
+        None,
+    )
+}
+
+pub(crate) fn preprocess_chunks(
+    src: &str,
+    path: &str,
+    options: &PreprocessOptions,
+    dialect: &PreprocessDialect,
+    chunks: SyncSender<String>,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let mut artifacts = PreprocessArtifacts::default();
+    let (tail, _) = preprocess_to::<false, true>(
+        src,
+        path,
+        options,
+        dialect,
+        None,
+        STREAM_CHUNK_TOKENS,
+        Some(&mut artifacts),
+        Some(&chunks),
+    )?;
+    if !tail.is_empty() {
+        let _ = chunks.send(tail);
+    }
+    Ok(artifacts.warnings)
+}
+
+#[expect(clippy::too_many_arguments, reason = "shared preprocessor setup")]
+fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
+    src: &str,
+    path: &str,
+    options: &PreprocessOptions,
+    dialect: &PreprocessDialect,
+    batch_cache: Option<&mut PreprocessCache>,
+    stream_chunk: usize,
+    artifacts: Option<&mut PreprocessArtifacts>,
+    chunks: Option<&SyncSender<String>>,
+) -> Result<(String, PreprocessStats), Diagnostic> {
     if options.target == keel_ir::Target::Wasm32UnknownUnknown && options.sysroot.is_some() {
         return Err(Diagnostic {
             file: path.into(),
@@ -392,7 +439,7 @@ fn preprocess_inner<const TRACK: bool>(
     }
     let arena = Bump::new();
     let sources = typed_arena::Arena::new();
-    let mut pp = Preprocessor::<TRACK> {
+    let mut pp = Preprocessor::<TRACK, CHUNKED> {
         arena: &arena,
         sources: &sources,
         stats: PreprocessStats::default(),
@@ -427,6 +474,9 @@ fn preprocess_inner<const TRACK: bool>(
         chunks: Vec::new(),
         counter: 0,
         output: String::new(),
+        output_chunks: chunks,
+        keep_output_tail: false,
+        discard_output: false,
         output_next: None,
     };
     let predefined = arena.alloc_str(
@@ -507,7 +557,7 @@ fn preprocess_inner<const TRACK: bool>(
     Ok((output, pp.stats))
 }
 
-struct Preprocessor<'a, const TRACK: bool> {
+struct Preprocessor<'a, const TRACK: bool, const CHUNKED: bool> {
     batch_cache: Option<&'a mut PreprocessCache>,
     stats: PreprocessStats,
     arena: &'a Bump,
@@ -546,6 +596,9 @@ struct Preprocessor<'a, const TRACK: bool> {
     chunks: Vec<Vec<Token<'a>>>,
     counter: u64,
     output: String,
+    output_chunks: Option<&'a SyncSender<String>>,
+    keep_output_tail: bool,
+    discard_output: bool,
     /// The source file and line that the next `output` line continues, if
     /// known, so short forward gaps need newlines rather than a line marker.
     output_next: Option<(FileName<'a>, u32)>,
@@ -1284,7 +1337,7 @@ fn conditional(line: &[Token<'_>]) -> bool {
             .is_some_and(|t| matches!(t.text, "if" | "ifdef" | "ifndef" | "elif" | "else"))
 }
 
-impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
+impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED> {
     fn macro_dump(&self) -> String {
         let mut names: Vec<_> = self.macros.keys().collect();
         names.sort();
@@ -1437,6 +1490,29 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
         Ok(())
     }
 
+    fn end_output_line(&mut self) {
+        const CHUNK_BYTES: usize = 16 * 1024;
+        self.output.push('\n');
+        if CHUNKED && self.output.len() >= CHUNK_BYTES && !self.keep_output_tail {
+            if self.discard_output {
+                self.output.clear();
+            } else if let Some(chunks) = self.output_chunks {
+                let chunk = std::mem::replace(&mut self.output, String::with_capacity(CHUNK_BYTES));
+                self.discard_output = chunks.send(chunk).is_err();
+            }
+        }
+    }
+
+    // The scanner removes comments and splices. Emission puts a space
+    // after each complete token, and directives normally occupy one line.
+    // An embedded newline in a file name or forwarded directive can expose
+    // arbitrary text to the lexer. Keep the rest together in that case.
+    fn keep_multiline_output_together(&mut self, text: &str) {
+        if CHUNKED && text.contains('\n') {
+            self.keep_output_tail = true;
+        }
+    }
+
     fn emit(&mut self, ts: &[Token<'a>]) -> Result<(), Diagnostic> {
         let mut prev: Option<(FileName<'a>, u32)> = None;
         for t in ts {
@@ -1448,7 +1524,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             }
             if !prev.is_some_and(|(file, line)| line == t.line && same_file(file, t.file)) {
                 if let Some((file, line)) = prev {
-                    self.output.push('\n');
+                    self.end_output_line();
                     self.output_next = Some((file, line + 1));
                 }
                 // Like Clang, write up to 8 newlines rather than a marker.
@@ -1461,6 +1537,7 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                         }
                     }
                     _ => {
+                        self.keep_multiline_output_together(t.file);
                         write!(self.output, "# {} ", t.line).unwrap();
                         quoted_to(&mut self.output, t.file);
                         self.output.push('\n');
@@ -1471,12 +1548,21 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
             self.output.push_str(t.text);
             self.output.push(' ');
             if t.emission == Emission::Newline {
+                if let Some(pragma) = t
+                    .text
+                    .strip_prefix("\n#pragma ")
+                    .and_then(|s| s.strip_suffix('\n'))
+                {
+                    self.keep_multiline_output_together(pragma);
+                } else {
+                    self.keep_multiline_output_together(t.text);
+                }
                 prev = None;
                 self.output_next = None;
             }
         }
         if let Some((file, line)) = prev {
-            self.output.push('\n');
+            self.end_output_line();
             self.output_next = Some((file, line + 1));
         }
         Ok(())
@@ -1848,9 +1934,10 @@ impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
                     self.once.insert(state.canonical);
                 } else {
                     let pragma = self.pragma(args, 0)?;
+                    self.keep_multiline_output_together(&pragma);
                     self.output.push_str("#pragma ");
                     self.output.push_str(&pragma);
-                    self.output.push('\n');
+                    self.end_output_line();
                     self.output_next = None;
                 }
             }
@@ -2452,7 +2539,7 @@ fn arguments(ts: &ExpansionInput<'_, '_>, open: usize) -> Result<Arguments, Diag
     }
 }
 
-impl<'a, const TRACK: bool> Preprocessor<'a, TRACK> {
+impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED> {
     /// `None` if `t` expands to itself, otherwise its macro definition, if
     /// any; a builtin has none.
     #[inline(always)]

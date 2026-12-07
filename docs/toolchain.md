@@ -147,10 +147,12 @@ Assembly is written to the output as each function is finished, not held
 whole in memory, and the file at `-o` is replaced only once all of it is
 written.
 
-`keel cc --frontend-threads n` sets the worker budget for native C function
-validation and lowering. Large translation units use up to two available
-workers by default. Set the count to one to run these stages serially. See the
-[C frontend guide](frontends/c/README.md#lowering) for the size threshold.
+`keel cc --frontend-threads n` sets the worker budget for preprocessing and for
+native C function validation and lowering. The default is up to two available
+workers. With two or more, eligible raw C inputs preprocess on one worker
+while the main thread lexes and parses. Set the count to one for a serial
+frontend. See the [C frontend guide](frontends/c/README.md#preprocessing) for
+the input cutoff and text-only modes.
 
 ### Whole-program compilation
 

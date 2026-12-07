@@ -88,6 +88,20 @@ them; kept tokens mark where they were, and a later inclusion tokenizes them if
 it activates them. Including a header again after `#undef` of its guard scans
 it again.
 
+With at least two frontend workers, the driver can preprocess raw inputs of
+256 bytes or more on a worker while the main thread lexes and parses. The
+worker sends complete output lines through a two-chunk queue. The lexer keeps
+its location and pack state across chunks and retains each chunk for borrowed
+spellings. Preprocessing diagnostics still come first, and a preprocessing
+error suppresses any lexer or parser diagnostics. The producer finishes
+preprocessing even if lexing stops early.
+
+Use `--frontend-threads 1` for a serial frontend. The
+driver uses the text path for `.i`, `-E`, saved temporaries, dependency output
+and shared header lexing. Library callers can use
+`compile_raw_with_diagnostics_and_workers` for overlap, or continue to pass
+preprocessed text to `compile`.
+
 For raw-source batches, `PreprocessCache::preprocess` and
 `BatchCompiler::compile_raw` reuse caller-owned header contents and unexpanded
 lexical tokens. `keel cc -flto --reuse-header-lexing a.c b.c` enables the same
@@ -165,14 +179,13 @@ target SDK. Keel does not ship a libc.
 
 ## Lowering
 
-For native C compilation, `--frontend-threads N` sets the worker budget for
-function validation and lowering. The driver uses up to two available workers
-by default. It starts a pool only when there are at least 16 function
-definitions and at least 2 MiB of typed body nodes, and budgets 1 MiB of nodes
-per worker. `--frontend-threads 1` selects serial validation and lowering.
-The library's `compile_with_diagnostics_and_workers` takes an explicit
-budget. `BatchCompiler` applies its budget across translation units and uses
-serial lowering within each unit.
+The driver uses up to two available frontend workers by default. After
+parsing, native function validation and lowering use the same worker budget.
+The driver starts a pool only when there are at least 16 function definitions
+and at least 2 MiB of typed body nodes, and budgets 1 MiB of nodes per worker.
+The library's `compile_with_diagnostics_and_workers` takes an explicit budget.
+`BatchCompiler` applies its budget across translation units and runs each
+unit's frontend serially.
 
 Workers lower function bodies against the complete declaration tables.
 The translation unit's reachability walk still controls emission order,

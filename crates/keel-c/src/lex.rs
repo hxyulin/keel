@@ -296,8 +296,15 @@ pub fn tokenize<'a>(
     }
 }
 
+/// Keeps the chunks that token spellings and pack labels borrow.
+pub(crate) struct Chunks<'a> {
+    pub receiver: std::sync::mpsc::Receiver<String>,
+    pub storage: &'a typed_arena::Arena<String>,
+}
+
 pub struct Lexer<'a> {
     source: &'a str,
+    chunks: Option<Chunks<'a>>,
     src: &'a [u8],
     pos: usize,
     line: u32,
@@ -325,6 +332,7 @@ impl<'a> Lexer<'a> {
         file_ids.insert(path, 0);
         Lexer {
             source: src,
+            chunks: None,
             src: src.as_bytes(),
             pos: 0,
             line: 1,
@@ -338,6 +346,30 @@ impl<'a> Lexer<'a> {
             scratch: Vec::new(),
             character_types: crate::CharacterTypes::default(),
         }
+    }
+
+    pub(crate) fn with_chunks(mut self, chunks: Chunks<'a>) -> Self {
+        debug_assert!(self.source.is_empty());
+        self.chunks = Some(chunks);
+        self
+    }
+
+    pub(crate) fn close_input(&mut self) {
+        self.chunks = None;
+    }
+
+    #[cold]
+    fn refill(&mut self) -> bool {
+        if let Some(chunks) = &self.chunks
+            && let Ok(chunk) = chunks.receiver.recv()
+        {
+            self.source = chunks.storage.alloc(chunk);
+            self.src = self.source.as_bytes();
+            self.pos = 0;
+            self.line_start = 0;
+            return true;
+        }
+        false
     }
 
     pub fn with_character_types(mut self, character_types: crate::CharacterTypes) -> Self {
@@ -600,6 +632,13 @@ impl<'a> Lexer<'a> {
                 Start::Digit => self.number(text)?,
                 Start::Dot if self.peek(1).is_ascii_digit() => self.number(text)?,
                 Start::Quote => self.quoted(false, text)?,
+                // Only a synthetic end of buffer can be followed by
+                // another chunk. A NUL byte ends the input as usual.
+                Start::Nul
+                    if self.pos == self.src.len() && self.chunks.is_some() && self.refill() =>
+                {
+                    continue;
+                }
                 Start::Nul => Tok::Eof,
                 Start::Single => {
                     self.pos += 1;

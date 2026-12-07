@@ -92,7 +92,8 @@ const USAGE: &str = "usage:
   --opt-threads n sets the optimizer worker budget. Large modules default to
   up to 8 available workers. Use --opt-threads 1 for serial optimization.
   --frontend-threads n sets the C frontend worker budget. Large inputs default
-  to at most 2 available workers. Use --frontend-threads 1 for serial lowering.
+  to at most 2 available workers. Raw C can preprocess on the second worker.
+  Use --frontend-threads 1 for a serial frontend.
   --opt-bisect-limit n runs only the first n pass invocations (one per function, or one per module pass);
   --opt-bisect-verbose and --print-changed trace invocations and changed functions to stderr.
   fast runs bounded local/CFG cleanup and small single-stream sum reductions; allocator/selection defaults are independent.
@@ -1911,6 +1912,37 @@ fn preprocess_c_cached(
     cache: Option<&mut keel_c::PreprocessCache>,
 ) -> Result<String, String> {
     profiling::scope!("c-preprocessing");
+    let (preprocessing, dialect) = c_preprocessing_options(opts)?;
+    let (text, artifacts) = keel_c::preprocess_with_artifacts(
+        text,
+        input,
+        &preprocessing,
+        &dialect,
+        cache,
+        opts.dependency_file.is_some(),
+    )
+    .map_err(|e| e.to_string())?;
+    for warning in artifacts.warnings {
+        print_c_warning(warning);
+    }
+    if let (Some(path), Some(dependencies)) = (&opts.dependency_file, artifacts.dependencies) {
+        let target = opts.output.as_ref().expect("validated object output");
+        let mut rule = String::new();
+        push_make_path(&mut rule, target);
+        rule.push(':');
+        for dependency in dependencies {
+            rule.push_str(" \\\n ");
+            push_make_path(&mut rule, &dependency.to_string_lossy());
+        }
+        rule.push('\n');
+        std::fs::write(path, rule).map_err(|e| format!("{path}: {e}"))?;
+    }
+    Ok(text)
+}
+
+fn c_preprocessing_options(
+    opts: &Options,
+) -> Result<(keel_c::PreprocessOptions, keel_c::PreprocessDialect), String> {
     let target = opts.target()?;
     let sysroot = if opts.no_standard_includes {
         None
@@ -1953,31 +1985,7 @@ fn preprocess_c_cached(
         warn_undefined: opts.warn_undefined,
         character_types: opts.c_language.character_types,
     };
-    let (text, artifacts) = keel_c::preprocess_with_artifacts(
-        text,
-        input,
-        &preprocessing,
-        &dialect,
-        cache,
-        opts.dependency_file.is_some(),
-    )
-    .map_err(|e| e.to_string())?;
-    for warning in artifacts.warnings {
-        print_c_warning(warning);
-    }
-    if let (Some(path), Some(dependencies)) = (&opts.dependency_file, artifacts.dependencies) {
-        let target = opts.output.as_ref().expect("validated object output");
-        let mut rule = String::new();
-        push_make_path(&mut rule, target);
-        rule.push(':');
-        for dependency in dependencies {
-            rule.push_str(" \\\n ");
-            push_make_path(&mut rule, &dependency.to_string_lossy());
-        }
-        rule.push('\n');
-        std::fs::write(path, rule).map_err(|e| format!("{path}: {e}"))?;
-    }
-    Ok(text)
+    Ok((preprocessing, dialect))
 }
 
 fn print_c_warning(warning: keel_c::Diagnostic) {
@@ -2011,8 +2019,8 @@ fn push_make_path(rule: &mut String, path: &str) {
 }
 
 /// Preprocesses one C file unless it is a `.i` file, compiles it to IR and
-/// verifies the result. The source and preprocessed text are released before
-/// verification; a raw source as soon as it is preprocessed.
+/// verifies the result. Releases the source and preprocessed text before
+/// verification.
 fn c_module(
     opts: &Options,
     input: &str,
@@ -2020,21 +2028,7 @@ fn c_module(
 ) -> Result<Module, String> {
     let mut module = {
         let src = input::Source::open(input).map_err(|e| format!("{input}: {e}"))?;
-        let preprocessed;
-        let text = if input.ends_with(".i") {
-            src.text().map_err(|e| format!("{input}: {e}"))?
-        } else {
-            let text = src.text().map_err(|e| format!("{input}: {e}"))?;
-            preprocessed = preprocess_c_cached(opts, input, text, cache)?;
-            if opts.save_temps {
-                let path = std::path::Path::new(opts.output.as_ref().expect("validated output"))
-                    .with_extension("i");
-                std::fs::write(&path, &preprocessed)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-            }
-            drop(src);
-            &preprocessed
-        };
+        let text = src.text().map_err(|e| format!("{input}: {e}"))?;
         let c_opts = keel_c::Options {
             fast_math: opts.fast_math,
             debug_info: opts.ir_lines,
@@ -2043,7 +2037,6 @@ fn c_module(
             x86_features: (!opts.optimizes()).then_some(opts.x86_features),
             x86_baseline: Some(opts.x86_features),
         };
-        profiling::scope!("c-frontend");
         let mut warnings = Vec::new();
         let workers = opts.frontend_threads.unwrap_or_else(|| {
             const CAP: std::num::NonZeroUsize = std::num::NonZeroUsize::new(2).unwrap();
@@ -2051,33 +2044,77 @@ fn c_module(
                 .unwrap_or(std::num::NonZeroUsize::MIN)
                 .min(CAP)
         });
-        let result = keel_c::compile_with_diagnostics_and_workers(
-            text,
-            input,
-            c_opts,
-            opts.c_function_binding(),
-            opts.library_builtins(),
-            keel_c::LanguageOptions {
-                share_inline_regions: opts.optimization == keel_opt::OptimizationTier::Size
-                    && opts.passes.is_none()
-                    && matches!(
-                        c_opts.target,
-                        Target::X86_64LinuxGnu | Target::Aarch64AppleDarwin
-                    )
-                    && !opts.ir_lines
-                    && !opts.optimization_defaults.iter().any(|option| {
-                        matches!(option, keel_ir::OptimizationOption::Options(name)
+        let language = keel_c::LanguageOptions {
+            share_inline_regions: opts.optimization == keel_opt::OptimizationTier::Size
+                && opts.passes.is_none()
+                && matches!(
+                    c_opts.target,
+                    Target::X86_64LinuxGnu | Target::Aarch64AppleDarwin
+                )
+                && !opts.ir_lines
+                && !opts.optimization_defaults.iter().any(|option| {
+                    matches!(option, keel_ir::OptimizationOption::Options(name)
                             if name == "-fno-inline-functions")
-                    }),
-                deferred_constant_queries: opts.optimization_level
-                    == Some(optimization::Level::Size)
-                    && c_opts.target == keel_ir::Target::X86_64LinuxGnu
-                    && !opts.ir_lines,
-                ..opts.c_language
-            },
-            &mut warnings,
-            workers,
-        );
+                }),
+            deferred_constant_queries: opts.optimization_level == Some(optimization::Level::Size)
+                && c_opts.target == keel_ir::Target::X86_64LinuxGnu
+                && !opts.ir_lines,
+            ..opts.c_language
+        };
+        // A tiny source such as hello world cannot repay thread startup.
+        const MIN_OVERLAP_BYTES: usize = 256;
+        let result = if workers.get() > 1
+            && text.len() >= MIN_OVERLAP_BYTES
+            && !input.ends_with(".i")
+            && !opts.save_temps
+            && opts.dependency_file.is_none()
+            && !opts.dump_macros
+            && cache.is_none()
+        {
+            let (preprocessing, dialect) = c_preprocessing_options(opts)?;
+            profiling::scope!("c-frontend");
+            keel_c::compile_raw_with_diagnostics_and_workers(
+                keel_c::RawInput {
+                    source: text,
+                    path: input,
+                    preprocessing: &preprocessing,
+                    options: c_opts,
+                    binding: opts.c_function_binding(),
+                },
+                &dialect,
+                opts.library_builtins(),
+                language,
+                &mut warnings,
+                workers,
+            )
+        } else {
+            let preprocessed;
+            let text = if input.ends_with(".i") {
+                text
+            } else {
+                preprocessed = preprocess_c_cached(opts, input, text, cache)?;
+                if opts.save_temps {
+                    let path =
+                        std::path::Path::new(opts.output.as_ref().expect("validated output"))
+                            .with_extension("i");
+                    std::fs::write(&path, &preprocessed)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                }
+                drop(src);
+                &preprocessed
+            };
+            profiling::scope!("c-frontend");
+            keel_c::compile_with_diagnostics_and_workers(
+                text,
+                input,
+                c_opts,
+                opts.c_function_binding(),
+                opts.library_builtins(),
+                language,
+                &mut warnings,
+                workers,
+            )
+        };
         for warning in warnings {
             print_c_warning(warning);
         }
