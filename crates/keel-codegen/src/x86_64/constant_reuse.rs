@@ -1,10 +1,11 @@
 //! Reuse integer constants held in physical registers in straight-line code.
-use keel_asm_ir::x86::{Features, Instruction, Modifier, Opcode, Operand, Register, RegisterClass};
+use keel_asm::x86::InstructionSizer;
+use keel_asm_ir::x86::{Instruction, Modifier, Opcode, Operand, Register, RegisterClass};
 use keel_asm_ir::{Item, Program};
 
 use super::{asm_arg, gpr, memory, r64};
 
-pub(super) fn shorten(program: &mut Program, features: Features) {
+pub(super) fn shorten(program: &mut Program, sizer: &mut InstructionSizer) {
     let mut known = [None; 16];
     program.items.retain_mut(|item| {
         let instruction = match item {
@@ -91,16 +92,15 @@ pub(super) fn shorten(program: &mut Program, features: Features) {
             let change = if matches!(opcode, Opcode::Mov | Opcode::Movabs)
                 && let Some((dst, Some(value))) = written
             {
-                if known[usize::from(dst.number)] == Some(value)
-                    && keel_asm::x86::instruction_size_with_features(instruction, features).is_ok()
+                if known[usize::from(dst.number)] == Some(value) && sizer.size(instruction).is_ok()
                 {
                     return false;
                 }
-                shorter(instruction, features, constant_sources(dst, value, &known))
+                shorter(instruction, sizer, constant_sources(dst, value, &known))
             } else {
                 shorter(
                     instruction,
-                    features,
+                    sizer,
                     register_sources(opcode, dst, literal, &known),
                 )
             };
@@ -189,12 +189,12 @@ fn register_sources<'a>(
 
 fn shorter(
     original: &Instruction,
-    features: Features,
+    sizer: &mut InstructionSizer,
     candidates: impl Iterator<Item = (Opcode, Operand, Operand)>,
 ) -> Option<Instruction> {
     let mut candidates = candidates.peekable();
     candidates.peek()?;
-    let mut size = keel_asm::x86::instruction_size_with_features(original, features).ok()?;
+    let mut size = sizer.size(original).ok()?;
     let mut best = None;
     for (opcode, dst, src) in candidates {
         let candidate = Instruction {
@@ -202,7 +202,7 @@ fn shorter(
             operands: vec![dst, src],
             lock: false,
         };
-        if let Ok(bytes) = keel_asm::x86::instruction_size_with_features(&candidate, features)
+        if let Ok(bytes) = sizer.size(&candidate)
             && bytes < size
         {
             size = bytes;
@@ -219,7 +219,7 @@ mod tests {
 
     fn check(input: &str, expected: &str) {
         let mut program = parse_program(input).unwrap();
-        shorten(&mut program, Features::default());
+        shorten(&mut program, &mut InstructionSizer::new(Default::default()));
         assert_eq!(program, parse_program(expected).unwrap());
     }
 

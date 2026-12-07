@@ -306,6 +306,46 @@ pub fn instruction_size_with_features(
     Ok(encoding.fixups.is_empty().then_some(encoding.bytes.len()))
 }
 
+/// Reuse exact encoding sizes for a fixed set of instruction permissions.
+#[derive(Debug)]
+pub struct InstructionSizer {
+    features: Features,
+    sizes: FxHashMap<Concrete, usize>,
+}
+
+impl InstructionSizer {
+    /// Create an empty cache for the function's instruction permissions.
+    pub fn new(features: Features) -> Self {
+        Self {
+            features,
+            sizes: FxHashMap::default(),
+        }
+    }
+
+    /// Return the exact size with the same interpretation as
+    /// [`instruction_size_with_features`].
+    ///
+    /// # Errors
+    /// Returns the same diagnostics as [`instruction_size_with_features`].
+    pub fn size(&mut self, instruction: &x86::Instruction) -> Result<Option<usize>, Error> {
+        use std::collections::hash_map::Entry;
+
+        let Some(key) = Concrete::of(instruction.into()) else {
+            return instruction_size_with_features(instruction, self.features);
+        };
+        match self.sizes.entry(key) {
+            Entry::Occupied(entry) => Ok(Some(*entry.get())),
+            Entry::Vacant(entry) => {
+                let size = instruction_size_with_features(instruction, self.features)?;
+                if let Some(size) = size {
+                    entry.insert(size);
+                }
+                Ok(size)
+            }
+        }
+    }
+}
+
 fn promoted_instruction(instruction: &x86::Instruction) -> Cow<'_, x86::Instruction> {
     let opcode = x86::evex::promote(instruction.opcode, &instruction.operands);
     if opcode == instruction.opcode {
@@ -334,7 +374,7 @@ fn concrete_operands(instruction: &x86::Instruction) -> bool {
 /// [`constant_class`] instead: instructions that differ only in constants of
 /// one class select the same form and hold each constant in the same bytes,
 /// so one encoding serves them all with those bytes patched.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Concrete {
     opcode: x86::Opcode,
     lock: bool,

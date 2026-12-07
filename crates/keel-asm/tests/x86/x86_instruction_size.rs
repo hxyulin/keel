@@ -1,5 +1,5 @@
 use keel_asm::x86::{
-    Features, assemble_object, assemble_object_with_features,
+    Features, InstructionSizer, assemble_object, assemble_object_with_features,
     assemble_program_object_with_features, instruction_size, instruction_size_with_features,
 };
 use keel_asm_ir::{
@@ -19,6 +19,7 @@ fn text(bytes: &[u8]) -> Vec<u8> {
 
 #[test]
 fn exact_sizes_include_register_immediate_and_address_encoding_choices() {
+    let mut sizer = InstructionSizer::new(Features::default());
     for (source, expected) in [
         ("ret", 1),
         ("cmp al,3", 2),
@@ -44,6 +45,13 @@ fn exact_sizes_include_register_immediate_and_address_encoding_choices() {
             Some(expected),
             "{source}"
         );
+        for _ in 0..2 {
+            assert_eq!(
+                sizer.size(&instruction).unwrap(),
+                Some(expected),
+                "{source}"
+            );
+        }
         let program = Program {
             items: vec![Item::X86Instruction(instruction)],
         };
@@ -57,6 +65,7 @@ fn exact_sizes_include_register_immediate_and_address_encoding_choices() {
 #[test]
 fn optional_encodings_use_the_same_features_promotion_and_compressed_displacements() {
     let features = Features::parse("avx2,avx512f,avx512bw,avx512vl,apx_f").unwrap();
+    let mut sizer = InstructionSizer::new(features);
     for source in [
         "vaddps ymm0,ymm1,ymm2",
         "vaddps ymm0,ymm1,ymm9",
@@ -69,6 +78,9 @@ fn optional_encodings_use_the_same_features_promotion_and_compressed_displacemen
         let instruction = Instruction::parse_intel(source).unwrap();
         assert!(instruction_size(&instruction).is_err(), "{source}");
         let size = instruction_size_with_features(&instruction, features).unwrap();
+        for _ in 0..2 {
+            assert_eq!(sizer.size(&instruction).unwrap(), size, "{source}");
+        }
         let typed = assemble_program_object_with_features(
             &Program {
                 items: vec![Item::X86Instruction(instruction)],
@@ -117,6 +129,7 @@ fn optional_encodings_use_the_same_features_promotion_and_compressed_displacemen
 
 #[test]
 fn symbolic_operands_and_relative_branches_require_layout() {
+    let mut sizer = InstructionSizer::new(Features::default());
     for source in [
         "jmp target",
         "je target",
@@ -129,6 +142,7 @@ fn symbolic_operands_and_relative_branches_require_layout() {
     ] {
         let instruction = Instruction::parse_intel(source).unwrap();
         assert_eq!(instruction_size(&instruction).unwrap(), None, "{source}");
+        assert_eq!(sizer.size(&instruction).unwrap(), None, "{source}");
     }
     for (padding, expected) in [(0, 2), (128, 5)] {
         let source = format!("jmp target\n.zero {padding}\ntarget:");

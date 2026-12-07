@@ -1870,10 +1870,11 @@ impl<'a> FunctionCompiler<'a> {
             rsp_relative: self.short_frame,
         });
         if let Output::Structured(program) = &mut self.out {
+            let mut sizer = keel_asm::x86::InstructionSizer::new(self.features);
             if compact_moves {
                 let call_inputs = late_moves::call_inputs(program, &self.late_call_inputs);
-                constant_reuse::shorten(program, self.features);
-                spill_reuse::shorten(program, spill_frame, self.features);
+                constant_reuse::shorten(program, &mut sizer);
+                spill_reuse::shorten(program, spill_frame, &mut sizer);
                 let forward_copies = !func.attrs.naked
                     && !func.attrs.interrupt
                     && !func.attrs.preserve_memory_faults;
@@ -1894,7 +1895,7 @@ impl<'a> FunctionCompiler<'a> {
                 if forward_copies {
                     late_moves::forward(
                         program,
-                        self.features,
+                        &mut sizer,
                         across_blocks,
                         return_gprs,
                         &call_inputs,
@@ -1905,7 +1906,7 @@ impl<'a> FunctionCompiler<'a> {
                     late_moves::shorten_zero_extended(program);
                 }
                 if across_blocks {
-                    late_moves::fold_loads(program, self.features, return_gprs, &call_inputs);
+                    late_moves::fold_loads(program, &mut sizer, return_gprs, &call_inputs);
                 }
             }
             // Finish fixed-frame displacement changes before pricing short jumps.
@@ -1919,7 +1920,7 @@ impl<'a> FunctionCompiler<'a> {
                     && !func
                         .layout_insts()
                         .any(|(_, inst)| lowering::returns_twice(func, func.inst_data(inst)));
-                late_tails::merge(program, name, self.features, !self.short_frame, share_calls);
+                late_tails::merge(program, name, &mut sizer, !self.short_frame, share_calls);
             }
             if bias_frame && !self.short_frame {
                 biased_frame::shorten(program, self.frame_size + 8 * self.saved.len(), &self.saved);

@@ -1,5 +1,6 @@
 //! Remove redundant physical register copies within straight-line code.
-use keel_asm_ir::x86::{Features, Instruction, Modifier, Opcode, Operand, Register, RegisterClass};
+use keel_asm::x86::InstructionSizer;
+use keel_asm_ir::x86::{Instruction, Modifier, Opcode, Operand, Register, RegisterClass};
 use keel_asm_ir::{Directive, Item, Program};
 use keel_ir::fxhash::FxHashMap;
 
@@ -74,19 +75,15 @@ pub(super) fn compact(
 /// In particular, leave a scalar call result in RAX for subsequent loads.
 pub(super) fn forward(
     program: &mut Program,
-    features: Features,
+    sizer: &mut InstructionSizer,
     across_blocks: bool,
     return_gprs: u32,
     call_inputs: &[Option<u64>],
 ) {
     let mut live = across_blocks.then(|| live_after(&program.items, return_gprs, call_inputs));
     let mut removed = Vec::new();
+    let mut size = |inst: &Instruction| sizer.size(inst).ok().flatten();
     let mut edits = Vec::new();
-    let size = |instruction: &Instruction| {
-        keel_asm::x86::instruction_size_with_features(instruction, features)
-            .ok()
-            .flatten()
-    };
     for start in 0..program.items.len() {
         let (head, tail) = program.items.split_at_mut(start + 1);
         let Some((Opcode::Mov, Operand::Register(dst), Operand::Register(src))) =
@@ -236,7 +233,7 @@ pub(super) fn forward(
 /// Use a load as a nearby instruction's memory operand when its temporary dies.
 pub(super) fn fold_loads(
     program: &mut Program,
-    features: Features,
+    sizer: &mut InstructionSizer,
     return_gprs: u32,
     call_inputs: &[Option<u64>],
 ) {
@@ -266,7 +263,7 @@ pub(super) fn fold_loads(
                         | address.base.map_or(0, register_mask)
                         | address.index.map_or(0, register_mask))
                     == 0
-                && let Some(replacement) = memory_operand(producer, consumer, live_after, features)
+                && let Some(replacement) = memory_operand(producer, consumer, live_after, sizer)
             {
                 *consumer = replacement;
                 removed.push(load);
@@ -311,7 +308,7 @@ fn memory_operand(
     load: &Instruction,
     consumer: &Instruction,
     live_after: u64,
-    features: Features,
+    sizer: &mut InstructionSizer,
 ) -> Option<Instruction> {
     let (
         Opcode::Mov | Opcode::Movsx | Opcode::Movsxd | Opcode::Movzx,
@@ -395,11 +392,7 @@ fn memory_operand(
     } else if consumer.opcode == Opcode::Test && index == 1 {
         replacement.operands.swap(0, 1);
     }
-    let size = |inst| {
-        keel_asm::x86::instruction_size_with_features(inst, features)
-            .ok()
-            .flatten()
-    };
+    let mut size = |inst: &Instruction| sizer.size(inst).ok().flatten();
     (size(&replacement)? < size(load)? + size(consumer)?).then_some(replacement)
 }
 
@@ -1044,7 +1037,13 @@ mod tests {
 
     fn check_forward(input: &str, expected: &str) {
         let mut program = parse_program(input).unwrap();
-        forward(&mut program, Features::default(), false, C_RETURN_GPRS, &[]);
+        forward(
+            &mut program,
+            &mut InstructionSizer::new(Default::default()),
+            false,
+            C_RETURN_GPRS,
+            &[],
+        );
         assert_eq!(program, parse_program(expected).unwrap());
     }
 
@@ -1123,7 +1122,13 @@ mod tests {
                         mov rsi, rcx\njmp .Ldone\n.Lone:\nmov rsi, r8\n\
                         .Ldone:\nmov rax, rsi\nret";
         let mut program = parse_program(original).unwrap();
-        forward(&mut program, Features::default(), true, C_RETURN_GPRS, &[]);
+        forward(
+            &mut program,
+            &mut InstructionSizer::new(Default::default()),
+            true,
+            C_RETURN_GPRS,
+            &[],
+        );
         let expected = original
             .replace("mov rsi, rax\n", "")
             .replace("[rsi]", "[rax]");
@@ -1132,7 +1137,13 @@ mod tests {
         let live_on_one_edge = original.replace("mov rsi, r8", "mov r8, rsi");
         let initial = parse_program(&live_on_one_edge).unwrap();
         let mut program = initial.clone();
-        forward(&mut program, Features::default(), true, C_RETURN_GPRS, &[]);
+        forward(
+            &mut program,
+            &mut InstructionSizer::new(Default::default()),
+            true,
+            C_RETURN_GPRS,
+            &[],
+        );
         assert_eq!(program.items.first(), initial.items.first());
 
         let loop_head = parse_program(
@@ -1141,7 +1152,13 @@ mod tests {
         )
         .unwrap();
         let mut program = loop_head.clone();
-        forward(&mut program, Features::default(), true, C_RETURN_GPRS, &[]);
+        forward(
+            &mut program,
+            &mut InstructionSizer::new(Default::default()),
+            true,
+            C_RETURN_GPRS,
+            &[],
+        );
         assert_eq!(program, loop_head);
     }
 
@@ -1204,7 +1221,7 @@ mod tests {
             let return_gprs = C_RETURN_GPRS | (1 << 7);
             forward(
                 &mut program,
-                Features::default(),
+                &mut InstructionSizer::new(Default::default()),
                 across_blocks,
                 return_gprs,
                 &[],
@@ -1218,7 +1235,12 @@ mod tests {
     fn folds_a_load_past_independent_register_work() {
         let source = "movzx eax, byte ptr [rdi]\nadd rsi, 1\ncmp al, 7\nmov eax, 0\nret";
         let mut program = parse_program(source).unwrap();
-        fold_loads(&mut program, Features::default(), C_RETURN_GPRS, &[]);
+        fold_loads(
+            &mut program,
+            &mut InstructionSizer::new(Default::default()),
+            C_RETURN_GPRS,
+            &[],
+        );
         let expected = parse_program("add rsi, 1\ncmp byte ptr [rdi], 7\nmov eax, 0\nret").unwrap();
         assert_eq!(program, expected);
 
@@ -1230,7 +1252,12 @@ mod tests {
         ] {
             let original = parse_program(&source.replace("add rsi, 1", between)).unwrap();
             let mut program = original.clone();
-            fold_loads(&mut program, Features::default(), C_RETURN_GPRS, &[]);
+            fold_loads(
+                &mut program,
+                &mut InstructionSizer::new(Default::default()),
+                C_RETURN_GPRS,
+                &[],
+            );
             assert_eq!(program, original, "{between}");
         }
     }
@@ -1246,7 +1273,7 @@ mod tests {
         assert_eq!(inputs, [Some(gpr_read(7, false)), None, Some(0)]);
         forward(
             &mut program,
-            Features::default(),
+            &mut InstructionSizer::new(Default::default()),
             true,
             C_RETURN_GPRS,
             &inputs,
@@ -1284,7 +1311,12 @@ mod tests {
             ),
         ] {
             let mut program = parse_program(input).unwrap();
-            fold_loads(&mut program, Features::default(), C_RETURN_GPRS, &[]);
+            fold_loads(
+                &mut program,
+                &mut InstructionSizer::new(Default::default()),
+                C_RETURN_GPRS,
+                &[],
+            );
             assert_eq!(program, parse_program(expected).unwrap());
         }
     }
@@ -1302,7 +1334,12 @@ mod tests {
         ] {
             let initial = parse_program(input).unwrap();
             let mut program = initial.clone();
-            fold_loads(&mut program, Features::default(), C_RETURN_GPRS, &[]);
+            fold_loads(
+                &mut program,
+                &mut InstructionSizer::new(Default::default()),
+                C_RETURN_GPRS,
+                &[],
+            );
             assert_eq!(program, initial, "{input}");
         }
     }

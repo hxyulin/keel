@@ -1,7 +1,6 @@
 //! Reuse scalar register copies and reloads from private spill homes.
-use keel_asm_ir::x86::{
-    Features, Instruction, Memory, Modifier, Opcode, Operand, Register, RegisterClass,
-};
+use keel_asm::x86::InstructionSizer;
+use keel_asm_ir::x86::{Instruction, Memory, Modifier, Opcode, Operand, Register, RegisterClass};
 use keel_asm_ir::{Item, Program};
 use keel_ir::fxhash::FxHashMap;
 
@@ -78,7 +77,7 @@ impl Value {
     }
 }
 
-pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, features: Features) {
+pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, sizer: &mut InstructionSizer) {
     let incoming = std::array::from_fn(|low| Value {
         low,
         zero_extended: false,
@@ -109,7 +108,7 @@ pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, features: Fea
                 .iter()
                 .position(|operand| matches!(operand, Operand::Memory(_)))
             {
-                replace_read(instruction, index, frame, features, &slots, &registers);
+                replace_read(instruction, index, frame, sizer, &slots, &registers);
             }
             return true;
         }
@@ -199,7 +198,7 @@ pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, features: Fea
                             {
                                 return false;
                             }
-                            replace_operand(instruction, 1, features, &registers, width, value);
+                            replace_operand(instruction, 1, sizer, &registers, width, value);
                         } else {
                             slots.insert(slot, value);
                         }
@@ -221,7 +220,7 @@ pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, features: Fea
                 | Opcode::Movsxd
         ) && matches!(tail.first(), Some(Operand::Memory(_)))
         {
-            replace_read(instruction, 1, frame, features, &slots, &registers);
+            replace_read(instruction, 1, frame, sizer, &slots, &registers);
         }
         value.zero_extended |= width == 32
             && !matches!(
@@ -276,7 +275,7 @@ fn replace_read(
     instruction: &mut Instruction,
     index: usize,
     frame: Option<Frame>,
-    features: Features,
+    sizer: &mut InstructionSizer,
     slots: &FxHashMap<Slot, Value>,
     registers: &[Value; 16],
 ) {
@@ -285,19 +284,18 @@ fn replace_read(
         && let Some(slot) = frame.and_then(|frame| frame.spill(memory))
         && let Some(&value) = slots.get(&slot)
     {
-        replace_operand(instruction, index, features, registers, memory.width, value);
+        replace_operand(instruction, index, sizer, registers, memory.width, value);
     }
 }
 
 fn replace_operand(
     instruction: &mut Instruction,
     index: usize,
-    features: Features,
+    sizer: &mut InstructionSizer,
     registers: &[Value; 16],
     width: u16,
     value: Value,
 ) {
-    use keel_asm::x86::instruction_size_with_features as size;
     let Some(first) = registers
         .iter()
         .position(|register| register.matches(value, width))
@@ -306,11 +304,14 @@ fn replace_operand(
     };
     // Registers 0–7 can avoid a REX prefix on the 32-bit copy.
     let operand = Operand::Register(gpr(first as u8, width));
-    let Ok(previous) = size(instruction, features) else {
+    let Ok(previous) = sizer.size(instruction) else {
         return;
     };
     let original = std::mem::replace(&mut instruction.operands[index], operand);
-    if !size(instruction, features).is_ok_and(|current| current < previous) {
+    if !sizer
+        .size(instruction)
+        .is_ok_and(|current| current < previous)
+    {
         instruction.operands[index] = original;
     }
 }
@@ -330,7 +331,7 @@ mod tests {
                 end: 48,
                 rsp_relative: true,
             }),
-            Features::default(),
+            &mut InstructionSizer::new(Default::default()),
         );
         assert_eq!(program, parse_program(expected).unwrap());
     }

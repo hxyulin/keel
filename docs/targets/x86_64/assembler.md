@@ -70,6 +70,8 @@ with line zero.
 Use these queries to compare concrete instruction alternatives after registers
 and immediates are known. They do not include alignment padding, relax branches,
 validate relocations or estimate CPU execution time.
+Use `InstructionSizer` for repeated queries with the same feature permissions.
+It caches exact sizes for concrete encodings that need no fixups.
 
 ## Encoding reports
 

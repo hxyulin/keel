@@ -1,5 +1,6 @@
 //! Share identical tails in RBP-framed functions after register allocation.
 use crate::outlining::Groups;
+use keel_asm::x86::InstructionSizer;
 use keel_asm_ir::x86::{Features, Instruction, Modifier, Opcode, Operand, RegisterClass};
 use keel_asm_ir::{Directive, Item, Program};
 use keel_ir::fxhash::FxHashMap;
@@ -34,7 +35,7 @@ enum Edit {
 pub(super) fn merge(
     program: &mut Program,
     function: &str,
-    features: Features,
+    sizer: &mut InstructionSizer,
     fallthrough: bool,
     share_calls: bool,
 ) {
@@ -43,14 +44,14 @@ pub(super) fn merge(
     } else {
         SHORT_JUMP_BYTES
     };
-    let mut groups = repeated_tails(&program.items, features, share_calls, minimum);
+    let mut groups = repeated_tails(&program.items, sizer, share_calls, minimum);
     groups.retain(|tails| tails.len() > 1);
     if groups.is_empty() {
         return;
     }
     // Insertion at the destination can increase distances. Keep using
     // the near-jump price for that form.
-    let positions = (!fallthrough).then(|| upper_offsets(&program.items, features));
+    let positions = (!fallthrough).then(|| upper_offsets(&program.items, sizer));
     let jump_bytes = |first: &Tail, tail: &Tail| {
         if let Some(positions) = &positions {
             let (region, start) = positions[first.items.start];
@@ -227,7 +228,7 @@ pub(super) fn merge(
 /// Upper bounds on displacements between instructions in the same region.
 /// This merge only replaces sequences by shorter ones. A neighboring
 /// branch may widen, so charge it its longest encoding.
-fn upper_offsets(items: &[Item], features: Features) -> Vec<(usize, usize)> {
+fn upper_offsets(items: &[Item], sizer: &mut InstructionSizer) -> Vec<(usize, usize)> {
     let mut region = 0;
     let mut offset = 0;
     items
@@ -249,10 +250,7 @@ fn upper_offsets(items: &[Item], features: Features) -> Vec<(usize, usize)> {
                     offset += 6
                 }
                 Item::X86Instruction(inst) => {
-                    offset += keel_asm::x86::instruction_size_with_features(inst, features)
-                        .ok()
-                        .flatten()
-                        .unwrap_or(15)
+                    offset += sizer.size(inst).ok().flatten().unwrap_or(15)
                 }
                 Item::Label(_) | Item::Directive(Directive::Cfi(_)) => {}
                 Item::Text(comment) if comment.starts_with("\t# ") => {}
@@ -276,7 +274,7 @@ fn jump(label: &str) -> Instruction {
 
 fn repeated_tails(
     items: &[Item],
-    features: Features,
+    sizer: &mut InstructionSizer,
     share_calls: bool,
     minimum_jump: usize,
 ) -> Vec<Vec<Tail>> {
@@ -300,11 +298,12 @@ fn repeated_tails(
                 // Assembly recomputes the relative displacement to the
                 // same symbol at the shared call site.
                 DIRECT_CALL_BYTES
-            } else if let Some(size) = symbolic_lea_size(instruction, features) {
+            } else if let Some(size) =
+                symbolic_lea(instruction).and_then(|inst| sizer.size(&inst).ok().flatten())
+            {
                 size
             } else if can_share(instruction)
-                && let Ok(Some(size)) =
-                    keel_asm::x86::instruction_size_with_features(instruction, features)
+                && let Ok(Some(size)) = sizer.size(instruction)
             {
                 size
             } else {
@@ -329,6 +328,13 @@ fn repeated_tails(
 }
 
 pub(super) fn symbolic_lea_size(instruction: &Instruction, features: Features) -> Option<usize> {
+    let concrete = symbolic_lea(instruction)?;
+    keel_asm::x86::instruction_size_with_features(&concrete, features)
+        .ok()
+        .flatten()
+}
+
+fn symbolic_lea(instruction: &Instruction) -> Option<Instruction> {
     let (Opcode::Lea, false, [Operand::Register(dest), Operand::Memory(address)]) = (
         instruction.opcode,
         instruction.lock,
@@ -361,9 +367,7 @@ pub(super) fn symbolic_lea_size(instruction: &Instruction, features: Features) -
         unreachable!("matched symbolic LEA");
     };
     address.displacement = Default::default();
-    keel_asm::x86::instruction_size_with_features(&concrete, features)
-        .ok()
-        .flatten()
+    Some(concrete)
 }
 
 fn direct_call(instruction: &Instruction) -> bool {
@@ -496,7 +500,13 @@ mod tests {
             .unwrap();
             let features = Features::default();
             let mut program = original.clone();
-            merge(&mut program, "f", features, false, false);
+            merge(
+                &mut program,
+                "f",
+                &mut InstructionSizer::new(features),
+                false,
+                false,
+            );
             if padding == 124 {
                 assert_eq!(program, original);
                 continue;
@@ -541,7 +551,13 @@ mod tests {
             });
         }
         program.label(".Lf_finish");
-        merge(&mut program, "f", Features::default(), false, false);
+        merge(
+            &mut program,
+            "f",
+            &mut InstructionSizer::new(Default::default()),
+            false,
+            false,
+        );
         let moves = program
             .items
             .iter()
@@ -577,7 +593,13 @@ mod tests {
                 ret",
         )
         .unwrap();
-        merge(&mut program, "f", Features::default(), true, false);
+        merge(
+            &mut program,
+            "f",
+            &mut InstructionSizer::new(Default::default()),
+            true,
+            false,
+        );
         assert_eq!(
             program,
             keel_asm_ir::x86::parse_program(
@@ -618,9 +640,21 @@ mod tests {
         )
         .unwrap();
         let mut program = original.clone();
-        merge(&mut program, "f", Features::default(), false, false);
+        merge(
+            &mut program,
+            "f",
+            &mut InstructionSizer::new(Default::default()),
+            false,
+            false,
+        );
         assert_eq!(program, original);
-        merge(&mut program, "f", Features::default(), false, true);
+        merge(
+            &mut program,
+            "f",
+            &mut InstructionSizer::new(Default::default()),
+            false,
+            true,
+        );
         assert_eq!(
             program,
             keel_asm_ir::x86::parse_program(
