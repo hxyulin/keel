@@ -293,10 +293,16 @@ block2:
                 resumed += 1;
                 assert!(next.starts_with(".cfi_def_cfa"), "{text}");
             }
-            let pop = line.starts_with("ldr\tx") || line.starts_with("ldp\tx");
-            if pop && line.ends_with("[sp], #16") && !line.contains("x29") {
+            // Saved pairs load from fixed offsets below x29, which stays the
+            // CFA register until the frame record's pop.
+            let restore = line.starts_with("ldr\tx") || line.starts_with("ldp\tx");
+            if restore && line.contains("[x29, #-") {
                 popped += 1;
                 assert!(next.starts_with(".cfi_restore x"), "{text}");
+            }
+            if *line == "ldp\tx29, x30, [sp], #16" {
+                assert_eq!(lines[at - 1], "mov\tsp, x29", "{text}");
+                assert!(next.starts_with(".cfi_def_cfa 31, 0"), "{text}");
             }
         }
         assert_ne!(resumed, 0, "{text}");

@@ -78,8 +78,8 @@ Lk_isort_block6:
 	b	Lk_isort_block1
 Lk_isort_block3:
 	; return
-	sub	sp, x29, #16
-	ldr	x19, [sp], #16
+	ldr	x19, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_isort_end:
@@ -96,10 +96,10 @@ Lk_matmul_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	stp	x21, x22, [sp, #-32]!
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
 	mov	x9, x0
@@ -188,9 +188,9 @@ Lk_matmul_block3:
 	b	Lk_matmul_block1
 Lk_matmul_block4:
 	; return
-	sub	sp, x29, #32
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_matmul_end:
@@ -361,8 +361,8 @@ Ldiv_loop_block2:
 Ldiv_loop_block3:
 	; return v6
 	mov	x0, x14
-	sub	sp, x29, #16
-	ldr	x19, [sp], #16
+	ldr	x19, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Ldiv_loop_trap:

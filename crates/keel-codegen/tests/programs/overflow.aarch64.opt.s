@@ -794,8 +794,8 @@ Lk_live_block0:
 	add	x9, x9, x10
 	; return v6
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_live_end:

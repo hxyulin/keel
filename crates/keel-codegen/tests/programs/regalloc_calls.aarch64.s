@@ -11,13 +11,13 @@ Lacross_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	str	x23, [sp, #-48]!
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
+	stp	x21, x22, [x29, #-32]
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
-	str	x23, [sp, #-16]!
 	.cfi_offset x23, -64
 	mov	x19, x0
 Lacross_block0:
@@ -49,10 +49,10 @@ Lacross_block0:
 	add	x9, x9, x19
 	; return v13
 	mov	x0, x9
-	sub	sp, x29, #48
-	ldr	x23, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldr	x23, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lacross_end:
@@ -69,10 +69,10 @@ Lnested_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	stp	x21, x22, [sp, #-32]!
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
 	mov	x19, x0
@@ -102,9 +102,9 @@ Lnested_block0:
 	add	x9, x9, x19
 	; return v10
 	mov	x0, x9
-	sub	sp, x29, #32
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lnested_end:
@@ -121,10 +121,10 @@ Lcall_loop_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	stp	x21, x22, [sp, #-32]!
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
 	mov	x19, x0
@@ -163,9 +163,9 @@ Lcall_loop_block2:
 Lcall_loop_block3:
 	; return v6
 	mov	x0, x22
-	sub	sp, x29, #32
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lcall_loop_end:
@@ -182,15 +182,15 @@ Lmemset_loop_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	sub	sp, sp, #64
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
+	stp	x21, x22, [x29, #-32]
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
-	str	x23, [sp, #-16]!
+	str	x23, [x29, #-48]
 	.cfi_offset x23, -64
-	sub	sp, sp, #16
 	mov	x19, x0
 Lmemset_loop_block0:
 	; v1 = stack_addr ss0
@@ -229,10 +229,10 @@ Lmemset_loop_block2:
 Lmemset_loop_block3:
 	; return v5
 	mov	x0, x23
-	sub	sp, x29, #48
-	ldr	x23, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldr	x23, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lmemset_loop_end:

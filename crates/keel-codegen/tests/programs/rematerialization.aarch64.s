@@ -11,19 +11,19 @@ Lremat_probe_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	sub	sp, sp, #96
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
+	stp	x21, x22, [x29, #-32]
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
-	stp	x23, x24, [sp, #-16]!
+	stp	x23, x24, [x29, #-48]
 	.cfi_offset x23, -64
 	.cfi_offset x24, -56
-	stp	x25, x26, [sp, #-16]!
+	stp	x25, x26, [x29, #-64]
 	.cfi_offset x25, -80
 	.cfi_offset x26, -72
-	sub	sp, sp, #32
 	mov	x19, x0
 	mov	x20, x1
 Lremat_probe_block0:
@@ -80,11 +80,11 @@ Lremat_probe_block1:
 	add	x9, x9, x12
 	; return v16
 	mov	x0, x9
-	sub	sp, x29, #64
-	ldp	x25, x26, [sp], #16
-	ldp	x23, x24, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldp	x25, x26, [x29, #-64]
+	ldp	x23, x24, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lremat_probe_end:
@@ -101,10 +101,10 @@ Lremat_shift_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	str	x21, [sp, #-32]!
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	str	x21, [sp, #-16]!
 	.cfi_offset x21, -48
 	mov	x19, x0
 	mov	x20, x1
@@ -122,9 +122,9 @@ Lremat_shift_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	sub	sp, x29, #32
-	ldr	x21, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldr	x21, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lremat_shift_end:

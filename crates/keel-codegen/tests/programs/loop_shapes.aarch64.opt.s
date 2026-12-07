@@ -88,13 +88,13 @@ Lk_matmul_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	stp	x23, x24, [sp, #-48]!
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
+	stp	x21, x22, [x29, #-32]
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
-	stp	x23, x24, [sp, #-16]!
 	.cfi_offset x23, -64
 	.cfi_offset x24, -56
 	mov	x9, x0
@@ -248,10 +248,10 @@ Lk_matmul_block3:
 	b	Lk_matmul_block1
 Lk_matmul_block4:
 	; return
-	sub	sp, x29, #48
-	ldp	x23, x24, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldp	x23, x24, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_matmul_end:
@@ -367,8 +367,8 @@ Lsigned_dot32_block2:
 Lsigned_dot32_block3:
 	; return v52
 	mov	x0, x13
-	sub	sp, x29, #16
-	ldr	x19, [sp], #16
+	ldr	x19, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lsigned_dot32_end:
@@ -478,8 +478,8 @@ Lsigned_dot64_block2:
 Lsigned_dot64_block3:
 	; return v49
 	mov	x0, x13
-	sub	sp, x29, #16
-	ldr	x19, [sp], #16
+	ldr	x19, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lsigned_dot64_end:
@@ -537,8 +537,8 @@ Ldiv_loop_block2:
 Ldiv_loop_block3:
 	; return v18
 	mov	x0, x13
-	sub	sp, x29, #16
-	ldr	x19, [sp], #16
+	ldr	x19, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Ldiv_loop_trap:

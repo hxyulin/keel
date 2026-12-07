@@ -156,16 +156,16 @@ Lk_to_c_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	stp	x25, x26, [sp, #-64]!
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
+	stp	x21, x22, [x29, #-32]
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
-	stp	x23, x24, [sp, #-16]!
+	stp	x23, x24, [x29, #-48]
 	.cfi_offset x23, -64
 	.cfi_offset x24, -56
-	stp	x25, x26, [sp, #-16]!
 	.cfi_offset x25, -80
 	.cfi_offset x26, -72
 	mov	x19, x0
@@ -196,11 +196,11 @@ Lk_to_c_block0:
 	mov	x5, x24
 	mov	x6, x25
 	mov	x7, x26
-	sub	sp, x29, #64
-	ldp	x25, x26, [sp], #16
-	ldp	x23, x24, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldp	x25, x26, [x29, #-64]
+	ldp	x23, x24, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	b	_c_sum8
 Lk_to_c_end:
@@ -235,8 +235,8 @@ Lk_to_c_indirect_block0:
 	mov	x6, x20
 	mov	x7, x20
 	mov	x16, x19
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	br	x16
 Lk_to_c_indirect_end:

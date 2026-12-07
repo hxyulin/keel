@@ -11,22 +11,22 @@ Lpressure_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	sub	sp, sp, #160
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
+	stp	x21, x22, [x29, #-32]
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
-	stp	x23, x24, [sp, #-16]!
+	stp	x23, x24, [x29, #-48]
 	.cfi_offset x23, -64
 	.cfi_offset x24, -56
-	stp	x25, x26, [sp, #-16]!
+	stp	x25, x26, [x29, #-64]
 	.cfi_offset x25, -80
 	.cfi_offset x26, -72
-	stp	x27, x28, [sp, #-16]!
+	stp	x27, x28, [x29, #-80]
 	.cfi_offset x27, -96
 	.cfi_offset x28, -88
-	sub	sp, sp, #80
 	mov	x9, x0
 Lpressure_block0:
 	; v1 = iconst.i64 1
@@ -221,12 +221,12 @@ Lpressure_block0:
 	add	x9, x9, x17
 	; return v98
 	mov	x0, x9
-	sub	sp, x29, #80
-	ldp	x27, x28, [sp], #16
-	ldp	x25, x26, [sp], #16
-	ldp	x23, x24, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldp	x27, x28, [x29, #-80]
+	ldp	x25, x26, [x29, #-64]
+	ldp	x23, x24, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lpressure_end:
@@ -243,22 +243,22 @@ Lpressure_call_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	sub	sp, sp, #192
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
+	stp	x21, x22, [x29, #-32]
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
-	stp	x23, x24, [sp, #-16]!
+	stp	x23, x24, [x29, #-48]
 	.cfi_offset x23, -64
 	.cfi_offset x24, -56
-	stp	x25, x26, [sp, #-16]!
+	stp	x25, x26, [x29, #-64]
 	.cfi_offset x25, -80
 	.cfi_offset x26, -72
-	stp	x27, x28, [sp, #-16]!
+	stp	x27, x28, [x29, #-80]
 	.cfi_offset x27, -96
 	.cfi_offset x28, -88
-	sub	sp, sp, #112
 	mov	x19, x0
 Lpressure_call_block0:
 	; v1 = iconst.i64 1
@@ -467,12 +467,12 @@ Lpressure_call_block0:
 	add	x9, x9, x17
 	; return v98
 	mov	x0, x9
-	sub	sp, x29, #80
-	ldp	x27, x28, [sp], #16
-	ldp	x25, x26, [sp], #16
-	ldp	x23, x24, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldp	x27, x28, [x29, #-80]
+	ldp	x25, x26, [x29, #-64]
+	ldp	x23, x24, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lpressure_call_end:

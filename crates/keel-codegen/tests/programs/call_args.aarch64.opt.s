@@ -55,8 +55,8 @@ Lweigh_block0:
 	add	x9, x9, x19, lsl #3
 	; return v28
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldr	x19, [sp], #16
+	ldr	x19, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lweigh_end:
@@ -120,22 +120,22 @@ Lmain_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	sub	sp, sp, #96
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
+	stp	x21, x22, [x29, #-32]
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
-	stp	x23, x24, [sp, #-16]!
+	stp	x23, x24, [x29, #-48]
 	.cfi_offset x23, -64
 	.cfi_offset x24, -56
-	stp	x25, x26, [sp, #-16]!
+	stp	x25, x26, [x29, #-64]
 	.cfi_offset x25, -80
 	.cfi_offset x26, -72
-	stp	x27, x28, [sp, #-16]!
+	stp	x27, x28, [x29, #-80]
 	.cfi_offset x27, -96
 	.cfi_offset x28, -88
-	sub	sp, sp, #16
 Lmain_block0:
 	; v1 = iconst.i64 1
 	movz	x19, #0x1
@@ -226,12 +226,12 @@ Lmain_block0:
 	csel	w9, w10, w9, ne
 	; return v31
 	mov	x0, x9
-	sub	sp, x29, #80
-	ldp	x27, x28, [sp], #16
-	ldp	x25, x26, [sp], #16
-	ldp	x23, x24, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldp	x27, x28, [x29, #-80]
+	ldp	x25, x26, [x29, #-64]
+	ldp	x23, x24, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lmain_end:

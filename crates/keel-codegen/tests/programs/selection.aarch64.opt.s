@@ -291,10 +291,10 @@ Ltree_across_call_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	str	x21, [sp, #-32]!
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	str	x21, [sp, #-16]!
 	.cfi_offset x21, -48
 	mov	x19, x0
 	mov	x20, x1
@@ -307,9 +307,9 @@ Ltree_across_call_block0:
 	madd	x9, x19, x20, x21
 	; return v4
 	mov	x0, x9
-	sub	sp, x29, #32
-	ldr	x21, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldr	x21, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Ltree_across_call_end:

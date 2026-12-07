@@ -49,8 +49,8 @@ Lk_catch_block4:
 	movn	w9, #0x0
 	; return v15
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_catch_block3:
@@ -65,8 +65,8 @@ Lk_catch_block3:
 	add	w9, w9, w19
 	; return v14
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_catch_block1:
@@ -75,8 +75,8 @@ Lk_catch_block1:
 	add	w9, w9, #1
 	; return v5
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_catch_end:
@@ -140,8 +140,8 @@ Lk_cleanup_inst2_end:
 Lk_cleanup_block1:
 	; return v3
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldr	x19, [sp], #16
+	ldr	x19, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_cleanup_block2:
@@ -199,10 +199,10 @@ Lk_two_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	str	x21, [sp, #-32]!
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	str	x21, [sp, #-16]!
 	.cfi_offset x21, -48
 	mov	x9, x0
 	mov	x19, x1
@@ -229,9 +229,9 @@ Lk_two_block3:
 	movz	w9, #0x64
 	; return v11
 	mov	x0, x9
-	sub	sp, x29, #32
-	ldr	x21, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldr	x21, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_two_block1:
@@ -260,9 +260,9 @@ Lk_two_block4:
 	movz	w9, #0xc8
 	; return v15
 	mov	x0, x9
-	sub	sp, x29, #32
-	ldr	x21, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldr	x21, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_two_block2:
@@ -272,9 +272,9 @@ Lk_two_block2:
 	add	w9, w10, w9
 	; return v7
 	mov	x0, x9
-	sub	sp, x29, #32
-	ldr	x21, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldr	x21, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_two_end:
@@ -327,15 +327,15 @@ Lk_invoke_storage_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	sub	sp, sp, #128
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	stp	x21, x22, [sp, #-16]!
+	stp	x21, x22, [x29, #-32]
 	.cfi_offset x21, -48
 	.cfi_offset x22, -40
-	str	x23, [sp, #-16]!
+	str	x23, [x29, #-48]
 	.cfi_offset x23, -64
-	sub	sp, sp, #80
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -403,10 +403,10 @@ Lk_invoke_storage_block2:
 	ldr	x9, [sp, #64]
 	; return v17
 	mov	x0, x9
-	sub	sp, x29, #48
-	ldr	x23, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldr	x23, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_invoke_storage_block1:
@@ -414,10 +414,10 @@ Lk_invoke_storage_block1:
 	ldr	x9, [sp, #64]
 	; return v13
 	mov	x0, x9
-	sub	sp, x29, #48
-	ldr	x23, [sp], #16
-	ldp	x21, x22, [sp], #16
-	ldp	x19, x20, [sp], #16
+	ldr	x23, [x29, #-48]
+	ldp	x21, x22, [x29, #-32]
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_invoke_storage_end:
@@ -463,10 +463,10 @@ Lk_slot_pad_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
+	sub	sp, sp, #32
+	stp	x19, x20, [x29, #-16]
 	.cfi_offset x19, -32
 	.cfi_offset x20, -24
-	sub	sp, sp, #16
 	mov	x9, x0
 Lk_slot_pad_block0:
 	; v1 = stack_addr ss0
@@ -506,16 +506,16 @@ Lk_slot_pad_block2:
 	add	w9, w9, w10
 	; return v10
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_slot_pad_block1:
 	; intrinsic lifetime_end(v1)
 	; return v3
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_slot_pad_end:

@@ -1302,8 +1302,8 @@ Lk_drop_block0:
 	ldumaxalh	w12, w8, [x20]
 	mov	x9, x8
 	; return
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_drop_end:

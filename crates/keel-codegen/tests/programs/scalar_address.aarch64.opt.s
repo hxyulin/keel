@@ -107,8 +107,8 @@ Lscalar_call_block0:
 	ldrsb	x9, [x19, #8]
 	; return v4
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldr	x19, [sp], #16
+	ldr	x19, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lscalar_call_end:

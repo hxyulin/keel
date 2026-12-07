@@ -316,7 +316,8 @@ Base allocation puts call-live values in callee-saved registers, proven
 preserved caller registers or spill homes. `CallSiteAllocator` can instead save
 GPRs at clobber sites and keep them in caller registers between those sites.
 The prologue saves the callee-saved registers the function uses with
-`stp`/`ldp` pairs, and the epilogue restores them.
+`stp`/`ldp` pairs at fixed offsets below x29, and the epilogue restores them
+from the same offsets; see [Frame](#frame).
 
 Ordinary returns share epilogues when restoration needs at least
 three instructions including `ret`. Each return first moves its results into
@@ -376,9 +377,27 @@ x29                 saved x29, x30
 ```
 
 Outgoing arguments must be at `sp` when a call is made. Spill slots come right
-after them so `ldr x, [sp, #imm]` reaches them (at most 4095 × 8 bytes). The
-epilogue resets `sp` from x29 before popping the saved registers, so it does
-not depend on the size of the rest of the frame. A function that uses
+after them so `ldr x, [sp, #imm]` reaches them (at most 4095 × 8 bytes).
+
+The prologue pushes the frame record with `stp x29, x30, [sp, #-16]!` and sets
+x29. It then lowers `sp` once for the save area and the rest of the frame, and
+stores pair `k` at `x29 - 16 * (k + 1)`. Without a local frame, the pre-indexed
+store of the lowest pair makes that adjustment:
+
+```text
+stp x29, x30, [sp, #-16]!       stp x29, x30, [sp, #-16]!
+mov x29, sp                     mov x29, sp
+sub sp, sp, #(16*pairs+frame)   stp x21, x22, [sp, #-32]!
+stp x19, x20, [x29, #-16]       stp x19, x20, [x29, #-16]
+stp x21, x22, [x29, #-32]
+```
+
+The epilogue loads each pair from the same offset, then runs
+`mov sp, x29` and `ldp x29, x30, [sp], #16`. No save or restore waits on
+another's `sp` writeback, the restores read memory above `sp`, and the
+sequence does not depend on the size of the rest of the frame or on dynamic
+allocation. On Linux, x29 stays the CFA register until the frame record's
+pop, and each restore is followed by its `.cfi_restore`. A function that uses
 `stack_alloc` addresses its fixed frame from x19, which dynamic allocation
 does not move. A function reads its own stack parameters at `x29 + 16`.
 

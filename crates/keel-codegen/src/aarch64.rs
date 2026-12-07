@@ -157,6 +157,11 @@ use outline_calls::CompiledFunction;
 use output::Name;
 pub(crate) use output::Output;
 
+/// Where the frame keeps callee-saved pair `k`.
+fn saved_pair_address(k: usize) -> Address {
+    Address::offset("x29", -16 * (k as i64 + 1))
+}
+
 fn function_entry(func: &Function, out: &mut Output, linux: bool, function_sections: bool) {
     if linux {
         crate::metadata::elf_function_entry(out, func, function_sections, 4, false);
@@ -1466,7 +1471,7 @@ impl<'a> FunctionCompiler<'a> {
             {
                 shortcut.emit(&mut self);
             }
-            self.frame_registers(true, 'x', &[29, 30]);
+            self.frame_record(true);
             if self.linux {
                 self.cfi(Cfi::DefCfaOffset(16));
                 self.frame_record_cfi();
@@ -1490,14 +1495,28 @@ impl<'a> FunctionCompiler<'a> {
                 self.frame_record_cfi();
             }
         }
-        // Push the callee-saved registers in pairs, keeping `sp` 16-byte
-        // aligned; an odd one out still takes 16 bytes.
-        for (k, (class, pair)) in self.saved_pairs().into_iter().enumerate() {
-            self.frame_registers(true, class, &pair);
-            self.saved_pair_cfi(k, class, &pair);
+        // Save the callee-saved registers in pairs at `x29 - 16 * (k + 1)`;
+        // an odd one out still takes 16 bytes. One `sp` adjustment allocates
+        // the save area and the frame, so no store waits on another's
+        // writeback. Without a local frame, the lowest pair's pre-indexed
+        // store makes that adjustment. A frameless function saves nothing.
+        let saves = self.saved_pairs();
+        let pairs = saves.len();
+        if pairs > 0 && self.frame_size == 0 {
+            let (class, pair) = &saves[pairs - 1];
+            let address = Address {
+                pre: true,
+                ..Address::offset("sp", -16 * pairs as i64)
+            };
+            self.saved_pair_access(true, *class, pair, address);
+        } else if pairs + self.frame_size > 0 {
+            self.sub_sp(16 * pairs + self.frame_size);
         }
-        if self.frame_size > 0 {
-            self.sub_sp(self.frame_size);
+        for (k, (class, pair)) in saves.into_iter().enumerate() {
+            if k + 1 < pairs || self.frame_size > 0 {
+                self.saved_pair_access(true, class, &pair, saved_pair_address(k));
+            }
+            self.saved_pair_cfi(k, class, &pair);
         }
         if let Some(align) = self.realign {
             // AND can write `sp` but not read it. x16 holds no value on entry.
@@ -3341,28 +3360,32 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    fn frame_registers(&mut self, save: bool, class: char, regs: &[u8]) {
-        let reg = |i: usize| Arg::from(Reg::scalar(class, regs[i]));
+    /// Pushes or pops the frame record.
+    fn frame_record(&mut self, save: bool) {
+        let (x29, x30) = (Arg::from(Reg::x(29)), Arg::from(Reg::x(30)));
         if save {
             let address = Address {
                 pre: true,
                 ..Address::offset("sp", -16)
-            }
-            .into();
-            if regs.len() == 2 {
-                self.out.machine("stp", &[reg(0), reg(1), address]);
-            } else {
-                self.out.machine("str", &[reg(0), address]);
-            }
+            };
+            self.out.machine("stp", &[x29, x30, address.into()]);
         } else {
             let address = Address::base("sp").into();
-            let post = Arg::imm(16);
-            if regs.len() == 2 {
-                self.out.machine("ldp", &[reg(0), reg(1), address, post]);
-            } else {
-                self.out.machine("ldr", &[reg(0), address, post]);
-            }
+            self.out.machine("ldp", &[x29, x30, address, Arg::imm(16)]);
         }
+    }
+
+    /// Stores or loads one callee-saved pair, or a single register.
+    fn saved_pair_access(&mut self, save: bool, class: char, regs: &[u8], address: Address) {
+        let op = match (save, regs.len()) {
+            (true, 2) => "stp",
+            (true, _) => "str",
+            (false, 2) => "ldp",
+            (false, _) => "ldr",
+        };
+        let mut args: Vec<Arg> = regs.iter().map(|&r| Reg::scalar(class, r).into()).collect();
+        args.push(address.into());
+        self.out.machine(op, &args);
     }
 
     /// Restores the callee-saved registers, `sp` and the frame pointer.
@@ -3371,46 +3394,33 @@ impl<'a> FunctionCompiler<'a> {
             return;
         }
         let saves = self.saved_pairs();
-        let pairs = saves.len();
-        // Point `sp` at the last pair pushed and pop in reverse. Measuring
-        // from x29 makes the size of the rest of the frame irrelevant.
-        if pairs == 0 {
-            // With no frame, `sp` still points at the frame record. Only a
-            // dynamic allocation moves it, and that saves x19, so pairs > 0.
-            if self.frame_size > 0 || self.has_inline_asm {
-                self.native(
-                    Opcode::ADD_64_addsub_imm,
-                    [
-                        (FieldId::Rd, 31),
-                        (FieldId::Rn, 29),
-                        (FieldId::imm12, 0),
-                        (FieldId::sh, 0),
-                    ],
-                    |out| out.write_str("mov\tsp, x29"),
-                );
-            }
-        } else {
-            self.native(
-                Opcode::SUB_64_addsub_imm,
-                [
-                    (FieldId::Rd, 31),
-                    (FieldId::Rn, 29),
-                    (FieldId::imm12, (16 * pairs) as u32),
-                    (FieldId::sh, 0),
-                ],
-                |out| write!(out, "sub\tsp, x29, #{}", 16 * pairs),
-            );
-        }
-        // A signal frame overwrites what a pop leaves below `sp`.
-        for (class, pair) in saves.into_iter().rev() {
-            self.frame_registers(false, class, &pair);
+        // Load each pair from its fixed offset below x29, so no load waits
+        // on another's writeback. The loads read above `sp`, where a signal
+        // frame cannot overwrite them; `sp` then moves up to the frame
+        // record in one step.
+        for (k, (class, pair)) in saves.iter().enumerate().rev() {
+            self.saved_pair_access(false, *class, pair, saved_pair_address(k));
             if self.linux {
-                for register in pair {
-                    self.cfi(Cfi::Restore(dwarf_register(class, register)));
+                for &register in pair {
+                    self.cfi(Cfi::Restore(dwarf_register(*class, register)));
                 }
             }
         }
-        self.frame_registers(false, 'x', &[29, 30]);
+        // With no saves and no frame, `sp` still points at the frame record.
+        // Only a dynamic allocation moves it, and that saves x19.
+        if !saves.is_empty() || self.frame_size > 0 || self.has_inline_asm {
+            self.native(
+                Opcode::ADD_64_addsub_imm,
+                [
+                    (FieldId::Rd, 31),
+                    (FieldId::Rn, 29),
+                    (FieldId::imm12, 0),
+                    (FieldId::sh, 0),
+                ],
+                |out| out.write_str("mov\tsp, x29"),
+            );
+        }
+        self.frame_record(false);
         if self.linux {
             self.cfi(Cfi::DefCfa {
                 register: 31,

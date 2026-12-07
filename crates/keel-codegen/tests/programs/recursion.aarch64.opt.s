@@ -57,8 +57,8 @@ Lmain_block0:
 	csel	w9, w11, w19, ne
 	; return v18
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lmain_end:
@@ -107,8 +107,8 @@ Lfib_block1:
 Lfib_block2:
 	; return v9
 	mov	x0, x19
-	sub	sp, x29, #16
-	ldp	x19, x20, [sp], #16
+	ldp	x19, x20, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lfib_end:
@@ -149,8 +149,8 @@ Lfact_block1:
 Lfact_block2:
 	; return v7
 	mov	x0, x9
-	sub	sp, x29, #16
-	ldr	x19, [sp], #16
+	ldr	x19, [x29, #-16]
+	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lfact_end:
