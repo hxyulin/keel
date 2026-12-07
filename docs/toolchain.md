@@ -138,9 +138,10 @@ Neither report flag overwrites an existing file, and they need different paths.
 keel cc -O --codegen-report spills.json --emit-object input.c -o input.o
 ```
 
-`keel compile` and `keel cc` generate code for several functions at once: one
-thread per available core, but at most one per 250 IR instructions, so a
-small module uses one thread. `--codegen-threads n` sets the count, and
+`keel compile` and `keel cc` generate code for several functions at once.
+The default uses one thread per available core and at most one per 250 IR
+instructions. Modules below 8,192 IR instructions use at most four threads.
+`--codegen-threads n` sets the count, and
 `--codegen-threads 1` compiles one function at a time. The object or assembly
 is the same for every count. `--codegen-report` always uses one thread.
 Assembly is written to the output as each function is finished, not held

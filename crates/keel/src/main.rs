@@ -1866,18 +1866,27 @@ fn worker_spawner<'scope>(
     }
 }
 
-/// Code generation threads: `--codegen-threads`, otherwise one per available
-/// core but at most one per 250 IR instructions. On the suite, modules under
-/// about 300 instructions compile no faster on a second thread.
+/// Code generation threads: `--codegen-threads`, otherwise at most one per
+/// available core and 250 IR instructions, capped at four for small modules.
 fn codegen_threads(opts: &Options, module: &Module) -> std::num::NonZeroUsize {
     if let Some(threads) = opts.codegen_threads {
         return threads;
     }
     const GRAIN: usize = 250;
+    const SMALL_MODULE: usize = 8_192;
     let instructions: usize = module.functions.iter().map(|f| f.num_insts()).sum();
+    let by_size = instructions / GRAIN;
+    if by_size < 2 {
+        return std::num::NonZeroUsize::MIN;
+    }
+    // Small Lua modules can spend more time creating workers than using them.
+    let by_size = if instructions < SMALL_MODULE {
+        by_size.min(4)
+    } else {
+        by_size
+    };
     let available = std::thread::available_parallelism().map_or(1, |n| n.get());
-    std::num::NonZeroUsize::new((instructions / GRAIN).min(available))
-        .unwrap_or(std::num::NonZeroUsize::MIN)
+    std::num::NonZeroUsize::new(by_size.min(available)).unwrap_or(std::num::NonZeroUsize::MIN)
 }
 
 /// Runs code generation, collecting and writing the backend counters when
