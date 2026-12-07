@@ -20,6 +20,83 @@ fn success(out: Output) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn compiler_header_directory_keeps_its_search_position() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-compiler-header-directory");
+    let _ = std::fs::remove_dir_all(&dir);
+    for subdir in [
+        "first",
+        "sdk/usr/include",
+        "sdk/System/Library/Frameworks/Example.framework/Headers",
+    ] {
+        std::fs::create_dir_all(dir.join(subdir)).unwrap();
+    }
+    std::fs::write(
+        dir.join("first/chain.h"),
+        "first\n#include_next <chain.h>\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("sdk/usr/include/chain.h"), "system\n").unwrap();
+    std::fs::write(
+        dir.join("sdk/System/Library/Frameworks/Example.framework/Headers/item.h"),
+        "framework\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("absolute.h"), "absolute_header\n").unwrap();
+    let absolute = dir.join("absolute.h").canonicalize().unwrap();
+    std::fs::write(
+        dir.join("main.c"),
+        format!(
+            "#include <chain.h>\n#include <Example/item.h>\n#include <{}>\n",
+            absolute.display()
+        ),
+    )
+    .unwrap();
+    let run = || {
+        invoke(
+            &dir,
+            &[
+                "cc",
+                "-E",
+                "--target=aarch64-apple-darwin",
+                "--sysroot=sdk",
+                "-Ifirst",
+                "main.c",
+            ],
+        )
+    };
+    let body = |out| {
+        success(out)
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(body(run()), "first system framework absolute_header");
+
+    std::fs::create_dir(dir.join("<keel>")).unwrap();
+    std::fs::create_dir(dir.join("disk-headers")).unwrap();
+    std::os::unix::fs::symlink("../disk-headers", dir.join("<keel>/include")).unwrap();
+    let header = dir.join("disk-headers/chain.h");
+    std::fs::write(&header, "disk_a\n#include_next <chain.h>\n").unwrap();
+    assert_eq!(body(run()), "first disk_a system framework absolute_header");
+    std::fs::write(header, "disk_b\n#include_next <chain.h>\n").unwrap();
+    assert_eq!(body(run()), "first disk_b system framework absolute_header");
+
+    std::fs::remove_dir_all(dir.join("<keel>")).unwrap();
+    std::fs::remove_file(dir.join("sdk/usr/include/chain.h")).unwrap();
+    let missing = run();
+    assert!(!missing.status.success());
+    assert!(missing.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(missing.stderr).unwrap(),
+        "keel: first/chain.h:2:2: error: header not found: chain.h\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn kernel_header_flags_preserve_include_order_and_map_macro_paths() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-kernel-headers");

@@ -469,6 +469,7 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
         canonical_paths: HashMap::default(),
         canonical_dirs: HashMap::default(),
         header_cache: HashMap::default(),
+        builtin_dir_missing: None,
         file_sources: HashMap::default(),
         included: HashMap::default(),
         chunks: Vec::new(),
@@ -525,7 +526,7 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
             let include = if header.is_file() {
                 Some(Include {
                     path: header.clone(),
-                    plain: false,
+                    metadata: None,
                     origin: None,
                     contents: None,
                 })
@@ -589,6 +590,7 @@ struct Preprocessor<'a, const TRACK: bool, const CHUNKED: bool> {
     canonical_paths: HashMap<PathBuf, FileId>,
     canonical_dirs: HashMap<PathBuf, PathBuf>,
     header_cache: HashMap<HeaderContext<'a>, HashMap<String, Option<Include>>>,
+    builtin_dir_missing: Option<bool>,
     file_sources: HashMap<(FileId, bool), &'a str>,
     /// Each header processed to its end.
     included: HashMap<(FileId, bool), Included<'a>>,
@@ -800,21 +802,28 @@ impl<'a> GuardScan<'a> {
     }
 }
 impl FileSource {
-    fn open(path: &Path) -> std::io::Result<Self> {
+    fn open(path: &Path, length_hint: Option<u64>) -> std::io::Result<Self> {
         use std::io::Read;
         let file = std::fs::File::open(path)?;
-        let metadata = file.metadata()?;
-        const MAP_HEADERS: bool = true;
-        if MAP_HEADERS && metadata.is_file() && metadata.len() >= 64 * 1024 {
-            // SAFETY: Included files remain stable during preprocessing, as
-            // documented on preprocess. The owning source arena retains the
-            // mapping until all borrowed tokens and cached &strs are dropped.
-            // COW does not protect against another process truncating a file.
-            if let Ok(map) = unsafe { memmap2::MmapOptions::new().map_copy_read_only(&file) } {
-                return Ok(Self::Mapped(map));
+        const MIN_MAP_BYTES: u64 = 64 * 1024;
+        let length = match length_hint {
+            Some(length) if length < MIN_MAP_BYTES => length,
+            _ => {
+                let metadata = file.metadata()?;
+                if metadata.is_file() && metadata.len() >= MIN_MAP_BYTES {
+                    // SAFETY: Included files remain stable during preprocessing, as
+                    // documented on preprocess. The owning source arena retains the
+                    // mapping until all borrowed tokens and cached &strs are dropped.
+                    // COW does not protect against another process truncating a file.
+                    let map = unsafe { memmap2::MmapOptions::new().map_copy_read_only(&file) };
+                    if let Ok(map) = map {
+                        return Ok(Self::Mapped(map));
+                    }
+                }
+                metadata.len()
             }
-        }
-        let mut text = String::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+        };
+        let mut text = String::with_capacity(usize::try_from(length).unwrap_or(0));
         // `File::read_to_string` would ask for the size and position again.
         file.take(u64::MAX).read_to_string(&mut text)?;
         Ok(Self::Read(text))
@@ -2093,7 +2102,10 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         if TRACK {
             self.stats.include_requests += 1;
         }
-        let canonical = self.canonical_path(&include.path, include.plain);
+        let canonical = self.canonical_path(
+            &include.path,
+            include.metadata.is_some_and(|metadata| metadata.plain),
+        );
         if self.once.contains(&canonical) {
             if TRACK {
                 self.stats.once_skips += 1;
@@ -2132,8 +2144,11 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 if TRACK {
                     self.stats.file_opens += 1;
                 }
-                FileSource::open(&include.path)
-                    .map_err(|e| at.error(format!("{}: {e}", include.path.display())))?
+                FileSource::open(
+                    &include.path,
+                    include.metadata.map(|metadata| metadata.length),
+                )
+                .map_err(|e| at.error(format!("{}: {e}", include.path.display())))?
             };
             let loaded = if let Some(header) = self.batch_cache.as_ref().and_then(|cache| {
                 (cache.headers).get(&(self.paths[canonical as usize].clone(), embedded))
@@ -2190,7 +2205,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             .insert(name.to_owned(), result.clone());
         result
     }
-    fn search_header(&self, name: &str, quoted: bool, next: bool) -> Option<Include> {
+    fn search_header(&mut self, name: &str, quoted: bool, next: bool) -> Option<Include> {
         let (path, origin) = self.include_stack.last()?;
         if self.options.target == keel_ir::Target::Wasm32UnknownUnknown
             && Path::new(name).is_absolute()
@@ -2202,10 +2217,10 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join(name);
-            if let Some(plain) = file_at(&path) {
+            if let Some(metadata) = file_at(&path) {
                 return Some(Include {
                     path,
-                    plain,
+                    metadata: Some(metadata),
                     origin: None,
                     contents: None,
                 });
@@ -2217,25 +2232,38 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             if next && origin.is_some_and(|origin| i <= origin) {
                 continue;
             }
-            let contents = if i == builtin_index {
+            let builtin = i == builtin_index;
+            let contents = if builtin {
                 crate::headers::get_for_target(Path::new(name), self.options.target)
             } else {
                 None
             };
             let path = dir.join(name);
-            let plain = if contents.is_some() {
-                Some(false)
-            } else if i == builtin_index
-                && self.options.target == keel_ir::Target::Wasm32UnknownUnknown
-            {
+            let metadata = if contents.is_some() {
                 None
             } else {
+                if builtin {
+                    if self.options.target == keel_ir::Target::Wasm32UnknownUnknown {
+                        continue;
+                    }
+                    // On Unix, a relative lookup must walk the compiler directory.
+                    // Absolute names can bypass it, and a real directory can supply headers.
+                    if cfg!(unix)
+                        && !path.is_absolute()
+                        && *self.builtin_dir_missing.get_or_insert_with(|| {
+                            std::fs::symlink_metadata(dir)
+                                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                        })
+                    {
+                        continue;
+                    }
+                }
                 file_at(&path)
             };
-            if let Some(plain) = plain {
+            if contents.is_some() || metadata.is_some() {
                 return Some(Include {
                     path,
-                    plain,
+                    metadata,
                     origin: Some(i),
                     contents,
                 });
@@ -2246,10 +2274,10 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 let i = i + self.search_dirs.len();
                 if !next || origin.is_none_or(|origin| i > origin) {
                     let path = dir.join(format!("{framework}.framework/Headers/{rest}"));
-                    if let Some(plain) = file_at(&path) {
+                    if let Some(metadata) = file_at(&path) {
                         return Some(Include {
                             path,
-                            plain,
+                            metadata: Some(metadata),
                             origin: Some(i),
                             contents: None,
                         });
@@ -2288,17 +2316,30 @@ struct HeaderContext<'a> {
     origin: Option<usize>,
     next: bool,
 }
-/// Whether the file at `path`, if there is one, is an ordinary file and not a
-/// symlink to one.
-fn file_at(path: &Path) -> Option<bool> {
-    let kind = std::fs::symlink_metadata(path).ok()?.file_type();
-    (kind.is_file() || kind.is_symlink() && path.is_file()).then_some(kind.is_file())
+#[derive(Clone, Copy)]
+struct HeaderMetadata {
+    /// Known to be an ordinary file and not a symlink.
+    plain: bool,
+    length: u64,
+}
+
+fn file_at(path: &Path) -> Option<HeaderMetadata> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    let plain = metadata.is_file();
+    let metadata = if metadata.is_symlink() {
+        std::fs::metadata(path).ok()?
+    } else {
+        metadata
+    };
+    metadata.is_file().then_some(HeaderMetadata {
+        plain,
+        length: metadata.len(),
+    })
 }
 #[derive(Clone)]
 struct Include {
     path: PathBuf,
-    /// Known to be an ordinary file and not a symlink.
-    plain: bool,
+    metadata: Option<HeaderMetadata>,
     origin: Option<usize>,
     contents: Option<&'static str>,
 }
@@ -3149,7 +3190,7 @@ mod scanner_tests {
             vec![0xff; 65536],
         ] {
             std::fs::write(&path, &bytes).unwrap();
-            let source = FileSource::open(&path).unwrap();
+            let source = FileSource::open(&path, Some(bytes.len() as u64)).unwrap();
             match std::str::from_utf8(&bytes) {
                 Ok(expected) => assert_eq!(source.text().unwrap(), expected),
                 Err(_) => assert_eq!(
