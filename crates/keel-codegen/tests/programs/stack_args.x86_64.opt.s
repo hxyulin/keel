@@ -364,15 +364,13 @@
 .Lk_call_c_many_block0:
 	# v1 = symbol_addr @c_many
 	mov	r11, qword ptr [rip + "c_many"@GOTPCREL]
-	# v2 = call @k_call_many(v0, v1)
+	# return_call @k_call_many(v0, v1)
 	mov	rdi, rsi
 	mov	rsi, r11
-	call	"k_call_many"
-	# return v2
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
-	ret
+	jmp	"k_call_many"
 .Lk_call_c_many_end:
 	.cfi_endproc
 	.size "k_call_c_many", .-"k_call_c_many"

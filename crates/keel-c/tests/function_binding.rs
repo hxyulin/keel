@@ -50,9 +50,10 @@ fn binding_modes_and_elf_visibility_supply_only_body_substitution() {
                 keel_ir::verify_module(&m).unwrap();
                 let caller = m.functions.iter().find(|f| f.name == "caller").unwrap();
                 assert_eq!(
-                    caller
-                        .layout_insts()
-                        .any(|(_, i)| matches!(caller.inst_data(i), InstData::Call { .. })),
+                    caller.layout_insts().any(|(_, i)| matches!(
+                        caller.inst_data(i),
+                        InstData::Call { .. } | InstData::ReturnCall { .. }
+                    )),
                     !eligible,
                     "{target:?} {visibility} {binding:?}"
                 );

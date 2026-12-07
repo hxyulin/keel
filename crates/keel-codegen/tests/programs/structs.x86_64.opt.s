@@ -1176,15 +1176,13 @@
 	mov	qword ptr [rsp + 32], rax
 	call	"k_scribble_big"
 	mov	rsi, rax
-	# v2 = call @h_big(v0)
+	# return_call @h_big(v0)
 	mov	rdi, rbx
-	call	"h_big"@PLT
-	# return v2
 	lea	rsp, [rbp + -8]
 	pop	rbx
 	pop	rbp
 	.cfi_def_cfa 7, 8
-	ret
+	jmp	"h_big"@PLT
 .Lk_k_big_end:
 	.cfi_endproc
 	.size "k_k_big", .-"k_k_big"

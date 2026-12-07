@@ -4,7 +4,7 @@
 	.p2align	2
 _k_pass:
 Lk_pass_begin:
-	; regalloc: v0=x9 v1=x10 v2=x9 v3=x9
+	; regalloc: v0=x9 v1=x10 v2=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -16,7 +16,7 @@ Lk_pass_block0:
 	; v1 = trunc.i8 v0
 	mov	x10, x9
 	; v2 = trunc.i16 v0
-	; v3 = call @c_raw(v1, v2, v1, v2)
+	; return_call @c_raw(v1, v2, v1, v2)
 	mov	x0, x10
 	mov	x1, x9
 	mov	x2, x10
@@ -25,12 +25,8 @@ Lk_pass_block0:
 	sxth	w1, w1
 	uxtb	w2, w2
 	uxth	w3, w3
-	bl	_c_raw
-	mov	x9, x0
-	; return v3
-	mov	x0, x9
 	ldp	x29, x30, [sp], #16
-	ret
+	b	_c_raw
 Lk_pass_end:
 	.cfi_endproc
 	.section	__TEXT,__text

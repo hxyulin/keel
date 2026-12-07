@@ -68,7 +68,7 @@ block2:
 }
 
 #[test]
-fn rejects_interposition_unknown_calls_and_post_call_work() {
+fn frame_free_callers_branch_to_public_weak_and_unknown_callees() {
     let wrapper = "func @entry(i64) -> i64 {
 block0(v0: i64):
  v1 = call @leaf(v0)
@@ -78,10 +78,44 @@ block0(v0: i64):
         format!("{}\n{wrapper}", LEAF.replace(" local", "")),
         format!("{}\n{wrapper}", LEAF.replace(" local", " weak")),
         format!("decl @leaf(i64) -> i64\n{wrapper}"),
+        format!("decl @leaf(ptr) -> ptr\n{}", wrapper.replace("i64", "ptr")),
+    ] {
+        assert!(
+            optimize(&source).contains("return_call @leaf(v0)"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn rejects_post_call_work_frame_addresses_setjmp_and_stack_arguments() {
+    let unknown = "decl @leaf(ptr) -> ptr\n";
+    for source in [
         format!(
-            "{LEAF}\n{}",
-            wrapper.replace(" return v1", " v2 = iadd v1, v0\n return v2")
+            "{LEAF}\nfunc @entry(i64) -> i64 {{\nblock0(v0: i64):\n v1 = call @leaf(v0)\n v2 = iadd v1, v0\n return v2\n}}"
         ),
+        // Any frame address in the caller keeps the frame alive, even one
+        // that is not an argument.
+        format!(
+            "{unknown}func @entry(ptr) -> ptr {{\n ss0 = stack_slot 8, align 8\nblock0(v0: ptr):\n v1 = stack_addr ss0\n v2 = iconst.i64 0\n store v2, v1\n v3 = call @leaf(v0)\n return v3\n}}"
+        ),
+        format!(
+            "{unknown}func @entry(ptr) -> ptr {{\nblock0(v0: ptr):\n v1 = intrinsic frame_address()\n v2 = call @leaf(v1)\n return v2\n}}"
+        ),
+        format!(
+            "{unknown}decl @setjmp(ptr) -> i32 returns_twice\nfunc @entry(ptr) -> ptr {{\nblock0(v0: ptr):\n v1 = call @setjmp(v0)\n v2 = call @leaf(v0)\n return v2\n}}"
+        ),
+        // The struct-return and by-value conventions are frame contracts.
+        format!(
+            "{unknown}func @entry(ptr sret {{i64, i64}}) {{\nblock0(v0: ptr):\n v1 = call @leaf(v0)\n return\n}}"
+        )
+        .replace("decl @leaf(ptr) -> ptr", "decl @leaf(ptr)")
+        .replace(" v1 = call @leaf(v0)", " call @leaf(v0)"),
+        format!(
+            "{unknown}func @entry(ptr byval {{i64, i64}}) -> ptr {{\nblock0(v0: ptr):\n v1 = call @leaf(v0)\n return v1\n}}"
+        ),
+        // A seventh argument could need the stack.
+        "decl @wide(i64,i64,i64,i64,i64,i64,i64) -> i64\nfunc @entry(i64) -> i64 {\nblock0(v0: i64):\n v1 = call @wide(v0,v0,v0,v0,v0,v0,v0)\n return v1\n}".into(),
     ] {
         assert!(!optimize(&source).contains("return_call"), "{source}");
     }
@@ -96,13 +130,19 @@ block0(v0: i64):
  return v2
 }
 func @a(i64) -> i64 local {
+ ss0 = stack_slot 8, align 8
 block0(v0: i64):
+ v3 = stack_addr ss0
+ store v0, v3
  v1 = call @observer(v0)
  v2 = call @b(v1)
  return v2
 }
 func @b(i64) -> i64 local {
+ ss0 = stack_slot 8, align 8
 block0(v0: i64):
+ v2 = stack_addr ss0
+ store v0, v2
  v1 = call @a(v0)
  return v1
 }";
@@ -112,7 +152,7 @@ block0(v0: i64):
 #[test]
 fn rejects_pointer_lifetimes_dynamic_stack_assembly_and_wide_signatures() {
     for source in [
-        "func @leaf(ptr) -> ptr local {\nblock0(v0: ptr):\n return v0\n}\nfunc @entry(ptr) -> ptr {\nblock0(v0: ptr):\n v1 = call @leaf(v0)\n return v1\n}".into(),
+        "func @leaf(ptr) -> ptr local {\nblock0(v0: ptr):\n return v0\n}\nfunc @entry(ptr) -> ptr {\n ss0 = stack_slot 8, align 8\nblock0(v0: ptr):\n v2 = stack_addr ss0\n v1 = call @leaf(v2)\n return v1\n}".into(),
         format!("{LEAF}\nfunc @entry(i64) -> i64 {{\nblock0(v0: i64):\n asm \"nop\", \"\"()\n v1 = call @leaf(v0)\n return v1\n}}"),
         format!("{LEAF}\nfunc @entry(i64) -> i64 {{\nblock0(v0: i64):\n v1 = intrinsic stack_save()\n v2 = call @leaf(v0)\n return v2\n}}"),
         "func @wide(i64,i64,i64,i64,i64,i64,i64) -> i64 local {\nblock0(v0:i64,v1:i64,v2:i64,v3:i64,v4:i64,v5:i64,v6:i64):\n v7 = call @wide(v0,v1,v2,v3,v4,v5,v6)\n return v7\n}".into(),
@@ -123,26 +163,23 @@ fn rejects_pointer_lifetimes_dynamic_stack_assembly_and_wide_signatures() {
 
 #[test]
 fn release_tiers_recognize_after_signature_finalization() {
-    for tier in [
-        keel_opt::OptimizationTier::Balanced,
-        keel_opt::OptimizationTier::Size,
-        keel_opt::OptimizationTier::Full,
+    for (tier, name) in [
+        (keel_opt::OptimizationTier::Balanced, "tail-calls"),
+        (keel_opt::OptimizationTier::Size, "tail-calls-size"),
+        (keel_opt::OptimizationTier::Full, "tail-calls"),
     ] {
         let pipeline = tier.pipeline();
         let finalize = pipeline
             .iter()
             .rposition(|&pass| pass == "internal-fast-calls")
             .unwrap();
-        let tail = pipeline
-            .iter()
-            .rposition(|&pass| pass == "tail-calls")
-            .unwrap();
+        let tail = pipeline.iter().rposition(|&pass| pass == name).unwrap();
         assert_eq!(tail, finalize + 1);
     }
 }
 
 #[test]
-fn rejects_implicit_fma_helpers_and_mismatched_return_extensions() {
+fn converts_implicit_fma_helpers_but_rejects_mismatched_return_extensions() {
     let source = "func @fused(f64) -> f64 local {
 block0(v0:f64):
  v1 = fma v0, v0, v0
@@ -153,7 +190,9 @@ block0(v0:f64):
  v1 = call @fused(v0)
  return v1
 }";
-    assert!(!optimize(source).contains("return_call"));
+    // The helper may become a libm call, but `wrapper` has no frame
+    // addresses, so it still branches to it.
+    assert!(optimize(source).contains("return_call @fused(v0)"));
     let source = "func @leaf(i8) -> i8 sext local {
 block0(v0:i8):
  return v0
@@ -233,4 +272,26 @@ block0(v0:i8):
  return v2
 }";
     assert!(!optimize(source).contains("return_call"));
+}
+
+#[test]
+fn size_keeps_x86_epilogues_shared() {
+    let source = "decl @leaf(i64) -> i64
+func @entry(i64) -> i64 {
+block0(v0: i64):
+ v1 = call @leaf(v0)
+ return v1
+}";
+    for (target, expected) in [
+        (keel_opt::VectorTarget::Aarch64Neon, true),
+        (keel_opt::VectorTarget::X86Sse2, false),
+    ] {
+        let mut module = parse(source).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["tail-calls-size"], target).unwrap();
+        assert_eq!(
+            module.to_string().contains("return_call @leaf"),
+            expected,
+            "{target:?}"
+        );
+    }
 }

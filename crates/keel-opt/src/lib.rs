@@ -762,6 +762,7 @@ register_passes! {
     CALL_LOAD_REUSE = &call_load_reuse::CALL_LOAD_REUSE,
     INTERNAL_FAST_CALLS = &internal_fast_calls::INTERNAL_FAST_CALLS,
     TAIL_CALLS = &tail_calls::TAIL_CALLS,
+    TAIL_CALLS_SIZE = &tail_calls::TAIL_CALLS_SIZE,
     OUTLINE_COLD = &outline_cold::OUTLINE_COLD,
     OUTLINE_DIAMONDS = &outline_diamonds::OUTLINE_DIAMONDS,
     SWITCH_TABLES = &switch_tables::SWITCH_TABLES,
@@ -1009,20 +1010,24 @@ const BALANCED_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-bal
 const SIZE_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-size");
 const RELEASE_PROLOGUE: [&str; 3] = ["constant-data", "private-aggregate-cleanup", "known-bits"];
 /// Known-bit, call and reachability cleanup closing Balanced and Size.
-const RELEASE_EPILOGUE: [&str; 12] = [
-    "constant-args",
-    "known-bits",
-    "instcombine",
-    "simplify-cfg",
-    "dce",
-    "empty-calls",
-    "dce",
-    "unused-functions",
-    "private-aggregate-cleanup",
-    "fast-math",
-    "internal-fast-calls",
-    "tail-calls",
-];
+const fn release_epilogue(tail: &'static str) -> [&'static str; 12] {
+    [
+        "constant-args",
+        "known-bits",
+        "instcombine",
+        "simplify-cfg",
+        "dce",
+        "empty-calls",
+        "dce",
+        "unused-functions",
+        "private-aggregate-cleanup",
+        "fast-math",
+        "internal-fast-calls",
+        tail,
+    ]
+}
+const BALANCED_EPILOGUE: [&str; 12] = release_epilogue("tail-calls");
+const SIZE_EPILOGUE: [&str; 12] = release_epilogue("tail-calls-size");
 
 const BALANCED_ROUND: [&str; 12] = concat(&[
     &["inline-noninterposable"],
@@ -1040,7 +1045,7 @@ const BALANCED_PARTS: &[&[&str]] = &[
     &BALANCED_ROUND_MEMORY,
     &BALANCED_ROUND,
     &BALANCED_ROUND,
-    &RELEASE_EPILOGUE,
+    &BALANCED_EPILOGUE,
     &[
         "range-checks",
         "switch-tables",
@@ -1073,7 +1078,7 @@ const SIZE_PARTS: &[&[&str]] = &[
     &["gcm-size", "gvn-size", "gcm-size", "dce"],
     &["stack-index-unroll"],
     &["constant-returns"],
-    &RELEASE_EPILOGUE,
+    &SIZE_EPILOGUE,
     &[
         "x86-interrupt-asm",
         "stack-cleanup-size",

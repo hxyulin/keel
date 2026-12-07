@@ -319,7 +319,7 @@ Lk_call_many_end:
 	.p2align	2
 _k_call_c_many:
 Lk_call_c_many_begin:
-	; regalloc: v0=x9 v1=x10 v2=d19
+	; regalloc: v0=x9 v1=x10
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -331,15 +331,11 @@ Lk_call_c_many_block0:
 	; v1 = symbol_addr @c_many
 	adrp	x10, _c_many@GOTPAGE
 	ldr	x10, [x10, _c_many@GOTPAGEOFF]
-	; v2 = call @k_call_many(v0, v1)
+	; return_call @k_call_many(v0, v1)
 	mov	x0, x9
 	mov	x1, x10
-	bl	_k_call_many
-	fmov	d19, d0
-	; return v2
-	fmov	d0, d19
 	ldp	x29, x30, [sp], #16
-	ret
+	b	_k_call_many
 Lk_call_c_many_end:
 	.cfi_endproc
 	.section	__TEXT,__text

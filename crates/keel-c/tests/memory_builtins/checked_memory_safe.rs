@@ -31,7 +31,7 @@ fn wide_expression_trees_cannot_prove_away_required_checks() {
                         keel_opt::optimize(&mut m).unwrap();
                     }
                     keel_ir::verify_module(&m).unwrap();
-                    assert!(m.functions[0].layout_insts().any(|(_,i)|matches!(m.functions[0].inst_data(i),InstData::Call{func,..} if m.functions[0].callee(*func).name==format!("__{op}_chk"))),"{source}");
+                    assert!(m.functions[0].layout_insts().any(|(_,i)|matches!(m.functions[0].inst_data(i),InstData::Call{func,..}|InstData::ReturnCall{func,..} if m.functions[0].callee(*func).name==format!("__{op}_chk"))),"{source}");
                     keel_codegen::compile(&m, target).unwrap();
                 }
             }

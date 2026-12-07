@@ -204,7 +204,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `inline-guards` | Inline bounded scalar no-op guards while retaining the original slow call |
 | `private-aggregate-cleanup` | Pass private two-word by-value aggregates as word pairs |
 | `internal-fast-calls` | Final private transport for contained direct calls; see [internal fast calls](#internal-fast-calls) |
-| `tail-calls` | Replace adjacent scalar call/return pairs; see [tail calls](#tail-calls) |
+| `tail-calls`, `tail-calls-size` | Replace adjacent call/return pairs; see [tail calls](#tail-calls) |
 | `branch-facts` | Fold branches and selections whose integer comparison the edges into their block decide |
 | `range-checks` | Merge two successive tests of one value against constants into one comparison, as in `c >= 'a' && c <= 'z'`, and tests for both cases of a letter |
 | `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants and comparisons; joins of floats convert on AArch64, and on x86-64 after a float comparison |
@@ -726,16 +726,30 @@ module with module assembly keep the C convention.
 
 ## Tail calls
 
-Balanced, Size and Full run `tail-calls` after private calling-convention
-selection. Both nonvariadic signatures must fit at most six single-register
-scalar arguments and one result. Argument lists may differ; return types and
-extension metadata must match. C and Fast v1 use the same scalar result
-locations. The whole direct-call closure
-must contain only scalar arithmetic, control flow and calls to strong local
-bodies with the same property. Unknown callees, frame and stack intrinsics,
-pointers, memory accesses, assembly and implicit FMA helpers block it, so no
-callee can inspect a replaced frame. Explicit IR `return_call` covers cases
-outside this boundary.
+Balanced and Full run `tail-calls`, and Size runs `tail-calls-size`, after
+private calling-convention selection. A call qualifies when the call and a
+`return` of its results end a block, with matching return types and extension
+metadata. C and Fast v1 use the same scalar result locations. One of two rules
+must then hold.
+
+- **Frame-independent closure.** Both nonvariadic signatures fit at most six
+  single-register scalar arguments and one result; argument lists may differ.
+  The whole direct-call closure contains only scalar arithmetic, control flow
+  and calls to strong local bodies with the same property. Unknown callees,
+  frame and stack intrinsics, pointers, memory accesses, assembly and implicit
+  FMA helpers fail this rule.
+- **Frame-free caller.** No value in the caller can address its frame: it
+  takes no stack slot address and has no `stack_alloc`, `stack_save`,
+  `stack_restore`, `frame_address`, `va_start`, inline assembly or call to a
+  `returns_twice` function. It is not variadic and has no struct-return or
+  by-value parameter. The callee may be any direct callee, including an
+  unknown one, with a nonvariadic signature of at most six scalar or pointer
+  arguments and one result, so every argument travels in a register on both
+  native targets.
+
+On x86-64, Size shares one epilogue among a function's returns and each tail
+call needs its own, so `tail-calls-size` applies only the closure rule there.
+Explicit IR `return_call` covers cases outside these rules.
 
 ## Memory passes
 

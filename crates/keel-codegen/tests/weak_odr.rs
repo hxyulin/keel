@@ -46,11 +46,10 @@ fn module(tu: &str) -> Module {
         .iter()
         .find(|f| f.name == format!("call_{tu}"))
         .unwrap();
-    assert!(
-        caller
-            .layout_insts()
-            .any(|(_, i)| matches!(caller.inst_data(i), InstData::Call { .. }))
-    );
+    assert!(caller.layout_insts().any(|(_, i)| matches!(
+        caller.inst_data(i),
+        InstData::Call { .. } | InstData::ReturnCall { .. }
+    )));
     m
 }
 

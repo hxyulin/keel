@@ -497,6 +497,12 @@ fn call_trace(m: &Module) -> (Option<u64>, Vec<String>) {
                     Some(42)
                 }
                 InstData::Return { args } => return (Some(read(args[0])), trace),
+                // Full turns a call that ends the function into a tail call.
+                InstData::ReturnCall { func, args } => {
+                    assert!(args.is_empty());
+                    trace.push(f.callee(*func).name.clone());
+                    return (Some(42), trace);
+                }
                 InstData::Trap => return (None, trace),
                 InstData::Jump { dest } => {
                     next = Some(dest);
@@ -593,7 +599,10 @@ fn full_and_standalone_consume_only_the_taken_call_or_trap_arm() {
             assert_eq!(f.blocks().count(), 1, "{m}");
             assert_eq!(
                 f.layout_insts()
-                    .filter(|(_, i)| matches!(f.inst_data(*i), InstData::Call { .. }))
+                    .filter(|(_, i)| matches!(
+                        f.inst_data(*i),
+                        InstData::Call { .. } | InstData::ReturnCall { .. }
+                    ))
                     .count(),
                 1
             );

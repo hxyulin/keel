@@ -130,14 +130,18 @@ fn explicit_pass_removes_narrow_calls_on_both_targets_and_retains_exports() {
                     ],
                 );
                 let asm = fs::read_to_string(dir.join(&name)).unwrap();
-                let call = if target.starts_with("aarch64") {
-                    "\tbl\t_"
+                // A call or, where `tail-calls` converted it, a branch.
+                let calls: &[&str] = if target.starts_with("aarch64") {
+                    &["\tbl\t_", "\tb\t_"]
                 } else {
-                    "\tcall\t\""
+                    &["\tcall\t\"", "\tjmp\t\""]
                 };
                 for helper in ["clamp_i8", "mix_u16", "classify"] {
                     assert_eq!(
-                        asm.contains(&format!("{call}{helper}")),
+                        calls
+                            .iter()
+                            .any(|call| asm.contains(&format!("{call}{helper}\n"))
+                                || asm.contains(&format!("{call}{helper}\"\n"))),
                         stage == "before",
                         "{tag}-{stage}: {asm}"
                     );

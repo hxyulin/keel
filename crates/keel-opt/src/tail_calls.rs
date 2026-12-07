@@ -1,12 +1,25 @@
-//! Recognize scalar tail calls only when the entire direct-call closure is
-//! independent of stack frames. Unknown callees cannot establish this property.
+//! Recognize direct tail calls. A caller whose entire direct-call closure is
+//! independent of stack frames converts scalar tail calls to local callees.
+//! Any other caller converts a tail call, to any callee, when no value in it
+//! can address its own frame and every argument travels in a register.
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Function, InstData, Module, Purpose, Signature, Type};
 
 pub(crate) static TAIL_CALLS: crate::ModulePass = crate::ModulePass::scoped(
     "tail-calls",
-    "recognize frame-independent scalar direct tail calls",
-    |module, context| Some(run(module, context.enabled)),
+    "recognize direct tail calls that cannot observe the caller's frame",
+    |module, context| Some(run(module, context.enabled, true)),
+);
+
+// On x86-64, Size shares one epilogue among a function's returns; each tail
+// call needs its own, so only the closure rule applies there.
+pub(crate) static TAIL_CALLS_SIZE: crate::ModulePass = crate::ModulePass::scoped(
+    "tail-calls-size",
+    "recognize direct tail calls, keeping x86-64 epilogues shared",
+    |module, context| {
+        let frame_free = context.target != crate::VectorTarget::X86Sse2;
+        Some(run(module, context.enabled, frame_free))
+    },
 );
 
 // Six single-register arguments fit both supported native ABIs, regardless of
@@ -68,7 +81,7 @@ fn frame_independent_body(f: &Function) -> bool {
         })
 }
 
-fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
+fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool, frame_free: bool) -> bool {
     let definitions: FxHashMap<_, _> = module
         .functions
         .iter()
@@ -119,7 +132,10 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
     }
     let mut changed = false;
     for (index, f) in module.functions.iter_mut().enumerate() {
-        if !safe[index] || f.attrs.no_sibling_calls || !enabled(f) {
+        // A caller whose closure may observe frames can still branch to a
+        // callee when no argument can point into its own frame.
+        let frameless_args = frame_free && !safe[index] && frame_free_caller(f);
+        if !(safe[index] || frameless_args) || f.attrs.no_sibling_calls || !enabled(f) {
             continue;
         }
         let mut uses = FxHashMap::default();
@@ -148,6 +164,8 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
                 // also preserves narrow extension obligations across them.
                 && f.callee(*func).sig.returns == f.sig.returns
                 && f.call_contract(*call).is_none()
+                && (!frameless_args
+                    || (!args.has_explicit_abi() && register_signature(&f.callee(*func).sig)))
                 && results.len() == f.inst_results(*call).len()
                 && results
                     .iter()
@@ -164,4 +182,54 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
         }
     }
     changed
+}
+
+fn pointer_or_scalar(ty: Type) -> bool {
+    ty == Type::Ptr || scalar(ty)
+}
+
+// Six single-register arguments and at most one result, as `signature`, but
+// pointers too: the caller's frame is gone when the callee runs, and
+// `frame_free_caller` proves no argument can point into it.
+fn register_signature(sig: &Signature) -> bool {
+    !sig.variadic
+        && !sig.returns_twice
+        && sig.x86_vector_abi.is_none()
+        && sig.params.len() <= 6
+        && sig.returns.len() <= 1
+        && sig
+            .params
+            .iter()
+            .chain(&sig.returns)
+            .all(|p| p.purpose == Purpose::Normal && pointer_or_scalar(p.ty))
+}
+
+// No value in the function can hold an address in its own frame: it takes no
+// stack slot address, allocates no dynamic stack, reads no frame or stack
+// pointer, has no variadic save area and runs no inline assembly. A
+// `returns_twice` call needs the frame to stay alive. Struct-return and
+// by-value parameters keep their ABI handling in the epilogue.
+fn frame_free_caller(f: &Function) -> bool {
+    use keel_ir::Intrinsic;
+    !f.sig.variadic
+        && !f.sig.returns_twice
+        && f.sig.params.iter().all(|p| p.purpose == Purpose::Normal)
+        && !f.attrs.optnone
+        && !f.attrs.naked
+        && !f.attrs.interrupt
+        && f.personality.is_none()
+        && f.layout_insts().all(|(_, i)| match f.inst_data(i) {
+            InstData::StackAddr { .. } | InstData::InlineAsm { .. } => false,
+            InstData::Intrinsic { id, .. } => !matches!(
+                id,
+                Intrinsic::VaStart
+                    | Intrinsic::StackAlloc
+                    | Intrinsic::StackSave
+                    | Intrinsic::StackRestore
+                    | Intrinsic::FrameAddress
+            ),
+            InstData::Call { func, .. } => !f.callee(*func).sig.returns_twice,
+            InstData::CallIndirect { sig, .. } => !f.signature(*sig).returns_twice,
+            _ => true,
+        })
 }

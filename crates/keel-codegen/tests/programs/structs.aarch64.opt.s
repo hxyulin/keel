@@ -1091,7 +1091,7 @@ Lk_k_s16_end:
 	.p2align	2
 _k_k_big:
 Lk_k_big_begin:
-	; regalloc: v0=x19 v1=x9 v2=x9
+	; regalloc: v0=x19 v1=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -1117,16 +1117,12 @@ Lk_k_big_block0:
 	add	x0, sp, #0
 	bl	_k_scribble_big
 	mov	x9, x0
-	; v2 = call @h_big(v0)
+	; return_call @h_big(v0)
 	mov	x0, x19
-	bl	_h_big
-	mov	x9, x0
-	; return v2
-	mov	x0, x9
 	ldr	x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
-	ret
+	b	_h_big
 Lk_k_big_end:
 	.cfi_endproc
 	.section	__TEXT,__text

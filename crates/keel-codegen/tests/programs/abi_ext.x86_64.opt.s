@@ -15,19 +15,17 @@
 .Lk_pass_block0:
 	# v1 = trunc.i8 v0
 	# v2 = trunc.i16 v0
-	# v3 = call @c_raw(v1, v2, v1, v2)
+	# return_call @c_raw(v1, v2, v1, v2)
 	mov	edx, esi
 	mov	ecx, esi
 	movsx	edi, sil
 	movsx	esi, si
 	movzx	edx, dl
 	movzx	ecx, cx
-	call	"c_raw"@PLT
-	# return v3
 	mov	rsp, rbp
 	pop	rbp
 	.cfi_def_cfa 7, 8
-	ret
+	jmp	"c_raw"@PLT
 .Lk_pass_end:
 	.cfi_endproc
 	.size "k_pass", .-"k_pass"

@@ -68,7 +68,8 @@ fn ordinary_calls_and_indirect_calls_keep_their_continuations() {
         keel_opt::optimize(&mut module).unwrap();
         keel_ir::verify_module(&module).unwrap();
         let f = module.functions.iter().find(|f| f.name == "f").unwrap();
-        assert!(f.layout_insts().any(|(_, i)| matches!(f.inst_data(i), InstData::Call { func, .. } if f.callee(*func).name == "effect")));
+        // The call survives, possibly as a tail call.
+        assert!(f.layout_insts().any(|(_, i)| matches!(f.inst_data(i), InstData::Call { func, .. } | InstData::ReturnCall { func, .. } if f.callee(*func).name == "effect")));
     }
 }
 
