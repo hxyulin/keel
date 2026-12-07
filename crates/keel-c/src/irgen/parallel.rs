@@ -119,13 +119,28 @@ impl<'p> Gen<'p> {
         let workers = pool.current_num_threads();
         let mut contexts: Vec<_> = (0..workers).map(|_| (Vec::new(), self.worker())).collect();
         let mut results: Vec<_> = (0..self.funcs.len()).map(|_| None).collect();
-        let mut jobs: Vec<_> = self.funcs.iter_mut().zip(&mut results).collect();
-        // Start the largest bodies first and distribute them across workers.
-        jobs.sort_unstable_by_key(|(def, _)| {
-            std::cmp::Reverse(def.as_ref().map_or(0, |def| def.nodes.used_bytes()))
-        });
-        for (index, job) in jobs.into_iter().enumerate() {
-            contexts[index % workers].0.push(job);
+        let mut groups: Vec<(_, usize, Vec<_>)> = Vec::new();
+        for job in self.funcs.iter_mut().zip(&mut results) {
+            let body = job.0.as_ref().expect("function available for lowering");
+            let group = body.nodes.group();
+            let size = body.nodes.used_bytes();
+            if groups.last().is_none_or(|(key, ..)| *key != group) {
+                groups.push((group, 0, Vec::new()));
+            }
+            let (_, bytes, jobs) = groups.last_mut().expect("group just seen");
+            *bytes += size;
+            jobs.push(job);
+        }
+        groups.sort_unstable_by_key(|(_, bytes, _)| std::cmp::Reverse(*bytes));
+        let mut load = vec![0; workers];
+        for (_, bytes, jobs) in groups {
+            let (index, assigned) = load
+                .iter_mut()
+                .enumerate()
+                .min_by_key(|(_, load)| **load)
+                .expect("at least one worker");
+            *assigned += bytes;
+            contexts[index].0.extend(jobs);
         }
         pool.install(|| {
             contexts.into_par_iter().for_each(|(jobs, mut worker)| {

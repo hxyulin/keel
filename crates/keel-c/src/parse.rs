@@ -16,7 +16,7 @@ mod asm;
 mod registers;
 mod unused;
 
-use crate::arena::BodyArena;
+use crate::arena::BodyArenas;
 use crate::ast::*;
 use crate::int_const::{IntConst, IntTy};
 use crate::lex::{Lexer, Tok, Token};
@@ -509,6 +509,7 @@ pub struct Parser<'a> {
     /// Where expressions and statements go: the body arena of the function
     /// being parsed, else `arena`.
     nodes: &'a bumpalo::Bump,
+    body_arenas: BodyArenas,
     type_nodes: TypeNodes<'a>,
     pub structs: Vec<StructDef<'a>>,
     pub typedefs: Vec<TypedefDef<'a>>,
@@ -872,6 +873,7 @@ impl<'a> Parser<'a> {
             names: HashMap::default(),
             arena,
             nodes: arena,
+            body_arenas: BodyArenas::default(),
             type_nodes: TypeNodes::new(arena),
             structs: Vec::new(),
             typedefs: Vec::new(),
@@ -1616,6 +1618,7 @@ impl<'a> Parser<'a> {
 
     pub fn translation_unit(&mut self) -> R<()> {
         let parsed = self.declarations();
+        self.body_arenas = BodyArenas::default();
         // A lexical error anywhere comes first, as if the whole input had
         // been lexed before parsing.
         if parsed.is_err() && !self.lexed_all {
@@ -2760,12 +2763,11 @@ impl<'a> Parser<'a> {
             ids.push(id);
         }
         self.expect("{")?;
-        let nodes = BodyArena::new();
-        // SAFETY: the body's nodes all end up in its `FuncDef`, which owns
-        // the arena. Nothing else keeps them: declarations that outlive the
-        // function switch back to `arena` (see `declaration`), and on an
-        // error the whole tree is dropped.
-        self.nodes = unsafe { nodes.get() };
+        // SAFETY: the parser alone allocates in the arena. The `FuncDef`
+        // keeps its nodes alive. Declarations that outlive the function
+        // switch back to `arena` (see `declaration`).
+        let (mut nodes, bump) = unsafe { self.body_arenas.begin() };
+        self.nodes = bump;
         let body = self.block_items(false).map(|body| {
             if bounds.is_empty() {
                 return body;
@@ -2781,6 +2783,7 @@ impl<'a> Parser<'a> {
         });
         self.nodes = self.arena;
         let body = body?;
+        nodes.finish(bump);
         self.pop_scope();
         let fs = self.fs.take().unwrap();
         if let Some(objects) = fs.unused_objects {

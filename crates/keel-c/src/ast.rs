@@ -511,9 +511,7 @@ pub struct FuncDef<'a> {
     pub x86_feature_error: Option<Error>,
     pub body: &'a [Stmt<'a>],
     pub loc: Loc,
-    /// Where the body's expressions and statements are. They are freed
-    /// with the definition, all at once.
-    #[allow(dead_code, reason = "owned for its drop")]
+    /// Keeps the body's expressions and statements alive through lowering.
     pub nodes: BodyArena,
 }
 
