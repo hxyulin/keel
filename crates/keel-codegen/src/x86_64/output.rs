@@ -281,7 +281,7 @@ impl Output {
             }
             (Self::Structured(p), Self::Structured(q)) => p.append(q),
             (Self::Stream(s), Self::Structured(q)) => {
-                q.items.into_iter().for_each(|item| s.item(item))
+                s.assembler.push_with_binary_inputs(q, &mut *s.resolver);
             }
             _ => unreachable!(),
         }

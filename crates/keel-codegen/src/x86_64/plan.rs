@@ -6,18 +6,20 @@ use super::*;
 use crate::cover::Cover;
 use crate::stack_frame::{reserve, sized_spills};
 
-/// The widest vector the function handles, and what it asks of the frame.
-pub(super) struct VectorShape {
+/// Scalar and vector formats in the function, and their frame requirements.
+pub(super) struct FunctionShape {
     /// The widest vector an ABI wrapper passes in registers, or 0.
     pub wrapper_bytes: u32,
     pub simd_bytes: u32,
     pub simd_bits: u16,
     pub wide_vectors: bool,
+    pub has_i128: bool,
+    pub has_f80: bool,
     pub frame_align: usize,
     pub frame_register: Option<u8>,
 }
 
-impl VectorShape {
+impl FunctionShape {
     pub fn of(
         func: &Function,
         facts: &crate::kinds::FunctionFacts<'_>,
@@ -88,7 +90,17 @@ impl VectorShape {
                 .map_or(0, |v| v.bytes())
         };
         let mut vector_align = wrapper_bytes.max(call_alignment as u32);
-        if (0..func.num_values()).any(|i| vector_bytes(Value::new(i)) > vector_align) {
+        let mut has_i128 = false;
+        let mut has_f80 = false;
+        let mut wider_vector = false;
+        for ty in func.value_types() {
+            has_i128 |= ty == Type::I128;
+            has_f80 |= ty == Type::F80;
+            wider_vector |= ty
+                .vector()
+                .is_some_and(|shape| shape.bytes() > vector_align);
+        }
+        if wider_vector {
             for block in func.blocks() {
                 for &param in func.block_params(block) {
                     vector_align = vector_align.max(vector_bytes(param));
@@ -125,6 +137,8 @@ impl VectorShape {
             simd_bytes,
             simd_bits,
             wide_vectors,
+            has_i128,
+            has_f80,
             frame_align,
             frame_register,
         }
@@ -966,7 +980,7 @@ impl SizeImmediates {
         func: &Function,
         symbols: &crate::symbols::Symbols<'_>,
         facts: &crate::kinds::FunctionFacts<'_>,
-        shape: &VectorShape,
+        shape: &FunctionShape,
         code_model: CodeModel,
         size_preset: bool,
         selection: &mut crate::select::Selection,
@@ -1576,18 +1590,17 @@ impl SpillArea {
         func: &Function,
         alloc: &Allocation,
         f80_homes: HashSet<u32>,
-        shape: &VectorShape,
+        shape: &FunctionShape,
         calls: &CallArea,
         start: usize,
         pack_scalar_homes: bool,
     ) -> Self {
-        let has_f80 = (0..func.num_values()).any(|i| func.value_type(Value::new(i)) == Type::F80);
         let (has_wide_values, mut vector_spills) = sized_spills(func, alloc, |ty| match ty {
             Type::F80 => Some(128),
             Type::Vector(_) => Some(ptr(ty)),
             _ => None,
         });
-        let has_vectors = shape.wrapper_bytes != 0 || has_f80 || has_wide_values;
+        let has_vectors = shape.wrapper_bytes != 0 || shape.has_f80 || has_wide_values;
         for slot in f80_homes {
             vector_spills.insert(slot, 128);
         }
@@ -1595,7 +1608,7 @@ impl SpillArea {
         // storage conservatively; ordinary SIMD copies use reserved registers.
         let needs_copy_temp = has_vectors
             && (shape.wide_vectors
-                || has_f80
+                || shape.has_f80
                 || func
                     .layout_insts()
                     .any(|(_, i)| matches!(func.inst_data(i), InstData::Intrinsic { .. })));
@@ -1804,7 +1817,7 @@ pub(super) fn plan_inline_asm(
     symbols: &crate::symbols::Symbols<'_>,
     func: &Function,
     present: crate::kinds::InstKinds,
-    shape: &VectorShape,
+    shape: &FunctionShape,
     features: keel_asm_ir::x86::Features,
     policy: inline_asm::Policy,
     direct: Option<&inline_asm::DirectContext<'_>>,
@@ -1985,7 +1998,7 @@ pub(super) fn compact_scalar_body(func: &Function, allow_calls: bool) -> bool {
 /// bytes of frame contents.
 pub(super) fn frame_size(
     goal: crate::CodegenGoal,
-    shape: &VectorShape,
+    shape: &FunctionShape,
     simple_leaf: bool,
     saved: &[u8],
     offset: usize,

@@ -886,7 +886,15 @@ impl ProgramAssembler {
         resolver: &mut BinaryInputResolver<'_>,
     ) {
         for item in program.items {
-            self.push_item_with_binary_inputs(item, resolver);
+            if self.error.is_some() {
+                break;
+            }
+            if let Item::X86Instruction(instruction) = item {
+                self.items.x86_instruction(&instruction, self.next_line);
+                self.next_line += 1;
+            } else {
+                self.push_item(item, resolver);
+            }
         }
     }
     /// Push one item as the next of the program pushed so far, with
@@ -896,9 +904,12 @@ impl ProgramAssembler {
         item: Item,
         resolver: &mut BinaryInputResolver<'_>,
     ) {
-        if self.error.is_some() {
-            return;
+        if self.error.is_none() {
+            self.push_item(item, resolver);
         }
+    }
+
+    fn push_item(&mut self, item: Item, resolver: &mut BinaryInputResolver<'_>) {
         let items = &mut self.items;
         let line = self.next_line;
         self.next_line += 1;

@@ -95,7 +95,7 @@ pub(super) fn plan(
     symbols: &crate::symbols::Symbols<'_>,
     func: &Function,
     inst: Inst,
-    shape: &plan::VectorShape,
+    shape: &plan::FunctionShape,
     options: PlanOptions<'_>,
 ) -> Result<Plan, String> {
     let PlanOptions {

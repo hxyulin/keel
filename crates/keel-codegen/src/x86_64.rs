@@ -998,6 +998,8 @@ struct FunctionCompiler<'a> {
     /// Full-copy capacities, independent of a slot's currently live type.
     vector_spills: HashMap<u32, u16>,
     wide_vectors: bool,
+    has_i128: bool,
+    has_f80: bool,
     simd_bits: u16,
     frame_align: usize,
     frame_register: Option<u8>,
@@ -1165,7 +1167,7 @@ impl<'a> FunctionCompiler<'a> {
         // checks and covers below only scan functions that can match.
         let facts = crate::kinds::FunctionFacts::new(func);
         let present = facts.kinds;
-        let shape = plan::VectorShape::of(func, &facts, call_alignment);
+        let shape = plan::FunctionShape::of(func, &facts, call_alignment);
         // R12 needs a SIB byte as a memory base. R13 needs a displacement
         // byte even at offset zero. Prefer other callee-saved homes first.
         let prefer_short_callee =
@@ -1558,6 +1560,8 @@ impl<'a> FunctionCompiler<'a> {
             packed_scalar_homes: spills.packed_scalar_homes,
             vector_spills: spills.vector_spills,
             wide_vectors: shape.wide_vectors,
+            has_i128: shape.has_i128,
+            has_f80: shape.has_f80,
             simd_bits: shape.simd_bits,
             frame_align: shape.frame_align,
             frame_register: shape.frame_register,
@@ -1735,7 +1739,8 @@ impl<'a> FunctionCompiler<'a> {
                 self.cfi(Cfi::DefCfaRegister(6));
             }
             // Each push is 8 bytes further from the CFA, which is rbp + 16.
-            for (k, r) in self.saved.clone().into_iter().enumerate() {
+            for k in 0..self.saved.len() {
+                let r = self.saved[k];
                 self.emit(Opcode::Push, [asm_arg(r64(r))]);
                 let cfa_offset = if self.register_only_frame {
                     let offset = 16 + 8 * k as u64;
@@ -1769,18 +1774,19 @@ impl<'a> FunctionCompiler<'a> {
             self.entry();
 
             // Only reachable blocks, in the order the allocator numbered them.
-            let order = self.alloc.order.clone();
-            let aligned_loops = if self.goal == crate::CodegenGoal::Size {
-                Default::default()
-            } else {
-                crate::word_compare_loops::headers(func)
-            };
+            let order = std::mem::take(&mut self.alloc.order);
+            let aligned_loops =
+                if self.goal == crate::CodegenGoal::Size || func.attrs.x86_no_loop_alignment {
+                    Default::default()
+                } else {
+                    crate::word_compare_loops::headers(func)
+                };
             self.emitted = vec![0; func.num_blocks()];
             for (i, &block) in order.iter().enumerate() {
                 self.load_base = None;
                 self.next_block = order.get(i + 1).copied();
                 self.emitted[block.index()] = i as u32 + 1;
-                if !func.attrs.x86_no_loop_alignment && aligned_loops.contains(&block) {
+                if aligned_loops.contains(&block) {
                     // A 32-byte fetch boundary costs at most 31 bytes per header.
                     self.out.align(5);
                 }
@@ -2251,12 +2257,13 @@ impl<'a> FunctionCompiler<'a> {
         let result = func.inst_results(inst).first().copied();
         let data = func.inst_data(inst);
         if self.cover(inst, result)
-            || self.lower_i128(inst, data, result)
-            || self.avx512_float(data, result)
-            || self.avx512_reduce(data, result)
-            || self.avx512(data, result)
-            || self.avx256(data, result)
-            || self.f80_inst(inst, result)
+            || (self.has_i128 && self.lower_i128(inst, data, result))
+            || (self.wide_vectors
+                && (self.avx512_float(data, result)
+                    || self.avx512_reduce(data, result)
+                    || self.avx512(data, result)
+                    || self.avx256(data, result)))
+            || (self.has_f80 && self.f80_inst(inst, result))
         {
             return;
         }
@@ -3464,7 +3471,8 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Opcode::Pop, [asm_arg(r64(R10))]);
                 self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset() - 8));
             }
-            for (k, r) in self.saved.clone().into_iter().enumerate().rev() {
+            for k in (0..self.saved.len()).rev() {
+                let r = self.saved[k];
                 self.emit(Opcode::Pop, [asm_arg(r64(r))]);
                 self.cfi(Cfi::DefCfaOffset(8 + 8 * k as u64));
                 self.cfi(Cfi::Restore(dwarf_register(r)));
@@ -3499,7 +3507,8 @@ impl<'a> FunctionCompiler<'a> {
                     ],
                 );
             }
-            for r in self.saved.clone().into_iter().rev() {
+            for k in (0..self.saved.len()).rev() {
+                let r = self.saved[k];
                 self.emit(Opcode::Pop, [asm_arg(r64(r))]);
             }
         }
@@ -3521,7 +3530,8 @@ impl<'a> FunctionCompiler<'a> {
         }
         if self.register_only_frame {
             self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset()));
-            for (k, r) in self.saved.clone().into_iter().enumerate() {
+            for k in 0..self.saved.len() {
+                let r = self.saved[k];
                 self.cfi(Cfi::Offset {
                     register: dwarf_register(r),
                     offset: -((16 + 8 * k) as i64),
