@@ -149,7 +149,7 @@ whole in memory, and the file at `-o` is replaced only once all of it is
 written.
 
 `keel cc --frontend-threads n` sets the worker budget for preprocessing and for
-native C function validation and lowering. The default is up to two available
+native C function validation and lowering. The default is up to four available
 workers. With two or more, eligible raw C inputs preprocess on one worker
 while the main thread lexes and parses. Set the count to one for a serial
 frontend. See the [C frontend guide](frontends/c/README.md#preprocessing) for
@@ -184,8 +184,8 @@ The stage flags cap each eligible stage. Without overrides, batch code
 generation uses up to eight helpers. A batch with at most one input per
 four slots and no input of at least 1 MiB limits code generation to four
 helpers and optimization to two workers. If only one source in the batch
-is at least 1 MiB, it can use up to four frontend helpers. `-j 1` runs all
-stages serially.
+is at least 1 MiB, it can use up to four frontend helpers. Other inputs
+of at least 64 KiB use up to two. `-j 1` runs all stages serially.
 Single-input invocations without `-j` use their usual stage defaults.
 
 For raw C inputs, `-MMD` writes one `.d` file per object with its

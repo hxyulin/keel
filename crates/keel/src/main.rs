@@ -94,7 +94,7 @@ const USAGE: &str = "usage:
   --opt-threads n sets the optimizer worker budget. Large modules default to
   up to 8 available workers. Use --opt-threads 1 for serial optimization.
   --frontend-threads n sets the C frontend worker budget. Large inputs default
-  to at most 2 available workers. Raw C can preprocess on the second worker.
+  to at most 4 available workers. Raw C can preprocess on a second worker.
   Use --frontend-threads 1 for a serial frontend.
   --opt-bisect-limit n runs only the first n pass invocations (one per function, or one per module pass);
   --opt-bisect-verbose and --print-changed trace invocations and changed functions to stderr.

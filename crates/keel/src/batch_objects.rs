@@ -232,6 +232,11 @@ fn compile(job: &Job, common: &Options, budget: &Budget<'_, '_>) -> Result<(), S
         opts.opt_threads
             .get_or_insert(NonZeroUsize::new(2).unwrap());
     }
+    if parallel {
+        // Several large inputs share the budget, so each lowers on two workers.
+        opts.frontend_threads
+            .get_or_insert(NonZeroUsize::new(2).unwrap());
+    }
     let borrow = |requested| budget.lend(requested);
     let schedule: Option<&keel_util::workers::BorrowWorkers<'_>> = parallel.then_some(&borrow);
     let mut module =
@@ -265,7 +270,7 @@ fn available_workers() -> NonZeroUsize {
 
 pub(super) fn frontend_workers(opts: &Options) -> NonZeroUsize {
     opts.frontend_threads
-        .unwrap_or_else(|| available_workers().min(NonZeroUsize::new(2).unwrap()))
+        .unwrap_or_else(|| available_workers().min(NonZeroUsize::new(4).unwrap()))
 }
 
 pub(super) fn optimizer_workers(opts: &Options) -> NonZeroUsize {
