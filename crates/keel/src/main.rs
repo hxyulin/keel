@@ -1701,7 +1701,8 @@ fn emit_module_to(
             let assembler = with_codegen_report(opts, target, || {
                 request.assemble_x86(&module, assembler, Box::new(input::binary_input))
             })?;
-            drop(module);
+            // This is the final output of the process. Reclaim the IR at exit.
+            std::mem::forget(module);
             let object = {
                 profiling::scope!("object-finalization");
                 assembler.finish().map_err(|e| e.to_string())?
@@ -1729,12 +1730,15 @@ fn emit_module_to(
                 )
             })
         })?;
-        drop(module);
         if let Some(unit) = unit {
+            // The JIT can compile more input files before running the result.
+            drop(module);
             profiling::scope!("object-finalization");
             *unit = Some(assembler.finish_object().map_err(|e| e.to_string())?);
             return Ok(());
         }
+        // The process exits after this final object is written.
+        std::mem::forget(module);
         let object = {
             profiling::scope!("object-finalization");
             assembler.finish().map_err(|e| e.to_string())?

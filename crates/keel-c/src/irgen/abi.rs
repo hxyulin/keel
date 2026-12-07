@@ -104,7 +104,7 @@ impl<'p> Gen<'p> {
         } else {
             ResultMapping::Void
         };
-        let mut params = Vec::with_capacity(fty.params.len() + extra.len());
+        let mut params = SmallVec::with_capacity(fty.params.len() + extra.len());
         for ty in fty.params.iter().chain(extra) {
             if self.empty_abi_value(ty) {
                 params.push(ParamMapping::Omitted);

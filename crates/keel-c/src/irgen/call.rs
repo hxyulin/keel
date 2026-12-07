@@ -181,7 +181,9 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         }
         let mapping = self.g.abi_mapping(fty, usize::MAX, &[])?;
         self.set_loc(e.loc);
-        let mut vals = Vec::new();
+        let mut vals = Vec::with_capacity(
+            args.len() + usize::from(matches!(mapping.result, ResultMapping::Indirect)),
+        );
         let ret_slot = if fty.ret.is_pair_or_struct() {
             let slot = self.temporary_slot(&fty.ret, e.loc)?;
             if matches!(mapping.result, ResultMapping::Indirect) {
@@ -280,7 +282,10 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         "unprototyped call arguments do not match the known function ABI",
                     ));
                 }
-                self.b.ins().call(fref, &vals)
+                self.b.ins().build(InstData::Call {
+                    func: fref,
+                    args: vals.into(),
+                })
             }
             None => {
                 let callee = self.val(f)?;
@@ -298,7 +303,11 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     &extra,
                 )?;
                 let sig = self.b.import_signature(sig);
-                self.b.ins().call_indirect(sig, callee, &vals)
+                self.b.ins().build(InstData::CallIndirect {
+                    sig,
+                    callee,
+                    args: vals.into(),
+                })
             }
         };
         for copy in copies {

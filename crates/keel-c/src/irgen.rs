@@ -30,6 +30,7 @@ use keel_ir::{
     Intrinsic, Language, MemoryFlags, Module, Ordering, OverflowOp, Purpose, RmwOp, Signature,
     SourceFile, SourceLoc, StackSlot, Symbol, Type, Value, ValueDef,
 };
+use smallvec::SmallVec;
 mod fallthrough;
 
 type R<T> = Result<T, Error>;
@@ -82,7 +83,7 @@ enum ResultMapping {
 /// Keeps source parameter positions separate from ABI operand positions.
 struct CAbiMapping {
     signature: Signature,
-    params: Vec<ParamMapping>,
+    params: SmallVec<[ParamMapping; 4]>,
     result: ResultMapping,
 }
 
@@ -90,6 +91,9 @@ struct FunctionContext<'p> {
     global_alignments: Option<HashMap<&'p str, u32>>,
     volatile_members: Vec<std::cell::Cell<Option<bool>>>,
     ssa: FunctionBuilderContext,
+    locals: Vec<Storage>,
+    callees: HashMap<usize, keel_ir::FuncRef>,
+    known_alignments: Vec<Option<u32>>,
 }
 
 pub struct Gen<'p> {
@@ -202,6 +206,9 @@ impl<'p> Gen<'p> {
                 global_alignments: None,
                 volatile_members: vec![std::cell::Cell::new(None); p.structs.len()],
                 ssa: FunctionBuilderContext::new(),
+                locals: Vec::new(),
+                callees: HashMap::default(),
+                known_alignments: Vec::new(),
             },
         }
     }
@@ -789,7 +796,8 @@ impl<'p> Gen<'p> {
     fn finish_access_flags(&mut self, func: &mut Function, seeds: HashMap<Value, u32>) {
         // StackSlot, DataRef and Value are append-only dense arena indices.
         // Memoized results (including seeds) are kept by value index.
-        let mut known = vec![None; func.num_values()];
+        let mut known = std::mem::take(&mut self.context.known_alignments);
+        known.resize(func.num_values(), None);
         for (value, align) in seeds {
             known[value.index()] = Some(align);
         }
@@ -858,6 +866,8 @@ impl<'p> Gen<'p> {
                 _ => unreachable!(),
             }
         }
+        known.clear();
+        self.context.known_alignments = known;
     }
 
     fn function(&mut self, def: &FuncDef<'p>) -> R<Function> {
@@ -904,18 +914,21 @@ impl<'p> Gen<'p> {
             .collect();
         let dispatch_table = DispatchTable::for_function(&self.p, def);
         let switch_warnings = self.warn_implicit_fallthrough.then(Default::default);
+        let mut locals = std::mem::take(&mut self.context.locals);
+        locals.reserve(def.locals.len());
+        let callees = std::mem::take(&mut self.context.callees);
         let mut fg = FnGen {
             g: self,
             b,
             def,
-            locals: Vec::with_capacity(def.locals.len()),
+            locals,
             alignments: HashMap::default(),
             sret: None,
             result: mapping.result,
             breaks: Vec::new(),
             continues: Vec::new(),
             labels: HashMap::default(),
-            callees: HashMap::default(),
+            callees,
             dispatch: None,
             dispatch_table,
             cases: Vec::new(),
@@ -1105,6 +1118,10 @@ impl<'p> Gen<'p> {
         fg.b.seal_all_blocks();
         let alignments = std::mem::take(&mut fg.alignments);
         let switch_warnings = fg.switch_warnings.take();
+        fg.locals.clear();
+        fg.callees.clear();
+        fg.g.context.locals = fg.locals;
+        fg.g.context.callees = fg.callees;
         fg.g.context.ssa = fg.b.finalize_with_context();
         if let Some(warnings) = switch_warnings {
             warnings.emit(&func, &mut self.warnings);

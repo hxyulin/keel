@@ -499,6 +499,8 @@ pub struct Parser<'a> {
     pub(crate) text: Strings<'a>,
     pos: usize,
     scopes: Vec<Scope<'a>>,
+    /// Empty name lists from exited scopes.
+    scope_names: Vec<Vec<&'a str>>,
     /// One spelling lookup, followed by its innermost binding. The short
     /// stack also supports file-scope declarations introduced inside blocks.
     /// Names are interned, so they are keyed by address (see `name_key`).
@@ -856,6 +858,7 @@ impl<'a> Parser<'a> {
             text,
             pos: 0,
             scopes: vec![Scope::default()],
+            scope_names: Vec::new(),
             names: HashMap::default(),
             arena,
             nodes: arena,
@@ -1232,11 +1235,15 @@ impl<'a> Parser<'a> {
     // ---- scopes ----
 
     pub(crate) fn push_scope(&mut self) {
-        self.scopes.push(Scope::default());
+        self.scopes.push(Scope {
+            names: self.scope_names.pop().unwrap_or_default(),
+            ..Scope::default()
+        });
     }
 
     pub(crate) fn pop_scope(&mut self) {
-        self.take_scope();
+        let scope = self.take_scope();
+        self.scope_names.push(scope.names);
     }
 
     fn take_scope(&mut self) -> Scope<'a> {
@@ -4332,7 +4339,7 @@ impl<'a> Parser<'a> {
     /// adjusted arrays retain their pointee qualifiers; only the parameter
     /// object's own qualifiers are ignored by C function compatibility.
     pub(crate) fn parameter_qualifiers(&self, mut ty: Ty<'a>, mut sugar: Sugar<'a>) -> &'a [u8] {
-        let mut quals = Vec::new();
+        let mut quals = SmallVec::<[u8; 4]>::new();
         loop {
             match ty {
                 Ty::Ptr(t) => {
@@ -4404,8 +4411,8 @@ impl<'a> Parser<'a> {
             variadic: false,
             form: FunctionForm::Prototype,
         };
-        let mut params = Vec::new();
-        let mut param_quals = Vec::new();
+        let mut params = SmallVec::<[Ty<'a>; 4]>::new();
+        let mut param_quals = SmallVec::<[&'a [u8]; 4]>::new();
         if self.language.error_strict_prototypes && (self.is(")") || !self.is_typename()) {
             return Err(Error::new(
                 self.loc(),
