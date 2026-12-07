@@ -2024,7 +2024,8 @@ fn worker_spawner<'scope>(
 }
 
 /// Code generation threads: `--codegen-threads`, otherwise at most one per
-/// available core and 250 IR instructions, capped at four for small modules.
+/// available core and 250 IR instructions, capped at six, and at four for
+/// small modules.
 fn codegen_threads(opts: &Options, module: &Module) -> std::num::NonZeroUsize {
     if let Some(threads) = opts.codegen_threads {
         return threads;
@@ -2042,8 +2043,13 @@ fn codegen_threads(opts: &Options, module: &Module) -> std::num::NonZeroUsize {
     } else {
         by_size
     };
+    // On sqlite3.c and quickjs.c, more than six threads did not shorten the
+    // compile, and each one kept its own allocator pages: 18 threads used 13
+    // to 22% more peak memory than six.
+    const MOST: usize = 6;
     let available = std::thread::available_parallelism().map_or(1, |n| n.get());
-    std::num::NonZeroUsize::new(by_size.min(available)).unwrap_or(std::num::NonZeroUsize::MIN)
+    std::num::NonZeroUsize::new(by_size.min(available).min(MOST))
+        .unwrap_or(std::num::NonZeroUsize::MIN)
 }
 
 /// Runs code generation, collecting and writing the backend counters when
