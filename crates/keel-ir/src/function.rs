@@ -1821,6 +1821,13 @@ impl Function {
         &self.locs
     }
 
+    /// Updates the source file indices after moving this function to another module.
+    pub fn remap_source_files(&mut self, map: impl Fn(SourceFile) -> SourceFile) {
+        for loc in self.debug_loc.iter_mut().chain(&mut self.locs) {
+            loc.file = map(loc.file);
+        }
+    }
+
     pub fn set_inst_loc(&mut self, inst: Inst, loc: Option<SourceLoc>) {
         let index = match loc {
             None => 0,

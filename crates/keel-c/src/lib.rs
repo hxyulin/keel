@@ -311,6 +311,36 @@ pub fn compile_with_diagnostics(
     language: LanguageOptions,
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<keel_ir::Module, Diagnostic> {
+    compile_with_diagnostics_and_workers(
+        src,
+        path,
+        opts,
+        binding,
+        builtins,
+        language,
+        warnings,
+        std::num::NonZeroUsize::MIN,
+    )
+}
+
+/// Compiles one preprocessed translation unit with a caller-supplied worker budget.
+/// One worker selects serial lowering. Small units and units for which a worker
+/// pool cannot be created also use serial lowering. Emission and diagnostics
+/// follow the same order for every budget.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "extends the serial API with a worker budget"
+)]
+pub fn compile_with_diagnostics_and_workers(
+    src: &str,
+    path: &str,
+    opts: Options,
+    binding: FunctionBinding,
+    builtins: LibraryBuiltins,
+    language: LanguageOptions,
+    warnings: &mut Vec<Diagnostic>,
+    workers: std::num::NonZeroUsize,
+) -> Result<keel_ir::Module, Diagnostic> {
     if opts.target == keel_ir::Target::Wasm32UnknownUnknown && opts.fast_math {
         return Err(Diagnostic {
             file: path.into(),
@@ -362,7 +392,7 @@ pub fn compile_with_diagnostics(
         .with_language(language)
         .with_constant_query_marker(constant_query_marker.as_deref())
         .with_library_builtins(builtins)
-        .run(&mut lowering_warnings, &mut branch_hints);
+        .run(&mut lowering_warnings, &mut branch_hints, workers);
     warnings.extend(lowering_warnings.into_iter().map(|e| diagnostic(&files, e)));
     let mut module = lowered.map_err(|e| diagnostic(&files, e))?;
     apply_function_binding(&mut module, opts.target, binding);

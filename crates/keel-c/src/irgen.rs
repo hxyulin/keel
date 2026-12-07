@@ -16,7 +16,7 @@
 //!   call.
 
 use crate::ast::*;
-use crate::ast_visit::{Visitor, walk_expr};
+use crate::ast_visit::Visitor;
 use crate::debug::DebugTypes;
 use crate::eval::{Base, Const, eval, fold_int, small_int};
 use crate::parse::Parser;
@@ -42,28 +42,12 @@ mod data;
 mod dispatch;
 mod expr;
 mod fold;
+mod parallel;
 mod place;
 mod stmt;
+mod validation;
 pub(crate) mod wasm_scalar;
-use self::{dispatch::*, fold::*};
-
-/// Rejects unsupported values in everything that could be emitted.
-struct ValueCheck<'g, 'a>(&'g Gen<'a>);
-
-impl<'a> Visitor<'a> for ValueCheck<'_, 'a> {
-    type Error = Error;
-
-    fn expression(&mut self, e: &Expr<'a>, use_: ExprUse) -> R<()> {
-        self.0.check_value_expr(e, use_)?;
-        // Type-generic macros such as glibc's `fpclassify` name a function
-        // for each type and select one with a constant condition.
-        if let Some((cond, arm)) = selected_arm(e, self.0.p.c_layout) {
-            self.expr(cond)?;
-            return self.expr(arm);
-        }
-        walk_expr(self, e)
-    }
-}
+use self::{dispatch::*, fold::*, validation::ValueCheck};
 
 /// A source parameter either has one IR operand or no ABI payload.
 #[derive(Clone, Copy, Debug)]
@@ -130,6 +114,8 @@ pub struct Gen<'p> {
     static_locals: HashMap<usize, (&'p str, Option<DebugScope>)>,
     /// Alignment facts for objects emitted into this module.
     generated_alignments: HashMap<String, u32>,
+    /// Present only in a function worker, which defers module-wide interning.
+    deferred: Option<parallel::Deferred<'p>>,
     /// Worker-owned caches and reusable SSA tables; never shared between jobs.
     context: FunctionContext<'p>,
 }
@@ -160,9 +146,36 @@ impl<'p> Gen<'p> {
         files: &'p [&'p str],
         debug: bool,
     ) -> Self {
+        let unit = crate::unit::Unit::new(p);
+        let mut lowering =
+            Self::for_unit(
+                unit,
+                files,
+                debug,
+                p.globals
+                    .iter()
+                    .enumerate()
+                    .map(|(index, global)| {
+                        crate::library_builtins::StandardLibraryCall::named(global.name).is_some()
+                            && !p.globals.iter().enumerate().any(|(other, alias)| {
+                                other != index && alias.symbol == global.symbol
+                            })
+                    })
+                    .collect(),
+            );
+        lowering.funcs = funcs.into_iter().map(Some).collect();
+        lowering
+    }
+
+    fn for_unit(
+        p: crate::unit::Unit<'p>,
+        files: &'p [&'p str],
+        debug: bool,
+        library_builtin_symbols: Vec<bool>,
+    ) -> Self {
         Self {
-            p: crate::unit::Unit::new(p),
-            funcs: funcs.into_iter().map(Some).collect(),
+            p,
+            funcs: Vec::new(),
             files,
             module: Module::default(),
             debug,
@@ -180,19 +193,7 @@ impl<'p> Gen<'p> {
             } else {
                 crate::LibraryBuiltins::hosted()
             },
-            library_builtin_symbols: p
-                .globals
-                .iter()
-                .enumerate()
-                .map(|(index, global)| {
-                    crate::library_builtins::StandardLibraryCall::named(global.name).is_some()
-                        && !p
-                            .globals
-                            .iter()
-                            .enumerate()
-                            .any(|(other, alias)| other != index && alias.symbol == global.symbol)
-                })
-                .collect(),
+            library_builtin_symbols,
             srcfiles: HashMap::default(),
             used: vec![false; p.globals.len()],
             worklist: Vec::new(),
@@ -202,6 +203,7 @@ impl<'p> Gen<'p> {
             dtypes: DebugTypes::default(),
             static_locals: HashMap::default(),
             generated_alignments: HashMap::default(),
+            deferred: None,
             context: FunctionContext {
                 global_alignments: None,
                 volatile_members: vec![std::cell::Cell::new(None); p.structs.len()],
@@ -243,49 +245,19 @@ impl<'p> Gen<'p> {
         mut self,
         warnings: &mut Vec<Error>,
         branch_hints: &mut keel_opt::InlineBranchHints,
+        workers: std::num::NonZeroUsize,
     ) -> R<Module> {
         self.module.assembly = self.p.assembly.to_vec();
         if self.p.c_layout != CDataLayout::NATIVE_LP64 {
             self.check_private_scalar_profile()?;
         }
-        // Validate even discarded static/inline bodies against callback and
-        // direct-call contracts added by later declarations in the unit.
-        for def in self.funcs.iter().flatten() {
-            self.check_value_signature(def.ty, def.loc)?;
-            // Run before pruning: discarded definitions cannot hide unsafe ABI
-            // calls, varargs, aggregate reads/copies or unsupported locals.
-            for local in def.locals.iter().filter(|l| !l.compound_literal) {
-                self.check_value_type(&local.ty, def.loc)?;
-            }
-            ValueCheck(&self).statements(def.body)?;
-            if def.locals.iter().any(|l| l.cleanup.is_some()) {
-                for &(g, loc) in &def.direct_calls {
-                    if crate::parse::nonlocal_exit(&self.p.globals[g]) {
-                        return Err(Error::new(
-                            loc,
-                            "nonlocal exit/returns-twice call in a function containing cleanup locals is not supported yet",
-                        ));
-                    }
-                }
-            }
-            for (g, loc) in def.locals.iter().filter_map(|l| l.cleanup) {
-                let callback = &self.p.globals[g];
-                if callback.incompatible_return {
-                    return Err(Error::new(
-                        loc,
-                        "cleanup function has incompatible return-type redeclarations",
-                    ));
-                }
-                if crate::parse::nonlocal_exit(callback) || callback.function_attrs.noreturn {
-                    return Err(Error::new(loc, "cleanup callback must return normally"));
-                }
-            }
-        }
+        let pool = self.lowering_pool(workers);
+        self.validate_definitions(pool.as_ref())?;
         for global in self.p.globals {
             if global.defined && !global.compound_literal && !matches!(global.ty, Ty::Func(_)) {
-                self.check_value_type(&global.ty, Loc::default())?;
+                self.p.check_value_type(&global.ty, Loc::default())?;
                 if let Some(init) = &global.init {
-                    ValueCheck(&self).initializer(init)?;
+                    ValueCheck(&self.p).initializer(init)?;
                 }
             }
         }
@@ -431,6 +403,11 @@ impl<'p> Gen<'p> {
                 self.use_global(g);
             }
         }
+        let mut lowered = pool
+            .as_ref()
+            .filter(|_| !self.worklist.is_empty())
+            .map(|pool| self.lower_bodies(pool));
+        drop(pool);
         // Emit in source order, then whatever those refer to.
         self.worklist.reverse();
         while let Some(g) = self.worklist.pop() {
@@ -438,11 +415,20 @@ impl<'p> Gen<'p> {
             match (&global.ty, global.func) {
                 (Ty::Func(_), Some(f)) => {
                     // Each is emitted once; its tree is not needed after.
-                    let def = self.funcs[f].take().expect("a function emitted twice");
-                    if let Some(error) = def.x86_feature_error {
-                        return Err(error);
-                    }
-                    let func = self.function(&def)?;
+                    let def = self.funcs[f].take();
+                    let func =
+                        if let Some(body) = lowered.as_mut().and_then(|bodies| bodies[f].take()) {
+                            // Debug type requests may refer to the body arena.
+                            let function = self.emit_body(body?);
+                            drop(def);
+                            function
+                        } else {
+                            let def = def.expect("a function emitted twice");
+                            if let Some(error) = def.x86_feature_error {
+                                return Err(error);
+                            }
+                            self.function(&def)?
+                        };
                     self.module.functions.push(func);
                 }
                 (Ty::Func(fty), None) => {
@@ -658,6 +644,12 @@ impl<'p> Gen<'p> {
         if !self.strings_used[i] {
             self.strings_used[i] = true;
             let s = &self.p.strings[i];
+            if let Some(deferred) = &mut self.deferred {
+                self.generated_alignments
+                    .insert(name.clone(), u32::from(s.unit));
+                deferred.data.push(parallel::DataEmission::String(i));
+                return name;
+            }
             self.push_generated_data(DataObject {
                 name: name.clone(),
                 thread_local: false,
@@ -684,6 +676,14 @@ impl<'p> Gen<'p> {
             return name.clone();
         }
         let name = format!(".init.{}", self.anon.len());
+        if let Some(deferred) = &mut self.deferred {
+            self.generated_alignments.insert(name.clone(), 8);
+            deferred
+                .data
+                .push(parallel::DataEmission::Initializer(bytes.to_vec()));
+            self.anon.insert(bytes.to_vec(), name.clone());
+            return name;
+        }
         self.push_generated_data(DataObject {
             name: name.clone(),
             thread_local: false,
@@ -711,7 +711,13 @@ impl<'p> Gen<'p> {
         let file = match self.srcfiles.get(&loc.file) {
             Some(f) => *f,
             None => {
-                let f = self.module.add_file(self.files[loc.file as usize]);
+                let f = if let Some(deferred) = &mut self.deferred {
+                    let f = SourceFile::new(deferred.files.len());
+                    deferred.files.push(loc.file);
+                    f
+                } else {
+                    self.module.add_file(self.files[loc.file as usize])
+                };
                 self.srcfiles.insert(loc.file, f);
                 f
             }
@@ -728,64 +734,13 @@ impl<'p> Gen<'p> {
         self.p.types()
     }
 
-    fn debug_type(&mut self, ty: &Ty, sugar: &Sugar) -> Option<DebugType> {
+    fn debug_type(&mut self, ty: &Ty<'p>, sugar: &Sugar<'p>) -> Option<DebugType> {
+        if let Some(deferred) = &mut self.deferred {
+            let ty_ref = DebugType::new(deferred.types.len());
+            deferred.types.push((*ty, *sugar));
+            return Some(ty_ref);
+        }
         self.dtypes.get(&mut self.module, &self.p, ty, sugar)
-    }
-
-    fn check_value_expr(&self, e: &Expr<'_>, use_: ExprUse) -> R<()> {
-        // Literal storage recorded during parsing may belong to an unevaluated
-        // query. Reaching its expression here establishes actual materialization,
-        // even when only its address (or a supported member) is requested.
-        if let ExprKind::CompoundLit(..) = e.kind {
-            self.check_value_type(&e.ty, e.loc)?;
-        }
-        if let ExprKind::Global(g) = e.kind
-            && self.p.globals[g].compound_literal
-        {
-            self.check_value_type(&e.ty, e.loc)?;
-            if let Some(init) = &self.p.globals[g].init {
-                ValueCheck(self).initializer(init)?;
-            }
-        }
-        // Array expressions decay to pointers. Taking an object's address or
-        // computing a member address does not read the containing value.
-        if use_ != ExprUse::Address && !matches!(e.ty, Ty::Array(_)) {
-            self.check_value_type(&e.ty, e.loc)?;
-        }
-        if let ExprKind::Global(_) = e.kind
-            && let Ty::Func(fty) = e.ty
-        {
-            self.check_value_signature(fty, e.loc)?;
-        }
-        if let ExprKind::Call(callee, _) = e.kind
-            && let Some(fty) = callee.ty.pointee().and_then(Ty::func)
-        {
-            self.check_value_signature(fty, e.loc)?;
-        }
-        Ok(())
-    }
-
-    fn check_value_type(&self, ty: &Ty, loc: Loc) -> R<()> {
-        if let Some(name) = self.types().contents(ty).unsupported {
-            return Err(Error::new(
-                loc,
-                format!("values containing `{name}` are not supported"),
-            ));
-        }
-        Ok(())
-    }
-
-    fn check_value_signature(&self, fty: &FuncTy, loc: Loc) -> R<()> {
-        if fty.microsoft_x64 {
-            return Err(Error::new(
-                loc,
-                "evaluated ms_abi function calls, addresses and definitions require unsupported Microsoft x64 ABI lowering",
-            ));
-        }
-        for ty in std::iter::once(&fty.ret).chain(fty.params) {
-            self.check_value_type(ty, loc)?;
-        }
-        Ok(())
     }
 
     /// Preserve proven address alignment on every emitted access, including

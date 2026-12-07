@@ -66,7 +66,11 @@ pub fn compile(
     let start = Instant::now();
     let mut module = irgen::Gen::new(&parser, funcs, &files, opts.debug_info)
         .fast_math(opts.fast_math)
-        .run(&mut Vec::new(), &mut keel_opt::InlineBranchHints::default())
+        .run(
+            &mut Vec::new(),
+            &mut keel_opt::InlineBranchHints::default(),
+            std::num::NonZeroUsize::MIN,
+        )
         .map_err(|e| diagnostic(&files, e))?;
     crate::apply_function_binding(&mut module, opts.target, crate::FunctionBinding::default());
     crate::finalize_inline_asm(&mut module, &parser, None, None)

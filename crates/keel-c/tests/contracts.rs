@@ -8,6 +8,8 @@ mod attribute_factory_ownership;
 mod attribute_ownership;
 #[path = "contracts/memory_attributes.rs"]
 mod memory_attributes;
+#[path = "contracts/parallel_frontend.rs"]
+mod parallel_frontend;
 
 use keel_ir::{InstData, Target};
 

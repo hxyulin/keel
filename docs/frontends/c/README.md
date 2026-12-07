@@ -165,6 +165,22 @@ target SDK. Keel does not ship a libc.
 
 ## Lowering
 
+For native C compilation, `--frontend-threads N` sets the worker budget for
+function validation and lowering. The driver uses up to two available workers
+by default. It starts a pool only when there are at least 16 function
+definitions and at least 2 MiB of typed body nodes, and budgets 1 MiB of nodes
+per worker. `--frontend-threads 1` selects serial validation and lowering.
+The library's `compile_with_diagnostics_and_workers` takes an explicit
+budget. `BatchCompiler` applies its budget across translation units and uses
+serial lowering within each unit.
+
+Workers lower function bodies against the complete declaration tables.
+The translation unit's reachability walk still controls emission order,
+including the interning of strings, initializer bytes and debug information.
+Calls and addresses that depend on an unprototyped declaration's first call
+are lowered during that walk. Worker count does not change the emitted
+module or diagnostic order.
+
 `-funsigned-char` and `-fsigned-char` set the signedness of plain `char`.
 `-fshort-wchar` selects unsigned 16-bit wide characters and UTF-16 wide
 strings. These choices apply to predefined macros and literal types.

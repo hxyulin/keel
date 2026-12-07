@@ -16,6 +16,10 @@ use std::ptr::NonNull;
 /// compilation's arena instead.
 pub struct BodyArena(NonNull<Bump>);
 
+// SAFETY: this uniquely owns the allocation, like Box<Bump>. Bump is Send
+// and workers take ownership only after the parser stops allocating in it.
+unsafe impl Send for BodyArena {}
+
 impl BodyArena {
     pub fn new() -> Self {
         Self(NonNull::from(Box::leak(Box::new(Bump::new()))))

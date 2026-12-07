@@ -56,6 +56,7 @@ const USAGE: &str = "usage:
   keel compile|cc|opt [--opt-disable <pass,pass,..>] [--opt-bisect-limit <n>] [--opt-bisect-verbose] [--print-changed [--opt-function <name>]] <input>
   keel compile|cc [--codegen-report <new-report.json>] <input> [-o <output>]
   keel compile|cc [--codegen-threads <n>] <input> [-o <output>]
+  keel cc [--frontend-threads <n>] <input> [-o <output>]
   keel compile|cc [--emit-object] <input> -o <output.o>  (AArch64 Mach-O or AArch64/x86-64 ELF)
   keel run [cc options] [-L dir] [-l name] [-F dir] [-framework name] <input.c> [arguments]    compile C and run it in process (arm64 macOS)
   keel run [cc options] <input.c|.i|.o|.a>... -- [arguments]
@@ -90,6 +91,8 @@ const USAGE: &str = "usage:
   opt without a level runs the -O tier.
   --opt-threads n sets the optimizer worker budget. Large modules default to
   up to 8 available workers. Use --opt-threads 1 for serial optimization.
+  --frontend-threads n sets the C frontend worker budget. Large inputs default
+  to at most 2 available workers. Use --frontend-threads 1 for serial lowering.
   --opt-bisect-limit n runs only the first n pass invocations (one per function, or one per module pass);
   --opt-bisect-verbose and --print-changed trace invocations and changed functions to stderr.
   fast runs bounded local/CFG cleanup and small single-stream sum reductions; allocator/selection defaults are independent.
@@ -169,6 +172,7 @@ struct Options {
     reuse_header_lexing: bool,
     /// `--codegen-threads`: native code generation threads, 1 for serial.
     codegen_threads: Option<std::num::NonZeroUsize>,
+    frontend_threads: Option<std::num::NonZeroUsize>,
     fast_math: bool,
     math_errno: Option<bool>,
     optimization_defaults: Vec<keel_ir::OptimizationOption>,
@@ -888,6 +892,12 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
                 let count = args.next().ok_or("`--opt-threads` needs a count")?;
                 opts.opt_threads = Some(count.parse().map_err(|_| {
                     format!("`--opt-threads` needs a positive count, not `{count}`")
+                })?);
+            }
+            "--frontend-threads" if c_compilation => {
+                let count = args.next().ok_or("`--frontend-threads` needs a count")?;
+                opts.frontend_threads = Some(count.parse().map_err(|_| {
+                    format!("`--frontend-threads` needs a positive count, not `{count}`")
                 })?);
             }
             "--opt-bisect-limit" if optimization => {
@@ -2020,7 +2030,13 @@ fn c_module(
         };
         profiling::scope!("c-frontend");
         let mut warnings = Vec::new();
-        let result = keel_c::compile_with_diagnostics(
+        let workers = opts.frontend_threads.unwrap_or_else(|| {
+            const CAP: std::num::NonZeroUsize = std::num::NonZeroUsize::new(2).unwrap();
+            std::thread::available_parallelism()
+                .unwrap_or(std::num::NonZeroUsize::MIN)
+                .min(CAP)
+        });
+        let result = keel_c::compile_with_diagnostics_and_workers(
             text,
             input,
             c_opts,
@@ -2045,6 +2061,7 @@ fn c_module(
                 ..opts.c_language
             },
             &mut warnings,
+            workers,
         );
         for warning in warnings {
             print_c_warning(warning);

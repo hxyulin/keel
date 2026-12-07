@@ -23,6 +23,8 @@ pub struct RawInput<'a> {
 }
 
 /// A reusable, bounded worker pool. It never uses Rayon's global pool.
+/// Each translation unit uses serial validation and lowering. The worker
+/// budget applies across translation units, with no nested frontend pools.
 pub struct BatchCompiler {
     pool: rayon::ThreadPool,
 }

@@ -45,6 +45,14 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         if fty.has_prototype() {
             return self.g.signature(fty, g, &[]);
         }
+        if let Some(deferred) = &mut self.g.deferred {
+            // An earlier reached body may already have fixed this signature.
+            deferred.needs_module = true;
+            return Err(Error::new(
+                Loc::default(),
+                "unprototyped call needs module state",
+            ));
+        }
         if let Some(sig) = self.g.unprototyped.get(&g) {
             return Ok(sig.clone());
         }

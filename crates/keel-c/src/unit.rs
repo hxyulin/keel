@@ -6,6 +6,7 @@ use crate::{
 };
 use keel_ir::Target;
 
+#[derive(Clone, Copy)]
 pub(crate) struct Unit<'a> {
     pub globals: &'a [Global<'a>],
     pub structs: &'a [StructDef<'a>],
