@@ -3,7 +3,7 @@ use super::clone::{inline_call_before, two_functions};
 use super::eligibility::{FrameSemantics, body_eligibility_reason, eligibility_reason_with_frames};
 use super::recursive_definitions;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{Block, Function, Inst, InstData, Module, Symbol};
+use keel_ir::{Block, Function, Inst, InstData, Module};
 
 /// Source hints consumed during mandatory inlining. Each branch identifies
 /// its less likely successor. These hints do not change IR semantics.
@@ -153,6 +153,12 @@ fn required_inline(
         .functions
         .iter()
         .map(|f| {
+            let mandatory = |decl: &keel_ir::FuncDecl| {
+                decl.attrs.alwaysinline || mandatory_definitions.contains(decl.name.as_str())
+            };
+            if !f.callees().any(|(_, decl)| mandatory(decl)) {
+                return Vec::new();
+            }
             f.layout_insts()
                 .filter_map(|(_, i)| {
                     let reference = match f.inst_data(i) {
@@ -161,29 +167,30 @@ fn required_inline(
                         | InstData::Invoke { func, .. } => *func,
                         _ => return None,
                     };
-                    let decl = f.callee(reference);
-                    (decl.attrs.alwaysinline || mandatory_definitions.contains(decl.name.as_str()))
-                        .then_some(i)
+                    mandatory(f.callee(reference)).then_some(i)
                 })
                 .collect()
         })
         .collect();
-    let (recursive, _) = recursive_definitions(module, &sites);
-    let recursive: FxHashSet<String> = module
-        .functions
-        .iter()
-        .zip(recursive)
-        .filter(|(_, r)| *r)
-        .map(|(f, _)| f.name.clone())
-        .collect();
-    if sites.iter().any(|sites| !sites.is_empty()) {
+    let has_sites = sites.iter().any(|sites| !sites.is_empty());
+    if has_sites {
+        let (recursive, _) = recursive_definitions(module, &sites);
+        let recursive: FxHashSet<String> = module
+            .functions
+            .iter()
+            .zip(recursive)
+            .filter(|(_, r)| *r)
+            .map(|(f, _)| f.name.clone())
+            .collect();
         if let Some(hints) = hints {
             super::share_regions::run(module, &sites, &recursive, hints);
         }
         expand_required_with_fallback(module, definitions, &recursive, 1_000_000)?;
     }
-    discard_inline_only(module, inline_only)?;
-    discard_unused(module);
+    if has_sites || !inline_only.is_empty() {
+        discard_inline_only(module, inline_only)?;
+        discard_unused(module);
+    }
     // Constant cleanup is required for constraint legality, independently of -O.
     for f in &mut module.functions {
         finalize_asm_operands(f);
@@ -194,65 +201,72 @@ fn required_inline(
 /// Removes the local alwaysinline bodies nothing references, keeping a
 /// declaration for each.
 fn discard_unused(module: &mut Module) {
-    let mut live: FxHashSet<String> = module
-        .functions
-        .iter()
-        .filter(|f| {
-            !f.local
-                || !f.attrs.alwaysinline
-                || f.attrs.used
-                || f.attrs.retain
-                || f.attrs.constructor
-                || f.attrs.destructor
-        })
-        .map(|f| f.name.clone())
-        .collect();
+    let is_candidate = |f: &Function| {
+        f.local
+            && f.attrs.alwaysinline
+            && !f.attrs.used
+            && !f.attrs.retain
+            && !f.attrs.constructor
+            && !f.attrs.destructor
+    };
+    let mut pending: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    for (index, f) in module.functions.iter().enumerate() {
+        if is_candidate(f) {
+            pending.entry(&f.name).or_default().push(index);
+        }
+    }
+    if pending.is_empty() {
+        module.sync_function_attrs();
+        return;
+    }
+    // Roots keep every definition with the same name.
+    for f in &module.functions {
+        if !is_candidate(f) {
+            pending.remove(f.name.as_str());
+        }
+    }
     for d in &module.data {
         if let Some(init) = &d.init {
             for item in &init.items {
                 if let keel_ir::DataItem::Ptr { symbol, .. }
                 | keel_ir::DataItem::RttiName { symbol } = item
                 {
-                    live.insert(symbol.clone());
+                    pending.remove(symbol.as_str());
                 }
             }
         }
-    }
-    // Scan each live body once; a name that becomes live queues its bodies.
-    let mut bodies: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
-    for (index, f) in module.functions.iter().enumerate() {
-        bodies.entry(f.name.as_str()).or_default().push(index);
     }
     let mut work: Vec<usize> = module
         .functions
         .iter()
         .enumerate()
-        .filter(|(_, f)| live.contains(&f.name))
+        .filter(|(_, f)| !pending.contains_key(f.name.as_str()))
         .map(|(index, _)| index)
         .collect();
     while let Some(index) = work.pop() {
+        if pending.is_empty() {
+            break;
+        }
         let f = &module.functions[index];
+        // Imports can outlive instructions. Use them to rule out functions,
+        // then confirm reachability using actual calls and address-taking.
+        if !f
+            .callees()
+            .any(|(_, d)| pending.contains_key(d.name.as_str()))
+        {
+            continue;
+        }
         for (_, i) in f.layout_insts() {
-            let reference = match f.inst_data(i) {
-                InstData::Call { func, .. }
-                | InstData::ReturnCall { func, .. }
-                | InstData::Invoke { func, .. }
-                | InstData::SymbolAddr {
-                    symbol: Symbol::Func(func),
-                } => *func,
-                _ => continue,
-            };
-            let name = &f.callee(reference).name;
-            if !live.contains(name) {
-                live.insert(name.clone());
-                if let Some(found) = bodies.get(name.as_str()) {
-                    work.extend(found);
-                }
+            if let Some(reference) = f.inst_data(i).func_ref()
+                && let Some(bodies) = pending.remove(f.callee(reference).name.as_str())
+            {
+                work.extend(bodies);
             }
         }
     }
-    for f in &module.functions {
-        if !live.contains(&f.name) {
+    let discarded: FxHashSet<usize> = pending.into_values().flatten().collect();
+    for (index, f) in module.functions.iter().enumerate() {
+        if discarded.contains(&index) {
             let mut attrs = f.attrs.clone();
             // Placement belongs to an emitted definition, not the ABI
             // declaration retained after its unused body is discarded.
@@ -268,7 +282,14 @@ fn discard_unused(module: &mut Module) {
             }
         }
     }
-    module.functions.retain(|f| live.contains(&f.name));
+    if !discarded.is_empty() {
+        let mut index = 0;
+        module.functions.retain(|_| {
+            let keep = !discarded.contains(&index);
+            index += 1;
+            keep
+        });
+    }
     // Removed calls leave callee imports behind. Refresh their contracts
     // from the declarations that now own the discarded bodies' names.
     module.sync_function_attrs();
