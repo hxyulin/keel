@@ -114,21 +114,29 @@ fn source_order_preserved(sig: &Signature) -> bool {
     }
     true
 }
-fn plan(f: &Function) -> Option<Plan> {
-    if !f.local
-        || f.attrs.weak
-        || f.weak_odr
-        || f.sig.variadic
-        || f.sig.returns_twice
-        || f.sig.params.len() > MAX_PARAMS
-        || f.num_values() > MAX_VALUES
-        || !f.debug_vars.is_empty()
-        || !f.restrict_params.is_empty()
+fn split_param(param: &AbiParam) -> bool {
+    matches!(&param.purpose, Purpose::ByVal(layout) if pair(layout))
+}
+
+fn candidate(f: &Function) -> bool {
+    f.local
+        && !f.attrs.weak
+        && !f.weak_odr
+        && !f.sig.variadic
+        && !f.sig.returns_twice
+        && f.sig.params.len() <= MAX_PARAMS
+        && f.num_values() <= MAX_VALUES
+        && f.debug_vars.is_empty()
+        && f.restrict_params.is_empty()
         // Splitting a byval parameter changes later argument positions. Until
         // this pass remaps scoped pointer facts, leave those definitions alone.
-        || !f.attrs.contract.parameters.is_empty()
-        || !f.attrs.contract.parameter_ranges.is_empty()
-    {
+        && f.attrs.contract.parameters.is_empty()
+        && f.attrs.contract.parameter_ranges.is_empty()
+        && f.sig.params.iter().any(split_param)
+}
+
+fn plan(f: &Function) -> Option<Plan> {
+    if !candidate(f) {
         return None;
     }
     // Do not weaken an over-aligned access contract or add assumptions about
@@ -156,15 +164,6 @@ fn plan(f: &Function) -> Option<Plan> {
     }) {
         return None;
     }
-    let split: Vec<_> = f
-        .sig
-        .params
-        .iter()
-        .map(|p| matches!(&p.purpose, Purpose::ByVal(l) if pair(l)))
-        .collect();
-    if !split.iter().any(|&b| b) {
-        return None;
-    }
     // No other aggregate shape is silently changed.
     if f.sig
         .params
@@ -176,6 +175,7 @@ fn plan(f: &Function) -> Option<Plan> {
     if !source_order_preserved(&f.sig) {
         return None;
     }
+    let split: Vec<_> = f.sig.params.iter().map(split_param).collect();
     let mut new = f.sig.clone();
     new.params = f
         .sig
@@ -232,6 +232,9 @@ pub fn run(m: &mut Module) -> usize {
 
 fn run_scoped(m: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> usize {
     if !m.files.is_empty() || !m.debug_types.is_empty() || !m.debug_globals.is_empty() {
+        return 0;
+    }
+    if !m.functions.iter().any(|f| candidate(f) && enabled(f)) {
         return 0;
     }
     let mut work = 0usize;
@@ -307,6 +310,9 @@ fn run_scoped(m: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> usize {
         .filter(|f| !blocked.contains(&f.name))
         .filter_map(|f| plan(f).map(|p| (f.name.clone(), p)))
         .collect();
+    if plans.is_empty() {
+        return 0;
+    }
     // Validate *all* stored contracts, including unused callee declarations,
     // before mutating anything. Unknown/mismatched callers block a definition.
     for f in &m.functions {
@@ -321,16 +327,25 @@ fn run_scoped(m: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> usize {
         }
     }
     plans.retain(|name, _| !blocked.contains(name));
+    if plans.is_empty() {
+        return 0;
+    }
+    let references_plan = |f: &Function| {
+        f.callees()
+            .any(|(_, callee)| plans.contains_key(&callee.name))
+    };
     let mut growth = 0usize;
     for f in &m.functions {
         let mut added = plans
             .get(&f.name)
             .map_or(0, |p| p.split.iter().filter(|&&b| b).count() * 5);
-        for (_, i) in f.layout_insts() {
-            if let InstData::Call { func, .. } = f.inst_data(i)
-                && let Some(p) = plans.get(&f.callee(*func).name)
-            {
-                added = added.saturating_add(p.split.iter().filter(|&&b| b).count() * 4);
+        if references_plan(f) {
+            for (_, i) in f.layout_insts() {
+                if let InstData::Call { func, .. } = f.inst_data(i)
+                    && let Some(p) = plans.get(&f.callee(*func).name)
+                {
+                    added = added.saturating_add(p.split.iter().filter(|&&b| b).count() * 4);
+                }
             }
         }
         growth = growth.saturating_add(added);
@@ -339,6 +354,9 @@ fn run_scoped(m: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> usize {
         }
     }
     for f in &mut m.functions {
+        if !references_plan(f) && !plans.contains_key(&f.name) {
+            continue;
+        }
         // Rewrite calls before definitions so recursive calls snapshot original
         // byval homes as well. All inserted loads precede any callee writes.
         let calls: Vec<_> = f
