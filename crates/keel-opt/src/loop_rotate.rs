@@ -16,7 +16,7 @@ pub(crate) static LOOP_ROTATE: crate::BuiltinPass = crate::BuiltinPass::serial(
 
 /// A rotated loop can become a single block, where `load-reuse` keeps a
 /// repeatedly stored field in a register. Other functions skip the cleanup.
-pub(crate) static LOOP_ROTATE_REUSE: crate::BuiltinPass = crate::BuiltinPass::serial(
+pub(crate) static LOOP_ROTATE_REUSE: crate::BuiltinPass = crate::BuiltinPass::new(
     "loop-rotate-reuse",
     "rotate loops, then reuse loads in the functions that changed",
     |f, _| {
@@ -29,7 +29,6 @@ pub(crate) static LOOP_ROTATE_REUSE: crate::BuiltinPass = crate::BuiltinPass::se
         crate::dce::run(f);
         true
     },
-    crate::PassFamily::Other,
 );
 
 fn run(f: &mut Function) -> bool {
