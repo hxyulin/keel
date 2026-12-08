@@ -13,7 +13,7 @@ use keel_ir::{AsmOperand, Block, Function, Inst, InstData, Type, Value, ValueDef
 pub(crate) struct Fact {
     pub(crate) value: Value,
     pub(crate) addr: Value,
-    pub(crate) readable: bool,
+    pub(crate) read_align: Option<u32>,
 }
 
 pub(crate) type Facts = FxHashMap<(Address, Type), Fact>;
@@ -94,7 +94,7 @@ pub(crate) fn scan_block(
                 };
                 let key = (aliases.address(func, addr), ty);
                 if let Some(fact) = facts.get(&key)
-                    && (!bounded || fact.readable || flags.notrap)
+                    && (!bounded || fact.read_align >= Some(flags.align) || flags.notrap)
                 {
                     let value = func.resolve(fact.value);
                     // In an unreachable block a store may precede the load
@@ -120,7 +120,7 @@ pub(crate) fn scan_block(
                         Fact {
                             value: result,
                             addr,
-                            readable: true,
+                            read_align: Some(flags.align),
                         },
                         bounded,
                     );
@@ -136,7 +136,10 @@ pub(crate) fn scan_block(
                 };
                 let ty = func.value_type(value);
                 let key = (aliases.address(func, addr), ty);
-                let readable = bounded && facts.get(&key).is_some_and(|fact| fact.readable);
+                let read_align = facts
+                    .get(&key)
+                    .filter(|_| bounded)
+                    .and_then(|fact| fact.read_align);
                 facts.retain(
                     |&(_, other_ty), fact| match (ty.bytes(), other_ty.bytes()) {
                         (Some(bytes), Some(other_bytes)) => !aliases.may_alias(
@@ -155,7 +158,7 @@ pub(crate) fn scan_block(
                     Fact {
                         value,
                         addr,
-                        readable,
+                        read_align,
                     },
                     bounded,
                 );

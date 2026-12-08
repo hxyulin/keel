@@ -105,8 +105,7 @@ pub struct PassObservation {
     pub before: IrCounts,
     pub after: IrCounts,
     pub inline_sites: Vec<InlineSite>,
-    /// Instcombine rule hits during the invocation, by rule name, the
-    /// nonzero ones in rule order. Other passes that run its kernel count too.
+    /// Nonzero rewrite counts by rule name, including kernels run by other passes.
     pub rules: Vec<(&'static str, u64)>,
 }
 #[derive(Debug, Default)]
@@ -206,6 +205,17 @@ impl OptimizationReport {
         out.push_str("}\n");
         out
     }
+}
+
+pub(crate) fn clear_rule_hits() {
+    crate::instcombine::clear_hits();
+    crate::load_reuse::clear_hits();
+}
+
+pub(crate) fn take_rule_hits() -> Vec<(&'static str, u64)> {
+    let mut hits = crate::instcombine::take_hits();
+    hits.extend(crate::load_reuse::take_hits());
+    hits
 }
 
 #[cfg(test)]

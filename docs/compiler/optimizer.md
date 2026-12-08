@@ -922,12 +922,28 @@ branches alone rather than creating new long live ranges after scheduling.
 This late numbering is limited to 2,048 layout instructions and 8,192 value
 arena entries per function; memory forwarding itself keeps its existing bounds.
 
-A single-block loop with one ordinary store may carry that stored value on its
-backedge. Its entry predecessor must already supply a successfully read value
-for the exact field. The pass adds a block parameter and removes the repeated
-read. It adds no loads and keeps every write and other read, including input
-bytes that alias the field. Other writes, volatile accesses and source locations
-prevent this loop transform. No fixed-point memory analysis runs.
+For bounded natural loops, `load-reuse` can carry exact stored values in header
+parameters. A candidate load must use a loop-invariant address SSA value. All
+paths from the header to the load must preserve the field, and each backedge
+must supply the last exact same-type store or carry the incoming value
+unchanged. Joins can pass distinct known values as block arguments. An outer
+loop can carry a field through a nested loop whose backedges preserve that
+field's incoming value.
+
+Each entry uses an available value with a successful read of sufficient
+alignment or the candidate's own `notrap` guarantee. If an entry needs a new
+read, the original load must execute before any observable effect or
+observable trap on every path from the header. A guarded entry reads only on
+the entering edge. The new read keeps the original type and flags. In
+particular, the pass only reorders a potentially faulting `trap_ub` read
+across another such read when both accesses already execute.
+
+Stores stay in place. The loop analysis refuses possible aliasing writes,
+volatile or atomic accesses, calls, other memory barriers, source locations,
+and irreducible cycles. It examines up to 16 blocks, 128 instructions and
+eight candidate reads per loop, without a fixed-point analysis. The optimizer
+report counts the replaced reads as `loop-load-forwarded` and the inserted
+entry reads as `loop-entry-load`.
 
 `call-load-reuse` also reuses loads across calls whose explicit scoped
 contracts promise no accessible writes, no freeing, no synchronization, no

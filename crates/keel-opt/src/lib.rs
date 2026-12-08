@@ -1831,7 +1831,7 @@ fn execute_sequence(
             }
         }
         if reporting {
-            instcombine::clear_hits();
+            report::clear_rule_hits();
         }
         let start = reporting.then(Instant::now);
         versions.changed.clear();
@@ -1924,7 +1924,7 @@ fn execute_sequence(
                     before: before.expect("reporting captured module counts"),
                     after: IrCounts::module(module),
                     inline_sites: inline_sites.expect("reporting enabled module observations"),
-                    rules: instcombine::take_hits(),
+                    rules: report::take_rule_hits(),
                 });
             }
             result?;
@@ -2015,7 +2015,7 @@ fn execute_sequence(
                 canonical[index] = true;
             }
             if reporting {
-                instcombine::clear_hits();
+                report::clear_rule_hits();
             }
             let start = reporting.then(Instant::now);
             let function_context = OptimizationContext {
@@ -2077,7 +2077,7 @@ fn execute_sequence(
                     before: before.expect("reporting captured function counts"),
                     after: IrCounts::function(func),
                     inline_sites: Vec::new(),
-                    rules: instcombine::take_hits(),
+                    rules: report::take_rule_hits(),
                 });
             }
             result?;

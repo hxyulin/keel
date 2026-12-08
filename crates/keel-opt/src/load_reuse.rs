@@ -1,12 +1,10 @@
-//! Bounded availability of successful ordinary loads, without load motion.
+//! Bounded availability of successful ordinary loads across control flow.
 //!
 //! A reachable non-entry block inherits completed predecessor states, retaining
 //! only identical values present on every incoming path. An unvisited
-//! predecessor cannot supply facts. A single-block loop can carry one exact
-//! stored value when an existing successful read supplies its entry. Other
-//! backedges supply nothing. Each inherited value dominates its
-//! replacement and was already successfully loaded on this execution. Siblings
-//! receive separate snapshots. Block arguments are deliberately not translated.
+//! predecessor cannot supply facts. The loop analysis can supply a header
+//! argument when a bounded region preserves the exact address and type. Siblings
+//! receive separate snapshots. Existing block arguments are not translated.
 //!
 //! At most eight edges and 128 facts are carried, with no fixed point or path
 //! exploration. Writes use the shared circular-footprint alias analysis; all
@@ -14,10 +12,14 @@
 //! Exact stores also publish their value, but do not establish readability.
 //! Store-to-load forwarding requires a prior successful read of that exact
 //! field, or an explicit notrap promise on the later load. Stores stay pinned.
+mod loops;
+
+pub(crate) use loops::{clear_hits, take_hits};
+
 use crate::memory_alias::AliasInfo;
-use crate::memory_forward::{Fact, Facts, ScanMode, load_result, scan_block};
+use crate::memory_forward::{Facts, ScanMode, scan_block};
 use keel_ir::dominators::ControlFlowGraph;
-use keel_ir::{Block, EntityRef, Function, InstData, Value};
+use keel_ir::{Block, EntityRef, Function, Value};
 
 pub(crate) static LOAD_REUSE: crate::BuiltinPass = crate::BuiltinPass::new(
     "load-reuse",
@@ -76,7 +78,7 @@ fn incoming(
             if let Some(other) = other.get(key)
                 && func.resolve(fact.value) == func.resolve(other.value)
             {
-                fact.readable &= other.readable;
+                fact.read_align = fact.read_align.min(other.read_align);
                 true
             } else {
                 false
@@ -84,113 +86,6 @@ fn incoming(
         });
     })
     .unwrap_or_default()
-}
-
-/// A one-block loop can reuse the value written by its preceding iteration.
-/// Retain every store and all other reads, including reads aliasing this field.
-/// The entry value must already be available: no read is added or speculated.
-fn loop_incoming(
-    func: &mut Function,
-    cfg: &ControlFlowGraph,
-    block: keel_ir::Block,
-    exits: &[Option<(usize, Facts)>],
-    aliases: &AliasInfo,
-) -> Option<(usize, Facts)> {
-    let preds = cfg.preds(block);
-    if preds.len() != 2 || !preds.contains(&block) {
-        return None;
-    }
-    let pre = *preds.iter().find(|&&b| b != block)?;
-    let (depth, facts) = exits[pre.index()].as_ref()?;
-    if *depth >= MAX_EDGES {
-        return None;
-    }
-    let &back = func.block_insts(block).last()?;
-    let InstData::Brif { dests, .. } = func.inst_data(back) else {
-        return None;
-    };
-    if dests.iter().filter(|d| d.block == block).count() != 1 {
-        return None;
-    }
-    let &entry = func.block_insts(pre).last()?;
-    if func
-        .inst_data(entry)
-        .branch_dests()
-        .iter()
-        .filter(|d| d.block == block)
-        .count()
-        != 1
-    {
-        return None;
-    }
-    let mut store = None;
-    for &i in func.block_insts(block) {
-        if func.inst_loc(i).is_some() {
-            return None;
-        }
-        match *func.inst_data(i) {
-            InstData::Store { value, addr, flags } if !flags.volatile => {
-                if store.replace((i, value, addr)).is_some() {
-                    return None;
-                }
-            }
-            InstData::Load { flags, .. } if flags.volatile => return None,
-            ref data if data.memory_effects().may_write() => return None,
-            _ => {}
-        }
-    }
-    let (store, value, addr) = store?;
-    let ty = func.value_type(value);
-    let key = (aliases.address(func, addr), ty);
-    let fact = *facts.get(&key)?;
-    if !fact.readable {
-        return None;
-    }
-    // Require an ordinary read before the only write. Local forwarding deals
-    // with reads after it; the backedge carries exactly that stored value.
-    let mut read = false;
-    for &i in func.block_insts(block) {
-        if i == store {
-            break;
-        }
-        if let InstData::Load {
-            ty: load_ty,
-            addr,
-            flags,
-        } = *func.inst_data(i)
-            && !flags.volatile
-            && (aliases.address(func, addr), load_ty) == key
-            && load_result(func, i).is_some()
-        {
-            read = true;
-        }
-    }
-    if !read {
-        return None;
-    }
-    let carried = func.append_block_param(block, ty);
-    for dest in func.inst_data_mut(entry).branch_dests_mut() {
-        if dest.block == block {
-            dest.args.push(fact.value);
-        }
-    }
-    for dest in func.inst_data_mut(back).branch_dests_mut() {
-        if dest.block == block {
-            dest.args.push(value);
-        }
-    }
-    let mut available = Facts::default();
-    available.insert(
-        key,
-        Fact {
-            value: carried,
-            ..fact
-        },
-    );
-    // The carried value is defined by this block's new parameter, and its
-    // outgoing value by the local store. Start a fresh chain here rather than
-    // expiring those local definitions at the entry predecessor's depth.
-    Some((1, available))
 }
 
 pub(crate) fn run(func: &mut Function) -> bool {
@@ -230,17 +125,29 @@ fn reuse(func: &mut Function, reused: Option<&mut Vec<Value>>, across_blocks: bo
         Vec::new()
     };
     let mut changed = false;
+    let mut reused = reused;
     let mut local_facts = Facts::default();
-    let mut mode = ScanMode::RequireReadable(reused);
     for &block in analysis.dom.rpo() {
         let (depth, mut facts) = if !across_blocks {
             (0, std::mem::take(&mut local_facts))
-        } else if let Some(state) = loop_incoming(func, cfg, block, &exits, &aliases) {
-            changed = true;
-            state
         } else {
             incoming(func, cfg, block, &exits)
         };
+        let mut depth = depth;
+        if across_blocks
+            && loops::forward(
+                func,
+                &analysis,
+                block,
+                &exits,
+                &aliases,
+                &mut facts,
+                reused.as_deref_mut(),
+            )
+        {
+            depth = 1;
+            changed = true;
+        }
         if across_blocks {
             for &pred in cfg.preds(block) {
                 remaining[pred.index()] -= 1;
@@ -249,6 +156,7 @@ fn reuse(func: &mut Function, reused: Option<&mut Vec<Value>>, across_blocks: bo
                 }
             }
         }
+        let mut mode = ScanMode::RequireReadable(reused.as_deref_mut());
         changed |= scan_block(func, block, &aliases, &mut facts, &mut mode);
         if across_blocks {
             if remaining[block.index()] != 0 {

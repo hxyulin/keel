@@ -2,6 +2,8 @@
 mod asm_memory_effects;
 #[path = "load_reuse/lifetime.rs"]
 mod lifetime;
+#[path = "load_reuse/loops.rs"]
+mod loops;
 
 use keel_ir::{InstData, Module};
 
@@ -189,26 +191,6 @@ block2:
     assert_eq!(loads(&m), 1);
     assert!(m.to_string().contains("return v2"));
     assert!(m.to_string().contains("return v1"));
-}
-
-#[test]
-fn loops_reset_at_headers_and_never_reuse_a_previous_iteration() {
-    let m = optimize(
-        "func @f(ptr, i64) {
-block0(v0: ptr, v1: i64):
- v2 = load.i64 v0
- jump block1
-block1:
- v3 = load.i64 v0
- jump block2
-block2:
- v4 = load.i64 v0
- store v1, v0
- jump block1
-}",
-    );
-    assert_eq!(loads(&m), 2);
-    assert!(!m.to_string().contains("v4 = load"));
 }
 
 #[test]
