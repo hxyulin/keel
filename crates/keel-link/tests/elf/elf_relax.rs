@@ -146,7 +146,7 @@ fn pooled_pointer_targets_survive_got_relaxation() {
             std::fs::write(&path, &image.bytes).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(
-                std::process::Command::new(path).status().unwrap().code(),
+                keel_test_support::run_written(path).unwrap().status.code(),
                 Some(42)
             );
         }
@@ -202,7 +202,7 @@ fn relaxed_image_executes_with_the_address_of_the_selected_definition() {
         std::fs::write(&path, link(&objects, enabled).bytes).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
-            std::process::Command::new(path).status().unwrap().code(),
+            keel_test_support::run_written(path).unwrap().status.code(),
             Some(42)
         );
     }

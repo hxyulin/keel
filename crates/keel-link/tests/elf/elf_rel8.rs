@@ -85,7 +85,7 @@ fn external_rel8_branches_execute_across_objects_in_both_orders() {
                 let path = dir.join(format!("{op}-{taken}-{reverse}"));
                 std::fs::write(&path, executable.bytes).unwrap();
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-                let status = std::process::Command::new(&path).status().unwrap();
+                let status = keel_test_support::run_written(&path).unwrap().status;
                 assert_eq!(
                     status.code(),
                     Some(if taken { 0 } else { 7 }),

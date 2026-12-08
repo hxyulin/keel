@@ -316,7 +316,7 @@ fn pooled_constants_and_interior_string_pointers_execute() {
         std::fs::write(&path, executable.bytes).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
-            std::process::Command::new(path).status().unwrap().code(),
+            keel_test_support::run_written(path).unwrap().status.code(),
             Some(0),
             "constant merging enabled: {enabled}"
         );

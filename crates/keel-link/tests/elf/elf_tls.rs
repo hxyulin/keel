@@ -516,7 +516,7 @@ zero_tls: .zero 4
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let result = std::process::Command::new(path).output().unwrap();
+    let result = keel_test_support::run_written(path).unwrap();
     assert!(
         result.status.success(),
         "status {:?}, stderr {}",

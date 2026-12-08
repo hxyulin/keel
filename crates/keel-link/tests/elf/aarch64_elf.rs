@@ -112,7 +112,7 @@ fn executes_on_native_arm_linux() {
     let path = std::env::temp_dir().join(format!("keel-aarch64-elf-{}", std::process::id()));
     std::fs::write(&path, build()).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let result = std::process::Command::new(&path).status();
+    let result = keel_test_support::run_written(&path).map(|output| output.status);
     std::fs::remove_file(&path).unwrap();
     assert_eq!(result.unwrap().code(), Some(42));
 }

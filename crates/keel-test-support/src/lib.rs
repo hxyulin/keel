@@ -313,6 +313,27 @@ impl Drop for TempDir {
     }
 }
 
+/// Runs the program at `path`, which this process has just written.
+///
+/// Linux refuses to execute a file that is open for writing. A child that
+/// another test thread forked while the file was being written holds that
+/// descriptor until it execs, so the first attempts can fail with "Text
+/// file busy". This retries until the descriptor is gone.
+pub fn run_written(path: impl AsRef<Path>) -> std::io::Result<process::Output> {
+    let mut attempts = 0;
+    loop {
+        match Command::new(path.as_ref()).output() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 200 =>
+            {
+                attempts += 1;
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
