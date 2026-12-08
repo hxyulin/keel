@@ -38,6 +38,7 @@ struct Registers {
     moved_until: [u32; 32],
     /// Positions that overwrite x0-x7, and whether they also overwrite x9-x15.
     clobbers: Vec<(u32, bool)>,
+    reserved: u64,
 }
 
 impl Registers {
@@ -165,6 +166,12 @@ impl LocalCopies<'_> {
         let order = std::mem::take(&mut alloc.order);
         for &block in &order {
             registers.clear();
+            registers.reserved = alloc
+                .edits
+                .block_gpr_reservations
+                .get(&block)
+                .copied()
+                .unwrap_or(0);
             for &param in func.block_params(block) {
                 for part in [ValuePart::low(param), ValuePart::high(param)] {
                     registers.touch(alloc.param_loc(block, part), 0, true, false);
@@ -265,10 +272,11 @@ impl LocalCopies<'_> {
         let last = insts[span.last as usize - 1];
         let definition = (span.def > 0).then(|| insts[span.def as usize - 1]);
         let allowed = |r| {
-            r >= 8
-                || (definition.is_none_or(|inst| !self.opaque(inst))
-                    && !self.opaque(last)
-                    && !self.read_late(last, value))
+            registers.reserved & (1u64 << r) == 0
+                && (r >= 8
+                    || (definition.is_none_or(|inst| !self.opaque(inst))
+                        && !self.opaque(last)
+                        && !self.read_late(last, value)))
         };
         let source = definition
             .and_then(|inst| self.same_bits(alloc, inst))

@@ -96,6 +96,7 @@ mod remat;
 pub use remat::RematerializingAllocator;
 pub(crate) use remat::{RematRecipe, remat_recipe};
 pub(crate) mod call_site;
+mod loop_cache;
 #[cfg(feature = "experimental-regalloc")]
 mod loop_region;
 mod region;
@@ -423,11 +424,12 @@ impl AllocationInput<'_> {
 
 impl Allocation {
     fn has_block_edits(&self, f: &Function, block: Block) -> bool {
-        f.block_insts(block).iter().any(|&inst| {
-            self.edits.instruction_index(inst).is_some()
-                || (0..f.inst_data(inst).branch_dests().len())
-                    .any(|edge| !self.edits.edge(inst, edge).is_empty())
-        })
+        self.edits.block_gpr_reservations.contains_key(&block)
+            || f.block_insts(block).iter().any(|&inst| {
+                self.edits.instruction_index(inst).is_some()
+                    || (0..f.inst_data(inst).branch_dests().len())
+                        .any(|edge| !self.edits.edge(inst, edge).is_empty())
+            })
     }
 }
 

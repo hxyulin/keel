@@ -255,6 +255,9 @@ pub struct AllocationEdits {
     instructions: Vec<InstructionAllocation>,
     params: HashMap<(Block, ValuePart), Loc>,
     edges: HashMap<(Inst, usize), Vec<Transfer>>,
+    // Late register reassignment must leave these segment registers alone,
+    // including in blocks where a cross-block segment has no direct uses.
+    pub(crate) block_gpr_reservations: HashMap<Block, u64>,
 }
 impl AllocationEdits {
     pub fn is_empty(&self) -> bool {
@@ -464,6 +467,11 @@ impl Allocation {
             Loc::Stack(s) => s < self.spill_slots,
             Loc::Remat(value) => super::remat_recipe(input.func, value).is_some(),
         };
+        let valid_edit = |loc: Loc, block: Block| {
+            valid_loc(loc)
+                || matches!(loc, Loc::Reg(r) if self.edits.block_gpr_reservations.get(&block).copied().unwrap_or(0)
+                    & input.selection.segment_gprs & 1u64.checked_shl(r.into()).unwrap_or(0) != 0)
+        };
         for (high, half) in self.locs.iter().enumerate() {
             if half.len() != input.func.num_values() {
                 return Err("allocator returned an invalid location table".into());
@@ -478,6 +486,7 @@ impl Allocation {
         }
         for (&inst, &index) in &self.edits.indices {
             let edit = self.edits.instruction(index);
+            let block = input.func.inst_block(inst);
             if input.selection.covered(inst) {
                 return Err("allocation edits on a covered instruction".into());
             }
@@ -489,7 +498,7 @@ impl Allocation {
                 (OperandKind::Def, &edit.defs),
             ] {
                 for (i, &(part, loc)) in bindings.iter().enumerate() {
-                    if !valid_loc(loc)
+                    if !valid_edit(loc, block)
                         || matches!(loc, Loc::Remat(v) if part.high || v != part.value || kind == OperandKind::Def)
                         || bindings[..i].iter().any(|&(p, _)| p == part)
                     {
@@ -508,7 +517,7 @@ impl Allocation {
                 }
             }
             for moves in [&edit.before, &edit.after] {
-                validate_moves(moves, &valid_loc)?;
+                validate_moves(moves, &|loc| valid_edit(loc, block))?;
             }
         }
         for (&(block, part), &loc) in &self.edits.params {
@@ -533,7 +542,7 @@ impl Allocation {
             {
                 return Err("exceptional-edge transfers require landing-pad lowering".into());
             }
-            validate_moves(moves, &valid_loc)?;
+            validate_moves(moves, &|loc| valid_edit(loc, calls[successor].block))?;
             for &param in input.func.block_params(calls[successor].block) {
                 for high in [false, true] {
                     if let Some(dst) =

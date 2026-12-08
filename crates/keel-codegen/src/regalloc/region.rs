@@ -32,7 +32,7 @@ pub(super) fn allocate(input: &AllocationInput<'_>) -> Allocation {
     let cfg = ControlFlowGraph::compute(func);
     let (order, weights) = allocation_order(func, &cfg, AllocationTier::Full);
     let intervals = input.intervals(&cfg, &order);
-    let (alloc, spills) = weighted::allocate(
+    let (mut alloc, spills) = weighted::allocate(
         input,
         order,
         &intervals,
@@ -51,8 +51,8 @@ pub(super) fn allocate(input: &AllocationInput<'_>) -> Allocation {
     }) {
         return alloc;
     }
-    drop((spills, weights, cfg));
-    repair_free(input, alloc, &intervals)
+    super::loop_cache::repair(input, &mut alloc, &intervals, &cfg, &weights, &[]);
+    repair_free_with_reserved(input, alloc, &intervals, &[])
 }
 
 #[cfg(any(test, feature = "experimental-regalloc"))]
@@ -65,6 +65,7 @@ pub(super) fn repair(
     repair_inner(input, alloc, intervals, reserved, false)
 }
 
+#[cfg(test)]
 pub(super) fn repair_free(
     input: &AllocationInput<'_>,
     alloc: Allocation,
@@ -263,8 +264,15 @@ fn apply<'a>(
         .expect("candidate has at least four uses");
     let region = &region[first..=last];
     let mut used = [false; 256];
+    let mut extra = input.selection.segment_gprs;
     for &(inst, _) in region {
+        if extra != 0 && super::loop_cache::opaque_sequence(input, inst) {
+            extra = 0;
+        }
         input.for_each_operand(inst, |op| {
+            if op.ty == Type::I128 {
+                extra = 0;
+            }
             if let Some(Loc::Reg(r)) = alloc.operand_loc(None, op.part, op.kind) {
                 used[r as usize] = true;
             }
@@ -299,13 +307,20 @@ fn apply<'a>(
     // every interval intersecting either endpoint, including lifetime holes.
     let free = allow_free
         .then(|| {
-            input.pools.caller_saved.iter().copied().find(|&r| {
-                !used[r as usize]
-                    && !intervals.iter().any(|iv| {
-                        alloc.locs[iv.half][iv.value.index()] == Some(Loc::Reg(r))
-                            && iv.ranges.iter().any(|&(a, b)| a <= to && b >= from)
-                    })
-            })
+            let extra = (0..64).filter(|&r| extra & (1 << r) != 0);
+            input
+                .pools
+                .caller_saved
+                .iter()
+                .copied()
+                .chain(extra)
+                .find(|&r| {
+                    !used[r as usize]
+                        && !intervals.iter().any(|iv| {
+                            alloc.locs[iv.half][iv.value.index()] == Some(Loc::Reg(r))
+                                && iv.ranges.iter().any(|&(a, b)| a <= to && b >= from)
+                        })
+                })
         })
         .flatten();
     // Owner save/restore costs two transfers in addition to the load.
@@ -314,6 +329,11 @@ fn apply<'a>(
     let Some(r) = free.or(owner) else {
         return;
     };
+    let register_bit = 1u64.checked_shl(r.into()).unwrap_or(0);
+    if free.is_some() && input.selection.segment_gprs & register_bit != 0 {
+        let block = f.inst_block(region[0].0);
+        *alloc.edits.block_gpr_reservations.entry(block).or_default() |= register_bit;
+    }
     let home = alloc.loc(candidate).expect("candidate has a stack home");
     let spill = free.is_none().then(|| {
         *temp.get_or_insert_with(|| {

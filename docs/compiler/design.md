@@ -713,7 +713,7 @@ presets retain their base allocators.
 | Tier | Build | What it does |
 | --- | --- | --- |
 | `Full` | default | The algorithm below, with lifetime holes, selection register hints and loop-weighted spill choice |
-| `Bounded` | default | Full homes, then bounded call-free segments that cache repeated spilled scalar reads |
+| `Bounded` | default | Full homes, then bounded register segments in call-free loops and instruction windows |
 | `Compact` | default | Full registers with copy-aware spill homes and bounded lifetime-hole reuse for size |
 | `Fast` | default | One contiguous interval per value, no hints, spills the interval that ends last |
 | `Local` | `experimental-regalloc` | Block-local register cache: cross-block values keep stack homes, and local homes appear only on eviction |
@@ -890,7 +890,7 @@ In every function, Bounded then gives a block parameter whose only uses are
 block-call arguments the spill home of a spilled argument or parameter it
 exchanges values with. The parameter leaves its register only when no owner of
 that home is live at the same time, and only when neither the loop-weighted cost
-of the copies into it nor of the copies out of it rises. Each value still has
+of the copies into it nor of the copies out of it rises. At this stage each value has
 one location. A value that only passes through such a block then stays in its
 slot with no copy: in `sqlite3VdbeExec`, the join block before the next opcode
 no longer reloads five loop-carried values on every handler edge and stores
@@ -905,6 +905,16 @@ The CLI selects it at `-O2` and `-O3` (`-O`); `-O0` retains Full,
 unless they select another allocator.
 Segment repair reuses Full's live intervals and skips functions without eligible
 scalar spills.
+In a call-free natural loop with an unconditional preheader, Bounded can load a
+spilled scalar invariant on the entry edge and keep it in a free caller-saved
+register through the backedges. The spill home remains current on every exit,
+including exits leading to calls. The search examines at most eight loops of
+128 IR instructions each and caches at most eight invariants in
+each qualifying loop. Loop depth prioritizes the search.
+Eligible Darwin AArch64 functions can also use x0–x7 for these segments and the
+instruction windows below. Whole-value allocation keeps its own register pool.
+The emitter's late register reassignment treats the segment registers as
+occupied throughout their blocks.
 Windows end at calls, constraints, block boundaries or 64 selected instructions.
 A segment loads one spilled scalar at its first use and overrides its reads through
 its last use. A free caller-saved register requires no owner transfer; otherwise

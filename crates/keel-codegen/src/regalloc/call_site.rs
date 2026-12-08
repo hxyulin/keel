@@ -237,6 +237,9 @@ pub(crate) fn allocate(
     let repair = tier == AllocationTier::Bounded
         || tier == AllocationTier::Compact && input.selection.compact_spill_repair;
     if repair && baseline.spill_slots != 0 {
+        if tier == AllocationTier::Bounded {
+            loop_cache::repair(input, &mut baseline, &intervals, &cfg, &weights, &reserved);
+        }
         baseline = region::repair_free_with_reserved(input, baseline, &intervals, &reserved);
     }
     if baseline.spill_slots == 0 || !calls.iter().any(|call| call.split) {
@@ -256,6 +259,16 @@ pub(crate) fn allocate(
         bank,
     );
     if repair && allocation.spill_slots != 0 {
+        if tier == AllocationTier::Bounded {
+            loop_cache::repair(
+                input,
+                &mut allocation,
+                &intervals,
+                &cfg,
+                &weights,
+                &reserved,
+            );
+        }
         allocation = region::repair_free_with_reserved(input, allocation, &intervals, &reserved);
     }
     let after = cost(input, &allocation, &weights);

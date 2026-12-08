@@ -1159,6 +1159,9 @@ impl<'a> FunctionCompiler<'a> {
             inline_copies,
             size_preset,
         );
+        if !linux && reusable_arguments && !facts.calls.is_empty() {
+            covers.selection.segment_gprs = 0xff;
+        }
         if extended_bank && compact_allocator {
             plan::prefer_abi_gprs(
                 func,

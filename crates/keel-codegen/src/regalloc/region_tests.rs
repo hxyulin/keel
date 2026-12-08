@@ -56,6 +56,81 @@ fn forced_homes(input: &AllocationInput<'_>) -> (Allocation, Vec<Interval>) {
 }
 
 #[test]
+fn loop_split_reloads_at_reentry_and_preserves_the_spill_on_call_paths() {
+    let module = keel_ir::parse(
+        r#"
+decl @touch()
+func @f(ptr,i64) -> i64 {
+entry(v0:ptr,v1:i64):
+ v2=iconst.i64 0
+ jump preheader(v1)
+preheader(v3:i64):
+ jump header(v3,v2)
+header(v4:i64,v5:i64):
+ v6=load.i64 volatile v0
+ v7=icmp.eq v6,v2
+ brif v7,slow(v4),latch
+latch:
+ v8=iconst.i64 1
+ v9=isub v4,v8
+ v10=iadd v5,v6
+ v11=icmp.ne v9,v2
+ brif v11,header(v9,v10),exit(v10)
+slow(v12:i64):
+ call @touch()
+ jump preheader(v12)
+exit(v13:i64):
+ v14=load.i64 volatile v0
+ v15=iadd v13,v14
+ return v15
+}
+"#,
+    )
+    .unwrap();
+    let func = &module.functions[0];
+    let mut selection = Selection::default();
+    selection.segment_gprs = 1;
+    let pools = Pools {
+        caller_saved: &[9],
+        ..pools()
+    };
+    let input = AllocationInput {
+        func,
+        selection: &selection,
+        pools: &pools,
+        is_call: &|data| matches!(data, InstData::Call { .. }),
+        returns_twice: &|_| false,
+    };
+    let (mut allocation, intervals) = forced_homes(&input);
+    let cfg = ControlFlowGraph::compute(func);
+    let weights = weighted::block_weights(func, &cfg, &allocation.order);
+    let preheader = cfg.succs(func.entry_block().unwrap())[0];
+    let header = cfg.succs(preheader)[0];
+    let entry = *func.block_insts(preheader).last().unwrap();
+    let address = func.block_params(func.entry_block().unwrap())[0];
+    let counter = func.block_params(header)[0];
+    // Give the normal caller-saved register to a loop parameter, so the
+    // invariant can use only the target's loop-only register.
+    allocation.locs[0][counter.index()] = Some(Loc::Reg(9));
+    let slots = allocation.spill_slots;
+    crate::regalloc::loop_cache::repair(&input, &mut allocation, &intervals, &cfg, &weights, &[]);
+    assert_eq!(
+        allocation.edits.edge(entry, 0),
+        &[(Loc::Reg(0), allocation.loc(address).unwrap())]
+    );
+    assert_eq!(allocation.edits.block_gpr_reservations[&header], 1);
+    assert_eq!(allocation.spill_slots, slots);
+    allocation.validate(&input).unwrap();
+    for seed in 0..32 {
+        transfer_tests::check_with_clobbers(&input, &allocation, seed, |inst, clobber| {
+            if (input.is_call)(func.inst_data(inst)) {
+                clobber(Loc::Reg(0));
+            }
+        });
+    }
+}
+
+#[test]
 fn restores_owner_before_call_and_keeps_parallel_sources() {
     let module = keel_ir::parse(ACROSS_CALL).unwrap();
     let selection = crate::select::Selection::default();

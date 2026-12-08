@@ -229,6 +229,8 @@ pub struct Selection {
     pub(crate) large_dispatch_allocation: bool,
     /// Repair repeated scalar spills within x86 Size's call-site allocation.
     pub(crate) compact_spill_repair: bool,
+    /// Extra caller-saved registers available only to call-free spill segments.
+    pub(crate) segment_gprs: u64,
     /// The cover that claimed each root instruction, indexed by instruction.
     owners: Vec<Option<Cover>>,
     /// Covers the selection options turned off. Empty by default, so a
