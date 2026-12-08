@@ -1068,7 +1068,7 @@ fn trailer(
         format!("AB-Candidate: {candidate}"),
         format!("AB-Host: {host}"),
         format!(
-            "AB-Protocol: {config}, {} workloads, {} function-padded placements x {} rounds, ABBA with an identical-image control, {metric}",
+            "AB-Protocol: {config}, {} workloads, {} function-padded placements x {} rounds, ABBA with an identical-image control, stack shifted per block, {metric}",
             workloads.len(),
             options.placements,
             options.rounds

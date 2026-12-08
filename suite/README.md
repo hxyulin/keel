@@ -495,6 +495,17 @@ baseline, the candidate and the control (a copy of the baseline image) twice
 each, in a shuffled order followed by its mirror, so linear drift cancels.
 Placements are shuffled within each round.
 
+Each block also runs at its own stack position. The timing loop pads one
+environment variable (`KEEL_AB_STACK_SHIFT`) by a different multiple of 16
+bytes for every block, the same for all three images of the block. Where a
+program's stack frames fall in a page relative to its heap data can change its
+speed by several percent, and two images with different frame sizes reach the
+slow positions at different stack offsets. With one fixed position, a Lua
+interpreter build measured 5 to 11% slower on one workload although both
+images had the same slow band 176 bytes apart. Over four placements and five
+rounds a 128-byte band meets at most one block, which the median over rounds
+discards. Each run's `stack_shift` is in the raw runs.
+
 On Linux, each placement is one executable path and inode. The timing loop
 overwrites that file in place between runs and keeps a read-only mapping of
 its file-backed `PT_LOAD` pages locked, so every image in a placement runs

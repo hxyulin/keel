@@ -81,6 +81,23 @@ class Blocks(unittest.TestCase):
         plan = {'platform': 'macos', 'cpu': None, 'counter': []}
         self.assertEqual(ab_timing.child_argv(plan, ['@BIN@'], '/copy', '/c.txt'), ['/copy'])
 
+    def test_stack_shifts_keep_alignment_and_spread_over_the_page(self):
+        shifts = [ab_timing.stack_shift(block) for block in range(256)]
+        self.assertEqual(sorted(shifts), list(range(0, ab_timing.PAGE, 16)))
+        # Four placements by five rounds: a 128-byte band of slow stack
+        # positions, wherever it lies in the page, meets at most one block.
+        for first in range(0, 256, 20):
+            run = sorted(shifts[first:first + 20])
+            gaps = [b - a for a, b in zip(run, run[1:] + [run[0] + ab_timing.PAGE])]
+            self.assertGreater(min(gaps), 128)
+
+    def test_child_environment_adds_only_the_padding(self):
+        env = ab_timing.child_env(48)
+        self.assertEqual(env.pop(ab_timing.STACK_VARIABLE), 'x' * 48)
+        base = dict(ab_timing.os.environ)
+        base.pop(ab_timing.STACK_VARIABLE, None)
+        self.assertEqual(env, base)
+
 
 class Slot(unittest.TestCase):
     def test_install_keeps_path_inode_and_padding(self):
@@ -146,6 +163,14 @@ class Loop(unittest.TestCase):
             for arm in ['baseline', 'candidate', 'control']:
                 self.assertEqual(len([r for r in runs if r['arm'] == arm]), 8)
             self.assertEqual({r['round'] for r in runs}, {0, 1})
+            # Every arm of a block runs at one stack position, and the blocks
+            # after the warmup round continue the sequence.
+            blocks = {}
+            for run in runs:
+                blocks.setdefault((run['round'], run['placement']), set()).add(run['stack_shift'])
+            self.assertTrue(all(len(shifts) == 1 for shifts in blocks.values()))
+            self.assertEqual(sorted(shift for shifts in blocks.values() for shift in shifts),
+                             [ab_timing.stack_shift(block) for block in range(2, 6)])
             return report
 
     def test_copies_run_every_arm_twice_per_block(self):

@@ -14,6 +14,13 @@ runs from the same page-cache pages. Children run with ASLR disabled
 signed executable cannot be rewritten in place, so each arm gets its own copy
 with an equal-length path, and ASLR and affinity stay as the system sets them.
 
+Every block runs with a different amount of padding in one environment
+variable, which moves the initial stack by that many bytes for all arms of the
+block alike. A program's speed can depend on where its stack frames fall in a
+page relative to its heap data, and that position differs between two images
+whose frame sizes differ. Without the shift each image would be timed at a
+single stack position, so one unlucky position could decide the result.
+
 Usage: ab_timing.py PLAN OUTPUT
 """
 import ctypes
@@ -30,6 +37,11 @@ import sys
 import time
 
 PAGE = 4096
+# Successive blocks step through the page in strides wider than 128 bytes, so
+# a narrow band of slow stack positions meets few blocks. The stride is an odd
+# multiple of 16, so 256 blocks reach every 16-byte stack position in a page.
+STACK_STRIDE = 208
+STACK_VARIABLE = 'KEEL_AB_STACK_SHIFT'
 BIN = '@BIN@'
 COUNTERS = '@COUNTERS@'
 
@@ -157,15 +169,28 @@ def child_argv(plan, argv, executable, counter_file):
     return command
 
 
+def stack_shift(block):
+    """How many bytes block number `block` of a benchmark lowers the initial stack."""
+    return block * STACK_STRIDE % PAGE
+
+
+def child_env(shift):
+    """The controller's environment with `shift` bytes of padding added."""
+    env = dict(os.environ)
+    env[STACK_VARIABLE] = 'x' * shift
+    return env
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def run_once(plan, bench, executable, counter_file):
+def run_once(plan, bench, executable, counter_file, env):
     argv = child_argv(plan, bench['argv'], executable, counter_file)
     stdin = Path(bench['stdin']).read_bytes() if bench.get('stdin') else None
     start = time.perf_counter_ns()
-    proc = subprocess.run(argv, cwd=bench['cwd'], input=stdin, capture_output=True, timeout=600)
+    proc = subprocess.run(argv, cwd=bench['cwd'], input=stdin, capture_output=True, timeout=600,
+                          env=env)
     wall = time.perf_counter_ns() - start
     expected = bench['expected']
     got = {'status': proc.returncode, 'stdout_sha256': digest(proc.stdout),
@@ -210,21 +235,27 @@ def run_app(plan, app, rng, out):
                 paths.append(copies)
         counter_file = str(work / 'counters.txt')
         for bench in app['benches']:
+            block = 0
             for round_index in range(-plan['warmup'], plan['rounds']):
                 placements = list(range(len(images)))
                 rng.shuffle(placements)
                 for placement in placements:
                     order = block_order(rng, arms)
                     load = load_average()
+                    shift = stack_shift(block)
+                    env = child_env(shift)
+                    block += 1
                     for position, arm in enumerate(order):
                         if slots:
                             slots[placement].install(images[placement][arm])
-                        wall, counters = run_once(plan, bench, paths[placement][arm], counter_file)
+                        wall, counters = run_once(plan, bench, paths[placement][arm], counter_file,
+                                                  env)
                         if round_index >= 0:
                             out['runs'].append({
                                 'suite': app['suite'], 'bench': bench['name'], 'round': round_index,
                                 'placement': placement, 'arm': arm, 'position': position,
-                                'wall_ns': wall, 'counters': counters, 'load': load})
+                                'stack_shift': shift, 'wall_ns': wall, 'counters': counters,
+                                'load': load})
             print('timed %s/%s' % (app['suite'], bench['name']), flush=True)
         # Leave each slot holding its baseline image.
         for slot, placement in zip(slots, images):
