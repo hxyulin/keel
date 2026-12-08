@@ -334,18 +334,19 @@ fn recursive_definitions(module: &Module, sites: &[Vec<Inst>]) -> (Vec<bool>, Ve
     recursive_members(&call_graph(module, sites))
 }
 
-// The definitions on a cycle that inlining has to refuse. A `noinline
-// noreturn` definition is neither expanded nor returned from, so it ends the
-// path: a small function whose panic path leads back to it is no recursion.
-fn expandable_cycles(module: &Module, sites: &[Vec<Inst>]) -> Vec<bool> {
-    let mut graph = call_graph(module, sites);
-    for calls in &mut graph {
+// A `noinline noreturn` definition is neither expanded nor returned from,
+// so calls to it end a path for the expansion check.
+fn expandable_cycles(module: &Module, graph: &mut [Vec<usize>]) -> Option<Vec<bool>> {
+    let mut removed = false;
+    for calls in &mut *graph {
+        let count = calls.len();
         calls.retain(|&callee| {
             let attrs = &module.functions[callee].attrs;
             !(attrs.noinline && attrs.noreturn)
         });
+        removed |= calls.len() != count;
     }
-    recursive_members(&graph).0
+    removed.then(|| recursive_members(graph).0)
 }
 
 fn call_graph(module: &Module, sites: &[Vec<Inst>]) -> Vec<Vec<usize>> {

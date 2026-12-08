@@ -8,8 +8,8 @@ use super::cost::{
 };
 use super::eligibility::eligibility_reason;
 use super::{
-    InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, expandable_cycles,
-    recursive_definitions,
+    InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, call_graph,
+    expandable_cycles, recursive_members,
 };
 use crate::InlineSite;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
@@ -133,8 +133,11 @@ pub(super) fn run_observed_policy_budgeted(
                 .collect()
         })
         .collect();
-    let (recursive, callee_first) = recursive_definitions(module, &original_sites);
-    let cyclic = expandable_cycles(module, &original_sites);
+    let mut graph = call_graph(module, &original_sites);
+    let (recursive, callee_first) = recursive_members(&graph);
+    let expandable = expandable_cycles(module, &mut graph);
+    let cyclic = expandable.as_deref().unwrap_or(&recursive);
+    drop(graph);
     // Use the entire structural candidate set for edge checks, including
     // candidates outside an SCC or without legal binding. Binding changes must
     // not turn a formerly opaque small wrapper into a second expansion level.
