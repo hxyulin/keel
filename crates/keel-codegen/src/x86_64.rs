@@ -1226,7 +1226,7 @@ impl<'a> FunctionCompiler<'a> {
             && !func.attrs.preserve_memory_faults
             && !present.inline_asm;
         let bounded_speed = goal == crate::CodegenGoal::Speed
-            && pipeline.allocator.name() == "bounded"
+            && pipeline.allocator.uses_bounded_allocation()
             && module.files.is_empty();
         let compact_inputs = goal == crate::CodegenGoal::Size
             && pools
@@ -1433,7 +1433,7 @@ impl<'a> FunctionCompiler<'a> {
             && (register_only_leaf
                 || register_only_size
                 || (goal == crate::CodegenGoal::Speed
-                    && pipeline.allocator.name() == "bounded"
+                    && pipeline.allocator.uses_bounded_allocation()
                     && module.files.is_empty()
                     && !symbols.has_thread_locals()
                     && plan::register_only_frame(func, &facts, &named, &saved, offset)));
@@ -1516,7 +1516,7 @@ impl<'a> FunctionCompiler<'a> {
             module,
             &alloc,
             &selection,
-            goal != crate::CodegenGoal::Size && pipeline.allocator.name() == "bounded",
+            goal != crate::CodegenGoal::Size && pipeline.allocator.uses_bounded_allocation(),
         );
         let mut compiler = Self {
             dispatch_tails,

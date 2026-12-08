@@ -53,7 +53,7 @@ their natural placement so the loop does not execute alignment padding between
 its bounds check and the loads. A copy-free conditional backedge branches
 directly to the loop header when neither successor falls through.
 
-With bounded allocation, a jump into a block containing only a dense switch
+At `-O2` and `-O3`, a jump into a block containing only a dense switch
 can run the switch at the jump site after establishing the original block
 arguments. Up to 128 sites per function share the switch's jump table and case
 landing pads. The original switch still handles incoming conditional edges.
@@ -283,7 +283,7 @@ and `a > b ? a : b` are MINSD and MAXSD, with their results for NaNs and signed
 zeros. Other comparisons build a mask with CMPSD and blend the arms. Without
 such a comparison a float select branches around a move.
 
-With Bounded allocation in speed mode, an i32 or i64 comparison used only by
+At `-O2` and `-O3`, an i32 or i64 comparison used only by
 its branch can also cross one stack-address definition in code without debug
 locations. The backend keeps the operands live until it emits the branch.
 In size mode, a register-only i64 comparison can feed a branch across up to
@@ -519,13 +519,13 @@ locations take part, keeping every lane through a copy cycle. Memory-to-memory
 transfers use `xmm15`/`ymm15`/`zmm15`. Ordinary 128-bit vectors do not reserve a stack
 copy temporary; wide-vector, F80 and intrinsic recipes keep one.
 
-In speed mode, Bounded allocation can omit RBP from small local wrappers with
+At `-O2` and `-O3`, codegen can omit RBP from small local wrappers with
 register-only arguments and calls. The wrapper must have zero frame storage
 and an odd number of callee-saved register pushes, which keeps RSP aligned at
 every call. The emitted unwind rows track RSP through each push and pop.
 Debug locations and stack observers keep the usual frame.
 
-In the same mode, a direct call to a private, inlineable function that only
+With these presets, a direct call to a private, inlineable function that only
 returns its own frame address as an integer can use `rsp - 16` at the call
 site. This accounts for the SysV return address and the callee's saved RBP.
 The call's register allocation and stack alignment stay in place.

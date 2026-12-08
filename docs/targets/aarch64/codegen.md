@@ -355,10 +355,10 @@ Direct register-only Fast tail calls also qualify. Debug files, TLS
 getters, frame intrinsics, assembly, exception handling, `optnone`, special
 entries and returns-twice keep their frames. The incoming x29 and x30 remain untouched.
 This follows [Apple's leaf and tail-call frame exception](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms).
-At the speed goal, with bounded allocation, a function can also return
-before creating the frame when an entry tag check guards a single signed
-64-bit integer to double conversion and store. The fallback
-retains its normal frame. DWARF unwind records describe both paths.
+At `-O2` and `-O3`, a function can also return before creating the frame when
+an entry tag check guards a single signed 64-bit integer to double conversion
+and store. The fallback retains its normal frame. DWARF unwind records
+describe both paths.
 
 From `sp` up:
 
@@ -534,7 +534,7 @@ estimates do not drive selection.
 A `switch` with at least four dense cases, spanning less than three times
 their count, becomes a jump table; the rest is a chain of compares.
 
-With bounded allocation, an unconditional jump to a block containing only
+At `-O2` and `-O3`, an unconditional jump to a block containing only
 a dense switch can issue the dispatch after its argument copies. Up to 128
 sites per function share the original table and case landing pads.
 

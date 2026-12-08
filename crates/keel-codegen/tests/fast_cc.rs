@@ -401,6 +401,7 @@ slow:
 
 #[test]
 fn tagged_conversion_preserves_rounding_and_unwind_in_both_paths() {
+    use keel_codegen::regalloc::{CallSiteAllocator, RegisterAllocator};
     use object::{Object, ObjectSection};
     let oracle = native_oracle::PreparedOracle::new(
         "tagged-conversion",
@@ -437,9 +438,8 @@ int main(void) {
 "#,
         &["-O2"],
     );
-    let pipeline = CodegenPipeline {
-        selector: &SelectionTier::Full,
-        allocator: &AllocationTier::Bounded,
+    let adapter = CallSiteAllocator {
+        base: AllocationTier::Bounded,
     };
     for allowed in [true, false] {
         let source = if allowed {
@@ -449,44 +449,50 @@ int main(void) {
         };
         let module = keel_ir::parse(&source).unwrap();
         keel_ir::verify_module(&module).unwrap();
-        let registers = &keel_codegen::aarch64::REGISTERS;
-        let text =
-            keel_codegen::aarch64::compile_with_pipeline(&module, registers, &pipeline).unwrap();
-        assert_eq!(text.contains("_framed_entry"), allowed, "{text}");
-        if allowed {
-            let path = text.split("Lconvert_tagged_framed_entry:").next().unwrap();
-            assert!(
-                path.contains(".cfi_def_cfa_offset 0") && path.contains("\tret\n"),
-                "{path}"
-            );
-            assert!(!path.contains("stp\tx29, x30"), "{path}");
-        }
-        let program =
-            keel_codegen::aarch64::compile_program_with_pipeline(&module, registers, &pipeline)
+        for allocator in [&AllocationTier::Bounded as &dyn RegisterAllocator, &adapter] {
+            let pipeline = CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator,
+            };
+            let registers = &keel_codegen::aarch64::REGISTERS;
+            let text = keel_codegen::aarch64::compile_with_pipeline(&module, registers, &pipeline)
                 .unwrap();
-        let object = keel_asm::assemble_program_object(&program, Default::default()).unwrap();
-        assert_eq!(keel_asm::assemble_object(&text).unwrap(), object);
-        if allowed {
-            let file = object::File::parse(object.as_slice()).unwrap();
-            let unwind = file
-                .section_by_name("__compact_unwind")
-                .unwrap()
-                .data()
-                .unwrap();
-            assert_eq!(
-                u32::from_le_bytes(unwind[12..16].try_into().unwrap()),
-                0x0300_0000
-            );
-            assert!(file.section_by_name("__eh_frame").is_some());
-        }
-        oracle.run(
-            &object,
+            assert_eq!(text.contains("_framed_entry"), allowed, "{text}");
             if allowed {
-                "guarded fast path"
-            } else {
-                "volatile fallback"
-            },
-        );
+                let path = text.split("Lconvert_tagged_framed_entry:").next().unwrap();
+                assert!(
+                    path.contains(".cfi_def_cfa_offset 0") && path.contains("\tret\n"),
+                    "{path}"
+                );
+                assert!(!path.contains("stp\tx29, x30"), "{path}");
+            }
+            let program =
+                keel_codegen::aarch64::compile_program_with_pipeline(&module, registers, &pipeline)
+                    .unwrap();
+            let object = keel_asm::assemble_program_object(&program, Default::default()).unwrap();
+            assert_eq!(keel_asm::assemble_object(&text).unwrap(), object);
+            if allowed {
+                let file = object::File::parse(object.as_slice()).unwrap();
+                let unwind = file
+                    .section_by_name("__compact_unwind")
+                    .unwrap()
+                    .data()
+                    .unwrap();
+                assert_eq!(
+                    u32::from_le_bytes(unwind[12..16].try_into().unwrap()),
+                    0x0300_0000
+                );
+                assert!(file.section_by_name("__eh_frame").is_some());
+            }
+            oracle.run(
+                &object,
+                if allowed {
+                    "guarded fast path"
+                } else {
+                    "volatile fallback"
+                },
+            );
+        }
     }
 }
 

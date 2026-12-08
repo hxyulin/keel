@@ -199,6 +199,11 @@ pub trait RegisterAllocator {
     fn call_site_base(&self) -> Option<AllocationTier> {
         None
     }
+
+    /// Whether the allocator uses the Bounded tier, including with call-site saves.
+    fn uses_bounded_allocation(&self) -> bool {
+        self.name() == "bounded" || self.call_site_base() == Some(AllocationTier::Bounded)
+    }
 }
 
 /// Fast uses conservative contiguous intervals without register affinities.

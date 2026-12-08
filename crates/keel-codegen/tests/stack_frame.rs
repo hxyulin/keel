@@ -8,7 +8,10 @@ mod native_oracle;
 #[path = "stack_frame/returns.rs"]
 mod returns;
 
-use keel_codegen::{CodegenPipeline, SelectionTier, Target, regalloc::AllocationTier};
+use keel_codegen::{
+    CodegenPipeline, SelectionTier, Target,
+    regalloc::{AllocationTier, CallSiteAllocator, RegisterAllocator},
+};
 
 #[test]
 fn x86_eight_byte_calls_preserve_stronger_local_alignment() {
@@ -149,48 +152,59 @@ fn x86_local_frame_query_matches_the_out_of_line_frame_after_dynamic_allocation(
             v1 = ptrtoint.i64 v0
             return v1
         }
+        decl @confirm(ptr) -> i32
         func @check_frame(i64) -> i32 {
+            ss0 = stack_slot 8, align 8
         block0(v0: i64):
             v1 = intrinsic stack_alloc(v0)
             v2 = call @physical()
             v3 = call @folded()
             v4 = icmp.eq v2, v3
-            v5 = uext.i32 v4
-            return v5
+            v5 = stack_addr ss0
+            brif v4, block1(v5), block2
+        block1(v6: ptr):
+            v7 = call @confirm(v6)
+            return v7
+        block2:
+            v8 = iconst.i32 0
+            return v8
         }",
     )
     .unwrap();
+    keel_ir::verify_module(&module).unwrap();
     let target = Target::X86_64LinuxGnu;
-    let pipeline = CodegenPipeline {
-        selector: &SelectionTier::Full,
-        allocator: &AllocationTier::Bounded,
+    let adapter = CallSiteAllocator {
+        base: AllocationTier::Bounded,
     };
-    let mut emission = keel_codegen::EmissionOptions::default();
-    emission.goal = keel_codegen::CodegenGoal::Speed;
-    let request = keel_codegen::Request::new(target, pipeline).emission(emission);
-    let text = request.text(&module).unwrap();
-    assert!(text.contains("\tcall\t\"physical\""), "{text}");
-    assert!(!text.contains("\tcall\t\"folded\""), "{text}");
-    let bytes = keel_asm::assemble_source_for(target, &text).unwrap();
-    assert_eq!(
-        bytes,
-        keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap()
-    );
-
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        keel_test_support::skip!("requires x86-64 Linux");
-    }
     let oracle = "extern int check_frame(unsigned long);\n\
+                  int confirm(long *slot) { *slot = 1; return *slot; }\n\
                   int main(void) {\n\
                     for (unsigned long n = 0; n <= 256; n += 17)\n\
                       if (!check_frame(n)) return 1;\n\
                     return 0;\n\
                   }\n";
-    native_program!("x86-local-frame-query")
-        .file("oracle.c", oracle)
-        .file("frame.o", bytes)
-        .link(["-O2", "oracle.c", "frame.o"])
-        .check();
+    for allocator in [&AllocationTier::Bounded as &dyn RegisterAllocator, &adapter] {
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator,
+        };
+        let request = keel_codegen::Request::new(target, pipeline);
+        let text = request.text(&module).unwrap();
+        assert!(text.contains("\tcall\t\"physical\""), "{text}");
+        assert!(!text.contains("\tcall\t\"folded\""), "{text}");
+        assert!(!text.contains("\tsete\t"), "{text}");
+        let bytes = keel_asm::assemble_source_for(target, &text).unwrap();
+        assert_eq!(
+            bytes,
+            keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap()
+        );
+
+        native_program!(format!("x86-local-frame-query-{}", allocator.name()))
+            .file("oracle.c", oracle)
+            .file("frame.o", bytes)
+            .link(["-O2", "oracle.c", "frame.o"])
+            .check();
+    }
 }
 
 #[test]
@@ -805,7 +819,7 @@ int main(void) {
 
 #[test]
 fn x86_register_only_wrapper_keeps_call_alignment_and_unwind_rows() {
-    use keel_test_support::{native, native_program};
+    use keel_test_support::native_program;
 
     let source = "decl @probe(ptr, ptr) -> i64
 func @wrapper(ptr, ptr, ptr) -> ptr local {
@@ -832,47 +846,9 @@ block0:
     let module = keel_ir::parse(source).unwrap();
     keel_ir::verify_module(&module).unwrap();
     let target = Target::X86_64LinuxGnu;
-    let pipeline = CodegenPipeline {
-        selector: &SelectionTier::Full,
-        allocator: &AllocationTier::Bounded,
+    let adapter = CallSiteAllocator {
+        base: AllocationTier::Bounded,
     };
-    let request = keel_codegen::Request::new(target, pipeline);
-    let text = request.text(&module).unwrap();
-    let body = text
-        .split_once("\"wrapper\":\n")
-        .unwrap()
-        .1
-        .split_once(".Lwrapper_end:")
-        .unwrap()
-        .0;
-    assert!(!body.contains("rbp"), "{body}");
-    assert_eq!(body.matches("push\t").count(), 3, "{body}");
-    assert_eq!(body.matches("pop\t").count(), 6, "{body}");
-    assert!(body.contains(".cfi_def_cfa_offset 32"), "{body}");
-
-    let framed = source.replace(
-        "    v3 = symbol_addr @wrapper",
-        "    v7 = intrinsic frame_address()\n    v3 = symbol_addr @wrapper",
-    );
-    let framed = request.text(&keel_ir::parse(&framed).unwrap()).unwrap();
-    assert!(
-        framed
-            .split_once("\"wrapper\":\n")
-            .unwrap()
-            .1
-            .contains("push\trbp")
-    );
-
-    let program = request.program(&module).unwrap();
-    let object = keel_asm::assemble_program_for(target, &program).unwrap();
-    assert_eq!(
-        object,
-        keel_asm::assemble_source_for(target, &text).unwrap()
-    );
-    if !native::active() {
-        return;
-    }
-
     let oracle = r#"
 #include <stdlib.h>
 #include <stdint.h>
@@ -919,12 +895,52 @@ probe:
 1:  ud2
 .section .note.GNU-stack,"",@progbits
 "#;
-    native_program!("x86-register-only-wrapper")
-        .file("oracle.c", oracle)
-        .file("probe.S", probe)
-        .file("wrapper.o", object)
-        .link(["-O2", "oracle.c", "probe.S", "wrapper.o"])
-        .check();
+    for allocator in [&AllocationTier::Bounded as &dyn RegisterAllocator, &adapter] {
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator,
+        };
+        let request = keel_codegen::Request::new(target, pipeline);
+        let text = request.text(&module).unwrap();
+        let body = text
+            .split_once("\"wrapper\":\n")
+            .unwrap()
+            .1
+            .split_once(".Lwrapper_end:")
+            .unwrap()
+            .0;
+        assert!(!body.contains("rbp"), "{body}");
+        assert_eq!(body.matches("push\t").count(), 3, "{body}");
+        assert_eq!(body.matches("pop\t").count(), 6, "{body}");
+        assert!(body.contains(".cfi_def_cfa_offset 32"), "{body}");
+
+        let framed = source.replace(
+            "    v3 = symbol_addr @wrapper",
+            "    v7 = intrinsic frame_address()\n    v3 = symbol_addr @wrapper",
+        );
+        let framed = request.text(&keel_ir::parse(&framed).unwrap()).unwrap();
+        assert!(
+            framed
+                .split_once("\"wrapper\":\n")
+                .unwrap()
+                .1
+                .contains("push\trbp")
+        );
+
+        let program = request.program(&module).unwrap();
+        let object = keel_asm::assemble_program_for(target, &program).unwrap();
+        assert_eq!(
+            object,
+            keel_asm::assemble_source_for(target, &text).unwrap()
+        );
+
+        native_program!(format!("x86-register-only-wrapper-{}", allocator.name()))
+            .file("oracle.c", oracle)
+            .file("probe.S", probe)
+            .file("wrapper.o", object)
+            .link(["-O2", "oracle.c", "probe.S", "wrapper.o"])
+            .check();
+    }
 }
 
 #[test]

@@ -710,6 +710,12 @@ The CLI wraps Bounded at `-O2` and Compact at `-Os` in `CallSiteAllocator`.
 Explicit `--regalloc` bypasses that adapter. Library defaults and the other
 presets retain their base allocators.
 
+Both `-O2` and `-O3` enable dense switch dispatch tails on AArch64 and x86-64.
+They also enable the AArch64 tagged conversion entry shortcut and the x86-64
+speed policies for register-only frames, frame-address calls, and comparisons
+across one stack-address definition. The backend recognizes Bounded allocation
+through the call-site adapter.
+
 | Tier | Build | What it does |
 | --- | --- | --- |
 | `Full` | default | The algorithm below, with lifetime holes, selection register hints and loop-weighted spill choice |

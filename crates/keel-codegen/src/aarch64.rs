@@ -1239,7 +1239,7 @@ impl<'a> FunctionCompiler<'a> {
             return Err(err(format!("frame of {frame_size} bytes is too large")));
         }
         let entry_shortcut = (goal == crate::CodegenGoal::Speed
-            && pipeline.allocator.name() == "bounded"
+            && pipeline.allocator.uses_bounded_allocation()
             && frame_size != 0
             && !has_inline_asm
             && module.files.is_empty()
@@ -1309,7 +1309,7 @@ impl<'a> FunctionCompiler<'a> {
             module,
             &alloc,
             &selection,
-            goal != crate::CodegenGoal::Size && pipeline.allocator.name() == "bounded",
+            goal != crate::CodegenGoal::Size && pipeline.allocator.uses_bounded_allocation(),
         );
         // A dense dispatch executes tight, latency-sensitive case bodies.
         let memory_pairs = (size_preset || request.emission.pressure_schedule)

@@ -1,5 +1,8 @@
 //! Switch defaults, table encodings and out-of-line case argument copies.
-use keel_codegen::{CodegenPipeline, SelectionTier, regalloc::AllocationTier};
+use keel_codegen::{
+    CodegenPipeline, SelectionTier,
+    regalloc::{AllocationTier, CallSiteAllocator, RegisterAllocator},
+};
 
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
@@ -177,11 +180,13 @@ fn dense_dispatch_tails_share_the_table_and_case_copies() {
         .collect::<Vec<_>>()
         .join(", ");
     let mut source = format!(
-        "func @dispatch(i64, i32, i64, i64) -> i64 cc(c) {{
+        "decl @dispatch_key(i64) -> i64 cc(c)
+func @dispatch(i64, i32, i64, i64) -> i64 cc(c) {{
 block0(v0: i64, v1: i32, v2: i64, v3: i64):
     brif v1, block1, block2
 block1:
-    jump block3(v0, v2)
+    v6 = call @dispatch_key(v0)
+    jump block3(v6, v2)
 block2:
     jump block3(v0, v3)
 block3(v4: i64, v5: i64):
@@ -200,54 +205,61 @@ block4:
     source.push('}');
     let module = keel_ir::parse(&source).unwrap();
     keel_ir::verify_module(&module).unwrap();
-    let pipeline = CodegenPipeline {
-        selector: &SelectionTier::Full,
-        allocator: &AllocationTier::Bounded,
+    let adapter = CallSiteAllocator {
+        base: AllocationTier::Bounded,
     };
-    let pools = &keel_codegen::x86_64::REGISTERS;
-    let text = keel_codegen::x86_64::compile_with_pipeline(&module, pools, &pipeline).unwrap();
-    let program =
-        keel_codegen::x86_64::compile_program_with_pipeline(&module, pools, &pipeline).unwrap();
-    let object = keel_asm::x86::assemble_program_object(&program).unwrap();
-    assert_eq!(object, keel_asm::x86::assemble_object(&text).unwrap());
-    assert_eq!(text.matches("_table:\n").count(), 1, "{text}");
-    assert_eq!(text.matches("jmp\trax").count(), 3, "{text}");
+    for allocator in [&AllocationTier::Bounded as &dyn RegisterAllocator, &adapter] {
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator,
+        };
+        let pools = &keel_codegen::x86_64::REGISTERS;
+        let text = keel_codegen::x86_64::compile_with_pipeline(&module, pools, &pipeline).unwrap();
+        let program =
+            keel_codegen::x86_64::compile_program_with_pipeline(&module, pools, &pipeline).unwrap();
+        let object = keel_asm::x86::assemble_program_object(&program).unwrap();
+        assert_eq!(object, keel_asm::x86::assemble_object(&text).unwrap());
+        assert_eq!(text.matches("_table:\n").count(), 1, "{text}");
+        assert_eq!(text.matches("jmp\trax").count(), 3, "{text}");
 
-    let pools = &keel_codegen::aarch64::REGISTERS;
-    let arm = keel_codegen::aarch64::compile_with_pipeline(&module, pools, &pipeline).unwrap();
-    let arm_program =
-        keel_codegen::aarch64::compile_program_with_pipeline(&module, pools, &pipeline).unwrap();
-    let arm_object =
-        keel_asm::assemble_program_object(&arm_program, keel_asm::TargetFeatures::default())
-            .unwrap();
-    assert_eq!(arm_object, keel_asm::assemble_object(&arm).unwrap());
-    assert_eq!(arm.matches("_table:\n").count(), 1, "{arm}");
-    assert_eq!(arm.matches("\tbr\tx17").count(), 3, "{arm}");
+        let pools = &keel_codegen::aarch64::REGISTERS;
+        let arm = keel_codegen::aarch64::compile_with_pipeline(&module, pools, &pipeline).unwrap();
+        let arm_program =
+            keel_codegen::aarch64::compile_program_with_pipeline(&module, pools, &pipeline)
+                .unwrap();
+        let arm_object =
+            keel_asm::assemble_program_object(&arm_program, keel_asm::TargetFeatures::default())
+                .unwrap();
+        assert_eq!(arm_object, keel_asm::assemble_object(&arm).unwrap());
+        assert_eq!(arm.matches("_table:\n").count(), 1, "{arm}");
+        assert_eq!(arm.matches("\tbr\tx17").count(), 3, "{arm}");
 
-    let native = if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-        Some(object)
-    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-        Some(arm_object)
-    } else {
-        None
-    };
-    if let Some(native) = native {
-        use std::{fs, path::Path, process::Command};
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("switch-dispatch-tails");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("dispatch.o"), native).unwrap();
-        fs::write(dir.join("driver.c"), "long dispatch(long, int, long, long); int main(void) { for (long i = -1; i <= 64; ++i) for (int b = 0; b <= 1; ++b) if (dispatch(i,b,71,93) != (i >= 0 && i < 64 ? i : b ? 71 : 93)) return 1; return 0; }").unwrap();
-        let output = Command::new("clang")
-            .current_dir(&dir)
-            .args(["driver.c", "dispatch.o", "-o", "run"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(Command::new(dir.join("run")).status().unwrap().success());
+        let native = if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+            Some(object)
+        } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+            Some(arm_object)
+        } else {
+            None
+        };
+        if let Some(native) = native {
+            use std::{fs, path::Path, process::Command};
+            let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("switch-dispatch-tails-{}", allocator.name()));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("dispatch.o"), native).unwrap();
+            fs::write(dir.join("driver.c"), "long dispatch_key(long key) { return key; } long dispatch(long, int, long, long); int main(void) { for (long i = -1; i <= 64; ++i) for (int b = 0; b <= 1; ++b) if (dispatch(i,b,71,93) != (i >= 0 && i < 64 ? i : b ? 71 : 93)) return 1; return 0; }").unwrap();
+            let output = Command::new("clang")
+                .current_dir(&dir)
+                .args(["driver.c", "dispatch.o", "-o", "run"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(Command::new(dir.join("run")).status().unwrap().success());
+        }
     }
 }
 

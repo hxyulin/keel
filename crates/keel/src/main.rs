@@ -2752,10 +2752,23 @@ mod tests {
 
     #[test]
     fn speed_presets_enable_bounded_allocation_and_scheduling_with_overrides() {
-        use keel_codegen::regalloc::AllocationTier;
+        use keel_codegen::regalloc::{AllocationTier, CallSiteAllocator, RegisterAllocator};
         for level in ["-O", "-O2", "-O3"] {
             let opts = options(&[level]).unwrap();
             assert_eq!(opts.allocation, AllocationTier::Bounded, "{level}");
+            let call_sites = CallSiteAllocator {
+                base: opts.allocation,
+            };
+            let allocator: &dyn RegisterAllocator = if opts.call_sites {
+                &call_sites
+            } else {
+                &opts.allocation
+            };
+            assert!(allocator.uses_bounded_allocation(), "{level}");
+            assert_eq!(
+                opts.emission_options().goal,
+                keel_codegen::CodegenGoal::Speed
+            );
             assert!(opts.emission_options().pressure_schedule, "{level}");
             for flags in [
                 vec![level, "--no-schedule-pressure"],
