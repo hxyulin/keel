@@ -46,6 +46,11 @@ compiler = "keel"
 flags = ["--link-intent", "executable", "-O"]
 
 [[config]]
+name = "keel-O2"
+compiler = "keel"
+flags = ["--link-intent", "executable", "-O2"]
+
+[[config]]
 name = "keel-O-lto"
 compiler = "keel"
 flags = ["--link-intent", "executable", "-O", "--lto"]
@@ -207,11 +212,6 @@ flags = ["--link-intent", "executable", "-O0"]
 name = "keel-O1"
 compiler = "keel"
 flags = ["--link-intent", "executable", "-O1"]
-
-[[config]]
-name = "keel-O2"
-compiler = "keel"
-flags = ["--link-intent", "executable", "-O2"]
 
 [[config]]
 name = "keel-O3"
