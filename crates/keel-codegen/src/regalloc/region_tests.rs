@@ -495,3 +495,75 @@ block5:
         transfer_tests::check(&input, &bounded, seed);
     }
 }
+
+#[test]
+fn dispatch_forwarder_coalesces_the_complete_path() {
+    let module = keel_ir::parse(
+        "decl @next(i64) -> i64
+func @dispatch(i64,i64) -> i64 {
+entry(v0:i64,v1:i64):
+ jump dispatch(v1)
+dispatch(v2:i64):
+ v3=call @next(v0)
+ switch v3, done, [0: forward(v2), 1: left, 2: middle, 3: right]
+left:
+ v4=call @next(v3)
+ jump forward(v4)
+middle:
+ v5=call @next(v3)
+ jump forward(v5)
+right:
+ v6=call @next(v3)
+ jump forward(v6)
+forward(v7:i64):
+ jump dispatch(v7)
+done:
+ return v2
+}",
+    )
+    .unwrap();
+    let pools = Pools {
+        caller_saved: &[9, 10, 11],
+        callee_saved: &[],
+        ..pools()
+    };
+    let allocators = [
+        &AllocationTier::Bounded as &dyn RegisterAllocator,
+        &crate::regalloc::CallSiteAllocator {
+            base: AllocationTier::Bounded,
+        },
+    ];
+    for allocator in allocators {
+        let selection = Selection::default();
+        let input = AllocationInput {
+            func: &module.functions[0],
+            selection: &selection,
+            pools: &pools,
+            is_call: &|d| matches!(d, InstData::Call { .. }),
+            returns_twice: &|_| false,
+        };
+        let baseline = allocator.allocate(&input);
+        assert!(matches!(baseline.locs[0][2], Some(Loc::Stack(_))));
+        assert!(matches!(baseline.locs[0][7], Some(Loc::Reg(_))));
+
+        let mut selection = Selection::default();
+        selection.dispatch_spill_optimizations = true;
+        let input = AllocationInput {
+            selection: &selection,
+            ..input
+        };
+        let allocation = allocator.allocate(&input);
+        assert!(matches!(allocation.locs[0][2], Some(Loc::Stack(_))));
+        assert_eq!(allocation.locs[0][7], allocation.locs[0][2]);
+        allocation.validate(&input).unwrap();
+        for seed in 0..32 {
+            transfer_tests::check_with_clobbers(&input, &allocation, seed, |inst, clobber| {
+                if (input.is_call)(input.func.inst_data(inst)) {
+                    for &reg in pools.caller_saved {
+                        clobber(Loc::Reg(reg));
+                    }
+                }
+            });
+        }
+    }
+}

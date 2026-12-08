@@ -461,6 +461,7 @@ macro_rules! control_edges {
             arg: keel_ir::Value,
             cases: &[i64],
             scratch: u8,
+            allow_large_padding: bool,
         ) -> (keel_ir::Type, u8, crate::lowering::SwitchPlan, bool) {
             let ty = self.ty(arg);
             // Compare the zero-extended bits with the cases as unsigned bits.
@@ -472,7 +473,7 @@ macro_rules! control_edges {
                 .selection
                 .switch_bounds
                 .get(&inst)
-                .is_some_and(|&range| plan.bound(range));
+                .is_some_and(|&range| plan.bound(range, allow_large_padding));
             (ty, register, plan, bounded)
         }
 
@@ -643,17 +644,25 @@ impl SwitchPlan {
         self.values.len() >= 4 && self.span < 3 * self.values.len() as u64 && self.span < 4096
     }
 
-    /// Drop a bounds check only when a proven range fits the table. At most
-    /// two extra default entries cost eight bytes, matching the two removed
-    /// ARM instructions. Unknown or wide ranges retain the original plan.
-    pub(crate) fn bound(&mut self, (lower, upper): (u64, u64)) -> bool {
+    /// Fill uncovered inputs with default entries to omit the bounds check.
+    /// Large speed-oriented tables can add up to 64 entries and at most
+    /// double in size while keeping the table dense.
+    pub(crate) fn bound(&mut self, (lower, upper): (u64, u64), allow_large_padding: bool) -> bool {
         if !self.jump_table() {
             return false;
         }
         let min = self.min.min(lower);
         let max = (self.min + self.span).max(upper);
         let span = max - min;
-        if span >= 4096 || span - self.span > 2 {
+        if allow_large_padding && span >= 3 * self.values.len() as u64 {
+            return false;
+        }
+        let padding_limit = if allow_large_padding && self.values.len() >= 32 {
+            (self.span + 1).min(64)
+        } else {
+            2
+        };
+        if span >= 4096 || span - self.span > padding_limit {
             return false;
         }
         self.min = min;

@@ -227,6 +227,8 @@ pub struct Selection {
     pub hints: Hints,
     /// Keep heavily used values and coalesce spill homes on dense dispatch edges.
     pub(crate) large_dispatch_allocation: bool,
+    /// Reduce spill traffic in x86 Bounded speed dispatch loops.
+    pub(crate) dispatch_spill_optimizations: bool,
     /// Repair repeated scalar spills within x86 Size's call-site allocation.
     pub(crate) compact_spill_repair: bool,
     /// Extra caller-saved registers available only to call-free spill segments.
@@ -1297,7 +1299,7 @@ impl Selection {
                     // Reject sparse cases before requesting any value analysis.
                     if switch.jump_table()
                         && let Some(bounds) = facts.unsigned_bounds(*arg)
-                        && switch.bound(bounds)
+                        && switch.bound(bounds, target == Target::X86)
                         && !*opaque_flags.get_or_init(|| {
                             func.layout_insts().any(|(_, i)| {
                                 matches!(

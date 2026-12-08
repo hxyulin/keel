@@ -42,6 +42,8 @@ roles and the frame layout. The rules that differ from AArch64:
   they write. Indexed memory recipes, aggregate calls, i128 lowering,
   atomics, inline assembly, x87 and system intrinsics retain the default
   effect.
+- In large dense dispatch functions, Bounded speed code can compare a spilled
+  scalar condition directly to zero at the condition's width.
 - The fixed frame is addressed from rbp, and only outgoing arguments from
   rsp. A dynamic allocation that moves rsp leaves every slot's address alone.
 - Under the default `pic` [code model](#code-models), code is position
@@ -73,6 +75,15 @@ At `-O2` and `-O3`, a jump into a block containing only a dense switch
 can run the switch at the jump site after establishing the original block
 arguments. Up to 128 sites per function share the switch's jump table and case
 landing pads. The original switch still handles incoming conditional edges.
+
+Speed-oriented jump tables with at least 32 cases can add default entries
+to cover a proven index range and omit the bounds check. Padding adds at
+most 64 entries, at most doubles the table, and keeps the table dense.
+For these large bounded switches, ordinary ELF functions use eight-byte
+code addresses in `.data.rel.ro` and jump through the indexed memory
+operand. PIEs apply relative dynamic relocations to the entries before
+protecting the section. The kernel code model and COMDAT functions use
+four-byte relative offsets.
 
 ## AVX selection
 

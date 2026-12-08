@@ -264,6 +264,82 @@ block4:
 }
 
 #[test]
+fn x86_dispatch_tests_spilled_conditions_in_place() {
+    let cases = (0..64)
+        .map(|case| format!("{case}: case{case}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut source = format!(
+        "decl @dispatch_key(i64) -> i64 cc(c)
+func @dispatch(i32, i64, i64) -> i32 cc(c) {{
+entry(v0:i32, v1:i64, v2:i64):
+    v3 = call @dispatch_key(v2)
+    switch v3, check, [{cases}]
+check:
+    brif v0, check_wide, zero
+check_wide:
+    brif v1, nonzero, zero
+zero:
+    v4 = iconst.i32 0
+    return v4
+nonzero:
+    v5 = iconst.i32 1
+    return v5
+"
+    );
+    for case in 0..64 {
+        source.push_str(&format!("case{case}:\n    jump check\n"));
+    }
+    source.push('}');
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let pool = keel_codegen::regalloc::Pools {
+        callee_saved: &[],
+        ..keel_codegen::x86_64::REGISTERS
+    };
+    let wrapped = CallSiteAllocator {
+        base: AllocationTier::Bounded,
+    };
+    for allocator in [&AllocationTier::Bounded as &dyn RegisterAllocator, &wrapped] {
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator,
+        };
+        let text = keel_codegen::x86_64::compile_with_pipeline(&module, &pool, &pipeline).unwrap();
+        for width in ["dword", "qword"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.starts_with(&format!("\tcmp\t{width} ptr [rbp"))
+                        && line.ends_with("], 0")),
+                "{text}"
+            );
+        }
+        let program =
+            keel_codegen::x86_64::compile_program_with_pipeline(&module, &pool, &pipeline).unwrap();
+        let object = keel_asm::x86::assemble_program_object(&program).unwrap();
+        assert_eq!(object, keel_asm::x86::assemble_object(&text).unwrap());
+        if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+            let oracle = native_oracle::PreparedOracle::new(
+                "x86-dispatch-spill-test",
+                "#include <stdint.h>
+                int64_t dispatch_key(int64_t key) { return key; }
+                int32_t dispatch(int32_t, int64_t, int64_t);
+                int main(void) {
+                    for (int64_t key = -1; key <= 64; ++key) {
+                        if (dispatch(0, INT64_C(1) << 40, key) != 0) return 1;
+                        if (dispatch(-1, 0, key) != 0) return 2;
+                        if (dispatch(1, INT64_C(1) << 40, key) != 1) return 3;
+                    }
+                    return 0;
+                }",
+                &["-O2"],
+            );
+            oracle.run(&object, allocator.name());
+        }
+    }
+}
+
+#[test]
 fn sparse_default_jumps_over_case_pads_on_both_targets() {
     let module = keel_ir::parse(
         "func @f(i32) -> i32 {
@@ -444,6 +520,114 @@ block2(v6:i64):
             assembly.contains("\tcmp\t"),
             "unknown range lost bounds check: {assembly}"
         );
+    }
+}
+
+#[test]
+fn x86_speed_switch_pads_a_proven_large_range() {
+    use keel_codegen::{CodegenGoal, EmissionOptions, Request, Target};
+    use object::{Object, ObjectSection};
+    let cases = (5..45)
+        .filter(|case| *case != 12)
+        .map(|case| format!("{case}: matched"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "func @padded(i64) -> i64 cc(c) {{
+entry(v0:i64):
+ v1 = iconst.i64 63
+ v2 = and v0, v1
+ switch v2, default, [{cases}]
+matched:
+ return v2
+default:
+ v3 = iconst.i64 -1
+ return v3
+}}"
+    );
+    let target = Target::X86_64LinuxGnu;
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let request = Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    );
+    let text = request.text(&module).unwrap();
+    assert!(!text.contains("\tcmp\t"), "{text}");
+    assert_eq!(text.matches("\t.quad ").count(), 64, "{text}");
+    assert!(text.contains("\tjmp\tqword ptr ["), "{text}");
+
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let size = Request::new(target, request.pipeline).emission(emission);
+    let too_wide = keel_ir::parse(&source.replace("iconst.i64 63", "iconst.i64 127")).unwrap();
+    for checked in [
+        size.text(&module).unwrap(),
+        request.text(&too_wide).unwrap(),
+    ] {
+        assert!(checked.contains("\tcmp\t"), "{checked}");
+    }
+
+    let object =
+        keel_asm::x86::assemble_program_object(&request.program(&module).unwrap()).unwrap();
+    assert_eq!(object, keel_asm::x86::assemble_object(&text).unwrap());
+    let elf = object::File::parse(object.as_slice()).unwrap();
+    let table = elf.section_by_name(".data.rel.ro").unwrap();
+    assert_eq!(table.size(), 64 * 8);
+    assert_eq!(table.relocations().count(), 64);
+    assert!(table.relocations().all(|(_, relocation)| {
+        relocation.flags()
+            == object::RelocationFlags::Elf {
+                r_type: object::elf::R_X86_64_64,
+            }
+    }));
+    if Target::host() == Some(target) {
+        use std::{fs, path::Path, process::Command};
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("x86-padded-switch");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("switch.o"), object).unwrap();
+        fs::write(
+            dir.join("driver.c"),
+            "#include <stdint.h>
+int64_t padded(uint64_t);
+int main(void) {
+    for (uint64_t i = 0; i < 128; ++i) {
+        int64_t k = i & 63;
+        if (padded(i) != (5 <= k && k < 45 && k != 12 ? k : -1))
+            return 1;
+    }
+    return padded(UINT64_MAX) != -1;
+}",
+        )
+        .unwrap();
+        for link_mode in ["-pie", "-no-pie"] {
+            let build = Command::new("clang")
+                .current_dir(&dir)
+                .args([
+                    link_mode,
+                    "-Wl,-z,text",
+                    "driver.c",
+                    "switch.o",
+                    "-o",
+                    "run",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{link_mode}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            assert!(
+                Command::new(dir.join("run")).status().unwrap().success(),
+                "{link_mode}"
+            );
+        }
+    } else {
+        keel_test_support::skip_part!("requires x86-64 Linux");
     }
 }
 

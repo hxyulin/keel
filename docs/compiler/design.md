@@ -901,6 +901,11 @@ one location. A value that only passes through such a block then stays in its
 slot with no copy: in `sqlite3VdbeExec`, the join block before the next opcode
 no longer reloads five loop-carried values on every handler edge and stores
 them back on the back edge.
+For x86-64 speed dispatch, both Bounded scans also consider the full path
+through a block that passes a parameter to a single successor by an
+unconditional jump. If an input is already in the successor's spill home,
+that input can stay there. Other inputs copy directly to the successor's
+home. The same lifetime interference check applies.
 The x86-64 policy also covers a local function with at least 128 blocks
 when it has one embedded dense switch with at least 24 cases and an incoming
 backedge from a block it dominates.

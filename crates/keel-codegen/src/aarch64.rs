@@ -4195,7 +4195,7 @@ impl<'a> FunctionCompiler<'a> {
                 self.func.inst_name(site)
             ),
         };
-        let (ty, x, plan, bounded) = self.prepare_switch(allocation_inst, arg, cases, S0);
+        let (ty, x, plan, bounded) = self.prepare_switch(allocation_inst, arg, cases, S0, false);
         let is64 = ty == Type::I64;
         let targets = self.switch_targets(
             inst.as_str(),

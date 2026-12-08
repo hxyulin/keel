@@ -144,9 +144,9 @@ fn transfer_cost(dst: Loc, src: Loc) -> u64 {
 /// arguments or the parameters it feeds are spilled, keeping it in a
 /// register costs a load on the way in and a store on the way out. Give it
 /// a partner's spill home instead when no owner of that home is live at
-/// the same time, the loop-weighted transfer cost falls, and neither the
-/// copies into it nor the copies out of it cost more. A value that passes
-/// through unchanged then stays in memory with no copy at all.
+/// the same time and loop-weighted copy cost falls on one side and holds
+/// or falls on the other. For an unconditional jump in an x86 dispatch,
+/// price both copies together if one input can stay in its home.
 fn pass_through_homes(
     func: &Function,
     selection: &crate::select::Selection,
@@ -291,6 +291,11 @@ fn pass_through_homes(
     for _ in 0..ROUNDS {
         let mut changed = false;
         for &block in order {
+            let jumps = selection.dispatch_spill_optimizations
+                && func
+                    .block_insts(block)
+                    .last()
+                    .is_some_and(|&inst| matches!(func.inst_data(inst), InstData::Jump { .. }));
             for &param in func.block_params(block) {
                 let p = param.index();
                 let Some(current @ (Loc::Reg(_) | Loc::FReg(_))) = locs[0][p] else {
@@ -312,6 +317,7 @@ fn pass_through_homes(
                 let Some(before) = cost(locs, &into_edges, &out_edges, current) else {
                     continue;
                 };
+                let forward = jumps && out_edges.len() == 1;
                 let mut best = None;
                 for &(_, partner) in into_edges.iter().chain(&out_edges) {
                     let Some(home @ Loc::Stack(slot)) = locs[0][partner.index()] else {
@@ -332,6 +338,18 @@ fn pass_through_homes(
                     let Some(after) = cost(locs, &into_edges, &out_edges, home) else {
                         continue;
                     };
+                    if forward
+                        && after.1 == 0
+                        && into_edges
+                            .iter()
+                            .any(|&(_, arg)| locs[0][arg.index()] == Some(home))
+                    {
+                        // Every entry pays the outgoing copy. With the join in
+                        // the destination's home, each entry copies there
+                        // directly and entries already in that home do no work.
+                        best = Some((after.0, home, slot));
+                        break;
+                    }
                     let total = after.0 + after.1;
                     if after.0 <= before.0
                         && after.1 <= before.1

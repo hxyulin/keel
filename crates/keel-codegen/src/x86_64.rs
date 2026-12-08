@@ -980,6 +980,7 @@ struct FunctionCompiler<'a> {
     allocation_index: Option<usize>,
     dispatch_tails: HashMap<Inst, Inst>,
     jump_tables: Vec<String>,
+    address_tables: Vec<(String, Vec<String>)>,
     switch_loops: std::cell::OnceCell<keel_ir::loops::LoopInfo>,
     fold_frame_address_calls: bool,
     selection: crate::select::Selection,
@@ -1255,6 +1256,8 @@ impl<'a> FunctionCompiler<'a> {
             size_preset,
             compact_inputs,
         );
+        covers.selection.dispatch_spill_optimizations =
+            bounded_speed && !func.attrs.optnone && covers.selection.large_dispatch_allocation;
         let add_rdx = compact_leaf && covers.selection.indexed_addresses.is_empty();
         let scalar_call_rdx = add_r10
             && present.call
@@ -1560,6 +1563,7 @@ impl<'a> FunctionCompiler<'a> {
         let mut compiler = Self {
             dispatch_tails,
             jump_tables: Vec::new(),
+            address_tables: Vec::new(),
             switch_loops: std::cell::OnceCell::new(),
             fold_frame_address_calls: bounded_speed && !present.inline_asm,
             goal,
@@ -1983,6 +1987,26 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         self.out.end_function(out);
+        if !self.address_tables.is_empty() {
+            // Separate tables follow the same collection boundary as their code.
+            let section = if crate::metadata::leaves_elf_text(func, self.function_sections, true) {
+                format!(".data.rel.ro.keel.jumptable.{name}")
+            } else {
+                ".data.rel.ro".into()
+            };
+            out.directive(Directive::ElfSection {
+                name: section,
+                flags: 3,
+                nobits: false,
+            });
+            out.align(3);
+            for (table, labels) in self.address_tables {
+                out.label(table);
+                for label in labels {
+                    out.integer(8, Expression::symbol(label));
+                }
+            }
+        }
         Ok(self.source_locs.scope_marks)
     }
 
@@ -4923,7 +4947,10 @@ impl<'a> FunctionCompiler<'a> {
     ) {
         let offset = self.scratch0();
         let table_base = self.scratch1();
-        let (ty, x, plan, bounded) = self.prepare_switch(inst, arg, cases, offset);
+        let allow_large_padding =
+            self.goal == crate::CodegenGoal::Speed && !self.func.attrs.optnone;
+        let (ty, x, plan, bounded) =
+            self.prepare_switch(inst, arg, cases, offset, allow_large_padding);
         let width = wide_ty(ty);
         let (min, span) = (plan.min, plan.span);
         // A value that fits a sign-extended 32-bit immediate.
@@ -4970,6 +4997,11 @@ impl<'a> FunctionCompiler<'a> {
             None
         };
         let local_tables = size && self.dispatch_tails.is_empty() && !self.debug;
+        let address_table = bounded
+            && allow_large_padding
+            && plan.values.len() >= 32
+            && !self.func.weak_odr
+            && self.code_model != CodeModel::Kernel;
         let compact_table = (self.goal == crate::CodegenGoal::Size
             && !self.func.attrs.optnone
             && (self.func.attrs.cold || local_tables)
@@ -5009,8 +5041,6 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Opcode::Jcc(7), [asm_arg(&targets[0].label)]);
             }
             let table = self.local_label(inst_name, "table");
-            // Offsets from the table to each target, so the table needs no
-            // relocations: position independent.
             self.emit(
                 Opcode::Lea,
                 [
@@ -5018,30 +5048,37 @@ impl<'a> FunctionCompiler<'a> {
                     asm_arg(symbol_memory(rip(), &table, Modifier::None)),
                 ],
             );
-            let mut index = index;
-            if let Some((targets, _)) = &compact_table {
-                let byte = offset_memory(
-                    &indexed(r64(table_base), r64(index), 1),
-                    (targets.len() * 4) as i128,
+            if address_table {
+                self.emit(
+                    Opcode::Jmp,
+                    [asm_arg(sized(indexed(r64(table_base), r64(index), 8), 64))],
+                );
+            } else {
+                let mut index = index;
+                if let Some((targets, _)) = &compact_table {
+                    let byte = offset_memory(
+                        &indexed(r64(table_base), r64(index), 1),
+                        (targets.len() * 4) as i128,
+                    );
+                    self.emit(
+                        Opcode::Movzx,
+                        [asm_arg(r32(offset)), asm_arg(sized(byte, 8))],
+                    );
+                    index = offset;
+                }
+                self.emit(
+                    Opcode::Movsxd,
+                    [
+                        asm_arg(r64(offset)),
+                        asm_arg(sized(indexed(r64(table_base), r64(index), 4), 32)),
+                    ],
                 );
                 self.emit(
-                    Opcode::Movzx,
-                    [asm_arg(r32(offset)), asm_arg(sized(byte, 8))],
+                    Opcode::Add,
+                    [asm_arg(r64(offset)), asm_arg(r64(table_base))],
                 );
-                index = offset;
+                self.emit(Opcode::Jmp, [asm_arg(r64(offset))]);
             }
-            self.emit(
-                Opcode::Movsxd,
-                [
-                    asm_arg(r64(offset)),
-                    asm_arg(sized(indexed(r64(table_base), r64(index), 4), 32)),
-                ],
-            );
-            self.emit(
-                Opcode::Add,
-                [asm_arg(r64(offset)), asm_arg(r64(table_base))],
-            );
-            self.emit(Opcode::Jmp, [asm_arg(r64(offset))]);
             if replica {
                 return;
             }
@@ -5051,16 +5088,21 @@ impl<'a> FunctionCompiler<'a> {
             None
         };
         if let Some(table) = table {
-            if local_tables && matches!(self.out, Output::Structured(_)) {
-                self.jump_tables.push(table.clone());
-            }
-            self.out.align(2);
-            self.out.label(table.clone());
-            if let Some((unique, indices)) = compact_table {
-                lowering::switch_offsets(&mut self.out, &table, unique);
-                self.out.bytes(&indices);
+            if address_table {
+                let labels = plan.table_labels(&targets).map(str::to_owned).collect();
+                self.address_tables.push((table, labels));
             } else {
-                lowering::switch_offsets(&mut self.out, &table, plan.table_labels(&targets));
+                if local_tables && matches!(self.out, Output::Structured(_)) {
+                    self.jump_tables.push(table.clone());
+                }
+                self.out.align(2);
+                self.out.label(table.clone());
+                if let Some((unique, indices)) = compact_table {
+                    lowering::switch_offsets(&mut self.out, &table, unique);
+                    self.out.bytes(&indices);
+                } else {
+                    lowering::switch_offsets(&mut self.out, &table, plan.table_labels(&targets));
+                }
             }
         } else {
             if let Some((ranges, _)) = &short {
@@ -5267,6 +5309,16 @@ impl<'a> FunctionCompiler<'a> {
             let [lo, hi] = self.halves(value);
             self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(lo)]);
             self.emit(Opcode::Or, [asm_arg(r64(0)), asm_arg(hi)]);
+            return;
+        }
+        if self.selection.dispatch_spill_optimizations
+            && matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
+            && let Loc::Stack(slot) = self.loc(value)
+        {
+            self.emit(
+                Opcode::Cmp,
+                [asm_arg(sized(self.slot(slot), ptr(ty))), asm_arg(0)],
+            );
             return;
         }
         let c = self.use_reg(value, self.scratch0());
