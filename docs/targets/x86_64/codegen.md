@@ -18,14 +18,30 @@ roles and the frame layout. The rules that differ from AArch64:
   into place as one parallel copy (`f(b, a)` with `a` in rdi and `b` in rsi is
   a swap, broken with r11). Several results move the same way, into their
   return registers before `ret` and out of them after a call.
-  `CallSiteAllocator` with a Compact base prefers scalar ABI registers when
-  they are available. These affinities keep the existing pools: reserved
-  registers such as rax remain unavailable.
+  Bounded allocation and `CallSiteAllocator` with a Compact base prefer ABI
+  registers for scalar integer and pointer parameters, arguments and results.
+  The scan considers only pool registers that are free and valid over the
+  live range. The default pool reserves rax, rcx and rdx. Eligible Bounded
+  speed functions can allocate them where their instruction sequences leave
+  them free.
 - Instructions are two-address (`add d, b` overwrites `d`), and many use fixed
-  registers (`div` in rdx:rax, shift counts in cl). rax, rcx and rdx are
-  generally serve as scratch. r10 holds indirect call targets. Size can
-  allocate r10 as a caller-saved register in functions that need neither an
-  indirect target register nor a lowering sequence that borrows r10.
+  registers (`div` in rdx:rax, shift counts in cl). Lowering sequences with
+  the default register effect use rax, rcx and rdx as scratch. r10 holds
+  indirect call targets. Size can allocate r10 in functions where lowering
+  leaves it free.
+- Bounded speed allocation orders the caller-saved pool as r8, r9, rsi, rdi,
+  rdx, rcx and rax. Audited scalar sequences use r10 and r11 for scratch.
+  Scalar calls and returns with ordinary register arguments, copies and edges,
+  scalar integer arithmetic and compares, ordinary loads and stores, and
+  constants can use the widened pool. Switch dispatch keeps its offset and
+  table base in the reserved scratch registers, including replicated dispatch.
+  Scalar selects use those registers for reloads when their condition also
+  has an audited lowering. Trailing-zero counts use them for the zero-input
+  fallback. Variable shifts that use CL reserve
+  rcx, and hardware scalar division and high multiply reserve the registers
+  they write. Indexed memory recipes, aggregate calls, i128 lowering,
+  atomics, inline assembly, x87 and system intrinsics retain the default
+  effect.
 - The fixed frame is addressed from rbp, and only outgoing arguments from
   rsp. A dynamic allocation that moves rsp leaves every slot's address alone.
 - Under the default `pic` [code model](#code-models), code is position
@@ -513,6 +529,10 @@ personalities keep the normal path.
 A frameless function leaves `rsp` and `rbp` unchanged. Its CFA is `rsp + 8`,
 with the return address at `CFA - 8`, and the assembler still emits an FDE.
 Wide-vector stack alignment and vector spills keep frames.
+
+Bounded allocation also omits RBP and alignment padding in eligible leaves
+whose only stack use is saving callee-saved registers. The CFA follows RSP
+through the saves and restores.
 
 Parallel copies use reserved `r11` for integers and `xmm14`/`ymm14`/`zmm14` when SIMD
 locations take part, keeping every lane through a copy cycle. Memory-to-memory

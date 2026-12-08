@@ -607,6 +607,7 @@ struct Interval<R = Ranges> {
     ranges: R,
     crosses_call: bool,
     preserved_gprs: u64,
+    forbidden_gprs: u16,
     /// Whether it needs an FP register rather than a general-purpose one.
     float: bool,
     vector: bool,
@@ -692,6 +693,7 @@ fn push_intervals<R: Clone>(
         ranges,
         crosses_call,
         preserved_gprs,
+        forbidden_gprs: 0,
         float: ty.is_float() || vector,
         vector,
         spill_units: if vector {
@@ -1135,6 +1137,9 @@ struct Scratch {
     calls: Vec<u32>,
     /// Indexed by program point: the first call read point after it.
     next_call: Vec<u32>,
+    /// Effect points by register. All current effects are both early and
+    /// apply to definitions, so a range intersects an inclusive pair.
+    gpr_effect_points: [Vec<u32>; 16],
     preserved_calls: Vec<(u32, u64)>,
     twice: Vec<u32>,
     list: Vec<(u32, u32)>,
@@ -1166,6 +1171,7 @@ impl Scratch {
             + bytes(&self.touched)
             + bytes(&self.calls)
             + bytes(&self.next_call)
+            + self.gpr_effect_points.iter().map(bytes).sum::<usize>()
             + bytes(&self.preserved_calls)
             + bytes(&self.twice)
             + bytes(&self.list)
@@ -1265,6 +1271,7 @@ fn compute_liveness(
             },
         open,
         touched,
+        gpr_effect_points,
         calls,
         preserved_calls,
         twice,
@@ -1282,6 +1289,19 @@ fn compute_liveness(
     // Read points of calls, and of calls that return twice, in increasing
     // order.
     calls.clear();
+    let default_gpr_effect = selection.default_gpr_effect;
+    if default_gpr_effect != 0 {
+        for points in gpr_effect_points.iter_mut() {
+            points.clear();
+        }
+    }
+    let record_effect = |mut mask: u16, point, events: &mut [Vec<u32>; 16]| {
+        while mask != 0 {
+            let register = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            events[register].push(point);
+        }
+    };
     preserved_calls.clear();
     twice.clear();
     // Every parameter gets a range at its header here. Afterwards, those of
@@ -1298,6 +1318,9 @@ fn compute_liveness(
         position[block.index()] = b;
         let header = 2 * slot + 1;
         slot += 1;
+        if default_gpr_effect != 0 && !selection.has_declared_gpr_effects() {
+            record_effect(default_gpr_effect, header, gpr_effect_points);
+        }
         for &param in func.block_params(block) {
             def_block[param.index()] = b;
             if !is_alias(param) {
@@ -1309,6 +1332,9 @@ fn compute_liveness(
             slot += 1;
             if selection.covered(inst) {
                 continue;
+            }
+            if default_gpr_effect != 0 {
+                record_effect(selection.gpr_effect(inst), read, gpr_effect_points);
             }
             selection.for_each_operand(func, inst, |v| extend(open, v, read, touched));
             for &result in func.inst_results(inst) {
@@ -1401,6 +1427,7 @@ fn intervals_from_liveness(
         lifetimes,
         calls,
         next_call,
+        gpr_effect_points,
         preserved_calls,
         twice,
         list,
@@ -1445,6 +1472,23 @@ fn intervals_from_liveness(
             Ranges::from(&list[..])
         };
         let value = Value::new(i);
+        let ty = func.value_type(value);
+        let mut possible = selection.default_gpr_effect;
+        let mut forbidden = 0;
+        if !ty.is_float() && !ty.is_vector() {
+            while possible != 0 {
+                let register = possible.trailing_zeros() as usize;
+                possible &= possible - 1;
+                let points = &gpr_effect_points[register];
+                if ranges.iter().any(|&(from, to)| {
+                    let first = points.partition_point(|&point| point.saturating_add(1) < from);
+                    points.get(first).is_some_and(|&point| point <= to)
+                }) {
+                    forbidden |= 1 << register;
+                }
+            }
+        }
+        let begin = intervals.len();
         push_intervals(
             &mut intervals,
             value,
@@ -1453,6 +1497,9 @@ fn intervals_from_liveness(
             across_call,
             preserved_gprs,
         );
+        for interval in &mut intervals[begin..] {
+            interval.forbidden_gprs = forbidden;
+        }
     }
     intervals
 }
@@ -1626,9 +1673,11 @@ fn linear_scan_with_preferences<'a>(
         };
         let caller_mask = &caller_masks[cur.float as usize];
         let callee_mask = &callee_masks[cur.float as usize];
+        let forbidden = |n: u8| cur.forbidden_gprs & 1u16.checked_shl(n.into()).unwrap_or(0) != 0;
         let allowed_number = |n: u8| {
-            caller_mask.contains(n) && caller_allowed(n)
-                || !vector_across_call && callee_mask.contains(n)
+            !forbidden(n)
+                && (caller_mask.contains(n) && caller_allowed(n)
+                    || !vector_across_call && callee_mask.contains(n))
         };
         let allowed = |r: Loc| match r {
             Loc::Reg(n) if !cur.float => allowed_number(n),
@@ -1667,6 +1716,9 @@ fn linear_scan_with_preferences<'a>(
                 callee_mask.0[w]
             };
             *word = (callers | callees) & !blocked.0[w];
+            if w == 0 {
+                *word &= !u64::from(cur.forbidden_gprs);
+            }
         }
         let available_number = |n: u8| unblocked.contains(n) && held_by_class[n as usize] == 0;
         let available = |r: Loc| match r {
@@ -2257,6 +2309,7 @@ mod tests {
                 ranges: vec![(0, 5)].into(),
                 crosses_call: false,
                 preserved_gprs: 0,
+                forbidden_gprs: 0,
                 float: false,
                 vector: false,
                 spill_units: 1,
@@ -2267,6 +2320,7 @@ mod tests {
                 ranges: vec![(2, 9)].into(),
                 crosses_call: false,
                 preserved_gprs: 0,
+                forbidden_gprs: 0,
                 float: false,
                 vector: false,
                 spill_units: 1,
@@ -2278,6 +2332,7 @@ mod tests {
             ranges: [(iv.start(), iv.end())],
             crosses_call: iv.crosses_call,
             preserved_gprs: iv.preserved_gprs,
+            forbidden_gprs: 0,
             float: iv.float,
             vector: iv.vector,
             spill_units: iv.spill_units,
@@ -2408,6 +2463,7 @@ mod tests {
             ranges: ranges.into(),
             crosses_call: false,
             preserved_gprs: 0,
+            forbidden_gprs: 0,
             float: false,
             vector: false,
             spill_units: 1,
@@ -2449,6 +2505,7 @@ mod tests {
             ranges: vec![(start, end)].into(),
             crosses_call: false,
             preserved_gprs: 0,
+            forbidden_gprs: 0,
             float: vector,
             vector,
             spill_units: if vector { 2 } else { 1 },
@@ -2462,6 +2519,7 @@ mod tests {
                 ranges: [(iv.start(), iv.end())],
                 crosses_call: iv.crosses_call,
                 preserved_gprs: iv.preserved_gprs,
+                forbidden_gprs: 0,
                 float: iv.float,
                 vector: iv.vector,
                 spill_units: iv.spill_units,

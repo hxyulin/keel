@@ -220,7 +220,7 @@ block4:
         let object = keel_asm::x86::assemble_program_object(&program).unwrap();
         assert_eq!(object, keel_asm::x86::assemble_object(&text).unwrap());
         assert_eq!(text.matches("_table:\n").count(), 1, "{text}");
-        assert_eq!(text.matches("jmp\trax").count(), 3, "{text}");
+        assert_eq!(text.matches("jmp\tr10").count(), 3, "{text}");
 
         let pools = &keel_codegen::aarch64::REGISTERS;
         let arm = keel_codegen::aarch64::compile_with_pipeline(&module, pools, &pipeline).unwrap();

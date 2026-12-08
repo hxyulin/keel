@@ -14,6 +14,30 @@ block0(v0: i64, v1: i64):
 }";
 
 #[test]
+fn x86_bounded_keeps_entry_arguments_in_their_abi_registers() {
+    let module = keel_ir::parse(&SOURCE.replace("iadd", "isub")).unwrap();
+    let tier = AllocationTier::Bounded;
+    let call_sites = keel_codegen::regalloc::CallSiteAllocator { base: tier };
+    for allocator in [&tier as &dyn RegisterAllocator, &call_sites] {
+        let text = keel_codegen::Request::new(
+            Target::X86_64LinuxGnu,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator,
+            },
+        )
+        .text(&module)
+        .unwrap();
+        assert!(!text.contains("r11"), "{}: {text}", allocator.name());
+        assert!(
+            text.contains("\tsub\trdi, rsi") || text.contains("\tsub\trax, rsi"),
+            "{}: {text}",
+            allocator.name()
+        );
+    }
+}
+
+#[test]
 fn abi_preferences_preserve_call_operands_results_and_narrow_contracts() {
     let module = keel_ir::parse(
         "decl @opaque(i64,i64,i64,i64,i64,i64,i64,i64,i64) -> i64
@@ -132,19 +156,24 @@ int main(void) {
     )
     .unwrap();
     for target in Target::NATIVE {
-        for (tier, pressure_schedule) in [
-            (AllocationTier::Bounded, false),
-            (AllocationTier::Bounded, true),
-            (AllocationTier::Compact, false),
+        let bounded = AllocationTier::Bounded;
+        let bounded_calls = keel_codegen::regalloc::CallSiteAllocator { base: bounded };
+        let compact_calls = keel_codegen::regalloc::CallSiteAllocator {
+            base: AllocationTier::Compact,
+        };
+        for (allocator, pressure_schedule) in [
+            (&bounded as &dyn RegisterAllocator, false),
+            (&bounded_calls, false),
+            (&bounded_calls, true),
+            (&compact_calls, false),
         ] {
-            let allocator = keel_codegen::regalloc::CallSiteAllocator { base: tier };
             let mut emission = keel_codegen::EmissionOptions::default();
             emission.pressure_schedule = pressure_schedule;
             let request = keel_codegen::Request::new(
                 target,
                 CodegenPipeline {
                     selector: &SelectionTier::Full,
-                    allocator: &allocator,
+                    allocator,
                 },
             )
             .emission(emission);
@@ -172,11 +201,19 @@ int main(void) {
                 .arg(dir.join("oracle"))
                 .output()
                 .unwrap();
-            assert!(link.status.success(), "{target:?}/{tier:?}: {link:?}");
+            assert!(
+                link.status.success(),
+                "{target:?}/{}: {link:?}",
+                allocator.name()
+            );
             let run = std::process::Command::new(dir.join("oracle"))
                 .output()
                 .unwrap();
-            assert!(run.status.success(), "{target:?}/{tier:?}: {run:?}");
+            assert!(
+                run.status.success(),
+                "{target:?}/{}: {run:?}",
+                allocator.name()
+            );
         }
     }
 }

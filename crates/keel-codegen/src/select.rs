@@ -231,6 +231,9 @@ pub struct Selection {
     pub(crate) compact_spill_repair: bool,
     /// Extra caller-saved registers available only to call-free spill segments.
     pub(crate) segment_gprs: u64,
+    /// Scratch writes of sequences whose register effects are not audited.
+    pub(crate) default_gpr_effect: u16,
+    gpr_effects: Vec<Option<u16>>,
     /// The cover that claimed each root instruction, indexed by instruction.
     owners: Vec<Option<Cover>>,
     /// Covers the selection options turned off. Empty by default, so a
@@ -320,6 +323,26 @@ impl Hints {
 }
 
 impl Selection {
+    pub(crate) fn gpr_effect(&self, inst: Inst) -> u16 {
+        self.declared_gpr_effect(inst)
+            .unwrap_or(self.default_gpr_effect)
+    }
+
+    pub(crate) fn declared_gpr_effect(&self, inst: Inst) -> Option<u16> {
+        self.gpr_effects.get(inst.index()).copied().flatten()
+    }
+
+    pub(crate) fn declare_gpr_effect(&mut self, inst: Inst, effect: u16) {
+        if self.gpr_effects.len() <= inst.index() {
+            self.gpr_effects.resize(inst.index() + 1, None);
+        }
+        self.gpr_effects[inst.index()] = Some(effect);
+    }
+
+    pub(crate) fn has_declared_gpr_effects(&self) -> bool {
+        !self.gpr_effects.is_empty()
+    }
+
     pub(crate) fn prefer_abi_gpr(
         &mut self,
         func: &Function,

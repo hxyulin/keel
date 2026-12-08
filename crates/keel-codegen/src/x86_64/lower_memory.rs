@@ -9,7 +9,7 @@ impl FunctionCompiler<'_> {
         update: crate::select::MemoryUpdate,
     ) {
         use crate::select::MemoryUpdate;
-        let at = self.mem(addr, S1, ty);
+        let at = self.mem(addr, self.scratch1(), ty);
         match update {
             MemoryUpdate::Increment => self.emit(Opcode::Inc, [asm_arg(at)]),
             MemoryUpdate::Decrement => self.emit(Opcode::Dec, [asm_arg(at)]),
@@ -43,7 +43,7 @@ impl FunctionCompiler<'_> {
             {
                 let ty = self.ty(value);
                 let v = self.use_freg(value, FS0);
-                let a = self.mem(addr, S1, ty);
+                let a = self.mem(addr, self.scratch1(), ty);
                 self.emit(movs(ty), [asm_arg(a), asm_arg(simd(v, ty))]);
             }
             InstData::Store { value, addr, .. } => {
@@ -57,9 +57,9 @@ impl FunctionCompiler<'_> {
                 } else if let Some((_, k)) = folded_imm(func, func.inst_data(inst)) {
                     asm_arg(k)
                 } else {
-                    asm_arg(reg(self.use_reg(value, S0), ty))
+                    asm_arg(reg(self.use_reg(value, self.scratch0()), ty))
                 };
-                let a = self.cached_base_memory(addr, S1, ty);
+                let a = self.cached_base_memory(addr, self.scratch1(), ty);
                 self.emit(Opcode::Mov, [asm_arg(a), asm_arg(v)]);
             }
             // x86 is strongly ordered: every load is an acquire and every
@@ -68,7 +68,7 @@ impl FunctionCompiler<'_> {
             // is locked, a full barrier.
             InstData::AtomicLoad { ty, addr, .. } => {
                 let d = self.def_reg(result);
-                let a = self.use_reg(addr, S0);
+                let a = self.use_reg(addr, self.scratch0());
                 let src = sized(memory(r64(a), 0), ptr(ty));
                 match ty {
                     Type::I8 | Type::I16 => {
@@ -84,18 +84,22 @@ impl FunctionCompiler<'_> {
                 addr,
             } => {
                 let ty = self.ty(value);
-                let v = self.use_reg(value, S0);
-                let a = self.use_reg(addr, S1);
+                let v = self.use_reg(value, self.scratch0());
+                let a = self.use_reg(addr, self.scratch1());
                 let op = if ordering == Ordering::SeqCst {
                     Opcode::Xchg
                 } else {
                     Opcode::Mov
                 };
-                if op == Opcode::Xchg && v != S0 {
+                if op == Opcode::Xchg && v != self.scratch0() {
                     // xchg writes its register operand.
                     self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(v))]);
                 }
-                let v = if op == Opcode::Xchg { S0 } else { v };
+                let v = if op == Opcode::Xchg {
+                    self.scratch0()
+                } else {
+                    v
+                };
                 self.emit(
                     op,
                     [
@@ -110,8 +114,8 @@ impl FunctionCompiler<'_> {
             // spuriously, so every ordering and a weak one lower alike.
             InstData::AtomicCas { args, .. } => {
                 let ty = self.ty(args[1]);
-                let a = self.use_reg(args[0], S1);
-                let expected = self.use_reg(args[1], S0);
+                let a = self.use_reg(args[0], self.scratch1());
+                let expected = self.use_reg(args[1], self.scratch0());
                 self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(expected))]);
                 let new = self.use_reg(args[2], S2);
                 self.emit_locked(
@@ -127,13 +131,16 @@ impl FunctionCompiler<'_> {
                 // leaves ZF for the next `brif`.
                 let flag = self.defined(self.func.inst_results(inst)[1]);
                 if flag.is_some() {
-                    self.emit(Opcode::Setcc(condition("e")), [asm_arg(r8(S1))]);
+                    self.emit(
+                        Opcode::Setcc(condition("e")),
+                        [asm_arg(r8(self.scratch1()))],
+                    );
                 }
                 if let Some(loc) = result.and_then(|r| self.defined(r)) {
-                    self.emit_move(loc, Loc::Reg(S0));
+                    self.emit_move(loc, Loc::Reg(self.scratch0()));
                 }
                 if let Some(loc) = flag {
-                    self.emit_move(loc, Loc::Reg(S1));
+                    self.emit_move(loc, Loc::Reg(self.scratch1()));
                 }
             }
             InstData::Fence { ordering } => {
@@ -153,7 +160,7 @@ impl FunctionCompiler<'_> {
             memory.base = None;
             return sized(memory, ptr(ty));
         }
-        self.cached_base_memory(addr, S0, ty)
+        self.cached_base_memory(addr, self.scratch0(), ty)
     }
 
     fn cached_base_memory(&mut self, addr: Value, scratch: u8, ty: Type) -> Memory {

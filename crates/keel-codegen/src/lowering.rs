@@ -460,12 +460,13 @@ macro_rules! control_edges {
             inst: keel_ir::Inst,
             arg: keel_ir::Value,
             cases: &[i64],
+            scratch: u8,
         ) -> (keel_ir::Type, u8, crate::lowering::SwitchPlan, bool) {
             let ty = self.ty(arg);
             // Compare the zero-extended bits with the cases as unsigned bits.
             let mask = u64::MAX >> (64 - 8 * ty.bytes().expect("switch integer"));
-            let register = self.use_reg(arg, S0);
-            let register = self.extend(S0, register, ty, false);
+            let register = self.use_reg(arg, scratch);
+            let register = self.extend(scratch, register, ty, false);
             let mut plan = crate::lowering::SwitchPlan::new(cases, mask);
             let bounded = self
                 .selection

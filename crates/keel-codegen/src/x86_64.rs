@@ -26,10 +26,18 @@
 //! ```
 //! Eligible size-mode functions can also allocate r10. Scalar leaves may
 //! additionally allocate r11 and rdx.
+//! Bounded allocation prefers available scalar ABI registers for entry,
+//! call and return operands. In eligible speed functions, rax, rcx and rdx
+//! join the caller-saved pool. Each lowering sequence either claims the
+//! default scratch bank or declares its GPR writes. Audited sequences use
+//! r10 and r11 for reloads, and copies keep r11 as the cycle temporary.
+//! Switch dispatch uses those scratch registers for the offset and table base,
+//! including replicas that share the original jump table.
+//! Scalar selects use reserved scratch for eligible condition and arm reloads.
+//! Trailing-zero counts use reserved scratch for the zero-input fallback.
 //!
-//! With only 16 general registers, keel's arm64 rule of never allocating
-//! argument registers would leave five. Here four of them are allocatable
-//! and a call's arguments move into place as one parallel copy, which
+//! The default pool allocates four argument registers. A call's arguments
+//! move into place as one parallel copy, which
 //! handles a value that is itself in an argument register (`f(b, a)` with
 //! `a` in rdi and `b` in rsi is a swap). A value live across a call is
 //! never in one, since they are caller-saved.
@@ -63,6 +71,9 @@
 //! moves for a dynamic allocation; only the outgoing arguments are at
 //! `rsp`, where calls need them. The stack is 16-byte aligned at calls by
 //! default. An explicit 8-byte boundary is available for the Linux kernel ABI.
+//! Bounded allocation can omit rbp and padding in a leaf that only saves
+//! callee-saved registers. Its unwind rows track those saves and restores
+//! relative to rsp.
 //!
 //! # Symbols
 //!
@@ -965,6 +976,7 @@ struct FunctionCompiler<'a> {
     symbols: &'a crate::symbols::Symbols<'a>,
     alloc: Allocation,
     current_inst: Option<Inst>,
+    audited_scratch: bool,
     allocation_index: Option<usize>,
     dispatch_tails: HashMap<Inst, Inst>,
     jump_tables: Vec<String>,
@@ -1271,10 +1283,32 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             pools
         };
-        if pipeline.allocator.call_site_base() == Some(crate::regalloc::AllocationTier::Compact)
+        let call_site_base = pipeline.allocator.call_site_base();
+        let compact_abi = call_site_base == Some(regalloc::AllocationTier::Compact);
+        let bounded_allocation = call_site_base == Some(regalloc::AllocationTier::Bounded)
+            || pipeline.allocator.name() == "bounded";
+        let widened_pools = Pools {
+            caller_saved: &[8, 9, 6, 7, RDX, RCX, RAX],
+            ..*pools
+        };
+        let pools = if bounded_allocation
+            && pools.caller_saved == REGISTERS.caller_saved
+            && pools.callee_saved == REGISTERS.callee_saved
+            && module.files.is_empty()
+            && goal == crate::CodegenGoal::Speed
             && !func.attrs.optnone
+            && !func.attrs.interrupt
+            && !func.attrs.naked
         {
-            if size_preset {
+            covers.selection.default_gpr_effect = (1 << RAX) | (1 << RCX) | (1 << RDX);
+            plan::audit_boundaries(func, &named, &mut covers.selection);
+            plan::audit_scalar(func, &mut covers, features);
+            &widened_pools
+        } else {
+            pools
+        };
+        if !func.attrs.optnone && (compact_abi || bounded_allocation) {
+            if compact_abi && size_preset {
                 covers.selection.hints.rank_abi_gprs();
             }
             plan::prefer_abi_gprs(func, &named, &mut covers.selection);
@@ -1418,7 +1452,12 @@ impl<'a> FunctionCompiler<'a> {
             shape.frame_register,
         );
         let simple_leaf = plan::simple_leaf(func, symbols, present, features);
-        let register_only_leaf = size_preset
+        let register_only_leaf = (size_preset
+            || (goal == crate::CodegenGoal::Speed
+                && bounded_allocation
+                && !func.attrs.naked
+                && !func.attrs.interrupt
+                && !func.sig.returns_twice))
             && !func.attrs.optnone
             && !func.attrs.frame_pointer
             && simple_leaf
@@ -1536,6 +1575,7 @@ impl<'a> FunctionCompiler<'a> {
             symbols,
             alloc,
             current_inst: None,
+            audited_scratch: false,
             allocation_index: None,
             folded_values: fold::folded_values(
                 func,
@@ -1800,6 +1840,8 @@ impl<'a> FunctionCompiler<'a> {
                     self.allocated_inst(inst);
                 }
             }
+            self.current_inst = None;
+            self.audited_scratch = false;
             for saturation in std::mem::take(&mut self.saturations) {
                 self.saturate(saturation);
             }
@@ -2077,7 +2119,7 @@ impl<'a> FunctionCompiler<'a> {
 
     fn selected(&mut self, result: Option<Value>, matched: crate::select::Match) {
         let ty = self.ty(matched.args[0]);
-        let a = self.use_reg(matched.args[0], S0);
+        let a = self.use_reg(matched.args[0], self.scratch0());
         // Reuse the same register for both address terms, including a single
         // reload when the input spills. LEA itself neither reads nor sets flags.
         if let crate::select::Machine::LeaMul3 { displacement } = matched.machine {
@@ -2089,7 +2131,7 @@ impl<'a> FunctionCompiler<'a> {
             self.def_done(result, d);
             return;
         }
-        let b = self.use_reg(matched.args[1], S1);
+        let b = self.use_reg(matched.args[1], self.scratch1());
         let d = self.def_reg(result);
         self.emit(
             Opcode::Lea,
@@ -2104,6 +2146,7 @@ impl<'a> FunctionCompiler<'a> {
     #[inline]
     fn allocated_inst(&mut self, inst: Inst) {
         self.current_inst = Some(inst);
+        self.audited_scratch = self.selection.declared_gpr_effect(inst).is_some();
         self.allocation_index = self.alloc.edits.instruction_index(inst);
         if self.load_base.is_some() && !self.selection.covered(inst) {
             match self.func.inst_data(inst) {
@@ -3382,8 +3425,9 @@ impl<'a> FunctionCompiler<'a> {
         match dst {
             Loc::Reg(r) => self.emit(Opcode::Lea, [asm_arg(r64(r)), asm_arg(at)]),
             _ => {
-                self.emit(Opcode::Lea, [asm_arg(r64(0)), asm_arg(at)]);
-                self.emit_move(dst, Loc::Reg(S0));
+                let scratch = self.copy_scratch();
+                self.emit(Opcode::Lea, [asm_arg(r64(scratch)), asm_arg(at)]);
+                self.emit_move(dst, Loc::Reg(scratch));
             }
         }
     }
@@ -3454,7 +3498,7 @@ impl<'a> FunctionCompiler<'a> {
                 let tmp = if ty.is_float() || ty.is_vector() {
                     Loc::FReg(FS0)
                 } else {
-                    Loc::Reg(S0)
+                    Loc::Reg(self.copy_scratch())
                 };
                 self.load_into(tmp, ty, src);
                 self.emit_move(dst, tmp);
@@ -3550,14 +3594,13 @@ impl<'a> FunctionCompiler<'a> {
     fn binary(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2], d: u8) {
         let ty = self.ty(args[0]);
         if let Some(&addr) = self.selection.binary_memory.get(&inst) {
-            let a = self.use_reg(args[0], S0);
+            let a = self.use_reg(args[0], self.scratch0());
             let copy_bits = self.integer_copy_bits(ty);
             // A coalesced lhs already holds the accumulator. mem only reloads
-            // S1/S2, and the ALU reads the address before writing its result,
+            // The address scratch registers, and the ALU reads the address before writing its result,
             // so d == a is safe even when lhs also supplies an address leaf.
-            // Otherwise preserve the conservative S0/late-copy path: writing
-            // a distinct d early could destroy an allocated address leaf.
-            let accumulator = if d == a { a } else { S0 };
+            // Otherwise compute in scratch and copy the result after reading the address.
+            let accumulator = if d == a { a } else { self.scratch0() };
             if a != accumulator {
                 self.emit(
                     Opcode::Mov,
@@ -3567,7 +3610,7 @@ impl<'a> FunctionCompiler<'a> {
                     ],
                 );
             }
-            let at = self.mem(addr, S1, ty);
+            let at = self.mem(addr, self.scratch1(), ty);
             let mnemonic = match op {
                 BinaryOp::Iadd => Opcode::Add,
                 BinaryOp::Isub => Opcode::Sub,
@@ -3643,20 +3686,20 @@ impl<'a> FunctionCompiler<'a> {
             {
                 d
             } else {
-                S0
+                self.scratch0()
             };
             let a = self.use_reg(lhs, scratch);
             let b = match imm {
                 Some(k) => Operand::Imm(k),
                 None => match self.loc(rhs) {
                     Loc::Stack(slot) if fold_spill => Operand::Spill(slot),
-                    _ => Operand::Reg(self.use_reg(rhs, S1)),
+                    _ => Operand::Reg(self.use_reg(rhs, self.scratch1())),
                 },
             };
             self.two_address(mnemonic, ty, d, a, b);
             return;
         }
-        let a = self.use_reg(args[0], S0);
+        let a = self.use_reg(args[0], self.scratch0());
         match op {
             // The three-operand form writes a fresh destination.
             BinaryOp::Imul => {
@@ -3671,19 +3714,25 @@ impl<'a> FunctionCompiler<'a> {
                     if imm.is_none()
                         && matches!(op, BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr)
                     {
-                        let mut b = self.use_reg(args[1], S1);
+                        let mut b = self.use_reg(args[1], self.scratch1());
                         // Only narrow types need an explicit modulo mask. Copy
                         // the count before masking, preserving any live input.
                         if let Some(bits) = narrow_bits(ty) {
-                            if b != S1 {
-                                self.emit(Opcode::Mov, [asm_arg(r32(S1)), asm_arg(r32(b))]);
+                            if b != self.scratch1() {
+                                self.emit(
+                                    Opcode::Mov,
+                                    [asm_arg(r32(self.scratch1())), asm_arg(r32(b))],
+                                );
                             }
-                            self.emit(Opcode::And, [asm_arg(r32(S1)), asm_arg(bits - 1)]);
-                            b = S1;
+                            self.emit(
+                                Opcode::And,
+                                [asm_arg(r32(self.scratch1())), asm_arg(bits - 1)],
+                            );
+                            b = self.scratch1();
                         }
                         let a = match op {
-                            BinaryOp::Ushr => self.extend(S0, a, ty, false),
-                            BinaryOp::Sshr => self.extend(S0, a, ty, true),
+                            BinaryOp::Ushr => self.extend(self.scratch0(), a, ty, false),
+                            BinaryOp::Sshr => self.extend(self.scratch0(), a, ty, true),
                             _ => a,
                         };
                         let mnemonic = match op {
@@ -3727,7 +3776,7 @@ impl<'a> FunctionCompiler<'a> {
                 let count = match imm {
                     Some(k) => asm_arg(k),
                     None => {
-                        let b = self.use_reg(args[1], S1);
+                        let b = self.use_reg(args[1], self.scratch1());
                         if b != RCX {
                             self.emit(Opcode::Mov, [asm_arg(r32(1)), asm_arg(r32(b))]);
                         }
@@ -3741,8 +3790,8 @@ impl<'a> FunctionCompiler<'a> {
                 // Right shifts read the upper bits, so a narrow value is
                 // extended first; rotates work at the type's own width.
                 let (a, width) = match op {
-                    BinaryOp::Ushr => (self.extend(S0, a, ty, false), wide_ty(ty)),
-                    BinaryOp::Sshr => (self.extend(S0, a, ty, true), wide_ty(ty)),
+                    BinaryOp::Ushr => (self.extend(self.scratch0(), a, ty, false), wide_ty(ty)),
+                    BinaryOp::Sshr => (self.extend(self.scratch0(), a, ty, true), wide_ty(ty)),
                     BinaryOp::Shl => (a, wide_ty(ty)),
                     _ => (a, ty),
                 };
@@ -3760,10 +3809,10 @@ impl<'a> FunctionCompiler<'a> {
             // narrower types, the product fits 32 bits, shifted down.
             BinaryOp::Umulhi | BinaryOp::Smulhi => {
                 let signed = op == BinaryOp::Smulhi;
-                let b = self.use_reg(args[1], S1);
+                let b = self.use_reg(args[1], self.scratch1());
                 match narrow_bits(ty) {
                     None => {
-                        if a != S0 {
+                        if a != RAX {
                             self.emit(Opcode::Mov, [asm_arg(r64(0)), asm_arg(r64(a))]);
                         }
                         let mnemonic = if signed { Opcode::Imul } else { Opcode::Mul };
@@ -3771,9 +3820,9 @@ impl<'a> FunctionCompiler<'a> {
                         self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(2))]);
                     }
                     Some(bits) => {
-                        let x = self.extend(S0, a, ty, signed);
-                        let y = self.extend(S1, b, ty, signed);
-                        if x != S0 {
+                        let x = self.extend(RAX, a, ty, signed);
+                        let y = self.extend(self.scratch1(), b, ty, signed);
+                        if x != RAX {
                             self.emit(Opcode::Mov, [asm_arg(r32(0)), asm_arg(r32(x))]);
                         }
                         self.emit(Opcode::Imul, [asm_arg(r32(0)), asm_arg(r32(y))]);
@@ -3801,8 +3850,8 @@ impl<'a> FunctionCompiler<'a> {
             self.constant_division(op, ty, a, divisor, d);
             return;
         }
-        let b = self.use_reg(args[1], S1);
-        let b = self.extend(S1, b, ty, signed);
+        let b = self.use_reg(args[1], self.scratch1());
+        let b = self.extend(self.scratch1(), b, ty, signed);
         let x = self.extend(S0, a, ty, signed);
         if x != S0 {
             self.emit(
@@ -3899,7 +3948,7 @@ impl<'a> FunctionCompiler<'a> {
         }
         // These integer operations commute at the emitted width, including
         // their defined flags (IMUL defines only CF/OF). If b already occupies
-        // d, operate on it directly instead of saving a through S0. Keep this
+        // d, operate on it directly instead of saving a through a scratch register. Keep this
         // allowlist explicit: subtraction and other two-address ops cannot swap.
         if matches!(b, Operand::Reg(r) if r == d)
             && a != d
@@ -3929,7 +3978,7 @@ impl<'a> FunctionCompiler<'a> {
         // `mov d, a` would overwrite b.
         let copy_bits = self.integer_copy_bits(ty);
         let dst = match b {
-            Operand::Reg(r) if r == d && r != a => S0,
+            Operand::Reg(r) if r == d && r != a => self.scratch0(),
             _ => d,
         };
         if dst != a {
@@ -3954,7 +4003,8 @@ impl<'a> FunctionCompiler<'a> {
 
     fn unary(&mut self, op: UnaryOp, arg: Value, d: u8) {
         let ty = self.ty(arg);
-        let a = self.use_reg(arg, S0);
+        let scratch = self.scratch0();
+        let a = self.use_reg(arg, scratch);
         let width = wide_ty(ty);
         match op {
             UnaryOp::Ineg | UnaryOp::Bnot => {
@@ -4001,9 +4051,9 @@ impl<'a> FunctionCompiler<'a> {
                 if let Some(bits) = narrow_bits(ty) {
                     // Sentinel forces zero to return the IR type's width;
                     // bits above it cannot influence the first set bit.
-                    self.emit(Opcode::Mov, [asm_arg(r32(S0)), asm_arg(r32(a))]);
-                    self.emit(Opcode::Or, [asm_arg(r32(S0)), asm_arg(1u32 << bits)]);
-                    self.emit(Opcode::Tzcnt, [asm_arg(r32(d)), asm_arg(r32(S0))]);
+                    self.emit(Opcode::Mov, [asm_arg(r32(scratch)), asm_arg(r32(a))]);
+                    self.emit(Opcode::Or, [asm_arg(r32(scratch)), asm_arg(1u32 << bits)]);
+                    self.emit(Opcode::Tzcnt, [asm_arg(r32(d)), asm_arg(r32(scratch))]);
                 } else {
                     self.emit(
                         Opcode::Tzcnt,
@@ -4013,23 +4063,24 @@ impl<'a> FunctionCompiler<'a> {
             }
             UnaryOp::Ctz => match narrow_bits(ty) {
                 Some(bits) => {
-                    self.emit(Opcode::Mov, [asm_arg(r32(0)), asm_arg(r32(a))]);
-                    self.emit(Opcode::Or, [asm_arg(r32(0)), asm_arg(1u32 << bits)]);
-                    self.emit(Opcode::Bsf, [asm_arg(r32(0)), asm_arg(r32(0))]);
-                    self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(0))]);
+                    self.emit(Opcode::Mov, [asm_arg(r32(scratch)), asm_arg(r32(a))]);
+                    self.emit(Opcode::Or, [asm_arg(r32(scratch)), asm_arg(1u32 << bits)]);
+                    self.emit(Opcode::Bsf, [asm_arg(r32(scratch)), asm_arg(r32(scratch))]);
+                    self.emit(Opcode::Mov, [asm_arg(r32(d)), asm_arg(r32(scratch))]);
                 }
                 None => {
                     let bits = if width == Type::I64 { 64 } else { 32 };
+                    let fallback = self.scratch1();
                     self.emit(
                         Opcode::Bsf,
-                        [asm_arg(reg(S0, width)), asm_arg(reg(a, width))],
+                        [asm_arg(reg(scratch, width)), asm_arg(reg(a, width))],
                     );
-                    self.emit(Opcode::Mov, [asm_arg(r32(1)), asm_arg(bits)]);
+                    self.emit(Opcode::Mov, [asm_arg(r32(fallback)), asm_arg(bits)]);
                     self.emit(
                         Opcode::Cmovcc(4),
-                        [asm_arg(reg(S0, width)), asm_arg(reg(S1, width))],
+                        [asm_arg(reg(scratch, width)), asm_arg(reg(fallback, width))],
                     );
-                    self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(S0))]);
+                    self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(scratch))]);
                 }
             },
             UnaryOp::Popcnt if !self.features.popcnt => {
@@ -4866,14 +4917,16 @@ impl<'a> FunctionCompiler<'a> {
         cases: &[i64],
         replica: bool,
     ) {
-        let (ty, x, plan, bounded) = self.prepare_switch(inst, arg, cases);
+        let offset = self.scratch0();
+        let table_base = self.scratch1();
+        let (ty, x, plan, bounded) = self.prepare_switch(inst, arg, cases, offset);
         let width = wide_ty(ty);
         let (min, span) = (plan.min, plan.span);
         // A value that fits a sign-extended 32-bit immediate.
         let imm = |this: &mut Self, value: u64| -> AsmOperand {
             if width == Type::I64 && i32::try_from(value as i64).is_err() {
-                this.emit(Opcode::Movabs, [asm_arg(r64(1)), asm_arg(value)]);
-                asm_arg(r64(1))
+                this.emit(Opcode::Movabs, [asm_arg(r64(table_base)), asm_arg(value)]);
+                asm_arg(r64(table_base))
             } else {
                 asm_arg(value as i64)
             }
@@ -4932,20 +4985,20 @@ impl<'a> FunctionCompiler<'a> {
             // upper half is already clear (64 bits wide, zero-extended from a
             // narrow type, or written by a 32-bit instruction) indexes the
             // table in place, unless the table address would overwrite it.
-            let rax = reg(S0, width);
+            let offset_reg = reg(offset, width);
             let in_place = min == 0
-                && x != S1
+                && x != table_base
                 && (width == Type::I64 || narrow_bits(ty).is_some() || self.zero_extended_i32(arg));
-            let index = if in_place { x } else { S0 };
+            let index = if in_place { x } else { offset };
             if in_place {
             } else if min == 0 {
-                self.emit(Opcode::Mov, [asm_arg(rax), asm_arg(reg(x, width))]);
+                self.emit(Opcode::Mov, [asm_arg(offset_reg), asm_arg(reg(x, width))]);
             } else {
                 let sub = imm(self, min);
-                if x != S0 {
-                    self.emit(Opcode::Mov, [asm_arg(rax), asm_arg(reg(x, width))]);
+                if x != offset {
+                    self.emit(Opcode::Mov, [asm_arg(offset_reg), asm_arg(reg(x, width))]);
                 }
-                self.emit(Opcode::Sub, [asm_arg(rax), asm_arg(sub)]);
+                self.emit(Opcode::Sub, [asm_arg(offset_reg), asm_arg(sub)]);
             }
             if !bounded {
                 self.emit(Opcode::Cmp, [asm_arg(reg(index, width)), asm_arg(span)]);
@@ -4957,26 +5010,34 @@ impl<'a> FunctionCompiler<'a> {
             self.emit(
                 Opcode::Lea,
                 [
-                    asm_arg(r64(1)),
+                    asm_arg(r64(table_base)),
                     asm_arg(symbol_memory(rip(), &table, Modifier::None)),
                 ],
             );
             let mut index = index;
             if let Some((targets, _)) = &compact_table {
-                let byte =
-                    offset_memory(&indexed(r64(1), r64(index), 1), (targets.len() * 4) as i128);
-                self.emit(Opcode::Movzx, [asm_arg(r32(0)), asm_arg(sized(byte, 8))]);
-                index = S0;
+                let byte = offset_memory(
+                    &indexed(r64(table_base), r64(index), 1),
+                    (targets.len() * 4) as i128,
+                );
+                self.emit(
+                    Opcode::Movzx,
+                    [asm_arg(r32(offset)), asm_arg(sized(byte, 8))],
+                );
+                index = offset;
             }
             self.emit(
                 Opcode::Movsxd,
                 [
-                    asm_arg(r64(0)),
-                    asm_arg(sized(indexed(r64(1), r64(index), (4i128) as u8), 32)),
+                    asm_arg(r64(offset)),
+                    asm_arg(sized(indexed(r64(table_base), r64(index), 4), 32)),
                 ],
             );
-            self.emit(Opcode::Add, [asm_arg(r64(0)), asm_arg(r64(1))]);
-            self.emit(Opcode::Jmp, [asm_arg(r64(0))]);
+            self.emit(
+                Opcode::Add,
+                [asm_arg(r64(offset)), asm_arg(r64(table_base))],
+            );
+            self.emit(Opcode::Jmp, [asm_arg(r64(offset))]);
             if replica {
                 return;
             }
@@ -5006,7 +5067,8 @@ impl<'a> FunctionCompiler<'a> {
                         let index = if first == 0 {
                             reg(x, width)
                         } else {
-                            let scratch = reg(if x == S1 { S0 } else { S1 }, width);
+                            let scratch =
+                                reg(if x == table_base { offset } else { table_base }, width);
                             let address = memory(r64(x), -i128::from(first));
                             self.emit(Opcode::Lea, [asm_arg(scratch), asm_arg(address)]);
                             scratch
@@ -5040,11 +5102,11 @@ impl<'a> FunctionCompiler<'a> {
             crate::select::MaskTestSource::Register(value) => {
                 let ty = plan::mask_test_type(self.ty(value), mask, self.goal)
                     .expect("selected mask test has an encodable immediate");
-                let a = self.use_reg(value, S0);
+                let a = self.use_reg(value, self.scratch0());
                 self.emit(Opcode::Test, [asm_arg(reg(a, ty)), asm_arg(mask as i32)]);
             }
             crate::select::MaskTestSource::Memory { addr, ty } => {
-                let at = self.mem(addr, S0, ty);
+                let at = self.mem(addr, self.scratch0(), ty);
                 self.emit(Opcode::Test, [asm_arg(&at), asm_arg(mask as i32)]);
             }
         }
@@ -5105,7 +5167,7 @@ impl<'a> FunctionCompiler<'a> {
                             return cond_code(cond);
                         }
                         (_, None, Some(Loc::Stack(slot))) => {
-                            let a = self.use_reg(args[0], S0);
+                            let a = self.use_reg(args[0], self.scratch0());
                             self.emit(
                                 Opcode::Cmp,
                                 [
@@ -5118,9 +5180,9 @@ impl<'a> FunctionCompiler<'a> {
                         _ => {}
                     }
                 }
-                let a = self.use_reg(args[0], S0);
+                let a = self.use_reg(args[0], self.scratch0());
                 if let Some(&addr) = self.selection.compare_memory.get(&inst) {
-                    let at = self.mem(addr, S1, ty);
+                    let at = self.mem(addr, self.scratch1(), ty);
                     self.emit(Opcode::Cmp, [asm_arg(reg(a, ty)), asm_arg(&at)]);
                     return cond_code(cond);
                 }
@@ -5131,7 +5193,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 let b = match imm {
                     Some(k) => asm_arg(k),
-                    None => asm_arg(reg(self.use_reg(args[1], S1), ty)),
+                    None => asm_arg(reg(self.use_reg(args[1], self.scratch1()), ty)),
                 };
                 self.emit(Opcode::Cmp, [asm_arg(reg(a, ty)), asm_arg(b)]);
                 cond_code(cond)
@@ -5181,7 +5243,7 @@ impl<'a> FunctionCompiler<'a> {
         let Some(&(addr, ty, imm)) = self.selection.compare_memory_immediate.get(&inst) else {
             return false;
         };
-        let at = self.mem(addr, S0, ty);
+        let at = self.mem(addr, self.scratch0(), ty);
         self.emit(Opcode::Cmp, [asm_arg(&at), asm_arg(imm)]);
         true
     }
@@ -5203,15 +5265,31 @@ impl<'a> FunctionCompiler<'a> {
             self.emit(Opcode::Or, [asm_arg(r64(0)), asm_arg(hi)]);
             return;
         }
-        let c = self.use_reg(value, S0);
+        let c = self.use_reg(value, self.scratch0());
         let r = reg(c, ty);
         self.emit(Opcode::Test, [asm_arg(r), asm_arg(r)]);
+    }
+
+    fn bank_active(&self) -> bool {
+        self.selection.default_gpr_effect != 0
+    }
+
+    fn scratch0(&self) -> u8 {
+        if self.audited_scratch { R10 } else { S0 }
+    }
+
+    fn scratch1(&self) -> u8 {
+        if self.audited_scratch { S3 } else { S1 }
+    }
+
+    fn copy_scratch(&self) -> u8 {
+        if self.bank_active() { R10 } else { S0 }
     }
 
     /// Emits `moves`, each `(dst, src)`, as if they all happened at once.
     /// Integer copies usually break cycles through r11. SIMD copies use reserved
     /// xmm14/ymm14/zmm14, preserving every lane without reserving frame storage.
-    /// emit_move uses only rax and xmm15/ymm15/zmm15 for memory transfers, so it
+    /// Slot copies use a different GPR and xmm15/ymm15/zmm15, so they
     /// cannot clobber either cycle temporary while draining a chain.
     fn parallel_copy(&mut self, moves: &[(Loc, Loc)]) {
         self.parallel_copy_with(moves, Self::emit_move);
@@ -5258,15 +5336,16 @@ impl<'a> FunctionCompiler<'a> {
             _ if dst == src => {}
             (Loc::Reg(d), Loc::Remat(value)) => self.rematerialize(d, value),
             (Loc::FReg(d), Loc::Remat(value)) => {
-                self.rematerialize(S0, value);
-                self.emit(Opcode::Movq, [asm_arg(xmm(d)), asm_arg(r64(S0))]);
+                self.rematerialize(self.copy_scratch(), value);
+                self.emit(
+                    Opcode::Movq,
+                    [asm_arg(xmm(d)), asm_arg(r64(self.copy_scratch()))],
+                );
             }
             (Loc::Stack(d), Loc::Remat(value)) => {
-                // Match stack-to-stack copies: rax is reserved, while
-                // rcx can already contain an outgoing argument. Keep the
-                // parallel-copy cycle temporary (r11) intact.
-                self.rematerialize(S0, value);
-                self.store_spill(d, S0);
+                // Keep the parallel-copy cycle temporary intact.
+                self.rematerialize(self.copy_scratch(), value);
+                self.store_spill(d, self.copy_scratch());
             }
             (Loc::Reg(d), Loc::Reg(s)) => {
                 self.emit(Opcode::Mov, [asm_arg(r64(d)), asm_arg(r64(s))])
@@ -5320,8 +5399,8 @@ impl<'a> FunctionCompiler<'a> {
                 );
             }
             (Loc::Stack(d), Loc::Stack(s)) => {
-                self.load_spill(S0, s);
-                self.store_spill(d, S0);
+                self.load_spill(self.copy_scratch(), s);
+                self.store_spill(d, self.copy_scratch());
             }
         }
     }
@@ -5477,7 +5556,7 @@ impl<'a> FunctionCompiler<'a> {
     /// Resolve every address leaf before the destination write, including
     /// an address/result register alias. Complete the ordinary spill home.
     fn signed_load(&mut self, addr: Value, from: Type, result: Option<Value>) {
-        let at = self.mem(addr, S0, from);
+        let at = self.mem(addr, self.scratch0(), from);
         let d = self.def_reg(result);
         let to = reg(d, result.map_or(Type::I32, |v| self.ty(v)));
         let op = if from == Type::I32 {
@@ -5579,13 +5658,13 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
-    /// The register to compute `result` into: its own, or rax if it is
+    /// The register to compute `result` into: its own, or scratch if it is
     /// spilled (or an alias, whose value is never read).
     fn def_reg(&self, result: Option<Value>) -> u8 {
         let value = result.expect("instruction has a result");
         match self.defined(value) {
             Some(Loc::Reg(r)) => r,
-            _ => S0,
+            _ => self.scratch0(),
         }
     }
 
@@ -5742,6 +5821,75 @@ impl<'a> FunctionCompiler<'a> {
         }
         self.emit_encoded(opcode, operands, lock);
     }
+    #[cfg(debug_assertions)]
+    fn check_audited_gpr_writes(&self, opcode: Opcode, operands: &[AsmOperand]) {
+        const WIDENED: u16 = (1 << RAX) | (1 << RCX) | (1 << RDX);
+        let Some(inst) = self.current_inst else {
+            return;
+        };
+        let Some(declared) = self.selection.declared_gpr_effect(inst) else {
+            return;
+        };
+        let gpr = |op: &AsmOperand| match *op {
+            AsmOperand::Register(reg) if reg.class == RegisterClass::Gpr => 1u16 << reg.number,
+            _ => 0,
+        };
+        let written = match opcode {
+            Opcode::Call => WIDENED,
+            Opcode::Cqo | Opcode::Cdq => 1 << RDX,
+            Opcode::Div | Opcode::Idiv | Opcode::Mul => (1 << RAX) | (1 << RDX),
+            Opcode::Imul if operands.len() == 1 => (1 << RAX) | (1 << RDX),
+            Opcode::Cmp | Opcode::Test | Opcode::Push | Opcode::Jmp | Opcode::Jcc(_) => 0,
+            _ => operands.first().map_or(0, gpr),
+        } & WIDENED;
+        if written & !declared == 0 {
+            return;
+        }
+        let data = self.func.inst_data(inst);
+        let mut allowed = declared;
+        if data.call_args().is_some() || matches!(data, InstData::Return { .. }) {
+            // The boundary audit covers ABI-register writes. Calls may write
+            // these for argument setup and again when executing CALL.
+            allowed |= WIDENED;
+        }
+        for &value in self.func.inst_results(inst) {
+            if let Some(Loc::Reg(reg)) = self.defined(value) {
+                allowed |= 1 << reg;
+            }
+        }
+        for (edge, dest) in data.branch_dests().iter().enumerate() {
+            for &param in self.func.block_params(dest.block) {
+                for part in [
+                    regalloc::ValuePart::low(param),
+                    regalloc::ValuePart::high(param),
+                ] {
+                    if let Some(Loc::Reg(reg)) = self.alloc.param_loc(dest.block, part) {
+                        allowed |= 1 << reg;
+                    }
+                }
+            }
+            for &(destination, _) in self.alloc.edits.edge(inst, edge) {
+                if let Loc::Reg(reg) = destination {
+                    allowed |= 1 << reg;
+                }
+            }
+        }
+        if let Some(index) = self.allocation_index {
+            let edit = self.alloc.edits.instruction(index);
+            for &(destination, _) in edit.before.iter().chain(&edit.after) {
+                if let Loc::Reg(reg) = destination {
+                    allowed |= 1 << reg;
+                }
+            }
+        }
+        assert_eq!(
+            written & !allowed,
+            0,
+            "{}: {inst:?} ({data:?}) emitted {opcode:?} with undeclared GPR writes",
+            self.func.name,
+        );
+    }
+
     fn emit_encoded<const N: usize>(
         &mut self,
         opcode: Opcode,
@@ -5798,6 +5946,8 @@ impl<'a> FunctionCompiler<'a> {
                 ));
             }
         }
+        #[cfg(debug_assertions)]
+        self.check_audited_gpr_writes(opcode, &operands);
         self.out.instruction(opcode, operands, lock);
     }
 }

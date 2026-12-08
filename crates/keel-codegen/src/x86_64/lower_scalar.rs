@@ -173,7 +173,8 @@ impl FunctionCompiler<'_> {
                     (args[2], args[1], cc)
                 };
                 self.emit_move(Loc::Reg(d), self.loc(first));
-                let other = self.use_reg(second, S2);
+                let scratch = if self.audited_scratch { self.scratch1() } else { S2 };
+                let other = self.use_reg(second, scratch);
                 self.emit(
                     Opcode::Cmovcc(condition(cc)),
                     [asm_arg(r64(d)), asm_arg(r64(other))],
@@ -270,7 +271,7 @@ impl FunctionCompiler<'_> {
     }
 
     fn convert_int(&mut self, op: ConvertOp, ty: Type, arg: Value, d: u8) {
-        let a = self.use_reg(arg, S0);
+        let a = self.use_reg(arg, self.scratch0());
         let from = self.ty(arg);
         match op {
             ConvertOp::Sext => match from {

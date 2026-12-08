@@ -939,6 +939,209 @@ fn fold_memory_compare_immediates(
     }
 }
 
+/// Scalar call gathers are parallel and consume their operands before writing
+/// the result registers. Complex ABI forms retain the default scratch effect.
+pub(super) fn audit_boundaries(
+    func: &Function,
+    named: &sysv::Placement,
+    selection: &mut crate::select::Selection,
+) {
+    let word = |ty: Type| !matches!(ty, Type::I128 | Type::F80) && !ty.is_vector();
+    let plain = |sig: &keel_ir::Signature| {
+        sig.x86_vector_abi.is_none()
+            && sig
+                .params
+                .iter()
+                .all(|p| p.purpose == Purpose::Normal && word(p.ty))
+            && sig.returns.len() <= 1
+            && sig.returns.iter().all(|p| word(p.ty))
+    };
+    let mut placement = sysv::Placement::default();
+    for (_, inst) in func.layout_insts() {
+        if selection.covered(inst) {
+            continue;
+        }
+        let audit = match func.inst_data(inst) {
+            InstData::Jump { .. } => true,
+            InstData::Return { .. } => {
+                plain(&func.sig) && named.locs.iter().all(|loc| matches!(loc, ArgLoc::Value(_)))
+            }
+            InstData::Call { .. }
+            | InstData::CallIndirect { .. }
+            | InstData::ReturnCall { .. }
+            | InstData::ReturnCallIndirect { .. } => {
+                let (args, sig) = lowering::call_operands(func, inst).expect("ordinary call");
+                if !plain(sig) || args.has_explicit_abi() {
+                    false
+                } else {
+                    placement.fill_signature(sig, arg_kinds(func, sig, args));
+                    placement
+                        .locs
+                        .iter()
+                        .all(|loc| matches!(loc, ArgLoc::Value(Slot::Regs(_, None))))
+                }
+            }
+            _ => false,
+        };
+        if audit {
+            selection.declare_gpr_effect(inst, 0);
+        }
+    }
+}
+
+/// Expose registers for scalar recipes that use only R10 and R11.
+pub(super) fn audit_scalar(
+    func: &Function,
+    covers: &mut Covers,
+    features: keel_asm_ir::x86::Features,
+) {
+    let selection = &mut covers.selection;
+    let ty = |value| func.value_type(func.resolve(value));
+    let integer = |ty: Type| matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr);
+    for (_, inst) in func.layout_insts() {
+        if selection.covered(inst) || selection.declared_gpr_effect(inst).is_some() {
+            continue;
+        }
+        let effect = {
+            let indexed = |addr| {
+                selection
+                    .indexed_addresses
+                    .contains_key(&func.resolve(addr))
+            };
+            let plain_cmp = |i| {
+                matches!(func.inst_data(i), InstData::Icmp { args, .. } if integer(ty(args[0])))
+                    && !selection.conditions.contains_key(&i)
+                    && !selection.mask_tests.contains_key(&i)
+                    && !selection
+                        .compare_memory
+                        .get(&i)
+                        .is_some_and(|&addr| indexed(addr))
+                    && !selection
+                        .compare_memory_immediate
+                        .get(&i)
+                        .is_some_and(|&(addr, _, _)| indexed(addr))
+            };
+            match *func.inst_data(inst) {
+                InstData::Iconst { ty, .. } if integer(ty) => 0,
+                InstData::SymbolAddr { .. } | InstData::StackAddr { .. } => 0,
+                InstData::Convert { ty: dest, arg, .. } if integer(dest) && integer(ty(arg)) => {
+                    if selection
+                        .signed_loads
+                        .get(&inst)
+                        .is_some_and(|&(addr, _)| indexed(addr))
+                    {
+                        continue;
+                    }
+                    0
+                }
+                InstData::Binary { op, args } if integer(ty(args[0])) => {
+                    if selection
+                        .binary_memory
+                        .get(&inst)
+                        .is_some_and(|&addr| indexed(addr))
+                    {
+                        continue;
+                    }
+                    match op {
+                        BinaryOp::Iadd
+                        | BinaryOp::Isub
+                        | BinaryOp::Imul
+                        | BinaryOp::Ptradd
+                        | BinaryOp::And
+                        | BinaryOp::Or
+                        | BinaryOp::Xor => 0,
+                        BinaryOp::Shl
+                        | BinaryOp::Ushr
+                        | BinaryOp::Sshr
+                        | BinaryOp::Rotl
+                        | BinaryOp::Rotr => {
+                            if folded_imm(func, func.inst_data(inst)).is_some()
+                                || features.bmi2
+                                    && matches!(op, BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr)
+                            {
+                                0
+                            } else {
+                                1 << RCX
+                            }
+                        }
+                        BinaryOp::Smulhi | BinaryOp::Umulhi => {
+                            if narrow_bits(ty(args[0])).is_some() {
+                                1 << RAX
+                            } else {
+                                (1 << RAX) | (1 << RDX)
+                            }
+                        }
+                        BinaryOp::Sdiv | BinaryOp::Srem | BinaryOp::Udiv | BinaryOp::Urem
+                            if reducible_divisor(func, func.inst_data(inst)).is_none()
+                                && !selection.division_remainders.contains_key(&inst) =>
+                        {
+                            (1 << RAX) | (1 << RDX)
+                        }
+                        _ => continue,
+                    }
+                }
+                InstData::Load { addr, ty, .. }
+                    if ty != Type::I128 && ty != Type::F80 && !indexed(addr) =>
+                {
+                    0
+                }
+                InstData::Store { value, addr, .. }
+                    if !matches!(ty(value), Type::I128 | Type::F80) && !indexed(addr) =>
+                {
+                    0
+                }
+                InstData::Unary {
+                    op: UnaryOp::Ctz,
+                    arg,
+                } if integer(ty(arg)) => 0,
+                InstData::Icmp { .. } if plain_cmp(inst) => 0,
+                InstData::Select {
+                    args: [cond, yes, _],
+                } if integer(ty(cond))
+                    && (integer(ty(yes)) || matches!(ty(yes), Type::F32 | Type::F64)) =>
+                {
+                    if let Some(&compare) = selection.select_compares.get(&inst) {
+                        if !plain_cmp(compare)
+                            && !(matches!(ty(yes), Type::F32 | Type::F64)
+                                && matches!(func.inst_data(compare), InstData::Fcmp { .. }))
+                        {
+                            continue;
+                        }
+                    } else if matches!(selection.mask_tests.get(&inst),
+                        Some(&(crate::select::MaskTestSource::Memory { addr, .. }, _)) if indexed(addr))
+                    {
+                        continue;
+                    }
+                    0
+                }
+                InstData::Brif { cond, .. }
+                    if integer(ty(cond)) && !selection.mask_tests.contains_key(&inst) =>
+                {
+                    let cond = func.resolve(cond);
+                    if selection
+                        .memory_update_branches
+                        .get(&inst)
+                        .is_some_and(|plan| indexed(plan.addr))
+                        || selection
+                            .compare_memory_immediate
+                            .get(&inst)
+                            .is_some_and(|&(addr, _, _)| indexed(addr))
+                        || covers.fused_compares.contains(&cond)
+                            && !matches!(func.value_def(cond), ValueDef::Result(compare, _) if plain_cmp(compare))
+                    {
+                        continue;
+                    }
+                    0
+                }
+                InstData::Switch { arg, .. } if integer(ty(arg)) => 0,
+                InstData::Trap => 0,
+                _ => continue,
+            }
+        };
+        selection.declare_gpr_effect(inst, effect);
+    }
+}
+
 /// Keep scalar values in their first ABI register when interference permits.
 pub(super) fn prefer_abi_gprs(
     func: &Function,

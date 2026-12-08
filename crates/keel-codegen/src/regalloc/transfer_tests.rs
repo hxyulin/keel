@@ -272,6 +272,7 @@ fn range_intersections_match_pairwise_inclusive_overlap() {
         ranges: Ranges::from(ranges),
         crosses_call: false,
         preserved_gprs: 0,
+        forbidden_gprs: 0,
         float: false,
         vector: false,
         spill_units: 1,

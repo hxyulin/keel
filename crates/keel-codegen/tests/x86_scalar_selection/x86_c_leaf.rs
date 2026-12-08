@@ -107,6 +107,102 @@ block0(v0: ptr, v1: ptr, v2: ptr):
 }
 
 #[test]
+fn bounded_register_only_leaf_saves_rbx_without_an_rbp_frame() {
+    let source = "func @sum(i64,i64,i64,i64,i64) -> i64 {
+block0(v0:i64,v1:i64,v2:i64,v3:i64,v4:i64):
+ v5 = iadd v0,v1
+ v6 = iadd v2,v3
+ v7 = iadd v4,v5
+ v8 = iadd v6,v7
+ return v8
+}";
+    let tier = AllocationTier::Bounded;
+    let call_sites = keel_codegen::regalloc::CallSiteAllocator { base: tier };
+    for allocator in [&tier as &dyn RegisterAllocator, &call_sites] {
+        let (text, _, cfi) = compile(
+            source,
+            SelectionTier::Full,
+            allocator,
+            &Pools {
+                caller_saved: &[6, 7, 8],
+                ..keel_codegen::x86_64::REGISTERS
+            },
+            false,
+        );
+        assert!(text.contains("\tpush\trbx"), "{text}");
+        assert!(text.contains("\tpop\trbx"), "{text}");
+        assert!(
+            !text.contains("rbp") && !text.contains("\tsub\trsp"),
+            "{text}"
+        );
+        assert!(cfi.contains(&Cfi::DefCfa {
+            register: 7,
+            offset: 8,
+        }));
+        assert!(cfi.contains(&Cfi::DefCfaOffset(16)));
+        assert!(cfi.contains(&Cfi::Offset {
+            register: 3,
+            offset: -16,
+        }));
+    }
+}
+
+#[test]
+fn bounded_leaf_keeps_mask_in_a_caller_saved_register() {
+    let source = "func @lookup(ptr, ptr) -> ptr {
+block0(v0: ptr, v1: ptr):
+ v2 = load.ptr v0
+ v3 = load.i32 v1
+ v4 = iconst.i32 1
+ v5 = iconst.i64 8
+ v6 = ptradd v0, v5
+ v7 = load.i32 v6
+ v8 = shl v4, v7
+ v9 = isub v8, v4
+ v10 = and v3, v9
+ v11 = uext.i64 v10
+ v12 = ptradd v2, v11
+ return v12
+}";
+    let tier = AllocationTier::Bounded;
+    let call_sites = keel_codegen::regalloc::CallSiteAllocator { base: tier };
+    for allocator in [&tier as &dyn RegisterAllocator, &call_sites] {
+        let (text, bytes, cfi) = compile(
+            source,
+            SelectionTier::Full,
+            allocator,
+            &keel_codegen::x86_64::REGISTERS,
+            false,
+        );
+        assert_leaf(&text, &bytes, &cfi);
+        assert!(text.contains(", cl"), "{text}");
+        assert!(text.contains("dword ptr [rsi"), "{text}");
+    }
+}
+
+#[test]
+fn bounded_trailing_zeros_preserve_live_abi_registers() {
+    let source = "func @count(i64, i64, i64, i64) -> i64 cc(c) {
+block0(v0: i64, v1: i64, v2: i64, v3: i64):
+ v4 = ctz v0
+ v5 = iadd v4, v2
+ v6 = iadd v5, v3
+ return v6
+}";
+    let (text, bytes, cfi) = compile(
+        source,
+        SelectionTier::Full,
+        &AllocationTier::Bounded,
+        &keel_codegen::x86_64::REGISTERS,
+        false,
+    );
+    assert_leaf(&text, &bytes, &cfi);
+    assert!(text.contains("\tbsf\tr10, rdi"), "{text}");
+    assert!(text.contains("\tcmove\tr10, r11"), "{text}");
+    assert!(text.contains(", rdx") && text.contains(" + rcx"), "{text}");
+}
+
+#[test]
 fn size_restores_a_fixed_empty_frame_with_a_single_pop() {
     use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
 

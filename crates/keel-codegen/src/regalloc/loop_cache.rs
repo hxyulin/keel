@@ -63,6 +63,10 @@ pub(super) fn repair(
         .fold(input.selection.segment_gprs, |mask, &register| {
             mask | register_bit(register)
         });
+    // Loop homes extend over control edges as well as instructions. Keep
+    // registers with target-specific effects out of this repair until both
+    // the edge and body writes participate in its region check.
+    let caller_mask = caller_mask & !u64::from(input.selection.default_gpr_effect);
     for (natural, preheader, entry) in candidates.into_iter().take(MAX_LOOPS) {
         // Other edits may own registers independently of their intervals.
         if reserved.contains(&preheader)

@@ -168,9 +168,9 @@ impl AllocationInput<'_> {
         }
     }
 
-    /// Allocatable registers destroyed by this sequence. Other registers are
-    /// globally reserved, even in sequences that do not explicitly use them.
+    /// Allocatable registers clobbered by this sequence, including ABI calls.
     pub fn for_each_clobber(&self, inst: Inst, mut visit: impl FnMut(Loc)) {
+        let mut effect = self.selection.gpr_effect(inst);
         if (self.is_call)(self.func.inst_data(inst)) {
             let preserved = self
                 .selection
@@ -179,12 +179,21 @@ impl AllocationInput<'_> {
                 .copied()
                 .unwrap_or(0);
             for &r in self.pools.caller_saved {
-                if preserved & 1u64.checked_shl(r.into()).unwrap_or(0) == 0 {
+                let bit = 1u16.checked_shl(r.into()).unwrap_or(0);
+                if effect & bit != 0 || preserved & 1u64.checked_shl(r.into()).unwrap_or(0) == 0 {
                     visit(Loc::Reg(r));
+                    effect &= !bit;
                 }
             }
             for &r in self.pools.float_caller_saved {
                 visit(Loc::FReg(r));
+            }
+        }
+        while effect != 0 {
+            let loc = Loc::Reg(effect.trailing_zeros() as u8);
+            effect &= effect - 1;
+            if self.permits(loc) {
+                visit(loc);
             }
         }
     }

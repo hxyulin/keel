@@ -252,6 +252,7 @@ fn assert_reference_equivalence(
                 ranges: [(b.start(), b.end())],
                 crosses_call: b.crosses_call,
                 preserved_gprs: b.preserved_gprs,
+                forbidden_gprs: 0,
                 float: b.float,
                 vector: b.vector,
                 spill_units: b.spill_units,
