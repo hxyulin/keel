@@ -69,12 +69,22 @@ pub struct InlineBudget {
     pub reserve_used: usize,
     reserve_sites: usize,
     pub(crate) limits: InlineLimits,
+    merged_round_limit: usize,
 }
 impl InlineBudget {
     pub(crate) fn new(module: &Module) -> Self {
         Self {
             limit: Self::allowance(module),
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn set_merged_allowance(&mut self, allowance: usize) {
+        if allowance != 0 {
+            self.limit = self.limit.max(allowance);
+            self.merged_round_limit = (allowance
+                / (FULL_MIN_MODULE_GROWTH / cost::MAX_MODULE_GROWTH))
+                .clamp(cost::MAX_MODULE_GROWTH, cost::MAX_MERGED_ROUND_GROWTH);
         }
     }
 }
@@ -202,7 +212,10 @@ fn run_selected(
         ..policy
     };
     let sites = context.sites.as_deref_mut();
-    let report = if budgeted {
+    let merged = context.budget.merged_round_limit != 0
+        && policy.cost == InlineCost::Default
+        && policy.admit_noninterposable;
+    let report = if budgeted || merged {
         run_observed_policy_budgeted(module, sites, policy, Some(callers), context.budget)
     } else {
         run_observed_policy_scoped(module, sites, policy, Some(callers))

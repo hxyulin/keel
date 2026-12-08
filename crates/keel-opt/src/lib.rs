@@ -1376,10 +1376,9 @@ impl<'a> Pipeline<'a> {
         self
     }
 
-    /// The least ordinary inlining allowance. A module merged from several
-    /// inputs passes the sum of [`InlineBudget::allowance`] over them, so
-    /// merging never leaves less inlining room than compiling the inputs
-    /// separately.
+    /// Enables merged-module inlining with the sum of [`InlineBudget::allowance`]
+    /// over the inputs. Full uses that sum as a floor. Balanced scales its
+    /// per-round allowance from that sum up to a fixed ceiling.
     pub fn inline_allowance(mut self, instructions: usize) -> Self {
         self.inline_allowance = instructions;
         self
@@ -1735,12 +1734,12 @@ fn execute_sequence(
     let uses_inline_budget = passes.iter().any(|pass| pass.uses_inline_budget());
     let mut inline_budget = if uses_inline_budget {
         let mut budget = InlineBudget::new(module);
-        budget.limit = budget.limit.max(trace.inline_allowance);
         budget.limits = trace.inline_limits;
         budget
     } else {
         InlineBudget::default()
     };
+    inline_budget.set_merged_allowance(trace.inline_allowance);
     let parallel_workers = trace.workers.get().min(parallel::MAX_WORKERS);
     let can_batch = parallel_workers > 1
         && !audit_unchanged

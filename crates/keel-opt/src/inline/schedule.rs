@@ -2,8 +2,9 @@
 use super::clone::{inline_call, two_functions};
 use super::cost::{
     CHEAP_SITE_GROWTH, CallerLedger, LARGE_WRAPPER_GROWTH, LARGE_WRAPPER_SITE_STACK,
-    LARGE_WRAPPER_STACK, MAX_MODULE_GROWTH, MAX_SCC_CALLER_INSTRUCTIONS, MAX_STACK, ModuleLedger,
-    SiteCost, Verdict, budget_verdict, charge, cheap_helper, code_insts, code_size, inline_cost,
+    LARGE_WRAPPER_STACK, MAX_MODULE_GROWTH, MAX_SCC_CALLER_INSTRUCTIONS, MAX_STACK,
+    MERGED_LARGE_CALLER_BLOCKS, MERGED_LARGE_CALLER_SITE_GROWTH, ModuleLedger, SiteCost, Verdict,
+    budget_verdict, charge, cheap_helper, code_insts, code_size, inline_cost, merged_callee_fits,
     profitability_reason, small_scc_wrapper, tiny_priority_leaf,
 };
 use super::eligibility::eligibility_reason;
@@ -68,16 +69,18 @@ pub(super) fn run_observed_policy_budgeted(
         cost: cost_policy,
         target,
     } = policy;
+    let merged = shared.merged_round_limit != 0 && cost_policy == InlineCost::Default;
     let limits = shared.limits;
     let admit_aarch64_helpers = cheap_reserve && target == crate::VectorTarget::Aarch64Neon;
     let flatten = module.functions.iter().any(|f| f.attrs.flatten);
-    let roots = if cost_policy == InlineCost::Size {
+    let count_references = cost_policy == InlineCost::Size || merged;
+    let roots = if count_references {
         crate::assembly_symbols::roots(module)
     } else {
         FxHashSet::default()
     };
     let mut calls = FxHashMap::<String, usize>::default();
-    if cost_policy == InlineCost::Size {
+    if count_references {
         for function in &module.functions {
             for (_, instruction) in function.layout_insts() {
                 let reference = match function.inst_data(instruction) {
@@ -101,7 +104,7 @@ pub(super) fn run_observed_policy_budgeted(
     };
     // Growing an interpreter's dispatch function can change register
     // pressure and edge copies throughout its hot loop.
-    let large_dispatch = (cost_policy == InlineCost::Size && removable_limit > 128).then(|| {
+    let large_dispatch = (merged || (cost_policy == InlineCost::Size && removable_limit > 128)).then(|| {
         module
             .functions
             .iter()
@@ -184,16 +187,30 @@ pub(super) fn run_observed_policy_budgeted(
     let mut rejected = FxHashMap::default();
     let mut specialization_only = FxHashSet::default();
     let mut expanded_removable = FxHashSet::default();
-    let mut specialized = super::specialize::Cache::default();
+    let mut specialized = super::specialize::Cache::new(merged);
     for (index, f) in module.functions.iter().enumerate() {
         if cost_policy == InlineCost::LateRecordCopy && !super::cost::late_record_copy(f) {
             continue;
         }
         let legality = eligibility_reason(f, admit_noninterposable);
+        // A local body with one direct reference can disappear after inlining.
+        // Even in an SCC, contracting this edge leaves the other calls out of
+        // line. Self-calls and the normal stack and growth limits still apply.
+        let merged_single_use = merged && removable(f) && merged_callee_fits(f, true);
+        if merged_single_use {
+            expanded_removable.insert(index);
+        }
         let profitability =
             if legality.is_none() && !flatten && cost_policy != InlineCost::LateRecordCopy {
                 profitability_reason(f, admit_noninterposable, admit_aarch64_helpers, limits)
                     .filter(|&reason| {
+                        if merged {
+                            return !(merged_single_use
+                                || matches!(
+                                    reason,
+                                    "profitability_blocks" | "profitability_instructions"
+                                ) && merged_callee_fits(f, false));
+                        }
                         // A private body with one unaliased call site can
                         // disappear after expansion. Give it a larger native
                         // instruction allowance while retaining the stack cap.
@@ -219,13 +236,13 @@ pub(super) fn run_observed_policy_budgeted(
         let recursion = !f.attrs.noinline && cyclic[index];
         let reason = if f.attrs.noinline {
             Some("noinline")
-        } else if recursion && !wrappers.contains(&f.name) {
+        } else if recursion && !wrappers.contains(&f.name) && !merged_single_use {
             Some("recursive_callee")
         } else {
             legality.or(profitability)
         };
         if let Some(reason) = reason {
-            if cheap_reserve
+            if (cheap_reserve || merged)
                 && matches!(
                     reason,
                     "profitability_blocks" | "profitability_instructions"
@@ -380,7 +397,12 @@ pub(super) fn run_observed_policy_budgeted(
     let mut module_ledger = if cheap_reserve {
         ModuleLedger {
             growth: shared.used,
-            limit: shared.limit,
+            limit: if merged {
+                // Leave the later guard-only pass its full allowance.
+                shared.limit.saturating_sub(super::guard::MAX_MODULE_GROWTH)
+            } else {
+                shared.limit
+            },
             reserve_growth: shared.reserve_used,
             reserve_sites: shared.reserve_sites,
             limits,
@@ -388,7 +410,11 @@ pub(super) fn run_observed_policy_budgeted(
     } else {
         ModuleLedger {
             growth: 0,
-            limit: MAX_MODULE_GROWTH,
+            limit: if merged {
+                shared.merged_round_limit
+            } else {
+                MAX_MODULE_GROWTH
+            },
             reserve_growth: 0,
             reserve_sites: 0,
             limits,
@@ -513,7 +539,14 @@ pub(super) fn run_observed_policy_budgeted(
                 |s| specialized.bodies[s].function.as_ref(),
             );
             if !requested && large_dispatch_caller && expanded_removable.contains(&t) {
-                Some(("large dispatch caller", "size_dispatch_growth"))
+                Some((
+                    "large dispatch caller",
+                    if merged {
+                        "merged_dispatch_growth"
+                    } else {
+                        "size_dispatch_growth"
+                    },
+                ))
             } else if caller.attrs.fast_math != callee.attrs.fast_math {
                 Some(("floating math mode mismatch", "math_mode_mismatch"))
             } else if decl.sig != callee.sig {
@@ -526,6 +559,18 @@ pub(super) fn run_observed_policy_budgeted(
                 Some(("target feature mismatch", "target_feature_mismatch"))
             } else if callee.name == caller.name {
                 Some(("recursive callee", "recursive_callee"))
+            } else if merged
+                && !requested
+                && (large_dispatch_caller || caller.num_blocks() >= MERGED_LARGE_CALLER_BLOCKS)
+                && specialization
+                    .map_or_else(
+                        || *template_costs[t].get_or_insert_with(|| inline_cost(callee)),
+                        |s| specialized.bodies[s].cost,
+                    )
+                    .0
+                    > MERGED_LARGE_CALLER_SITE_GROWTH
+            {
+                Some(("large caller", "merged_dispatch_growth"))
             } else if !requested && callee.attrs.cold && !caller.attrs.cold && !caller.attrs.flatten
             {
                 Some(("cold callee", "cold_callee"))

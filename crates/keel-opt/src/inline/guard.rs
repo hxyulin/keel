@@ -9,7 +9,7 @@ use keel_ir::{
 };
 
 const MAX_GUARD_INSTS: usize = 8;
-const MAX_MODULE_GROWTH: usize = 4096;
+pub(super) const MAX_MODULE_GROWTH: usize = 4096;
 const MAX_CALLER_GROWTH: usize = 1024;
 const MAX_MODULE_SITES: usize = 256;
 

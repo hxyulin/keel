@@ -73,6 +73,8 @@ pub(super) const MAX_CALLS: usize = 128;
 // costs no more than its call does not count against MAX_CALLS.
 pub(super) const CALL_SITE_COST: usize = 5;
 pub(super) const MAX_MODULE_GROWTH: usize = 16_384;
+// Balanced scales from the input allowances up to six ordinary modules.
+pub(super) const MAX_MERGED_ROUND_GROWTH: usize = 6 * MAX_MODULE_GROWTH;
 // Preserve the old three Full rounds' aggregate allowance for small modules.
 pub(super) const FULL_MIN_MODULE_GROWTH: usize = 196_608;
 // Charge at most 50% of entry IR above the small-module floor, across all rounds.
@@ -519,6 +521,21 @@ pub(super) fn profitability_reason(
         None
     }
 }
+
+/// A merged caller can eliminate transport and tag checks in a helper that
+/// exceeds the ordinary thresholds. Bound the whole clone, including the
+/// slow paths. A single-use body can also disappear after the clone.
+pub(super) fn merged_callee_fits(f: &Function, single_use: bool) -> bool {
+    let (blocks, instructions) = if single_use { (36, 256) } else { (20, 112) };
+    at_most(f.blocks(), blocks)
+        && at_most(code_insts(f), instructions)
+        && f.stack_slots().map(|(_, s)| u64::from(s.size)).sum::<u64>() <= MAX_STACK
+}
+
+/// Keep the larger merged admissions out of dispatch loops and limit
+/// expansion in functions that have already absorbed many blocks.
+pub(super) const MERGED_LARGE_CALLER_BLOCKS: usize = 200;
+pub(super) const MERGED_LARGE_CALLER_SITE_GROWTH: usize = 40;
 
 /// One call site and its callee, summarized for the budget check.
 #[derive(Clone, Copy, Debug)]

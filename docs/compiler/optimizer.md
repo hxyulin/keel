@@ -545,8 +545,14 @@ and caller frame restrictions remain active. An existing matching incoming guard
 prevents wrapping the retained call again. Balanced and Size keep their existing
 pipelines.
 A module merged from several inputs gets at least the sum of their Full
-allowances (`Pipeline::inline_allowance`). A frontend can change the size limits
-on a callee, a caller's growth and its number of inlined calls with
+allowances (`Pipeline::inline_allowance`). Full sets aside 4096 instructions of
+that allowance for `inline-guards`. Balanced scales its per-round limit by
+the same input allowances, from 16,384 to at most 98,304 instructions.
+The C driver supplies the merged allowance for `cc -flto`.
+`--internalize main` lets a closed executable drop definitions after inlining
+removes their last reference.
+A frontend can change the size limits on a callee, a caller's growth and its
+number of inlined calls with
 `Pipeline::inline_limits`. Reports include the allowance,
 cumulative ordinary and reserve charges, and each site's admission or first
 rejection reason. The binding-aware variants also admit public definitions
@@ -657,6 +663,28 @@ fresh Full allowance; repeated Full passes inside it share charges. Cleanup
 never refunds charges, and cloned IR never enlarges the allowance. Caller
 instruction, site-count and stack-growth ledgers still reset per invocation;
 the recursive caller frame check observes slots from earlier rounds.
+
+Balanced and Full can admit a helper that exceeds the ordinary block or
+instruction thresholds in a merged module. The larger allowance covers up
+to 20 blocks and 112 instructions. A local definition with one direct
+reference and no address or assembly reference can use up to 36 blocks and
+256 instructions, since unused-function elimination can remove its original
+body. That rule can also contract an edge in a call cycle. The caller
+retains recursive calls and the recursive stack limit. Both allowances cap
+the callee's declared stack at 512 bytes and preserve the binding, ABI and
+growth checks.
+
+A dispatch function with a switch of at least 64 cases declines the
+single-use allowance. Such callers and callers with at least 200 blocks
+admit at most 40 instructions per ordinary site. Explicit inline requests
+still follow their usual rules.
+
+At a merged site rejected for callee blocks or instructions, Balanced and
+Full can try a temporary template with the call's literal integer operands.
+The clone must pass the ordinary profitability checks after scalar and CFG
+cleanup and cost at most 48 instructions and half the original cost. The
+inliner charges and copies the simplified template. Each round tries at most
+384 combinations across the module and four per callee.
 
 Full's `inline-cheap-reserve` has a separate allowance for cheap recursive
 wrappers in callers initially larger than 8,192 instructions. A wrapper must

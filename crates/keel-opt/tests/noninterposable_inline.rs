@@ -27,6 +27,50 @@ fn scalar(attrs: &str, sig: &str, body: &str) -> String {
 }
 
 #[test]
+fn merged_inlines_a_single_use_cycle_member_without_unrolling_the_cycle() {
+    let source = "func @first() local {
+block0:
+ call @second()
+ return
+}
+func @second() local {
+block0:
+ call @first()
+ return
+}
+func @entry() {
+block0:
+ call @first()
+ return
+}";
+    for escapes in [false, true] {
+        let mut text = source.to_string();
+        if escapes {
+            text += "\ndata @address = align 8 { ptr @second }\n";
+        }
+        let mut module = keel_ir::parse(&text).unwrap();
+        let allowance = keel_opt::InlineBudget::allowance(&module);
+        let passes = ["inline-noninterposable", "unused-functions"];
+        for _ in 0..3 {
+            keel_opt::Pipeline::named(&passes)
+                .unwrap()
+                .inline_allowance(allowance)
+                .run(&mut module)
+                .unwrap();
+            keel_ir::verify_module(&module).unwrap();
+        }
+        assert_eq!(module.functions.iter().any(|f| f.name == "second"), escapes);
+        assert_eq!(calls(&module, "first"), 1);
+        let first = module.functions.iter().find(|f| f.name == "first").unwrap();
+        assert!(first.to_string().contains(if escapes {
+            "call @second"
+        } else {
+            "call @first"
+        }));
+    }
+}
+
+#[test]
 fn admission_requires_both_explicit_pass_and_definition_contract() {
     for pass in ["inline", "inline-noninterposable"] {
         for attrs in [

@@ -81,6 +81,67 @@ fn module_growth_is_exactly_bounded_and_late_callers_get_a_turn() {
 }
 
 #[test]
+fn balanced_merged_inputs_scale_the_round_budget() {
+    let mut source = leaf("helper", 16, "local", false);
+    for i in 0..16 {
+        source += &caller(&format!("caller{i}"), "helper", 128);
+    }
+    let pass = "inline-noninterposable";
+    let original = keel_ir::parse(&source).unwrap();
+    let (split_budget, _) = run(&source, pass);
+    let mut merged = original.clone();
+    let allowance = 2 * keel_opt::InlineBudget::allowance(&original);
+    keel_opt::Pipeline::named(&[pass])
+        .unwrap()
+        .inline_allowance(allowance)
+        .run(&mut merged)
+        .unwrap();
+    keel_ir::verify_module(&merged).unwrap();
+    assert_eq!(count(&split_budget) - count(&original), 16_384);
+    assert_eq!(count(&merged) - count(&original), 2 * 16_384);
+}
+
+#[test]
+fn full_merged_round_leaves_room_for_guards() {
+    let source = saturated()
+        + "func @guard(i32) local {
+block0(v0: i32):
+ v1 = iconst.i32 0
+ v2 = icmp.ne v0, v1
+ brif v2, block1, block2
+block1:
+ call @guard(v1)
+ jump block2
+block2:
+ return
+}
+func @run(i32) {
+block0(v0: i32):
+ call @guard(v0)
+ return
+}";
+    let mut module = keel_ir::parse(&source).unwrap();
+    let allowance = keel_opt::InlineBudget::allowance(&module);
+    let mut report = OptimizationReport::default();
+    keel_opt::Pipeline::named(&[PASS, "inline-guards"])
+        .unwrap()
+        .inline_allowance(allowance)
+        .report(&mut report)
+        .run(&mut module)
+        .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    assert!(report.invocations[0].inline_sites.iter().any(|site| {
+        site.callee == "constructor" && site.outcome == "module_instruction_growth_budget"
+    }));
+    assert!(
+        report.invocations[1]
+            .inline_sites
+            .iter()
+            .any(|site| site.caller == "run" && site.outcome == "guard_prefix_inlined")
+    );
+}
+
+#[test]
 fn module_site_count_is_a_separate_exact_bound() {
     // Six instructions: more than the call, so each site grows the module.
     let mut source = saturated() + &leaf("predicate", 6, "local", true);

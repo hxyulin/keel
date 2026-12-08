@@ -156,11 +156,23 @@ fn a_large_selected_path_keeps_its_call() {
         1,
         "larger specialized bodies need a separate profitability policy"
     );
+    let mut merged = original.clone();
+    keel_opt::Pipeline::named(&["inline-noninterposable"])
+        .unwrap()
+        .inline_allowance(keel_opt::InlineBudget::allowance(&original))
+        .run(&mut merged)
+        .unwrap();
+    verify_module(&merged).unwrap();
+    assert_eq!(calls(&merged.functions[1]), 0);
+    assert_eq!(calls(&merged.functions[4]), 1);
     for x in [0, 1, 17, i64::MIN as u64, u64::MAX] {
         let args = [keel_ir_interp::Val::int(keel_ir::Type::I64, x as i128)];
-        assert_eq!(
-            keel_ir_interp::Interpreter::new(&original).call("a", &args),
-            keel_ir_interp::Interpreter::new(&module).call("a", &args)
-        );
+        let expected = keel_ir_interp::Interpreter::new(&original).call("a", &args);
+        for changed in [&module, &merged] {
+            assert_eq!(
+                expected,
+                keel_ir_interp::Interpreter::new(changed).call("a", &args)
+            );
+        }
     }
 }

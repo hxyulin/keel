@@ -6,6 +6,8 @@ use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Function, InsertPoint, Inst, InstData, Purpose, Type, ValueDef};
 
 const MAX_ATTEMPTS: usize = 64;
+const MAX_MERGED_ATTEMPTS: usize = 384;
+const MAX_MERGED_RESIDUAL_COST: usize = 48;
 const MAX_PER_TEMPLATE: usize = 4;
 
 /// Bound cloning work, including dead arena entries and metadata tables.
@@ -31,14 +33,23 @@ pub(super) struct Body {
     pub cost: (usize, u64),
 }
 
-#[derive(Default)]
 pub(super) struct Cache {
+    merged: bool,
     entries: FxHashMap<Key, Option<usize>>,
     attempts: FxHashMap<usize, usize>,
     pub bodies: Vec<Body>,
 }
 
 impl Cache {
+    pub(super) fn new(merged: bool) -> Self {
+        Self {
+            merged,
+            entries: FxHashMap::default(),
+            attempts: FxHashMap::default(),
+            bodies: Vec::new(),
+        }
+    }
+
     pub fn get(
         &mut self,
         index: usize,
@@ -81,7 +92,12 @@ impl Cache {
             return result;
         }
         let attempts = self.attempts.entry(index).or_default();
-        if self.entries.len() >= MAX_ATTEMPTS || *attempts >= MAX_PER_TEMPLATE {
+        let max_attempts = if self.merged {
+            MAX_MERGED_ATTEMPTS
+        } else {
+            MAX_ATTEMPTS
+        };
+        if self.entries.len() >= max_attempts || *attempts >= MAX_PER_TEMPLATE {
             return None;
         }
         if !eligible(callee) {
@@ -123,10 +139,14 @@ impl Cache {
             crate::dce::run(&mut function);
         }
         let cost = inline_cost(&function);
-        // Constant context must reveal a body no more expensive than the
-        // existing call-cost allowance. Larger contexts still need a more
-        // precise profitability model, rather than wider ordinary thresholds.
-        let result = if cost.0 <= CALL_SITE_COST
+        // Charge the simplified clone. In a merged module a larger residue
+        // can pay for the call when specialization removes most of its body.
+        let threshold = if self.merged {
+            MAX_MERGED_RESIDUAL_COST.min(inline_cost(callee).0 / 2)
+        } else {
+            CALL_SITE_COST
+        };
+        let result = if cost.0 <= threshold
             && profitability_reason(&function, true, false, InlineLimits::default()).is_none()
         {
             let result = self.bodies.len();
