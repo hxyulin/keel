@@ -3053,6 +3053,7 @@ impl<'a> FunctionCompiler<'a> {
                             last_float_loads.push((arg, offset, bytes, r));
                             continue;
                         }
+                        self.assert_default_gpr_effect();
                         let p = *address.get_or_insert_with(|| self.use_reg(arg, S1));
                         self.load_chunk(S0, p, offset, bytes);
                         self.emit(Opcode::Mov, [asm_arg(self.slot(staged)), asm_arg(r64(0))]);
@@ -3139,6 +3140,7 @@ impl<'a> FunctionCompiler<'a> {
             // it here preserves RCX/RDX arguments and R10. The two areas are
             // disjoint, so this is safe for arbitrary incoming-source overlap.
             for offset in (0..stack_bytes).step_by(8) {
+                self.assert_default_gpr_effect();
                 self.emit(
                     Opcode::Mov,
                     [
@@ -3457,6 +3459,7 @@ impl<'a> FunctionCompiler<'a> {
                 [asm_arg(sized((at).clone(), 64)), asm_arg(xmm(r))],
             ),
             Loc::Stack(s) => {
+                self.assert_default_gpr_effect();
                 self.emit(
                     Opcode::Mov,
                     [asm_arg(r64(0)), asm_arg(sized(self.slot(s), 64))],
@@ -3467,6 +3470,7 @@ impl<'a> FunctionCompiler<'a> {
                 );
             }
             Loc::Remat(value) => {
+                self.assert_default_gpr_effect();
                 self.rematerialize(S0, value);
                 self.emit(
                     Opcode::Mov,
@@ -5274,6 +5278,19 @@ impl<'a> FunctionCompiler<'a> {
         self.selection.default_gpr_effect != 0
     }
 
+    /// Checks that the current instruction keeps the default GPR effect.
+    /// Sequences that name rax, rcx or rdx outside an audited recipe rely on
+    /// the allocator keeping live values out of those registers.
+    fn assert_default_gpr_effect(&self) {
+        debug_assert!(
+            self.current_inst
+                .is_none_or(|inst| self.selection.declared_gpr_effect(inst).is_none()),
+            "{}: {:?} names fixed scratch registers under a declared GPR effect",
+            self.func.name,
+            self.current_inst,
+        );
+    }
+
     fn scratch0(&self) -> u8 {
         if self.audited_scratch { R10 } else { S0 }
     }
@@ -5839,6 +5856,9 @@ impl<'a> FunctionCompiler<'a> {
             Opcode::Cqo | Opcode::Cdq => 1 << RDX,
             Opcode::Div | Opcode::Idiv | Opcode::Mul => (1 << RAX) | (1 << RDX),
             Opcode::Imul if operands.len() == 1 => (1 << RAX) | (1 << RDX),
+            // The compare loads the old value into rax when it fails.
+            Opcode::Cmpxchg => (1 << RAX) | operands.first().map_or(0, gpr),
+            Opcode::Xchg | Opcode::Xadd => operands.iter().map(gpr).fold(0, |all, bit| all | bit),
             Opcode::Cmp | Opcode::Test | Opcode::Push | Opcode::Jmp | Opcode::Jcc(_) => 0,
             _ => operands.first().map_or(0, gpr),
         } & WIDENED;
