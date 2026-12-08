@@ -1707,7 +1707,7 @@ fn execute_sequence(
     mut report: Option<&mut OptimizationReport>,
     trace: &mut Trace<'_, '_, '_>,
     parent_index: Option<usize>,
-    scope: Option<&dyn Fn(&Function) -> bool>,
+    scope: Option<&(dyn Fn(&Function) -> bool + Sync)>,
 ) -> Result<(), OptError> {
     // Preserve opaque entry/return bodies until target-specific lowering can
     // establish their register, frame and control-flow contracts.
@@ -1745,7 +1745,6 @@ fn execute_sequence(
     let can_batch = parallel_workers > 1
         && !audit_unchanged
         && !reporting
-        && scope.is_none()
         && trace.out.is_none()
         && options.bisect_limit.is_none()
         && !options.traces()
@@ -1812,10 +1811,13 @@ fn execute_sequence(
                 &mut module.functions,
                 &mut canonical,
                 &mut versions,
-                &batch,
+                parallel::Batch {
+                    passes: &batch,
+                    repeats,
+                    scope,
+                },
                 context,
                 workers,
-                repeats,
             );
             continue;
         }

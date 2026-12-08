@@ -14,16 +14,21 @@ pub(super) enum Workers {
     Borrowed(usize),
 }
 
+pub(super) struct Batch<'a, 'scope> {
+    pub(super) passes: &'scope [&'a dyn Pass],
+    pub(super) repeats: bool,
+    pub(super) scope: Option<&'scope (dyn Fn(&Function) -> bool + Sync)>,
+}
+
 // A batch contains only audited function passes. A worker keeps its
 // analysis session and scratch across the batch for its own functions.
 pub(super) fn run_batch<'a>(
     functions: &mut [Function],
     canonical: &mut [bool],
     versions: &mut Versions<'a>,
-    passes: &[&'a dyn Pass],
+    batch: Batch<'a, '_>,
     context: OptimizationContext,
     workers: Workers,
-    repeats: bool,
 ) {
     #[derive(Default, Clone, Copy)]
     struct Outcome {
@@ -39,7 +44,7 @@ pub(super) fn run_batch<'a>(
     };
     let mut slots = Vec::new();
     let mut schedule = Vec::new();
-    for &pass in passes {
+    for &pass in batch.passes {
         debug_assert!(pass.deterministic());
         let slot = versions.slot(pass);
         let bit_index = slots.iter().position(|&s| s == slot).unwrap_or_else(|| {
@@ -69,7 +74,7 @@ pub(super) fn run_batch<'a>(
             .enumerate()
         {
             let index = shard * chunk + offset;
-            if repeats && input.is_settled(index) {
+            if batch.repeats && input.is_settled(index) {
                 continue;
             }
             for (bit, &slot) in slots.iter().enumerate() {
@@ -78,7 +83,7 @@ pub(super) fn run_batch<'a>(
                 }
             }
             for &(pass, bit, needs_canonical, makes_canonical) in &schedule {
-                if !pass.enabled_for(func) {
+                if !pass.enabled_for(func) || batch.scope.is_some_and(|enabled| !enabled(func)) {
                     continue;
                 }
                 if outcome.clean & bit != 0 {

@@ -162,6 +162,69 @@ fn respects_worker_budget_and_keeps_diagnostics_serial() {
 }
 
 #[test]
+fn batches_conditional_cleanup_with_the_parent_scope() {
+    use keel_opt::ModuleContext;
+    use keel_util::workers::WorkerSlots;
+    use std::sync::OnceLock;
+
+    struct Parent;
+    impl Pass for Parent {
+        fn name(&self) -> &'static str {
+            "select-cleanup"
+        }
+        fn description(&self) -> &'static str {
+            "clean up functions whose names end in zero"
+        }
+        fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
+            false
+        }
+        fn run_module(&self, _: &mut Module, _: &mut ModuleContext<'_>) -> Option<bool> {
+            Some(true)
+        }
+        fn enabled_for(&self, function: &Function) -> bool {
+            function.name.ends_with('0')
+        }
+        fn cleanup_passes(&self) -> &'static [&'static dyn Pass] {
+            static PASSES: OnceLock<[&dyn Pass; 2]> = OnceLock::new();
+            PASSES.get_or_init(|| {
+                [
+                    keel_opt::find_pass("instcombine").unwrap(),
+                    keel_opt::find_pass("dce").unwrap(),
+                ]
+            })
+        }
+    }
+
+    let mut serial = large_module();
+    let mut parallel = serial.clone();
+    let borrows = Cell::new(0);
+    let borrow = |requested| {
+        borrows.set(borrows.get() + 1);
+        WorkerSlots::new(requested, || {})
+    };
+    let passes: &[&dyn Pass] = &[&Parent];
+    Pipeline::new(passes).run(&mut serial).unwrap();
+    Pipeline::new(passes)
+        .workers(FOUR)
+        .run_with_schedule(&mut parallel, &borrow)
+        .unwrap();
+
+    let can_batch = !cfg!(any(
+        debug_assertions,
+        feature = "profile-with-tracy",
+        feature = "verify-each"
+    ));
+    assert_eq!(borrows.get(), usize::from(can_batch));
+    for function in &parallel.functions {
+        assert_eq!(
+            function.to_string().contains("iadd"),
+            !function.name.ends_with('0')
+        );
+    }
+    assert_eq!(parallel.to_string(), serial.to_string());
+}
+
+#[test]
 fn borrows_fresh_workers_after_a_module_pass() {
     use keel_util::workers::WorkerSlots;
 
