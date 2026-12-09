@@ -174,6 +174,7 @@ pub(super) struct Cache {
     operands: Vec<u8>,
     operand_symbols: Vec<u32>,
     templates: FxHashMap<Shape, Option<Template>>,
+    branch_templates: FxHashMap<(x86::Opcode, Modifier), Option<Template>>,
 }
 impl Cache {
     /// Record a symbolic instruction; returns its index.
@@ -242,7 +243,12 @@ impl Cache {
     }
     /// [`Self::push`] of `opcode` (`jmp`, `jcc` or `call`) to `target`
     /// with `modifier`, without building the instruction.
-    pub fn push_branch(&mut self, opcode: x86::Opcode, target: SymId, modifier: Modifier) -> u32 {
+    pub fn push_branch<const WORKER: bool>(
+        &mut self,
+        opcode: x86::Opcode,
+        target: SymId,
+        modifier: Modifier,
+    ) -> u32 {
         let short =
             matches!(opcode, x86::Opcode::Jmp | x86::Opcode::Jcc(_)) && modifier == Modifier::None;
         let mut s = Symbolic {
@@ -256,30 +262,21 @@ impl Cache {
             opcode,
             operands: NONE,
         };
-        let address = AddressShape {
-            add: true,
-            subtract: false,
-            constant: 0,
-            modifier,
-        };
-        let shape = Shape {
-            opcode,
-            lock: false,
-            short,
-            operands: smallvec::smallvec![OperandShape::Immediate(address)],
-        };
         // The encoder reads only whether the address has a symbol.
-        let template = self.templates.entry(shape).or_insert_with(|| {
-            let i = x86::Instruction {
-                opcode,
-                operands: vec![Operand::Immediate(Address {
-                    expression: Expression::symbol(String::new()),
-                    modifier,
-                })],
-                lock: false,
-            };
-            Template::encode(&i, short)
-        });
+        let template = self
+            .branch_templates
+            .entry((opcode, modifier))
+            .or_insert_with(|| {
+                let i = x86::Instruction {
+                    opcode,
+                    operands: vec![Operand::Immediate(Address {
+                        expression: Expression::symbol(String::new()),
+                        modifier,
+                    })],
+                    lock: false,
+                };
+                Template::encode(&i, short)
+            });
         if let Some(t) = template
             && let (Ok(len), Ok(count)) =
                 (u8::try_from(t.bytes.len()), u8::try_from(t.fixups.len()))
@@ -324,7 +321,7 @@ impl Cache {
                 expression: Expression::default(),
                 modifier,
             });
-            self.write_operands::<false>(&[operand], &[(target, NONE)]);
+            self.write_operands::<WORKER>(&[operand], &[(target, NONE)]);
         }
         let index = u32::try_from(self.entries.len()).expect("too many symbolic instructions");
         self.entries.push(s);
@@ -416,6 +413,7 @@ impl Cache {
             operands: std::mem::take(&mut self.operands),
             operand_symbols: std::mem::take(&mut self.operand_symbols),
             templates: FxHashMap::default(),
+            branch_templates: FxHashMap::default(),
         }
     }
     /// Append a worker's cache records and return the base of their indices.

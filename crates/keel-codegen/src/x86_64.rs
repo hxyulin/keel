@@ -1970,57 +1970,66 @@ impl<'a> FunctionCompiler<'a> {
             rsp_relative: self.short_frame || self.rsp_frame,
         });
         if let Output::Structured(program) = &mut self.out {
-            let mut sizer = keel_asm::x86::InstructionSizer::new(self.features);
-            if compact_moves {
-                let call_inputs = late_moves::call_inputs(program, &self.late_call_inputs);
-                constant_reuse::shorten(program, &mut sizer);
-                spill_reuse::shorten(program, spill_frame, &mut sizer);
-                let forward_copies = !func.attrs.naked
-                    && !func.attrs.interrupt
-                    && !func.attrs.preserve_memory_faults;
-                let across_blocks = forward_copies
-                    && func.personality.is_none()
-                    && !func.sig.returns_twice
-                    && !func
-                        .layout_insts()
-                        .any(|(_, inst)| lowering::returns_twice(func, func.inst_data(inst)));
-                let mut return_gprs = late_moves::C_RETURN_GPRS;
-                if func.sig.cc == CallConv::Fast && func.sig.returns.len() > 2 {
-                    for loc in sysv::multi_result_locs(&func.sig).expect("preflight checked it") {
-                        if let Loc::Reg(register) = loc {
-                            return_gprs |= 1 << register;
+            if compact_moves || merge_tails {
+                keel_asm::x86::InstructionSizer::with_reused(self.features, |sizer| {
+                    if compact_moves {
+                        let call_inputs = late_moves::call_inputs(program, &self.late_call_inputs);
+                        constant_reuse::shorten(program, sizer);
+                        spill_reuse::shorten(program, spill_frame, sizer);
+                        let forward_copies = !func.attrs.naked
+                            && !func.attrs.interrupt
+                            && !func.attrs.preserve_memory_faults;
+                        let across_blocks = forward_copies
+                            && func.personality.is_none()
+                            && !func.sig.returns_twice
+                            && !func.layout_insts().any(|(_, inst)| {
+                                lowering::returns_twice(func, func.inst_data(inst))
+                            });
+                        let mut return_gprs = late_moves::C_RETURN_GPRS;
+                        if func.sig.cc == CallConv::Fast && func.sig.returns.len() > 2 {
+                            for loc in
+                                sysv::multi_result_locs(&func.sig).expect("preflight checked it")
+                            {
+                                if let Loc::Reg(register) = loc {
+                                    return_gprs |= 1 << register;
+                                }
+                            }
+                        }
+                        if forward_copies {
+                            late_moves::forward(
+                                program,
+                                sizer,
+                                across_blocks,
+                                return_gprs,
+                                &call_inputs,
+                            );
+                        }
+                        late_moves::compact(program, across_blocks, return_gprs, &call_inputs);
+                        if forward_copies {
+                            late_moves::shorten_zero_extended(program);
+                        }
+                        if across_blocks {
+                            late_moves::fold_loads(program, sizer, return_gprs, &call_inputs);
                         }
                     }
-                }
-                if forward_copies {
-                    late_moves::forward(
-                        program,
-                        &mut sizer,
-                        across_blocks,
-                        return_gprs,
-                        &call_inputs,
-                    );
-                }
-                late_moves::compact(program, across_blocks, return_gprs, &call_inputs);
-                if forward_copies {
-                    late_moves::shorten_zero_extended(program);
-                }
-                if across_blocks {
-                    late_moves::fold_loads(program, &mut sizer, return_gprs, &call_inputs);
-                }
-            }
-            // Finish fixed-frame displacement changes before pricing short jumps.
-            if bias_frame && self.short_frame {
-                biased_frame::shorten(program, self.frame_size + 8 * self.saved.len(), &self.saved);
-            }
-            if merge_tails {
-                let share_calls = !func.attrs.naked
-                    && !func.attrs.interrupt
-                    && !func.attrs.preserve_memory_faults
-                    && !func
-                        .layout_insts()
-                        .any(|(_, inst)| lowering::returns_twice(func, func.inst_data(inst)));
-                late_tails::merge(program, name, &mut sizer, !self.short_frame, share_calls);
+                    // Finish fixed-frame displacement changes before pricing short jumps.
+                    if bias_frame && self.short_frame {
+                        biased_frame::shorten(
+                            program,
+                            self.frame_size + 8 * self.saved.len(),
+                            &self.saved,
+                        );
+                    }
+                    if merge_tails {
+                        let share_calls = !func.attrs.naked
+                            && !func.attrs.interrupt
+                            && !func.attrs.preserve_memory_faults
+                            && !func.layout_insts().any(|(_, inst)| {
+                                lowering::returns_twice(func, func.inst_data(inst))
+                            });
+                        late_tails::merge(program, name, sizer, !self.short_frame, share_calls);
+                    }
+                });
             }
             if bias_frame && !self.short_frame {
                 biased_frame::shorten(program, self.frame_size + 8 * self.saved.len(), &self.saved);

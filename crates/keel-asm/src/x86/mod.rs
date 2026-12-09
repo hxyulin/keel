@@ -324,6 +324,26 @@ impl InstructionSizer {
         }
     }
 
+    /// Run a sizing pass and keep a bounded cache for other functions on this thread.
+    pub fn with_reused<R>(features: Features, run: impl FnOnce(&mut Self) -> R) -> R {
+        thread_local! {
+            static SIZER: std::cell::Cell<Option<InstructionSizer>> =
+                const { std::cell::Cell::new(None) };
+        }
+        let mut sizer = SIZER
+            .try_with(std::cell::Cell::take)
+            .ok()
+            .flatten()
+            .filter(|sizer| sizer.features == features)
+            .unwrap_or_else(|| Self::new(features));
+        let result = run(&mut sizer);
+        const KEPT_BYTES: usize = 1 << 18;
+        if sizer.sizes.capacity() <= KEPT_BYTES / std::mem::size_of::<(Concrete, usize)>() {
+            let _ = SIZER.try_with(|cell| cell.set(Some(sizer)));
+        }
+        result
+    }
+
     /// Return the exact size with the same interpretation as
     /// [`instruction_size_with_features`].
     ///
@@ -996,7 +1016,8 @@ impl ProgramAssembler {
         }
         let line = self.next_line;
         self.next_line += 1;
-        self.items.x86_branch(opcode, target.0, modifier, line);
+        self.items
+            .x86_branch::<false>(opcode, target.0, modifier, line);
     }
     pub fn finish(self) -> Result<Vec<u8>, Error> {
         match self.error {
@@ -1366,6 +1387,23 @@ impl Items {
         instruction: Option<&x86::Instruction>,
         line: usize,
     ) {
+        if WORKER
+            && !parts.lock
+            && matches!(
+                parts.opcode,
+                x86::Opcode::Jmp | x86::Opcode::Jcc(_) | x86::Opcode::Call
+            )
+            && let [x86::Operand::Immediate(address)] = parts.operands
+            && let Expression {
+                add: Some(name),
+                subtract: None,
+                constant: 0,
+            } = &address.expression
+        {
+            let target = self.symbols.intern(name);
+            self.x86_branch::<true>(parts.opcode, target, address.modifier, line);
+            return;
+        }
         // An instruction of the same key passed the feature check under the
         // same target features. A scoped source can only narrow them, so only
         // there does a cached instruction need its promotion and check again.
@@ -1426,7 +1464,7 @@ impl Items {
     }
     /// [`Self::x86_instruction`] of `opcode` (`jmp`, `jcc` or `call`) with
     /// one immediate operand naming `target` with `modifier`.
-    fn x86_branch(
+    fn x86_branch<const WORKER: bool>(
         &mut self,
         opcode: x86::Opcode,
         target: SymId,
@@ -1435,9 +1473,10 @@ impl Items {
     ) {
         // Branches need no feature and do not promote; collection for
         // metrics keeps whole instructions.
-        if self.metrics.is_some()
-            || self.source_features.is_some()
-            || opcode.required_features() != Features::NONE
+        if !WORKER
+            && (self.metrics.is_some()
+                || self.source_features.is_some()
+                || opcode.required_features() != Features::NONE)
         {
             let name = self.symbols.name(target).to_owned();
             let operand = x86::Operand::Immediate(x86::Address {
@@ -1451,7 +1490,9 @@ impl Items {
             };
             return self.x86_instruction(&i, line);
         }
-        let index = self.symbolic.push_branch(opcode, target, modifier);
+        let index = self
+            .symbolic
+            .push_branch::<WORKER>(opcode, target, modifier);
         self.push(Entry::Symbolic {
             index,
             line: line32(line),

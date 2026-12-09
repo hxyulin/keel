@@ -128,6 +128,21 @@ fn optional_encodings_use_the_same_features_promotion_and_compressed_displacemen
 }
 
 #[test]
+fn reused_size_cache_checks_each_functions_features() {
+    let instruction = Instruction::parse_intel("vaddps ymm0,ymm1,ymm2").unwrap();
+    let avx = Features::parse("avx").unwrap();
+    InstructionSizer::with_reused(avx, |sizer| {
+        assert_eq!(sizer.size(&instruction).unwrap(), Some(4));
+    });
+    InstructionSizer::with_reused(Features::default(), |sizer| {
+        assert!(sizer.size(&instruction).is_err());
+    });
+    InstructionSizer::with_reused(avx, |sizer| {
+        assert_eq!(sizer.size(&instruction).unwrap(), Some(4));
+    });
+}
+
+#[test]
 fn symbolic_operands_and_relative_branches_require_layout() {
     let mut sizer = InstructionSizer::new(Features::default());
     for source in [
