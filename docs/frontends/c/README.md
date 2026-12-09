@@ -96,8 +96,10 @@ spellings. Preprocessing diagnostics still come first, and a preprocessing
 error suppresses any lexer or parser diagnostics. The producer finishes
 preprocessing even if lexing stops early.
 
-Use `--frontend-threads 1` for a serial frontend. The
-driver uses the text path for `.i`, `-E`, saved temporaries, dependency output
+Use `--frontend-threads 1` for a serial frontend. Under GNU make, the
+[jobserver](../../toolchain.md#sharing-gnu-makes-worker-limit) can lower
+the number of workers available to the frontend. The driver uses the text
+path for `.i`, `-E`, saved temporaries, dependency output
 and shared header lexing. Library callers can use
 `compile_raw_with_diagnostics_and_workers` for overlap, or continue to pass
 preprocessed text to `compile`.

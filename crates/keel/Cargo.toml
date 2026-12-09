@@ -33,6 +33,9 @@ keel-util = { path = "../keel-util" }
 keel-disasm = { path = "../keel-disasm" }
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
 keel-test-support = { path = "../keel-test-support" }

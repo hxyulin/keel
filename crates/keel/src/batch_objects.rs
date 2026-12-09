@@ -161,6 +161,7 @@ pub(super) fn run(mut opts: Options) -> Result<(), String> {
         let budget = Arc::new(Budget {
             order: &order,
             total: total.get(),
+            jobserver: opts.jobserver.as_deref(),
             dispatch: Mutex::new(Dispatch {
                 next: 0,
                 borrowed: 0,
@@ -169,10 +170,23 @@ pub(super) fn run(mut opts: Options) -> Result<(), String> {
             }),
         });
         for _ in 1..runners {
+            let reservation = budget.jobserver.map(|jobserver| jobserver.reserve(1));
+            if reservation.as_ref().is_some_and(|slots| slots.count == 0) {
+                budget
+                    .dispatch
+                    .lock()
+                    .expect("dispatch lock poisoned")
+                    .starting = 0;
+                break;
+            }
             let budget_for_runner = Arc::clone(&budget);
-            let runner = thread::Builder::new()
-                .stack_size(16 << 20)
-                .spawn_scoped(scope, move || worker(&budget_for_runner));
+            let runner =
+                thread::Builder::new()
+                    .stack_size(16 << 20)
+                    .spawn_scoped(scope, move || {
+                        let _reservation = reservation;
+                        worker(&budget_for_runner);
+                    });
             let mut dispatch = budget.dispatch.lock().expect("dispatch lock poisoned");
             dispatch.starting -= 1;
             match runner {
@@ -281,6 +295,7 @@ pub(super) fn optimizer_workers(opts: &Options) -> NonZeroUsize {
 struct Budget<'a, 'scope> {
     order: &'a [&'a Job],
     total: usize,
+    jobserver: Option<&'a crate::jobserver::Jobserver>,
     dispatch: Mutex<Dispatch<'scope>>,
 }
 
@@ -321,11 +336,17 @@ impl Budget<'_, '_> {
         }
         let inputs = 1 + dispatch.starting + dispatch.runners.len();
         let count = (self.total - inputs - dispatch.borrowed).min(requested);
+        let reservation = self
+            .jobserver
+            .filter(|_| count != 0)
+            .map(|js| js.reserve(count));
+        let count = reservation.as_ref().map_or(count, |slots| slots.count);
         if count == 0 {
             return WorkerSlots::empty();
         }
         dispatch.borrowed += count;
         WorkerSlots::new(count, move || {
+            drop(reservation);
             self.dispatch
                 .lock()
                 .expect("dispatch lock poisoned")
@@ -367,6 +388,7 @@ mod tests {
             let budget = Budget {
                 order: &[&job],
                 total: 4,
+                jobserver: None,
                 dispatch: Mutex::new(Dispatch {
                     next: 0,
                     borrowed: 0,

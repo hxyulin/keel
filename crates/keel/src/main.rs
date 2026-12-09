@@ -49,6 +49,7 @@ mod c_warnings;
 mod disasm;
 mod elf_runtime;
 mod input;
+mod jobserver;
 mod link;
 mod optimization;
 mod run;
@@ -214,6 +215,7 @@ struct Options {
     emit_object: bool,
     compile_only: bool,
     jobs: Option<std::num::NonZeroUsize>,
+    jobserver: Option<std::sync::Arc<jobserver::Jobserver>>,
     codegen_slots: Option<std::num::NonZeroUsize>,
     atomic_object: bool,
     emit_wasm: bool,
@@ -476,6 +478,11 @@ impl Options {
                     .run_with_schedule(module, borrow)
                     .map_err(|e| e.to_string());
             }
+            if let Some(jobserver) = &self.jobserver {
+                return pipeline
+                    .run_with_schedule(module, &|requested| jobserver.borrow(requested))
+                    .map_err(|e| e.to_string());
+            }
             return pipeline.run(module).map_err(|e| e.to_string());
         };
         let mut report = keel_opt::OptimizationReport::default();
@@ -606,6 +613,9 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
     let c_compilation = command == OptionCommand::Cc;
     let codegen = matches!(command, OptionCommand::Cc | OptionCommand::Compile);
     let optimization = codegen || command == OptionCommand::Opt;
+    if optimization {
+        opts.jobserver = jobserver::Jobserver::from_env().map(std::sync::Arc::new);
+    }
     let target_options = command != OptionCommand::Disasm;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -1804,6 +1814,25 @@ fn emit_module_to(
             .min(budget),
         budget,
     };
+    let reserve_codegen = || {
+        let reservation = opts
+            .jobserver
+            .as_ref()
+            .filter(|_| codegen_schedule.is_none() && opts.codegen_report.is_none())
+            .zip(parallel_workers)
+            .map(|(jobserver, _)| {
+                jobserver.reserve(parallel.workers.get().min(module.functions.len()))
+            });
+        let workers = match &reservation {
+            Some(slots) => std::num::NonZeroUsize::new(slots.count),
+            None => parallel_workers,
+        };
+        let parallel = keel_codegen::parallel::Options {
+            workers: workers.unwrap_or(std::num::NonZeroUsize::MIN).min(budget),
+            ..parallel
+        };
+        (workers, parallel, reservation)
+    };
     if opts.emit_object || unit.is_some() {
         let output = match (&unit, &opts.output) {
             (Some(_), _) => "",
@@ -1840,6 +1869,7 @@ fn emit_module_to(
         } else {
             keel_asm::TargetFeatures::default()
         };
+        let (parallel_workers, parallel, reservation) = reserve_codegen();
         if target == Target::X86_64LinuxGnu && parallel_workers.is_none() {
             // Serial x86-64 codegen hands each item straight to the assembler.
             let assembler = keel_asm::x86::ProgramAssembler::new(encoding_features);
@@ -1889,6 +1919,7 @@ fn emit_module_to(
                 keel_codegen::parallel::program_chunks(&module, parallel, &spawn, &mut sink)
             })
         })?;
+        drop(reservation);
         if let Some(unit) = unit {
             // The JIT can compile more input files before running the result.
             drop(module);
@@ -1906,6 +1937,7 @@ fn emit_module_to(
     } else {
         let written = stream_output(opts, opts.output.as_deref(), |sink| {
             with_codegen_report(opts, target, || {
+                let (parallel_workers, parallel, _reservation) = reserve_codegen();
                 if parallel_workers.is_none() {
                     return request.text_chunks(&module, sink);
                 }
@@ -2198,13 +2230,13 @@ fn c_module(
     input: &str,
     cache: Option<&mut keel_c::PreprocessCache>,
 ) -> Result<Module, String> {
-    c_module_with_workers(
-        opts,
-        input,
-        cache,
-        batch_objects::frontend_workers(opts),
-        None,
-    )
+    let limit = batch_objects::frontend_workers(opts);
+    if let Some(jobserver) = &opts.jobserver {
+        let borrow = |requested| jobserver.borrow(requested);
+        c_module_with_workers(opts, input, cache, limit, Some(&borrow))
+    } else {
+        c_module_with_workers(opts, input, cache, limit, None)
+    }
 }
 
 fn c_module_with_workers<'batch>(

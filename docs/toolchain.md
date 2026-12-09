@@ -163,6 +163,23 @@ while the main thread lexes and parses. Set the count to one for a serial
 frontend. See the [C frontend guide](frontends/c/README.md#preprocessing) for
 the input cutoff and text-only modes.
 
+### Sharing GNU make's worker limit
+
+On Linux and macOS, Keel reads GNU make's jobserver from `MAKEFLAGS`.
+The compiler gets one job for its calling thread and tries to take a token
+for each extra worker. When fewer tokens are available, the stage starts
+with fewer workers. Keel returns tokens when the compiler joins the workers.
+`-j`, `--frontend-threads`, `--opt-threads` and `--codegen-threads` still
+set upper bounds. Set `KEEL_IGNORE_JOBSERVER=1` to use the standalone
+worker counts.
+
+Keel accepts named FIFOs and inherited jobserver pipe descriptors. For
+inherited pipes, prefix the make recipe with `+` so make passes the
+descriptors. When make supplies invalid or closed descriptors, Keel uses
+its standalone worker counts. On macOS, a legacy blocking pipe limits
+Keel to one worker. GNU make 4.4's default FIFO supports borrowing tokens
+on both systems. When make explicitly reports `-j1`, Keel uses one worker.
+
 ### Compiling independent objects
 
 `keel cc -c -j 4 src/a.c src/b.c` writes `a.o` and `b.o` in the current

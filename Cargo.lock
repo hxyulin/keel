@@ -392,6 +392,7 @@ dependencies = [
  "keel-test-support",
  "keel-util",
  "keel-wasm",
+ "libc",
  "memmap2",
  "mimalloc",
  "object",
