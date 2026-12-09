@@ -1655,7 +1655,7 @@ impl<'a> FunctionCompiler<'a> {
             // Time the whole traversal rather than taking a clock sample per instruction.
             backend_scope!(LoweringBody);
             // Only reachable blocks, in the order the allocator numbered them.
-            let order = self.alloc.order.clone();
+            let order = crate::profile_layout::layout(func, self.alloc.order.clone());
             self.emitted = vec![0; func.num_blocks()];
             for (i, &block) in order.iter().enumerate() {
                 self.next_block = order.get(i + 1).copied();

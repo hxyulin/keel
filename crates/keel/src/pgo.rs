@@ -1,0 +1,383 @@
+//! Late IR instrumentation and loading for native profile-guided layout.
+mod file;
+
+use file::{Profile, Record};
+use keel_ir::dominators::ControlFlowGraph;
+use keel_ir::function::FunctionProfile;
+use keel_ir::{
+    BinaryOp, Block, BlockCall, DataInit, DataItem, DataObject, EntityRef, Function, InsertPoint,
+    Inst, InstData, Module, Ordering, RmwOp, Symbol, Target, Type,
+};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering as AtomicOrdering},
+};
+
+#[derive(Clone, Default)]
+pub(crate) enum Mode {
+    #[default]
+    Off,
+    Generate(PathBuf),
+    Use {
+        profile: Arc<Profile>,
+        target: Target,
+        warned: Arc<AtomicBool>,
+    },
+}
+
+impl Mode {
+    pub(crate) fn set(&mut self, flag: &str, value: Option<&str>) -> Result<(), String> {
+        if !matches!(self, Self::Off) {
+            return Err("specify only one profile option".into());
+        }
+        if value == Some("") {
+            return Err(format!("{flag} needs a nonempty path"));
+        }
+        *self = if flag == "-fprofile-generate" {
+            Self::Generate(PathBuf::from(value.unwrap_or(".")))
+        } else {
+            let path = value.ok_or("-fprofile-use requires -fprofile-use=file")?;
+            let (target, profile) = read(Path::new(path))?;
+            Self::Use {
+                profile: Arc::new(profile),
+                target,
+                warned: Arc::default(),
+            }
+        };
+        Ok(())
+    }
+
+    pub(crate) fn validate(&self, opts: &crate::Options) -> Result<(), String> {
+        if matches!(self, Self::Off) {
+            return Ok(());
+        }
+        if opts.freestanding || opts.emit_wasm || opts.preprocess_only || opts.emit_ir || opts.lto {
+            return Err("PGO requires hosted native code generation without -flto".into());
+        }
+        let target = opts.target()?;
+        file::target_supported(target)?;
+        if let Self::Use {
+            target: trained, ..
+        } = self
+            && *trained != target
+        {
+            return Err(format!(
+                "profile target {} differs from compilation target {}",
+                trained.triple(),
+                target.triple()
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn read(path: &Path) -> Result<(Target, Profile), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Profile::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub(crate) fn command(args: &[String]) -> Result<(), String> {
+    let [subcommand, output_flag, output, inputs @ ..] = args else {
+        return Err("usage: keel profile merge -o <profile> <input>...".into());
+    };
+    if subcommand != "merge" || output_flag != "-o" || inputs.is_empty() {
+        return Err("usage: keel profile merge -o <profile> <input>...".into());
+    }
+    let (target, mut merged) = read(Path::new(&inputs[0]))?;
+    for input in &inputs[1..] {
+        let (source_target, profile) = read(Path::new(input))?;
+        if source_target != target {
+            return Err(format!(
+                "{input}: profile target {} differs from {}",
+                source_target.triple(),
+                target.triple()
+            ));
+        }
+        merged.merge(profile)?;
+    }
+    std::fs::write(output, merged.encode(target)?).map_err(|e| format!("{output}: {e}"))
+}
+
+struct Edge {
+    term: Inst,
+    index: usize,
+    slot: usize,
+    split: bool,
+}
+
+struct CounterPlan {
+    reachable: Vec<Block>,
+    edges: Vec<Vec<Edge>>,
+    count: usize,
+    hash: u64,
+}
+
+impl CounterPlan {
+    fn for_function(f: &Function) -> Option<Self> {
+        if f.attrs.naked || f.attrs.interrupt || f.personality.is_some() {
+            return None;
+        }
+        let cfg = ControlFlowGraph::compute(f);
+        let reachable = cfg.reverse_postorder(f);
+        let entry = reachable.first().copied()?;
+        let mut edges = (0..f.num_blocks()).map(|_| Vec::new()).collect::<Vec<_>>();
+        let mut count = f.num_blocks();
+        let mut hash = keel_ir::fxhash::FxHasher::default();
+        f.num_blocks().hash(&mut hash);
+        for &block in &reachable {
+            block.index().hash(&mut hash);
+            let Some(&term) = f.block_insts(block).last() else {
+                continue;
+            };
+            let terminator = f.inst_data(term);
+            std::mem::discriminant(terminator).hash(&mut hash);
+            if let InstData::Switch { cases, .. } = terminator {
+                cases.hash(&mut hash);
+            }
+            let destinations = terminator.branch_dests();
+            destinations.len().hash(&mut hash);
+            for (index, dest) in destinations.iter().enumerate() {
+                dest.block.index().hash(&mut hash);
+                let single_target = cfg.preds(dest.block).len() == 1 && dest.block != entry;
+                let (slot, split) = if destinations.len() == 1 {
+                    (block.index(), false)
+                } else if single_target {
+                    (dest.block.index(), false)
+                } else {
+                    let slot = count;
+                    count += 1;
+                    (slot, true)
+                };
+                slot.hash(&mut hash);
+                edges[block.index()].push(Edge {
+                    term,
+                    index,
+                    slot,
+                    split,
+                });
+            }
+        }
+        Some(Self {
+            reachable,
+            edges,
+            count,
+            hash: hash.finish(),
+        })
+    }
+
+    fn instrument(self, f: &mut Function, name: &str, offset: usize) {
+        let data = Symbol::Data(f.import_data(name));
+        for block in self.reachable {
+            increment(f, block, data, offset + block.index());
+        }
+        for edge in self.edges.into_iter().flatten().filter(|edge| edge.split) {
+            let dest = f.inst_data(edge.term).branch_dests()[edge.index].clone();
+            let block = f.create_block();
+            f.replace_branch_dest(
+                edge.term,
+                edge.index,
+                BlockCall {
+                    block,
+                    args: Vec::new(),
+                },
+            );
+            increment(f, block, data, offset + edge.slot);
+            f.append_inst(block, InstData::Jump { dest });
+        }
+    }
+
+    fn attach(self, f: &mut Function, counters: &[u64]) {
+        let blocks = counters[..f.num_blocks()].to_vec();
+        let edges = self
+            .edges
+            .iter()
+            .map(|edges| edges.iter().map(|edge| counters[edge.slot]).collect())
+            .collect();
+        f.profile = Some(Box::new(FunctionProfile { blocks, edges }));
+    }
+}
+
+fn increment(f: &mut Function, block: Block, data: Symbol, counter: usize) {
+    let at = f
+        .block_insts(block)
+        .first()
+        .copied()
+        .map_or(InsertPoint::End(block), InsertPoint::Before);
+    let base = f.insert_inst(at, InstData::SymbolAddr { symbol: data });
+    let offset = f.insert_inst(at, InstData::iconst(Type::I64, (counter * 8) as i64));
+    let addr = f.insert_inst(
+        at,
+        InstData::Binary {
+            op: BinaryOp::Ptradd,
+            args: [f.first_result(base), f.first_result(offset)],
+        },
+    );
+    let one = f.insert_inst(at, InstData::iconst(Type::I64, 1));
+    f.insert_inst(
+        at,
+        InstData::AtomicRmw {
+            op: RmwOp::Add,
+            ordering: Ordering::Relaxed,
+            args: [f.first_result(addr), f.first_result(one)],
+        },
+    );
+}
+
+fn key(f: &Function, unit: &str) -> String {
+    if f.local {
+        format!("{unit}\0{}", f.name)
+    } else {
+        f.name.clone()
+    }
+}
+
+pub(crate) fn configure(
+    module: &mut Module,
+    mode: &Mode,
+    target: Target,
+    input: Option<&str>,
+) -> Result<(), String> {
+    if matches!(mode, Mode::Off) {
+        return Ok(());
+    }
+    let unit = input.and_then(|path| std::fs::canonicalize(path).ok());
+    let unit = unit
+        .as_deref()
+        .and_then(Path::to_str)
+        .or(input)
+        .unwrap_or("<stdin>");
+    match mode {
+        Mode::Off => Ok(()),
+        Mode::Generate(directory) => generate(module, target, unit, directory),
+        Mode::Use {
+            profile, warned, ..
+        } => {
+            for f in &mut module.functions {
+                let Some(variants) = profile.records.get(&key(f, unit)) else {
+                    continue;
+                };
+                let Some(plan) = CounterPlan::for_function(f) else {
+                    continue;
+                };
+                let matching = variants
+                    .get(&plan.hash)
+                    .filter(|counts| counts.len() == plan.count);
+                if let Some(counts) = matching {
+                    plan.attach(f, counts);
+                } else if !warned.swap(true, AtomicOrdering::Relaxed) {
+                    eprintln!(
+                        "keel: warning: ignoring stale PGO records, starting with {}",
+                        f.name
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn generate(
+    module: &mut Module,
+    target: Target,
+    unit: &str,
+    directory: &Path,
+) -> Result<(), String> {
+    let plans: Vec<_> = module
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, f)| {
+            CounterPlan::for_function(f).map(|plan| (index, key(f, unit), plan))
+        })
+        .collect();
+    if plans.is_empty() {
+        return Ok(());
+    }
+    let count = plans.iter().try_fold(0usize, |acc, (_, _, plan)| {
+        acc.checked_add(plan.count)
+            .ok_or("too many profile counters")
+    })?;
+    let bytes = count
+        .checked_mul(8)
+        .and_then(|count| u32::try_from(count).ok())
+        .ok_or("too many profile counters")?;
+    let header = file::header(
+        target,
+        plans.iter().map(|(_, name, plan)| Record {
+            name,
+            hash: plan.hash,
+            counters: plan.count,
+        }),
+    )?;
+    let path = directory.join("keel-XXXXXX");
+    let path = path.to_str().ok_or("profile path must be UTF-8")?;
+    if path.as_bytes().contains(&0) || path.len() > 4095 {
+        return Err("invalid profile output path".into());
+    }
+    let mut path = path.as_bytes().to_vec();
+    path.push(0);
+    let prefix = writer_prefix(module);
+    let counts = format!("{prefix}counts");
+    let mut offset = 0;
+    for (index, _, plan) in plans {
+        let count = plan.count;
+        plan.instrument(&mut module.functions[index], &counts, offset);
+        offset += count;
+    }
+    let writer = include_str!("pgo/writer.c")
+        .replace("KEEL_PGO_", &prefix)
+        .replace("PROFILE_PATH_LEN", &path.len().to_string())
+        .replace("PROFILE_HEADER_LEN", &header.len().to_string())
+        .replace("PROFILE_COUNTERS", &count.to_string());
+    let writer = keel_c::compile(
+        &writer,
+        "<profile writer>",
+        keel_c::Options {
+            target,
+            ..Default::default()
+        },
+    )
+    .map_err(|error| format!("profile writer: {error}"))?;
+    for decl in writer.decls {
+        if !module.has_symbol(&decl.name) {
+            module.decls.push(decl);
+        }
+    }
+    debug_assert!(writer.data.iter().all(|data| data.init.is_none()));
+    module.data.extend([
+        object(counts, false, 8, DataItem::Zero(bytes)),
+        object(format!("{prefix}header"), true, 1, DataItem::Bytes(header)),
+        object(format!("{prefix}path"), true, 1, DataItem::Bytes(path)),
+    ]);
+    module.functions.extend(writer.functions);
+    Ok(())
+}
+
+fn object(name: String, constant: bool, align: u32, value: DataItem) -> DataObject {
+    DataObject {
+        name,
+        local: true,
+        init: Some(DataInit {
+            constant,
+            align,
+            items: vec![value],
+        }),
+        ..Default::default()
+    }
+}
+
+fn writer_prefix(module: &Module) -> String {
+    for index in 0.. {
+        let prefix = format!("__keel_pgo_{index}_");
+        let reserved = ["counts", "header", "path", "write_all", "dump", "register"];
+        if reserved
+            .iter()
+            .all(|suffix| !module.has_symbol(&format!("{prefix}{suffix}")))
+        {
+            return prefix;
+        }
+    }
+    unreachable!("a translation unit cannot name every prefix")
+}

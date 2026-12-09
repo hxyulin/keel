@@ -52,6 +52,7 @@ mod input;
 mod jobserver;
 mod link;
 mod optimization;
+mod pgo;
 mod run;
 mod target;
 mod unwind_options;
@@ -77,6 +78,8 @@ const USAGE: &str = "usage:
   keel disasm <input.o> [-o <output.txt>]  (AArch64 or x86-64 Mach-O/ELF)
   keel link [--system] [--target <triple>] [-e entry] [-L DIR] [--rpath PATH] [--sysroot SDK] [-l NAME] [--dead-strip] [--require-export SYMBOL] [--debug-map DIR] [--dsym PATH] <input.o|input.a|input.so>... -o executable
   keel archive [--target <triple>] -o <output.a> <member.o>...
+  keel profile merge -o <output> <profile>...
+  keel compile|cc [-fprofile-generate[=dir] | -fprofile-use=file] <input>
   keel cc|compile --target wasm32-unknown-unknown --emit-wasm [--export name]... <input> -o <output.wasm>
   Wasm memory: --wasm-memory-pages 1 --wasm-data-floor 1024 --wasm-stack-bottom 32768 --wasm-stack-top 65536
   Wasm: --wasm-opt basic opts into the bounded profile; no native optimization/debug flags.
@@ -186,6 +189,7 @@ struct Options {
     codegen_threads: Option<std::num::NonZeroUsize>,
     frontend_threads: Option<std::num::NonZeroUsize>,
     fast_math: bool,
+    profile: pgo::Mode,
     math_errno: Option<bool>,
     optimization_defaults: Vec<keel_ir::OptimizationOption>,
     optimization: keel_opt::OptimizationTier,
@@ -575,6 +579,8 @@ fn option_name(raw: &str) -> &str {
             | "-Wframe-larger-than"
             | "-Wimplicit-fallthrough"
             | "-falign-functions"
+            | "-fprofile-generate"
+            | "-fprofile-use"
             | "-ftrivial-auto-var-init" => return name,
             "-mcmodel" => return "--code-model",
             "-mtune" => return "--tune",
@@ -636,6 +642,10 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
             supplied.push(flag);
         }
         match flag {
+            "-fprofile-generate" | "-fprofile-use" if codegen => {
+                opts.profile
+                    .set(flag, raw.split_once('=').map(|(_, value)| value))?;
+            }
             "-c" if c_compilation => opts.compile_only = true,
             "-S" if c_compilation => assembly_only = true,
             "-j" if c_compilation => {
@@ -1559,6 +1569,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         return Err(USAGE.into());
     };
     match cmd.as_str() {
+        "profile" => pgo::command(rest),
         "asm-metrics" => {
             let opts = parse_options(rest, OptionCommand::AsmMetrics)?;
             let input = opts.input.as_ref().ok_or(USAGE)?;
@@ -1617,6 +1628,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         "archive" => archive::run(rest),
         "compile" => {
             let mut opts = parse_options(rest, OptionCommand::Compile)?;
+            opts.profile.validate(&opts)?;
             if opts.emit_wasm {
                 if let Some(extra) = opts.more_inputs.first() {
                     return Err(format!(
@@ -1633,6 +1645,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         }
         "cc" => {
             let mut opts = parse_options(rest, OptionCommand::Cc)?;
+            opts.profile.validate(&opts)?;
             if (opts.function_binding.is_some() || opts.link_intent.is_some())
                 && (opts.emit_wasm || opts.target == Some(Target::Wasm32UnknownUnknown))
             {
@@ -1748,6 +1761,18 @@ fn emit_module_to(
             &mut module,
             opts.x86_code_model == Some(keel_codegen::x86_64::CodeModel::Kernel),
         );
+    }
+    if !matches!(opts.profile, pgo::Mode::Off) {
+        pgo::configure(&mut module, &opts.profile, target, opts.input.as_deref())?;
+        if opts.optimizer.verification.enabled() {
+            keel_ir::verify_module(&module).map_err(|errors| {
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })?;
+        }
     }
     if unit.is_some() && target != Target::Aarch64AppleDarwin {
         return Err("owned link units support arm64 macOS only".into());

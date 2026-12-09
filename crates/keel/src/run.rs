@@ -75,6 +75,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     let (options, libraries) = take_libraries(options)?;
     let mut opts = super::parse_options(&options, super::OptionCommand::Cc)?;
+    if !matches!(opts.profile, crate::pgo::Mode::Off) {
+        return Err("PGO options require cc or compile".into());
+    }
     if opts.target()? != keel_codegen::Target::Aarch64AppleDarwin {
         return Err("`keel run` supports arm64 macOS only".into());
     }

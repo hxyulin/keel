@@ -229,6 +229,9 @@ fn path_key(path: &Path) -> std::path::PathBuf {
 fn compile(job: &Job, common: &Options, budget: &Budget<'_, '_>) -> Result<(), String> {
     let mut opts = common.clone();
     opts.output = Some(job.output.clone());
+    if !matches!(opts.profile, crate::pgo::Mode::Off) {
+        opts.input = Some(job.input.clone());
+    }
     if opts.user_dependencies {
         opts.dependency_file = Some(dependency_name(&job.output));
     }

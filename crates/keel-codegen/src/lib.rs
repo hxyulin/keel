@@ -33,6 +33,7 @@ mod metadata;
 mod outlining;
 mod packed_load;
 mod parallel_copy;
+mod profile_layout;
 pub mod regalloc;
 mod schedule;
 pub mod select;

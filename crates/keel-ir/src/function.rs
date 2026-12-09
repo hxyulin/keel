@@ -631,6 +631,15 @@ pub enum InsertPoint {
     Before(Inst),
 }
 
+/// Execution counts indexed by block and by terminator destination.
+#[derive(Clone, Debug)]
+pub struct FunctionProfile {
+    /// One count per block handle, including zero for removed blocks.
+    pub blocks: Vec<u64>,
+    /// Edge counts in the order returned by `InstData::branch_dests`.
+    pub edges: Vec<Vec<u64>>,
+}
+
 #[derive(Clone)]
 pub struct Function {
     /// Definition-only C restrict access contracts, indexed into entry parameters.
@@ -643,6 +652,8 @@ pub struct Function {
     /// directly from parameter noalias, without inventing C types. Cloning the
     /// whole function preserves scope; inlining must drop callee contracts.
     pub restrict_params: Vec<u32>,
+    /// Optional execution counts for the current CFG.
+    pub profile: Option<Box<FunctionProfile>>,
     pub attrs: FunctionAttrs,
     pub name: String,
     pub sig: Signature,
@@ -781,6 +792,7 @@ impl Function {
     pub fn new(name: impl Into<String>, sig: Signature) -> Self {
         Self {
             restrict_params: Vec::new(),
+            profile: None,
             attrs: FunctionAttrs::default(),
             name: name.into(),
             sig,

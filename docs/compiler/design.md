@@ -1081,6 +1081,21 @@ multiply/add reads it in a register. A breakpoint on a folded constant's
 line stops at the instruction using it. Compare/branch fusion retains its
 existing flag lowering.
 
+## Profile-guided block layout
+
+The native driver matches profiles after the IR pipeline and late expansion.
+Each instrumented translation unit counts reachable block entries and adds
+counters for edges into shared targets. A module initializer registers an
+exit writer using the hosted C library. It writes a versioned shard with
+target, function identity, control-flow hash and ordered 64-bit counters.
+
+Profile use attaches counts only to matching functions. After register
+allocation, the emitter joins jump and conditional edges into fallthrough
+chains in descending count order, keeping the entry block first. The
+allocator retains its original block numbering and chosen register homes.
+The [toolchain guide](../toolchain.md#profile-guided-layout) describes
+generation, merge and use.
+
 ## Adding an operation
 
 First decide between an instruction and an intrinsic (see

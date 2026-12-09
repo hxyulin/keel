@@ -1850,7 +1850,7 @@ impl<'a> FunctionCompiler<'a> {
             self.entry();
 
             // Only reachable blocks, in the order the allocator numbered them.
-            let order = std::mem::take(&mut self.alloc.order);
+            let order = crate::profile_layout::layout(func, std::mem::take(&mut self.alloc.order));
             let aligned_loops =
                 if self.goal == crate::CodegenGoal::Size || func.attrs.x86_no_loop_alignment {
                     Default::default()

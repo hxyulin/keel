@@ -345,6 +345,48 @@ pub(super) fn inline_call_before(
         },
     );
     caller.set_inst_loc(jump, origin);
+    if let Some(mut counts) = caller.profile.take()
+        && let Some(source) = &callee.profile
+        && let Some(&site) = counts.blocks.get(call_block.index())
+        && let Some(entry) = callee.entry_block()
+        && let Some(&invocations) = source.blocks.get(entry.index())
+        && invocations != 0
+        && source.blocks.len() == callee.num_blocks()
+        && source.edges.len() == callee.num_blocks()
+        && counts.edges.get(call_block.index()).is_some()
+    {
+        let scale = |weight: u64| {
+            let denominator = u128::from(invocations);
+            let scaled = (u128::from(weight) * u128::from(site) + denominator / 2) / denominator;
+            u64::try_from(scaled).unwrap_or(u64::MAX)
+        };
+        counts.blocks.resize(caller.num_blocks(), 0);
+        counts.edges.resize_with(caller.num_blocks(), Vec::new);
+        counts.edges[continuation.index()] =
+            std::mem::replace(&mut counts.edges[call_block.index()], vec![site]);
+        let mut returns = 0u64;
+        for &old in dom.rpo() {
+            let new = blocks[&old].index();
+            let count = scale(source.blocks[old.index()]);
+            counts.blocks[new] = count;
+            if callee
+                .block_insts(old)
+                .last()
+                .is_some_and(|&inst| matches!(callee.inst_data(inst), InstData::Return { .. }))
+            {
+                counts.edges[new] = vec![count];
+                returns = returns.saturating_add(count);
+            } else {
+                counts.edges[new] = source.edges[old.index()]
+                    .iter()
+                    .copied()
+                    .map(scale)
+                    .collect();
+            }
+        }
+        counts.blocks[continuation.index()] = returns.min(site);
+        caller.profile = Some(counts);
+    }
 }
 
 #[cfg(test)]
@@ -353,6 +395,48 @@ mod byval_tests {
 
     use crate::inline::cost::{byval_copy_cost, code_size, inline_cost};
     use crate::inline::run_with_report;
+
+    #[test]
+    fn inline_scales_profile_for_the_cloned_site() {
+        let mut module = keel_ir::parse(
+            "func @callee(i8) -> i64 {
+block0(v0: i8):
+    brif v0, block1, block2
+block1:
+    v1 = iconst.i64 1
+    return v1
+block2:
+    v2 = iconst.i64 2
+    return v2
+}
+func @caller(i8) -> i64 {
+block0(v0: i8):
+    v1 = call @callee(v0)
+    return v1
+}",
+        )
+        .unwrap();
+        let (caller, callee) = two_functions(&mut module.functions, 1, 0);
+        let call = caller.block_insts(caller.entry_block().unwrap())[0];
+        caller.profile = Some(Box::new(keel_ir::function::FunctionProfile {
+            blocks: vec![30],
+            edges: vec![vec![]],
+        }));
+        let mut callee = callee.clone();
+        callee.profile = Some(Box::new(keel_ir::function::FunctionProfile {
+            blocks: vec![100, 70, 30],
+            edges: vec![vec![70, 30], vec![], vec![]],
+        }));
+        inline_call(caller, call, &callee);
+        let profile = caller.profile.as_ref().unwrap();
+        let [entry, continuation, cloned_entry, _, _] = profile.blocks[..] else {
+            panic!("expected the caller, continuation and three cloned blocks");
+        };
+        assert_eq!([entry, continuation, cloned_entry], [30, 30, 30]);
+        assert_eq!(profile.edges[0], [30]);
+        assert_eq!(profile.edges[2], [21, 9]);
+        assert_eq!(callee.profile.as_ref().unwrap().blocks, [100, 70, 30]);
+    }
     #[test]
     fn dense_and_sparse_clone_maps_preserve_values_across_dead_arenas() {
         use keel_ir_interp::{Interpreter, Outcome, Val};

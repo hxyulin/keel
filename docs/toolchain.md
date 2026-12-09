@@ -224,6 +224,31 @@ beside its object. Keel rejects `-MD`, `-MF` and `-MT`. The explicit
 IR, Wasm and report outputs are unsupported in a batch. `--reuse-header-lexing`
 is available on the whole-program path below.
 
+### Profile-guided layout
+
+`keel cc` and `keel compile` support `-fprofile-generate[=dir]` and
+`-fprofile-use=file` for hosted arm64 Darwin and x86-64 Linux programs.
+An instrumented program writes uniquely named shards when it exits normally.
+Create the output directory before running it. The default is the program's
+working directory.
+
+```sh
+mkdir -p profiles
+keel cc -O3 -fprofile-generate=profiles -c app.c -o app.o
+keel link app.o -o app
+./app
+keel profile merge -o app.profile profiles/keel-*
+keel cc -O3 -fprofile-use=app.profile -c app.c -o app.o
+keel link app.o -o app
+```
+
+Use the same compiler settings and source paths for training and use. Merge
+shards from several runs to train on several inputs. Keel uses matching
+function profiles to place fallthrough blocks. It warns once if a named
+function's recorded control flow differs from the current build and uses
+the ordinary layout for that function. See the
+[compiler design](compiler/design.md#profile-guided-block-layout).
+
 ### Whole-program compilation
 
 `keel cc -flto` takes several C files, compiles each to unoptimized IR, and

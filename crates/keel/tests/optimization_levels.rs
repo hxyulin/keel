@@ -11,6 +11,8 @@ mod loop_unroll;
 mod memory_kernels;
 #[path = "optimization_levels/opt_controls.rs"]
 mod opt_controls;
+#[path = "optimization_levels/profile_layout.rs"]
+mod profile_layout;
 #[path = "optimization_levels/verification_policy.rs"]
 mod verification_policy;
 
