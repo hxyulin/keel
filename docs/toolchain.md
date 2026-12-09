@@ -110,6 +110,10 @@ Each stage has its own effort setting:
   A build with the `experimental-regalloc` feature also accepts `local`,
   `split` and `--remat`; see the
   [allocator tiers](compiler/design.md#register-allocation).
+- **Frame pointers.** On x86-64 Linux, `-O2` and `-O3` omit frame pointers
+  in [eligible fixed frames](targets/x86_64/codegen.md#frames). For C,
+  `-fno-omit-frame-pointer` requires the frame pointer. A later
+  `-fomit-frame-pointer` restores the selected preset's policy.
 - **CPU.** `--tune apple-m5` enables Apple M5 scheduling choices (with tree
   selection) without enabling ISA features. On x86-64, `--cpu-level
   v1|v2|v3` sets the ISA level (default `v1`) and `--target-features`

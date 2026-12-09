@@ -792,7 +792,7 @@ impl FunctionCompiler<'_> {
                     Opcode::Lea,
                     [
                         asm_arg(r64(0)),
-                        asm_arg(memory(r64(5), (16 + self.named.stack) as i128)),
+                        asm_arg(self.incoming_stack(self.named.stack)),
                     ],
                 );
                 self.emit(

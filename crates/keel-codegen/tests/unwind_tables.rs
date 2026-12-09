@@ -119,6 +119,89 @@ fn explicit_module_assembly_cfi_survives() {
 }
 
 #[test]
+fn x86_rsp_frame_tracks_normal_and_tail_exits() {
+    let module = keel_ir::parse(
+        "decl @inspect(ptr) -> i64
+        decl @target(i64, i64, i64, i64, i64, i64, i64) -> i64
+        func @mixed(i64, i64, i64, i64, i64, i64, i64) -> i64 {
+            ss0 = stack_slot 8, align 8
+        block0(v0:i64, v1:i64, v2:i64, v3:i64, v4:i64, v5:i64, v6:i64):
+            v7 = stack_addr ss0
+            store v6, v7
+            brif v0, block1, block2
+        block1:
+            v8 = call @inspect(v7)
+            v9 = iadd v8, v6
+            return v9
+        block2:
+            return_call @target(v6, v5, v4, v3, v2, v1, v0)
+        }",
+    )
+    .unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Bounded,
+    };
+    let target = Target::X86_64LinuxGnu;
+    let mut emission = EmissionOptions::default();
+    emission.x86_omit_frame_pointer = true;
+    let request = keel_codegen::Request::new(target, pipeline).emission(emission);
+    let text = request.text(&module).unwrap();
+    assert!(!text.contains("\tmov\trbp, rsp"), "{text}");
+    assert!(text.contains("\t.cfi_def_cfa 7, 8"), "{text}");
+    assert_eq!(
+        text.matches("\t.cfi_def_cfa_offset 8\n").count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("\tcall\t\"inspect\"@PLT"), "{text}");
+    assert!(text.contains("\tjmp\t\"target\"@PLT"), "{text}");
+    let program = request.program(&module).unwrap();
+    assert_eq!(
+        keel_asm::assemble_source_for(target, &text).unwrap(),
+        assemble(&program, target)
+    );
+}
+
+#[test]
+fn x86_bounded_rsp_frame_saves_allocated_rbp() {
+    let module = keel_ir::parse(
+        "decl @observe()
+        func @across_call(i64, i64, i64, i64, i64, i64) -> i64 {
+        block0(v0:i64, v1:i64, v2:i64, v3:i64, v4:i64, v5:i64):
+            call @observe()
+            v6 = iadd v0, v1
+            v7 = iadd v6, v2
+            v8 = iadd v7, v3
+            v9 = iadd v8, v4
+            v10 = iadd v9, v5
+            return v10
+        }",
+    )
+    .unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Bounded,
+    };
+    let target = Target::X86_64LinuxGnu;
+    let mut emission = EmissionOptions::default();
+    emission.x86_omit_frame_pointer = true;
+    let text = keel_codegen::Request::new(target, pipeline)
+        .emission(emission)
+        .text(&module)
+        .unwrap();
+    assert!(
+        text.contains("\tpush\trbp\n\t.cfi_def_cfa_offset 24\n\t.cfi_offset 6, -24"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\tpop\trbp\n\t.cfi_def_cfa_offset 16\n\t.cfi_restore 6"),
+        "{text}"
+    );
+    assert!(!text.contains("\tmov\trbp, rsp"), "{text}");
+}
+
+#[test]
 fn required_exception_frames_are_retained() {
     let module = keel_ir::parse(include_str!("programs/exceptions.keel")).unwrap();
     let pipeline = CodegenPipeline {

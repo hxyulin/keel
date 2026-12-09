@@ -327,6 +327,10 @@ impl Options {
         emission.unwind_tables = self.unwind.policy();
         emission.x86_code_model = self.x86_code_model;
         emission.x86_stack_alignment = self.x86_stack_alignment;
+        emission.x86_omit_frame_pointer = matches!(
+            self.optimization_level,
+            Some(optimization::Level::O2 | optimization::Level::O3)
+        );
         emission.shared_library = match self.link_intent {
             Some(CLinkIntent::Shared) => true,
             Some(CLinkIntent::Executable) => false,
@@ -753,6 +757,7 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
             | "-Werror=unused-command-line-argument"
                 if c_compilation => {}
             "-fno-omit-frame-pointer" if c_compilation => opts.keep_frame_pointer = true,
+            "-fomit-frame-pointer" if c_compilation => opts.keep_frame_pointer = false,
             "-fno-optimize-sibling-calls" if c_compilation => opts.no_sibling_calls = true,
             "-foptimize-sibling-calls" if c_compilation => opts.no_sibling_calls = false,
             "-fconserve-stack" if c_compilation => opts.conserve_stack = true,

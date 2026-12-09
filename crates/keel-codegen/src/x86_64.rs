@@ -28,7 +28,8 @@
 //! additionally allocate r11 and rdx.
 //! Bounded allocation prefers available scalar ABI registers for entry,
 //! call and return operands. In eligible speed functions, rax, rcx and rdx
-//! join the caller-saved pool. Each lowering sequence either claims the
+//! join the caller-saved pool, and rbp joins the callee-saved pool when the
+//! frame uses rsp. Each lowering sequence either claims the
 //! default scratch bank or declares its GPR writes. Audited sequences use
 //! r10 and r11 for reloads, and copies keep r11 as the cycle temporary.
 //! Switch dispatch uses those scratch registers for the offset and table base,
@@ -67,9 +68,11 @@
 //! rsp               outgoing stack arguments, for the call needing most
 //! ```
 //!
-//! The fixed frame is addressed from rbp, so it stays reachable when `rsp`
-//! moves for a dynamic allocation; only the outgoing arguments are at
-//! `rsp`, where calls need them. The stack is 16-byte aligned at calls by
+//! With a frame pointer, rbp keeps the fixed frame reachable when rsp
+//! moves for a dynamic allocation. The outgoing argument area is always at
+//! rsp. Eligible speed-preset functions address the whole frame from rsp
+//! and describe each stack adjustment in their unwind rows.
+//! The stack is 16-byte aligned at calls by
 //! default. An explicit 8-byte boundary is available for the Linux kernel ABI.
 //! Bounded allocation can omit rbp and padding in a leaf that only saves
 //! callee-saved registers. Its unwind rows track those saves and restores
@@ -246,6 +249,7 @@ const S2: u8 = RDX;
 const S3: u8 = 11;
 /// Holds the target of an indirect call while the arguments move.
 const R10: u8 = 10;
+const RBP: u8 = 5;
 
 /// Vector scratch registers.
 const FS0: u8 = 13;
@@ -1054,8 +1058,10 @@ struct FunctionCompiler<'a> {
     /// Outgoing arguments, spill slots and IR stack slots: what `sub rsp`
     /// allocates below the saved registers.
     frame_size: usize,
-    /// Stack addresses and CFI use RSP directly when RBP is omitted.
+    /// The prologue does not establish an RBP frame.
     frameless: bool,
+    /// The fixed frame and unwind rows are relative to RSP.
+    rsp_frame: bool,
     /// Callee-save pushes with an RSP-based unwind row and no local storage.
     register_only_frame: bool,
     /// Late passes rewrite this function, so [`epilogue_cfi`] describes its
@@ -1181,6 +1187,11 @@ impl<'a> FunctionCompiler<'a> {
         let facts = crate::kinds::FunctionFacts::new(func);
         let present = facts.kinds;
         let shape = plan::FunctionShape::of(func, &facts, call_alignment);
+        let rsp_frame = emission.x86_omit_frame_pointer
+            && goal == crate::CodegenGoal::Speed
+            && emission.x86_code_model != Some(CodeModel::Kernel)
+            && module.files.is_empty()
+            && plan::rsp_frame_blocker(func, &facts, &shape).is_none();
         // R12 needs a SIB byte as a memory base. R13 needs a displacement
         // byte even at offset zero. Prefer other callee-saved homes first.
         let prefer_short_callee =
@@ -1292,6 +1303,13 @@ impl<'a> FunctionCompiler<'a> {
             || pipeline.allocator.name() == "bounded";
         let widened_pools = Pools {
             caller_saved: &[8, 9, 6, 7, RDX, RCX, RAX],
+            // Keep the existing allocation order until the extra register is
+            // needed. Like R13, an RBP base with zero offset needs a disp8.
+            callee_saved: if rsp_frame {
+                &[3, 12, 13, 14, 15, RBP]
+            } else {
+                pools.callee_saved
+            },
             ..*pools
         };
         let pools = if bounded_allocation
@@ -1487,10 +1505,19 @@ impl<'a> FunctionCompiler<'a> {
                 0
             }
         } else {
-            plan::frame_size(goal, &shape, simple_leaf, &saved, offset, call_alignment)
-                .map_err(err)?
+            plan::frame_size(
+                goal,
+                &shape,
+                simple_leaf,
+                rsp_frame,
+                &saved,
+                offset,
+                call_alignment,
+            )
+            .map_err(err)?
         };
-        let frameless = register_only_frame
+        let frameless = rsp_frame
+            || register_only_frame
             || plan::frameless(
                 func,
                 goal == crate::CodegenGoal::Size || covers.selection.trees,
@@ -1631,6 +1658,7 @@ impl<'a> FunctionCompiler<'a> {
             named,
             frame_size,
             frameless,
+            rsp_frame,
             short_frame,
             late_tail_merge,
             size_immediates,
@@ -1677,7 +1705,10 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn static_frame_bytes(&self) -> usize {
-        if !self.debug && crate::lowering::identity_tail_callee(self.func).is_some() {
+        if !self.debug
+            && !self.func.attrs.frame_pointer
+            && crate::lowering::identity_tail_callee(self.func).is_some()
+        {
             return 0;
         }
         self.frame_size + 8 * (self.saved.len() + usize::from(!self.frameless))
@@ -1756,7 +1787,7 @@ impl<'a> FunctionCompiler<'a> {
             self.source_locs.prologue(&mut self.out, func, ".L");
         }
         self.cfi(Cfi::Start);
-        if let Some(callee) = (!self.debug)
+        if let Some(callee) = (!self.debug && !func.attrs.frame_pointer)
             .then(|| crate::lowering::identity_tail_callee(func))
             .flatten()
         {
@@ -1767,7 +1798,6 @@ impl<'a> FunctionCompiler<'a> {
             self.call_function(Opcode::Jmp, callee);
         } else {
             if self.frameless {
-                // The return address remains at rsp; the caller's rbp is untouched.
                 self.cfi(Cfi::DefCfa {
                     register: 7,
                     offset: 8,
@@ -1782,11 +1812,10 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Opcode::Mov, [asm_arg(r64(5)), asm_arg(r64(4))]);
                 self.cfi(Cfi::DefCfaRegister(6));
             }
-            // Each push is 8 bytes further from the CFA, which is rbp + 16.
             for k in 0..self.saved.len() {
                 let r = self.saved[k];
                 self.emit(Opcode::Push, [asm_arg(r64(r))]);
-                let cfa_offset = if self.register_only_frame {
+                let cfa_offset = if self.frameless {
                     let offset = 16 + 8 * k as u64;
                     self.cfi(Cfi::DefCfaOffset(offset));
                     offset
@@ -1806,6 +1835,9 @@ impl<'a> FunctionCompiler<'a> {
                     self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset()));
                 } else {
                     self.emit(Opcode::Sub, [asm_arg(r64(4)), asm_arg(self.frame_size)]);
+                    if self.rsp_frame {
+                        self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset()));
+                    }
                 }
             }
             if let Some(r) = self.frame_register {
@@ -1898,7 +1930,7 @@ impl<'a> FunctionCompiler<'a> {
         }
         let spill_frame = (compact_moves
             && self.alloc.spill_slots != 0
-            && !self.frameless
+            && (!self.frameless || self.rsp_frame)
             && self.frame_register.is_none()
             && !func.attrs.naked
             && !func.attrs.interrupt
@@ -1913,13 +1945,14 @@ impl<'a> FunctionCompiler<'a> {
                 )
             }))
         .then(|| spill_reuse::Frame {
-            top: (self.frame_size + 8 * self.saved.len()) as i128,
+            rbp_to_rsp: (!self.rsp_frame)
+                .then_some((self.frame_size + 8 * self.saved.len()) as i128),
             start: self.spill_base as i128,
             end: self.packed_scalar_homes.last().map_or(
                 self.spill_base + 8 * self.alloc.spill_slots as usize,
                 |&(offset, bits)| offset + usize::from(bits / 8),
             ) as i128,
-            rsp_relative: self.short_frame,
+            rsp_relative: self.short_frame || self.rsp_frame,
         });
         if let Output::Structured(program) = &mut self.out {
             let mut sizer = keel_asm::x86::InstructionSizer::new(self.features);
@@ -2081,7 +2114,7 @@ impl<'a> FunctionCompiler<'a> {
                     }
                 }
                 ArgLoc::Value(Slot::Stack(offset)) => {
-                    let at = |o: u32| memory(r64(5), i128::from(16 + offset + o));
+                    let at = |o: u32| self.incoming_stack(offset + o);
                     match self
                         .alloc
                         .param_loc(entry, crate::regalloc::ValuePart::high(param))
@@ -2128,7 +2161,7 @@ impl<'a> FunctionCompiler<'a> {
                     later.push(Later::Address(dst, self.frame(area)));
                 }
                 ArgLoc::OnStack(offset) => {
-                    later.push(Later::Address(dst, memory(r64(5), i128::from(16 + offset))))
+                    later.push(Later::Address(dst, self.incoming_stack(offset)));
                 }
             }
         }
@@ -3175,7 +3208,7 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(
                     Opcode::Mov,
                     [
-                        asm_arg(sized(memory(r64(5), 16 + i128::from(offset)), 64)),
+                        asm_arg(sized(self.incoming_stack(offset), 64)),
                         asm_arg(r64(RAX)),
                     ],
                 );
@@ -3537,11 +3570,15 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Restores the callee-saved registers, rsp and rbp.
     fn epilogue(&mut self) {
-        if self.register_only_frame {
+        if self.register_only_frame || self.rsp_frame {
             if self.frame_size != 0 {
-                // R10 is outside the C and Fast result register banks.
-                self.emit(Opcode::Pop, [asm_arg(r64(R10))]);
-                self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset() - 8));
+                if self.register_only_frame {
+                    // R10 is outside the C and Fast result register banks.
+                    self.emit(Opcode::Pop, [asm_arg(r64(R10))]);
+                } else {
+                    self.emit(Opcode::Add, [asm_arg(r64(4)), asm_arg(self.frame_size)]);
+                }
+                self.cfi(Cfi::DefCfaOffset(8 + 8 * self.saved.len() as u64));
             }
             for k in (0..self.saved.len()).rev() {
                 let r = self.saved[k];
@@ -3600,7 +3637,7 @@ impl<'a> FunctionCompiler<'a> {
         if self.next_block.is_none() && !self.uses_trap && self.saturations.is_empty() {
             return;
         }
-        if self.register_only_frame {
+        if self.register_only_frame || self.rsp_frame {
             self.cfi(Cfi::DefCfaOffset(self.rsp_cfa_offset()));
             for k in 0..self.saved.len() {
                 let r = self.saved[k];
@@ -5793,11 +5830,13 @@ impl<'a> FunctionCompiler<'a> {
         self.def_done(result, destination);
     }
 
-    /// The fixed frame at `offset` from `rsp` after the prologue, from rbp,
-    /// which stays put if `rsp` moves.
+    /// The fixed frame at `offset` from the stack floor set by the prologue.
     fn frame(&self, offset: usize) -> Memory {
         if let Some(r) = self.frame_register {
             return memory(r64(r), offset as i128);
+        }
+        if self.rsp_frame {
+            return memory(r64(4), offset as i128);
         }
         let top = self.frame_size + 8 * self.saved.len();
         if self.short_frame
@@ -5810,6 +5849,18 @@ impl<'a> FunctionCompiler<'a> {
             return memory(r64(4), offset as i128);
         }
         memory(r64(5), -((top - offset) as i128))
+    }
+
+    /// The caller's outgoing argument area starts at the CFA.
+    fn incoming_stack(&self, offset: u32) -> Memory {
+        if self.rsp_frame {
+            memory(
+                r64(4),
+                i128::from(self.rsp_cfa_offset()) + i128::from(offset),
+            )
+        } else {
+            memory(r64(5), 16 + i128::from(offset))
+        }
     }
 
     /// Spill address with the scalar transport width. A home may hold
@@ -5896,24 +5947,36 @@ impl<'a> FunctionCompiler<'a> {
         let Some(inst) = self.current_inst else {
             return;
         };
-        let Some(declared) = self.selection.declared_gpr_effect(inst) else {
+        let declared = self.selection.declared_gpr_effect(inst);
+        let watched = if declared.is_some() { WIDENED } else { 0 }
+            | if self.rsp_frame { 1 << RBP } else { 0 };
+        if watched == 0 {
             return;
-        };
+        }
+        let declared = declared.unwrap_or(0);
         let gpr = |op: &AsmOperand| match *op {
-            AsmOperand::Register(reg) if reg.class == RegisterClass::Gpr => 1u16 << reg.number,
+            AsmOperand::Register(reg) if reg.class == RegisterClass::Gpr => {
+                1u16 << (reg.number - 4 * u8::from(reg.high_byte))
+            }
             _ => 0,
         };
         let written = match opcode {
             Opcode::Call => WIDENED,
+            Opcode::Leave => 1 << RBP,
             Opcode::Cqo | Opcode::Cdq => 1 << RDX,
             Opcode::Div | Opcode::Idiv | Opcode::Mul => (1 << RAX) | (1 << RDX),
             Opcode::Imul if operands.len() == 1 => (1 << RAX) | (1 << RDX),
             // The compare loads the old value into rax when it fails.
             Opcode::Cmpxchg => (1 << RAX) | operands.first().map_or(0, gpr),
             Opcode::Xchg | Opcode::Xadd => operands.iter().map(gpr).fold(0, |all, bit| all | bit),
-            Opcode::Cmp | Opcode::Test | Opcode::Push | Opcode::Jmp | Opcode::Jcc(_) => 0,
+            Opcode::Cmp
+            | Opcode::Test
+            | Opcode::Bt
+            | Opcode::Push
+            | Opcode::Jmp
+            | Opcode::Jcc(_) => 0,
             _ => operands.first().map_or(0, gpr),
-        } & WIDENED;
+        } & watched;
         if written & !declared == 0 {
             return;
         }
@@ -5924,9 +5987,25 @@ impl<'a> FunctionCompiler<'a> {
             // these for argument setup and again when executing CALL.
             allowed |= WIDENED;
         }
+        if opcode == Opcode::Pop
+            && self.saved.contains(&RBP)
+            && matches!(
+                data,
+                InstData::Return { .. }
+                    | InstData::ReturnCall { .. }
+                    | InstData::ReturnCallIndirect { .. }
+            )
+        {
+            allowed |= 1 << RBP;
+        }
         for &value in self.func.inst_results(inst) {
-            if let Some(Loc::Reg(reg)) = self.defined(value) {
-                allowed |= 1 << reg;
+            for loc in [self.defined(value), self.defined_hi(value)]
+                .into_iter()
+                .flatten()
+            {
+                if let Loc::Reg(reg) = loc {
+                    allowed |= 1 << reg;
+                }
             }
         }
         for (edge, dest) in data.branch_dests().iter().enumerate() {

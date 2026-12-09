@@ -31,6 +31,8 @@ roles and the frame layout. The rules that differ from AArch64:
   leaves it free.
 - Bounded speed allocation orders the caller-saved pool as r8, r9, rsi, rdi,
   rdx, rcx and rax. Audited scalar sequences use r10 and r11 for scratch.
+  RSP frames also make RBP available as a callee-saved register. When the
+  allocator uses it, the prologue saves it and the unwind rows record its slot.
   Scalar calls and returns with ordinary register arguments, copies and edges,
   scalar integer arithmetic and compares, ordinary loads and stores, and
   constants can use the widened pool. Switch dispatch keeps its offset and
@@ -44,8 +46,9 @@ roles and the frame layout. The rules that differ from AArch64:
   effect.
 - In large dense dispatch functions, Bounded speed code can compare a spilled
   scalar condition directly to zero at the condition's width.
-- The fixed frame is addressed from rbp, and only outgoing arguments from
-  rsp. A dynamic allocation that moves rsp leaves every slot's address alone.
+- An RBP frame keeps fixed slots reachable when a dynamic allocation moves
+  RSP. Outgoing arguments start at RSP. Eligible speed-preset functions
+  use RSP for the whole frame.
 - Under the default `pic` [code model](#code-models), code is position
   independent. Defined symbols are `rip`-relative, and others go through the
   GOT (`@GOTPCREL`) and the PLT for calls. The `small` and `kernel` models use
@@ -550,11 +553,17 @@ locations take part, keeping every lane through a copy cycle. Memory-to-memory
 transfers use `xmm15`/`ymm15`/`zmm15`. Ordinary 128-bit vectors do not reserve a stack
 copy temporary; wide-vector, F80 and intrinsic recipes keep one.
 
-At `-O2` and `-O3`, codegen can omit RBP from small local wrappers with
-register-only arguments and calls. The wrapper must have zero frame storage
-and an odd number of callee-saved register pushes, which keeps RSP aligned at
-every call. The emitted unwind rows track RSP through each push and pop.
-Debug locations and stack observers keep the usual frame.
+At `-O2` and `-O3`, functions with a fixed stack pointer can omit RBP setup.
+RSP addresses local slots, spills and a preallocated outgoing argument area.
+Incoming stack arguments start at the CFA, including stack arguments copied
+back to the caller's area for a tail call. The unwind rows follow RSP through
+each save, restore and fixed stack adjustment. Call sites keep SysV alignment.
+
+Debug information, an explicit frame-pointer requirement, dynamic allocations,
+stack realignment, frame or stack observers, calls that return twice, inline
+assembly, and the kernel code model keep the frame pointer. Intrinsics with
+target-specific stack effects also keep it. A caller whose frame is inspected
+by a nonzero-depth frame or return address builtin needs a frame pointer.
 
 With these presets, a direct call to a private, inlineable function that only
 returns its own frame address as an integer can use `rsp - 16` at the call

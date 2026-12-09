@@ -8,7 +8,7 @@ use super::gpr;
 
 #[derive(Clone, Copy)]
 pub(super) struct Frame {
-    pub top: i128,
+    pub rbp_to_rsp: Option<i128>,
     pub start: i128,
     pub end: i128,
     pub rsp_relative: bool,
@@ -41,7 +41,7 @@ impl Frame {
                 number: 5,
                 width: 64,
                 ..
-            } => self.top,
+            } => self.rbp_to_rsp?,
             Register {
                 class: RegisterClass::Gpr,
                 number: 4,
@@ -166,7 +166,7 @@ pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, sizer: &mut I
         } else {
             dst.number
         });
-        if matches!(number, 4 | 5) {
+        if number == 4 || (number == 5 && frame.is_none_or(|frame| frame.rbp_to_rsp.is_some())) {
             registers[number] = Value {
                 low: identity,
                 zero_extended: false,
@@ -326,7 +326,7 @@ mod tests {
         shorten(
             &mut program,
             Some(Frame {
-                top: 160,
+                rbp_to_rsp: Some(160),
                 start: 16,
                 end: 48,
                 rsp_relative: true,

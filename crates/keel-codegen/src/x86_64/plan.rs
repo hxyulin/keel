@@ -1719,6 +1719,67 @@ pub(super) fn has_fixed_frame(func: &Function, present: crate::kinds::InstKinds)
                 }))
 }
 
+/// The body keeps RSP at its post-prologue value. The outgoing argument
+/// area is reserved in the frame, including for guaranteed tail calls.
+pub(super) fn rsp_frame_blocker(
+    func: &Function,
+    facts: &crate::kinds::FunctionFacts<'_>,
+    shape: &FunctionShape,
+) -> Option<&'static str> {
+    if func.attrs.frame_pointer {
+        return Some("required frame pointer");
+    }
+    if func.attrs.optnone || func.attrs.interrupt || func.attrs.naked {
+        return Some("function attributes");
+    }
+    if shape.frame_register.is_some() {
+        return Some("stack realignment");
+    }
+    if func.personality.is_some() || facts.kinds.landing_pad {
+        return Some("exception handling");
+    }
+    if facts.kinds.stack_alloc {
+        return Some("dynamic allocation");
+    }
+    if facts.kinds.inline_asm {
+        return Some("inline assembly");
+    }
+    if func.sig.returns_twice
+        || facts
+            .calls
+            .iter()
+            .any(|&inst| lowering::returns_twice(func, func.inst_data(inst)))
+    {
+        return Some("returns twice");
+    }
+    if facts.kinds.intrinsic {
+        for (_, inst) in func.layout_insts() {
+            match func.inst_data(inst) {
+                InstData::Intrinsic {
+                    id: Intrinsic::FrameAddress | Intrinsic::StackSave | Intrinsic::StackRestore,
+                    ..
+                } => return Some("frame or stack observer"),
+                InstData::Intrinsic {
+                    id:
+                        Intrinsic::Memcpy
+                        | Intrinsic::Memmove
+                        | Intrinsic::Memset
+                        | Intrinsic::Memcmp
+                        | Intrinsic::LifetimeStart
+                        | Intrinsic::LifetimeEnd
+                        | Intrinsic::VaStart,
+                    ..
+                } => {}
+                InstData::Intrinsic { .. } | InstData::X86RflagsRegion { .. } => {
+                    return Some("target or stack intrinsic");
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 /// A dense switch whose non-default cases fit at most two short tests.
 /// Targets identify edges with the same block and copies.
 pub(super) fn short_switch_ranges(
@@ -2069,8 +2130,6 @@ pub(super) fn saved_registers(
     inline_asm_plans: &HashMap<Inst, inline_asm::Plan>,
     frame_register: Option<u8>,
 ) -> Vec<u8> {
-    // RSP is 16-byte aligned after PUSH RBP. Reserve call-site
-    // alignment after accounting for the saved-register pushes.
     let mut saved = alloc.callee_saved_used.clone();
     // A fault can interrupt CX16 while RBX holds desired.low. The normal
     // prologue save/CFI must describe the original caller value even when
@@ -2203,19 +2262,23 @@ pub(super) fn frame_size(
     goal: crate::CodegenGoal,
     shape: &FunctionShape,
     simple_leaf: bool,
+    rsp_frame: bool,
     saved: &[u8],
     offset: usize,
     call_alignment: usize,
 ) -> Result<usize, String> {
     let frame_register = shape.frame_register;
-    let frame_size = if goal == crate::CodegenGoal::Size
+    let frame_size = if (rsp_frame || goal == crate::CodegenGoal::Size)
         && simple_leaf
         && offset == 0
         && frame_register.is_none()
     {
         0
     } else {
-        (offset + 8 * saved.len()).next_multiple_of(call_alignment) - 8 * saved.len()
+        // An RBP frame aligns RSP with its initial push. With an RSP
+        // frame the return address counts toward call-site alignment.
+        let pushed = 8 * (saved.len() + usize::from(rsp_frame));
+        (offset + pushed).next_multiple_of(call_alignment) - pushed
             + if frame_register.is_some() {
                 shape.frame_align - 1
             } else {

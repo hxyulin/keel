@@ -83,6 +83,8 @@ pub struct EmissionOptions {
     pub x86_code_model: Option<x86_64::CodeModel>,
     /// Explicit x86-64 call boundary. Defaults to the 16-byte System V boundary.
     pub x86_stack_alignment: Option<x86_64::StackAlignment>,
+    /// Use RSP as the frame base in eligible x86-64 Linux functions.
+    pub x86_omit_frame_pointer: bool,
     /// The code may go into a shared library. On x86-64 ELF, the module's own
     /// thread-locals then take their offsets from the GOT (initial-exec).
     /// Other targets always do that.
