@@ -14,6 +14,11 @@ pub(crate) fn layout(func: &Function, order: Vec<Block>) -> Vec<Block> {
         return order;
     }
     let n = func.num_blocks();
+    // Counts describe the CFG they were attached to. A function whose
+    // blocks changed since then keeps the allocator's order.
+    if counts.blocks.len() != n || edges.len() != n {
+        return order;
+    }
     let mut candidates = Vec::new();
     for (rank, &block) in order.iter().enumerate() {
         let Some(&term) = func.block_insts(block).last() else {
