@@ -1900,12 +1900,37 @@ fn emit_module_to(
             keel_asm::TargetFeatures::default()
         };
         let (parallel_workers, parallel, reservation) = reserve_codegen();
-        if target == Target::X86_64LinuxGnu && parallel_workers.is_none() {
-            // Serial x86-64 codegen hands each item straight to the assembler.
+        // Even on error, the scope joins the workers before these slots
+        // are returned to the batch.
+        let loans = std::cell::RefCell::new(Vec::new());
+        let borrow_workers = |requested| {
+            let slots = codegen_schedule.expect("growing worker schedule")(requested);
+            let count = slots.count();
+            if count != 0 {
+                loans.borrow_mut().push(slots);
+            }
+            count
+        };
+        let borrow = codegen_schedule.map(|_| &borrow_workers as &dyn Fn(usize) -> usize);
+        if target == Target::X86_64LinuxGnu {
             let assembler = keel_asm::x86::ProgramAssembler::new(encoding_features);
             let assembler = with_codegen_report(opts, target, || {
-                request.assemble_x86(&module, assembler, Box::new(input::binary_input))
+                if parallel_workers.is_none() {
+                    return request.assemble_x86(&module, assembler, Box::new(input::binary_input));
+                }
+                std::thread::scope(|scope| {
+                    keel_codegen::parallel::assemble_x86(
+                        &module,
+                        parallel,
+                        &worker_spawner(scope),
+                        borrow,
+                        assembler,
+                        Box::new(input::binary_input),
+                    )
+                })
             })?;
+            drop(loans);
+            drop(reservation);
             release_emitted_module(opts, module);
             let object = {
                 profiling::scope!("object-finalization");
@@ -1925,30 +1950,17 @@ fn emit_module_to(
             if parallel_workers.is_none() {
                 return request.program_chunks(&module, &mut sink);
             }
-            // Even on error, the scope joins the workers before these slots
-            // are returned to the batch.
-            let loans = std::cell::RefCell::new(Vec::new());
             std::thread::scope(|scope| {
                 let spawn = worker_spawner(scope);
-                if let Some(borrow) = codegen_schedule {
+                if let Some(borrow) = borrow {
                     return keel_codegen::parallel::program_chunks_growing(
-                        &module,
-                        parallel,
-                        &spawn,
-                        &|requested| {
-                            let slots = borrow(requested);
-                            let count = slots.count();
-                            if count != 0 {
-                                loans.borrow_mut().push(slots);
-                            }
-                            count
-                        },
-                        &mut sink,
+                        &module, parallel, &spawn, borrow, &mut sink,
                     );
                 }
                 keel_codegen::parallel::program_chunks(&module, parallel, &spawn, &mut sink)
             })
         })?;
+        drop(loans);
         drop(reservation);
         if let Some(unit) = unit {
             // The JIT can compile more input files before running the result.

@@ -220,6 +220,53 @@ fn widening_cascades_through_merged_runs_and_max_skip_alignment() {
 }
 
 #[test]
+fn worker_chunks_preserve_symbol_order_and_rebase_relaxation_records() {
+    use keel_asm::x86::{ChunkEncoder, ProgramAssembler};
+    use keel_asm_ir::{Directive, Expression};
+
+    let mut first = Program::new();
+    first.label("start");
+    first.x86_instruction(Instruction::parse_intel("jmp far").unwrap());
+    first.x86_instruction(Instruction::parse_intel("call ext").unwrap());
+    first.x86_instruction(Instruction::parse_intel("nop").unwrap());
+
+    let mut second = Program::new();
+    for _ in 0..140 {
+        second.x86_instruction(Instruction::parse_intel("nop").unwrap());
+    }
+    second.directive(Directive::Align(4));
+    second.label("far");
+    second.x86_instruction(Instruction::parse_intel("jmp start").unwrap());
+    second.x86_instruction(Instruction::parse_intel("call ext").unwrap());
+    second.x86_instruction(Instruction::parse_intel("ret").unwrap());
+    second.label("end");
+    second.directive(Directive::Size {
+        name: "start".into(),
+        expression: Expression {
+            add: Some("end".into()),
+            subtract: Some("start".into()),
+            constant: 0,
+        },
+    });
+
+    let mut raw = Program::new();
+    raw.text(".globl start\n.globl ext\n.long .-start\n");
+    let mut baseline = ProgramAssembler::new(Features::NONE);
+    let mut candidate = ProgramAssembler::new(Features::NONE);
+    let mut encoder = ChunkEncoder::new();
+    for program in [first, second, raw] {
+        baseline.push(program.clone());
+        match encoder.encode(program, Features::NONE) {
+            Ok(chunk) => candidate.push_encoded_chunk(chunk),
+            Err(raw) => candidate.push(raw),
+        }
+    }
+    let baseline = baseline.finish().unwrap();
+    assert_eq!(section(&baseline, ".text")[0], 0xe9);
+    assert_eq!(baseline, candidate.finish().unwrap());
+}
+
+#[test]
 fn layout_dependent_operands_stay_symbolic() {
     // `distance` changes from 127 to 130 once the branch widens; the push must
     // be reencoded, even though the surrounding runs are encoded once.

@@ -172,11 +172,12 @@ pub(super) struct Cache {
     bytes: Vec<u8>,
     fixups: Vec<CachedFix>,
     operands: Vec<u8>,
+    operand_symbols: Vec<u32>,
     templates: FxHashMap<Shape, Option<Template>>,
 }
 impl Cache {
     /// Record a symbolic instruction; returns its index.
-    pub fn push(&mut self, i: &x86::Instruction, symbols: &mut Symbols) -> u32 {
+    pub fn push<const WORKER: bool>(&mut self, i: &x86::Instruction, symbols: &mut Symbols) -> u32 {
         let short = matches!(i.opcode, x86::Opcode::Jmp | x86::Opcode::Jcc(_))
             && matches!(i.operands.as_slice(), [Operand::Immediate(address)]
                 if address.modifier == Modifier::None && address.expression.add.is_some()
@@ -233,7 +234,7 @@ impl Cache {
         let needed = !s.cached || s.short || !candidates.is_empty();
         if needed {
             s.operands = u32::try_from(self.operands.len()).expect("operand records exceed 4 GiB");
-            self.write_operands(&i.operands, &addresses);
+            self.write_operands::<WORKER>(&i.operands, &addresses);
         }
         let index = u32::try_from(self.entries.len()).expect("too many symbolic instructions");
         self.entries.push(s);
@@ -323,7 +324,7 @@ impl Cache {
                 expression: Expression::default(),
                 modifier,
             });
-            self.write_operands(&[operand], &[(target, NONE)]);
+            self.write_operands::<false>(&[operand], &[(target, NONE)]);
         }
         let index = u32::try_from(self.entries.len()).expect("too many symbolic instructions");
         self.entries.push(s);
@@ -407,9 +408,62 @@ impl Cache {
         self.fill(&mut s, &i, &mut |name| symbols.intern(name));
         self.entries[index as usize] = s;
     }
+    pub(super) fn take_records(&mut self) -> Self {
+        Self {
+            entries: std::mem::take(&mut self.entries),
+            bytes: std::mem::take(&mut self.bytes),
+            fixups: std::mem::take(&mut self.fixups),
+            operands: std::mem::take(&mut self.operands),
+            operand_symbols: std::mem::take(&mut self.operand_symbols),
+            templates: FxHashMap::default(),
+        }
+    }
+    /// Append a worker's cache records and return the base of their indices.
+    pub(super) fn append(&mut self, mut other: Self, symbols: &[SymId]) -> u32 {
+        use super::index32;
+        let entries = index32(self.entries.len());
+        let bytes = index32(self.bytes.len());
+        let fixups = index32(self.fixups.len());
+        let operands = index32(self.operands.len());
+        self.bytes.append(&mut other.bytes);
+        let remap = |id: SymId| {
+            if id == NONE {
+                NONE
+            } else {
+                symbols[id as usize]
+            }
+        };
+        self.fixups.extend(other.fixups.into_iter().map(|mut fix| {
+            fix.add = remap(fix.add);
+            fix.subtract = remap(fix.subtract);
+            fix
+        }));
+        for offset in other.operand_symbols {
+            let field = &mut other.operands[offset as usize..][..4];
+            let id = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+            field.copy_from_slice(&remap(id).to_le_bytes());
+        }
+        self.operands.append(&mut other.operands);
+        self.entries
+            .extend(other.entries.into_iter().map(|mut entry| {
+                entry.bytes += bytes;
+                entry.fixups += fixups;
+                if entry.operands != NONE {
+                    entry.operands += operands;
+                }
+                entry
+            }));
+        entries
+    }
+
     /// Record operands, with their addresses' interned symbols in order.
-    fn write_operands(&mut self, operands: &[Operand], addresses: &[(SymId, SymId)]) {
+    fn write_operands<const WORKER: bool>(
+        &mut self,
+        operands: &[Operand],
+        addresses: &[(SymId, SymId)],
+    ) {
         let out = &mut self.operands;
+        let symbols = &mut self.operand_symbols;
         let mut addresses = addresses.iter();
         out.push(u8::try_from(operands.len()).expect("too many operands"));
         for o in operands {
@@ -420,7 +474,7 @@ impl Cache {
                 }
                 Operand::Immediate(a) => {
                     out.push(1);
-                    address(out, a, *addresses.next().unwrap());
+                    address::<WORKER>(out, symbols, a, *addresses.next().unwrap());
                 }
                 Operand::Memory(m) => {
                     out.push(2);
@@ -440,7 +494,7 @@ impl Cache {
                     if let Some(segment) = m.segment {
                         out.push(segment);
                     }
-                    address(out, &m.displacement, *addresses.next().unwrap());
+                    address::<WORKER>(out, symbols, &m.displacement, *addresses.next().unwrap());
                 }
             }
         }
@@ -479,7 +533,12 @@ const MODIFIERS: [Modifier; 9] = [
     Modifier::TlsLd,
     Modifier::TlsDesc,
 ];
-fn address(out: &mut Vec<u8>, a: &Address, (add, subtract): (SymId, SymId)) {
+fn address<const WORKER: bool>(
+    out: &mut Vec<u8>,
+    symbols: &mut Vec<u32>,
+    a: &Address,
+    (add, subtract): (SymId, SymId),
+) {
     let constant = a.expression.constant;
     let modifier = MODIFIERS.iter().position(|&m| m == a.modifier).unwrap() as u8;
     out.push(
@@ -489,6 +548,9 @@ fn address(out: &mut Vec<u8>, a: &Address, (add, subtract): (SymId, SymId)) {
             | u8::from(constant != 0) << 6,
     );
     for id in [add, subtract].into_iter().filter(|&id| id != NONE) {
+        if WORKER {
+            symbols.push(super::index32(out.len()));
+        }
         out.extend_from_slice(&id.to_le_bytes());
     }
     if constant != 0 {

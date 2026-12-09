@@ -151,6 +151,46 @@ pub fn program_chunks_growing<'module>(
     )
 }
 
+/// Assemble x86-64 function bodies on workers and place them in module order.
+///
+/// When provided, `borrow` grants extra workers under the same contract as
+/// [program_chunks_growing]. Binary includes are resolved on the caller.
+///
+/// # Errors
+/// Returns the target and code generation errors of [program_chunks].
+/// Assembly errors are retained in the assembler until finalization.
+///
+/// # Panics
+/// As [program_chunks].
+pub fn assemble_x86<'module>(
+    module: &'module keel_ir::Module,
+    options: Options<'module>,
+    spawn: &dyn Fn(Job<'module>),
+    borrow: Option<&dyn Fn(usize) -> usize>,
+    assembler: keel_asm::x86::ProgramAssembler,
+    resolver: Box<crate::x86_64::BinaryInputs>,
+) -> Result<keel_asm::x86::ProgramAssembler, CodegenError> {
+    if options.target != crate::Target::X86_64LinuxGnu {
+        return Err(CodegenError {
+            func: "<target>".into(),
+            message: "x86 assembly requires x86_64-unknown-linux-gnu".into(),
+        });
+    }
+    let execution =
+        (!crate::backend_profile::is_active()).then(|| execution(options, spawn, borrow));
+    let stream = Box::new(crate::x86_64::Stream::new(assembler, resolver));
+    match emission::compile_with_executor(
+        module,
+        &request(options),
+        true,
+        Sink::X86Assembler(stream),
+        execution.as_ref(),
+    )? {
+        emission::Output::X86Assembler(assembler) => Ok(*assembler),
+        _ => unreachable!("x86 assembly requested"),
+    }
+}
+
 /// [`program_chunks`] for assembly text: `sink` receives the same pieces as
 /// [`crate::Request::text_chunks`], in order, and they join to the same text.
 ///

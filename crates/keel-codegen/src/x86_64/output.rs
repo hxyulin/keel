@@ -58,6 +58,34 @@ impl Stream {
     }
 }
 impl Output {
+    /// Encodes a finished function on its code generation worker.
+    pub(super) fn encode(
+        &mut self,
+        features: keel_asm_ir::x86::Features,
+    ) -> Option<Box<keel_asm::x86::EncodedChunk>> {
+        thread_local! {
+            static ENCODER: std::cell::RefCell<keel_asm::x86::ChunkEncoder> = Default::default();
+        }
+        let Self::Structured(program) = self else {
+            unreachable!("worker assembly needs typed output");
+        };
+        match ENCODER.with_borrow_mut(|encoder| encoder.encode(std::mem::take(program), features)) {
+            Ok(chunk) => Some(Box::new(chunk)),
+            Err(raw) => {
+                *program = raw;
+                None
+            }
+        }
+    }
+
+    pub(super) fn place(&mut self, chunk: keel_asm::x86::EncodedChunk) {
+        let Self::Stream(stream) = self else {
+            unreachable!("worker encodings require an assembler");
+        };
+        profiling::scope!("integrated-assembly");
+        stream.assembler.push_encoded_chunk(chunk);
+    }
+
     pub(super) fn new(structured: bool) -> Self {
         if structured {
             Self::Structured(Program::new())
@@ -281,6 +309,7 @@ impl Output {
             }
             (Self::Structured(p), Self::Structured(q)) => p.append(q),
             (Self::Stream(s), Self::Structured(q)) => {
+                profiling::scope!("integrated-assembly");
                 s.assembler.push_with_binary_inputs(q, &mut *s.resolver);
             }
             _ => unreachable!(),

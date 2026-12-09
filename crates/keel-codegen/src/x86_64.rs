@@ -434,6 +434,10 @@ pub(crate) fn compile_output<'module>(
         && crate::emission::can_outline_calls(module, emission))
     .then(Vec::new);
     let outline = deferred.is_some();
+    let worker_encoding = match &out {
+        Output::Stream(stream) if parallel && !outline => Some(stream.assembler.features()),
+        _ => None,
+    };
     let destination = outline.then(|| std::mem::replace(&mut out, Output::new(true)));
     let emit_comments = !structured && outline;
     let structured = structured || outline;
@@ -525,9 +529,20 @@ pub(crate) fn compile_output<'module>(
             prepared: Default::default(),
         },
         move || Output::new(structured),
-        compile_function,
-        |out, body, needs_source_validation| {
-            if let Some(body) = body {
+        move |function, pipeline, out| {
+            let (frame, validate) = compile_function(function, pipeline, out)?;
+            let encoded = worker_encoding.and_then(|features| out.encode(features));
+            Ok((frame, (validate, encoded)))
+        },
+        |out, body, (needs_source_validation, encoded)| {
+            if let Some(encoded) = encoded {
+                out.place(*encoded);
+                return Ok(());
+            }
+            if let Some(mut body) = body {
+                if worker_encoding.is_some() {
+                    body.validate_sources(&mut source_validator, &mut 0)?;
+                }
                 out.append(body);
             }
             if parallel || needs_source_validation {

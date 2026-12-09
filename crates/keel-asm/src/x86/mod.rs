@@ -1,6 +1,7 @@
 //! Native x86-64 ELF assembler. Intel/AT&T source is parsed once into `keel-asm-ir`.
 //! Parsed items are laid out until optimistic short branches fit their final layout.
 mod arm;
+mod chunk;
 mod dwarf;
 mod encode;
 mod inputs;
@@ -13,6 +14,7 @@ pub(crate) mod source;
 mod symbolic;
 use crate::Error;
 use crate::fxhash::{FxHashMap, FxHashSet, FxHasher};
+pub use chunk::{ChunkEncoder, EncodedChunk};
 pub use inputs::BinaryInputResolver;
 pub(crate) use inputs::unavailable as unavailable_input;
 pub use keel_asm_ir::x86::{CpuLevel, Features, Syntax};
@@ -868,6 +870,10 @@ impl ProgramAssembler {
             error: None,
         }
     }
+    /// Feature permissions for typed instructions and worker-encoded chunks.
+    pub fn features(&self) -> x86::Features {
+        self.items.features
+    }
     pub(crate) fn new_aarch64(features: crate::TargetFeatures) -> Self {
         let mut out = Self::new(x86::Features::default());
         out.items.arm = Some(features);
@@ -948,7 +954,7 @@ impl ProgramAssembler {
             operands,
             lock,
         };
-        self.items.x86_parts(parts, None, line);
+        self.items.x86_parts::<false>(parts, None, line);
     }
     /// The symbol named `name` in this assembly.
     pub fn symbol(&mut self, name: &str) -> SymbolKey {
@@ -1137,6 +1143,8 @@ struct Items {
     /// The same encodings by classified key. The feature check reads no
     /// constants outside EVEX forms, which have no classified key.
     templates: FxHashMap<Concrete, Template>,
+    /// A worker sends its output bytes away but keeps bytes named by its cache.
+    cache_bytes: Vec<u8>,
 }
 impl Items {
     fn new(features: x86::Features) -> Self {
@@ -1163,6 +1171,7 @@ impl Items {
             source_features: None,
             encodings: FxHashMap::default(),
             templates: FxHashMap::default(),
+            cache_bytes: Vec::new(),
         }
     }
     fn scoped_source(
@@ -1347,11 +1356,16 @@ impl Items {
         self.push(entry);
     }
     fn x86_instruction(&mut self, source: &x86::Instruction, line: usize) {
-        self.x86_parts(source.into(), Some(source), line);
+        self.x86_parts::<false>(source.into(), Some(source), line);
     }
     /// [`Self::x86_instruction`] of `parts`, which `instruction` holds if
     /// given.
-    fn x86_parts(&mut self, parts: Parts<'_>, instruction: Option<&x86::Instruction>, line: usize) {
+    fn x86_parts<const WORKER: bool>(
+        &mut self,
+        parts: Parts<'_>,
+        instruction: Option<&x86::Instruction>,
+        line: usize,
+    ) {
         // An instruction of the same key passed the feature check under the
         // same target features. A scoped source can only narrow them, so only
         // there does a cached instruction need its promotion and check again.
@@ -1360,7 +1374,7 @@ impl Items {
             Some(_) => None,
         };
         let scoped = self.source_features.is_some();
-        if !scoped && self.cached(concrete.as_ref(), parts, line) {
+        if !scoped && self.cached::<WORKER>(concrete.as_ref(), parts, line) {
             return;
         }
         let owned;
@@ -1376,14 +1390,14 @@ impl Items {
         self.check_features(i, line);
         if let Some(instructions) = &mut self.metrics {
             instructions.push(i.clone());
-            let index = self.symbolic.push(i, &mut self.symbols);
+            let index = self.symbolic.push::<false>(i, &mut self.symbols);
             self.push(Entry::Symbolic {
                 index,
                 line: line32(line),
             });
             return;
         }
-        if scoped && self.cached(concrete.as_ref(), parts, line) {
+        if scoped && self.cached::<WORKER>(concrete.as_ref(), parts, line) {
             return;
         }
         let start = index32(self.encoded.len());
@@ -1391,14 +1405,18 @@ impl Items {
             Some(template) => {
                 let end = index32(self.encoded.len());
                 if let Some(key) = concrete {
+                    let (start, end) = self.cache_range::<WORKER>(start, end);
                     self.encodings.insert(key, (start, end));
-                    if let (Some(key), Some(template)) = (Concrete::classified(parts), template) {
+                    if let (Some(key), Some(mut template)) = (Concrete::classified(parts), template)
+                    {
+                        template.start = start;
+                        template.end = end;
                         self.templates.insert(key, template);
                     }
                 }
             }
             None => {
-                let index = self.symbolic.push(i, &mut self.symbols);
+                let index = self.symbolic.push::<WORKER>(i, &mut self.symbols);
                 self.push(Entry::Symbolic {
                     index,
                     line: line32(line),
@@ -1441,7 +1459,12 @@ impl Items {
     }
     /// Append the cached encoding of `source`, if there is one, from its key
     /// or else its classified key with its constants patched in.
-    fn cached(&mut self, key: Option<&Concrete>, source: Parts<'_>, line: usize) -> bool {
+    fn cached<const WORKER: bool>(
+        &mut self,
+        key: Option<&Concrete>,
+        source: Parts<'_>,
+        line: usize,
+    ) -> bool {
         let Some(key) = key else {
             return false;
         };
@@ -1449,8 +1472,7 @@ impl Items {
             return false;
         }
         if let Some(&(start, end)) = self.encodings.get(key) {
-            self.encoded
-                .extend_from_within(start as usize..end as usize);
+            self.append_cached::<WORKER>(start, end);
             self.extend_run(line);
             return true;
         }
@@ -1458,8 +1480,7 @@ impl Items {
             return false;
         };
         let at = self.encoded.len();
-        self.encoded
-            .extend_from_within(t.start as usize..t.end as usize);
+        self.append_cached::<WORKER>(t.start, t.end);
         for f in t.fields.iter().take_while(|f| f.width != 0) {
             let constant = match &source.operands[usize::from(f.operand)] {
                 x86::Operand::Immediate(a) => a.expression.constant,
@@ -1479,10 +1500,28 @@ impl Items {
                 "patched encoding of {source:?}"
             );
         }
-        let end = index32(self.encoded.len());
-        self.encodings.insert(key.clone(), (index32(at), end));
+        let (start, end) = self.cache_range::<WORKER>(index32(at), index32(self.encoded.len()));
+        self.encodings.insert(key.clone(), (start, end));
         self.extend_run(line);
         true
+    }
+    fn append_cached<const WORKER: bool>(&mut self, start: u32, end: u32) {
+        let range = start as usize..end as usize;
+        if WORKER {
+            self.encoded.extend_from_slice(&self.cache_bytes[range]);
+        } else {
+            self.encoded.extend_from_within(range);
+        }
+    }
+    fn cache_range<const WORKER: bool>(&mut self, start: u32, end: u32) -> (u32, u32) {
+        if WORKER {
+            let at = index32(self.cache_bytes.len());
+            self.cache_bytes
+                .extend_from_slice(&self.encoded[start as usize..end as usize]);
+            (at, index32(self.cache_bytes.len()))
+        } else {
+            (start, end)
+        }
     }
     fn check_features(&mut self, i: &x86::Instruction, line: usize) {
         if let Err(message) = check_instruction_features(i, self.features, self.source_features) {
