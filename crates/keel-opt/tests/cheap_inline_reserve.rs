@@ -4,18 +4,94 @@ use keel_opt::{InlineSite, OptimizationReport};
 
 const PASS: &str = "inline-cheap-reserve";
 fn run(source: &str, pass: &str) -> (Module, Vec<InlineSite>) {
+    run_for_target(source, pass, keel_opt::VectorTarget::Portable)
+}
+
+fn run_for_target(
+    source: &str,
+    pass: &str,
+    target: keel_opt::VectorTarget,
+) -> (Module, Vec<InlineSite>) {
     let mut m = keel_ir::parse(source).unwrap();
     keel_ir::verify_module(&m).unwrap();
     let mut report = OptimizationReport::default();
-    keel_opt::run_passes_for_target_with_report(
-        &mut m,
-        &[pass],
-        keel_opt::VectorTarget::Portable,
-        &mut report,
-    )
-    .unwrap();
+    keel_opt::run_passes_for_target_with_report(&mut m, &[pass], target, &mut report).unwrap();
     keel_ir::verify_module(&m).unwrap();
     (m, report.invocations.remove(0).inline_sites)
+}
+
+#[test]
+fn balanced_reserve_retries_small_hinted_helpers_after_ordinary_inlining() {
+    let source = saturated()
+        + &leaf("larger", 24, "inlinehint local", true)
+        + &leaf("smaller", 16, "inlinehint local", true)
+        + &leaf("unhinted", 16, "local", true)
+        + &caller("first", "larger", 1)
+        + &caller("second", "smaller", 1)
+        + &caller("third", "unhinted", 1);
+    for target in [
+        keel_opt::VectorTarget::Aarch64Neon,
+        keel_opt::VectorTarget::X86Sse2,
+    ] {
+        let (_, baseline) = run_for_target(&source, "inline-noninterposable", target);
+        let (_, sites) = run_for_target(&source, "inline-balanced-reserve", target);
+        assert!(baseline.iter().zip(&sites).all(|(a, b)| {
+            (&a.caller, &a.callee, a.site, a.outcome) == (&b.caller, &b.callee, b.site, b.outcome)
+        }));
+        assert_eq!(
+            admitted(&sites)
+                .iter()
+                .map(|s| s.callee.as_str())
+                .collect::<Vec<_>>(),
+            ["smaller", "larger"],
+        );
+    }
+    let (_, portable) = run(&source, "inline-balanced-reserve");
+    assert!(admitted(&portable).is_empty());
+}
+
+#[test]
+fn balanced_reserve_keeps_the_call_on_the_recursive_wrapper_slow_edge() {
+    let source = "func @wrap(i32) inlinehint local {
+ ss0 = stack_slot 16, align 8
+block0(v0: i32):
+ v1 = iconst.i32 0
+ v2 = icmp.ne v0, v1
+ brif v2, block1, block2
+block1:
+ v3 = stack_addr ss0
+ call @slow(v0, v3)
+ return
+block2:
+ return
+}
+func @slow(i32, ptr) noinline local {
+block0(v0: i32, v1: ptr):
+ call @outer(v0)
+ return
+}
+func @outer(i32) {
+ ss0 = stack_slot 1024, align 8
+block0(v0: i32):
+ call @wrap(v0)
+ return
+}";
+    let (module, sites) = run_for_target(
+        source,
+        "inline-balanced-reserve",
+        keel_opt::VectorTarget::X86Sse2,
+    );
+    let outer = &module.functions[2];
+    assert_eq!(outer.num_stack_slots(), 1);
+    assert!(outer.to_string().contains("call @wrap"));
+    assert_eq!(
+        sites
+            .iter()
+            .filter(|s| s.caller == "outer")
+            .map(|s| s.outcome)
+            .collect::<Vec<_>>(),
+        ["recursive_caller_stack_budget", "guard_prefix_inlined"],
+    );
 }
 fn leaf(name: &str, cost: usize, attrs: &str, predicate: bool) -> String {
     let mut s = format!("func @{name}() {attrs} {{\nblock0:\n v0 = iconst.i32 0\n");

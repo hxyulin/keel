@@ -10,7 +10,7 @@ use keel_ir::{
 
 const MAX_GUARD_INSTS: usize = 8;
 pub(super) const MAX_MODULE_GROWTH: usize = 4096;
-const MAX_CALLER_GROWTH: usize = 1024;
+pub(super) const MAX_CALLER_GROWTH: usize = 1024;
 const MAX_MODULE_SITES: usize = 256;
 
 pub(crate) static INLINE_GUARDS: crate::ModulePass = crate::ModulePass::scoped(
@@ -30,7 +30,7 @@ pub(crate) static INLINE_GUARDS: crate::ModulePass = crate::ModulePass::scoped(
 .with_family(crate::PassFamily::Inline)
 .with_inline_budget();
 
-struct Guard {
+pub(super) struct Guard {
     signature: Signature,
     attrs: FunctionAttrs,
     parameters: Vec<Value>,
@@ -39,7 +39,7 @@ struct Guard {
     execute_when_true: bool,
 }
 
-fn summarize(f: &Function) -> Option<Guard> {
+pub(super) fn summarize(f: &Function) -> Option<Guard> {
     if super::eligibility::eligibility_reason(f, true).is_some()
         || f.attrs.alwaysinline
         || f.attrs.cold
@@ -147,6 +147,22 @@ fn summarize(f: &Function) -> Option<Guard> {
 }
 
 impl Guard {
+    pub(super) fn growth(&self) -> usize {
+        self.code.len() + 2
+    }
+
+    fn compatible(&self, caller: &Function, decl: &keel_ir::FuncDecl) -> bool {
+        decl.sig == self.signature
+            && !decl.attrs.noinline
+            && !decl.attrs.optnone
+            && !decl.attrs.noreturn
+            && caller.attrs.fast_math == self.attrs.fast_math
+            && caller
+                .attrs
+                .target_features
+                .permits_inlining(&self.attrs.target_features)
+    }
+
     fn matches(&self, f: &Function, value: Value, expected: Value, arguments: &[Value]) -> bool {
         let value = f.resolve(value);
         if let Some(index) = self.parameters.iter().position(|&p| p == expected) {
@@ -176,7 +192,7 @@ impl Guard {
         equal && mapped == *actual
     }
 
-    fn apply(&self, f: &mut Function, call: Inst, arguments: &[Value]) {
+    pub(super) fn apply(&self, f: &mut Function, call: Inst, arguments: &[Value]) {
         let mut values: FxHashMap<_, _> = self
             .parameters
             .iter()
@@ -220,6 +236,24 @@ impl Guard {
     }
 }
 
+fn supports_guards(f: &Function) -> bool {
+    !f.sig.returns_twice
+        && f.personality.is_none()
+        && !f.attrs.naked
+        && !f.attrs.interrupt
+        && f.debug_loc.is_none()
+        && f.debug_vars.is_empty()
+}
+
+/// Return the arguments only when cloning the guard at this site is legal.
+pub(super) fn reserve_arguments(f: &Function, guard: &Guard, call: Inst) -> Option<Vec<Value>> {
+    let InstData::Call { func, args } = f.inst_data(call) else {
+        return None;
+    };
+    (supports_guards(f) && !args.has_explicit_abi() && guard.compatible(f, f.callee(*func)))
+        .then(|| args.to_vec())
+}
+
 fn run(
     module: &mut Module,
     enabled: &dyn Fn(&Function) -> bool,
@@ -239,14 +273,7 @@ fn run(
     let mut growth = 0;
     let mut count = 0;
     for (f, changed) in module.functions.iter_mut().zip(changed) {
-        if !enabled(f)
-            || f.sig.returns_twice
-            || f.personality.is_some()
-            || f.attrs.naked
-            || f.attrs.interrupt
-            || f.debug_loc.is_some()
-            || !f.debug_vars.is_empty()
-        {
+        if !enabled(f) || !supports_guards(f) {
             continue;
         }
         if !f.layout_insts().any(|(_, i)| {
@@ -263,17 +290,7 @@ fn run(
                 };
                 let decl = f.callee(*func);
                 let guard = summaries.get(&decl.name)?;
-                if args.has_explicit_abi()
-                    || decl.sig != guard.signature
-                    || decl.attrs.noinline
-                    || decl.attrs.optnone
-                    || decl.attrs.noreturn
-                    || f.attrs.fast_math != guard.attrs.fast_math
-                    || !f
-                        .attrs
-                        .target_features
-                        .permits_inlining(&guard.attrs.target_features)
-                {
+                if args.has_explicit_abi() || !guard.compatible(f, decl) {
                     return None;
                 }
                 // A repeated invocation must not wrap the retained slow call again.
@@ -291,7 +308,7 @@ fn run(
             .collect();
         let mut caller_growth = 0;
         for (call, guard, arguments, name) in calls {
-            let added = guard.code.len() + 2;
+            let added = guard.growth();
             if count == MAX_MODULE_SITES
                 || growth + added > MAX_MODULE_GROWTH
                 || caller_growth + added > MAX_CALLER_GROWTH

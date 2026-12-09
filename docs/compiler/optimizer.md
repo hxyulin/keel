@@ -138,7 +138,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | Pass | What it does |
 |---|---|
 | `inline` (opt-in) | Bounded private direct-call expansion; see [inlining](#inlining) |
-| `inline-noninterposable`, `inline-cheap-reserve`, `inline-size`, `inline-size-framed` | Binding-aware inlining variants used by Balanced, Full and Size. x86 Size can inline a private wrapper whose body is one scalar load or store. |
+| `inline-noninterposable`, `inline-balanced-reserve`, `inline-cheap-reserve`, `inline-size`, `inline-size-framed` | Binding-aware inlining variants used by Balanced, Full and Size. x86 Size can inline a private wrapper whose body is one scalar load or store. |
 | `inline-late-record-copy` | Inline bounded local record-copy helpers after loop optimization on AArch64 and x86-64 |
 | `small-memory` | Expand constant memory intrinsics of 0 to 32 bytes; see [memory passes](#memory-passes) |
 | `short-record-copies` | Specialize single-record and empty `memcpy` paths in large native functions |
@@ -542,8 +542,7 @@ Guard expressions contain at most eight instructions. Growth is capped at 1024
 instructions per caller, 4096 per module and 256 sites, and also charges Full's
 shared inlining allowance. Binding, noinline, function policies, target features
 and caller frame restrictions remain active. An existing matching incoming guard
-prevents wrapping the retained call again. Balanced and Size keep their existing
-pipelines.
+prevents wrapping the retained call again.
 A module merged from several inputs gets at least the sum of their Full
 allowances (`Pipeline::inline_allowance`). Full sets aside 4096 instructions of
 that allowance for `inline-guards`. Balanced scales its per-round limit by
@@ -663,6 +662,19 @@ fresh Full allowance; repeated Full passes inside it share charges. Cleanup
 never refunds charges, and cloned IR never enlarges the allowance. Caller
 instruction, site-count and stack-growth ledgers still reset per invocation;
 the recursive caller frame check observes slots from earlier rounds.
+
+In per-file native builds, Balanced reserves up to 4,096 extra IR instructions
+and 256 sites for the end of its last inlining round. The reserve considers
+local inline-hinted helpers with acyclic bodies, a predicate, at most one direct
+call, at most 48 lowered instructions and at most 16 bytes of stack growth per
+site. After ordinary decisions, it first retries wrappers denied by recursive
+caller size or stack limits. It clones a proven scalar guard for an empty
+return edge and keeps the original call on the other edge. A caller can add up
+to 1,024 guard instructions with no extra stack declarations. The reserve then
+retries whole bodies denied by instruction growth or site count, smallest
+first, rotating among callers for equal costs. This step allows up to 384 extra
+instructions and 128 extra stack bytes per caller. The hard stack and recursive
+frame limits continue to apply to whole-body cloning.
 
 Balanced and Full can admit a helper that exceeds the ordinary block or
 instruction thresholds in a merged module. The larger allowance covers up

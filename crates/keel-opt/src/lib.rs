@@ -752,6 +752,7 @@ register_passes! {
     FAST_LOOP_REDUCE = &loop_vectorize::FAST_LOOP_REDUCE,
     INLINE = &inline::INLINE,
     INLINE_NONINTERPOSABLE = &inline::INLINE_NONINTERPOSABLE,
+    INLINE_BALANCED_RESERVE = &inline::INLINE_BALANCED_RESERVE,
     ADJACENT_ABS = &BuiltinPass::new(
         "adjacent-abs",
         "convert a private scalar absolute-value triangle without moving memory",
@@ -1045,7 +1046,9 @@ const BALANCED_PARTS: &[&[&str]] = &[
     &["small-memory"],
     &BALANCED_ROUND_MEMORY,
     &BALANCED_ROUND,
-    &BALANCED_ROUND,
+    &["inline-balanced-reserve"],
+    &RELEASE_ROUND_SCALAR,
+    &BALANCED_ROUND_MEMORY,
     &BALANCED_EPILOGUE,
     &[
         "range-checks",

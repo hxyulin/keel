@@ -169,6 +169,7 @@ enum InlineCost {
 struct InlinePolicy {
     admit_noninterposable: bool,
     cheap_reserve: bool,
+    balanced_reserve: bool,
     cost: InlineCost,
     target: crate::VectorTarget,
 }
@@ -176,6 +177,7 @@ impl InlinePolicy {
     const DEFAULT: Self = Self {
         admit_noninterposable: false,
         cheap_reserve: false,
+        balanced_reserve: false,
         cost: InlineCost::Default,
         target: crate::VectorTarget::Portable,
     };
@@ -243,6 +245,23 @@ pub(crate) static INLINE_NONINTERPOSABLE: crate::ModulePass = crate::ModulePass:
             module,
             context,
             InlinePolicy::NONINTERPOSABLE,
+            false,
+        ))
+    },
+)
+.with_family(PassFamily::Inline);
+
+pub(crate) static INLINE_BALANCED_RESERVE: crate::ModulePass = crate::ModulePass::scoped(
+    "inline-balanced-reserve",
+    "inline bounded direct calls, then retry small helpers from a reserve",
+    |module, context| {
+        Some(run_scheduled(
+            module,
+            context,
+            InlinePolicy {
+                balanced_reserve: true,
+                ..InlinePolicy::NONINTERPOSABLE
+            },
             false,
         ))
     },

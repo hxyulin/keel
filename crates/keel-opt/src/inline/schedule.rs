@@ -1,20 +1,22 @@
 //! Freezes templates and call sites, orders the sites and applies budgets.
 use super::clone::{inline_call, two_functions};
 use super::cost::{
-    CHEAP_SITE_GROWTH, CallerLedger, LARGE_WRAPPER_GROWTH, LARGE_WRAPPER_SITE_STACK,
-    LARGE_WRAPPER_STACK, MAX_MODULE_GROWTH, MAX_SCC_CALLER_INSTRUCTIONS, MAX_STACK,
-    MERGED_LARGE_CALLER_BLOCKS, MERGED_LARGE_CALLER_SITE_GROWTH, ModuleLedger, SiteCost, Verdict,
-    budget_verdict, charge, cheap_helper, code_insts, code_size, inline_cost, merged_callee_fits,
-    profitability_reason, small_scc_wrapper, tiny_priority_leaf,
+    CHEAP_MODULE_GROWTH, CHEAP_MODULE_SITES, CHEAP_SITE_GROWTH, CallerLedger, HARD_STACK,
+    LARGE_WRAPPER_GROWTH, LARGE_WRAPPER_SITE_STACK, LARGE_WRAPPER_STACK, MAX_MODULE_GROWTH,
+    MAX_SCC_CALLER_INSTRUCTIONS, MAX_STACK, MERGED_LARGE_CALLER_BLOCKS,
+    MERGED_LARGE_CALLER_SITE_GROWTH, ModuleLedger, SiteCost, Verdict, budget_verdict, charge,
+    cheap_helper, code_insts, code_size, inline_cost, merged_callee_fits, profitability_reason,
+    small_scc_wrapper, tiny_priority_leaf,
 };
 use super::eligibility::eligibility_reason;
+use super::guard;
 use super::{
     InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, call_graph,
     expandable_cycles, recursive_members,
 };
 use crate::InlineSite;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{Function, InstData, Module};
+use keel_ir::{Function, Inst, InstData, Module};
 
 pub(super) fn run_observed(
     module: &mut Module,
@@ -66,10 +68,12 @@ pub(super) fn run_observed_policy_budgeted(
     let InlinePolicy {
         admit_noninterposable,
         cheap_reserve,
+        balanced_reserve,
         cost: cost_policy,
         target,
     } = policy;
     let merged = shared.merged_round_limit != 0 && cost_policy == InlineCost::Default;
+    let balanced_reserve = balanced_reserve && !merged && target != crate::VectorTarget::Portable;
     let limits = shared.limits;
     let admit_aarch64_helpers = cheap_reserve && target == crate::VectorTarget::Aarch64Neon;
     let flatten = module.functions.iter().any(|f| f.attrs.flatten);
@@ -263,7 +267,7 @@ pub(super) fn run_observed_policy_budgeted(
     frozen.resize_with(module.functions.len(), || None);
     // Templates retain their pass-entry bodies even when used as callers.
     // Only their immutable cost is cached; caller ledgers stay live below.
-    let mut template_costs = vec![None; module.functions.len()];
+    let mut template_costs: Vec<Option<(usize, u64)>> = vec![None; module.functions.len()];
     let mut report = InlineReport::default();
     let tiny_templates: FxHashSet<_> = templates
         .values()
@@ -394,6 +398,7 @@ pub(super) fn run_observed_policy_budgeted(
     }
     let ordinary_end = schedule.len();
     let mut deferred = vec![Vec::new(); module.functions.len()];
+    let mut guarded: Vec<(usize, Inst, usize)> = Vec::new();
     let mut module_ledger = if cheap_reserve {
         ModuleLedger {
             growth: shared.used,
@@ -444,7 +449,49 @@ pub(super) fn run_observed_policy_budgeted(
                 }
             }
         }
-        if cheap_reserve && cursor == ordinary_end {
+        if (cheap_reserve || balanced_reserve) && cursor == ordinary_end {
+            // A proven empty edge can save a call without growing a recursive frame.
+            let mut summaries = FxHashMap::default();
+            let mut caller_growth = FxHashMap::default();
+            for (index, call, callee_index) in guarded.drain(..) {
+                let callee = template(&frozen, &module.functions, callee_index);
+                let Some(guard) = summaries
+                    .entry(callee_index)
+                    .or_insert_with(|| guard::summarize(callee))
+                else {
+                    continue;
+                };
+                let added = guard.growth();
+                let used = caller_growth.entry(index).or_insert(0);
+                if *used + added > guard::MAX_CALLER_GROWTH
+                    || module_ledger.reserve_growth + added > CHEAP_MODULE_GROWTH
+                    || module_ledger.reserve_sites >= CHEAP_MODULE_SITES
+                {
+                    continue;
+                }
+                let caller = &module.functions[index];
+                let Some(arguments) = guard::reserve_arguments(caller, guard, call) else {
+                    continue;
+                };
+                if let Some(sites) = sites.as_deref_mut() {
+                    sites.push(InlineSite::new(
+                        caller,
+                        &callee.name,
+                        call,
+                        false,
+                        "guard_prefix_inlined",
+                    ));
+                }
+                if templates.contains_key(&caller.name) && frozen[index].is_none() {
+                    frozen[index] = Some(Box::new(caller.clone()));
+                }
+                guard.apply(&mut module.functions[index], call, &arguments);
+                *used += added;
+                module_ledger.reserve_growth += added;
+                module_ledger.reserve_sites += 1;
+                report.changed = true;
+                report.callers.push(index);
+            }
             // One site per caller per sweep, so a high-fanout early caller
             // cannot spend the entire reserve ahead of late callers.
             let mut callers: std::collections::VecDeque<_> = deferred
@@ -458,6 +505,20 @@ pub(super) fn run_observed_policy_budgeted(
                 if calls.len() != 0 {
                     callers.push_back((index, calls));
                 }
+            }
+            if balanced_reserve {
+                // Give the reserve to the smallest bodies first. Ties keep
+                // the caller rotation, so a single caller cannot take all of it.
+                schedule[ordinary_end..].sort_by_cached_key(|&(index, call, _)| {
+                    let caller = &module.functions[index];
+                    let InstData::Call { func, .. } = caller.inst_data(call) else {
+                        unreachable!("only direct calls enter the reserve")
+                    };
+                    let callee = templates[&caller.callee(*func).name];
+                    template_costs[callee]
+                        .expect("queued reserve site has a template cost")
+                        .0
+                });
             }
         }
         if cursor == schedule.len() {
@@ -489,6 +550,7 @@ pub(super) fn run_observed_policy_budgeted(
             .then(|| specialized.get(t, template(&frozen, &module.functions, t), caller, call))
             .flatten()
         });
+        let balanced_retry = balanced_reserve && retry;
         let bounded_wrapper = cheap_reserve
             && large_scc_caller
             && wrappers.contains(&decl.name)
@@ -628,7 +690,19 @@ pub(super) fn run_observed_policy_budgeted(
             })
         };
         if let Some((reason, detail)) = reason {
-            if let Some(sites) = sites.as_deref_mut() {
+            if balanced_reserve
+                && !retry
+                && !requested
+                && detail == "recursive_wrapper_caller_size"
+                && let Some(&t) = templates.get(&decl.name)
+            {
+                let callee = template(&frozen, &module.functions, t);
+                let (cost, stack) = *template_costs[t].get_or_insert_with(|| inline_cost(callee));
+                if balanced_helper(callee, cost, stack) {
+                    guarded.push((index, call, t));
+                }
+            }
+            if !balanced_retry && let Some(sites) = sites.as_deref_mut() {
                 sites.push(InlineSite::new(
                     caller,
                     &decl.name,
@@ -697,13 +771,53 @@ pub(super) fn run_observed_policy_budgeted(
                 && cheap_helper(callee, cost, stack_cost),
             requested,
         };
-        let use_cheap = match budget_verdict(&site, &ledgers[index], &module_ledger, retry) {
+        let verdict = if balanced_retry {
+            if wrapper_growth[index].0 + cost > LARGE_WRAPPER_GROWTH
+                || wrapper_growth[index].1 + stack_cost > LARGE_WRAPPER_STACK
+                || ledgers[index].stack + stack_cost > HARD_STACK
+                || (stack_cost != 0
+                    && site.recursive_caller_stack.is_some_and(|stack| {
+                        stack + stack_cost > super::cost::RECURSIVE_CALLER_STACK
+                    }))
+                || module_ledger.reserve_growth + cost > CHEAP_MODULE_GROWTH
+                || module_ledger.reserve_sites >= CHEAP_MODULE_SITES
+            {
+                continue;
+            }
+            Verdict::Inline { reserve: true }
+        } else {
+            budget_verdict(&site, &ledgers[index], &module_ledger, retry)
+        };
+        let use_cheap = match verdict {
             Verdict::Inline { reserve } => reserve,
             Verdict::Defer => {
                 deferred[index].push(call);
                 continue;
             }
             Verdict::Reject(detail) => {
+                if balanced_reserve
+                    && !requested
+                    && matches!(
+                        detail,
+                        "module_instruction_growth_budget"
+                            | "caller_call_count_budget"
+                            | "caller_instruction_growth_budget"
+                            | "recursive_caller_stack_budget"
+                    )
+                    && balanced_helper(callee, cost, stack_cost)
+                {
+                    match detail {
+                        "module_instruction_growth_budget"
+                        | "caller_call_count_budget"
+                        | "caller_instruction_growth_budget" => deferred[index].push(call),
+                        "recursive_caller_stack_budget"
+                            if wrapper_bodies.contains(&callee.name) =>
+                        {
+                            guarded.push((index, call, callee_index));
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(sites) = sites.as_deref_mut() {
                     sites.push(InlineSite::new(
                         caller,
@@ -740,7 +854,7 @@ pub(super) fn run_observed_policy_budgeted(
                 },
             ));
         }
-        if bounded_wrapper {
+        if bounded_wrapper || balanced_retry {
             wrapper_growth[index].0 += cost;
             wrapper_growth[index].1 += stack_cost;
         }
@@ -794,6 +908,13 @@ pub(super) fn run_observed_policy_budgeted(
         module.sync_function_attrs();
     }
     report
+}
+
+fn balanced_helper(callee: &Function, cost: usize, stack: u64) -> bool {
+    callee.local
+        && callee.attrs.inlinehint
+        && stack <= LARGE_WRAPPER_SITE_STACK
+        && cheap_helper(callee, cost, stack)
 }
 
 /// The pass-entry body of template `index`.
