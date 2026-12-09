@@ -6,6 +6,8 @@
 //! further placement reassembles both builds with never-executed padding in
 //! front of every function, chosen per function name and placement, so each
 //! function's offset in its cache line and its distance to the others change.
+//! Placement `k` also links `k` skipped pages in front of the code, so the
+//! pages the code and the data after it occupy change too.
 //! `suite/c/ab_timing.py` then runs the baseline, the candidate and an
 //! identical copy of the baseline (the control) in mirrored blocks, under
 //! `perf stat` on Linux and `/usr/bin/time -l` on macOS. This module turns
@@ -30,6 +32,8 @@ const ACCEPT_GEOMEAN: f64 = 0.995;
 const WORKLOAD_LIMIT: f64 = 1.015;
 /// Padding before a function stays below a cache line.
 const PAD_LIMIT: usize = 64;
+/// Each further placement starts the code this much later.
+const PAGE_SHIFT: usize = 4096;
 /// The placeholders `ab_timing.py` replaces with the image and counter file.
 const BIN: &str = "@BIN@";
 const COUNTERS: &str = "@COUNTERS@";
@@ -67,7 +71,8 @@ pub struct Options {
     /// symbol but `main` local, and optimize it at once.
     #[arg(long)]
     candidate_lto: bool,
-    /// Code placements; each further one pads every function differently.
+    /// Code placements; each further one pads every function differently
+    /// and moves the code one more 4 KiB page.
     #[arg(long, default_value_t = 4)]
     placements: usize,
     /// Measured rounds per placement; a round runs each image twice.
@@ -694,7 +699,7 @@ fn prepare(
 }
 
 /// Reassembles and relinks both builds with each function padded for
-/// `placement`.
+/// `placement`, behind `placement` skipped pages.
 fn relink(
     suite: &Suite,
     asm: &[Vec<PathBuf>],
@@ -712,26 +717,32 @@ fn relink(
     let mut padded = Vec::new();
     for (bin, units) in bins.iter().zip(asm) {
         let dir = bin.parent().unwrap();
-        let objects = build::parallel(units, jobs, &indicatif::ProgressBar::hidden(), |asm| {
-            let text = fs::read_to_string(asm).with_context(|| {
-                format!(
-                    "reading {}; placements need the configuration's assembly output",
-                    asm.display()
-                )
-            })?;
-            let text = pad_functions(&text, placement, fill, step)
-                .with_context(|| asm.display().to_string())?;
-            let stem = format!(
-                "{}.place{placement}",
-                asm.file_stem().unwrap().to_string_lossy()
-            );
-            let asm = dir.join(format!("{stem}.s"));
-            let object = dir.join(format!("{stem}.o"));
-            fs::write(&asm, text)?;
-            let argv = ["clang", "-c", &path(&asm), "-o", &path(&object)].map(String::from);
-            build::run_checked(&argv, dir, None)?;
-            Ok(object)
-        })?;
+        let mut objects = vec![page_shift(dir, placement, fill)?];
+        objects.extend(build::parallel(
+            units,
+            jobs,
+            &indicatif::ProgressBar::hidden(),
+            |asm| {
+                let text = fs::read_to_string(asm).with_context(|| {
+                    format!(
+                        "reading {}; placements need the configuration's assembly output",
+                        asm.display()
+                    )
+                })?;
+                let text = pad_functions(&text, placement, fill, step)
+                    .with_context(|| asm.display().to_string())?;
+                let stem = format!(
+                    "{}.place{placement}",
+                    asm.file_stem().unwrap().to_string_lossy()
+                );
+                let asm = dir.join(format!("{stem}.s"));
+                let object = dir.join(format!("{stem}.o"));
+                fs::write(&asm, text)?;
+                let argv = ["clang", "-c", &path(&asm), "-o", &path(&object)].map(String::from);
+                build::run_checked(&argv, dir, None)?;
+                Ok(object)
+            },
+        )?);
         let name = format!("{}.place{placement}", suite.manifest.build.binary);
         let out = dir.join(name);
         build::link(suite, objects, &out, dir)?;
@@ -741,6 +752,24 @@ fn relink(
         padded.push(out);
     }
     Ok([padded[0].clone(), padded[1].clone()])
+}
+
+/// Assembles an object of `placement` skipped pages. Linked first, it
+/// moves the units' code, and the sections laid out after the code, by that
+/// much in both builds. A build one page larger than the other then meets
+/// the other's page position one placement later.
+fn page_shift(dir: &Path, placement: usize, fill: &str) -> Result<PathBuf> {
+    let stem = format!("shift.place{placement}");
+    let asm = dir.join(format!("{stem}.s"));
+    let object = dir.join(format!("{stem}.o"));
+    fs::write(&asm, page_shift_asm(placement, fill))?;
+    let argv = ["clang", "-c", &path(&asm), "-o", &path(&object)].map(String::from);
+    build::run_checked(&argv, dir, None)?;
+    Ok(object)
+}
+
+fn page_shift_asm(placement: usize, fill: &str) -> String {
+    format!("\t.text\n\t.skip {}, {fill}\n", placement * PAGE_SHIFT)
 }
 
 fn path(file: &Path) -> String {
@@ -1068,7 +1097,7 @@ fn trailer(
         format!("AB-Candidate: {candidate}"),
         format!("AB-Host: {host}"),
         format!(
-            "AB-Protocol: {config}, {} workloads, {} function-padded placements x {} rounds, ABBA with an identical-image control, stack shifted per block, {metric}",
+            "AB-Protocol: {config}, {} workloads, {} function-padded and page-shifted placements x {} rounds, ABBA with an identical-image control, stack shifted per block, {metric}",
             workloads.len(),
             options.placements,
             options.rounds
@@ -1292,6 +1321,12 @@ mod tests {
         }
         // Placements pad the functions differently.
         assert!(seen.len() > 16, "{seen:?}");
+    }
+
+    #[test]
+    fn each_placement_skips_one_more_page_of_code() {
+        assert_eq!(page_shift_asm(1, "0xcc"), "\t.text\n\t.skip 4096, 0xcc\n");
+        assert_eq!(page_shift_asm(3, "0"), "\t.text\n\t.skip 12288, 0\n");
     }
 
     #[test]

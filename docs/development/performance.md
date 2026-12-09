@@ -125,7 +125,7 @@ AB-Verdict: neutral
 | --- | --- |
 | `AB-Baseline`, `AB-Candidate` | The revision or binary on each side |
 | `AB-Host` | CPU model and operating system |
-| `AB-Protocol` | Configuration, workload count, placements and rounds, the controls for layout (padded placements, stack shift), metric |
+| `AB-Protocol` | Configuration, workload count, placements and rounds, the controls for layout (padded and page-shifted placements, stack shift), metric |
 | `AB-Result` | Cycles geomean, control spread and the slowest workload with its placement range |
 | `AB-Verdict` | `accept`, `neutral` or `reject` |
 

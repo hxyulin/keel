@@ -485,10 +485,12 @@ Placement 0 is the normal build. Every further placement reassembles both
 builds' assembly with never-executed fill in front of each function's
 alignment: 0 to 48 bytes in 16-byte steps on x86-64, 0 to 60 bytes in 4-byte
 steps on AArch64. The fill depends only on the function's name and the
-placement, so both builds pad a function the same way. Each placement changes
-every function's offset in its cache line and its distance to the other
-functions, so a slowdown that comes from where the linker happened to put an
-unchanged hot function does not repeat at every placement. Placements catch
+placement, so both builds pad a function the same way. Placement `k` also
+links `k` skipped 4 KiB pages in front of the code of both builds. Each
+placement changes every function's offset in its cache line, its distance to
+the other functions, and the pages the code and the data behind it occupy, so
+a slowdown that comes from where the linker happened to put an unchanged hot
+function does not repeat at every placement. Placements catch
 layout effects that an identical-image control cannot. They need a
 configuration that emits assembly, not `--emit-object`.
 `suite/c/ab_timing.py` then runs each benchmark in blocks. A block runs the
