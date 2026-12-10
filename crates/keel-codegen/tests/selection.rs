@@ -41,7 +41,7 @@ fn shared_products_and_cross_block_trees_stay_materialized() {
     }
 }
 #[test]
-fn an_address_adds_its_product_unless_one_access_can() {
+fn an_address_adds_its_product_unless_all_uses_can_index_it() {
     let source = "func @f(ptr, i64, i64, i64) -> i64 {
 block0(v0: ptr, v1: i64, v2: i64, v3: i64):
  v4 = imul v1, v2
@@ -50,22 +50,23 @@ block0(v0: ptr, v1: i64, v2: i64, v3: i64):
  OTHER
  return v6
 }";
-    // Two accesses share the address.
+    // A store that reads the pointer as its value needs the whole address.
     let output = asm(
-        &source.replace("OTHER", "store v3, v5"),
+        &source.replace("OTHER", "store v5, v0"),
         Target::Aarch64AppleDarwin,
     );
     assert!(
         output.contains("\tmadd\t") && !output.contains("\tmul\t"),
         "{output}"
     );
-    // A single load takes the product as its index.
-    let output = asm(&source.replace("OTHER", ""), Target::Aarch64AppleDarwin);
-    assert!(
-        output.contains("\tmul\t") && !output.contains("\tmadd\t"),
-        "{output}"
-    );
-    assert!(output.contains(", lsl #0]"), "{output}");
+    for (other, accesses) in [("", 1), ("store v3, v5", 2)] {
+        let output = asm(&source.replace("OTHER", other), Target::Aarch64AppleDarwin);
+        assert!(
+            output.contains("\tmul\t") && !output.contains("\tmadd\t"),
+            "{output}"
+        );
+        assert_eq!(output.matches(", lsl #0]").count(), accesses, "{output}");
+    }
 }
 #[test]
 fn a_loop_ends_in_one_branch_when_neither_successor_is_next() {

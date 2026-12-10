@@ -1,7 +1,7 @@
 //! Tree patterns matched against the SSA DAG before register allocation.
-//! A cover is local to a block and consumes single-use nodes. Memory covers
-//! additionally preserve the original access position and exact access width.
-//! Shared DAG nodes remain materialized; selected leaves are live at the root.
+//! Tree covers consume single-use nodes in a block. Memory covers preserve
+//! the original access position and width, and may consume shared address
+//! calculations when every use can encode them. Leaves are live at the root.
 use crate::cover::{Cover, CoverSet};
 use crate::regalloc::{Constraint, OperandKind, ValuePart};
 use keel_asm_ir::x86::Opcode;
@@ -499,18 +499,16 @@ impl Selection {
         }
     }
 
-    fn select_indexed_address(
+    fn select_x86_indexed_address(
         &mut self,
         func: &Function,
         inst: Inst,
         addr: Value,
         ty: Type,
         uses: &[u8],
-        target: Target,
     ) -> bool {
         let addr = func.resolve(addr);
-        let Some(size @ (1 | 2 | 4 | 8)) = (if ty == Type::Ptr { Some(8) } else { ty.bytes() })
-        else {
+        let Some(1 | 2 | 4 | 8) = (if ty == Type::Ptr { Some(8) } else { ty.bytes() }) else {
             return false;
         };
         let same_source = |child| match (func.inst_loc(child), func.inst_loc(inst)) {
@@ -555,36 +553,12 @@ impl Selection {
                 args: inputs,
             } = *func.inst_data(producer)
             && let Some(raw_shift) = crate::fold::iconst(func, inputs[1])
-            // IR shifts mask the count to the value width. ARM allows no
-            // shift or log2(access bytes); x86 permits scales 1, 2, 4, 8.
-            && let amount = (raw_shift as u64 & 63) as u8
-            && match target {
-                Target::Aarch64 => amount == 0 || u32::from(amount) == size.ilog2(),
-                Target::X86 => amount <= 3,
-            }
+            // IR shifts mask the count to the value width. x86 permits
+            // scales 1, 2, 4, and 8.
+            && let amount @ 0..=3 = (raw_shift as u64 & 63) as u8
         {
             index = func.resolve(inputs[0]);
             shift = amount;
-            self.cover(producer);
-        }
-        // AArch64 register offsets extend a W index themselves.
-        let mut extend = None;
-        if target == Target::Aarch64
-            && uses[index.index()] == 1
-            && let ValueDef::Result(producer, _) = func.value_def(index)
-            && func.inst_block(producer) == func.inst_block(inst)
-            && !self.covered(producer)
-            && !func.is_removed(producer)
-            && same_source(producer)
-            && let InstData::Convert {
-                op: op @ (ConvertOp::Sext | ConvertOp::Uext),
-                ty: Type::I64,
-                arg,
-            } = *func.inst_data(producer)
-            && func.value_type(func.resolve(arg)) == Type::I32
-        {
-            index = func.resolve(arg);
-            extend = Some(op == ConvertOp::Sext);
             self.cover(producer);
         }
         let mut operands = self.operands(func, inst);
@@ -598,7 +572,7 @@ impl Selection {
                 index,
                 shift,
                 displacement: 0,
-                extend,
+                extend: None,
             },
         );
         self.claim(Cover::IndexedAddress, address);
@@ -1277,6 +1251,9 @@ impl Selection {
             Some(uses) => std::borrow::Cow::Borrowed(uses),
             None => std::borrow::Cow::Owned(crate::fold::use_counts(func)),
         };
+        if options.trees && target == Target::Aarch64 && plan.enabled(Cover::IndexedAddress) {
+            crate::aarch64::indexed_address::select(func, &mut plan);
+        }
         let facts = crate::value_bits::ValueBits::new(func);
         let opaque_flags = std::cell::OnceCell::new();
         // Reverse block/instruction order gives larger consumers first choice
@@ -1477,8 +1454,9 @@ impl Selection {
                     _ => None,
                 };
                 if let Some((addr, ty)) = memory {
-                    if plan.enabled(Cover::IndexedAddress)
-                        && plan.select_indexed_address(func, inst, addr, ty, &uses, target)
+                    if target == Target::X86
+                        && plan.enabled(Cover::IndexedAddress)
+                        && plan.select_x86_indexed_address(func, inst, addr, ty, &uses)
                     {
                         continue;
                     }

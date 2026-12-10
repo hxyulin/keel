@@ -126,6 +126,7 @@ mod direct;
 mod dispatch_tail;
 mod entry_shortcut;
 mod extended_add;
+pub(crate) mod indexed_address;
 mod integer_neon;
 mod intrinsic;
 mod leaf_calls;

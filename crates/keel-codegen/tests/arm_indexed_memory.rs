@@ -298,15 +298,15 @@ fn scalar_widths_all_selection_options_and_allocators_have_object_parity() {
 }
 
 #[test]
-fn shared_shifts_stay_materialized_but_address_adds_fold() {
+fn shared_shifts_fold_when_every_access_can_scale_the_index() {
     let (text, _) = compile(
         &source("i64", 3),
         SelectionOptions::ALL,
         AllocationTier::Full,
         &SPILLED,
     );
-    assert!(text.contains("\tlsl\t"), "{text}");
-    assert_eq!(text.matches(", lsl #0]").count(), 2, "{text}");
+    assert!(!text.contains("\tlsl\t"), "{text}");
+    assert_eq!(text.matches(", lsl #3]").count(), 2, "{text}");
 }
 
 #[test]
@@ -320,29 +320,70 @@ fn selected_operands_include_both_leaves_and_repeated_store_value() {
     let params = f.block_params(block);
     let plan = Selection::compute_with_options(f, Target::Aarch64, SelectionOptions::ALL);
     assert!(plan.covered(insts[2]));
-    // The shift has two uses, so it remains, while both ptradds disappear.
-    assert!(!plan.covered(insts[1]));
+    // Both addresses consume the shared shift.
+    assert!(plan.covered(insts[1]));
     assert_eq!(
         plan.operands(f, insts[3]),
-        vec![params[1], params[0], f.first_result(insts[1])]
+        vec![params[1], params[0], params[1]]
     );
 }
 
 #[test]
-fn shared_addresses_cross_block_addresses_and_atomics_remain_materialized() {
-    let original = source("i64", 3);
-    for src in [
-        original
-            .replace("v6 = ptradd v0, v4\n ", "")
-            .replace("load.i64 v6", "load.i64 v5"),
-        original.replace("store v2, v5", "jump block1\nblock1:\n store v2, v5"),
-        original.replace("load.i64", "atomic_load.i64 acquire"),
-    ] {
-        let m = keel_ir::parse(&src).unwrap();
-        keel_ir::verify_module(&m).unwrap();
+fn one_address_folds_into_both_accesses_across_a_block_edge() {
+    for (ty, scale) in [("i64", 3), ("i8x16", 4)] {
+        let original = source(ty, scale);
+        let src = original
+            .replace("v6 = ptradd v0, v4\n ", "jump block1\nblock1:\n ")
+            .replace(&format!("load.{ty} v6"), &format!("load.{ty} v5"));
         let (text, _) = compile(&src, SelectionOptions::ALL, AllocationTier::Full, &SPILLED);
-        // At least one address must still be explicitly calculated.
+        assert_eq!(
+            text.matches(&format!(", lsl #{scale}]")).count(),
+            2,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn shared_extensions_fold_into_scaled_addresses() {
+    for (extension, index) in [("sext", "sxtw"), ("uext", "uxtw")] {
+        let src = source("i64", 3)
+            .replace("ptr, i64, i64", "ptr, i32, i64")
+            .replace("v1: i64", "v1: i32")
+            .replace(
+                "v4 = shl v1, v3",
+                &format!("v8 = {extension}.i64 v1\n v4 = shl v8, v3"),
+            );
+        let (text, _) = compile(&src, SelectionOptions::ALL, AllocationTier::Full, &SPILLED);
+        assert_eq!(text.matches(&format!(", {index} #3]")).count(), 2, "{text}");
+        assert!(!text.contains("\tsxtw\t"), "{text}");
+    }
+}
+
+#[test]
+fn escaping_addresses_and_addresses_used_after_calls_remain_materialized() {
+    let original = source("i64", 3);
+    let shared = original
+        .replace("v6 = ptradd v0, v4\n ", "")
+        .replace("load.i64 v6", "load.i64 v5");
+    for src in [
+        shared.replace("load.i64", "atomic_load.i64 acquire"),
+        shared.replace("store v2, v5", "v8 = ptrtoint.i64 v5\n store v8, v5"),
+        format!(
+            "decl @clobber()\n{}",
+            shared.replace("store v2, v5", "call @clobber()\n store v2, v5",)
+        ),
+        format!(
+            "decl @clobber()\n{}",
+            shared.replace(
+                "store v2, v5",
+                "jump block1\nblock1:\n call @clobber()\n jump block2\nblock2:\n store v2, v5",
+            )
+        ),
+    ] {
+        let (text, _) = compile(&src, SelectionOptions::ALL, AllocationTier::Full, &SPILLED);
         assert!(text.contains("\tadd\t"), "{text}");
+        assert!(!text.contains(", lsl #3]"), "{text}");
     }
 }
 
@@ -410,9 +451,7 @@ fn native_load_store_oracle_including_spilled_address_and_value() {
         ("ptr", "void*", 3),
     ] {
         let name = format!("f_{ty}");
-        let ir = source(ty, scale)
-            .replace("@f(", &format!("@{name}("))
-            .replace("v6 = ptradd v0, v4", "v8 = shl v1, v3\n v6 = ptradd v0, v8");
+        let ir = source(ty, scale).replace("@f(", &format!("@{name}("));
         src.push_str(&ir);
         src.push('\n');
         c.push_str(&format!("extern {cty} {name}(void*, int64_t, {cty});\n"));

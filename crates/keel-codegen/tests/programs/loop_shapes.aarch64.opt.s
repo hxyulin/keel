@@ -261,7 +261,7 @@ Lk_matmul_end:
 	.p2align	2
 _signed_dot32:
 Lsigned_dot32_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v8=x14 v10=x14 v12=x15 v14=x14 v16=x13 v18=x12 v22=x15 v25=x15 v27=x15 v29=x19 v31=x15 v33=x12 v35=x13 v36=x15 v38=x15 v40=x19 v42=x15 v44=x14 v46=x13 v47=x12 v48=x14 v49=x12 v50=x13 v52=x13 v54=x13 v55=x12 v56=x14 v57=x13 v58=x12 v59=x14 v60=x15
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v12=x14 v14=x15 v16=x13 v18=x12 v22=x15 v29=x15 v31=x19 v33=x12 v35=x13 v40=x15 v42=x19 v44=x14 v46=x13 v47=x12 v48=x14 v49=x12 v50=x13 v52=x13 v54=x13 v55=x12 v56=x14 v57=x13 v58=x12 v59=x14 v60=x15
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -288,36 +288,32 @@ Lsigned_dot32_block0:
 	b.lt	Lsigned_dot32_block6
 Lsigned_dot32_block5:
 	; v25 = sext.i64 v54
-	sxtw	x15, w13
 	; v26 = iconst.i64 2
 	; v27 = shl v25, v26
-	lsl	x15, x15, #2
 	; v28 = ptradd v0, v27
 	; v29 = load.i32 v28
-	ldr	w19, [x9, x15, lsl #0]
+	ldr	w15, [x9, w13, sxtw #2]
 	; v30 = ptradd v1, v27
 	; v31 = load.i32 v30
-	ldr	w15, [x10, x15, lsl #0]
+	ldr	w19, [x10, w13, sxtw #2]
 	; v32 = imul v29, v31
 	; v33 = iadd v55, v32
-	madd	w12, w19, w15, w12
+	madd	w12, w15, w19, w12
 	; v34 = iconst.i32 1
 	; v35 = iadd v54, v34
 	add	w13, w13, #1
 	; v36 = sext.i64 v35
-	sxtw	x15, w13
 	; v37 = iconst.i64 2
 	; v38 = shl v36, v37
-	lsl	x15, x15, #2
 	; v39 = ptradd v0, v38
 	; v40 = load.i32 v39
-	ldr	w19, [x9, x15, lsl #0]
+	ldr	w15, [x9, w13, sxtw #2]
 	; v41 = ptradd v1, v38
 	; v42 = load.i32 v41
-	ldr	w15, [x10, x15, lsl #0]
+	ldr	w19, [x10, w13, sxtw #2]
 	; v43 = imul v40, v42
 	; v44 = iadd v56, v43
-	madd	w14, w19, w15, w14
+	madd	w14, w15, w19, w14
 	; v45 = iconst.i32 1
 	; v46 = iadd v35, v45
 	add	w13, w13, #1
@@ -344,19 +340,17 @@ Lsigned_dot32_inst3_else:
 	b	Lsigned_dot32_block3
 Lsigned_dot32_block2:
 	; v8 = sext.i64 v49
-	sxtw	x14, w12
 	; v9 = iconst.i64 2
 	; v10 = shl v8, v9
-	lsl	x14, x14, #2
 	; v11 = ptradd v0, v10
 	; v12 = load.i32 v11
-	ldr	w15, [x9, x14, lsl #0]
+	ldr	w14, [x9, w12, sxtw #2]
 	; v13 = ptradd v1, v10
 	; v14 = load.i32 v13
-	ldr	w14, [x10, x14, lsl #0]
+	ldr	w15, [x10, w12, sxtw #2]
 	; v15 = imul v12, v14
 	; v16 = iadd v50, v15
-	madd	w13, w15, w14, w13
+	madd	w13, w14, w15, w13
 	; v17 = iconst.i32 1
 	; v18 = iadd v49, v17
 	add	w12, w12, #1
@@ -378,7 +372,7 @@ Lsigned_dot32_end:
 	.p2align	2
 _signed_dot64:
 Lsigned_dot64_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v9=x14 v11=x15 v13=x14 v15=x13 v17=x12 v21=x15 v25=x15 v27=x19 v29=x15 v31=x12 v33=x13 v35=x15 v37=x19 v39=x15 v41=x14 v43=x13 v44=x12 v45=x14 v46=x12 v47=x13 v49=x13 v51=x13 v52=x12 v53=x14 v54=x13 v55=x12 v56=x14 v57=x15
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v11=x14 v13=x15 v15=x13 v17=x12 v21=x15 v27=x15 v29=x19 v31=x12 v33=x13 v37=x15 v39=x19 v41=x14 v43=x13 v44=x12 v45=x14 v46=x12 v47=x13 v49=x13 v51=x13 v52=x12 v53=x14 v54=x13 v55=x12 v56=x14 v57=x15
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -406,31 +400,29 @@ Lsigned_dot64_block0:
 Lsigned_dot64_block5:
 	; v24 = iconst.i64 3
 	; v25 = shl v51, v24
-	lsl	x15, x13, #3
 	; v26 = ptradd v0, v25
 	; v27 = load.i64 v26
-	ldr	x19, [x9, x15, lsl #0]
+	ldr	x15, [x9, x13, lsl #3]
 	; v28 = ptradd v1, v25
 	; v29 = load.i64 v28
-	ldr	x15, [x10, x15, lsl #0]
+	ldr	x19, [x10, x13, lsl #3]
 	; v30 = imul v27, v29
 	; v31 = iadd v52, v30
-	madd	x12, x19, x15, x12
+	madd	x12, x15, x19, x12
 	; v32 = iconst.i64 1
 	; v33 = iadd v51, v32
 	add	x13, x13, #1
 	; v34 = iconst.i64 3
 	; v35 = shl v33, v34
-	lsl	x15, x13, #3
 	; v36 = ptradd v0, v35
 	; v37 = load.i64 v36
-	ldr	x19, [x9, x15, lsl #0]
+	ldr	x15, [x9, x13, lsl #3]
 	; v38 = ptradd v1, v35
 	; v39 = load.i64 v38
-	ldr	x15, [x10, x15, lsl #0]
+	ldr	x19, [x10, x13, lsl #3]
 	; v40 = imul v37, v39
 	; v41 = iadd v53, v40
-	madd	x14, x19, x15, x14
+	madd	x14, x15, x19, x14
 	; v42 = iconst.i64 1
 	; v43 = iadd v33, v42
 	add	x13, x13, #1
@@ -458,16 +450,15 @@ Lsigned_dot64_inst3_else:
 Lsigned_dot64_block2:
 	; v8 = iconst.i64 3
 	; v9 = shl v46, v8
-	lsl	x14, x12, #3
 	; v10 = ptradd v0, v9
 	; v11 = load.i64 v10
-	ldr	x15, [x9, x14, lsl #0]
+	ldr	x14, [x9, x12, lsl #3]
 	; v12 = ptradd v1, v9
 	; v13 = load.i64 v12
-	ldr	x14, [x10, x14, lsl #0]
+	ldr	x15, [x10, x12, lsl #3]
 	; v14 = imul v11, v13
 	; v15 = iadd v47, v14
-	madd	x13, x15, x14, x13
+	madd	x13, x14, x15, x13
 	; v16 = iconst.i64 1
 	; v17 = iadd v46, v16
 	add	x12, x12, #1
