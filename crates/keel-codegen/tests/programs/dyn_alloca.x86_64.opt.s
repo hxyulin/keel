@@ -188,12 +188,11 @@
 	# store notrap v0, v19
 	mov	qword ptr [rbp + -64], rbx
 	# v20 = ptradd v19, v88
-	lea	rdi, [rsi + 8]
 	# store notrap v2, v20
-	mov	qword ptr [rdi], r14
+	mov	qword ptr [rsi + 8], r14
 	# v21 = ptradd v20, v88
 	# store notrap v8, v21
-	mov	qword ptr [rdi + 8], r12
+	mov	qword ptr [rsi + 16], r12
 	# v22 = call @c_big(v19)
 	mov	rax, qword ptr [rsi]
 	mov	qword ptr [rsp], rax

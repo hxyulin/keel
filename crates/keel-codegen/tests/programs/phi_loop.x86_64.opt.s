@@ -65,10 +65,11 @@
 .Ledge_transfers_block2:
 	# v9 = ptradd v0, v5
 	# v10 = load.i8 v9
+	movzx	r12d, byte ptr [rsi + rbx * 1]
 	# v11 = iconst.i8 0
 	# v12 = icmp.eq v10, v11
 	# brif v12, block3, block4
-	cmp	byte ptr [rsi + rbx * 1], 0
+	cmp	r12b, 0
 	je	".Ledge_transfers_block3"
 .Ledge_transfers_block4:
 	# v14 = xor v6, v7

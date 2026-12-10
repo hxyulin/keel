@@ -87,6 +87,7 @@
 //! which the loader fills in, and calls to it go through the procedure
 //! linkage table (`call puts@PLT`).
 
+mod address_folding;
 mod aes;
 mod aggregate_boundary;
 mod aggregate_inputs;
@@ -974,6 +975,7 @@ struct Saturation {
 struct FunctionCompiler<'a> {
     goal: crate::CodegenGoal,
     size_preset: bool,
+    fast_allocation: bool,
     scalar_leaf_copy_scratch: Option<u8>,
     short_frame: bool,
     late_tail_merge: bool,
@@ -1610,6 +1612,7 @@ impl<'a> FunctionCompiler<'a> {
             fold_frame_address_calls: bounded_speed && !present.inline_asm,
             goal,
             size_preset,
+            fast_allocation: pipeline.allocator.name() == "fast",
             compact_flags: compact_flags && !func.attrs.optnone,
             cast_cfg: std::cell::OnceCell::new(),
             load_base: None,
@@ -2009,7 +2012,13 @@ impl<'a> FunctionCompiler<'a> {
                             late_moves::shorten_zero_extended(program);
                         }
                         if across_blocks {
-                            late_moves::fold_loads(program, sizer, return_gprs, &call_inputs);
+                            late_moves::fold_loads(
+                                program,
+                                sizer,
+                                return_gprs,
+                                &call_inputs,
+                                !self.fast_allocation,
+                            );
                         }
                     }
                     // Finish fixed-frame displacement changes before pricing short jumps.
@@ -5718,10 +5727,10 @@ impl<'a> FunctionCompiler<'a> {
             // so a coalesced lhs/destination may also supply an address leaf.
             let base = self.use_reg(address.base, S1);
             let index = self.use_reg(address.index, S2);
-            return sized(
-                indexed(r64(base), r64(index), 1u8 << address.shift),
-                ptr(ty),
-            );
+            let mut at = memory(r64(base), i128::from(address.displacement));
+            at.index = Some(r64(index));
+            at.scale = 1u8 << address.shift;
+            return sized(at, ptr(ty));
         }
         if let Some(&(base, offset)) = self.selection.addresses.get(&self.func.resolve(addr)) {
             let base = self.use_reg(base, scratch);

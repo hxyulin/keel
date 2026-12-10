@@ -170,12 +170,11 @@
 	lea	rdi, [rip + "scratch"]
 	# v62 = iconst.i64 56
 	# v63 = ptradd v61, v62
-	add	rdi, 56
 	# v64 = load.i64 v63
-	mov	r8, qword ptr [rdi]
+	mov	r8, qword ptr [rdi + 56]
 	# v65 = iconst.i64 99
 	# store v65, v63
-	mov	qword ptr [rdi], 99
+	mov	qword ptr [rdi + 56], 99
 	# v69 = iconst.i32 11
 	mov	edi, 11
 	# v70 = select v64, v69, v60

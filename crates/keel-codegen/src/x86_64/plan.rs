@@ -604,6 +604,14 @@ impl Covers {
                 },
                 uses,
             );
+        if selection.trees
+            && pipeline.allocator.name() != "fast"
+            && !size_preset
+            && !func.attrs.optnone
+            && present.ptradd
+        {
+            address_folding::fold(func, &mut selection);
+        }
         if size_preset && !func.attrs.optnone && !selection.addresses.is_empty() {
             let fixed_bases: HashMap<_, _> = selection
                 .addresses

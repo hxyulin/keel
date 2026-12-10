@@ -108,6 +108,8 @@ pub(crate) struct IndexedAddress {
     pub base: Value,
     pub index: Value,
     pub shift: u8,
+    /// X86 only: a signed displacement added to the base and scaled index.
+    pub displacement: i32,
     /// AArch64 only: `index` is an i32 that the access sign-extends (`true`,
     /// SXTW) or zero-extends (`false`, UXTW) to 64 bits before scaling.
     pub extend: Option<bool>,
@@ -595,6 +597,7 @@ impl Selection {
                 base,
                 index,
                 shift,
+                displacement: 0,
                 extend,
             },
         );

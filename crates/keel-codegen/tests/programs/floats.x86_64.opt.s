@@ -476,17 +476,16 @@
 	# store v11, v10
 	movsd	qword ptr [rsi], xmm1
 	# v12 = ptradd v10, v2
-	add	rsi, 8
 	# v13 = fneg v0
 	movaps	xmm1, xmm0
 	xorpd	xmm1, xmmword ptr [rip + ".Lunary_sign64"]
 	# store v13, v12
-	movsd	qword ptr [rsi], xmm1
+	movsd	qword ptr [rsi + 8], xmm1
 	# v14 = ptradd v12, v2
 	# v15 = fabs v0
 	andpd	xmm0, xmmword ptr [rip + ".Lunary_fabs64"]
 	# store v15, v14
-	movsd	qword ptr [rsi + 8], xmm0
+	movsd	qword ptr [rsi + 16], xmm0
 	# return
 	mov	rsp, rbp
 	pop	rbp
@@ -596,17 +595,16 @@
 	# store v6, v5
 	movss	dword ptr [rsi], xmm2
 	# v7 = ptradd v5, v3
-	add	rsi, 4
 	# v8 = fneg v0
 	movaps	xmm2, xmm0
 	xorps	xmm2, xmmword ptr [rip + ".Lunary32_sign32"]
 	# store v8, v7
-	movss	dword ptr [rsi], xmm2
+	movss	dword ptr [rsi + 4], xmm2
 	# v9 = ptradd v7, v3
 	# v10 = fdiv v0, v1
 	divss	xmm0, xmm1
 	# store v10, v9
-	movss	dword ptr [rsi + 4], xmm0
+	movss	dword ptr [rsi + 8], xmm0
 	# return
 	mov	rsp, rbp
 	pop	rbp
@@ -840,7 +838,6 @@
 	# store v6, v5
 	mov	qword ptr [rsi], rax
 	# v7 = ptradd v5, v2
-	add	rsi, 8
 	# v8 = fptoui.i32 v0
 	cvttsd2si	rax, xmm0
 	mov	ecx, eax
@@ -850,7 +847,7 @@
 	# v9 = uext.i64 v8
 	mov	edi, eax
 	# store v9, v7
-	mov	qword ptr [rsi], rdi
+	mov	qword ptr [rsi + 8], rdi
 	# v10 = ptradd v7, v2
 	# v11 = fptoui.i64 v0
 	cvttsd2si	rax, xmm0
@@ -858,7 +855,7 @@
 	js	".Lto_int_inst12_saturate"
 .Lto_int_inst12_converted:
 	# store v11, v10
-	mov	qword ptr [rsi + 8], rax
+	mov	qword ptr [rsi + 16], rax
 	# return
 	ret
 .Lto_int_inst1_saturate:
@@ -984,7 +981,6 @@
 	# store v8, v7
 	movsd	qword ptr [r8], xmm0
 	# v9 = ptradd v7, v3
-	add	r8, 8
 	# v10 = uitofp.f64 v1
 	xorps	xmm0, xmm0
 	mov	rax, rdi
@@ -1001,7 +997,7 @@
 	addsd	xmm0, xmm0
 .Lfrom_int_inst10_done:
 	# store v10, v9
-	movsd	qword ptr [r8], xmm0
+	movsd	qword ptr [r8 + 8], xmm0
 	# v11 = ptradd v9, v3
 	# v12 = uitofp.f32 v1
 	xorps	xmm0, xmm0
@@ -1021,7 +1017,7 @@
 	# v13 = fpext.f64 v12
 	cvtss2sd	xmm0, xmm0
 	# store v13, v11
-	movsd	qword ptr [r8 + 8], xmm0
+	movsd	qword ptr [r8 + 16], xmm0
 	# return
 	ret
 .Lfrom_int_end:
@@ -1488,15 +1484,14 @@
 	# store v28, v24
 	movsd	qword ptr [rsi], xmm0
 	# v29 = ptradd v24, v1
-	add	rsi, 8
 	# v31 = fconst.f64 1.8446744073709552e19
 	movsd	xmm0, qword ptr [rip + ".Lconsts_f64_43f0000000000000"]
 	# store v31, v29
-	movsd	qword ptr [rsi], xmm0
+	movsd	qword ptr [rsi + 8], xmm0
 	# v32 = ptradd v29, v1
 	# v35 = iconst.i64 0
 	# store v35, v32
-	mov	qword ptr [rsi + 8], 0
+	mov	qword ptr [rsi + 16], 0
 	# return
 	ret
 .Lconsts_end:

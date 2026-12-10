@@ -40,13 +40,12 @@
 	# v6 = uext.i64 v5
 	# v7 = iconst.i64 2
 	# v8 = ptradd v0, v7
-	add	rsi, 2
 	# v9 = load.i16 v8
 	# v10 = sext.i64 v9
-	movsx	r8, word ptr [rsi]
+	movsx	r8, word ptr [rsi + 2]
 	# v12 = load.i32 align 2 v8
 	# v13 = sext.i64 v12
-	movsxd	rsi, dword ptr [rsi]
+	movsxd	rsi, dword ptr [rsi + 2]
 	# v14 = isub v10, v13
 	sub	r8, rsi
 	# v15 = iadd v6, v14

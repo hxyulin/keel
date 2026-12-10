@@ -17,9 +17,7 @@
 	.cfi_offset 12, -32
 	push	r13
 	.cfi_offset 13, -40
-	push	r14
-	.cfi_offset 14, -48
-	sub	rsp, 16
+	sub	rsp, 24
 .Lmain_block0:
 	# v1 = stack_addr ss0
 	lea	rsi, [rbp + -48]
@@ -48,28 +46,27 @@
 	mov	qword ptr [rdi], rbx
 	# v25 = iconst.i64 1
 	# v26 = ptradd v1, v25
-	lea	rbx, [rsi + 1]
 	# v67 = load.i32 notrap trap_ub v4
-	mov	r12d, dword ptr [rdi]
+	mov	ebx, dword ptr [rdi]
 	# v68 = iconst.i64 12
 	# v69 = ptradd v1, v68
 	# v70 = load.i16 notrap trap_ub v69
-	movzx	r13d, word ptr [rsi + 12]
+	movzx	r12d, word ptr [rsi + 12]
 	# v71 = iconst.i64 14
 	# v72 = ptradd v1, v71
 	# v73 = load.i8 notrap trap_ub v72
-	movzx	r14d, byte ptr [rsi + 14]
+	movzx	r13d, byte ptr [rsi + 14]
 	# store notrap trap_ub v23, v26
-	mov	qword ptr [rbx], r9
+	mov	qword ptr [rsi + 1], r9
 	# v75 = ptradd v26, v3
 	# store notrap trap_ub v67, v75
-	mov	dword ptr [rbx + 8], r12d
+	mov	dword ptr [rsi + 9], ebx
 	# v77 = ptradd v26, v68
 	# store notrap trap_ub v70, v77
-	mov	word ptr [rbx + 12], r13w
+	mov	word ptr [rsi + 13], r12w
 	# v79 = ptradd v26, v71
 	# store notrap trap_ub v73, v79
-	mov	byte ptr [rbx + 14], r14b
+	mov	byte ptr [rsi + 15], r13b
 	# v28 = load.i64 notrap v1
 	# v29 = iconst.i64 433757350076153856
 	movabs	rbx, 433757350076153856
@@ -112,8 +109,7 @@
 	cmovne	rsi, r8
 	# return v49
 	mov	rax, rsi
-	lea	rsp, [rbp + -32]
-	pop	r14
+	lea	rsp, [rbp + -24]
 	pop	r13
 	pop	r12
 	pop	rbx

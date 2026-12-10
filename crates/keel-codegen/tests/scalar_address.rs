@@ -93,7 +93,7 @@ fn displacement_limits_and_selection_tiers() {
     }
 }
 #[test]
-fn shared_and_cross_block_addresses_remain_materialized() {
+fn x86_folds_shared_and_cross_block_displacements() {
     let shared = source("i8", 8, "v4 = load.i8 v2\n v5 = iadd v3, v4\n return v5");
     let cross =
         source("i8", 8, "return v3").replace("v3 = load", "jump block1\nblock1:\n v3 = load");
@@ -102,13 +102,95 @@ fn shared_and_cross_block_addresses_remain_materialized() {
             let selected = output(src, target, SelectionOptions::ALL);
             let baseline = output(src, target, SelectionOptions::default());
             assert_eq!(
-                instruction_count(&selected, "add"),
+                instruction_count(&selected, "add") + usize::from(target == Target::X86_64LinuxGnu),
                 instruction_count(&baseline, "add"),
                 "{selected}"
             );
         }
     }
 }
+
+#[test]
+fn x86_combines_an_extended_scaled_index_with_a_displacement() {
+    let src = "func @f(ptr, i32) -> i32 {
+block0(v0: ptr, v1: i32):
+ v2 = sext.i64 v1
+ v3 = iconst.i64 2
+ v4 = shl v2, v3
+ v5 = ptradd v0, v4
+ jump block1
+block1:
+ v6 = iconst.i64 12
+ v7 = ptradd v5, v6
+ v8 = load.i32 v7
+ return v8
+}";
+    let asm = output(src, Target::X86_64LinuxGnu, SelectionOptions::ALL);
+    assert_eq!(instruction_count(&asm, "lea"), 0, "{asm}");
+    assert_eq!(instruction_count(&asm, "movsxd"), 1, "{asm}");
+    assert!(
+        asm.lines()
+            .any(|line| line.contains("dword ptr [") && line.contains(" * 4 + 12]")),
+        "{asm}"
+    );
+}
+
+#[test]
+fn x86_folds_all_uses_of_a_simple_index_but_keeps_shared_complex_addresses() {
+    let src = "func @f(ptr, i64, i64) -> i64 {
+block0(v0: ptr, v1: i64, v2: i64):
+ INDEX
+ v3 = load.i64 volatile v4
+ store volatile v2, v4
+ return v3
+}";
+    let asm = |index| {
+        output(
+            &src.replace("INDEX", index),
+            Target::X86_64LinuxGnu,
+            SelectionOptions::ALL,
+        )
+    };
+    let simple = asm("v4 = ptradd v0, v1");
+    assert_eq!(instruction_count(&simple, "lea"), 0, "{simple}");
+    assert_eq!(simple.matches(" * 1]").count(), 2, "{simple}");
+    let complex = asm("v5 = iconst.i64 3\n v6 = shl v1, v5\n v4 = ptradd v0, v6");
+    assert_eq!(instruction_count(&complex, "lea"), 1, "{complex}");
+    assert_eq!(complex.matches(" * 8]").count(), 1, "{complex}");
+}
+#[test]
+fn x86_keeps_addresses_that_escape_or_are_hoisted_outside_a_loop() {
+    let escaped = "decl @g(ptr)
+func @f(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+ v2 = ptradd v0, v1
+ v3 = load.i64 v2
+ call @g(v2)
+ return v3
+}";
+    let hoisted = "func @f(ptr, i64, i8) -> i64 {
+block0(v0: ptr, v1: i64, v2: i8):
+ v3 = iconst.i64 3
+ v4 = shl v1, v3
+ v5 = ptradd v0, v4
+ jump block1
+block1:
+ v6 = load.i64 volatile v5
+ brif v2, block1, block2
+block2:
+ return v6
+}";
+    let asm = output(escaped, Target::X86_64LinuxGnu, SelectionOptions::ALL);
+    let load = asm
+        .lines()
+        .find(|line| line.contains("qword ptr ["))
+        .unwrap();
+    assert!(!load.contains(" + "), "{asm}");
+    let asm = output(hoisted, Target::X86_64LinuxGnu, SelectionOptions::ALL);
+    let (entry, body) = asm.split_once(".Lf_block1:").unwrap();
+    assert!(entry.contains(" * 8]") && !body.contains(" * 8]"), "{asm}");
+}
+
 #[test]
 fn narrow_load_sign_extension_is_preserved() {
     for ty in ["i8", "i16"] {

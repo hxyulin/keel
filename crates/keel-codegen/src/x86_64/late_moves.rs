@@ -236,14 +236,26 @@ pub(super) fn fold_loads(
     sizer: &mut InstructionSizer,
     return_gprs: u32,
     call_inputs: &[Option<u64>],
+    preserve_compare_branch_fusion: bool,
 ) {
     let live = live_after(&program.items, return_gprs, call_inputs);
     let mut removed = Vec::new();
     for (index, &live_after) in live.iter().enumerate() {
         let (prefix, tail) = program.items.split_at_mut(index);
-        let Item::X86Instruction(consumer) = &mut tail[0] else {
+        let [Item::X86Instruction(consumer), following @ ..] = tail else {
             continue;
         };
+        if preserve_compare_branch_fusion
+            && matches!(
+                (consumer.opcode, consumer.operands.as_slice()),
+                (Opcode::Cmp, [Operand::Register(_), Operand::Immediate(_)])
+            )
+            && flags_may_reach_branch(following)
+        {
+            // A CMP with both a memory operand and an immediate loses
+            // compare/branch fusion on Intel and cost more on Zen 5.
+            continue;
+        }
         const LOAD_WINDOW: usize = 4;
         let mut touched = 0;
         for (load, item) in prefix
@@ -302,6 +314,38 @@ pub(super) fn fold_loads(
         }
     }
     remove_marked(program, removed.into_iter());
+}
+
+fn flags_may_reach_branch(items: &[Item]) -> bool {
+    for item in items {
+        match item {
+            Item::Label(_) | Item::Directive(Directive::Cfi(_)) => continue,
+            _ if comment(item) => continue,
+            Item::X86Instruction(inst) if !inst.lock => match inst.opcode {
+                Opcode::Mov
+                | Opcode::Movabs
+                | Opcode::Movsx
+                | Opcode::Movsxd
+                | Opcode::Movzx
+                | Opcode::Lea
+                | Opcode::Setcc(_)
+                | Opcode::Cmovcc(_) => continue,
+                Opcode::Add
+                | Opcode::Sub
+                | Opcode::And
+                | Opcode::Or
+                | Opcode::Xor
+                | Opcode::Cmp
+                | Opcode::Test
+                | Opcode::Neg
+                | Opcode::Ret
+                | Opcode::Ud2 => return false,
+                _ => return true,
+            },
+            _ => return true,
+        }
+    }
+    true
 }
 
 fn memory_operand(
@@ -1240,6 +1284,7 @@ mod tests {
             &mut InstructionSizer::new(Default::default()),
             C_RETURN_GPRS,
             &[],
+            true,
         );
         let expected = parse_program("add rsi, 1\ncmp byte ptr [rdi], 7\nmov eax, 0\nret").unwrap();
         assert_eq!(program, expected);
@@ -1257,6 +1302,7 @@ mod tests {
                 &mut InstructionSizer::new(Default::default()),
                 C_RETURN_GPRS,
                 &[],
+                true,
             );
             assert_eq!(program, original, "{between}");
         }
@@ -1316,6 +1362,7 @@ mod tests {
                 &mut InstructionSizer::new(Default::default()),
                 C_RETURN_GPRS,
                 &[],
+                true,
             );
             assert_eq!(program, parse_program(expected).unwrap());
         }
@@ -1329,6 +1376,8 @@ mod tests {
             "mov eax, dword ptr [rsi]\nmovzx edi, al\nxor eax, eax\nret",
             "mov r11, qword ptr [rsi]\n.Lother_entry:\nadd rax, r11\nret",
             "mov r11, qword ptr [rsi]\ncmp r11, 1\nje .Ldone\nmov rax, r11\n.Ldone:\nret",
+            "mov r11, qword ptr [rsi]\ncmp r11, 1\nje .Ldone\n.Ldone:\nret",
+            "mov r11, qword ptr [rsi]\ncmp r11, 1\nsetne cl\nmov edx, 0\nje .Ldone\n.Ldone:\nret",
             "movzx r11d, byte ptr [rdi]\ncmp r11d, 65\nret",
             "movsx r11d, byte ptr [rdi]\ncmp r11b, -1\nmov eax, r11d\nret",
         ] {
@@ -1339,6 +1388,7 @@ mod tests {
                 &mut InstructionSizer::new(Default::default()),
                 C_RETURN_GPRS,
                 &[],
+                true,
             );
             assert_eq!(program, initial, "{input}");
         }
