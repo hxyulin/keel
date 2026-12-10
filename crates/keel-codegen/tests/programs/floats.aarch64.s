@@ -11,7 +11,7 @@ Lpoly_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 Lpoly_block0:
 	; v1 = fconst.f64 3.0
 	fmov	d20, #3.0
@@ -30,7 +30,7 @@ Lpoly_block0:
 	; v8 = fadd v6, v7
 	fadd	d19, d19, d20
 	; return v8
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lpoly_end:
@@ -47,7 +47,7 @@ Lpoly32_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 Lpoly32_block0:
 	; v1 = fconst.f32 3.0
 	fmov	s20, #3.0
@@ -66,7 +66,7 @@ Lpoly32_block0:
 	; v8 = fadd v6, v7
 	fadd	s19, s19, s20
 	; return v8
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lpoly32_end:
@@ -84,9 +84,9 @@ Lmixed_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	mov	x9, x0
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 	mov	x10, x1
-	fmov	d20, d1
+	mov	v20.16b, v1.16b
 	mov	x11, x2
 Lmixed_block0:
 	; v5 = sitofp.f64 v0
@@ -118,7 +118,7 @@ Lmixed_block0:
 	; v18 = fadd v16, v17
 	fadd	d19, d19, d20
 	; return v18
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lmixed_end:
@@ -140,7 +140,7 @@ Lcall_c_begin:
 	.cfi_offset d8, -32
 	.cfi_offset d9, -24
 	.cfi_offset d10, -48
-	fmov	d8, d0
+	mov	v8.16b, v0.16b
 Lcall_c_block0:
 	; v1 = fconst.f64 10.0
 	fmov	d19, #10.0
@@ -156,11 +156,11 @@ Lcall_c_block0:
 	movn	w10, #0x1
 	; v6 = call @c_mix(v3, v0, v4, v5)
 	mov	x0, x9
-	fmov	d0, d8
-	fmov	d1, d19
+	mov	v0.16b, v8.16b
+	mov	v1.16b, v19.16b
 	mov	x1, x10
 	bl	_c_mix
-	fmov	d10, d0
+	mov	v10.16b, v0.16b
 	; call @fclobber()
 	bl	_fclobber
 	; v7 = fadd v0, v6
@@ -168,7 +168,7 @@ Lcall_c_block0:
 	; v8 = fadd v7, v2
 	fadd	d19, d19, d9
 	; return v8
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldr	d10, [x29, #-32]
 	ldp	d8, d9, [x29, #-16]
 	mov	sp, x29
@@ -188,7 +188,7 @@ Lunary_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 	mov	x9, x0
 Lunary_block0:
 	; v2 = iconst.i64 8
@@ -249,8 +249,8 @@ Lunary32_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 	mov	x9, x0
 Lunary32_block0:
 	; v3 = iconst.i64 4
@@ -293,8 +293,8 @@ Lminmax_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 	mov	x9, x0
 Lminmax_block0:
 	; v3 = fmin v0, v1
@@ -337,8 +337,8 @@ Lcompare_begin:
 	.cfi_offset x24, -56
 	.cfi_offset x25, -80
 	.cfi_offset x26, -72
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lcompare_block0:
 	; v2 = fcmp.eq v0, v1
 	fcmp	d19, d20
@@ -430,8 +430,8 @@ Lcompare32_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lcompare32_block0:
 	; v2 = fcmp.lt v0, v1
 	fcmp	s19, s20
@@ -464,7 +464,7 @@ Lto_int_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 	mov	x9, x0
 Lto_int_block0:
 	; v2 = iconst.i64 8
@@ -511,7 +511,7 @@ Lto_int32_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 Lto_int32_block0:
 	; v1 = fptosi.i32 v0
 	fcvtzs	w9, s19
@@ -587,7 +587,7 @@ Lbits_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 Lbits_block0:
 	; v1 = bitcast.i64 v0
 	fmov	x9, d19
@@ -614,7 +614,7 @@ Lfrom_bits32_block0:
 	; v1 = bitcast.f32 v0
 	fmov	s19, w9
 	; return v1
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lfrom_bits32_end:
@@ -631,12 +631,12 @@ Lnarrow_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 Lnarrow_block0:
 	; v1 = fptrunc.f32 v0
 	fcvt	s19, d19
 	; return v1
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lnarrow_end:
@@ -658,7 +658,7 @@ Lneg_zero_block0:
 	movz	x16, #0x8000, lsl #48
 	fmov	d19, x16
 	; return v0
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lneg_zero_end:
@@ -681,7 +681,7 @@ Lsnan_block0:
 	movk	x16, #0x7ff0, lsl #48
 	fmov	d19, x16
 	; return v0
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lsnan_end:
@@ -703,7 +703,7 @@ Ltiny_block0:
 	movz	x16, #0x1
 	fmov	d19, x16
 	; return v0
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Ltiny_end:
@@ -726,7 +726,7 @@ Ltenth32_block0:
 	movk	w16, #0x3dcc, lsl #16
 	fmov	s19, w16
 	; return v0
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Ltenth32_end:
@@ -744,14 +744,14 @@ Lselect_f_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	mov	x9, x0
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lselect_f_block0:
 	; v3 = select v0, v1, v2
 	cmp	w9, #0
 	fcsel	d19, d19, d20, ne
 	; return v3
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lselect_f_end:
@@ -771,7 +771,7 @@ Lharmonic_begin:
 	mov	x9, x0
 Lharmonic_block0:
 	; v1 = fconst.f64 0.0
-	fmov	d19, xzr
+	movi	v19.2d, #0
 	; v2 = iconst.i64 1
 	movz	x10, #0x1
 	; jump block1(v2, v1)
@@ -796,7 +796,7 @@ Lharmonic_block2:
 	b	Lharmonic_block1
 Lharmonic_block3:
 	; return v4
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lharmonic_end:
@@ -813,8 +813,8 @@ Lswaps_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 	mov	x9, x0
 Lswaps_block0:
 	; v3 = iconst.i64 0
@@ -831,7 +831,7 @@ Lswaps_block2:
 	add	x10, x10, #1
 	; jump block1(v5, v4, v9)
 	fmov	x16, d19
-	fmov	d19, d20
+	mov	v19.16b, v20.16b
 	fmov	d20, x16
 	b	Lswaps_block1
 Lswaps_block3:
@@ -842,7 +842,7 @@ Lswaps_block3:
 	; v12 = fadd v11, v5
 	fadd	d19, d19, d20
 	; return v12
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lswaps_end:
@@ -989,7 +989,7 @@ Lpressure_block0:
 	ldr	d17, [sp, #0]
 	fadd	d19, d19, d17
 	; return v39
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	d14, d15, [x29, #-64]
 	ldp	d12, d13, [x29, #-48]
 	ldp	d10, d11, [x29, #-32]
@@ -1059,7 +1059,7 @@ Lconsts_block0:
 	; v15 = ptradd v12, v1
 	add	x9, x9, #8
 	; v16 = fconst.f64 0.0
-	fmov	d19, xzr
+	movi	v19.2d, #0
 	; v17 = fconst.f64 -0.0
 	movz	x16, #0x8000, lsl #48
 	fmov	d20, x16

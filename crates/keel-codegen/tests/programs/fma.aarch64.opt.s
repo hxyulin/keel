@@ -7,14 +7,14 @@ Lk_fma_f64_begin:
 	; regalloc: v0=d19 v1=d20 v2=d21 v3=d19
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
 Lk_fma_f64_block0:
 	; v3 = fma v0, v1, v2
 	fmadd	d19, d19, d20, d21
 	; return v3
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ret
 Lk_fma_f64_end:
 	.cfi_endproc
@@ -26,14 +26,14 @@ Lk_fma_f32_begin:
 	; regalloc: v0=d19 v1=d20 v2=d21 v3=d19
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
 Lk_fma_f32_block0:
 	; v3 = fma v0, v1, v2
 	fmadd	s19, s19, s20, s21
 	; return v3
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ret
 Lk_fma_f32_end:
 	.cfi_endproc
@@ -45,8 +45,8 @@ Lk_copysign_f64_begin:
 	; regalloc: v0=d19 v1=d20 v2=d19
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lk_copysign_f64_block0:
 	; v2 = fcopysign v0, v1
 	fmov	x16, d19
@@ -54,7 +54,7 @@ Lk_copysign_f64_block0:
 	bfxil	x17, x16, #0, #63
 	fmov	d19, x17
 	; return v2
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ret
 Lk_copysign_f64_end:
 	.cfi_endproc
@@ -66,8 +66,8 @@ Lk_copysign_f32_begin:
 	; regalloc: v0=d19 v1=d20 v2=d19
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lk_copysign_f32_block0:
 	; v2 = fcopysign v0, v1
 	fmov	w16, s19
@@ -75,7 +75,7 @@ Lk_copysign_f32_block0:
 	bfxil	w17, w16, #0, #31
 	fmov	s19, w17
 	; return v2
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ret
 Lk_copysign_f32_end:
 	.cfi_endproc
@@ -92,7 +92,7 @@ Lk_const_fma_block0:
 	movz	x16, #0x3c90, lsl #48
 	fmov	d19, x16
 	; return v3
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ret
 Lk_const_fma_end:
 	.cfi_endproc

@@ -4473,8 +4473,8 @@ impl<'a> FunctionCompiler<'a> {
         true
     }
 
-    /// One 64-bit move between any two locations. Narrow values have
-    /// unspecified upper bits, so copying all 64 is always fine.
+    /// Moves a value between locations. A register copy may also copy
+    /// the unspecified upper bits of a narrow value.
     fn emit_move(&mut self, dst: Loc, src: Loc) {
         if crate::lowering::is_register_move(dst, src) {
             crate::backend_profile::count(crate::backend_profile::Counter::RegisterMoves);
@@ -4510,17 +4510,7 @@ impl<'a> FunctionCompiler<'a> {
                     self.record_sequence(at, &output::register_copy(d, s));
                 }
             }
-            (Loc::FReg(d), Loc::FReg(s)) if self.copy_temp.is_some() => self.move_vector(d, s),
-            (Loc::FReg(d), Loc::FReg(s)) => self.native(
-                Opcode::FMOV_D_floatdp1,
-                [(FieldId::Rd, d.into()), (FieldId::Rn, s.into())],
-                |out| {
-                    native::write_pieces(
-                        out,
-                        &[Text("fmov\t"), Class('d', d), Text(", "), Class('d', s)],
-                    )
-                },
-            ),
+            (Loc::FReg(d), Loc::FReg(s)) => self.move_vector(d, s),
             (Loc::Reg(d), Loc::FReg(s)) => self.native(
                 Opcode::FMOV_64D_float2int,
                 [(FieldId::Rd, d.into()), (FieldId::Rn, s.into())],

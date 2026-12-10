@@ -34,14 +34,14 @@ Lk_many_begin:
 	mov	x14, x5
 	mov	x15, x6
 	mov	x19, x7
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
-	fmov	d22, d3
-	fmov	d23, d4
-	fmov	d24, d5
-	fmov	d25, d6
-	fmov	d26, d7
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
+	mov	v22.16b, v3.16b
+	mov	v23.16b, v4.16b
+	mov	v24.16b, v5.16b
+	mov	v25.16b, v6.16b
+	mov	v26.16b, v7.16b
 Lk_many_block0:
 	; v22 = iconst.i64 1
 	movz	x24, #0x1
@@ -198,7 +198,7 @@ Lk_many_block0:
 	; v92 = fadd v91, v86
 	fadd	d19, d19, d25
 	; return v92
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x23, x24, [x29, #-48]
 	ldp	x21, x22, [x29, #-32]
 	ldp	x19, x20, [x29, #-16]
@@ -309,18 +309,18 @@ Lk_call_many_block0:
 	mov	x5, x19
 	mov	x6, x20
 	mov	x7, x11
-	fmov	d0, d20
-	fmov	d1, d21
-	fmov	d2, d22
-	fmov	d3, d23
-	fmov	d4, d24
-	fmov	d5, d25
-	fmov	d6, d26
-	fmov	d7, d27
+	mov	v0.16b, v20.16b
+	mov	v1.16b, v21.16b
+	mov	v2.16b, v22.16b
+	mov	v3.16b, v23.16b
+	mov	v4.16b, v24.16b
+	mov	v5.16b, v25.16b
+	mov	v6.16b, v26.16b
+	mov	v7.16b, v27.16b
 	blr	x10
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 	; return v33
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldr	x25, [x29, #-64]
 	ldp	x23, x24, [x29, #-48]
 	ldp	x21, x22, [x29, #-32]
@@ -351,9 +351,9 @@ Lk_call_c_many_block0:
 	mov	x0, x9
 	mov	x1, x10
 	bl	_k_call_many
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 	; return v2
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_call_c_many_end:

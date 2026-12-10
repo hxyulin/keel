@@ -248,7 +248,7 @@ fn parallel_copy_scalar_functions_keep_original_temporary() {
     };
     let text = text.into_string();
     assert!(text.contains("fmov\tx16, d0"), "{text}");
-    assert!(text.contains("fmov\td0, d1"), "{text}");
+    assert!(text.contains("mov\tv0.16b, v1.16b"), "{text}");
     assert!(!text.contains("v18"));
 }
 

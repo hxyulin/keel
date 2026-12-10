@@ -16,8 +16,7 @@ impl FunctionCompiler<'_> {
                     _ => None,
                 };
                 if bits == 0 {
-                    let zero = if ty == Type::F32 { "wzr" } else { "xzr" };
-                    self.mach("fmov", [(fd).into(), (zero).into()]);
+                    self.zero_vector(d);
                 } else if let Some(value) = value
                     && let Some(imm8) = fmov_imm8(value)
                 {

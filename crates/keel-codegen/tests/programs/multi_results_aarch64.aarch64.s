@@ -11,16 +11,16 @@ Lk_hfa4_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
-	fmov	d22, d3
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
+	mov	v22.16b, v3.16b
 Lk_hfa4_block0:
 	; return v1, v2, v3, v0
-	fmov	d0, d20
-	fmov	d1, d21
-	fmov	d2, d22
-	fmov	d3, d19
+	mov	v0.16b, v20.16b
+	mov	v1.16b, v21.16b
+	mov	v2.16b, v22.16b
+	mov	v3.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_hfa4_end:
@@ -39,20 +39,20 @@ Lk_call_hfa3_begin:
 	.cfi_offset x29, -16
 	str	d8, [sp, #-16]!
 	.cfi_offset d8, -32
-	fmov	d8, d0
+	mov	v8.16b, v0.16b
 Lk_call_hfa3_block0:
 	; v1 = fconst.f64 1.0
 	fmov	d19, #1.0
 	; v2 = fadd v0, v1
 	fadd	d20, d8, d19
 	; v3, v4, v5 = call @c_hfa3(v2, v0, v1)
-	fmov	d0, d20
-	fmov	d1, d8
-	fmov	d2, d19
+	mov	v0.16b, v20.16b
+	mov	v1.16b, v8.16b
+	mov	v2.16b, v19.16b
 	bl	_c_hfa3
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
 	; v6 = fconst.f64 4.0
 	fmov	d22, #4.0
 	; v7 = fmul v4, v6
@@ -68,7 +68,7 @@ Lk_call_hfa3_block0:
 	; v12 = fadd v11, v0
 	fadd	d19, d19, d8
 	; return v12
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldr	d8, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16

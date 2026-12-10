@@ -74,7 +74,7 @@ Lk_pairs_block0:
 	add	x16, x29, #16
 	str	x16, [x10]
 	; v2 = fconst.f64 0.0
-	fmov	d19, xzr
+	movi	v19.2d, #0
 	; v3 = iconst.i32 0
 	movz	w11, #0x0
 	; jump block1(v3, v2)
@@ -107,7 +107,7 @@ Lk_pairs_block2:
 	b	Lk_pairs_block1
 Lk_pairs_block3:
 	; return v5
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

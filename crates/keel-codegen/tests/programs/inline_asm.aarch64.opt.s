@@ -90,18 +90,18 @@ Lk_fmadd_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
 Lk_fmadd_block0:
 	; v3 = asm "fmadd %0, %1, %2, %3", "=w,w,w,w"(v0, v1, v2) -> f64
-	fmov	d1, d19
-	fmov	d2, d20
-	fmov	d3, d21
+	mov	v1.16b, v19.16b
+	mov	v2.16b, v20.16b
+	mov	v3.16b, v21.16b
 	fmadd d0, d1, d2, d3
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 	; return v3
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -119,16 +119,16 @@ Lk_fadd32_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lk_fadd32_block0:
 	; v2 = asm "fadd %0, %1, %2", "=w,w,w"(v0, v1) -> f32
-	fmov	d1, d19
-	fmov	d2, d20
+	mov	v1.16b, v19.16b
+	mov	v2.16b, v20.16b
 	fadd s0, s1, s2
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 	; return v2
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -146,14 +146,14 @@ Lk_fcvt_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 Lk_fcvt_block0:
 	; v1 = asm "fcvt %s0, %d1", "=w,w"(v0) -> f32
-	fmov	d1, d19
+	mov	v1.16b, v19.16b
 	fcvt s0, d1
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 	; return v1
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

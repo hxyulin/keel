@@ -63,16 +63,16 @@ Lk_floats_begin:
 	; regalloc: v0=d19 v1=d20 v2=d21 v3=d19
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lk_floats_block0:
 	; v2 = fadd v0, v1
 	fadd	d21, d19, d20
 	; v3 = fsub v0, v1
 	fsub	d19, d19, d20
 	; return v3, v2
-	fmov	d0, d19
-	fmov	d1, d21
+	mov	v0.16b, v19.16b
+	mov	v1.16b, v21.16b
 	ret
 Lk_floats_end:
 	.cfi_endproc
@@ -198,15 +198,15 @@ Lk_call_floats_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lk_call_floats_block0:
 	; v2, v3 = call @c_floats(v0, v1)
-	fmov	d0, d19
-	fmov	d1, d20
+	mov	v0.16b, v19.16b
+	mov	v1.16b, v20.16b
 	bl	_c_floats
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 	; v4 = fconst.f64 3.0
 	fmov	d21, #3.0
 	; v5 = fmul v2, v4
@@ -214,7 +214,7 @@ Lk_call_floats_block0:
 	; v6 = fadd v5, v3
 	fadd	d19, d19, d20
 	; return v6
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_call_floats_end:
@@ -300,14 +300,14 @@ Lfast_many_begin:
 	mov	x13, x4
 	mov	x14, x5
 	mov	x15, x6
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
-	fmov	d22, d3
-	fmov	d23, d4
-	fmov	d24, d5
-	fmov	d25, d6
-	fmov	d26, d7
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
+	mov	v22.16b, v3.16b
+	mov	v23.16b, v4.16b
+	mov	v24.16b, v5.16b
+	mov	v25.16b, v6.16b
+	mov	v26.16b, v7.16b
 Lfast_many_block0:
 	; return v6, v5, v4, v3, v2, v1, v0, v14, v13, v12, v11, v10, v9, v8, v7
 	mov	x0, x15
@@ -317,14 +317,14 @@ Lfast_many_block0:
 	mov	x4, x11
 	mov	x5, x10
 	mov	x6, x9
-	fmov	d0, d26
-	fmov	d1, d25
-	fmov	d2, d24
-	fmov	d3, d23
-	fmov	d4, d22
-	fmov	d5, d21
-	fmov	d6, d20
-	fmov	d7, d19
+	mov	v0.16b, v26.16b
+	mov	v1.16b, v25.16b
+	mov	v2.16b, v24.16b
+	mov	v3.16b, v23.16b
+	mov	v4.16b, v22.16b
+	mov	v5.16b, v21.16b
+	mov	v6.16b, v20.16b
+	mov	v7.16b, v19.16b
 	ret
 Lfast_many_end:
 	.cfi_endproc
@@ -358,7 +358,7 @@ Lk_fast_begin:
 	.cfi_offset d13, -88
 	.cfi_offset d14, -112
 	mov	x9, x0
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 Lk_fast_block0:
 	; v2 = iconst.i64 1
 	; v3 = iconst.i64 2
@@ -425,14 +425,14 @@ Lk_fast_block0:
 	mov	x4, x14
 	mov	x5, x15
 	mov	x6, x9
-	fmov	d0, d20
-	fmov	d1, d21
-	fmov	d2, d22
-	fmov	d3, d23
-	fmov	d4, d24
-	fmov	d5, d25
-	fmov	d6, d26
-	fmov	d7, d19
+	mov	v0.16b, v20.16b
+	mov	v1.16b, v21.16b
+	mov	v2.16b, v22.16b
+	mov	v3.16b, v23.16b
+	mov	v4.16b, v24.16b
+	mov	v5.16b, v25.16b
+	mov	v6.16b, v26.16b
+	mov	v7.16b, v19.16b
 	bl	_fast_many
 	mov	x9, x0
 	mov	x10, x1
@@ -441,14 +441,14 @@ Lk_fast_block0:
 	mov	x13, x4
 	mov	x14, x5
 	mov	x15, x6
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
-	fmov	d22, d3
-	fmov	d23, d4
-	fmov	d24, d5
-	fmov	d25, d6
-	fmov	d26, d7
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
+	mov	v22.16b, v3.16b
+	mov	v23.16b, v4.16b
+	mov	v24.16b, v5.16b
+	mov	v25.16b, v6.16b
+	mov	v26.16b, v7.16b
 	; v47 = shl v33, v2
 	; v48 = imul v34, v4
 	; v49 = shl v35, v3

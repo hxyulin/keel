@@ -11,14 +11,14 @@ Lk_fma_f64_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
 Lk_fma_f64_block0:
 	; v3 = fma v0, v1, v2
 	fmadd	d19, d19, d20, d21
 	; return v3
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_fma_f64_end:
@@ -35,14 +35,14 @@ Lk_fma_f32_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
 Lk_fma_f32_block0:
 	; v3 = fma v0, v1, v2
 	fmadd	s19, s19, s20, s21
 	; return v3
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_fma_f32_end:
@@ -59,8 +59,8 @@ Lk_copysign_f64_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lk_copysign_f64_block0:
 	; v2 = fcopysign v0, v1
 	fmov	x16, d19
@@ -68,7 +68,7 @@ Lk_copysign_f64_block0:
 	bfxil	x17, x16, #0, #63
 	fmov	d19, x17
 	; return v2
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_copysign_f64_end:
@@ -85,8 +85,8 @@ Lk_copysign_f32_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	fmov	d19, d0
-	fmov	d20, d1
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
 Lk_copysign_f32_block0:
 	; v2 = fcopysign v0, v1
 	fmov	w16, s19
@@ -94,7 +94,7 @@ Lk_copysign_f32_block0:
 	bfxil	w17, w16, #0, #31
 	fmov	s19, w17
 	; return v2
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_copysign_f32_end:
@@ -125,7 +125,7 @@ Lk_const_fma_block0:
 	; v3 = fma v0, v1, v2
 	fmadd	d19, d19, d20, d21
 	; return v3
-	fmov	d0, d19
+	mov	v0.16b, v19.16b
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_const_fma_end:
@@ -180,7 +180,7 @@ Lk_const_copysign_f32_block0:
 	movk	w16, #0xffc0, lsl #16
 	fmov	s19, w16
 	; v1 = fconst.f32 0.0
-	fmov	s20, wzr
+	movi	v20.2d, #0
 	; v2 = fcopysign v0, v1
 	fmov	w16, s19
 	fmov	w17, s20

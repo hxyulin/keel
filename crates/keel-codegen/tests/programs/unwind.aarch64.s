@@ -40,7 +40,7 @@ Lk_through_begin:
 	.cfi_offset d15, -152
 	mov	x9, x0
 	mov	x10, x1
-	fmov	d19, d0
+	mov	v19.16b, v0.16b
 Lk_through_block0:
 	; v3 = iconst.i64 1
 	; v4 = iadd v1, v3

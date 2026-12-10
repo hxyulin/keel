@@ -8,7 +8,7 @@ mod vector_widen_aarch64;
 
 use codegen::Case;
 use keel_codegen::{
-    SelectionTier,
+    CodegenPipeline, Request, SelectionTier, Target,
     regalloc::{AllocationTier, Pools},
 };
 use std::{fs, process::Command};
@@ -34,6 +34,42 @@ const TINY: Pools = Pools {
     float_caller_saved: &[19, 20],
     float_callee_saved: &[8, 9],
 };
+
+#[test]
+fn scalar_fp_copies_and_positive_zero_use_full_width_encodings() {
+    for ty in ["f32", "f64"] {
+        let module = codegen::parse(&format!(
+            "func @copy_and_zero({ty}, {ty}, ptr) -> {ty} {{
+block0(v0: {ty}, v1: {ty}, v2: ptr):
+ v3 = fconst.{ty} 0.0
+ store v3, v2
+ return v1
+}}"
+        ));
+        for target in [Target::Aarch64AppleDarwin, Target::Aarch64LinuxGnu] {
+            let request = Request::new(
+                target,
+                CodegenPipeline {
+                    selector: &SelectionTier::Baseline,
+                    allocator: &AllocationTier::Full,
+                },
+            );
+            let text = request.text(&module).unwrap();
+            assert!(
+                text.contains("\tmovi\tv") && text.contains(".2d, #0"),
+                "{text}"
+            );
+            assert!(text.contains("\tmov\tv0.16b, v"), "{text}");
+            assert!(!text.contains("\tfmov\t"), "{text}");
+            assert_eq!(
+                keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap(),
+                keel_asm::assemble_source_for(target, &text).unwrap(),
+                "{target:?} {ty}"
+            );
+        }
+    }
+}
+
 fn compile(
     source: &str,
     selection: SelectionTier,

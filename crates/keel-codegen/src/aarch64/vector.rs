@@ -872,21 +872,7 @@ impl FunctionCompiler<'_> {
         let lane = shape.lane_type();
         let d = self.def_freg(result);
         if constant_bits(self.func, arg) == Some(0) {
-            self.native(
-                Opcode::MOVI_asimdimm_D2_d,
-                [
-                    (FieldId::a, 0),
-                    (FieldId::b, 0),
-                    (FieldId::c, 0),
-                    (FieldId::d, 0),
-                    (FieldId::e, 0),
-                    (FieldId::f, 0),
-                    (FieldId::g, 0),
-                    (FieldId::h, 0),
-                    (FieldId::Rd, d.into()),
-                ],
-                |out| write!(out, "movi\tv{d}.2d, #0"),
-            );
+            self.zero_vector(d);
             self.def_done(result, d);
             return;
         }
@@ -1342,6 +1328,25 @@ impl FunctionCompiler<'_> {
         self.move_vector(d, FS0);
         self.def_done(result, d);
     }
+    pub(super) fn zero_vector(&mut self, d: u8) {
+        self.native(
+            Opcode::MOVI_asimdimm_D2_d,
+            [
+                (FieldId::a, 0),
+                (FieldId::b, 0),
+                (FieldId::c, 0),
+                (FieldId::d, 0),
+                (FieldId::e, 0),
+                (FieldId::f, 0),
+                (FieldId::g, 0),
+                (FieldId::h, 0),
+                (FieldId::Rd, d.into()),
+            ],
+            |out| write!(out, "movi\tv{d}.2d, #0"),
+        );
+    }
+
+    /// Full-width copies can be eliminated during register renaming on Apple cores.
     pub(super) fn move_vector(&mut self, d: u8, s: u8) {
         if d == s {
             return;

@@ -600,25 +600,25 @@ Lk_fafter_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	ldr	s26, [x29, #32]
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
-	fmov	d22, d3
-	fmov	d23, d4
-	fmov	d24, d5
-	fmov	d25, d6
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
+	mov	v22.16b, v3.16b
+	mov	v23.16b, v4.16b
+	mov	v24.16b, v5.16b
+	mov	v25.16b, v6.16b
 	add	x9, x29, #16
 Lk_fafter_block0:
 	; v9 = call @h_fafter(v0, v1, v2, v3, v4, v5, v6, v7, v8)
-	fmov	d0, d19
-	fmov	d1, d20
-	fmov	d2, d21
-	fmov	d3, d22
-	fmov	d4, d23
-	fmov	d5, d24
-	fmov	d6, d25
+	mov	v0.16b, v19.16b
+	mov	v1.16b, v20.16b
+	mov	v2.16b, v21.16b
+	mov	v3.16b, v22.16b
+	mov	v4.16b, v23.16b
+	mov	v5.16b, v24.16b
+	mov	v6.16b, v25.16b
 	mov	x0, x9
-	fmov	d7, d26
+	mov	v7.16b, v26.16b
 	bl	_h_fafter
 	mov	x9, x0
 	; return v9
@@ -783,13 +783,13 @@ Lk_pass_fafter_block0:
 	ldr	x17, [x9, #8]
 	str	x17, [sp, #8]
 	str	s26, [sp, #16]
-	fmov	d0, d19
-	fmov	d1, d20
-	fmov	d2, d21
-	fmov	d3, d22
-	fmov	d4, d23
-	fmov	d5, d24
-	fmov	d6, d25
+	mov	v0.16b, v19.16b
+	mov	v1.16b, v20.16b
+	mov	v2.16b, v21.16b
+	mov	v3.16b, v22.16b
+	mov	v4.16b, v23.16b
+	mov	v5.16b, v24.16b
+	mov	v6.16b, v25.16b
 	bl	_c_fafter
 	mov	x9, x0
 	; return v9
@@ -897,27 +897,27 @@ Lk_fstack_begin:
 	.cfi_offset x29, -16
 	sub	sp, sp, #16
 	ldr	s27, [x29, #28]
-	fmov	d19, d0
-	fmov	d20, d1
-	fmov	d21, d2
-	fmov	d22, d3
-	fmov	d23, d4
-	fmov	d24, d5
-	fmov	d25, d6
-	fmov	d26, d7
+	mov	v19.16b, v0.16b
+	mov	v20.16b, v1.16b
+	mov	v21.16b, v2.16b
+	mov	v22.16b, v3.16b
+	mov	v23.16b, v4.16b
+	mov	v24.16b, v5.16b
+	mov	v25.16b, v6.16b
+	mov	v26.16b, v7.16b
 	add	x9, x29, #16
 	add	x10, x29, #32
 Lk_fstack_block0:
 	; v11 = call @h_fstack(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10)
 	str	s27, [sp, #0]
-	fmov	d0, d19
-	fmov	d1, d20
-	fmov	d2, d21
-	fmov	d3, d22
-	fmov	d4, d23
-	fmov	d5, d24
-	fmov	d6, d25
-	fmov	d7, d26
+	mov	v0.16b, v19.16b
+	mov	v1.16b, v20.16b
+	mov	v2.16b, v21.16b
+	mov	v3.16b, v22.16b
+	mov	v4.16b, v23.16b
+	mov	v5.16b, v24.16b
+	mov	v6.16b, v25.16b
+	mov	v7.16b, v26.16b
 	mov	x0, x9
 	mov	x1, x10
 	bl	_h_fstack
@@ -973,14 +973,14 @@ Lk_pass_fstack_block0:
 	str	x17, [sp, #16]
 	ldr	w17, [x10, #8]
 	str	w17, [sp, #24]
-	fmov	d0, d19
-	fmov	d1, d20
-	fmov	d2, d21
-	fmov	d3, d22
-	fmov	d4, d23
-	fmov	d5, d24
-	fmov	d6, d25
-	fmov	d7, d26
+	mov	v0.16b, v19.16b
+	mov	v1.16b, v20.16b
+	mov	v2.16b, v21.16b
+	mov	v3.16b, v22.16b
+	mov	v4.16b, v23.16b
+	mov	v5.16b, v24.16b
+	mov	v6.16b, v25.16b
+	mov	v7.16b, v26.16b
 	bl	_c_fstack
 	mov	x9, x0
 	; return v11
