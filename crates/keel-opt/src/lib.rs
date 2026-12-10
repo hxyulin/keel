@@ -540,6 +540,13 @@ register_passes! {
         "route incoming constants around a shared integer status check",
         |f, context| context.target == VectorTarget::X86Sse2 && thread_constant_edges::run(f),
     ),
+    THREAD_BOOLEAN_EDGES = &BuiltinPass::new(
+        "thread-boolean-edges",
+        "branch on incoming constants and comparisons before a boolean join",
+        |f, context| {
+            context.target != VectorTarget::Portable && thread_constant_edges::run_boolean_branches(f)
+        },
+    ),
     GVN = &BuiltinPass {
         arranges_values: true,
         ..BuiltinPass::new(
@@ -1053,6 +1060,7 @@ const BALANCED_PARTS: &[&[&str]] = &[
     &[
         "range-checks",
         "switch-tables",
+        "thread-boolean-edges",
         "select-arms",
         "loop-rotate-reuse",
         "terminal-merge",
@@ -1146,7 +1154,7 @@ const FULL_FIRST_LOOPS: [&str; 4] = [
 const FULL_ROUND: [&str; 13] =
     concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP, &["loop-vectorize"]]);
 
-const FULL_EPILOGUE: [&str; 39] = [
+const FULL_EPILOGUE: [&str; 40] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1187,6 +1195,7 @@ const FULL_EPILOGUE: [&str; 39] = [
     "thread-entry-status",
     "range-checks",
     "switch-tables",
+    "thread-boolean-edges",
     "select-arms",
     "loop-addresses",
 ];

@@ -11,6 +11,20 @@ const MAX_WORK: usize = 1 << 21;
 const EDGE_WORK: usize = 32;
 
 pub(crate) fn run(f: &mut Function) -> bool {
+    run_with_policy(f, Policy::ConstantStatus)
+}
+
+pub(crate) fn run_boolean_branches(f: &mut Function) -> bool {
+    run_with_policy(f, Policy::BooleanBranch)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    ConstantStatus,
+    BooleanBranch,
+}
+
+fn run_with_policy(f: &mut Function, policy: Policy) -> bool {
     if f.attrs.optnone
         || f.attrs.naked
         || f.attrs.interrupt
@@ -28,8 +42,10 @@ pub(crate) fn run(f: &mut Function) -> bool {
                 && f.block_insts(block)
                     .split_last()
                     .is_some_and(|(&term, body)| {
-                        body.len() <= MAX_CHECK_INSTRUCTIONS
-                            && matches!(f.inst_data(term), InstData::Brif { .. })
+                        (match policy {
+                            Policy::ConstantStatus => body.len() <= MAX_CHECK_INSTRUCTIONS,
+                            Policy::BooleanBranch => body.is_empty(),
+                        }) && matches!(f.inst_data(term), InstData::Brif { .. })
                     })
         })
         .collect();
@@ -48,7 +64,7 @@ pub(crate) fn run(f: &mut Function) -> bool {
     let instructions = f.blocks().map(|block| f.block_insts(block).len()).sum();
     let mut work = MAX_WORK;
     for join in joins {
-        changed |= thread(f, join, instructions, &mut work);
+        changed |= thread(f, join, instructions, &mut work, policy);
     }
     if changed {
         crate::simplify_cfg::run(f);
@@ -97,7 +113,43 @@ fn destination_index(
     constant(f, cond).map(|c| usize::from(c.is_zero()))
 }
 
-fn thread(f: &mut Function, join: Block, instructions: usize, work: &mut usize) -> bool {
+#[derive(Clone, Copy)]
+enum Route {
+    Constant(usize),
+    Comparison(Value),
+}
+
+/// Find the original comparison when its nonzero value is forwarded by a jump.
+fn local_comparison(f: &Function, pred: Block, mut value: Value) -> Option<Value> {
+    // Widening a comparison preserves zero and one. Only move the branch
+    // where native selection can already pair it with the comparison.
+    loop {
+        value = f.resolve(value);
+        let ValueDef::Result(inst, 0) = f.value_def(value) else {
+            return None;
+        };
+        if f.inst_block(inst) != pred {
+            return None;
+        }
+        match *f.inst_data(inst) {
+            InstData::Icmp { .. } | InstData::Fcmp { .. } => return Some(value),
+            InstData::Convert {
+                op: ConvertOp::Uext | ConvertOp::Sext,
+                arg,
+                ..
+            } => value = arg,
+            _ => return None,
+        }
+    }
+}
+
+fn thread(
+    f: &mut Function,
+    join: Block,
+    instructions: usize,
+    work: &mut usize,
+    policy: Policy,
+) -> bool {
     let Some((&term, body)) = f.block_insts(join).split_last() else {
         return false;
     };
@@ -132,16 +184,34 @@ fn thread(f: &mut Function, join: Block, instructions: usize, work: &mut usize) 
     let mut edges = Vec::new();
     for &pred in analysis.cfg.preds(join) {
         if pred == join {
+            if policy == Policy::BooleanBranch {
+                return false;
+            }
             continue;
         }
         let Some(&source) = f.block_insts(pred).last() else {
             continue;
         };
         for (edge, incoming) in f.inst_data(source).branch_dests().iter().enumerate() {
-            if incoming.block == join
-                && let Some(arm) = destination_index(f, join, body, cond, &incoming.args)
-            {
-                edges.push((source, edge, arm));
+            if incoming.block != join {
+                continue;
+            }
+            let route = destination_index(f, join, body, cond, &incoming.args)
+                .map(Route::Constant)
+                .or_else(|| {
+                    if policy != Policy::BooleanBranch
+                        || !matches!(f.inst_data(source), InstData::Jump { .. })
+                    {
+                        return None;
+                    }
+                    let param = parameter_index(f, join, cond)?;
+                    local_comparison(f, pred, incoming.args[param]).map(Route::Comparison)
+                });
+            if let Some(route) = route {
+                edges.push((source, edge, route));
+            } else if policy == Policy::BooleanBranch {
+                // Leave the forwarding join intact unless every edge can bypass it.
+                return false;
             }
         }
     }
@@ -210,17 +280,29 @@ fn thread(f: &mut Function, join: Block, instructions: usize, work: &mut usize) 
             dests: dests.clone(),
         },
     );
-    for (source, edge, arm) in edges {
+    for (source, edge, route) in edges {
         // Read the current arguments. A backedge can itself be one of the
         // uses that now reads a successor's parameter.
         let incoming = &f.inst_data(source).branch_dests()[edge];
-        let mut target: BlockCall = dests[arm].clone();
-        for arg in &mut target.args {
-            if let Some(index) = parameter_index(f, join, *arg) {
-                *arg = incoming.args[index];
+        let target = |arm: usize| {
+            let mut target: BlockCall = dests[arm].clone();
+            for arg in &mut target.args {
+                if let Some(index) = parameter_index(f, join, *arg) {
+                    *arg = incoming.args[index];
+                }
             }
+            target
+        };
+        match route {
+            Route::Constant(arm) => f.replace_branch_dest(source, edge, target(arm)),
+            Route::Comparison(cond) => f.replace_inst(
+                source,
+                InstData::Brif {
+                    cond,
+                    dests: Box::new([target(0), target(1)]),
+                },
+            ),
         }
-        f.replace_branch_dest(source, edge, target);
     }
     true
 }

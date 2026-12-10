@@ -200,6 +200,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `specialize-single-count-exit` | Give a guarded single-element exit a short continuation on AArch64 |
 | `thread-entry-status` | Route a constant entry status directly to its destination in large local x86-64 functions |
 | `thread-constant-edges` | Bypass a shared integer check on edges that already determine the result in x86-64 Size |
+| `thread-boolean-edges` | Bypass a branch-only join when every incoming edge carries a constant or a local comparison in native Balanced and Full |
 | `constant-args`, `constant-returns`, `empty-calls`, `unused-functions`, `compact-unused-functions` | [Module cleanup](#module-cleanup) of constant arguments, constant results, empty calls and unreachable functions |
 | `inline-guards` | Inline bounded scalar no-op guards while retaining the original slow call |
 | `private-aggregate-cleanup` | Pass private two-word by-value aggregates as word pairs |

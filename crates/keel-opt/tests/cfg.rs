@@ -568,6 +568,46 @@ block5:
 }
 
 #[test]
+fn threads_a_boolean_join_into_the_original_comparison_on_both_targets() {
+    let source = r#"
+func @f(i8, i32, i32, i32) -> i32 {
+block0(v0: i8, v1: i32, v2: i32, v3: i32):
+    brif v0, block1, block2
+block1:
+    v4 = iconst.i32 0
+    jump block3(v4, v3)
+block2:
+    v5 = icmp.ult v1, v2
+    v6 = uext.i32 v5
+    jump block3(v6, v1)
+block3(v7: i32, v8: i32):
+    brif v7, block4, block5
+block4:
+    return v8
+block5:
+    v9 = iconst.i32 1
+    v10 = iadd v8, v9
+    return v10
+}
+"#;
+    for target in [
+        keel_opt::VectorTarget::Aarch64Neon,
+        keel_opt::VectorTarget::X86Sse2,
+    ] {
+        let mut module = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["thread-boolean-edges"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        let ir = f.to_string();
+        assert!(ir.contains("brif v5,"), "{ir}");
+        assert!(!ir.contains("uext.i32") && !ir.contains("brif v7,"), "{ir}");
+        assert_eq!(execute(f, &[1, 41, 7, 63]), 64);
+        assert_eq!(execute(f, &[0, 41, 63, 7]), 41);
+        assert_eq!(execute(f, &[0, 41, 7, 63]), 42);
+    }
+}
+
+#[test]
 fn threads_a_backedge_with_an_escaping_payload() {
     let source = r#"
 func @f(i64, i64) -> i64 {
