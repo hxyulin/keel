@@ -180,10 +180,8 @@ Lk_vla_block3:
 	; store notrap v8, v21
 	str	x21, [x10, #8]
 	; v22 = call @c_big(v19)
-	ldr	x17, [x9, #0]
-	str	x17, [x19, #16]
-	ldr	x17, [x9, #8]
-	str	x17, [x19, #24]
+	ldp	x17, x8, [x9, #0]
+	stp	x17, x8, [x19, #16]
 	ldr	x17, [x9, #16]
 	str	x17, [x19, #32]
 	add	x0, x19, #16

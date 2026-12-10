@@ -364,10 +364,8 @@ Lk_invoke_storage_block0:
 	movz	x23, #0x8
 	; invoke @c_invoke_storage(v0, v5, v6, v7, v8, v9, v10, v11, v12, v1, v2, v3), block1, block2
 	str	x9, [sp, #56]
-	ldr	x17, [x10, #0]
-	str	x17, [sp, #32]
-	ldr	x17, [x10, #8]
-	str	x17, [sp, #40]
+	ldp	x17, x8, [x10, #0]
+	stp	x17, x8, [sp, #32]
 	ldr	x17, [x10, #16]
 	str	x17, [sp, #48]
 	add	x16, sp, #32

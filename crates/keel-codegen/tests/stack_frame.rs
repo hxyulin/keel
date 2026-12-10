@@ -471,6 +471,66 @@ fn aarch64_far_spills_survive_calls_and_dynamic_stack() {
 }
 
 #[test]
+fn aarch64_inline_aggregate_copies_pair_words_and_keep_exact_tail() {
+    let module = keel_ir::parse(
+        r#"
+decl @consume_63(ptr byval { [63 x i8] }) -> i32 cc(c)
+func @pass_63(ptr) -> i32 cc(c) {
+block0(v0: ptr):
+ v1 = call @consume_63(v0)
+ return v1
+}
+"#,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let oracle = native_oracle::PreparedOracle::new(
+        "arm-aggregate-pairs",
+        r#"
+#include <stdint.h>
+struct bytes_63 { uint8_t bytes[63]; };
+extern int pass_63(const uint8_t *);
+int consume_63(struct bytes_63 value) {
+    for (unsigned i = 0; i < sizeof(value.bytes); ++i)
+        if (value.bytes[i] != (uint8_t)(i * 37 + 5)) return 1;
+    return 0;
+}
+int main(void) {
+    uint8_t source[64];
+    for (unsigned i = 0; i < 63; ++i)
+        source[i + 1] = (uint8_t)(i * 37 + 5);
+    return pass_63(source + 1);
+}
+"#,
+        &["-O2"],
+    );
+    for target in [Target::Aarch64AppleDarwin, Target::Aarch64LinuxGnu] {
+        let request = keel_codegen::Request::new(
+            target,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &AllocationTier::Full,
+            },
+        );
+        let text = request.text(&module).unwrap();
+        assert_eq!(text.matches("\tldp\tx17, x8,").count(), 3, "{text}");
+        assert_eq!(text.matches("\tstp\tx17, x8,").count(), 3, "{text}");
+        for instruction in ["\tldr\tx17,", "\tldr\tw17,", "\tldrh\tw17,", "\tldrb\tw17,"] {
+            assert!(text.contains(instruction), "{text}");
+        }
+        let object =
+            keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+        assert_eq!(
+            object,
+            keel_asm::assemble_source_for(target, &text).unwrap()
+        );
+        if target == Target::Aarch64AppleDarwin {
+            oracle.run(&object, "63-byte aggregate with an unaligned source");
+        }
+    }
+}
+
+#[test]
 fn aarch64_large_incoming_offsets_and_aggregate_copy_tails_assemble() {
     let count = 4105;
     let types = vec!["i64"; count].join(", ");

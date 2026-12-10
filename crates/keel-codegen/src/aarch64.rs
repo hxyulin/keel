@@ -902,6 +902,7 @@ struct FunctionCompiler<'a> {
     packed_absolute_values: HashMap<Inst, Value>,
     paired_memory_second: Option<Inst>,
     memory_pairs: bool,
+    aggregate_pairs: bool,
     size_optimized: bool,
     bit_branches: bool,
     call_setup: Option<outline_calls::Recorder>,
@@ -1312,6 +1313,10 @@ impl<'a> FunctionCompiler<'a> {
             &selection,
             goal != crate::CodegenGoal::Size && pipeline.allocator.uses_bounded_allocation(),
         );
+        let aggregate_pairs = goal == crate::CodegenGoal::Speed
+            && selection.trees
+            && !func.attrs.optnone
+            && !func.attrs.preserve_memory_faults;
         // A dense dispatch executes tight, latency-sensitive case bodies.
         let memory_pairs = (size_preset || request.emission.pressure_schedule)
             && !func.attrs.optnone
@@ -1353,6 +1358,7 @@ impl<'a> FunctionCompiler<'a> {
             constant_shifts,
             paired_memory_second: None,
             memory_pairs,
+            aggregate_pairs,
             size_optimized,
             bit_branches: false,
             call_setup: None,
@@ -3114,17 +3120,23 @@ impl<'a> FunctionCompiler<'a> {
     /// Copies `size` bytes from `[x<src>]` to `[<base>, #to]` through the
     /// scratch registers. A large struct takes a loop of 32-byte steps.
     fn copy_bytes(&mut self, base: &str, mut to: usize, mut src: u8, mut size: u64) {
-        if self.memory_pairs
-            && size == 16
-            && !matches!(src, S1 | S2)
-            && let Some(address) = Self::word_pair_address(Reg::from(base), to)
-        {
-            self.word_pair("ldp", [S1, S2], Address::base(Reg::x(src)));
-            self.word_pair("stp", [S1, S2], address);
-            return;
-        }
         let mut dst = Reg::from(base);
-        if size > lowering::inline_copy_limit(self.size_optimized) {
+        let inline_limit = lowering::inline_copy_limit(self.size_optimized);
+        let mut copied = 0;
+        if !matches!(src, S1 | S2)
+            && ((self.aggregate_pairs && size <= inline_limit) || (self.memory_pairs && size == 16))
+        {
+            while copied + 16 <= size {
+                let offset = copied as usize;
+                let Some(address) = Self::word_pair_address(dst, to + offset) else {
+                    break;
+                };
+                self.word_pair("ldp", [S1, S2], Address::offset(Reg::x(src), offset));
+                self.word_pair("stp", [S1, S2], address);
+                copied += 16;
+            }
+        }
+        if size > inline_limit {
             let label = self.copy_label(to);
             self.address(Loc::Reg(S2), base, to);
             if src != S0 {
@@ -3147,12 +3159,13 @@ impl<'a> FunctionCompiler<'a> {
             self.compare_branch(Reg::x(S1), true, Name::Text(&label));
             (dst, to, src, size) = (Reg::x(S2), 0, S0, size & 31);
         }
-        for (at, n) in pieces(size) {
+        for (at, n) in pieces(size - copied) {
+            let at = (copied + at) as usize;
             let (load, store) = piece_ops(n);
             let wide = if n == 8 { 'x' } else { 'w' };
-            let address = self.stack_arg_address(Reg::x(src), at as usize, n as usize, S2);
+            let address = self.stack_arg_address(Reg::x(src), at, n as usize, S2);
             self.mach(load, [Reg::scalar(wide, S1).into(), address.into()]);
-            let address = self.stack_arg_address(dst, to + at as usize, n as usize, S2);
+            let address = self.stack_arg_address(dst, to + at, n as usize, S2);
             self.mach(store, [(Reg::scalar(wide, S1)).into(), address.into()]);
         }
     }

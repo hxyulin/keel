@@ -64,10 +64,8 @@ Lk_pass_s24_begin:
 	mov	x9, x0
 Lk_pass_s24_block0:
 	; v1 = call @c_s24(v0)
-	ldr	x17, [x9, #0]
-	str	x17, [sp, #0]
-	ldr	x17, [x9, #8]
-	str	x17, [sp, #8]
+	ldp	x17, x8, [x9, #0]
+	stp	x17, x8, [sp, #0]
 	ldr	x17, [x9, #16]
 	str	x17, [sp, #16]
 	add	x0, sp, #0
@@ -249,14 +247,10 @@ Lk_pass_big_begin:
 	mov	x9, x0
 Lk_pass_big_block0:
 	; v1 = call @c_big(v0)
-	ldr	x17, [x9, #0]
-	str	x17, [sp, #0]
-	ldr	x17, [x9, #8]
-	str	x17, [sp, #8]
-	ldr	x17, [x9, #16]
-	str	x17, [sp, #16]
-	ldr	x17, [x9, #24]
-	str	x17, [sp, #24]
+	ldp	x17, x8, [x9, #0]
+	stp	x17, x8, [sp, #0]
+	ldp	x17, x8, [x9, #16]
+	stp	x17, x8, [sp, #16]
 	ldr	x17, [x9, #32]
 	str	x17, [sp, #32]
 	add	x0, sp, #0
@@ -724,10 +718,8 @@ Lk_pass_after7_block0:
 	; v8 = iconst.i64 8
 	movz	x20, #0x8
 	; v9 = call @c_after7(v1, v2, v3, v4, v5, v6, v7, v0, v8)
-	ldr	x17, [x9, #0]
-	str	x17, [sp, #0]
-	ldr	x17, [x9, #8]
-	str	x17, [sp, #8]
+	ldp	x17, x8, [x9, #0]
+	stp	x17, x8, [sp, #0]
 	str	x20, [sp, #16]
 	mov	x0, x10
 	mov	x1, x11
@@ -778,10 +770,8 @@ Lk_pass_fafter_block0:
 	; v8 = fconst.f32 0.5
 	fmov	s26, #0.5
 	; v9 = call @c_fafter(v1, v2, v3, v4, v5, v6, v7, v0, v8)
-	ldr	x17, [x9, #0]
-	str	x17, [sp, #0]
-	ldr	x17, [x9, #8]
-	str	x17, [sp, #8]
+	ldp	x17, x8, [x9, #0]
+	stp	x17, x8, [sp, #0]
 	str	s26, [sp, #16]
 	mov	v0.16b, v19.16b
 	mov	v1.16b, v20.16b
@@ -847,14 +837,10 @@ Lk_pass_after8_block0:
 	strh	w17, [sp, #0]
 	ldrb	w17, [x9, #2]
 	strb	w17, [sp, #2]
-	ldr	x17, [x11, #0]
-	str	x17, [sp, #32]
-	ldr	x17, [x11, #8]
-	str	x17, [sp, #40]
-	ldr	x17, [x11, #16]
-	str	x17, [sp, #48]
-	ldr	x17, [x11, #24]
-	str	x17, [sp, #56]
+	ldp	x17, x8, [x11, #0]
+	stp	x17, x8, [sp, #32]
+	ldp	x17, x8, [x11, #16]
+	stp	x17, x8, [sp, #48]
 	ldr	x17, [x11, #32]
 	str	x17, [sp, #64]
 	add	x16, sp, #32
@@ -1104,14 +1090,10 @@ Lk_k_big_begin:
 	mov	x19, x0
 Lk_k_big_block0:
 	; v1 = call @k_scribble_big(v0)
-	ldr	x17, [x19, #0]
-	str	x17, [sp, #0]
-	ldr	x17, [x19, #8]
-	str	x17, [sp, #8]
-	ldr	x17, [x19, #16]
-	str	x17, [sp, #16]
-	ldr	x17, [x19, #24]
-	str	x17, [sp, #24]
+	ldp	x17, x8, [x19, #0]
+	stp	x17, x8, [sp, #0]
+	ldp	x17, x8, [x19, #16]
+	stp	x17, x8, [sp, #16]
 	ldr	x17, [x19, #32]
 	str	x17, [sp, #32]
 	add	x0, sp, #0
@@ -1467,14 +1449,10 @@ Lk_roundtrip_block0:
 	bl	_k_s16
 	mov	x19, x0
 	; v4 = call @k_big(v2)
-	ldr	x17, [x21, #0]
-	str	x17, [sp, #0]
-	ldr	x17, [x21, #8]
-	str	x17, [sp, #8]
-	ldr	x17, [x21, #16]
-	str	x17, [sp, #16]
-	ldr	x17, [x21, #24]
-	str	x17, [sp, #24]
+	ldp	x17, x8, [x21, #0]
+	stp	x17, x8, [sp, #0]
+	ldp	x17, x8, [x21, #16]
+	stp	x17, x8, [sp, #16]
 	ldr	x17, [x21, #32]
 	str	x17, [sp, #32]
 	add	x0, sp, #0
