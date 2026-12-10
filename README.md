@@ -3,8 +3,9 @@
 Keel is a C toolchain written in Rust: preprocessor, C frontend, SSA optimizer,
 AArch64 and x86-64 backends, assembler, disassembler, archiver, and Mach-O and
 ELF linkers. Compiling C to an object file runs no Clang, LLVM or system
-assembler. Keel builds Lua, SQLite, QuickJS, Zstd, LZ4 and yyjson from their
-release sources, and the core of a minimal x86-64 Linux 6.12 kernel that boots.
+assembler. The suite builds Lua, SQLite, QuickJS, Zstd, LZ4, yyjson and scalar
+library kernels from pinned upstream sources. Keel also builds the core of
+a minimal x86-64 Linux 6.12 kernel that boots.
 
 ## Results
 

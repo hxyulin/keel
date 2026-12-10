@@ -1,0 +1,84 @@
+description = "Scalar library kernels with deterministic inputs that fit in cache"
+
+# musl 1.2.5 release tarball mirrored by Buildroot (MIT).
+[[fetch]]
+url = "https://sources.buildroot.net/musl/musl-1.2.5.tar.gz"
+sha256 = "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4"
+
+# zlib 1.3.1 (zlib license).
+[[fetch]]
+url = "https://zlib.net/fossils/zlib-1.3.1.tar.gz"
+sha256 = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+
+# sheredom/utf8.h's pre-ai release (Unlicense).
+[[fetch]]
+url = "https://codeload.github.com/sheredom/utf8.h/tar.gz/refs/tags/pre-ai"
+sha256 = "f3c802ca6ef3b0c551238d8a5e2cfd9447b5b48f62e18439c0913b61bda94d0f"
+
+# aklomp/base64 0.5.2 (BSD-2-Clause).
+[[fetch]]
+url = "https://codeload.github.com/aklomp/base64/tar.gz/refs/tags/v0.5.2"
+sha256 = "723a0f9f4cf44cf79e97bcc315ec8f85e52eb104c8882942c3f2fba95acc080d"
+
+# h2o/picohttpparser (MIT).
+[[fetch]]
+url = "https://codeload.github.com/h2o/picohttpparser/tar.gz/dd573d8fa9264c646a400e96ce9f07dea6f156e4"
+sha256 = "242e0de712cbaf326a507028101916ab8310b34fd4eef112339c71fcbb02a753"
+
+# attractivechaos/klib (MIT).
+[[fetch]]
+url = "https://codeload.github.com/attractivechaos/klib/tar.gz/97a0fcb790b43b9e5da8994f4671021fec036f19"
+sha256 = "f5a11bacc4251227f4e1c24a706f1ff6d89daa3bb28ad67c60ccbf1bf1043bb0"
+
+[build]
+dir = "."
+std = "c99"
+sources = [
+    "musl-1.2.5/src/string/memchr.c",
+    "zlib-1.3.1/crc32.c",
+    "base64-0.5.2/lib/arch/generic/codec.c",
+    "base64-0.5.2/lib/tables/tables.c",
+    "picohttpparser-dd573d8fa9264c646a400e96ce9f07dea6f156e4/picohttpparser.c",
+    "{suite}/header-kernels.c",
+    "{suite}/driver.c",
+]
+includes = [
+    "gen",
+    "zlib-1.3.1",
+    "utf8.h-pre-ai",
+    "base64-0.5.2/lib",
+    "picohttpparser-dd573d8fa9264c646a400e96ce9f07dea6f156e4",
+    "klib-97a0fcb790b43b9e5da8994f4671021fec036f19",
+]
+# Z_TESTW=0 selects zlib's scalar CRC loop with byte lookups on both targets.
+# The baseline x86-64 target leaves picohttpparser's SSE4.2 path disabled.
+defines = ["memchr=musl_memchr", "Z_PREFIX", "Z_TESTW=0"]
+prepare = ["cp {suite}/config.h {gen}/config.h"]
+binary = "kernels-workload"
+
+# The test covers UTF-8 validation too. It is not a benchmark: one binary runs
+# it in a fast or a slow mode by chance, 20% apart on a Zen 5, so it would
+# widen the control spread of every `cargo suite ab` run.
+[test]
+run = ["{bin} test"]
+compare = "clang-O2"
+
+[[bench]]
+name = "scan"
+run = "{bin} scan"
+
+[[bench]]
+name = "crc32"
+run = "{bin} crc32"
+
+[[bench]]
+name = "base64"
+run = "{bin} base64"
+
+[[bench]]
+name = "http"
+run = "{bin} http"
+
+[[bench]]
+name = "count"
+run = "{bin} count"

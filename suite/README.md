@@ -16,9 +16,11 @@ The native-C registry currently contains:
 | `yyjson` | JSON parsing, traversal and round trips |
 | `lz4` | LZ4 block compression and decompression |
 | `zstd` | Zstd portable C library, compression and decompression |
+| `kernels` | Scalar library loops for byte search, CRC-32, Base64, HTTP parsing and hash table updates |
 
 These use unmodified, pinned upstream library code with deterministic drivers.
-They are not exhaustive upstream test suites or full application builds.
+The kernel inputs fit in cache. They are not exhaustive upstream test suites
+or full application builds.
 
 The other directories hold opt-in harnesses for narrower questions (see
 [component groups](#components-and-commands)). Generated reports and raw

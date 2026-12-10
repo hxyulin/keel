@@ -391,4 +391,5 @@ intrinsic headers are subsets. Kernel acceptance uses pinned, preprocessed
 Tests in `crates/keel-c/tests/` define the accepted and diagnosed cases. Test
 programs use both external Clang preprocessing and Keel's native
 preprocessing, compile with and without optimization, and must behave like
-Clang. The [suite](../../../suite/README.md) builds Lua, SQLite and QuickJS.
+Clang. The [suite](../../../suite/README.md) builds applications and scalar
+library kernels from pinned upstream sources.

@@ -1,0 +1,9 @@
+/* aklomp/base64 codec configuration. The build uses only the generic codec. */
+#define HAVE_AVX512 0
+#define HAVE_AVX2 0
+#define HAVE_AVX 0
+#define HAVE_SSE42 0
+#define HAVE_SSE41 0
+#define HAVE_SSSE3 0
+#define HAVE_NEON32 0
+#define HAVE_NEON64 0
