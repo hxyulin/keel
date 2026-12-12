@@ -189,12 +189,43 @@ fn vector_runtime_reference_harness_compiles() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Only the Keel object changes across a register and feature matrix.
+fn native_reference(source: &str, flags: &[&str]) -> impl Fn(&[u8]) + use<> {
+    let dir = keel_test_support::TempDir::new("vector-reference");
+    let clang = keel_test_support::clang().expect("clang");
+    let c = dir.join("reference.c");
+    let reference = dir.join("reference.o");
+    fs::write(&c, source).unwrap();
+    command(
+        clang
+            .command()
+            .args(["-O2", "-c"])
+            .args(flags)
+            .arg(&c)
+            .arg("-o")
+            .arg(&reference),
+    );
+    move |object| {
+        let input = dir.join("test.o");
+        let exe = dir.join("test");
+        fs::write(&input, object).unwrap();
+        command(
+            clang
+                .command()
+                .arg(&reference)
+                .arg(&input)
+                .args(["-lm", "-o"])
+                .arg(&exe),
+        );
+        command(&mut Command::new(exe));
+    }
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn vector_operations_execute_unaligned_edges_masks_and_spills() {
-    let dir = temp("runtime");
-    let c = dir.join("test.c");
-    fs::write(&c, harness()).unwrap();
+    let check = native_reference(&harness(), &["-ffp-contract=off"]);
     let source = fixture();
     for selection in [
         SelectionTier::Baseline,
@@ -223,29 +254,14 @@ fn vector_operations_execute_unaligned_edges_masks_and_spills() {
                         "vector runtime: selection={selection:?} allocation={allocation:?} tiny={tiny} features={features:?}"
                     );
                     let (_, program) = compile(&source, selection, allocation, tiny, features);
-                    let object = dir.join("test.o");
-                    fs::write(
-                        &object,
-                        keel_asm::x86::assemble_program_object_with_features(&program, features)
+                    check(
+                        &keel_asm::x86::assemble_program_object_with_features(&program, features)
                             .unwrap(),
-                    )
-                    .unwrap();
-                    let exe = dir.join("test");
-                    command(
-                        Command::new("clang")
-                            .args(["-O2", "-ffp-contract=off"])
-                            .arg(&c)
-                            .arg(&object)
-                            .arg("-lm")
-                            .arg("-o")
-                            .arg(&exe),
                     );
-                    command(&mut Command::new(exe));
                 }
             }
         }
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -279,9 +295,7 @@ fn vector_abi_fixture_emits_and_reference_harness_cross_compiles() {
 fn vector_sysv_arguments_results_calls_tail_calls_varargs_cycles_and_pressure_execute() {
     let (extra, harness) = abi_fixture();
     let source = fixture() + &extra;
-    let dir = temp("abi-runtime");
-    let c = dir.join("test.c");
-    fs::write(&c, harness).unwrap();
+    let check = native_reference(&harness, &["-ffp-contract=off"]);
     for allocation in [AllocationTier::Fast, AllocationTier::Full] {
         for tiny in [false, true] {
             let feature_sets = if std::is_x86_feature_detected!("avx") {
@@ -303,27 +317,13 @@ fn vector_sysv_arguments_results_calls_tail_calls_varargs_cycles_and_pressure_ex
                 );
                 let (_, program) =
                     compile(&source, SelectionTier::Full, allocation, tiny, features);
-                let object = dir.join("test.o");
-                fs::write(
-                    &object,
-                    keel_asm::x86::assemble_program_object_with_features(&program, features)
+                check(
+                    &keel_asm::x86::assemble_program_object_with_features(&program, features)
                         .unwrap(),
-                )
-                .unwrap();
-                let exe = dir.join("test");
-                command(
-                    Command::new("clang")
-                        .args(["-O2", "-ffp-contract=off"])
-                        .arg(&c)
-                        .arg(&object)
-                        .arg("-o")
-                        .arg(&exe),
                 );
-                command(&mut Command::new(exe));
             }
         }
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -516,9 +516,7 @@ fn packed_arithmetic_edges_execute_across_calls_and_forced_spills() {
         keel_test_support::skip!("host lacks AVX");
     }
     let (source, harness) = packed_pressure_fixture();
-    let dir = temp("packed-pressure-runtime");
-    let c = dir.join("test.c");
-    fs::write(&c, harness).unwrap();
+    let check = native_reference(&harness, &["-ffp-contract=off"]);
     for allocation in [AllocationTier::Fast, AllocationTier::Full] {
         for tiny in [false, true] {
             for avx in [false, true] {
@@ -531,27 +529,13 @@ fn packed_arithmetic_edges_execute_across_calls_and_forced_spills() {
                 };
                 let (_, program) =
                     compile(&source, SelectionTier::Baseline, allocation, tiny, features);
-                let object = dir.join("test.o");
-                fs::write(
-                    &object,
-                    keel_asm::x86::assemble_program_object_with_features(&program, features)
+                check(
+                    &keel_asm::x86::assemble_program_object_with_features(&program, features)
                         .unwrap(),
-                )
-                .unwrap();
-                let exe = dir.join("test");
-                command(
-                    Command::new("clang")
-                        .args(["-O2", "-ffp-contract=off"])
-                        .arg(&c)
-                        .arg(object)
-                        .arg("-o")
-                        .arg(&exe),
                 );
-                command(&mut Command::new(exe));
             }
         }
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[path = "common/x86_packed.rs"]
@@ -603,6 +587,10 @@ fn packed_integer_compare_boundaries_aliases_live_inputs_and_spills_execute() {
         keel_test_support::skip!(native::NOT_X86_LINUX);
     }
     let (source, harness) = x86_packed::fixture();
+    // Exported packets carry source for the destination compiler.
+    let local = (std::env::var_os("KEEL_TEST_EXPORT_DIR").is_none()
+        && keel_test_support::clang().is_some())
+    .then(|| native_reference(&harness, &["-msse2", "-mno-avx"]));
     for selection in [
         SelectionTier::Baseline,
         SelectionTier::Trees,
@@ -621,6 +609,10 @@ fn packed_integer_compare_boundaries_aliases_live_inputs_and_spills_execute() {
                     Features::default(),
                 )
                 .unwrap();
+                if let Some(check) = &local {
+                    check(&object);
+                    continue;
+                }
                 native_program!(format!("{selection:?}-{allocation:?}-{pool_name}"))
                     .file("oracle.c", &harness)
                     .file("oracle.o", object)
