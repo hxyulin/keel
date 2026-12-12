@@ -14,13 +14,18 @@ The native-C registry currently contains:
 | `quickjs` | QuickJS interpreter, its tests and benchmarks |
 | `sqlite` | SQLite shell, query checks and benchmarks |
 | `yyjson` | JSON parsing, traversal and round trips |
-| `lz4` | LZ4 block compression and decompression |
+| `lz4` | LZ4 block compression, decompression and grayscale image reconstruction with SIMD |
 | `zstd` | Zstd portable C library, compression and decompression |
 | `kernels` | Scalar library loops for byte search, CRC-32, Base64, HTTP parsing and hash table updates |
 
 These use unmodified, pinned upstream library code with deterministic drivers.
 The kernel inputs fit in cache. They are not exhaustive upstream test suites
 or full application builds.
+
+`lz4/image` decompresses a 256 × 256 grayscale tile and reverses a vertical
+byte predictor. The driver checks every pixel against the original. It uses
+64-byte vectors on x86-64 with AVX-512BW, 32 bytes with AVX2 and 16 bytes
+elsewhere. The timed work includes both decompression and reconstruction.
 
 The other directories hold opt-in harnesses for narrower questions (see
 [component groups](#components-and-commands)). Generated reports and raw

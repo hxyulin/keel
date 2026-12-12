@@ -22,3 +22,7 @@ run = "{bin} compress"
 [[bench]]
 name = "decompress"
 run = "{bin} decompress"
+
+[[bench]]
+name = "image"
+run = "{bin} image"

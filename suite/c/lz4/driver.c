@@ -168,12 +168,71 @@ static void benchmark(int decompress) {
     free(src);
 }
 
+/* Reconstruct grayscale rows encoded as byte differences from the row above.
+ * The first row is literal. All vector widths divide the 256-byte stride. */
+enum { STRIDE = 256 };
+typedef unsigned char bytes16 __attribute__((vector_size(16)));
+#ifdef __x86_64__
+typedef unsigned char bytes32 __attribute__((vector_size(32)));
+typedef unsigned char bytes64 __attribute__((vector_size(64)));
+#endif
+static union {
+    unsigned char pixels[BLOCK_SIZE];
+    bytes16 rows16[BLOCK_SIZE / 16];
+#ifdef __x86_64__
+    bytes32 rows32[BLOCK_SIZE / 32];
+    bytes64 rows64[BLOCK_SIZE / 64];
+#endif
+} tile;
+
+#define RESTORE(rows, width) \
+    for (int i = STRIDE / width; i < BLOCK_SIZE / width; ++i) \
+        tile.rows[i] += tile.rows[i - STRIDE / width]
+static void restore16(void) { RESTORE(rows16, 16); }
+#ifdef __x86_64__
+__attribute__((target("avx2"), noinline))
+static void restore32(void) { RESTORE(rows32, 32); }
+__attribute__((target("avx512f,avx512bw"), noinline))
+static void restore64(void) { RESTORE(rows64, 64); }
+#endif
+#undef RESTORE
+
+static void image(int iterations) {
+    void (*restore)(void) = restore16;
+#ifdef __x86_64__
+    if (__builtin_cpu_supports("avx512bw")) restore = restore64;
+    else if (__builtin_cpu_supports("avx2")) restore = restore32;
+#endif
+    for (int i = 0; i < BLOCK_SIZE; ++i) {
+        int x = i % STRIDE, y = i / STRIDE;
+        input[i] = (unsigned char)(x + 3 * y + ((x ^ y) >> 3));
+        decoded[i] = (unsigned char)(input[i] - (y ? input[i - STRIDE] : 0));
+    }
+    int size = LZ4_compress_default((const char *)decoded, compressed,
+                                    BLOCK_SIZE, sizeof(compressed));
+    require(size > 0, "image preparation");
+    unsigned total = 0;
+    for (int i = 0; i < iterations; ++i) {
+        int got = LZ4_decompress_safe(compressed, (char *)tile.pixels, size, BLOCK_SIZE);
+        require(got == BLOCK_SIZE, "image decoded size");
+        restore();
+        total += tile.pixels[(i * 257) % BLOCK_SIZE];
+    }
+    require(memcmp(input, tile.pixels, BLOCK_SIZE) == 0, "image pixels");
+    checksum(tile.pixels, BLOCK_SIZE);
+    printf("lz4 image iterations=%d sample=%u fnv64=%016llx\n",
+           iterations, total, (unsigned long long)digest);
+}
+
 int main(int argc, char **argv) {
-    if (argc == 2 && strcmp(argv[1], "test") == 0) correctness();
-    else if (argc == 2 && strcmp(argv[1], "compress") == 0) benchmark(0);
+    if (argc == 2 && strcmp(argv[1], "test") == 0) {
+        correctness();
+        image(1);
+    } else if (argc == 2 && strcmp(argv[1], "compress") == 0) benchmark(0);
     else if (argc == 2 && strcmp(argv[1], "decompress") == 0) benchmark(1);
+    else if (argc == 2 && strcmp(argv[1], "image") == 0) image(ITERATIONS);
     else {
-        fprintf(stderr, "usage: %s test|compress|decompress\n", argv[0]);
+        fprintf(stderr, "usage: %s test|compress|decompress|image\n", argv[0]);
         return 2;
     }
     return 0;
