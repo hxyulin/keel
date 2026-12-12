@@ -1058,7 +1058,19 @@ impl Function {
     /// Result signature implied by the opcode and operands. Shared by
     /// construction and verification; visiting avoids per-instruction
     /// allocations in the verifier's hot path.
-    pub(crate) fn for_each_result_type(&self, data: &InstData, mut visit: impl FnMut(Type)) {
+    pub(crate) fn for_each_result_type(&self, data: &InstData, visit: impl FnMut(Type)) {
+        self.try_result_types(data, |v| Ok(self.value_type(v)), visit)
+            .expect("operand types are known");
+    }
+
+    /// The text parser can encounter a use before its definition. Return the
+    /// operand whose type is missing so it can resume at that definition.
+    pub(crate) fn try_result_types(
+        &self,
+        data: &InstData,
+        value_type: impl Fn(Value) -> Result<Type, Value>,
+        mut visit: impl FnMut(Type),
+    ) -> Result<(), Value> {
         match data {
             InstData::F80const { .. } => visit(Type::F80),
             InstData::VectorSplat { ty, .. }
@@ -1068,8 +1080,8 @@ impl Function {
             | InstData::Load { ty, .. }
             | InstData::AtomicLoad { ty, .. }
             | InstData::VaArg { ty, .. } => visit(*ty),
-            InstData::AtomicRmw { args, .. } => visit(self.value_type(args[1])),
-            InstData::Select { args } => visit(self.value_type(args[1])),
+            InstData::AtomicRmw { args, .. } => visit(value_type(args[1])?),
+            InstData::Select { args } => visit(value_type(args[1])?),
             InstData::StackAddr { .. }
             | InstData::SymbolAddr { .. }
             | InstData::AggregateVaArg { .. } => visit(Type::Ptr),
@@ -1079,30 +1091,30 @@ impl Function {
                 }
             }
             InstData::VectorExtract { arg, .. } | InstData::VectorReduce { arg, .. } => visit(
-                self.value_type(*arg)
+                value_type(*arg)?
                     .vector()
                     .map_or(Type::I8, |v| v.lane_type()),
             ),
             InstData::VectorIcmp { args, .. } | InstData::VectorFcmp { args, .. } => visit(
-                self.value_type(args[0])
+                value_type(args[0])?
                     .vector()
                     .map_or(Type::I8, |v| Type::Vector(v.mask())),
             ),
             InstData::VectorBinary { args, .. }
             | InstData::VectorInsert { args, .. }
-            | InstData::VectorShuffle { args, .. } => visit(self.value_type(args[0])),
-            InstData::VectorSelect { args } => visit(self.value_type(args[1])),
+            | InstData::VectorShuffle { args, .. } => visit(value_type(args[0])?),
+            InstData::VectorSelect { args } => visit(value_type(args[1])?),
             InstData::VectorUnary { arg, .. } | InstData::Unary { arg, .. } => {
-                visit(self.value_type(*arg))
+                visit(value_type(*arg)?)
             }
-            InstData::Binary { args, .. } => visit(self.value_type(args[0])),
-            InstData::Fma { args } => visit(self.value_type(args[0])),
+            InstData::Binary { args, .. } => visit(value_type(args[0])?),
+            InstData::Fma { args } => visit(value_type(args[0])?),
             InstData::Overflow { args, .. } => {
-                visit(self.value_type(args[0]));
+                visit(value_type(args[0])?);
                 visit(Type::I8);
             }
             InstData::AtomicCas { args, .. } => {
-                visit(self.value_type(args[1]));
+                visit(value_type(args[1])?);
                 visit(Type::I8);
             }
             InstData::Icmp { .. } | InstData::Fcmp { .. } => visit(Type::I8),
@@ -1147,6 +1159,7 @@ impl Function {
             | InstData::ReturnCallIndirect { .. }
             | InstData::Trap => {}
         }
+        Ok(())
     }
 
     /// Inserts an instruction at `at` and creates its result values, typed

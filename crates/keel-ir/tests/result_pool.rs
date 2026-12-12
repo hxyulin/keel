@@ -185,20 +185,29 @@ fn scratch_reuse_panic_recovery_and_detached_clone_independence() {
 
 #[test]
 fn supplied_result_types_allow_forward_operands() {
-    let m = keel_ir::parse(
-        "func @f() -> i64 {
+    let source = "func @f() -> i64 {
 block0:
- v0 = iadd v1, v1
- v1 = iconst.i64 7
+ v0 = iadd v2, v2
+ v1 = iadd v3, v3
+ v2, v3 = uadd_overflow v4, v4
+ v4 = iconst.i64 7
  return v0
-}",
-    )
-    .unwrap();
+}";
+    let m = keel_ir::parse(source).unwrap();
     let f = &m.functions[0];
-    let i = f.layout_insts().next().unwrap().1;
-    assert_eq!(f.value_type(f.first_result(i)), Type::I64);
+    assert!(
+        f.value_types()
+            .eq([Type::I64, Type::I8, Type::I64, Type::I8, Type::I64])
+    );
     // The forward reference parses; dominance remains the verifier's concern.
     assert!(keel_ir::verify_module(&m).is_err());
+
+    let cycle = source.replace("iconst.i64 7", "iadd v0, v0");
+    let error = keel_ir::parse(&cycle).unwrap_err();
+    assert!(
+        error.to_string().contains("cannot infer the type of `v0`"),
+        "{error}"
+    );
 }
 
 #[test]
