@@ -53,6 +53,22 @@ int check_addresses(void) {
     return 0;
 }
 "#;
+const SIGNALING_NANS: &str = r#"
+#if !__has_builtin(__builtin_nans) || !__has_builtin(__builtin_nansf) || !__has_builtin(__builtin_nansl)
+#error missing signaling NaN builtin
+#endif
+float make_float(void) { return -__builtin_nansf("0x123"); }
+double make_double(void) { return __builtin_nans("0x1234"); }
+int check_signaling(void) {
+    float f = make_float();
+    double d = make_double();
+    unsigned u;
+    unsigned long l;
+    __builtin_memcpy(&u, &f, sizeof u);
+    __builtin_memcpy(&l, &d, sizeof l);
+    return u == 0xff800123U && l == 0x7ff0000000001234UL ? 0 : 11;
+}
+"#;
 fn compile(source: &str, target: Target, debug: bool) -> keel_ir::Module {
     let m = keel_c::compile(
         source,
@@ -142,7 +158,7 @@ fn effects_variables_wide_intermediates_and_unrepresentable_addresses_reject() {
 #[test]
 fn constants_and_runtime_operations_match_clang_and_native_execution() {
     let source = format!(
-        "{SWAPS}\n{ADDRESSES}\nint test(void){{int n=check_swaps();return n?n:check_addresses();}}"
+        "{SWAPS}\n{ADDRESSES}\n{SIGNALING_NANS}\nint test(void){{int n=check_swaps();if(!n)n=check_addresses();return n?n:check_signaling();}}"
     );
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("constant-expressions");
     fs::create_dir_all(&dir).unwrap();
@@ -299,9 +315,17 @@ fn nan_payloads_keep_low_bits_and_evaluate_dynamic_arguments_once() {
         double d = __builtin_nan("0x1234");
         float f = __builtin_nanf("017");
         float high = __builtin_nanf("0x800001");
+        float sf = __builtin_nansf("0x400000");
+        double sd = __builtin_nans("");
+        double sl = __builtin_nansl("0x8000000000001");
+        double wide = __builtin_nansf("1");
+        float narrow = __builtin_nans("1");
+        double rounded = (double)(float)__builtin_nans("0x0123456789");
         double nan(const char *);
+        float nansf(const char *);
         const char *probe(void);
         double dynamic(void) { return __builtin_nan(probe()); }
+        float signal(void) { return __builtin_nansf(probe()); }
     "#,
         Target::default(),
         false,
@@ -309,9 +333,21 @@ fn nan_payloads_keep_low_bits_and_evaluate_dynamic_arguments_once() {
     assert_eq!(stored(&m, "d"), 0x7ff8_0000_0000_1234_u64.to_le_bytes());
     assert_eq!(stored(&m, "f"), 0x7fc0_000f_u32.to_le_bytes());
     assert_eq!(stored(&m, "high"), 0x7fc0_0001_u32.to_le_bytes());
+    assert_eq!(stored(&m, "sf"), 0x7fa0_0000_u32.to_le_bytes());
+    assert_eq!(stored(&m, "sd"), 0x7ff4_0000_0000_0000_u64.to_le_bytes());
+    assert_eq!(stored(&m, "sl"), 0x7ff0_0000_0000_0001_u64.to_le_bytes());
+    assert_eq!(stored(&m, "wide"), 0x7ff8_0000_2000_0000_u64.to_le_bytes());
+    assert_eq!(stored(&m, "narrow"), 0x7fc0_0000_u32.to_le_bytes());
+    assert_eq!(
+        stored(&m, "rounded"),
+        0x7ff8_0001_2000_0000_u64.to_le_bytes()
+    );
     let ir = m.to_string();
-    assert_eq!(ir.matches("call @probe()").count(), 1, "{ir}");
+    assert_eq!(ir.matches("call @probe()").count(), 2, "{ir}");
+    assert_eq!(ir.matches("call @nansf(").count(), 1, "{ir}");
     assert_eq!(ir.matches("call @nan(").count(), 1, "{ir}");
+    let invalid = "float f(const char *p) { return __builtin_nansf(p); }";
+    assert!(keel_c::compile(invalid, "nan.c", Default::default()).is_err());
 }
 
 /// The zeros after the last initializer are one item, whatever their number.

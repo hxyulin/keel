@@ -59,7 +59,7 @@ impl<'a> Parser<'a> {
             "choose_expr" => self.choose_expr(loc),
             "constant_p" => self.constant_p(loc),
             "inf" | "inff" | "infl" | "huge_val" | "huge_valf" | "huge_vall" | "nan" | "nanf"
-            | "nanl" => self.float_constant(base, loc),
+            | "nanl" | "nans" | "nansf" | "nansl" => self.float_constant(base, loc),
             "isnan" | "isinf" | "isinf_sign" | "isfinite" | "isnormal" | "signbit" | "signbitf"
             | "signbitl" | "fpclassify" | "isgreater" | "isgreaterequal" | "isless"
             | "islessequal" | "islessgreater" | "isunordered" => self.float_class(base, loc),

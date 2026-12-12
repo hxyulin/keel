@@ -213,7 +213,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     .iconst(ty.ir_with_layout(self.g.p.c_layout), *v),
             },
             ExprKind::Float(f) => match e.ty {
-                Ty::Float => self.b.ins().f32const(*f as f32),
+                Ty::Float => self.b.ins().f32const(crate::eval::f32_literal(*f)),
                 _ => self.b.ins().f64const(*f),
             },
             ExprKind::Str(_)

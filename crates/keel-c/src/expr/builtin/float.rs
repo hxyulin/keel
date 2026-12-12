@@ -19,26 +19,28 @@ fn nan_payload(bytes: &[u8]) -> Option<u64> {
 }
 
 impl<'a> Parser<'a> {
-    /// `__builtin_inf`, `__builtin_huge_val` and `__builtin_nan`, in each width.
+    /// `__builtin_inf`, `__builtin_huge_val` and quiet or signaling NaNs in each width.
     pub(super) fn float_constant(&mut self, base: &str, loc: Loc) -> R<Expr<'a>> {
         let args = self.builtin_args(usize::from(base.starts_with("nan")), loc)?;
         let ty = match base {
-            "inff" | "huge_valf" | "nanf" => Ty::Float,
-            "infl" | "huge_vall" | "nanl" => self.long_double_value(),
+            "inff" | "huge_valf" | "nanf" | "nansf" => Ty::Float,
+            "infl" | "huge_vall" | "nanl" | "nansl" => self.long_double_value(),
             _ => Ty::Double,
         };
         let value = if args.is_empty() {
             f64::INFINITY
         } else if let Some(payload) = self.literal_bytes(&args[0]).and_then(nan_payload) {
-            // The AST stores both precisions in f64. Set the payload in the
-            // destination format before widening so its low bits survive.
-            if ty == Ty::Float {
-                f64::from(f32::from_bits(
-                    f32::NAN.to_bits() | (payload as u32 & 0x003f_ffff),
-                ))
+            // The AST holds both precisions as f64. Align the payload without
+            // an FP conversion, which would quiet a signaling NaN.
+            let shift = if ty == Ty::Float { 29 } else { 0 };
+            let payload = (payload << shift) & 0x0007_ffff_ffff_ffff;
+            let fraction = if base.starts_with("nans") {
+                // An empty fraction is infinity. Clang sets the top payload bit.
+                if payload == 0 { 1 << 50 } else { payload }
             } else {
-                f64::from_bits(f64::NAN.to_bits() | (payload & 0x0007_ffff_ffff_ffff))
-            }
+                (1 << 51) | payload
+            };
+            f64::from_bits(f64::INFINITY.to_bits() | fraction)
         } else if let Some(f) = self.library_function(base, loc)?
             && let Some(sig) = f.ty.func()
             && sig.ret == ty

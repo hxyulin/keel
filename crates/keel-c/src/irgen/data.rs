@@ -162,7 +162,7 @@ impl<'p> Gen<'p> {
                             let n = width / 2;
                             for (index, f) in [r, i].into_iter().enumerate() {
                                 let bits = if *elem == Ty::Float {
-                                    u128::from((f as f32).to_bits())
+                                    u128::from(crate::eval::f32_literal(f).to_bits())
                                 } else {
                                     u128::from(f.to_bits())
                                 };
@@ -172,7 +172,7 @@ impl<'p> Gen<'p> {
                         }
                         Const::Float(f) => {
                             let v = if expr.ty == Ty::Float {
-                                u128::from((f as f32).to_bits())
+                                u128::from(crate::eval::f32_literal(f).to_bits())
                             } else {
                                 u128::from(f.to_bits())
                             };

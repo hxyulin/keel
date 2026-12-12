@@ -37,6 +37,17 @@ impl Const {
     }
 }
 
+/// Recover a single-precision literal from the AST without quieting signaling NaNs.
+pub(crate) fn f32_literal(f: f64) -> f32 {
+    if !f.is_nan() {
+        return f as f32;
+    }
+    let bits = f.to_bits();
+    let sign = (bits >> 32) as u32 & 0x8000_0000;
+    let fraction = (bits >> 29) as u32 & 0x007f_ffff;
+    f32::from_bits(sign | f32::INFINITY.to_bits() | fraction)
+}
+
 /// An integer type for `ty`. Any other type holds the `i64` bits of an
 /// integer constant node, as `intmax_t` would.
 fn int_ty(ty: &Ty, layout: CDataLayout) -> IntTy {
@@ -653,8 +664,16 @@ fn cast(
         }
         (Const::Int(v), Ty::Float) => Const::Float(f64::from(int_const::to_f32(v))),
         (Const::Int(v), Ty::Double | Ty::LongDouble) => Const::Float(int_const::to_f64(v)),
-        (Const::Float(f), Ty::Float) => Const::Float(f64::from(f as f32)),
-        (Const::Float(f), Ty::Double | Ty::LongDouble) => Const::Float(f),
+        // Actual precision conversions quiet signaling NaNs, unlike storage.
+        (Const::Float(f), Ty::Float | Ty::Double | Ty::LongDouble)
+            if f.is_nan() && (*from == Ty::Float) != (*to == Ty::Float) =>
+        {
+            // Discard the low 29 bits even for a later conversion back to double.
+            let fraction = f.to_bits() & (u64::MAX << 29);
+            Const::Float(f64::from_bits(fraction | f64::NAN.to_bits()))
+        }
+        (Const::Float(f), Ty::Float) if *from != Ty::Float => Const::Float(f64::from(f as f32)),
+        (Const::Float(f), Ty::Float | Ty::Double | Ty::LongDouble) => Const::Float(f),
         (Const::Int(v), Ty::Ptr(_)) => Const::Int(v.convert(int_ty(to, layout))),
         (Const::Addr(..) | Const::Reloc(..), Ty::Ptr(_)) => c,
         _ => return None,
