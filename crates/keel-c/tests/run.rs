@@ -1098,7 +1098,7 @@ fn rejected() {
         ),
         (
             "unsigned short c[] = \"hi\";",
-            "1:22: error: array initializer must be an initializer list or string literal",
+            "1:22: error: string literal of the wrong width",
         ),
         (
             "struct f { int n; int a[]; } f = { 1, 5 };",

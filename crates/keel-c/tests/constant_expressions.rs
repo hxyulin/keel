@@ -229,6 +229,53 @@ fn stored(m: &keel_ir::Module, name: &str) -> Vec<u8> {
     }
     out
 }
+
+#[test]
+fn unicode_literals_have_fixed_types_and_code_units() {
+    let src = r#"
+        _Static_assert(_Generic(u'x', unsigned short: 1, default: 0), "char16_t");
+        _Static_assert(_Generic(U'x', unsigned int: 1, default: 0), "char32_t");
+        _Static_assert(sizeof(u"hi") == 6 && sizeof(U"hi") == 12, "size");
+        unsigned short a[] = "A" u"\0\U00010400" "é";
+        unsigned int b[] = U"\U00010400";
+    "#;
+    for short_wchar in [false, true] {
+        let module = keel_c::compile_with_language(
+            src,
+            "utf.c",
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            keel_c::LanguageOptions {
+                character_types: keel_c::CharacterTypes {
+                    short_wchar,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            stored(&module, "a"),
+            [65, 0, 0, 0, 1, 216, 0, 220, 233, 0, 0, 0]
+        );
+        assert_eq!(stored(&module, "b"), [0, 4, 1, 0, 0, 0, 0, 0]);
+    }
+    for src in [
+        r#"int x = u'\U00010400';"#,
+        r#"int x = sizeof(u"a" U"b");"#,
+        r#"unsigned int a[] = u"x";"#,
+        r#"unsigned short b[] = U"x";"#,
+        r#"int x = sizeof(u"\ud800");"#,
+        r#"int x = sizeof("\xc3\xa9" u"x");"#,
+    ] {
+        assert!(
+            keel_c::compile(src, "bad.c", Default::default()).is_err(),
+            "{src}"
+        );
+    }
+}
+
 /// The zeros after the last initializer are one item, whatever their number.
 #[test]
 fn zero_storage_is_stored_by_size() {

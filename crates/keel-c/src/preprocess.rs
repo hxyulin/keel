@@ -3391,8 +3391,7 @@ fn integer(t: &Token<'_>, character_types: crate::CharacterTypes) -> Result<Inte
             .with_character_types(character_types);
         let token = lexer.token(&mut strings).map_err(|e| t.error(e.message))?;
         let value = match token.tok {
-            crate::lex::Tok::Char(value) => value,
-            crate::lex::Tok::ShortWideChar(value) => i64::from(value),
+            crate::lex::Tok::Char(value, _) => value,
             _ => return Err(t.error("invalid character constant in #if")),
         };
         return Ok(IntConst::from_literal(IntTy::INTMAX, value));

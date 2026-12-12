@@ -203,7 +203,12 @@ module or diagnostic order.
 
 `-funsigned-char` and `-fsigned-char` set the signedness of plain `char`.
 `-fshort-wchar` selects unsigned 16-bit wide characters and UTF-16 wide
-strings. These choices apply to predefined macros and literal types.
+strings with the `L` prefix. These choices apply to predefined macros and
+literal types. The `u` and `U` prefixes always select 16-bit and 32-bit
+unsigned code units respectively. For example, `sizeof(u"hi")` is six
+bytes, including the terminator. Put numeric escapes above ASCII in the
+prefixed literal itself. Keel rejects them in a plain literal adjacent to
+a wide literal.
 `-ftrivial-auto-var-init=zero` initializes uninitialized automatic objects,
 except declarations marked `__attribute__((uninitialized))`.
 `-fno-delete-null-pointer-checks` keeps potentially faulting accesses
@@ -360,9 +365,7 @@ are implemented yet. An initializer overridden by a later designator is
 skipped together with its side effects, as Clang and GCC do. A GNU range
 `[a ... b] = e` evaluates `e` once. Wide-string element types are checked by
 name on every target. The GNU flexible-array forms that Clang rejects stay
-accepted: designators into the member, and file-scope compound literals. A
-plain literal with escapes at or above 0x80 is rejected when concatenated to
-a wide literal. `u'x'`, `U'x'` and `L'x'` take their type from the prefix.
+accepted: designators into the member, and file-scope compound literals.
 
 ## Boundaries
 

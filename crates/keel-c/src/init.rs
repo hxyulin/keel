@@ -186,9 +186,8 @@ impl<'a> Parser<'a> {
             return Ok(None);
         };
         let elem_size = match elem {
-            Ty::Int(k) if k.size_with_layout(self.c_layout) == 1 => 1,
-            Ty::Int(k) if k.size_with_layout(self.c_layout) == self.wide_unit() as u64 => {
-                self.wide_unit()
+            Ty::Int(k) if matches!(k.size_with_layout(self.c_layout), 1 | 2 | 4) => {
+                k.size_with_layout(self.c_layout) as usize
             }
             _ => return Ok(None),
         };
@@ -208,8 +207,8 @@ impl<'a> Parser<'a> {
         // native acceptance, but keep the private wasm32 string path nominal;
         // in particular _Bool is not a character type either.
         if self.c_layout != CDataLayout::NATIVE_LP64 {
-            let compatible = if unit == 4 {
-                elem == INT
+            let compatible = if unit != 1 {
+                matches!(e.ty, Ty::Array(a) if a.elem == elem)
             } else {
                 matches!(
                     elem,

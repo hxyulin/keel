@@ -7,7 +7,7 @@ use crate::eval::{
     wrap_literal,
 };
 use crate::int_const::{IntConst, IntTy, Policy};
-use crate::lex::Tok;
+use crate::lex::{Prefix, Tok};
 use crate::parse::{BRACKET, Parser, R, RIGHT_OPERAND};
 use crate::types::*;
 use crate::x86_builtins::{
@@ -1408,31 +1408,55 @@ impl<'a> Parser<'a> {
                 loc,
             )),
             Tok::BadNumber(text) => Err(Error::new(loc, format!("invalid number `{text}`"))),
-            Tok::Char(v) => Ok(mk(ExprKind::Int(v), INT, loc)),
-            Tok::ShortWideChar(v) => Ok(mk(ExprKind::Int(i64::from(v)), self.wide_char(), loc)),
-            Tok::Str { bytes, wide } => {
+            Tok::Char(v, prefix) => Ok(mk(
+                ExprKind::Int(v),
+                if prefix.wide() {
+                    self.literal_elem(prefix)
+                } else {
+                    INT
+                },
+                loc,
+            )),
+            Tok::Str {
+                bytes,
+                mut prefix,
+                mut high_escape,
+            } => {
                 let mut bytes = bytes.to_vec();
-                let mut wide = wide;
-                let unit = self.wide_unit();
-                let widen = |&b: &u8| u32::from(b).to_le_bytes().into_iter().take(unit);
                 while let Tok::Str {
                     bytes: more,
-                    wide: w,
+                    prefix: next,
+                    high_escape: escaped,
                 } = self.peek()
                 {
-                    if w && !wide {
-                        // Widen what came before.
-                        bytes = bytes.iter().flat_map(widen).collect();
-                        wide = true;
+                    high_escape |= escaped;
+                    if high_escape && (prefix.wide() || next.wide()) {
+                        return Err(Error::new(
+                            self.loc(),
+                            "non-ASCII byte escape next to a wide string",
+                        ));
                     }
-                    if wide && !w {
-                        bytes.extend(more.iter().flat_map(widen));
+                    if prefix != next && next != Prefix::Ordinary {
+                        if prefix != Prefix::Ordinary {
+                            return Err(Error::new(
+                                self.loc(),
+                                "incompatible string literal prefixes",
+                            ));
+                        }
+                        prefix = next;
+                        if prefix.wide() {
+                            let narrow = std::mem::take(&mut bytes);
+                            self.append_wide(&mut bytes, &narrow, prefix)?;
+                        }
+                    }
+                    if prefix.wide() && next == Prefix::Ordinary {
+                        self.append_wide(&mut bytes, more, prefix)?;
                     } else {
                         bytes.extend(more);
                     }
                     self.advance();
                 }
-                Ok(self.string_expr(bytes, wide, loc))
+                Ok(self.string_expr(bytes, prefix, loc))
             }
             Tok::Punct("(") if self.is("{") => {
                 // GNU's statement expression.
@@ -1490,7 +1514,7 @@ impl<'a> Parser<'a> {
                 if name == "__func__" || name == "__FUNCTION__" || name == "__PRETTY_FUNCTION__" {
                     let func = self.fs.as_ref().map_or("", |f| f.name);
                     let bytes = func.as_bytes().to_vec();
-                    return Ok(self.string_expr(bytes, false, loc));
+                    return Ok(self.string_expr(bytes, Prefix::Ordinary, loc));
                 }
                 if name == "_Generic" {
                     return self.generic(loc);
@@ -1563,16 +1587,33 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| Error::new(loc, "no `_Generic` association matches"))
     }
 
-    pub(crate) fn string_expr(&mut self, mut bytes: Vec<u8>, wide: bool, loc: Loc) -> Expr<'a> {
-        let unit = if wide { self.wide_unit() } else { 1 };
+    fn literal_elem(&self, prefix: Prefix) -> Ty<'a> {
+        match prefix {
+            Prefix::Ordinary | Prefix::Utf8 => self.plain_char(),
+            Prefix::Wide => self.wide_char(),
+            Prefix::Utf16 => Ty::Int(IntKind::UShort),
+            Prefix::Utf32 => UINT,
+        }
+    }
+
+    fn append_wide(&self, out: &mut Vec<u8>, input: &[u8], prefix: Prefix) -> R<()> {
+        let unit = self.size_of(&self.literal_elem(prefix)) as usize;
+        let text = std::str::from_utf8(input)
+            .map_err(|_| Error::new(self.loc(), "invalid UTF-8 next to a wide string"))?;
+        if unit == 2 {
+            out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        } else {
+            out.extend(text.chars().flat_map(|c| (c as u32).to_le_bytes()));
+        }
+        Ok(())
+    }
+
+    fn string_expr(&mut self, mut bytes: Vec<u8>, prefix: Prefix, loc: Loc) -> Expr<'a> {
+        let elem = self.literal_elem(prefix);
+        let unit = self.size_of(&elem) as usize;
         bytes.extend(std::iter::repeat_n(0, unit));
         let len = (bytes.len() / unit) as u64;
-        let i = self.add_string(bytes, wide);
-        let elem = if wide {
-            self.wide_char()
-        } else {
-            self.plain_char()
-        };
+        let i = self.add_string(bytes, unit as u8);
         mk(ExprKind::Str(i), self.array_type(elem, Some(len)), loc)
     }
 

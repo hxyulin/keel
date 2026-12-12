@@ -520,7 +520,7 @@ pub struct Parser<'a> {
     pub(crate) assembly: Vec<String>,
     alias_names: Vec<&'a str>,
     aliases: HashMap<usize, (usize, Loc)>,
-    literal_ids: [HashMap<&'a [u8], usize>; 2],
+    literal_ids: [HashMap<&'a [u8], usize>; 3],
     /// Globals first declared in a block, by name.
     block_externs: HashMap<&'a str, usize>,
     /// Tentative definitions of a type that a later declaration must complete.
@@ -884,7 +884,7 @@ impl<'a> Parser<'a> {
             assembly: Vec::new(),
             alias_names: Vec::new(),
             aliases: HashMap::default(),
-            literal_ids: [HashMap::default(), HashMap::default()],
+            literal_ids: Default::default(),
             block_externs: HashMap::default(),
             incomplete_objects: Vec::new(),
             dotted_symbols: HashSet::default(),
@@ -932,14 +932,6 @@ impl<'a> Parser<'a> {
         } else {
             IntKind::UPlainChar
         })
-    }
-
-    pub(crate) fn wide_unit(&self) -> usize {
-        if self.language.character_types.short_wchar {
-            2
-        } else {
-            4
-        }
     }
 
     pub(crate) fn wide_char(&self) -> Ty<'a> {
@@ -1215,7 +1207,7 @@ impl<'a> Parser<'a> {
             Tok::Punct(p) => format!("`{p}`"),
             Tok::Int { value, .. } => format!("`{value}`"),
             Tok::Float { value, .. } | Tok::Imaginary { value, .. } => format!("`{value}`"),
-            Tok::Char(_) | Tok::ShortWideChar(_) => "a character constant".into(),
+            Tok::Char(..) => "a character constant".into(),
             Tok::BadNumber(text) => format!("invalid number `{text}`"),
             Tok::Str { .. } => "a string".into(),
             Tok::Eof => "the end of the file".into(),
@@ -1601,15 +1593,14 @@ impl<'a> Parser<'a> {
         self.globals.len() - 1
     }
 
-    pub(crate) fn add_string(&mut self, bytes: Vec<u8>, wide: bool) -> usize {
-        let ids = &mut self.literal_ids[usize::from(wide)];
+    pub(crate) fn add_string(&mut self, bytes: Vec<u8>, unit: u8) -> usize {
+        let ids = &mut self.literal_ids[unit.trailing_zeros() as usize];
         if let Some(&i) = ids.get(bytes.as_slice()) {
             return i;
         }
         let bytes = self.text.bytes(&bytes);
         let i = self.strings.len();
         ids.insert(bytes, i);
-        let unit = if wide { self.wide_unit() as u8 } else { 1 };
         self.strings.push(StrLit { bytes, unit });
         i
     }
@@ -2824,8 +2815,10 @@ impl<'a> Parser<'a> {
 
     fn adjacent_string_bytes(&mut self, wide_error: Option<(Loc, &'static str)>) -> R<Vec<u8>> {
         let mut text = Vec::new();
-        while let Tok::Str { bytes, wide } = self.peek() {
-            if wide && let Some((loc, message)) = wide_error {
+        while let Tok::Str { bytes, prefix, .. } = self.peek() {
+            if prefix.wide()
+                && let Some((loc, message)) = wide_error
+            {
                 return Err(Error::new(loc, message));
             }
             text.extend_from_slice(bytes);

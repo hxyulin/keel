@@ -13,6 +13,21 @@ use keel_ir::fxhash::FxHashMap as HashMap;
 use std::borrow::Cow;
 use std::sync::mpsc::Receiver;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prefix {
+    Ordinary,
+    Utf8,
+    Utf16,
+    Utf32,
+    Wide,
+}
+
+impl Prefix {
+    pub fn wide(self) -> bool {
+        matches!(self, Self::Utf16 | Self::Utf32 | Self::Wide)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tok<'a> {
     /// Identifiers and keywords alike; the parser tells them apart.
@@ -38,14 +53,13 @@ pub enum Tok<'a> {
         value: f64,
         single: bool,
     },
-    /// A character constant, already the value of its `int` (or `wchar_t`).
-    Char(i64),
-    ShortWideChar(u16),
-    /// A string literal's bytes, without the terminating zero. Wide
-    /// literals (`L"..."`) use the selected wide character encoding.
+    Char(i64, Prefix),
+    /// Encoded code units, without the terminating zero.
     Str {
         bytes: &'a [u8],
-        wide: bool,
+        prefix: Prefix,
+        /// Numeric escapes above ASCII cannot be transcoded as source UTF-8.
+        high_escape: bool,
     },
     Punct(&'static str),
     /// A preprocessing number that is not a valid constant, like the
@@ -637,13 +651,19 @@ impl<'a> Lexer<'a> {
             let loc = self.loc();
             let tok = match START[c as usize] {
                 Start::Prefix if matches!(self.peek(1), b'"' | b'\'') => {
-                    // `u` and `U` literals are treated like `L` (32-bit units).
                     self.pos += 1;
-                    self.quoted(true, text)?
+                    self.quoted(
+                        match c {
+                            b'u' => Prefix::Utf16,
+                            b'U' => Prefix::Utf32,
+                            _ => Prefix::Wide,
+                        },
+                        text,
+                    )?
                 }
                 Start::Prefix if c == b'u' && self.peek(1) == b'8' && self.peek(2) == b'"' => {
                     self.pos += 2;
-                    self.quoted(false, text)?
+                    self.quoted(Prefix::Utf8, text)?
                 }
                 Start::Ident | Start::Prefix => {
                     let start = self.pos;
@@ -660,7 +680,7 @@ impl<'a> Lexer<'a> {
                 }
                 Start::Digit => self.number(text)?,
                 Start::Dot if self.peek(1).is_ascii_digit() => self.number(text)?,
-                Start::Quote => self.quoted(false, text)?,
+                Start::Quote => self.quoted(Prefix::Ordinary, text)?,
                 // Only a synthetic end of buffer can be followed by
                 // another chunk. A NUL byte ends the input as usual.
                 Start::Nul
@@ -711,11 +731,13 @@ impl<'a> Lexer<'a> {
     }
 
     /// A character constant or string literal, the opening quote next.
-    fn quoted(&mut self, wide: bool, text: &mut Strings<'a>) -> Result<Tok<'a>, Error> {
+    fn quoted(&mut self, prefix: Prefix, text: &mut Strings<'a>) -> Result<Tok<'a>, Error> {
         let quote = self.peek(0);
         self.pos += 1;
         let string = quote == b'"';
-        let short_wide = wide && self.character_types.short_wchar;
+        let wide = prefix.wide();
+        let short_wide =
+            prefix == Prefix::Utf16 || (prefix == Prefix::Wide && self.character_types.short_wchar);
         if string && !wide {
             let rest = &self.source.as_bytes()[self.pos..];
             let n = memchr::memchr3(b'"', b'\\', b'\n', rest).unwrap_or(rest.len());
@@ -733,12 +755,14 @@ impl<'a> Lexer<'a> {
                         }
                         Cow::Owned(_) => text.bytes(&rest[..n]),
                     },
-                    wide: false,
+                    prefix,
+                    high_escape: false,
                 });
             }
         }
         let mut bytes = std::mem::take(&mut self.scratch);
         bytes.clear();
+        let mut high_escape = false;
         let (mut count, mut first, mut packed) = (0usize, 0u32, 0u32);
         loop {
             let c = self.peek(0);
@@ -796,7 +820,7 @@ impl<'a> Lexer<'a> {
                             bytes.extend_from_slice(&unit.to_le_bytes());
                         }
                     } else {
-                        return Err(self.error("escape exceeds the width of wchar_t"));
+                        return Err(self.error("escape exceeds 16 bits"));
                     }
                 } else if wide {
                     bytes.extend_from_slice(&unit.to_le_bytes());
@@ -806,6 +830,7 @@ impl<'a> Lexer<'a> {
                     };
                     bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
                 } else {
+                    high_escape |= numeric_escape && unit >= 0x80;
                     bytes.push(unit as u8);
                 }
             } else {
@@ -819,25 +844,29 @@ impl<'a> Lexer<'a> {
             self.scratch = bytes;
             return Ok(Tok::Str {
                 bytes: bytes_ref,
-                wide,
+                prefix,
+                high_escape,
             });
         }
-        match count {
-            0 => Err(self.error("empty character constant")),
-            1 if !wide => Ok(Tok::Char(
+        let value = match count {
+            0 => return Err(self.error("empty character constant")),
+            1 if !wide => {
                 if self.character_types.plain_char_signed == Some(false) {
                     i64::from(first as u8)
                 } else {
                     i64::from(first as u8 as i8)
-                },
-            )),
-            1 if short_wide => u16::try_from(first)
-                .map(Tok::ShortWideChar)
-                .map_err(|_| self.error("character exceeds the width of wchar_t")),
-            _ if short_wide => Err(self.error("wide character literal has multiple characters")),
-            1 => Ok(Tok::Char(i64::from(first))),
-            _ => Ok(Tok::Char(i64::from(packed as i32))),
-        }
+                }
+            }
+            1 if short_wide && first > u32::from(u16::MAX) => {
+                return Err(self.error("character exceeds 16 bits"));
+            }
+            1 => i64::from(first),
+            _ if short_wide || prefix == Prefix::Utf32 => {
+                return Err(self.error("wide character literal has multiple characters"));
+            }
+            _ => i64::from(packed as i32),
+        };
+        Ok(Tok::Char(value, prefix))
     }
 
     /// The escape after a backslash.
@@ -888,6 +917,9 @@ impl<'a> Lexer<'a> {
                         .ok_or_else(|| self.error("bad universal character name"))?;
                     v = v * 16 + d;
                     self.pos += 1;
+                }
+                if char::from_u32(v).is_none() {
+                    return Err(self.error("bad universal character name"));
                 }
                 v
             }
@@ -1216,7 +1248,8 @@ mod tests {
                     Tok::Ident("__extension__suffix"),
                     Tok::Str {
                         bytes: b"__extension__",
-                        wide: false
+                        prefix: Prefix::Ordinary,
+                        high_escape: false
                     },
                     Tok::Eof,
                 ]
@@ -1251,7 +1284,11 @@ mod tests {
             let bytes: Vec<_> = tokens
                 .iter()
                 .filter_map(|t| match t.tok {
-                    Tok::Str { bytes, wide: false } => Some(bytes),
+                    Tok::Str {
+                        bytes,
+                        prefix: Prefix::Ordinary,
+                        ..
+                    } => Some(bytes),
                     _ => None,
                 })
                 .collect();
@@ -1286,7 +1323,8 @@ mod tests {
             tokens[2].tok,
             Tok::Str {
                 bytes: b"value",
-                wide: false
+                prefix: Prefix::Ordinary,
+                high_escape: false
             }
         );
         assert_eq!(tokens[1].tok, tokens[3].tok);
@@ -1311,14 +1349,16 @@ mod tests {
             tokens[0].tok,
             Tok::Str {
                 bytes: b"ab\0cd",
-                wide: false
+                prefix: Prefix::Ordinary,
+                high_escape: false
             }
         );
         assert_eq!(
             tokens[1].tok,
             Tok::Str {
                 bytes: "hé".as_bytes(),
-                wide: false
+                prefix: Prefix::Ordinary,
+                high_escape: false
             }
         );
         assert_eq!(tokens[6].tok, tokens[1].tok);
@@ -1330,12 +1370,13 @@ mod tests {
             tokens[2].tok,
             Tok::Str {
                 bytes: &wide,
-                wide: true
+                prefix: Prefix::Wide,
+                high_escape: false
             }
         );
-        assert_eq!(tokens[3].tok, Tok::Char(-1));
-        assert_eq!(tokens[4].tok, Tok::Char(0x6162));
-        assert_eq!(tokens[5].tok, Tok::Char('λ' as i64));
+        assert_eq!(tokens[3].tok, Tok::Char(-1, Prefix::Ordinary));
+        assert_eq!(tokens[4].tok, Tok::Char(0x6162, Prefix::Ordinary));
+        assert_eq!(tokens[5].tok, Tok::Char('λ' as i64, Prefix::Wide));
     }
 
     #[test]
