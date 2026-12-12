@@ -46,11 +46,57 @@ pub(super) fn alignments(sections: &[Section]) -> BTreeMap<usize, u64> {
     groups.into_values().collect()
 }
 
+pub(super) enum Bound {
+    Section(usize, bool),
+    /// The first and last array contributions depend on layout priority.
+    Array(u32, bool),
+    Header,
+}
+
+pub(super) type Symbols = BTreeMap<String, Bound>;
+
+impl Bound {
+    /// Return the output section and address. An empty range uses one
+    /// aligned address for both ends, even if the section is absent.
+    pub fn place(
+        &self,
+        sections: &[Section],
+        order: &[usize],
+        empty: usize,
+        base: u64,
+    ) -> (Option<usize>, u64) {
+        let (index, stop) = match *self {
+            Self::Header => return (None, base),
+            Self::Section(index, stop) => (index, stop),
+            Self::Array(kind, stop) => {
+                let mut members = order
+                    .iter()
+                    .copied()
+                    .filter(|&i| sections[i].kind == kind && sections[i].size != 0);
+                match if stop {
+                    members.next_back()
+                } else {
+                    members.next()
+                } {
+                    Some(index) => (index, stop),
+                    None => (empty, false),
+                }
+            }
+        };
+        let section = &sections[index];
+        (
+            Some(index),
+            base + section.offset + if stop { section.size } else { 0 },
+        )
+    }
+}
+
 pub(super) fn symbols(
     sections: &[Section],
     units: &[Unit],
     globals: &super::Globals,
-) -> Result<BTreeMap<String, (usize, bool)>> {
+    static_x86: bool,
+) -> Result<Symbols> {
     let mut groups: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     for (i, s) in sections.iter().enumerate().filter(|(_, s)| ordinary(s)) {
         let span = groups.entry(&s.name).or_insert((i, i));
@@ -78,7 +124,40 @@ pub(super) fn symbols(
         for (prefix, index, stop) in [("__start_", first, false), ("__stop_", last, true)] {
             let symbol = format!("{prefix}{name}");
             if undefined.contains(symbol.as_str()) {
-                result.insert(symbol, (index, stop));
+                result.insert(symbol, Bound::Section(index, stop));
+            }
+        }
+    }
+    if static_x86 {
+        if undefined.contains("__ehdr_start") {
+            result.insert("__ehdr_start".into(), Bound::Header);
+        }
+        for (start, end, kind) in [
+            (
+                "__preinit_array_start",
+                "__preinit_array_end",
+                object::elf::SHT_PREINIT_ARRAY,
+            ),
+            (
+                "__init_array_start",
+                "__init_array_end",
+                object::elf::SHT_INIT_ARRAY,
+            ),
+            (
+                "__fini_array_start",
+                "__fini_array_end",
+                object::elf::SHT_FINI_ARRAY,
+            ),
+            (
+                super::ifunc::START,
+                super::ifunc::END,
+                object::elf::SHT_RELA,
+            ),
+        ] {
+            for (name, stop) in [(start, false), (end, true)] {
+                if undefined.contains(name) {
+                    result.insert(name.into(), Bound::Array(kind, stop));
+                }
             }
         }
     }

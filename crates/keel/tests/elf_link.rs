@@ -1216,3 +1216,135 @@ int main(int argc, char **argv) {
         assert_eq!(result.stdout, b"ok\n");
     }
 }
+
+#[test]
+fn static_glibc_resolves_ifunc_once_before_calling_main() {
+    if !cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        keel_test_support::record_skip(
+            "keel",
+            "elf_link",
+            "static glibc requires x86-64 GNU/Linux",
+        );
+        return;
+    }
+    let Some(clang) = keel_test_support::clang() else {
+        keel_test_support::record_skip("keel", "elf_link", keel_test_support::NO_CLANG);
+        return;
+    };
+    let mut inputs = Vec::new();
+    for name in [
+        "crt1.o",
+        "crti.o",
+        "crtbeginT.o",
+        "libgcc.a",
+        "libgcc_eh.a",
+        "libc.a",
+        "crtend.o",
+        "crtn.o",
+    ] {
+        let output = clang
+            .command()
+            .arg(format!("-print-file-name={name}"))
+            .output()
+            .unwrap();
+        let path = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+        if !output.status.success() || !Path::new(&path).is_file() {
+            keel_test_support::record_skip(
+                "keel",
+                "elf_link",
+                "static glibc and GCC development files are required",
+            );
+            return;
+        }
+        inputs.push(path);
+    }
+    let dir = keel_test_support::TempDir::new("elf-static-glibc");
+    std::fs::write(
+        dir.join("main.c"),
+        r#"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int initialized;
+__attribute__((constructor(201))) static void first(void) { initialized = 1; }
+__attribute__((constructor)) static void second(void) { initialized *= 2; }
+static void bye(void) { puts("bye"); }
+__attribute__((destructor)) static void last(void) {
+    if (initialized != 3) _Exit(42);
+    puts("done");
+}
+
+static int calls;
+static int impl(int x) { return x + 7; }
+static int (*resolve(void))(int) { ++calls; return impl; }
+int dispatch(int) __attribute__((ifunc("resolve")));
+static int (*volatile pointer)(int) = dispatch;
+int main(void) {
+    char buf[4];
+    if (initialized != 2 || calls != 1 || pointer != dispatch ||
+        pointer(5) != 12 || dispatch(3) != 10 || calls != 1) return 1;
+    initialized++;
+    memcpy(buf, "abc", sizeof buf);
+    puts(buf);
+    return atexit(bye);
+}
+"#,
+    )
+    .unwrap();
+    let check = |result: Output| {
+        assert!(
+            result.status.success(),
+            "{}: {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    check(
+        clang
+            .command()
+            .current_dir(dir.path())
+            .args(["-fno-builtin", "-c", "main.c"])
+            .output()
+            .unwrap(),
+    );
+    check(
+        clang
+            .command()
+            .current_dir(dir.path())
+            .args(["-static", "main.o", "-o", "reference"])
+            .output()
+            .unwrap(),
+    );
+    check(invoke(
+        dir.path(),
+        &[
+            "link",
+            "--static",
+            &inputs[0],
+            &inputs[1],
+            &inputs[2],
+            "main.o",
+            "--start-group",
+            &inputs[3],
+            &inputs[4],
+            &inputs[5],
+            "--end-group",
+            &inputs[6],
+            &inputs[7],
+            "-o",
+            "program",
+        ],
+    ));
+    let expected = check(Command::new(dir.join("reference")).output().unwrap());
+    assert_eq!(expected, b"abc\nbye\ndone\n");
+    assert_eq!(
+        check(Command::new(dir.join("program")).output().unwrap()),
+        expected
+    );
+}

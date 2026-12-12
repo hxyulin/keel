@@ -486,7 +486,7 @@ impl Dynamic {
     ) -> Result<Self> {
         let arm = options.machine == super::Machine::Aarch64;
         // IBT stubs start with ENDBR64 and keep the 16-byte PLT entry size.
-        let stub_size = if arm || ibt { 16 } else { 8 };
+        let stub_size = if arm { 16 } else { super::x86_stub_size(ibt) };
         let interpreter = &options.interpreter;
         let runpath = &options.runpath;
         let lifecycle_tags = lifecycle.tag_count(sections);
@@ -964,22 +964,7 @@ impl Dynamic {
                 put32(bytes, start + 12, 0xd61f0220);
                 continue;
             }
-            // `endbr64` when IBT is on, then `jmp *slot(%rip)` and padding.
-            let jump = if self.ibt { start + 4 } else { start };
-            if self.ibt {
-                bytes[start..jump].copy_from_slice(&[0xf3, 0x0f, 0x1e, 0xfa]);
-            }
-            let displacement = i32::try_from(
-                i128::from(self.slot(name, sections)) - i128::from(self.base + jump as u64 + 6),
-            )
-            .map_err(|_| "import stub displacement overflow")?;
-            bytes[jump..jump + 2].copy_from_slice(&[0xff, 0x25]);
-            put32(bytes, jump + 2, displacement as u32);
-            if self.ibt {
-                bytes[jump + 6..jump + 12].copy_from_slice(&[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00]);
-            } else {
-                bytes[jump + 6..jump + 8].copy_from_slice(&[0x66, 0x90]);
-            }
+            super::x86_stub(bytes, start, self.base, self.slot(name, sections), self.ibt)?;
         }
         let groups = self
             .version_indices

@@ -111,7 +111,7 @@ For bounded GNU script final linking through the library API, see
   constraining visibility among all symbols of a name applies. Same-named locals in
   different objects keep distinct identities.
 - RELA relocations: `R_X86_64_NONE`, `64`, `PC32`, `PLT32`, `GOTPCREL`, `32`,
-  `32S`, `PC8`, `PC64`, `GOTPCRELX` and `REX_GOTPCRELX`. Static calls bind directly;
+  `32S`, `PC8`, `PC64`, `GOTPCRELX` and `REX_GOTPCRELX`. Ordinary static calls bind directly.
   GOT loads use resolved read-only GOT slots by default. With `--relax-got`,
   canonical 64-bit RIP-relative MOV address loads (`REX_GOTPCRELX` or `GOTPCREL`)
   for selected section or common definitions become LEA, and no longer need those
@@ -134,7 +134,8 @@ For bounded GNU script final linking through the library API, see
   in the file, as GNU ld's `-z separate-code` does, so no data is mapped
   executable. The other LOADs continue the file where the previous one ended,
   at an address one or more pages further on. There is a non-executable
-  `GNU_STACK` header. Static output has no interpreter or dynamic relocations.
+  `GNU_STACK` header. Static output has no interpreter. Static startup applies
+  [IFUNC relocations](#static-x86-64-startup) when present.
 - Section headers and local/global symbol tables for `readelf`, `nm` and
   debugger function bounds. Input `.debug_*` sections are kept; see
   [Debug information](#debug-information). Other nonallocated metadata is
@@ -148,8 +149,8 @@ For bounded GNU script final linking through the library API, see
   makes them read-only once relocations are applied. Imports bind eagerly, so
   their GOT is part of the range.
 
-Not supported: static libc, static PIE, AArch64 shared-object
-output, native IFUNC/GNU-unique definitions, REL
+Not supported: static PIE, AArch64 shared-object
+output, native IFUNC/GNU-unique definitions in dynamic output, REL
 relocations, other allocated notes, unrestricted GNU scripts, identical-code folding
 and general relaxation. Runtime-loader IFUNC resolution and
 constructors inside input shared libraries do work. Unsupported sections,
@@ -530,10 +531,34 @@ Split `.init` and `.fini` contributions stay in input order with NOP padding.
 fine) rather than assuming the section start is the entry. Empty arrays and
 unmarked code create no tags.
 
-The dynamic loader and libc startup perform the dispatch; a syscall-only
-`_start` does not. Static output keeps the sections but startup must invoke
-them. Legacy `.ctors`/`.dtors` conversion and linker-defined array boundary
-symbols are not implemented.
+The dynamic loader and libc startup perform the dispatch. A syscall-only
+`_start` must invoke the arrays itself. Legacy `.ctors`/`.dtors` conversion
+is unsupported.
+
+### Static x86-64 startup
+
+With the default layout, static startup can reference `__ehdr_start` and
+the `_start` and `_end` bounds of `__preinit_array`, `__init_array` and
+`__fini_array`. Each empty array has equal bounds.
+
+Each referenced `STT_GNU_IFUNC` definition gets one callable `.plt` entry.
+Calls, GOT loads and function pointers use that entry. The symbol table and
+the `R_X86_64_IRELATIVE` addend in `.rela.plt` name the resolver. Startup
+must walk `[__rela_iplt_start, __rela_iplt_end)`, call each resolver and
+store its result at the record's writable `.got.plt` address before calling
+the function. Keel requires references to both bounds. It rejects a resolver
+outside executable code and an IFUNC entry point.
+
+Static `STB_GNU_UNIQUE` object definitions use strong symbol resolution
+after COMDAT selection. Visible definitions keep their GNU binding.
+Both GNU extensions require default-layout static x86-64 output.
+
+`--static` requires explicit startup objects and archives. The Linux CLI
+test links `crt1.o crti.o crtbeginT.o main.o`, a group containing
+`libgcc.a libgcc_eh.a libc.a`, then `crtend.o crtn.o`. It exercises glibc
+startup, `memcpy`, an application IFUNC, constructors and `atexit`.
+The [section GC restrictions](#opt-in-section-garbage-collection) still
+apply to CRT references into `.eh_frame`.
 
 ## Linker-owned anchors and CRT clone-table bounds
 

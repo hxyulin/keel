@@ -207,3 +207,187 @@ fn shared_library_imports_cannot_use_hidden_executable_anchors() {
         "{err}"
     );
 }
+
+// Keel's assembler does not emit GNU symbol types or bindings.
+fn gnu_object(source: &str, name: &str, info: u8) -> Vec<u8> {
+    let mut bytes = obj(source);
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let symtab = file
+        .section_by_name(".symtab")
+        .unwrap()
+        .file_range()
+        .unwrap()
+        .0 as usize;
+    let index = file.symbol_by_name(name).unwrap().index().0;
+    bytes[symtab + index * 24 + 4] = info;
+    bytes[7] = object::elf::ELFOSABI_GNU;
+    bytes
+}
+
+const IFUNC: u8 = (object::elf::STB_GLOBAL << 4) | object::elf::STT_GNU_IFUNC;
+
+#[test]
+fn static_ifunc_calls_and_pointers_share_one_slot_after_archive_selection() {
+    let main = obj(
+        ".text\n.globl _start\n_start:\ncall dispatch\nmov rax,qword ptr [rip+dispatch@GOTPCREL]\nret\n\
+         .data\n.globl pointer\npointer: .quad dispatch,__rela_iplt_start,__rela_iplt_end\n",
+    );
+    let member = archive(gnu_object(
+        ".text\n.globl dispatch\ndispatch: ret\n",
+        "dispatch",
+        IFUNC,
+    ));
+    let inputs = [main, member];
+    for relax_got in [false, true] {
+        let image = super::link_with(
+            "ifunc.o",
+            &inputs,
+            elf::Options {
+                relax_got,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .bytes;
+        let f = object::File::parse(image.as_slice()).unwrap();
+        let rela = f.section_by_name(".rela.plt").unwrap();
+        let slot = f.section_by_name(".got.plt").unwrap();
+        let plt = f.section_by_name(".plt").unwrap();
+        assert_eq!(image[7], object::elf::ELFOSABI_GNU);
+        assert!(f.section_by_name(".dynamic").is_none());
+        assert_eq!(value(&f, "__rela_iplt_start"), rela.address());
+        assert_eq!(value(&f, "__rela_iplt_end"), rela.address() + 24);
+        assert_eq!(rela.size(), 24);
+        let record = rela.data().unwrap();
+        assert_eq!(word(record, 0), slot.address());
+        assert_eq!(word(record, 8), u64::from(object::elf::R_X86_64_IRELATIVE));
+        assert_eq!(word(record, 16), value(&f, "dispatch"));
+        assert!(matches!(
+            slot.flags(),
+            object::SectionFlags::Elf { sh_flags: 3 }
+        ));
+        assert_eq!(slot.data().unwrap(), &[0; 8]);
+        assert_eq!(pointer(&image, &f, "pointer"), plt.address());
+        let target = |pc: u64| {
+            let at = super::file_at(&image, pc);
+            let disp = i32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+            (pc + 4).checked_add_signed(i64::from(disp)).unwrap()
+        };
+        assert_eq!(&plt.data().unwrap()[..2], &[0xff, 0x25]);
+        assert_eq!(target(plt.address() + 2), slot.address());
+        assert_eq!(target(f.entry() + 1), plt.address());
+        let load = target(f.entry() + 8);
+        assert_eq!(
+            if relax_got {
+                load
+            } else {
+                super::word(&image, load)
+            },
+            plt.address()
+        );
+    }
+}
+
+#[test]
+fn static_ifunc_needs_a_resolver_and_startup_and_only_live_references_get_slots() {
+    let dispatch = gnu_object(".text\n.globl dispatch\ndispatch: ret\n", "dispatch", IFUNC);
+    let caller =
+        obj(".text\n.globl _start\n_start: ret\n.data\n.quad dispatch,__rela_iplt_start\n");
+    let inputs = [caller, dispatch.clone()];
+    let error = link(&inputs).unwrap_err();
+    assert!(error.contains("__rela_iplt_end"), "{error}");
+    let image = super::link_with(
+        "gc.o",
+        &inputs,
+        elf::Options {
+            gc_sections: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .bytes;
+    assert!(
+        object::File::parse(image.as_slice())
+            .unwrap()
+            .section_by_name(".rela.plt")
+            .is_none()
+    );
+    let bad = gnu_object(
+        ".data\n.globl dispatch\ndispatch: .quad 0\n",
+        "dispatch",
+        IFUNC,
+    );
+    assert!(link(&[bad]).unwrap_err().contains("inside executable code"));
+    assert!(
+        link(&[gnu_object(
+            ".text\n.globl _start\n_start: ret\n",
+            "_start",
+            IFUNC
+        )])
+        .unwrap_err()
+        .contains("program entry")
+    );
+    for options in [
+        elf::Options {
+            pie: true,
+            ..Default::default()
+        },
+        elf::Options {
+            shared: true,
+            ..Default::default()
+        },
+        elf::Options {
+            script: Some("SECTIONS { .text : { *(.text) } }".into()),
+            ..Default::default()
+        },
+    ] {
+        let error = super::link_with("ifunc.o", &inputs, options).unwrap_err();
+        assert!(error.contains("static x86-64"), "{error}");
+    }
+    let error = link(&[dispatch, interface()]).unwrap_err();
+    assert!(error.contains("static x86-64"), "{error}");
+}
+
+#[test]
+fn static_gnu_unique_objects_keep_their_binding_and_obey_strong_definition_rules() {
+    let info = (object::elf::STB_GNU_UNIQUE << 4) | object::elf::STT_OBJECT;
+    let unique = gnu_object(".data\n.globl value\nvalue: .quad 42\n", "value", info);
+    let caller =
+        obj(".text\n.globl _start\n_start: ret\n.data\n.globl pointer\npointer: .quad value\n");
+    let image = link(&[caller.clone(), archive(unique.clone())])
+        .unwrap()
+        .bytes;
+    let f = object::File::parse(image.as_slice()).unwrap();
+    assert_eq!(image[7], object::elf::ELFOSABI_GNU);
+    let symbol = f.symbol_by_name("value").unwrap();
+    assert!(matches!(symbol.flags(), object::SymbolFlags::Elf { st_info, .. } if st_info == info));
+    assert_eq!(pointer(&image, &f, "pointer"), symbol.address());
+    assert_eq!(pointer(&image, &f, "value"), 42);
+    let error = link(&[caller.clone(), unique.clone(), unique.clone()]).unwrap_err();
+    assert!(error.contains("duplicate definition"), "{error}");
+    let error = link(&[caller, unique, interface()]).unwrap_err();
+    assert!(error.contains("static x86-64"), "{error}");
+}
+
+#[test]
+fn static_startup_bounds_follow_priority_order_and_allow_empty_tables() {
+    let image = link(&[obj(
+        ".text\n.globl _start\n_start: ret\n\
+         .data\n.quad __ehdr_start,__init_array_start,__init_array_end,__preinit_array_start,__preinit_array_end,__rela_iplt_start,__rela_iplt_end\n\
+         .section .init_array,\"aw\",@init_array\n.p2align 3\n.quad 2\n\
+         .section .init_array.42,\"aw\",@init_array\n.p2align 3\n.quad 1\n",
+    )]).unwrap().bytes;
+    let file = object::File::parse(image.as_slice()).unwrap();
+    assert_eq!(super::file_at(&image, value(&file, "__ehdr_start")), 0);
+    let start = value(&file, "__init_array_start");
+    assert_eq!(value(&file, "__init_array_end"), start + 16);
+    assert_eq!(super::word(&image, start), 1);
+    assert_eq!(super::word(&image, start + 8), 2);
+    for name in ["__preinit_array", "__rela_iplt"] {
+        assert_eq!(
+            value(&file, &format!("{name}_start")),
+            value(&file, &format!("{name}_end"))
+        );
+    }
+    assert!(file.section_by_name(".rela.plt").is_none());
+}

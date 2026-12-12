@@ -6,6 +6,7 @@ mod debug;
 mod dynamic;
 mod gc;
 mod groups;
+mod ifunc;
 mod input;
 mod lifecycle;
 mod merge;
@@ -226,6 +227,9 @@ impl Symbol<'_> {
     }
     fn weak(&self) -> bool {
         self.info >> 4 == 2
+    }
+    fn ifunc(&self) -> bool {
+        self.info & 15 == object::elf::STT_GNU_IFUNC
     }
     fn rank(&self) -> u8 {
         if self.section == SymbolSection::Undefined {
@@ -468,6 +472,7 @@ struct Parsed<'a> {
     warnings: Vec<String>,
     note_plan: notes::Plan,
     object_properties: Vec<notes::Properties>,
+    gnu_symbols: bool,
 }
 
 /// `(p_type, p_flags, p_offset, p_filesz, p_memsz, p_align)`.
@@ -508,6 +513,14 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         return Err("scripts currently require static x86-64 output without --gc-sections".into());
     }
     let mut parsed = parse_units(inputs, arm)?;
+    let moves = options.pie || options.shared;
+    let dynamic_output = !libraries.is_empty() || moves;
+    let static_x86 = !arm && !dynamic_output && script.is_none();
+    if parsed.gnu_symbols && !static_x86 {
+        return Err(
+            "GNU IFUNC and UNIQUE definitions require default-layout static x86-64 output".into(),
+        );
+    }
     let (mut globals, mut commons) = resolve_globals(&mut parsed.units)?;
     if let Some(script) = script {
         return link_script(script, parsed, globals, commons, &options);
@@ -529,13 +542,14 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         warnings,
         mut note_plan,
         object_properties,
+        gnu_symbols,
     } = parsed;
     if options.merge_constants {
         merge::constants(&mut sections, &mut units, &globals);
     }
     let (common_locations, common_sizes) =
         allocate_commons(&mut sections, &units, &globals, commons)?;
-    let bounds = bounds::symbols(&sections, &units, &globals)?;
+    let bounds = bounds::symbols(&sections, &units, &globals, static_x86)?;
     // A shared library's TLS block has no fixed thread-pointer offset, so
     // general- and local-dynamic accesses stay as they are.
     if !arm && !options.shared {
@@ -551,8 +565,12 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let selected = selected::Index::new(&units, &globals, &imports);
     check_property_references(&units, &globals, &selected, libraries)?;
     let got = plan_got(&mut sections, &units, &selected, arm, options.shared)?;
-    let moves = options.pie || options.shared;
-    let dynamic_output = !libraries.is_empty() || moves;
+    let ibt = !arm && (gnu_symbols || dynamic_output) && notes::ibt(&object_properties);
+    let iplt = if gnu_symbols {
+        ifunc::Plan::prepare(&mut sections, &units, &selected, ibt)?
+    } else {
+        None
+    };
     let (absolute, copied) = if dynamic_output {
         absolute_imports(arm, &units, &sections, &selected, &imports, options.shared)?
     } else {
@@ -590,7 +608,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             &options,
             absolute + got.tls.relocation_count(&selected, options.shared)? + relative.count(),
             &copied,
-            !arm && notes::ibt(&object_properties),
+            ibt,
             lifecycle,
         )?)
     };
@@ -598,7 +616,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     note_plan.prepare(
         &mut sections,
         &object_properties,
-        dynamic.as_ref().is_some_and(|d| !d.stubs.is_empty()),
+        iplt.is_some() || dynamic.as_ref().is_some_and(|d| !d.stubs.is_empty()),
         &options.build_id,
     )?;
     let protect = dynamic.is_some();
@@ -617,10 +635,19 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         placement,
         relro,
     } = layout(&mut sections, page, header_space, protect, base)?;
-    let mut linker_symbols = bounds;
-    linker_symbols.insert("_GLOBAL_OFFSET_TABLE_".into(), (got.section, false));
+    let mut linker_symbols: BTreeMap<_, _> = bounds
+        .into_iter()
+        .map(|(name, bound)| (name, bound.place(&sections, &placement, got.section, base)))
+        .collect();
+    linker_symbols.insert(
+        "_GLOBAL_OFFSET_TABLE_".into(),
+        (Some(got.section), base + sections[got.section].offset),
+    );
     if let Some(d) = &dynamic {
-        linker_symbols.insert("_DYNAMIC".into(), (d.table, false));
+        linker_symbols.insert(
+            "_DYNAMIC".into(),
+            (Some(d.table), base + sections[d.table].offset),
+        );
     }
     let headers = Headers::new(&sections, placement, dynamic.as_ref());
     let placed = Placed {
@@ -631,6 +658,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         ordered: &ordered,
         selected: &selected,
         linker_symbols: &linker_symbols,
+        iplt: iplt.as_ref(),
         common_locations: &common_locations,
         common_sizes: &common_sizes,
         relative: &relative,
@@ -659,6 +687,9 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         d.relocations.extend(slot_relocations);
     }
     got.tls.emit(&placed, &mut bytes, &mut dynamic)?;
+    if let Some(iplt) = &iplt {
+        iplt.emit(&placed, &mut bytes)?;
+    }
     if let Some((_, error)) = written.error {
         return Err(error);
     }
@@ -718,7 +749,11 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     write_file_header(
         &mut bytes,
         options.machine,
-        os_abi(sections.iter().map(|s| s.flags)),
+        if gnu_symbols {
+            object::elf::ELFOSABI_GNU
+        } else {
+            os_abi(sections.iter().map(|s| s.flags))
+        },
         Some((entry, phdrs.len())),
         (shoff, section_headers),
     );
@@ -799,6 +834,7 @@ impl<'a> Parsed<'a> {
             warnings: Vec::new(),
             note_plan: notes::Plan::default(),
             object_properties: Vec::new(),
+            gnu_symbols: false,
         }
     }
 
@@ -832,6 +868,7 @@ impl<'a> Parsed<'a> {
         for reloc in &mut unit.relocs {
             reloc.section += base;
         }
+        self.gnu_symbols |= alone.gnu_symbols;
         self.sections.append(&mut alone.sections);
         self.warnings.append(&mut alone.warnings);
         self.units.push(unit);
@@ -1244,12 +1281,45 @@ impl<'a> Parsed<'a> {
                 )
                 .into());
             }
-            if info >> 4 > 2 || !matches!(info & 15, 0..=4 | 6) {
+            let ifunc = info & 15 == object::elf::STT_GNU_IFUNC;
+            let unique = info >> 4 == object::elf::STB_GNU_UNIQUE;
+            if (info >> 4 > 2 && !unique)
+                || !matches!(info & 15, 0..=4 | 6 | object::elf::STT_GNU_IFUNC)
+                || unique && info & 15 != object::elf::STT_OBJECT
+            {
                 return Err(format!(
                     "unsupported symbol binding/type for {}",
                     s.name().unwrap_or("?")
                 )
                 .into());
+            }
+            if ifunc || unique {
+                self.gnu_symbols = true;
+                if !group_plan.dead_symbol(s.index().0, s.section()) {
+                    let target = s
+                        .section()
+                        .index()
+                        .and_then(|i| unit.sections.get(&i.0))
+                        .map(|&index| &sections[index]);
+                    if ifunc
+                        && !target.is_some_and(|section| {
+                            section.permissions() == 5 && !section.bss && s.address() < section.size
+                        })
+                    {
+                        return Err(format!(
+                            "IFUNC resolver `{}` must be inside executable code",
+                            s.name().unwrap_or("?")
+                        )
+                        .into());
+                    }
+                    if unique && target.is_none_or(is_tls) {
+                        return Err(format!(
+                            "GNU UNIQUE object `{}` requires an allocated non-TLS section",
+                            s.name().unwrap_or("?")
+                        )
+                        .into());
+                    }
+                }
             }
             let mut symbol = Symbol {
                 name: s.name().map_err(|e| e.to_string())?,
@@ -1433,6 +1503,7 @@ fn link_script(
         mut warnings,
         mut note_plan,
         object_properties,
+        ..
     } = parsed;
     for unit in &units {
         if !unit.debug.is_empty() && !options.strip_debug {
@@ -1595,7 +1666,7 @@ fn common_section<'a>(
 fn plan_imports(
     units: &[Unit],
     globals: &Globals,
-    bounds: &BTreeMap<String, (usize, bool)>,
+    bounds: &bounds::Symbols,
     libraries: &[dynamic::Library<'_>],
     arm: bool,
     shared: bool,
@@ -1729,7 +1800,7 @@ fn plan_imports(
 fn preemptible_definitions(
     units: &[Unit],
     globals: &Globals,
-    bounds: &BTreeMap<String, (usize, bool)>,
+    bounds: &bounds::Symbols,
     imports: &mut BTreeMap<String, dynamic::Import>,
 ) {
     for (&name, &(ui, si)) in globals {
@@ -2255,7 +2326,9 @@ struct Placed<'a> {
     globals: &'a Globals<'a>,
     ordered: &'a OrderedGlobals<'a>,
     selected: &'a selected::Index<'a>,
-    linker_symbols: &'a BTreeMap<String, (usize, bool)>,
+    /// Output section (absent for absolute symbols) and virtual address.
+    linker_symbols: &'a BTreeMap<String, (Option<usize>, u64)>,
+    iplt: Option<&'a ifunc::Plan>,
     common_locations: &'a CommonLocations<'a>,
     common_sizes: &'a BTreeMap<&'a str, u64>,
     relative: &'a pie::Plan,
@@ -2320,12 +2393,7 @@ impl<'a> Placed<'a> {
         match s.section {
             SymbolSection::Absolute => Ok(s.value),
             SymbolSection::Undefined if s.global() && linker_symbols.contains_key(s.name) => {
-                let (index, stop) = linker_symbols[s.name];
-                Ok(
-                    self.base
-                        + sections[index].offset
-                        + if stop { sections[index].size } else { 0 },
-                )
+                Ok(linker_symbols[s.name].1)
             }
             SymbolSection::Undefined if s.weak() || s.name == TLS_MODULE_BASE => Ok(0),
             SymbolSection::Common => {
@@ -2350,6 +2418,16 @@ impl<'a> Placed<'a> {
             }
             _ => Err(format!("{}: unresolved symbol `{}`", units[ui].name, s.name).into()),
         }
+    }
+
+    // The symbol table and debug records name the resolver itself. Code and
+    // data always use a single callable address, including through the GOT.
+    fn reference_address(&self, selection: selected::Selection<'_>) -> Result<u64> {
+        if selection.definition.ifunc() {
+            let iplt = self.iplt.ok_or("missing static IFUNC table")?;
+            return Ok(self.base + iplt.stub(self.sections, selection.key)?);
+        }
+        self.definition_address(selection.key.0, selection.definition)
     }
 
     fn address(&self, ui: usize, si: usize) -> Result<u64> {
@@ -2390,6 +2468,9 @@ impl<'a> Placed<'a> {
             .get(name)
             .ok_or_else(|| format!("missing entry symbol `{}`", name))?;
         let entry_symbol = &units[entry_u].symbols[&entry_s];
+        if entry_symbol.ifunc() {
+            return Err("an IFUNC cannot be the program entry".into());
+        }
         let entry_section = entry_symbol
             .section
             .index()
@@ -2619,7 +2700,7 @@ impl<'a> Placed<'a> {
             } {
                 i128::from(self.base + sections[got.section].offset + got.slots[&selection.key])
             } else {
-                i128::from(self.definition_address(selection.key.0, selection.definition)?)
+                i128::from(self.reference_address(selection)?)
             } + i128::from(r.addend);
             let tls_reloc = if arm {
                 matches!(r.kind, 523..=538 | 544..=559 | 570..=573)
@@ -2697,7 +2778,7 @@ impl<'a> Placed<'a> {
             }
             put64(bytes, at as usize, {
                 let selection = self.selected.get(ui, si)?;
-                let value = self.address(ui, si)?;
+                let value = self.reference_address(selection)?;
                 if selection.definition.info & 15 == object::elf::STT_TLS {
                     let tls = self.tls.ok_or("TLS GOT without template")?;
                     value.wrapping_sub(align(tls.4, tls.5)?)
@@ -2783,6 +2864,10 @@ impl<'a> Placed<'a> {
                         self.headers.of[link as usize - 1]
                     };
                     (kind, link as u32, info, entsize)
+                })
+                .or_else(|| {
+                    self.iplt
+                        .and_then(|plan| plan.section_header(members[0], self.headers))
                 })
                 .unwrap_or((first.kind, 0, 0, entsize));
             headers.push(shdr(
@@ -2900,7 +2985,7 @@ impl<'a> Placed<'a> {
             }
         }
         // Linker-defined section bounds are hidden too, and absent from .dynsym.
-        for (name, &(index, stop)) in *linker_symbols {
+        for (name, &(index, value)) in *linker_symbols {
             if !units.iter().any(|u| {
                 u.symbols
                     .values()
@@ -2908,10 +2993,9 @@ impl<'a> Placed<'a> {
             }) {
                 continue;
             }
-            let value =
-                self.base + sections[index].offset + if stop { sections[index].size } else { 0 };
             let kind = u8::from(linker_owned(name));
-            push(name, (kind, 2, self.headers.of[index], false, value, 0))?;
+            let header = index.map_or(usize::from(object::elf::SHN_ABS), |i| self.headers.of[i]);
+            push(name, (kind, 2, header, index.is_none(), value, 0))?;
             locals += 1;
         }
         let first_global = u32::try_from(locals).map_err(|_| "too many local symbols")?;
@@ -3254,6 +3338,29 @@ fn shdr(
     put64(&mut h, 56, entry_size);
     h
 }
+
+fn x86_stub_size(ibt: bool) -> u64 {
+    if ibt { 16 } else { 8 }
+}
+
+fn x86_stub(bytes: &mut [u8], start: usize, base: u64, slot: u64, ibt: bool) -> Result<()> {
+    // `endbr64` when IBT is on, then `jmp *slot(%rip)` and padding.
+    let jump = if ibt { start + 4 } else { start };
+    if ibt {
+        bytes[start..jump].copy_from_slice(&[0xf3, 0x0f, 0x1e, 0xfa]);
+    }
+    let displacement = i32::try_from(i128::from(slot) - i128::from(base + jump as u64 + 6))
+        .map_err(|_| "import stub displacement overflow")?;
+    bytes[jump..jump + 2].copy_from_slice(&[0xff, 0x25]);
+    put32(bytes, jump + 2, displacement as u32);
+    if ibt {
+        bytes[jump + 6..jump + 12].copy_from_slice(&[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00]);
+    } else {
+        bytes[jump + 6..jump + 8].copy_from_slice(&[0x66, 0x90]);
+    }
+    Ok(())
+}
+
 fn put16(b: &mut [u8], at: usize, v: u16) {
     b[at..at + 2].copy_from_slice(&v.to_le_bytes());
 }

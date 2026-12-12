@@ -11,8 +11,8 @@ Producers:
 - `clang-{a,b}.o`: Apple Clang 21.0.0 (clang-2100.3.34.2), cross target
   `--target=x86_64-linux-gnu`.
 - `gcc-{a,b}.o`: Debian GCC 14.2.0-19, GNU as 2.44. `-fno-gnu-unique`
-  deliberately requests ordinary weak inline-variable binding; native
-  `STB_GNU_UNIQUE` is still unsupported.
+  requests ordinary weak inline-variable binding for both static and
+  dynamic link tests.
 
 Reproduce, for UNIT=a and UNIT=b:
 
