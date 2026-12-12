@@ -88,7 +88,7 @@ impl<'a, 'o> Resolution<'a, 'o> {
         // Definitions only accumulate, so previously satisfied references never
         // become unresolved again. Commons and weak definitions satisfy names
         // here; their precedence and duplicate diagnostics belong to prepare.
-        for s in &object.symbols {
+        for s in object.symbols.iter() {
             // A small native archive may only provide short C names. Avoid
             // hashing every name in the objects that do most of the linking.
             if self.provider_lengths & name_length_bit(&s.name) == 0 {
@@ -238,7 +238,8 @@ mod tests {
                     desc,
                     value,
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
             minimum: 11 << 16,
             debug_bytes: None,
             subsections: false,
@@ -247,20 +248,20 @@ mod tests {
 
     // Keep the old full-set algorithm as an independent ordering oracle. The
     // generated graphs exercise interactions beyond the named image fixtures.
-    fn original(objects: &[Object], members: &[Object]) -> Vec<usize> {
+    fn original<'a>(objects: &[Object<'a>], members: &[Object<'a>]) -> Vec<usize> {
         let mut objects: Vec<_> = objects.iter().collect();
         let mut remaining: Vec<_> = members.iter().enumerate().collect();
         let mut selected = Vec::new();
         loop {
             let defined: BTreeSet<_> = objects
                 .iter()
-                .flat_map(|o| &o.symbols)
+                .flat_map(|o| o.symbols.iter())
                 .filter(|s| s.kind & 1 != 0 && (s.kind & 0xe != 0 || s.value != 0))
                 .map(|s| s.name.as_ref())
                 .collect();
             let needed: BTreeSet<_> = objects
                 .iter()
-                .flat_map(|o| &o.symbols)
+                .flat_map(|o| o.symbols.iter())
                 .filter(|s| s.kind & 0xe == 0 && s.value == 0 && !defined.contains(s.name.as_ref()))
                 .map(|s| s.name.as_ref())
                 .chain((!defined.contains("_main")).then_some("_main"))
@@ -386,7 +387,8 @@ mod tests {
                                 value,
                             }
                         })
-                        .collect(),
+                        .collect::<Vec<_>>()
+                        .into(),
                     minimum: 11 << 16,
                     debug_bytes: None,
                     subsections: false,

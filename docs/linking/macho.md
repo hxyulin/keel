@@ -62,6 +62,14 @@ interfaces, from `Dylib::from_tbd` or `Dylib::from_macho`. `link` returns a
 sign it in process, and atomically install the executable only after
 signing succeeds. `Input.name` is only a diagnostic label and is never opened.
 
+For repeated signed links, parse large unchanged Mach-O objects once with
+`PreparedObject::parse`. Pass each as `MachOInput::Prepared` and pass changed
+objects and archives as `MachOInput::Bytes` to `link_signed_prepared`. Keep their
+original input order. The prepared object borrows its immutable Mach-O bytes
+and retains parsed symbols and section descriptors. Each link selects archive
+members and symbol winners, collects dead code when requested, and lays out
+and signs the image. Debug maps still use the original object snapshots.
+
 Large links use scoped workers for owned/cache input adaptation, per-object
 GC preparation, relocation, DWARF FDE decoding and output page hashing.
 Small stages stay serial.

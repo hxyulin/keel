@@ -791,7 +791,7 @@ impl<'data> Linker<'data> {
                 // Sorted symbol values per section, so each function's end is
                 // the next value above its start.
                 let mut starts = vec![Vec::new(); object.sections.len() + 1];
-                for s in &object.symbols {
+                for s in object.symbols.iter() {
                     if !crate::gc::temporary_label(&s.name)
                         && let Some(values) = starts.get_mut(s.section)
                     {
@@ -2169,7 +2169,7 @@ mod tests {
         let source = ".text\n.globl _main\n_main:\nadrp x0,_data@PAGE\nadd x0,x0,_data@PAGEOFF\nret\n.data\n_data:\n.quad _main\n.quad _data-_main\n";
         let bytes = keel_asm::assemble_object(source).unwrap();
         let decoded = Object::parse("test.o", &bytes, false).unwrap();
-        let packed = Object::parse_packed("test.o", &bytes).unwrap();
+        let packed = Object::parse_packed("test.o", &bytes, false).unwrap();
         let archive = crate::archive::build(
             &[Input {
                 name: "test.o",

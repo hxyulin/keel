@@ -822,7 +822,7 @@ impl Linker<'_> {
         let commons: BTreeSet<&str> = self
             .objects
             .iter()
-            .flat_map(|o| &o.symbols)
+            .flat_map(|o| o.symbols.iter())
             .filter(|c| c.kind & 0xe == 0 && c.value != 0)
             .map(|c| c.name.as_ref())
             .collect();
@@ -960,7 +960,7 @@ impl Linker<'_> {
             |(oi, (mut sections, mut joined))| -> Result<Vec<Parts>> {
                 let o = &self.objects[oi];
                 let mut starts = vec![vec![0]; o.sections.len()];
-                for sym in &o.symbols {
+                for sym in o.symbols.iter() {
                     if starts_atom(sym) {
                         let s = &o.sections[sym.section - 1];
                         starts[sym.section - 1].push((sym.value - s.address) as usize);
@@ -1309,7 +1309,7 @@ impl Linker<'_> {
                 });
                 section.size = data.len();
                 section.data = data.into();
-                for sym in &mut object.symbols {
+                for sym in object.symbols.to_mut() {
                     if sym.section != si + 1 {
                         continue;
                     }

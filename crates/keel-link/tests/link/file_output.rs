@@ -1,4 +1,7 @@
-use keel_link::{Dylib, Input, Options};
+use keel_link::{
+    Dylib, Input, MachOInput, Options, PreparedObject, link_signed, link_signed_prepared,
+};
+use keel_test_support::TempDir;
 use std::io::{self, Cursor, Seek, SeekFrom, Write};
 
 fn options(debug: bool) -> Options {
@@ -162,6 +165,166 @@ fn direct_signed_output_matches_buffered_and_failure_preserves_destination() {
             .ends_with(".tmp"))
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn prepared_objects_match_fresh_signed_links_as_winners_and_archive_demand_change() {
+    let root = TempDir::new("prepared-signed");
+    std::fs::create_dir(root.join("fresh")).unwrap();
+    std::fs::create_dir(root.join("prepared")).unwrap();
+    let fresh_path = root.join("fresh/program");
+    let prepared_path = root.join("prepared/program");
+    let snapshots = root.join("snapshots");
+    let stable = super::object(
+        ".subsections_via_symbols\n.globl _choice\n.weak_definition _choice\n_choice:\n\
+         .cfi_startproc\n.cfi_def_cfa sp,32\nmov w0,#7\nret\n.cfi_endproc\n\
+         .globl _call\n_call:\n.cfi_startproc\n.cfi_def_cfa sp,32\nb _choice\n.cfi_endproc\n\
+         .section __DWARF,__debug_str,regular,debug\n.asciz \"stable\"\n",
+    );
+    let stable = Input {
+        name: "same.o",
+        bytes: &stable,
+    };
+    let prepared = PreparedObject::parse(stable).unwrap();
+    let hot_weak = super::object(
+        ".subsections_via_symbols\n.globl _main\n_main: b _call\n\
+         .globl _choice\n.weak_definition _choice\n_choice: mov w0,#9\nret\n",
+    );
+    let hot_strong = super::object(
+        ".subsections_via_symbols\n.globl _main\n_main: b _archive\n\
+         .globl _choice\n_choice: mov w0,#11\nret\n",
+    );
+    let early = super::archive(&[(
+        "early.o",
+        super::object(".globl _archive\n_archive: b _call\n"),
+    )]);
+    let late = super::archive(&[(
+        "late.o",
+        super::object(".globl _archive\n_archive: mov w0,#99\nret\n"),
+    )]);
+
+    for (hot, stable_first, dead_strip, debug, _exit_code) in [
+        (&hot_weak, true, false, false, 7),
+        (&hot_weak, false, true, true, 9),
+        (&hot_strong, false, true, false, 11),
+        (&hot_weak, true, false, false, 7),
+    ] {
+        let hot = Input {
+            name: "same.o",
+            bytes: hot,
+        };
+        let early = Input {
+            name: "early.a",
+            bytes: &early,
+        };
+        let late = Input {
+            name: "late.a",
+            bytes: &late,
+        };
+        let mut fresh = [stable, early, hot, late];
+        let mut mixed = [
+            MachOInput::Prepared(&prepared),
+            MachOInput::Bytes(early),
+            MachOInput::Bytes(hot),
+            MachOInput::Bytes(late),
+        ];
+        if !stable_first {
+            fresh.swap(0, 2);
+            mixed.swap(0, 2);
+        }
+        let link_options = || Options {
+            dead_strip,
+            debug_directory: debug.then(|| snapshots.clone()),
+            ..options(false)
+        };
+        let expected = link_signed(&fresh, link_options(), &fresh_path).unwrap();
+        if debug {
+            std::fs::remove_dir_all(&snapshots).unwrap();
+        }
+        assert_eq!(
+            link_signed_prepared(&mixed, link_options(), &prepared_path).unwrap(),
+            expected
+        );
+        let signed = std::fs::read(&prepared_path).unwrap();
+        assert_eq!(signed, std::fs::read(&fresh_path).unwrap());
+        check_signature(&signed, b"program");
+        if debug {
+            let snapshot = std::fs::read_dir(&snapshots)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
+            assert_eq!(std::fs::read(snapshot.path()).unwrap(), stable.bytes);
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert_eq!(
+            keel_test_support::run_written(&prepared_path)
+                .unwrap()
+                .status
+                .code(),
+            Some(_exit_code)
+        );
+    }
+}
+
+#[test]
+fn prepared_signed_link_validates_input_errors_in_order_and_keeps_the_destination() {
+    let root = TempDir::new("prepared-errors");
+    let path = root.join("program");
+    let object = object();
+    let valid = Input {
+        name: "main.o",
+        bytes: &object,
+    };
+    let prepared = PreparedObject::parse(valid).unwrap();
+    let bad = Input {
+        name: "bad.o",
+        bytes: b"invalid object",
+    };
+    let malformed = super::archive(&[("unused.o", bad.bytes.to_vec())]);
+    let archive = Input {
+        name: "bad.a",
+        bytes: &malformed,
+    };
+
+    let preparation_error = PreparedObject::parse(bad).unwrap_err();
+    assert_eq!(
+        preparation_error,
+        link_signed(&[bad], options(false), &path).unwrap_err()
+    );
+    link_signed(&[valid], options(false), &path).unwrap();
+    let previous = std::fs::read(&path).unwrap();
+    for [a, b] in [[archive, bad], [bad, archive]] {
+        assert_eq!(
+            link_signed_prepared(
+                &[
+                    MachOInput::Bytes(a),
+                    MachOInput::Prepared(&prepared),
+                    MachOInput::Bytes(b)
+                ],
+                options(false),
+                &path,
+            )
+            .unwrap_err(),
+            link_signed(&[a, valid, b], options(false), &path).unwrap_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+    }
+
+    let unresolved = super::object(".globl _main\n_main: b _missing\n");
+    let unresolved = Input {
+        name: "main.o",
+        bytes: &unresolved,
+    };
+    let prepared = PreparedObject::parse(unresolved).unwrap();
+    let error = link_signed_prepared(&[MachOInput::Prepared(&prepared)], options(false), &path)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        link_signed(&[unresolved], options(false), &path).unwrap_err()
+    );
+    assert!(error.contains("_missing"));
+    assert_eq!(std::fs::read(&path).unwrap(), previous);
 }
 
 // Independently decode the embedded structure and hash the final file bytes.

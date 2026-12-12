@@ -13,6 +13,7 @@ mod fx;
 mod gc;
 mod jit;
 mod parallel;
+mod prepared;
 mod read;
 mod sign;
 mod symbols;
@@ -20,6 +21,7 @@ mod tbd;
 mod unwind;
 mod write;
 pub use jit::{JitOutput, JitSegment, JitSymbols, link_jit};
+pub use prepared::{MachOInput, PreparedObject};
 use read::{Object, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -93,7 +95,7 @@ fn zero_fill(flags: u32) -> bool {
 }
 
 /// Named input bytes. Accepted formats depend on the selected linker API.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Input<'a> {
     pub name: &'a str,
     pub bytes: &'a [u8],
@@ -278,7 +280,12 @@ pub struct LiveImport {
 /// A full link also checks section placement, the entry point, relocations
 /// and output constraints.
 pub fn live_imports(inputs: &[Input<'_>], options: Options) -> Result<Vec<LiveImport>> {
-    let mut linker = read_inputs(inputs, Vec::new(), options, None)?;
+    let mut linker = read_inputs(
+        inputs.iter().copied().map(MachOInput::Bytes),
+        Vec::new(),
+        options,
+        None,
+    )?;
     let commons = linker.select_definitions(false)?;
     linker.resolve_imports(&mut None, Some(&commons))?;
     // One candidate interface can supply tens of thousands of imports.
@@ -371,9 +378,9 @@ pub fn link_caches(
     link_with_objects(inputs, objects, options)
 }
 
-fn link_with_objects(
-    inputs: &[Input<'_>],
-    objects: Vec<Object<'_>>,
+fn link_with_objects<'a>(
+    inputs: &[Input<'a>],
+    objects: Vec<Object<'a>>,
     options: Options,
 ) -> Result<Executable> {
     let mut image = std::io::Cursor::new(Vec::new());
@@ -398,15 +405,6 @@ pub fn link_to<W: std::io::Write + std::io::Seek>(
     options: Options,
     output: &mut W,
 ) -> Result<LinkArtifacts> {
-    link_to_hashed(inputs, options, output).map(|(artifacts, _)| artifacts)
-}
-
-/// [`link_to`], also returning the image's code-signature page hashes.
-fn link_to_hashed<W: std::io::Write + std::io::Seek>(
-    inputs: &[Input<'_>],
-    options: Options,
-    output: &mut W,
-) -> Result<(LinkArtifacts, Vec<[u8; 32]>)> {
     if output
         .seek(std::io::SeekFrom::End(0))
         .map_err(|e| e.to_string())?
@@ -414,7 +412,9 @@ fn link_to_hashed<W: std::io::Write + std::io::Seek>(
     {
         return fail("link output must be empty");
     }
-    prepare_linker(inputs, options)?.emit_to(output, |_, _, _| Ok(()))
+    prepare_linker(inputs, options)?
+        .emit_to(output, |_, _, _| Ok(()))
+        .map(|(artifacts, _)| artifacts)
 }
 
 fn prepare_linker<'a>(inputs: &[Input<'a>], options: Options) -> Result<Linker<'a>> {
@@ -426,13 +426,18 @@ fn prepare_with_objects<'a>(
     objects: Vec<Object<'a>>,
     options: Options,
 ) -> Result<Linker<'a>> {
-    prepare_inputs(inputs, objects, options, None)
+    prepare_inputs(
+        inputs.iter().copied().map(MachOInput::Bytes),
+        objects,
+        options,
+        None,
+    )
 }
 
 /// Prepare a file link, or with `jit` an image at that base whose undefined
 /// names resolve through the given symbols.
 fn prepare_inputs<'a>(
-    inputs: &[Input<'a>],
+    inputs: impl Iterator<Item = MachOInput<'a>> + Clone,
     objects: Vec<Object<'a>>,
     options: Options,
     mut jit: Option<(u64, &mut dyn JitSymbols)>,
@@ -443,7 +448,7 @@ fn prepare_inputs<'a>(
 }
 
 fn read_inputs<'a>(
-    inputs: &[Input<'a>],
+    inputs: impl Iterator<Item = MachOInput<'a>> + Clone,
     mut objects: Vec<Object<'a>>,
     options: Options,
     mut jit: Option<&mut (u64, &mut dyn JitSymbols)>,
@@ -492,26 +497,34 @@ fn read_inputs<'a>(
     {
         return fail("rpaths must be nonempty without NUL bytes");
     }
-    let is_archive = |input: &Input| input.bytes.starts_with(b"!<arch>\n");
     let retain_debug = options.debug_directory.is_some();
     let packed_relocations = jit.is_some() && !options.dead_strip && !retain_debug;
     // Objects parse in parallel; errors still surface in input order.
     let mut parsed = parallel::map(
-        inputs.iter().filter(|input| !is_archive(input)).collect(),
-        |input| input.bytes.len(),
+        inputs
+            .clone()
+            .filter(|input| input.archive().is_none())
+            .collect(),
+        |input| match input {
+            MachOInput::Bytes(input) => input.bytes.len(),
+            MachOInput::Prepared(_) => 0,
+        },
         1 << 20,
-        |input| {
-            if packed_relocations {
-                Object::parse_packed(input.name, input.bytes)
-            } else {
-                Object::parse(input.name, input.bytes, retain_debug)
+        |input| match input {
+            MachOInput::Prepared(object) => Ok(object.for_link(retain_debug, options.dead_strip)),
+            MachOInput::Bytes(input) => {
+                if packed_relocations {
+                    Object::parse_packed(input.name, input.bytes, false)
+                } else {
+                    Object::parse(input.name, input.bytes, retain_debug)
+                }
             }
         },
     )
     .into_iter();
     let mut archives = Vec::new();
     for input in inputs {
-        if is_archive(input) {
+        if let Some(input) = input.archive() {
             archives.extend(read::archive(input.name, input.bytes, retain_debug)?);
         } else {
             objects.push(parsed.next().expect("one result per object")?);
@@ -642,7 +655,7 @@ impl Linker<'_> {
         // Define it only when an input refers to it and none defines it.
         let (mut used, mut defined) = (false, false);
         let mut definitions = 0;
-        for s in self.objects.iter().flat_map(|o| &o.symbols) {
+        for s in self.objects.iter().flat_map(|o| o.symbols.iter()) {
             // Strong definitions are unique. Many inputs may repeat a weak
             // or common definition, so leave those out of the estimate.
             if s.kind & 1 != 0
@@ -1380,9 +1393,34 @@ impl Linker<'_> {
 /// Link directly to a sibling temporary file, sign, and atomically install it.
 /// This avoids a complete executable byte buffer. Returns linker warnings.
 pub fn link_signed(inputs: &[Input<'_>], options: Options, path: &Path) -> Result<Vec<String>> {
+    link_signed_inputs(inputs.iter().copied().map(MachOInput::Bytes), options, path)
+}
+
+/// Link with reusable objects, sign, and install the output as in [`link_signed`].
+///
+/// Pass objects and archives in the same order as for [`link_signed`]. Symbol
+/// selection, archive extraction, dead stripping and layout run for each link.
+///
+/// # Errors
+///
+/// Returns a link or output error. A failed link leaves the destination intact.
+pub fn link_signed_prepared(
+    inputs: &[MachOInput<'_>],
+    options: Options,
+    path: &Path,
+) -> Result<Vec<String>> {
+    link_signed_inputs(inputs.iter().copied(), options, path)
+}
+
+fn link_signed_inputs<'a>(
+    inputs: impl Iterator<Item = MachOInput<'a>> + Clone,
+    options: Options,
+    path: &Path,
+) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     install_output(path, true, |file| {
-        let (artifacts, pages) = link_to_hashed(inputs, options, file)?;
+        let (artifacts, pages) =
+            prepare_inputs(inputs, Vec::new(), options, None)?.emit_to(file, |_, _, _| Ok(()))?;
         write_debug_objects(&artifacts.debug_objects)?;
         warnings = artifacts.warnings;
         Ok(Some(pages))

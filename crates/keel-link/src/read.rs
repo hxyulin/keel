@@ -308,7 +308,7 @@ impl Section<'_> {
 pub(crate) struct Object<'a> {
     pub name: String,
     pub sections: Vec<Section<'a>>,
-    pub symbols: Vec<Symbol<'a>>,
+    pub symbols: Cow<'a, [Symbol<'a>]>,
     pub unwind: Vec<NativeUnwind>,
     pub minimum: u32,
     pub debug_bytes: Option<&'a [u8]>,
@@ -409,7 +409,7 @@ impl<'a> Object<'a> {
             sections: sections
                 .map(|s| load_section(s, &map))
                 .collect::<Result<_>>()?,
-            symbols,
+            symbols: symbols.into(),
             unwind,
             minimum,
             subsections,
@@ -419,9 +419,9 @@ impl<'a> Object<'a> {
         Ok(object)
     }
 
-    /// The file linker and GC consume mutable relocation vectors. Archive
-    /// members need them only after selection. Their payloads stay borrowed
-    /// until a relocation or GC actually writes to the section.
+    /// Decode selected archive members for ordinary file links and prepare
+    /// mutable relocation records for dead stripping. Section payloads stay
+    /// borrowed until relocation or dead stripping writes to them.
     pub(crate) fn decode_relocations(&mut self) {
         for section in &mut self.sections {
             section.relocs = section.packed_relocs.iter().map(read_reloc).collect();
@@ -434,8 +434,8 @@ impl<'a> Object<'a> {
         Self::read(name, bytes, retain_debug, ObjectRead::Decoded)
             .map_err(|e| format!("{name}: {e}").into())
     }
-    pub(crate) fn parse_packed(name: &str, bytes: &'a [u8]) -> Result<Self> {
-        Self::read(name, bytes, false, ObjectRead::Packed)
+    pub(crate) fn parse_packed(name: &str, bytes: &'a [u8], retain_debug: bool) -> Result<Self> {
+        Self::read(name, bytes, retain_debug, ObjectRead::Packed)
             .map_err(|e| format!("{name}: {e}").into())
     }
     fn read(name: &str, bytes: &'a [u8], retain_debug: bool, mode: ObjectRead) -> Result<Self> {
@@ -627,7 +627,7 @@ impl<'a> Object<'a> {
         Ok(Self {
             name: name.into(),
             sections,
-            symbols,
+            symbols: symbols.into(),
             minimum,
             debug_bytes,
             unwind: Vec::new(),
@@ -772,7 +772,7 @@ fn validate_object(object: &Object<'_>) -> Result<()> {
             }
         }
     }
-    for s in &object.symbols {
+    for s in object.symbols.iter() {
         let kind = s.kind & 0xe;
         if s.name.contains('\0') || symbol_shape(s.kind, s.section, s.desc).is_err() {
             return fail("invalid owned symbol");

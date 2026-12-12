@@ -175,7 +175,12 @@ pub fn link_jit(
         }),
         ..Options::default()
     };
-    let linker = crate::prepare_inputs(inputs, objects, options, Some((base, symbols)))?;
+    let linker = crate::prepare_inputs(
+        inputs.iter().copied().map(crate::MachOInput::Bytes),
+        objects,
+        options,
+        Some((base, symbols)),
+    )?;
     let mut sink = Sink {
         output,
         position: 0,
