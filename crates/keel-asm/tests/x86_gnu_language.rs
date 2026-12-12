@@ -122,7 +122,9 @@ fn gnu_language_objects_match_clang_and_gnu() {
     let temp = std::env::temp_dir().join(format!("keel-gnu-language-{}", std::process::id()));
     std::fs::create_dir_all(&temp).unwrap();
     let input = temp.join("input.s");
-    std::fs::write(&input, SOURCE).unwrap();
+    // GNU as ignores explicit fill in NOBITS. Clang 23 rejects nonzero fill.
+    let filled = SOURCE.replace(".org 17\n", ".org 17, 0x55\n");
+    assert_eq!(assemble_object(&filled).unwrap(), ours);
     let gnu = keel_test_support::gnu_as();
     if gnu.is_none() {
         keel_test_support::skip_part!(keel_test_support::NO_GNU_AS);
@@ -130,14 +132,15 @@ fn gnu_language_objects_match_clang_and_gnu() {
     let clang_reference = {
         let mut c = Command::new("clang");
         c.args(["-target", "x86_64-unknown-linux-gnu", "-c"]);
-        ("clang".to_owned(), c)
+        ("clang".to_owned(), c, SOURCE)
     };
     let gnu_reference = gnu.map(|gnu| {
         let mut c = gnu.command();
         c.args(["--64"]);
-        (gnu.path().display().to_string(), c)
+        (gnu.path().display().to_string(), c, filled.as_str())
     });
-    for (tool, mut command) in std::iter::once(clang_reference).chain(gnu_reference) {
+    for (tool, mut command, source) in std::iter::once(clang_reference).chain(gnu_reference) {
+        std::fs::write(&input, source).unwrap();
         let output = temp.join("reference.o");
         let result = command.arg(&input).arg("-o").arg(&output).output().unwrap();
         assert!(
@@ -150,33 +153,6 @@ fn gnu_language_objects_match_clang_and_gnu() {
             snapshot(&std::fs::read(&output).unwrap()),
             "{tool}"
         );
-        // Both assemblers ignore explicit fill in a NOBITS origin.
-        let source = ".bss\n.org 17, 0x55\n";
-        std::fs::write(&input, source).unwrap();
-        let mut command = match gnu {
-            Some(gnu) if tool != "clang" => gnu.command(),
-            _ => Command::new("clang"),
-        };
-        if tool == "clang" {
-            command.args(["-target", "x86_64-unknown-linux-gnu", "-c"]);
-        } else {
-            command.arg("--64");
-        }
-        let result = command.arg(&input).arg("-o").arg(&output).output().unwrap();
-        assert!(
-            result.status.success(),
-            "{tool}: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let reference = std::fs::read(&output).unwrap();
-        let file = object::File::parse(&*reference).unwrap();
-        let ours = assemble_object(source).unwrap();
-        let ours = object::File::parse(&*ours).unwrap();
-        assert_eq!(file.section_by_name(".bss").unwrap().size(), 17);
-        assert_eq!(ours.section_by_name(".bss").unwrap().size(), 17);
-        assert_eq!(file.section_by_name(".bss").unwrap().data().unwrap(), b"");
-        // Restore the common differential source for the next assembler.
-        std::fs::write(&input, SOURCE).unwrap();
     }
     std::fs::remove_dir_all(temp).unwrap();
 }
