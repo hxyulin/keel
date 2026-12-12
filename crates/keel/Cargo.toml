@@ -14,7 +14,6 @@ profile-with-tracy = ["profiling/profile-with-tracy", "keel-opt/profile-with-tra
 
 [dependencies]
 memmap2 = "0.9"
-mimalloc = { version = "0.1.52", optional = true }
 simdutf8 = "0.1"
 profiling.workspace = true
 serde_json = "1"
@@ -32,6 +31,13 @@ keel-object = { path = "../keel-object" }
 keel-util = { path = "../keel-util" }
 keel-disasm = { path = "../keel-disasm" }
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
+
+# The v2 allocator retains fewer anonymous huge pages across compiler workers.
+[target.'cfg(target_os = "linux")'.dependencies]
+mimalloc = { version = "0.1.52", optional = true, features = ["v2"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+mimalloc = { version = "0.1.52", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

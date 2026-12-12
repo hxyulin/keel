@@ -19,18 +19,19 @@ time Keel spends compiling. Match the profile named by a published benchmark
 when reproducing its results. The [December 6 checkpoint](benchmarks/checkpoint-20261206.md)
 uses `release`.
 
-The `keel` binary uses the mimalloc allocator through its default `mimalloc`
-feature, so the build needs a C compiler for the host. On large inputs it
-compiles 3 to 8% faster than the system allocator and uses about 20% more
-peak memory; a multi-input batch uses about 45% more. Add
+The `keel` binary uses mimalloc by default, so the build needs a C compiler
+for the host. Linux builds select mimalloc v2 to reduce peak memory across
+compiler workers. Other hosts use v3. This choice follows the platform
+running Keel, regardless of the code generation target. Use
 `--no-default-features` to build with the system allocator. The library
-crates never select an allocator.
+crates leave the allocator to their caller.
 
-On Linux hosts that enable transparent huge pages on request, mimalloc can
-raise peak memory use by backing small allocations with large pages. For
-memory-constrained builds, use `cargo build --release --locked -p keel --features mimalloc/no_thp`.
-This stops mimalloc from requesting huge pages. Compiling large files can
-take longer because the kernel must handle more page faults.
+On Linux, mimalloc can request transparent huge pages. They reduce page
+faults but can raise peak memory when workers touch only part of each page.
+For memory-constrained builds, use
+`cargo build --release --locked -p keel --features mimalloc/no_thp`.
+This stops mimalloc from requesting huge pages. Without them, parallel
+batches can take longer and small inputs may see no memory savings.
 
 Examples below assume `keel` is on `PATH`; `cargo run -p keel -- <args>` works
 too.
