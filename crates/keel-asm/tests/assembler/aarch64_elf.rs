@@ -219,6 +219,87 @@ add sp, sp, :tprel_lo12_nc:.Lvar+8
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[test]
+fn jump_table_selects_local_exec_tls_in_each_thread() {
+    // Cross a 4 KiB boundary so both TLS relocations must include the addend.
+    let bytes = keel_asm::assemble_elf_object(
+        r#"
+.text
+.global select_slot
+.type select_slot, %function
+select_slot:
+    .cfi_startproc
+    .cfi_same_value x19
+    hint #0
+    cmp w0, #2
+    bhs .Lmissing
+    adrp x1, .Ltable
+    add x1, x1, :lo12:.Ltable
+    ldr w2, [x1, w0, uxtw #2]
+    adr x1, .Lbase
+    add x1, x1, x2, lsl #2
+    br x1
+.Lbase:
+    mrs x0, tpidr_el0
+    add x0, x0, :tprel_hi12:slots
+    add x0, x0, :tprel_lo12_nc:slots
+    ret
+.Lfar:
+    mrs x0, tpidr_el0
+    add x0, x0, :tprel_hi12:slots+4100
+    add x0, x0, :tprel_lo12_nc:slots+4100
+    ret
+.Lmissing:
+    mov x0, #0
+    ret
+    .cfi_endproc
+.size select_slot, .-select_slot
+.section .rodata
+.p2align 2
+.Ltable:
+    .word (.Lfar-.Lbase)>>2, (.Lbase-.Lbase)>>2
+.section .note.GNU-stack,"",%progbits
+"#,
+    )
+    .unwrap();
+    let temp = crate::common::Temp::new();
+    std::fs::write(temp.0.join("dispatch.o"), bytes).unwrap();
+    std::fs::write(
+        temp.0.join("driver.c"),
+        r#"
+#include <assert.h>
+#include <pthread.h>
+_Thread_local int slots[1026] = { [0] = 7, [1025] = 11 };
+extern int *select_slot(unsigned);
+static void *check(void *unused) {
+    assert(select_slot(0) == &slots[1025] && select_slot(1) == slots);
+    assert(!select_slot(2));
+    assert(*select_slot(0) == 11 && *select_slot(1) == 7);
+    *select_slot(0) = 42;
+    return 0;
+}
+int main(void) {
+    check(0);
+    slots[1025] = 99;
+    pthread_t thread;
+    assert(!pthread_create(&thread, 0, check, 0));
+    assert(!pthread_join(thread, 0));
+    assert(slots[1025] == 99);
+}
+"#,
+    )
+    .unwrap();
+    crate::common::run(std::process::Command::new("cc").current_dir(&temp.0).args([
+        "-pthread",
+        "driver.c",
+        "dispatch.o",
+        "-o",
+        "driver",
+    ]));
+    crate::common::run(&mut std::process::Command::new(temp.0.join("driver")));
+}
+
 #[test]
 fn branch_aliases_and_hint_immediates_match_clang() {
     compare(
