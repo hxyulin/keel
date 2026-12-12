@@ -988,46 +988,34 @@ impl Linker<'_> {
                 self.globals.set(global, Target::Import(id));
                 continue;
             }
-            // ld64 searches selected libraries before inventing boundary atoms.
-            if !self
-                .options
-                .dylibs
-                .iter()
-                .any(|d| d.exports.contains(&name))
-                && let Some((segment, section, end)) = section_boundary(&name)?
-            {
-                self.boundary(global, segment, section, end, unplaced_commons.is_none())?;
-                continue;
-            }
-            let ordinal = match self
+            // Prefer a strong export, breaking ties by interface order. Only
+            // invent boundary atoms when no interface supplies the symbol.
+            let provider = self
                 .options
                 .dylibs
                 .iter()
                 .enumerate()
                 .filter(|(_, d)| d.exports.contains(&name))
-                .min_by_key(|(_, d)| d.weak_exports.contains(&name))
-                .map(|(i, _)| i)
-            {
-                Some(i) => (i + 1) as i32,
-                None if weak => -2, // weak flat lookup: dyld writes zero if absent
-                None => {
-                    return fail(format!(
-                        "undefined symbol `{name}`: absent from input definitions and selected macOS arm64 TBD interfaces"
-                    ));
+                .map(|(i, d)| (d.weak_exports.contains(&name), i))
+                .min();
+            let ordinal = if let Some((weak_export, i)) = provider {
+                if weak_export && unplaced_commons.is_none() {
+                    self.weak_names.insert(name.clone());
                 }
+                (i + 1) as i32
+            } else if let Some((segment, section, end)) = section_boundary(&name)? {
+                self.boundary(global, segment, section, end, unplaced_commons.is_none())?;
+                continue;
+            } else if weak {
+                -2 // Weak flat lookup. Dyld writes zero if absent.
+            } else {
+                return fail(format!(
+                    "undefined symbol `{name}`: absent from input definitions and selected macOS arm64 TBD interfaces"
+                ));
             };
             let id = self.imports.len();
             if weak {
                 self.weak_imports.insert(id);
-            }
-            // Only emission needs the list of names for weak binding.
-            if unplaced_commons.is_none()
-                && ordinal > 0
-                && self.options.dylibs[ordinal as usize - 1]
-                    .weak_exports
-                    .contains(&name)
-            {
-                self.weak_names.insert(name.clone());
             }
             self.imports.push((name, ordinal));
             self.globals.set(global, Target::Import(id));
