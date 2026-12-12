@@ -7,6 +7,7 @@ use keel_util::{fxhash::FxHasher, string_table::StringTable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use yaml::Node;
 
 #[derive(Clone, Debug)]
@@ -122,8 +123,9 @@ impl Dylib {
 /// A set of symbol names held in one buffer. An interface exports thousands
 /// of names; storing them together avoids one allocation per name, and the
 /// hash table answers the linker's lookups without ordering the names.
+/// Cloning a library shares its names until one copy is changed.
 #[derive(Clone, Default)]
-pub struct SymbolSet(StringTable);
+pub struct SymbolSet(Arc<StringTable>);
 
 impl SymbolSet {
     pub fn len(&self) -> usize {
@@ -141,7 +143,13 @@ impl SymbolSet {
     }
     /// Add `name`; returns whether it was absent.
     pub fn insert(&mut self, name: &str) -> bool {
-        self.0.intern(name, hash).1
+        self.inserter()(name)
+    }
+
+    // Check for exclusive ownership once per batch or trie walk.
+    pub(super) fn inserter(&mut self) -> impl FnMut(&str) -> bool + '_ {
+        let table = Arc::make_mut(&mut self.0);
+        move |name| table.intern(name, hash).1
     }
 }
 
@@ -178,8 +186,9 @@ impl PartialEq<BTreeSet<String>> for SymbolSet {
 
 impl<S: AsRef<str>> Extend<S> for SymbolSet {
     fn extend<I: IntoIterator<Item = S>>(&mut self, names: I) {
+        let mut insert = self.inserter();
         for name in names {
-            self.insert(name.as_ref());
+            insert(name.as_ref());
         }
     }
 }
@@ -210,6 +219,17 @@ mod tests {
         expected.insert(String::new());
         assert_eq!(set, expected);
         assert_eq!(set.iter().nth(1), Some("_symbol_1"));
+    }
+
+    #[test]
+    fn cloned_interfaces_can_grow_independently() {
+        let mut original: SymbolSet = ["_common"].into_iter().collect();
+        let mut copy = original.clone();
+        assert!(Arc::ptr_eq(&original.0, &copy.0));
+        copy.extend(["_new", "_common"]);
+        original.insert("_old");
+        assert_eq!(original.iter().collect::<Vec<_>>(), ["_common", "_old"]);
+        assert_eq!(copy.iter().collect::<Vec<_>>(), ["_common", "_new"]);
     }
 
     #[test]

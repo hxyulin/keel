@@ -109,10 +109,12 @@ fn read(b: &[u8]) -> Result<Dylib> {
         let trie = b
             .get(offset as usize..offset as usize + size as usize)
             .ok_or("export trie exceeds file")?;
+        let mut export = exports.inserter();
+        let mut weak = weak_exports.inserter();
         walk(trie, |name, flags| {
-            exports.insert(name);
+            export(name);
             if flags & 4 != 0 {
-                weak_exports.insert(name);
+                weak(name);
             }
         })?;
     }
