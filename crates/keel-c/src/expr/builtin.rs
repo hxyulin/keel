@@ -88,9 +88,6 @@ impl<'a> Parser<'a> {
             ),
             "bswap32" => self.builtin_call(Builtin::Bswap, &[UINT], UINT, loc),
             "bswap64" => self.builtin_call(Builtin::Bswap, &[ULONG], ULONG, loc),
-            "clz" | "ctz" | "popcount" | "clzl" | "ctzl" | "popcountl" | "clzll" | "ctzll"
-            | "popcountll" => self.bit_count(base, loc),
-            "ffs" | "ffsl" | "ffsll" => self.ffs(base, loc),
             "isdigit" => self.isdigit(loc),
             "alloca" => {
                 let ptr = self.ptr_type(Ty::Void);
@@ -108,6 +105,14 @@ impl<'a> Parser<'a> {
     /// Builtins whose names come from a binding table rather than a fixed
     /// list, then builtins with declared library equivalents.
     fn table_builtin(&mut self, name: &str, base: &str, loc: Loc) -> R<Expr<'a>> {
+        if let Some((op, ty)) = bit_count(base) {
+            let count = self.builtin_call(op, &[ty], INT, loc)?;
+            return if base.starts_with("parity") {
+                self.binop("&", count, mk(ExprKind::Int(1), INT, loc), loc)
+            } else {
+                Ok(count)
+            };
+        }
         if let Some((op, shape)) = x86_reduction_builtin(base) {
             return self.x86_reduction(op, shape, loc);
         }
@@ -163,27 +168,6 @@ impl<'a> Parser<'a> {
             ty,
             loc,
         ))
-    }
-
-    /// `__builtin_clz`, `ctz` and `popcount`, in each width.
-    fn bit_count(&mut self, base: &str, loc: Loc) -> R<Expr<'a>> {
-        let op = match base.trim_end_matches('l') {
-            "clz" => Builtin::Clz,
-            "ctz" => Builtin::Ctz,
-            _ => Builtin::Popcount,
-        };
-        let arg = if base.ends_with('l') { ULONG } else { UINT };
-        self.builtin_call(op, &[arg], INT, loc)
-    }
-
-    /// `__builtin_ffs` in each width.
-    fn ffs(&mut self, base: &str, loc: Loc) -> R<Expr<'a>> {
-        let arg = match base {
-            "ffs" => INT,
-            "ffsl" => LONG,
-            _ => Ty::Int(IntKind::LLong),
-        };
-        self.builtin_call(Builtin::Ffs, &[arg], INT, loc)
     }
 
     /// `__builtin_isdigit`.
@@ -255,19 +239,28 @@ impl<'a> Parser<'a> {
     }
 
     fn builtin_args(&mut self, n: usize, loc: Loc) -> R<Vec<Expr<'a>>> {
-        self.expect("(")?;
-        let mut args = Vec::new();
-        while !self.eat(")") {
-            if !args.is_empty() {
-                self.expect(",")?;
-            }
-            let e = self.assign()?;
-            args.push(self.rvalue(e));
-        }
+        let args = self.builtin_args_any()?;
         if args.len() != n {
             return Err(Error::new(loc, format!("builtin takes {n} argument(s)")));
         }
         Ok(args)
+    }
+
+    /// A narrow string literal after array decay and pointer casts.
+    fn literal_bytes(&self, mut argument: &Expr<'a>) -> Option<&'a [u8]> {
+        while let ExprKind::Cast(inner) = argument.kind
+            && matches!(argument.ty, Ty::Ptr(_))
+        {
+            argument = inner;
+        }
+        let ExprKind::Addr(inner) = argument.kind else {
+            return None;
+        };
+        let ExprKind::Str(index) = inner.kind else {
+            return None;
+        };
+        let string = &self.strings[index];
+        (string.unit == 1).then_some(string.bytes.strip_suffix(&[0])?)
     }
 
     fn builtin_call(

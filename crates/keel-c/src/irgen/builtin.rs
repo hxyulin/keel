@@ -417,9 +417,23 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     sign
                 }
             }
-            Builtin::Clz | Builtin::Ctz | Builtin::Popcount => {
+            Builtin::Clz | Builtin::Clrsb | Builtin::Ctz | Builtin::Popcount => {
                 let r = match op {
                     Builtin::Clz => ins.clz(vals[0]),
+                    Builtin::Clrsb => {
+                        // Make every sign bit zero. IR clz(0) is the full
+                        // width, including for an input of 0 or -1.
+                        let ty = self.b.function().value_type(vals[0]);
+                        let shift = self
+                            .b
+                            .ins()
+                            .iconst(ty, if ty == Type::I64 { 63 } else { 31 });
+                        let sign = self.b.ins().sshr(vals[0], shift);
+                        let bits = self.b.ins().xor(vals[0], sign);
+                        let count = self.b.ins().clz(bits);
+                        let one = self.b.ins().iconst(ty, 1);
+                        self.b.ins().isub(count, one)
+                    }
                     Builtin::Ctz => ins.ctz(vals[0]),
                     _ => ins.popcnt(vals[0]),
                 };

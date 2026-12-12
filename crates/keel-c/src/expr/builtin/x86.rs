@@ -87,26 +87,14 @@ impl<'a> Parser<'a> {
             ));
         }
         let args = self.builtin_args(1, loc)?;
-        let mut argument = &args[0];
-        loop {
-            match argument.kind {
-                ExprKind::Cast(inner) => argument = inner,
-                ExprKind::Addr(inner) if matches!(inner.kind, ExprKind::Str(_)) => argument = inner,
-                _ => break,
-            }
-        }
-        let ExprKind::Str(index) = argument.kind else {
+        let Some(bytes) = self.literal_bytes(&args[0]) else {
             return Err(Error::new(
                 loc,
                 "CPU capability name must be a string literal",
             ));
         };
-        let string = &self.strings[index];
-        let feature = string
-            .bytes
-            .strip_suffix(&[0])
-            .filter(|_| string.unit == 1)
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        let feature = std::str::from_utf8(bytes)
+            .ok()
             .and_then(crate::x86_cpu::lookup)
             .ok_or_else(|| Error::new(loc, "unknown CPU capability name"))?;
         Ok(mk(

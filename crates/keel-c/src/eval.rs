@@ -308,7 +308,12 @@ fn fold<const LOWERING: bool>(
             })
         }
         ExprKind::Builtin(
-            op @ (Builtin::Bswap | Builtin::Ffs | Builtin::Clz | Builtin::Ctz | Builtin::Popcount),
+            op @ (Builtin::Bswap
+            | Builtin::Ffs
+            | Builtin::Clz
+            | Builtin::Clrsb
+            | Builtin::Ctz
+            | Builtin::Popcount),
             args,
         ) => {
             // Existing builtin signatures are native LP64; do not infer a
@@ -345,6 +350,10 @@ fn fold<const LOWERING: bool>(
                 };
                 u128::from(match op {
                     Builtin::Popcount => low.count_ones(),
+                    Builtin::Clrsb => {
+                        let x = low << (64 - width);
+                        x.leading_ones().max(x.leading_zeros()).min(width) - 1
+                    }
                     Builtin::Ffs if low == 0 => 0,
                     Builtin::Ffs => low.trailing_zeros() + 1,
                     // The result for zero is undefined.

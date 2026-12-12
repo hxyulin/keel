@@ -110,7 +110,9 @@ fn builtin(name: &str, target: Target) -> bool {
     ) {
         return target == Target::X86_64LinuxGnu;
     }
-    if crate::expr::typed_overflow(base).is_some() || crate::expr::generic_overflow(base).is_some()
+    if crate::expr::bit_count(base).is_some()
+        || crate::expr::typed_overflow(base).is_some()
+        || crate::expr::generic_overflow(base).is_some()
     {
         return true;
     }
@@ -176,18 +178,6 @@ fn builtin(name: &str, target: Target) -> bool {
             | "memcpy"
             | "memmove"
             | "memset"
-            | "clz"
-            | "ctz"
-            | "popcount"
-            | "clzl"
-            | "ctzl"
-            | "popcountl"
-            | "clzll"
-            | "ctzll"
-            | "popcountll"
-            | "ffs"
-            | "ffsl"
-            | "ffsll"
             | "isdigit"
             | "alloca"
             | "frame_address"

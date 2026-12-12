@@ -2,16 +2,57 @@
 
 use super::*;
 
+fn nan_payload(bytes: &[u8]) -> Option<u64> {
+    let tag = std::str::from_utf8(bytes.split(|&b| b == 0).next()?).ok()?;
+    if tag.is_empty() {
+        return Some(0);
+    }
+    match crate::lex::parse_integer(tag)? {
+        Tok::Int {
+            value,
+            unsigned: false,
+            longs: 0,
+            ..
+        } => Some(value),
+        _ => None,
+    }
+}
+
 impl<'a> Parser<'a> {
     /// `__builtin_inf`, `__builtin_huge_val` and `__builtin_nan`, in each width.
     pub(super) fn float_constant(&mut self, base: &str, loc: Loc) -> R<Expr<'a>> {
-        let n = usize::from(base.starts_with("nan"));
-        self.builtin_args(n, loc)?;
-        let value = if n == 1 { f64::NAN } else { f64::INFINITY };
+        let args = self.builtin_args(usize::from(base.starts_with("nan")), loc)?;
         let ty = match base {
             "inff" | "huge_valf" | "nanf" => Ty::Float,
             "infl" | "huge_vall" | "nanl" => self.long_double_value(),
             _ => Ty::Double,
+        };
+        let value = if args.is_empty() {
+            f64::INFINITY
+        } else if let Some(payload) = self.literal_bytes(&args[0]).and_then(nan_payload) {
+            // The AST stores both precisions in f64. Set the payload in the
+            // destination format before widening so its low bits survive.
+            if ty == Ty::Float {
+                f64::from(f32::from_bits(
+                    f32::NAN.to_bits() | (payload as u32 & 0x003f_ffff),
+                ))
+            } else {
+                f64::from_bits(f64::NAN.to_bits() | (payload & 0x0007_ffff_ffff_ffff))
+            }
+        } else if let Some(f) = self.library_function(base, loc)?
+            && let Some(sig) = f.ty.func()
+            && sig.ret == ty
+            && !sig.variadic
+            && matches!(sig.params, [p] if p.pointee() == Some(&self.plain_char()))
+        {
+            return self.make_call(f, args, loc);
+        } else {
+            return Err(Error::new(
+                loc,
+                format!(
+                    "__builtin_{base} requires a numeric string literal or a matching declaration of {base}"
+                ),
+            ));
         };
         Ok(mk(ExprKind::Float(value), ty, loc))
     }

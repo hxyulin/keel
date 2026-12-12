@@ -2104,6 +2104,21 @@ pub(crate) fn x86_reduction_builtin(
     Some((operation, shape))
 }
 
+/// The bit-counting families share the same suffixes as typed overflow.
+pub(crate) fn bit_count(name: &str) -> Option<(Builtin, Ty<'static>)> {
+    let stem = name.trim_end_matches('l');
+    let op = match stem {
+        "clz" => Builtin::Clz,
+        "clrsb" => Builtin::Clrsb,
+        "ctz" => Builtin::Ctz,
+        "ffs" => Builtin::Ffs,
+        "popcount" | "parity" => Builtin::Popcount,
+        _ => return None,
+    };
+    let signed = matches!(op, Builtin::Ffs | Builtin::Clrsb);
+    Some((op, builtin_integer_type(&name[stem.len()..], signed)?))
+}
+
 /// Fixed-type GCC overflow families: int, long and long long, signed or
 /// unsigned. Generic mixed-type overflow builtins have different semantics.
 pub(crate) fn typed_overflow(name: &str) -> Option<(OverflowOp, Ty<'static>)> {
@@ -2119,6 +2134,10 @@ pub(crate) fn typed_overflow(name: &str) -> Option<(OverflowOp, Ty<'static>)> {
     .into_iter()
     .find_map(|(prefix, op)| stem.strip_prefix(prefix).map(|s| (op, s)))?;
     let signed = matches!(op, OverflowOp::Sadd | OverflowOp::Ssub | OverflowOp::Smul);
+    Some((op, builtin_integer_type(suffix, signed)?))
+}
+
+fn builtin_integer_type(suffix: &str, signed: bool) -> Option<Ty<'static>> {
     let kind = match (suffix, signed) {
         ("", true) => IntKind::Int,
         ("", false) => IntKind::UInt,
@@ -2128,7 +2147,7 @@ pub(crate) fn typed_overflow(name: &str) -> Option<(OverflowOp, Ty<'static>)> {
         ("ll", false) => IntKind::ULLong,
         _ => return None,
     };
-    Some((op, Ty::Int(kind)))
+    Some(Ty::Int(kind))
 }
 
 fn offset_member_follows(p: &mut Parser, first: bool) -> bool {

@@ -292,6 +292,28 @@ fn literal_runs_preserve_designators_and_integer_conversions() {
     assert_eq!(stored(&m, "flags"), [0, 1, 1]);
 }
 
+#[test]
+fn nan_payloads_keep_low_bits_and_evaluate_dynamic_arguments_once() {
+    let m = compile(
+        r#"
+        double d = __builtin_nan("0x1234");
+        float f = __builtin_nanf("017");
+        float high = __builtin_nanf("0x800001");
+        double nan(const char *);
+        const char *probe(void);
+        double dynamic(void) { return __builtin_nan(probe()); }
+    "#,
+        Target::default(),
+        false,
+    );
+    assert_eq!(stored(&m, "d"), 0x7ff8_0000_0000_1234_u64.to_le_bytes());
+    assert_eq!(stored(&m, "f"), 0x7fc0_000f_u32.to_le_bytes());
+    assert_eq!(stored(&m, "high"), 0x7fc0_0001_u32.to_le_bytes());
+    let ir = m.to_string();
+    assert_eq!(ir.matches("call @probe()").count(), 1, "{ir}");
+    assert_eq!(ir.matches("call @nan(").count(), 1, "{ir}");
+}
+
 /// The zeros after the last initializer are one item, whatever their number.
 #[test]
 fn zero_storage_is_stored_by_size() {

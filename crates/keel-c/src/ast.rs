@@ -271,6 +271,8 @@ pub enum Builtin {
     /// too.
     Signbit,
     Clz,
+    /// Leading bits equal to the sign bit, excluding the sign bit itself.
+    Clrsb,
     Ctz,
     /// One-based least significant set bit; zero for a zero input.
     Ffs,

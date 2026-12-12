@@ -11,6 +11,8 @@ _Static_assert(__builtin_ffsll(-8)==4,"signed conversion");
 _Static_assert(__builtin_clz(1024)==21 && __builtin_clz(-1)==0 && __builtin_clzll(1)==63,"clz");
 _Static_assert(__builtin_ctz(16)==4 && __builtin_ctzl(1L<<40)==40,"ctz");
 _Static_assert(__builtin_popcount(-1)==32 && __builtin_popcountll(-1)==64 && __builtin_popcount(0)==0,"popcount");
+_Static_assert(__builtin_parity(7)==1 && __builtin_parityl(3)==0 && __builtin_parityll(-1)==0,"parity");
+_Static_assert(__builtin_clrsb(0)==31 && __builtin_clrsbl(-1)==63 && __builtin_clrsbll(1LL<<40)==22,"clrsb");
 enum { LOG=31-__builtin_clz(1024) };
 static int bits=__builtin_popcount(7);
 static char slots[__builtin_ctz(16)];
@@ -22,6 +24,8 @@ static long long next(void){++calls;return 1LL<<40;}
 int find32(int n){return __builtin_ffs(n);}
 int findlong(long n){return __builtin_ffsl(n);}
 int find64(long long n){return __builtin_ffsll(n);}
+int parity(unsigned n){return 42;}
+int signbits(int n){return __builtin_clrsb(n);}
 int digit(int n){return !!__builtin_isdigit(n);}
 struct S{int n;};
 typedef const struct S *ConstPointer;
@@ -48,6 +52,9 @@ int test(void){
     struct S s={12};if(generic_write(&s)!=13)return 7;
     calls=0;if(__builtin_constant_p(__builtin_ffsll((calls++,8)))||calls)return 6;
     if(bits!=3)return 8;
+    calls=0;if(__builtin_parityll(next())!=1||calls!=1||__builtin_parity(0)!=0)return 9;
+    calls=0;if(__builtin_clrsbll(next())!=22||calls!=1)return 10;
+    if(signbits(0)!=31||signbits(-1)!=31||signbits(-2)!=30||signbits(0x80000000)!=0)return 11;
     return 0;
 }
 "#;
@@ -67,7 +74,7 @@ fn compile(source: &str, target: Target, debug: bool) -> keel_ir::Module {
 }
 #[test]
 fn builtin_capabilities_and_invalid_calls_match_support() {
-    let queries = "__has_builtin(__builtin_ffs) __has_builtin(__builtin_ffsl) __has_builtin(__builtin_ffsll) __has_builtin(__builtin_isdigit)";
+    let queries = "__has_builtin(__builtin_ffs) __has_builtin(__builtin_ffsl) __has_builtin(__builtin_ffsll) __has_builtin(__builtin_isdigit) __has_builtin(__builtin_parityll) __has_builtin(__builtin_clrsb)";
     for target in Target::ALL {
         let text = keel_c::preprocess(
             queries,
@@ -87,9 +94,9 @@ fn builtin_capabilities_and_invalid_calls_match_support() {
         assert_eq!(
             values,
             if target == Target::Wasm32UnknownUnknown {
-                vec!["0"; 4]
+                vec!["0"; 6]
             } else {
-                vec!["1"; 4]
+                vec!["1"; 6]
             },
             "{target:?}: {text}"
         );
@@ -214,7 +221,7 @@ fn builtins_call_only_library_functions() {
         keel_c::compile(source, "library.c", options)
     };
     for source in [
-        "int parity(unsigned x){return 42;} int f(unsigned x){return __builtin_parity(x);}",
+        "int paritylll(unsigned x){return 42;} int f(unsigned x){return __builtin_paritylll(x);}",
         "static unsigned rotateleft32(unsigned x,unsigned n){return __builtin_rotateleft32(x,n);} unsigned f(void){return rotateleft32(1,2);}",
         "static int toupper(int c){return 1;} int f(int c){return __builtin_toupper(c);}",
         "static void *memcpy(void *d,const void *s,unsigned long n){return d;} void *f(void){return (void *)__builtin_memcpy;}",
