@@ -19,8 +19,8 @@ use std::sync::{Arc, mpsc::SyncSender};
 
 // The two constants are also used for controlled profiling ablations.
 const CACHE_HEADERS: bool = true;
-/// Files are scanned and processed in chunks of at least this many tokens,
-/// each ending with a newline, so a file's tokens are never all live.
+/// Target tokens per chunk. Long lines of ordinary source can also split
+/// between tokens, while directives and macro invocations stay intact.
 const STREAM_CHUNK_TOKENS: usize = 4096;
 
 #[derive(Clone, Debug, Default)]
@@ -491,15 +491,19 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
         )
         .map_err(|e| pp.error(e))?,
     );
+    let mut definition = Vec::new();
     for line in predefined.lines() {
         if dialect.gnu11 && line.starts_with("#define __STRICT_ANSI__ ") {
             continue;
         }
-        pp.define(&scan(
+        definition.clear();
+        Scanner::new(
             line.strip_prefix("#define ").unwrap(),
             &"<built-in>",
             &arena,
-        )?)?;
+        )
+        .fill(&mut definition, usize::MAX, false, &mut pp.continued)?;
+        pp.define(&definition)?;
     }
     pp.native_paths();
     for (name, value) in &options.defines {
@@ -903,7 +907,7 @@ fn next_splice(bytes: &[u8], mut from: usize) -> Option<Range<usize>> {
 /// Advances over physical offsets, including the newlines removed by phase 2.
 struct Locations<'a> {
     source: &'a [u8],
-    next_line: usize,
+    cursor: usize,
     line: u32,
     line_start: usize,
 }
@@ -911,27 +915,21 @@ impl<'a> Locations<'a> {
     fn new(source: &'a str) -> Self {
         Self {
             source: source.as_bytes(),
-            next_line: find_byte(b'\n', source.as_bytes()).map_or(usize::MAX, |n| n + 1),
+            cursor: 0,
             line: 1,
             line_start: 0,
         }
     }
 
-    #[inline]
-    fn at(&mut self, physical: usize) -> (u32, u32) {
-        if physical >= self.next_line {
-            self.advance(physical);
-        }
-        (self.line, (physical - self.line_start + 1) as u32)
-    }
-
-    #[cold]
+    /// Only comments, skipped input and continued lines need a separate
+    /// search. Ordinary spans count newlines as the scanner consumes them.
     fn advance(&mut self, physical: usize) {
-        while self.next_line <= physical {
-            self.line += 1;
-            self.line_start = self.next_line;
-            self.next_line = find_byte(b'\n', &self.source[self.line_start..])
-                .map_or(usize::MAX, |n| self.line_start + n + 1);
+        if self.cursor < physical {
+            for newline in memchr::memchr_iter(b'\n', &self.source[self.cursor..physical]) {
+                self.line += 1;
+                self.line_start = self.cursor + newline + 1;
+            }
+            self.cursor = physical;
         }
     }
 }
@@ -1012,6 +1010,7 @@ struct Scanner<'a> {
     position: ScanPosition<'a>,
     splice: Option<Range<usize>>,
     raw_end: usize,
+    max_bytes: usize,
 }
 
 struct ScanPosition<'a> {
@@ -1040,11 +1039,12 @@ struct FillChunk<'a, 'o> {
     file: FileName<'a>,
     min: usize,
     split_conditionals: bool,
+    max_bytes: usize,
     line_start: usize,
 }
 
 enum FillStop<'a> {
-    Chunk,
+    Chunk(usize),
     Span,
     /// The opener is needed if no later span closes the comment.
     Comment(Token<'a>),
@@ -1074,7 +1074,18 @@ impl<'a> ScanSpan<'a, '_> {
         let b = self.text.as_bytes();
         let file = chunk.file;
         let mut space = position.space;
-        while i < b.len() {
+        let locations = &mut position.locations;
+        if !SPLICED {
+            locations.advance(i);
+        }
+        // Use a byte budget so the hot loop still has a single end check.
+        // The current token, comment or literal always scans to completion.
+        let end = if SPLICED {
+            b.len()
+        } else {
+            b.len().min(i.saturating_add(chunk.max_bytes))
+        };
+        while i < end {
             let first = b[i];
             // Whitespace needs no token location. Advance the cursor once for the
             // entire span; physical newlines remain explicit preprocessing tokens.
@@ -1084,7 +1095,12 @@ impl<'a> ScanSpan<'a, '_> {
                 continue;
             }
             let start = i;
-            let (line, col) = position.locations.at(self.physical::<SPLICED>(i));
+            let physical = self.physical::<SPLICED>(i);
+            if SPLICED {
+                locations.advance(physical);
+            }
+            let line = locations.line;
+            let col = (physical - locations.line_start + 1) as u32;
             let token = |text: &'a str, space| Token {
                 text,
                 space,
@@ -1102,12 +1118,17 @@ impl<'a> ScanSpan<'a, '_> {
                 });
                 i += 1;
                 space = true;
+                if !SPLICED {
+                    locations.line += 1;
+                    locations.line_start = i;
+                    locations.cursor = i;
+                }
                 if chunk.out.len() >= chunk.min
                     || (chunk.split_conditionals && conditional(&chunk.out[chunk.line_start..]))
                 {
                     position.i = self.physical::<SPLICED>(i);
                     position.space = space;
-                    return Ok(FillStop::Chunk);
+                    return Ok(FillStop::Chunk(chunk.out.len()));
                 }
                 chunk.line_start = chunk.out.len();
                 continue;
@@ -1129,6 +1150,10 @@ impl<'a> ScanSpan<'a, '_> {
                             return Ok(FillStop::Comment(token("", false)));
                         };
                         i = content + end + 2;
+                        if !SPLICED {
+                            locations.cursor = content;
+                            locations.advance(i);
+                        }
                         space = true;
                         continue;
                     }
@@ -1154,15 +1179,7 @@ impl<'a> ScanSpan<'a, '_> {
                 position.space = space;
                 return Ok(FillStop::Literal { start, quote });
             }
-            if first == b'<'
-                && header_position(&chunk.out[chunk.line_start..])
-                && let Some(end) = memchr::memchr2(b'>', b'\n', &b[i + 1..])
-                && b[i + 1 + end] == b'>'
-            {
-                // A literal header is one preprocessing token. Commas, spaces
-                // and macro names inside it are part of the file name.
-                i += end + 2;
-            } else if let Some(LiteralEnd::Closed(end)) = literal {
+            if let Some(LiteralEnd::Closed(end)) = literal {
                 i = end;
             } else if quote == Some(i) {
                 // Directives and inactive groups can contain unmatched quotes.
@@ -1180,6 +1197,14 @@ impl<'a> ScanSpan<'a, '_> {
                 b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'~' | b'?' | b';' | b','
             ) {
                 i += 1;
+            } else if first == b'<'
+                && header_position(&chunk.out[chunk.line_start..])
+                && let Some(end) = memchr::memchr2(b'>', b'\n', &b[i + 1..])
+                && b[i + 1 + end] == b'>'
+            {
+                // A literal header is one preprocessing token. Commas, spaces
+                // and macro names inside it are part of the file name.
+                i += end + 2;
             } else if let Some((raw, canonical)) = digraph(&b[i..]) {
                 i += raw.len();
                 normalized = Some(canonical);
@@ -1206,6 +1231,15 @@ impl<'a> ScanSpan<'a, '_> {
         }
         position.i = self.physical::<SPLICED>(i);
         position.space = space;
+        if !SPLICED {
+            locations.cursor = i;
+        }
+        if i < b.len()
+            && chunk.out.len() - chunk.line_start >= chunk.min.max(2)
+            && chunk.out[chunk.line_start].text != "#"
+        {
+            return Ok(FillStop::Chunk(chunk.line_start));
+        }
         Ok(FillStop::Span)
     }
 }
@@ -1234,6 +1268,7 @@ impl<'a> Scanner<'a> {
             },
             splice: next_splice(source.as_bytes(), i),
             raw_end: 0,
+            max_bytes: usize::MAX,
         };
         scanner.set_raw_end(i);
         scanner
@@ -1248,17 +1283,25 @@ impl<'a> Scanner<'a> {
         });
     }
 
-    /// Appends tokens until a logical newline after the requested token count,
-    /// or after a conditional that can begin an inactive group.
+    /// Returns the end of the last complete line in the chunk, or None
+    /// at EOF. Incomplete lines can occur only in ordinary program text.
     fn fill(
         &mut self,
         out: &mut Vec<Token<'a>>,
         min: usize,
         split_conditionals: bool,
         continued: &mut ContinuedLine,
-    ) -> Result<bool, Diagnostic> {
-        let line_start = out.len();
+    ) -> Result<Option<usize>, Diagnostic> {
+        let line_start = if split_conditionals { 0 } else { out.len() };
+        // One carried token resumes a direct emission. With more than
+        // one, the line needs expansion or remapping; scan it to the end.
+        let max_bytes = if split_conditionals && out.len() <= 1 {
+            self.max_bytes
+        } else {
+            usize::MAX
+        };
         let mut chunk = FillChunk {
+            max_bytes,
             out,
             file: self.file,
             min,
@@ -1279,7 +1322,7 @@ impl<'a> Scanner<'a> {
                 self.fill_continued(&mut chunk, continued)?
             };
             match stop {
-                FillStop::Chunk => return Ok(false),
+                FillStop::Chunk(end) => return Ok(Some(end)),
                 FillStop::Span => {}
                 FillStop::Literal { .. } => {
                     unreachable!("continued literals are handled within their span")
@@ -1291,7 +1334,7 @@ impl<'a> Scanner<'a> {
                 }
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
     #[cold]
@@ -1408,7 +1451,7 @@ impl<'a> Scanner<'a> {
         out: &mut Vec<Token<'a>>,
         lazy: bool,
         continued: &mut ContinuedLine,
-    ) -> Result<bool, Diagnostic> {
+    ) -> Result<Option<usize>, Diagnostic> {
         let lazy = lazy && u32::try_from(self.source.len()).is_ok();
         let mut from = self.position.i;
         let mut depth = 0usize;
@@ -1418,19 +1461,19 @@ impl<'a> Scanner<'a> {
                 self.skipped(lazy, from..line, out);
                 self.position.i = line;
                 self.position.space = true;
-                return Ok(true);
+                return Ok(None);
             }
             let start = out.len();
             self.skipped(lazy, from..line, out);
             let directive = out.len();
-            let done = self.fill_line(line, out, continued)?;
+            let end = self.fill_line(line, out, continued)?;
             let name = match out.get(directive..) {
                 Some([marker, name, ..]) if marker.text == "#" => name.text,
                 _ => "",
             };
             match name {
                 "if" | "ifdef" | "ifndef" => depth += 1,
-                "elif" | "else" | "endif" if depth == 0 => return Ok(done),
+                "elif" | "else" | "endif" if depth == 0 => return Ok(end),
                 "endif" => depth -= 1,
                 "elif" | "else" => {}
                 _ => out.truncate(start),
@@ -1438,9 +1481,9 @@ impl<'a> Scanner<'a> {
             if out.len() != start {
                 from = self.position.i;
             }
-            if done {
+            if end.is_none() {
                 self.skipped(lazy, from..self.position.i, out);
-                return Ok(true);
+                return Ok(None);
             }
         }
     }
@@ -1477,7 +1520,7 @@ impl<'a> Scanner<'a> {
         line: usize,
         out: &mut Vec<Token<'a>>,
         continued: &mut ContinuedLine,
-    ) -> Result<bool, Diagnostic> {
+    ) -> Result<Option<usize>, Diagnostic> {
         self.position.i = line;
         self.position.space = true;
         self.fill(out, out.len() + 1, false, continued)
@@ -1734,7 +1777,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         }
     }
 
-    fn emit(&mut self, ts: &[Token<'a>]) -> Result<(), Diagnostic> {
+    fn emit(&mut self, ts: &[Token<'a>], end_line: bool) -> Result<(), Diagnostic> {
         let mut prev: Option<(FileName<'a>, u32)> = None;
         for t in ts {
             if t.text.is_empty() {
@@ -1783,8 +1826,10 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             }
         }
         if let Some((file, line)) = prev {
-            self.end_output_line();
-            self.output_next = Some((file, line + 1));
+            if end_line {
+                self.end_output_line();
+            }
+            self.output_next = Some((file, line + u32::from(end_line)));
         }
         Ok(())
     }
@@ -1793,7 +1838,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             return Ok(());
         }
         let expanded = self.expand(pending, 0)?;
-        self.emit(&expanded)?;
+        self.emit(&expanded, true)?;
         pending.clear();
         self.recycle(expanded);
         Ok(())
@@ -1928,9 +1973,8 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         Some(header.restore(self.arena, path))
     }
 
-    /// Processes `scanner`'s tokens in line-aligned chunks of `chunk`. While
-    /// a header's guard is scanned, `kept` collects the tokens later
-    /// inclusions process, or all of them if `keep_all`.
+    /// While scanning a header's guard, collect the tokens that later
+    /// inclusions process in `kept`, or all of them if `keep_all`.
     fn stream(
         &mut self,
         scanner: &mut Scanner<'a>,
@@ -1939,8 +1983,14 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         kept: &mut Option<Vec<Token<'a>>>,
         keep_all: bool,
     ) -> Result<(), Diagnostic> {
+        // Avoid splitting typical lines before the token target. Header
+        // caches retain complete logical lines regardless of their length.
+        if state.guard.is_none() {
+            scanner.max_bytes = self.stream_chunk.max(1).saturating_mul(8);
+        }
+        let mut keep = 0;
         loop {
-            chunk.clear();
+            chunk.truncate(keep);
             // Inactive lines are skipped, and placeholders stand for them
             // where tokens are kept, except for the batch cache. Before a
             // guard group opens, scan line by line so that skipping can start
@@ -1953,18 +2003,22 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 Some(GuardState::Start | GuardState::Ifndef(_)) => (false, false, 1),
                 Some(_) => (true, kept.is_some(), self.stream_chunk),
             };
-            let done = if skippable && state.stack.last().is_some_and(|c| !c.active) {
+            let end = if skippable && state.stack.last().is_some_and(|c| !c.active) {
                 scanner.skip(chunk, lazy, &mut self.continued)?
             } else {
                 scanner.fill(chunk, min, skippable, &mut self.continued)?
             };
             let was = state.guard.as_ref().map(|scan| scan.state);
-            if let Err(error) = self.lines(chunk, state) {
+            let complete = end.unwrap_or(chunk.len());
+            if let Err(error) = self.lines(&chunk[..complete], state) {
                 // Report a lexical error anywhere in the file before any
                 // directive error, as when the whole file was scanned first.
                 loop {
                     chunk.clear();
-                    if scanner.fill(chunk, self.stream_chunk, false, &mut self.continued)? {
+                    if scanner
+                        .fill(chunk, self.stream_chunk, false, &mut self.continued)?
+                        .is_none()
+                    {
                         return Err(error);
                     }
                 }
@@ -1977,8 +2031,23 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 scan.keep(was, chunk, state.guard_closed_at, kept);
             }
             state.guard_closed_at = None;
-            if done {
-                return Ok(());
+            let Some(end) = end else { return Ok(()) };
+            keep = chunk.len() - end;
+            if keep != 0 {
+                let tail = &chunk[end..];
+                let last = tail[keep - 1];
+                if last.text != "#"
+                    && last.emission == Emission::Plain
+                    && last.line == tail[keep - 2].line
+                    && self.can_emit_directly(tail, state)
+                {
+                    // Keep one token on the same line. It resumes emission at
+                    // the current column and prevents a later # starting a directive.
+                    self.emit(&tail[..keep - 1], false)?;
+                    keep = 1;
+                }
+                let start = chunk.len() - keep;
+                chunk.copy_within(start.., 0);
             }
         }
     }
@@ -1987,17 +2056,15 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
     /// token except perhaps the last.
     fn lines(&mut self, tokens: &[Token<'a>], state: &mut FileState<'a>) -> Result<(), Diagnostic> {
         let mut end = 0;
-        for line in tokens.split_inclusive(|t| t.text == "\n") {
-            end += line.len();
-            let line = match line.split_last() {
-                Some((last, line)) if last.text == "\n" => line,
-                _ => line,
-            };
+        for line in tokens.split(|t| t.emission == Emission::Newline) {
+            end += line.len() + 1;
+            if line.is_empty() {
+                continue;
+            }
             if let Some(scan) = &mut state.guard
-                && !line.is_empty()
                 && scan.line(line)
             {
-                state.guard_closed_at = Some(end);
+                state.guard_closed_at = Some(end.min(tokens.len()));
             }
             self.physical_line(line, state)?;
         }
@@ -2011,6 +2078,17 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         self.flush(&mut state.pending)?;
         self.include_stack.pop();
         Ok(())
+    }
+
+    // With nothing pending, macro-free text cannot participate in a
+    // multiline invocation. Its locations must already match any #line.
+    fn can_emit_directly(&self, line: &[Token<'a>], state: &FileState<'a>) -> bool {
+        state.pending.is_empty()
+            && state.line_delta == 0
+            && line
+                .first()
+                .is_some_and(|t| same_file(t.file, state.logical_file))
+            && !line.iter().any(|t| self.candidate(t).is_some())
     }
 
     /// Processes one physical line: text joins the pending run, and a
@@ -2027,17 +2105,8 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 return self.skipped_lines(t.file, t.line as usize..t.col as usize, state);
             }
             if active {
-                // A macro-free line with nothing pending cannot participate
-                // in a multiline invocation. Emit it directly, especially
-                // for large generated tables of numeric literals.
-                if state.pending.is_empty()
-                    && state.line_delta == 0
-                    && physical
-                        .first()
-                        .is_some_and(|t| same_file(t.file, state.logical_file))
-                    && !physical.iter().any(|t| self.candidate(t).is_some())
-                {
-                    return self.emit(physical);
+                if self.can_emit_directly(physical, state) {
+                    return self.emit(physical, true);
                 }
                 let start = state.pending.len();
                 state.pending.extend_from_slice(physical);
@@ -2833,8 +2902,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
     fn candidate(&self, t: &Token<'a>) -> Option<Option<&'a Macro<'a>>> {
         let name = t.text;
         let first = name.as_bytes().first().copied().unwrap_or(0);
-        if !(first.is_ascii_alphabetic() || first == b'_' || first >= 128)
-            || (t.no_expand && !(self.in_condition && name == "defined"))
+        if !pp_identifier_start(first) || (t.no_expand && !(self.in_condition && name == "defined"))
         {
             return None;
         }
@@ -3537,6 +3605,7 @@ mod scanner_tests {
                 file,
                 min: usize::MAX,
                 split_conditionals: false,
+                max_bytes: usize::MAX,
                 line_start: 0,
             };
             assert!(matches!(
@@ -3559,12 +3628,12 @@ mod scanner_tests {
                 let mut actual = Vec::new();
                 let mut continued = ContinuedLine::default();
                 loop {
-                    let done = scanner.fill(&mut got, min, false, &mut continued).unwrap();
+                    let end = scanner.fill(&mut got, min, false, &mut continued).unwrap();
                     actual.extend(
                         got.drain(..)
                             .map(|t| (t.spelling(), (t.line, t.col), t.space, t.emission)),
                     );
-                    if done {
+                    if end.is_none() {
                         break;
                     }
                 }
@@ -3584,6 +3653,7 @@ mod scanner_tests {
             scanner
                 .fill(&mut out, usize::MAX, false, &mut continued)
                 .unwrap()
+                .is_none()
         );
         assert_eq!(out.iter().filter(|t| t.text == "\n").count(), 128);
         assert!(continued.text.capacity() <= 256);
@@ -3626,8 +3696,8 @@ mod scanner_tests {
         }
     }
 
-    /// Small chunks put a boundary after every line; one unbounded chunk
-    /// scans the whole file first. Output and diagnostics must agree.
+    /// Small chunks can split ordinary text within a line. Output and
+    /// diagnostics must agree with scanning the whole file first.
     #[test]
     fn streamed_main_file_matches_whole_file_scan() {
         for src in [
@@ -3650,10 +3720,17 @@ mod scanner_tests {
             "#define F(a, b) a + b\nF(1,\n2) F\n(3,\n\n4)\n__LINE__\n",
             "#line 100 \"v.c\"\n__LINE__ __FILE__\n#line 7\n__LINE__\nlast\n",
             "int a;\n\n\n\n\n\n\n\n\n\n\nint b;\n",
+            // A split must not start a directive, lose a line marker, or
+            // separate a function-like macro from the rest of its invocation.
+            "1,2,3,4,#if 0\n1,2,3,4,%:include <a, b>\n",
+            "1,2,3,4,/* x\ny */5,6,7,8,__LINE__\n9,10,11,12,13",
+            "#define F(a, b) b + a\n1,2,3,4,F\n(1,2) F(3,\n4)\n",
+            "#line 123 \"x.h\"\n1,2,3,4,5,6,7,8,__LINE__ __FILE__\n",
             // Errors keep their locations and lexical errors stay first.
             "#if 1\nint a;\n",
             "#else\n",
             "#error stop\n/* unterminated",
+            "1,2,3,4,5,6,7,8,\"unfinished\n/* unterminated",
             "#if 1\n#endif\n\"unterminated",
             "int a;\n#include \"missing-header.h\"\n'x",
             "#include \"missing-header.h\"\n",
@@ -3667,6 +3744,23 @@ mod scanner_tests {
             chunked("#error stop\nok\n/* unterminated", 1),
             "error chunk.c:3:1: unterminated comment"
         );
+    }
+
+    #[test]
+    fn long_ordinary_line_reuses_the_scan_buffer() {
+        let src = format!("// data\nunsigned char a[] = {{{}}};", "1,".repeat(16_384));
+        let (text, stats) = preprocess_inner::<true>(
+            &src,
+            "chunk.c",
+            &PreprocessOptions::default(),
+            &PreprocessDialect::default(),
+            None,
+            128,
+            None,
+        )
+        .unwrap();
+        assert_eq!(text, chunked(&src, usize::MAX));
+        assert!(stats.token_bytes < 4096 * std::mem::size_of::<Token>());
     }
 
     /// Later inclusions skip a defined guard group and process the kept
