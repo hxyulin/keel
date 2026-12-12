@@ -71,28 +71,78 @@ pub(crate) fn propagate(
     addresses: &mut Addresses,
     max_scans: Option<usize>,
 ) {
-    let mut scans = 0;
-    loop {
-        if max_scans.is_some_and(|limit| scans >= limit) {
-            break;
-        }
-        scans += 1;
-        let before = addresses.len();
+    // Most functions present definitions before uses. A second sweep
+    // is useful only if a missing base preceded a new address.
+    for _ in 0..max_scans.unwrap_or(2) {
+        let mut missing = false;
+        let mut retry = false;
         for i in insts.clone() {
             if let InstData::Binary {
                 op: BinaryOp::Ptradd,
                 args,
             } = *f.inst_data(i)
-                && let Some(&(slot, offset)) = addresses.get(&f.resolve(args[0]))
-                && let Some(n) = int_const(f, args[1]).and_then(|n| usize::try_from(n).ok())
-                && let Some(end) = access_end(f, slot, offset, n)
-                && f.resolve(f.first_result(i)) == f.first_result(i)
             {
-                addresses.insert(f.first_result(i), (slot, end));
+                let Some(&base) = addresses.get(&f.resolve(args[0])) else {
+                    missing = true;
+                    continue;
+                };
+                retry |= extend_address(f, addresses, base, i, args[1]) && missing;
             }
         }
-        if addresses.len() == before {
-            break;
+        if !retry {
+            return;
+        }
+    }
+    if max_scans.is_none() {
+        finish_paths(f, insts, addresses);
+    }
+}
+
+fn extend_address(
+    f: &Function,
+    addresses: &mut Addresses,
+    (slot, offset): (StackSlot, usize),
+    inst: Inst,
+    addend: Value,
+) -> bool {
+    let result = f.first_result(inst);
+    if let Some(n) = int_const(f, addend).and_then(|n| usize::try_from(n).ok())
+        && let Some(end) = access_end(f, slot, offset, n)
+        && f.resolve(result) == result
+    {
+        return addresses.insert(result, (slot, end)).is_none();
+    }
+    false
+}
+
+/// A long chain in reverse layout would require a full scan per
+/// addition. Visit the remaining users as their base becomes known.
+fn finish_paths(f: &Function, insts: impl Iterator<Item = Inst>, addresses: &mut Addresses) {
+    let mut users = crate::user_lists::UserLists::new(f.num_values(), 0);
+    let mut ready = Vec::new();
+    for i in insts {
+        if let InstData::Binary {
+            op: BinaryOp::Ptradd,
+            args,
+        } = *f.inst_data(i)
+            && !addresses.contains_key(&f.first_result(i))
+        {
+            let base = f.resolve(args[0]);
+            if users.last(base).is_none() && addresses.contains_key(&base) {
+                ready.push(base);
+            }
+            users.push(base, i);
+        }
+    }
+    while let Some(value) = ready.pop() {
+        let base = addresses[&value];
+        for i in users.get(value) {
+            let InstData::Binary { args, .. } = *f.inst_data(i) else {
+                unreachable!()
+            };
+            if extend_address(f, addresses, base, i, args[1]) {
+                ready.push(f.first_result(i));
+            }
         }
     }
 }

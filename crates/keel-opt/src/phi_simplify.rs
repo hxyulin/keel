@@ -4,7 +4,11 @@
 //! anchors the parameter. An unanchored cycle is not a copy. Every edge is
 //! considered, including both arms of one branch and unreachable predecessors.
 
-use crate::{incoming_edges::IncomingEdges, scratch::Scratch};
+use crate::{
+    incoming_edges::{IncomingEdges, prune_params},
+    scratch::Scratch,
+    user_lists::UserLists,
+};
 use keel_ir::dominators::DominatorTree;
 use keel_ir::{Block, EntityRef, Function, Inst, Type, Value, ValueDef};
 
@@ -54,7 +58,7 @@ pub fn run(func: &mut Function) -> bool {
     let analysis = crate::analysis::get(func);
     let dom = &analysis.dom;
     // Record the blocks each value is passed to while indexing the edges.
-    let mut users = UserLists::new(func.num_values());
+    let mut users = UserLists::new(func.num_values(), 0);
     let incoming = IncomingEdges::new(func, |dest| {
         for &arg in &dest.args {
             users.push(func.resolve(arg), dest.block);
@@ -70,23 +74,16 @@ pub fn run(func: &mut Function) -> bool {
     let mut changed = false;
     while let Some(block) = work.pop() {
         queued[block.index()] = false;
-        for index in (0..func.block_params(block).len()).rev() {
-            let param = func.block_params(block)[index];
-            let Some(value) = replacement(func, dom, block, param, index, incoming.get(block))
-            else {
-                continue;
+        let edges = incoming.get(block);
+        changed |= prune_params(func, block, edges, |func, index, param| {
+            let Some(value) = replacement(func, dom, block, param, index, edges) else {
+                return false;
             };
             if func.resolve(param) == param {
                 func.replace_all_uses(param, value);
             }
-            func.remove_block_param(block, index);
-            for &(branch, edge) in incoming.get(block) {
-                func.remove_branch_arg(branch, edge, index);
-            }
             // The parameter's users now pass `value`.
-            let mut node = users.head[param.index()];
-            while node != NIL {
-                let (user, next) = users.nodes[node as usize];
+            for user in users.get(param) {
                 if Some(user) != func.entry_block()
                     && dom.is_reachable(user)
                     && !queued[user.index()]
@@ -94,11 +91,10 @@ pub fn run(func: &mut Function) -> bool {
                     queued[user.index()] = true;
                     work.push(user);
                 }
-                node = next;
             }
             users.move_list(param, value);
-            changed = true;
-        }
+            true
+        });
     }
     changed
 }
@@ -137,20 +133,18 @@ pub(crate) fn forward_entry_pointers(func: &mut Function) -> bool {
         return false;
     }
 
-    let mut outgoing = vec![None; func.num_values()];
-    let mut edges = Vec::new();
-    let mut work = Vec::new();
+    let mut outgoing = UserLists::new(func.num_values(), 0);
+    let mut work = Scratch::new();
     let incoming = IncomingEdges::new(func, |dest| {
         for (&param, &arg) in func.block_params(dest.block).iter().zip(&dest.args) {
             if origins[param.index()] != Origin::Pending {
                 continue;
             }
             let arg = func.resolve(arg);
-            let first = &mut outgoing[arg.index()];
-            if first.is_none() && origins[arg.index()] != Origin::Pending {
+            if outgoing.last(arg).is_none() && origins[arg.index()] != Origin::Pending {
                 work.push(arg);
             }
-            edges.push((param, first.replace(edges.len())));
+            outgoing.push(arg, param);
         }
     });
     if !incoming.get(entry).is_empty() {
@@ -158,7 +152,7 @@ pub(crate) fn forward_entry_pointers(func: &mut Function) -> bool {
         return false;
     }
 
-    propagate_origins(&outgoing, &edges, &mut origins, &mut work);
+    propagate_origins(&outgoing, &mut origins, &mut work);
     for candidate in candidates {
         if origins[candidate.index()] == Origin::Pending {
             // An unanchored cycle cannot prove equality. Its users must
@@ -167,22 +161,17 @@ pub(crate) fn forward_entry_pointers(func: &mut Function) -> bool {
             work.push(candidate);
         }
     }
-    propagate_origins(&outgoing, &edges, &mut origins, &mut work);
+    propagate_origins(&outgoing, &mut origins, &mut work);
 
     let mut changed = false;
     for &block in blocks.iter().skip(1) {
-        for index in (0..func.block_params(block).len()).rev() {
-            let param = func.block_params(block)[index];
+        changed |= prune_params(func, block, incoming.get(block), |func, _, param| {
             let Origin::Entry(arg) = origins[param.index()] else {
-                continue;
+                return false;
             };
             func.replace_all_uses(param, arg);
-            func.remove_block_param(block, index);
-            for &(branch, edge) in incoming.get(block) {
-                func.remove_branch_arg(branch, edge, index);
-            }
-            changed = true;
-        }
+            true
+        });
     }
     changed
 }
@@ -194,18 +183,10 @@ enum Origin {
     Other,
 }
 
-fn propagate_origins(
-    outgoing: &[Option<usize>],
-    edges: &[(Value, Option<usize>)],
-    origins: &mut [Origin],
-    work: &mut Vec<Value>,
-) {
+fn propagate_origins(outgoing: &UserLists<Value>, origins: &mut [Origin], work: &mut Vec<Value>) {
     while let Some(value) = work.pop() {
         let origin = origins[value.index()];
-        let mut edge = outgoing[value.index()];
-        while let Some(index) = edge {
-            let (user, next) = edges[index];
-            edge = next;
+        for user in outgoing.get(value) {
             let recorded = &mut origins[user.index()];
             let joined = if *recorded == Origin::Pending || *recorded == origin {
                 origin
@@ -216,53 +197,6 @@ fn propagate_origins(
                 *recorded = joined;
                 work.push(user);
             }
-        }
-    }
-}
-
-const NIL: u32 = u32::MAX;
-
-/// For each value, the blocks it is passed to, in insertion order: linked
-/// lists threaded through one node array instead of a vector per value.
-struct UserLists {
-    head: Scratch<u32>,
-    tail: Scratch<u32>,
-    /// (user, next node)
-    nodes: Vec<(Block, u32)>,
-}
-
-impl UserLists {
-    fn new(values: usize) -> Self {
-        Self {
-            head: Scratch::filled(values, NIL),
-            tail: Scratch::filled(values, NIL),
-            nodes: Vec::new(),
-        }
-    }
-
-    fn push(&mut self, value: Value, user: Block) {
-        let node = u32::try_from(self.nodes.len()).expect("user list overflow");
-        self.nodes.push((user, NIL));
-        self.link(value, node, node);
-    }
-
-    /// Appends the chained nodes `first..=last` to `value`'s list.
-    fn link(&mut self, value: Value, first: u32, last: u32) {
-        let v = value.index();
-        match self.tail[v] {
-            NIL => self.head[v] = first,
-            tail => self.nodes[tail as usize].1 = first,
-        }
-        self.tail[v] = last;
-    }
-
-    /// Empties `from`'s list onto the end of `to`'s.
-    fn move_list(&mut self, from: Value, to: Value) {
-        let (first, last) = (self.head[from.index()], self.tail[from.index()]);
-        self.head[from.index()] = NIL;
-        self.tail[from.index()] = NIL;
-        if first != NIL {
-            self.link(to, first, last);
         }
     }
 }

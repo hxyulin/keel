@@ -40,10 +40,15 @@ macro_rules! pooled {
 pooled! {
     u32 => U32S,
     bool => BOOLS,
+    Option<bool> => TRUTH,
+    (Block, bool, Option<(usize, Option<bool>)>) => DOM_WALK,
     Inst => INSTS,
     Block => BLOCKS,
     Value => VALUES,
+    (u32, u32) => LIST_ENDS,
     (u32, Inst) => USES,
+    (u32, Block) => BLOCK_USERS,
+    (u32, Value) => VALUE_USERS,
     (Inst, usize) => EDGES,
 }
 

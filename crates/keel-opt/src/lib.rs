@@ -137,6 +137,7 @@ mod switch_membership;
 mod switch_tables;
 mod switch_values;
 mod thread_constant_edges;
+mod user_lists;
 
 /// A replaceable optimization pass. Function passes implement `run`; module
 /// passes implement `run_module` and return false from `run`.

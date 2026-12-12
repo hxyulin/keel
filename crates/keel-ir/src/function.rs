@@ -2026,20 +2026,42 @@ impl Function {
     /// must be unused (or replaced). Branches to `block` still pass the
     /// argument; the caller removes it from each of them.
     pub fn remove_block_param(&mut self, block: Block, index: usize) -> Value {
+        let value = self
+            .block_values
+            .remove(&mut self.blocks[block].params, index);
+        self.renumber_block_params(block, index);
+        value
+    }
+
+    /// Retains the selected parameters in order. The caller must replace
+    /// uses of discarded parameters and filter incoming arguments with the
+    /// same mask. Removing an entry parameter clears its argument contracts.
+    ///
+    /// # Panics
+    ///
+    /// Panics before mutation if the mask length differs from the parameter count.
+    pub fn retain_block_params(&mut self, block: Block, keep: &[bool]) {
+        assert_eq!(self.block_params(block).len(), keep.len());
+        let Some(first) = keep.iter().position(|&yes| !yes) else {
+            return;
+        };
+        let mut mask = keep.iter();
+        self.block_values
+            .retain(&mut self.blocks[block].params, |_| *mask.next().unwrap());
+        self.renumber_block_params(block, first);
+    }
+
+    fn renumber_block_params(&mut self, block: Block, index: usize) {
         if self.entry_block() == Some(block) {
             self.attrs.contract.parameters.clear();
             self.attrs.contract.parameter_ranges.clear();
         }
-        let value = self
-            .block_values
-            .remove(&mut self.blocks[block].params, index);
         let params = self.block_values.get(self.blocks[block].params);
         for (n, &param) in params.iter().enumerate().skip(index) {
             if matches!(self.values[param].def, ValueDef::Param(..)) {
                 self.values[param].def = ValueDef::Param(block, n as u32);
             }
         }
-        value
     }
 
     /// Makes every use of `old` read `new` instead. `old`'s defining
@@ -3658,7 +3680,11 @@ exit(v1:i64):
         let acc = Value::new(4);
         let zero = Value::new(2);
         func.replace_all_uses(acc, zero);
-        func.remove_block_param(header, 0);
+        let mut single = func.clone();
+        single.remove_block_param(header, 0);
+        func.retain_block_params(header, &[false, true]);
+        assert_eq!(func.block_params(header), single.block_params(header));
+        assert_eq!(single.value_def(acc), ValueDef::Alias(zero));
         assert_eq!(func.resolve(acc), zero);
         assert_eq!(func.value_def(acc), ValueDef::Alias(zero));
     }

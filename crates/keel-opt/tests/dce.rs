@@ -27,12 +27,14 @@ fn repeated_edge_arguments_stay_live_and_unused_parameters_die() {
     let input = func.append_block_param(entry, Type::I32);
     let one = func.ins(InsertPoint::End(entry)).iconst(Type::I64, 1);
     let dead = func.ins(InsertPoint::End(entry)).iconst(Type::I64, 99);
+    func.append_block_param(join, Type::I64);
     let a = func.append_block_param(join, Type::I64);
+    func.append_block_param(join, Type::I64);
     let b = func.append_block_param(join, Type::I64);
     func.append_block_param(join, Type::I64);
     let dest = BlockCall {
         block: join,
-        args: vec![one, one, dead],
+        args: vec![dead, one, dead, one, dead],
     };
     func.append_inst(
         entry,
@@ -51,7 +53,7 @@ fn repeated_edge_arguments_stay_live_and_unused_parameters_die() {
             .run(&mut func, &Default::default())
     );
     keel_ir::verify(&func).unwrap();
-    assert_eq!(func.block_params(join).len(), 2);
+    assert_eq!(func.block_params(join), [a, b]);
     assert!(
         func.layout_insts()
             .flat_map(|(_, i)| func.inst_data(i).branch_dests())

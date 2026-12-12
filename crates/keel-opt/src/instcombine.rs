@@ -173,16 +173,14 @@ impl Uses<'_> {
         if !self.single(func, value) {
             return false;
         }
-        let mut found = false;
-        users.get(func).for_each(value, |user| {
-            found = matches!(
+        users.get(func).lists.last(value).is_some_and(|user| {
+            matches!(
                 *func.inst_data(user),
                 InstData::Icmp { cond: IntCC::Eq | IntCC::Ne, args }
                     if args.iter().any(|&v| func.resolve(v) == value)
                         && args.iter().any(|&v| int_bits(func, v) == Some(0))
-            );
-        });
-        found
+            )
+        })
     }
 }
 
@@ -210,8 +208,10 @@ impl LazyUsers {
 
     fn get(&self, func: &Function) -> &Users {
         self.users.get_or_init(|| {
-            let mut users = Users::default();
-            users.resize(self.values);
+            let mut users = Users {
+                lists: crate::user_lists::UserLists::new(self.values, 0),
+                len: Scratch::filled(self.values, 0),
+            };
             for (_, inst) in func.layout_insts() {
                 if inst.index() < self.insts {
                     func.inst_data(inst)
@@ -246,68 +246,30 @@ impl LazyUsers {
     }
 }
 
-const NIL: u32 = u32::MAX;
-
-/// The users of each value, in insertion order, as linked lists threaded
-/// through one node array instead of a vector per value. Only values below
-/// the last `resize` have lists.
-#[derive(Default)]
 struct Users {
-    head: Vec<u32>,
-    tail: Vec<u32>,
-    len: Vec<u32>,
-    /// (user, next node)
-    nodes: Vec<(Inst, u32)>,
+    lists: crate::user_lists::UserLists<Inst>,
+    len: Scratch<u32>,
 }
 
 impl Users {
     fn resize(&mut self, values: usize) {
-        self.head.resize(values, NIL);
-        self.tail.resize(values, NIL);
+        self.lists.resize(values);
         self.len.resize(values, 0);
     }
 
     fn push(&mut self, value: Value, user: Inst) {
-        let v = value.index();
-        let node = u32::try_from(self.nodes.len()).expect("user list overflow");
-        self.nodes.push((user, NIL));
-        match self.tail[v] {
-            NIL => self.head[v] = node,
-            last => self.nodes[last as usize].1 = node,
-        }
-        self.tail[v] = node;
-        self.len[v] += 1;
+        self.lists.push(value, user);
+        self.len[value.index()] += 1;
     }
 
-    /// Unlinks every occurrence of `user` from `value`'s list.
     fn remove(&mut self, value: Value, user: Inst) {
-        let v = value.index();
-        let (mut prev, mut node) = (NIL, self.head[v]);
-        while node != NIL {
-            let (inst, next) = self.nodes[node as usize];
-            if inst == user {
-                match prev {
-                    NIL => self.head[v] = next,
-                    prev => self.nodes[prev as usize].1 = next,
-                }
-                if next == NIL {
-                    self.tail[v] = prev;
-                }
-                self.len[v] -= 1;
-            } else {
-                prev = node;
-            }
-            node = next;
-        }
+        self.len[value.index()] -= self.lists.remove(value, user);
     }
 
-    fn for_each(&self, value: Value, mut f: impl FnMut(Inst)) {
-        let mut node = self.head[value.index()];
-        while node != NIL {
-            let (inst, next) = self.nodes[node as usize];
-            f(inst);
-            node = next;
-        }
+    fn replace(&mut self, from: Value, to: Value) {
+        self.lists.move_list(from, to);
+        let moved = std::mem::take(&mut self.len[from.index()]);
+        self.len[to.index()] += moved;
     }
 }
 
@@ -1769,7 +1731,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
         let result = func.first_result(inst);
         waiting.clear();
         for &result in func.inst_results(inst) {
-            users.for_each(result, |user| waiting.push(user));
+            waiting.extend(users.lists.get(result));
         }
         match fold {
             Fold::Multi(constants) => {
@@ -1784,9 +1746,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
                 }
                 func.replace_all_uses(result, value);
                 func.remove_inst(inst);
-                for &user in &waiting {
-                    users.push(value, user);
-                }
+                users.replace(result, value);
             }
             Fold::Data(data) => {
                 if *func.inst_data(inst) == data {

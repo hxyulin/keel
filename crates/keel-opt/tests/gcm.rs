@@ -13,7 +13,11 @@ fn high_fanout_and_repeated_operands_keep_the_same_schedule() {
         let twice = func.ins(InsertPoint::End(entry)).iadd(one, one);
         sum = func.ins(InsertPoint::End(entry)).iadd(sum, twice);
     }
-    func.ins(InsertPoint::End(entry)).return_(&[sum]);
+    // Keep the scheduler active even when straight-line functions skip it.
+    let exit = func.create_block();
+    let result = func.append_block_param(exit, Type::I64);
+    func.ins(InsertPoint::End(entry)).jump(exit, &[sum]);
+    func.ins(InsertPoint::End(exit)).return_(&[result]);
     let before = func.to_string();
     assert!(
         !keel_opt::find_pass("gcm")
@@ -25,6 +29,25 @@ fn high_fanout_and_repeated_operands_keep_the_same_schedule() {
     for input in [0, 1, u64::MAX] {
         assert_eq!(execute(&func, &[input]), input.wrapping_add(2048));
     }
+}
+
+#[test]
+fn one_block_can_still_split_an_address_between_foldable_loads() {
+    let mut module = keel_ir::parse(
+        "func @f(ptr) -> i64 {
+        block0(v0: ptr):
+            v1 = iconst.i64 8
+            v2 = ptradd v0, v1
+            v3 = load.i64 v2
+            v4 = load.i64 v2
+            v5 = iadd v3, v4
+            return v5
+        }",
+    )
+    .unwrap();
+    keel_opt::run_passes(&mut module, &["gcm"]).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    assert_eq!(module.to_string().matches("ptradd").count(), 2);
 }
 
 #[test]

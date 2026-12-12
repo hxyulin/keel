@@ -112,18 +112,14 @@ pub fn run(func: &mut Function) -> bool {
         }
     }
 
-    for &block in layout.iter().skip(1) {
-        // Back to front, so earlier indices stay valid.
-        for n in (0..func.block_params(block).len()).rev() {
-            let param = func.block_params(block)[n];
-            if live_value[param.index()] {
-                continue;
-            }
-            func.remove_block_param(block, n);
-            for &(branch, edge) in incoming_for(block) {
-                func.remove_branch_arg(branch, edge, n);
-            }
-            changed = true;
+    if let Some(incoming) = incoming {
+        for &block in layout.iter().skip(1) {
+            changed |= crate::incoming_edges::prune_params(
+                func,
+                block,
+                incoming.get(block),
+                |_, _, param| !live_value[param.index()],
+            );
         }
     }
     changed

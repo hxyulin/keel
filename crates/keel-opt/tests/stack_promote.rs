@@ -18,6 +18,46 @@ fn memory(f: &Function) -> usize {
 }
 
 #[test]
+fn reversed_stack_offsets_reach_both_fields_and_check_the_last_access() {
+    let src = "func @fields(i32) -> i32 {
+ ss0 = stack_slot 24, align 4
+block0(v0: i32):
+ v1 = stack_addr ss0
+ v2 = iconst.i64 4
+ v3 = iconst.i64 8
+ jump block1
+block4:
+ v7 = ptradd v6, v2
+ v8 = ptradd v6, v3
+ v9 = iconst.i32 1
+ store v0, v7
+ store v9, v8
+ v10 = load.i32 v8
+ v11 = load.i32 v7
+ v12 = iadd v10, v11
+ return v12
+block3:
+ v6 = ptradd v5, v2
+ jump block4
+block2:
+ v5 = ptradd v4, v2
+ jump block3
+block1:
+ v4 = ptradd v1, v2
+ jump block2
+}";
+    for pass in ["stack-forward", "stack-promote-large"] {
+        let m = optimize_with_pass(src, pass);
+        assert_eq!(memory(&m.functions[0]), 0, "{m}");
+        assert_eq!(support::execute(&m.functions[0], &[41]), 42);
+
+        // The second pointer can be formed, but dereferencing it is out of bounds.
+        let past = optimize_with_pass(&src.replace("stack_slot 24", "stack_slot 20"), pass);
+        assert_eq!(memory(&past.functions[0]), 4, "{past}");
+    }
+}
+
+#[test]
 fn size_promotes_larger_stack_copy_and_keeps_its_snapshot() {
     use std::fmt::Write as _;
     let prefix = r#"

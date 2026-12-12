@@ -5,6 +5,7 @@
 //! incoming block edges. The bit fixed point assumes no executable edges.
 //! Scoped interval reasoning then uses dominating conditional edges to prove
 //! checked arithmetic safe without feeding path facts into the global masks.
+use crate::{incoming_edges::IncomingEdges, scratch::Scratch, user_lists::UserLists};
 use keel_ir::{
     BinaryOp, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, IntCC, OverflowOp, Type,
     UnaryOp, Value, ValueDef,
@@ -94,8 +95,6 @@ fn comparison(cond: IntCC, a: Bits, b: Bits, width: u32) -> Option<bool> {
     }
 }
 
-type Incoming = Vec<Vec<(Inst, usize)>>;
-
 fn propagates_bits(data: &InstData) -> bool {
     matches!(
         data,
@@ -124,7 +123,7 @@ fn propagates_bits(data: &InstData) -> bool {
     )
 }
 
-fn infer(func: &Function, value: Value, facts: &[Bits], incoming: &Incoming) -> Bits {
+fn infer(func: &Function, value: Value, facts: &[Bits], incoming: &IncomingEdges) -> Bits {
     let get = |v| facts[func.resolve(v).index()];
     let w = width(func.value_type(value)).unwrap();
     let m = mask(w);
@@ -133,7 +132,8 @@ fn infer(func: &Function, value: Value, facts: &[Bits], incoming: &Incoming) -> 
             if Some(block) == func.entry_block() {
                 return Bits::default();
             }
-            incoming[block.index()]
+            incoming
+                .get(block)
                 .iter()
                 .map(|&(inst, edge)| {
                     get(func.inst_data(inst).branch_dests()[edge].args[index as usize])
@@ -294,47 +294,47 @@ fn infer(func: &Function, value: Value, facts: &[Bits], incoming: &Incoming) -> 
 
 fn analyze(func: &Function) -> Vec<Bits> {
     let mut facts = vec![Bits::default(); func.num_values()];
-    let mut users = vec![Vec::new(); func.num_values()];
-    let mut incoming = vec![Vec::new(); func.num_blocks()];
-    let mut work = Vec::new();
+    let mut users = UserLists::new(func.num_values(), 0);
+    let mut work = Scratch::new();
+    let integer = |v: Value| width(func.value_type(v)).is_some() && func.resolve(v) == v;
     for block in func.blocks() {
         work.extend(
             func.block_params(block)
                 .iter()
                 .copied()
-                .filter(|&v| width(func.value_type(v)).is_some() && func.resolve(v) == v),
+                .filter(|&v| integer(v)),
         );
     }
     for (_, inst) in func.layout_insts() {
-        let results = func.inst_results(inst);
-        let integer_result = |v: Value| width(func.value_type(v)).is_some() && func.resolve(v) == v;
         let data = func.inst_data(inst);
-        let propagates = propagates_bits(data);
-        // Definitions outside these cases always infer unknown bits.
-        if propagates
-            || matches!(
-                data,
-                InstData::Iconst { .. } | InstData::Fcmp { .. } | InstData::Overflow { .. }
-            )
-        {
-            work.extend(results.iter().copied().filter(|&v| integer_result(v)));
+        if propagates_bits(data) {
+            // Every propagating opcode has one result.
+            let result = func.first_result(inst);
+            if integer(result) {
+                work.push(result);
+                data.for_each_operand(|arg| users.push(func.resolve(arg), result));
+            }
+        } else if matches!(
+            data,
+            InstData::Iconst { .. } | InstData::Fcmp { .. } | InstData::Overflow { .. }
+        ) {
+            work.extend(
+                func.inst_results(inst)
+                    .iter()
+                    .copied()
+                    .filter(|&v| integer(v)),
+            );
         }
-        if propagates {
-            data.for_each_operand(|arg| {
-                users[func.resolve(arg).index()]
-                    .extend(results.iter().copied().filter(|&v| integer_result(v)));
-            });
-        }
-        for (edge, dest) in func.inst_data(inst).branch_dests().iter().enumerate() {
-            incoming[dest.block.index()].push((inst, edge));
+        for dest in data.branch_dests() {
             for (&arg, &param) in dest.args.iter().zip(func.block_params(dest.block)) {
-                if width(func.value_type(param)).is_some() && func.resolve(param) == param {
-                    users[func.resolve(arg).index()].push(param);
+                if integer(param) {
+                    users.push(func.resolve(arg), param);
                 }
             }
         }
     }
-    let mut queued = vec![false; func.num_values()];
+    let incoming = IncomingEdges::new(func, |_| {});
+    let mut queued = Scratch::filled(func.num_values(), false);
     for &v in &work {
         queued[v.index()] = true;
     }
@@ -350,7 +350,7 @@ fn analyze(func: &Function) -> Vec<Bits> {
         debug_assert_eq!(new.zero & new.one, 0);
         if new != old {
             facts[value.index()] = new;
-            for &user in &users[value.index()] {
+            for user in users.get(value) {
                 if !queued[user.index()] {
                     queued[user.index()] = true;
                     work.push(user);

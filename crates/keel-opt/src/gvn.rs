@@ -71,15 +71,15 @@ fn number(
         }
         ids
     });
-    let analysis = crate::analysis::get(func);
-    let domtree = &analysis.dom;
     let Some(entry) = func.entry_block() else {
         return false;
     };
     // Folding branches only deletes edges. The original dominators remain
     // valid, and their predecessor census may miss new facts but cannot
     // establish one from an edge that did not dominate the original block.
-    let children = domtree.children();
+    // A single block has neither children nor incoming branch facts.
+    let analysis = func.blocks().nth(1).map(|_| crate::analysis::get(func));
+    let children = analysis.as_ref().map(|a| a.dom.children());
 
     // Entries are never removed. One is in scope while its block is open on
     // the walk, i.e. while that block dominates the current one; a stale
@@ -98,9 +98,10 @@ fn number(
     let mut open = Scratch::filled(func.num_blocks(), false);
     // A true branch proves nonzero, not the integer value one. Keep these
     // facts separate from value numbering and use them only for branches.
-    let mut truth = vec![None; func.num_values()];
+    let mut truth = Scratch::filled(func.num_values(), None);
     // (block, whether visited, condition fact to restore on leaving)
-    let mut stack = vec![(entry, false, None)];
+    let mut stack = Scratch::new();
+    stack.push((entry, false, None));
     let mut changed = false;
     let mut removed: Scratch<Inst> = Scratch::new();
     while let Some((block, visited, restore)) = stack.pop() {
@@ -116,6 +117,7 @@ fn number(
         // enter the same block. Loop headers and joins cannot acquire a fact
         // from just one of their incoming paths.
         let restore = if block != entry
+            && let Some(analysis) = &analysis
             && let [pred] = analysis.cfg.preds(block)
             && let Some(&term) = func.block_insts(*pred).last()
             && let InstData::Brif { cond, dests } = func.inst_data(term)
@@ -243,8 +245,10 @@ fn number(
         }
         func.remove_insts(block, &removed);
         removed.clear();
-        for &child in children[block].iter().rev() {
-            stack.push((child, false, None));
+        if let Some(children) = &children {
+            for &child in children[block].iter().rev() {
+                stack.push((child, false, None));
+            }
         }
     }
     changed

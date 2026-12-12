@@ -379,93 +379,102 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         Policy::NativeSize | Policy::X86Size | Policy::X86SizeDispatch
     );
     let keep_stack_addresses = !size && func.num_stack_slots() >= LARGE_STACK_SLOT_COUNT;
-    // An actual FLAGS observation cannot use the usual assumption that pure
-    // arithmetic may freely cross pinned instructions. This is deliberately
-    // function-wide until IR has explicit machine-FLAGS resource dependencies.
-    // It does not promise continuity through other arithmetic/lowering passes.
-    if func
-        .layout_insts()
-        .any(|(_, i)| observes_x86_flags(func.inst_data(i)))
+    // Within one block only splitting a constant address across several
+    // memory accesses can change placement. No dominator walk is needed
+    // for a straight-line function without such an address.
+    if func.blocks().nth(1).is_none()
+        && !func
+            .layout_insts()
+            .any(|(_, i)| constant_offset(func, i).is_some())
     {
         return false;
     }
-    // Legacy FLDENV/FRSTOR may own all eight physical x87 slots until a
-    // later reset/save. A pure F80 operation moved across that interval can
-    // overflow the hardware stack and corrupt its VALUE, even when portable
-    // environment/exception ordering is otherwise unspecified. Keep F80
-    // producers/consumers in their original blocks in these functions.
-    let owned_x87 = func.layout_insts().any(|(_, i)| {
-        matches!(func.inst_data(i), InstData::Intrinsic { id, .. }
-            if id.x86_legacy_x87_image().is_some() || id.x86_owned_x87_stack().is_some())
-    });
+    let mut owned_x87 = false;
+    for (_, i) in func.layout_insts() {
+        let data = func.inst_data(i);
+        // Moving arithmetic across an observation can change machine FLAGS.
+        if observes_x86_flags(data) {
+            return false;
+        }
+        // Legacy FLDENV/FRSTOR may own all eight x87 slots. Moving F80
+        // operations into the interval can overflow the hardware stack.
+        owned_x87 |= matches!(data, InstData::Intrinsic { id, .. }
+            if id.x86_legacy_x87_image().is_some() || id.x86_owned_x87_stack().is_some());
+    }
     let analysis = crate::analysis::get(func);
     let domtree = &analysis.dom;
-    let loops = analysis.loops(func);
-
-    // Instructions in the innermost loop around each block.
+    // Native Size always chooses the latest common dominator. It needs
+    // no loop information and no earliest placement to bound hoisting.
+    let loops = (!native_size).then(|| analysis.loops(func));
     let mut loop_size = Scratch::new();
-    if balanced {
-        loop_size.resize(func.num_blocks(), 0);
-        for l in loops.loops() {
-            let size: usize = l.blocks.iter().map(|&b| func.block_insts(b).len()).sum();
-            for block in l.blocks {
-                loop_size[block.index()] = u32::try_from(size).unwrap_or(u32::MAX);
-            }
-        }
-    }
-    // Depth of each block in the dominator tree; the entry is 0.
-    let mut dom_depth = Scratch::filled(func.num_blocks(), 0u32);
-    // The nearest dominator of each loop block that is in fewer loops. The
-    // idom chain inside a loop can be as long as the loop.
-    let mut shallower = Scratch::filled(func.num_blocks(), NONE);
-    for &block in &domtree.rpo()[1..] {
-        let mut idom = domtree.idom(block).expect("reachable non-entry block");
-        dom_depth[block.index()] = dom_depth[idom.index()] + 1;
-        let depth = loops.depth(block);
-        if depth != 0 {
-            while loops.depth(idom) >= depth {
-                match shallower[idom.index()] {
-                    // Only a loop around the entry has no such block.
-                    NONE => break,
-                    up => idom = Block::new(up as usize),
+    let mut dom_depth = Scratch::new();
+    let mut shallower = Scratch::new();
+    if let Some(loops) = loops {
+        if balanced {
+            // Instructions in the innermost loop around each block.
+            loop_size.resize(func.num_blocks(), 0);
+            for l in loops.loops() {
+                let size: usize = l.blocks.iter().map(|&b| func.block_insts(b).len()).sum();
+                for block in l.blocks {
+                    loop_size[block.index()] = u32::try_from(size).unwrap_or(u32::MAX);
                 }
             }
-            if loops.depth(idom) < depth {
-                shallower[block.index()] = idom.index() as u32;
+        }
+        dom_depth.resize(func.num_blocks(), 0u32);
+        // The nearest dominator of each loop block that is in fewer loops.
+        shallower.resize(func.num_blocks(), NONE);
+        for &block in &domtree.rpo()[1..] {
+            let mut idom = domtree.idom(block).expect("reachable non-entry block");
+            dom_depth[block.index()] = dom_depth[idom.index()] + 1;
+            let depth = loops.depth(block);
+            if depth != 0 {
+                while loops.depth(idom) >= depth {
+                    match shallower[idom.index()] {
+                        // Only a loop around the entry has no such block.
+                        NONE => break,
+                        up => idom = Block::new(up as usize),
+                    }
+                }
+                if loops.depth(idom) < depth {
+                    shallower[block.index()] = idom.index() as u32;
+                }
             }
         }
     }
-    // Preorder interval of each dominator subtree: `a` dominates `b` when
-    // `pre[a] <= pre[b] < end[a]`. `common_dominator` walks one idom at a
-    // time, so test dominance first; a value used in each block of a long
-    // dominator chain would otherwise cost a walk per use. Users come in RPO,
-    // so a later user's block never strictly dominates the earlier ones.
-    let children = domtree.children();
+    // Assign each dominator subtree a contiguous preorder interval. RPO
+    // visits parents before children. Count descendants in reverse, then
+    // hand each child its interval from its parent's next free position.
+    // This avoids building child lists and a separate DFS stack.
     let mut pre = Scratch::filled(func.num_blocks(), 0u32);
-    let mut end = Scratch::filled(func.num_blocks(), 0u32);
-    let mut next = 0;
-    let mut stack = vec![(domtree.rpo()[0], false)];
-    while let Some((block, done)) = stack.pop() {
-        if done {
-            end[block.index()] = next;
-            continue;
-        }
-        pre[block.index()] = next;
-        next += 1;
-        stack.push((block, true));
-        stack.extend(children[block].iter().map(|&child| (child, false)));
+    let mut end = Scratch::filled(func.num_blocks(), 1u32);
+    let descendants = &domtree.rpo()[1..];
+    for &block in descendants.iter().rev() {
+        let parent = domtree.idom(block).unwrap();
+        let size = end[block.index()];
+        end[parent.index()] += size;
+    }
+    end[domtree.rpo()[0].index()] = 1;
+    for &block in descendants {
+        let parent = domtree.idom(block).unwrap();
+        let start = end[parent.index()];
+        let size = end[block.index()];
+        end[parent.index()] += size;
+        pre[block.index()] = start;
+        end[block.index()] = start + 1;
     }
     let dominates = |a: Block, b: Block| (pre[a.index()]..end[a.index()]).contains(&pre[b.index()]);
 
     let layout: usize = func.layout_insts().count();
     let mut floating: Scratch<Inst> = Scratch::new();
     floating.reserve(layout);
-    // Who uses each value, among reachable instructions: (value, user) pairs
-    // in layout order, then packed by value with `user_start`.
-    let mut uses: Scratch<(u32, Inst)> = Scratch::new();
-    uses.reserve(2 * layout);
-    let mut last_user = Scratch::filled(func.num_values(), NONE);
-    let mut user_start = Scratch::filled(func.num_values() + 1, 0u32);
+    // Forward chains of distinct users in RPO. Appending at the tail
+    // preserves first-use order without a second copy of the use lists.
+    let mut uses = crate::user_lists::UserLists::new(func.num_values(), 2 * layout);
+    // A floating instruction's earliest block, or NONE for a pinned one.
+    // RPO visits definitions first, so collect this with the use lists.
+    let mut early = Scratch::filled(func.num_insts(), NONE);
+    let mut leaf: Scratch<bool> = Scratch::new();
+    leaf.reserve(layout);
     for &block in domtree.rpo() {
         for &inst in func.block_insts(block) {
             let data = func.inst_data(inst);
@@ -479,66 +488,41 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
                 });
                 found
             };
-            if !data.is_pinned()
+            let movable = !data.is_pinned()
                 && !f80
-                && !(keep_stack_addresses && matches!(data, InstData::StackAddr { .. }))
-            {
-                floating.push(inst);
-            }
+                && !(keep_stack_addresses && matches!(data, InstData::StackAddr { .. }));
+            let mut first = domtree.rpo()[0];
+            let mut has_operands = false;
             data.for_each_operand(|v| {
-                let v = func.resolve(v).index();
-                // All operands of one instruction are visited together;
-                // repeated operands therefore only repeat the last user.
-                if last_user[v] != inst.index() as u32 {
-                    last_user[v] = inst.index() as u32;
-                    user_start[v + 1] += 1;
-                    uses.push((v as u32, inst));
+                let v = func.resolve(v);
+                has_operands = true;
+                if movable && !native_size {
+                    let def_block = match func.value_def(v) {
+                        ValueDef::Param(b, _) => b,
+                        ValueDef::Result(def, _) => match (early[def.index()], func.inst_data(def))
+                        {
+                            // An invoke's results exist only once it returns normally.
+                            (NONE, InstData::Invoke { dests, .. }) => dests[0].block,
+                            (NONE, _) => func.inst_block(def),
+                            (b, _) => Block::new(b as usize),
+                        },
+                        ValueDef::Alias(_) => unreachable!("resolved"),
+                    };
+                    if dom_depth[def_block.index()] > dom_depth[first.index()] {
+                        first = def_block;
+                    }
+                }
+                // Repeated operands only repeat the last user.
+                if uses.last(v) != Some(inst) {
+                    uses.push(v, inst);
                 }
             });
-        }
-    }
-    let total = keel_ir::entity::list_cursors(&mut user_start);
-    let mut user_list = Scratch::filled(total, Inst::new(0));
-    for &(v, inst) in &uses {
-        let slot = &mut user_start[v as usize + 1];
-        user_list[*slot as usize] = inst;
-        *slot += 1;
-    }
-    drop(uses);
-    drop(last_user);
-    let users = |value: Value| {
-        let v = value.index();
-        &user_list[user_start[v] as usize..user_start[v + 1] as usize]
-    };
-
-    // Early placement, with operands before users: blocks in RPO and
-    // definitions before uses within a block.
-    // Placement never changes an operand count, so record which floating
-    // instructions have none (in `floating` order) while visiting operands.
-    let mut early = Scratch::filled(func.num_insts(), NONE);
-    let mut leaf: Scratch<bool> = Scratch::new();
-    leaf.reserve(floating.len());
-    for &inst in &floating {
-        let mut block = func.entry_block().expect("reachable code has an entry");
-        let mut operands = 0;
-        func.inst_data(inst).for_each_operand(|v| {
-            operands += 1;
-            let def_block = match func.value_def(func.resolve(v)) {
-                ValueDef::Param(b, _) => b,
-                ValueDef::Result(def, _) => match (early[def.index()], func.inst_data(def)) {
-                    // An invoke's results exist only once it returns normally.
-                    (NONE, InstData::Invoke { dests, .. }) => dests[0].block,
-                    (NONE, _) => func.inst_block(def),
-                    (b, _) => Block::new(b as usize),
-                },
-                ValueDef::Alias(_) => unreachable!("resolved"),
-            };
-            if dom_depth[def_block.index()] > dom_depth[block.index()] {
-                block = def_block;
+            if movable {
+                floating.push(inst);
+                early[inst.index()] = first.index() as u32;
+                leaf.push(!has_operands);
             }
-        });
-        early[inst.index()] = block.index() as u32;
-        leaf.push(operands == 0);
+        }
     }
 
     // Late placement and the final choice, users first.
@@ -558,8 +542,9 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
     for (&inst, &leaf) in floating.iter().zip(&leaf).rev() {
         // The users of all its results (`*_overflow` has two).
         inst_users.clear();
-        for &result in func.inst_results(inst) {
-            for &user in users(result) {
+        let results = func.inst_results(inst);
+        for &result in results {
+            for user in uses.get(result) {
                 if membership[user.index()] != inst.index() as u32 {
                     membership[user.index()] = inst.index() as u32;
                     inst_users.push(user);
@@ -651,7 +636,7 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         // Balanced only moves instructions out of loops. Sinking one past a
         // branch often passes just a loop's exit test, which saves no work and
         // made lz4 compression slower.
-        if best == home || balanced && loops.depth(best) >= loops.depth(home) {
+        if best == home || balanced && loops.is_some_and(|l| l.depth(best) >= l.depth(home)) {
             continue;
         }
         let at = match first_user(func, best, inst_users.iter().copied()) {
