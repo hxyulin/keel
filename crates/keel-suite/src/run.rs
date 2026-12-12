@@ -20,9 +20,7 @@ pub fn heading(suite: &Suite) {
 
 fn built_line(config: &Config, built: &Built, files: usize) {
     let s = &built.stat;
-    let detail = if built.cached {
-        "cached".to_string()
-    } else if s.keel_ms > 0.0 {
+    let detail = if s.keel_ms > 0.0 {
         format!(
             "{} (keel {}, assembler {}, summed over {})",
             ms(s.wall_ms),

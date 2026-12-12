@@ -67,7 +67,11 @@ Clang's mode. Both compilers receive the same manifest defines and include paths
 Use `--input-mode shared` for a diagnostic comparison in which every compiler
 consumes the same Clang-preprocessed `.i` files. This excludes preprocessing from
 the build timings. Shared inputs are regenerated and all configurations are
-rebuilt on every invocation; saved build times never represent cache hits.
+rebuilt on every invocation. Saved build times never represent cache hits.
+Commands that prepare or build suites lock `target/suite/.lock` through
+validation and timing. Concurrent commands in the same checkout wait for
+the current one to finish. Input hashes use checkout-relative names and
+file contents, including any paths embedded in those contents.
 
 Downloads and generated-source preparation happen before the build timer.
 `wall_ms` includes compilation at the recorded `jobs` setting and linking;
@@ -475,8 +479,10 @@ cargo suite ab --baseline target/keel-base --candidate target/release/keel --app
 `ab` builds the chosen suites (default: every benchmark) with two Keel
 compilers in one configuration (default `keel-O`) and times them against each
 other. Each side is a Keel binary or a Git revision. A revision is unpacked
-with `git archive` and built with `cargo build --release -p keel` in
-`target/keel-suite/ab/keel-<commit>/`, which later runs reuse.
+with `git archive` and built with `cargo build --release -p keel` in a
+temporary directory. The runner publishes the finished driver at
+`target/keel-suite/ab/keel-<commit>/keel` for reuse. It removes that
+attempt's source and build trees on success or error.
 
 Before any timing, both builds run the suite's test commands. With `compare`,
 the candidate must print what the baseline prints. Each benchmark must also
@@ -538,7 +544,7 @@ verdict applies the acceptance rule to cycles:
 The table lists each workload's cycles change, its range over placements, the
 control, the instruction and wall-time changes, and the baseline's own range
 over placements. The run ends with a commit trailer block for the commit
-message. The plan, raw runs and report go to `target/keel-suite/ab/runs/<time>/`.
+message. The plan, raw runs and report go to `target/keel-suite/ab/runs/<time>-<pid>/`.
 Use `cargo suite ab-report <path/to/report.json>` to print a saved report under
 the current rule. This preserves its measurements and input file, prints the
 original verdict, and emits the current verdict and trailer without retiming.

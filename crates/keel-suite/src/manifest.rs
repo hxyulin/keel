@@ -244,7 +244,7 @@ pub struct Suite {
     /// `suite/c/<name>`, where the manifest and its data files are.
     pub dir: PathBuf,
     pub manifest: Manifest,
-    /// The manifest's text, part of what decides if a cached build is stale.
+    /// The manifest text participates in the source fingerprint.
     pub text: String,
 }
 

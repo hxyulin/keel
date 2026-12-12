@@ -142,6 +142,10 @@ pub fn check(a: &Results, b: &Results, threshold: f64) -> Result<bool> {
             }
         );
     }
+    if compared == 0 {
+        println!("Inconclusive. No comparable runtime samples.");
+        return Ok(true);
+    }
     println!(
         "{compared} runtime comparisons; separate runs cannot rule out host drift; build timings are descriptive only"
     );

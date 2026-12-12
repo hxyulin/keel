@@ -76,6 +76,18 @@ fn keel_executable(messages: &[u8]) -> Option<PathBuf> {
         .find_map(|m| m["executable"].as_str().map(PathBuf::from))
 }
 
+pub fn lock_work(root: &Path) -> Result<fs::File> {
+    let dir = root.join("target/suite");
+    fs::create_dir_all(&dir)?;
+    let file = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(".lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// A suite's downloaded and prepared compiler inputs.
 pub struct Sources {
     pub work: PathBuf,
@@ -98,6 +110,7 @@ pub fn sources(env: &Env, suite: &Suite) -> Result<Sources> {
     collect_suite_inputs(&suite.dir, &mut suite_inputs)?;
     suite_inputs.sort();
     let stamp = source_digest(
+        &env.root,
         &suite_inputs,
         &hash(&[&suite.text, std::env::consts::OS, std::env::consts::ARCH]),
     )?;
@@ -116,11 +129,10 @@ pub fn sources(env: &Env, suite: &Suite) -> Result<Sources> {
     let files = suite.source_files(&dir, &vars)?;
     if env.input_mode == InputMode::Native {
         let mut dependencies = files.clone();
-        collect_headers(&dir, &mut dependencies)?;
-        collect_headers(&suite.dir, &mut dependencies)?;
+        collect_headers(&dir, &work.join("build"), &mut dependencies)?;
         dependencies.sort();
         dependencies.dedup();
-        let stamp = source_digest(&dependencies, &stamp)?;
+        let stamp = source_digest(&env.root, &dependencies, &stamp)?;
         return Ok(Sources {
             work,
             pre: files,
@@ -150,9 +162,8 @@ pub fn sources(env: &Env, suite: &Suite) -> Result<Sources> {
             run_checked(&argv, &dir, None).map(drop)
         })?;
         progress.finish_and_clear();
-        write_stamp(&pre_dir, &stamp)?;
     }
-    let stamp = source_digest(&pre, &stamp)?;
+    let stamp = source_digest(&env.root, &pre, &stamp)?;
     Ok(Sources { work, pre, stamp })
 }
 
@@ -167,10 +178,7 @@ fn download(work: &Path, fetch: &Fetch) -> Result<()> {
         fs::rename(&partial, &file)?;
         progress.finish_and_clear();
     }
-    let digest: String = Sha256::digest(fs::read(&file)?)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest = file_sha256(&file)?;
     if digest != fetch.sha256 {
         bail!(
             "{name} has SHA-256 {digest}, expected {}; delete it to download it again",
@@ -224,14 +232,12 @@ pub struct Built {
     /// Keel's assembly files, one per object.
     pub asm: Vec<PathBuf>,
     pub stat: BuildStat,
-    pub cached: bool,
 }
 
 pub fn build(env: &Env, suite: &Suite, sources: &Sources, config: &Config) -> Result<Built> {
     let out = sources.work.join("build").join(&config.name);
     fs::create_dir_all(&out)?;
     let bin = out.join(&suite.manifest.build.binary);
-    let stamp = hash(&[&sources.stamp, &config.flags.join(" ")]);
     let stat_file = out.join("stat.json");
 
     let progress = bar(sources.pre.len(), format!("{} {}", suite.name, config.name));
@@ -287,7 +293,7 @@ pub fn build(env: &Env, suite: &Suite, sources: &Sources, config: &Config) -> Re
                 Compiler::Keel => &env.keel,
             };
             if config.compiler == Compiler::Keel {
-                source_digest(std::slice::from_ref(&env.keel), "keel-executable")?
+                file_sha256(&env.keel)?
             } else {
                 String::from_utf8_lossy(&Command::new(compiler).arg("--version").output()?.stdout)
                     .trim()
@@ -296,13 +302,7 @@ pub fn build(env: &Env, suite: &Suite, sources: &Sources, config: &Config) -> Re
         },
     };
     fs::write(&stat_file, serde_json::to_string(&stat)?)?;
-    write_stamp(&out, &stamp)?;
-    Ok(Built {
-        bin,
-        asm,
-        stat,
-        cached: false,
-    })
+    Ok(Built { bin, asm, stat })
 }
 
 /// Links a suite's objects into `bin` with clang and the manifest's libraries.
@@ -461,12 +461,14 @@ fn collect_suite_inputs(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn collect_headers(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+fn collect_headers(dir: &Path, output: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            collect_headers(&entry.path(), files)?;
+            if entry.path() != output {
+                collect_headers(&entry.path(), output, files)?;
+            }
         } else if kind.is_file()
             && entry
                 .path()
@@ -479,20 +481,42 @@ fn collect_headers(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn source_digest(files: &[PathBuf], stamp: &str) -> Result<String> {
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn file_sha256(path: &Path) -> Result<String> {
+    let mut digest = Sha256::new();
+    hash_bytes(&mut digest, path)?;
+    Ok(hex(&digest.finalize()))
+}
+
+fn hash_bytes(digest: &mut Sha256, path: &Path) -> Result<()> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut buf = [0; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        digest.update(&buf[..n]);
+    }
+}
+
+fn source_digest(root: &Path, files: &[PathBuf], stamp: &str) -> Result<String> {
     let mut hasher = Sha256::new();
     hasher.update(stamp.as_bytes());
     for file in files {
-        hasher.update(file.as_os_str().as_encoded_bytes());
+        // Use logical names across checkouts. Any path embedded in the
+        // actual compiler input still contributes via its bytes.
+        let name = file.strip_prefix(root).unwrap_or(file);
+        hasher.update(name.as_os_str().as_encoded_bytes());
         hasher.update([0]);
-        hasher.update(fs::read(file)?);
+        hash_bytes(&mut hasher, file)?;
         hasher.update([0]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(hex(&hasher.finalize()))
 }
 
 /// Runs `f` on every item, on up to `jobs` threads; stops at the first error.
@@ -611,11 +635,7 @@ fn hash(parts: &[&str]) -> String {
         hasher.update(part.as_bytes());
         hasher.update([0]);
     }
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&hasher.finalize())
 }
 
 fn stamp_matches(dir: &Path, stamp: &str) -> bool {
@@ -629,6 +649,46 @@ fn write_stamp(dir: &Path, stamp: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suite_writers_exclude_one_another_until_the_lock_drops() {
+        let root = std::env::temp_dir().join(format!("keel-lock-{}", std::process::id()));
+        let guard = lock_work(&root).unwrap();
+        let other = fs::File::options()
+            .write(true)
+            .open(root.join("target/suite/.lock"))
+            .unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(guard);
+        other.try_lock().unwrap();
+        drop(other);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fingerprints_ignore_checkout_and_build_paths_but_track_source_names_and_bytes() {
+        let root = std::env::temp_dir().join(format!("keel-inputs-{}", std::process::id()));
+        let digest = |tree: &str, name: &str, bytes: &str| {
+            let dir = root.join(tree);
+            let out = dir.join("build");
+            fs::create_dir_all(&out).unwrap();
+            fs::write(out.join("ignored.h"), tree).unwrap();
+            let path = dir.join(name);
+            fs::write(&path, bytes).unwrap();
+            let mut files = Vec::new();
+            collect_headers(&dir.join("."), &out, &mut files).unwrap();
+            assert_eq!(files, [path]);
+            source_digest(&dir, &files, "flags").unwrap()
+        };
+        let original = digest("one", "input.h", "x");
+        assert_eq!(original, digest("two", "input.h", "x"));
+        assert_ne!(original, digest("two", "input.h", "y"));
+        assert_ne!(original, digest("three", "renamed.h", "x"));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn the_keel_binary_is_where_cargo_reports_it() {

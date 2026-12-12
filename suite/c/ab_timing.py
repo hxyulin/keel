@@ -213,7 +213,11 @@ def run_app(plan, app, rng, out):
     """Times every benchmark of one application over all placements."""
     work = Path(plan['work'])
     arms = plan['arms']
-    images = [{arm: Path(p[arm]).read_bytes() for arm in arms} for p in app['placements']]
+    # The baseline and identical control keep distinct timed paths but
+    # share immutable source bytes.
+    sources = {Path(p[arm]) for p in app['placements'] for arm in arms}
+    originals = {path: path.read_bytes() for path in sorted(sources)}
+    images = [{arm: originals[Path(p[arm])] for arm in arms} for p in app['placements']]
     slots = []
     paths = []
     try:
@@ -260,10 +264,9 @@ def run_app(plan, app, rng, out):
         # Leave each slot holding its baseline image.
         for slot, placement in zip(slots, images):
             slot.install(placement[arms[0]])
-        for placement, original in zip(app['placements'], images):
-            for arm in arms:
-                if Path(placement[arm]).read_bytes() != original[arm]:
-                    raise RuntimeError(placement[arm] + ' changed during timing')
+        for path, original in originals.items():
+            if path.read_bytes() != original:
+                raise RuntimeError(f'{path} changed during timing')
     finally:
         for slot in slots:
             slot.close()

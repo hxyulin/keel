@@ -13,7 +13,7 @@
 //! `perf stat` on Linux and `/usr/bin/time -l` on macOS. This module turns
 //! those runs into per-placement ratios and the verdict.
 
-use crate::build::{self, Env, InputMode};
+use crate::build::{self, Env, InputMode, file_sha256, hex};
 use crate::counters;
 use crate::manifest::{self, Bench, Compiler, Config, Configs, Suite};
 use crate::run as suite_run;
@@ -303,11 +303,7 @@ pub fn run(root: &Path, options: Options, jobs: usize, input_mode: InputMode) ->
     if chosen.is_empty() {
         bail!("no benchmarks chosen");
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs();
-    let out = dir.join("runs").join(stamp.to_string());
-    fs::create_dir_all(&out)?;
+    let out = new_directory(&dir.join("runs"))?;
 
     let mut apps = Vec::new();
     let mut identical = Vec::new();
@@ -544,10 +540,10 @@ fn resolve(root: &Path, dir: &Path, spec: &str) -> Result<Keel> {
         ],
     )
     .with_context(|| format!("`{spec}` is neither a keel binary nor a git revision"))?;
-    let dest = dir.join(format!("keel-{}", &commit[..12]));
+    let dest = dir.join(format!("keel-{commit}"));
     let path = dest.join("keel");
     if !path.is_file() {
-        build_revision(root, &commit, &dest)?;
+        publish_revision(&dest, |scratch| compile_revision(root, &commit, scratch))?;
     }
     Ok(Keel {
         label: commit[..10].to_string(),
@@ -564,13 +560,34 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Builds the keel driver of `commit` in its own source and target directory.
-fn build_revision(root: &Path, commit: &str, dest: &Path) -> Result<()> {
+fn new_directory(parent: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(parent)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let dir = parent.join(format!("{stamp}-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    Ok(dir)
+}
+
+/// Publish only a complete driver. The checkout and private target tree
+/// belong to this attempt, including when compilation fails.
+fn publish_revision(dest: &Path, build: impl FnOnce(&Path) -> Result<PathBuf>) -> Result<()> {
+    let scratch = new_directory(dest)?;
+    let result = build(&scratch).and_then(|built| {
+        let pending = scratch.join("keel");
+        fs::copy(built, &pending)?;
+        fs::rename(pending, dest.join("keel"))?;
+        Ok(())
+    });
+    let cleanup = fs::remove_dir_all(&scratch);
+    result?;
+    Ok(cleanup?)
+}
+
+fn compile_revision(root: &Path, commit: &str, dest: &Path) -> Result<PathBuf> {
     let source = dest.join("src");
-    if source.exists() {
-        fs::remove_dir_all(&source)?;
-    }
-    fs::create_dir_all(&source)?;
+    fs::create_dir(&source)?;
     let progress = spinner(format!("building keel at {}", &commit[..10]));
     let mut archive = Command::new("git")
         .args(["archive", commit])
@@ -581,25 +598,13 @@ fn build_revision(root: &Path, commit: &str, dest: &Path) -> Result<()> {
         .args(["-x", "-f", "-"])
         .current_dir(&source)
         .stdin(archive.stdout.take().unwrap())
-        .status()?;
-    if !archive.wait()?.success() || !unpacked.success() {
+        .status();
+    if !archive.wait()?.success() || !unpacked?.success() {
         bail!("unpacking {commit} failed");
     }
     let built = build::cargo_build_keel(&source, true, Some(&dest.join("target")));
     progress.finish_and_clear();
-    fs::copy(
-        built.with_context(|| format!("at {commit}"))?,
-        dest.join("keel"),
-    )?;
-    Ok(())
-}
-
-fn file_sha256(path: &Path) -> Result<String> {
-    Ok(hex(&Sha256::digest(fs::read(path)?)))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    built.with_context(|| format!("at {commit}"))
 }
 
 /// Builds a suite with both compilers, checks it, relinks the placements
@@ -1197,6 +1202,30 @@ fn print_report(workloads: &[Workload], verdict: &Verdict, identical: &[String],
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_builds_do_not_publish_partial_drivers() {
+        let dest = new_directory(&std::env::temp_dir()).unwrap();
+        let driver = dest.join("keel");
+        let interrupted = |scratch: &Path| -> Result<PathBuf> {
+            fs::write(scratch.join("keel"), "partial")?;
+            bail!("interrupted");
+        };
+        assert!(publish_revision(&dest, interrupted).is_err());
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+        publish_revision(&dest, |scratch| {
+            fs::create_dir(scratch.join("target"))?;
+            let built = scratch.join("target/keel");
+            fs::write(&built, "complete")?;
+            assert!(!driver.exists());
+            Ok(built)
+        })
+        .unwrap();
+        assert!(publish_revision(&dest, interrupted).is_err());
+        assert_eq!(fs::read_to_string(driver).unwrap(), "complete");
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 1);
+        fs::remove_dir_all(dest).unwrap();
+    }
+
     #[test]
     fn candidate_backend_flags_are_explicit_in_the_trailer() {
         use clap::Parser as _;

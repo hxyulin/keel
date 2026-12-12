@@ -167,6 +167,16 @@ fn target() -> &'static str {
 
 fn run(cli: Cli) -> Result<bool> {
     let root = root();
+    // Preparation, builds and timing share target/suite. Keep the same
+    // lock through validation and the timing loop's final image check.
+    let _work_lock = match &cli.command {
+        Command::Ab(_)
+        | Command::Test { .. }
+        | Command::Run { .. }
+        | Command::Stats(_)
+        | Command::CodegenDiff(_) => Some(build::lock_work(&root)?),
+        _ => None,
+    };
     let jobs = cli
         .jobs
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
