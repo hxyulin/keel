@@ -2138,7 +2138,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             return Ok(None);
         }
         let mut expanded = self.buffer();
-        let budget = self.expand_closed_batch(&tail[..split], &mut expanded, state.budget);
+        let budget = self.expand_closed_batch(&tail[..split], &mut expanded, state.budget, None);
         let carry = if let Some(budget) = budget
             && budget.steps != 0
             && !expanded.is_empty()
@@ -2153,16 +2153,16 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         Ok(carry)
     }
 
-    /// Try to emit a batch of complete lines. Only macros whose tokens need
-    /// no further expansion qualify. Leave the input intact if any part
-    /// needs the normal expander or might report a diagnostic.
+    /// Emit complete lines only when all replacements can be resolved
+    /// within the batch. Leave input intact for the normal expander if
+    /// any invocation needs more tokens or might report a diagnostic.
     fn try_expand_batch(&mut self, state: &mut FileState<'a>) -> Result<(), Diagnostic> {
         if state.batch_failed {
             return Ok(());
         }
         debug_assert!(self.rescans.is_empty());
         let mut expanded = self.buffer();
-        let budget = self.expand_closed_batch(&state.pending, &mut expanded, state.budget);
+        let budget = self.expand_closed_batch(&state.pending, &mut expanded, state.budget, None);
         state.batch_failed = budget.is_none();
         if let Some(budget) = budget {
             self.emit(&expanded)?;
@@ -2173,13 +2173,17 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         Ok(())
     }
 
+    // A nested call inherits the batch limit and cannot start another
+    // rescan. It gets exactly the substituted body, never following input.
     fn expand_closed_batch(
         &self,
         mut input: &[Token<'a>],
         expanded: &mut Vec<Token<'a>>,
         mut budget: ExpansionBudget,
+        outer_limit: Option<usize>,
     ) -> Option<ExpansionBudget> {
-        let max_tokens = input.len().saturating_mul(3);
+        let max_tokens = outer_limit.unwrap_or_else(|| input.len().saturating_mul(3));
+        let mut replacement = Vec::new();
         while let Some((first, rest)) = input.split_first() {
             // Defer invalid literals to the normal expansion and emission order.
             if first.emission != Emission::Plain {
@@ -2205,7 +2209,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                     };
                     if open.text != "("
                         || close.text != ")"
-                        || matches!(arg.text, "(" | ")" | "," | "")
+                        || matches!(arg.text, "(" | ")" | "," | "" | "#")
                         || arg.emission != Emission::Plain
                         || self.candidate(arg).is_some()
                     {
@@ -2224,23 +2228,41 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             if expanded.len().saturating_add(definition.body.len()) > max_tokens {
                 return None;
             }
+            let start = expanded.len();
+            let mut rescan = false;
             for token in definition.body {
-                let token = match binding {
-                    Some((param, arg)) if param == token.text => arg,
-                    _ => *token,
-                };
-                if token.text == "#"
-                    || token.emission != Emission::Plain
-                    || self.candidate(&token).is_some()
+                let token = if let Some((param, arg)) = binding
+                    && param == token.text
                 {
-                    return None;
-                }
+                    // The single-token argument was checked before substitution.
+                    arg
+                } else {
+                    if token.text == "#" || token.emission != Emission::Plain {
+                        return None;
+                    }
+                    if self.candidate(token).is_some() {
+                        if outer_limit.is_some() || token.text == first.text {
+                            return None;
+                        }
+                        rescan = true;
+                    }
+                    *token
+                };
                 expanded.push(Token {
                     file: first.file,
                     line: first.line,
                     col: first.col,
                     ..token
                 });
+            }
+            // One rescan is safe if it consumes only this replacement.
+            // Incomplete calls, recursion and further rescans fall back to
+            // the normal expander with the original input and budget.
+            if rescan {
+                replacement.clear();
+                replacement.extend(expanded.drain(start..));
+                budget =
+                    self.expand_closed_batch(&replacement, expanded, budget, Some(max_tokens))?;
             }
             input = &input[consumed..];
         }
@@ -4040,12 +4062,14 @@ mod scanner_tests {
     fn large_macro_runs_reuse_pending_token_storage() {
         for (first, row) in [
             ("B(1),", "B(2),B(3),B(4),\n"),
+            ("C(1),", "C(2),C(3),C(4),\n"),
+            ("C(1),", "C(2),C(3),C(4),"),
             ("ONE,", "2,3,4,\n"),
             ("B(1),", "B(2),B(3),B(4),"),
             ("ONE,", "2,3,4,"),
         ] {
             let src = format!(
-                "#define B(x) ((unsigned char)(x))\n#define ONE 1\n#line 100 \"generated.c\"\n\
+                "#define B(x) ((unsigned char)(x))\n#define C(x) B(x)\n#define ONE 1\n#line 100 \"generated.c\"\n\
                  unsigned char a[] = {{\n{first}{}}};",
                 row.repeat(4096),
             );
@@ -4077,6 +4101,10 @@ mod scanner_tests {
             "__COUNTER__ F(\n#if __COUNTER__ == 1\n2,\n#else\n3,\n#endif\n4) __COUNTER__\n",
             "\"unclosed\nB(1,2)\n",
             "B(1,2)\n#error later\n/* unclosed",
+            &format!(
+                "#define C(x) B(x)\n#define G B\n#define R(x) R(x)\n{}",
+                "C(3) G\n(4) R(1)\n".repeat(32)
+            ),
             "\"unclosed\n#endif\n",
         ] {
             let src = format!("{prefix}{suffix}");
@@ -4094,11 +4122,12 @@ mod scanner_tests {
 
     #[test]
     fn expansion_steps_accumulate_across_batches() {
-        let rows = "X X X X X X X X X X\n".repeat(EXPANSION_LIMIT / 10);
-        let src = format!("#define X\n{rows}X end\n");
+        // Each invocation spends one step on X and one on Y.
+        let rows = "X X X X X\n".repeat(EXPANSION_LIMIT / 10);
+        let src = format!("#define X Y\n#define Y\n{rows}Y end\n");
         assert_eq!(
             chunked(&src, 128),
-            "error chunk.c:100002:3: macro expansion limit exceeded"
+            "error chunk.c:100003:3: macro expansion limit exceeded"
         );
     }
 
