@@ -204,8 +204,10 @@ in-process. No IR passes run inside the harness.
 **IR variants**
 
 - `raw` is `keel cc --emit-ir`.
-- `O` is `keel cc -O --emit-ir`, the full default pipeline including
-  loop vectorization.
+- For the shared kernel IR, `O` runs the default `-O` pipeline without
+  `tail-calls`. Cranelift cannot guarantee tail calls under the C ABI.
+  Both backends compile the same optimized module, including vectorized
+  loops. End-to-end native C measurements still use the full `-O` pipeline.
 
 **Native configurations**
 

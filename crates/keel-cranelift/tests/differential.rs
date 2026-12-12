@@ -140,6 +140,7 @@ fn split(m: &keel_ir::Module, native_names: &[&str]) -> (keel_ir::Module, keel_i
                     weak_odr: false,
                     hidden: false,
                     retain: false,
+                    literal: false,
                     section: None,
                     init: None,
                 });
@@ -225,13 +226,15 @@ fn c_kernels_raw_and_optimized_ir() {
     .unwrap();
     keel_ir::verify_module(&raw).unwrap();
     let mut optimized = raw.clone();
-    // Exactly what `keel cc -O --target aarch64-apple-darwin` runs.
-    keel_opt::run_passes_for_target(
-        &mut optimized,
-        keel_opt::DEFAULT_PIPELINE,
-        keel_opt::VectorTarget::Aarch64Neon,
-    )
-    .unwrap();
+    // CLIF cannot guarantee tail calls under the C ABI. Keep the optimized
+    // kernels, including calls to local matrix helpers, on the normal ABI.
+    let passes: Vec<_> = keel_opt::DEFAULT_PIPELINE
+        .iter()
+        .copied()
+        .filter(|&pass| pass != "tail-calls")
+        .collect();
+    keel_opt::run_passes_for_target(&mut optimized, &passes, keel_opt::VectorTarget::Aarch64Neon)
+        .unwrap();
 
     let dir = workdir("kernels");
     let driver_c = fixture("kernels/driver.c");

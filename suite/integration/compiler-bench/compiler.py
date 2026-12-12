@@ -155,7 +155,11 @@ def main():
             objects[name] = a.out / f"{name}.o"
         irs = {}
         report["support"] = {}
-        for variant, flags in [("raw", []), ("O", ["-O"])]:
+        # The C ABI cannot guarantee tail calls in Cranelift. Give both
+        # backends the same optimized IR without synthesizing return_call.
+        passes = run([a.keel, "passes"]).decode().split("default pipeline (-O): ")[1].strip()
+        pipeline = ",".join(p for p in passes.split(", ") if p != "tail-calls")
+        for variant, flags in [("raw", []), ("O", ["-O", "-p", pipeline])]:
             ir = a.out / f"kernels.{variant}.keel"
             irs[variant] = ir
             run([a.keel, "cc", *flags, "--target", target_keel, "--emit-ir", source, "-o", ir])

@@ -132,7 +132,10 @@ ir = {}
 ir["kernels.raw"] = out / "ir/kernels.raw.keel"
 ir["kernels.O"] = out / "ir/kernels.O.keel"
 run(a.keel, "cc", "--emit-ir", "--target", "aarch64-apple-darwin", kernels_c, "-o", ir["kernels.raw"])
-run(a.keel, "cc", "-O", "--emit-ir", "--target", "aarch64-apple-darwin", kernels_c, "-o", ir["kernels.O"])
+# As in compiler-bench, omit guaranteed tail calls from shared kernel IR.
+passes = run(a.keel, "passes").split("default pipeline (-O): ")[1].strip()
+pipeline = ",".join(p for p in passes.split(", ") if p != "tail-calls")
+run(a.keel, "cc", "-O", "-p", pipeline, "--emit-ir", "--target", "aarch64-apple-darwin", kernels_c, "-o", ir["kernels.O"])
 ir["bridge"] = out / "ir/bridge.keel"
 shutil.copy(CRATE / "tests/fixtures/bridge.keel", ir["bridge"])
 
