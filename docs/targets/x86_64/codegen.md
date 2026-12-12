@@ -125,12 +125,15 @@ lane legalizer so that every result lane is initialized.
 
 ## Wide vector registers
 
-With AVX2, 256-bit integer `viadd` emits `vpaddb/w/d/q destination, left, right`
-directly into the allocated result. Wide functions exclude SIMD registers 12-15
-from allocation; spilled operands reload into the distinct scratches FS0 and
-FS1 before the result is written. VEX integer instructions read both sources
-before writing, so either source may share the destination when its lifetime
-allows. Strict v1 and v2 reject wide SSA transport.
+VEX packed shifts, 256-bit bitwise operations and AVX2 integer adds and
+subtracts write directly to the allocated result. Either input may share
+the destination when its lifetime allows. Wide functions reserve SIMD
+registers 12–15. Spilled inputs reload into separate registers before the
+result is written. Strict v1 and v2 reject wide SSA transport.
+
+Packed shift intrinsics use the full unsigned scalar count. Constant
+counts above 255 encode as 255 because both counts saturate every lane.
+Variable counts retain all 64 bits.
 
 ## 512-bit value transport
 
@@ -151,7 +154,11 @@ to retain the IR modulo-width semantics. Qword multiplication uses native
 `vpmullq` with AVX512DQ and lane lowering with AVX512F alone. These recipes
 require no AVX2 permission. Three-operand arithmetic accepts overlapping
 inputs and destinations; forced spills use separate reload scratch registers.
-Byte and word arithmetic continues through portable lane lowering.
+
+For `i8x64` and `i16x32`, bitwise AND/OR/XOR need only AVX512F. AVX512BW
+adds native addition, subtraction, signed and unsigned min/max, scalar
+splats and word multiplication. Byte multiplication still uses lane lowering,
+as do shifts on byte and word lanes.
 
 `f32x16` and `f64x8` add, subtract, multiply, divide and square root use
 unmasked packed ZMM instructions under AVX512F. Source order matches the
@@ -167,6 +174,9 @@ These recipes use AVX512F without AVX512DQ or AVX2 permission.
 
 Explicit 512-bit `fma` uses AVX512F and rounds once. It does not require the
 independent FMA permission used by scalar, 128-bit and 256-bit instructions.
+Packed FMA intrinsics with a constant all-ones mask need no mask register.
+When the merge value is the first encoded operand, the masked instruction
+already preserves inactive lanes. Other merge values require a masked copy.
 Ordinary multiply and add remain separate. Other floating operations use
 portable lane lowering. C accepts `float` and `double` vectors with
 `vector_size(64)`; `immintrin.h` defines `__m512` and `__m512d`.

@@ -882,6 +882,12 @@ fn folded_imm(func: &Function, data: &InstData) -> Option<(Value, i64)> {
                 _ => None,
             }
         }
+        InstData::Intrinsic { id, ref args }
+            if id.x86_family() == Some(keel_ir::X86Family::PackedShift) =>
+        {
+            let count = func.resolve(*args.get(1)?);
+            packed_shift::immediate(func, count).map(|k| (count, k))
+        }
         InstData::Icmp { args, .. } => imm(args[1], ty_of(args[0])).map(|k| (args[1], k)),
         InstData::Store { value, .. } if !ty_of(value).is_float() && !ty_of(value).is_vector() => {
             imm(value, ty_of(value)).map(|k| (value, k))

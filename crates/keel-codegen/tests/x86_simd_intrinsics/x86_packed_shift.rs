@@ -169,6 +169,55 @@ int main(void){unsigned state=csr();u64 rng=0x714235f8;for(unsigned ci=0;ci<size
     c
 }
 #[test]
+fn packed_shift_literals_saturate_and_mix_in_allocated_registers() {
+    let src = r#"
+func @mix(i32x8)->i32x8 {
+entry(v0:i32x8):
+ v1 = iconst.i64 13
+ v2 = intrinsic x86_avx2_vpslld256(v0,v1)
+ v3 = vxor v0,v2
+ return v3
+}
+func @sign(i32x4)->i32x4 {
+entry(v0:i32x4):
+ v1 = iconst.i64 256
+ v2 = intrinsic x86_sse2_psrad128(v0,v1)
+ return v2
+}
+func @large(i64x2)->i64x2 {
+entry(v0:i64x2):
+ v1 = iconst.i64 -9223372036854775808
+ v2 = intrinsic x86_avx_vpsrlq128(v0,v1)
+ return v2
+}
+"#;
+    let (_, text) = compile(
+        src,
+        SelectionTier::Full,
+        AllocationTier::Full,
+        &keel_codegen::x86_64::REGISTERS,
+        Features::for_level(CpuLevel::V3),
+    )
+    .unwrap();
+    for (opcode, count) in [("vpslld", 13), ("psrad", 255), ("vpsrlq", 255)] {
+        assert!(
+            text.lines()
+                .any(|line| line.split_whitespace().next() == Some(opcode)
+                    && line.ends_with(&format!(", {count}"))),
+            "{text}"
+        );
+    }
+    // VEX shifts and the XOR can read the allocated operands directly.
+    assert!(!text.contains("ymm13") && !text.contains("ymm14"), "{text}");
+    assert!(
+        !text
+            .lines()
+            .any(|line| { line.starts_with("\tmov\t") && line.ends_with(", 13") }),
+        "{text}"
+    );
+}
+
+#[test]
 fn packed_shift_features_semantics_and_encodings() {
     let all: Vec<_> = (0..OPS.len()).collect();
     for (op, _, _, _, _, _, _) in OPS {

@@ -298,6 +298,20 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             self.switch_to(done);
             return Ok(Some(if new { value } else { old }));
         }
+        // Packed 512-bit FMA has a rounding operand and a full-width mask.
+        // With every lane active the merge value is unused. Reuse A after
+        // evaluating all arguments so a dead zero splat can disappear.
+        if let Builtin::X86Value(id) = op
+            && let [merge, mask, a, _, _, _] = vals.as_mut_slice()
+            && id.x86_avx512_fma_opcode().is_some()
+            && let ValueDef::Result(i, _) = self.b.function().value_def(*mask)
+            && matches!(
+                self.b.function().inst_data(i),
+                InstData::Iconst { imm: -1, .. }
+            )
+        {
+            *merge = *a;
+        }
         let ins = self.b.ins();
         Ok(Some(match op {
             Builtin::AtomicGeneric { .. }

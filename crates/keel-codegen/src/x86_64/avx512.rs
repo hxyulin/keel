@@ -1,9 +1,46 @@
-//! Unmasked AVX512F integer primitives. Byte and word arithmetic remains portable.
+//! Unmasked AVX-512 integer primitives.
+use super::vector::{VPADD, VPBROADCAST, VPMAXS, VPMAXU, VPMINS, VPMINU, VPSUB, int_lane};
 use super::*;
 use keel_ir::{VectorBinaryOp as V, VectorType};
 
-fn integer(ty: Type) -> bool {
-    matches!(ty, Type::Vector(VectorType::I32x16 | VectorType::I64x8))
+fn binary(op: V, ty: Type, features: keel_asm_ir::x86::Features) -> Option<Opcode> {
+    use VectorType::{I8x64, I16x32, I32x16, I64x8};
+    let shape = ty.vector()?;
+    if !matches!(shape, I8x64 | I16x32 | I32x16 | I64x8) {
+        return None;
+    }
+    Some(match (op, shape) {
+        // Bitwise operations ignore lane boundaries and only require AVX512F.
+        (V::And, _) => op::VPANDD,
+        (V::Or, _) => op::VPORD,
+        (V::Xor, _) => op::VPXORD,
+        (_, I8x64 | I16x32) if !features.avx512bw => return None,
+        (V::Iadd, _) => VPADD[int_lane(ty)],
+        (V::Isub, _) => VPSUB[int_lane(ty)],
+        (V::Smin, _) => VPMINS[int_lane(ty)],
+        (V::Smax, _) => VPMAXS[int_lane(ty)],
+        (V::Umin, _) => VPMINU[int_lane(ty)],
+        (V::Umax, _) => VPMAXU[int_lane(ty)],
+        (V::Imul, I16x32) => op::VPMULLW,
+        (V::Imul, I32x16) => op::VPMULLD,
+        (V::Imul, I64x8) if features.avx512dq => op::VPMULLQ,
+        (V::Shl, I32x16) => op::VPSLLVD,
+        (V::Shl, I64x8) => op::VPSLLVQ,
+        (V::Ushr, I32x16) => op::VPSRLVD,
+        (V::Ushr, I64x8) => op::VPSRLVQ,
+        (V::Sshr, I32x16) => op::VPSRAVD,
+        (V::Sshr, I64x8) => op::VPSRAVQ,
+        _ => return None,
+    })
+}
+
+fn broadcast(ty: Type, features: keel_asm_ir::x86::Features) -> Option<Opcode> {
+    use VectorType::{I8x64, I16x32, I32x16, I64x8};
+    match ty.vector()? {
+        I8x64 | I16x32 if !features.avx512bw => None,
+        I8x64 | I16x32 | I32x16 | I64x8 => Some(VPBROADCAST[int_lane(ty)]),
+        _ => None,
+    }
 }
 
 pub(super) fn keep(func: &Function, data: &InstData, features: keel_asm_ir::x86::Features) -> bool {
@@ -12,26 +49,8 @@ pub(super) fn keep(func: &Function, data: &InstData, features: keel_asm_ir::x86:
     }
     let ty = |value| func.value_type(func.resolve(value));
     match data {
-        InstData::VectorBinary { op, args } => {
-            integer(ty(args[0]))
-                && (matches!(
-                    op,
-                    V::Iadd
-                        | V::Isub
-                        | V::And
-                        | V::Or
-                        | V::Xor
-                        | V::Smin
-                        | V::Smax
-                        | V::Umin
-                        | V::Umax
-                        | V::Shl
-                        | V::Ushr
-                        | V::Sshr
-                ) || *op == V::Imul
-                    && (ty(args[0]) == Type::Vector(VectorType::I32x16) || features.avx512dq))
-        }
-        InstData::VectorSplat { ty, .. } => integer(*ty),
+        InstData::VectorBinary { op, args } => binary(*op, ty(args[0]), features).is_some(),
+        InstData::VectorSplat { ty, .. } => broadcast(*ty, features).is_some(),
         InstData::VectorShuffle { args, .. } | InstData::VectorInsert { args, .. } => {
             lane512(ty(args[0]))
         }
@@ -116,32 +135,8 @@ impl FunctionCompiler<'_> {
                     );
                     b = FS1;
                 }
-                let name = match (op, qword) {
-                    (V::Iadd, false) => op::VPADDD,
-                    (V::Iadd, true) => op::VPADDQ,
-                    (V::Isub, false) => op::VPSUBD,
-                    (V::Isub, true) => op::VPSUBQ,
-                    (V::Imul, false) => op::VPMULLD,
-                    (V::Imul, true) => op::VPMULLQ,
-                    (V::Smin, false) => op::VPMINSD,
-                    (V::Smin, true) => op::VPMINSQ,
-                    (V::Smax, false) => op::VPMAXSD,
-                    (V::Smax, true) => op::VPMAXSQ,
-                    (V::Umin, false) => op::VPMINUD,
-                    (V::Umin, true) => op::VPMINUQ,
-                    (V::Umax, false) => op::VPMAXUD,
-                    (V::Umax, true) => op::VPMAXUQ,
-                    (V::Shl, false) => op::VPSLLVD,
-                    (V::Shl, true) => op::VPSLLVQ,
-                    (V::Ushr, false) => op::VPSRLVD,
-                    (V::Ushr, true) => op::VPSRLVQ,
-                    (V::Sshr, false) => op::VPSRAVD,
-                    (V::Sshr, true) => op::VPSRAVQ,
-                    (V::And, _) => op::VPANDD,
-                    (V::Or, _) => op::VPORD,
-                    (V::Xor, _) => op::VPXORD,
-                    _ => unreachable!("retained AVX512F binary operation"),
-                };
+                let name = binary(op, self.ty(args[0]), self.features)
+                    .expect("retained AVX-512 binary operation");
                 self.emit(
                     name,
                     [
@@ -325,11 +320,7 @@ impl FunctionCompiler<'_> {
                         asm_arg(if qword { r64(a) } else { r32(a) }),
                     ],
                 );
-                let name = if qword {
-                    op::VPBROADCASTQ
-                } else {
-                    op::VPBROADCASTD
-                };
+                let name = broadcast(ty, self.features).expect("retained AVX-512 splat");
                 self.emit(name, [asm_arg(simd_width(d, 512)), asm_arg(xmm(FS1))]);
                 self.def_done(result, d);
             }

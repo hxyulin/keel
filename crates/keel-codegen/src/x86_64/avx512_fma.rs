@@ -9,15 +9,20 @@ impl FunctionCompiler<'_> {
         args: &[Value],
         result: Option<Value>,
     ) {
-        for (value, scratch) in [(args[2], FS0), (args[3], FS1), (args[4], FS2)] {
-            self.avx512_stage_vector(value, scratch);
-        }
-        self.avx512_stage_mask(args[1]);
+        // Only the first arithmetic input is overwritten. Keep the other
+        // operands in their allocated registers, reserving FS1/FS2 for spills.
+        self.avx512_stage_vector(args[2], FS0);
+        let b = self.use_freg(args[3], FS1);
+        let c = self.use_freg(args[4], FS2);
+        let full = iconst(self.func, args[1]) == Some(-1);
         let mut opcode = EvexOpcode::new(
             id.x86_avx512_fma_opcode()
                 .expect("packed AVX512 FMA intrinsic"),
         );
-        opcode.options.mask = Some(1);
+        if !full {
+            self.avx512_stage_mask(args[1]);
+            opcode.options.mask = Some(1);
+        }
         let width = (self.ty(args[0]).bytes().expect("FMA vector width") * 8) as u16;
         let control = if args.len() == 5 {
             4
@@ -31,13 +36,16 @@ impl FunctionCompiler<'_> {
             Opcode::Evex(opcode),
             [
                 asm_arg(simd_width(FS0, width)),
-                asm_arg(simd_width(FS1, width)),
-                asm_arg(simd_width(FS2, width)),
+                asm_arg(simd_width(b, width)),
+                asm_arg(simd_width(c, width)),
             ],
         );
-        // Hardware ties its inactive destination to arithmetic operand a. Copy
-        // only active results into the separate merge value after the FMA, so
-        // inactive arithmetic neither executes nor changes merge payloads.
+        // Hardware already preserves a in inactive lanes. Only a distinct
+        // merge input needs the masked copy.
+        if full || self.func.resolve(args[0]) == self.func.resolve(args[2]) {
+            self.def_vector_from_fs0(result, self.ty(args[0]));
+            return;
+        }
         // FS1 is now free. XMM12 can hold a live value in a 128-bit function.
         self.avx512_stage_vector(args[0], FS1);
         let merge_move = if matches!(

@@ -826,6 +826,46 @@ int main(void){uint32_t a[16],b[16],c[16],out[16];for(unsigned i=0;i<16;i++){a[i
 }
 
 #[test]
+fn avx512_fma_reuses_a_only_with_all_lanes_active() {
+    use keel_ir::InstData;
+    let module = parse(
+        r#"#include <immintrin.h>
+extern __m512 next(void);
+extern __m512d nextd(void);
+__m512 full(void){return _mm512_fmadd_ps(next(),next(),next());}
+__m512d rounded(void){return _mm512_fmadd_round_pd(nextd(),nextd(),nextd(),8);}
+__m512 partial(void){return _mm512_maskz_fmadd_ps(0x7fff,next(),next(),next());}
+__m512 raw(void){return __builtin_keel_avx512_vfmadd213ps(next(),(short)-1,next(),next(),next(),4);}
+"#,
+        Target::X86_64LinuxGnu,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    for name in ["full", "rounded", "partial", "raw"] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        let mut instructions = f.layout_insts().map(|(_, i)| f.inst_data(i));
+        let calls = f
+            .layout_insts()
+            .filter(|&(_, i)| matches!(f.inst_data(i), InstData::Call { .. }))
+            .count();
+        assert_eq!(calls, if name == "raw" { 4 } else { 3 }, "{name}");
+        let args = instructions
+            .find_map(|i| match i {
+                InstData::Intrinsic { id, args } if id.x86_avx512_fma_opcode().is_some() => {
+                    Some(args)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            f.resolve(args[0]) == f.resolve(args[2]),
+            name != "partial",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn avx512_fma_scalar_and_mask_headers_preserve_controls_and_evaluation() {
     let mut source = String::from("#include <immintrin.h>\n");
     for (suffix, ty) in [("ps", "__m512"), ("pd", "__m512d")] {
@@ -888,6 +928,7 @@ static __mmask16 fetch_mask(void){fma_evaluations++;return 0xa55a;}
 void fma_once(const void*a,const void*b,const void*c,void*out){
  _mm512_storeu_ps(out,_mm512_mask_fmadd_ps(fetch_fma(a),fetch_mask(),fetch_fma(b),fetch_fma(c)));
  _mm512_storeu_ps((char*)out+64,_mm512_mask3_fmadd_ps(fetch_fma(a),fetch_fma(b),fetch_fma(c),fetch_mask()));
+ _mm512_storeu_ps((char*)out+128,_mm512_fmadd_ps(fetch_fma(a),fetch_fma(b),fetch_fma(c)));
 }
 unsigned char mask_test(unsigned short a,unsigned short b,unsigned char*cf){return _ktest_mask16_u8(a,b,cf);}
 unsigned char mask_or_test(unsigned short a,unsigned short b,unsigned char*cf){return _kortest_mask16_u8(a,b,cf);}
@@ -934,7 +975,16 @@ __m512 maskzero_basic(__mmask16 k,const void*p,__m512 a){return _mm512_maskz_sqr
 extern int fma_evaluations;
 extern void fma_once(const void*,const void*,const void*,void*);
 extern unsigned char mask_test(unsigned short,unsigned short,unsigned char*),mask_or_test(unsigned short,unsigned short,unsigned char*);
-int main(void){float a[16],b[16],c[16],out[32];for(unsigned i=0;i<16;i++){a[i]=2;b[i]=3;c[i]=4;}fma_once(a,b,c,out);if(fma_evaluations!=8)return 1;for(unsigned i=0;i<16;i++){int on=(0xa55a>>i)&1;if(out[i]!=(on?10:2)||out[16+i]!=(on?10:4))return 2;}unsigned short masks[]={0,1,0x8000,0xaaaa,0xffff};for(unsigned i=0;i<5;i++)for(unsigned j=0;j<5;j++){unsigned short x=masks[i],y=masks[j];unsigned char cf[3]={0x5a,0,0xa5};unsigned char z=mask_test(x,y,cf+1);if(z!=((x&y)==0)||cf[1]!=((unsigned short)(~x)&y?0:1)||cf[0]!=0x5a||cf[2]!=0xa5)return 3;z=mask_or_test(x,y,cf+1);if(z!=((x|y)==0)||cf[1]!=((x|y)==0xffff)||cf[0]!=0x5a||cf[2]!=0xa5)return 4;}return 0;}
+int main(void) {
+    float a[16], b[16], c[16], out[48];
+    for (unsigned i=0; i<16; i++) { a[i]=2; b[i]=3; c[i]=4; }
+    fma_once(a,b,c,out);
+    if (fma_evaluations != 11) return 1;
+    for (unsigned i=0; i<16; i++) {
+        int on = (0xa55a>>i)&1;
+        if (out[i]!=(on?10:2) || out[16+i]!=(on?10:4) || out[32+i]!=10) return 2;
+    }
+    unsigned short masks[]={0,1,0x8000,0xaaaa,0xffff};for(unsigned i=0;i<5;i++)for(unsigned j=0;j<5;j++){unsigned short x=masks[i],y=masks[j];unsigned char cf[3]={0x5a,0,0xa5};unsigned char z=mask_test(x,y,cf+1);if(z!=((x&y)==0)||cf[1]!=((unsigned short)(~x)&y?0:1)||cf[0]!=0x5a||cf[2]!=0xa5)return 3;z=mask_or_test(x,y,cf+1);if(z!=((x|y)==0)||cf[1]!=((x|y)==0xffff)||cf[0]!=0x5a||cf[2]!=0xa5)return 4;}return 0;}
 "#).unwrap();
         let output = Command::new("cc")
             .arg(directory.join("harness.c"))

@@ -1,42 +1,18 @@
-//! Packed 256-bit selection. Inputs are captured in reserved physical SIMD
-//! indices before any result write, except direct three-operand integer adds.
-//! SIMD indices12..15 are reserved in wide
-//! functions, and alias the XMM views used for scalar/lane transfers.
+//! Packed 256-bit selection. Direct three-operand operations read allocated
+//! inputs. Staged operations use SIMD registers 12..15 and their XMM views.
+use super::vector::{VPADD, VPBROADCAST, VPMAXS, VPMAXU, VPMINS, VPMINU, VPSUB, int_lane};
 use super::*;
 use keel_ir::{FloatCC, VectorBinaryOp as V, VectorType};
 const W: u8 = 12;
-/// Integer opcode families, indexed by `int_lane`: byte, word, dword, qword.
-const VPADD: [Opcode; 4] = [op::VPADDB, op::VPADDW, op::VPADDD, op::VPADDQ];
-const VPSUB: [Opcode; 4] = [op::VPSUBB, op::VPSUBW, op::VPSUBD, op::VPSUBQ];
 const VPCMPEQ: [Opcode; 4] = [op::VPCMPEQB, op::VPCMPEQW, op::VPCMPEQD, op::VPCMPEQQ];
 const VPCMPGT: [Opcode; 4] = [op::VPCMPGTB, op::VPCMPGTW, op::VPCMPGTD, op::VPCMPGTQ];
 /// Byte lanes shift as words; `wshift_imm` masks the bits that cross lanes.
 const VPSLL: [Opcode; 4] = [op::VPSLLW, op::VPSLLW, op::VPSLLD, op::VPSLLQ];
 const VPSRL: [Opcode; 4] = [op::VPSRLW, op::VPSRLW, op::VPSRLD, op::VPSRLQ];
-const VPMINS: [Opcode; 3] = [op::VPMINSB, op::VPMINSW, op::VPMINSD];
-const VPMINU: [Opcode; 3] = [op::VPMINUB, op::VPMINUW, op::VPMINUD];
-const VPMAXS: [Opcode; 3] = [op::VPMAXSB, op::VPMAXSW, op::VPMAXSD];
-const VPMAXU: [Opcode; 3] = [op::VPMAXUB, op::VPMAXUW, op::VPMAXUD];
-const VPBROADCAST: [Opcode; 4] = [
-    op::VPBROADCASTB,
-    op::VPBROADCASTW,
-    op::VPBROADCASTD,
-    op::VPBROADCASTQ,
-];
 const VPEXTR: [Opcode; 4] = [op::VPEXTRB, op::VPEXTRW, op::VPEXTRD, op::VPEXTRQ];
 const VPINSR: [Opcode; 4] = [op::VPINSRB, op::VPINSRW, op::VPINSRD, op::VPINSRQ];
 fn y(n: u8) -> Register {
     simd_width(n, 256)
-}
-/// Index of the integer lane form: 0 byte, 1 word, 2 dword, 3 qword.
-fn int_lane(ty: Type) -> usize {
-    match ty.vector().unwrap().lane_type() {
-        Type::I8 => 0,
-        Type::I16 => 1,
-        Type::I32 => 2,
-        Type::I64 => 3,
-        _ => unreachable!(),
-    }
 }
 /// Index of a form by lane size in bytes, with sizes above four taking qword.
 fn size_lane(bytes: u32) -> usize {
@@ -462,40 +438,28 @@ impl FunctionCompiler<'_> {
                 args,
             } => {
                 let ty = self.ty(args[0]);
-                if *operation == V::Iadd {
-                    // Wide allocation excludes FS0/FS1 (including their XMM
-                    // views). use_freg resolves aliases and reloads only into
-                    // its requested scratch, at the original 32-byte width.
-                    // Capture both operands before writing: VEX integer adds
-                    // permit d == a or d == b and read the full YMM payloads.
-                    // Distinct reload scratches also cover
-                    // two spilled inputs and a spilled destination (FS0).
+                let direct = match operation {
+                    V::And => Some(Opcode::Vandps),
+                    V::Or => Some(Opcode::Vorps),
+                    V::Xor => Some(Opcode::Vxorps),
+                    V::Iadd => Some(VPADD[int_lane(ty)]),
+                    V::Isub => Some(VPSUB[int_lane(ty)]),
+                    _ => None,
+                };
+                if let Some(opcode) = direct {
+                    // VEX reads both operands before writing either alias.
+                    // Distinct reload scratches cover two spilled inputs
+                    // and a spilled destination (FS0).
                     let a = self.use_freg(args[0], FS0);
                     let b = self.use_freg(args[1], FS1);
                     let d = self.def_freg(result);
-                    self.w3(VPADD[int_lane(ty)], d, a, b);
+                    self.w3(opcode, d, a, b);
                     self.def_done(result, d);
                     return true;
                 }
                 self.wstage(args[0], FS0);
                 self.wstage(args[1], FS1);
                 match operation {
-                    V::And | V::Or | V::Xor => self.w3(
-                        match operation {
-                            V::And => Opcode::Vandps,
-                            V::Or => Opcode::Vorps,
-                            _ => Opcode::Vxorps,
-                        },
-                        FS0,
-                        FS0,
-                        FS1,
-                    ),
-                    V::Iadd | V::Isub => self.w3(
-                        if *operation == V::Iadd { VPADD } else { VPSUB }[int_lane(ty)],
-                        FS0,
-                        FS0,
-                        FS1,
-                    ),
                     V::Imul => self.wmul(ty),
                     V::Shl | V::Ushr | V::Sshr => self.wshift(*operation, ty, args[1]),
                     V::Fmin | V::Fmax => {

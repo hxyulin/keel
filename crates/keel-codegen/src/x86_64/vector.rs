@@ -3,6 +3,32 @@ use super::*;
 use keel_ir::{VectorBinaryOp as V, VectorType};
 use std::borrow::Cow;
 
+// AVX2 and AVX-512 share these opcode families. The caller checks feature
+// support for the selected lane width, including AVX-512 for qword min/max.
+pub(super) const VPADD: [Opcode; 4] = [op::VPADDB, op::VPADDW, op::VPADDD, op::VPADDQ];
+pub(super) const VPSUB: [Opcode; 4] = [op::VPSUBB, op::VPSUBW, op::VPSUBD, op::VPSUBQ];
+pub(super) const VPMINS: [Opcode; 4] = [op::VPMINSB, op::VPMINSW, op::VPMINSD, op::VPMINSQ];
+pub(super) const VPMINU: [Opcode; 4] = [op::VPMINUB, op::VPMINUW, op::VPMINUD, op::VPMINUQ];
+pub(super) const VPMAXS: [Opcode; 4] = [op::VPMAXSB, op::VPMAXSW, op::VPMAXSD, op::VPMAXSQ];
+pub(super) const VPMAXU: [Opcode; 4] = [op::VPMAXUB, op::VPMAXUW, op::VPMAXUD, op::VPMAXUQ];
+pub(super) const VPBROADCAST: [Opcode; 4] = [
+    op::VPBROADCASTB,
+    op::VPBROADCASTW,
+    op::VPBROADCASTD,
+    op::VPBROADCASTQ,
+];
+
+/// Index of the integer lane form: 0 byte, 1 word, 2 dword, 3 qword.
+pub(super) fn int_lane(ty: Type) -> usize {
+    match ty.vector().unwrap().lane_type() {
+        Type::I8 => 0,
+        Type::I16 => 1,
+        Type::I32 => 2,
+        Type::I64 => 3,
+        _ => unreachable!(),
+    }
+}
+
 // Require fresh canonical definitions, while accepting resolved operand aliases.
 pub(super) fn literal_i64x2(func: &Function, value: Value) -> Option<i64> {
     let value = func.resolve(value);
