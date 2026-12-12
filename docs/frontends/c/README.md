@@ -237,12 +237,20 @@ Group membership is limited to Keel's implemented diagnostics.
   the parser keeps scopes, type-checks as it goes and builds a typed tree in
   which every implicit conversion is an explicit `Cast`. IR generation follows
   the tree.
+- **Assignment order.** Keel currently computes the destination of a scalar
+  assignment before evaluating the right operand. Compound assignment also
+  reads the old value first. In `a[i] = f()`, a change to `i` inside `f`
+  leaves the destination unchanged. C allows either operand to run first.
+  Use separate statements when the order matters.
 - **Locals.** A scalar or vector local whose address is never taken and that is
   not `volatile` becomes an SSA builder variable; everything else gets a stack
   slot. Assigning one lane of a vector counts as taking its address. A declaration without an initializer starts a new value each time it
   is reached, so a local declared in a loop does not carry its value round the
   loop. Loops seal their header after the back edge, and labels are sealed at
   the end of the function. With `-g` every named local gets a stack slot.
+  Keel skips optimizations that would invalidate those debugger locations.
+  The extra loads and stores can make `-O2 -g` execute more instructions
+  than `-O0`. Measure production performance with the flags used for deployment.
 - **Debug types.** Type checking compares `Ty`s, in which a typedef is the
   type it names, an enum is `int` and qualifiers are gone. A declaration also
   records a `Sugar` (`types.rs`) tree that adds typedef names, enums and
