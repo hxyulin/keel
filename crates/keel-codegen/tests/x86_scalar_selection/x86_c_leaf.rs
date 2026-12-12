@@ -358,10 +358,10 @@ block1(v4:{ty},v5:{ty}):
                 text.contains(if wide { "ymm14" } else { "xmm14" }),
                 "{text}"
             );
-            if !wide && !spilled {
-                assert_leaf(&text, &bytes, &cfi);
-            } else {
+            if spilled {
                 assert!(text.contains("\tpush\trbp"), "{text}");
+            } else {
+                assert_leaf(&text, &bytes, &cfi);
             }
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             if !wide || std::is_x86_feature_detected!("avx2") {
