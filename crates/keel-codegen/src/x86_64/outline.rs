@@ -202,7 +202,7 @@ pub(super) fn eligible(ir: &Function, max_insts: Option<usize>) -> bool {
         && !ir.attrs.optnone
         && crate::emission::function_goal(&ir.attrs, CodegenGoal::Size) == CodegenGoal::Size
         && crate::emission::elf_text_section(&ir.attrs, &ir.name, false) == ".text"
-        && max_insts.is_none_or(|max| ir.layout_insts().take(max + 1).count() <= max)
+        && max_insts.is_none_or(|max| ir.layout_insts().count() <= max)
         && !(ir.num_blocks() >= 64
             && ir
                 .layout_insts()

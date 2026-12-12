@@ -61,7 +61,7 @@ fn run_with_policy(f: &mut Function, policy: Policy) -> bool {
     }
 
     let mut changed = false;
-    let instructions = f.blocks().map(|block| f.block_insts(block).len()).sum();
+    let instructions = f.layout_insts().count();
     let mut work = MAX_WORK;
     for join in joins {
         changed |= thread(f, join, instructions, &mut work, policy);

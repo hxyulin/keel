@@ -108,7 +108,7 @@ fn prepare_with_chain_output_limits(
     let mut pending = Vec::new();
     let mut chains = Vec::new();
     for (index, original) in module.functions.iter().enumerate() {
-        let count = original.layout_insts().take(129).count();
+        let count = original.layout_insts().count();
         if !called.contains(original.name.as_str())
             || count > 128
             || original.blocks().take(17).count() > 16

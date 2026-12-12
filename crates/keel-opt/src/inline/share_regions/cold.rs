@@ -193,7 +193,7 @@ pub(super) fn wide_encoding_path(
                             && let Some(callee) = functions.get(f.callee(*func).name.as_str())
                             && callee.attrs.alwaysinline
                         {
-                            return callee.layout_insts().take(512).count();
+                            return callee.layout_insts().count().min(512);
                         }
                         1
                     })

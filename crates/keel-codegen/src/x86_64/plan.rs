@@ -2340,7 +2340,7 @@ pub(super) fn register_only_frame(
         && (func.sig.returns.is_empty()
             || func.sig.returns.len() == 1 && func.sig.returns[0].ty == Type::Ptr)
         && func.blocks().take(19).count() <= 18
-        && func.layout_insts().take(161).count() <= 160
+        && func.layout_insts().count() <= 160
         && !func.sig.variadic
         && !func.sig.returns_twice
         && !func.attrs.optnone

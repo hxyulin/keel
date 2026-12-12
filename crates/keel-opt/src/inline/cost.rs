@@ -92,7 +92,7 @@ pub(super) fn cheap_leaf_switch(f: &Function) -> bool {
     const BLOCKS: usize = 16;
     const EDGES: usize = 32;
     if f.blocks().take(BLOCKS + 1).count() > BLOCKS
-        || f.layout_insts().take(MAX_INSTS + 1).count() > MAX_INSTS
+        || f.layout_insts().count() > MAX_INSTS
         || f.stack_slots().next().is_some()
     {
         return false;

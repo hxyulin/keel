@@ -69,7 +69,7 @@ pub(super) fn run(
         })
         .filter_map(|(index, f)| {
             let count = counts[f.name.as_str()];
-            let size = f.layout_insts().take(MAX_SHARED_BODY + 1).count();
+            let size = f.layout_insts().count();
             let region = if size >= MIN_REGION {
                 if count < MIN_COPIES {
                     return None;
@@ -153,7 +153,7 @@ fn standalone_sites(
     names: &FxHashSet<&str>,
     callee: &Function,
 ) -> Option<StandaloneSites> {
-    if callee.layout_insts().take(1024).count() < 1024 {
+    if callee.layout_insts().count() < 1024 {
         return None;
     }
     let mut calls = Vec::new();

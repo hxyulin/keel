@@ -1714,7 +1714,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
     // Until the function first changes, every instruction is still canonical.
     let mut canonical = canonical && !reused_quotients && !combined_bytes;
     let mut lazy = LazyUsers::new(func);
-    let layout: usize = func.blocks().map(|b| func.block_insts(b).len()).sum();
+    let layout: usize = func.layout_insts().count();
     let mut work: Scratch<Inst> = Scratch::new();
     work.reserve(layout);
     for block in func.blocks() {

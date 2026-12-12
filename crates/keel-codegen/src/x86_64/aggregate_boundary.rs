@@ -470,7 +470,7 @@ pub(super) fn lower(old: &Function, call_alignment: u32) -> Option<Function> {
 // External loads/stores stay at the same instruction on the same CFG path.
 fn lower_branches(old: &Function, sig: Signature, aggregate: IntegerAggregate) -> Option<Function> {
     use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
-    if old.layout_insts().take(65).count() > 64 {
+    if old.layout_insts().count() > 64 {
         return None;
     }
     let field = aggregate.field();

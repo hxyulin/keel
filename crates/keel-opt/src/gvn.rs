@@ -38,8 +38,7 @@ pub(crate) fn run_late(func: &mut Function, reused: &[Value]) -> bool {
     // and scratch costs bounded, including arena entries left by earlier passes.
     const MAX_INSTS: usize = 2048;
     const MAX_VALUES: usize = 8192;
-    if func.num_values() > MAX_VALUES || func.layout_insts().take(MAX_INSTS + 1).count() > MAX_INSTS
-    {
+    if func.num_values() > MAX_VALUES || func.layout_insts().count() > MAX_INSTS {
         return false;
     }
     number(func, Some(reused), None)
@@ -91,7 +90,7 @@ fn number(
     // to compare rather than stored: an instruction's operands are defined
     // above it on the walk, so none of them is replaced after it is numbered,
     // and its key stays what it was.
-    let layout: usize = func.blocks().map(|b| func.block_insts(b).len()).sum();
+    let layout: usize = func.layout_insts().count();
     let mask = (2 * layout).next_power_of_two().max(16) - 1;
     // No instruction has the largest index; it marks an empty slot.
     let empty = Inst::new(u32::MAX as usize);

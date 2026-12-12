@@ -28,8 +28,7 @@ const MIN_LOOP_PAIR_SAVINGS: usize = 64;
 
 pub(super) fn eligible(func: &Function) -> bool {
     !func.attrs.preserve_memory_faults
-        && (func.attrs.cold
-            || func.layout_insts().take(MAX_FUNCTION_IR + 1).count() <= MAX_FUNCTION_IR)
+        && (func.attrs.cold || func.layout_insts().count() <= MAX_FUNCTION_IR)
 }
 
 pub(super) fn mnemonic(op: &str) -> bool {
