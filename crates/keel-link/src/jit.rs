@@ -17,6 +17,15 @@ pub trait JitSymbols {
     fn prior(&mut self, name: &str) -> Option<u64>;
     /// The address of a system library definition, the last resort.
     fn system(&mut self, name: &str) -> Option<u64>;
+    /// Whether the linker needs to ask about redirecting definitions.
+    fn redirects_definitions(&self) -> bool {
+        true
+    }
+    /// Whether to write a standalone program with `_main` as the first
+    /// external symbol and no dyld export trie.
+    fn standalone(&self) -> bool {
+        false
+    }
     /// An address that stands for the global function `name` this image
     /// defines. References from the image use it instead of the body;
     /// unwind records still name the body. `None` keeps references direct.
@@ -38,6 +47,8 @@ pub trait JitSymbols {
 #[derive(Debug, Default)]
 pub(crate) struct State {
     pub base: u64,
+    pub standalone: bool,
+    pub weak_definitions: bool,
     /// The absolute address of each entry of `Linker::imports`.
     pub imports: Vec<u64>,
     /// Redirected global function definitions, by (object, symbol).
@@ -71,6 +82,12 @@ pub trait JitOutput {
     /// # Errors
     /// An error ends the link with that message.
     fn write(&mut self, offset: usize, data: &[u8]) -> Result<()>;
+
+    /// Optionally place a complete image from sorted, disjoint file ranges.
+    /// Gaps up to `size` hold zeroes. Return `Ok(false)` to use individual writes.
+    fn write_image(&mut self, _spans: &[(usize, &[u8])], _size: usize) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// The image bytes in file layout.
@@ -163,8 +180,10 @@ pub fn link_jit(
         output,
         position: 0,
     };
-    linker.emit_to(&mut sink, |sink, segments, size| {
-        sink.output.layout(segments, size)
-    })?;
+    linker.emit_to_with(
+        &mut sink,
+        |sink, segments, size| sink.output.layout(segments, size),
+        |sink, spans, size| sink.output.write_image(spans, size),
+    )?;
     Ok(())
 }

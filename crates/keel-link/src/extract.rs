@@ -16,6 +16,11 @@ fn data_definition(o: &Object, s: &Symbol) -> bool {
             .is_some_and(|section| section.flags & 0x8000_0400 == 0)
 }
 
+fn name_length_bit(name: &str) -> u64 {
+    // Keep a single bucket for longer spellings.
+    1 << name.len().min(63)
+}
+
 /// Selection state. Only names some member defines can pull a member, so
 /// the sets track just those names: a link with large objects and small
 /// archives does not index every object's symbols.
@@ -27,6 +32,7 @@ struct Resolution<'a, 'o> {
     /// Names that only commons define so far.
     tentative: HashSet<&'a str>,
     providers: HashMap<&'a str, usize>,
+    provider_lengths: u64,
     ready: BTreeSet<usize>,
     data_providers: HashMap<&'a str, usize>,
     ready_data: BTreeSet<usize>,
@@ -40,6 +46,7 @@ impl<'a, 'o> Resolution<'a, 'o> {
             needed: HashSet::new(),
             tentative: HashSet::new(),
             providers: HashMap::new(),
+            provider_lengths: 0,
             ready: BTreeSet::new(),
             data_providers: HashMap::new(),
             ready_data: BTreeSet::new(),
@@ -55,6 +62,7 @@ impl<'a, 'o> Resolution<'a, 'o> {
     fn index(&mut self, members: &'a [Object<'_>]) {
         for (index, member) in members.iter().enumerate() {
             for s in member.symbols.iter().filter(|s| definition(s)) {
+                self.provider_lengths |= name_length_bit(&s.name);
                 self.providers.entry(&s.name).or_insert(index);
                 if data_definition(member, s) {
                     self.data_providers.entry(&s.name).or_insert(index);
@@ -81,6 +89,11 @@ impl<'a, 'o> Resolution<'a, 'o> {
         // become unresolved again. Commons and weak definitions satisfy names
         // here; their precedence and duplicate diagnostics belong to prepare.
         for s in &object.symbols {
+            // A small native archive may only provide short C names. Avoid
+            // hashing every name in the objects that do most of the linking.
+            if self.provider_lengths & name_length_bit(&s.name) == 0 {
+                continue;
+            }
             if s.kind & 1 != 0 && (s.kind & 0xe != 0 || s.value != 0) {
                 // Data providers are providers too.
                 if !self.providers.contains_key(s.name.as_ref()) {
@@ -266,6 +279,18 @@ mod tests {
             selected.push(index);
             objects.push(member);
         }
+    }
+
+    #[test]
+    fn archive_selection_checks_full_names_with_the_same_length_bucket() {
+        let first = "_first".repeat(15);
+        let wanted = "_wanted".repeat(15);
+        let caller = object("caller", &[(&wanted, 1, 0, 0)]);
+        let members = [
+            object("unrelated", &[(&first, 15, 0, 0)]),
+            object("selected", &[(&wanted, 15, 0, 0)]),
+        ];
+        assert_eq!(selection(&[caller], &members, false), [1]);
     }
 
     #[test]

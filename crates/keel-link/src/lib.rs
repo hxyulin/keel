@@ -167,6 +167,8 @@ pub(crate) struct OutputSection {
     pub flags: u32,
     pub alignment: u32,
     pub data: Vec<u8>,
+    /// The relocated input spans supply these bytes during emission.
+    pub direct_contributions: bool,
     pub size: usize,
     pub address: u64,
     pub file: usize,
@@ -185,7 +187,7 @@ pub(crate) struct Linker<'a> {
     discarded: BTreeSet<(usize, usize)>,
     demanded: Option<Vec<Vec<bool>>>,
     outputs: Vec<OutputSection>,
-    globals: Globals,
+    globals: Globals<'a>,
     imports: Vec<(String, i32)>,
     weak_imports: BTreeSet<usize>,
     weak_names: BTreeSet<String>,
@@ -433,12 +435,19 @@ fn prepare_inputs<'a>(
     }
     let is_archive = |input: &Input| input.bytes.starts_with(b"!<arch>\n");
     let retain_debug = options.debug_directory.is_some();
+    let packed_relocations = jit.is_some() && !options.dead_strip && !retain_debug;
     // Objects parse in parallel; errors still surface in input order.
     let mut parsed = parallel::map(
         inputs.iter().filter(|input| !is_archive(input)).collect(),
         |input| input.bytes.len(),
         1 << 20,
-        |input| Object::parse(input.name, input.bytes, retain_debug),
+        |input| {
+            if packed_relocations {
+                Object::parse_packed(input.name, input.bytes)
+            } else {
+                Object::parse(input.name, input.bytes, retain_debug)
+            }
+        },
     )
     .into_iter();
     let mut archives = Vec::new();
@@ -473,7 +482,7 @@ fn prepare_inputs<'a>(
         discarded: BTreeSet::new(),
         demanded: None,
         outputs: Vec::new(),
-        globals: Globals::default(),
+        globals: Globals::new(packed_relocations && inputs.iter().any(|input| !is_archive(input))),
         imports: Vec::new(),
         weak_imports: BTreeSet::new(),
         weak_names: BTreeSet::new(),
@@ -493,8 +502,9 @@ fn prepare_inputs<'a>(
         options,
         warnings: Vec::new(),
         symbol_globals: Vec::new(),
-        jit: jit.as_ref().map(|&(base, _)| jit::State {
-            base,
+        jit: jit.as_ref().map(|(base, symbols)| jit::State {
+            base: *base,
+            standalone: symbols.standalone(),
             ..jit::State::default()
         }),
     };
@@ -511,6 +521,11 @@ fn prepare_inputs<'a>(
     l.prepare(jit.map(|(_, symbols)| symbols))?;
     Ok(l)
 }
+struct ObjectGotUses {
+    got: Vec<(String, Target)>,
+    stubs: Vec<String>,
+}
+
 impl Linker<'_> {
     fn output(&mut self, segment: &str, name: &str, flags: u32, alignment: u32) -> Result<usize> {
         if let Some(id) = self
@@ -533,6 +548,7 @@ impl Linker<'_> {
             flags,
             alignment,
             data: Vec::new(),
+            direct_contributions: false,
             size: 0,
             address: 0,
             file: 0,
@@ -566,11 +582,19 @@ impl Linker<'_> {
         // C++ static destructors pass `___dso_handle` to `__cxa_atexit`.
         // Define it only when an input refers to it and none defines it.
         let (mut used, mut defined) = (false, false);
+        let reserve = self.globals.borrows_inputs();
+        let mut definitions = 0;
         for s in self.objects.iter().flat_map(|o| &o.symbols) {
+            if reserve && s.kind & 1 != 0 && (s.kind & 0xe != 0 || s.value != 0) {
+                definitions += 1;
+            }
             if s.name == "___dso_handle" && s.kind & 1 != 0 {
                 used |= s.kind & 0xe == 0 && s.value == 0;
                 defined |= s.kind & 0xe != 0 || s.value != 0;
             }
+        }
+        if reserve {
+            self.globals.reserve_definitions(definitions);
         }
         if used && !defined {
             self.globals
@@ -587,7 +611,7 @@ impl Linker<'_> {
                 ids.push(
                     if (s.kind & 1 != 0 || s.kind & 0xe == 0) && (s.kind & 0xe != 0 || s.value != 0)
                     {
-                        Some(self.globals.intern(&s.name)?)
+                        Some(self.globals.intern_input(&s.name)?)
                     } else {
                         None
                     },
@@ -596,6 +620,12 @@ impl Linker<'_> {
             self.symbol_globals.push(ids);
         }
         self.hidden_weak = vec![false; self.globals.id_count()];
+        // The JIT resolves imports itself. It needs weak definition names
+        // only to compute the Mach-O header flag.
+        let mut weak_ids = self
+            .jit
+            .is_some()
+            .then(|| vec![false; self.globals.id_count()]);
         let mut commons: BTreeMap<String, (u64, u32, bool)> = BTreeMap::new();
         for (oi, o) in self.objects.iter().enumerate() {
             self.options.minimum_macos = self.options.minimum_macos.max(o.minimum);
@@ -614,10 +644,14 @@ impl Linker<'_> {
                     }
                     continue;
                 }
-                if s.desc & 0x80 != 0 {
-                    self.weak_names.insert(s.name.to_string());
-                }
                 let id = self.symbol_globals[oi][si].expect("external symbol has global ID");
+                if s.desc & 0x80 != 0 {
+                    if let Some(weak) = &mut weak_ids {
+                        weak[id.index()] = true;
+                    } else {
+                        self.weak_names.insert(s.name.to_string());
+                    }
+                }
                 let private_weak = |s: &Symbol| s.desc & 0x80 != 0 && s.kind & 0x10 != 0;
                 self.hidden_weak[id.index()] |= private_weak(s);
                 if let Some(previous) = self.globals.target(id) {
@@ -640,15 +674,33 @@ impl Linker<'_> {
                 self.globals.set(id, Target::Definition(oi, si));
             }
         }
+        if let Some(weak) = weak_ids {
+            let has_weak_definitions = self.globals.targets().zip(weak).any(|(target, weak)| {
+                weak && matches!(target, Some(Target::Definition(o, s))
+                    if self.objects[o].symbols[s].kind & 0x10 == 0)
+            });
+            self.jit.as_mut().expect("JIT state").weak_definitions = has_weak_definitions;
+        }
         // Definitions are final before binding forward references. Unknown
         // names stay uninterned until a live reference demands them after GC.
-        for (oi, o) in self.objects.iter().enumerate() {
-            for (si, s) in o.symbols.iter().enumerate() {
-                if s.kind & 0xe == 0 && s.value == 0 {
-                    self.symbol_globals[oi][si] = self.globals.id(&s.name);
+        let objects = std::mem::take(&mut self.symbol_globals)
+            .into_iter()
+            .zip(&self.objects)
+            .collect();
+        let globals = &self.globals;
+        self.symbol_globals = parallel::map(
+            objects,
+            |(_, object)| object.symbols.len(),
+            8192,
+            |(mut ids, object)| {
+                for (si, symbol) in object.symbols.iter().enumerate() {
+                    if symbol.kind & 0xe == 0 && symbol.value == 0 {
+                        ids[si] = globals.id(&symbol.name);
+                    }
                 }
-            }
-        }
+                ids
+            },
+        );
         if self.options.dead_strip {
             let live_commons = self.collect()?;
             commons.retain(|name, _| live_commons.contains(name));
@@ -794,7 +846,7 @@ impl Linker<'_> {
                     let id = if let Some(id) = self.symbol_globals[oi][si] {
                         id
                     } else {
-                        let id = self.globals.intern(&s.name)?;
+                        let id = self.globals.intern_input(&s.name)?;
                         self.symbol_globals[oi][si] = Some(id);
                         id
                     };
@@ -896,83 +948,34 @@ impl Linker<'_> {
         }
         // Private extern definitions coalesce statically, never across images.
         self.weak_names.retain(|name| !matches!(self.globals.get(name), Some(Target::Definition(o,s)) if self.objects[*o].symbols[*s].kind & 0x10 != 0));
-        if let Some(symbols) = jit {
+        if let Some(symbols) = jit
+            && symbols.redirects_definitions()
+        {
             self.redirect(symbols);
         }
         self.got_direct = self.direct_got_keys()?;
-        for (oi, o) in self.objects.iter().enumerate() {
-            // GOT use and branch use are independent: a static branch may need
-            // no entry, while a later page or personality reference still does.
-            let mut got_seen = vec![false; o.symbols.len()];
-            let mut branch_seen = vec![false; o.symbols.len()];
-            for (si, s) in o.sections.iter().enumerate() {
-                if self.discarded.contains(&(oi, si)) || s.segment == "__DWARF" {
-                    continue;
-                }
-                for r in &s.relocs {
-                    // Dead code's references need no GOT slot or stub, and
-                    // their imports may not exist.
-                    if r.external
-                        && matches!(r.kind, 2 | 5 | 6 | 7 | 8 | 9)
-                        && s.live_at(r.offset as usize)
-                    {
-                        let symbol = r.symbol as usize;
-                        let sym = o
-                            .symbols
-                            .get(symbol)
-                            .ok_or("relocation symbol index out of range")?;
-                        if r.kind == 2 && branch_seen[symbol] || r.kind != 2 && got_seen[symbol] {
-                            continue;
-                        }
-                        let target = self.symbol_target(oi, symbol)?;
-                        let stub = r.kind == 2
-                            && (matches!(target, Target::Import(_))
-                                || self.coalesces(target, &sym.name)
-                                || self.redirected(target));
-                        if (r.kind != 2 || stub) && !got_seen[symbol] {
-                            let key = self.got_key(oi, symbol)?;
-                            if matches!(r.kind, 5 | 6) && self.got_direct.contains(&key) {
-                                continue;
-                            }
-                            if self.jit_slot(&key).is_some() {
-                                got_seen[symbol] = true;
-                                if r.kind == 2 {
-                                    branch_seen[symbol] = true;
-                                    let next = self.stubs.len();
-                                    self.stubs.entry(sym.name.to_string()).or_insert(next);
-                                }
-                                continue;
-                            }
-                            let next = self.got.len();
-                            self.got.entry(key.clone()).or_insert(next);
-                            self.got_targets.insert(key, target);
-                            got_seen[symbol] = true;
-                        }
-                        if r.kind == 2 {
-                            branch_seen[symbol] = true;
-                            if stub {
-                                let next = self.stubs.len();
-                                self.stubs.entry(sym.name.to_string()).or_insert(next);
-                            }
-                        }
-                    }
-                }
-                if s.name == "__compact_unwind" {
-                    for r in s.compact_personalities().filter(|r| r.external) {
-                        let symbol = r.symbol as usize;
-                        let seen = got_seen
-                            .get_mut(symbol)
-                            .ok_or("relocation symbol index out of range")?;
-                        if !*seen {
-                            let key = self.got_key(oi, symbol)?;
-                            let next = self.got.len();
-                            self.got.entry(key.clone()).or_insert(next);
-                            self.got_targets
-                                .insert(key, self.symbol_target(oi, symbol)?);
-                            *seen = true;
-                        }
-                    }
-                }
+        let uses = parallel::map(
+            (0..self.objects.len()).collect(),
+            |&oi| {
+                self.objects[oi]
+                    .sections
+                    .iter()
+                    .map(|s| s.relocations().len())
+                    .sum()
+            },
+            32768,
+            |oi| self.object_got_uses(oi),
+        );
+        for uses in uses {
+            let ObjectGotUses { got, stubs } = uses?;
+            for (key, target) in got {
+                let next = self.got.len();
+                self.got.entry(key.clone()).or_insert(next);
+                self.got_targets.insert(key, target);
+            }
+            for name in stubs {
+                let next = self.stubs.len();
+                self.stubs.entry(name).or_insert(next);
             }
         }
         for (oi, o) in self.objects.iter().enumerate() {
@@ -1091,6 +1094,81 @@ impl Linker<'_> {
         self.globals.set(global, Target::SectionBoundary(id, end));
         Ok(())
     }
+    /// Each object scans its own relocation stream. The caller assigns slot and
+    /// stub indexes in input order after every object's uses are known.
+    fn object_got_uses(&self, oi: usize) -> Result<ObjectGotUses> {
+        let o = &self.objects[oi];
+        let mut got = Vec::new();
+        let mut stubs = Vec::new();
+        // GOT use and branch use are independent: a static branch may need
+        // no entry, while a later page or personality reference still does.
+        let mut got_seen = vec![false; o.symbols.len()];
+        let mut branch_seen = vec![false; o.symbols.len()];
+        for (si, s) in o.sections.iter().enumerate() {
+            if self.discarded.contains(&(oi, si)) || s.segment == "__DWARF" {
+                continue;
+            }
+            for r in s.relocations().iter() {
+                // Dead code's references need no GOT slot or stub, and
+                // their imports may not exist.
+                if r.external
+                    && matches!(r.kind, 2 | 5 | 6 | 7 | 8 | 9)
+                    && s.live_at(r.offset as usize)
+                {
+                    let symbol = r.symbol as usize;
+                    let sym = o
+                        .symbols
+                        .get(symbol)
+                        .ok_or("relocation symbol index out of range")?;
+                    if r.kind == 2 && branch_seen[symbol] || r.kind != 2 && got_seen[symbol] {
+                        continue;
+                    }
+                    let target = self.symbol_target(oi, symbol)?;
+                    let stub = r.kind == 2
+                        && (matches!(target, Target::Import(_))
+                            || self.coalesces(target, &sym.name)
+                            || self.redirected(target));
+                    if (r.kind != 2 || stub) && !got_seen[symbol] {
+                        let key = self.got_key(oi, symbol)?;
+                        if matches!(r.kind, 5 | 6) && self.got_direct.contains(&key) {
+                            continue;
+                        }
+                        if self.jit_slot(&key).is_some() {
+                            got_seen[symbol] = true;
+                            if r.kind == 2 {
+                                branch_seen[symbol] = true;
+                                stubs.push(sym.name.to_string());
+                            }
+                            continue;
+                        }
+                        got.push((key, target));
+                        got_seen[symbol] = true;
+                    }
+                    if r.kind == 2 {
+                        branch_seen[symbol] = true;
+                        if stub {
+                            stubs.push(sym.name.to_string());
+                        }
+                    }
+                }
+            }
+            if s.name == "__compact_unwind" {
+                for r in s.compact_personalities().filter(|r| r.external) {
+                    let symbol = r.symbol as usize;
+                    let seen = got_seen
+                        .get_mut(symbol)
+                        .ok_or("relocation symbol index out of range")?;
+                    if !*seen {
+                        let key = self.got_key(oi, symbol)?;
+                        got.push((key, self.symbol_target(oi, symbol)?));
+                        *seen = true;
+                    }
+                }
+            }
+        }
+        Ok(ObjectGotUses { got, stubs })
+    }
+
     /// Like ld64, a GOT load of an address fixed at link time becomes
     /// `adrp` + `add`, and needs no slot unless other references use it. The
     /// target must be in this image and not coalesce with other images, and
@@ -1104,7 +1182,7 @@ impl Linker<'_> {
                     continue;
                 }
                 for r in s
-                    .relocs
+                    .relocations()
                     .iter()
                     .filter(|r| r.external && matches!(r.kind, 5 | 6))
                 {

@@ -78,7 +78,10 @@ fn name_at(b: &[u8], at: usize, len: usize) -> Result<String, String> {
 }
 
 /// Parse the image whose bytes in file layout `file(offset, len)` returns.
-pub(crate) fn parse<'a>(file: impl Fn(usize, usize) -> Option<&'a [u8]>) -> Result<Image, String> {
+pub(crate) fn parse<'a>(
+    file: impl Fn(usize, usize) -> Option<&'a [u8]>,
+    executable: bool,
+) -> Result<Image, String> {
     let header = file(0, 32).ok_or("truncated JIT image")?;
     if u32_at(header, 0)? != 0xfeedfacf {
         return Err("JIT image is not a 64-bit Mach-O".into());
@@ -138,17 +141,32 @@ pub(crate) fn parse<'a>(file: impl Fn(usize, usize) -> Option<&'a [u8]>) -> Resu
     let strings = file(stroff as usize, strsize as usize).ok_or("truncated JIT string table")?;
     let b = file(symoff as usize + first as usize * 16, defined as usize * 16)
         .ok_or("truncated JIT symbol table")?;
-    for i in 0..defined as usize {
+    let name = |i: usize| -> Result<&[u8], String> {
+        let strx = u32_at(b, i * 16)? as usize;
+        let tail = strings.get(strx..).ok_or("bad JIT symbol name")?;
+        let end = tail
+            .iter()
+            .position(|&c| c == 0)
+            .ok_or("unterminated JIT symbol name")?;
+        Ok(&tail[..end])
+    };
+    let count = defined as usize;
+    // The linker puts standalone main first. The full table stays in the
+    // image for debuggers and dladdr.
+    let registered = if executable { count.min(1) } else { count };
+    for i in 0..registered {
         let n = i * 16;
         let kind = b[n + 4];
         if !in_section(kind) || kind & 1 == 0 {
             continue;
         }
-        let strx = u32_at(b, n)? as usize;
-        let tail = strings.get(strx..).ok_or("bad JIT symbol name")?;
-        let end = tail.iter().position(|&c| c == 0).unwrap_or(tail.len());
-        let name =
-            String::from_utf8(tail[..end].to_vec()).map_err(|_| "non-UTF-8 symbol in JIT image")?;
+        let name = name(i)?;
+        if executable && name != b"_main" {
+            continue;
+        }
+        let name = std::str::from_utf8(name)
+            .map_err(|_| "non-UTF-8 symbol in JIT image")?
+            .to_owned();
         let address = u64_at(b, n + 8)? as usize;
         let desc = u16::from_le_bytes(b[n + 6..n + 8].try_into().unwrap());
         definitions.push(Definition {

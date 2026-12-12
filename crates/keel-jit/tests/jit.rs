@@ -29,6 +29,50 @@ fn function<T: Copy>(jit: &Jit, name: &str) -> T {
 }
 
 #[test]
+fn standalone_main_keeps_symbols_for_dladdr() {
+    const CHILD: &str = "KEEL_JIT_TEST_STANDALONE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let program = unit(
+            "standalone.c",
+            r#"
+            struct info {
+                const char *filename;
+                void *base;
+                const char *name;
+                void *address;
+            };
+            int dladdr(const void *, struct info *);
+            int strcmp(const char *, const char *);
+            int definition(void) { return 42; }
+            int main(int argc, char **argv) {
+                struct info info;
+                if (argc != 2 || strcmp(argv[1], "argument") != 0) return 1;
+                if (!dladdr((void *)definition, &info)) return 2;
+                if (!info.name || strcmp(info.name, "definition") != 0) return 3;
+                return definition() == 42 ? 0 : 4;
+            }
+            "#,
+        );
+        let jit = Jit::new(Options::default()).unwrap();
+        let status = jit
+            .run_executable(vec![program], &["program".into(), "argument".into()])
+            .unwrap();
+        assert_eq!(status, 0);
+        return;
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "standalone_main_keeps_symbols_for_dladdr"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+}
+
+#[test]
 fn libc_calls_data_and_function_pointers() {
     let jit = Jit::new(Options::default()).unwrap();
     jit.load(vec![unit(

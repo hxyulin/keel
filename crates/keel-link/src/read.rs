@@ -79,7 +79,7 @@ fn section_payload<'a>(
     header: usize,
     size: usize,
     zero_fill: bool,
-) -> Result<(&'a [u8], impl ExactSizeIterator<Item = Reloc> + use<'a>)> {
+) -> Result<(&'a [u8], &'a [[u8; 8]])> {
     let data = if zero_fill {
         &[]
     } else {
@@ -88,7 +88,40 @@ fn section_payload<'a>(
     let count = r.u32(header + 60)? as usize;
     let start = r.u32(header + 56)? as usize;
     let relocations = r.bytes(start, count.checked_mul(8).ok_or("relocation overflow")?)?;
-    Ok((data, relocations.as_chunks::<8>().0.iter().map(read_reloc)))
+    Ok((data, relocations.as_chunks::<8>().0))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Relocations<'a> {
+    Decoded(&'a [Reloc]),
+    Packed(&'a [[u8; 8]]),
+}
+
+impl<'a> Relocations<'a> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Decoded(relocs) => relocs.len(),
+            Self::Packed(relocs) => relocs.len(),
+        }
+    }
+
+    pub(crate) fn get(self, index: usize) -> Option<Reloc> {
+        match self {
+            Self::Decoded(relocs) => relocs.get(index).cloned(),
+            Self::Packed(relocs) => relocs.get(index).map(read_reloc),
+        }
+    }
+
+    pub(crate) fn slice(self, range: std::ops::Range<usize>) -> Self {
+        match self {
+            Self::Decoded(relocs) => Self::Decoded(&relocs[range]),
+            Self::Packed(relocs) => Self::Packed(&relocs[range]),
+        }
+    }
+
+    pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = Reloc> + use<'a> {
+        (0..self.len()).map(move |i| self.get(i).expect("relocation iterator index"))
+    }
 }
 
 pub(crate) const UNSIGNED: u8 = object::macho::ARM64_RELOC_UNSIGNED;
@@ -97,23 +130,27 @@ pub(crate) const ADDEND: u8 = object::macho::ARM64_RELOC_ADDEND;
 
 /// One relocation after ARM64_RELOC_ADDEND prefixes and
 /// SUBTRACTOR/UNSIGNED pairs are decoded and validated.
-pub(crate) enum Fixup<'a> {
-    Native(&'a Reloc),
+pub(crate) enum Fixup {
+    Native(Reloc),
     /// `addend` is the signed 24-bit value of a preceding ADDEND, or 0.
     Single {
-        reloc: &'a Reloc,
+        reloc: Reloc,
         addend: i64,
     },
     /// SUBTRACTOR (`minus`) followed by UNSIGNED (`plus`) at the same field.
     Difference {
-        minus: &'a Reloc,
-        plus: &'a Reloc,
+        minus: Reloc,
+        plus: Reloc,
     },
 }
 
 /// Decode the fixups whose first record lies in `range`. Records outside it
 /// are skipped one at a time without validation.
 pub(crate) fn fixups(relocs: &[Reloc], range: std::ops::Range<usize>) -> Fixups<'_> {
+    fixups_from(Relocations::Decoded(relocs), range)
+}
+
+pub(crate) fn fixups_from(relocs: Relocations<'_>, range: std::ops::Range<usize>) -> Fixups<'_> {
     Fixups {
         relocs,
         at: 0,
@@ -121,12 +158,12 @@ pub(crate) fn fixups(relocs: &[Reloc], range: std::ops::Range<usize>) -> Fixups<
     }
 }
 pub(crate) struct Fixups<'a> {
-    relocs: &'a [Reloc],
+    relocs: Relocations<'a>,
     at: usize,
     range: std::ops::Range<usize>,
 }
-impl<'a> Fixups<'a> {
-    fn decode(&mut self, r: &'a Reloc) -> Result<Fixup<'a>> {
+impl Fixups<'_> {
+    fn decode(&mut self, r: Reloc) -> Result<Fixup> {
         if r.operation != Operation::Foreign {
             return Ok(Fixup::Native(r));
         }
@@ -167,8 +204,8 @@ impl<'a> Fixups<'a> {
         }
     }
 }
-impl<'a> Iterator for Fixups<'a> {
-    type Item = Result<Fixup<'a>>;
+impl Iterator for Fixups<'_> {
+    type Item = Result<Fixup>;
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let r = self.relocs.get(self.at)?;
@@ -191,6 +228,9 @@ pub(crate) struct Section<'a> {
     pub flags: u32,
     pub data: Cow<'a, [u8]>,
     pub relocs: Vec<Reloc>,
+    pub(crate) packed_relocs: &'a [[u8; 8]],
+    /// Packed records visit offsets from high to low, including pairs.
+    pub(crate) descending_relocations: bool,
     pub output: Option<usize>,
     pub offset: usize,
     /// The atoms of a section that dead stripping split, when some of them
@@ -212,8 +252,16 @@ impl Section<'_> {
         self.segment == "__LD" && self.name == "__compact_unwind"
     }
 
-    pub(crate) fn compact_personalities(&self) -> impl Iterator<Item = &Reloc> {
-        self.relocs
+    pub(crate) fn relocations(&self) -> Relocations<'_> {
+        if self.packed_relocs.is_empty() {
+            Relocations::Decoded(&self.relocs)
+        } else {
+            Relocations::Packed(self.packed_relocs)
+        }
+    }
+
+    pub(crate) fn compact_personalities(&self) -> impl Iterator<Item = Reloc> {
+        self.relocations()
             .iter()
             .filter(|r| (r.offset as usize) % COMPACT_UNWIND_SIZE == 16)
     }
@@ -276,6 +324,14 @@ pub(crate) struct NativeUnwind {
     pub personality: Option<usize>,
     pub lsda: Option<usize>,
 }
+
+#[derive(Clone, Copy)]
+enum ObjectRead {
+    Summary,
+    Decoded,
+    Packed,
+}
+
 impl<'a> Object<'a> {
     pub(crate) fn compact_unwind_sections(&self) -> impl Iterator<Item = &Section<'a>> {
         self.sections.iter().filter(|s| s.is_compact_unwind())
@@ -382,7 +438,7 @@ impl<'a> Object<'a> {
                     if section.segment != "__DWARF" {
                         section.data = Cow::Owned(data.to_vec());
                     }
-                    section.relocs = relocs.collect();
+                    section.relocs = relocs.iter().map(read_reloc).collect();
                 }
             }
             at += r.u32(at + 4)? as usize;
@@ -394,9 +450,16 @@ impl<'a> Object<'a> {
     }
 
     pub fn parse(name: &str, bytes: &'a [u8], retain_debug: bool) -> Result<Self> {
-        Self::read(name, bytes, retain_debug, true).map_err(|e| format!("{name}: {e}").into())
+        Self::read(name, bytes, retain_debug, ObjectRead::Decoded)
+            .map_err(|e| format!("{name}: {e}").into())
     }
-    fn read(name: &str, bytes: &'a [u8], retain_debug: bool, materialize: bool) -> Result<Self> {
+    pub(crate) fn parse_packed(name: &str, bytes: &'a [u8]) -> Result<Self> {
+        Self::read(name, bytes, false, ObjectRead::Packed)
+            .map_err(|e| format!("{name}: {e}").into())
+    }
+    fn read(name: &str, bytes: &'a [u8], retain_debug: bool, mode: ObjectRead) -> Result<Self> {
+        let materialize = !matches!(mode, ObjectRead::Summary);
+        let packed = matches!(mode, ObjectRead::Packed);
         let r = Reader(bytes);
         if r.u32(0)? != 0xfeedfacf || r.u32(4)? != 0x100000c || r.u32(12)? != 1 {
             return fail("expected a thin little-endian arm64 MH_OBJECT");
@@ -461,7 +524,9 @@ impl<'a> Object<'a> {
                         let (data, relocations) = section_payload(&r, s, len, zero)?;
                         // The exact DWARF bytes, when requested, stay in the object snapshot.
                         let mut relocs = Vec::new();
-                        for relocation in relocations {
+                        let mut descending = packed;
+                        let mut previous = u32::MAX;
+                        for relocation in relocations.iter().map(read_reloc) {
                             if (relocation.offset as usize) & 0x80000000 != 0 {
                                 return fail("scattered/negative relocations are unsupported");
                             }
@@ -470,14 +535,19 @@ impl<'a> Object<'a> {
                             {
                                 return fail("relocation outside file-backed section");
                             }
-                            if materialize {
+                            descending &= previous >= relocation.offset;
+                            previous = relocation.offset;
+                            if materialize && !packed {
                                 relocs.push(relocation);
                             }
                         }
-                        let data = if materialize && segment != "__DWARF" {
-                            data.to_vec()
+                        let data: Cow<'_, [u8]> = if !materialize || segment == "__DWARF" {
+                            Cow::Borrowed(&[])
+                        } else if relocs.is_empty() {
+                            // Packed inputs borrow their payload until relocation.
+                            Cow::Borrowed(data)
                         } else {
-                            Vec::new()
+                            Cow::Owned(data.to_vec())
                         };
                         sections.push(Section {
                             name: r.string(s, 16)?,
@@ -486,8 +556,10 @@ impl<'a> Object<'a> {
                             size: len,
                             alignment,
                             flags,
-                            data: Cow::Owned(data),
+                            data,
                             relocs,
+                            packed_relocs: if packed { relocations } else { &[] },
+                            descending_relocations: descending,
                             ..Section::default()
                         });
                     }
@@ -526,7 +598,11 @@ impl<'a> Object<'a> {
         let (so, count, st, sl) = symtab.ok_or("missing LC_SYMTAB")?;
         r.bytes(so, count.checked_mul(16).ok_or("symbol overflow")?)?;
         let strings = Reader(r.bytes(st, sl)?);
-        let mut symbols = Vec::new();
+        let mut symbols = if packed {
+            Vec::with_capacity(count)
+        } else {
+            Vec::new()
+        };
         for i in 0..count {
             let s = so + i * 16;
             let strx = r.u32(s)? as usize;
@@ -604,8 +680,10 @@ pub(crate) fn archive<'a>(name: &str, bytes: &'a [u8]) -> Result<(Vec<Object<'a>
         };
         if !member.starts_with("__.SYMDEF") && !matches!(member.as_str(), "" | "/" | "/SYM64") {
             let name = format!("{name}({member})");
-            members
-                .push(Object::read(&name, body, false, false).map_err(|e| format!("{name}: {e}"))?);
+            members.push(
+                Object::read(&name, body, false, ObjectRead::Summary)
+                    .map_err(|e| format!("{name}: {e}"))?,
+            );
             bodies.push(body);
         }
         at = (at + 60 + size + 1) & !1;

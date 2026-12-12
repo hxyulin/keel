@@ -341,17 +341,17 @@ impl<'a, 'data> Graph<'a, 'data> {
                     match read::fixups(&s.relocs[at..], 0..usize::MAX).next()?.ok()? {
                         Fixup::Difference { minus, plus } => {
                             if !anchored(minus.symbol)? {
-                                edge(&mut known, minus, false)?;
+                                edge(&mut known, &minus, false)?;
                             }
-                            edge(&mut known, plus, false)?;
+                            edge(&mut known, &plus, false)?;
                         }
-                        Fixup::Native(r) => native(&mut known, r)?,
+                        Fixup::Native(r) => native(&mut known, &r)?,
                         Fixup::Single { reloc: r, .. } => {
                             if r.kind > 9 {
                                 return None;
                             }
                             let pointer = r.kind == read::UNSIGNED && (r.width as usize) == 8;
-                            edge(&mut known, r, pointer)?;
+                            edge(&mut known, &r, pointer)?;
                         }
                     }
                 }
@@ -552,15 +552,15 @@ impl<'a, 'data> Graph<'a, 'data> {
                         && anchor.kind & 0xe == 0xe
                         && anchor.kind & 1 == 0
                         && anchor.section == si + 1)
-                        && let Some(node) = self.edge_node(oi, si, minus, &s.data, false)?
+                        && let Some(node) = self.edge_node(oi, si, &minus, &s.data, false)?
                     {
                         edges.push(node);
                     }
-                    if let Some(node) = self.edge_node(oi, si, plus, &s.data, false)? {
+                    if let Some(node) = self.edge_node(oi, si, &plus, &s.data, false)? {
                         edges.push(node);
                     }
                 }
-                Fixup::Native(r) => self.native_edges(oi, si, r, edges)?,
+                Fixup::Native(r) => self.native_edges(oi, si, &r, edges)?,
                 Fixup::Single { reloc: r, .. } => {
                     if r.kind > 9 {
                         return fail(format!(
@@ -571,7 +571,7 @@ impl<'a, 'data> Graph<'a, 'data> {
                     if let Some(node) = self.edge_node(
                         oi,
                         si,
-                        r,
+                        &r,
                         &s.data,
                         r.kind == read::UNSIGNED && (r.width as usize) == 8,
                     )? {
@@ -1415,15 +1415,12 @@ mod tests {
         Section {
             segment: "__TEXT".into(),
             name: "__text".into(),
-            address: 0,
             size,
             alignment: 2,
             flags: 0x80000400,
             data: vec![0; size].into(),
             relocs,
-            output: None,
-            offset: 0,
-            atoms: Vec::new(),
+            ..Section::default()
         }
     }
     fn symbol(name: &str, kind: u8, desc: u16) -> Symbol<'_> {

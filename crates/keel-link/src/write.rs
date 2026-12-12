@@ -11,11 +11,17 @@ struct RelocationRanges {
     ordered: Vec<(usize, usize)>,
     descending: bool,
     unordered: Option<BTreeMap<usize, usize>>,
+    previous_start: Option<usize>,
 }
 impl RelocationRanges {
     fn insert(&mut self, start: usize, end: usize) -> bool {
         if start == end {
             return true;
+        }
+        if let Some(previous) = &mut self.previous_start {
+            let valid = end <= *previous;
+            *previous = start;
+            return valid;
         }
         if self.unordered.is_none() {
             let append = match self.ordered.as_slice() {
@@ -213,20 +219,53 @@ fn relocates(
     !discarded.contains(&key) && section.segment != "__DWARF"
 }
 
+struct PreparedJitTables {
+    unwind: Vec<u8>,
+    starts: Vec<u8>,
+    symbols: SymbolTables,
+}
+
+struct SymbolTables {
+    symbols: Vec<u8>,
+    strings: Vec<u8>,
+    indirect: Vec<u8>,
+    locals: u32,
+    defined: u32,
+}
+
 impl<'data> Linker<'data> {
     pub(crate) fn emit_to<W: std::io::Write + std::io::Seek>(
+        self,
+        output: &mut W,
+        reserve: impl FnOnce(&mut W, &[crate::JitSegment], usize) -> Result<()>,
+    ) -> Result<(LinkArtifacts, Vec<[u8; 32]>)> {
+        self.emit_to_with(output, reserve, |_, _, _| Ok(false))
+    }
+
+    pub(crate) fn emit_to_with<W: std::io::Write + std::io::Seek>(
         mut self,
         output: &mut W,
         reserve: impl FnOnce(&mut W, &[crate::JitSegment], usize) -> Result<()>,
+        write_image: impl FnOnce(&mut W, &[(usize, &[u8])], usize) -> Result<bool>,
     ) -> Result<(LinkArtifacts, Vec<[u8; 32]>)> {
         // Plan before committing any relocations. Gap entries can change when
         // later sections move as unwind shrinks. Iterate provisional layouts,
         // with a bounded fallback for unusual address-dependent inputs.
         let (bound, personalities) = self.unwind_bound()?;
         self.outputs[self.unwind_section].size = bound;
+        let standalone = self.jit.as_ref().is_some_and(|state| state.standalone);
+        let parallel_image = standalone
+            && self.options.debug_directory.is_none()
+            && self
+                .objects
+                .iter()
+                .map(|object| object.symbols.len())
+                .sum::<usize>()
+                >= 64 * 1024
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
         let mut settled = false;
         let mut previous_plan = None;
-        for _ in 0..8 {
+        for _ in 0..if parallel_image { 0 } else { 8 } {
             self.layout()?;
             let key = self.unwind_plan_key();
             let planned = if let (Some((previous_key, size)), Some(key)) = (&previous_plan, &key)
@@ -256,15 +295,40 @@ impl<'data> Linker<'data> {
             self.outputs[self.unwind_section].size = bound;
         }
         let (mut segments, file, address) = self.layout()?;
-        self.outputs[self.unwind_section].data = vec![0; self.outputs[self.unwind_section].size];
-        self.relocate()?;
+        if self.jit.as_ref().is_some_and(|state| state.standalone) && !self.options.dead_strip {
+            let generated = [self.got_section, self.stub_section, self.unwind_section];
+            for (id, section) in self.outputs.iter_mut().enumerate() {
+                // C strings can share file offsets. The synthesized sections
+                // have no input contributions.
+                section.direct_contributions = !zero_fill(section.flags)
+                    && section.flags & 255 != 2
+                    && !generated.contains(&id);
+            }
+        }
+        let prepared = self.relocate(parallel_image)?;
         self.make_got_stubs()?;
-        let unwind = self.unwind()?;
+        let (unwind, prepared_starts, prepared_tables) = if parallel_image {
+            let PreparedJitTables {
+                unwind,
+                starts,
+                symbols,
+            } = match prepared {
+                Some(prepared) => prepared?,
+                None => self.prepare_jit_tables()?,
+            };
+            (unwind, Some(starts), Some(symbols))
+        } else {
+            (self.unwind()?, None, None)
+        };
         let u = &mut self.outputs[self.unwind_section];
         if unwind.len() > u.size || (settled && unwind.len() != u.size) {
             return fail("internal unwind plan exhausted");
         }
-        u.data[..unwind.len()].copy_from_slice(&unwind);
+        if parallel_image {
+            u.data = unwind;
+        } else {
+            u.data[..unwind.len()].copy_from_slice(&unwind);
+        }
         // Contributions append independently; dyld needs one record per
         // address in file order, so sort and deduplicate once after merging.
         self.rebases.sort_unstable();
@@ -289,7 +353,11 @@ impl<'data> Linker<'data> {
         } else {
             None
         };
-        let exports = self.exports()?;
+        let exports = if standalone {
+            Vec::new()
+        } else {
+            self.exports()?
+        };
         let mut tables = if let Some(chains) = chains {
             self.store_records(&chains.records)?;
             vec![chains.table, exports]
@@ -297,7 +365,10 @@ impl<'data> Linker<'data> {
             let [rebase, binding, weak_binding] = self.dyld_info(&segments)?;
             vec![rebase, binding, weak_binding, exports]
         };
-        tables.push(self.function_starts()?);
+        tables.push(match prepared_starts {
+            Some(starts) => starts,
+            None => self.function_starts()?,
+        });
         let mut linkedit = Vec::new();
         let mut ranges = Vec::new();
         // strip, install_name_tool and codesign only edit a __LINKEDIT with
@@ -314,100 +385,37 @@ impl<'data> Linker<'data> {
         let mut strings = vec![0];
         let mut symbols = Vec::new();
         let debug_objects = self.debug_map(&mut symbols, &mut strings)?;
-        self.local_symbols(&mut symbols, &mut strings)?;
-        let locals = (symbols.len() / 16) as u32;
-        // Only GOT and stub entries need symbol indices. Both lists are
-        // sorted, so a merge finds them without a lookup per global.
-        let mut wanted: Vec<&str> = self
-            .got
-            .keys()
-            .chain(self.stubs.keys())
-            .map(String::as_str)
-            .collect();
-        wanted.sort_unstable();
-        wanted.dedup();
-        let mut next_wanted = 0;
-        let mut indices = BTreeMap::new();
-        let mut defined = 0;
-        for (symbol, &target) in &self.globals {
-            if matches!(target, Target::Import(_)) {
-                continue;
-            }
-            let addr = self.address(target)?;
-            let (kind, desc) = match target {
-                Target::Definition(o, s) => {
-                    let symbol = &self.objects[o].symbols[s];
-                    let kind = if symbol.section == 0 {
-                        3
-                    } else {
-                        15 | (symbol.kind & 0x10)
-                    };
-                    (kind, symbol.desc & 0x80)
-                }
-                Target::Common(_) if self.private_commons.contains(symbol) => (0x1f, 0),
-                Target::Header if !self.exported_header(symbol) => (0x1f, 0),
-                Target::Common(_) | Target::Header => (15, 0),
-                Target::SectionBoundary(..) => (0x1f, 0),
-                Target::Import(_) => unreachable!(),
-            };
-            let sect = self.symbol_ordinal(target, "export in discarded section")?;
-            while wanted.get(next_wanted).is_some_and(|w| *w < symbol) {
-                next_wanted += 1;
-            }
-            if wanted.get(next_wanted) == Some(&symbol) {
-                indices.insert(symbol, locals + defined);
-            }
-            defined += 1;
-            nlist(&mut symbols, &mut strings, symbol, kind, sect, desc, addr);
+        if prepared_tables.is_none() {
+            self.local_symbols(&mut symbols, &mut strings)?;
         }
-        for (i, (symbol, ordinal)) in self.imports.iter().enumerate() {
-            indices.insert(symbol.as_str(), locals + defined + i as u32);
-            if *ordinal > 253 {
-                return fail("more than 253 dylib ordinals unsupported");
-            }
-            nlist(
-                &mut symbols,
-                &mut strings,
-                symbol,
-                1,
-                0,
-                ((*ordinal as u16 & 255) << 8)
-                    | if self.weak_imports.contains(&i) {
-                        0x40
-                    } else {
-                        0
-                    },
-                0,
-            );
-        }
+        let SymbolTables {
+            symbols,
+            strings,
+            indirect,
+            locals,
+            defined,
+        } = match prepared_tables {
+            Some(tables) => tables,
+            None => self.symbol_tables(standalone, symbols, strings)?,
+        };
         let symoff = file + linkedit.len();
-        linkedit.extend_from_slice(&symbols);
-        let indirectoff = file + linkedit.len();
-        let mut got: Vec<_> = self.got.iter().collect();
-        got.sort_by_key(|(_, i)| **i);
-        let mut stubs: Vec<_> = self.stubs.iter().collect();
-        stubs.sort_by_key(|(_, i)| **i);
-        for (symbol, _) in got.into_iter().chain(stubs) {
-            u32le(
-                &mut linkedit,
-                *indices.get(symbol.as_str()).unwrap_or(&0x80000000),
-            );
-        }
-        let indirectcount = (linkedit.len() + file - indirectoff) / 4;
-        linkedit.resize(align(linkedit.len(), 8), 0);
-        let stroff = file + linkedit.len();
-        linkedit.extend_from_slice(&strings);
+        let indirectoff = symoff + symbols.len();
+        let indirectcount = indirect.len() / 4;
+        let stroff = align(indirectoff + indirect.len(), 8);
         // ld64 pads the strings to 8 bytes; the signature then starts at the
         // next multiple of 16, outside the string table.
-        linkedit.resize(align(linkedit.len(), 8), 0);
-        let strsize = linkedit.len() + file - stroff;
-        linkedit.resize(align(linkedit.len(), 16), 0);
+        let strsize = align(strings.len(), 8);
+        let image_size = align(
+            stroff.checked_add(strsize).ok_or("image size overflow")?,
+            16,
+        );
+        let linkedit_size = image_size - file;
         segments.push(Segment {
             name: "__LINKEDIT",
             address,
-            vm: align(linkedit.len(), PAGE),
+            vm: align(linkedit_size, PAGE),
             file,
-            size: linkedit.len(),
+            size: linkedit_size,
             prot: 1,
             flags: 0,
             sections: vec![],
@@ -450,9 +458,6 @@ impl<'data> Linker<'data> {
         if 32 + commands.len() + 16 > self.header_size() {
             return fail("internal load command size exceeds reserved header");
         }
-        let image_size = file
-            .checked_add(linkedit.len())
-            .ok_or("image size overflow")?;
         // The byte API can reserve exactly once; file sinks need no buffer.
         // A JIT output places the segments before any byte is written.
         let placed: Vec<_> = segments
@@ -477,9 +482,13 @@ impl<'data> Linker<'data> {
             0x200000
         };
         if self
-            .weak_names
-            .iter()
-            .any(|name| matches!(self.globals.get(name), Some(Target::Definition(_, _))))
+            .jit
+            .as_ref()
+            .is_some_and(|state| state.weak_definitions)
+            || self
+                .weak_names
+                .iter()
+                .any(|name| matches!(self.globals.get(name), Some(Target::Definition(_, _))))
         {
             // Also needed for NON_WEAK_DEFINITION records overriding dylib weak definitions.
             flags |= 0x8000; // MH_WEAK_DEFINES
@@ -513,44 +522,71 @@ impl<'data> Linker<'data> {
             .filter(|s| !zero_fill(s.flags) && !s.data.is_empty())
             .map(|s| (s.file, s.data.as_slice()))
             .collect();
+        if self
+            .outputs
+            .iter()
+            .any(|section| section.direct_contributions)
+        {
+            spans.extend(self.relocation_sections().filter_map(|section| {
+                let output = &self.outputs[section.output?];
+                (output.direct_contributions && !section.data.is_empty())
+                    .then_some((output.file + section.offset, section.data.as_ref()))
+            }));
+        }
         spans.sort_by_key(|&(offset, _)| offset);
         spans.insert(0, (0, bytes.as_slice()));
-        spans.push((file, linkedit.as_slice()));
+        let linkedit_index = spans.len();
+        // Keep these buffers at their separately planned offsets instead of
+        // copying the symbol and string tables into a second allocation.
+        spans.extend([
+            (file, linkedit.as_slice()),
+            (symoff, symbols.as_slice()),
+            (indirectoff, indirect.as_slice()),
+            (stroff, strings.as_slice()),
+        ]);
         // A JIT image is never signed, so it skips the page hashes.
         let jit = self.jit.is_some();
         let parallel_pages = if jit {
             Some(Vec::new())
         } else {
-            crate::sign::parallel_hash(&spans, file + linkedit.len())
+            crate::sign::parallel_hash(&spans, image_size)
         };
-        let mut pages = crate::sign::PageHashes::default();
-        let mut write = |data: &[u8]| -> Result<()> {
-            output.write_all(data).map_err(|e| e.to_string())?;
-            if parallel_pages.is_none() {
-                pages.update(data);
-            }
-            Ok(())
-        };
-        // Keep padding bounded independently of section or image size.
-        let zeros = [0u8; 16384];
-        let mut position = 0;
-        let linkedit_index = spans.len() - 1;
-        for (i, (offset, data)) in spans.into_iter().enumerate() {
-            if offset < position {
+        let mut end = 0;
+        for (i, &(offset, data)) in spans.iter().enumerate() {
+            if offset < end {
                 return fail(if i == linkedit_index {
                     "section exceeds output layout"
                 } else {
                     "overlapping output sections"
                 });
             }
-            let mut gap = offset - position;
-            while gap != 0 {
-                let count = gap.min(zeros.len());
-                write(&zeros[..count])?;
-                gap -= count;
+            end = offset + data.len();
+        }
+        if end > image_size {
+            return fail("section exceeds output layout");
+        }
+        let mut pages = crate::sign::PageHashes::default();
+        if !jit || !write_image(output, &spans, image_size)? {
+            let mut write = |data: &[u8]| -> Result<()> {
+                output.write_all(data).map_err(|e| e.to_string())?;
+                if parallel_pages.is_none() {
+                    pages.update(data);
+                }
+                Ok(())
+            };
+            // Keep padding bounded independently of section or image size.
+            let zeros = [0u8; 16384];
+            let mut position = 0;
+            for (offset, data) in spans.into_iter().chain([(image_size, &[][..])]) {
+                let mut gap = offset - position;
+                while gap != 0 {
+                    let count = gap.min(zeros.len());
+                    write(&zeros[..count])?;
+                    gap -= count;
+                }
+                write(data)?;
+                position = offset + data.len();
             }
-            write(data)?;
-            position = offset + data.len();
         }
         let pages = parallel_pages.unwrap_or_else(|| pages.finish());
         // The page hashes cover the image with a zero UUID, so they
@@ -570,7 +606,7 @@ impl<'data> Linker<'data> {
             .map_err(|e| e.to_string())?;
         output.write_all(&uuid).map_err(|e| e.to_string())?;
         output
-            .seek(std::io::SeekFrom::Start(position as u64))
+            .seek(std::io::SeekFrom::Start(image_size as u64))
             .map_err(|e| e.to_string())?;
         Ok((
             LinkArtifacts {
@@ -579,6 +615,134 @@ impl<'data> Linker<'data> {
             },
             pages,
         ))
+    }
+
+    fn prepare_jit_tables(&self) -> Result<PreparedJitTables> {
+        std::thread::scope(|scope| {
+            let starts = scope.spawn(|| self.function_starts());
+            let symbols = scope.spawn(|| {
+                let mut strings = vec![0];
+                let mut symbols = Vec::new();
+                self.local_symbols(&mut symbols, &mut strings)?;
+                self.symbol_tables(true, symbols, strings)
+            });
+            let unwind = self.unwind()?;
+            let starts = starts.join().expect("function starts worker panicked")?;
+            let symbols = symbols.join().expect("symbol table worker panicked")?;
+            Ok(PreparedJitTables {
+                unwind,
+                starts,
+                symbols,
+            })
+        })
+    }
+
+    fn symbol_tables(
+        &self,
+        standalone: bool,
+        mut symbols: Vec<u8>,
+        mut strings: Vec<u8>,
+    ) -> Result<SymbolTables> {
+        let locals = (symbols.len() / 16) as u32;
+        // Only GOT and stub entries need symbol indices. When globals are
+        // ordered by name, a sorted merge finds them. Standalone images
+        // visit globals by ID, so mark the needed IDs up front.
+        let mut wanted: Vec<&str> = self
+            .got
+            .keys()
+            .chain(self.stubs.keys())
+            .map(String::as_str)
+            .collect();
+        let wanted_ids = standalone.then(|| {
+            let mut wanted_ids = vec![false; self.globals.id_count()];
+            for name in &wanted {
+                if let Some(id) = self.globals.id(name) {
+                    wanted_ids[id.index()] = true;
+                }
+            }
+            wanted_ids
+        });
+        if !standalone {
+            wanted.sort_unstable();
+            wanted.dedup();
+        }
+        let mut next_wanted = 0;
+        let mut indices = BTreeMap::new();
+        let mut defined = 0;
+        for (index, symbol, &target) in self.globals.definitions(standalone) {
+            if matches!(target, Target::Import(_)) {
+                continue;
+            }
+            let addr = self.address(target)?;
+            let (kind, desc) = match target {
+                Target::Definition(o, s) => {
+                    let symbol = &self.objects[o].symbols[s];
+                    let kind = if symbol.section == 0 {
+                        3
+                    } else {
+                        15 | (symbol.kind & 0x10)
+                    };
+                    (kind, symbol.desc & 0x80)
+                }
+                Target::Common(_) if self.private_commons.contains(symbol) => (0x1f, 0),
+                Target::Header if !self.exported_header(symbol) => (0x1f, 0),
+                Target::Common(_) | Target::Header => (15, 0),
+                Target::SectionBoundary(..) => (0x1f, 0),
+                Target::Import(_) => unreachable!(),
+            };
+            let sect = self.symbol_ordinal(target, "export in discarded section")?;
+            let wanted = if let Some(wanted_ids) = &wanted_ids {
+                wanted_ids[index]
+            } else {
+                while wanted.get(next_wanted).is_some_and(|w| *w < symbol) {
+                    next_wanted += 1;
+                }
+                wanted.get(next_wanted) == Some(&symbol)
+            };
+            if wanted {
+                indices.insert(symbol, locals + defined);
+            }
+            defined += 1;
+            nlist(&mut symbols, &mut strings, symbol, kind, sect, desc, addr);
+        }
+        for (i, (symbol, ordinal)) in self.imports.iter().enumerate() {
+            indices.insert(symbol.as_str(), locals + defined + i as u32);
+            if *ordinal > 253 {
+                return fail("more than 253 dylib ordinals unsupported");
+            }
+            nlist(
+                &mut symbols,
+                &mut strings,
+                symbol,
+                1,
+                0,
+                ((*ordinal as u16 & 255) << 8)
+                    | if self.weak_imports.contains(&i) {
+                        0x40
+                    } else {
+                        0
+                    },
+                0,
+            );
+        }
+        let mut indirect = Vec::with_capacity((self.got.len() + self.stubs.len()) * 4);
+        let mut got: Vec<_> = self.got.iter().collect();
+        got.sort_by_key(|(_, i)| **i);
+        let mut stubs: Vec<_> = self.stubs.iter().collect();
+        stubs.sort_by_key(|(_, i)| **i);
+        for (symbol, _) in got.into_iter().chain(stubs) {
+            u32le(
+                &mut indirect,
+                *indices.get(symbol.as_str()).unwrap_or(&0x80000000),
+            );
+        }
+        Ok(SymbolTables {
+            symbols,
+            strings,
+            indirect,
+            locals,
+            defined,
+        })
     }
 
     fn symbol_ordinal(&self, target: Target, discarded: &'static str) -> Result<u8> {
@@ -1163,38 +1327,99 @@ impl<'data> Linker<'data> {
         })
     }
 
-    fn relocate(&mut self) -> Result<()> {
+    fn relocate(&mut self, parallel_image: bool) -> Result<Option<Result<PreparedJitTables>>> {
         // A worker needs enough fixups to amortize scoped-thread startup.
-        let fixups: usize = self.relocation_sections().map(|s| s.relocs.len()).sum();
-        self.relocate_with_workers(crate::parallel::workers(fixups, 32768))?;
-        for out in &mut self.outputs {
-            if !zero_fill(out.flags) {
+        let fixups: usize = self
+            .relocation_sections()
+            .map(|s| s.relocations().len())
+            .sum();
+        let workers = crate::parallel::workers(fixups, 32768);
+        let early = (parallel_image && workers > 2)
+            .then(|| self.relocate_early_unwind())
+            .flatten();
+        let prepared = self.relocate_jobs(workers, early.as_ref())?;
+        for (index, out) in self.outputs.iter_mut().enumerate() {
+            if !zero_fill(out.flags)
+                && !out.direct_contributions
+                && !(parallel_image && index == self.unwind_section)
+            {
                 out.data.resize(out.size, 0);
             }
         }
-        Ok(())
+        Ok(prepared)
     }
+
+    // Unwind generation reads relocated metadata plus finalized addresses.
+    // Patch its inputs first so it can run alongside other relocations.
+    // If a preview fails, ordinary relocation reports errors in input order.
+    fn relocate_early_unwind(&mut self) -> Option<BTreeSet<(usize, usize)>> {
+        let mut jobs = Vec::new();
+        for (oi, object) in self.objects.iter().enumerate() {
+            for (si, section) in object.sections.iter().enumerate() {
+                if relocates(section, &self.discarded, (oi, si))
+                    && (section.is_compact_unwind() || section.name == "__eh_frame")
+                {
+                    jobs.push((oi, si));
+                }
+            }
+        }
+        let parts = crate::parallel::map(
+            jobs,
+            |&(oi, si)| self.objects[oi].sections[si].data.len(),
+            256 * 1024,
+            |(oi, si)| {
+                Some((
+                    oi,
+                    si,
+                    self.patch_section(oi, si, self.objects[oi].sections[si].data.clone())
+                        .ok()?,
+                ))
+            },
+        )
+        .into_iter()
+        .collect::<Option<Vec<_>>>()?;
+        let mut early = BTreeSet::new();
+        for (oi, si, part) in parts {
+            self.apply_section(oi, si, part);
+            early.insert((oi, si));
+        }
+        Some(early)
+    }
+
+    #[cfg(test)]
     fn relocate_with_workers(&mut self, workers: usize) -> Result<()> {
+        self.relocate_jobs(workers, None).map(drop)
+    }
+
+    fn relocate_jobs(
+        &mut self,
+        workers: usize,
+        early: Option<&BTreeSet<(usize, usize)>>,
+    ) -> Result<Option<Result<PreparedJitTables>>> {
         if workers <= 1 {
-            return self.relocate_serial();
+            return self.relocate_serial().map(|()| None);
         }
         let total: usize = self
             .relocation_sections()
-            .map(|s| s.relocs.len().max(s.data.len() / 64).max(1))
+            .map(|s| s.relocations().len().max(s.data.len() / 64).max(1))
             .sum();
         let target = total.div_ceil(workers.saturating_mul(2));
         let mut jobs = Vec::new();
         for (oi, o) in self.objects.iter_mut().enumerate() {
             for (si, s) in o.sections.iter_mut().enumerate() {
-                if !relocates(s, &self.discarded, (oi, si)) {
+                if !relocates(s, &self.discarded, (oi, si))
+                    || early.is_some_and(|early| early.contains(&(oi, si)))
+                {
                     continue;
                 }
-                let split = s.relocs.len() > 4096
-                    && s.relocs.len().max(s.data.len() / 64) > target
+                let count = s.relocations().len();
+                let split = count > 4096
+                    && count.max(s.data.len() / 64) > target
                     && s.name != "__eh_frame"
                     && s.name != "__compact_unwind"
+                    && s.packed_relocs.is_empty()
                     && s.relocs.iter().all(|r| r.operation != Operation::Foreign);
-                let grain = if split { 4096 } else { s.relocs.len().max(1) };
+                let grain = if split { 4096 } else { count.max(1) };
                 let size = s.data.len();
                 let mut data = if split {
                     None
@@ -1204,8 +1429,8 @@ impl<'data> Linker<'data> {
                 let mut first = 0;
                 let mut start = 0;
                 loop {
-                    let last = (first + grain).min(s.relocs.len());
-                    let end = if last == s.relocs.len() {
+                    let last = (first + grain).min(count);
+                    let end = if last == count {
                         size
                     } else {
                         s.relocs[last].offset as usize
@@ -1218,7 +1443,7 @@ impl<'data> Linker<'data> {
                         bytes: start..end,
                         fixups: first..last,
                     });
-                    if last == s.relocs.len() {
+                    if last == count {
                         break;
                     }
                     first = last;
@@ -1226,23 +1451,38 @@ impl<'data> Linker<'data> {
                 }
             }
         }
-        let results = crate::parallel::map_with_workers(
-            jobs,
-            |job| job.cost,
-            workers,
-            |mut job| {
-                let data = job.data.take().unwrap_or_else(|| {
-                    self.objects[job.object].sections[job.section].data[job.bytes.clone()]
-                        .to_vec()
-                        .into()
-                });
-                RelocationResult {
-                    object: job.object,
-                    section: job.section,
-                    patched: self.patch_range(&job, data),
-                }
-            },
-        );
+        let patch = |workers| {
+            crate::parallel::map_with_workers(
+                jobs,
+                |job| job.cost,
+                workers,
+                |mut job| {
+                    let data = job.data.take().unwrap_or_else(|| {
+                        self.objects[job.object].sections[job.section].data[job.bytes.clone()]
+                            .to_vec()
+                            .into()
+                    });
+                    RelocationResult {
+                        object: job.object,
+                        section: job.section,
+                        patched: self.patch_range(&job, data),
+                    }
+                },
+            )
+        };
+        let (results, prepared) = if early.is_some() {
+            std::thread::scope(|scope| {
+                let linker = &self;
+                let table = scope.spawn(|| linker.prepare_jit_tables());
+                let results = patch(workers.saturating_sub(6).max(1));
+                (
+                    results,
+                    Some(table.join().expect("JIT table worker panicked")),
+                )
+            })
+        } else {
+            (patch(workers), None)
+        };
         // Input and chunk order select the first error and binding precedence.
         for result in results {
             let patched = result
@@ -1250,7 +1490,7 @@ impl<'data> Linker<'data> {
                 .map_err(|e| self.relocation_error(result.object, result.section, e))?;
             self.apply_section(result.object, result.section, patched);
         }
-        Ok(())
+        Ok(prepared)
     }
     fn relocation_error(&self, oi: usize, si: usize, error: Error) -> String {
         format!(
@@ -1302,7 +1542,7 @@ impl<'data> Linker<'data> {
             cost: 0,
             data: None,
             bytes: 0..data.len(),
-            fixups: 0..self.objects[oi].sections[si].relocs.len(),
+            fixups: 0..self.objects[oi].sections[si].relocations().len(),
         };
         self.patch_range(&job, data)
     }
@@ -1322,18 +1562,24 @@ impl<'data> Linker<'data> {
         } else {
             Self::reloc_target
         };
-        let mut patched = RelocationRanges::default();
-        for fixup in read::fixups(&s.relocs[job.fixups.clone()], 0..usize::MAX) {
+        let mut patched = RelocationRanges {
+            previous_start: s.descending_relocations.then_some(usize::MAX),
+            ..RelocationRanges::default()
+        };
+        for fixup in read::fixups_from(s.relocations().slice(job.fixups.clone()), 0..usize::MAX) {
             let (r, extra, plus) = match fixup? {
-                Fixup::Single { reloc, addend } => (reloc.clone(), addend, None),
-                Fixup::Difference { minus, plus } => (minus.clone(), 0, Some(plus.clone())),
+                Fixup::Single { reloc, addend } => (reloc, addend, None),
+                Fixup::Difference { minus, plus } => (minus, 0, Some(plus)),
                 Fixup::Native(reloc) if reloc.operation == Operation::Difference => {
                     let mut minus = reloc.clone();
                     minus.symbol = reloc.aux;
                     minus.kind = 1;
-                    (minus, 0, Some(reloc.clone()))
+                    (minus, 0, Some(reloc))
                 }
-                Fixup::Native(reloc) => (reloc.clone(), reloc.addend, None),
+                Fixup::Native(reloc) => {
+                    let addend = reloc.addend;
+                    (reloc, addend, None)
+                }
             };
             let low = (r.operation == Operation::PagePair).then(|| {
                 let mut low = r.clone();
@@ -1642,6 +1888,20 @@ impl<'data> Linker<'data> {
         self.weak_binds.extend(weak_binds);
         let s = &self.objects[oi].sections[si];
         let metadata = s.is_compact_unwind();
+        if s.output
+            .is_some_and(|id| self.outputs[id].direct_contributions)
+        {
+            debug_assert!(s.atoms.is_empty());
+            let whole = start == 0 && data.len() == s.size;
+            let original = &mut self.objects[oi].sections[si].data;
+            if whole {
+                *original = data;
+            } else {
+                // Parallel relocation patches chunks of a large section.
+                original.to_mut()[start..start + data.len()].copy_from_slice(&data);
+            }
+            return;
+        }
         // A complete owned contribution can become its output buffer. Metadata
         // keeps its input payload because unwind generation reads it afterward.
         if !metadata
@@ -1899,6 +2159,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packed_mach_relocations_match_decoded_relocations() {
+        let source = ".text\n.globl _main\n_main:\nadrp x0,_data@PAGE\nadd x0,x0,_data@PAGEOFF\nret\n.data\n_data:\n.quad _main\n.quad _data-_main\n";
+        let bytes = keel_asm::assemble_object(source).unwrap();
+        let decoded = Object::parse("test.o", &bytes, false).unwrap();
+        let packed = Object::parse_packed("test.o", &bytes).unwrap();
+        assert!(
+            packed
+                .sections
+                .iter()
+                .any(|s| s.descending_relocations && !s.packed_relocs.is_empty())
+        );
+        assert!(packed.sections.iter().all(|s| s.relocs.is_empty()));
+        let emit = |object| {
+            let mut image = std::io::Cursor::new(Vec::new());
+            prepare_with_objects(
+                &[],
+                vec![object],
+                Options {
+                    dylibs: vec![Dylib {
+                        install_name: "/usr/lib/libSystem.B.dylib".into(),
+                        exports: Default::default(),
+                        weak_exports: Default::default(),
+                    }],
+                    ..Options::default()
+                },
+            )
+            .unwrap()
+            .emit_to(&mut image, |image, _, size| {
+                image.get_mut().resize(size, 0);
+                Ok(())
+            })
+            .unwrap();
+            image.into_inner()
+        };
+        assert_eq!(emit(packed), emit(decoded));
+    }
+
+    #[test]
     fn export_trie_round_trips_prefixes_branches_and_payloads() {
         fn uleb(b: &[u8], at: &mut usize) -> usize {
             let (mut value, mut shift) = (0, 0);
@@ -2133,7 +2431,7 @@ mod tests {
                 .collect();
             l.layout().unwrap();
             let main = l.address(*l.globals.get("_main").unwrap()).unwrap();
-            l.relocate().unwrap();
+            l.relocate(false).unwrap();
             for ((pointer, id), input) in original.into_iter().zip(&l.objects[0].sections) {
                 let out = &l.outputs[id];
                 if aligned_tail {
@@ -2205,7 +2503,7 @@ mod tests {
             );
             assert_eq!(linker.imports.len(), 1, "dead imports stay absent");
             linker.layout().unwrap();
-            linker.relocate().unwrap();
+            linker.relocate(false).unwrap();
             linker.make_got_stubs().unwrap();
         }
     }
@@ -2236,17 +2534,22 @@ mod tests {
                 bytes: b,
             })
             .collect();
-        let mut linker = crate::prepare_linker(
-            &inputs,
-            Options {
-                dylibs: vec![Dylib {
-                    install_name: "/usr/lib/libSystem.B.dylib".into(),
-                    exports: ["_puts"].into_iter().collect(),
-                    weak_exports: Default::default(),
-                }],
-                ..Default::default()
-            },
-        )?;
+        let mut linker = crate::parallel::FORCED_WORKERS.with(|limit| {
+            let saved = limit.replace(Some(workers));
+            let linker = crate::prepare_linker(
+                &inputs,
+                Options {
+                    dylibs: vec![Dylib {
+                        install_name: "/usr/lib/libSystem.B.dylib".into(),
+                        exports: ["_puts"].into_iter().collect(),
+                        weak_exports: Default::default(),
+                    }],
+                    ..Default::default()
+                },
+            );
+            limit.set(saved);
+            linker
+        })?;
         linker.layout()?;
         linker.relocate_with_workers(workers)?;
         Ok(linker)
@@ -2257,6 +2560,8 @@ mod tests {
         let serial = relocation_fixture(1, false).unwrap();
         for workers in [2, 8] {
             let parallel = relocation_fixture(workers, false).unwrap();
+            assert_eq!(serial.got, parallel.got);
+            assert_eq!(serial.stubs, parallel.stubs);
             assert_eq!(serial.rebases, parallel.rebases);
             assert_eq!(serial.binds, parallel.binds);
             assert_eq!(serial.weak_binds, parallel.weak_binds);
@@ -2330,5 +2635,43 @@ mod tests {
         let parallel = native_chunk_fixture(4, true).err().expect("invalid branch");
         assert!(serial.contains("BRANCH26"), "{serial}");
         assert_eq!(serial, parallel);
+    }
+
+    #[test]
+    fn direct_contribution_retains_each_relocated_chunk() {
+        let mut source = ".text\n.globl _main\n_main:\nret\n.data\n".to_owned();
+        source.push_str(&".quad _main\n".repeat(4608));
+        let object = keel_asm::assemble(&source).unwrap().into_object().unwrap();
+        let object = Object::from_owned("chunks.o".into(), object).unwrap();
+        let mut linker = prepare_with_objects(
+            &[],
+            vec![object],
+            Options {
+                dylibs: vec![Dylib {
+                    install_name: "/usr/lib/libSystem.B.dylib".into(),
+                    exports: Default::default(),
+                    weak_exports: Default::default(),
+                }],
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        linker.layout().unwrap();
+        let main = linker
+            .address(*linker.globals.get("_main").unwrap())
+            .unwrap();
+        let data = linker.objects[0]
+            .sections
+            .iter()
+            .position(|section| section.name == "__data")
+            .unwrap();
+        let output = linker.objects[0].sections[data].output.unwrap();
+        linker.outputs[output].direct_contributions = true;
+        linker.relocate_with_workers(4).unwrap();
+        assert!(linker.outputs[output].data.is_empty());
+        assert_eq!(
+            linker.objects[0].sections[data].data,
+            main.to_le_bytes().repeat(4608)
+        );
     }
 }

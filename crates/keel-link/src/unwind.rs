@@ -319,7 +319,7 @@ impl Linker<'_> {
                 if s.flags & 255 == 0x13 {
                     return None;
                 }
-                for r in &s.relocs {
+                for r in s.relocations().iter() {
                     if r.operation == Operation::Difference
                         || r.kind != 0
                         || r.pc
@@ -329,7 +329,7 @@ impl Linker<'_> {
                         return None;
                     }
                     if (r.offset as usize).is_multiple_of(COMPACT_UNWIND_SIZE) {
-                        starts.push(self.unwind_target(oi, r).ok()?.1);
+                        starts.push(self.unwind_target(oi, &r).ok()?.1);
                     }
                 }
             }
@@ -361,46 +361,75 @@ impl Linker<'_> {
             });
             encoding & !0x3000_0000 | index << 28
         };
+        let parts = crate::parallel::map(
+            (0..self.objects.len()).collect(),
+            |&oi| {
+                let object = &self.objects[oi];
+                object.unwind.len()
+                    + object
+                        .compact_unwind_sections()
+                        .map(|s| s.data.len() / COMPACT_UNWIND_SIZE)
+                        .sum::<usize>()
+            },
+            2048,
+            |oi| self.plan_object_unwind(oi),
+        );
         let mut entries = Vec::new();
-        for (oi, o) in self.objects.iter().enumerate() {
-            for (si, s) in o.sections.iter().enumerate() {
-                if !s.is_compact_unwind() {
-                    continue;
-                }
-                let data = self.preview_compact_unwind(oi, si)?;
-                let mut keyed = BTreeMap::new();
-                for rel in s.compact_personalities() {
-                    keyed
-                        .entry(rel.offset as usize)
-                        .or_insert(self.got_key(oi, rel.symbol as usize)?);
-                }
-                for (index, bytes) in compact_records(&data)?.iter().enumerate() {
-                    let r = Reader(bytes);
-                    let (start, end) = function_range(r.u64(0)?, r.u32(8)?, self.base())?;
-                    let encoding = r.u32(12)?;
-                    let key = keyed.get(&(index * COMPACT_UNWIND_SIZE + 16)).cloned();
-                    entries.push(Entry {
-                        start,
-                        end,
-                        encoding: stand_in(encoding, key),
-                        lsda: encoding >> 30 & 1,
-                    });
-                }
-            }
-            for u in &o.unwind {
-                let (start, end) =
-                    function_range(self.native_unwind_start(oi, u)?, u.length, self.base())?;
-                let key = u.personality.map(|si| self.got_key(oi, si)).transpose()?;
-                entries.push(Entry {
-                    start,
-                    end,
-                    encoding: stand_in(u.encoding, key),
-                    lsda: u32::from(u.lsda.is_some()),
-                });
-            }
+        for part in parts {
+            entries.extend(part?.into_iter().map(|(mut entry, key)| {
+                entry.encoding = stand_in(entry.encoding, key);
+                entry
+            }));
         }
         debug_assert!(keys.len() <= personalities);
         Ok(serialize(function_ranges(entries)?, &vec![0; personalities])?.len())
+    }
+
+    fn plan_object_unwind(&self, oi: usize) -> Result<Vec<(Entry, Option<String>)>> {
+        let o = &self.objects[oi];
+        let mut entries = Vec::new();
+        for (si, s) in o.sections.iter().enumerate() {
+            if !s.is_compact_unwind() {
+                continue;
+            }
+            let data = self.preview_compact_unwind(oi, si)?;
+            let mut keyed = BTreeMap::new();
+            for rel in s.compact_personalities() {
+                keyed
+                    .entry(rel.offset as usize)
+                    .or_insert(self.got_key(oi, rel.symbol as usize)?);
+            }
+            for (index, bytes) in compact_records(&data)?.iter().enumerate() {
+                let r = Reader(bytes);
+                let (start, end) = function_range(r.u64(0)?, r.u32(8)?, self.base())?;
+                let encoding = r.u32(12)?;
+                let key = keyed.get(&(index * COMPACT_UNWIND_SIZE + 16)).cloned();
+                entries.push((
+                    Entry {
+                        start,
+                        end,
+                        encoding,
+                        lsda: encoding >> 30 & 1,
+                    },
+                    key,
+                ));
+            }
+        }
+        for u in &o.unwind {
+            let (start, end) =
+                function_range(self.native_unwind_start(oi, u)?, u.length, self.base())?;
+            let key = u.personality.map(|si| self.got_key(oi, si)).transpose()?;
+            entries.push((
+                Entry {
+                    start,
+                    end,
+                    encoding: u.encoding,
+                    lsda: u32::from(u.lsda.is_some()),
+                },
+                key,
+            ));
+        }
+        Ok(entries)
     }
 
     pub(crate) fn unwind(&self) -> Result<Vec<u8>> {
@@ -427,7 +456,7 @@ impl Linker<'_> {
                     // Membership is by offset after filtering: an earlier foreign
                     // relocation at the same offset must not hide a native one.
                     let mut fde_starts: Vec<_> = s
-                        .relocs
+                        .relocations()
                         .iter()
                         .filter(|rel| {
                             (rel.kind == 1 || rel.operation == Operation::Difference)

@@ -161,6 +161,7 @@ impl std::fmt::Debug for Jit {
 
 /// Resolution of one image's undefined names.
 struct Resolver<'a> {
+    standalone: bool,
     calls: Calls,
     replaceable: bool,
     symbols: &'a HashMap<String, Symbol>,
@@ -202,22 +203,50 @@ impl ArenaOutput<'_> {
                 }
             })
     }
+
+    fn copy(&self, mut offset: usize, mut data: &[u8]) -> keel_link::Result<()> {
+        while !data.is_empty() {
+            let s = *self
+                .segment(offset)
+                .ok_or("JIT image write outside its segments")?;
+            let count = data.len().min(s.file_offset + s.file_size - offset);
+            let to = (s.address as usize + offset - s.file_offset) as *mut u8;
+            let _scope = (s.name == "__TEXT").then(WriteScope::new);
+            // SAFETY: layout claimed this image's range and mapped its
+            // pages; text is writable for this thread inside the scope.
+            // The caller writes disjoint file ranges until the image is placed.
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), to, count) };
+            offset += count;
+            data = &data[count..];
+        }
+        Ok(())
+    }
 }
 
 impl keel_link::JitOutput for ArenaOutput<'_> {
-    fn layout(&mut self, segments: &[keel_link::JitSegment], _: usize) -> keel_link::Result<()> {
+    fn layout(
+        &mut self,
+        segments: &[keel_link::JitSegment],
+        image_size: usize,
+    ) -> keel_link::Result<()> {
         let mut end = self.base;
+        let mut file_end = 0;
         for s in segments {
             let address = usize::try_from(s.address).map_err(|_| "JIT segment address")?;
             let size = s.vm_size.next_multiple_of(PAGE);
-            if address < self.base
+            if address < end
+                || s.file_offset < file_end
+                || s.file_offset
+                    .checked_add(s.file_size)
+                    .is_none_or(|end| end > image_size)
                 || s.file_size > s.vm_size
                 || !address.is_multiple_of(PAGE)
                 || !self.arena.contains(address, size)
             {
                 return Err("JIT segment outside its image".into());
             }
-            end = end.max(address + size);
+            end = address + size;
+            file_end = s.file_offset + s.file_size;
         }
         self.size = end - self.base;
         self.arena.claim_image(self.base, self.size)?;
@@ -231,21 +260,49 @@ impl keel_link::JitOutput for ArenaOutput<'_> {
         Ok(())
     }
 
-    fn write(&mut self, mut offset: usize, mut data: &[u8]) -> keel_link::Result<()> {
-        while !data.is_empty() {
-            let s = *self
-                .segment(offset)
-                .ok_or("JIT image write outside its segments")?;
-            let count = data.len().min(s.file_offset + s.file_size - offset);
-            let to = (s.address as usize + offset - s.file_offset) as *mut u8;
-            let _scope = (s.name == "__TEXT").then(WriteScope::new);
-            // SAFETY: layout claimed this image's range and mapped its
-            // pages; text is writable for this thread inside the scope.
-            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), to, count) };
-            offset += count;
-            data = &data[count..];
+    fn write(&mut self, offset: usize, data: &[u8]) -> keel_link::Result<()> {
+        self.copy(offset, data)
+    }
+
+    fn write_image(&mut self, spans: &[(usize, &[u8])], size: usize) -> keel_link::Result<bool> {
+        const MIN_PARALLEL_IMAGE: usize = 8 * 1024 * 1024;
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(4);
+        if size < MIN_PARALLEL_IMAGE || workers < 2 {
+            return Ok(false);
         }
-        Ok(())
+        let step = size.div_ceil(workers).next_multiple_of(PAGE);
+        let output = &*self;
+        let copy = |start: usize| -> keel_link::Result<()> {
+            let end = (start + step).min(size);
+            let first = spans.partition_point(|(offset, data)| offset + data.len() <= start);
+            let _scope = WriteScope::new();
+            // Claimed pages are zeroed and each worker owns a whole range of pages.
+            for &(offset, data) in &spans[first..] {
+                if offset >= end {
+                    break;
+                }
+                let left = start.max(offset);
+                let right = end.min(offset + data.len());
+                output.copy(left, &data[left - offset..right - offset])?;
+            }
+            Ok(())
+        };
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (step..size)
+                .step_by(step)
+                .map(|start| scope.spawn(move || copy(start)))
+                .collect();
+            let first = copy(0);
+            let rest = jobs
+                .into_iter()
+                .map(|job| job.join().expect("image writer panicked"));
+            std::iter::once(first)
+                .chain(rest)
+                .collect::<keel_link::Result<()>>()
+        })?;
+        Ok(true)
     }
 }
 
@@ -276,6 +333,12 @@ impl keel_link::JitSymbols for Resolver<'_> {
     }
     fn system(&mut self, name: &str) -> Option<u64> {
         dlsym(name)
+    }
+    fn standalone(&self) -> bool {
+        self.standalone
+    }
+    fn redirects_definitions(&self) -> bool {
+        self.calls == Calls::Slots && self.hooks.is_some()
     }
     fn redirect(&mut self, name: &str) -> Option<u64> {
         if self.calls != Calls::Slots {
@@ -415,9 +478,39 @@ impl Jit {
     /// # Errors
     /// As for [`Jit::load`].
     pub fn load_with(&self, units: Vec<Unit<'_>>, options: LoadOptions) -> Result<ImageId, String> {
+        self.load_image(units, options, false)
+    }
+
+    /// Loads a standalone program, runs its initializers, and calls its main.
+    /// The image retains its debugger and unwind records. Only the entry
+    /// point is needed in the loader's symbol map.
+    ///
+    /// # Errors
+    /// Returns an error if the JIT already has images or hooks, is not in
+    /// direct-call mode, or cannot load the program or call its main.
+    pub fn run_executable(self, units: Vec<Unit<'_>>, args: &[String]) -> Result<i32, String> {
+        self.load_image(units, LoadOptions::default(), true)?;
+        self.run_main(args)
+    }
+
+    fn load_image(
+        &self,
+        units: Vec<Unit<'_>>,
+        options: LoadOptions,
+        executable: bool,
+    ) -> Result<ImageId, String> {
         let (id, initializers) = {
             let mut state = self.state.lock().expect("JIT state lock");
-            self.load_locked(&mut state, units, options)?
+            if executable
+                && (self.options.calls != Calls::Direct
+                    || !state.images.is_empty()
+                    || state.hooks.is_some())
+            {
+                return Err(
+                    "a standalone program requires a fresh direct JIT without hooks".into(),
+                );
+            }
+            self.load_locked(&mut state, units, options, executable)?
         };
         // Initializers may call back into the JIT, so they run unlocked.
         for initializer in initializers {
@@ -435,6 +528,7 @@ impl Jit {
         state: &mut State,
         units: Vec<Unit<'_>>,
         options: LoadOptions,
+        executable: bool,
     ) -> Result<(ImageId, Vec<usize>), String> {
         let image_name = units.first().map_or_else(String::new, |unit| match unit {
             Unit::Object { name, .. } | Unit::MachO { name, .. } => name.clone(),
@@ -460,6 +554,7 @@ impl Jit {
         let base = self.arena.next_image();
         let symbols = self.published.read().expect("JIT symbol lock");
         let mut resolver = Resolver {
+            standalone: executable,
             calls: self.options.calls,
             replaceable: options.replaceable,
             symbols: &symbols,
@@ -478,7 +573,7 @@ impl Jit {
         if let Some(text) = output.segments.iter().find(|s| s.name == "__TEXT") {
             invalidate_icache(text.address as usize, text.file_size);
         }
-        let image = image::parse(|offset, len| output.read(offset, len))?;
+        let image = image::parse(|offset, len| output.read(offset, len), executable)?;
         let end = base + size;
         let slots = self.options.calls == Calls::Slots;
         // Check names before publishing anything, so a failed load defines
@@ -509,6 +604,13 @@ impl Jit {
                     weak: d.weak,
                 },
             ));
+        }
+        if executable
+            && !definitions
+                .iter()
+                .any(|(name, symbol)| name == "_main" && symbol.code)
+        {
+            return Err("no loaded image defines `main`".into());
         }
         let tls = self.thread_locals(&image)?;
         if let Some(key) = tls {
@@ -694,4 +796,61 @@ pub(crate) fn is_linker_name(name: &str) -> bool {
     matches!(name, "__mh_dylib_header" | "___dso_handle")
         || name.starts_with("section$start$")
         || name.starts_with("section$end$")
+}
+
+#[cfg(test)]
+mod image_output_tests {
+    use keel_link::{JitOutput, JitSegment};
+
+    use super::{Arena, ArenaOutput, PAGE};
+
+    #[test]
+    fn parallel_image_writes_cross_segments_and_preserve_padding() {
+        if !std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2) {
+            return;
+        }
+        let half = 4 * 1024 * 1024;
+        let size = 2 * half;
+        let arena = Arena::new(size + PAGE).unwrap();
+        let base = arena.start();
+        let mut output = ArenaOutput {
+            arena: &arena,
+            base,
+            size: 0,
+            segments: Vec::new(),
+        };
+        let segments = [
+            JitSegment {
+                name: "__TEXT",
+                file_offset: 0,
+                file_size: half,
+                address: base as u64,
+                vm_size: half,
+            },
+            JitSegment {
+                name: "__DATA",
+                file_offset: half,
+                file_size: half,
+                address: (base + half + PAGE) as u64,
+                vm_size: half,
+            },
+        ];
+        let overlap = [
+            segments[0],
+            JitSegment {
+                file_offset: half - 1,
+                ..segments[1]
+            },
+        ];
+        assert!(output.layout(&overlap, size).is_err());
+        output.layout(&segments, size).unwrap();
+        let middle = vec![0x27; 2 * PAGE];
+        let spans: &[(usize, &[u8])] = &[(0, &[0x13]), (half - PAGE, &middle), (size - 1, &[0x65])];
+        assert!(output.write_image(spans, size).unwrap());
+        assert_eq!(output.read(0, 2).unwrap(), [0x13, 0]);
+        assert_eq!(output.read(half - PAGE, PAGE).unwrap(), &middle[..PAGE]);
+        assert_eq!(output.read(half, PAGE).unwrap(), &middle[PAGE..]);
+        assert_eq!(output.read(half + PAGE, 1).unwrap(), [0]);
+        assert_eq!(output.read(size - 2, 2).unwrap(), [0, 0x65]);
+    }
 }
