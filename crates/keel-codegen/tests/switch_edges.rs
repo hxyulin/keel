@@ -632,6 +632,49 @@ int main(void) {
 }
 
 #[test]
+fn x86_debug_switch_offsets_keep_the_input_live_and_check_the_unsigned_index() {
+    use keel_codegen::{Request, Target};
+    let request = Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    );
+    for (min, displacement) in [(1u32, -1), (1 << 31, i32::MIN), (u32::MAX - 3, 4)] {
+        let cases = (min..=min + 3)
+            .map(|case| format!("{case}: matched(v0)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = format!(
+            "file f0 = \"switch.c\"
+func @offset(i32) -> i32 cc(c) {{
+entry(v0:i32):
+ switch v0, default, [{cases}] !f0:4:1
+matched(v1:i32):
+ return v1
+default:
+ v2 = iconst.i32 -1
+ return v2
+}}"
+        );
+        let module = keel_ir::parse(&source).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let text = request.text(&module).unwrap();
+        let lea = text
+            .lines()
+            .find(|line| line.starts_with("\tlea\teax, ["))
+            .unwrap();
+        assert!(lea.ends_with(&format!(" + {displacement}]")), "{text}");
+        assert!(text.contains("\tcmp\teax, 3\n\tja\t"), "{text}");
+        assert!(text.contains("[rcx + rax * 4]"), "{text}");
+        let object =
+            keel_asm::x86::assemble_program_object(&request.program(&module).unwrap()).unwrap();
+        assert_eq!(object, keel_asm::x86::assemble_object(&text).unwrap());
+    }
+}
+
+#[test]
 fn x86_tables_index_a_zero_extended_i32_in_place() {
     use keel_codegen::{SelectionOptions, Target};
     // A parameter's upper half is undefined, so the switch zero-extends it

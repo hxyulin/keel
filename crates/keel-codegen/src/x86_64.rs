@@ -5124,6 +5124,25 @@ impl<'a> FunctionCompiler<'a> {
             if in_place {
             } else if min == 0 {
                 self.emit(Opcode::Mov, [asm_arg(offset_reg), asm_arg(reg(x, width))]);
+            } else if self.debug
+                && self.selection.trees
+                && self.goal == crate::CodegenGoal::Speed
+                && !self.func.attrs.optnone
+                && !bounded
+                && width == Type::I32
+                && x != offset
+            {
+                // Keep the source register intact for edge arguments. LEA
+                // computes the low 32 bits of x - min and clears the rest.
+                // The following bounds check defines all observable flags.
+                let displacement = (min as i32).wrapping_neg();
+                self.emit(
+                    Opcode::Lea,
+                    [
+                        asm_arg(offset_reg),
+                        asm_arg(memory(r64(x), displacement.into())),
+                    ],
+                );
             } else {
                 let sub = imm(self, min);
                 if x != offset {
