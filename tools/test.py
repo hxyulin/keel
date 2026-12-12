@@ -22,6 +22,9 @@ SCOPES = {
     "assembler": {"keel-asm-ir", "keel-asm"},
     "decoder": {"keel-disasm"},
     "linker": {"keel-link"},
+    "object": {"keel-object"},
+    "suite-rust": {"keel-suite"},
+    "test-support": {"keel-test-support"},
     "ir": {"keel-ir", "keel-ir-interp"},
     "cli": {"keel"},
     "wasm": {"keel-wasm"},
@@ -387,11 +390,34 @@ def check_commands(scopes: list[str], cargo: str, python: str,
     return plan
 
 
+def feature_args(features: str | None, selected: list[str], batch: list[str],
+                 workspace: dict | None) -> list[str]:
+    """Qualify features on a dependency when a quick consumer or helper builds it."""
+    if not features:
+        return []
+    if not workspace or selected == batch:
+        return ["--features", features]
+    available = set(batch) | {d["name"] for name in batch for d in workspace[name]["dependencies"]}
+    requested = set(selected) | {d["name"] for name in selected for d in workspace[name]["dependencies"]}
+    flags = []
+    for flag in re.split(r"[,\s]+", features.strip()):
+        owner, slash, name = flag.partition("/")
+        owners = [owner] if slash else [p for p in selected if flag in workspace[p]["features"]]
+        if not owners or (slash and owner not in requested):
+            # Let Cargo diagnose an unknown feature on the requested package.
+            if set(batch).intersection(selected):
+                flags.append(flag)
+            continue
+        for package in owners:
+            if package in available:
+                flags.append(f"{package}/{name if slash else flag}")
+    return ["--features", ",".join(flags)] if flags else []
+
+
 def commands(cargo: str, runner: str, profile: str, packages: list[str], quick: bool,
              unit: bool = False, targets: list[str] | None = None,
              doctest_packages: list[str] | None = None,
-             features: str | None = None) -> list[list[str]]:
-    feature_args = ["--features", features] if features else []
+             features: str | None = None, workspace: dict | None = None) -> list[list[str]]:
     target_args = ["--lib"] if unit else [arg for target in targets or [] for arg in ("--test", target)]
     batches = [(packages, target_args)]
     if quick and not unit and not targets:
@@ -410,7 +436,8 @@ def commands(cargo: str, runner: str, profile: str, packages: list[str], quick: 
                 batches.append(([dependent], [arg for target in names for arg in ("--test", target)]))
     result = []
     for batch_packages, batch_targets in batches:
-        selection = [arg for package in batch_packages for arg in ("-p", package)] + feature_args
+        selection = [arg for package in batch_packages for arg in ("-p", package)]
+        selection += feature_args(features, packages, batch_packages, workspace)
         if runner == "nextest":
             tests = [cargo, "nextest", "run", "--cargo-profile", profile,
                      "--no-fail-fast", *selection, *batch_targets]
@@ -426,7 +453,8 @@ def commands(cargo: str, runner: str, profile: str, packages: list[str], quick: 
     # nextest does not run doctests. Only libraries with doctests need this phase.
     docs = packages if doctest_packages is None else doctest_packages
     if runner == "nextest" and not quick and not target_args and docs:
-        doc_selection = [arg for package in docs for arg in ("-p", package)] + feature_args
+        doc_selection = [arg for package in docs for arg in ("-p", package)]
+        doc_selection += feature_args(features, packages, docs, workspace)
         result.append([cargo, "test", "--profile", profile, "--doc", "--no-fail-fast", *doc_selection])
     return result
 
@@ -652,7 +680,7 @@ def main() -> int:
         doctest_packages = sorted(name for name in selected
                                   if any(target["doctest"] for target in packages[name]["targets"]))
         tests = commands(args.cargo, runner, args.profile, sorted(selected), args.quick,
-                         args.unit, args.test, doctest_packages, args.features)
+                         args.unit, args.test, doctest_packages, args.features, packages)
         print("Packages: " + ", ".join(sorted(selected)), flush=True)
         if args.unit:
             coverage = "library unit tests"
@@ -676,6 +704,7 @@ def main() -> int:
         if selected & KEEL_TEST_KEEL_PACKAGES and not args.unit and "KEEL_TEST_KEEL" not in env:
             build = [args.cargo, "build", "--profile", args.profile, "-p", "keel", "--bin", "keel",
                      "--message-format=json-render-diagnostics"]
+            build += feature_args(args.features, sorted(selected), ["keel"], packages)
             label = "keel binary for KEEL_TEST_KEEL"
             print(f"== {label}\n+ " + shlex.join(build), flush=True)
             if not args.dry_run:

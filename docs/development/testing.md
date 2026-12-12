@@ -100,6 +100,11 @@ This can select much of the workspace for shared IR or assembler changes.
 | `assembler` | `keel-asm-ir`, `keel-asm` |
 | `decoder` | `keel-disasm` |
 | `linker` | `keel-link` |
+| `object` | `keel-object` |
+| `suite-rust` | `keel-suite` |
+| `test-support` | `keel-test-support` |
+| `jit` | `keel-jit` |
+| `ffi` | `keel-ffi` |
 | `ir` | `keel-ir`, `keel-ir-interp` |
 | `frontend` | `keel-c`, `keel-frontend` |
 | `optimizer` | `keel-opt` |

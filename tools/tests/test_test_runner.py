@@ -96,6 +96,24 @@ class SelectionTests(unittest.TestCase):
                 self.assertNotIn("arm_constant_division", targets)
                 self.assertNotIn("run", targets)
 
+    def test_optimizer_features_follow_quick_consumers_and_helper(self):
+        packages = {"keel-opt": {"features": {"verify-each": [], "audit-analysis": []}, "dependencies": []}}
+        for consumer in ("keel", "keel-c", "keel-codegen"):
+            packages[consumer] = {"features": {}, "dependencies": [{"name": "keel-opt"}]}
+        selected = ["keel-opt"]
+        for backend in ("cargo", "nextest"):
+            plan = runner.commands("cargo", backend, "test-fast", selected, True,
+                                   features="verify-each", workspace=packages)
+            for command in plan:
+                flags = command[command.index("--features") + 1]
+                expected = "verify-each" if command[command.index("-p") + 1] == "keel-opt" else "keel-opt/verify-each"
+                self.assertEqual(flags, expected)
+        self.assertEqual(runner.feature_args("audit-analysis,keel-opt/verify-each", selected, ["keel"], packages),
+                         ["--features", "keel-opt/audit-analysis,keel-opt/verify-each"])
+        self.assertEqual(runner.feature_args("unknown", selected, selected, packages), ["--features", "unknown"])
+        self.assertEqual(runner.feature_args("missing/feature", ["keel-opt", "keel-codegen"],
+                                             selected, packages), ["--features", "missing/feature"])
+
     def test_features_reach_every_command(self):
         for backend in ["cargo", "nextest"]:
             plan = runner.commands("cargo", backend, "test-fast", ["keel-codegen"], False,
@@ -461,7 +479,7 @@ class RepositorySelectionTests(unittest.TestCase):
             "docs/compiler/optimizer.md", "docs/targets/x86_64/codegen.md",
         ]
         packages, checks = self.select(*paths)
-        self.assertEqual(packages, {"keel-codegen", "keel-opt", "keel", "keel-c", "keel-asm", "keel-llvm", "keel-ffi"})
+        self.assertEqual(packages, {"keel-codegen", "keel-opt", "keel", "keel-c", "keel-asm", "keel-llvm", "keel-ffi", "keel-jit"})
         self.assertEqual(checks, set())
         self.assertLess(len(packages), len(self.packages))
 
@@ -472,9 +490,8 @@ class RepositorySelectionTests(unittest.TestCase):
             "suite/README.md": (set(), set()),
             "tools/x86-isa/generate.py": (set(), {"generators"}),
             "crates/keel-opt/tests/golden/const_fold.keel": ({"keel-opt"}, set()),
-            # keel-asm's compiler coverage test and keel-opt's emitted-C differential
-            # test read keel-c's program directory.
-            "crates/keel-c/tests/programs/aggregate_snapshot.c": ({"keel-c", "keel-asm", "keel-opt"}, set()),
+            # The assembler, optimizer and JIT driver tests read the program directory.
+            "crates/keel-c/tests/programs/aggregate_snapshot.c": ({"keel-c", "keel-asm", "keel-opt", "keel"}, set()),
             "crates/keel-asm/tests/common/mod.rs": ({"keel-asm"}, set()),
         }
         for path, expected in cases.items():
