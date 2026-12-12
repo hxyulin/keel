@@ -62,6 +62,11 @@ directive have no effect. Includes and macro argument nesting are limited to
 200 levels, and each expansion has a token and work limit. `-D` and `-U` apply
 in command-line order after the predefined macros.
 
+Includes and `__has_include` queries keep spaces, commas and macro names
+inside literal header names. For example, a macro named `version` does
+not change `<version.h>`. With `#include HEADER` or `__has_include(HEADER)`,
+Keel expands `HEADER` before looking up the file.
+
 `keel cc` defaults to `-std=gnu11`, which omits `__STRICT_ANSI__`, allows
 conditionals within function-like macro arguments, and treats an empty
 argument to a macro whose only parameter is `...` as omitted. `-std=c11` defines

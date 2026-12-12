@@ -386,6 +386,49 @@ fn include_search_guards_once_and_macro_names() {
 }
 
 #[test]
+fn literal_and_computed_headers_keep_distinct_spellings_in_cached_queries() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pp-literal-headers");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, value) in [
+        ("actual.h", "first"),
+        ("one  two.h", "second"),
+        ("one two.h", "wrong"),
+        ("onetwo.h", "wrong"),
+        ("one,two.h", "third"),
+    ] {
+        std::fs::write(dir.join(file), value).unwrap();
+    }
+    std::fs::write(
+        dir.join("check.h"),
+        r#"
+#define actual missing
+#define H <actual.h>
+#if !__has_include(<actual.h>) || __has_include(H)
+#error literal names must bypass expansion
+#endif
+#include <actual.h>
+#if __has_include(<one  two.h>) && __has_include(<one,two.h>)
+#include <one  two.h>
+#include <one,two.h>
+#endif
+"#,
+    )
+    .unwrap();
+    let opts = PreprocessOptions {
+        include_dirs: vec![dir],
+        ..Default::default()
+    };
+    let mut cache = keel_c::PreprocessCache::new();
+    for _ in 0..2 {
+        let got = cache
+            .preprocess("#include <check.h>\n", "test.c", &opts)
+            .unwrap();
+        assert_eq!(tokens(&got), tokens("first second third"));
+    }
+    assert!(cache.lexical_hits() > 0);
+}
+
+#[test]
 fn expansion_limit_counts_only_macro_tokens() {
     // An `xxd -i` style array: 1.2M tokens between directives, no macros.
     let mut src = String::from("unsigned char blob[] = {\n");

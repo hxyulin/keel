@@ -1154,7 +1154,15 @@ impl<'a> ScanSpan<'a, '_> {
                 position.space = space;
                 return Ok(FillStop::Literal { start, quote });
             }
-            if let Some(LiteralEnd::Closed(end)) = literal {
+            if first == b'<'
+                && header_position(&chunk.out[chunk.line_start..])
+                && let Some(end) = memchr::memchr2(b'>', b'\n', &b[i + 1..])
+                && b[i + 1 + end] == b'>'
+            {
+                // A literal header is one preprocessing token. Commas, spaces
+                // and macro names inside it are part of the file name.
+                i += end + 2;
+            } else if let Some(LiteralEnd::Closed(end)) = literal {
                 i = end;
             } else if quote == Some(i) {
                 // Directives and inactive groups can contain unmatched quotes.
@@ -2123,16 +2131,9 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 self.undefined.insert(name);
             }
             "include" | "include_next" | "import" => {
-                let expanded = if args
-                    .first()
-                    .is_some_and(|t| t.text == "<" || t.text.starts_with('"'))
-                {
-                    args.to_vec()
-                } else {
-                    self.expand(args, 0)?
-                };
-                let (name, quoted) =
-                    header(&expanded).ok_or_else(|| directive.error("expected header name"))?;
+                let (name, quoted) = self
+                    .header(args, 0)?
+                    .ok_or_else(|| directive.error("expected header name"))?;
                 let include = self
                     .find_header(&name, quoted, directive.text == "include_next")
                     .ok_or_else(|| directive.error(format!("header not found: {name}")))?;
@@ -2385,6 +2386,21 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         self.system_header = inherited_system;
         result
     }
+    fn header(
+        &mut self,
+        args: &[Token<'a>],
+        depth: usize,
+    ) -> Result<Option<(String, bool)>, Diagnostic> {
+        if args.first().is_some_and(|t| t.text.starts_with(['<', '"'])) {
+            return Ok(header_name(args));
+        }
+        // A computed header is expanded as ordinary preprocessing tokens.
+        let expanded = self.expand(args, depth)?;
+        let name = header_name(&expanded);
+        self.recycle(expanded);
+        Ok(name)
+    }
+
     fn find_header(&mut self, name: &str, quoted: bool, next: bool) -> Option<Include> {
         let &(path, origin) = self.include_stack.last()?;
         let context = HeaderContext {
@@ -2629,17 +2645,34 @@ fn unquote(s: &str) -> Option<String> {
     }
     Some(out)
 }
+fn header_position(line: &[Token<'_>]) -> bool {
+    match line {
+        [hash, directive] if hash.text == "#" => {
+            matches!(directive.text, "include" | "include_next" | "import")
+        }
+        [hash, directive, .., query, open] => {
+            hash.text == "#"
+                && matches!(directive.text, "if" | "elif")
+                && matches!(query.text, "__has_include" | "__has_include_next")
+                && open.text == "("
+        }
+        _ => false,
+    }
+}
+
 /// The header that `ts` names and whether it is quoted. As in GCC and Clang,
 /// further tokens have no effect.
-fn header(ts: &[Token<'_>]) -> Option<(String, bool)> {
-    let (first, rest) = ts.split_first()?;
-    if first.text == "<" {
-        let name: String = rest.iter().map(|t| t.text).collect();
-        return name
-            .split_once('>')
-            .map(|(name, _)| (name.to_owned(), false));
+fn header_name(ts: &[Token<'_>]) -> Option<(String, bool)> {
+    let first = ts.first()?.text;
+    if first == "<" {
+        let spelling = spelling(ts);
+        let (name, _) = spelling.strip_prefix('<')?.split_once('>')?;
+        return Some((name.to_owned(), false));
     }
-    unquote(first.text).map(|s| (s, true))
+    if let Some(name) = first.strip_prefix('<') {
+        return Some((name.strip_suffix('>')?.to_owned(), false));
+    }
+    Some((first.strip_prefix('"')?.strip_suffix('"')?.to_owned(), true))
 }
 /// The macro that a directive names. Further tokens have no effect.
 fn macro_name<'a>(directive: &Token<'a>, args: &[Token<'a>]) -> Result<&'a str, Diagnostic> {
@@ -2948,8 +2981,8 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 }
                 let arg = input.slice(args[0].clone());
                 let value = if matches!(name, "__has_include" | "__has_include_next") {
-                    let expanded = self.expand(&arg, depth + 1)?;
-                    let (h, q) = header(&expanded)
+                    let (h, q) = self
+                        .header(&arg, depth + 1)?
                         .ok_or_else(|| t.error("expected header name in __has_include"))?;
                     (self
                         .find_header(&h, q, name == "__has_include_next")
