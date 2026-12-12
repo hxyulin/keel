@@ -22,6 +22,7 @@ const CACHE_HEADERS: bool = true;
 /// Target tokens per chunk. Long lines of ordinary source can also split
 /// between tokens, while directives and macro invocations stay intact.
 const STREAM_CHUNK_TOKENS: usize = 4096;
+const EXPANSION_LIMIT: usize = 1_000_000;
 
 #[derive(Clone, Debug, Default)]
 pub struct PreprocessOptions {
@@ -353,6 +354,7 @@ pub struct PreprocessStats {
     pub once_skips: usize,
     pub source_bytes: usize,
     pub arena_bytes: usize,
+    /// Scanner, pending input and retained token storage.
     pub token_bytes: usize,
 }
 #[cfg(feature = "profile")]
@@ -1293,9 +1295,7 @@ impl<'a> Scanner<'a> {
         continued: &mut ContinuedLine,
     ) -> Result<Option<usize>, Diagnostic> {
         let line_start = if split_conditionals { 0 } else { out.len() };
-        // One carried token resumes a direct emission. With more than
-        // one, the line needs expansion or remapping; scan it to the end.
-        let max_bytes = if split_conditionals && out.len() <= 1 {
+        let max_bytes = if split_conditionals {
             self.max_bytes
         } else {
             usize::MAX
@@ -1833,13 +1833,15 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         }
         Ok(())
     }
-    fn flush(&mut self, pending: &mut Vec<Token<'a>>) -> Result<(), Diagnostic> {
-        if pending.is_empty() {
+    fn flush(&mut self, state: &mut FileState<'a>) -> Result<(), Diagnostic> {
+        let budget = std::mem::take(&mut state.budget);
+        state.batch_failed = false;
+        if state.pending.is_empty() {
             return Ok(());
         }
-        let expanded = self.expand(pending, 0)?;
+        let expanded = self.expand_with_budget(&state.pending, 0, budget)?;
         self.emit(&expanded, true)?;
-        pending.clear();
+        state.pending.clear();
         self.recycle(expanded);
         Ok(())
     }
@@ -1985,9 +1987,12 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
     ) -> Result<(), Diagnostic> {
         // Avoid splitting typical lines before the token target. Header
         // caches retain complete logical lines regardless of their length.
-        if state.guard.is_none() {
-            scanner.max_bytes = self.stream_chunk.max(1).saturating_mul(8);
-        }
+        let max_bytes = if state.guard.is_none() {
+            self.stream_chunk.max(1).saturating_mul(8)
+        } else {
+            usize::MAX
+        };
+        scanner.max_bytes = max_bytes;
         let mut keep = 0;
         loop {
             chunk.truncate(keep);
@@ -2023,6 +2028,15 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                     }
                 }
             }
+            if let Some(end) = end
+                && state.depth == 0
+                && !state.pending.is_empty()
+                && state.pending.len() <= self.stream_chunk.saturating_mul(2)
+                && (state.pending.len() >= self.stream_chunk
+                    || chunk.len() - end >= self.stream_chunk)
+            {
+                self.try_expand_batch(state)?;
+            }
             if keep_all {
                 if let Some(tokens) = kept {
                     tokens.extend_from_slice(chunk);
@@ -2033,6 +2047,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             state.guard_closed_at = None;
             let Some(end) = end else { return Ok(()) };
             keep = chunk.len() - end;
+            scanner.max_bytes = max_bytes;
             if keep != 0 {
                 let tail = &chunk[end..];
                 let last = tail[keep - 1];
@@ -2049,10 +2064,168 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                         keep = 1;
                     }
                 }
+                if keep != 1 {
+                    if let Some(carry) = self.try_expand_tail(tail, state)? {
+                        keep = carry;
+                    } else {
+                        // Only a proven prefix can resume in another small chunk.
+                        scanner.max_bytes = usize::MAX;
+                    }
+                }
                 let start = chunk.len() - keep;
                 chunk.copy_within(start.., 0);
             }
         }
+    }
+
+    /// A retained comma resumes the same output line and prevents a later
+    /// hash from starting a directive. Any partially scanned call stays
+    /// with the comma for the next scan.
+    fn try_expand_tail(
+        &mut self,
+        tail: &[Token<'a>],
+        state: &mut FileState<'a>,
+    ) -> Result<Option<usize>, Diagnostic> {
+        let [first, .., last] = tail else {
+            return Ok(None);
+        };
+        if state.depth != 0
+            || !state.pending.is_empty()
+            || state.batch_failed
+            || first.line != last.line
+            || self
+                .output_next
+                .is_some_and(|(_, next)| next > u32::MAX - 8)
+        {
+            return Ok(None);
+        }
+        let line = (first.line as i64 + state.line_delta) as u32;
+        if line >= u32::MAX - 8 {
+            return Ok(None);
+        }
+        let Some(split) = tail.iter().rposition(|t| t.text == ",") else {
+            return Ok(None);
+        };
+        if split < self.stream_chunk {
+            return Ok(None);
+        }
+        let mut expanded = self.buffer();
+        let budget = self.expand_closed_batch(&tail[..split], &mut expanded, state.budget);
+        let carry = if let Some(budget) = budget
+            && budget.steps != 0
+            && !expanded.is_empty()
+        {
+            for t in &mut expanded {
+                t.file = state.logical_file;
+                t.line = line;
+            }
+            self.emit(&expanded, false)?;
+            state.budget = budget;
+            Some(tail.len() - split)
+        } else {
+            None
+        };
+        self.recycle(expanded);
+        Ok(carry)
+    }
+
+    /// Try to emit a batch of complete lines. Only macros whose tokens need
+    /// no further expansion qualify. Leave the input intact if any part
+    /// needs the normal expander or might report a diagnostic.
+    fn try_expand_batch(&mut self, state: &mut FileState<'a>) -> Result<(), Diagnostic> {
+        if state.batch_failed
+            || self
+                .output_next
+                .is_some_and(|(_, next)| next > u32::MAX - 8)
+        {
+            return Ok(());
+        }
+        debug_assert!(self.rescans.is_empty());
+        let mut expanded = self.buffer();
+        let budget = self.expand_closed_batch(&state.pending, &mut expanded, state.budget);
+        state.batch_failed = budget.is_none();
+        if let Some(budget) = budget {
+            self.emit(&expanded, true)?;
+            state.budget = budget;
+            state.pending.clear();
+        }
+        self.recycle(expanded);
+        Ok(())
+    }
+
+    fn expand_closed_batch(
+        &self,
+        mut input: &[Token<'a>],
+        expanded: &mut Vec<Token<'a>>,
+        mut budget: ExpansionBudget,
+    ) -> Option<ExpansionBudget> {
+        let max_tokens = input.len().saturating_mul(3);
+        while let Some((first, rest)) = input.split_first() {
+            // Defer invalid literals and unusually large mapped lines to
+            // the normal expansion and emission order.
+            if first.emission != Emission::Plain || first.line >= u32::MAX - 8 {
+                return None;
+            }
+            let Some(definition) = self.candidate(first) else {
+                if expanded.len() == max_tokens {
+                    return None;
+                }
+                expanded.push(*first);
+                input = rest;
+                continue;
+            };
+            let definition = definition?;
+            if budget.steps >= EXPANSION_LIMIT || definition.has_paste {
+                return None;
+            }
+            let (consumed, binding) = match definition.params {
+                None => (1, None),
+                Some([parameter]) if !definition.variadic => {
+                    let [open, arg, close, ..] = rest else {
+                        return None;
+                    };
+                    if open.text != "("
+                        || close.text != ")"
+                        || matches!(arg.text, "(" | ")" | "," | "")
+                        || arg.emission != Emission::Plain
+                        || self.candidate(arg).is_some()
+                    {
+                        return None;
+                    }
+                    (4, Some((*parameter, *arg)))
+                }
+                _ => return None,
+            };
+            budget.steps += 1;
+            budget.growth = budget
+                .growth
+                .saturating_add(consumed)
+                .checked_sub(definition.body.len())?;
+            // Bound the scratch buffer even for macros with large bodies.
+            if expanded.len().saturating_add(definition.body.len()) > max_tokens {
+                return None;
+            }
+            for token in definition.body {
+                let token = match binding {
+                    Some((param, arg)) if param == token.text => arg,
+                    _ => *token,
+                };
+                if token.text == "#"
+                    || token.emission != Emission::Plain
+                    || self.candidate(&token).is_some()
+                {
+                    return None;
+                }
+                expanded.push(Token {
+                    file: first.file,
+                    line: first.line,
+                    col: first.col,
+                    ..token
+                });
+            }
+            input = &input[consumed..];
+        }
+        Some(budget)
     }
 
     /// Processes the physical lines of `tokens`, each ending with a newline
@@ -2078,7 +2251,10 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         if let Some(c) = state.stack.last() {
             return Err(c.start.error("unterminated conditional directive"));
         }
-        self.flush(&mut state.pending)?;
+        if TRACK {
+            self.stats.token_bytes += state.pending.capacity() * std::mem::size_of::<Token>();
+        }
+        self.flush(&mut state)?;
         self.include_stack.pop();
         Ok(())
     }
@@ -2086,7 +2262,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
     // With nothing pending, macro-free text cannot participate in a
     // multiline invocation. Its locations must already match any #line.
     fn can_emit_directly(&self, line: &[Token<'a>], state: &FileState<'a>) -> bool {
-        state.pending.is_empty()
+        !state.has_pending()
             && state.line_delta == 0
             && line
                 .first()
@@ -2102,7 +2278,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         state: &FileState<'a>,
         end_line: bool,
     ) -> Result<bool, Diagnostic> {
-        if !state.pending.is_empty()
+        if state.has_pending()
             || (state.line_delta == 0 && same_file(line[0].file, state.logical_file))
             || line
                 .iter()
@@ -2176,10 +2352,13 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             && let Some(start) = self.open_macro_argument(&state.pending)
         {
             let invocation = state.pending.split_off(start);
-            self.flush(&mut state.pending)?;
+            if TRACK {
+                self.stats.token_bytes += state.pending.capacity() * std::mem::size_of::<Token>();
+            }
+            self.flush(state)?;
             state.pending = invocation;
         } else {
-            self.flush(&mut state.pending)?;
+            self.flush(state)?;
         }
         // Borrow directive lines unless #line or a cached path alias needs
         // new locations. Inactive ordinary lines require no token copies.
@@ -2684,6 +2863,10 @@ struct Include {
 /// The state of one file being processed.
 struct FileState<'a> {
     pending: Vec<Token<'a>>,
+    /// The expansion budget after any batches already emitted in this run.
+    budget: ExpansionBudget,
+    /// Try a batch at most once after finding it needs the normal path.
+    batch_failed: bool,
     stack: Vec<Conditional<'a>>,
     logical_file: FileName<'a>,
     line_delta: i64,
@@ -2706,6 +2889,8 @@ impl<'a> FileState<'a> {
     fn new(path: FileName<'a>, canonical: FileId, depth: usize) -> Self {
         Self {
             pending: Vec::new(),
+            budget: ExpansionBudget::default(),
+            batch_failed: false,
             stack: Vec::new(),
             logical_file: path,
             line_delta: 0,
@@ -2715,6 +2900,11 @@ impl<'a> FileState<'a> {
             guard_closed_at: None,
             skipped: None,
         }
+    }
+
+    fn has_pending(&self) -> bool {
+        // Later tokens still belong to the same run after a batch is emitted.
+        self.budget.steps != 0 || !self.pending.is_empty()
     }
 }
 struct Conditional<'a> {
@@ -2901,6 +3091,23 @@ impl<'a> std::ops::Index<usize> for ExpansionInput<'_, 'a> {
 /// `)`. Single comma tokens separate consecutive ranges.
 type Arguments = (smallvec::SmallVec<[Range<usize>; 4]>, usize);
 
+#[derive(Clone, Copy)]
+struct ExpansionBudget {
+    steps: usize,
+    /// How many tokens the current input can add. Earlier batches can either
+    /// spend this allowance or replenish it by shrinking.
+    growth: usize,
+}
+
+impl Default for ExpansionBudget {
+    fn default() -> Self {
+        Self {
+            steps: 0,
+            growth: EXPANSION_LIMIT,
+        }
+    }
+}
+
 /// The arguments of the invocation whose `(` is at `open`.
 fn arguments(ts: &ExpansionInput<'_, '_>, open: usize) -> Result<Arguments, Diagnostic> {
     let mut args = smallvec::SmallVec::new();
@@ -2971,6 +3178,14 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         (macro_definition.is_some() || special()).then_some(macro_definition)
     }
     fn expand(&mut self, ts: &[Token<'a>], depth: usize) -> Result<Vec<Token<'a>>, Diagnostic> {
+        self.expand_with_budget(ts, depth, ExpansionBudget::default())
+    }
+    fn expand_with_budget(
+        &mut self,
+        ts: &[Token<'a>],
+        depth: usize,
+        budget: ExpansionBudget,
+    ) -> Result<Vec<Token<'a>>, Diagnostic> {
         if depth > 200 {
             return Err(self.error("macro argument nesting exceeds 200"));
         }
@@ -2982,8 +3197,8 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         out.reserve(input.len());
         // Bound macro invocations and the tokens they add, not the input:
         // a large array initializer has many tokens and no macros.
-        let mut steps = 0;
-        let limit = input.len().saturating_add(1_000_000);
+        let mut steps = budget.steps;
+        let limit = input.len().saturating_add(budget.growth);
         let outer = self.rescans.len();
         loop {
             while self.rescans.len() > outer
@@ -2994,7 +3209,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             if input.is_empty() {
                 break;
             }
-            if steps > 1_000_000 || input.len().saturating_add(out.len()) > limit {
+            if steps > EXPANSION_LIMIT || input.len().saturating_add(out.len()) > limit {
                 return Err(input[0].error("macro expansion limit exceeded"));
             }
             let macro_definition = if input.stack.is_empty() {
@@ -3721,11 +3936,15 @@ mod scanner_tests {
     }
 
     fn chunked(src: &str, chunk: usize) -> String {
+        chunked_with_dialect(src, chunk, &PreprocessDialect::default())
+    }
+
+    fn chunked_with_dialect(src: &str, chunk: usize, dialect: &PreprocessDialect) -> String {
         match preprocess_inner::<false>(
             src,
             "chunk.c",
             &PreprocessOptions::default(),
-            &PreprocessDialect::default(),
+            dialect,
             None,
             chunk,
             None,
@@ -3802,6 +4021,89 @@ mod scanner_tests {
             .unwrap();
             assert_eq!(text, chunked(&src, usize::MAX));
             assert!(stats.token_bytes < 4096 * std::mem::size_of::<Token>());
+        }
+    }
+
+    #[test]
+    fn large_macro_runs_reuse_pending_token_storage() {
+        for (first, row) in [
+            ("B(1),", "B(2),B(3),B(4),\n"),
+            ("ONE,", "2,3,4,\n"),
+            ("B(1),", "B(2),B(3),B(4),"),
+            ("ONE,", "2,3,4,"),
+        ] {
+            let src = format!(
+                "#define B(x) ((unsigned char)(x))\n#define ONE 1\n#line 100 \"generated.c\"\n\
+                 unsigned char a[] = {{\n{first}{}}};",
+                row.repeat(4096),
+            );
+            let (text, stats) = preprocess_inner::<true>(
+                &src,
+                "chunk.c",
+                &PreprocessOptions::default(),
+                &PreprocessDialect::default(),
+                None,
+                128,
+                None,
+            )
+            .unwrap();
+            assert_eq!(text, chunked(&src, usize::MAX));
+            assert!(stats.token_bytes < 4096 * std::mem::size_of::<Token>());
+        }
+    }
+
+    #[test]
+    fn expansion_batches_preserve_rescans_and_diagnostic_order() {
+        let prefix = format!(
+            "#define B(x) x\n#define F(a,b) a + b\n#define PREFIX F(1,\n\
+             #define CAT(a,b) a ## b\n#define STR(x) #x\n#line 200 \"mapped.c\"\n{}",
+            "B(7),\n".repeat(128)
+        );
+        for suffix in [
+            "B\n(8) PREFIX\n9) STR(B(1)) CAT(B,)(10) __LINE__ __FILE__\n",
+            "_Pragma(\"pack(push, 1)\") __COUNTER__ __COUNTER__\n#include <stdalign.h>\nalignas(8)\n",
+            "__COUNTER__ F(\n#if __COUNTER__ == 1\n2,\n#else\n3,\n#endif\n4) __COUNTER__\n",
+            "\"unclosed\nB(1,2)\n",
+            "B(1,2)\n#error later\n/* unclosed",
+            "\"unclosed\n#endif\n",
+        ] {
+            let src = format!("{prefix}{suffix}");
+            let dialect = PreprocessDialect {
+                gnu11: true,
+                ..PreprocessDialect::default()
+            };
+            assert_eq!(
+                chunked_with_dialect(&src, 64, &dialect),
+                chunked_with_dialect(&src, usize::MAX, &dialect),
+                "{suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn expansion_steps_accumulate_across_batches() {
+        let rows = "X X X X X X X X X X\n".repeat(EXPANSION_LIMIT / 10);
+        let src = format!("#define X\n{rows}X end\n");
+        assert_eq!(
+            chunked(&src, 128),
+            "error chunk.c:100002:3: macro expansion limit exceeded"
+        );
+    }
+
+    #[test]
+    fn partial_macro_batches_keep_the_carry_on_its_original_line() {
+        let prefix = format!(
+            "#define B(x) x\n#line 200 \"mapped.c\"\n{}",
+            "B(7),".repeat(512)
+        );
+        for suffix in [
+            "%:if this is ordinary text\n",
+            "B\n(4),\n",
+            "B(1,2)\n/* unclosed",
+            "\"unclosed\nB(1,2)\n",
+        ] {
+            let src = format!("{prefix}{suffix}");
+            assert_eq!(chunked(&src, 64), chunked(&src, usize::MAX), "{suffix}");
         }
     }
 
