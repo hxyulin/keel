@@ -103,6 +103,37 @@ int main(void) {
 }
 
 #[test]
+fn declarations_after_labels_require_a_compound_statement() {
+    for body in [
+        "switch (n) case 1: int a[n];",
+        "if (n) first: second: int x __attribute__((cleanup(record))) = 1;",
+        "while (n) loop: typedef int A[n];",
+        "for (; n; --n) loop: int x;",
+    ] {
+        let source = format!("void record(int *); void f(int n) {{ {body} }}");
+        let error = compile(&source, Target::X86_64LinuxGnu, false).unwrap_err();
+        assert!(
+            error.message.contains("requires a compound statement"),
+            "{source}: {error}"
+        );
+    }
+    let source = r#"
+        void f(int n) {
+            if (n) first: second: ++n;
+            switch (n) case 1: ++n;
+            if (n > 0) { named: int a[n]; a[0] = n; }
+            switch (n) { case 2: int b[n]; b[0] = n; }
+            switch (n) { default: }
+        end:
+        }
+    "#;
+    for target in Target::NATIVE {
+        let module = compile(source, target, false).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+    }
+}
+
+#[test]
 fn labels_do_not_turn_compound_or_null_statements_into_values() {
     for tail in ["out: { 7; }", "out: ;", "7; out: ;", "out: int value;"] {
         let source = format!("int f(void) {{ return ({{ {tail} }}); }}");

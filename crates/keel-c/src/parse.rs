@@ -69,6 +69,13 @@ impl Scope<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum StatementSite {
+    Controlled,
+    Block,
+    StatementExpr,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Storage {
     None,
     Typedef,
@@ -5139,12 +5146,17 @@ impl<'a> Parser<'a> {
             }
             self.expect(";")?;
         }
+        let site = if has_result {
+            StatementSite::StatementExpr
+        } else {
+            StatementSite::Block
+        };
         let mut out = self.stmt_buf();
         while !self.eat("}") {
             if self.is_declaration_start() {
                 self.declaration(false, &mut out)?;
             } else {
-                out.push(self.statement_item(has_result)?);
+                out.push(self.statement_item(site)?);
             }
             self.release_tokens();
         }
@@ -5181,14 +5193,14 @@ impl<'a> Parser<'a> {
     /// (C11 6.8.4p3, 6.8.5p5).
     fn statement(&mut self) -> R<Stmt<'a>> {
         self.push_scope();
-        let body = self.nested(BRACKET, |p| p.statement_item(false))?;
+        let body = self.nested(BRACKET, |p| p.statement_item(StatementSite::Controlled))?;
         self.pop_scope();
         Ok(body)
     }
 
     /// Defer discarded-value checks for direct items of a statement
     /// expression until the caller separates its result.
-    fn statement_item(&mut self, defer_value_check: bool) -> R<Stmt<'a>> {
+    fn statement_item(&mut self, site: StatementSite) -> R<Stmt<'a>> {
         let loc = self.loc();
         if self.is_fallthrough_attribute() {
             if self.fs.as_ref().is_none_or(|f| f.switches.is_empty()) {
@@ -5377,7 +5389,7 @@ impl<'a> Parser<'a> {
                         labels: sw.labels,
                     });
                 }
-                "case" | "default" => return self.labeled_statements(defer_value_check),
+                "case" | "default" => return self.labeled_statements(site),
                 "break" | "continue" => {
                     self.advance();
                     self.expect(";")?;
@@ -5446,7 +5458,7 @@ impl<'a> Parser<'a> {
                     return self.asm_statement();
                 }
                 _ if matches!(self.peek_at(1), Tok::Punct(":")) && !is_keyword(word) => {
-                    return self.labeled_statements(defer_value_check);
+                    return self.labeled_statements(site);
                 }
                 _ => {}
             }
@@ -5462,7 +5474,7 @@ impl<'a> Parser<'a> {
         }
         let e = self.expr()?;
         self.expect(";")?;
-        Ok(Stmt::Expr(if defer_value_check {
+        Ok(Stmt::Expr(if site == StatementSite::StatementExpr {
             self.read_atomic(e)
         } else {
             self.discarded(e)
@@ -5486,24 +5498,35 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Parses consecutive labels and the statement after them as one flat
-    /// block. C23 allows a declaration there, and so do compilers in practice;
-    /// so does this.
-    fn labeled_statements(&mut self, defer_value_check: bool) -> R<Stmt<'a>> {
+    /// In a compound statement C23 allows a label before any block item.
+    /// A selection or loop body still requires a statement after its labels.
+    fn labeled_statements(&mut self, site: StatementSite) -> R<Stmt<'a>> {
         let mut items = self.stmt_buf();
         while let Some(label) = self.label()? {
             items.push(label);
         }
-        // Only the value of a named label's statement can be a result.
-        let defer = defer_value_check && items.iter().all(|s| matches!(s, Stmt::Label(_)));
         let stmt = if self.is("}") {
             Stmt::Block(&[])
         } else if self.is_declaration_start() {
+            if site == StatementSite::Controlled {
+                return Err(Error::new(
+                    self.loc(),
+                    "a declaration after a label requires a compound statement",
+                ));
+            }
             let mut decls = self.stmt_buf();
             self.declaration(false, &mut decls)?;
             Stmt::Block(self.finish_stmts(decls))
         } else {
-            self.statement_item(defer)?
+            // Only named labels can precede a statement expression's result.
+            let site = if site == StatementSite::StatementExpr
+                && items.iter().any(|s| matches!(s, Stmt::Case(..)))
+            {
+                StatementSite::Block
+            } else {
+                site
+            };
+            self.statement_item(site)?
         };
         items.push(stmt);
         Ok(Stmt::Block(self.finish_stmts(items)))
