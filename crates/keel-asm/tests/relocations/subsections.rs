@@ -81,6 +81,49 @@ _start: .quad Lend, Lbegin
 }
 
 #[test]
+fn atom_rebasing_handles_adjacent_and_out_of_order_targets() {
+    let assembly = assemble(
+        ".subsections_via_symbols
+_one: nop
+Lend_one:
+_two:
+Ltwo: nop
+.data
+_data:
+Ldata: .quad 0
+.text
+_three:
+Lthree: nop
+Lend_three:
+_four:
+Lfour: ret
+.data
+.quad Ltwo, Ldata+2, Lend_three, Lfour, Lend_one+8, Lthree, Ltwo-1
+.quad Lend_three-Ltwo
+",
+    )
+    .unwrap();
+    let actual: Vec<_> = assembly
+        .relocations
+        .iter()
+        .map(|r| (r.symbol.as_str(), r.subtract_symbol.as_deref(), r.addend))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("_two", None, 0),
+            ("_data", None, 2),
+            ("_three", None, 4),
+            ("_four", None, 0),
+            ("_one", None, 12),
+            ("_three", None, 0),
+            ("_two", None, -1),
+            ("_three", Some("_two"), 4),
+        ]
+    );
+}
+
+#[test]
 fn fixed_displacements_require_one_atom() {
     for instruction in [
         "adr x0,Lother",
