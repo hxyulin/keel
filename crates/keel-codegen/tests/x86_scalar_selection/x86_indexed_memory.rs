@@ -351,6 +351,73 @@ fn volatile_effect_order_and_optimizer_activation() {
 }
 
 #[test]
+fn debug_stack_fields_keep_both_accesses_across_a_call() {
+    let source = r#"
+file f0 = "field.c"
+dtype dt0 = base "long" signed 8
+decl @clobber()
+func @field(i64) -> i64 cc(c) {
+ ss0 = stack_slot 16, align 8
+ dvar "x" dt0 ss0
+block0(v0: i64):
+ v1 = stack_addr ss0
+ v2 = iconst.i64 8
+ v3 = ptradd v1, v2
+ store volatile v0, v3 !f0:2:1
+ call @clobber() !f0:3:1
+ v4 = load.i64 volatile v3 !f0:4:1
+ return v4
+}
+"#;
+    let emit =
+        |src: &str, alloc, pools| compile(&module(src), SelectionOptions::ALL, alloc, pools).0;
+    for pools in [&keel_codegen::x86_64::REGISTERS, &SPILLED] {
+        let text = emit(source, AllocationTier::Full, pools);
+        assert!(!text.contains("\tlea\t"), "{text}");
+        let (before, after) = text.split_once("\tcall\t").unwrap();
+        let store = before.split_once("\t.loc\t1 2 ").unwrap().1;
+        let load = after.split_once("\t.loc\t1 4 ").unwrap().1;
+        let field = store
+            .split_once("\tmov\tqword ptr [rbp + ")
+            .unwrap()
+            .1
+            .split_once(']')
+            .unwrap()
+            .0;
+        assert!(
+            load.contains(&format!(", qword ptr [rbp + {field}]")),
+            "{text}"
+        );
+    }
+    // One address serves both widths. Moving it to byte 12 still fits the
+    // 32-bit load but would put half of the 64-bit store outside the slot.
+    let mixed = source
+        .replace("-> i64", "-> i32")
+        .replace("load.i64", "load.i32");
+    let ordinary = &keel_codegen::x86_64::REGISTERS;
+    let text = emit(&mixed, AllocationTier::Full, ordinary);
+    assert!(
+        !text.contains("\tlea\t") && text.contains("dword ptr [rbp + "),
+        "{text}"
+    );
+    for fallback in [
+        mixed.replace("iconst.i64 8", "iconst.i64 12"),
+        source.replace("iconst.i64 8", "iconst.i64 2147483648"),
+        source.replace("stack_addr ss0", "stack_addr ss0 !f0:1:1"),
+        source.replace("iconst.i64 8", "iconst.i64 8 !f0:1:1"),
+        source.replace("ptradd v1, v2", "ptradd v1, v2 !f0:1:1"),
+        source
+            .replace("call @clobber()", "call @clobber(v3)")
+            .replace("decl @clobber()", "decl @clobber(ptr)"),
+    ] {
+        let text = emit(&fallback, AllocationTier::Full, ordinary);
+        assert!(text.contains("\tlea\t"), "{text}");
+    }
+    let fast = emit(source, AllocationTier::Fast, ordinary);
+    assert!(fast.contains("\tlea\t"), "{fast}");
+}
+
+#[test]
 fn resolved_aliases_and_stack_or_constant_rematerialization() {
     let mut m = module(&source("i64", 3));
     let f = &mut m.functions[0];

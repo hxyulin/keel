@@ -944,11 +944,17 @@ fn stack_slot(func: &Function, addr: Value) -> Option<usize> {
     }
 }
 
-fn fixed_stack_offset(func: &Function, base: Value, offset: i64) -> Option<(usize, usize)> {
+struct StackField {
+    base: Value,
+    slot: usize,
+    offset: usize,
+}
+
+fn fixed_stack_offset(func: &Function, base: Value, offset: i64) -> Option<StackField> {
     let slot = stack_slot(func, base)?;
     let offset = usize::try_from(offset).ok()?;
     let size = func.stack_slot(keel_ir::StackSlot::new(slot)).size as usize;
-    (offset < size).then_some((slot, offset))
+    (offset < size).then_some(StackField { base, slot, offset })
 }
 
 fn integer_pair_registers(regs: &[sysv::RegPiece], layout: &Layout) -> Option<[u8; 2]> {
@@ -1019,6 +1025,7 @@ struct FunctionCompiler<'a> {
     switch_loops: std::cell::OnceCell<keel_ir::loops::LoopInfo>,
     fold_frame_address_calls: bool,
     selection: crate::select::Selection,
+    stack_fields: HashMap<Value, StackField>,
     /// The condition of the last fused select, for `Selection::select_flags`.
     select_condition: &'static str,
     packed_absolute_values: HashMap<Inst, Value>,
@@ -1606,6 +1613,7 @@ impl<'a> FunctionCompiler<'a> {
             plan::shared_return(func, goal, &alloc, &saved, register_only_frame, frame_size);
         let plan::Covers {
             selection,
+            stack_fields,
             compact_flags,
             fused_compares,
             packed_absolute_values,
@@ -1661,6 +1669,7 @@ impl<'a> FunctionCompiler<'a> {
             wide_integers,
             packed_absolute_values,
             selection,
+            stack_fields,
             stack_slot_offsets,
             outgoing: calls.outgoing,
             direct_integer_pairs,
@@ -5787,12 +5796,8 @@ impl<'a> FunctionCompiler<'a> {
         if let Some(slot) = stack_slot(self.func, addr) {
             return Some(self.stack_slot_offsets[slot]);
         }
-        if self.size_preset && !self.func.attrs.optnone {
-            let &(base, offset) = self.selection.addresses.get(&self.func.resolve(addr))?;
-            let (slot, offset) = fixed_stack_offset(self.func, base, offset)?;
-            return Some(self.stack_slot_offsets[slot] + offset);
-        }
-        None
+        let field = self.stack_fields.get(&self.func.resolve(addr))?;
+        Some(self.stack_slot_offsets[field.slot] + field.offset)
     }
 
     /// The register holding operand `value`: its own, or `scratch` after

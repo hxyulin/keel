@@ -563,6 +563,7 @@ fn fuse_asm_memory_flag_branches(
 /// instruction it replaces.
 pub(super) struct Covers {
     pub selection: crate::select::Selection,
+    pub stack_fields: HashMap<Value, StackField>,
     pub compact_flags: bool,
     pub fused_compares: HashSet<Value>,
     pub packed_absolute_values: HashMap<Inst, Value>,
@@ -604,32 +605,31 @@ impl Covers {
                 },
                 uses,
             );
+        let mut stack_fields = HashMap::default();
         if selection.trees
             && pipeline.allocator.name() != "fast"
             && !size_preset
             && !func.attrs.optnone
             && present.ptradd
         {
-            address_folding::fold(func, &mut selection);
+            address_folding::fold(func, &mut selection, &mut stack_fields);
+            stack_fields.retain(|addr, _| selection.addresses.contains_key(addr));
+        } else if size_preset && !func.attrs.optnone {
+            stack_fields.extend(selection.addresses.iter().filter_map(
+                |(&addr, &(base, offset))| {
+                    fixed_stack_offset(func, base, offset).map(|field| (addr, field))
+                },
+            ));
         }
-        if size_preset && !func.attrs.optnone && !selection.addresses.is_empty() {
-            let fixed_bases: HashMap<_, _> = selection
-                .addresses
-                .iter()
-                .filter_map(|(&addr, &(base, offset))| {
-                    fixed_stack_offset(func, base, offset).map(|_| (addr, base))
-                })
-                .collect();
-            if !fixed_bases.is_empty() {
-                selection.fold_operands(func, |data| match *data {
-                    InstData::Load { addr, .. } | InstData::Store { addr, .. } => fixed_bases
-                        .get(&func.resolve(addr))
-                        .copied()
-                        .into_iter()
-                        .collect(),
-                    _ => Vec::new(),
-                });
-            }
+        if !stack_fields.is_empty() {
+            selection.fold_operands(func, |data| match *data {
+                InstData::Load { addr, .. } | InstData::Store { addr, .. } => stack_fields
+                    .get(&func.resolve(addr))
+                    .map(|field| field.base)
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            });
         }
         selection.omitted_defs = crate::kinds::unused_cas_flags(facts);
         if present.atomic {
@@ -768,6 +768,7 @@ impl Covers {
         let wide_integers = wide_integer::select(facts, &mut selection);
         Self {
             selection,
+            stack_fields,
             compact_flags,
             fused_compares,
             packed_absolute_values,

@@ -19,12 +19,16 @@ struct Address {
     shift_inst: Option<Inst>,
 }
 
-pub(super) fn fold(func: &Function, selection: &mut Selection) {
+pub(super) fn fold(
+    func: &Function,
+    selection: &mut Selection,
+    fields: &mut FxHashMap<Value, super::StackField>,
+) {
+    let debug = !func.debug_vars.is_empty();
     if !selection.enabled(Cover::IndexedAddress) && !selection.enabled(Cover::OffsetAddress)
-        || func.debug_loc.is_some()
-        || !func.debug_vars.is_empty()
+        || !debug && func.debug_loc.is_some()
         || func.layout_insts().any(|(_, inst)| {
-            func.inst_loc(inst).is_some()
+            !debug && func.inst_loc(inst).is_some()
                 || matches!(
                     func.inst_data(inst),
                     InstData::InlineAsm { .. } | InstData::X86RflagsRegion { .. }
@@ -44,6 +48,14 @@ pub(super) fn fold(func: &Function, selection: &mut Selection) {
         };
         if selection.indexed_addresses.contains_key(&address) {
             continue;
+        }
+        if debug {
+            let Some(field) = debug_field(func, address, inst) else {
+                continue;
+            };
+            // Single-use offsets may already have been selected. Shared
+            // addresses still need all the use and ownership checks below.
+            fields.insert(address, field);
         }
         let (base, displacement) = selection
             .addresses
@@ -163,6 +175,31 @@ pub(super) fn fold(func: &Function, selection: &mut Selection) {
             selection.cover(shift);
         }
     }
+}
+
+// A debugger may change any home at a line stop. Only fold the
+// unlocated calculation of its address, never a load or store.
+fn debug_field(func: &Function, addr: Value, inst: Inst) -> Option<super::StackField> {
+    let ty = match *func.inst_data(inst) {
+        InstData::Load { ty, .. } => ty,
+        InstData::Store { value, .. } => func.value_type(func.resolve(value)),
+        _ => return None,
+    };
+    let (add, [base, offset]) = ptradd(func, addr)?;
+    let unlocated = |value| {
+        matches!(
+            func.value_def(value),
+            ValueDef::Result(def, _) if func.inst_loc(def).is_none()
+        )
+    };
+    if func.inst_loc(add).is_some() || !unlocated(base) || !unlocated(offset) {
+        return None;
+    }
+    let delta = i32::try_from(crate::fold::iconst(func, offset)?).ok()?;
+    let field = super::fixed_stack_offset(func, base, i64::from(delta))?;
+    let width = if ty == Type::Ptr { 8 } else { ty.bytes()? };
+    let size = func.stack_slot(keel_ir::StackSlot::new(field.slot)).size as usize;
+    (!ty.is_vector() && width <= 8 && field.offset + width as usize <= size).then_some(field)
 }
 
 fn memory_address(func: &Function, selection: &Selection, inst: Inst) -> Option<Value> {

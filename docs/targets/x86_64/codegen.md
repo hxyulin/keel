@@ -88,6 +88,12 @@ operand. PIEs apply relative dynamic relocations to the entries before
 protecting the section. The kernel code model and COMDAT functions use
 four-byte relative offsets.
 
+With debug information, a speed-optimized switch can use a 32-bit `lea`
+to subtract a nonzero minimum into a separate index register. The index
+wraps modulo 2³² and is zero-extended for the table load. The unsigned bounds
+check still precedes dispatch, and the original input remains available to
+the case blocks.
+
 ## AVX selection
 
 AVX is opt-in through `x86::Features { avx: true, ..Default::default() }`, the
@@ -362,6 +368,12 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   bytes. A single-use i64 shift supplies scales 1, 2, 4 or 8 after masking its
   count modulo 64. Address reloads use reserved RCX and RDX. Atomic, 128-bit
   and vector accesses are excluded.
+- **Debug stack fields.** Optimized functions with debug variables can use a
+  frame-relative address for a scalar field whose entire access fits in the
+  stack slot. The stack address, constant offset and `ptradd` must have no
+  source location. A shared address must satisfy these checks at every use.
+  Each load and store keeps its source position so a debugger can change
+  the field between accesses.
 - **Constant-offset vector loads.** An ordinary `load.i32x4` whose address is
   a sole-use, same-block `ptradd` with an i64 constant that fits signed disp32
   folds to `movdqu xmm, [base + disp]`. The AVX2
