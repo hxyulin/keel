@@ -29,8 +29,8 @@ pub use required::{
 
 use crate::{ModuleContext, Pass, PassFamily};
 use cost::{FULL_GROWTH_INPUT_DIVISOR, FULL_MIN_MODULE_GROWTH};
-use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{Inst, InstData, Module};
+use keel_ir::fxhash::FxHashMap;
+use keel_ir::{Function, Inst, InstData, Module};
 use schedule::{run_observed, run_observed_policy_budgeted, run_observed_policy_scoped};
 
 /// How large a callee may be, and how far one caller may grow. Functions marked
@@ -146,11 +146,10 @@ pub(crate) static INLINE_SIZE_FRAMED: crate::ModulePass = crate::ModulePass::sco
         let callers = module
             .functions
             .iter()
-            .filter(|f| context.enabled(f) && f.attrs.frame_pointer && !f.attrs.cold)
-            .map(|f| f.name.clone())
-            .collect::<FxHashSet<_>>();
+            .map(|f| context.enabled(f) && f.attrs.frame_pointer && !f.attrs.cold)
+            .collect::<Vec<_>>();
         Some(
-            !callers.is_empty()
+            callers.contains(&true)
                 && run_selected(module, context, InlinePolicy::SIZE, &callers, false),
         )
     },
@@ -198,7 +197,11 @@ fn run_scheduled(
     policy: InlinePolicy,
     budgeted: bool,
 ) -> bool {
-    let callers = enabled_callers(module, context);
+    let callers = module
+        .functions
+        .iter()
+        .map(|f| context.enabled(f))
+        .collect::<Vec<_>>();
     run_selected(module, context, policy, &callers, budgeted)
 }
 
@@ -206,7 +209,7 @@ fn run_selected(
     module: &mut Module,
     context: &mut ModuleContext<'_>,
     policy: InlinePolicy,
-    callers: &FxHashSet<String>,
+    callers: &[bool],
     budgeted: bool,
 ) -> bool {
     let policy = InlinePolicy {
@@ -223,15 +226,6 @@ fn run_selected(
         run_observed_policy_scoped(module, sites, policy, Some(callers))
     };
     report.changed_callers(module, context.changed)
-}
-
-fn enabled_callers(module: &Module, context: &ModuleContext<'_>) -> FxHashSet<String> {
-    module
-        .functions
-        .iter()
-        .filter(|f| context.enabled(f))
-        .map(|f| f.name.clone())
-        .collect()
 }
 
 /// Binding-aware Full integration. Shares ordinary legality, growth budgets
@@ -363,7 +357,7 @@ pub fn run_with_report(module: &mut Module) -> InlineReport {
 // Also returns every definition with callees before callers, except within a
 // cycle.
 fn recursive_definitions(module: &Module, sites: &[Vec<Inst>]) -> (Vec<bool>, Vec<usize>) {
-    recursive_members(&call_graph(module, sites))
+    recursive_members(&call_graph(module, sites, |_, _, _| {}))
 }
 
 // A `noinline noreturn` definition is neither expanded nor returned from,
@@ -381,7 +375,11 @@ fn expandable_cycles(module: &Module, graph: &mut [Vec<usize>]) -> Option<Vec<bo
     removed.then(|| recursive_members(graph).0)
 }
 
-fn call_graph(module: &Module, sites: &[Vec<Inst>]) -> Vec<Vec<usize>> {
+fn call_graph(
+    module: &Module,
+    sites: &[Vec<Inst>],
+    mut edge: impl FnMut(usize, &Function, Inst),
+) -> Vec<Vec<usize>> {
     let definitions: FxHashMap<_, _> = module
         .functions
         .iter()
@@ -402,7 +400,9 @@ fn call_graph(module: &Module, sites: &[Vec<Inst>]) -> Vec<Vec<usize>> {
                         | InstData::Invoke { func, .. } => *func,
                         _ => return None,
                     };
-                    definitions.get(f.callee(reference).name.as_str()).copied()
+                    let &callee = definitions.get(f.callee(reference).name.as_str())?;
+                    edge(callee, f, i);
+                    Some(callee)
                 })
                 .collect()
         })

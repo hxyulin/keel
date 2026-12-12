@@ -98,34 +98,30 @@ fn remove_unused_functions<const COMPACT: bool>(
         }
         return imports_changed;
     }
-    let mut live = crate::assembly_symbols::roots(module);
-    live.extend(
-        module
-            .functions
-            .iter()
-            .filter(|f| !enabled(f))
-            .map(|f| f.name.clone()),
-    );
-    if !COMPACT {
-        // Preserve the standard cleanup policy for frontends that retain Fast imports.
-        live.extend(
-            module
-                .functions
-                .iter()
-                .filter(|f| f.sig.cc == CallConv::Fast)
-                .map(|f| f.name.clone()),
-        );
-    }
+    let roots = crate::assembly_symbols::roots(module);
     let functions: FxHashMap<_, _> = module
         .functions
         .iter()
-        .map(|f| (f.name.as_str(), f))
+        .enumerate()
+        .map(|(index, f)| (f.name.as_str(), index))
         .collect();
-    let mut work: Vec<_> = live.iter().cloned().collect();
-    while let Some(name) = work.pop() {
-        let Some(f) = functions.get(name.as_str()) else {
-            continue;
-        };
+    let mut live: Vec<_> = module
+        .functions
+        .iter()
+        .map(|f| {
+            // The standard policy preserves Fast imports retained by frontends.
+            !enabled(f)
+                || (!COMPACT && f.sig.cc == CallConv::Fast)
+                || roots.contains(f.name.as_str())
+        })
+        .collect();
+    let mut work: Vec<_> = live
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &keep)| keep.then_some(i))
+        .collect();
+    while let Some(index) = work.pop() {
+        let f = &module.functions[index];
         for (_, i) in f.layout_insts() {
             let name = match f.inst_data(i) {
                 InstData::Call { func, .. }
@@ -135,15 +131,17 @@ fn remove_unused_functions<const COMPACT: bool>(
                 _ => None,
             };
             if let Some(name) = name
-                && live.insert(name.to_owned())
+                && let Some(&callee) = functions.get(name)
+                && !live[callee]
             {
-                work.push(name.to_owned());
+                live[callee] = true;
+                work.push(callee);
             }
         }
     }
     let before = module.functions.len();
-    for f in &module.functions {
-        if !live.contains(&f.name) && (!COMPACT || f.sig.cc != CallConv::Fast) {
+    for (f, &keep) in module.functions.iter().zip(&live) {
+        if !keep && (!COMPACT || f.sig.cc != CallConv::Fast) {
             let mut attrs = f.attrs.clone();
             attrs.section = None;
             if let Some(decl) = module.decls.iter_mut().find(|d| d.name == f.name) {
@@ -157,7 +155,10 @@ fn remove_unused_functions<const COMPACT: bool>(
             }
         }
     }
-    module.functions.retain(|f| live.contains(&f.name));
+    let mut live = live.into_iter();
+    module
+        .functions
+        .retain(|_| live.next().expect("one liveness bit per function"));
     let changed = imports_changed || before != module.functions.len();
     if changed {
         module.sync_function_attrs();

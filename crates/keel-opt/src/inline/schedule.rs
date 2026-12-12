@@ -48,7 +48,7 @@ pub(super) fn run_observed_policy_scoped(
     module: &mut Module,
     sites: Option<&mut Vec<InlineSite>>,
     policy: InlinePolicy,
-    callers: Option<&FxHashSet<String>>,
+    callers: Option<&[bool]>,
 ) -> InlineReport {
     let mut budget = if policy.cheap_reserve {
         InlineBudget::new(module)
@@ -62,7 +62,7 @@ pub(super) fn run_observed_policy_budgeted(
     module: &mut Module,
     mut sites: Option<&mut Vec<InlineSite>>,
     policy: InlinePolicy,
-    callers: Option<&FxHashSet<String>>,
+    callers: Option<&[bool]>,
     shared: &mut InlineBudget,
 ) -> InlineReport {
     let InlinePolicy {
@@ -98,18 +98,10 @@ pub(super) fn run_observed_policy_budgeted(
     });
     // Freeze original sites and caller-size decisions before either phase.
     // The ledgers span both phases: priority changes order, never capacity.
-    // Full counts references only for large cursor helpers. Most modules
-    // need neither an extra traversal of call sites nor a symbol-root scan.
-    let check_cursors =
-        cheap_reserve && !merged && !flatten && target != crate::VectorTarget::Portable;
-    let mut calls = FxHashMap::<String, usize>::default();
     let original_sites: Vec<Vec<_>> = module
         .functions
         .iter()
         .map(|caller| {
-            if check_cursors && super::cost::stack_cursor_helper(caller, limits) {
-                calls.insert(caller.name.clone(), 0);
-            }
             caller
                 .layout_insts()
                 .filter_map(|(_, i)| {
@@ -124,37 +116,36 @@ pub(super) fn run_observed_policy_budgeted(
                 .collect()
         })
         .collect();
+    // Resolve each direct call only once. Function indices stay stable while
+    // the inliner rewrites bodies. Size needs to distinguish 0, 1, 2 and 3+.
     let count_all = cost_policy == InlineCost::Size || merged;
-    if count_all || !calls.is_empty() {
-        for (caller, sites) in module.functions.iter().zip(&original_sites) {
-            for &i in sites {
-                let reference = match caller.inst_data(i) {
-                    InstData::Call { func, .. }
-                    | InstData::Invoke { func, .. }
-                    | InstData::ReturnCall { func, .. } => *func,
-                    _ => unreachable!(),
-                };
-                let name = &caller.callee(reference).name;
-                if count_all {
-                    *calls.entry(name.clone()).or_default() += 1;
-                } else if let Some(count) = calls.get_mut(name) {
-                    if *count == 0 && super::cost::stack_cursor_call(caller, i) {
-                        *count = 1;
-                    } else {
-                        calls.remove(name);
-                    }
-                }
+    let check_cursors =
+        cheap_reserve && !merged && !flatten && target != crate::VectorTarget::Portable;
+    let mut removable: Vec<_> = module
+        .functions
+        .iter()
+        .map(|f| {
+            f.local && (count_all || check_cursors && super::cost::stack_cursor_helper(f, limits))
+        })
+        .collect();
+    let mut calls = vec![0u8; module.functions.len()];
+    let mut graph = call_graph(module, &original_sites, |index, caller, call| {
+        calls[index] = calls[index].saturating_add(1);
+        if !count_all && removable[index] {
+            removable[index] = calls[index] == 1 && super::cost::stack_cursor_call(caller, call);
+        }
+    });
+    for (candidate, &count) in removable.iter_mut().zip(&calls) {
+        *candidate &= count == 1;
+    }
+    if removable.contains(&true) {
+        let roots = crate::assembly_symbols::roots(module);
+        for (candidate, f) in removable.iter_mut().zip(&module.functions) {
+            if *candidate {
+                *candidate = !roots.contains(f.name.as_str());
             }
         }
     }
-    let roots = if count_all || calls.values().any(|&count| count == 1) {
-        crate::assembly_symbols::roots(module)
-    } else {
-        FxHashSet::default()
-    };
-    let removable =
-        |f: &Function| f.local && calls.get(&f.name) == Some(&1) && !roots.contains(&f.name);
-    let mut graph = call_graph(module, &original_sites);
     let (recursive, callee_first) = recursive_members(&graph);
     let expandable = expandable_cycles(module, &mut graph);
     let cyclic = expandable.as_deref().unwrap_or(&recursive);
@@ -214,7 +205,7 @@ pub(super) fn run_observed_policy_budgeted(
         // A local body with one direct reference can disappear after inlining.
         // Even in an SCC, contracting this edge leaves the other calls out of
         // line. Self-calls and the normal stack and growth limits still apply.
-        let merged_single_use = merged && removable(f) && merged_callee_fits(f, true);
+        let merged_single_use = merged && removable[index] && merged_callee_fits(f, true);
         if merged_single_use {
             expanded_removable.insert(index);
         }
@@ -229,7 +220,7 @@ pub(super) fn run_observed_policy_budgeted(
                                     "profitability_blocks" | "profitability_instructions"
                                 ) && merged_callee_fits(f, false));
                         }
-                        if check_cursors && reason == "profitability_blocks" && removable(f) {
+                        if check_cursors && reason == "profitability_blocks" && removable[index] {
                             return false;
                         }
                         // A private body with one unaliased call site can
@@ -241,7 +232,7 @@ pub(super) fn run_observed_policy_budgeted(
                                 reason,
                                 "profitability_blocks" | "profitability_instructions"
                             )
-                            && removable(f)
+                            && removable[index]
                             && code_insts(f).take(removable_limit + 1).count() <= removable_limit
                             && f.stack_slots()
                                 .map(|(_, slot)| u64::from(slot.size))
@@ -361,8 +352,7 @@ pub(super) fn run_observed_policy_budgeted(
     // Priority sites, then the remaining alwaysinline sites, then ordinary
     // ones. Only sites denied solely by module growth enter the separate retry
     // queue; cloned calls never enter it.
-    let scheduled =
-        |index: usize| callers.is_none_or(|names| names.contains(&module.functions[index].name));
+    let scheduled = |index: usize| callers.is_none_or(|enabled| enabled[index]);
     let mut schedule = Vec::new();
     let mut ordinary_start = 0;
     for phase in 0..if admit_noninterposable { 2 } else { 1 } {
@@ -667,14 +657,14 @@ pub(super) fn run_observed_policy_budgeted(
                     }),
                     _ => false,
                 };
-                let removable = removable(callee);
+                let removable = removable[t];
                 let limit = if removable && !large_dispatch_caller {
                     removable_limit
                 } else {
                     128
                 };
                 let keep_stack_argument = target != crate::VectorTarget::Portable
-                    && calls.get(&callee.name).is_some_and(|&count| count >= 3)
+                    && calls[t] >= 3
                     && super::cost::size_keeps_stack_argument_wrapper(callee);
                 let promote_stack_arguments = target != crate::VectorTarget::Portable
                     && constant

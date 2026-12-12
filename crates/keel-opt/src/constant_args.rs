@@ -24,7 +24,7 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool, changed: &mut V
                 && !f.weak_odr
                 && !f.sig.variadic
                 && !f.sig.returns_twice
-                && !roots.contains(&f.name)
+                && !roots.contains(f.name.as_str())
                 && f.sig.params.iter().all(|p| p.purpose == Purpose::Normal)
         })
         .map(|f| (f.name.as_str(), &f.sig))

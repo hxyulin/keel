@@ -141,6 +141,16 @@ block0(v0:ptr,v1:i32):
             .collect();
         assert_eq!(names, ["write"; 3]);
     }
+
+    // A hot wrapper must not look single-use when its reference count exceeds u8.
+    let mut many = source.to_owned();
+    many.push_str("func @more(ptr, i32) -> i32 cc(c) {\nblock0(v0:ptr, v1:i32):\n");
+    for i in 2..=255 {
+        many.push_str(&format!(" v{i} = call @write_word(v0, v1)\n"));
+    }
+    many.push_str(" return v255\n}");
+    let module = optimize(&many, VectorTarget::Aarch64Neon);
+    assert_eq!(module.to_string().matches("call @write_word(").count(), 257);
 }
 
 #[test]

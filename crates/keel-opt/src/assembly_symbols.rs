@@ -101,22 +101,22 @@ fn interpolation(token: &str) -> Option<Vec<&str>> {
     Some(parts)
 }
 
-pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<String> {
+pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<&str> {
     use keel_ir::{DataItem, InstData};
     let mut roots = keel_ir::fxhash::FxHashSet::default();
     let mut assembly: Vec<&str> = module.assembly.iter().map(String::as_str).collect();
     for f in &module.functions {
         if !f.local || f.attrs.used || f.attrs.retain || f.attrs.constructor || f.attrs.destructor {
-            roots.insert(f.name.clone());
+            roots.insert(f.name.as_str());
         }
         if let Some(personality) = &f.personality {
-            roots.insert(personality.clone());
+            roots.insert(personality.as_str());
         }
         for (_, i) in f.layout_insts() {
             match f.inst_data(i) {
                 InstData::InlineAsm { asm, .. } => assembly.push(&asm.template),
                 InstData::SymbolAddr { symbol } => {
-                    roots.insert(f.symbol_name(*symbol).to_owned());
+                    roots.insert(f.symbol_name(*symbol));
                 }
                 _ => {}
             }
@@ -135,7 +135,7 @@ pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<Stri
         .filter_map(interpolation)
         .collect();
     for f in &module.functions {
-        if roots.contains(&f.name) {
+        if roots.contains(f.name.as_str()) {
             continue;
         }
         let prefixed = format!("_{}", f.name);
@@ -154,7 +154,7 @@ pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<Stri
                 interpolated_name(parts, &f.name) || interpolated_name(parts, &prefixed)
             })
         {
-            roots.insert(f.name.clone());
+            roots.insert(f.name.as_str());
         }
     }
     // Data is not collected by these passes, so every initializer is a root.
@@ -162,7 +162,7 @@ pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<Stri
         if let Some(init) = &object.init {
             for item in &init.items {
                 if let DataItem::Ptr { symbol, .. } | DataItem::RttiName { symbol } = item {
-                    roots.insert(symbol.clone());
+                    roots.insert(symbol.as_str());
                 }
             }
         }
