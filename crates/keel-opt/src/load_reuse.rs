@@ -18,8 +18,9 @@ pub(crate) use loops::{clear_hits, take_hits};
 
 use crate::memory_alias::AliasInfo;
 use crate::memory_forward::{Facts, ScanMode, scan_block};
+use crate::scratch::Scratch;
 use keel_ir::dominators::ControlFlowGraph;
-use keel_ir::{Block, EntityRef, Function, Value};
+use keel_ir::{Block, EntityRef, Function, Inst, InstData, Value, ValueDef};
 
 pub(crate) static LOAD_REUSE: crate::BuiltinPass = crate::BuiltinPass::new(
     "load-reuse",
@@ -98,10 +99,60 @@ pub(crate) fn run_local(func: &mut Function) -> bool {
     reuse(func, None, false)
 }
 
+/// Keep each home in memory. Within a single source stop, repeated reads
+/// of the same stack slot can use its first load. A different file, line,
+/// column or scope can reveal a debugger edit, as can a trap or backedge.
+pub(crate) fn reuse_debug_homes(func: &mut Function) -> bool {
+    if func.debug_vars.is_empty() || func.locs().is_empty() {
+        return false;
+    }
+    let mut removed: Scratch<Inst> = Scratch::new();
+    let mut blocks: Scratch<Block> = Scratch::new();
+    blocks.extend(func.blocks());
+    let mut changed = false;
+    for &block in &blocks {
+        let mut last = None;
+        for index in 0..func.block_insts(block).len() {
+            let inst = func.block_insts(block)[index];
+            let data = func.inst_data(inst);
+            if let Some((point, _, _)) = last
+                && (func.inst_loc(inst) != Some(point)
+                    || data.may_trap()
+                    || data.memory_effects().may_write())
+            {
+                last = None;
+            }
+            if let InstData::Load { ty, addr, flags } = *data
+                && flags.notrap
+                && !flags.volatile
+                && let Some(point) = func.inst_loc(inst).filter(|l| l.line != 0 && l.col != 0)
+                && let ValueDef::Result(def, _) = func.value_def(func.resolve(addr))
+                && let InstData::StackAddr { slot } = *func.inst_data(def)
+                && let Some(result) = crate::memory_forward::load_result(func, inst)
+            {
+                if let Some((_, prev, value)) = last
+                    && prev == (slot, ty)
+                {
+                    func.replace_all_uses(result, value);
+                    removed.push(inst);
+                } else {
+                    last = Some((point, (slot, ty), result));
+                }
+            }
+        }
+        if !removed.is_empty() {
+            func.remove_insts(block, &removed);
+            removed.clear();
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn reuse(func: &mut Function, reused: Option<&mut Vec<Value>>, across_blocks: bool) -> bool {
-    // A debugger may edit source variable homes between source locations.
-    // Avoid inferring availability anywhere in functions with such homes.
     if !func.debug_vars.is_empty() {
+        // Reusing reads before CFG simplification can fold away a source
+        // stop. Wait until debug-load-reuse at the end of the pipeline.
         return false;
     }
     let analysis = crate::analysis::get(func);

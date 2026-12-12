@@ -157,6 +157,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `call-contracts` | Apply direct `noreturn` and `nounwind` contracts; see [function attributes](function-attributes.md#optimizer-consumers) |
 | `memory-forward` (opt-in) | Block-local exact-address load reuse and store-to-load forwarding |
 | `load-reuse` | Bounded cross-block load reuse |
+| `debug-load-reuse` | Reuse repeated stack reads at a single source location after control-flow optimization |
 | `bounded-stack-dse` (opt-in) | Remove covered notrap stores to private stack bytes within a block |
 | `call-load-reuse` (opt-in) | Load reuse across calls with explicit scoped call contracts |
 | `known-bits` | Fold masks and comparisons from known-zero and known-one bits |
@@ -471,8 +472,8 @@ displacement. On x86-64, code motion keeps `i64` literals shared across blocks
 when materializing them in a register would require a full-width `movabs`.
 
 A thread-local address can be a call rather than an instruction or two.
-Balanced and Full end with `loop-addresses`, which moves these addresses out of
-loops again.
+Balanced and Full run `loop-addresses` after code motion to move these
+addresses out of loops again.
 
 Repeating GVN and GCM to a fixed point would undo this placement, so GCM runs
 last in each Full round. Size runs `gcm-size,gvn-size,gcm-size,dce` after its last
@@ -801,8 +802,9 @@ lifetime start is a write of indeterminate bytes to its whole slot:
 `load-reuse` and `memory-forward` drop only the facts that may overlap that
 slot, and keep facts on accesses that lie inside another fixed slot. Facts
 cross an end, since an access after it is undefined. Passes that do not
-handle markers see the registry's `Barrier` effect. Functions with debugger-visible variable homes are
-excluded, because a debugger can edit a home between source locations.
+handle markers see the registry's `Barrier` effect. A debugger can edit a
+variable home between source locations. Only `debug-load-reuse` applies to
+functions with debugger-visible homes.
 Alignment, `notrap` and `trap_ub` never establish alias freedom.
 `loop-vectorize` may reorder accesses whose fault is undefined behavior.
 Strict floating maps admit lane-wise add, subtract, multiply, divide and absolute
@@ -947,6 +949,14 @@ block-argument passing, escapes, volatile and atomic uses disqualify a root.
 Tests: `cargo test -p keel-opt --test memory_forward`.
 
 ### load-reuse
+
+With debugger-visible homes, Balanced, Size and Full defer reuse to
+`debug-load-reuse` at the end of the pipeline. Earlier reuse could let
+control-flow simplification remove a breakpoint or change inlining decisions.
+The pass keeps every store and the first load of a slot. It reuses ordinary
+`notrap` loads of the same direct slot and type within one block at a single
+known file, line, column and lexical scope. A possible trap, write, barrier
+or block boundary ends reuse.
 
 `load-reuse` makes an ordinary successful load's value available for its exact
 type and canonical address in reverse postorder. A merge retains only identical

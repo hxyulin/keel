@@ -740,6 +740,11 @@ register_passes! {
         |f, context| select_arms::run(f, context.target),
     ),
     LOAD_REUSE = &load_reuse::LOAD_REUSE,
+    DEBUG_LOAD_REUSE = &BuiltinPass::new(
+        "debug-load-reuse",
+        "reuse stack reads within a single debugger source location",
+        |f, _| load_reuse::reuse_debug_homes(f),
+    ),
     LOOP_ROTATE = &loop_rotate::LOOP_ROTATE,
     LOOP_ROTATE_REUSE = &loop_rotate::LOOP_ROTATE_REUSE,
     LOOP_STRENGTH_REDUCE = &loop_strength_reduce::LOOP_STRENGTH_REDUCE,
@@ -1067,6 +1072,7 @@ const BALANCED_PARTS: &[&[&str]] = &[
         "gcm-balanced",
         "dce",
         "loop-addresses",
+        "debug-load-reuse",
     ],
 ];
 
@@ -1103,6 +1109,7 @@ const SIZE_PARTS: &[&[&str]] = &[
         "x86-outline-diamonds",
         "x86-switch-values",
         "aarch64-size-entry-args",
+        "debug-load-reuse",
     ],
 ];
 
@@ -1154,7 +1161,7 @@ const FULL_FIRST_LOOPS: [&str; 4] = [
 const FULL_ROUND: [&str; 13] =
     concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP, &["loop-vectorize"]]);
 
-const FULL_EPILOGUE: [&str; 40] = [
+const FULL_EPILOGUE: [&str; 41] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1198,6 +1205,7 @@ const FULL_EPILOGUE: [&str; 40] = [
     "thread-boolean-edges",
     "select-arms",
     "loop-addresses",
+    "debug-load-reuse",
 ];
 
 // Inlining freezes its templates at each invocation. Cleanup exposes smaller

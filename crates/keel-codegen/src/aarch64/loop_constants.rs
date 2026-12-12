@@ -44,9 +44,8 @@ const LIMIT: usize = 64;
 /// before the loop. Equal constants of one block share a value.
 pub(super) fn hoist(func: Cow<'_, Function>, enabled: bool) -> Cow<'_, Function> {
     if !enabled
+        || func.num_blocks() < 2
         || func.sig.returns_twice
-        || func.debug_loc.is_some()
-        || !func.debug_vars.is_empty()
         || keel_ir::FunctionPolicy::resolve(&func.attrs).map_or(true, |policy| {
             matches!(
                 policy.level,
@@ -57,12 +56,34 @@ pub(super) fn hoist(func: Cow<'_, Function>, enabled: bool) -> Cow<'_, Function>
         return func;
     }
     let mut constants: FxHashMap<Block, Vec<Inst>> = FxHashMap::default();
-    for (block, inst) in func.layout_insts() {
-        if long_constant(func.inst_data(inst)).is_some() && func.inst_loc(inst).is_none() {
+    let debug = func.debug_loc.is_some() || !func.debug_vars.is_empty();
+    for block in func.blocks() {
+        let insts = func.block_insts(block);
+        for (i, &inst) in insts.iter().enumerate() {
+            if long_constant(func.inst_data(inst)).is_none() {
+                continue;
+            }
+            // Only move the interior of a source location. Its first and
+            // last instructions keep the original stop and lexical scope.
+            if let Some(loc) = func.inst_loc(inst) {
+                if loc.line == 0
+                    || loc.col == 0
+                    || i == 0
+                    || i + 1 == insts.len()
+                    || func.inst_loc(insts[i - 1]) != Some(loc)
+                    || func.inst_loc(insts[i + 1]) != Some(loc)
+                {
+                    continue;
+                }
+            } else if debug {
+                continue;
+            }
             constants.entry(block).or_default().push(inst);
         }
     }
-    if constants.is_empty() {
+    // The entry has no dominator to hoist to. Its constants are useful
+    // only when a loop in a later block needs an equal value.
+    if constants.keys().all(|&b| Some(b) == func.entry_block()) {
         return func;
     }
     let cfg = ControlFlowGraph::compute(&func);
@@ -121,6 +142,9 @@ pub(super) fn hoist(func: Cow<'_, Function>, enabled: bool) -> Cow<'_, Function>
                 output.replace_all_uses(value, earlier);
                 output.remove_inst(inst);
             } else {
+                // Materialization is compiler work. Do not introduce a
+                // breakpoint for the loop body before the first iteration.
+                output.set_inst_loc(inst, None);
                 output.move_inst(inst, InsertPoint::Before(at));
                 seen.insert(key, value);
             }
@@ -215,6 +239,40 @@ block4:
             hoist(Cow::Borrowed(&calls), true),
             Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn hoisted_materialization_does_not_move_source_stops() {
+        let mut func = parse(&LOOP.replace("CALL", ""));
+        let point = keel_ir::SourceLoc {
+            file: keel_ir::SourceFile::new(0),
+            line: 3,
+            col: 7,
+            scope: None,
+        };
+        func.debug_loc = Some(point);
+        let [before, constant, after] = [1, 2, 3].map(|i| func.block_insts(Block::new(1))[i]);
+        for inst in [before, constant, after] {
+            func.set_inst_loc(inst, Some(point));
+        }
+        let moved = hoist(Cow::Borrowed(&func), true);
+        assert_eq!(moved.inst_block(constant), Block::new(0));
+        assert_eq!(moved.inst_loc(constant), None);
+        for inst in [before, after] {
+            assert_eq!(moved.inst_loc(inst), Some(point));
+        }
+        for (inst, loc) in [
+            (before, Some(keel_ir::SourceLoc { col: 6, ..point })),
+            (after, Some(keel_ir::SourceLoc { line: 4, ..point })),
+            (constant, None),
+        ] {
+            func.set_inst_loc(inst, loc);
+            assert!(matches!(
+                hoist(Cow::Borrowed(&func), true),
+                Cow::Borrowed(_)
+            ));
+            func.set_inst_loc(inst, Some(point));
+        }
     }
 
     #[test]

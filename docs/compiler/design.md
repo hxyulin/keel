@@ -677,11 +677,10 @@ from Apple arm64 that matter to a frontend:
   allocation; describing that takes location lists, built from the
   allocator's intervals, and a variable whose value is never computed
   (its uses folded away) has none at all. A slot is valid for the whole
-  function, and a store in the debugger is seen by the code that loads it
-  next. So a frontend asked for debug info keeps variables in memory,
-  like C compilers at -O0, and pays for it in speed: `keel cc -g` runs
-  at clang -O0's speed rather than keel's. Passes do not touch stack
-  slots, so `-g -O` stays correct.
+  function. With `-g`, the C frontend keeps named locals in memory so that
+  the next source location can observe a debugger edit. Optimized builds
+  can [reuse reads within a single source location](optimizer.md#load-reuse).
+  Keeping each home current still costs loads and stores in hot loops.
 - On ELF the same DWARF is emitted, with differences:
   - Linux debuggers read it straight from the executable, with no debug
     map. Section offsets are therefore labels the linker relocates

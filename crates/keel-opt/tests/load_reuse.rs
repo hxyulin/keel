@@ -265,7 +265,7 @@ fn full_only_default_admission() {
 }
 
 #[test]
-fn debugger_variable_homes_are_not_reused() {
+fn debugger_variable_homes_are_not_reused_across_blocks() {
     let m = optimize(
         "dtype dt0 = base \"long\" signed 8
 func @f() -> i64 {
@@ -281,6 +281,94 @@ block1:
 }",
     );
     assert_eq!(loads(&m), 2);
+}
+
+#[test]
+fn debug_reuse_leaves_the_conditional_stop_in_the_final_ir() {
+    // Reusing the two reads before instcombine turns the comparison into a
+    // constant and deletes the source stop for the conditional.
+    let m = keel_ir::parse(
+        r#"file f0 = "f.c"
+dtype dt0 = base "long" signed 8
+decl @failed()
+func @f(i64) -> i64 {
+ ss0 = stack_slot 8, align 8
+ dvar "t" dt0 ss0
+block0(v0: i64):
+ v1 = stack_addr ss0 !f0:4:6
+ store notrap v0, v1 !f0:4:6
+ v2 = load.i64 notrap v1 !f0:5:17
+ v3 = load.i64 notrap v1 !f0:5:17
+ v4 = icmp.ne v2, v3 !f0:5:17
+ brif v4, block1, block2 !f0:5:17
+block1:
+ call @failed() !f0:6:8
+ jump block2 !f0:6:8
+block2:
+ v5 = load.i64 notrap v1 !f0:7:1
+ return v5 !f0:7:1
+}"#,
+    )
+    .unwrap();
+    use keel_opt::OptimizationTier::{Balanced, Full, Size};
+    for tier in [Balanced, Full, Size] {
+        let mut result = m.clone();
+        keel_opt::optimize_with_tier(&mut result, tier).unwrap();
+        keel_ir::verify_module(&result).unwrap();
+        assert_eq!(loads(&result), 2, "{tier:?}");
+        assert!(result.to_string().contains("brif"), "{tier:?}");
+    }
+}
+
+#[test]
+fn debugger_home_reuse_stops_at_source_and_memory_boundaries() {
+    let point = "!f0:2:4 ds0";
+    for (middle, next, expected) in [
+        ("", point, 1),
+        ("", "", 2),
+        ("", "!f0:2:5 ds0", 2),
+        ("", "!f0:3:4 ds0", 2),
+        ("", "!f1:2:4 ds0", 2),
+        ("", "!f0:2:4 ds1", 2),
+        ("v4 = iconst.i64 1 !f0:3:4 ds0", point, 2),
+        ("store v1, v0 !f0:2:4 ds0", point, 2),
+        ("call @pure() !f0:2:4 ds0", point, 2),
+        ("asm \"\", \"\"() !f0:2:4 ds0", point, 2),
+        ("fence seq_cst !f0:2:4 ds0", point, 2),
+        ("v4 = atomic_load.i64 relaxed v0 !f0:2:4 ds0", point, 2),
+        ("intrinsic lifetime_start(v0) !f0:2:4 ds0", point, 2),
+        ("intrinsic lifetime_end(v0) !f0:2:4 ds0", point, 2),
+        ("intrinsic debugtrap() !f0:2:4 ds0", point, 2),
+        ("v4 = load.i64 volatile v0 !f0:2:4 ds0", point, 3),
+        ("jump block1 !f0:2:4 ds0\nblock1:", point, 2),
+    ] {
+        let mut m = optimize(&format!(
+            r#"file f0 = "f.c"
+file f1 = "f.h"
+dtype dt0 = base "long" signed 8
+decl @pure() contract(memory(argmem: none, other: none, inaccessible: none), nofree, nosync, nocallback)
+func @f() -> i64 {{
+ ss0 = stack_slot 8, align 8
+ dscope ds0
+ dscope ds1
+ dvar "x" dt0 ss0
+block0:
+ v0 = stack_addr ss0
+ v1 = load.i64 notrap v0 {point}
+ v5 = imul v1, v1 {point}
+ {middle}
+ v2 = load.i64 notrap v0 {next}
+ v6 = imul v2, v2 {next}
+ v3 = iadd v5, v6 {next}
+ return v3
+}}"#
+        ));
+        keel_opt::run_passes(&mut m, &["debug-load-reuse"]).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        assert_eq!(loads(&m), expected, "{middle} then {next}");
+        // This pass must not coalesce the products after home reuse.
+        assert_eq!(m.to_string().matches("imul ").count(), 2);
+    }
 }
 
 #[test]
