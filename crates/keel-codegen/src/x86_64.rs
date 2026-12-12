@@ -527,6 +527,7 @@ pub(crate) fn compile_output<'module>(
         crate::emission::FunctionOutputs {
             destination: &mut out,
             prepared: Default::default(),
+            collect_frames: debug || outline || emission.stack_frame_warning.is_some(),
         },
         move || Output::new(structured),
         move |function, pipeline, out| {
@@ -576,6 +577,9 @@ pub(crate) fn compile_output<'module>(
         emission,
         debug.then_some(&frames),
         |out, object, init| data::emit_elf(out, object, init, emission.data_sections),
+        |out| {
+            out.flush(&mut sink);
+        },
     )?;
     source_validator.finish().map_err(|e| CodegenError {
         func: "<module asm>".into(),
@@ -1181,6 +1185,9 @@ impl<'a> FunctionCompiler<'a> {
     /// The offset of each stack slot from rbp, where debuggers find the
     /// variables in them: rbp stays put while `rsp` may move.
     fn slot_frame_offsets(&self) -> Vec<i64> {
+        if self.func.debug_vars.is_empty() {
+            return Vec::new();
+        }
         if self.frame_register.is_some() {
             return self
                 .stack_slot_offsets

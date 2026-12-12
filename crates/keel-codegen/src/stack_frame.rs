@@ -68,62 +68,40 @@ pub(crate) fn parameter_homes(
 /// [`crate::kinds::FunctionFacts`]. Program points run in layout order: a
 /// header point per block, then one per instruction.
 pub(crate) struct SlotUses {
-    /// Slots a `stack_addr` or `aggregate_va_arg` names.
-    used: Vec<bool>,
-    /// Slots a lifetime marker names.
-    marked: Vec<bool>,
-    /// `aggregate_va_arg` homes, whose storage nothing tracks through markers.
-    va_arg_homes: Vec<bool>,
+    slots: Vec<SlotUse>,
     returns_twice: bool,
     /// Each marker's slot, block, point and whether it is a start.
     markers: Vec<(usize, Block, usize, bool)>,
-    /// Each block's header and last point.
-    points: Vec<(usize, usize)>,
-    header: usize,
-    point: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SlotUse {
+    /// A `stack_addr` or `aggregate_va_arg` names this slot.
+    used: bool,
+    marked: bool,
+    /// `aggregate_va_arg` storage is never tracked by markers.
+    va_arg_home: bool,
 }
 
 impl SlotUses {
     pub(crate) fn new(func: &Function) -> Self {
-        let slots = func.num_stack_slots();
         Self {
-            used: vec![false; slots],
-            marked: vec![false; slots],
-            va_arg_homes: vec![false; slots],
+            slots: vec![SlotUse::default(); func.num_stack_slots()],
             returns_twice: false,
             markers: Vec::new(),
-            points: vec![(0, 0); func.num_blocks()],
-            header: 0,
-            point: 0,
         }
     }
 
     #[inline]
-    pub(crate) fn enter_block(&mut self) {
-        self.header = self.point;
-        self.point += 1;
-    }
-
-    /// Moves past the current instruction.
-    #[inline]
-    pub(crate) fn step(&mut self) {
-        self.point += 1;
-    }
-
-    #[inline]
-    pub(crate) fn leave_block(&mut self, block: Block) {
-        self.points[block.index()] = (self.header, self.point - 1);
-    }
-
-    #[inline]
     pub(crate) fn address(&mut self, slot: StackSlot) {
-        self.used[slot.index()] = true;
+        self.slots[slot.index()].used = true;
     }
 
     #[inline]
     pub(crate) fn va_arg_home(&mut self, slot: StackSlot) {
-        self.used[slot.index()] = true;
-        self.va_arg_homes[slot.index()] = true;
+        let slot = &mut self.slots[slot.index()];
+        slot.used = true;
+        slot.va_arg_home = true;
     }
 
     #[inline]
@@ -133,9 +111,9 @@ impl SlotUses {
 
     /// A lifetime marker of `slot` at the current point.
     #[inline]
-    pub(crate) fn mark(&mut self, slot: StackSlot, block: Block, start: bool) {
-        self.marked[slot.index()] = true;
-        self.markers.push((slot.index(), block, self.point, start));
+    pub(crate) fn mark(&mut self, slot: StackSlot, block: Block, point: usize, start: bool) {
+        self.slots[slot.index()].marked = true;
+        self.markers.push((slot.index(), block, point, start));
     }
 }
 
@@ -177,16 +155,20 @@ impl SlotOffsets {
         // conservative, including escapes, aliases and unused address results.
         // Debug emission indexes slots independently of executing instructions;
         // retain all declared homes whenever this module emits debug information.
-        let used = |slot: usize| debug || uses.used[slot];
-        // Marked slots that may share bytes: no `AggregateVaArg` home or
-        // debug variable, whose storage nothing tracks through markers.
-        let mut shareable: Vec<bool> = (uses.marked.iter().zip(&uses.va_arg_homes))
-            .map(|(&marked, &home)| marked && !home)
-            .collect();
-        for var in &func.debug_vars {
-            shareable[var.slot.index()] = false;
+        let used = |slot: usize| debug || uses.slots[slot].used;
+        let mut shareable = Vec::new();
+        if !debug && !separate && !uses.returns_twice && !uses.markers.is_empty() {
+            // Storage for aggregate va_arg and debug variables is never
+            // tracked by lifetime markers.
+            shareable.extend(
+                uses.slots
+                    .iter()
+                    .map(|slot| slot.marked && !slot.va_arg_home),
+            );
+            for var in &func.debug_vars {
+                shareable[var.slot.index()] = false;
+            }
         }
-        let (returns_twice, markers, points) = (uses.returns_twice, &uses.markers, &uses.points);
         let mut offsets = vec![None; slots];
         let mut unshared = offset;
         for (id, slot) in func.stack_slots() {
@@ -198,8 +180,7 @@ impl SlotOffsets {
                 ));
             }
         }
-        let share = !debug && !separate && !returns_twice && shareable.iter().any(|&s| s);
-        if share {
+        if shareable.iter().any(|&s| s) {
             offsets.fill(None);
             // Unmarked slots first, in declaration order, as without sharing.
             for (id, slot) in func.stack_slots() {
@@ -211,7 +192,7 @@ impl SlotOffsets {
                     ));
                 }
             }
-            offset = pack(func, &shareable, markers, points, offset, &mut offsets);
+            offset = pack(func, &shareable, &uses.markers, offset, &mut offsets);
         } else {
             offset = unshared;
         }
@@ -262,11 +243,10 @@ fn pack(
     func: &Function,
     shareable: &[bool],
     markers: &[(usize, Block, usize, bool)],
-    points: &[(usize, usize)],
     offset: usize,
     offsets: &mut [Option<usize>],
 ) -> usize {
-    let segments = segments(func, shareable, markers, points);
+    let segments = segments(func, shareable, markers);
     let data: Vec<_> = func.stack_slots().map(|(_, d)| d).collect();
     let count = shareable.iter().filter(|&&s| s).count();
     let neighbours = interference(&segments, shareable.len(), edge_budget(count));
@@ -337,7 +317,6 @@ fn segments(
     func: &Function,
     shareable: &[bool],
     markers: &[(usize, Block, usize, bool)],
-    points: &[(usize, usize)],
 ) -> Vec<Segment> {
     // Group the markers by slot, keeping layout order within each slot.
     let mut first = vec![0usize; shareable.len() + 1];
@@ -354,6 +333,15 @@ fn segments(
         fill[slot] += 1;
     }
     let blocks = func.num_blocks();
+    // Only slot packing needs the full table of block bounds. Use the same
+    // layout numbering as the instruction walk that recorded the markers.
+    let mut points = vec![(0, 0); blocks];
+    let mut header = 0;
+    for block in func.blocks() {
+        let last = header + func.block_insts(block).len();
+        points[block.index()] = (header, last);
+        header = last + 1;
+    }
     // Stamps hold slot + 1, so one array serves every slot.
     let mut live_in = vec![0usize; blocks];
     let mut marked = vec![0usize; blocks];

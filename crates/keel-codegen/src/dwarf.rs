@@ -153,6 +153,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
     symbols: &crate::symbols::Symbols<'_>,
     frames: &[FrameDebug],
     function_sections: bool,
+    mut flush: impl FnMut(&mut T),
 ) {
     let module = symbols.module;
     let l = format.local();
@@ -364,7 +365,13 @@ pub(crate) fn emit_debug_info<T: Sink>(
     // `__debug_ranges`.
     let mut range_lists: Vec<(String, Vec<(String, String)>)> = Vec::new();
     let mut location = Vec::new();
-    for (func, frame) in module.functions.iter().zip(frames) {
+    for (index, (func, frame)) in module.functions.iter().zip(frames).enumerate() {
+        // Keep a bounded batch of subprograms in the codegen buffer when
+        // an incremental consumer can accept them now.
+        const SUBPROGRAMS_PER_CHUNK: usize = 256;
+        if index != 0 && index.is_multiple_of(SUBPROGRAMS_PER_CHUNK) {
+            flush(out);
+        }
         let name = &func.name;
         let abbrev = match (func.local, func.debug_return.is_some()) {
             (false, false) => Abbrev::Subprogram,
@@ -388,7 +395,6 @@ pub(crate) fn emit_debug_info<T: Sink>(
         out.number(1, 1);
         out.number(1, 0x50 + frame.frame_register.unwrap_or(frame_reg));
 
-        let ranges = scope_ranges(func, &frame.scope_marks, &end);
         let mut var = |out: &mut T, var: &keel_ir::DebugVar| {
             die(
                 out,
@@ -415,23 +421,30 @@ pub(crate) fn emit_debug_info<T: Sink>(
                 static_var(out, global);
             }
         };
-        // The variables and nested scopes of the function itself (entry 0)
-        // and of each scope. Parameters first, as debuggers list them in order.
-        let entry = |scope: Option<DebugScope>| scope.map_or(0, |s| s.index() + 1);
-        let mut scope_vars = vec![Vec::new(); func.debug_scopes.len() + 1];
+        // Emit function-level variables now and group the others by scope.
+        // Parameters precede locals in both cases.
+        let mut scope_vars = vec![Vec::new(); func.debug_scopes.len()];
         for param in [true, false] {
             for v in func.debug_vars.iter().filter(|v| v.param == param) {
-                scope_vars[entry(v.scope)].push(v);
+                if let Some(scope) = v.scope {
+                    scope_vars[scope.index()].push(v);
+                } else {
+                    var(out, v);
+                }
             }
         }
+        static_vars(out, None);
+        let ranges = scope_ranges(func, &frame.scope_marks, &end);
+        if ranges.is_empty() {
+            out.number(1, 0);
+            continue;
+        }
+        // The children of the function itself (entry 0) and of each scope.
+        let entry = |scope: Option<DebugScope>| scope.map_or(0, |s| s.index() + 1);
         let mut children = vec![Vec::new(); func.debug_scopes.len() + 1];
         for (i, &parent) in func.debug_scopes.iter().enumerate().rev() {
             children[entry(parent)].push((DebugScope::new(i), false));
         }
-        for v in &scope_vars[0] {
-            var(out, v);
-        }
-        static_vars(out, None);
         // A stack of (scope, whether its children are next), depth first.
         let mut stack = std::mem::take(&mut children[0]);
         while let Some((scope, opened)) = stack.pop() {
@@ -468,7 +481,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
                     range_lists.push((begin.clone(), owned));
                 }
             }
-            for v in &scope_vars[entry(Some(scope))] {
+            for v in &scope_vars[scope.index()] {
                 var(out, v);
             }
             static_vars(out, Some(scope));

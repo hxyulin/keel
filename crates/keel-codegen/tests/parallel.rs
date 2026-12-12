@@ -441,6 +441,70 @@ fn debug_lifecycle_weak_and_odr_remain_coordinator_owned() {
 }
 
 #[test]
+fn dwarf_subprogram_batches_match_contiguous_output() {
+    use keel_asm_ir::{Directive, Item};
+
+    let mut module = keel_ir::parse(
+        r#"
+file f0 = "locations.c"
+dtype dt0 = base "long" signed 8
+func @def(i64) -> i64 cc(c) {
+    ss0 = stack_slot 8, align 8
+    dscope ds0
+    dparam "arg" dt0 ss0
+    dvar "inner" dt0 ss0 in ds0
+block0(v0:i64):
+    v1 = stack_addr ss0 !f0:1:5
+    store v0,v1 !f0:2:5 ds0
+    v2 = load.i64 v1 !f0:3:5 ds0
+    return v2 !f0:4:5
+}
+"#,
+    )
+    .unwrap();
+    let function = module.functions.pop().unwrap();
+    module.functions = (0..257)
+        .map(|index| {
+            let mut function = function.clone();
+            function.name = format!("subprogram{index}");
+            function
+        })
+        .collect();
+    keel_ir::verify_module(&module).unwrap();
+
+    for target in [
+        Target::Aarch64AppleDarwin,
+        Target::Aarch64LinuxGnu,
+        Target::X86_64LinuxGnu,
+    ] {
+        let request = keel_codegen::Request::new(
+            target,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &AllocationTier::Full,
+            },
+        );
+        let program = request.program(&module).unwrap();
+        let bytes = keel_asm::assemble_program_for(target, &program).unwrap();
+        let mut assembler = keel_asm::ObjectAssembler::for_target(target).unwrap();
+        let mut debug_chunks = 0;
+        request.program_chunks(&module, &mut |chunk| {
+            debug_chunks += usize::from(chunk.items.iter().any(|item| {
+                matches!(item, Item::Directive(Directive::CString(name)) if name.starts_with(b"subprogram"))
+            }));
+            assembler.push(chunk);
+        }).unwrap();
+        assert!(debug_chunks > 1, "{target:?}");
+        assert_eq!(assembler.finish().unwrap(), bytes, "{target:?}");
+        let mut text = String::new();
+        request
+            .text_chunks(&module, &mut |chunk| text.push_str(chunk))
+            .unwrap();
+        assert_eq!(text, request.text(&module).unwrap(), "{target:?}");
+    }
+}
+
+#[test]
 fn caller_owned_pool_can_run_the_workers() {
     use std::sync::{Arc, Mutex, mpsc};
     let module = keel_ir::parse(include_str!(

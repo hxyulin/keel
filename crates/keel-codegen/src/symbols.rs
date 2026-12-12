@@ -22,7 +22,11 @@ pub(crate) struct Symbols<'m> {
 
 impl<'m> Symbols<'m> {
     pub fn new(module: &'m Module) -> Self {
-        let mut index = FxHashMap::<&str, Entry>::default();
+        // Definitions dominate large modules, and declarations can repeat
+        // them. Reserve for the larger list before inserting either one.
+        let capacity = module.functions.len().max(module.decls.len()) + module.data.len();
+        let mut index =
+            FxHashMap::<&str, Entry>::with_capacity_and_hasher(capacity, Default::default());
         for (position, f) in module.functions.iter().enumerate() {
             let entry = index.entry(&f.name).or_default();
             entry.function = !f.attrs.weak;

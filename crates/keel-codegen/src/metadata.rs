@@ -116,6 +116,7 @@ pub(crate) fn finish_module<O: Sink>(
     emission: EmissionOptions,
     debug_frames: Option<&[dwarf::FrameDebug]>,
     mut emit_data: impl FnMut(&mut O, &DataObject, &DataInit),
+    flush_debug: impl FnMut(&mut O),
 ) -> Result<(), CodegenError> {
     let module = symbols.module;
     let format = if target == Target::Aarch64AppleDarwin {
@@ -167,6 +168,7 @@ pub(crate) fn finish_module<O: Sink>(
             symbols,
             frames,
             emission.function_sections,
+            flush_debug,
         );
     }
     match format {

@@ -450,6 +450,7 @@ pub(crate) fn compile_output<'module>(
         crate::emission::FunctionOutputs {
             destination: &mut out,
             prepared: prepared_leaves,
+            collect_frames: debug || emission.stack_frame_warning.is_some(),
         },
         new_output,
         compile_function,
@@ -484,6 +485,7 @@ pub(crate) fn compile_output<'module>(
                 data::emit_macho(out, object, init, &symbols);
             }
         },
+        |out| out.flush(&mut sink),
     )?;
     Ok(out)
 }
@@ -1045,11 +1047,14 @@ impl<'a> FunctionCompiler<'a> {
                 + self.alloc.float_callee_saved_used.len().div_ceil(2);
             (None, -((16 * pairs + self.frame_size) as i64))
         };
-        let offsets = self
-            .stack_slot_offsets
-            .debug_offsets()
-            .map(|offset| base + offset as i64)
-            .collect();
+        let offsets = if self.func.debug_vars.is_empty() {
+            Vec::new()
+        } else {
+            self.stack_slot_offsets
+                .debug_offsets()
+                .map(|offset| base + offset as i64)
+                .collect()
+        };
         (register, offsets)
     }
 

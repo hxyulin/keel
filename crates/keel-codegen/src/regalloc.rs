@@ -755,6 +755,10 @@ impl RegisterMask {
         self.0[register as usize / 64] |= 1 << (register % 64);
     }
 
+    fn remove(&mut self, register: u8) {
+        self.0[register as usize / 64] &= !(1 << (register % 64));
+    }
+
     fn contains(&self, register: u8) -> bool {
         self.0[register as usize / 64] & (1 << (register % 64)) != 0
     }
@@ -1146,7 +1150,9 @@ struct Scratch {
 }
 
 thread_local! {
-    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::default();
+    // Move only the pointer on entry and exit. The slot stays available for
+    // nested allocation, for example from a custom call classifier.
+    static SCRATCH: std::cell::Cell<Option<Box<Scratch>>> = const { std::cell::Cell::new(None) };
 }
 
 impl Scratch {
@@ -1180,10 +1186,14 @@ impl Scratch {
 
 /// Runs `f` with this thread's scratch arrays.
 fn with_scratch<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
-    let mut scratch = SCRATCH.try_with(|cell| cell.take()).unwrap_or_default();
+    let mut scratch = SCRATCH
+        .try_with(std::cell::Cell::take)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let result = f(&mut scratch);
     if scratch.heap_bytes() <= Scratch::KEPT_BYTES {
-        let _ = SCRATCH.try_with(|cell| cell.replace(scratch));
+        let _ = SCRATCH.try_with(|cell| cell.set(Some(scratch)));
     }
     result
 }
@@ -1284,7 +1294,9 @@ fn compute_liveness(
     refill(def_block, num_values, u32::MAX);
     refill(position, n, u32::MAX);
     refill(marks, order.len(), (u32::MAX, u32::MAX));
-    refill(open, num_values, None);
+    // Closing each block drains `touched` and takes every opened range.
+    // Only space for additional values needs initialization.
+    open.resize(num_values, None);
     touched.clear();
     // Read points of calls, and of calls that return twice, in increasing
     // order.
@@ -1603,9 +1615,9 @@ fn linear_scan_with_preferences<'a>(
     // one: until then the lists need no maintenance.
     let mut active_until = u32::MAX;
     let mut inactive_until = u32::MAX;
-    // How many active intervals of each class hold each register, kept up to
-    // date with `active` rather than recounted for every interval.
-    let mut occupied = [[0u32; 256]; 2];
+    // Intervals may share a register through lifetime holes, but only one
+    // can hold it at the current point. Track those active registers by class.
+    let mut occupied = [RegisterMask::default(), RegisterMask::default()];
     for cur in sorted {
         let pos = cur.start();
         // Intervals that have ended give up their register; the others
@@ -1617,7 +1629,7 @@ fn linear_scan_with_preferences<'a>(
                     until = until.min(held.until);
                     return true;
                 }
-                occupied[held.float as usize][held.number as usize] -= 1;
+                occupied[held.float as usize].remove(held.number);
                 // Into a hole, after the intervals already in one: next live
                 // after `pos`, so unchanged by the update of those below.
                 if held.end >= pos {
@@ -1637,7 +1649,7 @@ fn linear_scan_with_preferences<'a>(
                 } else if held.end < pos {
                     false
                 } else if held.refresh(pos) {
-                    occupied[held.float as usize][held.number as usize] += 1;
+                    occupied[held.float as usize].insert(held.number);
                     active_until = active_until.min(held.until);
                     active.push(*held);
                     false
@@ -1661,10 +1673,6 @@ fn linear_scan_with_preferences<'a>(
             (pools.caller_saved, pools.callee_saved, Loc::Reg)
         };
         let callers = caller_saved;
-        let caller_allowed = |r: u8| {
-            !cur.crosses_call
-                || !cur.float && (cur.preserved_gprs & 1u64.checked_shl(r.into()).unwrap_or(0) != 0)
-        };
         let vector_across_call = cur.crosses_call && cur.vector;
         let callee_saved = if vector_across_call {
             &[][..]
@@ -1673,17 +1681,6 @@ fn linear_scan_with_preferences<'a>(
         };
         let caller_mask = &caller_masks[cur.float as usize];
         let callee_mask = &callee_masks[cur.float as usize];
-        let forbidden = |n: u8| cur.forbidden_gprs & 1u16.checked_shl(n.into()).unwrap_or(0) != 0;
-        let allowed_number = |n: u8| {
-            !forbidden(n)
-                && (caller_mask.contains(n) && caller_allowed(n)
-                    || !vector_across_call && callee_mask.contains(n))
-        };
-        let allowed = |r: Loc| match r {
-            Loc::Reg(n) if !cur.float => allowed_number(n),
-            Loc::FReg(n) if cur.float => allowed_number(n),
-            _ => false,
-        };
         // Compute this once, rather than rescanning inactive for every
         // candidate register and again for every eviction candidate.
         let held_by_class = &occupied[cur.float as usize];
@@ -1700,9 +1697,8 @@ fn linear_scan_with_preferences<'a>(
                 blocked.insert(held.number);
             }
         }
-        let blocked_by_inactive = |reg: Loc| blocked.contains(register_number(reg));
-        // The registers `allowed_number` admits, less those blocked, so
-        // that testing each candidate takes one bit.
+        // Registers this interval can hold, excluding holes occupied by
+        // an inactive interval that overlaps it.
         let mut unblocked = RegisterMask::default();
         for (w, word) in unblocked.0.iter_mut().enumerate() {
             let callers = match (cur.crosses_call, cur.float, w) {
@@ -1720,7 +1716,7 @@ fn linear_scan_with_preferences<'a>(
                 *word &= !u64::from(cur.forbidden_gprs);
             }
         }
-        let available_number = |n: u8| unblocked.contains(n) && held_by_class[n as usize] == 0;
+        let available_number = |n: u8| unblocked.contains(n) && !held_by_class.contains(n);
         let available = |r: Loc| match r {
             Loc::Reg(n) if !cur.float => available_number(n),
             Loc::FReg(n) if cur.float => available_number(n),
@@ -1763,7 +1759,7 @@ fn linear_scan_with_preferences<'a>(
         });
         if let Some(reg) = free {
             locs[cur.half][cur.value.index()] = Some(reg);
-            occupied[cur.float as usize][register_number(reg) as usize] += 1;
+            occupied[cur.float as usize].insert(register_number(reg));
             let held = Held::new(cur, reg);
             active_until = active_until.min(held.until);
             active.push(held);
@@ -1775,7 +1771,7 @@ fn linear_scan_with_preferences<'a>(
         let victim = active
             .iter()
             .enumerate()
-            .filter(|(_, held)| allowed(held.reg) && !blocked_by_inactive(held.reg))
+            .filter(|(_, held)| held.float == cur.float && unblocked.contains(held.number))
             .max_by(|(_, a), (_, b)| priority(b.iv, a.iv))
             .map(|(i, _)| i);
         match victim {
@@ -1786,9 +1782,7 @@ fn linear_scan_with_preferences<'a>(
                 locs[evicted.half][evicted.value.index()] = None;
                 spilled.push(evicted);
                 locs[cur.half][cur.value.index()] = Some(reg);
-                // The register passes between intervals of the same class.
-                occupied[evicted.float as usize][register_number(reg) as usize] -= 1;
-                occupied[cur.float as usize][register_number(reg) as usize] += 1;
+                // The register remains occupied by the same class.
                 let held = Held::new(cur, reg);
                 active_until = active_until.min(held.until);
                 active.push(held);

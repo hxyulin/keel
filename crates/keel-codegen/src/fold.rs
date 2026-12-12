@@ -400,73 +400,87 @@ pub(crate) fn fused_compare_pairs(
     is_chain: impl Fn(keel_ir::Inst) -> bool,
     can_cross_lifetimes: impl Fn(keel_ir::Inst) -> bool,
 ) -> Vec<(Value, keel_ir::Inst, keel_ir::Inst)> {
+    let limit = match span {
+        CompareSpan::Adjacent => 1,
+        CompareSpan::StackAddr => 2,
+        CompareSpan::LifetimeMarkers => 5,
+        CompareSpan::Aarch64 => 9,
+    };
+    let loc = |inst| func.inst_loc(inst).map(|loc| (loc.file, loc.line));
     let mut candidates = Vec::new();
     for block in func.blocks() {
-        let insts = func.block_insts(block);
-        for (i, &inst) in insts.iter().enumerate() {
-            let arm = span == CompareSpan::Aarch64;
-            let exact_width = match *func.inst_data(inst) {
-                InstData::Icmp { args, .. } => match func.value_type(func.resolve(args[0])) {
-                    Type::I128 => continue,
-                    Type::I64 => true,
-                    // A required frame takes a GPR away from the fused
-                    // operands. Avoid materializing the condition there.
-                    Type::I32 => span != CompareSpan::LifetimeMarkers || func.attrs.frame_pointer,
-                    _ => arm,
-                },
-                InstData::Fcmp { .. } => arm,
-                _ if is_chain(inst) => true,
-                _ => continue,
-            };
-            let span = if exact_width {
-                span
-            } else {
-                CompareSpan::Adjacent
-            };
-            let limit = match span {
-                CompareSpan::Adjacent => 1,
-                CompareSpan::StackAddr => 2,
-                CompareSpan::LifetimeMarkers => 5,
-                CompareSpan::Aarch64 => 9,
-            };
-            let location = |inst| func.inst_loc(inst).map(|loc| (loc.file, loc.line));
-            for (gap, &next) in insts[i + 1..].iter().take(limit).enumerate() {
-                if let InstData::Brif { cond, .. } = func.inst_data(next) {
-                    let result = func.inst_results(inst)[0];
-                    // Keep the established adjacent behavior. Nonadjacent
-                    // fusion cannot erase independently located source lines.
-                    if func.resolve(*cond) == result
-                        && (gap == 0
-                            || span == CompareSpan::StackAddr
-                            || (location(next) == location(inst)
-                                && (span != CompareSpan::LifetimeMarkers
-                                    || can_cross_lifetimes(inst))))
-                    {
-                        candidates.push((result, inst, next));
-                    }
-                    break;
-                }
-                let next_data = func.inst_data(next);
-                if span == CompareSpan::StackAddr && matches!(next_data, InstData::StackAddr { .. })
-                {
-                    continue;
-                }
-                if span == CompareSpan::LifetimeMarkers
-                    && next_data.is_lifetime_marker()
-                    && (location(next).is_none() || location(next) == location(inst))
-                {
-                    continue;
-                }
-                if span != CompareSpan::Aarch64
-                    || location(next) != location(inst)
-                    || !delayable(func, next)
-                {
-                    break;
-                }
+        // A conditional branch ends its block. Look for the condition's
+        // producer in the bounded suffix that could have reached it.
+        let Some((&branch, preceding)) = func.block_insts(block).split_last() else {
+            continue;
+        };
+        let InstData::Brif { cond, .. } = *func.inst_data(branch) else {
+            continue;
+        };
+        let result = func.resolve(cond);
+        let ValueDef::Result(compare, 0) = func.value_def(result) else {
+            continue;
+        };
+        if uses[result.index()] != 1 {
+            continue;
+        }
+        let Some(gap) = preceding
+            .iter()
+            .rev()
+            .take(limit)
+            .position(|&i| i == compare)
+        else {
+            continue;
+        };
+        let arm = span == CompareSpan::Aarch64;
+        let exact_width = match *func.inst_data(compare) {
+            InstData::Icmp { args, .. } => match func.value_type(func.resolve(args[0])) {
+                Type::I128 => continue,
+                Type::I64 => true,
+                // A required frame takes a GPR away from the fused
+                // operands. Avoid materializing the condition there.
+                Type::I32 => span != CompareSpan::LifetimeMarkers || func.attrs.frame_pointer,
+                _ => arm,
+            },
+            InstData::Fcmp { .. } => arm,
+            _ if is_chain(compare) => true,
+            _ => continue,
+        };
+        if gap == 0 {
+            candidates.push((result, compare, branch));
+            continue;
+        }
+        if !exact_width {
+            continue;
+        }
+        let between = &preceding[preceding.len() - gap..];
+        let same_line = loc(branch) == loc(compare);
+        // Delaying a compare must preserve the allowed intervening work
+        // and any independently located source lines.
+        let allowed_gap = match span {
+            CompareSpan::Adjacent => false,
+            CompareSpan::StackAddr => {
+                matches!(func.inst_data(between[0]), InstData::StackAddr { .. })
             }
+            CompareSpan::LifetimeMarkers => {
+                same_line
+                    && can_cross_lifetimes(compare)
+                    && between.iter().all(|&inst| {
+                        func.inst_data(inst).is_lifetime_marker()
+                            && (loc(inst).is_none() || loc(inst) == loc(compare))
+                    })
+            }
+            CompareSpan::Aarch64 => {
+                same_line
+                    && between
+                        .iter()
+                        .all(|&inst| loc(inst) == loc(compare) && delayable(func, inst))
+            }
+        };
+        if allowed_gap {
+            candidates.push((result, compare, branch));
         }
     }
-    candidates.retain(|(v, _, _)| uses[v.index()] == 1);
     candidates
 }
 

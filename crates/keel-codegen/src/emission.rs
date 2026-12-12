@@ -191,6 +191,7 @@ pub(crate) struct OutputOptions<'exec, 'a> {
 pub(crate) struct FunctionOutputs<'a, O> {
     pub destination: &'a mut O,
     pub prepared: FxHashMap<usize, (O, FrameDebug)>,
+    pub collect_frames: bool,
 }
 
 impl<'module> OutputOptions<'_, 'module> {
@@ -215,8 +216,13 @@ impl<'module> OutputOptions<'_, 'module> {
         let FunctionOutputs {
             destination,
             mut prepared,
+            collect_frames,
         } = outputs;
-        let mut frames = Vec::new();
+        let mut frames = Vec::with_capacity(if collect_frames {
+            module.functions.len()
+        } else {
+            0
+        });
         if let Some(parallel) = self.parallel {
             let prepared_indices: FxHashSet<_> = prepared.keys().copied().collect();
             crate::parallel::ordered(
@@ -243,7 +249,9 @@ impl<'module> OutputOptions<'_, 'module> {
                         (body, frame, T::default())
                     });
                     publish(destination, Some(body), info)?;
-                    frames.push(frame);
+                    if collect_frames {
+                        frames.push(frame);
+                    }
                     Ok(())
                 },
             )?;
@@ -260,7 +268,9 @@ impl<'module> OutputOptions<'_, 'module> {
                     (None, frame, info)
                 };
                 publish(destination, body, info)?;
-                frames.push(frame);
+                if collect_frames {
+                    frames.push(frame);
+                }
             }
         }
         Ok(frames)

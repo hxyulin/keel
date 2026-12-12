@@ -62,9 +62,10 @@ impl InstKinds {
         let mut uses = vec![0u8; func.num_values()];
         let mut calls = Vec::new();
         let mut slots = SlotUses::new(func);
+        let mut first_inst_point = 1;
         for block in func.blocks() {
-            slots.enter_block();
-            for &inst in func.block_insts(block) {
+            let insts = func.block_insts(block);
+            for (index, &inst) in insts.iter().enumerate() {
                 let data = func.inst_data(inst);
                 fold_candidates.add_fold_candidates(func, inst, data);
                 if let InstData::Intrinsic {
@@ -73,7 +74,12 @@ impl InstKinds {
                 } = *data
                 {
                     if let Some(slot) = func.lifetime_marker_slot(inst) {
-                        slots.mark(slot, block, id == Intrinsic::LifetimeStart);
+                        slots.mark(
+                            slot,
+                            block,
+                            first_inst_point + index,
+                            id == Intrinsic::LifetimeStart,
+                        );
                     }
                 } else {
                     if data.call_args().is_some() {
@@ -81,9 +87,8 @@ impl InstKinds {
                     }
                     visit(&mut kinds, func, data, &mut uses, &mut slots);
                 }
-                slots.step();
             }
-            slots.leave_block(block);
+            first_inst_point += insts.len() + 1;
         }
         (kinds, uses, calls, slots)
     }
