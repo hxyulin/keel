@@ -246,47 +246,67 @@ impl DominatorTree {
 
         // The entry dominates itself while iterating; reset to `None` at the end.
         tree.idom[entry.index()] = Some(entry);
-        let mut changed = true;
-        // Without a retreating edge every predecessor precedes its block in
-        // RPO, so the first pass is already the fixed point.
-        let mut retreating = true;
         let mut marks = Vec::new();
         let mut mark = 0;
-        while changed && retreating {
-            changed = false;
-            retreating = false;
-            for &block in &tree.rpo[1..] {
-                let number = tree.rpo_number[block.index()];
+        let mut common = |tree: &Self, preds: &[Block]| {
+            if preds.len() > FEW_PREDS {
+                if marks.is_empty() {
+                    marks = filled(words, n, 0);
+                }
+                mark += 1;
+                tree.intersect_all(preds, &mut marks, mark)
+            } else {
+                preds
+                    .iter()
+                    .copied()
+                    .filter(|pred| tree.idom[pred.index()].is_some())
+                    .reduce(|a, b| tree.intersect(a, b))
+            }
+        };
+
+        // The first pass sees every forward predecessor. Only joins with a
+        // later predecessor can need a correction. A sole predecessor must
+        // be the immediate dominator of its reachable non-entry block.
+        let mut pending = take(blocks);
+        for &block in &tree.rpo[1..] {
+            let preds = cfg.preds(block);
+            if let &[pred] = preds {
+                tree.idom[block.index()] = Some(pred);
+                continue;
+            }
+            let parent = common(&tree, preds);
+            tree.idom[block.index()] = parent;
+            if parent != Some(entry)
+                && preds
+                    .iter()
+                    .any(|&p| tree.idom[p.index()].is_none() && tree.is_reachable(p))
+            {
+                pending.push(block);
+            }
+        }
+        // For a natural loop the back edge leaves the common dominator
+        // unchanged. If a correction occurs, revisit all joins in RPO
+        // since a changed ancestor can affect a later intersection.
+        let mut work = pending.as_slice();
+        loop {
+            let mut changed = false;
+            for &block in work {
                 let preds = cfg.preds(block);
-                let new_idom = if preds.len() > FEW_PREDS {
-                    retreating |= preds
-                        .iter()
-                        .any(|pred| tree.rpo_number[pred.index()] >= number);
-                    if marks.is_empty() {
-                        marks = filled(words, n, 0);
-                    }
-                    mark += 1;
-                    tree.intersect_all(preds, &mut marks, mark)
-                } else {
-                    let mut common = None;
-                    for &pred in preds {
-                        retreating |= tree.rpo_number[pred.index()] >= number;
-                        if tree.idom[pred.index()].is_none() {
-                            continue; // unreachable, or not processed yet
-                        }
-                        common = Some(match common {
-                            None => pred,
-                            Some(current) => tree.intersect(current, pred),
-                        });
-                    }
-                    common
-                };
-                if new_idom != tree.idom[block.index()] {
-                    tree.idom[block.index()] = new_idom;
+                if preds.len() < 2 || tree.idom[block.index()] == Some(entry) {
+                    continue;
+                }
+                let parent = common(&tree, preds);
+                if parent != tree.idom[block.index()] {
+                    tree.idom[block.index()] = parent;
                     changed = true;
                 }
             }
+            if !changed {
+                break;
+            }
+            work = &tree.rpo[1..];
         }
+        give(blocks, pending);
         if !marks.is_empty() {
             give(words, marks);
         }
