@@ -10,6 +10,8 @@ pub(super) enum Input<'a> {
     Program(&'a Program),
     Compact(&'a Compact),
 }
+/// A statement borrowed from a program or reconstructed from its compact form.
+#[derive(Clone, Copy)]
 pub(super) enum Entry<'a> {
     Text(&'a str),
     Label(&'a str),
@@ -22,20 +24,16 @@ pub(super) enum Entry<'a> {
     /// A symbolic instruction with its zero-displacement word, when encoded.
     Symbolic(&'a SymbolicInstruction, Option<u32>),
     Branch(bool, &'a str),
-}
-/// A structured item, borrowed from a [`Program`] or a [`Compact`] program.
-#[derive(Clone, Copy)]
-enum ItemRef<'a> {
-    Label(&'a str),
-    Branch(bool, &'a str),
-    Symbolic(&'a SymbolicInstruction, Option<u32>),
-    Directive(&'a Directive),
-    Cfi(&'a Cfi),
-    Instruction(&'a Instruction),
-    Text(&'a str),
+    Loc {
+        file: u16,
+        line: u32,
+        column: u32,
+        prologue_end: bool,
+    },
+    Integer(u8, i32),
     X86Instruction,
 }
-impl<'a> ItemRef<'a> {
+impl<'a> Entry<'a> {
     fn of(item: &'a Item) -> Self {
         match item {
             Item::Label(s) => Self::Label(s),
@@ -53,15 +51,37 @@ impl<'a> ItemRef<'a> {
 #[derive(Clone)]
 enum Items<'a> {
     Program(std::slice::Iter<'a, Item>),
-    Compact(&'a Compact, std::slice::Iter<'a, Stored>),
+    Compact {
+        source: &'a Compact,
+        words: &'a [[u8; 4]],
+        index: usize,
+        pending: u32,
+    },
 }
 impl<'a> Iterator for Items<'a> {
-    type Item = ItemRef<'a>;
+    type Item = Entry<'a>;
     #[inline]
-    fn next(&mut self) -> Option<ItemRef<'a>> {
+    fn next(&mut self) -> Option<Entry<'a>> {
         match self {
-            Self::Program(items) => items.next().map(ItemRef::of),
-            Self::Compact(c, items) => items.next().map(|s| c.item(s)),
+            Self::Program(items) => items.next().map(Entry::of),
+            Self::Compact {
+                source,
+                words,
+                index,
+                pending,
+            } => {
+                // Each gap precedes its item. The final gap has no item.
+                if *pending != 0 {
+                    let count = std::mem::take(pending) as usize;
+                    return Some(Entry::Words(
+                        words.split_off(..count).expect("encoded word count"),
+                    ));
+                }
+                let item = source.items.get(*index)?;
+                *index += 1;
+                *pending = source.gaps[*index];
+                Some(source.item(item))
+            }
         }
     }
 }
@@ -70,7 +90,12 @@ impl<'a> Input<'a> {
         match self {
             Self::Text(_) => Items::Program([].iter()),
             Self::Program(p) => Items::Program(p.items.iter()),
-            Self::Compact(c) => Items::Compact(c, c.items.iter()),
+            Self::Compact(source) => Items::Compact {
+                source,
+                words: &source.words,
+                index: 0,
+                pending: source.gaps[0],
+            },
         }
     }
     pub(super) fn contains(self, needle: &str) -> bool {
@@ -82,18 +107,21 @@ impl<'a> Input<'a> {
                 let finder = memchr::memmem::Finder::new(needle);
                 let found = |s: &str| finder.find(s.as_bytes()).is_some();
                 self.items().any(|item| match item {
-                    ItemRef::Text(s) | ItemRef::Label(s) | ItemRef::Branch(_, s) => found(s),
-                    ItemRef::Instruction(_) | ItemRef::X86Instruction => false,
-                    ItemRef::Directive(d) => d.contains(needle),
-                    ItemRef::Cfi(cfi) => cfi.contains(needle),
-                    ItemRef::Symbolic(s, _) => found(s.target()),
+                    Entry::Text(s) | Entry::Label(s) | Entry::Branch(_, s) => found(s),
+                    Entry::Instruction(_)
+                    | Entry::X86Instruction
+                    | Entry::Words(_)
+                    | Entry::Loc { .. }
+                    | Entry::Integer(..) => false,
+                    Entry::Directive(d) => d.contains(needle),
+                    Entry::Cfi(cfi) => cfi.contains(needle),
+                    Entry::Symbolic(s, _) => found(s.target()),
                 })
             }
         }
     }
-    /// The labels, branches and CFI procedures a structured input declares,
-    /// so a pass can reserve their tables at once rather than regrow them or
-    /// leave outgrown copies in its arena. Text input reserves nothing.
+    /// Reserve layout tables once for structured input. Growing them in the
+    /// pass arena would retain the old buffers until layout completes.
     pub(super) fn reservations(self) -> Reservations {
         if let Self::Compact(c) = self {
             return c.reservations;
@@ -103,37 +131,14 @@ impl<'a> Input<'a> {
         r
     }
     pub(super) fn lines(self, arena: &'a Bump) -> Lines<'a> {
-        match self {
-            Self::Text(s) => Lines {
-                current: Some((0, scanning::Lines::new(s, arena))),
-                items: self.items(),
-                gaps: [].iter(),
-                words: &[],
-                pending: 0,
-                arena,
-                next_line: 1,
+        Lines {
+            current: match self {
+                Self::Text(s) => Some((0, scanning::Lines::new(s, arena))),
+                _ => None,
             },
-            Self::Program(_) => Lines {
-                current: None,
-                items: self.items(),
-                gaps: [].iter(),
-                words: &[],
-                pending: 0,
-                arena,
-                next_line: 1,
-            },
-            Self::Compact(c) => {
-                let mut gaps = c.gaps.iter();
-                Lines {
-                    current: None,
-                    items: self.items(),
-                    pending: gaps.next().copied().unwrap_or(0),
-                    gaps,
-                    words: &c.words,
-                    arena,
-                    next_line: 1,
-                }
-            }
+            items: self.items(),
+            arena,
+            next_line: 1,
         }
     }
 }
@@ -177,17 +182,23 @@ pub(super) struct Reservations {
     /// `.cfi_startproc` procedures: each gains at least one synthesized
     /// unwind label.
     pub frames: usize,
+    pub rows: usize,
+    pub fixups: usize,
 }
 impl Reservations {
-    fn count(&mut self, item: ItemRef<'_>) {
+    fn count(&mut self, item: Entry<'_>) {
         use keel_asm_ir::SymbolicInstruction as S;
         match item {
-            ItemRef::Label(_) | ItemRef::Directive(Directive::ZeroFill { .. }) => self.labels += 1,
-            ItemRef::Branch(..)
-            | ItemRef::Symbolic(S::Conditional { .. } | S::Compare { .. } | S::TestBit { .. }, _) => {
+            Entry::Label(_) | Entry::Directive(Directive::ZeroFill { .. }) => self.labels += 1,
+            Entry::Branch(..)
+            | Entry::Symbolic(S::Conditional { .. } | S::Compare { .. } | S::TestBit { .. }, _) => {
                 self.branches += 1
             }
-            ItemRef::Cfi(Cfi::Start) => self.frames += 1,
+            Entry::Cfi(Cfi::Start) => self.frames += 1,
+            Entry::Directive(Directive::Loc { .. }) => self.rows += 1,
+            Entry::Directive(Directive::Integer { expression, .. }) if expression.add.is_some() => {
+                self.fixups += 1
+            }
             _ => {}
         }
     }
@@ -206,6 +217,15 @@ enum Stored {
     },
     Symbolic(u32),
     Directive(u32),
+    /// Larger file indices and constants use `Directive`. Preserve the
+    /// original signed value for range checks and macro expansion.
+    Loc {
+        file: u16,
+        line: u32,
+        column: u32,
+        prologue_end: bool,
+    },
+    Integer(u8, i32),
     Cfi(u32),
     Other(u32),
 }
@@ -251,18 +271,30 @@ impl Compact {
                 .any(|item| matches!(item, Item::Text(s) if found(s)))
     }
     #[inline]
-    fn item(&self, stored: &Stored) -> ItemRef<'_> {
+    fn item(&self, stored: &Stored) -> Entry<'_> {
         let name = |start: u32, len: u32| &self.names[start as usize..(start + len) as usize];
         match *stored {
-            Stored::Label { start, len } => ItemRef::Label(name(start, len)),
-            Stored::Branch { link, start, len } => ItemRef::Branch(link, name(start, len)),
+            Stored::Label { start, len } => Entry::Label(name(start, len)),
+            Stored::Branch { link, start, len } => Entry::Branch(link, name(start, len)),
             Stored::Symbolic(i) => {
                 let (instruction, word) = &self.symbolic[i as usize];
-                ItemRef::Symbolic(instruction, *word)
+                Entry::Symbolic(instruction, *word)
             }
-            Stored::Directive(i) => ItemRef::Directive(&self.directives[i as usize]),
-            Stored::Cfi(i) => ItemRef::Cfi(&self.cfi[i as usize]),
-            Stored::Other(i) => ItemRef::of(&self.other[i as usize]),
+            Stored::Loc {
+                file,
+                line,
+                column,
+                prologue_end,
+            } => Entry::Loc {
+                file,
+                line,
+                column,
+                prologue_end,
+            },
+            Stored::Integer(width, value) => Entry::Integer(width, value),
+            Stored::Directive(i) => Entry::Directive(&self.directives[i as usize]),
+            Stored::Cfi(i) => Entry::Cfi(&self.cfi[i as usize]),
+            Stored::Other(i) => Entry::of(&self.other[i as usize]),
         }
     }
     /// Encoding failures keep their item, to be diagnosed at its position.
@@ -292,7 +324,7 @@ impl Compact {
                     Stored::Branch { link, start, len }
                 }
                 Item::Symbolic(s) => {
-                    self.reservations.count(ItemRef::Symbolic(&s, None));
+                    self.reservations.count(Entry::Symbolic(&s, None));
                     // Preserve validation order during layout. A failed
                     // speculative encoding is retried at its statement.
                     let word = crate::encode_instruction(&s.zero_instruction(), self.features).ok();
@@ -300,12 +332,36 @@ impl Compact {
                     Stored::Symbolic(index(self.symbolic.len() - 1))
                 }
                 Item::Directive(Directive::Cfi(cfi)) => {
-                    self.reservations.count(ItemRef::Cfi(&cfi));
+                    self.reservations.count(Entry::Cfi(&cfi));
                     self.cfi.push(cfi);
                     Stored::Cfi(index(self.cfi.len() - 1))
                 }
+                Item::Directive(Directive::Loc {
+                    file,
+                    line,
+                    column,
+                    prologue_end,
+                }) if let Ok(file) = u16::try_from(file) => {
+                    self.reservations.rows += 1;
+                    Stored::Loc {
+                        file,
+                        line,
+                        column,
+                        prologue_end,
+                    }
+                }
+                Item::Directive(Directive::Integer {
+                    width: width @ (1 | 2 | 4 | 8),
+                    expression:
+                        keel_asm_ir::Expression {
+                            add: None,
+                            subtract: None,
+                            constant,
+                        },
+                    got: false,
+                }) if let Ok(value) = i32::try_from(constant) => Stored::Integer(width, value),
                 Item::Directive(d) => {
-                    self.reservations.count(ItemRef::Directive(&d));
+                    self.reservations.count(Entry::Directive(&d));
                     self.directives.push(d);
                     Stored::Directive(index(self.directives.len() - 1))
                 }
@@ -324,11 +380,6 @@ impl Compact {
 pub(super) struct Lines<'a> {
     current: Option<(usize, scanning::Lines<'a>)>,
     items: Items<'a>,
-    /// Compact input: the word count following each remaining item.
-    gaps: std::slice::Iter<'a, u32>,
-    words: &'a [[u8; 4]],
-    /// Words to yield before the next item.
-    pending: u32,
     arena: &'a Bump,
     next_line: usize,
 }
@@ -350,29 +401,9 @@ impl<'a> Iterator for Lines<'a> {
                 self.current = None;
             }
             let line = self.next_line;
-            if self.pending > 0 {
-                let (words, rest) = self.words.split_at_checked(self.pending as usize)?;
-                self.words = rest;
-                self.next_line += self.pending as usize;
-                self.pending = 0;
-                return Some(Ok((line, Entry::Words(words))));
-            }
             let item = self.items.next()?;
-            self.pending = self.gaps.next().copied().unwrap_or(0);
-            self.next_line += 1;
             match item {
-                ItemRef::Directive(d) => return Some(Ok((line, Entry::Directive(d)))),
-                ItemRef::Cfi(cfi) => return Some(Ok((line, Entry::Cfi(cfi)))),
-                ItemRef::Symbolic(s, word) => return Some(Ok((line, Entry::Symbolic(s, word)))),
-                ItemRef::Branch(link, target) => {
-                    return Some(Ok((line, Entry::Branch(link, target))));
-                }
-                ItemRef::Label(name) => return Some(Ok((line, Entry::Label(name)))),
-                ItemRef::X86Instruction => {
-                    return Some(Err(Error::new(line, "x86 instruction in AArch64 program")));
-                }
-                ItemRef::Instruction(i) => return Some(Ok((line, Entry::Instruction(i)))),
-                ItemRef::Text(text) => {
+                Entry::Text(text) => {
                     let bytes = text.as_bytes();
                     let endings = memchr::memchr2_iter(b'\r', b'\n', bytes)
                         .filter(|&i| bytes[i] == b'\r' || i == 0 || bytes[i - 1] != b'\r')
@@ -382,6 +413,13 @@ impl<'a> Iterator for Lines<'a> {
                     );
                     self.next_line = line + endings + unterminated;
                     self.current = Some((line - 1, scanning::Lines::new(text, self.arena)));
+                }
+                _ => {
+                    self.next_line += match item {
+                        Entry::Words(words) => words.len(),
+                        _ => 1,
+                    };
+                    return Some(Ok((line, item)));
                 }
             }
         }
@@ -394,49 +432,64 @@ pub(super) fn materialize(
 ) -> Result<String, Error> {
     use fmt::Write;
     use keel_asm_ir::macho::{Symbol, validate_symbol};
-    let (gaps, mut words): (&[u32], &[[u8; 4]]) = match input {
-        Input::Text(_) => unreachable!("only structured programs are materialized"),
-        Input::Program(_) => (&[], &[]),
-        Input::Compact(c) => (&c.gaps, &c.words),
-    };
     let mut text = String::new();
-    let mut gaps = gaps.iter();
-    let mut items = input.items();
-    loop {
-        // Encoded words keep the spelling of an instruction item below.
-        let (before, rest) = words.split_at(gaps.next().map_or(0, |&n| n as usize));
-        for word in before {
-            writeln!(text, ".long {}", u32::from_le_bytes(*word)).unwrap();
-        }
-        words = rest;
-        let Some(item) = items.next() else {
-            break;
-        };
+    for item in input.items() {
         match item {
-            ItemRef::X86Instruction => {
+            Entry::Words(words) => {
+                for word in words {
+                    writeln!(text, ".long {}", u32::from_le_bytes(*word)).unwrap();
+                }
+            }
+            Entry::Loc {
+                file,
+                line,
+                column,
+                prologue_end,
+            } => {
+                Directive::Loc {
+                    file: file.into(),
+                    line,
+                    column,
+                    prologue_end,
+                }
+                .write_macho_to(&mut text)
+                .unwrap();
+                text.push('\n');
+            }
+            Entry::Integer(width, value) => {
+                Directive::Integer {
+                    width,
+                    expression: keel_asm_ir::Expression::constant(value.into()),
+                    got: false,
+                }
+                .write_macho_to(&mut text)
+                .unwrap();
+                text.push('\n');
+            }
+            Entry::X86Instruction => {
                 return Err(Error::new(0, "x86 instruction in AArch64 program"));
             }
-            ItemRef::Text(s) => {
+            Entry::Text(s) => {
                 text.push_str(s);
                 if !s.ends_with('\n') {
                     text.push('\n');
                 }
             }
-            ItemRef::Label(s) => {
+            Entry::Label(s) => {
                 validate_symbol(s).map_err(|e| Error::new(0, e))?;
                 writeln!(text, "{}:", Symbol(s)).unwrap();
             }
-            ItemRef::Directive(d) => {
+            Entry::Directive(d) => {
                 d.validate_macho().map_err(|e| Error::new(0, e))?;
                 d.write_macho_to(&mut text).unwrap();
                 text.push('\n');
             }
-            ItemRef::Cfi(cfi) => {
+            Entry::Cfi(cfi) => {
                 cfi.validate_macho().map_err(|e| Error::new(0, e))?;
                 cfi.write_macho_to(&mut text).unwrap();
                 text.push('\n');
             }
-            ItemRef::Symbolic(s, word) => {
+            Entry::Symbolic(s, word) => {
                 s.validate().map_err(|e| Error::new(0, e))?;
                 validate_symbol(s.target()).map_err(|e| Error::new(0, e))?;
                 if word.is_none() {
@@ -445,11 +498,11 @@ pub(super) fn materialize(
                 }
                 writeln!(text, "{s}").unwrap();
             }
-            ItemRef::Instruction(i) => {
+            Entry::Instruction(i) => {
                 let word = crate::encode_instruction(i, features).map_err(|e| Error::new(0, e))?;
                 writeln!(text, ".long {word}").unwrap();
             }
-            ItemRef::Branch(link, target) => {
+            Entry::Branch(link, target) => {
                 validate_symbol(target).map_err(|e| Error::new(0, e))?;
                 writeln!(text, "{} {}", if link { "bl" } else { "b" }, Symbol(target)).unwrap();
             }

@@ -96,7 +96,7 @@ pub(crate) fn dwarf_register(s: &str) -> Result<u8, String> {
     }
 }
 impl<'a> Debug<'a> {
-    pub(super) fn new(arena: &'a Bump, frames: usize) -> Self {
+    pub(super) fn new(arena: &'a Bump, frames: usize, rows: usize) -> Self {
         Self {
             arena,
             files: BTreeMap::new(),
@@ -105,7 +105,7 @@ impl<'a> Debug<'a> {
             folded: Vec::new(),
             source: false,
             is_stmt: true,
-            rows: BumpVec::new_in(arena),
+            rows: BumpVec::with_capacity_in(rows, arena),
             frames: BumpVec::with_capacity_in(frames, arena),
             active: None,
             events: Vec::new(),
@@ -250,11 +250,14 @@ impl<'a> Debug<'a> {
         column: u32,
         prologue: bool,
         section: usize,
-        address: u64,
+        assembly: &Assembly,
     ) -> Result<(), String> {
+        if !data::is_code(assembly, section) {
+            return Err(".loc requires an executable section".into());
+        }
         self.row(Row {
             section,
-            address,
+            address: data::position(assembly, section),
             file,
             line: row,
             column,

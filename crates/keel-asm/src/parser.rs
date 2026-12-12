@@ -900,7 +900,7 @@ fn assemble_pass(
         relocations: Vec::new(),
         sections: Vec::new(),
     };
-    let mut debug = debug::Debug::new(&arena, reservations.frames);
+    let mut debug = debug::Debug::new(&arena, reservations.frames, reservations.rows);
     let mut prefix = String::from("Lkeel_metadata_");
     while source.contains(&prefix) {
         prefix.push('_');
@@ -922,13 +922,32 @@ fn assemble_pass(
     let mut branches = BumpVec::with_capacity_in(branch_count, &arena);
     let mut loh = BumpVec::new_in(&arena);
     let mut addresses = BumpVec::new_in(&arena);
-    let mut data_fixups = BumpVec::new_in(&arena);
+    let mut data_fixups = BumpVec::with_capacity_in(reservations.fixups, &arena);
     // Lines are needed only for relocations that name an undefined local.
     let mut relocation_lines = FxHashMap::default();
     for (statement, raw) in source.lines(&arena).enumerate() {
         let (line, raw) = raw?;
         let err = |message| Error::new(line, message);
         let raw = match raw {
+            program::Entry::X86Instruction => {
+                return Err(err("x86 instruction in AArch64 program".into()));
+            }
+            program::Entry::Loc {
+                file,
+                line: row,
+                column,
+                prologue_end,
+            } => {
+                debug
+                    .loc(file.into(), row, column, prologue_end, current, &result)
+                    .map_err(err)?;
+                continue;
+            }
+            program::Entry::Integer(width, value) => {
+                let bytes = data::value(value.into(), width).map_err(err)?;
+                data::append(&mut result, current, &bytes).map_err(err)?;
+                continue;
+            }
             program::Entry::Cfi(cfi) => {
                 cfi.validate_macho().map_err(err)?;
                 if !data::is_code(&result, current) {
@@ -1040,18 +1059,8 @@ fn assemble_pass(
                         column,
                         prologue_end,
                     } => {
-                        if !data::is_code(&result, current) {
-                            return Err(err(".loc requires an executable section".into()));
-                        }
                         debug
-                            .loc(
-                                *file,
-                                *row,
-                                *column,
-                                *prologue_end,
-                                current,
-                                data::position(&result, current),
-                            )
+                            .loc(*file, *row, *column, *prologue_end, current, &result)
                             .map_err(err)?;
                     }
                     D::Cfi(_) => unreachable!("CFI uses its own entry"),

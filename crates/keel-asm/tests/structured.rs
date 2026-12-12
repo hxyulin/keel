@@ -510,6 +510,47 @@ fn incremental_assembly_matches_whole_programs_and_diagnostics() {
 }
 
 #[test]
+fn incremental_locations_and_literals_preserve_values_and_statement_numbers() {
+    use keel_asm_ir::{Directive as D, Expression};
+
+    let target = keel_asm::Target::Aarch64AppleDarwin;
+    let integer = |width, value| D::Integer {
+        width,
+        expression: Expression::constant(value),
+        got: false,
+    };
+    let location = |file| D::Loc {
+        file,
+        line: 70_000,
+        column: 80_000,
+        prologue_end: true,
+    };
+    let mut p = Program::new();
+    p.directive(D::File {
+        index: 1,
+        path: b"test.c".to_vec(),
+    });
+    p.directive(location(1));
+    for _ in 0..2 {
+        p.instruction(Instruction::new(Opcode::NOP_HI_hints, []));
+    }
+    for bad in [integer(1, 256), location(65_536), integer(3, 0)] {
+        let mut invalid = p.clone();
+        invalid.directive(bad);
+        let expected = keel_asm::assemble_program_for(target, &invalid).unwrap_err();
+        let actual = chunked(&invalid, target, |_| true).unwrap_err();
+        assert_eq!(actual.line, 5);
+        assert_eq!(actual.message, expected.message);
+    }
+    p.directive(integer(4, i32::MIN.into()));
+    p.directive(integer(8, u64::MAX.into()));
+    let expected = keel_asm::assemble_program_for(target, &p).unwrap();
+    assert_eq!(chunked(&p, target, |_| true).unwrap(), expected);
+    p.text(".rept 0\nnop\n.endr\n");
+    assert_eq!(chunked(&p, target, |_| true).unwrap(), expected);
+}
+
+#[test]
 fn incremental_macro_fallback_preserves_encoded_words() {
     let mut program = Program::new();
     program.instruction(Instruction::new(Opcode::NOP_HI_hints, []));
