@@ -608,6 +608,41 @@ block5:
 }
 
 #[test]
+fn boolean_threading_keeps_nonlocal_comparisons_self_edges_and_merged_users() {
+    let local = "func @f(i32, i32) -> i32 {
+        block0(v0: i32, v1: i32):
+            v2 = icmp.ult v0, v1
+            jump block1(v2, v0)
+        block1(v3: i8, v4: i32):
+            brif v3, block2, block3
+        block2:
+            return v4
+        block3:
+            return v1
+        }";
+    for source in [
+        local.replace("jump block1", "jump block4\nblock4:\n jump block1"),
+        local
+            .replace("brif v3, block2", "brif v3, block1(v3, v4)")
+            .replace("return v4", "return v0"),
+        local
+            .replace("return v4", "jump block4")
+            .replace("return v1", "jump block4\nblock4:\n return v4"),
+    ] {
+        let mut m = keel_ir::parse(&source).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let before = m.to_string();
+        keel_opt::run_passes_for_target(
+            &mut m,
+            &["thread-boolean-edges"],
+            keel_opt::VectorTarget::Aarch64Neon,
+        )
+        .unwrap();
+        assert_eq!(m.to_string(), before);
+    }
+}
+
+#[test]
 fn threads_a_backedge_with_an_escaping_payload() {
     let source = r#"
 func @f(i64, i64) -> i64 {

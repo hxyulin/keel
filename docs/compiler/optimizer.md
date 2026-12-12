@@ -1354,8 +1354,11 @@ have no other uses and runs on large local functions.
 The x86-64 Size pass `thread-constant-edges` evaluates a short integer check
 using each incoming edge's arguments. An edge with a known result skips the
 check. A value used beyond the check follows the selected edge through a
-successor parameter when that successor dominates its uses. One run has a work
-budget, so a very large function can keep some of its checks.
+successor parameter when that successor dominates its uses. This pass and
+`thread-boolean-edges` each bound the work in one run. The budget counts
+the function scan, each bypass and the arguments it forwards, including
+new successor parameters. A comparison forwards both arms. A join that
+exceeds the remaining budget stays intact.
 
 Cold outlining accepts a private Fast function with at most 256 laid-out
 instructions and 4096 instruction/value arena entries. It moves a terminal trap

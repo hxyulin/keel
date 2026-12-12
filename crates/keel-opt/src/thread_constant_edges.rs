@@ -6,7 +6,7 @@ use keel_ir::{Block, BlockCall, ConvertOp, Function, Inst, InstData, Value, Valu
 const MAX_CHECK_INSTRUCTIONS: usize = 3;
 
 /// Work for one run. A join costs the function's instructions, to find its users
-/// and renew the analyses, and more for each edge that goes around it.
+/// and renew the analyses, plus each bypass edge and its forwarded arguments.
 const MAX_WORK: usize = 1 << 21;
 const EDGE_WORK: usize = 32;
 
@@ -218,7 +218,10 @@ fn thread(
     if edges.is_empty() {
         return false;
     }
-    let Some(left) = work.checked_sub(instructions + EDGE_WORK * edges.len()) else {
+    let Some(left) = work
+        .checked_sub(instructions)
+        .and_then(|left| left.checked_sub(EDGE_WORK.saturating_mul(edges.len())))
+    else {
         return false;
     };
     *work = left;
@@ -259,6 +262,19 @@ fn thread(
             users.push((inst, arm));
         }
     }
+
+    // A comparison duplicates both calls. Include the parameters about to be
+    // added for escaping values, and decide before making the first edit.
+    let width = [0, 1].map(|arm| dests[arm].args.len() + passed[arm].len());
+    let Some(left) = edges.iter().try_fold(*work, |left, &(_, _, route)| {
+        left.checked_sub(match route {
+            Route::Constant(arm) => width[arm],
+            Route::Comparison(_) => width[0] + width[1],
+        })
+    }) else {
+        return false;
+    };
+    *work = left;
 
     let params = f.block_params(join).to_vec();
     let mut replacements = [Vec::new(), Vec::new()];
@@ -305,4 +321,45 @@ fn thread(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_counts_selected_arms_and_escaping_arguments_before_editing() {
+        // Two explicit arguments on the true arm and a new one on the false arm.
+        for (cond, cost) in [
+            ("iconst.i8 1", 2),
+            ("iconst.i8 0", 1),
+            ("icmp.ult v0, v1", 3),
+        ] {
+            let mut m = keel_ir::parse(&format!(
+                "func @f(i32, i32) -> i32 {{
+                block0(v0: i32, v1: i32):
+                    v2 = {cond}
+                    jump block1(v2, v0)
+                block1(v3: i8, v4: i32):
+                    brif v3, block2(v4, v4), block3
+                block2(v5: i32, v6: i32):
+                    return v5
+                block3:
+                    return v4
+                }}"
+            ))
+            .unwrap();
+            let f = &mut m.functions[0];
+            let join = f.blocks().nth(1).unwrap();
+            let n = f.layout_insts().count();
+            let before = f.to_string();
+            let mut work = n + EDGE_WORK + cost - 1;
+            assert!(!thread(f, join, n, &mut work, Policy::BooleanBranch));
+            assert_eq!(f.to_string(), before);
+            work = n + EDGE_WORK + cost;
+            assert!(thread(f, join, n, &mut work, Policy::BooleanBranch));
+            assert_eq!(work, 0);
+            keel_ir::verify_module(&m).unwrap();
+        }
+    }
 }
