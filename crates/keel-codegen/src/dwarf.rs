@@ -4,6 +4,7 @@
 
 use crate::Format;
 use crate::metadata::{Directive, Expression, Sink};
+use crate::text::numbered_label;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     DebugScope, DebugType, DebugTypeData, Encoding, EntityRef, Function, Inst, InstData, Language,
@@ -23,7 +24,7 @@ pub(crate) struct SourceLocations {
 
 /// Jumps that are the only code of their line, such as a `continue;` before
 /// the loop's next step. Without an instruction a debugger cannot stop there.
-/// Only for functions described to a debugger, whose code is not optimized.
+/// Only for functions described to a debugger.
 fn statement_jumps(func: &Function) -> FxHashSet<Inst> {
     let mut jumps = FxHashSet::default();
     if func.debug_vars.is_empty() && func.debug_return.is_none() {
@@ -90,7 +91,7 @@ impl SourceLocations {
     ) {
         let Some(loc) = loc else { return };
         if loc.scope != self.scope {
-            let label = format!("{prefix}{function}_ds{}", self.scope_marks.len());
+            let label = numbered_label(prefix, function, "_ds", self.scope_marks.len());
             out.label(label.clone());
             self.scope_marks.push((label, loc.scope));
             self.scope = loc.scope;
@@ -194,7 +195,8 @@ pub(crate) fn emit_debug_info<T: Sink>(
     // Type references (`DW_FORM_ref4`) are offsets from here, the start
     // of the unit.
 
-    out.label(format!("{}debug_cu", l));
+    let unit = format!("{l}debug_cu");
+    out.label(unit.clone());
 
     out.integer(
         4,
@@ -297,7 +299,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
     let type_ref = |out: &mut T, ty: DebugType| {
         out.integer(
             4,
-            Expression::difference(format!("{}dt{}", l, ty.index()), format!("{}debug_cu", l)),
+            Expression::difference(numbered_label(l, "", "dt", ty.index()), unit.as_str()),
         );
     };
     let udata = |out: &mut T, n: u64| {
@@ -364,6 +366,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
     // Range lists of scopes whose code is not contiguous, for
     // `__debug_ranges`.
     let mut range_lists: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let mut location = Vec::new();
     for (func, frame) in module.functions.iter().zip(frames) {
         let name = &func.name;
         let abbrev = match (func.local, func.debug_return.is_some()) {
@@ -378,19 +381,18 @@ pub(crate) fn emit_debug_info<T: Sink>(
             type_ref(out, ty);
         }
 
-        out.integer(8, Expression::symbol(format!("{}{}_begin", l, name)));
-        out.integer(
-            4,
-            Expression::difference(format!("{}{}_end", l, name), format!("{}{}_begin", l, name)),
-        );
+        let begin = [l, name, "_begin"].concat();
+        let end = [l, name, "_end"].concat();
+        out.integer(8, Expression::symbol(begin.as_str()));
+        out.integer(4, Expression::difference(end.as_str(), begin.as_str()));
 
         // The frame base: an expression of one byte, DW_OP_reg<n>.
 
         out.number(1, 1);
         out.number(1, 0x50 + frame.frame_register.unwrap_or(frame_reg));
 
-        let ranges = scope_ranges(format, func, &frame.scope_marks);
-        let var = |out: &mut T, var: &keel_ir::DebugVar| {
+        let ranges = scope_ranges(func, &frame.scope_marks, &end);
+        let mut var = |out: &mut T, var: &keel_ir::DebugVar| {
             die(
                 out,
                 if var.param {
@@ -402,14 +404,14 @@ pub(crate) fn emit_debug_info<T: Sink>(
             string(out, &var.name);
             type_ref(out, var.ty);
             // DW_OP_fbreg and the offset.
-            let mut offset = Vec::new();
-            keel_util::leb128::signed(&mut offset, frame.slots[var.slot.index()].into());
-            let mut bytes = vec![(offset.len() + 1 + usize::from(var.indirect)) as u8, 0x91];
-            bytes.extend(offset);
+            location.clear();
+            location.extend_from_slice(&[0, 0x91]);
+            keel_util::leb128::signed(&mut location, frame.slots[var.slot.index()].into());
             if var.indirect {
-                bytes.push(0x06);
+                location.push(0x06);
             }
-            out.bytes(&bytes);
+            location[0] = (location.len() - 1) as u8;
+            out.bytes(&location);
         };
         let static_vars = |out: &mut T, scope: Option<DebugScope>| {
             for global in statics.get(&(name.as_str(), scope)).into_iter().flatten() {
@@ -448,11 +450,8 @@ pub(crate) fn emit_debug_info<T: Sink>(
                 [(begin, end)] => {
                     die(out, Abbrev::LexicalBlock);
 
-                    out.integer(8, Expression::symbol(begin.to_string()));
-                    out.integer(
-                        4,
-                        Expression::difference(end.to_string(), begin.to_string()),
-                    );
+                    out.integer(8, Expression::symbol(*begin));
+                    out.integer(4, Expression::difference(*end, *begin));
                 }
                 _ => {
                     die(out, Abbrev::LexicalBlockRanges);
@@ -465,7 +464,11 @@ pub(crate) fn emit_debug_info<T: Sink>(
                             Expression::difference(list, format!("{}debug_ranges", l)),
                         );
                     }
-                    range_lists.push((format!("{l}{name}_begin"), scope_ranges.clone()));
+                    let owned = scope_ranges
+                        .iter()
+                        .map(|&(a, b)| (a.to_owned(), b.to_owned()))
+                        .collect();
+                    range_lists.push((begin.clone(), owned));
                 }
             }
             for v in &scope_vars[entry(Some(scope))] {
@@ -484,7 +487,7 @@ pub(crate) fn emit_debug_info<T: Sink>(
         }
     }
     for (i, ty) in module.debug_types.iter().enumerate() {
-        out.label(format!("{}dt{}", l, i));
+        out.label(numbered_label(l, "", "dt", i));
 
         match ty {
             DebugTypeData::Base {
@@ -709,17 +712,14 @@ pub(crate) fn emit_debug_info<T: Sink>(
             out.number(8, 0);
             out.number(8, 0);
         }
-        for (i, (base, ranges)) in range_lists.iter().enumerate() {
+        for (i, (base, ranges)) in range_lists.into_iter().enumerate() {
             out.label(format!("{}debug_ranges{}", l, i));
             out.number(8, -1);
-            out.integer(8, Expression::symbol(base.to_string()));
+            out.integer(8, Expression::symbol(base.as_str()));
 
             for (begin, end) in ranges {
-                out.integer(
-                    8,
-                    Expression::difference(begin.to_string(), base.to_string()),
-                );
-                out.integer(8, Expression::difference(end.to_string(), base.to_string()));
+                out.integer(8, Expression::difference(begin, base.as_str()));
+                out.integer(8, Expression::difference(end, base.as_str()));
             }
 
             out.number(8, 0);
@@ -734,24 +734,23 @@ pub(crate) fn emit_debug_info<T: Sink>(
 
 /// The code of each lexical scope of `func`, as (begin, end) labels: the
 /// code marked with it, and that of the scopes nested in it.
-fn scope_ranges(
-    format: Format,
+fn scope_ranges<'a>(
     func: &Function,
-    marks: &[(String, Option<DebugScope>)],
-) -> Vec<Vec<(String, String)>> {
-    let (l, name) = (format.local(), &func.name);
-    let mut ranges: Vec<Vec<(String, String)>> = vec![Vec::new(); func.debug_scopes.len()];
+    marks: &'a [(String, Option<DebugScope>)],
+    function_end: &'a str,
+) -> Vec<Vec<(&'a str, &'a str)>> {
+    let mut ranges: Vec<Vec<(&str, &str)>> = vec![Vec::new(); func.debug_scopes.len()];
     for (i, (begin, scope)) in marks.iter().enumerate() {
         let end = marks
             .get(i + 1)
-            .map_or_else(|| format!("{l}{name}_end"), |(label, _)| label.clone());
+            .map_or(function_end, |(label, _)| label.as_str());
         let mut scope = *scope;
         while let Some(s) = scope {
             let list = &mut ranges[s.index()];
             match list.last_mut() {
                 // Continues the range: the scope was only nested deeper.
-                Some(last) if last.1 == *begin => last.1 = end.clone(),
-                _ => list.push((begin.clone(), end.clone())),
+                Some(last) if last.1 == begin => last.1 = end,
+                _ => list.push((begin, end)),
             }
             scope = func.debug_scopes[s.index()];
         }

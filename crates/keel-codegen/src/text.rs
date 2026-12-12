@@ -133,10 +133,14 @@ pub(crate) fn write_bytes(out: &mut Text, bytes: &[u8]) {
 /// `{prefix}{function}_{block}` without `format!`.
 pub(crate) fn block_label(prefix: &str, function: &str, block: keel_ir::Block) -> String {
     use keel_ir::EntityRef;
+    numbered_label(prefix, function, "_block", block.index())
+}
+
+pub(crate) fn numbered_label(prefix: &str, function: &str, kind: &str, index: usize) -> String {
     let mut label = String::with_capacity(prefix.len() + function.len() + 16);
     label.push_str(prefix);
     label.push_str(function);
-    write_decimal(&mut label, "_block", block.index() as i128).unwrap();
+    write_decimal(&mut label, kind, index as i128).unwrap();
     label
 }
 
