@@ -314,13 +314,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .map_err(|e| format!("{}: {e}", p.display()))
         })
         .collect::<Result<_, _>>()?;
-    let inputs: Vec<_> = owned
+    let mut inputs: Vec<_> = owned
         .iter()
         .map(|(name, source)| keel_link::Input {
             name,
             bytes: source.bytes(),
         })
         .collect();
+    let runtime = inputs
+        .iter()
+        .any(|input| uses_complex_division(input.bytes))
+        .then(darwin_builtins)
+        .flatten();
+    if let Some(bytes) = &runtime {
+        inputs.push(keel_link::Input {
+            name: "libclang_rt.osx.a",
+            bytes,
+        });
+    }
     if dsym.is_some() && debug_directory.is_none() {
         debug_directory = Some(output.with_extension("debug-objects"));
     }
@@ -387,6 +398,63 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub(super) fn complex_division(name: &str) -> bool {
+    matches!(name, "___divsc3" | "___divdc3")
+}
+
+pub(super) fn uses_complex_division(bytes: &[u8]) -> bool {
+    use object::{Object, ObjectSymbol, read::archive::ArchiveFile};
+    let imports = |data: &[u8]| {
+        object::read::macho::MachOFile64::<object::LittleEndian>::parse(data).is_ok_and(|object| {
+            object
+                .symbols()
+                .any(|s| s.is_undefined() && s.name().is_ok_and(complex_division))
+        })
+    };
+    if bytes.starts_with(b"!<arch>\n") {
+        return ArchiveFile::parse(bytes).is_ok_and(|archive| {
+            archive
+                .members()
+                .flatten()
+                .any(|m| m.data(bytes).is_ok_and(imports))
+        });
+    }
+    imports(bytes)
+}
+
+// Darwin exports complex multiplication from libSystem, but supplies division
+// in compiler-rt. Append a fallback archive after explicit providers. Hosts
+// without the Apple toolchain retain the normal undefined-symbol diagnostic.
+pub(super) fn darwin_builtins() -> Option<Vec<u8>> {
+    use object::read::archive::ArchiveFile;
+    let output = std::process::Command::new("xcrun")
+        .args([
+            "--sdk",
+            "macosx",
+            "clang",
+            "-arch",
+            "arm64",
+            "-print-libgcc-file-name",
+        ])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let file = Source::open(std::str::from_utf8(&output.stdout).ok()?.trim()).ok()?;
+    let bytes = keel_link::archive::arm64_slice(file.bytes()).ok()?;
+    let archive = ArchiveFile::parse(bytes).ok()?;
+    let mut inputs = Vec::new();
+    for member in archive.members() {
+        let member = member.ok()?;
+        if matches!(member.name(), b"divdc3.c.o" | b"divsc3.c.o") {
+            inputs.push(keel_link::Input {
+                name: std::str::from_utf8(member.name()).ok()?,
+                bytes: member.data(bytes).ok()?,
+            });
+        }
+    }
+    keel_link::archive::build(&inputs, Target::Aarch64AppleDarwin).ok()
 }
 
 /// The SDK that `xcrun --sdk macosx --show-sdk-path` prints when `SDKROOT`

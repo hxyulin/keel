@@ -44,11 +44,26 @@ fn c_programs_match_clang() {
             .output()
             .unwrap();
         assert!(built.status.success(), "clang failed on {stem}");
-        let want = Command::new(&reference).output().unwrap();
+        let mut want = Command::new(&reference).output().unwrap();
+        if stem == "alignment" {
+            // Darwin's loader sometimes gives the reference TLS variable
+            // 16-byte alignment. The JIT must always honor the requested 32.
+            want.stdout = String::from_utf8(want.stdout)
+                .unwrap()
+                .replace("thread 32 16 9\n", "thread 32 0 9\n")
+                .into_bytes();
+        }
         for options in [&[][..], &["-O"]] {
             let mut args = options.to_vec();
             args.push(path.to_str().unwrap());
             let got = keel_run(&args, work.path());
+            if stem == "alignment" {
+                assert!(
+                    String::from_utf8_lossy(&got.stdout)
+                        .lines()
+                        .any(|line| line == "thread 32 0 9")
+                );
+            }
             if got.status.code() != want.status.code() || got.stdout != want.stdout {
                 failures.push(format!(
                     "{stem} {options:?}: exit {:?}, expected {:?}\n--- keel run:\n{}{}--- clang:\n{}",
@@ -62,6 +77,86 @@ fn c_programs_match_clang() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn option_values_and_program_arguments_can_look_like_inputs() {
+    let work = TempDir::new("jit-run-options");
+    std::fs::write(work.join("inc.c"), "#define RESULT 31\n").unwrap();
+    std::fs::write(
+        work.join("main.c"),
+        "int main(int argc, char **argv) { return argc == 2 && argv[1][0] == 'x' ? RESULT : 1; }",
+    )
+    .unwrap();
+    for args in [
+        &["-include", "inc.c", "main.c", "x.o"][..],
+        &["-include", "inc.c", "-L", "unused.a", "main.c", "--", "x.o"],
+    ] {
+        let out = keel_run(args, work.path());
+        assert_eq!(
+            out.status.code(),
+            Some(31),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn complex_division_resolves_on_both_darwin_routes() {
+    let work = TempDir::new("jit-run-complex");
+    std::fs::write(work.join("main.c"), r"
+        volatile double divisor = 2;
+        int main(void) {
+            double _Complex d = (6. + 2.i) / (divisor + 2.i);
+            float _Complex f = (8.f + 4.fi) / ((float)divisor + 2.fi);
+            return __real__ d == 2 && __imag__ d == -1 && __real__ f == 3 && __imag__ f == -1 ? 23 : 1;
+        }
+    ").unwrap();
+    let out = keel_run(&["main.c"], work.path());
+    assert_eq!(
+        out.status.code(),
+        Some(23),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for args in [
+        &["cc", "-c", "main.c", "-o", "main.o"][..],
+        &["link", "main.o", "-o", "prog"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_keel"))
+            .current_dir(work.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(
+        Command::new(work.join("prog")).status().unwrap().code(),
+        Some(23)
+    );
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_keel"))
+            .current_dir(work.path())
+            .args(["archive", "-o", "libcomplex.a", "main.o"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(work.join("stub.c"), "int unused;").unwrap();
+    for args in [&["libcomplex.a"][..], &["-L.", "-lcomplex", "stub.c"]] {
+        let out = keel_run(args, work.path());
+        assert_eq!(
+            out.status.code(),
+            Some(23),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 /// Arguments, environment, constructors, `atexit` handlers and the exit

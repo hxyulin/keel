@@ -9,7 +9,7 @@ impl Dylib {
     /// universal file. Symbols that a dylib re-exports through
     /// `LC_REEXPORT_DYLIB` without trie entries are not visible.
     pub fn from_macho(name: &str, bytes: &[u8]) -> Result<Self> {
-        let image = slice(bytes).map_err(|e| format!("{name}: {e}"))?;
+        let image = arm64_slice(bytes).map_err(|e| format!("{name}: {e}"))?;
         read(image).map_err(|e| format!("{name}: {e}").into())
     }
 }
@@ -21,7 +21,10 @@ fn u32le(b: &[u8], at: usize) -> Result<u32> {
 }
 
 /// The arm64 image of a thin or universal (32- or 64-bit fat) file.
-fn slice(bytes: &[u8]) -> Result<&[u8]> {
+///
+/// # Errors
+/// Returns an error for a malformed universal header or missing arm64 image.
+pub fn arm64_slice(bytes: &[u8]) -> Result<&[u8]> {
     let be32 = |at: usize| -> Result<u64> {
         bytes
             .get(at..at + 4)
@@ -191,6 +194,6 @@ mod tests {
         assert_eq!(found, [("_a".into(), 4), ("_b".into(), 0)]);
         let cycle = [0, 1, b'x', 0, 0];
         assert!(walk(&cycle, |_, _| {}).is_err());
-        assert!(slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 0]).is_err());
+        assert!(arm64_slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 0]).is_err());
     }
 }

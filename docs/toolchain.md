@@ -380,8 +380,12 @@ keel run -O a.c b.c x.o libfoo.a -- arg1      # several inputs, then arguments
 ```
 
 Without `--`, the first `.c`, `.i`, `.o` or `.a` operand is the only input.
-Objects and archives are arm64 Mach-O; archive members load when the program
-needs them, and other names resolve to the process's system libraries.
+Option values such as the file after `-include` do not count as inputs.
+Objects and archives are arm64 Mach-O. The loader can extract `main` from
+an archive. Other names resolve to the process's system libraries.
+For complex division, `keel run` and the native Darwin linker look up
+Clang's compiler runtime with `xcrun` and search its division helpers after
+explicit inputs. If the runtime is missing, supply the helpers explicitly.
 `-l<name>` and `-framework <name>` open further libraries before the program
 loads. keel searches `-L` and `-F` directories first, then the SDK's
 `usr/lib` and `System/Library/Frameworks`, as `ld` does. Library options go

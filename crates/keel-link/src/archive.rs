@@ -1,4 +1,5 @@
 //! Deterministic regular static archives. Object payloads are copied verbatim.
+pub use crate::dylib::arm64_slice;
 use crate::{Input, Result};
 use object::{Object, ObjectSection, ObjectSymbol};
 use std::path::Path;

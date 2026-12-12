@@ -10,71 +10,54 @@
 //! `-framework <name>`, `-L<dir>` and `-F<dir>` name further libraries, found
 //! as `ld` finds them, in the given directories and then the SDK.
 
-/// Whether `arg` names an input rather than an option or option value.
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-fn is_input(arg: &str) -> bool {
-    !arg.starts_with('-')
-        && [".c", ".i", ".o", ".a"]
-            .iter()
-            .any(|extension| arg.ends_with(extension))
-}
-
-/// Libraries and their search directories, taken out of the cc options.
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-#[derive(Default)]
-struct Libraries {
-    names: Vec<(String, keel_jit::LibraryKind)>,
-    library_dirs: Vec<std::path::PathBuf>,
-    framework_dirs: Vec<std::path::PathBuf>,
-}
-
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-fn take_libraries(options: Vec<String>) -> Result<(Vec<String>, Libraries), String> {
-    use keel_jit::LibraryKind;
-    let mut libraries = Libraries::default();
-    let mut rest = Vec::new();
-    let mut args = options.into_iter();
-    while let Some(arg) = args.next() {
-        let mut value = |flag: &str| -> Result<String, String> {
-            match arg.strip_prefix(flag).filter(|v| !v.is_empty()) {
-                Some(value) => Ok(value.to_owned()),
-                None => args.next().ok_or(format!("`{flag}` needs a value")),
-            }
-        };
-        if arg == "-framework" {
-            let name = args.next().ok_or("`-framework` needs a name")?;
-            libraries.names.push((name, LibraryKind::Framework));
-        } else if arg.starts_with("-l") {
-            libraries.names.push((value("-l")?, LibraryKind::Dylib));
-        } else if arg.starts_with("-L") {
-            libraries.library_dirs.push(value("-L")?.into());
-        } else if arg.starts_with("-F") {
-            libraries.framework_dirs.push(value("-F")?.into());
-        } else {
-            rest.push(arg);
-        }
-    }
-    Ok((rest, libraries))
-}
-
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
-    let (compile, program): (Vec<_>, Vec<_>) =
-        if let Some(split) = args.iter().position(|a| a == "--") {
-            (args[..split].to_vec(), args[split + 1..].to_vec())
-        } else {
-            let first = args
-                .iter()
-                .position(|a| is_input(a))
-                .ok_or("usage: keel run [cc options] <input.c> [arguments]")?;
-            (args[..=first].to_vec(), args[first + 1..].to_vec())
-        };
-    let (inputs, options): (Vec<_>, Vec<_>) = compile.into_iter().partition(|a| is_input(a));
-    if inputs.is_empty() {
-        return Err("`keel run` needs an input".into());
+    use super::{input::Source, link};
+    use keel_jit::{LibraryKind, Unit};
+    let mut names = Vec::new();
+    let mut library_dirs = Vec::new();
+    let mut framework_dirs = Vec::new();
+    let mut inputs = Vec::new();
+    let split = args.iter().position(|arg| arg == "--");
+    let (compile, mut program) =
+        split.map_or((args, vec![]), |at| (&args[..at], args[at + 1..].to_vec()));
+    let mut opts =
+        super::parse_options_with(compile, super::OptionCommand::Cc, &mut |arg, args| {
+            let mut value = |flag: &str| -> Result<String, String> {
+                match arg.strip_prefix(flag).filter(|v| !v.is_empty()) {
+                    Some(value) => Ok(value.to_owned()),
+                    None => args
+                        .next()
+                        .cloned()
+                        .ok_or_else(|| format!("`{flag}` needs a value")),
+                }
+            };
+            if arg == "-framework" {
+                names.push((value("-framework")?, LibraryKind::Framework));
+            } else if arg.starts_with("-l") {
+                names.push((value("-l")?, LibraryKind::Dylib));
+            } else if arg.starts_with("-L") {
+                library_dirs.push(value("-L")?.into());
+            } else if arg.starts_with("-F") {
+                framework_dirs.push(value("-F")?.into());
+            } else if !arg.starts_with('-')
+                && [".c", ".i", ".o", ".a"]
+                    .iter()
+                    .any(|suffix| arg.ends_with(suffix))
+            {
+                inputs.push(arg.to_owned());
+                if split.is_none() {
+                    program.extend(args.by_ref().cloned());
+                }
+            } else {
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+    if let Some(input) = &opts.input {
+        return Err(format!("unsupported run input `{input}`"));
     }
-    let (options, libraries) = take_libraries(options)?;
-    let mut opts = super::parse_options(&options, super::OptionCommand::Cc)?;
+    let first = inputs.first().ok_or("`keel run` needs an input")?;
     if !matches!(opts.profile, crate::pgo::Mode::Off) {
         return Err("PGO options require cc or compile".into());
     }
@@ -86,50 +69,65 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     opts.link_intent = Some(super::CLinkIntent::Executable);
     let jit = keel_jit::Jit::new(keel_jit::Options::default())?;
-    let mut units = Vec::new();
-    for input in &inputs {
-        if input.ends_with(".a") || input.ends_with(".o") {
-            let bytes = std::fs::read(input).map_err(|e| format!("{input}: {e}"))?;
-            if input.ends_with(".a") {
-                jit.add_archive(input.clone(), bytes);
-            } else {
-                units.push(keel_jit::Unit::MachO {
-                    name: input.clone(),
-                    bytes: bytes.into(),
-                });
-            }
+    // Source owns mappings (or the read fallback) until the linker has consumed them.
+    let files = inputs
+        .iter()
+        .map(|input| {
+            (input.ends_with(".a") || input.ends_with(".o"))
+                .then(|| Source::open(input).map_err(|e| format!("{input}: {e}")))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut units = Vec::with_capacity(inputs.len());
+    for (input, file) in inputs.iter().zip(&files) {
+        if let Some(file) = file {
+            units.push(Unit::MachO {
+                name: input.clone(),
+                bytes: file.bytes().into(),
+            });
             continue;
         }
         let mut module = super::c_module(&opts, input, None)?;
         opts.optimize(&mut module)
             .map_err(|e| format!("{input}: {e}"))?;
         let object = super::module_unit(&opts, module).map_err(|e| format!("{input}: {e}"))?;
-        units.push(keel_jit::Unit::Object {
+        units.push(Unit::Object {
             name: input.clone(),
             object,
         });
     }
-    let sdk = opts.sysroot.or_else(super::link::macos_sdk);
-    let mut library_dirs = libraries.library_dirs;
-    let mut framework_dirs = libraries.framework_dirs;
+    let sdk = opts.sysroot.or_else(link::macos_sdk);
     if let Some(sdk) = &sdk {
         library_dirs.push(sdk.join("usr/lib"));
         framework_dirs.push(sdk.join("System/Library/Frameworks"));
     }
-    for (name, kind) in &libraries.names {
+    let mut needs_runtime = units.iter().any(|unit| match unit {
+        Unit::Object { object, .. } => object.symbols.iter().any(|s| {
+            s.definition == keel_object::Definition::Undefined && link::complex_division(&s.name)
+        }),
+        Unit::MachO { bytes, .. } => link::uses_complex_division(bytes),
+    });
+    for (name, kind) in &names {
         let dirs = match kind {
-            keel_jit::LibraryKind::Dylib => &library_dirs,
-            keel_jit::LibraryKind::Framework => &framework_dirs,
+            LibraryKind::Dylib => &library_dirs,
+            LibraryKind::Framework => &framework_dirs,
         };
-        jit.load_library(name, *kind, dirs)?;
+        if let keel_jit::Library::Archive(path) = jit.load_library(name, *kind, dirs)?
+            && !needs_runtime
+        {
+            let archive = Source::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            needs_runtime = link::uses_complex_division(archive.bytes());
+        }
     }
-    jit.load(units)?;
+    if needs_runtime && let Some(runtime) = link::darwin_builtins() {
+        jit.add_archive("libclang_rt.osx.a", runtime);
+    }
     // argv[0] names the program after its first input, as `cc -o` would.
-    let name = std::path::Path::new(&inputs[0])
+    let name = std::path::Path::new(first)
         .file_stem()
-        .map_or_else(|| inputs[0].clone(), |s| s.to_string_lossy().into_owned());
+        .map_or_else(|| first.clone(), |s| s.to_string_lossy().into_owned());
     let argv: Vec<String> = std::iter::once(name).chain(program).collect();
-    let status = jit.run_main(&argv)?;
+    let status = jit.run_executable(units, &argv)?;
     // Returning from main calls exit, which runs atexit handlers and
     // flushes stdio, exactly as for a linked program.
     unsafe extern "C" {

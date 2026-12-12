@@ -609,6 +609,19 @@ fn option_name(raw: &str) -> &str {
 }
 
 fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, String> {
+    parse_options_with(args, command, &mut |_, _| Ok(false))
+}
+
+// The run driver can consume its own arguments here, after any value
+// belonging to the previous C option has already been consumed.
+type ExtraArgs<'a> =
+    dyn FnMut(&str, &mut std::slice::Iter<'_, String>) -> Result<bool, String> + 'a;
+
+fn parse_options_with(
+    args: &[String],
+    command: OptionCommand,
+    extra: &mut ExtraArgs<'_>,
+) -> Result<Options, String> {
     // Like GCC and Clang, C compilations default to the GNU dialect.
     let mut opts = Options {
         gnu11: true,
@@ -630,6 +643,9 @@ fn parse_options(args: &[String], command: OptionCommand) -> Result<Options, Str
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let raw = arg.as_str();
+        if extra(raw, &mut args)? {
+            continue;
+        }
         if c_compilation && warning_groups.parse(raw, &mut opts.c_language) {
             supplied.push(raw);
             continue;
