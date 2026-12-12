@@ -350,39 +350,26 @@ fn implicit_xmm0(name: &str) -> bool {
     matches!(name, "blendvps" | "blendvpd" | "pblendvb" | "sha256rnds2")
 }
 
-const REGISTER: u8 = 1;
-const MEMORY: u8 = 2;
-const IMMEDIATE: u8 = 4;
-/// The operand classes a form operand can take, as [`matches_operand`] and
-/// the compatible spellings in [`match_form`] accept them.
-fn accepts(spec: IsaOperand) -> u8 {
-    match spec.kind {
-        "mem" | "mem_vsibx" | "mem_vsiby" | "agen" | "agen_norel" | "moffs" => MEMORY,
-        "imm" | "abs" | "rel" | "implicit_imm1" => IMMEDIATE,
-        "implicit_reg" => REGISTER,
-        kind if RegisterClass::from_isa_kind(kind).is_some() => REGISTER,
-        _ => REGISTER | MEMORY | IMMEDIATE,
-    }
-}
-fn class(o: &Operand) -> u8 {
-    match o {
-        R(_) => REGISTER,
-        M(_) => MEMORY,
-        I(_) => IMMEDIATE,
-    }
-}
-/// Whether `form` can take operands of these classes in order. [`match_form`]
-/// gives each operand, in order, to a form operand that accepts its class, so
-/// a form failing this cannot match. Mnemonics with many forms, such as
-/// `mov`, reject most of them here.
-fn may_match(form: &IsaForm, classes: &[u8]) -> bool {
-    let mut next = 0;
-    for &spec in form.operands {
-        if classes.get(next).is_some_and(|&c| accepts(spec) & c != 0) {
-            next += 1;
+/// Reject forms that cannot consume the operands in order. Instructions
+/// with implicit operands can skip some form fields. For a register encoded
+/// in the opcode, only one of the eight register numbers is possible.
+fn may_match(form: &IsaForm, mut operands: &[Operand]) -> bool {
+    for spec in form.operands {
+        let Some((op, rest)) = operands.split_first() else {
+            return true;
+        };
+        let matches = match spec.kind {
+            "mem" | "mem_vsibx" | "mem_vsiby" | "agen" | "agen_norel" | "moffs" => {
+                matches!(op, M(_))
+            }
+            "imm" | "abs" | "rel" | "implicit_imm1" => matches!(op, I(_)),
+            _ => matches!(op, R(r) if spec.encoding != "opcode" || r.number & 7 == form.byte & 7),
+        };
+        if matches {
+            operands = rest;
         }
     }
-    next == classes.len()
+    operands.is_empty()
 }
 
 struct Choice<'a> {
@@ -987,10 +974,9 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
     let name = d.name.as_str();
     // `int3` matches before its operands, and an explicit implicit XMM0 has
     // no form operand, so neither can be filtered.
-    let classes: SmallVec<[u8; 4]> = i.operands.iter().map(class).collect();
     let filter = !matches!(i.opcode, Core(CoreOpcode::Int)) && !implicit_xmm0(name);
     for f in mnemonics::forms(i.opcode, name) {
-        if filter && !may_match(f, &classes) {
+        if filter && !may_match(f, &i.operands) {
             continue;
         }
         for p66 in [false, true] {

@@ -232,21 +232,24 @@ fn differential_syntax(cases: Vec<String>, label: &str, att_syntax: bool) {
                         .replace(&format!("rex64 {base} "), &format!("{base}q "))
                 },
             );
-            let gnu = gnu
-                .lines()
-                .map(|s| {
-                    if s.starts_with("vpcmpistriq ")
-                        || tool == "clang"
-                            && (s.starts_with("vpcmpestriq ") || s.starts_with("vpcmpestrmq "))
-                    {
-                        "nop"
-                    } else {
-                        s
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            std::fs::write(&input, format!("{syntax}\n{gnu}")).unwrap();
+            let mut oracle = format!("{syntax}\n");
+            for s in gnu.lines() {
+                if s.starts_with("vpcmpistriq ")
+                    || tool == "clang"
+                        && (s.starts_with("vpcmpestriq ") || s.starts_with("vpcmpestrmq "))
+                {
+                    oracle.push_str("nop");
+                } else if tool == "clang" && (s.starts_with("vgather") || s.starts_with("vpgather"))
+                {
+                    // Clang 18 rejects explicit scalar widths on VSIB operands.
+                    // The gather mnemonic fixes the element width.
+                    oracle.push_str(&s.replace("dword ptr ", "").replace("qword ptr ", ""));
+                } else {
+                    oracle.push_str(s);
+                }
+                oracle.push('\n');
+            }
+            std::fs::write(&input, oracle).unwrap();
         }
         std::fs::copy(
             &input,
