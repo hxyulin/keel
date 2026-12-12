@@ -374,12 +374,13 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   source location. A shared address must satisfy these checks at every use.
   Each load and store keeps its source position so a debugger can change
   the field between accesses.
-- **Constant-offset vector loads.** An ordinary `load.i32x4` whose address is
-  a sole-use, same-block `ptradd` with an i64 constant that fits signed disp32
-  folds to `movdqu xmm, [base + disp]`. The AVX2
-  `load.i32x4; swiden_low.i64x4` cover uses the same address as one m128
-  `vpmovsxdq`. Other vector shapes, 256-bit loads, stores, `i128` (two m64
-  accesses) and indexed vector addresses are excluded.
+- **Constant vector offsets.** With tree selection and full allocation, vector
+  loads and stores can use a signed 32-bit displacement directly. A shared
+  `ptradd` folds only when all its uses can take the address. This keeps
+  each access at its original width and position. Variable vector indices
+  and split `i128` accesses stay separate. The AVX2
+  `load.i32x4; swiden_low.i64x4` cover can also use a single m128 operand
+  on `vpmovsxdq`.
 - **Mask tests.** An i32 or i64 `and` with a literal mask becomes TEST when its
   only use, in the same block, is a branch, a select, or an Eq or Ne compare
   against zero. TEST has the narrowest width that preserves the zero result. Only

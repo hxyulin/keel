@@ -223,7 +223,16 @@ fn memory_address(func: &Function, selection: &Selection, inst: Inst) -> Option<
         InstData::Store { addr, value, .. } => (addr, func.value_type(func.resolve(value))),
         _ => return None,
     };
-    (ty == Type::Ptr || ty.bytes().is_some_and(|size| size <= 8)).then(|| func.resolve(address))
+    let address = func.resolve(address);
+    // Keep vector offsets constant. When a load already owns an outer
+    // displacement, folding its base could silently add a variable index.
+    (ty == Type::Ptr
+        || ty.bytes().is_some_and(|size| size <= 8)
+        || ty.is_vector()
+            && !selection.addresses.contains_key(&address)
+            && ptradd(func, address)
+                .is_some_and(|(_, [_, offset])| crate::fold::iconst(func, offset).is_some()))
+    .then_some(address)
 }
 
 fn ptradd(func: &Function, value: Value) -> Option<(Inst, [Value; 2])> {

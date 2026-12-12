@@ -94,23 +94,20 @@
 	paddq	xmm0, xmm4
 	# v55 = iconst.i64 16
 	# v56 = ptradd v52, v55
-	lea	r9, [r8 + 16]
 	# v57 = load.i64x2 v56
-	movups	xmm4, xmmword ptr [r9]
+	movups	xmm4, xmmword ptr [r8 + 16]
 	# v58 = viadd v49, v57
 	paddq	xmm1, xmm4
 	# v59 = iconst.i64 32
 	# v60 = ptradd v52, v59
-	lea	r9, [r8 + 32]
 	# v61 = load.i64x2 v60
-	movups	xmm4, xmmword ptr [r9]
+	movups	xmm4, xmmword ptr [r8 + 32]
 	# v62 = viadd v50, v61
 	paddq	xmm2, xmm4
 	# v63 = iconst.i64 48
 	# v64 = ptradd v52, v63
-	lea	r9, [r8 + 48]
 	# v65 = load.i64x2 v64
-	movups	xmm4, xmmword ptr [r9]
+	movups	xmm4, xmmword ptr [r8 + 48]
 	# v66 = viadd v51, v65
 	paddq	xmm3, xmm4
 	# v87 = iconst.i64 8

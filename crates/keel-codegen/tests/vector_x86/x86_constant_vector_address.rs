@@ -1,4 +1,4 @@
-//! Bounded disp32 selection for exact ordinary i32x4 loads and closed m128 widening.
+//! Constant displacements for vector memory operations and closed m128 widening.
 use keel_asm_ir::x86::{CpuLevel, Features};
 use keel_codegen::{
     CodegenPipeline, SelectionOptions, SelectionTier,
@@ -304,7 +304,7 @@ fn selection_options_and_symbolic_base_keep_exact_accesses() {
             assert!(text.contains("xmmword ptr ["), "{text}");
         }
     }
-    // Stores of this type have not acquired address selection.
+    // The initial single-use selector leaves shared addresses to the x86 pass.
     let src = source(16, false, 0).replace("store align 1 v4,v1", "store align 1 v4,v3");
     let module = keel_ir::parse(&src).unwrap();
     let f = &module.functions[0];
@@ -315,6 +315,61 @@ fn selection_options_and_symbolic_base_keep_exact_accesses() {
         SelectionOptions::ALL,
     );
     assert!(!plan.covered(insts[1]));
+}
+
+#[test]
+fn selected_vector_displacement_does_not_absorb_an_inner_index() {
+    let m = keel_ir::parse(
+        "func @copy(ptr, i64) -> i32x4 {
+block0(v0:ptr, v1:i64):
+ v2 = ptradd v0, v1
+ v3 = iconst.i64 16
+ v4 = ptradd v2, v3
+ v5 = load.i32x4 align 1 v4
+ return v5
+}",
+    )
+    .unwrap();
+    let (text, _) = compile(
+        &m,
+        SelectionTier::Full,
+        AllocationTier::Full,
+        false,
+        Features::for_level(CpuLevel::V1),
+    );
+    let load = text.lines().find(|l| l.contains("xmmword ptr [")).unwrap();
+    assert!(load.contains(" + 16]") && !load.contains(" * "), "{text}");
+}
+
+#[test]
+fn shared_vector_displacements_keep_the_load_and_store_width() {
+    for (ty, width) in [("i8x16", "xmmword"), ("i32x8", "ymmword")] {
+        for offset in [16, -16, i64::from(i32::MAX) + 1] {
+            let src = source(offset, false, 0)
+                .replace("store align 1 v4,v1", "store align 1 v4,v3")
+                .replace("i32x4", ty);
+            let m = keel_ir::parse(&src).unwrap();
+            let suffix = format!(" + {offset}]");
+            for spilled in [false, true] {
+                let (text, _) = compile(
+                    &m,
+                    SelectionTier::Full,
+                    AllocationTier::Full,
+                    spilled,
+                    Features::for_level(CpuLevel::V3),
+                );
+                let accesses = text
+                    .lines()
+                    .filter(|l| l.contains(width) && l.contains(&suffix))
+                    .count();
+                assert_eq!(
+                    accesses,
+                    if i32::try_from(offset).is_ok() { 2 } else { 0 },
+                    "{text}"
+                );
+            }
+        }
+    }
 }
 
 /// The controls still compile at every selection option set.
