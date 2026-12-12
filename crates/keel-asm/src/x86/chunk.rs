@@ -166,7 +166,10 @@ impl ProgramAssembler {
                     *index += item_offset;
                     line
                 }
-                Entry::Align { line, .. } | Entry::Cfi { line, .. } => line,
+                Entry::Loc { line, .. }
+                | Entry::LiteralData { line, .. }
+                | Entry::Align { line, .. }
+                | Entry::Cfi { line, .. } => line,
                 _ => unreachable!("only typed x86 items can be encoded on a worker"),
             };
             *line = line.saturating_add(line_offset);

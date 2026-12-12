@@ -1046,11 +1046,19 @@ enum Entry {
         sym: SymId,
         line: u32,
     },
-    /// A single, in-range literal data operand, decoded once. Keep bytes rather
+    /// A literal data operand, decoded once. Keep bytes rather
     /// than i128 so this variant does not increase Entry's alignment or size.
     LiteralData {
         bytes: [u8; 8],
         width: u8,
+        line: u32,
+    },
+    /// Keep common typed locations inline. Larger file numbers use Item.
+    Loc {
+        file: u16,
+        source_line: u32,
+        column: u32,
+        prologue_end: bool,
         line: u32,
     },
     /// Directive lines from explicit text (`texts[index]`), applied in order.
@@ -1341,6 +1349,32 @@ impl Items {
         let entry = match item {
             Item::Label(name) => Entry::Label {
                 sym: self.symbols.intern(&name),
+                line,
+            },
+            Item::Directive(Directive::Loc {
+                file,
+                line: source_line,
+                column,
+                prologue_end,
+            }) if let Ok(file) = u16::try_from(file) => Entry::Loc {
+                file,
+                source_line,
+                column,
+                prologue_end,
+                line,
+            },
+            Item::Directive(Directive::Integer {
+                width: width @ (1 | 2 | 4 | 8),
+                expression:
+                    Expression {
+                        add: None,
+                        subtract: None,
+                        constant,
+                    },
+                got: false,
+            }) => Entry::LiteralData {
+                bytes: (constant as u64).to_le_bytes(),
+                width,
                 line,
             },
             Item::Directive(Directive::Align(power)) => Entry::Align { power, line },
@@ -1831,6 +1865,24 @@ fn assemble_items_inner<const PROFILE: bool>(
                     }
                     (a.label(sym), line)
                 }
+                Entry::Loc {
+                    file,
+                    source_line,
+                    column,
+                    prologue_end,
+                    line,
+                } => (
+                    a.shared_directive(
+                        &Directive::Loc {
+                            file: file.into(),
+                            line: source_line,
+                            column,
+                            prologue_end,
+                        },
+                        line as usize,
+                    ),
+                    line,
+                ),
                 Entry::LiteralData { bytes, width, line } => {
                     (a.data_bytes(&bytes[..usize::from(width)]), line)
                 }

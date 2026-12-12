@@ -220,6 +220,49 @@ fn widening_cascades_through_merged_runs_and_max_skip_alignment() {
 }
 
 #[test]
+fn typed_data_and_locations_survive_worker_chunks() {
+    use keel_asm::x86::{ChunkEncoder, ProgramAssembler};
+    use keel_asm_ir::{Directive, Expression};
+
+    let assemble = |file| {
+        let mut first = Program::new();
+        first.directive(Directive::File {
+            index: 1,
+            path: b"t.c".to_vec(),
+        });
+        let mut second = Program::new();
+        second.directive(Directive::Loc {
+            file,
+            line: 70000,
+            column: 80000,
+            prologue_end: true,
+        });
+        second.directive(Directive::Integer {
+            width: 1,
+            expression: Expression::constant(0x190),
+            got: false,
+        });
+        second.x86_instruction(Instruction::parse_intel("ret").unwrap());
+        let mut encoder = ChunkEncoder::new();
+        let mut assembler = ProgramAssembler::new(Features::NONE);
+        for part in [first, second] {
+            assembler.push_encoded_chunk(encoder.encode(part, Features::NONE).unwrap());
+        }
+        assembler.finish()
+    };
+    // Typed integers retain the low byte. Text literals require a checked width.
+    let text = ".file 1 \"t.c\"\n.loc 1 70000 80000 prologue_end\n.byte 0x90\nret";
+    assert_eq!(assemble(1).unwrap(), assemble_object(text).unwrap());
+    // Neither an inline file index nor a wide one may alias the declared file.
+    for file in [2, 65537] {
+        assert_eq!(
+            error(assemble(file)),
+            (2, "location references undeclared file".into())
+        );
+    }
+}
+
+#[test]
 fn worker_chunks_preserve_symbol_order_and_rebase_relaxation_records() {
     use keel_asm::x86::{ChunkEncoder, ProgramAssembler};
     use keel_asm_ir::{Directive, Expression};
