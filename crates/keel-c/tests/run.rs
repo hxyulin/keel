@@ -1297,6 +1297,30 @@ fn rejected() {
             "error: goto enters an unevaluated operand",
         ),
         (
+            "int f(void) { goto a; return ({ a: 1; }); }",
+            "error: goto enters a statement expression",
+        ),
+        (
+            "int f(int n) { switch (n) { default: return ({ case 1:; 2; }); } }",
+            "error: switch enters a statement expression",
+        ),
+        (
+            "int f(int n) { (void)sizeof(({ goto end; 1; })); int a[n]; end:return 0; }",
+            "error: goto enters the scope of a variably modified declaration",
+        ),
+        (
+            "int f(int n) { (void)_Generic(n, int:1, default:({ goto *&&end; 1; })); typedef int Row[n]; end:return 0; }",
+            "error: goto enters the scope of a variably modified declaration",
+        ),
+        (
+            "void c(int *); int f(void) { (void)__builtin_choose_expr(1, 0, ({ goto end; 1; })); int x __attribute__((cleanup(c)))=1; end:return 0; }",
+            "error: goto bypasses initialization of a cleanup local",
+        ),
+        (
+            "int f(void) { void *p=&&end; (void)sizeof(({ goto *p; 1; })); end:return 0; }",
+            "error: computed goto across",
+        ),
+        (
             "void f(void) { break; }",
             "error: `break` outside a loop or switch",
         ),

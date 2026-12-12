@@ -13,6 +13,7 @@
 
 mod aliases;
 mod asm;
+mod labels;
 mod registers;
 mod unused;
 
@@ -25,6 +26,8 @@ use crate::types::*;
 use crate::{Error, Loc};
 use keel_ir::Target;
 use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use labels::{Barrier, Labels};
+pub(crate) use labels::{LabelDepths, LabelUse};
 use smallvec::SmallVec;
 
 pub type R<T> = Result<T, Error>;
@@ -435,6 +438,7 @@ pub struct Declarator<'a> {
 }
 
 pub(crate) struct SwitchCtx<'a> {
+    region: usize,
     pub ty: Ty<'a>,
     pub cases: Vec<SwitchCase>,
     /// Disjoint case ranges, keyed by the ordered start key, for overlap checks.
@@ -447,15 +451,13 @@ pub(crate) struct SwitchCtx<'a> {
 pub(crate) struct FuncState<'a> {
     pub locals: Vec<Local<'a>>,
     unused_objects: Option<unused::Objects>,
-    labels: unused::Labels<'a>,
+    labels: Labels<'a>,
     /// How many loop bodies enclose the statement being parsed.
     loops: usize,
     /// Pending captures, consumed by the declaration or type-name expression.
     pub vla_bounds: Vec<(LocalId, Expr<'a>)>,
     pub has_vm: bool,
     has_cleanup: bool,
-    /// A named label or switch can require a declaration-lifetime check.
-    has_jump_target: bool,
     pub cleanup_unsupported_exit: Option<(Loc, &'static str)>,
     /// Direct calls retained for cleanup contract checks after all redeclarations.
     pub direct_calls: Vec<(usize, Loc)>,
@@ -1280,19 +1282,24 @@ impl<'a> Parser<'a> {
     }
 
     /// Opens a block scope in a function, giving its index.
-    pub(crate) fn push_block(&mut self) -> usize {
+    pub(crate) fn push_block(&mut self, statement_expr: bool) -> usize {
         self.push_scope();
         let fs = self.fs.as_mut().unwrap();
         fs.scopes.push(fs.scope);
         let id = fs.scopes.len() - 1;
         fs.scope = Some(id);
+        if statement_expr {
+            fs.labels.enter(fs.scope, Barrier::StatementExpr);
+        }
         id
     }
 
     pub(crate) fn pop_block(&mut self) {
         self.pop_scope();
         let fs = self.fs.as_mut().unwrap();
-        fs.scope = fs.scopes[fs.scope.unwrap()];
+        let scope = fs.scope.unwrap();
+        fs.labels.leave(scope);
+        fs.scope = fs.scopes[scope];
     }
 
     /// The scope tables' key for interned `name`: interning gives each
@@ -1880,10 +1887,14 @@ impl<'a> Parser<'a> {
                         "variably modified types require automatic block storage in this milestone",
                     ));
                 }
-                self.fs.as_mut().unwrap().has_vm = true;
-                if spec.storage == Storage::Typedef {
-                    out.push(Stmt::VmTypedef);
-                }
+                let fs = self.fs.as_mut().unwrap();
+                fs.has_vm = true;
+                let barrier = if spec.storage != Storage::Typedef && d.ty.runtime_sized() {
+                    Barrier::Vla
+                } else {
+                    Barrier::Vm
+                };
+                fs.labels.enter(fs.scope, barrier);
             }
             // The specifiers' qualifiers are on the object only if the
             // declarator adds nothing but arrays: `const char *a[2]` is an
@@ -2163,6 +2174,7 @@ impl<'a> Parser<'a> {
                     }
                     let fs = self.fs.as_mut().unwrap();
                     fs.has_cleanup = true;
+                    fs.labels.enter(fs.scope, Barrier::Cleanup);
                     let local = &mut fs.locals[id];
                     local.in_memory = true;
                     local.cleanup = cleanup;
@@ -2785,8 +2797,9 @@ impl<'a> Parser<'a> {
         if let Some(objects) = fs.unused_objects {
             objects.local_warnings(self.language.unused, &ids, &fs.locals, &mut self.warnings);
         }
-        fs.labels
-            .check(self.language.unused.labels, &mut self.warnings)?;
+        let label_depths =
+            fs.labels
+                .check(body, self.language.unused.labels, &mut self.warnings)?;
         if fs.has_cleanup
             && let Some((loc, kind)) = fs.cleanup_unsupported_exit
         {
@@ -2795,14 +2808,14 @@ impl<'a> Parser<'a> {
                 format!("{kind} in a function containing cleanup locals is not supported yet"),
             ));
         }
-        let mut def = FuncDef {
+        let def = FuncDef {
             global: g,
             ty: fty,
             params: ids,
             locals: fs.locals,
             has_vm: fs.has_vm,
             has_cleanup: fs.has_cleanup,
-            cleanup_jumps: Default::default(),
+            label_depths,
             direct_calls: if fs.has_cleanup {
                 fs.direct_calls
             } else {
@@ -2816,9 +2829,6 @@ impl<'a> Parser<'a> {
             loc,
             nodes,
         };
-        if fs.has_jump_target && (def.has_cleanup || def.has_vm) {
-            def.cleanup_jumps = crate::cleanup_jumps::CleanupJumps::analyze(&def)?;
-        }
         self.funcs.push(def);
         let global = &mut self.globals[g];
         global.func = Some(self.funcs.len() - 1);
@@ -4290,7 +4300,6 @@ impl<'a> Parser<'a> {
             vla_bounds: Vec::new(),
             has_vm: false,
             has_cleanup: false,
-            has_jump_target: false,
             cleanup_unsupported_exit: None,
             direct_calls: Vec::new(),
             scopes: Vec::new(),
@@ -5307,7 +5316,7 @@ impl<'a> Parser<'a> {
                 "for" => {
                     self.advance();
                     self.expect("(")?;
-                    let scope = self.push_block();
+                    let scope = self.push_block(false);
                     let init = if self.eat(";") {
                         None
                     } else if self.is_declaration_start() {
@@ -5370,8 +5379,8 @@ impl<'a> Parser<'a> {
                     }
                     self.expect(")")?;
                     let fs = self.fs.as_mut().unwrap();
-                    fs.has_jump_target = true;
                     fs.switches.push(SwitchCtx {
+                        region: fs.labels.current,
                         ty: cond.ty,
                         cases: Vec::new(),
                         case_ranges: Default::default(),
@@ -5446,12 +5455,22 @@ impl<'a> Parser<'a> {
                             return Err(Error::new(loc, "`goto *` needs a pointer"));
                         }
                         self.expect(";")?;
+                        let fs = self.fs.as_mut().unwrap();
+                        if let ExprKind::LabelAddr(index) = e.kind {
+                            let name = fs.label_addrs[index - 1];
+                            fs.labels.reference(name, name, loc, LabelUse::Goto);
+                        } else {
+                            fs.labels.computed(loc)?;
+                        }
                         return Ok(Stmt::GotoIndirect(e));
                     }
                     let loc = self.loc();
                     let label = self.ident()?;
                     self.expect(";")?;
-                    return Ok(Stmt::Goto(self.reference_label(label, loc), loc));
+                    return Ok(Stmt::Goto(
+                        self.reference_label(label, loc, LabelUse::Goto),
+                        loc,
+                    ));
                 }
                 "asm" | "__asm" | "__asm__" => {
                     self.require_native_layout(loc, "inline assembly")?;
@@ -5464,7 +5483,7 @@ impl<'a> Parser<'a> {
             }
         }
         if self.eat("{") {
-            let scope = self.push_block();
+            let scope = self.push_block(false);
             let items = self.nested(BRACKET, |p| p.block_items(false))?;
             self.pop_block();
             return Ok(Stmt::Scoped(scope, items));
@@ -5550,7 +5569,6 @@ impl<'a> Parser<'a> {
             let attrs = self.ignored_attributes()?;
             let label = self.resolve_label(word);
             if let Some(state) = &mut self.fs {
-                state.has_jump_target = true;
                 state.labels.declaration(word, label, loc, attrs.unused);
             }
             return Ok(Some(Stmt::Label(label)));
@@ -5569,9 +5587,11 @@ impl<'a> Parser<'a> {
             None
         };
         self.expect(":")?;
-        let Some(sw) = self.fs.as_mut().unwrap().switches.last_mut() else {
+        let fs = self.fs.as_mut().unwrap();
+        let Some(sw) = fs.switches.last_mut() else {
             return Err(Error::new(loc, format!("`{word}` outside a switch")));
         };
+        fs.labels.case(sw.region, loc)?;
         let label = sw.labels;
         sw.labels += 1;
         match values {

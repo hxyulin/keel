@@ -88,7 +88,6 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.set_loc(e.loc);
                 self.full_expression(|fg| fg.discard(e))?;
             }
-            Stmt::VmTypedef => {}
             Stmt::Init(id, init, loc) => {
                 self.ensure_block();
                 self.mark_switch_work();
@@ -405,7 +404,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     warnings.goto(self.b.current_block());
                 }
                 if !self.exit_actions.is_empty() {
-                    self.emit_exit_actions(self.def.cleanup_jumps.depth(label))?;
+                    self.emit_exit_actions(self.def.label_depths.depth(label))?;
                 }
                 let block = self.label_block(label);
                 self.jump_to(block);
@@ -417,7 +416,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     && let ExprKind::LabelAddr(label) = target.kind
                 {
                     let label = self.def.label_addrs[label - 1];
-                    self.emit_exit_actions(self.def.cleanup_jumps.depth(label))?;
+                    self.emit_exit_actions(self.def.label_depths.depth(label))?;
                     let block = self.label_block(label);
                     self.jump_to(block);
                     return Ok(());

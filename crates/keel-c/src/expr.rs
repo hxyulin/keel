@@ -1011,7 +1011,7 @@ impl<'a> Parser<'a> {
                 // dispatch tables need.
                 self.advance();
                 let name = self.ident()?;
-                let name = self.reference_label(name, loc);
+                let name = self.reference_label(name, loc, crate::parse::LabelUse::Address);
                 let Some(fs) = self.fs.as_mut() else {
                     return Err(Error::new(loc, "`&&label` outside a function"));
                 };
@@ -1464,7 +1464,7 @@ impl<'a> Parser<'a> {
                 if self.fs.is_none() {
                     return Err(Error::new(loc, "statement expression outside a function"));
                 }
-                let scope = self.push_block();
+                let scope = self.push_block(true);
                 let mut stmts = self.nested(BRACKET, |p| p.block_items(true))?;
                 self.pop_block();
                 self.expect(")")?;

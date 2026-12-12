@@ -4,9 +4,6 @@ use crate::ast::{Expr, ExprKind, ExprUse, Init, Stmt};
 pub(crate) trait Visitor<'a>: Sized {
     type Error;
 
-    // Cleanup tracking needs a loop's body before its trailing expression.
-    const LOOP_BODY_FIRST: bool = false;
-
     fn statement(&mut self, stmt: &Stmt<'a>) -> Result<(), Self::Error> {
         walk_stmt(self, stmt)
     }
@@ -70,7 +67,10 @@ pub(crate) fn walk_stmt<'a, V: Visitor<'a>>(v: &mut V, stmt: &Stmt<'a>) -> Resul
             v.expr(cond)?;
             v.statement(body)
         }
-        Stmt::DoWhile(body, cond) => loop_tail(v, body, Some(cond)),
+        Stmt::DoWhile(body, cond) => {
+            v.expr(cond)?;
+            v.statement(body)
+        }
         Stmt::For {
             init,
             cond,
@@ -83,10 +83,12 @@ pub(crate) fn walk_stmt<'a, V: Visitor<'a>>(v: &mut V, stmt: &Stmt<'a>) -> Resul
             if let Some(cond) = cond {
                 v.expr(cond)?;
             }
-            loop_tail(v, body, *step)
+            if let Some(step) = step {
+                v.expr(step)?;
+            }
+            v.statement(body)
         }
         Stmt::Declare(_)
-        | Stmt::VmTypedef
         | Stmt::Case(..)
         | Stmt::Fallthrough
         | Stmt::Break(_)
@@ -95,23 +97,6 @@ pub(crate) fn walk_stmt<'a, V: Visitor<'a>>(v: &mut V, stmt: &Stmt<'a>) -> Resul
         | Stmt::Goto(..)
         | Stmt::Label(_) => Ok(()),
     }
-}
-
-fn loop_tail<'a, V: Visitor<'a>>(
-    v: &mut V,
-    body: &Stmt<'a>,
-    trailing: Option<&Expr<'a>>,
-) -> Result<(), V::Error> {
-    if V::LOOP_BODY_FIRST {
-        v.statement(body)?;
-    }
-    if let Some(expr) = trailing {
-        v.expr(expr)?;
-    }
-    if !V::LOOP_BODY_FIRST {
-        v.statement(body)?;
-    }
-    Ok(())
 }
 
 pub(crate) fn walk_expr<'a, V: Visitor<'a>>(v: &mut V, expr: &Expr<'a>) -> Result<(), V::Error> {

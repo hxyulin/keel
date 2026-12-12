@@ -35,7 +35,6 @@ mod arena;
 mod ast;
 mod ast_visit;
 mod batch;
-mod cleanup_jumps;
 mod complex_eval;
 mod debug;
 mod eval;

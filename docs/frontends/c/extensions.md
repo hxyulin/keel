@@ -189,9 +189,11 @@ its saved stack position in the same reverse order as cleanup callbacks.
 A `goto` or a `switch` dispatch cannot enter a region past its declaration.
 Keel diagnoses `alloca` in functions with variably modified types.
 
-In functions containing cleanup locals or variably modified types, a jump
-can leave a statement expression or stay inside it. Keel rejects entry from
-outside. The parser checks these rules even in unused inline bodies.
+A direct jump can leave a statement expression or stay inside it. Keel
+rejects entry from outside. The parser checks jumps in unused inline bodies
+and discarded operands, including those of `sizeof`, `_Generic` and
+`__builtin_choose_expr`. A label can precede a declaration in a compound
+statement. An unbraced loop or selection body still requires a statement.
 
 Literal `goto *&&label` follows the direct-jump rules. Dynamic computed gotos
 use every address-taken label as a possible destination. Each target must

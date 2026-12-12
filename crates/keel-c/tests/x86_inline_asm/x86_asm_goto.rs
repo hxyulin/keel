@@ -256,6 +256,10 @@ fn unsupported_goto_contracts_are_diagnosed() {
             "int f(int n){asm goto(\"\"::::hit); int a[n]; hit:return 0;}",
             "goto enters the scope",
         ),
+        (
+            "int f(int n){(void)sizeof(({asm goto(\"\"::::hit); 1;})); int a[n]; hit:return 0;}",
+            "goto enters the scope",
+        ),
     ] {
         let error = compile(source).unwrap_err();
         assert!(

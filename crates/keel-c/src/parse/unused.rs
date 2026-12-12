@@ -1,4 +1,4 @@
-//! Source uses of declarations and labels for the unused-warning group.
+//! Source uses of declarations for the unused-warning group.
 
 use super::{Attrs, Error, Expr, ExprKind, Global, HashSet, Loc, Local, LocalId, Parser, Stmt, Ty};
 use crate::UnusedWarnings;
@@ -121,52 +121,6 @@ impl Objects {
     }
 }
 
-/// The labels of a function: names in the source, unique names, locations.
-#[derive(Default)]
-pub(super) struct Labels<'a> {
-    /// The last part says whether `unused` silences the warning.
-    declarations: Vec<(&'a str, &'a str, Loc, bool)>,
-    references: Vec<(&'a str, &'a str, Loc)>,
-}
-
-impl<'a> Labels<'a> {
-    pub(super) fn declaration(
-        &mut self,
-        source: &'a str,
-        resolved: &'a str,
-        loc: Loc,
-        unused: bool,
-    ) {
-        self.declarations.push((source, resolved, loc, unused));
-    }
-
-    pub(super) fn check(self, warn_unused: bool, warnings: &mut Vec<Error>) -> Result<(), Error> {
-        let mut declared = HashSet::default();
-        for &(source, resolved, loc, _) in &self.declarations {
-            if !declared.insert(resolved) {
-                return Err(Error::new(loc, format!("duplicate label `{source}`")));
-            }
-        }
-        for &(source, resolved, loc) in &self.references {
-            if !declared.contains(resolved) {
-                return Err(Error::new(loc, format!("undefined label `{source}`")));
-            }
-        }
-        if warn_unused {
-            let referenced: HashSet<_> = self.references.iter().map(|r| r.1).collect();
-            for (source, resolved, loc, unused) in self.declarations {
-                if !unused && !referenced.contains(resolved) {
-                    warnings.push(Error::new(
-                        loc,
-                        format!("unused label `{source}` [-Wunused-label]"),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Typedefs {
     declarations: Vec<(usize, Loc)>,
@@ -217,15 +171,6 @@ impl<'a> Parser<'a> {
         {
             objects.write(id);
         }
-    }
-
-    /// Records a use of the label `name` and returns its unique name.
-    pub(crate) fn reference_label(&mut self, name: &'a str, loc: Loc) -> &'a str {
-        let resolved = self.resolve_label(name);
-        if let Some(state) = &mut self.fs {
-            state.labels.references.push((name, resolved, loc));
-        }
-        resolved
     }
 
     pub(crate) fn discarded_statement_items(&mut self, items: &[Stmt<'a>]) {

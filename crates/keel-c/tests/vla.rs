@@ -335,6 +335,10 @@ fn unsupported_variably_modified_cases_are_diagnosed() {
             "goto enters the scope",
         ),
         (
+            "int f(int n){ {int a[n]; back:; (void)({0;});} {int b[n]; goto back;} }",
+            "goto enters the scope",
+        ),
+        (
             "int f(int n){ void *p=&&end; {int a[n]; goto *p;} end:return 0; }",
             "computed goto across",
         ),
@@ -439,6 +443,7 @@ fn parameter_scope_and_constraint_differential_clang() {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let accepted = [
+        "int f(int n) { int a[n]; (void)sizeof(({goto done; 1;})); done:return sizeof a; }",
         "int f(int n, int a[n]) { goto end; end: switch(n) { default: return 0; } }",
         "int f(int n) { int a[n]; void *p=&&done; goto *p; done: return sizeof a; }",
         "typedef int T; int f(int T, int a[T]); T v; int f(int T, int *a) { return a[T-1]; }",
