@@ -344,9 +344,9 @@ fn lower_aggregate_boundary(
     }
     // Virtual result words already collected at returns need no i128
     // pack or split. Leave less regular aggregate wrappers to the ABI lowerer.
-    if let std::borrow::Cow::Owned(words) =
-        crate::aggregate_results::promote_exits(func, false, goal, Pieces::pair)
-    {
+    let mut words = std::borrow::Cow::Borrowed(func);
+    crate::aggregate_results::promote_exits(&mut words, false, goal, Pieces::pair);
+    if let std::borrow::Cow::Owned(words) = words {
         return Some(words);
     }
     aggregate_boundary::lower(func, call_alignment)
@@ -474,18 +474,17 @@ pub(crate) fn compile_output<'module>(
         let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
         let func = boundary.as_ref().unwrap_or(original);
         let pieces = aggregate_inputs::register_pieces;
-        let promoted = crate::aggregate_results::promote(func, debug, pieces);
-        let promoted =
-            crate::aggregate_results::promote_exits(&promoted, debug, emission.goal, pieces);
-        let promoted_inputs = aggregate_inputs::promote(&promoted, debug, call_alignment);
-        let promoted_outputs = crate::aggregate_outputs::promote(&promoted_inputs, debug, |sig| {
+        let mut promoted = crate::aggregate_results::promote(func, debug, pieces);
+        crate::aggregate_results::promote_exits(&mut promoted, debug, emission.goal, pieces);
+        aggregate_inputs::promote(&mut promoted, debug, call_alignment);
+        crate::aggregate_outputs::promote(&mut promoted, debug, |sig| {
             aggregate_outputs::plan(
                 sig,
                 call_alignment,
                 emission.goal == crate::CodegenGoal::Size && !func.attrs.optnone,
             )
         });
-        let lowered = vector::lower(&promoted_outputs, features);
+        let lowered = vector::lower(&promoted, features);
         let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
         let mut compiler = FunctionCompiler::new(
             &func,
@@ -1804,7 +1803,12 @@ impl<'a> FunctionCompiler<'a> {
             .then(crate::text::Text::default);
         self.buffered = buffer_code;
         if buffer_code {
-            self.out = Output::new(true);
+            // Allow one machine instruction and, for assembly, one comment
+            // per IR instruction, plus room for the function prologue.
+            let count = func.layout_insts().size_hint().0;
+            self.out = Output::Structured(keel_asm_ir::Program {
+                items: Vec::with_capacity(8 + count * (1 + usize::from(comment.is_some()))),
+            });
         } else {
             self.out.begin_function(out);
         }

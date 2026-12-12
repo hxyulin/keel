@@ -119,11 +119,11 @@ impl Home {
     }
 }
 
-pub(crate) fn promote<'f>(
-    func: &'f Function,
+pub(crate) fn promote(
+    func: &mut Cow<'_, Function>,
     debug: bool,
     plan: impl Fn(&Signature) -> Option<Plan>,
-) -> Cow<'f, Function> {
+) {
     if debug
         || func.num_stack_slots() == 0
         || func.num_values() > 100_000
@@ -132,7 +132,7 @@ pub(crate) fn promote<'f>(
         || func.personality.is_some()
         || func.sig.returns_twice
     {
-        return Cow::Borrowed(func);
+        return;
     }
     let mut plans: FxHashMap<_, _> = func
         .callees()
@@ -144,7 +144,7 @@ pub(crate) fn promote<'f>(
         })
         .collect();
     if plans.is_empty() {
-        return Cow::Borrowed(func);
+        return;
     }
 
     let mut homes = FxHashMap::<StackSlot, Home>::default();
@@ -157,9 +157,9 @@ pub(crate) fn promote<'f>(
                 id: Intrinsic::FrameAddress,
                 ..
             } => {
-                return Cow::Borrowed(func);
+                return;
             }
-            data if crate::lowering::returns_twice(func, data) => return Cow::Borrowed(func),
+            data if crate::lowering::returns_twice(func, data) => return,
             InstData::Intrinsic {
                 id: Intrinsic::StackAlloc | Intrinsic::StackSave | Intrinsic::StackRestore,
                 ..
@@ -191,7 +191,7 @@ pub(crate) fn promote<'f>(
     }
     calls.retain(|(_, callee)| plans.contains_key(callee));
     if calls.is_empty() || homes.is_empty() && plans.values().all(|plan| !plan.load) {
-        return Cow::Borrowed(func);
+        return;
     }
 
     for (_, inst) in func.layout_insts() {
@@ -293,9 +293,9 @@ pub(crate) fn promote<'f>(
         .filter(|(_, callee)| !blocked.contains(callee))
         .peekable();
     if calls.peek().is_none() {
-        return Cow::Borrowed(func);
+        return;
     }
-    let mut output = func.clone();
+    let output = func.to_mut();
     let mut rewritten = FxHashSet::default();
     // A function has one declaration per callee, so every call to a changed
     // declaration must cross the exact same physical ABI as before.
@@ -304,9 +304,10 @@ pub(crate) fn promote<'f>(
         if rewritten.insert(callee) {
             output.callee_mut(callee).sig = plan.signature.clone();
         }
-        let InstData::Call { args, .. } = func.inst_data(site) else {
+        let InstData::Call { args, .. } = output.inst_data_mut(site) else {
             unreachable!()
         };
+        let args = std::mem::take(args);
         // Copy remaining byval arguments in their original evaluation order.
         // The layout's parameter order can differ when an argument is rolled
         // back to the stack while a later argument still occupies a register.
@@ -322,12 +323,12 @@ pub(crate) fn promote<'f>(
                 let stored = stored.iter();
                 Some(
                     stored
-                        .map(|&piece| read_stored(&mut output, site, piece, pieces.ty))
+                        .map(|&piece| read_stored(output, site, piece, pieces.ty))
                         .collect(),
                 )
             } else {
                 debug_assert!(plan.load);
-                Some(load_pieces(&mut output, site, arg, pieces))
+                Some(load_pieces(output, site, arg, pieces))
             };
         }
         let mut values = Vec::with_capacity(plan.signature.params.len());
@@ -350,9 +351,8 @@ pub(crate) fn promote<'f>(
             .flatten()
             .any(|p| p.ty.is_float())
     }) {
-        fold_bitcasts(&mut output);
+        fold_bitcasts(output);
     }
-    Cow::Owned(output)
 }
 
 fn read_stored(f: &mut Function, site: Inst, piece: Piece, ty: Type) -> Value {

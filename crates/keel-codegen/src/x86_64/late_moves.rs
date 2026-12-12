@@ -631,7 +631,10 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
             _ => None,
         })
         .collect();
-    let mut incoming = FxHashMap::<_, Vec<_>>::default();
+    // Labels and branches are disjoint. Each label heads a list of its
+    // incoming branches in descending item order. That lets the initial
+    // sweep stop at the first forward branch.
+    let mut incoming = vec![usize::MAX; items.len()];
     let flow: Vec<_> = items
         .iter()
         .enumerate()
@@ -671,7 +674,7 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
                     {
                         info.target = Some(target);
                         info.reads = 0;
-                        incoming.entry(target).or_default().push(index);
+                        incoming[index] = std::mem::replace(&mut incoming[target], index);
                     }
                 }
                 Opcode::Call => {
@@ -714,13 +717,13 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
     before[items.len()] = ALL_GPRS;
     let mut pending = Vec::new();
     let mut queued = vec![false; items.len()];
-    let enqueue = |label, first, pending: &mut Vec<usize>, queued: &mut [bool]| {
-        if let Some(branches) = incoming.get(&label) {
-            for &branch in branches {
-                if branch >= first && !std::mem::replace(&mut queued[branch], true) {
-                    pending.push(branch);
-                }
+    let enqueue = |label: usize, first, pending: &mut Vec<usize>, queued: &mut [bool]| {
+        let mut branch = incoming[label];
+        while branch != usize::MAX && branch >= first {
+            if !std::mem::replace(&mut queued[branch], true) {
+                pending.push(branch);
             }
+            branch = incoming[branch];
         }
     };
     // The initial reverse sweep already visits fallthrough predecessors and

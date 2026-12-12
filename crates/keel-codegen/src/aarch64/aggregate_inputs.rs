@@ -38,12 +38,7 @@ impl ArgumentLocation for ArgLoc {
     }
 }
 
-pub(super) fn promote(
-    f: &Function,
-    debug: bool,
-    linux: bool,
-    scheduled: bool,
-) -> Cow<'_, Function> {
+pub(super) fn promote(f: &mut Cow<'_, Function>, debug: bool, linux: bool, scheduled: bool) {
     // Large dispatches trade register lifetimes for a smaller frame.
     if !scheduled
         || debug
@@ -56,7 +51,7 @@ pub(super) fn promote(
             matches!(f.inst_data(inst), InstData::Switch { cases, .. } if cases.len() >= 24)
         })
     {
-        return Cow::Borrowed(f);
+        return;
     }
 
     aggregate_inputs::promote(f, debug, |sig| {
@@ -99,7 +94,8 @@ block0(v0:ptr, v1:i64, v2:ptr, v3:i64, v4:i64, v5:i64, v6:ptr, v7:i64):
         let module = keel_ir::parse(source).unwrap();
         let original = &module.functions[0];
         for linux in [false, true] {
-            let candidate = promote(original, false, linux, true);
+            let mut candidate = Cow::Borrowed(original);
+            promote(&mut candidate, false, linux, true);
             assert!(matches!(candidate, Cow::Owned(_)));
             let byval_positions: Vec<_> = candidate
                 .sig
@@ -112,10 +108,9 @@ block0(v0:ptr, v1:i64, v2:ptr, v3:i64, v4:i64, v5:i64, v6:ptr, v7:i64):
                 .collect();
             assert_eq!(byval_positions, [8]);
             keel_ir::verify_module(&keel_ir::parse(&format!("{candidate}")).unwrap()).unwrap();
-            assert!(matches!(
-                promote(original, false, linux, false),
-                Cow::Borrowed(_)
-            ));
+            let mut unscheduled = Cow::Borrowed(original);
+            promote(&mut unscheduled, false, linux, false);
+            assert!(matches!(unscheduled, Cow::Borrowed(_)));
         }
 
         let escaped = source.replace(
@@ -123,9 +118,8 @@ block0(v0:ptr, v1:i64, v2:ptr, v3:i64, v4:i64, v5:i64, v6:ptr, v7:i64):
             "    call @observe(v0)\n    call @observe(v2)\n    v8 =",
         );
         let escaped = keel_ir::parse(&escaped).unwrap();
-        assert!(matches!(
-            promote(&escaped.functions[0], false, false, true),
-            Cow::Borrowed(_)
-        ));
+        let mut candidate = Cow::Borrowed(&escaped.functions[0]);
+        promote(&mut candidate, false, false, true);
+        assert!(matches!(candidate, Cow::Borrowed(_)));
     }
 }

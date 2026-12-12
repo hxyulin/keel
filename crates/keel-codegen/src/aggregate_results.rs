@@ -100,6 +100,8 @@ struct Home {
     escaped: bool,
 }
 
+/// Keep one copy of the IR across result, exit and argument promotion.
+/// Each later pass edits this function only after checking eligibility.
 pub(crate) fn promote(func: &Function, debug: bool, pieces: ResultPieces) -> Cow<'_, Function> {
     if debug
         || func.num_stack_slots() == 0
@@ -379,13 +381,13 @@ pub(crate) fn is_integer_pair(layout: &Layout) -> bool {
 /// Return the registers directly when the virtual result address is only
 /// used by exact scalar stores in return blocks.
 pub(crate) fn promote_exits(
-    func: &Function,
+    func: &mut Cow<'_, Function>,
     debug: bool,
     goal: crate::CodegenGoal,
     pieces: ResultPieces,
-) -> Cow<'_, Function> {
+) {
     let Some(pieces) = register_result(&func.sig, pieces) else {
-        return Cow::Borrowed(func);
+        return;
     };
     if debug
         || !matches!(goal, crate::CodegenGoal::Speed | crate::CodegenGoal::Size)
@@ -401,14 +403,14 @@ pub(crate) fn promote_exits(
         || !func.attrs.contract.parameter_ranges.is_empty()
         || !func.restrict_params.is_empty()
     {
-        return Cow::Borrowed(func);
+        return;
     }
     let Some(entry) = func.entry_block() else {
-        return Cow::Borrowed(func);
+        return;
     };
     let low = func.block_params(entry)[0];
     if func.resolve(low) != low {
-        return Cow::Borrowed(func);
+        return;
     }
 
     let mut upper = FxHashMap::default();
@@ -426,7 +428,7 @@ pub(crate) fn promote_exits(
         ) || crate::lowering::returns_twice(func, data)
             || data.branch_dests().iter().any(|dest| dest.block == entry)
         {
-            return Cow::Borrowed(func);
+            return;
         }
         if let InstData::Binary {
             op: BinaryOp::Ptradd,
@@ -438,7 +440,7 @@ pub(crate) fn promote_exits(
         {
             let high = func.first_result(inst);
             if func.resolve(high) != high {
-                return Cow::Borrowed(func);
+                return;
             }
             upper.insert(high, (inst, offset as usize));
         }
@@ -466,16 +468,16 @@ pub(crate) fn promote_exits(
                         || stored == low
                         || upper.contains_key(&stored)
                     {
-                        return Cow::Borrowed(func);
+                        return;
                     }
                     let Some(width) = scalar_bytes(func.value_type(*value)) else {
-                        return Cow::Borrowed(func);
+                        return;
                     };
                     let overlaps = |&(at, bytes, ..): &(usize, usize, Inst, Value)| {
                         at < offset + width && offset < at + bytes
                     };
                     if stores.iter().any(overlaps) {
-                        return Cow::Borrowed(func);
+                        return;
                     }
                     stores.push((offset, width, inst, *value));
                 }
@@ -487,7 +489,7 @@ pub(crate) fn promote_exits(
                             at <= offset && offset + pieces.width() <= at + bytes
                         });
                         let Some(&(at, _, store, value)) = whole else {
-                            return Cow::Borrowed(func);
+                            return;
                         };
                         values.push((store, value, offset - at));
                     }
@@ -500,26 +502,26 @@ pub(crate) fn promote_exits(
                         escaped |= operand == low || upper.contains_key(&operand);
                     });
                     if escaped {
-                        return Cow::Borrowed(func);
+                        return;
                     }
                 }
             }
         }
         if !stores.is_empty() {
-            return Cow::Borrowed(func);
+            return;
         }
     }
     if exits.is_empty() {
-        return Cow::Borrowed(func);
+        return;
     }
 
-    let mut output = func.clone();
+    let output = func.to_mut();
     use_register_results(&mut output.sig, pieces);
     output.remove_block_param(entry, 0);
     for (ret, values, stores) in exits {
         let args = values
             .into_iter()
-            .map(|(store, value, offset)| read_piece(&mut output, store, value, offset, pieces.ty))
+            .map(|(store, value, offset)| read_piece(output, store, value, offset, pieces.ty))
             .collect();
         for (_, _, store, _) in stores {
             output.remove_inst(store);
@@ -530,9 +532,8 @@ pub(crate) fn promote_exits(
         output.remove_inst(inst);
     }
     if pieces.ty.is_float() {
-        fold_bitcasts(&mut output);
+        fold_bitcasts(output);
     }
-    Cow::Owned(output)
 }
 
 /// The `ty` stored `offset` bytes into `register`'s value.
@@ -674,9 +675,9 @@ mod tests {
         let module = keel_ir::parse(source).unwrap();
         keel_ir::verify_module(&module).unwrap();
         for goal in [CodegenGoal::Speed, CodegenGoal::Size] {
-            let Cow::Owned(promoted) =
-                promote_exits(&module.functions[0], false, goal, Pieces::pair)
-            else {
+            let mut promoted = Cow::Borrowed(&module.functions[0]);
+            promote_exits(&mut promoted, false, goal, Pieces::pair);
+            let Cow::Owned(promoted) = promoted else {
                 panic!("two register results expected for {goal:?}");
             };
             keel_ir::verify(&promoted).unwrap();
@@ -685,11 +686,10 @@ mod tests {
             for replacement in ["store volatile v1,v0", "call @observe(v0)\nstore v1,v0"] {
                 let module = keel_ir::parse(&source.replace("store v1,v0", replacement)).unwrap();
                 keel_ir::verify_module(&module).unwrap();
+                let mut candidate = Cow::Borrowed(&module.functions[0]);
+                promote_exits(&mut candidate, false, goal, Pieces::pair);
                 assert!(
-                    matches!(
-                        promote_exits(&module.functions[0], false, goal, Pieces::pair),
-                        Cow::Borrowed(_),
-                    ),
+                    matches!(candidate, Cow::Borrowed(_)),
                     "{goal:?}: {replacement}",
                 );
             }

@@ -55,7 +55,7 @@ impl ArgumentLocation for ArgLoc {
     }
 }
 
-pub(super) fn promote(f: &Function, debug: bool, call_alignment: u32) -> Cow<'_, Function> {
+pub(super) fn promote(f: &mut Cow<'_, Function>, debug: bool, call_alignment: u32) {
     aggregate_inputs::promote(f, debug, |sig| {
         let placement = sysv::signature_arg_locs(
             sig,

@@ -397,12 +397,10 @@ pub(crate) fn compile_output<'module>(
             ));
         }
         let pieces = aggregate_inputs::register_pieces;
-        let promoted = crate::aggregate_results::promote(original, debug, pieces);
-        let promoted =
-            crate::aggregate_results::promote_exits(&promoted, debug, emission.goal, pieces);
-        let incoming =
-            aggregate_inputs::promote(&promoted, debug, linux, emission.pressure_schedule);
-        let promoted = crate::aggregate_outputs::promote(&incoming, debug, |sig| {
+        let mut promoted = crate::aggregate_results::promote(original, debug, pieces);
+        crate::aggregate_results::promote_exits(&mut promoted, debug, emission.goal, pieces);
+        aggregate_inputs::promote(&mut promoted, debug, linux, emission.pressure_schedule);
+        crate::aggregate_outputs::promote(&mut promoted, debug, |sig| {
             aggregate_outputs::plan(
                 sig,
                 linux,

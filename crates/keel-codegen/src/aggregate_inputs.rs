@@ -57,10 +57,10 @@ impl<L: ArgumentLocation> Placement<L> {
 }
 
 pub(crate) fn promote<L: ArgumentLocation>(
-    f: &Function,
+    f: &mut Cow<'_, Function>,
     debug: bool,
     placement: impl Fn(&Signature) -> Placement<L>,
-) -> Cow<'_, Function> {
+) {
     if debug
         || f.sig.cc != CallConv::C
         || f.attrs.optnone
@@ -81,10 +81,10 @@ pub(crate) fn promote<L: ArgumentLocation>(
             .iter()
             .any(|p| matches!(p.purpose, Purpose::ByVal(_)))
     {
-        return Cow::Borrowed(f);
+        return;
     }
     let Some(entry) = f.entry_block() else {
-        return Cow::Borrowed(f);
+        return;
     };
     let before = placement(&f.sig);
     let params = f.block_params(entry);
@@ -105,7 +105,7 @@ pub(crate) fn promote<L: ArgumentLocation>(
         }
     }
     if addresses.is_empty() {
-        return Cow::Borrowed(f);
+        return;
     }
     // Map address arithmetic directly based on the incoming copy. Other
     // derivations and every non-read use block scalarization of that copy.
@@ -121,7 +121,7 @@ pub(crate) fn promote<L: ArgumentLocation>(
         ) || crate::lowering::returns_twice(f, data)
             || data.branch_dests().iter().any(|d| d.block == entry)
         {
-            return Cow::Borrowed(f);
+            return;
         }
         if let InstData::Binary {
             op: BinaryOp::Ptradd,
@@ -187,7 +187,7 @@ pub(crate) fn promote<L: ArgumentLocation>(
         })
         .collect();
     if split.iter().all(Option::is_none) {
-        return Cow::Borrowed(f);
+        return;
     }
     let mut sig = f.sig.clone();
     sig.params.clear();
@@ -200,18 +200,19 @@ pub(crate) fn promote<L: ArgumentLocation>(
         }
     }
     if !before.preserves(&placement(&sig), &split) {
-        return Cow::Borrowed(f);
+        return;
     }
 
-    let mut out = f.clone();
+    let params = params.to_vec();
+    let out = f.to_mut();
     for i in (0..params.len()).rev() {
         out.remove_block_param(entry, i);
     }
     out.sig = sig;
     for (&v, (pieces, reads)) in params.iter().zip(split.into_iter().zip(reads)) {
         let Some(pieces) = pieces else {
-            let new = out.append_block_param(entry, f.value_type(v));
-            if f.resolve(v) == v {
+            let new = out.append_block_param(entry, out.value_type(v));
+            if out.resolve(v) == v {
                 out.replace_all_uses(v, new);
             }
             continue;
@@ -221,7 +222,7 @@ pub(crate) fn promote<L: ArgumentLocation>(
             .collect();
         for (load, offset, ty) in reads.loads {
             let register = registers[offset / pieces.width()];
-            let value = read_piece(&mut out, load, register, offset % pieces.width(), ty);
+            let value = read_piece(out, load, register, offset % pieces.width(), ty);
             out.replace_all_uses(out.first_result(load), value);
             out.remove_inst(load);
         }
@@ -229,5 +230,4 @@ pub(crate) fn promote<L: ArgumentLocation>(
             out.remove_inst(inst);
         }
     }
-    Cow::Owned(out)
 }
