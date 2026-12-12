@@ -465,7 +465,9 @@ impl<'a> Lexer<'a> {
 
     fn newline(&mut self) {
         self.pos += 1;
-        self.line += 1;
+        // A #line marker may already name the largest u32 line. Match
+        // the preprocessor's conversion of mapped positions to u32.
+        self.line = self.line.wrapping_add(1);
         self.line_start = self.pos;
     }
 
@@ -482,7 +484,7 @@ impl<'a> Lexer<'a> {
         }
         if bytes.get(pos) == Some(&b'\n') {
             pos += 1;
-            self.line += 1;
+            self.line = self.line.wrapping_add(1);
             self.line_start = pos;
             while bytes.get(pos) == Some(&b' ') {
                 pos += 1;
@@ -523,7 +525,7 @@ impl<'a> Lexer<'a> {
                     let nul = memchr::memchr(0, contents);
                     let consumed = &contents[..nul.unwrap_or(contents.len())];
                     for at in memchr::memchr_iter(b'\n', consumed) {
-                        self.line += 1;
+                        self.line = self.line.wrapping_add(1);
                         self.line_start = self.pos + at + 1;
                     }
                     self.pos += consumed.len();
@@ -1224,6 +1226,18 @@ mod tests {
         for (spelling, token) in text.split(' ').zip(&tokens) {
             let expected = parse_number(spelling).unwrap_or(Tok::BadNumber(spelling));
             assert_eq!(token.tok, expected, "{spelling}");
+        }
+    }
+
+    #[test]
+    fn line_markers_can_name_the_last_line() {
+        let arena = bumpalo::Bump::new();
+        for separator in ["\n", "/*\n*/", "\t\n"] {
+            let text = format!("# 4294967295 \"generated.c\"\nx{separator}y");
+            let mut pool = Strings::new(&arena);
+            let tokens = tokenize(&text, "test.i", &mut Vec::new(), &mut pool).unwrap();
+            assert_eq!(tokens[0].loc.line, u32::MAX);
+            assert_eq!(tokens[1].loc.line, 0);
         }
     }
 

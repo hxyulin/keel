@@ -1777,7 +1777,64 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         }
     }
 
-    fn emit(&mut self, ts: &[Token<'a>], end_line: bool) -> Result<(), Diagnostic> {
+    fn begin_output_line(&mut self, file: FileName<'a>, line: u32) {
+        // Like Clang, write up to 8 newlines rather than a marker.
+        match self.output_next {
+            Some((path, next))
+                if (next..=next.saturating_add(8)).contains(&line) && same_file(path, file) =>
+            {
+                for _ in next..line {
+                    self.output.push('\n');
+                }
+            }
+            _ => {
+                self.keep_multiline_output_together(file);
+                write!(self.output, "# {} ", line).unwrap();
+                quoted_to(&mut self.output, file);
+                self.output.push('\n');
+            }
+        }
+    }
+
+    fn finish_output_line(&mut self, file: FileName<'a>, line: u32, end_line: bool) {
+        if end_line {
+            self.end_output_line();
+        }
+        self.output_next = Some((file, line.wrapping_add(u32::from(end_line))));
+    }
+
+    /// Direct input and closed replacements are in physical source order.
+    /// Map a whole row at once, including runs split by line splices.
+    fn emit_source(
+        &mut self,
+        mut ts: &[Token<'a>],
+        state: &FileState<'a>,
+        end_line: bool,
+    ) -> Result<(), Diagnostic> {
+        while let Some(first) = ts.first() {
+            // Most rows have no splices or multiline comments.
+            let count = if ts.last().is_some_and(|t| t.line == first.line) {
+                ts.len()
+            } else {
+                ts.iter().take_while(|t| t.line == first.line).count()
+            };
+            let (row, rest) = ts.split_at(count);
+            let line = first.line.wrapping_add(state.line_delta as u32);
+            self.begin_output_line(state.logical_file, line);
+            for t in row {
+                if t.emission == Emission::UnterminatedLiteral {
+                    return Err(t.error("unterminated literal"));
+                }
+                self.output.push_str(t.text);
+                self.output.push(' ');
+            }
+            self.finish_output_line(state.logical_file, line, end_line || !rest.is_empty());
+            ts = rest;
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, ts: &[Token<'a>]) -> Result<(), Diagnostic> {
         let mut prev: Option<(FileName<'a>, u32)> = None;
         for t in ts {
             if t.text.is_empty() {
@@ -1788,25 +1845,9 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             }
             if !prev.is_some_and(|(file, line)| line == t.line && same_file(file, t.file)) {
                 if let Some((file, line)) = prev {
-                    self.end_output_line();
-                    self.output_next = Some((file, line + 1));
+                    self.finish_output_line(file, line, true);
                 }
-                // Like Clang, write up to 8 newlines rather than a marker.
-                match self.output_next {
-                    Some((file, next))
-                        if (next..=next + 8).contains(&t.line) && same_file(file, t.file) =>
-                    {
-                        for _ in next..t.line {
-                            self.output.push('\n');
-                        }
-                    }
-                    _ => {
-                        self.keep_multiline_output_together(t.file);
-                        write!(self.output, "# {} ", t.line).unwrap();
-                        quoted_to(&mut self.output, t.file);
-                        self.output.push('\n');
-                    }
-                }
+                self.begin_output_line(t.file, t.line);
                 prev = Some((t.file, t.line));
             }
             self.output.push_str(t.text);
@@ -1826,10 +1867,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             }
         }
         if let Some((file, line)) = prev {
-            if end_line {
-                self.end_output_line();
-            }
-            self.output_next = Some((file, line + u32::from(end_line)));
+            self.finish_output_line(file, line, true);
         }
         Ok(())
     }
@@ -1840,7 +1878,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             return Ok(());
         }
         let expanded = self.expand_with_budget(&state.pending, 0, budget)?;
-        self.emit(&expanded, true)?;
+        self.emit(&expanded)?;
         state.pending.clear();
         self.recycle(expanded);
         Ok(())
@@ -2057,10 +2095,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 {
                     // Keep one token on the same line. It resumes emission at
                     // the current column and prevents a later # starting a directive.
-                    if self.can_emit_directly(tail, state) {
-                        self.emit(&tail[..keep - 1], false)?;
-                        keep = 1;
-                    } else if self.emit_remapped_if_direct(tail, state, false)? {
+                    if self.emit_direct(tail, state, false)? {
                         keep = 1;
                     }
                 }
@@ -2093,14 +2128,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             || !state.pending.is_empty()
             || state.batch_failed
             || first.line != last.line
-            || self
-                .output_next
-                .is_some_and(|(_, next)| next > u32::MAX - 8)
         {
-            return Ok(None);
-        }
-        let line = (first.line as i64 + state.line_delta) as u32;
-        if line >= u32::MAX - 8 {
             return Ok(None);
         }
         let Some(split) = tail.iter().rposition(|t| t.text == ",") else {
@@ -2115,11 +2143,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             && budget.steps != 0
             && !expanded.is_empty()
         {
-            for t in &mut expanded {
-                t.file = state.logical_file;
-                t.line = line;
-            }
-            self.emit(&expanded, false)?;
+            self.emit_source(&expanded, state, false)?;
             state.budget = budget;
             Some(tail.len() - split)
         } else {
@@ -2133,11 +2157,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
     /// no further expansion qualify. Leave the input intact if any part
     /// needs the normal expander or might report a diagnostic.
     fn try_expand_batch(&mut self, state: &mut FileState<'a>) -> Result<(), Diagnostic> {
-        if state.batch_failed
-            || self
-                .output_next
-                .is_some_and(|(_, next)| next > u32::MAX - 8)
-        {
+        if state.batch_failed {
             return Ok(());
         }
         debug_assert!(self.rescans.is_empty());
@@ -2145,7 +2165,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         let budget = self.expand_closed_batch(&state.pending, &mut expanded, state.budget);
         state.batch_failed = budget.is_none();
         if let Some(budget) = budget {
-            self.emit(&expanded, true)?;
+            self.emit(&expanded)?;
             state.budget = budget;
             state.pending.clear();
         }
@@ -2161,9 +2181,8 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
     ) -> Option<ExpansionBudget> {
         let max_tokens = input.len().saturating_mul(3);
         while let Some((first, rest)) = input.split_first() {
-            // Defer invalid literals and unusually large mapped lines to
-            // the normal expansion and emission order.
-            if first.emission != Emission::Plain || first.line >= u32::MAX - 8 {
+            // Defer invalid literals to the normal expansion and emission order.
+            if first.emission != Emission::Plain {
                 return None;
             }
             let Some(definition) = self.candidate(first) else {
@@ -2259,47 +2278,29 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         Ok(())
     }
 
-    // With nothing pending, macro-free text cannot participate in a
-    // multiline invocation. Its locations must already match any #line.
-    fn can_emit_directly(&self, line: &[Token<'a>], state: &FileState<'a>) -> bool {
-        !state.has_pending()
-            && state.line_delta == 0
-            && line
-                .first()
-                .is_some_and(|t| same_file(t.file, state.logical_file))
-            && !line.iter().any(|t| self.candidate(t).is_some())
-    }
-
-    /// Remap macro-free text a scan buffer at a time. Leave invalid
-    /// literals pending so the existing ordering of diagnostics applies.
-    fn emit_remapped_if_direct(
+    /// With nothing pending, macro-free text cannot participate in a
+    /// multiline invocation. Map #line locations as we emit. Keep invalid
+    /// remapped literals pending to preserve the order of diagnostics.
+    fn emit_direct(
         &mut self,
         line: &[Token<'a>],
         state: &FileState<'a>,
         end_line: bool,
     ) -> Result<bool, Diagnostic> {
-        if state.has_pending()
-            || (state.line_delta == 0 && same_file(line[0].file, state.logical_file))
-            || line
-                .iter()
-                .any(|t| t.emission == Emission::UnterminatedLiteral || self.candidate(t).is_some())
+        if state.has_pending() {
+            return Ok(false);
+        }
+        let remap = state.line_delta != 0 || !same_file(line[0].file, state.logical_file);
+        if line.iter().any(|t| self.candidate(t).is_some())
+            || remap
+                && line
+                    .iter()
+                    .any(|t| t.emission == Emission::UnterminatedLiteral)
         {
             return Ok(false);
         }
-        let tokens = if end_line {
-            line
-        } else {
-            &line[..line.len() - 1]
-        };
-        let mut mapped = self.buffer();
-        mapped.extend(tokens.iter().map(|t| Token {
-            file: state.logical_file,
-            line: (t.line as i64 + state.line_delta) as u32,
-            ..*t
-        }));
-        let result = self.emit(&mapped, end_line);
-        self.recycle(mapped);
-        result?;
+        let end = line.len() - usize::from(!end_line);
+        self.emit_source(&line[..end], state, end_line)?;
         Ok(true)
     }
 
@@ -2317,10 +2318,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 return self.skipped_lines(t.file, t.line as usize..t.col as usize, state);
             }
             if active {
-                if self.can_emit_directly(physical, state) {
-                    return self.emit(physical, true);
-                }
-                if self.emit_remapped_if_direct(physical, state, true)? {
+                if self.emit_direct(physical, state, true)? {
                     return Ok(());
                 }
                 let start = state.pending.len();
@@ -4006,8 +4004,22 @@ mod scanner_tests {
     }
 
     #[test]
+    fn remapped_input_preserves_physical_lines_across_splices_and_comments() {
+        let src = "#line 70 \"mapped.c\"\nint a = \\\n  1 + /*\n*/ 2;\nint b;\n";
+        let expected = "# 70 \"mapped.c\"\nint a = \n1 + \n2 ; \nint b ; \n";
+        for chunk in [2, usize::MAX] {
+            assert_eq!(chunked(src, chunk), expected);
+        }
+    }
+
+    #[test]
     fn long_ordinary_line_reuses_the_scan_buffer() {
-        for prefix in ["// data", "#line 100 \"generated.c\""] {
+        for prefix in [
+            "// data",
+            "#line 100 \"generated.c\"",
+            "#line 4294967288",
+            "#line 4294967295",
+        ] {
             let src = format!("{prefix}\nunsigned char a[] = {{{}}};", "1,".repeat(16_384));
             let (text, stats) = preprocess_inner::<true>(
                 &src,
