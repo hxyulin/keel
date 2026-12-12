@@ -318,6 +318,8 @@ def generate_decoder(data):
              '// Arm-derived data: BSD-3-Clause; see ../LICENSE-ARM.',
              'use super::{Encoding, Field};',
              'pub(super) static ENCODINGS: &[Encoding] = &[']
+    layouts = {}
+    predicates = {}
     for instruction in data['instructions']:
         requirements(instruction['condition'])  # Fail closed on new AST forms.
         fields = instruction['encoding']['values']
@@ -370,13 +372,20 @@ def generate_decoder(data):
                 if bit != 'x':
                     mask |= 1 << (field['range']['start'] + offset)
                     base |= int(bit) << (field['range']['start'] + offset)
-        lines.append(f'Encoding {{ name: "{instruction["name"]}", mask: {mask}, base: {base}, predicate_mask: {predicate_mask}, predicate: |word| {{ let _ = word; {predicate} }}, fields: &[')
-        for field in fields:
-            if 'name' in field:
-                r = field['range']
-                lines.append(f'Field {{ name: "{field["name"]}", start: {r["start"]}, width: {r["width"]} }},')
-        lines.append('] },')
+        layout = tuple((f['name'], f['range']['start'], f['range']['width'])
+                       for f in fields if 'name' in f)
+        layout_id = layouts.setdefault(layout, len(layouts))
+        predicate_id = predicates.setdefault(predicate, len(predicates))
+        lines.append(f'Encoding {{ name: "{instruction["name"]}", mask: {mask}, base: {base}, '
+                     f'predicate_mask: {predicate_mask}, predicate: predicate_{predicate_id}, fields: FIELDS_{layout_id} }},')
     lines.append('];')
+    for expression, index in predicates.items():
+        lines.append(f'fn predicate_{index}(word: u32) -> bool {{ let _ = word; {expression} }}')
+    for layout, index in layouts.items():
+        lines.append(f'static FIELDS_{index}: &[Field] = &[')
+        for name, start, width in layout:
+            lines.append(f'Field {{ name: "{name}", start: {start}, width: {width} }},')
+        lines.append('];')
     return subprocess.run(['rustfmt', '--edition', '2024'], input='\n'.join(lines), text=True,
                           capture_output=True, check=True).stdout
 
