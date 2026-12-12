@@ -23,6 +23,7 @@ pub use jit::{JitOutput, JitSegment, JitSymbols, link_jit};
 use read::{Object, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 use symbols::{GlobalId, Globals};
 pub use tbd::{Dylib, SymbolSet};
 
@@ -259,7 +260,7 @@ pub struct LiveImport {
     pub name: String,
     /// The selected interface's install name. `None` means weak flat lookup:
     /// no supplied interface exports the name and dyld may leave it null.
-    pub install_name: Option<String>,
+    pub install_name: Option<Arc<str>>,
     /// Every surviving reference to this name is weak.
     pub weak: bool,
 }
@@ -278,19 +279,22 @@ pub struct LiveImport {
 /// and output constraints.
 pub fn live_imports(inputs: &[Input<'_>], options: Options) -> Result<Vec<LiveImport>> {
     let mut linker = read_inputs(inputs, Vec::new(), options, None)?;
-    let commons = linker.select_definitions()?;
+    let commons = linker.select_definitions(false)?;
     linker.resolve_imports(&mut None, Some(&commons))?;
+    // One candidate interface can supply tens of thousands of imports.
+    let libraries: Vec<Arc<str>> = linker
+        .options
+        .dylibs
+        .into_iter()
+        .map(|d| d.install_name.into())
+        .collect();
     Ok(linker
         .imports
         .into_iter()
         .enumerate()
         .map(|(i, (name, ordinal))| LiveImport {
             name,
-            install_name: (ordinal > 0).then(|| {
-                linker.options.dylibs[ordinal as usize - 1]
-                    .install_name
-                    .clone()
-            }),
+            install_name: (ordinal > 0).then(|| libraries[ordinal as usize - 1].clone()),
             weak: linker.weak_imports.contains(&i),
         })
         .collect())
@@ -628,7 +632,7 @@ impl Linker<'_> {
     pub(crate) fn exported_header(&self, name: &str) -> bool {
         self.options.library.is_none() && name == "__mh_execute_header"
     }
-    fn select_definitions(&mut self) -> Result<Commons> {
+    fn select_definitions(&mut self, emit_image: bool) -> Result<Commons> {
         let header = if self.options.library.is_some() {
             "__mh_dylib_header"
         } else {
@@ -707,7 +711,7 @@ impl Linker<'_> {
                 if s.desc & 0x80 != 0 {
                     if let Some(weak) = &mut weak_ids {
                         weak[id.index()] = true;
-                    } else {
+                    } else if emit_image {
                         self.weak_names.insert(s.name.to_string());
                     }
                 }
@@ -1003,7 +1007,9 @@ impl Linker<'_> {
             if weak {
                 self.weak_imports.insert(id);
             }
-            if ordinal > 0
+            // Only emission needs the list of names for weak binding.
+            if unplaced_commons.is_none()
+                && ordinal > 0
                 && self.options.dylibs[ordinal as usize - 1]
                     .weak_exports
                     .contains(&name)
@@ -1017,7 +1023,7 @@ impl Linker<'_> {
     }
 
     fn prepare(&mut self, mut jit: Option<&mut dyn JitSymbols>) -> Result<()> {
-        let commons = self.select_definitions()?;
+        let commons = self.select_definitions(true)?;
         self.place_sections(commons)?;
         self.resolve_imports(&mut jit, None)?;
         for dylib in &self.options.dylibs {
