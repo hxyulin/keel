@@ -362,10 +362,3 @@ pub(crate) fn vector_float_op(op: VectorBinaryOp) -> Option<BinaryOp> {
         _ => return None,
     })
 }
-
-pub(crate) fn canonical_nan(ty: Type, bits: u64) -> u64 {
-    match ty {
-        Type::F32 => canonical(f32::from_raw(bits)),
-        _ => canonical(f64::from_raw(bits)),
-    }
-}

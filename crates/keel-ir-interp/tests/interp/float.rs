@@ -142,6 +142,14 @@ fn conversions() {
     );
     assert_eq!(conv("fptrunc", "f64", "f32", Val::f64(0.1)), Val::f32(0.1));
     assert_eq!(
+        conv("fpext", "f32", "f64", Val::F32(0xffc0_0001)),
+        Val::f64(-f64::NAN)
+    );
+    assert_eq!(
+        conv("fptrunc", "f64", "f32", Val::F64(0xfff8_0000_0000_0001)),
+        Val::f32(-f32::NAN)
+    );
+    assert_eq!(
         conv("fptrunc", "f64", "f32", Val::f64(1e300)),
         Val::f32(f32::INFINITY)
     );

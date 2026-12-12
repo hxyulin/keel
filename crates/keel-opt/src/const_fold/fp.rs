@@ -117,7 +117,23 @@ pub(crate) fn convert(to: Type, a: Float) -> Float {
         Type::F32 => f64::from(f32::from_bits(a.bits as u32)),
         _ => f64::from_bits(a.bits),
     };
-    let x = if x.is_nan() { f64::NAN } else { x };
+    if x.is_nan() {
+        // Width conversions keep the source sign even when the host cast
+        // chooses a different NaN. Only the payload is canonicalized.
+        let payload = match to {
+            Type::F32 => u64::from(f32::NAN.to_bits()),
+            _ => f64::NAN.to_bits(),
+        };
+        let sign = if a.bits & sign_bit(a.ty) != 0 {
+            sign_bit(to)
+        } else {
+            0
+        };
+        return Float {
+            ty: to,
+            bits: payload | sign,
+        };
+    }
     match to {
         Type::F32 => Float {
             ty: Type::F32,
@@ -218,6 +234,16 @@ mod tests {
         assert_eq!(max, f64c(0.0));
         let nan = binary(BinaryOp::Fmin, f64c(1.0), f64c(f64::NAN));
         assert!(f64::from_bits(nan.bits).is_nan());
+    }
+
+    #[test]
+    fn conversions_preserve_nan_sign_and_quiet_the_payload() {
+        for negative in [false, true] {
+            let a = f32::from_bits(0x7f80_0001 | (u32::from(negative) << 31));
+            let b = f64::from_bits(0x7ff0_0000_0000_0001 | (u64::from(negative) << 63));
+            assert_eq!(convert(Type::F64, f32c(a)), f64c(f64::NAN.copysign(b)));
+            assert_eq!(convert(Type::F32, f64c(b)), f32c(f32::NAN.copysign(a)));
+        }
     }
 
     #[test]

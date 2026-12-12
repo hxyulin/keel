@@ -862,14 +862,25 @@ fn convert(op: ConvertOp, to: Type, arg: &Val) -> Result<Val, Stop> {
             Val::I64(addr) => Val::Ptr(*addr),
             _ => return invalid(format!("inttoptr of {from}")),
         },
-        ConvertOp::Fpext | ConvertOp::Fptrunc => {
-            let bits = match (arg, to) {
-                (Val::F32(bits), Type::F64) => f64::from(f32::from_bits(*bits)).to_bits(),
-                (Val::F64(bits), Type::F32) => (f64::from_bits(*bits) as f32).to_bits().into(),
-                _ => return invalid(format!("{op} of {from} to {to}")),
-            };
-            Val::from_float(to, ops::canonical_nan(to, bits))
-        }
+        ConvertOp::Fpext | ConvertOp::Fptrunc => match (arg, to) {
+            (Val::F32(bits), Type::F64) => {
+                let x = f32::from_bits(*bits);
+                if x.is_nan() {
+                    Val::F64(f64::NAN.to_bits() | (u64::from(bits >> 31) << 63))
+                } else {
+                    Val::f64(f64::from(x))
+                }
+            }
+            (Val::F64(bits), Type::F32) => {
+                let x = f64::from_bits(*bits);
+                if x.is_nan() {
+                    Val::F32(f32::NAN.to_bits() | (((bits >> 63) as u32) << 31))
+                } else {
+                    Val::f32(x as f32)
+                }
+            }
+            _ => return invalid(format!("{op} of {from} to {to}")),
+        },
         ConvertOp::Fptosi | ConvertOp::Fptoui => {
             let x = arg
                 .as_f64()

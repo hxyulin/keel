@@ -228,8 +228,9 @@ nontrapping unreachable instruction remain unimplemented/deferred;
   WebAssembly). This lets the optimizer fold float operations on the host
   and treat `fadd`/`fmul` as commutative: only a NaN's payload could tell.
   Folding produces the canonical quiet NaN, so output does not depend on
-  the host. `fneg`, `fabs` and `fcopysign` are exact: they only change the
-  sign bit.
+  the host. Width conversions (`fpext`, `fptrunc`) preserve the sign of
+  a NaN and the folder uses the canonical quiet payload. `fneg`, `fabs`
+  and `fcopysign` only change the sign bit.
 
 ## Undefined behaviour
 

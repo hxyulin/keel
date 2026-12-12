@@ -37,9 +37,9 @@
 //!   a private copy, made at the call. `return_call` replaces the frame, so
 //!   tail recursion runs in constant depth. `invoke` calls and continues to
 //!   its normal destination, since no callee can throw.
-//! - Float arithmetic follows IEEE 754 with round-to-nearest-even. A NaN
-//!   result of arithmetic or conversion is the canonical quiet NaN; `fneg`,
-//!   `fabs`, `fcopysign`, `bitcast`, loads and stores keep NaN payloads.
+//! - Float arithmetic follows IEEE 754 with round-to-nearest-even. NaN
+//!   results use the canonical quiet payload. Width conversions keep the sign.
+//!   `fneg`, `fabs`, `fcopysign`, `bitcast`, loads and stores keep NaN payloads.
 //! - Supported intrinsics: `memcpy`, `memmove`, `memset`, `memcmp`,
 //!   `stack_alloc`, `stack_save`, `stack_restore`, `lifetime_start` and
 //!   `lifetime_end`. Between `lifetime_end` and `lifetime_start` a stack
