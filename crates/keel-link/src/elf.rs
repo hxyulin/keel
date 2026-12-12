@@ -2870,13 +2870,20 @@ impl<'a> Placed<'a> {
                         .and_then(|plan| plan.section_header(members[0], self.headers))
                 })
                 .unwrap_or((first.kind, 0, 0, entsize));
+            let size = last.offset + last.size - first.offset;
+            let mut offset = file_offset(self.segments, first.offset);
+            // An empty trailing LOAD is omitted. Its sections keep their
+            // page-aligned addresses, but their file ranges must fit the image.
+            if size == 0 && kind != object::elf::SHT_NOBITS {
+                offset = offset.min(bytes.len() as u64);
+            }
             headers.push(shdr(
                 string(&mut names, output_name(&first.name)),
                 kind,
                 flags,
                 self.base + first.offset,
-                file_offset(self.segments, first.offset),
-                last.offset + last.size - first.offset,
+                offset,
+                size,
                 link,
                 info,
                 members

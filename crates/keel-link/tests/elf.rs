@@ -121,6 +121,22 @@ fn layout_relocations_got_bss_and_determinism() {
     assert_eq!(file.section_by_name(".bss").unwrap().size(), 96);
 }
 #[test]
+fn empty_writable_sections_keep_addresses_without_a_trailing_load() {
+    let exe = link(&[object(&format!("{START}.data\n.globl empty\nempty:\n"))]).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let text = file.section_by_name(".text").unwrap();
+    let (offset, size) = text.file_range().unwrap();
+    let next_page = (text.address() + text.size()).next_multiple_of(4096);
+    assert_eq!(value(&file, "empty"), next_page);
+    assert!((exe.bytes.len() as u64) < (offset + size).next_multiple_of(4096));
+    for name in [".data", ".got.tls"] {
+        let section = file.section_by_name(name).unwrap();
+        assert_eq!(section.address(), next_page, "{name}");
+        assert_eq!(section.file_range(), Some((offset + size, 0)), "{name}");
+        assert!(section.data().unwrap().is_empty(), "{name}");
+    }
+}
+#[test]
 fn alignment_above_the_image_base_applies_to_addresses() {
     let exe = link(&[object(&format!(
         "{START}.data\n.byte 1\n.p2align 23\n.globl big\nbig: .quad 1\n.bss\n.p2align 25\n.globl zero\nzero: .zero 64\n.comm shared,8,16777216\n"
