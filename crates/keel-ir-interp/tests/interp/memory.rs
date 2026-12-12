@@ -262,6 +262,29 @@ block0:
 }
 
 #[test]
+fn memset_checks_nonempty_ranges_before_write_permission() {
+    let m = module(
+        "data @constant = const align 1 { zero 4 }\n\
+         func @fill(ptr, i64) {\nblock0(v0: ptr, v1: i64):\n\
+             v2 = iconst.i8 7\n\
+             intrinsic memset(v0, v2, v1)\n\
+             return\n}\n",
+    );
+    let mut interp = Interpreter::new(&m);
+    let addr = interp.symbol_addr("constant").unwrap();
+    let mut fill = |dst, n| interp.call("fill", &[Val::Ptr(dst), Val::I64(n)]);
+    assert_eq!(fill(0, 0), Outcome::Return(vec![]));
+    assert_eq!(fill(addr, 1), Outcome::Trap(Trap::WriteToConstant { addr }));
+    assert_eq!(
+        fill(addr, u64::MAX),
+        Outcome::Trap(Trap::OutOfBounds {
+            addr,
+            size: u64::MAX
+        })
+    );
+}
+
+#[test]
 fn dynamic_stack_is_freed_by_restore() {
     let src = "\
 func @f(i8) -> i64 {

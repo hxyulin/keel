@@ -681,9 +681,7 @@ impl<'m> Interpreter<'m> {
             Intrinsic::Memset => {
                 let (dst, (_, byte), n) = (ptr(&args[0])?, int(&args[1])?, length(&args[2])?);
                 if n != 0 {
-                    // Bounds first, so that a huge length traps instead of allocating.
-                    self.memory.read(dst, n)?;
-                    self.memory.write(dst, &vec![byte as u8; n as usize])?;
+                    self.memory.writable(dst, n)?.fill(byte as u8);
                 }
                 vec![]
             }

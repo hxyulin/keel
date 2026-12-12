@@ -1,7 +1,7 @@
 //! Operations outside the interpreter's model stop with `Unsupported`.
 
-use super::run;
-use keel_ir_interp::Outcome;
+use super::{module, run};
+use keel_ir_interp::{Interpreter, Outcome, Val};
 
 fn unsupported(src: &str, name: &str) -> String {
     match run(src, name, &[]) {
@@ -36,6 +36,40 @@ block0:
 }
 ";
     assert!(unsupported(src, "f").contains("@environ"));
+}
+
+#[test]
+fn unresolved_initializers_propagate_through_data_cycles() {
+    let root = "data @root = align 8 { ptr @middle }";
+    let middle = "data @middle = align 8 { ptr @leaf, rtti_name @root }";
+    for objects in [format!("{root}\n{middle}"), format!("{middle}\n{root}")] {
+        for defined in [false, true] {
+            let leaf = if defined {
+                "data @leaf = align 8 { i64 42 }"
+            } else {
+                "decl data @leaf"
+            };
+            let m = module(&format!(
+                "{objects}\n{leaf}\n\
+                 data @tag = align 8 {{ rtti_name @middle }}\n\
+                 data @other = align 8 {{ i64 7 }}\n\
+                 func @f() -> ptr {{\nblock0:\n\
+                     v0 = symbol_addr @root\n\
+                     v1 = load.ptr v0\n\
+                     v2 = load.ptr v1\n\
+                     return v2\n}}\n"
+            ));
+            let mut interp = Interpreter::new(&m);
+            assert!(interp.symbol_addr("other").is_some());
+            assert_eq!(interp.symbol_addr("tag").is_some(), defined);
+            if defined {
+                let addr = interp.symbol_addr("leaf").unwrap();
+                assert_eq!(interp.call("f", &[]), Outcome::Return(vec![Val::Ptr(addr)]));
+            } else {
+                assert!(matches!(interp.call("f", &[]), Outcome::Unsupported(_)));
+            }
+        }
+    }
 }
 
 #[test]

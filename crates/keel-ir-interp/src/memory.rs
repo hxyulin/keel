@@ -60,14 +60,19 @@ impl Memory {
 
     /// Writes `bytes` at `addr`. Read-only data traps.
     pub fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), Trap> {
-        let (base, allocation) = self.find(addr, bytes.len() as u64)?;
+        self.writable(addr, bytes.len() as u64)?
+            .copy_from_slice(bytes);
+        Ok(())
+    }
+
+    pub(crate) fn writable(&mut self, addr: u64, len: u64) -> Result<&mut [u8], Trap> {
+        let (base, allocation) = self.find(addr, len)?;
         if allocation.read_only {
             return Err(Trap::WriteToConstant { addr });
         }
         let start = (addr - base) as usize;
         let allocation = self.allocations.get_mut(&base).unwrap();
-        allocation.bytes[start..start + bytes.len()].copy_from_slice(bytes);
-        Ok(())
+        Ok(&mut allocation.bytes[start..start + len as usize])
     }
 
     pub(crate) fn try_alloc(
@@ -95,11 +100,9 @@ impl Memory {
         Ok(base)
     }
 
-    /// Fills an allocation during setup, ignoring read-only protection.
-    pub(crate) fn init(&mut self, base: u64, offset: u64, bytes: &[u8]) {
-        let allocation = self.allocations.get_mut(&base).unwrap();
-        let start = offset as usize;
-        allocation.bytes[start..start + bytes.len()].copy_from_slice(bytes);
+    /// Initial contents during setup, before read-only protection applies.
+    pub(crate) fn initial_bytes(&mut self, base: u64) -> &mut [u8] {
+        &mut self.allocations.get_mut(&base).unwrap().bytes
     }
 
     pub(crate) fn free(&mut self, base: u64) {

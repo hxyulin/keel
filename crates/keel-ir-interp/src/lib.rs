@@ -263,44 +263,57 @@ impl<'m> Interpreter<'m> {
             };
             self.symbols.insert(&object.name, symbol);
         }
-        // Objects pointing at a symbol without an address cannot be read faithfully.
         let mut unplaced = Vec::new();
         for (name, base, init) in placed {
-            let mut offset = 0;
+            let mut remaining = self.memory.initial_bytes(base);
             for item in &init.items {
-                let bytes = match item {
-                    DataItem::Bytes(bytes) => bytes.clone(),
-                    DataItem::Zero(n) => vec![0; *n as usize],
-                    DataItem::Int { ty, value } => {
-                        let size = ty.bytes().unwrap_or(8) as usize;
-                        i128::from(*value).to_le_bytes()[..size].to_vec()
+                let (dst, rest) = remaining.split_at_mut(item.size() as usize);
+                remaining = rest;
+                match item {
+                    DataItem::Bytes(bytes) => dst.copy_from_slice(bytes),
+                    DataItem::Zero(_) => {} // Newly allocated memory is already zero.
+                    DataItem::Int { value, .. } => {
+                        dst.copy_from_slice(&i128::from(*value).to_le_bytes()[..dst.len()]);
                     }
-                    DataItem::Ptr { symbol, .. } | DataItem::RttiName { symbol }
-                        if self.symbol_addr(symbol).is_none() =>
-                    {
-                        unplaced.push((name, symbol));
-                        vec![0; 8]
+                    DataItem::Ptr { symbol, .. } | DataItem::RttiName { symbol } => {
+                        let Some(Ok(addr)) = self.symbols.get(symbol.as_str()) else {
+                            unplaced.push((name, symbol.as_str()));
+                            break;
+                        };
+                        let addend = match item {
+                            DataItem::Ptr { addend, .. } => u64::from(*addend),
+                            _ => 1 << 63,
+                        };
+                        dst.copy_from_slice(&addr.wrapping_add(addend).to_le_bytes());
                     }
-                    DataItem::Ptr { symbol, addend } => {
-                        let addr = self.symbol_addr(symbol).unwrap();
-                        addr.wrapping_add(u64::from(*addend)).to_le_bytes().to_vec()
-                    }
-                    DataItem::RttiName { symbol } => {
-                        let addr = self.symbol_addr(symbol).unwrap();
-                        addr.wrapping_add(1 << 63).to_le_bytes().to_vec()
-                    }
-                };
-                self.memory.init(base, offset, &bytes);
-                offset += bytes.len() as u64;
+                }
             }
         }
-        for (name, symbol) in unplaced {
-            self.symbols.insert(
-                name,
-                Err(format!(
-                    "data @{name} refers to @{symbol}, which has no address"
-                )),
-            );
+        if unplaced.is_empty() {
+            return;
+        }
+        // A pointer to a partially initialized object would expose missing
+        // addresses as null. Invalidate every path to such an object once.
+        let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
+        for object in data {
+            if let Some(init) = &object.init {
+                for item in &init.items {
+                    if let DataItem::Ptr { symbol, .. } | DataItem::RttiName { symbol } = item {
+                        users.entry(symbol).or_default().push(&object.name);
+                    }
+                }
+            }
+        }
+        while let Some((name, symbol)) = unplaced.pop() {
+            let Some(state @ Ok(_)) = self.symbols.get_mut(name) else {
+                continue;
+            };
+            *state = Err(format!(
+                "data @{name} refers to @{symbol}, which has no address"
+            ));
+            if let Some(parents) = users.remove(name) {
+                unplaced.extend(parents.into_iter().map(|parent| (parent, name)));
+            }
         }
     }
 }
