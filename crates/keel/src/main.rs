@@ -1758,6 +1758,7 @@ fn emit_module(opts: &Options, module: Module) -> Result<(), String> {
 
 /// Generate code for `module` into an owned arm64 macOS link unit, as
 /// `--emit-object` would, without encoding a Mach-O file.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn module_unit(opts: &Options, module: Module) -> Result<keel_object::Object, String> {
     let mut unit = None;
     emit_module_to(opts, module, Some(&mut unit), None)?;
