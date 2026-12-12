@@ -59,10 +59,7 @@ impl SourceLocations {
     /// Use the function's location or its first located instruction for the
     /// prologue. The next instruction with a location ends the prologue.
     pub fn prologue(&mut self, out: &mut impl Sink, func: &Function, prefix: &str) {
-        let first = func.debug_loc.or_else(|| {
-            func.layout_insts()
-                .find_map(|(_, inst)| func.inst_loc(inst))
-        });
+        let first = func.debug_loc.or_else(|| func.first_inst_loc());
         self.emit(
             out,
             &func.name,

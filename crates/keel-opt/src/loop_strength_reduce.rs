@@ -294,7 +294,7 @@ fn fold_offsets(f: &mut Function) -> bool {
         || f.layout_insts().count() > 8192
         || has_debug(f)
         || !f.debug_scopes.is_empty()
-        || f.layout_insts().any(|(_, i)| f.inst_loc(i).is_some())
+        || f.first_inst_loc().is_some()
     {
         return false;
     }

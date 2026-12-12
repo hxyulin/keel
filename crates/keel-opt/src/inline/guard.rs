@@ -51,7 +51,7 @@ pub(super) fn summarize(f: &Function) -> Option<Guard> {
         || !at_most(f.blocks(), 32)
         || f.debug_loc.is_some()
         || !f.debug_vars.is_empty()
-        || f.layout_insts().any(|(_, i)| f.inst_loc(i).is_some())
+        || f.first_inst_loc().is_some()
     {
         return None;
     }

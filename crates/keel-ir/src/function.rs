@@ -527,14 +527,12 @@ struct InstNode {
     results: ResultRange,
     /// The containing block's index, or [`NO_BLOCK`] once removed.
     block: u32,
-    /// One more than the location's index in [`Function::locs`]; 0 for none.
-    loc: u32,
     /// The index in its block when last known; exact below the block's
     /// [`BlockData::valid`].
     pos: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<InstNode>() == 72);
+const _: () = assert!(std::mem::size_of::<InstNode>() == 64);
 
 const NO_BLOCK: u32 = u32::MAX;
 
@@ -666,8 +664,10 @@ pub struct Function {
     inst_facts: std::collections::BTreeMap<Inst, crate::ValueFacts>,
     values: Arena<Value, ValueData>,
     result_pool: Vec<Value>,
-    /// Instruction locations, shared by runs of instructions with the same
-    /// one; see [`InstNode::loc`].
+    /// One-based indices into `locs` by instruction. Zero and missing entries
+    /// mean no location, so functions without locations allocate nothing here.
+    inst_locs: Vec<u32>,
+    /// Instruction locations, shared by runs from the same source line.
     locs: Vec<SourceLoc>,
     /// Scratch for [`Function::insert_inst`]; empty between calls.
     result_tys: Vec<Type>,
@@ -804,6 +804,7 @@ impl Function {
             inst_facts: Default::default(),
             values: Arena::new(),
             result_pool: Vec::new(),
+            inst_locs: Vec::new(),
             locs: Vec::new(),
             result_tys: Vec::new(),
             stack_slots: Arena::new(),
@@ -1199,7 +1200,6 @@ impl Function {
             data,
             results,
             block: NO_BLOCK,
-            loc: 0,
             pos: 0,
         });
         for (n, &ty) in result_tys.iter().enumerate() {
@@ -1459,6 +1459,7 @@ impl Function {
         self.data_symbols.shrink_to_fit();
         self.signatures.shrink_to_fit();
         self.result_pool.shrink_to_fit();
+        self.inst_locs.shrink_to_fit();
         self.locs.shrink_to_fit();
         self.layout.shrink_to_fit();
         self.result_tys = Vec::new();
@@ -1584,6 +1585,10 @@ impl Function {
             }
             true
         });
+        // The location table may end before the last instruction.
+        let mut map = inst_map.iter();
+        self.inst_locs
+            .retain(|_| *map.next().expect("one mapping per instruction") != DEAD);
         result_pool.truncate(results_len);
         result_pool.shrink_to_fit();
         if needs_added {
@@ -1591,7 +1596,6 @@ impl Function {
                 data: InstData::Trap,
                 results: ResultRange::new(results_len, 0),
                 block: NO_BLOCK,
-                loc: 0,
                 pos: 0,
             });
             // Never printed; later instructions keep the next numbers.
@@ -1821,10 +1825,21 @@ impl Function {
     /// The source location `inst` was compiled from, if known.
     #[inline]
     pub fn inst_loc(&self, inst: Inst) -> Option<SourceLoc> {
-        match self.insts[inst].loc {
+        assert!(inst.index() < self.insts.len());
+        match *self.inst_locs.get(inst.index())? {
             0 => None,
             n => Some(self.locs[n as usize - 1]),
         }
+    }
+
+    /// The first known instruction location in layout order. Removed
+    /// instructions and locations cleared by a rewrite do not count.
+    pub fn first_inst_loc(&self) -> Option<SourceLoc> {
+        if self.inst_locs.is_empty() {
+            return None;
+        }
+        self.layout_insts()
+            .find_map(|(_, inst)| self.inst_loc(inst))
     }
 
     /// Every location an instruction has been given, including removed
@@ -1841,7 +1856,9 @@ impl Function {
     }
 
     pub fn set_inst_loc(&mut self, inst: Inst, loc: Option<SourceLoc>) {
+        assert!(inst.index() < self.insts.len());
         let index = match loc {
+            None if inst.index() >= self.inst_locs.len() => return,
             None => 0,
             Some(loc) => {
                 // Instructions mostly come in runs from one source line.
@@ -1852,7 +1869,10 @@ impl Function {
                 self.locs.len() as u32
             }
         };
-        self.insts[inst].loc = index;
+        if self.inst_locs.len() <= inst.index() {
+            self.inst_locs.resize(inst.index() + 1, 0);
+        }
+        self.inst_locs[inst.index()] = index;
     }
 
     /// Takes `block` and its instructions out of the layout. Nothing may
@@ -3346,6 +3366,46 @@ block3:
             before
         );
         verify(&compacted).unwrap();
+    }
+
+    #[test]
+    fn sparse_locations_follow_layout_and_compaction() {
+        let mut f = build_sum();
+        let block = f.entry_block().unwrap();
+        let first = f.block_insts(block)[0];
+        let loc = |line| {
+            Some(SourceLoc {
+                file: SourceFile::new(0),
+                line,
+                col: 1,
+                scope: None,
+            })
+        };
+        f.set_inst_loc(first, None);
+        assert!(f.inst_locs.is_empty());
+        let insert = InsertPoint::Before(first);
+        let dead = f.insert_inst(insert, InstData::iconst(Type::I64, 7));
+        let live = f.insert_inst(insert, InstData::iconst(Type::I64, 8));
+        f.set_inst_loc(first, loc(3));
+        f.set_inst_loc(live, loc(2));
+        f.set_inst_loc(dead, loc(1));
+        assert_eq!(f.first_inst_loc(), loc(1));
+        f.remove_inst(dead);
+        assert_eq!(f.first_inst_loc(), loc(2));
+        assert!(f.compact());
+        let [live, first, jump] = *f.block_insts(block) else {
+            panic!()
+        };
+        assert_eq!(f.inst_loc(live), loc(2));
+        assert_eq!(f.inst_loc(first), loc(3));
+        assert_eq!(f.inst_loc(jump), None);
+        f.set_inst_loc(live, None);
+        assert_eq!(f.first_inst_loc(), loc(3));
+        f.remove_inst(live);
+        assert!(f.compact());
+        f.set_inst_loc(f.block_insts(block)[0], None);
+        assert_eq!(f.first_inst_loc(), None);
+        assert!(!f.locs().is_empty());
     }
 
     #[test]

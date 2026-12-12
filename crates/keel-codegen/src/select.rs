@@ -391,7 +391,7 @@ impl Selection {
         // Debug locations retain their existing materialized-value contract.
         if func.debug_loc.is_some()
             || !func.debug_vars.is_empty()
-            || func.layout_insts().any(|(_, i)| func.inst_loc(i).is_some())
+            || func.first_inst_loc().is_some()
         {
             return;
         }
@@ -2034,7 +2034,7 @@ impl Selection {
         use keel_ir::VectorBinaryOp as V;
         if func.debug_loc.is_some()
             || !func.debug_vars.is_empty()
-            || func.layout_insts().any(|(_, i)| func.inst_loc(i).is_some())
+            || func.first_inst_loc().is_some()
         {
             return;
         }

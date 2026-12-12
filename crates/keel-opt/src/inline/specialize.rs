@@ -21,7 +21,7 @@ pub(super) fn eligible(f: &Function) -> bool {
         && at_most(f.signatures(), 64)
         && f.debug_scopes.len() <= 64
         && f.debug_vars.is_empty()
-        && f.layout_insts().all(|(_, i)| f.inst_loc(i).is_none())
+        && f.first_inst_loc().is_none()
         && f.sig.params.iter().all(|p| p.purpose == Purpose::Normal)
         && acyclic_cfg(f)
 }

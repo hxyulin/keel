@@ -107,7 +107,10 @@ rest of the block. `Function::remove_insts` removes an ordered subsequence
 with one block compaction; DCE and noreturn cleanup use it. A function takes
 a CFG stamp only when one is read. `InstData` is 48 bytes: `brif`
 destinations, `switch` case values and call ABI descriptors are boxed, and
-indirect-call arguments and `invoke` stay inline.
+indirect-call arguments and `invoke` stay inline. Each instruction occupies
+64 bytes including its result range, block and position. Only functions with
+source locations allocate the separate table of location indices.
+`Function::first_inst_loc` skips the layout scan when this table is empty.
 
 Derived data follows its inputs, not just the function's identity. CFG stamps
 cover possible changes to blocks, layout and branch destinations; they do not

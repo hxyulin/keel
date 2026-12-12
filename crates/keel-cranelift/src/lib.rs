@@ -781,7 +781,7 @@ impl<'a, 'b> FnTranslator<'a, 'b> {
         if f.debug_return.is_some()
             || f.debug_loc.is_some()
             || !f.debug_vars.is_empty()
-            || f.layout_insts().any(|(_, i)| f.inst_loc(i).is_some())
+            || f.first_inst_loc().is_some()
         {
             return Err("debug information is unsupported".into());
         }

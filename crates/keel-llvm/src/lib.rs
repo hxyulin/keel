@@ -539,7 +539,7 @@ fn emit_function(
         || f.debug_return.is_some()
         || f.debug_loc.is_some()
         || !f.debug_vars.is_empty()
-        || f.layout_insts().any(|(_, i)| f.inst_loc(i).is_some())
+        || f.first_inst_loc().is_some()
     {
         return Err("exception handling/debug information is unsupported".into());
     }

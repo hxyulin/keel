@@ -494,10 +494,7 @@ fn fuse_asm_memory_flag_branches(
     uses: &[u8],
     selection: &mut crate::select::Selection,
 ) {
-    if func.debug_loc.is_some()
-        || !func.debug_vars.is_empty()
-        || func.layout_insts().any(|(_, i)| func.inst_loc(i).is_some())
-    {
+    if func.debug_loc.is_some() || !func.debug_vars.is_empty() || func.first_inst_loc().is_some() {
         return;
     }
     for block in func.blocks() {

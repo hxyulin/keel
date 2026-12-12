@@ -79,7 +79,7 @@ pub(crate) fn normalize(f: &Function, arity: usize, limit: usize) -> Option<Func
         || f.sig.params.iter().any(|p| p.purpose != Purpose::Normal)
         || f.stack_slots().next().is_some()
         || f.layout_insts().count() > limit
-        || f.layout_insts().any(|(_, i)| f.inst_loc(i).is_some())
+        || f.first_inst_loc().is_some()
     {
         return None;
     }
