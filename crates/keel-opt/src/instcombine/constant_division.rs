@@ -1,5 +1,5 @@
 //! Unsigned reciprocal division, using the round-up algorithm also described in
-//! https://ridiculousfish.com/blog/posts/labor-of-division-episode-i.html and
+//! <https://ridiculousfish.com/blog/posts/labor-of-division-episode-i.html> and
 //! libdivide's unsigned generator. No target operations beyond existing IR.
 
 use keel_ir::{BinaryOp, Function, InsertPoint, Inst, InstData, IntCC, Type, Value};

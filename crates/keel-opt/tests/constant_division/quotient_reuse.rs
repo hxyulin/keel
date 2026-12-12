@@ -1,4 +1,4 @@
-mod support;
+use super::support;
 use keel_opt::OptimizationTier;
 
 fn pair(ty: &str, signed: bool, reverse: bool) -> String {

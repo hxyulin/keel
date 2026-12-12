@@ -1,3 +1,5 @@
+#[path = "constant_division/quotient_reuse.rs"]
+mod quotient_reuse;
 mod support;
 
 use keel_ir::{BinaryOp, InstData};
