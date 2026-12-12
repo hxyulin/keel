@@ -38,7 +38,9 @@ fn filled<T: Clone>(list: fn(&mut Pool) -> &mut Vec<Vec<T>>, len: usize, value: 
 }
 
 fn give<T>(list: fn(&mut Pool) -> &mut Vec<Vec<T>>, mut v: Vec<T>) {
-    if v.capacity() == 0 {
+    // Eight arrays for each of four kinds retain at most 2 MiB per worker.
+    // Drop outliers so a single large graph cannot pin its buffers indefinitely.
+    if v.capacity() == 0 || v.capacity() * size_of::<T>() > 64 * 1024 {
         return;
     }
     v.clear();
