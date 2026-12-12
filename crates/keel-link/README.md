@@ -34,7 +34,8 @@ links (`-r`) take `relocatable.rs`.
 
 | Module | Owns |
 | --- | --- |
-| `lib.rs` | Mach-O linker: `link`, `link_signed`, symbol resolution and layout |
+| `lib.rs` | Mach-O import queries, symbol resolution, layout and link entry points |
+| `prepared.rs` | `PreparedObject` and `MachOInput` for repeated signed Mach-O links |
 | `read.rs` | Mach-O object/archive reading and semantic unit adaptation |
 | `extract.rs` | Fixed-point Mach-O archive member extraction |
 | `gc.rs` | Mach-O dead-section collection |

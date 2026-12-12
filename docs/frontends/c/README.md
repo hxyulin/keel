@@ -82,16 +82,19 @@ dependency rule for the object, source and non-system headers.
 `-Wundef` warns when an undefined identifier is interpreted as zero in a
 preprocessor condition.
 
-The preprocessor scans the main file in chunks of about 4,096 tokens that end
-at a line break, and processes each chunk before it scans the next. The main
-file's tokens are therefore never all in memory. An unterminated comment in the
-main file is still reported before any directive error. An unmatched quote is
-an error only in program text. A header keeps its tokens for later inclusions
-until its include guard is defined or `#pragma once` applies, then releases
-them. The preprocessor skips the lines of inactive groups without tokenizing
-them; kept tokens mark where they were, and a later inclusion tokenizes them if
-it activates them. Including a header again after `#undef` of its guard scans
-it again.
+The preprocessor scans about 4,096 tokens at a time. It can split long lines
+of ordinary text and emit runs of simple macro calls as soon as their
+replacements are complete. Expansion limits apply across chunks. Directives,
+unfinished calls and replacements that need further rescanning can keep a
+larger run in memory. An unterminated comment in the main file still takes
+precedence over directive errors. An unmatched quote is an error only in
+program text.
+
+A header keeps its tokens for later inclusions until its include guard is
+defined or `#pragma once` applies. The preprocessor then releases them.
+It records the positions of inactive groups and tokenizes them only if a
+later inclusion activates them. Including a header again after `#undef` of
+its guard scans it again.
 
 With at least two frontend workers, the driver can preprocess raw inputs of
 256 bytes or more on a worker while the main thread lexes and parses. The
@@ -242,6 +245,10 @@ Group membership is limited to Keel's implemented diagnostics.
   reads the old value first. In `a[i] = f()`, a change to `i` inside `f`
   leaves the destination unchanged. C allows either operand to run first.
   Use separate statements when the order matters.
+- **Static arrays.** For integer elements up to eight bytes wide, the parser
+  packs consecutive positional integer literals into runs of bytes. This
+  applies to file-scope arrays and local `static` arrays. Designators and
+  expressions end a run. Automatic arrays keep individual stores.
 - **Locals.** A scalar or vector local whose address is never taken and that is
   not `volatile` becomes an SSA builder variable; everything else gets a stack
   slot. Assigning one lane of a vector counts as taking its address. A declaration without an initializer starts a new value each time it

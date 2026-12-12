@@ -117,8 +117,10 @@ cover possible changes to blocks, layout and branch destinations; they do not
 version arbitrary operands or result facts. CFG analyses can reuse an entry
 when those structural inputs still match. A use count or def-use graph is a
 snapshot of operands and aliases instead: a rewriting pass must update or
-rebuild it before relying on it again. The pass manager separately versions
-whole functions from pass change reports for deterministic-pass skipping.
+rebuild it before relying on it again. The pass manager tracks one bit per
+deterministic pass instance on each function. The manager sets the bit when
+that instance reports no change. A reported change clears those bits for the
+affected function.
 
 Keep storage changes separate from these editing contracts. Contiguous block
 lists support scans, while insertion shifts a block suffix; batch removal
