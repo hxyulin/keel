@@ -61,9 +61,17 @@ That describes Darwin source. Linux source uses the same instruction parser
 with the statements, directives, macros and numeric labels of the
 [GNU x86-64 assembler](../x86_64/gnu-assembly-language.md): `;` separates
 statements, and `#` starts a comment only at the start of one. `.word` holds
-four bytes, and `.align` takes a power of two. Operands accept `:lo12:`,
-`:got:`, `:got_lo12:`, `:gottprel:` and `:gottprel_lo12:`. The rest of this
-section covers Darwin source.
+four bytes, and `.align` takes a power of two. Integer data directives accept
+`(end-base)>>N` for labels in the same section. They shift the 64-bit
+difference logically by 0 to 63 bits after layout, then check the field width.
+The table itself may live in a different section.
+
+ELF operands accept `:lo12:`, `:got:`, `:got_lo12:`, `:gottprel:` and
+`:gottprel_lo12:`. For local-exec TLS, `add` takes `:tprel_hi12:symbol` or
+`:tprel_lo12_nc:symbol` with an optional signed addend. The high part implies
+`lsl #12`. Both relocations keep the TLS symbol and the full addend.
+`.cfi_same_value` takes a register name or DWARF register number inside a
+procedure. The rest of this section covers Darwin source.
 
 Directives include `.text`, `.section __TEXT,__text` (optionally with
 `,regular,pure_instructions`), `.globl`/`.global` and `.p2align N` for
@@ -147,7 +155,9 @@ Conditional forms cover `csel`, `csinc`, `csinv`, `csneg` and their aliases,
 and `ccmp`/`ccmn` with a register or 5-bit immediate. Inverting aliases reject
 `al` and `nv`. `b.cond`, `cbz`/`cbnz` (±1 MiB) and `tbz`/`tbnz` (±32 KiB) check
 their ranges and are not relaxed; W names in test branches need bit indices
-below 32. `br`/`blr` need X registers, and `brk`/`svc` take a 16-bit immediate.
+below 32. Conditional branches also accept the spelling without a dot, such
+as `bne` for `b.ne`. `br`/`blr` need X registers, and `brk`/`svc` take a 16-bit
+immediate. `hint` takes an immediate from 0 to 127.
 
 Scalar S and D floating-point forms cover moves, absolute value, negation,
 square root, all rounding modes, arithmetic, min/max, fused multiply-add,

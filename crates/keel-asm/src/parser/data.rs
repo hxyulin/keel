@@ -421,7 +421,7 @@ pub(super) fn build_version(text: &str) -> Result<crate::BuildVersion, String> {
 
 /// LLVM MC expressions shift a 64-bit bit pattern logically, including when
 /// the unshifted symbol difference is negative.
-pub(super) fn shift_value(value: i128, shift: u32) -> Result<i128, String> {
+pub(crate) fn shift_value(value: i128, shift: u8) -> Result<i128, String> {
     if shift == 0 {
         return Ok(value);
     }

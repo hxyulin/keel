@@ -189,6 +189,7 @@ fn address(a: &mut Assembler, b: &mut Vec<u8>, section: usize, offset: u64, widt
         offset: b.len() as u64,
         width,
         modifier: Modifier::None,
+        right_shift: None,
         expr: Expr::symbol(id),
         kind,
         line: 0,

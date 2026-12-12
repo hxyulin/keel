@@ -131,6 +131,9 @@ pub(super) fn cfi(a: &mut Assembler, op: &str, args: &str) -> Result<(), String>
         ".cfi_restore" if p.len() == 1 => {
             Rule::Restore(dwarf_register(args, arm)?).emit(&mut f.code);
         }
+        ".cfi_same_value" if p.len() == 1 => {
+            Rule::SameValue(dwarf_register(args, arm)?).emit(&mut f.code);
+        }
         ".cfi_adjust_cfa_offset" if p.len() == 1 => {
             let offset = f
                 .cfa_offset
@@ -238,6 +241,7 @@ pub(super) fn finish(a: &mut Assembler) -> Result<(), String> {
                         offset: cie + offset as u64,
                         width: 4,
                         modifier: Modifier::None,
+                        right_shift: None,
                         expr: Expr::symbol(id),
                         kind: RelocKind::Pc32.r_type(),
                         line: 0,
@@ -269,6 +273,7 @@ pub(super) fn finish(a: &mut Assembler) -> Result<(), String> {
                     offset: start + b.len() as u64,
                     width: 4,
                     modifier: Modifier::None,
+                    right_shift: None,
                     expr: Expr::symbol(id),
                     kind: RelocKind::Pc32.r_type(),
                     line: 0,
@@ -287,6 +292,7 @@ pub(super) fn finish(a: &mut Assembler) -> Result<(), String> {
                 offset: start + 8,
                 width: 4,
                 modifier: Modifier::None,
+                right_shift: None,
                 expr: Expr::symbol(name),
                 kind: RelocKind::Pc32.r_type(),
                 line: 0,

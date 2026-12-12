@@ -6,7 +6,6 @@ use crate::dwarf_frame::{self, Rule as FrameRule, advance};
 use crate::dwarf_line::{self, File, Format, IS_STMT, PROLOGUE_END, Row, StringOffsets};
 use crate::{Assembly, Error, Relocation, RelocationKind, SectionKind};
 use bumpalo::{Bump, collections::Vec as BumpVec};
-use keel_util::leb128;
 use std::collections::BTreeMap;
 
 pub(super) struct Debug<'a> {
@@ -55,7 +54,6 @@ struct ActiveFrame<'a> {
 enum Event {
     Rule(FrameRule),
     Byte(u8),
-    Register(u8, u8),
 }
 
 impl Event {
@@ -63,10 +61,6 @@ impl Event {
         match self {
             Self::Rule(rule) => rule.emit(out),
             Self::Byte(byte) => out.push(byte),
-            Self::Register(opcode, register) => {
-                out.push(opcode);
-                leb128::unsigned(out, register.into());
-            }
         }
     }
 }
@@ -534,8 +528,8 @@ impl<'a> Debug<'a> {
                 Event::Rule(FrameRule::CfaOffset(n.into()))
             }
             (".cfi_restore", [r]) => Event::Rule(FrameRule::Restore(dwarf_register(r)?)),
-            (".cfi_same_value", [r]) => Event::Register(0x08, dwarf_register(r)?),
-            (".cfi_undefined", [r]) => Event::Register(0x07, dwarf_register(r)?),
+            (".cfi_same_value", [r]) => Event::Rule(FrameRule::SameValue(dwarf_register(r)?)),
+            (".cfi_undefined", [r]) => Event::Rule(FrameRule::Undefined(dwarf_register(r)?)),
             (".cfi_negate_ra_state", []) => {
                 // DW_CFA_AARCH64_negate_ra_state. Rule::Other keeps the
                 // signed return-address state in DWARF instead of discarding

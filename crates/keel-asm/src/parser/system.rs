@@ -30,6 +30,12 @@ pub(super) fn instruction(
         return encode_with_features(name, &[], features).map(Some);
     }
     match op {
+        "hint" => {
+            count(a, 1, 1)?;
+            // NOP is HINT #0. CRm:op2 form the contiguous seven-bit immediate.
+            let base = encode_with_features("NOP_HI_hints", &[], features)?;
+            Ok(Some(base | unsigned(a[0], 127)? << 5))
+        }
         "bti" => {
             count(a, 0, 1)?;
             let option = lower(a.first().copied().unwrap_or(""));

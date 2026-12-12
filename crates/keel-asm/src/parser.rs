@@ -38,6 +38,7 @@ mod atoms;
 mod compact;
 mod control;
 mod data;
+pub(crate) use data::shift_value;
 mod debug;
 pub(crate) mod elf;
 mod float;
@@ -489,6 +490,20 @@ fn split_unquoted<'a>(s: &'a str, separator: &str) -> Result<Option<(&'a str, &'
     Ok(None)
 }
 
+/// Leave a jump table's shift outside the linear expression until layout
+/// has resolved both labels.
+fn data_shift(expression: &str) -> Result<Option<(&str, u8)>, String> {
+    let Some((inner, shift)) = split_unquoted(expression, ">>")? else {
+        return Ok(None);
+    };
+    let inner = inner
+        .trim_fast()
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .ok_or("shifted data requires a parenthesized expression")?;
+    Ok(Some((inner, unsigned(shift.trim_fast(), 63)? as u8)))
+}
+
 struct Branch<'a> {
     section: usize,
     line: usize,
@@ -513,7 +528,7 @@ struct DataFixup<'a> {
     width: u8,
     expression: data::Expression<'a>,
     got: bool,
-    right_shift: u32,
+    right_shift: u8,
 }
 
 impl<'a> DataFixup<'a> {
@@ -1302,19 +1317,9 @@ fn assemble_pass(
                 } else {
                     argument
                 };
-                let (expression, right_shift) =
-                    if let Some((inner, shift)) = split_unquoted(expression, ">>").map_err(err)? {
-                        let inner = inner
-                            .trim_fast()
-                            .strip_prefix('(')
-                            .and_then(|s| s.strip_suffix(')'))
-                            .ok_or_else(|| {
-                                err("shifted data requires a parenthesized expression".into())
-                            })?;
-                        (inner, unsigned(shift.trim_fast(), 63).map_err(err)?)
-                    } else {
-                        (expression, 0)
-                    };
+                let (expression, right_shift) = data_shift(expression)
+                    .map_err(err)?
+                    .unwrap_or((expression, 0));
                 let location = data::Location::at(&result, current);
                 DataFixup {
                     line,

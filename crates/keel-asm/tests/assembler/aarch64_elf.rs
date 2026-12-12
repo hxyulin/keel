@@ -83,7 +83,7 @@ fn relocations(object: &[u8]) -> Vec<(u64, u32, String, i64)> {
     relocations.sort();
     relocations
 }
-fn compare(source: &str) {
+fn clang(source: &str) -> Vec<u8> {
     let temp = crate::common::Temp::new();
     let (input, reference) = (temp.0.join("input.s"), temp.0.join("reference.o"));
     std::fs::write(&input, source).unwrap();
@@ -94,10 +94,14 @@ fn compare(source: &str) {
             .arg("-o")
             .arg(&reference),
     );
-    let reference = std::fs::read(reference).unwrap();
+    std::fs::read(reference).unwrap()
+}
+fn compare(source: &str) -> Vec<u8> {
+    let reference = clang(source);
     let actual = keel_asm::assemble_elf_object(source).unwrap();
     assert_eq!(text(&actual), text(&reference));
     assert_eq!(relocations(&actual), relocations(&reference));
+    actual
 }
 
 #[test]
@@ -141,6 +145,137 @@ fn symbol_operands_match_clang() {
     compare(
         "adrp x0, symbol\nldr w0, [x0, #:lo12:symbol]\nadd x0, x0, #:lo12:symbol+4\nldrb w0, [x0, :lo12:symbol]\nldr q0, [x0, :lo12:symbol]\nprfm pldl1keep, [x0, :lo12:symbol]\nadrp x0, :got:symbol\nldr x0, [x0, #:got_lo12:symbol]\nprfm pldl1keep, symbol\nldr x2, symbol\nb.eq symbol\ncbz x0, symbol\ntbz w1, #3, symbol\nadr x0, symbol\nb symbol\nbl symbol-4\nb #8\nb .\nb . + 8\nb.eq .-4\nadr x0, .\n",
     );
+}
+
+#[test]
+fn shifted_jump_tables_use_final_label_offsets_and_logical_shifts() {
+    let source = r#"
+.text
+.Lbase: nop
+.Lnext: ret
+.section .rodata
+.word (.Lnext-.Lbase)>>2
+.byte (.Lend-.Lbase) >> 2, (.Lend-.Lnext+4)>>2, (.Lbase-.Lbase+8)>>2
+.hword (.Lend-.Lbase)>>1
+.xword (.Lbase-.Lnext)>>2
+.text
+.p2align 4
+.Lend: ret
+"#;
+    let table = |bytes: &[u8]| {
+        let file = object::File::parse(bytes).unwrap();
+        let section = file.section_by_name(".rodata").unwrap();
+        assert_eq!(section.relocations().count(), 0);
+        section.data().unwrap().to_vec()
+    };
+    let actual = keel_asm::assemble_elf_object(source).unwrap();
+    assert_eq!(table(&actual), table(&clang(source)));
+    for bad in [
+        ".word (.Lbase-.Lnext)>>2",
+        ".byte (.Lnext-.Lbase+1020)>>2",
+        ".word (.Lnext-.Lbase)>>64",
+        ".word (missing-.Lbase)>>2",
+        ".word (.Lnext)>>2",
+        ".data\n.Lother: .word (.Lnext-.Lother)>>2",
+    ] {
+        assert!(
+            keel_asm::assemble_elf_object(&format!("{source}{bad}\n")).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn local_exec_tls_addends_and_symbols_match_clang() {
+    let bytes = compare(
+        r#"
+add x0, x0, :tprel_hi12:sym
+add x0, x0, :tprel_lo12_nc:sym
+add w1, w2, #:tprel_hi12:sym+4098
+add w1, w2, :tprel_lo12_nc:sym-8
+add sp, sp, #:tprel_hi12:.Lvar+8
+add sp, sp, :tprel_lo12_nc:.Lvar+8
+.section .tdata,"awT",%progbits
+.word 42
+.Lvar: .word 1
+"#,
+    );
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let external = file.symbol_by_name("sym").unwrap();
+    let local = file.symbol_by_name(".Lvar").unwrap();
+    assert!(external.is_undefined() && external.is_global());
+    assert!(local.is_local() && local.address() == 4);
+    for symbol in [external, local] {
+        assert_eq!(symbol.kind(), object::SymbolKind::Tls);
+    }
+    for bad in [
+        "sub x0, x0, :tprel_hi12:sym",
+        "add x0, x0, :tprel_hi12:sym, lsl #12",
+        "add x0, x0, :tprel_lo12_nc:sym, lsl #0",
+        "add x0, x0, :tprel_hi12:sym-other",
+        "add x0, x0, :tprel_lo12_nc:sym+0x8000000000000000",
+    ] {
+        assert!(keel_asm::assemble_elf_object(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn branch_aliases_and_hint_immediates_match_clang() {
+    compare(
+        "bne .Lnext\nhint #2\n.Lnext: beq .-4\nBHS external\nbcs external\n\
+         blo external\nbcc external\nbmi external\nbpl external\nbvs external\nbvc external\n\
+         bhi external\nbls external\nbge external\nblt external\nbgt external\nble external\n\
+         bal external\nbnv external\nhint #0\nhint 127\nblr x0\nret\n",
+    );
+    for bad in [
+        "bzz label",
+        "bne #2",
+        "beq #1048576",
+        "hint",
+        "hint #-1",
+        "hint #128",
+    ] {
+        assert!(keel_asm::assemble_elf_object(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn same_value_cfi_matches_clang() {
+    let source =
+        ".cfi_startproc\n.cfi_same_value x19\nnop\n.cfi_same_value 72\nret\n.cfi_endproc\n";
+    let temp = crate::common::Temp::new();
+    let path = temp.0.join("frame.o");
+    let rules = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        let output = crate::common::dwarfdump()
+            .arg("--eh-frame")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("DW_CFA_") && !line.contains("DW_CFA_nop"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let actual = rules(&keel_asm::assemble_elf_object(source).unwrap());
+    assert_eq!(
+        actual
+            .iter()
+            .filter(|s| s.contains("DW_CFA_same_value"))
+            .count(),
+        2
+    );
+    assert_eq!(actual, rules(&clang(source)));
+    for bad in [
+        ".cfi_same_value x19",
+        ".cfi_startproc\n.cfi_same_value x31\n.cfi_endproc",
+        ".cfi_startproc\n.cfi_same_value x19, x20\n.cfi_endproc",
+    ] {
+        assert!(keel_asm::assemble_elf_object(bad).is_err(), "{bad}");
+    }
 }
 #[test]
 fn optional_instructions_match_macho() {

@@ -33,6 +33,26 @@ fn reference(kind: u32, text: &str) -> Result<Option<(u32, String, i64)>, String
     }
 }
 
+pub(crate) fn data_address(text: &str) -> Result<(x86::Address, Option<u8>), String> {
+    // Only the parenthesized jump-table form needs a deferred shift. Leave
+    // other expressions containing shifts (e.g. 1 + (8 >> 2)) to GNU parsing.
+    if let Ok(Some((inner, shift))) = data_shift(text)
+        && let Ok(mut address) = x86::address(inner)
+    {
+        if address.modifier != Modifier::None {
+            return Err("shifted data cannot carry a relocation modifier".into());
+        }
+        let e = &mut address.expression;
+        if e.add.is_none() && e.subtract.is_none() {
+            // Repeated labels in a jump table can cancel at parse time.
+            e.constant = shift_value(e.constant, shift)?;
+            return Ok((address, None));
+        }
+        return Ok((address, Some(shift)));
+    }
+    Ok((x86::address(text)?, None))
+}
+
 pub(crate) fn instruction(text: &str, features: crate::TargetFeatures) -> Result<Word, String> {
     let arena = Bump::new();
     let (op, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
@@ -93,9 +113,21 @@ pub(crate) fn instruction(text: &str, features: crate::TargetFeatures) -> Result
     let operand = format!("{prefix}#0{close}");
     let mut patched = args.to_vec();
     patched[index] = &operand;
+    // The TLS high part implies LSL #12. Neither modifier accepts an
+    // additional shift, and the addend belongs entirely in the RELA record.
+    if matches!(modifier, "tprel_hi12" | "tprel_lo12_nc") {
+        if op != "add" || index != 2 || args.len() != 3 || !prefix.is_empty() {
+            return Err(format!(":{modifier}: requires an unshifted add operand"));
+        }
+        if modifier == "tprel_hi12" {
+            patched.push("lsl #12");
+        }
+    }
     let word = concrete_instruction(op, &patched, features)?;
     let memory = op.starts_with("ldr") || op.starts_with("str") || op == "prfm";
     let kind = match modifier {
+        "tprel_hi12" => R_AARCH64_TLSLE_ADD_TPREL_HI12,
+        "tprel_lo12_nc" => R_AARCH64_TLSLE_ADD_TPREL_LO12_NC,
         "lo12" if op == "add" => R_AARCH64_ADD_ABS_LO12_NC,
         "lo12" if memory && word & 0x04800000 == 0x04800000 => R_AARCH64_LDST128_ABS_LO12_NC,
         "lo12" if memory => match word >> 30 {

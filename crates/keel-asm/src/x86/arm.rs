@@ -2,6 +2,17 @@
 use super::*;
 use keel_asm_ir::{PageKind, SymbolicInstruction as S};
 
+pub(super) fn tls_relocation(kind: u32) -> bool {
+    use object::elf::*;
+    matches!(
+        kind,
+        R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21
+            | R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC
+            | R_AARCH64_TLSLE_ADD_TPREL_HI12
+            | R_AARCH64_TLSLE_ADD_TPREL_LO12_NC
+    )
+}
+
 /// Map the x86-64 kinds that shared data directives record onto AArch64.
 pub(super) fn relocation(kind: u32) -> Result<u32, String> {
     use object::elf::*;
@@ -63,6 +74,7 @@ pub(super) fn word(
             offset: a.offset(),
             width: 4,
             modifier: Modifier::None,
+            right_shift: None,
             expr,
             kind: *kind,
             line,

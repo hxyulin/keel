@@ -57,6 +57,8 @@ pub(crate) enum Rule {
     Cfa(u8, u128),
     Save(u8, u128),
     Restore(u8),
+    Undefined(u8),
+    SameValue(u8),
 }
 
 impl Rule {
@@ -76,6 +78,8 @@ impl Rule {
                 leb128::unsigned(out, factored_offset);
             }
             Self::Restore(register) => register_rule(out, register, 0xc0, 0x06),
+            Self::Undefined(register) => register_operand(out, 0x07, register),
+            Self::SameValue(register) => register_operand(out, 0x08, register),
         }
     }
 }

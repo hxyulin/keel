@@ -225,6 +225,7 @@ struct Fix {
     offset: u64,
     width: u8,
     modifier: Modifier,
+    right_shift: Option<u8>,
     expr: Expr,
     kind: u32,
     line: usize,
@@ -2371,6 +2372,7 @@ impl Assembler {
                     offset: at + u64::from(f.offset),
                     width: f.width,
                     modifier: f.modifier,
+                    right_shift: None,
                     expr: f.expr(),
                     kind: f.kind.r_type(),
                     line,
@@ -2435,6 +2437,7 @@ impl Assembler {
                 offset: at + f.offset as u64,
                 width: f.width,
                 modifier: f.address.modifier,
+                right_shift: None,
                 expr,
                 kind: f.kind.r_type(),
                 line,
@@ -2465,6 +2468,7 @@ impl Assembler {
         width: u8,
         e: Expr,
         modifier: Modifier,
+        right_shift: Option<u8>,
         line: usize,
     ) -> Result<(), String> {
         self.data_location(u64::from(width));
@@ -2491,6 +2495,7 @@ impl Assembler {
             offset: self.offset(),
             width,
             modifier,
+            right_shift,
             expr: e,
             kind,
             line,
@@ -2501,7 +2506,7 @@ impl Assembler {
         match d {
             Directive::X86Integer { width, address } if matches!(width, 1 | 2 | 4 | 8) => {
                 let e = self.symbols.expr(&address.expression);
-                self.integer(*width, e, address.modifier, line)
+                self.integer(*width, e, address.modifier, None, line)
             }
             Directive::ElfNoteSection { name, retain } => {
                 self.section_full(sections::Declaration {
@@ -2643,7 +2648,7 @@ impl Assembler {
                 got: false,
             } if matches!(width, 1 | 2 | 4 | 8) => {
                 let e = self.symbols.expr(expression);
-                self.integer(*width, e, Modifier::None, line)
+                self.integer(*width, e, Modifier::None, None, line)
             }
             Directive::Space(n) => self.data_zero(*n, 0),
             Directive::Align(n) => self.align(u32::from(*n), None),
@@ -2836,6 +2841,7 @@ impl Assembler {
             | ".cfi_def_cfa"
             | ".cfi_offset"
             | ".cfi_restore"
+            | ".cfi_same_value"
             | ".cfi_remember_state"
             | ".cfi_restore_state"
             | ".cfi_adjust_cfa_offset"
@@ -3080,19 +3086,19 @@ impl Assembler {
                     _ => 8,
                 };
                 for p in parts {
-                    let address = x86::address(p)?;
-                    let e = &address.expression;
+                    let (address, right_shift) = if self.arm.is_some() {
+                        crate::parser::elf::data_address(p)?
+                    } else {
+                        (x86::address(p)?, None)
+                    };
+                    let e = self.symbols.expr(&address.expression);
                     // LLVM accepts a literal that fits the width as either signed or
                     // unsigned. Values it would wrap at 64 bits are rejected here.
                     let bits = u32::from(width) * 8;
-                    if e.add.is_none()
-                        && e.subtract.is_none()
-                        && !crate::fits_data_integer(e.constant, bits)
-                    {
+                    if !e.symbolic() && !crate::fits_data_integer(e.constant, bits) {
                         return Err(format!("out of range literal value for `{op}`"));
                     }
-                    let e = self.symbols.expr(e);
-                    self.integer(width, e, address.modifier, line)?
+                    self.integer(width, e, address.modifier, right_shift, line)?
                 }
                 Ok(())
             }
@@ -3260,6 +3266,7 @@ impl Assembler {
             | ".cfi_def_cfa"
             | ".cfi_offset"
             | ".cfi_restore"
+            | ".cfi_same_value"
             | ".cfi_remember_state"
             | ".cfi_restore_state"
             | ".cfi_adjust_cfa_offset"
@@ -3431,7 +3438,7 @@ impl Assembler {
                     sym.section = Some(i);
                     sym.kind = SymbolKind::Section;
                 }
-                if self.arm.is_some() && matches!(f.kind, 541 | 542) {
+                if self.arm.is_some() && arm::tls_relocation(f.kind) {
                     sym.kind = SymbolKind::Tls;
                 }
                 if matches!(
@@ -3547,7 +3554,8 @@ impl Assembler {
                     })
                 });
                 merge_target
-                    || self.arm.is_some() && matches!(f.kind, 311 | 312 | 541 | 542)
+                    || self.arm.is_some()
+                        && (matches!(f.kind, 311 | 312) || arm::tls_relocation(f.kind))
                     || f.modifier != Modifier::None
                     || pc_relative
                         && f.expr.add.is_some_and(|id| {
@@ -3726,7 +3734,18 @@ impl Assembler {
                 arm::resolve(kind, delta, bytes).map_err(|e| Error::new(f.line, e))?;
                 continue;
             }
-            let absolute = if expr.subtract.is_some() {
+            let absolute = if let Some(shift) = f.right_shift {
+                // ELF cannot represent a shifted relocation. Resolve both
+                // labels against the final layout before checking the width.
+                let (section, value) = self.eval(expr, 0).map_err(|e| Error::new(f.line, e))?;
+                if section.is_some() {
+                    return Err(Error::new(
+                        f.line,
+                        "shifted data requires an absolute difference",
+                    ));
+                }
+                Some(crate::parser::shift_value(value, shift).map_err(|e| Error::new(f.line, e))?)
+            } else if expr.subtract.is_some() {
                 self.try_eval(expr, 0)
                     .filter(|(s, _)| s.is_none())
                     .map(|(_, n)| n)

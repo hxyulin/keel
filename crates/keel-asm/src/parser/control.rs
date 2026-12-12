@@ -9,6 +9,16 @@ pub(super) fn condition(text: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("invalid condition `{text}`"))
 }
 
+fn branch_condition(op: &str) -> Result<Option<u32>, String> {
+    if let Some(cc) = op.strip_prefix("b.") {
+        return condition(cc).map(Some);
+    }
+    // Only recognized suffixes are aliases. Leave e.g. BLR and BTI alone.
+    Ok(op
+        .strip_prefix('b')
+        .and_then(keel_asm_ir::aarch64::parse_condition))
+}
+
 pub(super) struct Branch<'a> {
     pub encoding: keel_asm_ir::Opcode,
     pub field: FieldId,
@@ -74,13 +84,13 @@ pub(super) fn branch<'a>(
             bumpalo::vec![in arena;],
             args[0],
         )
-    } else if let Some(cc) = op.strip_prefix("b.") {
+    } else if let Some(cc) = branch_condition(op)? {
         count(args, 1, 1)?;
         (
             keel_asm_ir::Opcode::B_only_condbranch,
             FieldId::imm19,
             19,
-            bumpalo::vec![in arena; (FieldId::cond, condition(cc)?)],
+            bumpalo::vec![in arena; (FieldId::cond, cc)],
             args[0],
         )
     } else if op == "cbz" || op == "cbnz" {
