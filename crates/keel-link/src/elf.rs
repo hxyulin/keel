@@ -308,7 +308,7 @@ struct Unit<'a> {
 }
 impl Unit<'_> {
     fn rewrite_metadata_symbols(&mut self, section: usize, offset: impl Fn(u64) -> Option<u64>) {
-        // After GC rejects references into rewritten metadata, drop symbols
+        // GC first validates live references. Drop unreferenced symbols
         // whose ranges no longer have a contiguous mapping.
         self.symbols.retain(|_, symbol| {
             symbol.mapped_section(&self.sections) != Some(section)

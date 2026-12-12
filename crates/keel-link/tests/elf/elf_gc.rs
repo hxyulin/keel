@@ -639,6 +639,90 @@ live_record: .long 20,44
 }
 
 #[test]
+fn live_absolute_frame_references_follow_compacted_symbols_and_addends() {
+    let records = object(
+        r#".section .text.dead,"ax"
+dead: ret
+.section .eh_frame,"a",@progbits
+.p2align 3
+.globl first,removed,kept,spanning
+spanning:
+.size spanning,64
+first: .long 12,0
+.byte 1,0,1,120,16,0,0,0
+removed: .long 20,20
+.quad dead,1
+kept: .long 20,44
+.quad _start,1
+.size kept,24
+"#,
+    );
+    let caller = |fields| {
+        object(&format!(
+            "{START}.globl pointers\npointers: .quad {fields}\n"
+        ))
+    };
+    let relative = object(&format!("{START}mov rax, [rip + first]\n"));
+    let error = link(&[relative, records.clone()], true).unwrap_err();
+    assert!(
+        error.contains("references into rewritten .eh_frame"),
+        "{error}"
+    );
+    let exe = link(&[caller("first+48,kept+8,kept-40"), records.clone()], true).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let frames = file.section_by_name(".eh_frame").unwrap();
+    let pointers = super::value(&file, "pointers");
+    assert_eq!(frames.size(), 40);
+    assert_eq!(super::value(&file, "kept"), frames.address() + 16);
+    for (index, offset) in [24, 24, 0].into_iter().enumerate() {
+        assert_eq!(
+            super::word(&exe.bytes, pointers + 8 * index as u64),
+            frames.address() + offset
+        );
+    }
+    for (field, reason) in [
+        ("first+16", "outside retained"),
+        ("first+64", "outside retained"),
+        ("first-1", "outside retained"),
+        ("removed+32", "discarded .eh_frame symbol"),
+        ("spanning+48", "symbol spans discarded"),
+    ] {
+        let error = link(&[caller(field), records.clone()], true).unwrap_err();
+        assert!(error.contains(reason), "{field}: {error}");
+    }
+}
+
+#[test]
+fn empty_frame_marker_starts_a_terminated_walk_across_alignment_gaps() {
+    let mut marker =
+        object(".section .eh_frame,\"a\",@progbits\n.p2align 3\n.globl marker\nmarker: .long 0\n");
+    let file = object::File::parse(marker.as_slice()).unwrap();
+    let index = file.section_by_name(".eh_frame").unwrap().index().0;
+    let shoff = u64::from_le_bytes(marker[40..48].try_into().unwrap()) as usize;
+    // crtbeginT.o defines an offset-zero marker in an empty contribution.
+    marker[shoff + 64 * index + 32..shoff + 64 * index + 40].fill(0);
+    let caller = |field| object(&format!("{START}.globl ptr\nptr: .quad {field}\n"));
+    let frames = object(
+        ".section .eh_frame,\"a\",@progbits\n.p2align 6\n.long 12,0\n.byte 1,0,1,120,16,0,0,0\n.long 20,20\n.quad _start,1\n",
+    );
+    let exe = link(&[caller("marker"), marker.clone(), frames], true).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let start = super::value(&file, "marker");
+    assert_eq!(super::word(&exe.bytes, super::value(&file, "ptr")), start);
+    assert_eq!(start % 64, 0);
+    assert_eq!(super::word(&exe.bytes, start), 12);
+    assert_eq!(super::word(&exe.bytes, start + 24), file.entry());
+    let data = file.section_by_name(".eh_frame").unwrap();
+    assert_eq!(data.address() + data.size(), start + 44);
+    assert_eq!(&data.data().unwrap()[data.size() as usize - 4..], &[0; 4]);
+    let error = link(&[caller("marker+1"), marker], true).unwrap_err();
+    assert!(
+        error.contains("nonzero offset into empty .eh_frame"),
+        "{error}"
+    );
+}
+
+#[test]
 fn rewritten_target_checks_preserve_reference_and_invalid_symbol_precedence() {
     for (target, invalid_first, expected) in [
         (

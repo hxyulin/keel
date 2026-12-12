@@ -1321,11 +1321,14 @@ int main(void) {
             .output()
             .unwrap(),
     );
-    check(invoke(
-        dir.path(),
-        &[
-            "link",
-            "--static",
+    let expected = check(Command::new(dir.join("reference")).output().unwrap());
+    assert_eq!(expected, b"abc\nbye\ndone\n");
+    for gc in [false, true] {
+        let mut args = vec!["link", "--static"];
+        if gc {
+            args.push("--gc-sections");
+        }
+        args.extend([
             &inputs[0],
             &inputs[1],
             &inputs[2],
@@ -1339,12 +1342,12 @@ int main(void) {
             &inputs[7],
             "-o",
             "program",
-        ],
-    ));
-    let expected = check(Command::new(dir.join("reference")).output().unwrap());
-    assert_eq!(expected, b"abc\nbye\ndone\n");
-    assert_eq!(
-        check(Command::new(dir.join("program")).output().unwrap()),
-        expected
-    );
+        ]);
+        check(invoke(dir.path(), &args));
+        assert_eq!(
+            check(Command::new(dir.join("program")).output().unwrap()),
+            expected,
+            "gc={gc}"
+        );
+    }
 }

@@ -205,6 +205,69 @@ impl ReferenceTargets {
     }
 }
 
+/// Resolve against the original symbols using the surviving relocation indices.
+/// Earlier FDE removals may have renumbered relocations even in other sections
+/// of the same object. A missing filter denotes an originally empty marker.
+fn rewrite_frame_references(
+    units: &mut [Unit],
+    globals: &super::Globals,
+    live: &LiveSections,
+    frames: &BTreeMap<usize, unwind::Frames>,
+    referenced: &BTreeMap<usize, Option<unwind::Filtered>>,
+) -> Result<()> {
+    let mut edits = Vec::new();
+    for (ui, unit) in units.iter().enumerate() {
+        for (ri, r) in unit.relocs.iter().enumerate() {
+            if !live.contains(&r.section) {
+                continue;
+            }
+            let raw = unit
+                .symbols
+                .get(&r.symbol)
+                .ok_or("invalid GC relocation symbol")?;
+            let (du, ds) = raw.global_definition(globals).unwrap_or((ui, r.symbol));
+            let symbol = units[du]
+                .symbols
+                .get(&ds)
+                .ok_or("invalid GC relocation symbol")?;
+            let Some(mapping) = symbol
+                .mapped_section(&units[du].sections)
+                .and_then(|i| referenced.get(&i))
+            else {
+                continue;
+            };
+            if frames.contains_key(&r.section) {
+                return Err(
+                    "--gc-sections references between unwind records are unsupported".into(),
+                );
+            }
+            let Some(filtered) = mapping else {
+                if r.addend != 0 {
+                    return Err("nonzero offset into empty .eh_frame".into());
+                }
+                continue;
+            };
+            let address = symbol
+                .value
+                .checked_add_signed(r.addend)
+                .and_then(|offset| filtered.offset(offset))
+                .ok_or("reference outside retained .eh_frame records")?;
+            let mut mapped = symbol.clone();
+            if !mapped.rewrite_metadata_offset(|offset| filtered.offset(offset))? {
+                return Err("reference to discarded .eh_frame symbol".into());
+            }
+            let addend = address as i64 - mapped.value as i64;
+            if addend != r.addend {
+                edits.push((ui, ri, addend));
+            }
+        }
+    }
+    for (ui, ri, addend) in edits {
+        units[ui].relocs[ri].addend = addend;
+    }
+    Ok(())
+}
+
 pub(super) struct Roots<'a> {
     pub entry: &'a str,
     pub exports: super::Exports<'a>,
@@ -393,8 +456,6 @@ pub(super) fn collect(
             )
             .into());
         }
-        // Input references to rewritten records require addend translation as
-        // well as symbol translation. Keep this existing bounded limitation.
         // DWARF sections become live only after compaction below. Their CIE
         // personality/FDE LSDA edges already belong to live code owners, so
         // consult those edges too before SFrame anchors can be reset/pruned.
@@ -419,7 +480,16 @@ pub(super) fn collect(
                     .map(move |r| {
                         canonical(ui, r.symbol).map(|key| {
                             target(key).filter(|section| {
+                                // Only absolute addresses have an unambiguous
+                                // byte offset. Translate them after compaction.
+                                let absolute = matches!(
+                                    r.kind,
+                                    object::elf::R_X86_64_64
+                                        | object::elf::R_X86_64_32
+                                        | object::elf::R_X86_64_32S
+                                );
                                 owners.contains_key(section)
+                                    && (!absolute || owners.contains_key(&r.section))
                                     || sframe.as_ref().is_some_and(|(i, _)| i == section)
                             })
                         })
@@ -436,6 +506,9 @@ pub(super) fn collect(
     }
     // Release symbol borrows before metadata mutates/removes input symbols.
     drop(selected);
+    // A section already live before its FDEs are retained has an incoming
+    // reference. Keep its mapping until all relocation sources are compacted.
+    let mut referenced = BTreeMap::new();
     for (&section, list) in &owners {
         if list
             .iter()
@@ -449,7 +522,7 @@ pub(super) fn collect(
             .map(|(record, _, _)| *record)
             .collect();
         let relocated = relocations.offsets(section);
-        let filtered = frames[&section].compact(&sections[section].data, &dead, &relocated)?;
+        let mut filtered = frames[&section].compact(&sections[section].data, &dead, &relocated)?;
         // Relocations belong to the unit that owns their source contribution.
         // Retain only in contributing units instead of rescanning every input
         // for each unwind section. No saved relocation index is used after a
@@ -467,12 +540,45 @@ pub(super) fn collect(
                     false
                 }
             });
-            u.rewrite_metadata_symbols(section, |offset| filtered.offset(offset));
+            if !live.contains(&section) {
+                u.rewrite_metadata_symbols(section, |offset| filtered.offset(offset));
+            }
         }
-        sections[section].data = filtered.data.into();
+        let data = std::mem::take(&mut filtered.data);
+        if live.contains(&section) {
+            referenced.insert(section, (sections[section].size != 0).then_some(filtered));
+        }
+        sections[section].data = data.into();
         sections[section].size = sections[section].data.len() as u64;
         if sections[section].size > 0 {
             live.insert(section);
+        }
+    }
+    if !referenced.is_empty() {
+        rewrite_frame_references(units, globals, &live, frames, &referenced)?;
+        if referenced.values().any(Option::is_none) {
+            // An empty CRT registration marker must point at the following
+            // record, even across an alignment gap, and a walk needs a sentinel.
+            let mut next = None;
+            for &i in frames.keys().rev().filter(|i| live.contains(i)) {
+                let section = &mut sections[i];
+                if let Some(align) = next {
+                    if section.size == 0 {
+                        section.align = section.align.max(align);
+                    }
+                } else {
+                    section.size = super::end(section.size, 4)?;
+                    section.data.to_mut().extend_from_slice(&[0; 4]);
+                }
+                next = Some(section.align);
+            }
+        }
+        for (section, mapping) in referenced {
+            if let Some(filtered) = mapping {
+                for &ui in frame_units.get(&section).into_iter().flatten() {
+                    units[ui].rewrite_metadata_symbols(section, |offset| filtered.offset(offset));
+                }
+            }
         }
     }
     if let Some((section, table)) = sframe {

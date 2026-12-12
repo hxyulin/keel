@@ -421,9 +421,16 @@ with CIE back-references and relocation offsets adjusted. Unwind metadata never
 roots code. A shared LSDA section is indivisible. For safety the rewrite is
 stricter than GNU ld: every FDE needs an executable owner and an
 initial-location relocation within the owner's original section; a live FDE
-whose PC symbol rebinds to another contribution, live references or dynamic
-exports into rewritten `.eh_frame`, and unrelocated nonzero relative pointers
-in rewritten records are diagnosed.
+whose PC symbol rebinds to another contribution and unrelocated nonzero
+relative pointers in rewritten records are diagnosed.
+
+For `R_X86_64_64`, `R_X86_64_32` and `R_X86_64_32S` references into
+`.eh_frame`, GC remaps both the symbol and its target byte. Both must
+survive compaction. An offset-zero reference into an originally empty
+contribution, as in `crtbeginT.o`, marks the start of a registration range.
+The marker points at the next record or the terminating zero length.
+Other relocation forms, references between unwind records and dynamic
+exports into rewritten `.eh_frame` remain unsupported.
 
 GC also collects AMD64 SFrame v3 metadata. Complete records survive
 only with their code, FRE blocks are preserved exactly, and an all-dead table
@@ -556,9 +563,8 @@ Both GNU extensions require default-layout static x86-64 output.
 `--static` requires explicit startup objects and archives. The Linux CLI
 test links `crt1.o crti.o crtbeginT.o main.o`, a group containing
 `libgcc.a libgcc_eh.a libc.a`, then `crtend.o crtn.o`. It exercises glibc
-startup, `memcpy`, an application IFUNC, constructors and `atexit`.
-The [section GC restrictions](#opt-in-section-garbage-collection) still
-apply to CRT references into `.eh_frame`.
+startup, `memcpy`, an application IFUNC, constructors and `atexit` with
+and without `--gc-sections`.
 
 ## Linker-owned anchors and CRT clone-table bounds
 
