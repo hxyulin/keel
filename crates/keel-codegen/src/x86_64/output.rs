@@ -392,19 +392,19 @@ impl Output {
         &mut self,
         func: &keel_ir::Function,
         inst: keel_ir::Inst,
-        buffered_text: bool,
+        scratch: Option<&mut crate::text::Text>,
     ) {
-        match self {
-            Self::Text(s, _) => {
-                s.push_str("\t# ");
-                func.write_inst_to(s, inst).unwrap();
-                s.push('\n');
-            }
-            Self::Structured(program) if buffered_text => {
-                let mut comment = String::from("\t# ");
-                func.write_inst_to(&mut comment, inst).unwrap();
-                comment.push('\n');
-                program.text(&comment);
+        let write = |text: &mut crate::text::Text| {
+            text.push_str("\t# ");
+            func.write_inst_to(text, inst).unwrap();
+            text.push('\n');
+        };
+        match (self, scratch) {
+            (Self::Text(text, _), _) => write(text),
+            (Self::Structured(program), Some(text)) => {
+                text.clear();
+                write(text);
+                program.text(text);
             }
             _ => {}
         }

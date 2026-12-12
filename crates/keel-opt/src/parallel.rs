@@ -111,6 +111,8 @@ pub(super) fn run_batch<'a>(
                 }
                 *canonical = makes_canonical || (*canonical && !changed);
             }
+            // This worker has run every pass in the batch for this function.
+            analysis::forget(func);
         }
     };
     let shards = functions

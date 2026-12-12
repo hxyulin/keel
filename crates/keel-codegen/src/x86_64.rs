@@ -1794,7 +1794,8 @@ impl<'a> FunctionCompiler<'a> {
                 .filter_map(|block| func.block_insts(block).last())
                 .any(|&inst| matches!(func.inst_data(inst), InstData::Switch { .. }));
         let buffer_code = merge_tails || compact_moves || shorten_tables;
-        let buffered_text = emit_comments || (buffer_code && matches!(out, Output::Text(..)));
+        let mut comment = (emit_comments || (buffer_code && matches!(out, Output::Text(..))))
+            .then(crate::text::Text::default);
         self.buffered = buffer_code;
         if buffer_code {
             self.out = Output::new(true);
@@ -1886,7 +1887,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 self.out.block_label(&func.name, self.bare_name, block);
                 for &inst in func.block_insts(block) {
-                    self.out.inst_comment(func, inst, buffered_text);
+                    self.out.inst_comment(func, inst, comment.as_mut());
                     if self.debug {
                         self.source_locs
                             .emit(&mut self.out, &func.name, ".L", func.inst_loc(inst));
