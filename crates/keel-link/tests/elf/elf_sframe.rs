@@ -497,32 +497,79 @@ fn archive(member: &[u8]) -> Vec<u8> {
     b
 }
 
+fn second_producer() -> Vec<u8> {
+    let mut b = object(
+        ".text\n.globl second\nsecond: ret\n.zero 4\n.section .sframe,\"a\",@progbits\n.p2align 5\n\
+         .byte 226,222,3,5,3,0,248,0\n.long 1,1,8,0,16\n\
+         .quad second\n.long 1,0\n.byte 1,0,0,0,0,0,3,16\n",
+    );
+    let (sh, _, _, rela) = locations(&b);
+    put32(&mut b, sh + 4, 0x6fff_fff4);
+    put32(&mut b, rela + 8, 24);
+    b
+}
+
 #[test]
-fn second_selected_producer_fails_but_unused_archive_metadata_does_not_count() {
-    let a = valid();
-    let mut b = valid();
-    // Rename the second object's entry to keep ordinary symbol resolution separate.
-    let f = object::File::parse(b.as_slice()).unwrap();
-    let strings = f.section_by_name(".strtab").unwrap();
-    let (off, len) = strings.file_range().unwrap();
-    let at = b[off as usize..(off + len) as usize]
-        .windows(7)
-        .position(|s| s == b"_start\0")
-        .unwrap()
-        + off as usize;
-    b[at..at + 6].copy_from_slice(b"second");
-    assert!(
-        link(&[a.clone(), b.clone()])
-            .unwrap_err()
-            .contains("second selected SFrame producer")
+fn merge_selected_producers_and_collect_dead_records_across_inputs() {
+    let second = second_producer();
+    let demand = object(".section .data.keep,\"awR\"\n.quad second\n");
+    // The first input's last two indices are out of order. A merge sorts
+    // the indices by address and keeps the block belonging to each index.
+    let mut first = fixture(["_start", "_start+64", "_start+48"]);
+    let (_, d, _, _) = locations(&first);
+    first[d + 93] = 24;
+    let exe = link(&[first, demand, archive(&second)]).unwrap();
+    let f = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert_eq!(
+        f.sections().filter(|s| s.name() == Ok(".sframe")).count(),
+        1
     );
-    let demand = object(".data\n.quad second\n");
-    assert!(
-        link(&[a.clone(), demand, archive(&b)])
-            .unwrap_err()
-            .contains("second selected SFrame producer")
+    assert_eq!(f.section_by_name(".sframe").unwrap().align(), 32);
+    let mut expected = output_records(&link(&[valid()]).unwrap());
+    expected[2].2[7] = 24;
+    expected.push((
+        symbol_address(&exe, "second").unwrap(),
+        1,
+        vec![1, 0, 0, 0, 0, 0, 3, 16],
+    ));
+    assert_eq!(output_records(&exe), expected);
+    assert_eq!(
+        output_records(&link(&[valid(), archive(&second)]).unwrap()).len(),
+        3
     );
-    assert!(link(&[a, archive(&b)]).is_ok());
+    // Drop the first producer's only record and move the rest down one index.
+    let gc = gc_link(&[second, valid()]).unwrap();
+    assert_eq!(
+        output_records(&gc),
+        output_records(&link(&[valid()]).unwrap())
+    );
+}
+
+#[test]
+fn merge_checks_each_producer_and_rejects_overlapping_ranges_and_metadata_symbols() {
+    let mut bad = second_producer();
+    let (_, _, rh, _) = locations(&bad);
+    put64(&mut bad, rh + 32, 0);
+    assert!(
+        link(&[valid(), bad])
+            .unwrap_err()
+            .contains("missing required PC64")
+    );
+    let overlapping = fixture(["_start", "_start+48", "second"]);
+    assert!(
+        link(&[overlapping, second_producer()])
+            .unwrap_err()
+            .contains("unordered or overlapping")
+    );
+    let anchored = fixture_extra(
+        ["_start", "_start+48", "_start+64"],
+        ".globl anchor\nanchor:\n",
+    );
+    assert!(
+        link(&[anchored, second_producer()])
+            .unwrap_err()
+            .contains("symbols in merged")
+    );
 }
 
 #[test]
@@ -665,7 +712,7 @@ fn retained_real_crt_section_symbol_relocations_match_final_image() {
 }
 
 #[test]
-fn empty_header_still_counts_as_a_second_selected_producer() {
+fn empty_header_contributes_no_records_when_merged() {
     let mut empty = object(
         ".section .sframe,\"a\",@progbits\n.p2align 3\n.byte 226,222,3,4,3,0,248,0\n.long 0,0,0,0,0\n",
     );
@@ -673,11 +720,12 @@ fn empty_header_still_counts_as_a_second_selected_producer() {
     let index = f.section_by_name(".sframe").unwrap().index().0;
     let sh = u64_at(&empty, 40) as usize + 64 * index;
     put32(&mut empty, sh + 4, 0x6fff_fff4);
-    assert!(
-        link(&[valid(), empty])
-            .unwrap_err()
-            .contains("second selected SFrame producer")
+    let expected = output_records(&link(&[valid()]).unwrap());
+    assert_eq!(
+        output_records(&link(&[valid(), empty.clone()]).unwrap()),
+        expected
     );
+    assert_eq!(output_records(&link(&[empty, valid()]).unwrap()), expected);
 }
 
 fn output_records(exe: &elf::Executable) -> Vec<(u64, u32, Vec<u8>)> {

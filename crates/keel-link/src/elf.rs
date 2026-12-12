@@ -747,9 +747,9 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
 /// in input order.
 fn parse_units<'a>(inputs: &'a [input::Named<'_>], arm: bool) -> Result<Parsed<'a>> {
     // An object's parse is independent of the others except for its output
-    // section numbers and two whole-link checks: one SFrame producer and one
-    // ABI note. Parse each object alone, in parallel for large links, then
-    // renumber and check while absorbing them in input order.
+    // section numbers, SFrame merging and the single ABI note check. Parse
+    // each object alone, in parallel for large links, then renumber and
+    // check while absorbing them in input order.
     const BYTES_PER_WORKER: usize = 1 << 20;
     let alone = crate::parallel::map(
         inputs.iter().collect(),
@@ -804,7 +804,7 @@ impl<'a> Parsed<'a> {
 
     /// Append one object parsed alone, renumbering its output sections after
     /// the ones already present. Returns false when the object adds a second
-    /// SFrame producer or ABI note, which the serial parse diagnoses.
+    /// SFrame producer or ABI note. The serial path handles these cases.
     fn absorb(
         &mut self,
         mut alone: Parsed<'a>,
@@ -1075,35 +1075,14 @@ impl<'a> Parsed<'a> {
                 let frames = unwind::Frames::parse(data).map_err(|e| format!(".eh_frame: {e}"))?;
                 unwind_sections.insert(sections.len(), frames);
             }
-            if sframe {
-                if sframe_section.is_some() {
-                    return Err(".sframe: second selected SFrame producer is unsupported; merging is not implemented (empty headers also count)".into());
-                }
-                *sframe_section = Some((sections.len(), sframe::Table::parse(data)?));
-            }
-            unit.sections.insert(section.index().0, sections.len());
-            sections.push(Section {
-                merge: (sh_flags & 0x10 != 0)
-                    .then_some((raw.sh_entsize(file.endian()), sh_flags & 0x20 != 0)),
-                name,
-                flags: sh_flags & 0x200407,
-                kind,
-                align: alignment,
-                size,
-                bss,
-                data: if sframe {
-                    Cow::Owned(sframe_section.as_ref().unwrap().1.rebuild()?)
-                } else {
-                    Cow::Borrowed(data)
-                },
-                offset: 0,
-            });
+            let table = sframe.then(|| sframe::Table::parse(data)).transpose()?;
+            let first_reloc = unit.relocs.len();
             // The generic relocation iterator skips malformed tables. Validate
             // explicitly before consuming it so bad inputs cannot mislink.
             section.elf_linked_rela().map_err(|e| e.to_string())?;
             // One flag per encoded pointer field: a relocation must address a
             // field, so this detects duplicates without an ordered set.
-            let frames = unwind_sections.get(&(sections.len() - 1));
+            let frames = unwind_sections.get(&sections.len());
             let mut unwind_relocations = vec![false; frames.map_or(0, |f| f.field_count())];
             let mut sframe_relocations = BTreeSet::new();
             for (offset, r) in section.relocations() {
@@ -1119,12 +1098,8 @@ impl<'a> Parsed<'a> {
                 if r.has_implicit_addend() {
                     return Err("REL relocations are unsupported; use RELA".into());
                 }
-                if sframe {
-                    sframe_section.as_ref().unwrap().1.relocation(
-                        offset,
-                        kind,
-                        &mut sframe_relocations,
-                    )?;
+                if let Some(table) = &table {
+                    table.relocation(offset, kind, &mut sframe_relocations)?;
                 }
                 let width = if arm {
                     aarch64::width(kind)?
@@ -1170,20 +1145,42 @@ impl<'a> Parsed<'a> {
                     return Err("unsupported relocation target".into());
                 };
                 unit.relocs.push(Reloc {
-                    section: sections.len() - 1,
+                    section: sections.len(),
                     offset,
                     symbol: symbol.0,
                     kind,
                     addend: r.addend(),
                 });
             }
-            if sframe {
-                sframe_section
-                    .as_ref()
-                    .unwrap()
-                    .1
-                    .require_relocations(&sframe_relocations)?;
+            if let Some(table) = table {
+                table.require_relocations(&sframe_relocations)?;
+                if let Some((output, combined)) = sframe_section {
+                    combined.append(table, *output, &mut unit.relocs[first_reloc..])?;
+                    // Only the first producer occupies an output section.
+                    // Reconstruction writes the combined bytes before layout.
+                    sections[*output].align = sections[*output].align.max(alignment);
+                    unit.sections.insert(section.index().0, *output);
+                    continue;
+                }
+                *sframe_section = Some((sections.len(), table));
             }
+            unit.sections.insert(section.index().0, sections.len());
+            sections.push(Section {
+                merge: (sh_flags & 0x10 != 0)
+                    .then_some((raw.sh_entsize(file.endian()), sh_flags & 0x20 != 0)),
+                name,
+                flags: sh_flags & 0x200407,
+                kind,
+                align: alignment,
+                size,
+                bss,
+                data: if sframe {
+                    Cow::Owned(sframe_section.as_ref().unwrap().1.rebuild()?)
+                } else {
+                    Cow::Borrowed(data)
+                },
+                offset: 0,
+            });
         }
         if let Some(reason) = debug_error {
             // A unit's debug sections refer to each other, so keep all or none.
@@ -1499,8 +1496,8 @@ fn collect(
     Ok(sframe_targets)
 }
 
-/// Merge the input `.eh_frame` sections into one output section and, after GC,
-/// rebuild the SFrame table over the live functions. The merge renumbers output
+/// Merge the input `.eh_frame` sections into one output section. Rebuild
+/// SFrame after GC or merging. The merge renumbers output
 /// sections and remaps `parsed` itself; this phase remaps `note_plan.abi`, the
 /// SFrame section and the SFrame bindings.
 fn merge_metadata(
@@ -1524,7 +1521,7 @@ fn merge_metadata(
             .as_mut()
             .unwrap()
             .remap(&section_remap.iter().copied().map(Some).collect::<Vec<_>>())?;
-        if gc_sections {
+        if gc_sections || table.merged {
             let targets = sframe_targets.as_mut().unwrap();
             let indices = table.order(targets, sections);
             table.reconstruct(targets, indices, *section, sections, units)?;

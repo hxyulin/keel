@@ -424,7 +424,7 @@ whose PC symbol rebinds to another contribution, live references or dynamic
 exports into rewritten `.eh_frame`, and unrelocated nonzero relative pointers
 in rewritten records are diagnosed.
 
-SFrame (single AMD64 v3 producer) is also collected: complete records survive
+GC also collects AMD64 SFrame v3 metadata. Complete records survive
 only with their code, FRE blocks are preserved exactly, and an all-dead table
 becomes a valid 28-byte empty header with its `PT_GNU_SFRAME`. SFrame never
 roots code. GNU property reduction still covers every selected object, even
@@ -597,12 +597,13 @@ or aligned pointers are unsupported. CFI instructions are copied verbatim.
 
 ### Bounded SFrame v3 metadata
 
-The linker keeps one selected `.sframe` input (`SHT_GNU_SFRAME`, `SHF_ALLOC`
-only, zero entry size/link/info, power-of-two alignment from 8 bytes to 1 MiB)
-and publishes it through one read-only `PT_GNU_SFRAME`. Producers are counted
-after archive selection; a second selected `.sframe`, even an empty one, is
-rejected. A complete 28-byte header with zero functions is kept; a zero-byte
-section is invalid.
+The linker merges selected `.sframe` inputs into one read-only section
+with one `PT_GNU_SFRAME`. Inputs require `SHT_GNU_SFRAME`, `SHF_ALLOC` only,
+zero entry size/link/info and power-of-two alignment from 8 bytes to 1 MiB.
+The output uses the largest input alignment. A complete 28-byte header with
+zero functions is valid. A zero-byte section is invalid. When merging multiple
+inputs the linker rejects symbols defined in the metadata because their
+offsets and relocation addends could point to different records.
 
 The accepted format follows binutils 2.47
 [`sframe.h`](https://github.com/RTEMS/sourceware-mirror-binutils-gdb/blob/binutils-2_47/include/sframe.h)
@@ -620,12 +621,13 @@ Every index start field needs exactly one `R_X86_64_PC64` relocation (other
 than ignored `R_NONE`), targeting retained executable code with a complete
 function range. After relocation each PC is decoded and checked against its
 target; function ranges must be increasing and nonoverlapping. Input SORTED is
-never trusted and is set only after that check. Without GC, output bytes are
-identical to input except for the relocated PCs and SORTED, and unordered
-indices are rejected. With GC, kept records are re-sorted by final layout order
-and their offsets recomputed.
+never trusted and is set only after that check. A single input without GC
+keeps the original bytes except for relocated PCs and SORTED, and unordered
+indices are rejected. With GC or multiple inputs the linker sorts retained
+indices by final layout order, preserves each FRE block and recalculates
+the offsets.
 
-Admission is bounded by
+Each input and the combined table before GC must satisfy
 `1024 * functions + 32 * rows + 4 * serialized_bytes <= 64 MiB` in addition to
 format and image limits; this is a working-set estimate, not a process RSS
 bound. Block row declarations are checked against the header total before any

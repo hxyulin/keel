@@ -1,6 +1,6 @@
-//! Single-producer AMD64 SFrame v3, using the packed binutils-2_47 layout.
+//! AMD64 SFrame v3, using the packed binutils-2_47 layout.
 //! Decode/validate -> owned records -> reconstruction plan -> code binding -> final fixups.
-//! GC filters and orders records before layout; non-GC preserves the input order.
+//! GC and merging order records before layout. A single non-GC input keeps its order.
 use super::{LIMIT, Section, Unit};
 use crate::Result;
 use object::SymbolSection;
@@ -41,6 +41,7 @@ struct Row {
 pub(super) struct Table {
     header: Header,
     functions: Vec<Function>,
+    pub(super) merged: bool,
 }
 
 /// Both orders contain original function identities. No duplicate ownership.
@@ -327,7 +328,38 @@ impl Table {
                 fre_len: fre_len as u32,
             },
             functions,
+            merged: false,
         })
+    }
+
+    /// Give each producer disjoint index and FRE offsets before binding.
+    /// Defer encoding until reconstruction so each block is copied only once.
+    pub fn append(
+        &mut self,
+        mut other: Self,
+        section: usize,
+        relocs: &mut [super::Reloc],
+    ) -> Result<()> {
+        let count = (self.functions.len() + other.functions.len()) as u64;
+        let rows = u64::from(self.header.rows) + u64::from(other.header.rows);
+        let fre_len = u64::from(self.header.fre_len) + u64::from(other.header.fre_len);
+        let (_, size) = layout(count, rows, fre_len)?;
+        budget(count, rows, size as u64)?;
+        let shift = INDEX * self.functions.len();
+        for function in &mut other.functions {
+            function.field += shift;
+            function.fre_offset += self.header.fre_len;
+        }
+        for r in relocs {
+            r.section = section;
+            r.offset += shift as u64;
+        }
+        self.header.flags &= !1;
+        self.header.rows = rows as u32;
+        self.header.fre_len = fre_len as u32;
+        self.functions.append(&mut other.functions);
+        self.merged = true;
+        Ok(())
     }
 
     fn identity_plan(&self) -> Plan {
@@ -462,6 +494,17 @@ impl Table {
         globals: &super::Globals,
         validate_original: bool,
     ) -> Result<Bindings> {
+        // Input symbols and their addends cannot be translated through a
+        // merged header, index permutation and independent FRE block order.
+        if self.merged
+            && units.iter().any(|u| {
+                u.symbols
+                    .values()
+                    .any(|s| s.mapped_section(&u.sections) == Some(section))
+            })
+        {
+            return Err(".sframe: symbols in merged SFrame inputs are unsupported".into());
+        }
         let mut targets: Vec<Option<CodeBinding>> =
             (0..self.functions.len()).map(|_| None).collect();
         let mut seen = BTreeSet::new();
@@ -887,6 +930,14 @@ mod tests {
             }
             data
         };
+        let part = wire(30_000);
+        let mut table = Table::parse(&part).unwrap();
+        assert!(
+            table
+                .append(Table::parse(&part).unwrap(), 0, &mut [])
+                .unwrap_err()
+                .contains("budget")
+        );
         let excessive = wire(110_000);
         assert!(Table::parse(&excessive).unwrap_err().contains("budget"));
         let data = wire(4096);
