@@ -916,6 +916,15 @@ fn fold_into(func: &Function, data: &InstData, out: &mut Vec<Value>) {
     out.extend(folded_imm(func, data).map(|(v, _)| v));
     out.extend(fold::null_input(func, data));
     out.extend(wide_integer::literal_count(func, data).map(|(v, _)| v));
+    if let InstData::Intrinsic { id, args } = data
+        && id.x86_avx512_fma_opcode().is_some()
+    {
+        // The rounding control is encoded. An all-ones mask needs no k register.
+        out.extend(args.get(5).map(|&v| func.resolve(v)));
+        if iconst(func, args[1]) == Some(-1) {
+            out.push(func.resolve(args[1]));
+        }
+    }
     out.extend(match *data {
         InstData::Binary { args, .. } if reducible_divisor(func, data).is_some() => {
             Some(func.resolve(args[1]))
@@ -1208,7 +1217,7 @@ impl<'a> FunctionCompiler<'a> {
         // checks and covers below only scan functions that can match.
         let facts = crate::kinds::FunctionFacts::new(func);
         let present = facts.kinds;
-        let shape = plan::FunctionShape::of(func, &facts, call_alignment);
+        let mut shape = plan::FunctionShape::of(func, &facts, call_alignment);
         let rsp_frame = emission.x86_omit_frame_pointer
             && goal == crate::CodegenGoal::Speed
             && emission.x86_code_model != Some(CodeModel::Kernel)
@@ -1488,13 +1497,18 @@ impl<'a> FunctionCompiler<'a> {
                 emission.separate_slots,
             )
         };
+        let simple_leaf = plan::simple_leaf(func, symbols, present, features);
+        // Reserve the alignment register until allocation proves there are
+        // no vector spills or fixed slots to align.
+        if shape.wide_vectors && simple_leaf && offset == 0 && !present.stack_alloc {
+            shape.frame_register = None;
+        }
         let saved = plan::saved_registers(
             &alloc,
             system.cx16_save.is_some(),
             &inline_asm_plans,
             shape.frame_register,
         );
-        let simple_leaf = plan::simple_leaf(func, symbols, present, features);
         let register_only_leaf = (size_preset
             || (goal == crate::CodegenGoal::Speed
                 && bounded_allocation
@@ -2405,7 +2419,7 @@ impl<'a> FunctionCompiler<'a> {
             || (self.wide_vectors
                 && (self.avx512_float(data, result)
                     || self.avx512_reduce(data, result)
-                    || self.avx512(data, result)
+                    || self.avx512(inst, data, result)
                     || self.avx256(data, result)))
             || (self.has_f80 && self.f80_inst(inst, result))
         {

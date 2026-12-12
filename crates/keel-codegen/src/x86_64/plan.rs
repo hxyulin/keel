@@ -1876,14 +1876,16 @@ impl SpillArea {
         for slot in f80_homes {
             vector_spills.insert(slot, 128);
         }
-        // Some instruction recipes also use this slot for staging. Keep their
-        // storage conservatively; ordinary SIMD copies use reserved registers.
+        // SIMD copies use reserved registers. Only lane insertion and shuffle
+        // stage ordinary 512-bit vectors in memory.
         let needs_copy_temp = has_vectors
-            && (shape.wide_vectors
-                || shape.has_f80
-                || func
-                    .layout_insts()
-                    .any(|(_, i)| matches!(func.inst_data(i), InstData::Intrinsic { .. })));
+            && (shape.has_f80
+                || func.layout_insts().any(|(_, i)| match func.inst_data(i) {
+                    InstData::VectorInsert { .. } | InstData::VectorShuffle { .. } => {
+                        shape.simd_bits == 512
+                    }
+                    data => intrinsic_needs_frame(data),
+                }));
         let copy_temp = needs_copy_temp.then_some(alloc.spill_slots + calls.staging as u32);
         if let Some(slot) = copy_temp {
             vector_spills.insert(slot, shape.simd_bits);
@@ -2183,10 +2185,10 @@ pub(super) fn simple_leaf(
         && !func.layout_insts().any(|(_, i)| {
             let d = func.inst_data(i);
             is_call(func, d, features)
+                || intrinsic_needs_frame(d)
                 || matches!(
                     d,
-                    InstData::Intrinsic { .. }
-                        | InstData::X86RflagsRegion { .. }
+                    InstData::X86RflagsRegion { .. }
                         | InstData::InlineAsm { .. }
                         | InstData::ReturnCall { .. }
                         | InstData::ReturnCallIndirect { .. }
@@ -2194,6 +2196,11 @@ pub(super) fn simple_leaf(
                         | InstData::LandingPad { .. }
                 )
         })
+}
+
+// Packed FMA uses only SIMD and mask registers, even for a separate merge.
+fn intrinsic_needs_frame(data: &InstData) -> bool {
+    matches!(data, InstData::Intrinsic { id, .. } if id.x86_avx512_fma_opcode().is_none())
 }
 
 /// These scalar bodies use RDX as scratch only for indexed addresses.

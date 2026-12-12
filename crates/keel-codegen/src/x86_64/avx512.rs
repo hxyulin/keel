@@ -97,7 +97,7 @@ fn lane512(ty: Type) -> bool {
 }
 
 impl FunctionCompiler<'_> {
-    pub(super) fn avx512(&mut self, data: &InstData, result: Option<Value>) -> bool {
+    pub(super) fn avx512(&mut self, inst: Inst, data: &InstData, result: Option<Value>) -> bool {
         if !keep(self.func, data, self.features) {
             return false;
         }
@@ -106,12 +106,15 @@ impl FunctionCompiler<'_> {
                 // Three-operand forms read both sources before writing. Separate
                 // reload scratches cover spilled sources and a spilled result.
                 let a = self.use_freg(args[0], FS0);
-                let mut b = self.use_freg(args[1], FS1);
                 let d = self.def_freg(result);
-                let qword = self.ty(args[0]) == Type::Vector(VectorType::I64x8);
-                if matches!(op, V::Shl | V::Ushr | V::Sshr) {
+                let ty = self.ty(args[0]);
+                let rhs = if let Some(&addr) = self.selection.binary_memory.get(&inst) {
+                    asm_arg(self.mem(addr, S1, ty))
+                } else if matches!(op, V::Shl | V::Ushr | V::Sshr) {
                     // IR shifts reduce each count modulo lane width. Hardware
                     // variable shifts instead saturate, so normalize a copy.
+                    let b = self.use_freg(args[1], FS1);
+                    let qword = ty == Type::Vector(VectorType::I64x8);
                     self.emit(
                         Opcode::Mov,
                         [asm_arg(r32(S0)), asm_arg(if qword { 63 } else { 31 })],
@@ -133,16 +136,18 @@ impl FunctionCompiler<'_> {
                             asm_arg(simd_width(FS2, 512)),
                         ],
                     );
-                    b = FS1;
-                }
-                let name = binary(op, self.ty(args[0]), self.features)
-                    .expect("retained AVX-512 binary operation");
+                    asm_arg(simd_width(FS1, 512))
+                } else {
+                    asm_arg(simd_width(self.use_freg(args[1], FS1), 512))
+                };
+                let name =
+                    binary(op, ty, self.features).expect("retained AVX-512 binary operation");
                 self.emit(
                     name,
                     [
                         asm_arg(simd_width(d, 512)),
                         asm_arg(simd_width(a, 512)),
-                        asm_arg(simd_width(b, 512)),
+                        rhs,
                     ],
                 );
                 self.def_done(result, d);

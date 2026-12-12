@@ -14,11 +14,29 @@ const EMPTY: Pools = Pools {
     float_callee_saved: &[],
 };
 fn sources() -> (String, String) {
-    let mut ir = String::new();
+    let mut ir = String::from(
+        "func @full(ptr,ptr,ptr) {
+block0(v0:ptr,v1:ptr,v2:ptr):
+ v3 = load.f32x16 align 1 v0
+ v4 = load.f32x16 align 1 v1
+ v5 = load.f32x16 align 1 v2
+ v6 = iconst.i16 -1
+ v7 = iconst.i32 4
+ v8 = intrinsic x86_avx512_vfmadd213ps(v3,v6,v3,v4,v5,v7)
+ store align 1 v8,v0
+ return
+}\n",
+    );
     let mut c = String::from(
         "#include <immintrin.h>\n#include <stdint.h>\n#include <string.h>\n#include <stdio.h>\nstatic const uint32_t words[]={0x3f800001,0x3f7ffffe,0xbf800000,0x00800000,1,0x7f7fffff,0x80000000,0,0x7f800000,0xff800000,0x7fc12345,0x7f800001,0x3f000000,0xbf000000,0x40000000,0xc0000000};\nstatic const uint64_t qwords[]={0x3ff0000000000001ULL,0x3feffffffffffffeULL,0xbff0000000000000ULL,0x0010000000000000ULL,1,0x7fefffffffffffffULL,0x8000000000000000ULL,0,0x7ff0000000000000ULL,0xfff0000000000000ULL,0x7ff8123456789abcULL,0x7ff0000000000001ULL,0x3fe0000000000000ULL,0xbfe0000000000000ULL,0x4000000000000000ULL,0xc000000000000000ULL};\n",
     );
-    let mut checks = String::new();
+    c += "extern void full(void*,void*,void*);\n";
+    let mut checks = String::from(
+        "{ float x[16],y[16],z[16];
+           for(int i=0;i<16;i++){x[i]=i;y[i]=3;z[i]=5;}
+           full(x,y,z);
+           for(int i=0;i<16;i++)if(x[i]!=3*i+5)return 1; }\n",
+    );
     for family in [
         "vfmadd",
         "vfmsub",
@@ -134,6 +152,12 @@ fn avx512_packed_fma_encoded_order_rounding_and_masks() {
             allocator: &alloc,
         };
         let text = keel_codegen::x86_64::compile_with_pipeline(&module, pools, &p).unwrap();
+        if opt && !pools.float_caller_saved.is_empty() {
+            let full = text.split(".cfi_endproc").next().unwrap();
+            assert!(full.contains("vfmadd213ps"), "{full}");
+            assert!(!full.contains("rsp") && !full.contains("kmov"), "{full}");
+            assert_eq!(full.matches("vmovups").count(), 4, "{full}");
+        }
         let program =
             keel_codegen::x86_64::compile_program_with_pipeline(&module, pools, &p).unwrap();
         let object =

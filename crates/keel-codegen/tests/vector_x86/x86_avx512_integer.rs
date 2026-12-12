@@ -31,7 +31,16 @@ fn integer_oracle(extension: &str) {
             ("i64x8", "i64", "uint64_t", 8),
         ]
     };
-    let mut source = String::new();
+    let mut source = String::from(
+        "func @difference(ptr,ptr) {
+block0(v0:ptr,v1:ptr):
+ v2 = load.i32x16 align 1 v0
+ v3 = load.i32x16 align 1 v1
+ v4 = visub v2,v3
+ store align 1 v4,v1
+ return
+}\n",
+    );
     let mut harness = String::from(
         "#include <stdint.h>\n#include <string.h>\nstatic uint32_t sar32(uint32_t a,unsigned n){n&=31;return(a>>n)|((a>>31)?~(UINT32_MAX>>n):0); }\nstatic uint64_t sar64(uint64_t a,unsigned n){n&=63;return(a>>n)|((a>>63)?~(UINT64_MAX>>n):0); }\n",
     );
@@ -51,7 +60,13 @@ fn integer_oracle(extension: &str) {
         ("vushr", ""),
         ("vsshr", ""),
     ];
-    let mut cases = String::new();
+    harness += "extern void difference(void*,void*);\n";
+    let mut cases = String::from(
+        "{ unsigned char a[65], b[65]; memset(a,3,65); memset(b,1,65);
+           difference(a+1,b+1);
+           if(b[0]!=1)return 3;
+           for(int i=1;i<=64;i++)if(b[i]!=2)return 4; }\n",
+    );
     for (shape, scalar, ctype, lanes) in shapes {
         let bits = 512 / lanes;
         for (operation, symbol) in operations {
@@ -144,6 +159,18 @@ fn integer_oracle(extension: &str) {
             };
             let text =
                 keel_codegen::x86_64::compile_with_pipeline(&module, pools, &pipeline).unwrap();
+            let difference = text.split(".cfi_endproc").next().unwrap();
+            assert!(
+                difference
+                    .lines()
+                    .any(|line| line.contains("vpsubd") && line.contains("zmmword ptr")),
+                "{difference}"
+            );
+            assert_eq!(
+                difference.contains("rsp"),
+                pool_name != "normal",
+                "{difference}"
+            );
             let opcodes: &[&str] = if features.avx512bw {
                 &[
                     "vpaddb",
@@ -237,8 +264,9 @@ block0(v0:ptr,v1:ptr,v2:ptr):
  v3 = load.i8x64 align 1 v0
  v4 = load.i8x64 align 1 v1
  v5 = viadd v3,v4
- v6 = vxor v5,v4
- store align 1 v6,v2
+ v6 = load.i8x64 volatile align 1 v1
+ v7 = vxor v5,v6
+ store align 1 v7,v2
  return
 }",
     )
@@ -259,5 +287,11 @@ block0(v0:ptr,v1:ptr,v2:ptr):
     )
     .unwrap();
     assert!(text.contains("vpxord") && !text.contains("vpaddb"));
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.contains("vpxord") && line.contains("ptr")),
+        "{text}"
+    );
     keel_asm::x86::assemble_object_with_features(&text, features).unwrap();
 }

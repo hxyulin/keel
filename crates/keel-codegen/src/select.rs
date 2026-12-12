@@ -2031,6 +2031,7 @@ impl Selection {
     /// There is no intervening IR instruction, including a second memory read.
     /// Keep debug functions on their existing materialization/location path.
     fn fold_memory_rhs(&mut self, func: &Function, uses: &[u8]) {
+        use keel_ir::VectorBinaryOp as V;
         if func.debug_loc.is_some()
             || !func.debug_vars.is_empty()
             || func.layout_insts().any(|(_, i)| func.inst_loc(i).is_some())
@@ -2043,15 +2044,38 @@ impl Selection {
                 let InstData::Load { ty, addr, flags } = *func.inst_data(load) else {
                     continue;
                 };
-                if !matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64) {
-                    continue;
-                }
+                let scalar = matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64);
                 let (args, binary) = match *func.inst_data(consumer) {
-                    InstData::Icmp { args, .. } if self.enabled(Cover::X86CompareMemory) => {
+                    InstData::Icmp { args, .. }
+                        if scalar && self.enabled(Cover::X86CompareMemory) =>
+                    {
                         (args, false)
                     }
+                    // Vector legalization has already expanded unsupported operations.
+                    // Variable shifts need the counts in a register for masking.
+                    InstData::VectorBinary {
+                        op:
+                            V::Iadd
+                            | V::Isub
+                            | V::Imul
+                            | V::And
+                            | V::Or
+                            | V::Xor
+                            | V::Smin
+                            | V::Smax
+                            | V::Umin
+                            | V::Umax,
+                        args,
+                    } if self.enabled(Cover::X86BinaryMemory)
+                        && ty
+                            .vector()
+                            .is_some_and(|v| v.bytes() == 64 && v.lane_type().is_int()) =>
+                    {
+                        (args, true)
+                    }
                     InstData::Binary { op, args }
-                        if self.enabled(Cover::X86BinaryMemory)
+                        if scalar
+                            && self.enabled(Cover::X86BinaryMemory)
                             && (matches!(
                                 op,
                                 BinaryOp::Iadd
