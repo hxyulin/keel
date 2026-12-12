@@ -1,7 +1,7 @@
 //! Mandatory inlining of C always_inline calls and inline-asm finalization.
 use super::clone::{inline_call_before, two_functions};
 use super::eligibility::{FrameSemantics, body_eligibility_reason, eligibility_reason_with_frames};
-use super::recursive_definitions;
+use super::recursive_members;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{Block, Function, Inst, InstData, Module};
 
@@ -159,22 +159,29 @@ fn required_inline(
             if !f.callees().any(|(_, decl)| mandatory(decl)) {
                 return Vec::new();
             }
-            f.layout_insts()
-                .filter_map(|(_, i)| {
-                    let reference = match f.inst_data(i) {
-                        InstData::Call { func, .. }
-                        | InstData::ReturnCall { func, .. }
-                        | InstData::Invoke { func, .. } => *func,
-                        _ => return None,
-                    };
-                    mandatory(f.callee(reference)).then_some(i)
-                })
+            super::direct_calls(f)
+                .filter_map(|(inst, decl)| mandatory(decl).then_some(inst))
                 .collect()
         })
         .collect();
     let has_sites = sites.iter().any(|sites| !sites.is_empty());
     if has_sites {
-        let (recursive, _) = recursive_definitions(module, &sites);
+        let indices = super::definition_indices(module);
+        let graph: Vec<Vec<_>> = module
+            .functions
+            .iter()
+            .zip(&sites)
+            .map(|(f, calls)| {
+                calls
+                    .iter()
+                    .filter_map(|&i| {
+                        let target = f.inst_data(i).func_ref()?;
+                        indices.get(f.callee(target).name.as_str()).copied()
+                    })
+                    .collect()
+            })
+            .collect();
+        let (recursive, _) = recursive_members(&graph);
         let recursive: FxHashSet<String> = module
             .functions
             .iter()

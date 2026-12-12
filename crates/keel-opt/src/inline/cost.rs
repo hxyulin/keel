@@ -1,11 +1,9 @@
 //! Size limits, callee profitability and the cost of inlining one callee.
 use super::InlineLimits;
-use super::clone::{byval_copy_chunks, inline_stack_slots};
+use super::clone::{InlineSlot, byval_copy_chunks, inline_stack_slots};
 use crate::ir_match::{at_most, plain_word_or_pointer};
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::{
-    BinaryOp, CallConv, EntityRef, Function, Inst, InstData, Intrinsic, Purpose, Type, ValueDef,
-};
+use keel_ir::{BinaryOp, CallConv, Function, Inst, InstData, Intrinsic, Purpose, Type, ValueDef};
 
 /// The instructions an intrinsic in a priority or cheap-helper callee adds
 /// beyond its own, or `None` when it can become a call. Codegen calls libc
@@ -167,8 +165,9 @@ pub(super) fn readonly_leaf(f: &Function) -> bool {
 fn readonly_leaf_with_slots(f: &Function, ignore_dead_slots: bool) -> bool {
     if f.blocks().count() > 16
         || f.layout_insts().count() > 96
-        || (f.num_stack_slots() != 0
-            && (!ignore_dead_slots || inline_stack_slots(f).into_iter().any(|used| used)))
+        // The instruction filter below rejects stack_addr and aggregate
+        // va_arg. Only debug homes can need a slot without either of them.
+        || (f.num_stack_slots() != 0 && (!ignore_dead_slots || !f.debug_vars.is_empty()))
         || f.sig
             .params
             .iter()
@@ -272,8 +271,11 @@ pub(super) fn byval_copy_cost(size: u64) -> usize {
 // alwaysinline budget exemption. Calls and
 // cycles are excluded so a tiny wrapper cannot compete as a constructor leaf.
 pub(super) fn tiny_priority_leaf(f: &Function) -> bool {
+    if f.blocks().count() > 4 {
+        return false;
+    }
     let (mut cost, stack) = inline_cost(f);
-    if stack > 64 || f.blocks().count() > 4 {
+    if stack > 64 || cost > 32 {
         return false;
     }
     for (_, i) in f.layout_insts() {
@@ -298,22 +300,24 @@ pub(super) fn code_insts(f: &Function) -> impl Iterator<Item = Inst> + '_ {
 }
 
 pub(super) fn code_size(f: &Function) -> usize {
-    code_insts(f).count()
+    // A lifetime marker always names a fixed stack slot.
+    if f.num_stack_slots() == 0 {
+        f.layout_insts().count()
+    } else {
+        code_insts(f).count()
+    }
 }
 
 pub(super) fn inline_cost(callee: &Function) -> (usize, u64) {
-    let used = inline_stack_slots(callee);
-    // The addresses inlining adds for markers are charged; markers are not.
-    let added = super::clone::slots_to_mark(callee)
-        .iter()
-        .filter(|(_, address)| address.is_none())
-        .count();
-    let mut cost = code_size(callee) + added;
-    let mut stack = callee
-        .stack_slots()
-        .filter(|(slot, _)| used[slot.index()])
-        .map(|(_, s)| u64::from(s.size))
-        .sum::<u64>();
+    let mut cost = code_size(callee);
+    let mut stack = 0;
+    for ((_, data), state) in callee.stack_slots().zip(inline_stack_slots(callee)) {
+        if !matches!(state, InlineSlot::Dead) {
+            stack += u64::from(data.size);
+        }
+        // Charge only for the addresses we add, never for the markers.
+        cost += usize::from(matches!(state, InlineSlot::Mark(None)));
+    }
     for p in &callee.sig.params {
         if let Purpose::ByVal(l) = &p.purpose {
             cost += byval_copy_cost(l.size());

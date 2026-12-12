@@ -238,9 +238,9 @@ pub struct ModuleContext<'a> {
     enabled: &'a dyn Fn(&Function) -> bool,
     /// Inline decisions, collected only when a report was requested.
     pub sites: Option<&'a mut Vec<InlineSite>>,
-    /// After the pass, per function, whether the pass may have changed it.
-    /// The manager clears it first. Entries the pass leaves out take the
-    /// pass's overall result.
+    /// Whether the function at each index may have changed. Mark an index
+    /// changed if it now holds a different function. The manager clears this
+    /// list first. Missing entries take the pass's overall result.
     pub changed: &'a mut Vec<bool>,
     pub(crate) budget: &'a mut InlineBudget,
     pub(crate) layout: Option<DataLayout>,
@@ -1545,97 +1545,93 @@ pub fn run_pipeline(module: &mut Module, passes: &[&dyn Pass]) -> Result<(), Opt
     Pipeline::new(passes).run(module)
 }
 
-/// Per-function change tracking. A function's version is renewed whenever
-/// a pass changes it; a deterministic pass that left a function unchanged
-/// records that version and is skipped while it still holds.
-struct Versions<'a> {
-    version: Vec<u64>,
-    /// Like `version`, but unaffected by passes that only arrange values.
-    content: Vec<u64>,
-    /// `content` before the round that [`repeated_round`] repeats.
-    round: Vec<u64>,
-    next: u64,
-    /// Per pass instance, the version each function was left clean at, or
-    /// [`NOT_CLEAN`]; dense, since most passes visit every function.
-    clean: Vec<(&'a dyn Pass, Vec<u64>)>,
+// One bit per deterministic pass instance on each function. Reserve two bits
+// for canonical form and for content unchanged since the repeated round
+// began. Long custom pipelines can span more than one word.
+#[derive(Clone, Copy)]
+struct Slot(usize);
+
+const CANONICAL: Slot = Slot(0);
+const SETTLED: Slot = Slot(1);
+
+struct PassState<'a>(&'a mut [u64]);
+
+impl PassState<'_> {
+    fn has(&self, slot: Slot) -> bool {
+        self.0[slot.0 / 64] & (1 << (slot.0 % 64)) != 0
+    }
+
+    fn mark(&mut self, slot: Slot) {
+        self.0[slot.0 / 64] |= 1 << (slot.0 % 64);
+    }
+
+    fn invalidate(&mut self, arrangement_only: bool) {
+        let settled = arrangement_only && self.has(SETTLED);
+        self.0.fill(0);
+        if settled {
+            self.mark(SETTLED);
+        }
+    }
+
+    fn record(&mut self, pass: &dyn Pass, slot: Option<Slot>, changed: bool) {
+        if changed {
+            self.invalidate(pass.arranges_values());
+        } else if let Some(slot) = slot {
+            self.mark(slot);
+        }
+        if pass.produces_canonical_form() {
+            self.mark(CANONICAL);
+        }
+    }
+}
+
+struct PassStates {
+    slots: Vec<Option<Slot>>,
+    words: usize,
+    bits: Vec<u64>,
     changed: Vec<bool>,
 }
 
-const NOT_CLEAN: u64 = u64::MAX;
-
-impl<'a> Versions<'a> {
-    fn new(functions: usize) -> Self {
+impl PassStates {
+    fn new(functions: usize, passes: &[&dyn Pass]) -> Self {
+        // Names describe passes. Configured instances have independent slots.
+        let mut unique: Vec<&dyn Pass> = Vec::new();
+        let slots = passes
+            .iter()
+            .map(|&pass| {
+                if !pass.deterministic() {
+                    return None;
+                }
+                let index = unique
+                    .iter()
+                    .position(|&other| std::ptr::eq(other, pass))
+                    .unwrap_or_else(|| {
+                        unique.push(pass);
+                        unique.len() - 1
+                    });
+                Some(Slot(index + 2))
+            })
+            .collect();
+        let words = (unique.len() + 2).div_ceil(64);
         Self {
-            version: (0..functions as u64).collect(),
-            content: (0..functions as u64).collect(),
-            round: Vec::new(),
-            next: functions as u64,
-            clean: Vec::new(),
+            slots,
+            words,
+            bits: vec![0; functions * words],
             changed: Vec::new(),
         }
     }
 
-    /// Names describe passes; configured instances have independent cache entries.
-    fn slot(&mut self, pass: &'a dyn Pass) -> usize {
-        match self
-            .clean
-            .iter()
-            .position(|&(cached, _)| std::ptr::eq(cached, pass))
-        {
-            Some(slot) => slot,
-            None => {
-                self.clean.push((pass, Vec::new()));
-                self.clean.len() - 1
+    fn functions(&mut self) -> impl Iterator<Item = PassState<'_>> {
+        self.bits.chunks_exact_mut(self.words).map(PassState)
+    }
+
+    // A module pass can change the function count. New rows start clear.
+    fn module_changed(&mut self) {
+        self.bits.resize(self.words * self.changed.len(), 0);
+        for (bits, &changed) in self.bits.chunks_exact_mut(self.words).zip(&self.changed) {
+            if changed {
+                bits.fill(0);
             }
-        }
-    }
-
-    fn renew(&mut self, index: usize) {
-        self.content[index] = self.next;
-        self.rearrange(index);
-    }
-
-    fn rearrange(&mut self, index: usize) {
-        self.version[index] = self.next;
-        self.next += 1;
-    }
-
-    /// After a module pass filled `self.changed`; new functions are fresh.
-    fn module_changed(&mut self, canonical: &mut Vec<bool>) {
-        let functions = self.changed.len();
-        canonical.resize(functions, false);
-        let old = self.version.len();
-        self.version.resize(functions, 0);
-        self.content.resize(functions, 0);
-        for (index, is_canonical) in canonical.iter_mut().enumerate() {
-            if self.changed[index] || index >= old {
-                self.renew(index);
-                *is_canonical = false;
-            }
-        }
-    }
-
-    fn is_clean(&self, pass: &dyn Pass, slot: usize, index: usize) -> bool {
-        pass.deterministic() && self.clean[slot].1.get(index) == Some(&self.version[index])
-    }
-
-    /// Whether the previous round only arranged values. Meaningful only in
-    /// the round that repeats it.
-    fn is_settled(&self, index: usize) -> bool {
-        self.round.get(index) == Some(&self.content[index])
-    }
-
-    fn record(&mut self, pass: &dyn Pass, slot: usize, index: usize, changed: bool) {
-        if changed && pass.arranges_values() {
-            self.rearrange(index);
-        } else if changed {
-            self.renew(index);
-        } else if pass.deterministic() {
-            let clean = &mut self.clean[slot].1;
-            if clean.len() <= index {
-                clean.resize(self.version.len().max(index + 1), NOT_CLEAN);
-            }
-            clean[index] = self.version[index];
         }
     }
 }
@@ -1749,8 +1745,7 @@ fn execute_sequence(
     profiling::scope!("optimization");
     let _clear = ClearScratch;
     let _analyses = analysis::Session::new();
-    let mut canonical = vec![false; module.functions.len()];
-    let mut versions = Versions::new(module.functions.len());
+    let mut states = PassStates::new(module.functions.len(), passes);
     let uses_inline_budget = passes.iter().any(|pass| pass.uses_inline_budget());
     let mut inline_budget = if uses_inline_budget {
         let mut budget = InlineBudget::new(module);
@@ -1787,7 +1782,9 @@ fn execute_sequence(
     while let Some((index, pass)) = remaining.next() {
         let pipeline_index = parent_index.unwrap_or(index);
         if index == first_round && !repeated.is_empty() {
-            versions.round.clone_from(&versions.content);
+            for mut state in states.functions() {
+                state.mark(SETTLED);
+            }
         }
         let repeats = repeated.contains(&index);
         if trace.exhausted() {
@@ -1805,16 +1802,15 @@ fn execute_sequence(
                     .iter()
                     .all(|func| !func.attrs.x86_no_sse && func.attrs.target_features.is_empty()))
         {
-            let mut batch = vec![pass];
-            while batch.len() < parallel::MAX_PASSES
-                && remaining.peek().is_some_and(|(next, pass)| {
-                    pass.parallel_function_pass()
-                        && ![first_round, repeated.start, repeated.end].contains(next)
-                })
-            {
-                let (_, pass) = remaining.next().expect("batch lookahead succeeded");
+            let slot = |index: usize| states.slots[index].expect("deterministic parallel pass");
+            let mut batch = vec![(pass, slot(index))];
+            while remaining.peek().is_some_and(|(next, pass)| {
+                pass.parallel_function_pass()
+                    && ![first_round, repeated.start, repeated.end].contains(next)
+            }) {
+                let (next, pass) = remaining.next().expect("batch lookahead succeeded");
                 if !options.disabled.iter().any(|name| name == pass.name()) {
-                    batch.push(pass);
+                    batch.push((pass, slot(next)));
                 }
             }
             let slots = trace
@@ -1828,8 +1824,7 @@ fn execute_sequence(
             };
             parallel::run_batch(
                 &mut module.functions,
-                &mut canonical,
-                &mut versions,
+                &mut states,
                 parallel::Batch {
                     passes: &batch,
                     repeats,
@@ -1853,13 +1848,13 @@ fn execute_sequence(
             report::clear_rule_hits();
         }
         let start = reporting.then(Instant::now);
-        versions.changed.clear();
+        states.changed.clear();
         let module_changed = pass.run_module(
             module,
             &mut ModuleContext {
                 enabled: &|f| pass.enabled_for(f) && scope.is_none_or(|enabled| enabled(f)),
                 sites: inline_sites.as_mut(),
-                changed: &mut versions.changed,
+                changed: &mut states.changed,
                 budget: &mut inline_budget,
                 layout: context.layout,
                 target: context.target,
@@ -1867,15 +1862,15 @@ fn execute_sequence(
         );
         let pass_ns = start.map_or(0, |start| start.elapsed().as_nanos());
         if let Some(changed) = module_changed {
-            versions.changed.resize(module.functions.len(), changed);
+            states.changed.resize(module.functions.len(), changed);
         }
         if uses_inline_budget && let Some(report) = report.as_deref_mut() {
             report.inline_budget = Some(inline_budget.clone());
         }
         if let Some(changed) = module_changed {
             trace.admit(pass.name(), None);
-            let old_len = versions.version.len();
-            versions.module_changed(&mut canonical);
+            let old_len = states.bits.len() / states.words;
+            states.module_changed();
             #[cfg(debug_assertions)]
             module
                 .functions
@@ -1890,7 +1885,7 @@ fn execute_sequence(
                     .iter()
                     .enumerate()
                     .map(|(index, func)| {
-                        if index >= old_len || versions.changed.get(index) != Some(&false) {
+                        if index >= old_len || states.changed.get(index) != Some(&false) {
                             return None;
                         }
                         let key = name_key(&func.name);
@@ -1908,12 +1903,11 @@ fn execute_sequence(
                     .collect();
             }
             for (index, func) in module.functions.iter().enumerate() {
-                if index >= old_len || versions.changed.get(index) != Some(&false) {
+                if index >= old_len || states.changed.get(index) != Some(&false) {
                     trace.changed(pass.name(), func);
                 }
             }
-            // A body the pass reported unchanged is the one verified after
-            // its last change, as the version cache also assumes.
+            // The last verification still covers every unchanged body.
             let (result, verification_ns) =
                 observe_verification(verification_enabled, reporting, || {
                     module
@@ -1921,7 +1915,7 @@ fn execute_sequence(
                         .iter()
                         .enumerate()
                         .filter(|&(index, _)| {
-                            index >= old_len || versions.changed.get(index) != Some(&false)
+                            index >= old_len || states.changed.get(index) != Some(&false)
                         })
                         .try_for_each(|(_, func)| {
                             verify_after(func, pass.name(), verification_enabled)
@@ -1957,15 +1951,20 @@ fn execute_sequence(
                     Some(pipeline_index),
                     Some(&|f| pass.enabled_for(f) && scope.is_none_or(|enabled| enabled(f))),
                 )?;
-                versions.changed = vec![true; module.functions.len()];
-                versions.module_changed(&mut canonical);
+                states.changed = vec![true; module.functions.len()];
+                states.module_changed();
                 prints.resize(module.functions.len(), None);
                 prints.fill(None);
             }
             continue;
         }
-        let slot = versions.slot(pass);
-        for (index, func) in module.functions.iter_mut().enumerate() {
+        let slot = states.slots[index];
+        for (index, (func, mut state)) in module
+            .functions
+            .iter_mut()
+            .zip(states.functions())
+            .enumerate()
+        {
             if !pass.enabled_for(func) || scope.is_some_and(|enabled| !enabled(func)) {
                 continue;
             }
@@ -1975,13 +1974,11 @@ fn execute_sequence(
                 continue;
             }
             let before = reporting.then(|| IrCounts::function(func));
-            let clean = versions.is_clean(pass, slot, index);
-            if clean {
-                // A skipped run's input was canonical when the pass required it.
-                canonical[index] |= pass.requires_canonical_form();
-                canonical[index] |= pass.produces_canonical_form();
+            let clean = slot.is_some_and(|slot| state.has(slot));
+            if clean && (pass.requires_canonical_form() || pass.produces_canonical_form()) {
+                state.mark(CANONICAL);
             }
-            if clean || repeats && pass.deterministic() && versions.is_settled(index) {
+            if clean || repeats && slot.is_some() && state.has(SETTLED) {
                 if let Some(report) = report.as_deref_mut() {
                     let before = before.expect("reporting captured function counts");
                     report.invocations.push(PassObservation {
@@ -2012,11 +2009,11 @@ fn execute_sequence(
             let mut restoration_ns = 0;
             let mut restoration_verification_ns = 0;
             let mut restoration_changed = None;
-            if pass.requires_canonical_form() && !canonical[index] {
+            if pass.requires_canonical_form() && !state.has(CANONICAL) {
                 let start = reporting.then(Instant::now);
                 let restored = canonicalize::run(func);
                 if restored {
-                    versions.rearrange(index);
+                    state.invalidate(true);
                     trace.changed("canonicalize", func);
                     before_run = audit_unchanged.then(|| func.fingerprint());
                 } else if let Some(before) = before_run {
@@ -2031,7 +2028,7 @@ fn execute_sequence(
                 // Failed restoration stops before the requested pass; it has no
                 // completed invocation to append to the report.
                 result?;
-                canonical[index] = true;
+                state.mark(CANONICAL);
             }
             if reporting {
                 report::clear_rule_hits();
@@ -2073,8 +2070,7 @@ fn execute_sequence(
             if changed {
                 trace.changed(pass.name(), func);
             }
-            canonical[index] = pass.produces_canonical_form() || (canonical[index] && !changed);
-            versions.record(pass, slot, index, changed);
+            state.record(pass, slot, changed);
             // An unchanged body is the one verified after its last change.
             let (result, verification_ns) =
                 observe_verification(verification_enabled && changed, reporting, || {

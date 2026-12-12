@@ -24,6 +24,29 @@ fn specializes_contained_noinline_body_without_changing_abi_or_calls() {
 }
 
 #[test]
+fn only_arguments_shared_by_every_call_become_constants() {
+    let module = optimize(
+        "func @pair(i32, i32) -> i32 local {
+block0(v0: i32, v1: i32):
+ v2 = iadd v0, v1
+ return v2
+}
+func @entry() -> i32 {
+block0:
+ v0 = iconst.i32 7
+ v1 = iconst.i32 9
+ v2 = call @pair(v0, v1)
+ v3 = call @pair(v0, v2)
+ v4 = call @pair(v0, v1)
+ return v4
+}",
+    );
+    let pair = module.functions[0].to_string();
+    assert!(pair.contains("iconst.i32 7"), "{pair}");
+    assert!(!pair.contains("iconst.i32 9"), "{pair}");
+}
+
+#[test]
 fn conflicting_calls_addresses_and_assembly_keep_the_unknown_argument() {
     for extra in [
         "func @other(i8) {\nblock0(v0: i8):\n call @helper(v0)\n return\n}",

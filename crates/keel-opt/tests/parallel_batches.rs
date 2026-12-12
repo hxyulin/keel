@@ -7,10 +7,16 @@ use keel_opt::{
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::thread::{self, ThreadId};
+use std::time::Duration;
 
 const FUNCTIONS: usize = 1025;
+const DEFAULT_BATCHING: bool = !cfg!(any(
+    debug_assertions,
+    feature = "profile-with-tracy",
+    feature = "verify-each"
+));
 const FOUR: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 
 fn large_module() -> Module {
@@ -86,7 +92,10 @@ fn batched_load_reuse_matches_serial_with_cross_block_facts() {
 }
 
 #[derive(Default)]
-struct RecordThreads(Mutex<HashSet<ThreadId>>);
+struct RecordThreads {
+    threads: Mutex<HashSet<ThreadId>>,
+    wait_for_peer: Option<Condvar>,
+}
 
 impl Pass for RecordThreads {
     fn name(&self) -> &'static str {
@@ -98,7 +107,21 @@ impl Pass for RecordThreads {
     }
 
     fn run(&self, _: &mut Function, _: &OptimizationContext) -> bool {
-        self.0.lock().unwrap().insert(thread::current().id());
+        let mut threads = self.threads.lock().unwrap();
+        if threads.insert(thread::current().id())
+            && let Some(peer) = &self.wait_for_peer
+        {
+            // With a shared queue, the first worker can drain every shard
+            // before a peer starts. Hold its first task until another runs.
+            if threads.len() == 1 {
+                let (_threads, timeout) = peer
+                    .wait_timeout_while(threads, Duration::from_secs(5), |ids| ids.len() == 1)
+                    .unwrap();
+                assert!(!timeout.timed_out(), "no second worker picked up a shard");
+            } else {
+                peer.notify_one();
+            }
+        }
         false
     }
 
@@ -142,7 +165,7 @@ fn respects_worker_budget_and_keeps_diagnostics_serial() {
             pipeline = pipeline.trace(&mut trace_bytes);
         }
         pipeline.run(&mut module).unwrap();
-        let threads = pass.0.into_inner().unwrap();
+        let threads = pass.threads.into_inner().unwrap();
         let expect_parallel = !cfg!(any(debug_assertions, feature = "profile-with-tracy"))
             && !verification
             && !report
@@ -209,12 +232,7 @@ fn batches_conditional_cleanup_with_the_parent_scope() {
         .run_with_schedule(&mut parallel, &borrow)
         .unwrap();
 
-    let can_batch = !cfg!(any(
-        debug_assertions,
-        feature = "profile-with-tracy",
-        feature = "verify-each"
-    ));
-    assert_eq!(borrows.get(), usize::from(can_batch));
+    assert_eq!(borrows.get(), usize::from(DEFAULT_BATCHING));
     for function in &parallel.functions {
         assert_eq!(
             function.to_string().contains("iadd"),
@@ -230,7 +248,10 @@ fn borrows_fresh_workers_after_a_module_pass() {
 
     let mut module = large_module();
     let first = RecordThreads::default();
-    let second = RecordThreads::default();
+    let second = RecordThreads {
+        wait_for_peer: DEFAULT_BATCHING.then(Condvar::new),
+        ..RecordThreads::default()
+    };
     let barrier = keel_opt::find_pass("compact-unused-functions").unwrap();
     let granted = Cell::new(0);
     let active = Cell::new(false);
@@ -244,18 +265,13 @@ fn borrows_fresh_workers_after_a_module_pass() {
         .run_with_schedule(&mut module, &borrow)
         .unwrap();
     assert!(!active.get());
-    let can_batch = !cfg!(any(
-        debug_assertions,
-        feature = "profile-with-tracy",
-        feature = "verify-each"
-    ));
-    assert_eq!(first.0.into_inner().unwrap().len(), 1);
-    if can_batch {
+    assert_eq!(first.threads.into_inner().unwrap().len(), 1);
+    if DEFAULT_BATCHING {
         assert_eq!(granted.get(), 3);
-        assert!(second.0.into_inner().unwrap().len() > 1);
+        assert!(second.threads.into_inner().unwrap().len() > 1);
     } else {
         assert_eq!(granted.get(), 0);
-        assert_eq!(second.0.into_inner().unwrap().len(), 1);
+        assert_eq!(second.threads.into_inner().unwrap().len(), 1);
     }
 }
 
@@ -271,12 +287,8 @@ fn batches_x86_modules_with_uniform_target_policy() {
             .workers(FOUR)
             .run(&mut module)
             .unwrap();
-        let expect_parallel = !cfg!(any(
-            debug_assertions,
-            feature = "profile-with-tracy",
-            feature = "verify-each"
-        )) && !no_sse;
-        let threads = pass.0.into_inner().unwrap();
+        let expect_parallel = DEFAULT_BATCHING && !no_sse;
+        let threads = pass.threads.into_inner().unwrap();
         assert_eq!(threads.len(), if expect_parallel { FOUR.get() } else { 1 });
     }
 }

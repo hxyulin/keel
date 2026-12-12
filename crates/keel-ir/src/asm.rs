@@ -366,6 +366,11 @@ impl PhysReg {
     /// their `q`, `d`, `s`, `h` and `b` views. Also accepts generated x86 GPR
     /// names and aliases, retaining their architecture and canonical number.
     pub fn parse(name: &str) -> Result<Self, String> {
+        Self::from_name(name).ok_or_else(|| format!("unknown register `{name}`"))
+    }
+
+    /// Recognize a register spelling without building an error for other names.
+    pub fn from_name(name: &str) -> Option<Self> {
         if let Some(r) = keel_asm_ir::x86::Register::parse(name)
             && matches!(
                 r.class,
@@ -375,24 +380,23 @@ impl PhysReg {
                     | keel_asm_ir::x86::RegisterClass::Zmm
             )
         {
-            return Ok(Self {
+            return Some(Self {
                 arch: AsmArch::X86,
                 float: r.class != keel_asm_ir::x86::RegisterClass::Gpr,
                 // AH/CH/DH/BH encode as 4..7 but alias GPRs 0..3.
                 num: if r.high_byte { r.number - 4 } else { r.number },
             });
         }
-        let bad = || format!("unknown register `{name}`");
         match name {
             "fp" => {
-                return Ok(PhysReg {
+                return Some(PhysReg {
                     arch: AsmArch::Aarch64,
                     float: false,
                     num: 29,
                 });
             }
             "lr" => {
-                return Ok(PhysReg {
+                return Some(PhysReg {
                     arch: AsmArch::Aarch64,
                     float: false,
                     num: 30,
@@ -400,14 +404,14 @@ impl PhysReg {
             }
             _ => {}
         }
-        let (class, num) = name.split_at_checked(1).ok_or_else(bad)?;
-        let num: u8 = num.parse().map_err(|_| bad())?;
+        let (class, num) = name.split_at_checked(1)?;
+        let num: u8 = num.parse().ok()?;
         let float = match class {
             "x" | "w" if num <= 30 => false,
             "v" | "q" | "d" | "s" | "h" | "b" if num <= 31 => true,
-            _ => return Err(bad()),
+            _ => return None,
         };
-        Ok(PhysReg {
+        Some(PhysReg {
             arch: AsmArch::Aarch64,
             float,
             num,

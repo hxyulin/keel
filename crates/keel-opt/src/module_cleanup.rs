@@ -42,6 +42,9 @@ fn remove_empty_calls(
         .map(|f| (f.name.clone(), f.sig.clone()))
         .collect();
     changed.resize(module.functions.len(), false);
+    if summaries.is_empty() {
+        return;
+    }
     for (f, changed) in module.functions.iter_mut().zip(changed) {
         if !enabled(f) {
             continue;
@@ -122,43 +125,47 @@ fn remove_unused_functions<const COMPACT: bool>(
         .collect();
     while let Some(index) = work.pop() {
         let f = &module.functions[index];
-        for (_, i) in f.layout_insts() {
-            let name = match f.inst_data(i) {
-                InstData::Call { func, .. }
-                | InstData::ReturnCall { func, .. }
-                | InstData::Invoke { func, .. } => Some(f.callee(*func).name.as_str()),
-                InstData::SymbolAddr { symbol } => Some(f.symbol_name(*symbol)),
-                _ => None,
-            };
-            if let Some(name) = name
-                && let Some(&callee) = functions.get(name)
+        let mut visit = |name: &str| {
+            if let Some(&callee) = functions.get(name)
                 && !live[callee]
             {
                 live[callee] = true;
                 work.push(callee);
             }
-        }
-    }
-    let before = module.functions.len();
-    for (f, &keep) in module.functions.iter().zip(&live) {
-        if !keep && (!COMPACT || f.sig.cc != CallConv::Fast) {
-            let mut attrs = f.attrs.clone();
-            attrs.section = None;
-            if let Some(decl) = module.decls.iter_mut().find(|d| d.name == f.name) {
-                decl.attrs = attrs;
-            } else {
-                module.decls.push(FuncDecl {
-                    name: f.name.clone(),
-                    sig: f.sig.clone(),
-                    attrs,
-                });
+        };
+        if COMPACT {
+            // Every surviving import has a live reference. Symbol addresses,
+            // including data references, are already in the root set.
+            for (_, decl) in f.callees() {
+                visit(&decl.name);
+            }
+        } else {
+            for (_, i) in f.layout_insts() {
+                if let Some(reference) = f.inst_data(i).func_ref() {
+                    visit(&f.callee(reference).name);
+                }
             }
         }
     }
+    // The verifier requires unique names across declarations and definitions.
+    // Move each discarded definition directly, in the original layout order.
+    let before = module.functions.len();
     let mut live = live.into_iter();
-    module
+    for mut f in module
         .functions
-        .retain(|_| live.next().expect("one liveness bit per function"));
+        .extract_if(.., |_| !live.next().expect("one bit per function"))
+    {
+        if COMPACT && f.sig.cc == CallConv::Fast {
+            continue;
+        }
+        // Placement belongs to the discarded body.
+        f.attrs.section = None;
+        module.decls.push(FuncDecl {
+            name: f.name,
+            sig: f.sig,
+            attrs: f.attrs,
+        });
+    }
     let changed = imports_changed || before != module.functions.len();
     if changed {
         module.sync_function_attrs();

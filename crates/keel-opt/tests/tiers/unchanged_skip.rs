@@ -100,6 +100,22 @@ fn deterministic_passes_skip_only_functions_unchanged_since_a_clean_run() {
 }
 
 #[test]
+fn clean_passes_span_multiple_words_and_invalidate_per_function() {
+    let observers: Vec<_> = (0..65)
+        .map(|_| Observer(AtomicUsize::new(0), true))
+        .collect();
+    let mut passes: Vec<&dyn Pass> = observers.iter().map(|p| p as &dyn Pass).collect();
+    passes.extend([passes[0], passes[64], &TouchG(false)]);
+    passes.extend_from_within(..65);
+    let mut module = keel_ir::parse(IR).unwrap();
+    keel_opt::run_pipeline(&mut module, &passes).unwrap();
+    // Each instance runs once for both functions, then once more for @g.
+    for observer in observers {
+        assert_eq!(observer.0.load(Ordering::Relaxed), 3);
+    }
+}
+
+#[test]
 fn a_repeated_round_skips_functions_whose_values_were_only_rearranged() {
     let det = Observer(AtomicUsize::new(0), true);
     for (arranges, module_change, expected) in

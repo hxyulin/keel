@@ -138,7 +138,6 @@ pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<&str
         if roots.contains(f.name.as_str()) {
             continue;
         }
-        let prefixed = format!("_{}", f.name);
         // Register spellings can arise from bare assembly operands. Non-C
         // identifiers also need target-specific quoting and stay conservative.
         let unusual = !f
@@ -146,12 +145,15 @@ pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<&str
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_')
             || f.name.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            || keel_ir::PhysReg::parse(&f.name).is_ok();
+            || keel_ir::PhysReg::from_name(&f.name).is_some();
         if opaque
             || unusual
             || assembly.iter().any(|text| text.contains(&f.name))
-            || generated.iter().any(|parts| {
-                interpolated_name(parts, &f.name) || interpolated_name(parts, &prefixed)
+            || (!generated.is_empty() && {
+                let prefixed = format!("_{}", f.name);
+                generated.iter().any(|parts| {
+                    interpolated_name(parts, &f.name) || interpolated_name(parts, &prefixed)
+                })
             })
         {
             roots.insert(f.name.as_str());

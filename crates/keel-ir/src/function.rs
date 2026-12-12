@@ -912,22 +912,30 @@ impl Function {
         if self.callees.is_empty() {
             return false;
         }
-        let mut used = vec![false; self.callees.len()];
+        let mut remaining = self.callees.len();
+        let mut remap = vec![None; remaining];
         for (_, inst) in self.layout_insts() {
-            if let Some(reference) = self.inst_data(inst).func_ref() {
-                used[reference.index()] = true;
+            if let Some(reference) = self.inst_data(inst).func_ref()
+                && remap[reference.index()].replace(reference).is_none()
+            {
+                remaining -= 1;
+                if remaining == 0 {
+                    return false;
+                }
             }
         }
-        if used.iter().all(|&used| used) {
-            return false;
-        }
-        let mut remap = vec![None; used.len()];
-        let mut callees = Arena::new();
-        for (reference, declaration) in self.callees.iter() {
-            if used[reference.index()] {
-                remap[reference.index()] = Some(callees.push(declaration.clone()));
-            }
-        }
+        // Move the surviving declarations in place. Their names, signatures
+        // and contracts can own considerably more data than the table itself.
+        let mut next = 0;
+        self.callees.retain(|reference, _| {
+            let Some(new) = &mut remap[reference.index()] else {
+                return false;
+            };
+            *new = FuncRef::new(next);
+            next += 1;
+            true
+        });
+        self.callees.shrink_to_fit();
         // Only live instructions are rewritten. Removed arena entries cannot
         // become reachable again, and their call-site facts are already gone.
         for instruction in self.insts.values_mut() {
@@ -946,7 +954,6 @@ impl Function {
                 _ => {}
             }
         }
-        self.callees = callees;
         self.callee_index = KeyIndex::default();
         true
     }

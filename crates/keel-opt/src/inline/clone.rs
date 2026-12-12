@@ -65,58 +65,52 @@ pub(super) fn byval_copy_chunks(size: u64) -> impl Iterator<Item = (u64, Type)> 
     })
 }
 
-// Promotion leaves declarations in the slot arena. Cost and cloning must
-// agree on surviving storage, including implicit ABI and debugger homes.
-pub(super) fn inline_stack_slots(callee: &Function) -> Vec<bool> {
-    let mut used = vec![false; callee.num_stack_slots()];
-    for var in &callee.debug_vars {
-        used[var.slot.index()] = true;
+// Promotion leaves dead slots in the arena. Cost and cloning must agree on
+// which slots need storage and whether to add lifetime markers.
+#[derive(Clone, Copy)]
+pub(super) enum InlineSlot {
+    Dead,
+    // Debug and aggregate va_arg homes, or a slot with its own markers.
+    Live,
+    // Reuse the first entry-block address when possible. Otherwise the
+    // inliner creates an address and charges for it.
+    Mark(Option<Inst>),
+}
+
+pub(super) fn inline_stack_slots(callee: &Function) -> Vec<InlineSlot> {
+    use InlineSlot::*;
+    let mut slots = vec![Dead; callee.num_stack_slots()];
+    if slots.is_empty() {
+        return slots;
     }
-    for (_, inst) in callee.layout_insts() {
+    for var in &callee.debug_vars {
+        slots[var.slot.index()] = Live;
+    }
+    let entry = callee.entry_block().expect("an inlined callee has a body");
+    for (block, inst) in callee.layout_insts() {
         match *callee.inst_data(inst) {
-            InstData::StackAddr { slot } | InstData::AggregateVaArg { home: slot, .. } => {
-                used[slot.index()] = true;
+            InstData::StackAddr { slot } => {
+                let state = &mut slots[slot.index()];
+                if matches!(state, Dead) {
+                    *state = Mark(None);
+                }
+                if matches!(state, Mark(None))
+                    && block == entry
+                    && callee.resolve(callee.first_result(inst)) == callee.first_result(inst)
+                {
+                    *state = Mark(Some(inst));
+                }
+            }
+            InstData::AggregateVaArg { home, .. } => slots[home.index()] = Live,
+            InstData::Intrinsic { .. } => {
+                if let Some(slot) = callee.lifetime_marker_slot(inst) {
+                    slots[slot.index()] = Live;
+                }
             }
             _ => {}
         }
     }
-    used
-}
-
-/// The callee slots that inlining gives lifetime markers: those it uses
-/// that have no markers of their own and are no debug or `AggregateVaArg`
-/// home, which nothing tracks through markers. Each comes with the callee's
-/// first entry-block `stack_addr` of it, if any; the entry runs once per call,
-/// since nothing branches to it. Otherwise inlining adds an address.
-pub(super) fn slots_to_mark(callee: &Function) -> Vec<(StackSlot, Option<Inst>)> {
-    if callee.num_stack_slots() == 0 {
-        return Vec::new();
-    }
-    let mut mark = inline_stack_slots(callee);
-    for var in &callee.debug_vars {
-        mark[var.slot.index()] = false;
-    }
-    let entry = callee.entry_block().expect("an inlined callee has a body");
-    let mut first = vec![None; callee.num_stack_slots()];
-    for (block, inst) in callee.layout_insts() {
-        let data = callee.inst_data(inst);
-        if let Some(slot) = callee.lifetime_marker_slot(inst) {
-            mark[slot.index()] = false;
-        } else if let InstData::AggregateVaArg { home, .. } = *data {
-            mark[home.index()] = false;
-        } else if let InstData::StackAddr { slot } = *data
-            && block == entry
-            && first[slot.index()].is_none()
-            && callee.resolve(callee.first_result(inst)) == callee.first_result(inst)
-        {
-            first[slot.index()] = Some(inst);
-        }
-    }
-    callee
-        .stack_slots()
-        .filter(|(slot, _)| mark[slot.index()])
-        .map(|(slot, _)| (slot, first[slot.index()]))
-        .collect()
+    slots
 }
 
 pub(super) fn two_functions(
@@ -190,29 +184,26 @@ pub(super) fn inline_call_before(
             *arg = dst;
         }
     }
-    let used = inline_stack_slots(callee);
-    let slots: FxHashMap<_, _> = callee
-        .stack_slots()
-        .filter(|(slot, _)| used[slot.index()])
-        .map(|(slot, data)| (slot, caller.create_stack_slot(data.size, data.align)))
-        .collect();
-    let refs: FxHashMap<_, _> = callee
+    let storage = inline_stack_slots(callee);
+    let mut slots = CloneMap::new(storage.len());
+    for ((slot, data), state) in callee.stack_slots().zip(&storage) {
+        if !matches!(state, InlineSlot::Dead) {
+            slots.insert(slot, caller.create_stack_slot(data.size, data.align));
+        }
+    }
+    // Import arenas are dense, in handle order. Keep contracts and facts
+    // on the caller's existing calls.
+    let refs: Vec<_> = callee
         .callees()
-        .map(|(r, decl)| {
-            // Keep contracts and facts on the caller's existing calls.
-            (
-                r,
-                import_with_attrs(caller, &decl.name, &decl.sig, &decl.attrs),
-            )
-        })
+        .map(|(_, decl)| import_with_attrs(caller, &decl.name, &decl.sig, &decl.attrs))
         .collect();
-    let data: FxHashMap<_, _> = callee
+    let data: Vec<_> = callee
         .data_symbols()
-        .map(|(r, name)| (r, caller.import_data(name)))
+        .map(|(_, name)| caller.import_data(name))
         .collect();
-    let sigs: FxHashMap<_, _> = callee
+    let sigs: Vec<_> = callee
         .signatures()
-        .map(|(r, sig)| (r, caller.import_signature(sig.clone())))
+        .map(|(_, sig)| caller.import_signature(sig.clone()))
         .collect();
     // IR has lexical scopes but no inline-subroutine metadata. Keep callee
     // source lines in a fresh lexical subtree beneath the caller's call site.
@@ -266,12 +257,12 @@ pub(super) fn inline_call_before(
                 }
                 InstData::SymbolAddr { symbol } => {
                     *symbol = match *symbol {
-                        Symbol::Func(r) => Symbol::Func(refs[&r]),
-                        Symbol::Data(r) => Symbol::Data(data[&r]),
+                        Symbol::Func(r) => Symbol::Func(refs[r.index()]),
+                        Symbol::Data(r) => Symbol::Data(data[r.index()]),
                     }
                 }
-                InstData::Call { func, .. } => *func = refs[func],
-                InstData::CallIndirect { sig, .. } => *sig = sigs[sig],
+                InstData::Call { func, .. } => *func = refs[func.index()],
+                InstData::CallIndirect { sig, .. } => *sig = sigs[sig.index()],
                 InstData::Return { args } => {
                     inst = InstData::Jump {
                         dest: BlockCall {
@@ -302,7 +293,11 @@ pub(super) fn inline_call_before(
     }
     // Mark each callee slot that has no markers of its own, reusing the
     // callee's entry-block address when it has one.
-    for (slot, address) in slots_to_mark(callee) {
+    for (i, state) in storage.into_iter().enumerate() {
+        let InlineSlot::Mark(address) = state else {
+            continue;
+        };
+        let slot = StackSlot::new(i);
         let address = match address {
             Some(old) => {
                 let new = values[&callee.first_result(old)];

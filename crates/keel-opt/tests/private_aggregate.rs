@@ -297,6 +297,10 @@ fn conditional_cleanup_is_reported_and_obeys_controls() {
     let mut module = parse(SOURCE).unwrap();
     let mut report = OptimizationReport::default();
     Pipeline::new(&passes)
+        .options(OptimizeOptions {
+            verification: keel_opt::VerificationPolicy::Enabled,
+            ..Default::default()
+        })
         .report(&mut report)
         .run(&mut module)
         .unwrap();

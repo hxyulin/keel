@@ -17,7 +17,7 @@ pub(crate) static CONSTANT_RETURNS: crate::ModulePass = crate::ModulePass::scope
         let summaries: FxHashMap<_, _> = module
             .functions
             .iter()
-            .filter_map(|f| Some((f.name.clone(), (f.sig.clone(), summarize(f)?))))
+            .filter_map(|f| summarize(f).map(|summary| (f.name.clone(), (f.sig.clone(), summary))))
             .collect();
         if summaries.is_empty() {
             return Some(false);

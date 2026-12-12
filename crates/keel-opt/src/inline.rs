@@ -350,14 +350,23 @@ pub fn run_with_report(module: &mut Module) -> InlineReport {
     run_observed(module, None)
 }
 
-// Build the graph from every definition, including definitions that cannot
-// become templates. A cycle can pass through a noinline, public, tail-calling,
-// or exception-handling function. External and indirect calls add no edges.
-// `sites` holds each function's direct call instructions in layout order.
-// Also returns every definition with callees before callers, except within a
-// cycle.
-fn recursive_definitions(module: &Module, sites: &[Vec<Inst>]) -> (Vec<bool>, Vec<usize>) {
-    recursive_members(&call_graph(module, sites, |_, _, _| {}))
+fn definition_indices(module: &Module) -> FxHashMap<&str, usize> {
+    module
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect()
+}
+
+fn direct_calls(f: &Function) -> impl Iterator<Item = (Inst, &keel_ir::FuncDecl)> {
+    f.layout_insts()
+        .filter_map(|(_, inst)| match f.inst_data(inst) {
+            InstData::Call { func, .. }
+            | InstData::ReturnCall { func, .. }
+            | InstData::Invoke { func, .. } => Some((inst, f.callee(*func))),
+            _ => None,
+        })
 }
 
 // A `noinline noreturn` definition is neither expanded nor returned from,
@@ -373,40 +382,6 @@ fn expandable_cycles(module: &Module, graph: &mut [Vec<usize>]) -> Option<Vec<bo
         removed |= calls.len() != count;
     }
     removed.then(|| recursive_members(graph).0)
-}
-
-fn call_graph(
-    module: &Module,
-    sites: &[Vec<Inst>],
-    mut edge: impl FnMut(usize, &Function, Inst),
-) -> Vec<Vec<usize>> {
-    let definitions: FxHashMap<_, _> = module
-        .functions
-        .iter()
-        .enumerate()
-        .map(|(index, f)| (f.name.as_str(), index))
-        .collect();
-    module
-        .functions
-        .iter()
-        .zip(sites)
-        .map(|(f, calls)| {
-            calls
-                .iter()
-                .filter_map(|&i| {
-                    let reference = match f.inst_data(i) {
-                        InstData::Call { func, .. }
-                        | InstData::ReturnCall { func, .. }
-                        | InstData::Invoke { func, .. } => *func,
-                        _ => return None,
-                    };
-                    let &callee = definitions.get(f.callee(reference).name.as_str())?;
-                    edge(callee, f, i);
-                    Some(callee)
-                })
-                .collect()
-        })
-        .collect()
 }
 
 // Iterative Kosaraju traversal: no host recursion, even on deep call chains.

@@ -2,6 +2,7 @@
 
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Function, InsertPoint, InstData, Module, Purpose, Type, ValueDef};
+use std::collections::hash_map::Entry;
 
 pub(crate) static CONSTANT_ARGS: crate::ModulePass = crate::ModulePass::scoped(
     "constant-args",
@@ -13,23 +14,29 @@ pub(crate) static CONSTANT_ARGS: crate::ModulePass = crate::ModulePass::scoped(
 );
 
 fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool, changed: &mut Vec<bool>) {
+    changed.resize(module.functions.len(), false);
     let roots = crate::assembly_symbols::roots(module);
     let candidates: FxHashMap<_, _> = module
         .functions
         .iter()
-        .filter(|f| {
-            enabled(f)
-                && f.local
+        .enumerate()
+        .filter(|(_, f)| {
+            f.local
+                && enabled(f)
                 && !f.attrs.weak
                 && !f.weak_odr
                 && !f.sig.variadic
                 && !f.sig.returns_twice
+                && !f.sig.params.is_empty()
                 && !roots.contains(f.name.as_str())
                 && f.sig.params.iter().all(|p| p.purpose == Purpose::Normal)
         })
-        .map(|f| (f.name.as_str(), &f.sig))
+        .map(|(index, f)| (f.name.as_str(), (index, &f.sig)))
         .collect();
-    let mut common: FxHashMap<String, Vec<Option<InstData>>> = FxHashMap::default();
+    if candidates.is_empty() {
+        return;
+    }
+    let mut common: FxHashMap<usize, Vec<Option<InstData>>> = FxHashMap::default();
     for f in &module.functions {
         for (_, inst) in f.layout_insts() {
             let (callee, args, explicit) = match f.inst_data(inst) {
@@ -40,47 +47,43 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool, changed: &mut V
                 _ => continue,
             };
             let decl = f.callee(callee);
-            let Some(sig) = candidates.get(decl.name.as_str()) else {
+            let Some(&(index, sig)) = candidates.get(decl.name.as_str()) else {
                 continue;
             };
-            let valid = !explicit && *sig == &decl.sig && args.len() == sig.params.len();
-            let constants: Vec<_> = sig
-                .params
-                .iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    if !valid || !(p.ty.is_int() && p.ty != Type::I128 || p.ty.is_float()) {
-                        return None;
-                    }
-                    let value = f.resolve(args[i]);
-                    let ValueDef::Result(inst, _) = f.value_def(value) else {
-                        return None;
-                    };
-                    match f.inst_data(inst) {
-                        data @ (InstData::Iconst { .. } | InstData::Fconst { .. }) => {
-                            Some(data.clone())
-                        }
-                        _ => None,
-                    }
-                })
-                .collect();
-            common
-                .entry(decl.name.clone())
-                .and_modify(|prior| {
-                    for (old, new) in prior.iter_mut().zip(&constants) {
-                        if old != new {
+            let valid = !explicit && sig == &decl.sig && args.len() == sig.params.len();
+            let literal = |i: usize| {
+                let p = &sig.params[i];
+                if !valid || !(p.ty.is_int() && p.ty != Type::I128 || p.ty.is_float()) {
+                    return None;
+                }
+                let value = f.resolve(args[i]);
+                let ValueDef::Result(inst, _) = f.value_def(value) else {
+                    return None;
+                };
+                match f.inst_data(inst) {
+                    data @ (InstData::Iconst { .. } | InstData::Fconst { .. }) => Some(data),
+                    _ => None,
+                }
+            };
+            match common.entry(index) {
+                Entry::Vacant(first) => {
+                    first.insert((0..sig.params.len()).map(|i| literal(i).cloned()).collect());
+                }
+                Entry::Occupied(mut prior) => {
+                    for (i, old) in prior.get_mut().iter_mut().enumerate() {
+                        if old.is_some() && old.as_ref() != literal(i) {
                             *old = None;
                         }
                     }
-                })
-                .or_insert(constants);
+                }
+            }
         }
     }
-    changed.resize(module.functions.len(), false);
-    for (f, changed) in module.functions.iter_mut().zip(changed) {
-        let Some(constants) = common.get(&f.name) else {
+    for (index, constants) in common {
+        if constants.iter().all(Option::is_none) {
             continue;
-        };
+        }
+        let f = &mut module.functions[index];
         let Some(entry) = f.entry_block() else {
             continue;
         };
@@ -102,9 +105,9 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool, changed: &mut V
             {
                 continue;
             }
-            let literal = f.insert_inst(InsertPoint::Before(first), constant.clone());
+            let literal = f.insert_inst(InsertPoint::Before(first), constant);
             f.replace_all_uses(param, f.first_result(literal));
-            *changed = true;
+            changed[index] = true;
         }
     }
 }

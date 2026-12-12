@@ -340,6 +340,29 @@ fn removes_dead_recursive_component_and_its_external_reference() {
 }
 
 #[test]
+fn discarded_bodies_leave_ordered_declarations_without_section_placement() {
+    let module = clean(
+        r#"decl @ext()
+func @first() noinline section ".cold" local {
+block0:
+ return
+}
+func @live() {
+block0:
+ return
+}
+func @last() local {
+block0:
+ return
+}"#,
+    );
+    let names: Vec<_> = module.decls.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["ext", "first", "last"]);
+    assert!(module.decls[1].attrs.noinline);
+    assert!(module.decls[1].attrs.section.is_none());
+}
+
+#[test]
 fn all_public_bodies_survive_and_stale_imports_are_compacted() {
     let mut module =
         parse("func @first() {\nblock0:\n return\n}\nfunc @second() {\nblock0:\n return\n}")

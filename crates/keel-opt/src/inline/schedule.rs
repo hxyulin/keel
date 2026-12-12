@@ -11,12 +11,61 @@ use super::cost::{
 use super::eligibility::eligibility_reason;
 use super::guard;
 use super::{
-    InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, call_graph,
-    expandable_cycles, recursive_members,
+    InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, definition_indices,
+    direct_calls, expandable_cycles, recursive_members,
 };
 use crate::InlineSite;
-use keel_ir::fxhash::{FxHashMap, FxHashSet};
+use keel_ir::fxhash::FxHashMap;
 use keel_ir::{Function, Inst, InstData, Module};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Template {
+    Body,
+    Specialize,
+    Rejected(&'static str),
+}
+
+impl Template {
+    fn available(self) -> bool {
+        !matches!(self, Self::Rejected(_))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Priority,
+    Required,
+    Ordinary,
+}
+
+#[derive(Clone, Copy)]
+struct Call {
+    inst: Inst,
+    definition: Option<usize>,
+    phase: Phase,
+}
+
+// The cheap reserve gives each caller one site per sweep. Other policies
+// keep all sites of a caller together in layout order.
+fn append_calls(
+    schedule: &mut Vec<(usize, Call)>,
+    callers: impl Iterator<Item = (usize, impl Iterator<Item = Call>)>,
+    rotate: bool,
+) {
+    if !rotate {
+        for (index, calls) in callers {
+            schedule.extend(calls.map(|call| (index, call)));
+        }
+        return;
+    }
+    let mut queues: std::collections::VecDeque<_> = callers.collect();
+    while let Some((index, mut calls)) = queues.pop_front() {
+        if let Some(call) = calls.next() {
+            schedule.push((index, call));
+            queues.push_back((index, calls));
+        }
+    }
+}
 
 pub(super) fn run_observed(
     module: &mut Module,
@@ -96,28 +145,9 @@ pub(super) fn run_observed_policy_budgeted(
             })
             .collect::<Vec<_>>()
     });
-    // Freeze original sites and caller-size decisions before either phase.
-    // The ledgers span both phases: priority changes order, never capacity.
-    let original_sites: Vec<Vec<_>> = module
-        .functions
-        .iter()
-        .map(|caller| {
-            caller
-                .layout_insts()
-                .filter_map(|(_, i)| {
-                    matches!(
-                        caller.inst_data(i),
-                        InstData::Call { .. }
-                            | InstData::Invoke { .. }
-                            | InstData::ReturnCall { .. }
-                    )
-                    .then_some(i)
-                })
-                .collect()
-        })
-        .collect();
-    // Resolve each direct call only once. Function indices stay stable while
-    // the inliner rewrites bodies. Size needs to distinguish 0, 1, 2 and 3+.
+    // Freeze direct sites before rewriting any bodies. Include all definitions
+    // in the graph: a cycle may pass through an ineligible body. The indices
+    // stay stable even as inlining imports more declarations into the caller.
     let count_all = cost_policy == InlineCost::Size || merged;
     let check_cursors =
         cheap_reserve && !merged && !flatten && target != crate::VectorTarget::Portable;
@@ -129,12 +159,31 @@ pub(super) fn run_observed_policy_budgeted(
         })
         .collect();
     let mut calls = vec![0u8; module.functions.len()];
-    let mut graph = call_graph(module, &original_sites, |index, caller, call| {
-        calls[index] = calls[index].saturating_add(1);
-        if !count_all && removable[index] {
-            removable[index] = calls[index] == 1 && super::cost::stack_cursor_call(caller, call);
+    let definitions = definition_indices(module);
+    let mut graph = vec![Vec::new(); module.functions.len()];
+    let mut original_sites = Vec::with_capacity(module.functions.len());
+    for (edges, caller) in graph.iter_mut().zip(&module.functions) {
+        let mut sites = Vec::new();
+        for (inst, decl) in direct_calls(caller) {
+            let definition = definitions.get(decl.name.as_str()).copied();
+            if let Some(index) = definition {
+                edges.push(index);
+                // Size only distinguishes 0, 1, 2 and 3+ references.
+                calls[index] = calls[index].saturating_add(1);
+                if !count_all && removable[index] {
+                    removable[index] =
+                        calls[index] == 1 && super::cost::stack_cursor_call(caller, inst);
+                }
+            }
+            sites.push(Call {
+                inst,
+                definition,
+                phase: Phase::Ordinary,
+            });
         }
-    });
+        original_sites.push(sites);
+    }
+    drop(definitions);
     for (candidate, &count) in removable.iter_mut().zip(&calls) {
         *candidate &= count == 1;
     }
@@ -153,49 +202,30 @@ pub(super) fn run_observed_policy_budgeted(
     // Use the entire structural candidate set for edge checks, including
     // candidates outside an SCC or without legal binding. Binding changes must
     // not turn a formerly opaque small wrapper into a second expansion level.
-    let wrapper_bodies: FxHashSet<_> = module
+    let wrapper_bodies: Vec<_> = module
         .functions
         .iter()
-        .filter(|f| admit_noninterposable && small_scc_wrapper(f))
-        .map(|f| f.name.clone())
+        .map(|f| admit_noninterposable && small_scc_wrapper(f))
         .collect();
-    let recursive_bodies: FxHashSet<_> = module
+    let wrappers: Vec<_> = module
         .functions
         .iter()
         .enumerate()
-        .filter(|(i, f)| cyclic[*i] && wrapper_bodies.contains(&f.name))
-        .map(|(_, f)| f.name.clone())
-        .collect();
-    let wrappers: FxHashSet<_> = module
-        .functions
-        .iter()
-        .enumerate()
-        .filter(|(i, f)| {
-            cyclic[*i]
-                && wrapper_bodies.contains(&f.name)
+        .map(|(i, f)| {
+            cyclic[i]
+                && wrapper_bodies[i]
                 && eligibility_reason(f, true).is_none()
-                && !f.layout_insts().any(|(_, inst)| match f.inst_data(inst) {
-                    InstData::Call { func, .. } => wrapper_bodies.contains(&f.callee(*func).name),
-                    _ => false,
+                && !original_sites[i].iter().any(|call| {
+                    matches!(f.inst_data(call.inst), InstData::Call { .. })
+                        && call.definition.is_some_and(|target| wrapper_bodies[target])
                 })
         })
-        .map(|(_, f)| f.name.clone())
         .collect();
-    let explicit_definitions = sites.as_ref().map(|_| {
-        module
-            .functions
-            .iter()
-            .filter(|f| f.attrs.alwaysinline)
-            .map(|f| f.name.clone())
-            .collect::<FxHashSet<_>>()
-    });
     // Freeze both templates and their rejection decisions at pass entry.
     // Keep the existing diagnostic precedence (noinline, recursion, legality,
     // profitability); the event stream uses these decisions, not a later probe.
-    let mut templates = FxHashMap::default();
-    let mut rejected = FxHashMap::default();
-    let mut specialization_only = FxHashSet::default();
-    let mut expanded_removable = FxHashSet::default();
+    let mut templates = vec![Template::Rejected("no_definition"); module.functions.len()];
+    let mut expanded_removable = vec![false; module.functions.len()];
     let mut specialized = super::specialize::Cache::new(merged);
     for (index, f) in module.functions.iter().enumerate() {
         if cost_policy == InlineCost::LateRecordCopy && !super::cost::late_record_copy(f) {
@@ -207,7 +237,7 @@ pub(super) fn run_observed_policy_budgeted(
         // line. Self-calls and the normal stack and growth limits still apply.
         let merged_single_use = merged && removable[index] && merged_callee_fits(f, true);
         if merged_single_use {
-            expanded_removable.insert(index);
+            expanded_removable[index] = true;
         }
         let profitability =
             if legality.is_none() && !flatten && cost_policy != InlineCost::LateRecordCopy {
@@ -239,7 +269,7 @@ pub(super) fn run_observed_policy_budgeted(
                                 .sum::<u64>()
                                 <= MAX_STACK;
                         if expand {
-                            expanded_removable.insert(index);
+                            expanded_removable[index] = true;
                         }
                         !expand
                     })
@@ -249,26 +279,20 @@ pub(super) fn run_observed_policy_budgeted(
         let recursion = !f.attrs.noinline && cyclic[index];
         let reason = if f.attrs.noinline {
             Some("noinline")
-        } else if recursion && !wrappers.contains(&f.name) && !merged_single_use {
+        } else if recursion && !wrappers[index] && !merged_single_use {
             Some("recursive_callee")
         } else {
             legality.or(profitability)
         };
-        if let Some(reason) = reason {
-            if (cheap_reserve || merged)
-                && matches!(
-                    reason,
-                    "profitability_blocks" | "profitability_instructions"
-                )
-                && super::specialize::eligible(f)
+        templates[index] = match reason {
+            None => Template::Body,
+            Some("profitability_blocks" | "profitability_instructions")
+                if (cheap_reserve || merged) && super::specialize::eligible(f) =>
             {
-                templates.insert(f.name.clone(), index);
-                specialization_only.insert(index);
+                Template::Specialize
             }
-            rejected.insert(f.name.clone(), reason);
-        } else {
-            templates.insert(f.name.clone(), index);
-        }
+            Some(reason) => Template::Rejected(reason),
+        };
     }
     // A template is copied only just before its first change as a caller;
     // until then the module's own definition is the pass-entry body.
@@ -278,73 +302,39 @@ pub(super) fn run_observed_policy_budgeted(
     // Only their immutable cost is cached; caller ledgers stay live below.
     let mut template_costs: Vec<Option<(usize, u64)>> = vec![None; module.functions.len()];
     let mut report = InlineReport::default();
-    let tiny_templates: FxHashSet<_> = templates
-        .values()
-        .map(|&index| &module.functions[index])
-        .filter(|f| admit_noninterposable && tiny_priority_leaf(f))
-        .map(|f| f.name.as_str())
-        .collect();
-    let priority_sites: Vec<FxHashSet<_>> = module
-        .functions
-        .iter()
-        .zip(&original_sites)
-        .map(|(caller, calls)| {
-            // Only a tiny template can be a priority site.
-            if tiny_templates.is_empty() {
-                return FxHashSet::default();
+    if admit_noninterposable {
+        // A body needs a priority cost only if some caller requests it.
+        let mut tiny = vec![None; module.functions.len()];
+        for (caller, calls) in module.functions.iter().zip(&mut original_sites) {
+            for call in calls {
+                let InstData::Call { func, .. } = caller.inst_data(call.inst) else {
+                    continue;
+                };
+                let decl = caller.callee(*func);
+                let mut required = decl.attrs.alwaysinline;
+                if let Some(i) = call.definition.filter(|&i| templates[i].available()) {
+                    let callee = &module.functions[i];
+                    required |= callee.attrs.alwaysinline;
+                    let hinted =
+                        cheap_reserve && (decl.attrs.inlinehint || callee.attrs.inlinehint);
+                    if (required || hinted)
+                        && *tiny[i].get_or_insert_with(|| tiny_priority_leaf(callee))
+                    {
+                        call.phase = Phase::Priority;
+                        continue;
+                    }
+                }
+                if required {
+                    call.phase = Phase::Required;
+                }
             }
-            calls
-                .iter()
-                .copied()
-                .filter(|&call| {
-                    let InstData::Call { func, .. } = caller.inst_data(call) else {
-                        return false;
-                    };
-                    let decl = caller.callee(*func);
-                    admit_noninterposable
-                        && templates.get(&decl.name).is_some_and(|&index| {
-                            let f = &module.functions[index];
-                            (decl.attrs.alwaysinline
-                                || f.attrs.alwaysinline
-                                || (cheap_reserve && (decl.attrs.inlinehint || f.attrs.inlinehint)))
-                                && tiny_templates.contains(f.name.as_str())
-                        })
-                })
-                .collect()
-        })
-        .collect();
-    // The remaining alwaysinline sites, which run after the priority sites
-    // with callees before callers.
-    let required_sites: Vec<FxHashSet<_>> = module
-        .functions
-        .iter()
-        .zip(&original_sites)
-        .zip(&priority_sites)
-        .map(|((caller, calls), priority)| {
-            if !admit_noninterposable {
-                return FxHashSet::default();
-            }
-            calls
-                .iter()
-                .copied()
-                .filter(|call| {
-                    let InstData::Call { func, .. } = caller.inst_data(*call) else {
-                        return false;
-                    };
-                    let decl = caller.callee(*func);
-                    !priority.contains(call)
-                        && (decl.attrs.alwaysinline
-                            || templates
-                                .get(&decl.name)
-                                .is_some_and(|&index| module.functions[index].attrs.alwaysinline))
-                })
-                .collect()
-        })
-        .collect();
+        }
+    }
+    let has_wrappers = wrappers.contains(&true);
     let large_scc_callers: Vec<_> = module
         .functions
         .iter()
-        .map(|caller| !wrappers.is_empty() && code_size(caller) > MAX_SCC_CALLER_INSTRUCTIONS)
+        .map(|caller| has_wrappers && code_size(caller) > MAX_SCC_CALLER_INSTRUCTIONS)
         .collect();
     let mut ledgers = vec![CallerLedger::default(); module.functions.len()];
     // Keep the large-caller exception within its own per-round growth budget.
@@ -353,57 +343,39 @@ pub(super) fn run_observed_policy_budgeted(
     // ones. Only sites denied solely by module growth enter the separate retry
     // queue; cloned calls never enter it.
     let scheduled = |index: usize| callers.is_none_or(|enabled| enabled[index]);
-    let mut schedule = Vec::new();
-    let mut ordinary_start = 0;
-    for phase in 0..if admit_noninterposable { 2 } else { 1 } {
-        if phase == 1 {
-            for &index in &callee_first {
-                if scheduled(index) {
-                    schedule.extend(
-                        original_sites[index]
-                            .iter()
-                            .filter(|call| required_sites[index].contains(call))
-                            .map(|&call| (index, call, false)),
-                    );
-                }
-            }
-            ordinary_start = schedule.len();
-        }
-        let mut queues: std::collections::VecDeque<_> = original_sites
+    let by_phase = |phase| {
+        original_sites
             .iter()
             .enumerate()
-            .filter(|(index, _)| scheduled(*index))
-            .map(|(index, calls)| {
+            .filter(|(i, calls)| scheduled(*i) && !calls.is_empty())
+            .map(move |(i, calls)| {
                 (
-                    index,
+                    i,
                     calls
                         .iter()
                         .copied()
-                        .filter(|call| {
-                            !admit_noninterposable
-                                || (priority_sites[index].contains(call) == (phase == 0)
-                                    && !required_sites[index].contains(call))
-                        })
-                        .collect::<std::collections::VecDeque<_>>(),
+                        .filter(move |site| site.phase == phase),
                 )
             })
-            .filter(|(_, calls)| !calls.is_empty())
-            .collect();
-        while let Some((index, mut calls)) = queues.pop_front() {
-            if cheap_reserve {
-                schedule.push((
-                    index,
-                    calls.pop_front().expect("nonempty caller queue"),
-                    false,
-                ));
-            } else {
-                schedule.extend(calls.drain(..).map(|call| (index, call, false)));
-            }
-            if !calls.is_empty() {
-                queues.push_back((index, calls));
+    };
+    let mut schedule = Vec::new();
+    if admit_noninterposable {
+        append_calls(&mut schedule, by_phase(Phase::Priority), cheap_reserve);
+        for &index in &callee_first {
+            if scheduled(index) {
+                schedule.extend(
+                    original_sites[index]
+                        .iter()
+                        .copied()
+                        .filter(|site| site.phase == Phase::Required)
+                        .map(|call| (index, call)),
+                );
             }
         }
     }
+    let ordinary_start = schedule.len();
+    append_calls(&mut schedule, by_phase(Phase::Ordinary), cheap_reserve);
+    drop(original_sites);
     let ordinary_end = schedule.len();
     let mut deferred = vec![Vec::new(); module.functions.len()];
     let mut guarded: Vec<(usize, Inst, usize)> = Vec::new();
@@ -449,11 +421,10 @@ pub(super) fn run_observed_policy_budgeted(
                 }
                 let f = &module.functions[index];
                 template_costs[index] = None;
-                if templates.get(&f.name) == Some(&index)
+                if templates[index].available()
                     && let Some(reason) = eligibility_reason(f, admit_noninterposable)
                 {
-                    templates.remove(&f.name);
-                    rejected.insert(f.name.clone(), reason);
+                    templates[index] = Template::Rejected(reason);
                 }
             }
         }
@@ -490,7 +461,7 @@ pub(super) fn run_observed_policy_budgeted(
                         "guard_prefix_inlined",
                     ));
                 }
-                if templates.contains_key(&caller.name) && frozen[index].is_none() {
+                if templates[index].available() && frozen[index].is_none() {
                     frozen[index] = Some(Box::new(caller.clone()));
                 }
                 guard.apply(&mut module.functions[index], call, &arguments);
@@ -502,27 +473,19 @@ pub(super) fn run_observed_policy_budgeted(
             }
             // One site per caller per sweep, so a high-fanout early caller
             // cannot spend the entire reserve ahead of late callers.
-            let mut callers: std::collections::VecDeque<_> = deferred
+            let callers = deferred
                 .iter_mut()
                 .enumerate()
-                .filter(|(_, calls)| !calls.is_empty())
-                .map(|(index, calls)| (index, std::mem::take(calls).into_iter()))
-                .collect();
-            while let Some((index, mut calls)) = callers.pop_front() {
-                schedule.push((index, calls.next().unwrap(), true));
-                if calls.len() != 0 {
-                    callers.push_back((index, calls));
-                }
-            }
+                .filter(|(_, sites)| !sites.is_empty())
+                .map(|(i, sites)| (i, std::mem::take(sites).into_iter()));
+            append_calls(&mut schedule, callers, true);
             if balanced_reserve {
                 // Give the reserve to the smallest bodies first. Ties keep
                 // the caller rotation, so a single caller cannot take all of it.
-                schedule[ordinary_end..].sort_by_cached_key(|&(index, call, _)| {
-                    let caller = &module.functions[index];
-                    let InstData::Call { func, .. } = caller.inst_data(call) else {
-                        unreachable!("only direct calls enter the reserve")
-                    };
-                    let callee = templates[&caller.callee(*func).name];
+                schedule[ordinary_end..].sort_by_cached_key(|(_, site)| {
+                    let callee = site
+                        .definition
+                        .expect("queued reserve site has a definition");
                     template_costs[callee]
                         .expect("queued reserve site has a template cost")
                         .0
@@ -532,7 +495,14 @@ pub(super) fn run_observed_policy_budgeted(
         if cursor == schedule.len() {
             break;
         }
-        let (index, call, retry) = schedule[cursor];
+        let retry = cursor >= ordinary_end;
+        let (index, scheduled_call) = schedule[cursor];
+        let Call {
+            inst: call,
+            definition,
+            ..
+        } = scheduled_call;
+        let body_index = definition.filter(|&i| templates[i].available());
         cursor += 1;
         let caller = &module.functions[index];
         let large_scc_caller = large_scc_callers[index];
@@ -545,11 +515,10 @@ pub(super) fn run_observed_policy_budgeted(
         };
         let decl = caller.callee(reference);
         let requested = decl.attrs.alwaysinline
-            || templates
-                .get(&decl.name)
-                .is_some_and(|&t| template(&frozen, &module.functions, t).attrs.alwaysinline);
-        let specialization = templates.get(&decl.name).copied().and_then(|t| {
-            (specialization_only.contains(&t)
+            || body_index
+                .is_some_and(|t| template(&frozen, &module.functions, t).attrs.alwaysinline);
+        let specialization = body_index.and_then(|t| {
+            (templates[t] == Template::Specialize
                 && !caller.attrs.optnone
                 && !decl.attrs.noinline
                 && !decl.attrs.optnone
@@ -561,8 +530,8 @@ pub(super) fn run_observed_policy_budgeted(
         let balanced_retry = balanced_reserve && retry;
         let bounded_wrapper = cheap_reserve
             && large_scc_caller
-            && wrappers.contains(&decl.name)
-            && templates.get(&decl.name).is_some_and(|&t| {
+            && definition.is_some_and(|t| wrappers[t])
+            && body_index.is_some_and(|t| {
                 let callee = template(&frozen, &module.functions, t);
                 let (cost, stack) = inline_cost(callee);
                 cheap_helper(callee, cost, stack)
@@ -596,19 +565,19 @@ pub(super) fn run_observed_policy_budgeted(
             Some(("caller optimization policy", "caller_optimization_policy"))
         } else if decl.attrs.noinline || decl.attrs.optnone {
             Some(("noinline policy", "noinline"))
-        } else if recursive_bodies.contains(&caller.name) {
+        } else if cyclic[index] && wrapper_bodies[index] {
             Some(("frozen recursive wrapper body", "recursive_wrapper_body"))
-        } else if large_scc_caller && wrappers.contains(&decl.name) && !bounded_wrapper {
+        } else if large_scc_caller && definition.is_some_and(|t| wrappers[t]) && !bounded_wrapper {
             Some((
                 "recursive wrapper caller size",
                 "recursive_wrapper_caller_size",
             ))
-        } else if let Some(&t) = templates.get(&decl.name) {
+        } else if let Some(t) = body_index {
             let callee = specialization.map_or_else(
                 || template(&frozen, &module.functions, t),
                 |s| specialized.bodies[s].function.as_ref(),
             );
-            if !requested && large_dispatch_caller && expanded_removable.contains(&t) {
+            if !requested && large_dispatch_caller && expanded_removable[t] {
                 Some((
                     "large dispatch caller",
                     if merged {
@@ -678,7 +647,7 @@ pub(super) fn run_observed_policy_budgeted(
                     || code_insts(callee).take(limit + 1).count() > limit
             } {
                 Some(("size profitability", "size_profitability"))
-            } else if (!caller.attrs.flatten && flatten) || specialization_only.contains(&t) {
+            } else if (!caller.attrs.flatten && flatten) || templates[t] == Template::Specialize {
                 profitability_reason(callee, admit_noninterposable, admit_aarch64_helpers, limits)
                     .map(|r| ("profitability threshold", r))
             } else {
@@ -686,7 +655,10 @@ pub(super) fn run_observed_policy_budgeted(
             }
         } else {
             Some({
-                let detail = rejected.get(&decl.name).copied().unwrap_or("no_definition");
+                let detail = match definition.map(|t| templates[t]) {
+                    Some(Template::Rejected(reason)) => reason,
+                    _ => "no_definition",
+                };
                 let legacy = match detail {
                     "noinline" => "noinline policy",
                     "recursive_callee" => "recursive callee",
@@ -702,7 +674,7 @@ pub(super) fn run_observed_policy_budgeted(
                 && !retry
                 && !requested
                 && detail == "recursive_wrapper_caller_size"
-                && let Some(&t) = templates.get(&decl.name)
+                && let Some(t) = body_index
             {
                 let callee = template(&frozen, &module.functions, t);
                 let (cost, stack) = *template_costs[t].get_or_insert_with(|| inline_cost(callee));
@@ -715,10 +687,7 @@ pub(super) fn run_observed_policy_budgeted(
                     caller,
                     &decl.name,
                     call,
-                    requested
-                        || explicit_definitions
-                            .as_ref()
-                            .is_some_and(|names| names.contains(&decl.name)),
+                    requested || definition.is_some_and(|t| module.functions[t].attrs.alwaysinline),
                     detail,
                 ));
             }
@@ -732,7 +701,7 @@ pub(super) fn run_observed_policy_budgeted(
             }
             continue;
         }
-        let callee_index = templates[&decl.name];
+        let callee_index = body_index.expect("accepted site has a template");
         let callee = specialization.map_or_else(
             || template(&frozen, &module.functions, callee_index),
             |s| specialized.bodies[s].function.as_ref(),
@@ -775,7 +744,7 @@ pub(super) fn run_observed_policy_budgeted(
                     .sum::<u64>()
             }),
             cheap_helper: cheap_reserve
-                && !wrappers.contains(&callee.name)
+                && !wrappers[callee_index]
                 && cheap_helper(callee, cost, stack_cost),
             requested,
         };
@@ -799,7 +768,7 @@ pub(super) fn run_observed_policy_budgeted(
         let use_cheap = match verdict {
             Verdict::Inline { reserve } => reserve,
             Verdict::Defer => {
-                deferred[index].push(call);
+                deferred[index].push(scheduled_call);
                 continue;
             }
             Verdict::Reject(detail) => {
@@ -817,10 +786,10 @@ pub(super) fn run_observed_policy_budgeted(
                     match detail {
                         "module_instruction_growth_budget"
                         | "caller_call_count_budget"
-                        | "caller_instruction_growth_budget" => deferred[index].push(call),
-                        "recursive_caller_stack_budget"
-                            if wrapper_bodies.contains(&callee.name) =>
-                        {
+                        | "caller_instruction_growth_budget" => {
+                            deferred[index].push(scheduled_call)
+                        }
+                        "recursive_caller_stack_budget" if wrapper_bodies[callee_index] => {
                             guarded.push((index, call, callee_index));
                         }
                         _ => {}
@@ -832,9 +801,7 @@ pub(super) fn run_observed_policy_budgeted(
                         &callee.name,
                         call,
                         requested
-                            || explicit_definitions
-                                .as_ref()
-                                .is_some_and(|names| names.contains(&decl.name)),
+                            || definition.is_some_and(|t| module.functions[t].attrs.alwaysinline),
                         detail,
                     ));
                 }
@@ -867,8 +834,7 @@ pub(super) fn run_observed_policy_budgeted(
             wrapper_growth[index].1 += stack_cost;
         }
         let before = use_cheap.then(|| code_size(caller));
-        if !live_templates && templates.get(&caller.name) == Some(&index) && frozen[index].is_none()
-        {
+        if !live_templates && templates[index].available() && frozen[index].is_none() {
             frozen[index] = Some(Box::new(caller.clone()));
         }
         // A recursive call was rejected above, so the callee is another function.
