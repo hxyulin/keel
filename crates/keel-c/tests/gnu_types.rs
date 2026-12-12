@@ -230,6 +230,40 @@ fn vector_arithmetic_comparison_and_bitcasts() {
     }
 }
 #[test]
+fn eight_byte_vectors_round_trip_on_native_targets() {
+    let source = r#"
+        typedef int Pair __attribute__((vector_size(8)));
+        typedef double Single __attribute__((vector_size(8)));
+        struct S { char tag; Pair v; };
+        _Static_assert(sizeof(Pair)==8 && _Alignof(Pair)==8, "layout");
+        _Static_assert(__builtin_offsetof(struct S,v)==8 && sizeof(struct S)==16, "record");
+        Pair v = {1, 2};
+        long bits(Pair p) { return (long)p; }
+        Pair pair(long l) { return (Pair)l; }
+        void twice(Single *p) { *p += *p; }
+    "#;
+    for target in Target::NATIVE {
+        clang_accepts(source, target);
+        let module = compile(source, target).unwrap();
+        let reparsed = keel_ir::parse(&module.to_string()).unwrap();
+        keel_ir::verify_module(&reparsed).unwrap();
+        keel_codegen::compile(&reparsed, target).unwrap();
+        // GCC and Clang disagree on SysV returns for a vector of one double.
+        let export = compile(
+            &format!("{source} Single f(Single x) {{ return x; }}"),
+            target,
+        )
+        .unwrap();
+        let result = keel_codegen::compile(&export, target);
+        if target == Target::X86_64LinuxGnu {
+            assert!(result.unwrap_err().to_string().contains("f64x1 SysV C ABI"));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
 fn unsupported_vectors_are_diagnosed() {
     for target in Target::NATIVE {
         for source in [
@@ -237,7 +271,9 @@ fn unsupported_vectors_are_diagnosed() {
             "typedef int V __attribute__((__ext_vector_type__(4)));",
             "typedef union {int x; float y;} U __attribute__((transparent_union));",
             "typedef union {int x; float y;} U __attribute__((__transparent_union__));",
-            "typedef int V __attribute__((vector_size(8)));",
+            "typedef int V __attribute__((vector_size(4)));",
+            "typedef int V __attribute__((vector_size(8))); int f(V v){return v[2];}",
+            "typedef int V __attribute__((vector_size(8))); int f(V v){return (int)v;}",
             "typedef int V __attribute__((vector_size(128)));",
             "typedef int V __attribute__((vector_size(0)));",
             "typedef int V __attribute__((vector_size(-16)));",

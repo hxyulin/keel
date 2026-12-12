@@ -161,6 +161,29 @@ fn sources() -> (String, String) {
         }}
 "#));
     }
+    for (id, base, lanes) in [
+        ("bytes", "unsigned char", 8),
+        ("halves", "short", 4),
+        ("words", "int", 2),
+        ("long", "long", 1),
+        ("floats", "float", 2),
+    ] {
+        let ty = format!("typedef {base} D_{id} __attribute__((vector_size(8)));\n");
+        source.push_str(&ty);
+        harness.push_str(&ty);
+        source.push_str(&format!("D_{id} k_{id}(D_{id} a, D_{id} b) {{ a[{lanes}-1] += b[0]; return a*b + ({base})1; }}\n"));
+        harness.push_str(&format!(
+            "extern D_{id} k_{id}(D_{id}, D_{id}), c_{id}(D_{id}, D_{id});\n"
+        ));
+        main.push_str(&format!(
+            r#"{{ D_{id} a={{0}}, b={{0}};
+            for (int i=0; i<{lanes}; ++i) {{ a[i]=5+i; b[i]=2*i+3; }}
+            D_{id} k=k_{id}(a,b), c=c_{id}(a,b);
+            if (memcmp(&k,&c,sizeof k)) return __LINE__;
+        }}
+"#
+        ));
+    }
     source.push_str(
         r#"
 typedef int DI __attribute__((mode(DI)));

@@ -911,11 +911,12 @@ Use `vector_size`, rather than a vector `mode`, for vectors.
 Supported elements are signed/plain/unsigned char, signed/unsigned short, int,
 long and long long, and float/double. `_Bool`, `__int128`, `_Float16`, opaque
 floating types, structs, pointers, and vector elements are unsupported.
-`vector_size(16)` requires the native C layout. The x86-64 Linux target
-also accepts `vector_size(32)` and `vector_size(64)`, with the
+Native C layouts accept `vector_size(8)` and `vector_size(16)`. The x86-64
+Linux target also accepts `vector_size(32)` and `vector_size(64)`, with the
 [wide-vector ABI and ISA requirements](../../targets/x86_64/codegen.md#vector-lowering-and-calling-convention).
-The supported widths are 16, 32 and 64 bytes. Lane count is the vector width
-divided by the element width. C retains element signedness and nominal
+On x86-64 Linux, pass a vector of one `double` by pointer. Keel diagnoses
+by-value calls and returns because GCC and Clang use different return conventions.
+Lane count is the vector width divided by the element width. C retains element signedness and nominal
 integer identity. Size and natural alignment equal the selected byte width.
 Lane zero is at the lowest address. Struct fields, arrays and pointer arithmetic use the complete size.
 
@@ -951,9 +952,9 @@ Supported expressions:
   [bounded SSE2 wrappers](../../targets/x86_64/intrinsics.md#c-x86-intrinsics-bounded-sse2-packed-shifts) use
   architectural zero/sign-fill for oversized counts; they do not extend these
   ordinary C operators or add scalar broadcast shifts.
-- Explicit equal-width casts between supported vectors, and between a 16-byte
-  vector and signed or unsigned `__int128`, preserving all bytes. These are bit casts,
-  not numeric lane conversions. The separate
+- Explicit equal-width casts between supported vectors, or between a vector
+  and an integer of the same width (64 or 128 bits), preserve all bytes.
+  The separate
   [SSE2 conversion wrappers](../../targets/x86_64/intrinsics.md#numeric-conversion-expansion)
   preserve architectural rounding/invalid/status behavior through dedicated IR.
 - Bounded `__builtin_shufflevector` permutations with matching input/result
@@ -987,7 +988,7 @@ comparison masks retain the existing signed all-one/zero lane type.
 right operand under the same conversion checks. Each operand and each
 compound-assignment lvalue is evaluated once. Vector widths, memory accesses,
 volatile whole-vector flags, ABI and target feature requirements are unchanged.
-This applies to 16-byte vectors on all supported targets and x86 32-byte vectors.
+This applies to 8- and 16-byte vectors on native targets and x86 32-byte vectors.
 
 The accepted conversions are deliberately bounded and lossless:
 

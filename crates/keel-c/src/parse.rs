@@ -3194,10 +3194,10 @@ impl<'a> Parser<'a> {
                         self.expect("(")?;
                         let n = self.const_int()?.to_i64().unwrap_or(0);
                         self.expect(")")?;
-                        if n != 16 && n != 32 && n != 64 {
+                        if !matches!(n, 8 | 16 | 32 | 64) {
                             return Err(Error::new(
                                 loc,
-                                "vector_size supports only 16-, 32- and 64-byte vectors",
+                                "vector_size supports only 8-, 16-, 32- and 64-byte vectors",
                             ));
                         }
                         attrs.vector_size = Some((n as u64, loc));
