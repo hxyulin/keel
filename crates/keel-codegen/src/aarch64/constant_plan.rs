@@ -2,43 +2,35 @@
 //! seeds or implicit W definitions of requested X values are considered.
 //!
 //! A seed supplies one arbitrary halfword and fills all other lanes with zeros
-//! (MOVZ) or ones (MOVN). Every remaining differing lane needs one MOVK, so
-//! enumerating both fills at every legal lane is minimal within this family.
+//! (MOVZ) or ones (MOVN). Each differing lane costs one instruction, including
+//! the seed. An exact fill still needs a seed.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Plan {
     bits: u64,
-    lanes: u8,
+    patches: u8,
     seed_lane: u8,
     inverted: bool,
 }
 
 impl Plan {
     pub(super) fn new(bits: u64, is64: bool) -> Self {
-        let mut best = Self {
-            bits: if is64 { bits } else { bits & 0xffff_ffff },
-            lanes: if is64 { 4 } else { 2 },
-            seed_lane: 0,
-            inverted: false,
-        };
-        let mut best_cost = usize::MAX;
-        // Strict improvement makes ties deterministic: MOVZ before MOVN,
-        // then the lowest seed lane. Patches are emitted in ascending order.
-        for inverted in [false, true] {
-            for seed_lane in 0..best.lanes {
-                let candidate = Self {
-                    seed_lane,
-                    inverted,
-                    ..best
-                };
-                let cost = 1 + candidate.patches().count();
-                if cost < best_cost {
-                    best = candidate;
-                    best_cost = cost;
-                }
-            }
+        let (mut movz, mut movn) = (0u8, 0u8);
+        for lane in 0..if is64 { 4 } else { 2 } {
+            let half = (bits >> (16 * lane)) as u16;
+            movz |= u8::from(half != 0) << lane;
+            movn |= u8::from(half != u16::MAX) << lane;
         }
-        best
+        // Prefer MOVZ on ties. Seed the lowest differing lane, or lane
+        // zero for an exact fill, and patch the remaining lanes in order.
+        let inverted = movn.count_ones() < movz.count_ones();
+        let mask = if inverted { movn } else { movz }.max(1);
+        Self {
+            bits,
+            patches: mask & (mask - 1),
+            seed_lane: mask.trailing_zeros() as u8,
+            inverted,
+        }
     }
 
     pub(super) fn inverted(self) -> bool {
@@ -53,9 +45,8 @@ impl Plan {
     }
 
     pub(super) fn patches(self) -> impl Iterator<Item = (u8, u16)> {
-        let fill = if self.inverted { u16::MAX } else { 0 };
-        (0..self.lanes)
-            .filter(move |&lane| lane != self.seed_lane && self.half(lane) != fill)
+        (0..4)
+            .filter(move |&lane| self.patches & (1 << lane) != 0)
             .map(move |lane| (lane, self.half(lane)))
     }
 

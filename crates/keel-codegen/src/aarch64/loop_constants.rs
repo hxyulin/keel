@@ -11,7 +11,7 @@ use keel_ir::{Block, Function, FunctionOptLevel, InsertPoint, Inst, InstData, Ty
 
 /// The constant's type and bits, if building it takes several instructions.
 fn long_constant(data: &InstData) -> Option<(Type, u64)> {
-    let (ty, bits, transfer) = match *data {
+    match *data {
         InstData::Fconst { ty, bits } => {
             let value = match ty {
                 Type::F32 => f64::from(f32::from_bits(bits as u32)),
@@ -21,20 +21,18 @@ fn long_constant(data: &InstData) -> Option<(Type, u64)> {
             if bits == 0 || super::fmov_imm8(value).is_some() {
                 return None;
             }
-            (ty, bits, 1)
+            // A non-immediate float needs a move and a register transfer.
+            Some((ty, bits))
         }
         InstData::Iconst {
             ty: ty @ (Type::I32 | Type::I64),
             imm,
-        } => (ty, imm as u64, 0),
-        _ => return None,
-    };
-    let is64 = matches!(ty, Type::I64 | Type::F64);
-    let moves = super::constant_plan::Plan::new(bits, is64)
-        .patches()
-        .count()
-        + 1;
-    (moves + transfer >= 2).then_some((ty, bits))
+        } => {
+            let plan = super::constant_plan::Plan::new(imm as u64, ty == Type::I64);
+            plan.patches().next().map(|_| (ty, imm as u64))
+        }
+        _ => None,
+    }
 }
 
 /// The most constants that can wait in one block for the loops after it. More

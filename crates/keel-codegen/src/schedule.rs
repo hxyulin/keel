@@ -17,15 +17,9 @@ pub(crate) fn prepare(func: &Function, enabled: bool) -> Cow<'_, Function> {
     // Both phases move instructions only within their block, so the counts
     // stay valid.
     let uses = Uses::new(func);
-    match reduce(func, uses.count.clone()) {
-        Cow::Borrowed(func) => sink_steps(func, &uses),
-        Cow::Owned(func) => {
-            if let Cow::Owned(sunk) = sink_steps(&func, &uses) {
-                return Cow::Owned(sunk);
-            }
-            Cow::Owned(func)
-        }
-    }
+    let mut result = reduce(func, uses.count.clone());
+    sink_steps(func.blocks(), &mut result, &uses);
+    result
 }
 
 /// Each value's operand uses, and the block that holds all of them.
@@ -72,8 +66,10 @@ fn reduce(func: &Function, mut remaining: Vec<u32>) -> Cow<'_, Function> {
     // Positions are block-local and refreshed before each block. Definitions
     // outside the current block are already available on every reachable path.
     let mut positions = vec![usize::MAX; func.num_insts()];
+    let mut order = Vec::new();
     for block in func.blocks() {
-        let mut order = func.block_insts(block).to_vec();
+        order.clear();
+        order.extend_from_slice(func.block_insts(block));
         for (position, &inst) in order.iter().enumerate() {
             positions[inst.index()] = position;
         }
@@ -142,7 +138,11 @@ fn reduce(func: &Function, mut remaining: Vec<u32>) -> Cow<'_, Function> {
 /// through `pc` and increments it in place, instead of keeping both pointers
 /// live and copying the new one into the loop-carried register on every back
 /// edge.
-fn sink_steps<'f>(func: &'f Function, uses: &Uses) -> Cow<'f, Function> {
+fn sink_steps(
+    blocks: impl Iterator<Item = keel_ir::Block>,
+    result: &mut Cow<'_, Function>,
+    uses: &Uses,
+) {
     use keel_ir::BinaryOp;
     let uses_value = |func: &Function, inst, value| {
         let mut found = 0u32;
@@ -177,9 +177,8 @@ fn sink_steps<'f>(func: &'f Function, uses: &Uses) -> Cow<'f, Function> {
             if matches!(func.inst_data(producer), InstData::Iconst { .. }));
         (constant && operand != step).then_some(operand)
     };
-    let mut result = Cow::Borrowed(func);
-    let mut moved = vec![false; func.num_insts()];
-    for block in func.blocks() {
+    let mut moved = vec![false; result.num_insts()];
+    for block in blocks {
         let mut at = 0;
         loop {
             let order = result.block_insts(block);
@@ -187,7 +186,7 @@ fn sink_steps<'f>(func: &'f Function, uses: &Uses) -> Cow<'f, Function> {
                 break;
             };
             at += 1;
-            let Some(operand) = step_operand(&result, inst) else {
+            let Some(operand) = step_operand(result, inst) else {
                 continue;
             };
             if moved[inst.index()] {
@@ -204,7 +203,7 @@ fn sink_steps<'f>(func: &'f Function, uses: &Uses) -> Cow<'f, Function> {
             let mut remaining = total - 1;
             let mut last = None;
             for (i, &later) in order.iter().enumerate().take(end).skip(at) {
-                remaining = remaining.saturating_sub(uses_value(&result, later, operand));
+                remaining = remaining.saturating_sub(uses_value(result, later, operand));
                 if remaining == 0 {
                     last = Some(i);
                     break;
@@ -214,14 +213,14 @@ fn sink_steps<'f>(func: &'f Function, uses: &Uses) -> Cow<'f, Function> {
                 continue;
             };
             // Two steps from one operand would each sink below the other.
-            if step_operand(&result, order[last]) == Some(operand) {
+            if step_operand(result, order[last]) == Some(operand) {
                 continue;
             }
             // Nothing before the new position may need the result.
             let output = result.first_result(inst);
             if order[at..=last]
                 .iter()
-                .any(|&later| uses_value(&result, later, output) != 0)
+                .any(|&later| uses_value(result, later, output) != 0)
             {
                 continue;
             }
@@ -239,7 +238,6 @@ fn sink_steps<'f>(func: &'f Function, uses: &Uses) -> Cow<'f, Function> {
             at -= 1;
         }
     }
-    result
 }
 
 fn eligible(func: &Function) -> bool {
