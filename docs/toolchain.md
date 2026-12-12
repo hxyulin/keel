@@ -26,6 +26,12 @@ peak memory; a multi-input batch uses about 45% more. Add
 `--no-default-features` to build with the system allocator. The library
 crates never select an allocator.
 
+On Linux hosts that enable transparent huge pages on request, mimalloc can
+raise peak memory use by backing small allocations with large pages. For
+memory-constrained builds, use `cargo build --release --locked -p keel --features mimalloc/no_thp`.
+This stops mimalloc from requesting huge pages. Compiling large files can
+take longer because the kernel must handle more page faults.
+
 Examples below assume `keel` is on `PATH`; `cargo run -p keel -- <args>` works
 too.
 
