@@ -314,6 +314,28 @@ block0(v0: ptr, v1: i64, v2: i64, v3: ptr):
 }
 
 #[test]
+fn address_paths_can_start_later_in_layout() {
+    let module = optimize(
+        "func @f(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+    jump block2
+block1:
+    v4 = ptradd v3, v2
+    v5 = iconst.i64 16
+    v6 = ptradd v0, v5
+    store v1, v4
+    v7 = load.i64 v6
+    return v7
+block2:
+    v2 = iconst.i64 8
+    v3 = ptradd v0, v2
+    jump block1
+}",
+    );
+    assert_eq!(loads(&module), 0);
+}
+
+#[test]
 fn negative_paths_and_checked_overflow_are_conservative() {
     for (offset, width, expected) in [
         ("-8", "i64", 1),

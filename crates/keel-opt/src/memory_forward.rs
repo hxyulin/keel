@@ -42,6 +42,9 @@ pub(crate) fn finalize_asm_immediates(func: &mut Function) -> bool {
 
 fn forward(func: &mut Function, mut mode: ScanMode<'_>) -> bool {
     let aliases = AliasInfo::compute(func);
+    if !aliases.has_nonvolatile_load && matches!(mode, ScanMode::Forward) {
+        return false;
+    }
     let mut changed = false;
     let mut facts = Facts::default();
     let blocks: Vec<_> = func.blocks().collect();

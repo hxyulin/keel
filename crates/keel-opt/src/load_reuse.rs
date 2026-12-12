@@ -155,9 +155,12 @@ fn reuse(func: &mut Function, reused: Option<&mut Vec<Value>>, across_blocks: bo
         // stop. Wait until debug-load-reuse at the end of the pipeline.
         return false;
     }
+    let aliases = AliasInfo::compute(func);
+    if !aliases.has_nonvolatile_load {
+        return false;
+    }
     let analysis = crate::analysis::get(func);
     let cfg = &analysis.cfg;
-    let aliases = AliasInfo::compute(func);
     let mut exits: Vec<Option<(usize, Facts)>> = if across_blocks {
         vec![None; func.num_blocks()]
     } else {

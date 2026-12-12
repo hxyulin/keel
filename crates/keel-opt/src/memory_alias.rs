@@ -20,6 +20,7 @@ pub(crate) struct Address {
 }
 
 pub(crate) struct AliasInfo {
+    pub(crate) has_nonvolatile_load: bool,
     addresses: FxHashMap<Value, Address>,
     restricted: FxHashSet<Value>,
 }
@@ -27,6 +28,7 @@ pub(crate) struct AliasInfo {
 impl AliasInfo {
     pub(crate) fn compute(func: &Function) -> Self {
         let mut info = Self {
+            has_nonvolatile_load: false,
             addresses: FxHashMap::default(),
             restricted: FxHashSet::default(),
         };
@@ -37,18 +39,20 @@ impl AliasInfo {
                 }
             }
         }
-        // Walk paths iteratively (including cycle detection), caching each
-        // prefix. Unknown derivations remain opaque, exact SSA addresses.
+        let mut path = Vec::new();
+        // Only constant ptradd results can have a nontrivial address.
+        // Walk back through definitions since layout need not follow use
+        // order. Every other value already defaults to its own root.
         for (_, inst) in func.layout_insts() {
-            func.inst_data(inst).for_each_operand(|v| {
-                if func.value_type(v) == Type::Ptr {
-                    info.record(func, v);
+            match func.inst_data(inst) {
+                InstData::Binary {
+                    op: BinaryOp::Ptradd,
+                    ..
+                } => {
+                    info.record(func, func.first_result(inst), &mut path);
                 }
-            });
-            for &v in func.inst_results(inst) {
-                if func.value_type(v) == Type::Ptr {
-                    info.record(func, v);
-                }
+                InstData::Load { flags, .. } if !flags.volatile => info.has_nonvolatile_load = true,
+                _ => {}
             }
         }
         // Only restricted roots can lose their contract below.
@@ -88,9 +92,9 @@ impl AliasInfo {
         info
     }
 
-    fn record(&mut self, func: &Function, value: Value) {
+    fn record(&mut self, func: &Function, value: Value, path: &mut Vec<(Value, i64)>) {
         let mut v = func.resolve(value);
-        let mut path: Vec<(Value, i64)> = Vec::new();
+        path.clear();
         // Every value visited so far is on `path`; short paths are searched
         // directly, and only a long chain pays for a set.
         let mut seen = FxHashSet::default();
@@ -109,7 +113,7 @@ impl AliasInfo {
                 !seen.insert(v)
             };
             if revisit {
-                for (v, _) in path {
+                for &(v, _) in path.iter() {
                     self.addresses.insert(v, Address { root: v, offset: 0 });
                 }
                 return;
@@ -132,7 +136,7 @@ impl AliasInfo {
                 None => break Address { root: v, offset: 0 },
             }
         };
-        for (v, n) in path.into_iter().rev() {
+        for &(v, n) in path.iter().rev() {
             base = base
                 .offset
                 .checked_add(n)
