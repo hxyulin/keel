@@ -4,6 +4,7 @@ use object::{Object, ObjectSection, ObjectSymbol};
 use std::collections::BTreeMap;
 
 const AND: u32 = 0xc0000002;
+const ARM_AND: u32 = 0xc0000000;
 const NEEDED: u32 = 0xc0008002;
 const FEATURE_USED: u32 = 0xc0010001;
 const ISA_USED: u32 = 0xc0010002;
@@ -55,6 +56,23 @@ fn marked(source: &str, records: &[(u32, u32)]) -> Vec<u8> {
         "{source}{}",
         section(".note.gnu.property", &note(records))
     ))
+}
+fn arm_marked(source: &str, records: &[(u32, u32)]) -> Vec<u8> {
+    keel_asm::assemble_elf_object(&format!(
+        "{source}{}",
+        section(".note.gnu.property", &note(records))
+    ))
+    .unwrap()
+}
+fn arm_link(inputs: &[Vec<u8>]) -> Result<elf::Executable, keel_link::Error> {
+    super::link_with(
+        "arm-notes.o",
+        inputs,
+        elf::Options {
+            machine: elf::Machine::Aarch64,
+            ..Default::default()
+        },
+    )
 }
 // Independently decode canonical output, checking uniqueness/order and padding.
 fn decode(data: &[u8]) -> BTreeMap<u32, u32> {
@@ -116,6 +134,86 @@ fn archive(members: &[Vec<u8>]) -> Vec<u8> {
         }
     }
     bytes
+}
+
+#[test]
+fn aarch64_intersects_crt_features_and_preserves_the_linux_abi_tag() {
+    // Debian 13 crt1.o marks BTI and PAC. crti.o also marks GCS.
+    let mut abi = ABI.to_vec();
+    put32(&mut abi, 20, 3);
+    put32(&mut abi, 24, 7);
+    put32(&mut abi, 28, 0);
+    let start = arm_marked(
+        &format!("{START}{}", section(".note.ABI-tag", &abi)),
+        &[(ARM_AND, 3)],
+    );
+    let init = arm_marked("", &[(ARM_AND, 7)]);
+    let mut inputs = vec![start, init];
+    assert_eq!(
+        output(&arm_link(&inputs).unwrap()),
+        BTreeMap::from([(ARM_AND, 3)])
+    );
+    inputs.push(keel_asm::assemble_elf_object("ret\n").unwrap());
+    let exe = arm_link(&inputs).unwrap();
+    assert!(output(&exe).is_empty());
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    assert_eq!(
+        file.section_by_name(".note.ABI-tag")
+            .unwrap()
+            .data()
+            .unwrap(),
+        abi
+    );
+    assert_eq!(
+        output(&arm_link(&[arm_marked(START, &[(ARM_AND, 7)])]).unwrap()),
+        BTreeMap::from([(ARM_AND, 7)])
+    );
+}
+
+#[test]
+fn aarch64_rejects_unknown_duplicate_and_wrong_machine_properties_before_merging() {
+    for records in [
+        &[(ARM_AND, 8)][..],
+        &[(ARM_AND, 1), (ARM_AND, 2)],
+        &[(AND, 1)],
+        &[(NEEDED, 1)],
+    ] {
+        let plain = keel_asm::assemble_elf_object(START).unwrap();
+        assert!(
+            arm_link(&[plain, arm_marked("", records)]).is_err(),
+            "{records:?}"
+        );
+    }
+    assert!(link(&[marked(START, &[(ARM_AND, 1)])]).is_err());
+}
+
+#[test]
+fn aarch64_generated_plt_and_tls_resolver_are_unmarked() {
+    let call = arm_marked(".text\n.globl _start\n_start: bl answer\n", &[(ARM_AND, 7)]);
+    // Only the symbol table of this synthetic DSO is used.
+    let mut library = dso(&[]);
+    library[18..20].copy_from_slice(&object::elf::EM_AARCH64.to_le_bytes());
+    let plt = arm_link(&[call, library]).unwrap();
+    assert!(output(&plt).is_empty());
+    let file = object::File::parse(plt.bytes.as_slice()).unwrap();
+    assert!(file.section_by_name(".plt").unwrap().size() > 0);
+
+    let mut tls = arm_marked(
+        ".text\n.globl _start\n_start: adrp x0, tls\n.section .tdata,\"awT\",%progbits\ntls: .quad 1\n",
+        &[(ARM_AND, 7)],
+    );
+    let (_, rela) = locations(&tls, ".rela.text");
+    put32(
+        &mut tls,
+        rela + 8,
+        object::elf::R_AARCH64_TLSDESC_ADR_PAGE21,
+    );
+    let resolved = arm_link(&[tls]).unwrap();
+    assert!(output(&resolved).is_empty());
+    let file = object::File::parse(resolved.bytes.as_slice()).unwrap();
+    let got = file.section_by_name(".got.tls").unwrap().data().unwrap();
+    let text = file.section_by_name(".text").unwrap();
+    assert!((text.address()..text.address() + text.size()).contains(&u64at(got, 0)));
 }
 
 #[test]

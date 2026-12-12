@@ -616,7 +616,9 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     note_plan.prepare(
         &mut sections,
         &object_properties,
-        iplt.is_some() || dynamic.as_ref().is_some_and(|d| !d.stubs.is_empty()),
+        iplt.is_some()
+            || dynamic.as_ref().is_some_and(|d| !d.stubs.is_empty())
+            || arm && got.tls.has_resolver(),
         &options.build_id,
     )?;
     let protect = dynamic.is_some();
@@ -971,8 +973,7 @@ impl<'a> Parsed<'a> {
             if arm
                 && (name == ".eh_frame_hdr"
                     || name == ".sframe"
-                    || name.starts_with(".note.gnu.property")
-                    || name == ".note.ABI-tag"
+                    || (name.starts_with(".note.gnu.property") && name != ".note.gnu.property")
                     || kind == 0x70000001)
             {
                 return Err(
@@ -1016,7 +1017,7 @@ impl<'a> Parsed<'a> {
                 }
                 match note {
                     notes::Kind::Property => {
-                        notes::properties(data, properties)?;
+                        notes::properties(data, properties, machine)?;
                         unit.consumed_properties.insert(section.index().0);
                         continue;
                     }

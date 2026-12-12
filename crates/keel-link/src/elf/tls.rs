@@ -47,6 +47,10 @@ pub(super) struct Plan {
     pub shared: bool,
 }
 impl Plan {
+    pub(super) fn has_resolver(&self) -> bool {
+        self.resolver.is_some()
+    }
+
     pub fn prepare(
         sections: &mut Vec<Section>,
         units: &[Unit],

@@ -590,9 +590,17 @@ types are preserved. Unknown allocated notes, malformed
 bounds, note relocations and additional ABI tags are errors. ABI-tag bytes are
 preserved.
 
-Property records are merged across all selected objects (including extracted
-archive members, but not DSOs): `FEATURE_1_AND` intersects (absence counts as
-zero), `ISA_1_NEEDED` unions, and `ISA_1_USED`/`FEATURE_2_USED` union only when
+The linker merges properties across all selected relocatable objects,
+including extracted archive members. DSOs do not participate. On both
+architectures, `FEATURE_1_AND` keeps only bits present in every object.
+An absent property counts as zero.
+
+On AArch64 each object may have one `GNU_PROPERTY_AARCH64_FEATURE_1_AND`
+record with the BTI, PAC and GCS bits. Other properties and unknown bits
+are errors. Keel's generated PLT stubs and TLSDESC resolvers count as
+unmarked code, so a link that emits either omits the feature note.
+
+On x86-64, `ISA_1_NEEDED` unions, and `ISA_1_USED`/`FEATURE_2_USED` union only when
 present in every object. Only FEATURE_1 bits 0–1, ISA_1 bits 0–3 and
 FEATURE_2_USED bits 0–11 are accepted; FEATURE_2_NEEDED and unknown bits are
 rejected. When IBT survives the merge, as it does for objects from GCC with
@@ -731,8 +739,9 @@ Dynamic links use eager GOT/PLT binding and default to
 `/lib/ld-linux-aarch64.so.1`. Dynamic initialization arrays and TLS use the
 shared ELF metadata. [Hosted C programs](#hosted-c-programs) get the
 installed AArch64 C runtime the same way as on x86-64. [Debug
-information](#debug-information) is kept as on x86-64. GNU properties are
-outside the native linker's scope.
+information](#debug-information) is kept as on x86-64. The linker accepts
+[GNU feature notes and Linux ABI tags](#bounded-gnu-note-metadata) from
+AArch64 startup objects.
 
 ## Thread-local storage
 

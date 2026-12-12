@@ -1,7 +1,7 @@
-//! Bounded Linux notes and Linux/x86 GNU notes. GNU property arrays may be
-//! unsorted and repeated; output is one sorted, unique property note.
-use super::{Section, put32};
+//! Bounded Linux and GNU notes. Output has one sorted, unique property note.
+use super::{Machine, Section, put32};
 use crate::Result;
+use object::elf::GNU_PROPERTY_AARCH64_FEATURE_1_AND as ARM_FEATURE_1_AND;
 use std::collections::BTreeMap;
 
 const FEATURE_1_AND: u32 = 0xc0000002;
@@ -113,7 +113,7 @@ pub(super) fn linux(data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn properties(data: &[u8], out: &mut Properties) -> Result<()> {
+pub(super) fn properties(data: &[u8], out: &mut Properties, machine: Machine) -> Result<()> {
     if data.is_empty() {
         return Err("empty .note.gnu.property".into());
     }
@@ -137,11 +137,14 @@ pub(super) fn properties(data: &[u8], out: &mut Properties) -> Result<()> {
         while p < descriptor.len() {
             let id = word(descriptor, p)?;
             let size = word(descriptor, p + 4)?;
-            let mask = match id {
-                FEATURE_1_AND => 3,
-                ISA_1_NEEDED | ISA_1_USED => 0xf,
-                FEATURE_2_USED => 0xfff,
-                0xc0008001 => return Err("GNU FEATURE_2_NEEDED is unsupported".into()),
+            let mask = match (machine, id) {
+                (Machine::Aarch64, ARM_FEATURE_1_AND) => 7, // BTI, PAC, GCS
+                (Machine::X86_64, FEATURE_1_AND) => 3,
+                (Machine::X86_64, ISA_1_NEEDED | ISA_1_USED) => 0xf,
+                (Machine::X86_64, FEATURE_2_USED) => 0xfff,
+                (Machine::X86_64, 0xc0008001) => {
+                    return Err("GNU FEATURE_2_NEEDED is unsupported".into());
+                }
                 _ => return Err(format!("unsupported GNU property {id:#x}").into()),
             };
             if size != 4 {
@@ -155,6 +158,9 @@ pub(super) fn properties(data: &[u8], out: &mut Properties) -> Result<()> {
             let next = p.checked_add(16).ok_or("GNU property offset overflow")?;
             if next > descriptor.len() {
                 return Err("truncated GNU property padding".into());
+            }
+            if machine == Machine::Aarch64 && out.contains_key(&id) {
+                return Err("duplicate AArch64 GNU feature property".into());
             }
             *out.entry(id).or_default() |= value;
             p = next;
@@ -189,11 +195,23 @@ pub(super) fn ibt(objects: &[Properties]) -> bool {
 
 fn merge(objects: &[Properties], generated_code: bool) -> Properties {
     let mut result = Properties::new();
-    let feature1 = objects
-        .iter()
-        .fold(3, |v, p| v & p.get(&FEATURE_1_AND).copied().unwrap_or(0));
-    if feature1 != 0 && !objects.is_empty() {
-        result.insert(FEATURE_1_AND, feature1);
+    let Some((first, rest)) = objects.split_first() else {
+        return result;
+    };
+    for id in [FEATURE_1_AND, ARM_FEATURE_1_AND] {
+        // The AArch64 PLT and TLSDESC resolver are unmarked contributions.
+        if id == ARM_FEATURE_1_AND && generated_code {
+            continue;
+        }
+        let Some(&mask) = first.get(&id) else {
+            continue;
+        };
+        let features = rest
+            .iter()
+            .fold(mask, |v, p| v & p.get(&id).copied().unwrap_or(0));
+        if features != 0 {
+            result.insert(id, features);
+        }
     }
     let needed = objects
         .iter()
@@ -202,7 +220,7 @@ fn merge(objects: &[Properties], generated_code: bool) -> Properties {
         result.insert(ISA_1_NEEDED, needed);
     }
     for id in [FEATURE_2_USED, ISA_1_USED] {
-        if !objects.is_empty() && objects.iter().all(|p| p.contains_key(&id)) {
+        if objects.iter().all(|p| p.contains_key(&id)) {
             let mut used = objects.iter().fold(0, |v, p| v | p[&id]);
             // Emitted FEATURE_2_USED always includes basic x86. Only actual
             // synthesized code adds baseline ISA usage to a complete ISA map.
@@ -458,12 +476,14 @@ mod tests {
         properties(
             include_bytes!("../../tests/fixtures/gnu-notes/split.o.note.gnu.property.bin"),
             &mut split,
+            Machine::X86_64,
         )
         .unwrap();
         let mut all = Properties::new();
         properties(
             include_bytes!("../../tests/fixtures/gnu-notes/allprops.o.note.gnu.property.bin"),
             &mut all,
+            Machine::X86_64,
         )
         .unwrap();
         for (objects, oracle) in [
@@ -479,7 +499,7 @@ mod tests {
             ),
         ] {
             let mut expected = Properties::new();
-            properties(oracle, &mut expected).unwrap();
+            properties(oracle, &mut expected, Machine::X86_64).unwrap();
             assert_eq!(merge(&objects, false), expected);
             assert!(ibt(&objects));
             let mut plan = Plan::default();
