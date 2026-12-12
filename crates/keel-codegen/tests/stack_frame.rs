@@ -531,6 +531,41 @@ int main(void) {
 }
 
 #[test]
+fn aarch64_inline_copy_switches_to_scalars_past_the_pair_offset_limit() {
+    // With the byval pointer, 62 arguments use stack slots. The copy starts
+    // at 496 and only its first pair fits the signed scaled offset.
+    let params = "i64, ".repeat(69);
+    let args = "v1, ".repeat(69);
+    let module = keel_ir::parse(&format!(
+        "decl @take({params}ptr byval {{ [32 x i8] }}) cc(c)
+        func @pass(ptr) cc(c) {{
+        block0(v0: ptr):
+            v1 = iconst.i64 7
+            call @take({args}v0)
+            return
+        }}"
+    ))
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    for target in [Target::Aarch64AppleDarwin, Target::Aarch64LinuxGnu] {
+        let asm = keel_codegen::compile_with_options(
+            &module,
+            target,
+            keel_codegen::SelectionOptions::ALL,
+        )
+        .unwrap();
+        assert!(asm.contains("\tstp\tx17, x8, [sp, #496]"), "{asm}");
+        for offset in [512, 520] {
+            assert!(
+                asm.contains(&format!("\tstr\tx17, [sp, #{offset}]")),
+                "{asm}"
+            );
+        }
+        keel_asm::assemble_source_for(target, &asm).unwrap();
+    }
+}
+
+#[test]
 fn aarch64_large_incoming_offsets_and_aggregate_copy_tails_assemble() {
     let count = 4105;
     let types = vec!["i64"; count].join(", ");
