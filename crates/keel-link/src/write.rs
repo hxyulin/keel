@@ -256,16 +256,14 @@ impl<'data> Linker<'data> {
         let standalone = self.jit.as_ref().is_some_and(|state| state.standalone);
         let parallel_image = standalone
             && self.options.debug_directory.is_none()
-            && self
-                .objects
-                .iter()
-                .map(|object| object.symbols.len())
-                .sum::<usize>()
-                >= 64 * 1024
-            && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
+            && crate::parallel::workers(
+                self.objects.iter().map(|object| object.symbols.len()).sum(),
+                16 * 1024,
+            ) >= 4;
         let mut settled = false;
         let mut previous_plan = None;
-        for _ in 0..if parallel_image { 0 } else { 8 } {
+        // Keep the image layout independent of worker and symbol counts.
+        for _ in 0..8 {
             self.layout()?;
             let key = self.unwind_plan_key();
             let planned = if let (Some((previous_key, size)), Some(key)) = (&previous_plan, &key)
@@ -314,11 +312,14 @@ impl<'data> Linker<'data> {
                 symbols,
             } = match prepared {
                 Some(prepared) => prepared?,
-                None => self.prepare_jit_tables()?,
+                None => self.prepare_jit_tables(
+                    self.unwind_workers()
+                        .min(crate::parallel::available().saturating_sub(2).max(1)),
+                )?,
             };
             (unwind, Some(starts), Some(symbols))
         } else {
-            (self.unwind()?, None, None)
+            (self.unwind(self.unwind_workers())?, None, None)
         };
         let u = &mut self.outputs[self.unwind_section];
         if unwind.len() > u.size || (settled && unwind.len() != u.size) {
@@ -617,7 +618,7 @@ impl<'data> Linker<'data> {
         ))
     }
 
-    fn prepare_jit_tables(&self) -> Result<PreparedJitTables> {
+    fn prepare_jit_tables(&self, unwind_workers: usize) -> Result<PreparedJitTables> {
         std::thread::scope(|scope| {
             let starts = scope.spawn(|| self.function_starts());
             let symbols = scope.spawn(|| {
@@ -626,7 +627,7 @@ impl<'data> Linker<'data> {
                 self.local_symbols(&mut symbols, &mut strings)?;
                 self.symbol_tables(true, symbols, strings)
             });
-            let unwind = self.unwind()?;
+            let unwind = self.unwind(unwind_workers)?;
             let starts = starts.join().expect("function starts worker panicked")?;
             let symbols = symbols.join().expect("symbol table worker panicked")?;
             Ok(PreparedJitTables {
@@ -776,7 +777,7 @@ impl<'data> Linker<'data> {
         if let Some(directory) = &self.options.debug_directory {
             for oi in 0..self.objects.len() {
                 let object = &self.objects[oi];
-                let Some(bytes) = &object.debug_bytes else {
+                let Some(bytes) = object.debug_bytes else {
                     continue;
                 };
                 use sha2::{Digest, Sha256};
@@ -861,7 +862,7 @@ impl<'data> Linker<'data> {
                 nlist(symbols, strings, "", 0x64, 1, 0, 0);
                 debug_objects.push(DebugObject {
                     path,
-                    bytes: self.objects[oi].debug_bytes.take().unwrap(),
+                    bytes: bytes.to_vec(),
                 });
             }
         }
@@ -1471,10 +1472,15 @@ impl<'data> Linker<'data> {
             )
         };
         let (results, prepared) = if early.is_some() {
+            // Two helpers build starts and symbols. Share the remaining
+            // capacity between frame decoding and patching, leaving spare
+            // frame workers to patch when there is little DWARF data.
+            let budget = crate::parallel::available().saturating_sub(2).max(2);
+            let frames = self.unwind_workers().min(budget.div_ceil(2));
             std::thread::scope(|scope| {
                 let linker = &self;
-                let table = scope.spawn(|| linker.prepare_jit_tables());
-                let results = patch(workers.saturating_sub(6).max(1));
+                let table = scope.spawn(|| linker.prepare_jit_tables(frames));
+                let results = patch(workers.min(budget - frames));
                 (
                     results,
                     Some(table.join().expect("JIT table worker panicked")),
@@ -2164,13 +2170,17 @@ mod tests {
         let bytes = keel_asm::assemble_object(source).unwrap();
         let decoded = Object::parse("test.o", &bytes, false).unwrap();
         let packed = Object::parse_packed("test.o", &bytes).unwrap();
-        assert!(
-            packed
-                .sections
-                .iter()
-                .any(|s| s.descending_relocations && !s.packed_relocs.is_empty())
-        );
-        assert!(packed.sections.iter().all(|s| s.relocs.is_empty()));
+        let archive = crate::archive::build(
+            &[Input {
+                name: "test.o",
+                bytes: &bytes,
+            }],
+            keel_asm_ir::Target::Aarch64AppleDarwin,
+        )
+        .unwrap();
+        let members = read::archive("libtest.a", &archive, false).unwrap();
+        let mut selected = Vec::new();
+        extract::archives(&mut selected, members, true, true, &mut |_| false);
         let emit = |object| {
             let mut image = std::io::Cursor::new(Vec::new());
             prepare_with_objects(
@@ -2193,7 +2203,19 @@ mod tests {
             .unwrap();
             image.into_inner()
         };
-        assert_eq!(emit(packed), emit(decoded));
+        let expected = emit(decoded);
+        for object in [packed, selected.pop().unwrap()] {
+            assert!(
+                object
+                    .sections
+                    .iter()
+                    .any(|s| { s.descending_relocations && !s.packed_relocs.is_empty() })
+            );
+            assert!(object.sections.iter().all(|s| {
+                s.relocs.is_empty() && matches!(s.data, std::borrow::Cow::Borrowed(_))
+            }));
+            assert_eq!(emit(object), expected);
+        }
     }
 
     #[test]
@@ -2508,17 +2530,73 @@ mod tests {
         }
     }
 
+    const RELOCATION_SOURCES: [&str; 2] = [
+        ".globl _main\n_main:\n.cfi_startproc\n.cfi_def_cfa x28,16\nbl _helper\nret\n.cfi_endproc\n.data\n_data:\n.quad _main\n.quad _puts\n.quad _weak\n",
+        ".globl _helper\n_helper:\nbl _puts\nb _main\n.globl _weak\n.weak_definition _weak\n_weak:\nret\n.data\n_other:\n.quad _helper\n",
+    ];
+
+    #[test]
+    fn standalone_archive_and_parallel_tables_preserve_serial_image() {
+        struct Symbols;
+        impl JitSymbols for Symbols {
+            fn prior(&mut self, _: &str) -> Option<u64> {
+                None
+            }
+            fn system(&mut self, name: &str) -> Option<u64> {
+                (name == "_puts").then_some(BASE + 0x10000)
+            }
+            fn standalone(&self) -> bool {
+                true
+            }
+        }
+        let [main, helper] = RELOCATION_SOURCES.map(|s| keel_asm::assemble_object(s).unwrap());
+        let objects = [
+            Input {
+                name: "main.o",
+                bytes: &main,
+            },
+            Input {
+                name: "helper.o",
+                bytes: &helper,
+            },
+        ];
+        let archive =
+            crate::archive::build(&objects, keel_asm_ir::Target::Aarch64AppleDarwin).unwrap();
+        let link = |inputs: &[Input<'_>], workers| {
+            crate::parallel::FORCED_WORKERS.with(|limit| {
+                let saved = limit.replace(Some(workers));
+                let mut image = Vec::new();
+                let linked = link_jit(Vec::new(), inputs, BASE, &mut Symbols, &mut image);
+                limit.set(saved);
+                linked.unwrap();
+                image
+            })
+        };
+        let serial = link(&objects, 1);
+        assert!(
+            link(&objects, 4) == serial,
+            "parallel tables changed the image"
+        );
+        assert!(
+            link(
+                &[Input {
+                    name: "libmain.a",
+                    bytes: &archive
+                }],
+                8
+            ) == serial,
+            "archive extraction changed the image"
+        );
+    }
+
     fn relocation_fixture(workers: usize, invalid: bool) -> Result<Linker<'static>> {
         let sources = if invalid {
-            vec![
+            [
                 ".globl _main\n_main:\n.quad _data\n.data\n_data:\n.quad 0\n",
                 ".globl _helper\n_helper:\n.quad _other\n.data\n_other:\n.quad 0\n",
             ]
         } else {
-            vec![
-                ".globl _main\n_main:\n.cfi_startproc\n.cfi_def_cfa x28,16\nbl _helper\nret\n.cfi_endproc\n.data\n_data:\n.quad _main\n.quad _puts\n.quad _weak\n",
-                ".globl _helper\n_helper:\nbl _puts\nb _main\n.globl _weak\n.weak_definition _weak\n_weak:\nret\n.data\n_other:\n.quad _helper\n",
-            ]
+            RELOCATION_SOURCES
         };
         // The linker borrows its inputs; the fixture returns it.
         let bytes: &'static [Vec<u8>] = sources

@@ -2,6 +2,9 @@
 //! symbols it defines. The image comes from `keel_link::link_jit`, so this
 //! reads only what that writer produces and checks bounds as it goes.
 
+use crate::{Calls, Symbol};
+use std::collections::HashMap;
+
 #[derive(Debug)]
 pub(crate) struct Segment {
     pub name: String,
@@ -27,21 +30,11 @@ impl Section {
     }
 }
 
-/// An external definition in the image's symbol table.
-#[derive(Debug)]
-pub(crate) struct Definition {
-    pub name: String,
-    pub address: usize,
-    /// One-based section ordinal.
-    pub section: usize,
-    pub weak: bool,
-}
-
 #[derive(Debug)]
 pub(crate) struct Image {
     pub segments: Vec<Segment>,
     pub sections: Vec<Section>,
-    pub definitions: Vec<Definition>,
+    pub definitions: Vec<(String, Symbol)>,
     /// The symbol table: file offsets of the entries and the strings, and
     /// the number of entries.
     pub symtab: Symtab,
@@ -77,17 +70,27 @@ fn name_at(b: &[u8], at: usize, len: usize) -> Result<String, String> {
     String::from_utf8(bytes[..end].to_vec()).map_err(|_| "non-UTF-8 name in JIT image".into())
 }
 
-/// Parse the image whose bytes in file layout `file(offset, len)` returns.
-pub(crate) fn parse<'a>(
-    file: impl Fn(usize, usize) -> Option<&'a [u8]>,
+/// Validate the linker's final definitions before allocating image pages.
+/// The header, symbols and strings each occupy one of its disjoint file spans.
+pub(crate) fn parse(
+    spans: &[(usize, &[u8])],
     executable: bool,
+    calls: Calls,
+    published: &HashMap<String, Symbol>,
 ) -> Result<Image, String> {
-    let header = file(0, 32).ok_or("truncated JIT image")?;
+    let file = |offset: usize| {
+        let i = spans.partition_point(|&(start, _)| start <= offset);
+        let &(start, bytes) = spans.get(i.checked_sub(1)?)?;
+        bytes.get(offset - start..)
+    };
+    let header = file(0).ok_or("truncated JIT image")?;
     if u32_at(header, 0)? != 0xfeedfacf {
         return Err("JIT image is not a 64-bit Mach-O".into());
     }
     let count = u32_at(header, 16)? as usize;
-    let b = file(0, 32 + u32_at(header, 20)? as usize).ok_or("truncated JIT load commands")?;
+    let b = header
+        .get(..32 + u32_at(header, 20)? as usize)
+        .ok_or("truncated JIT load commands")?;
     let mut at = 32;
     let mut segments = Vec::new();
     let mut sections = Vec::new();
@@ -138,8 +141,12 @@ pub(crate) fn parse<'a>(
     if first.checked_add(defined).is_none_or(|end| end > nsyms) {
         return Err("JIT dynamic symbol table outside the symbol table".into());
     }
-    let strings = file(stroff as usize, strsize as usize).ok_or("truncated JIT string table")?;
-    let b = file(symoff as usize + first as usize * 16, defined as usize * 16)
+    // The file size includes zero padding after the last string. The
+    // linker omits this padding from its borrowed spans.
+    let strings = file(stroff as usize).ok_or("truncated JIT string table")?;
+    let strings = &strings[..strings.len().min(strsize as usize)];
+    let b = file(symoff as usize + first as usize * 16)
+        .and_then(|bytes| bytes.get(..defined as usize * 16))
         .ok_or("truncated JIT symbol table")?;
     let name = |i: usize| -> Result<&[u8], String> {
         let strx = u32_at(b, i * 16)? as usize;
@@ -164,17 +171,35 @@ pub(crate) fn parse<'a>(
         if executable && name != b"_main" {
             continue;
         }
-        let name = std::str::from_utf8(name)
-            .map_err(|_| "non-UTF-8 symbol in JIT image")?
-            .to_owned();
-        let address = u64_at(b, n + 8)? as usize;
-        let desc = u16::from_le_bytes(b[n + 6..n + 8].try_into().unwrap());
-        definitions.push(Definition {
-            name,
-            address,
-            section: usize::from(b[n + 5]),
-            weak: desc & 0x80 != 0,
-        });
+        let name = std::str::from_utf8(name).map_err(|_| "non-UTF-8 symbol in JIT image")?;
+        if crate::is_linker_name(name) {
+            continue;
+        }
+        let section = usize::from(b[n + 5]);
+        let code = sections
+            .get(section.wrapping_sub(1))
+            .is_some_and(|s| s.flags & 0x8000_0400 != 0);
+        let weak = b[n + 6] & 0x80 != 0;
+        if let Some(old) = published.get(name) {
+            if old.weak || weak {
+                // Across images the first weak definition wins.
+                continue;
+            }
+            if !(calls == Calls::Slots && code && old.code) {
+                return Err(format!("duplicate definition `{name}`"));
+            }
+        }
+        definitions.push((
+            name.to_owned(),
+            Symbol {
+                address: u64_at(b, n + 8)?,
+                code,
+                weak,
+            },
+        ));
+    }
+    if executable && !definitions.first().is_some_and(|(_, symbol)| symbol.code) {
+        return Err("no loaded image defines `main`".into());
     }
     Ok(Image {
         segments,

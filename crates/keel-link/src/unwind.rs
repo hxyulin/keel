@@ -432,9 +432,13 @@ impl Linker<'_> {
         Ok(entries)
     }
 
-    pub(crate) fn unwind(&self) -> Result<Vec<u8>> {
+    pub(crate) fn unwind_workers(&self) -> usize {
         let bytes = self.objects.iter().map(dwarf_unwind_bytes).sum();
-        let fdes = self.unwind_fdes(crate::parallel::workers(bytes, 64 * 1024))?;
+        crate::parallel::workers(bytes, 64 * 1024).min(self.objects.len())
+    }
+
+    pub(crate) fn unwind(&self, workers: usize) -> Result<Vec<u8>> {
+        let fdes = self.unwind_fdes(workers)?;
         let (ranges, personalities) = self.unwind_entries(&fdes)?;
         serialize(ranges, &personalities)
     }
@@ -853,14 +857,14 @@ mod tests {
         s.relocs.insert(0, foreign.clone());
         // This fixture's compact record needs a relocated address, but the FDE
         // membership check runs first. Compare its later error with the oracle.
-        let with_duplicate = l.unwind().err().unwrap();
+        let with_duplicate = l.unwind(1).err().unwrap();
         assert!(!with_duplicate.contains("implicit/foreign"));
         l.objects[0].sections[si].relocs.retain(|r| r.kind != 1);
-        assert!(l.unwind().err().unwrap().contains("implicit/foreign"));
+        assert!(l.unwind(1).err().unwrap().contains("implicit/foreign"));
         foreign.kind = 1;
         foreign.width = 4;
         l.objects[0].sections[si].relocs.push(foreign);
-        assert!(l.unwind().err().unwrap().contains("implicit/foreign"));
+        assert!(l.unwind(1).err().unwrap().contains("implicit/foreign"));
     }
 
     #[test]

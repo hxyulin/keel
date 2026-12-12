@@ -6,6 +6,14 @@ use keel_jit::{Calls, Jit, Options, Unit};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+fn small_jit() -> Jit {
+    Jit::new(Options {
+        arena_size: 256 * 1024,
+        ..Options::default()
+    })
+    .unwrap()
+}
+
 fn object(name: &str, source: &str) -> keel_object::Object {
     let mut module = keel_c::compile(source, name, Default::default()).expect("C compiles");
     keel_opt::optimize(&mut module).expect("optimizes");
@@ -53,7 +61,7 @@ fn standalone_main_keeps_symbols_for_dladdr() {
             }
             "#,
         );
-        let jit = Jit::new(Options::default()).unwrap();
+        let jit = small_jit();
         let status = jit
             .run_executable(vec![program], &["program".into(), "argument".into()])
             .unwrap();
@@ -74,7 +82,7 @@ fn standalone_main_keeps_symbols_for_dladdr() {
 
 #[test]
 fn libc_calls_data_and_function_pointers() {
-    let jit = Jit::new(Options::default()).unwrap();
+    let jit = small_jit();
     jit.load(vec![unit(
         "data.c",
         r#"
@@ -107,7 +115,7 @@ fn libc_calls_data_and_function_pointers() {
 
 #[test]
 fn executable_path_is_settable_for_jit_code() {
-    let jit = Jit::new(Options::default()).unwrap();
+    let jit = small_jit();
     jit.load(vec![unit(
         "exe.c",
         r#"
@@ -160,7 +168,7 @@ fn units_borrow_from_a_mapped_file_at_any_offset() {
     std::fs::write(&path, [&[0xff][..], &object].concat()).unwrap();
     let file = keel_jit::MappedFile::open(&path).unwrap();
     assert_eq!(&file.bytes()[1..], &object[..]);
-    let jit = Jit::new(Options::default()).unwrap();
+    let jit = small_jit();
     jit.load(vec![Unit::MachO {
         name: "seven.o".into(),
         bytes: file.bytes()[1..].into(),
@@ -182,27 +190,35 @@ fn units_borrow_from_a_mapped_file_at_any_offset() {
 
 #[test]
 fn thread_locals_are_per_thread() {
-    let jit = Jit::new(Options::default()).unwrap();
+    let jit = small_jit();
     jit.load(vec![unit(
         "tls.c",
         r#"
-        _Thread_local int counter = 5;
-        _Thread_local long zeroed[4];
+        _Alignas(32) _Thread_local int counter = 5;
+        _Alignas(32) _Thread_local long zeroed[4];
+        unsigned long initialized_address(void) { return (unsigned long)&counter; }
+        unsigned long zeroed_address(void) { return (unsigned long)zeroed; }
         long bump(void) { zeroed[3] += 2; return ++counter + zeroed[3]; }
         "#,
     )])
     .unwrap();
     let bump: extern "C" fn() -> i64 = function(&jit, "_bump");
-    assert_eq!(bump(), 8);
-    assert_eq!(bump(), 11);
-    let other = std::thread::spawn(move || (bump(), bump())).join().unwrap();
-    assert_eq!(other, (8, 11));
+    let initialized: extern "C" fn() -> usize = function(&jit, "_initialized_address");
+    let zeroed: extern "C" fn() -> usize = function(&jit, "_zeroed_address");
+    let check = move || {
+        assert_eq!(initialized() % 32, 0);
+        assert_eq!(zeroed() % 32, 0);
+        assert_eq!(bump(), 8);
+        assert_eq!(bump(), 11);
+    };
+    check();
+    std::thread::spawn(check).join().unwrap();
     assert_eq!(bump(), 14);
 }
 
 #[test]
 fn later_loads_resolve_earlier_images() {
-    let jit = Jit::new(Options::default()).unwrap();
+    let jit = small_jit();
     jit.load(vec![unit(
         "a.c",
         "int base = 7; int twice(int x) { return 2 * x + base; }",
@@ -215,10 +231,16 @@ fn later_loads_resolve_earlier_images() {
     .unwrap();
     let both: extern "C" fn(i32) -> i32 = function(&jit, "_both");
     assert_eq!(both(20), 41);
-    let error = jit
-        .load(vec![unit("c.c", "int twice(int x) { return x; }")])
-        .unwrap_err();
-    assert!(error.contains("duplicate definition `_twice`"), "{error}");
+    let duplicate = object("c.c", "int twice(int x) { return x; }");
+    for _ in 0..8 {
+        let error = jit
+            .load(vec![Unit::Object {
+                name: "c.c".into(),
+                object: duplicate.clone(),
+            }])
+            .unwrap_err();
+        assert!(error.contains("duplicate definition `_twice`"), "{error}");
+    }
     let error = jit
         .load(vec![unit(
             "d.c",
@@ -228,11 +250,34 @@ fn later_loads_resolve_earlier_images() {
     assert!(error.contains("undefined symbol `_missing`"), "{error}");
     // The failed loads defined nothing.
     assert!(jit.symbol("_f").is_none());
+    jit.load(vec![unit("good.c", "int f(void) { return 7; }")])
+        .unwrap();
+    drop(jit);
+    assert_eq!(both(20), 41);
+}
+
+#[test]
+fn weak_definitions_do_not_replace_published_symbols() {
+    let jit = small_jit();
+    let first = unit("first.c", "int choice(void) { return 1; }");
+    jit.load(vec![first]).unwrap();
+    let weak = keel_asm::assemble_object(
+        ".globl _choice\n.weak_definition _choice\n_choice:\nmov w0, #2\nret\n.globl _local_choice\n_local_choice:\nb _choice\n",
+    ).unwrap();
+    jit.load(vec![Unit::MachO {
+        name: "weak.o".into(),
+        bytes: weak.into(),
+    }])
+    .unwrap();
+    let choice: extern "C" fn() -> i32 = function(&jit, "_choice");
+    let local: extern "C" fn() -> i32 = function(&jit, "_local_choice");
+    assert_eq!(choice(), 1);
+    assert_eq!(local(), 2);
 }
 
 #[test]
 fn archive_members_load_on_demand() {
-    let jit = Jit::new(Options::default()).unwrap();
+    let jit = small_jit();
     let member = |name: &str, source: &str| {
         let mut module = keel_c::compile(source, name, Default::default()).unwrap();
         keel_opt::optimize(&mut module).unwrap();
@@ -251,7 +296,10 @@ fn archive_members_load_on_demand() {
         assembler.finish().unwrap()
     };
     let used = member("used.c", "int used(int x) { return x * 3; }");
-    let unused = member("unused.c", "int unused(void) { return 1; }");
+    let unused = member(
+        "unused.c",
+        "int used(int); int main(void) { return used(7); }",
+    );
     let archive = keel_link::archive::build(
         &[
             keel_link::Input {
@@ -275,7 +323,7 @@ fn archive_members_load_on_demand() {
     let run: extern "C" fn(i32) -> i32 = function(&jit, "_run");
     assert_eq!(run(5), 16);
     assert!(jit.symbol("_used").is_some());
-    assert!(jit.symbol("_unused").is_none());
+    assert!(jit.symbol("_main").is_none());
     // A later load reuses the loaded member instead of extracting it again.
     jit.load(vec![unit(
         "again.c",
@@ -288,7 +336,7 @@ fn archive_members_load_on_demand() {
 
 #[test]
 fn rust_panics_unwind_through_jit_frames() {
-    let jit = Jit::new(Options::default()).unwrap();
+    let jit = small_jit();
     jit.load(vec![unit(
         "frames.c",
         r#"
@@ -322,7 +370,7 @@ fn slots(options: CompileOptions) -> (Arc<Jit>, Arc<Functions>) {
     let jit = Arc::new(
         Jit::new(Options {
             calls: Calls::Slots,
-            ..Options::default()
+            arena_size: 4 * 1024 * 1024,
         })
         .unwrap(),
     );

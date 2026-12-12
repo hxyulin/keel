@@ -14,9 +14,15 @@ pub(crate) fn workers(cost: usize, grain: usize) -> usize {
     if cost / grain < 2 {
         return 1;
     }
-    (cost / grain)
-        .min(std::thread::available_parallelism().map_or(1, |n| n.get()))
-        .max(1)
+    (cost / grain).min(available())
+}
+
+pub(crate) fn available() -> usize {
+    #[cfg(test)]
+    if let Some(workers) = FORCED_WORKERS.get() {
+        return workers;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 pub(crate) fn map<T: Send, R: Send>(

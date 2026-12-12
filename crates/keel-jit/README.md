@@ -11,8 +11,8 @@ an executable. The crate is empty on other hosts.
 
 1. keel-link's Mach-O linker links the units in its JIT mode
    (`keel_link::link_jit`). The image is an `MH_DYLIB` laid out at its final
-   address in the JIT arena, so it needs no rebasing. Once the layout is
-   known, the loader claims the arena range and maps the data pages, and the
+   address in the JIT arena, so it needs no rebasing. After checking the final
+   definitions, the loader claims the arena range and maps the data pages. The
    linker writes each segment straight to its address. Symbol resolution,
    archive extraction, commons, weak definitions, C-string merging, GOT and
    stubs, TLV descriptors and `__unwind_info` are the file linker's.
@@ -31,7 +31,12 @@ grow one image at a time. Hidden (private extern) definitions are published
 too: all images of a `Jit` form one linkage unit. In `Calls::Direct` mode a
 second strong definition of a name is an error. The first weak definition
 wins; a later image's references to its own weak copy stay with that copy.
-A failed load publishes nothing, but its arena range is not reused.
+A failed load publishes nothing. Duplicate definitions are rejected before the
+loader claims space. A failure after placement still consumes the claimed range.
+
+`Jit::run_executable` loads one program into a fresh direct-call JIT. It
+extracts `_main` from an archive when needed. Only the entry point enters the
+loader's symbol map. Debuggers and `dladdr` retain the full symbol table.
 
 `Jit::load_library` makes a native library available to later loads. It
 searches the given directories as ld64 searches for `-l<name>`
@@ -53,7 +58,10 @@ thread runs JIT code: `pthread_jit_write_protect_np` only switches `MAP_JIT`
 pages, and only for the calling thread. `__TEXT` stays in `MAP_JIT` memory
 and is written inside a `memory::WriteScope`, followed by
 `sys_icache_invalidate`. Images grow from the start of the arena and
-`Arena::alloc_code` blocks from its end.
+`Arena::alloc_code` blocks from its end. Dropping an unused arena releases its
+reservation. After the first image or code allocation the mapping stays live
+until process exit, since code pointers and debugger registrations can outlive
+the session.
 
 ## Thread-local data
 

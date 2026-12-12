@@ -451,16 +451,17 @@ fn prepare_inputs<'a>(
     )
     .into_iter();
     let mut archives = Vec::new();
-    let mut archive_bodies = Vec::new();
     for input in inputs {
         if is_archive(input) {
-            let (members, bodies) = read::archive(input.name, input.bytes)?;
-            archives.extend(members);
-            archive_bodies.extend(bodies);
+            archives.extend(read::archive(input.name, input.bytes, retain_debug)?);
         } else {
             objects.push(parsed.next().expect("one result per object")?);
         }
     }
+    // A standalone JIT image has dylib layout but needs an executable entry.
+    let standalone = jit
+        .as_ref()
+        .is_some_and(|(_, symbols)| symbols.standalone());
     // A JIT image does not extract members for names earlier images define.
     let mut outside = |name: &str| {
         jit.as_mut()
@@ -469,11 +470,10 @@ fn prepare_inputs<'a>(
     extract::archives(
         &mut objects,
         archives,
-        archive_bodies,
-        options.debug_directory.is_some(),
-        options.library.is_none(),
+        packed_relocations,
+        options.library.is_none() || standalone,
         &mut outside,
-    )?;
+    );
     if objects.is_empty() {
         return fail("no input objects");
     }
@@ -482,7 +482,7 @@ fn prepare_inputs<'a>(
         discarded: BTreeSet::new(),
         demanded: None,
         outputs: Vec::new(),
-        globals: Globals::new(packed_relocations && inputs.iter().any(|input| !is_archive(input))),
+        globals: Globals::default(),
         imports: Vec::new(),
         weak_imports: BTreeSet::new(),
         weak_names: BTreeSet::new(),
@@ -502,9 +502,9 @@ fn prepare_inputs<'a>(
         options,
         warnings: Vec::new(),
         symbol_globals: Vec::new(),
-        jit: jit.as_ref().map(|(base, symbols)| jit::State {
+        jit: jit.as_ref().map(|(base, _)| jit::State {
             base: *base,
-            standalone: symbols.standalone(),
+            standalone,
             ..jit::State::default()
         }),
     };
@@ -578,14 +578,18 @@ impl Linker<'_> {
         } else {
             "__mh_execute_header"
         };
-        self.globals.insert(header.into(), Target::Header)?;
         // C++ static destructors pass `___dso_handle` to `__cxa_atexit`.
         // Define it only when an input refers to it and none defines it.
         let (mut used, mut defined) = (false, false);
-        let reserve = self.globals.borrows_inputs();
         let mut definitions = 0;
         for s in self.objects.iter().flat_map(|o| &o.symbols) {
-            if reserve && s.kind & 1 != 0 && (s.kind & 0xe != 0 || s.value != 0) {
+            // Strong definitions are unique. Many inputs may repeat a weak
+            // or common definition, so leave those out of the estimate.
+            if s.kind & 1 != 0
+                && s.kind & 0xe != 0
+                && s.desc & 0x80 == 0
+                && matches!(s.name, std::borrow::Cow::Borrowed(_))
+            {
                 definitions += 1;
             }
             if s.name == "___dso_handle" && s.kind & 1 != 0 {
@@ -593,9 +597,8 @@ impl Linker<'_> {
                 defined |= s.kind & 0xe != 0 || s.value != 0;
             }
         }
-        if reserve {
-            self.globals.reserve_definitions(definitions);
-        }
+        self.globals.reserve_definitions(definitions + 1);
+        self.globals.insert(header.into(), Target::Header)?;
         if used && !defined {
             self.globals
                 .insert("___dso_handle".into(), Target::Header)?;
@@ -833,7 +836,7 @@ impl Linker<'_> {
             if private {
                 self.private_commons.insert(name.clone());
             }
-            self.globals.insert(name, Target::Common(off))?;
+            self.globals.insert(name.into(), Target::Common(off))?;
         }
         let mut undefined = vec![None; self.globals.id_count()];
         let mut imports = Vec::new();

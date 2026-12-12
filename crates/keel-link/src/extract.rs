@@ -200,27 +200,24 @@ fn selection_outside(
 pub(crate) fn archives<'a>(
     objects: &mut Vec<Object<'a>>,
     members: Vec<Object<'a>>,
-    bodies: Vec<&[u8]>,
-    retain_debug: bool,
+    packed_relocations: bool,
     executable: bool,
     outside: &mut dyn FnMut(&str) -> bool,
-) -> crate::Result<()> {
+) {
     if members.is_empty() {
-        return Ok(());
+        return;
     }
     let selected = selection_outside(objects, &members, executable, outside);
-    // Selection uses validated summaries only. Materialize selected members in
-    // the same fixed-point order; unused section bytes, relocation arrays and
-    // debug snapshots never need owned copies. Caller keeps input bytes stable.
+    // Materialize only selected members, in fixed-point order. The JIT can
+    // keep using the validated packed relocations in the archive directly.
     let mut members: Vec<_> = members.into_iter().map(Some).collect();
     for index in selected {
         let mut member = members[index].take().unwrap();
-        member
-            .materialize(bodies[index], retain_debug)
-            .map_err(|e| format!("{}: {e}", member.name))?;
+        if !packed_relocations {
+            member.decode_relocations();
+        }
         objects.push(member);
     }
-    Ok(())
 }
 
 #[cfg(test)]

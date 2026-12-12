@@ -168,14 +168,18 @@ struct Resolver<'a> {
     hooks: Option<&'a dyn Hooks>,
 }
 
-/// The arena range of an image being linked. Layout claims the range and
-/// maps its data pages; writes go to each segment's address.
+/// The arena range of an image being linked. Check its definitions before
+/// claiming the range, since mapping data over JIT pages is irreversible.
 struct ArenaOutput<'a> {
     arena: &'a Arena,
     base: usize,
     /// The claimed size, a multiple of [`PAGE`].
     size: usize,
     segments: Vec<keel_link::JitSegment>,
+    published: &'a HashMap<String, Symbol>,
+    calls: Calls,
+    executable: bool,
+    image: Option<image::Image>,
 }
 
 impl ArenaOutput<'_> {
@@ -186,24 +190,6 @@ impl ArenaOutput<'_> {
             .find(|s| offset >= s.file_offset && offset - s.file_offset < s.file_size)
     }
 
-    /// The image's bytes at `offset` in file layout, within one segment.
-    fn read(&self, offset: usize, len: usize) -> Option<&[u8]> {
-        let s = self.segment(offset)?;
-        (offset - s.file_offset)
-            .checked_add(len)?
-            .le(&s.file_size)
-            .then(|| {
-                // SAFETY: layout mapped the segment's pages, which hold its file
-                // bytes, and they stay mapped while the arena lives.
-                unsafe {
-                    std::slice::from_raw_parts(
-                        (s.address as usize + offset - s.file_offset) as *const u8,
-                        len,
-                    )
-                }
-            })
-    }
-
     fn copy(&self, mut offset: usize, mut data: &[u8]) -> keel_link::Result<()> {
         while !data.is_empty() {
             let s = *self
@@ -212,8 +198,8 @@ impl ArenaOutput<'_> {
             let count = data.len().min(s.file_offset + s.file_size - offset);
             let to = (s.address as usize + offset - s.file_offset) as *mut u8;
             let _scope = (s.name == "__TEXT").then(WriteScope::new);
-            // SAFETY: layout claimed this image's range and mapped its
-            // pages; text is writable for this thread inside the scope.
+            // SAFETY: claim mapped the image. Text is writable for this thread
+            // inside the scope.
             // The caller writes disjoint file ranges until the image is placed.
             unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), to, count) };
             offset += count;
@@ -249,22 +235,37 @@ impl keel_link::JitOutput for ArenaOutput<'_> {
             file_end = s.file_offset + s.file_size;
         }
         self.size = end - self.base;
-        self.arena.claim_image(self.base, self.size)?;
-        // `__TEXT` stays in MAP_JIT memory; the other segments become
-        // ordinary data pages.
-        for s in segments.iter().filter(|s| s.name != "__TEXT") {
-            self.arena
-                .map_data(s.address as usize, s.vm_size.next_multiple_of(PAGE))?;
-        }
         self.segments = segments.to_vec();
         Ok(())
     }
 
     fn write(&mut self, offset: usize, data: &[u8]) -> keel_link::Result<()> {
+        if self.image.is_none() {
+            return Err("JIT image was not placed".into());
+        }
         self.copy(offset, data)
     }
 
     fn write_image(&mut self, spans: &[(usize, &[u8])], size: usize) -> keel_link::Result<bool> {
+        let image = image::parse(spans, self.executable, self.calls, self.published)?;
+        self.claim()?;
+        self.image = Some(image);
+        self.copy_parallel(spans, size)
+    }
+}
+
+impl ArenaOutput<'_> {
+    fn claim(&self) -> keel_link::Result<()> {
+        self.arena.claim_image(self.base, self.size)?;
+        // Only __TEXT stays in MAP_JIT memory.
+        for s in self.segments.iter().filter(|s| s.name != "__TEXT") {
+            self.arena
+                .map_data(s.address as usize, s.vm_size.next_multiple_of(PAGE))?;
+        }
+        Ok(())
+    }
+
+    fn copy_parallel(&self, spans: &[(usize, &[u8])], size: usize) -> keel_link::Result<bool> {
         const MIN_PARALLEL_IMAGE: usize = 8 * 1024 * 1024;
         let workers = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
@@ -273,7 +274,6 @@ impl keel_link::JitOutput for ArenaOutput<'_> {
             return Ok(false);
         }
         let step = size.div_ceil(workers).next_multiple_of(PAGE);
-        let output = &*self;
         let copy = |start: usize| -> keel_link::Result<()> {
             let end = (start + step).min(size);
             let first = spans.partition_point(|(offset, data)| offset + data.len() <= start);
@@ -285,7 +285,7 @@ impl keel_link::JitOutput for ArenaOutput<'_> {
                 }
                 let left = start.max(offset);
                 let right = end.min(offset + data.len());
-                output.copy(left, &data[left - offset..right - offset])?;
+                self.copy(left, &data[left - offset..right - offset])?;
             }
             Ok(())
         };
@@ -364,6 +364,9 @@ pub fn dlsym(name: &str) -> Option<u64> {
 }
 
 impl Jit {
+    /// Reserve a new arena. Dropping an unused JIT releases its reservation.
+    /// Once the arena holds images or code, it stays mapped for the process.
+    ///
     /// # Errors
     /// Returns an error if the arena cannot be mapped.
     pub fn new(options: Options) -> Result<Self, String> {
@@ -566,6 +569,10 @@ impl Jit {
             base,
             size: 0,
             segments: Vec::new(),
+            published: &symbols,
+            executable,
+            calls: self.options.calls,
+            image: None,
         };
         keel_link::link_jit(objects, &inputs, base as u64, &mut resolver, &mut output)
             .map_err(|e| e.message().to_owned())?;
@@ -573,45 +580,8 @@ impl Jit {
         if let Some(text) = output.segments.iter().find(|s| s.name == "__TEXT") {
             invalidate_icache(text.address as usize, text.file_size);
         }
-        let image = image::parse(|offset, len| output.read(offset, len), executable)?;
+        let image = output.image.ok_or("missing JIT image")?;
         let end = base + size;
-        let slots = self.options.calls == Calls::Slots;
-        // Check names before publishing anything, so a failed load defines
-        // nothing.
-        let mut definitions = Vec::new();
-        for d in &image.definitions {
-            if is_linker_name(&d.name) {
-                continue;
-            }
-            let code = image
-                .sections
-                .get(d.section.wrapping_sub(1))
-                .is_some_and(|s| s.flags & 0x8000_0400 != 0);
-            if let Some(old) = symbols.get(&d.name) {
-                if old.weak || d.weak {
-                    // The first weak definition wins, as in a static link.
-                    continue;
-                }
-                if !(slots && code && old.code) {
-                    return Err(format!("duplicate definition `{}`", d.name));
-                }
-            }
-            definitions.push((
-                d.name.clone(),
-                Symbol {
-                    address: d.address as u64,
-                    code,
-                    weak: d.weak,
-                },
-            ));
-        }
-        if executable
-            && !definitions
-                .iter()
-                .any(|(name, symbol)| name == "_main" && symbol.code)
-        {
-            return Err("no loaded image defines `main`".into());
-        }
         let tls = self.thread_locals(&image)?;
         if let Some(key) = tls {
             for s in image.sections.iter().filter(|s| s.kind() == 0x13) {
@@ -665,8 +635,10 @@ impl Jit {
             // SAFETY: initializer sections hold resolved function pointers.
             .map(|at| unsafe { (at as *const usize).read() })
             .collect();
-        if slots && let Some(hooks) = &state.hooks {
-            for (name, symbol) in &definitions {
+        if self.options.calls == Calls::Slots
+            && let Some(hooks) = &state.hooks
+        {
+            for (name, symbol) in &image.definitions {
                 if symbol.code && hooks.entry(name).is_some() {
                     hooks.define(name, symbol.address);
                 }
@@ -676,7 +648,7 @@ impl Jit {
         self.published
             .write()
             .expect("JIT symbol lock")
-            .extend(definitions);
+            .extend(image.definitions);
         state.images.push((base, size));
         Ok((ImageId(state.images.len() - 1), initializers))
     }
@@ -818,6 +790,10 @@ mod image_output_tests {
             base,
             size: 0,
             segments: Vec::new(),
+            published: &std::collections::HashMap::new(),
+            executable: false,
+            calls: super::Calls::Direct,
+            image: None,
         };
         let segments = [
             JitSegment {
@@ -846,11 +822,15 @@ mod image_output_tests {
         output.layout(&segments, size).unwrap();
         let middle = vec![0x27; 2 * PAGE];
         let spans: &[(usize, &[u8])] = &[(0, &[0x13]), (half - PAGE, &middle), (size - 1, &[0x65])];
-        assert!(output.write_image(spans, size).unwrap());
-        assert_eq!(output.read(0, 2).unwrap(), [0x13, 0]);
-        assert_eq!(output.read(half - PAGE, PAGE).unwrap(), &middle[..PAGE]);
-        assert_eq!(output.read(half, PAGE).unwrap(), &middle[PAGE..]);
-        assert_eq!(output.read(half + PAGE, 1).unwrap(), [0]);
-        assert_eq!(output.read(size - 2, 2).unwrap(), [0, 0x65]);
+        output.claim().unwrap();
+        assert!(output.copy_parallel(spans, size).unwrap());
+        // SAFETY: both segments are mapped and all writers have joined.
+        let [text, data] = segments
+            .map(|s| unsafe { std::slice::from_raw_parts(s.address as *const u8, s.file_size) });
+        assert_eq!(text[..2], [0x13, 0]);
+        assert_eq!(text[half - PAGE..], middle[..PAGE]);
+        assert_eq!(data[..PAGE], middle[PAGE..]);
+        assert_eq!(data[PAGE], 0);
+        assert_eq!(data[half - 2..], [0, 0x65]);
     }
 }

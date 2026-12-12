@@ -30,75 +30,27 @@ impl Name<'_> {
     }
 }
 
-enum Names<'a> {
-    Owned(Vec<Arc<str>>),
-    Mixed(Vec<Name<'a>>),
-}
-
-impl Default for Names<'_> {
-    fn default() -> Self {
-        Self::Owned(Vec::new())
-    }
-}
-
-impl<'a> Names<'a> {
-    fn push(&mut self, name: Name<'a>) {
-        match self {
-            Self::Owned(names) => {
-                let Name::Owned(name) = name else {
-                    unreachable!("owned symbol table cannot borrow an input name")
-                };
-                names.push(name);
-            }
-            Self::Mixed(names) => names.push(name),
-        }
-    }
-
-    fn get(&self, id: usize) -> &str {
-        match self {
-            Self::Owned(names) => &names[id],
-            Self::Mixed(names) => names[id].as_str(),
-        }
-    }
-}
-
 /// Names map to identities through a hash table. Iteration needs byte
 /// order, for the symbol table and the export trie; the order is sorted on
 /// first use and kept until a new name is interned.
 #[derive(Default)]
 pub(crate) struct Globals<'a> {
+    // Separate tables keep both key types at two words. A spelling occurs
+    // only in the first table that interned it.
     input_ids: HashMap<&'a str, GlobalId, BuildHasherDefault<FxHasher>>,
-    ids: HashMap<Arc<str>, GlobalId, BuildHasherDefault<FxHasher>>,
-    names: Names<'a>,
+    owned_ids: HashMap<Arc<str>, GlobalId, BuildHasherDefault<FxHasher>>,
+    names: Vec<Name<'a>>,
     targets: Vec<Option<Target>>,
     order: OnceLock<Vec<GlobalId>>,
 }
 impl<'a> Globals<'a> {
-    pub(crate) fn new(borrow_input: bool) -> Self {
-        Self {
-            names: if borrow_input {
-                Names::Mixed(Vec::new())
-            } else {
-                Names::default()
-            },
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn borrows_inputs(&self) -> bool {
-        matches!(self.names, Names::Mixed(_))
-    }
-
     pub(crate) fn reserve_definitions(&mut self, count: usize) {
-        // Definition rows can include many copies of the same weak symbol.
         // Bound the initial estimate and leave room for imports.
         let count = count.min(512 * 1024);
         let capacity = count + count / 8;
-        if let Names::Mixed(names) = &mut self.names {
-            self.input_ids.reserve(capacity);
-            names.reserve_exact(capacity);
-            self.targets.reserve_exact(capacity);
-        }
+        self.input_ids.reserve(capacity);
+        self.names.reserve_exact(capacity);
+        self.targets.reserve_exact(capacity);
     }
 
     #[expect(
@@ -106,10 +58,8 @@ impl<'a> Globals<'a> {
         reason = "the Cow variant supplies the input lifetime"
     )]
     pub(crate) fn intern_input(&mut self, name: &Cow<'a, str>) -> Result<GlobalId> {
-        if self.borrows_inputs()
-            && let Cow::Borrowed(name) = name
-        {
-            if let Some(&id) = self.ids.get(*name) {
+        if let Cow::Borrowed(name) = name {
+            if let Some(&id) = self.owned_ids.get(*name) {
                 return Ok(id);
             }
             return match self.input_ids.entry(*name) {
@@ -139,13 +89,13 @@ impl<'a> Globals<'a> {
             &mut self.targets,
             &mut self.order,
         )?;
-        self.ids.insert(name, id);
+        self.owned_ids.insert(name, id);
         Ok(id)
     }
 
     fn append(
         name: Name<'a>,
-        names: &mut Names<'a>,
+        names: &mut Vec<Name<'a>>,
         targets: &mut Vec<Option<Target>>,
         order: &mut OnceLock<Vec<GlobalId>>,
     ) -> Result<GlobalId> {
@@ -160,12 +110,10 @@ impl<'a> Globals<'a> {
         Ok(GlobalId(value))
     }
     pub(crate) fn id(&self, name: &str) -> Option<GlobalId> {
-        if self.borrows_inputs()
-            && let Some(&id) = self.input_ids.get(name)
-        {
-            return Some(id);
-        }
-        self.ids.get(name).copied()
+        self.input_ids
+            .get(name)
+            .or_else(|| self.owned_ids.get(name))
+            .copied()
     }
     pub(crate) fn target(&self, id: GlobalId) -> Option<Target> {
         self.targets[id.index()]
@@ -173,8 +121,8 @@ impl<'a> Globals<'a> {
     pub(crate) fn set(&mut self, id: GlobalId, target: Target) {
         self.targets[id.index()] = Some(target);
     }
-    pub(crate) fn insert(&mut self, name: String, target: Target) -> Result<()> {
-        let id = self.intern(&name)?;
+    pub(crate) fn insert(&mut self, name: Cow<'a, str>, target: Target) -> Result<()> {
+        let id = self.intern_input(&name)?;
         self.set(id, target);
         Ok(())
     }
@@ -208,7 +156,13 @@ impl<'a> Globals<'a> {
                 let index = order.map_or(index, |order| order[index].index());
                 (Some(index) != first).then_some(index)
             }))
-            .filter_map(|index| Some((index, self.names.get(index), self.targets[index].as_ref()?)))
+            .filter_map(|index| {
+                Some((
+                    index,
+                    self.names[index].as_str(),
+                    self.targets[index].as_ref()?,
+                ))
+            })
     }
 
     // Clearing a definition keeps its identity valid for existing source IDs.
@@ -216,7 +170,7 @@ impl<'a> Globals<'a> {
         for (index, target) in self.targets.iter_mut().enumerate() {
             if target
                 .as_mut()
-                .is_some_and(|t| !keep(self.names.get(index), t))
+                .is_some_and(|t| !keep(self.names[index].as_str(), t))
             {
                 *target = None;
             }
@@ -224,19 +178,12 @@ impl<'a> Globals<'a> {
     }
     fn order(&self) -> &[GlobalId] {
         self.order.get_or_init(|| {
-            let mut order: Vec<GlobalId> = self.ids.values().copied().collect();
-            match &self.names {
-                Names::Owned(names) => {
-                    order.sort_unstable_by(|a, b| names[a.index()].cmp(&names[b.index()]))
-                }
-                Names::Mixed(names) => {
-                    order.reserve(self.input_ids.len());
-                    order.extend(self.input_ids.values());
-                    order.sort_unstable_by(|a, b| {
-                        names[a.index()].as_str().cmp(names[b.index()].as_str())
-                    });
-                }
-            }
+            // IDs are dense. Preserve input order before sorting so ordered
+            // symbol tables take the sort's linear path.
+            let mut order: Vec<_> = (1..=self.targets.len() as u32)
+                .map(|id| GlobalId(NonZeroU32::new(id).unwrap()))
+                .collect();
+            order.sort_unstable_by_key(|id| self.names[id.index()].as_str());
             order
         })
     }
@@ -250,7 +197,7 @@ impl<'a> Iterator for Definitions<'a, '_> {
     fn next(&mut self) -> Option<Self::Item> {
         for id in self.order.by_ref() {
             if let Some(target) = &self.globals.targets[id.index()] {
-                return Some((self.globals.names.get(id.index()), target));
+                return Some((self.globals.names[id.index()].as_str(), target));
             }
         }
         None
@@ -273,7 +220,7 @@ mod tests {
 
     #[test]
     fn borrowed_and_owned_names_share_identities() {
-        let mut globals = Globals::new(true);
+        let mut globals = Globals::default();
         let first = globals.intern_input(&Cow::Borrowed("_z")).unwrap();
         assert_eq!(first, globals.intern("_z").unwrap());
         let second = globals.intern("_a").unwrap();

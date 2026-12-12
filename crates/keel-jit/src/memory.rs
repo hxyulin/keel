@@ -49,7 +49,9 @@ pub struct CodeBlock {
 }
 
 impl Arena {
-    /// Reserve `size` bytes, rounded up to whole pages.
+    /// Reserve `size` bytes, rounded up to whole pages. Dropping an unused
+    /// arena releases the reservation. Once allocated, code and images can
+    /// outlive the arena and stay mapped until process exit.
     ///
     /// # Errors
     /// Returns the system error if the mapping fails.
@@ -174,6 +176,19 @@ impl Arena {
             return Err(os_error("JIT mprotect failed"));
         }
         Ok(())
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        if let Ok(cursors) = self.cursors.get_mut()
+            && cursors.low == self.start
+            && cursors.high == self.start + self.size
+        {
+            // SAFETY: neither cursor moved. This is still the entire original
+            // mapping, with no image, code block or debugger registration.
+            unsafe { libc::munmap(self.start as *mut libc::c_void, self.size) };
+        }
     }
 }
 

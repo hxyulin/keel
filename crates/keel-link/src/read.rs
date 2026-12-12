@@ -311,7 +311,7 @@ pub(crate) struct Object<'a> {
     pub symbols: Vec<Symbol<'a>>,
     pub unwind: Vec<NativeUnwind>,
     pub minimum: u32,
-    pub debug_bytes: Option<Vec<u8>>,
+    pub debug_bytes: Option<&'a [u8]>,
     /// MH_SUBSECTIONS_VIA_SYMBOLS: no reference between two symbols' bytes
     /// in one section was resolved without a relocation.
     pub subsections: bool,
@@ -327,7 +327,6 @@ pub(crate) struct NativeUnwind {
 
 #[derive(Clone, Copy)]
 enum ObjectRead {
-    Summary,
     Decoded,
     Packed,
 }
@@ -420,33 +419,15 @@ impl<'a> Object<'a> {
         Ok(object)
     }
 
-    /// Attach owned payloads to an already validated archive summary. Reuse its
-    /// symbols and section metadata rather than parsing/allocating them again.
-    /// `bytes` must be the unchanged member used to construct this summary.
-    pub(crate) fn materialize(&mut self, bytes: &[u8], retain_debug: bool) -> Result<()> {
-        let r = Reader(bytes);
-        let mut at = 32;
-        let mut section_index = 0;
-        for _ in 0..r.u32(16)? {
-            if r.u32(at)? == 0x19 {
-                for i in 0..r.u32(at + 64)? as usize {
-                    let s = at + 72 + i * 80;
-                    let section = &mut self.sections[section_index];
-                    section_index += 1;
-                    let (data, relocs) =
-                        section_payload(&r, s, section.size, zero_fill(section.flags))?;
-                    if section.segment != "__DWARF" {
-                        section.data = Cow::Owned(data.to_vec());
-                    }
-                    section.relocs = relocs.iter().map(read_reloc).collect();
-                }
-            }
-            at += r.u32(at + 4)? as usize;
+    /// The file linker and GC consume mutable relocation vectors. Archive
+    /// members need them only after selection. Their payloads stay borrowed
+    /// until a relocation or GC actually writes to the section.
+    pub(crate) fn decode_relocations(&mut self) {
+        for section in &mut self.sections {
+            section.relocs = section.packed_relocs.iter().map(read_reloc).collect();
+            section.packed_relocs = &[];
+            section.descending_relocations = false;
         }
-        if retain_debug && self.sections.iter().any(|s| s.segment == "__DWARF") {
-            self.debug_bytes = Some(bytes.to_vec());
-        }
-        Ok(())
     }
 
     pub fn parse(name: &str, bytes: &'a [u8], retain_debug: bool) -> Result<Self> {
@@ -458,7 +439,6 @@ impl<'a> Object<'a> {
             .map_err(|e| format!("{name}: {e}").into())
     }
     fn read(name: &str, bytes: &'a [u8], retain_debug: bool, mode: ObjectRead) -> Result<Self> {
-        let materialize = !matches!(mode, ObjectRead::Summary);
         let packed = matches!(mode, ObjectRead::Packed);
         let r = Reader(bytes);
         if r.u32(0)? != 0xfeedfacf || r.u32(4)? != 0x100000c || r.u32(12)? != 1 {
@@ -475,7 +455,8 @@ impl<'a> Object<'a> {
         let mut at = 32;
         let mut sections = Vec::new();
         let mut symtab = None;
-        let mut minimum = 11 << 16;
+        let mut minimum = None;
+        let mut catalyst = false;
         for _ in 0..ncmds {
             let cmd = r.u32(at)?;
             let size = r.u32(at + 4)? as usize;
@@ -537,11 +518,11 @@ impl<'a> Object<'a> {
                             }
                             descending &= previous >= relocation.offset;
                             previous = relocation.offset;
-                            if materialize && !packed {
+                            if !packed {
                                 relocs.push(relocation);
                             }
                         }
-                        let data: Cow<'_, [u8]> = if !materialize || segment == "__DWARF" {
+                        let data: Cow<'_, [u8]> = if segment == "__DWARF" {
                             Cow::Borrowed(&[])
                         } else if relocs.is_empty() {
                             // Packed inputs borrow their payload until relocation.
@@ -576,13 +557,19 @@ impl<'a> Object<'a> {
                     ));
                 }
                 0x32 => {
-                    if size < 24 || r.u32(at + 8)? != 1 {
-                        return fail("only macOS build versions are supported");
+                    if size < 24 {
+                        return fail("invalid load command size");
                     }
-                    minimum = r.u32(at + 12)?;
+                    // Darwin compiler-rt also advertises Mac Catalyst. Its
+                    // deployment target does not apply to the macOS slice.
+                    match r.u32(at + 8)? {
+                        1 => minimum = Some(r.u32(at + 12)?),
+                        6 => catalyst = true,
+                        _ => return fail("only macOS build versions are supported"),
+                    }
                 }
                 0x24 => {
-                    minimum = r.u32(at + 8)?;
+                    minimum = Some(r.u32(at + 8)?);
                 }
                 0xb | 0x2e | 0x29 => {} // dysymtab, optimization hints, data-in-code (checked below)
                 _ => return fail(format!("unsupported object load command {cmd:#x}")),
@@ -595,6 +582,10 @@ impl<'a> Object<'a> {
         if at != end {
             return fail("load command size mismatch");
         }
+        if catalyst && minimum.is_none() {
+            return fail("only macOS build versions are supported");
+        }
+        let minimum = minimum.unwrap_or(11 << 16);
         let (so, count, st, sl) = symtab.ok_or("missing LC_SYMTAB")?;
         r.bytes(so, count.checked_mul(16).ok_or("symbol overflow")?)?;
         let strings = Reader(r.bytes(st, sl)?);
@@ -631,8 +622,8 @@ impl<'a> Object<'a> {
                 value,
             });
         }
-        let debug_bytes = (retain_debug && sections.iter().any(|s| s.segment == "__DWARF"))
-            .then(|| bytes.to_vec());
+        let debug_bytes =
+            (retain_debug && sections.iter().any(|s| s.segment == "__DWARF")).then_some(bytes);
         Ok(Self {
             name: name.into(),
             sections,
@@ -647,14 +638,17 @@ impl<'a> Object<'a> {
 
 /// Validate every member in input order, retaining symbol/section summaries but
 /// borrowing payloads until extraction. Archive indexes are never trusted.
-pub(crate) fn archive<'a>(name: &str, bytes: &'a [u8]) -> Result<(Vec<Object<'a>>, Vec<&'a [u8]>)> {
+pub(crate) fn archive<'a>(
+    name: &str,
+    bytes: &'a [u8],
+    retain_debug: bool,
+) -> Result<Vec<Object<'a>>> {
     let r = Reader(bytes);
     if r.bytes(0, 8)? != b"!<arch>\n" {
         return fail("expected BSD ar archive");
     }
     let mut at = 8;
     let mut members = Vec::new();
-    let mut bodies = Vec::new();
     while at < bytes.len() {
         let header = r.bytes(at, 60)?;
         if &header[58..] != b"`\n" {
@@ -681,14 +675,13 @@ pub(crate) fn archive<'a>(name: &str, bytes: &'a [u8]) -> Result<(Vec<Object<'a>
         if !member.starts_with("__.SYMDEF") && !matches!(member.as_str(), "" | "/" | "/SYM64") {
             let name = format!("{name}({member})");
             members.push(
-                Object::read(&name, body, false, ObjectRead::Summary)
+                Object::read(&name, body, retain_debug, ObjectRead::Packed)
                     .map_err(|e| format!("{name}: {e}"))?,
             );
-            bodies.push(body);
         }
         at = (at + 60 + size + 1) & !1;
     }
-    Ok((members, bodies))
+    Ok(members)
 }
 
 fn supported_section_type(kind: u32) -> bool {
@@ -929,5 +922,31 @@ impl NativeMap {
             keel_object::Target::Symbol(id) if (id as usize) < self.symbols => Ok(id as usize),
             _ => fail("invalid native symbol target"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalyst_build_version_requires_a_macos_version() {
+        let read = |platforms: &[u32]| {
+            // A thin MH_OBJECT with LC_BUILD_VERSION commands and an empty LC_SYMTAB.
+            let count = platforms.len() as u32 + 1;
+            let mut words = vec![0xfeedfacf, 0x100000c, 0, 1, count, count * 24, 0, 0];
+            for &platform in platforms {
+                let minimum = if platform == 1 { 13 } else { 18 };
+                words.extend([0x32, 24, platform, minimum << 16, 0, 0]);
+            }
+            words.extend([2, 24, 0, 0, 0, 0]);
+            let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+            Object::parse("version.o", &bytes, false).map(|o| o.minimum)
+        };
+        for platforms in [[1, 6], [6, 1]] {
+            assert_eq!(read(&platforms).unwrap(), 13 << 16);
+        }
+        assert!(read(&[6]).is_err());
+        assert!(read(&[1, 2]).is_err());
     }
 }
