@@ -52,8 +52,7 @@ const SPILLED: Pools = Pools {
 fn host_supports_level(level: CpuLevel) -> bool {
     use std::arch::x86_64::{__cpuid, __cpuid_count};
     // AVX detection below includes OSXSAVE/XCR0, not merely CPUID.AVX.
-    let (basic, extended, leaf7) =
-        unsafe { (__cpuid(1), __cpuid(0x80000001), __cpuid_count(7, 0)) };
+    let (basic, extended, leaf7) = (__cpuid(1), __cpuid(0x80000001), __cpuid_count(7, 0));
     let v2_bits = (1 << 0) | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 23);
     let v2 = basic.ecx & v2_bits == v2_bits && extended.ecx & 1 != 0;
     match level {
