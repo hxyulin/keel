@@ -104,12 +104,12 @@ fn unsupported_cleanup_entries_and_vm_jumps_are_diagnosed() {
             "enters a statement expression",
         ),
         (
-            "int x CLEAN=1;int n=2;int v[n];goto end;end:return 0;",
-            "VLAs",
+            "int x CLEAN=1;int n=2;goto end;int v[n];end:return 0;",
+            "goto enters the scope",
         ),
         (
-            "int x CLEAN=1;int n=2;int v[n];goto *&&end;end:return 0;",
-            "VLAs",
+            "int x CLEAN=1;int n=2;goto *&&end;int v[n];end:return 0;",
+            "goto enters the scope",
         ),
     ];
     for target in Target::NATIVE {
@@ -142,9 +142,12 @@ static void record(int *p){log_value=log_value*10+*p;}
 int f(int n){
  int a __attribute__((cleanup(record)))=1;
  {int b __attribute__((cleanup(record)))=2;
+ volatile int v[n+1];
+ v[n]=7;
  asm goto("movl $7,%0; testl %1,%1; jnz %l[done]" : "+r"(b) : "r"(n) : "cc" : done);
  log_value=3;
-done:;
+done:
+ b+=v[n]-7;
  }
  return log_value;
 }
@@ -246,8 +249,8 @@ int test(void){
             "bypasses initialization",
         ),
         (
-            "int n=2;int v[n];asm goto(\"\"::::end);end:return 0;",
-            "VLAs",
+            "int n=2;{int v[n];asm goto(\"\"::::end);}end:return 0;",
+            "asm goto across",
         ),
     ] {
         let source = format!(

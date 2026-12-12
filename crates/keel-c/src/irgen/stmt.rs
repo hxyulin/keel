@@ -19,12 +19,6 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.ensure_block();
                 self.mark_switch_work();
                 self.set_loc(asm.loc);
-                if !asm.goto_labels.is_empty() && self.has_vm_types() {
-                    return Err(Error::new(
-                        asm.loc,
-                        "asm goto in a function containing VLAs is not supported",
-                    ));
-                }
                 let mut places = Vec::new();
                 let mut readwrite = Vec::new();
                 let mut output_inputs = Vec::new();
@@ -94,6 +88,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.set_loc(e.loc);
                 self.full_expression(|fg| fg.discard(e))?;
             }
+            Stmt::VmTypedef => {}
             Stmt::Init(id, init, loc) => {
                 self.ensure_block();
                 self.mark_switch_work();
@@ -279,12 +274,6 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 default,
                 labels,
             } => {
-                if self.has_vm_types() {
-                    return Err(Error::new(
-                        cond.loc,
-                        "switch in a function containing VLAs is not supported yet",
-                    ));
-                }
                 self.ensure_block();
                 self.mark_switch_work();
                 self.set_loc(cond.loc);
@@ -410,37 +399,25 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 }
             }
             Stmt::Goto(label, loc) => {
-                if self.has_vm_types() {
-                    return Err(Error::new(
-                        self.def.loc,
-                        "goto in a function containing VLAs is not supported yet",
-                    ));
-                }
                 self.ensure_block();
                 self.set_loc(*loc);
                 if let Some(warnings) = &mut self.switch_warnings {
                     warnings.goto(self.b.current_block());
                 }
-                if self.has_cleanup() {
-                    self.emit_exit_actions(self.cleanup_jumps.depth(label))?;
+                if !self.exit_actions.is_empty() {
+                    self.emit_exit_actions(self.def.cleanup_jumps.depth(label))?;
                 }
                 let block = self.label_block(label);
                 self.jump_to(block);
             }
             Stmt::GotoIndirect(target) => {
-                if self.has_vm_types() {
-                    return Err(Error::new(
-                        target.loc,
-                        "computed goto in a function containing VLAs is not supported yet",
-                    ));
-                }
                 self.ensure_block();
                 self.set_loc(target.loc);
-                if self.has_cleanup()
+                if (self.has_cleanup() || self.def.has_vm)
                     && let ExprKind::LabelAddr(label) = target.kind
                 {
                     let label = self.def.label_addrs[label - 1];
-                    self.emit_exit_actions(self.cleanup_jumps.depth(label))?;
+                    self.emit_exit_actions(self.def.cleanup_jumps.depth(label))?;
                     let block = self.label_block(label);
                     self.jump_to(block);
                     return Ok(());

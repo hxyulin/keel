@@ -86,6 +86,7 @@ pub(crate) fn walk_stmt<'a, V: Visitor<'a>>(v: &mut V, stmt: &Stmt<'a>) -> Resul
             loop_tail(v, body, *step)
         }
         Stmt::Declare(_)
+        | Stmt::VmTypedef
         | Stmt::Case(..)
         | Stmt::Fallthrough
         | Stmt::Break(_)

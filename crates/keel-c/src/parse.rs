@@ -446,6 +446,9 @@ pub(crate) struct FuncState<'a> {
     /// Pending captures, consumed by the declaration or type-name expression.
     pub vla_bounds: Vec<(LocalId, Expr<'a>)>,
     pub has_vm: bool,
+    has_cleanup: bool,
+    /// A named label or switch can require a declaration-lifetime check.
+    has_jump_target: bool,
     pub cleanup_unsupported_exit: Option<(Loc, &'static str)>,
     /// Direct calls retained for cleanup contract checks after all redeclarations.
     pub direct_calls: Vec<(usize, Loc)>,
@@ -1778,17 +1781,6 @@ impl<'a> Parser<'a> {
                 self.vla_allowed = outer;
                 result?
             };
-            if d.ty.variably_modified()
-                && (file_scope || !matches!(spec.storage, Storage::None | Storage::Typedef))
-            {
-                return Err(Error::new(
-                    loc,
-                    "variably modified types require automatic block storage in this milestone",
-                ));
-            }
-            if d.ty.variably_modified() {
-                self.fs.as_mut().unwrap().has_vm = true;
-            }
             // Evaluate only bounds introduced here. A VM typedef reuses its
             // captured locals, even when its source variables have changed.
             let bounds = self.take_vm_bounds(bound_start);
@@ -1874,13 +1866,17 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            if d.ty.variably_modified()
-                && (file_scope || !matches!(spec.storage, Storage::None | Storage::Typedef))
-            {
-                return Err(Error::new(
-                    loc,
-                    "variably modified types require automatic block storage in this milestone",
-                ));
+            if d.ty.variably_modified() {
+                if file_scope || !matches!(spec.storage, Storage::None | Storage::Typedef) {
+                    return Err(Error::new(
+                        loc,
+                        "variably modified types require automatic block storage in this milestone",
+                    ));
+                }
+                self.fs.as_mut().unwrap().has_vm = true;
+                if spec.storage == Storage::Typedef {
+                    out.push(Stmt::VmTypedef);
+                }
             }
             // The specifiers' qualifiers are on the object only if the
             // declarator adds nothing but arrays: `const char *a[2]` is an
@@ -2158,7 +2154,9 @@ impl<'a> Parser<'a> {
                     if nonlocal_exit(&self.globals[g]) || self.globals[g].function_attrs.noreturn {
                         return Err(Error::new(loc, "cleanup callback must return normally"));
                     }
-                    let local = &mut self.fs.as_mut().unwrap().locals[id];
+                    let fs = self.fs.as_mut().unwrap();
+                    fs.has_cleanup = true;
+                    let local = &mut fs.locals[id];
                     local.in_memory = true;
                     local.cleanup = cleanup;
                 }
@@ -2782,7 +2780,7 @@ impl<'a> Parser<'a> {
         }
         fs.labels
             .check(self.language.unused.labels, &mut self.warnings)?;
-        if fs.locals.iter().any(|l| l.cleanup.is_some())
+        if fs.has_cleanup
             && let Some((loc, kind)) = fs.cleanup_unsupported_exit
         {
             return Err(Error::new(
@@ -2790,13 +2788,19 @@ impl<'a> Parser<'a> {
                 format!("{kind} in a function containing cleanup locals is not supported yet"),
             ));
         }
-        let def = FuncDef {
+        let mut def = FuncDef {
             global: g,
             ty: fty,
             params: ids,
             locals: fs.locals,
             has_vm: fs.has_vm,
-            direct_calls: fs.direct_calls,
+            has_cleanup: fs.has_cleanup,
+            cleanup_jumps: Default::default(),
+            direct_calls: if fs.has_cleanup {
+                fs.direct_calls
+            } else {
+                Vec::new()
+            },
             scopes: fs.scopes,
             static_locals: fs.static_locals,
             label_addrs: fs.label_addrs,
@@ -2805,7 +2809,9 @@ impl<'a> Parser<'a> {
             loc,
             nodes,
         };
-        crate::cleanup_jumps::CleanupJumps::analyze(&def)?;
+        if fs.has_jump_target && (def.has_cleanup || def.has_vm) {
+            def.cleanup_jumps = crate::cleanup_jumps::CleanupJumps::analyze(&def)?;
+        }
         self.funcs.push(def);
         let global = &mut self.globals[g];
         global.func = Some(self.funcs.len() - 1);
@@ -4276,6 +4282,8 @@ impl<'a> Parser<'a> {
             loops: 0,
             vla_bounds: Vec::new(),
             has_vm: false,
+            has_cleanup: false,
+            has_jump_target: false,
             cleanup_unsupported_exit: None,
             direct_calls: Vec::new(),
             scopes: Vec::new(),
@@ -5349,7 +5357,9 @@ impl<'a> Parser<'a> {
                         ));
                     }
                     self.expect(")")?;
-                    self.fs.as_mut().unwrap().switches.push(SwitchCtx {
+                    let fs = self.fs.as_mut().unwrap();
+                    fs.has_jump_target = true;
+                    fs.switches.push(SwitchCtx {
                         ty: cond.ty,
                         cases: Vec::new(),
                         case_ranges: Default::default(),
@@ -5517,6 +5527,7 @@ impl<'a> Parser<'a> {
             let attrs = self.ignored_attributes()?;
             let label = self.resolve_label(word);
             if let Some(state) = &mut self.fs {
+                state.has_jump_target = true;
                 state.labels.declaration(word, label, loc, attrs.unused);
             }
             return Ok(Some(Stmt::Label(label)));

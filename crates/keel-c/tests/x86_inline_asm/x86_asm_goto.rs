@@ -253,8 +253,8 @@ fn unsupported_goto_contracts_are_diagnosed() {
             "goto qualifier",
         ),
         (
-            "int f(int n){int a[n]; asm goto(\"\"::::hit); hit:return 0;}",
-            "VLAs",
+            "int f(int n){asm goto(\"\"::::hit); int a[n]; hit:return 0;}",
+            "goto enters the scope",
         ),
     ] {
         let error = compile(source).unwrap_err();

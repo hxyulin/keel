@@ -205,11 +205,37 @@ long review_pointer_places(int n) {
     return total+(table[0]-a);
 }
 
+long jump_scopes(int n) {
+    typedef volatile int Row[n];
+    Row outer;
+    Row *p = &outer;
+    int count = 0;
+    outer[0] = 7;
+again: {
+        // A backward edge must reclaim the previous row on every iteration.
+        Row inner;
+        inner[n-1] = ++count;
+        switch (count & 1) {
+        case 0: {
+            Row nested;
+            nested[0] = inner[n-1];
+            if (nested[0] < 4000) goto again;
+            goto *&&done;
+        }
+        default:
+            goto again;
+        }
+    done:
+        return (*p)[0] + inner[n-1];
+    }
+}
+
 int main(void) {
     for(int n=4;n<10;n++) for(int m=2;m<7;m++)
         printf("%ld %ld %ld %ld %ld %ld\n",dimensions(n,m),strides(n,m),typedefs(n,m),pointer_arrays(n,m),side_effects(n,m),scope_order(n));
     for(int n=4;n<10;n++) printf("%ld %ld %ld\n",capture_only(n),nested_types(n,n+1),optional_bounds(n,n+1));
     printf("%ld %ld %ld\n",matrix_stress(2048),conditional_captures(4),vector_rows(5));
     printf("%ld %ld\n",review_bounds(4),review_pointer_places(4));
+    printf("%ld\n", jump_scopes(2048));
     return 0;
 }

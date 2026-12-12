@@ -187,14 +187,6 @@ fn unsupported_variably_modified_cases_are_diagnosed() {
             "duplicate local or parameter",
         ),
         (
-            "int f(int n, int a[n]) { goto end; end: return 0; }",
-            "goto in a function",
-        ),
-        (
-            "int f(int n, int a[n]) { switch(n) { default: return 0; } }",
-            "switch in a function",
-        ),
-        (
             "int f(int n, int a[n]) { __builtin_alloca(8); return 0; }",
             "alloca in a function",
         ),
@@ -328,27 +320,31 @@ fn unsupported_variably_modified_cases_are_diagnosed() {
         ),
         (
             "int f(int n){ goto end; int a[n]; end:return 0; }",
-            "goto in a function",
+            "goto enters the scope",
         ),
         (
-            "int f(int n){ typedef int A[n]; goto end; end:return 0; }",
-            "goto in a function",
+            "int f(int n){ typedef int A[n]; goto end; typedef A B; end:return 0; }",
+            "goto enters the scope",
         ),
         (
-            "int f(int n){ int (*p)[n]; goto end; end:return 0; }",
-            "goto in a function",
+            "static int f(int n){ goto end; int (*p)[n]; end:return 0; }",
+            "goto enters the scope",
         ),
         (
-            "int f(int n){ int a[n]; goto *&&end; end:return 0; }",
-            "computed goto",
+            "int f(int n){ {int a[n]; goto end;} {int b[n]; end:return 0;} }",
+            "goto enters the scope",
         ),
         (
-            "int f(int n){ int a[n]; switch(n){case 1:return 1;} return 0; }",
-            "switch in a function",
+            "int f(int n){ void *p=&&end; {int a[n]; goto *p;} end:return 0; }",
+            "computed goto across",
         ),
         (
-            "int f(int n){ typedef int A[n]; switch(n){case 1:return 1;} return 0; }",
-            "switch in a function",
+            "int f(int n){ switch(n){int a[n]; case 1:return 1;} return 0; }",
+            "switch enters the scope",
+        ),
+        (
+            "int f(int n){ switch(n){case 1: {typedef int A[n]; default:return 1;}} }",
+            "switch enters the scope",
         ),
         (
             "int f(int n){ int a[n]; void *p=__builtin_alloca(16); return 0; }",
@@ -443,6 +439,8 @@ fn parameter_scope_and_constraint_differential_clang() {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let accepted = [
+        "int f(int n, int a[n]) { goto end; end: switch(n) { default: return 0; } }",
+        "int f(int n) { int a[n]; void *p=&&done; goto *p; done: return sizeof a; }",
         "typedef int T; int f(int T, int a[T]); T v; int f(int T, int *a) { return a[T-1]; }",
         "int f(int n, int a[n]); int f(int x, int *p) { goto end; end: return p[x-1]; } int f(int r, int a[r]);",
         "int f(int n) { int g(int x, int a[n++][x]); switch(n) { default: return n; } }",

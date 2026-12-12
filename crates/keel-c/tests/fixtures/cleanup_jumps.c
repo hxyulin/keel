@@ -87,6 +87,20 @@ again:;
     a = 2;
     if (!log_value) goto again;
 }
+static void mixed_lifetimes(int n) {
+    int a __attribute__((cleanup(record))) = 1;
+    int outer[n];
+    outer[0] = 2;
+    {
+        int b __attribute__((cleanup(record))) = outer[0];
+        int inner[n];
+        inner[0] = 3;
+        int c __attribute__((cleanup(record))) = inner[0];
+        goto done;
+    }
+done:
+    if (log_value != 32 || outer[0] != 2) log_value = 99;
+}
 int test(void) {
     log_value = 0;
     if (backward() != 3 || log_value != 3232321) return 1;
@@ -101,5 +115,6 @@ int test(void) {
     log_value = 0; literal_computed(); if (log_value != 21) return 10;
     log_value = 0; uninitialized_declaration(); if (log_value != 22) return 11;
     log_value = 0; for_initializer(); if (log_value != 21) return 12;
+    log_value = 0; mixed_lifetimes(4); if (log_value != 321) return 13;
     return 0;
 }

@@ -383,11 +383,12 @@ semantic effect; code must not depend on that behavior. `naked` and `interrupt`
 metadata do not establish executable entry/return support.
 
 Multidimensional automatic block VLAs, VM typedefs and pointers, dependent
-parameter bounds and prototype-only `[*]` have a bounded implementation;
-selected goto, switch and alloca combinations are diagnosed. Float and double
-complex values support a bounded arithmetic and ABI subset; multiplication and
-division call the target's compiler-runtime helpers, and extended complex
-types and complex varargs are diagnosed. Old-style definitions support
+parameter bounds and prototype-only `[*]` have a bounded implementation.
+[Jump checks](extensions.md#cleanup-aware-jumps) prevent entry past a variably
+modified declaration. Functions with such types cannot use `alloca`.
+Float and double complex values support a bounded arithmetic and ABI subset.
+Multiplication and division call the target's compiler-runtime helpers.
+Keel diagnoses extended complex types and complex varargs. Old-style definitions support
 explicitly typed integer, float, double and pointer parameters. Nested
 functions, `_Atomic` structs, generic atomics outside the native size subset,
 block literals and the Blocks runtime are unsupported.

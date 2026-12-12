@@ -182,26 +182,24 @@ jump from a `switch` to its labels. This follows Clang's
 checked entry rules. Entry into uninitialized cleanup objects is outside this
 contract. No runtime initialized flags suppress callbacks.
 
-In functions containing cleanup locals, statement expressions form additional
-entry barriers. Jumps may leave them or stay within them, but cannot enter them from outside. Their internal labels and
-cleanup declarations participate in the same analysis as ordinary statements.
+A variably modified declaration also starts a region. This includes VLA
+typedefs and pointers to VLAs, even when they allocate no storage. A direct
+jump can stay inside or leave such a region. Leaving a VLA object restores
+its saved stack position in the same reverse order as cleanup callbacks.
+A `goto` or a `switch` dispatch cannot enter a region past its declaration.
+Keel diagnoses `alloca` in functions with variably modified types.
+
+In functions containing cleanup locals or variably modified types, a jump
+can leave a statement expression or stay inside it. Keel rejects entry from
+outside. The parser checks these rules even in unused inline bodies.
 
 Literal `goto *&&label` follows the direct-jump rules. Dynamic computed gotos
-use every address-taken label as a possible destination. All such targets must
-have exactly the source cleanup and statement-expression regions. Clang rejects
-dynamic indirect edges that bypass initialization or teardown. The existing
-shared computed-goto dispatch remains valid under this restriction.
-
-Asm goto writes its outputs before dispatch. Its possible targets must have
-exactly the source cleanup and statement-expression regions, following Clang's
-checked asm-goto rules. Fallthrough and taken successors retain those lifetimes
-until their ordinary scope exits. The existing backend contract needs no change.
-
-All goto forms in functions with variably modified types remain rejected.
-Stack-save tokens require a separate dominance and lifetime contract. Nonlocal
-exits and returns-twice calls also retain their existing rejection.
-
-The parser checks all cleanup jump edges, including in unused inline bodies.
+use every address-taken label as a possible destination. Each target must
+have the same declaration and statement-expression regions as the source.
+The same restriction applies to the named targets of `asm goto`, which writes
+its outputs before dispatch. Both forms retain those lifetimes until their
+ordinary scope exits. Keel rejects nonlocal exits and returns-twice calls
+in functions with cleanup locals.
 
 GCC 14.4 skips the inner cleanup for a literal `goto *&&label` that leaves a
 cleanup lifetime; Clang 21.1.8 and Keel run it.

@@ -904,8 +904,6 @@ impl<'p> Gen<'p> {
             temporaries: Vec::new(),
             full_expressions: 0,
             exit_actions: Vec::new(),
-            has_cleanup: def.locals.iter().any(|l| l.cleanup.is_some()),
-            cleanup_jumps: crate::cleanup_jumps::CleanupJumps::analyze(def)?,
         };
         for local in &def.locals {
             let storage = if local.ty.runtime_sized() {
@@ -1195,8 +1193,6 @@ struct FnGen<'g, 'p, 'f> {
     /// Registered as declarations execute; emit in reverse order on each exit.
     /// Branch exits do not consume the list used to compile sibling paths.
     exit_actions: Vec<ExitAction>,
-    has_cleanup: bool,
-    cleanup_jumps: crate::cleanup_jumps::CleanupJumps<'p>,
     labels: HashMap<&'p str, Block>,
     /// Functions already imported, by global: their signatures are fixed
     /// by a prototype or definition.
@@ -1436,12 +1432,8 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         }
     }
 
-    fn has_vm_types(&self) -> bool {
-        self.def.has_vm
-    }
-
     fn has_cleanup(&self) -> bool {
-        self.has_cleanup
+        self.def.has_cleanup
     }
 
     fn emit_exit_actions(&mut self, depth: usize) -> R<()> {

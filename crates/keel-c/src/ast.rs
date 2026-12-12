@@ -414,6 +414,8 @@ pub enum Stmt<'a> {
     /// is reached it is a new object with an indeterminate value, so its
     /// old value (from the last trip round a loop) is not needed.
     Declare(LocalId),
+    /// A variably modified typedef starts a scope even if it reuses a captured bound.
+    VmTypedef,
     Block(&'a [Stmt<'a>]),
     /// Statements in a block scope (a compound statement or a `for`), by
     /// its index in the function's scopes.
@@ -497,9 +499,10 @@ pub struct FuncDef<'a> {
     /// narrower than `ty.params`, which describes the incoming ABI values.
     pub params: Vec<LocalId>,
     pub locals: Vec<Local<'a>>,
-    /// Conservatively gate unverified jump/alloca interactions even when
-    /// VM declarations capture bounds without allocating a VLA object.
+    /// VM declarations can capture bounds without allocating a VLA object.
     pub has_vm: bool,
+    pub has_cleanup: bool,
+    pub cleanup_jumps: crate::cleanup_jumps::CleanupJumps<'a>,
     /// Direct calls checked against final nonlocal-exit contracts, even in unused bodies.
     pub direct_calls: Vec<(usize, Loc)>,
     /// The parent of each block scope; `None` for the outermost.

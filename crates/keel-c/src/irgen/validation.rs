@@ -36,14 +36,15 @@ impl Unit<'_> {
             self.check_value_type(&local.ty, def.loc)?;
         }
         ValueCheck(self).statements(def.body)?;
-        if def.locals.iter().any(|l| l.cleanup.is_some()) {
-            for &(g, loc) in &def.direct_calls {
-                if crate::parse::nonlocal_exit(&self.globals[g]) {
-                    return Err(Error::new(
-                        loc,
-                        "nonlocal exit/returns-twice call in a function containing cleanup locals is not supported yet",
-                    ));
-                }
+        if !def.has_cleanup {
+            return Ok(());
+        }
+        for &(g, loc) in &def.direct_calls {
+            if crate::parse::nonlocal_exit(&self.globals[g]) {
+                return Err(Error::new(
+                    loc,
+                    "nonlocal exit/returns-twice call in a function containing cleanup locals is not supported yet",
+                ));
             }
         }
         for (g, loc) in def.locals.iter().filter_map(|l| l.cleanup) {
