@@ -2027,6 +2027,18 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 return self.skipped_lines(t.file, t.line as usize..t.col as usize, state);
             }
             if active {
+                // A macro-free line with nothing pending cannot participate
+                // in a multiline invocation. Emit it directly, especially
+                // for large generated tables of numeric literals.
+                if state.pending.is_empty()
+                    && state.line_delta == 0
+                    && physical
+                        .first()
+                        .is_some_and(|t| same_file(t.file, state.logical_file))
+                    && !physical.iter().any(|t| self.candidate(t).is_some())
+                {
+                    return self.emit(physical);
+                }
                 let start = state.pending.len();
                 state.pending.extend_from_slice(physical);
                 let added = &mut state.pending[start..];

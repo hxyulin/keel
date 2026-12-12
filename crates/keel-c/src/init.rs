@@ -406,13 +406,20 @@ impl<'a> Parser<'a> {
         }
         let unbounded = matches!(slot.ty, Ty::Array(ArrayTy { len: None, .. }));
         let subs = self.sub_slots(slot);
+        // At file scope a run of integer literals only needs its final
+        // bytes. Local initializers must keep their individual stores.
+        let pack = self.fs.is_none()
+            && matches!(slot.ty, Ty::Array(a) if matches!(a.elem, Ty::Int(_)) && self.size_of(&a.elem) <= 8);
+        let mut bytes = Vec::new();
+        let mut start = 0;
         let mut next = 0usize;
         let mut count = 0u64;
         while !self.eat("}") {
             let loc = self.loc();
             // GNU's `[first ... last] =` initializes each of a range.
             let mut range = (1, 0);
-            let sub = if self.is("[") || self.is(".") {
+            let designated = self.is("[") || self.is(".");
+            let sub = if designated {
                 let (index, sub, n) = self.designation(slot)?;
                 next = index + n - 1;
                 range = (n, self.size_of(&sub.ty));
@@ -438,14 +445,32 @@ impl<'a> Parser<'a> {
                     None => return Err(Error::new(loc, "too many initializers")),
                 }
             };
+            let literal = if pack && !designated {
+                self.lone_int_initializer(sub.ty)
+            } else {
+                None
+            };
+            if literal.is_none() && !bytes.is_empty() {
+                items.push(InitItem::Bytes {
+                    offset: start,
+                    bytes: self.slice(&bytes),
+                });
+                bytes.clear();
+            }
             let first = items.len();
-            if self.is("[") || self.is(".") {
+            if let Some(literal) = literal {
+                let ExprKind::Int(value) = literal.kind else {
+                    unreachable!()
+                };
+                if bytes.is_empty() {
+                    start = sub.offset;
+                }
+                bytes.extend_from_slice(&value.to_le_bytes()[..self.size_of(&sub.ty) as usize]);
+            } else if self.is("[") || self.is(".") {
                 // `.a.b = ` or `[1].x =`: designators into the sub-object.
                 self.designated_rest(&sub, items)?;
-            } else if self.is("=") {
-                self.advance();
-                self.init_item(&sub, None, items)?;
             } else {
+                self.eat("=");
                 self.init_item(&sub, None, items)?;
             }
             let (n, stride) = range;
@@ -470,6 +495,12 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.release_tokens();
+        }
+        if !bytes.is_empty() {
+            items.push(InitItem::Bytes {
+                offset: start,
+                bytes: self.slice(&bytes),
+            });
         }
         Ok(count)
     }

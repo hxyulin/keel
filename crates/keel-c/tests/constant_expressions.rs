@@ -276,6 +276,22 @@ fn unicode_literals_have_fixed_types_and_code_units() {
     }
 }
 
+#[test]
+fn literal_runs_preserve_designators_and_integer_conversions() {
+    let m = compile(
+        r#"
+        unsigned char bytes[] = {1, 258, 3, 4, [1]=11, 12, [4 ... 6]=9, 10, 2+5, 200};
+        unsigned short nested[][2] = {{1, 258}, {65535, 4}};
+        _Bool flags[] = {0, 256, 2};
+    "#,
+        Target::default(),
+        false,
+    );
+    assert_eq!(stored(&m, "bytes"), [1, 11, 12, 4, 9, 9, 9, 10, 7, 200]);
+    assert_eq!(stored(&m, "nested"), [1, 0, 2, 1, 255, 255, 4, 0]);
+    assert_eq!(stored(&m, "flags"), [0, 1, 1]);
+}
+
 /// The zeros after the last initializer are one item, whatever their number.
 #[test]
 fn zero_storage_is_stored_by_size() {

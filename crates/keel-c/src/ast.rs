@@ -375,7 +375,7 @@ pub enum InitItem<'a> {
         expr: &'a Expr<'a>,
         bits: Option<BitField>,
     },
-    /// The bytes of a string literal initializing a character array.
+    /// Encoded string units or a run of constant array elements.
     Bytes { offset: u64, bytes: &'a [u8] },
 }
 
