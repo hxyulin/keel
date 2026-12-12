@@ -577,7 +577,17 @@ fn parse_instruction(s: &str, syntax: Syntax, prefix: bool) -> Result<Instructio
                 };
                 return parse(&base, &operands, prefix, lock);
             }
-            parse(mnemonic, operands, prefix, lock)
+            let mut inst = parse(mnemonic, operands, prefix, lock)?;
+            // Both dialects allow either order. ModRM.reg must hold the register.
+            if matches!(inst.opcode, Opcode::Test | Opcode::Xchg)
+                && matches!(
+                    inst.operands.as_slice(),
+                    [Operand::Register(_), Operand::Memory(_)]
+                )
+            {
+                inst.operands.swap(0, 1);
+            }
+            Ok(inst)
         }
     }
 }

@@ -380,13 +380,6 @@ pub(super) fn parse_body(
         Opcode::X87(op) => Opcode::X87(op.canonicalize_att(&ops)),
         other => other,
     };
-    // These commutative forms encode the register in ModRM.reg. Canonicalize
-    // a memory source into the model's r/m destination position.
-    if matches!(opcode, Test | Xchg)
-        && matches!(ops.as_slice(), [Operand::Register(_), Operand::Memory(_)])
-    {
-        ops.swap(0, 1);
-    }
     // A symbolic AT&T movq uses the sign-extended ModRM immediate. The exact
     // adapter keeps that constraint through typed serialization and alias
     // folding; movabsq remains the explicit full-width relocation spelling.
