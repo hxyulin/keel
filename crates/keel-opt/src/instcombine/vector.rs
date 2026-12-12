@@ -30,7 +30,7 @@ pub(super) fn simplify(f: &Function, data: &D, uses: Uses<'_>) -> Option<Fold> {
         D::Binary {
             op: BinaryOp::Iadd,
             args,
-        } => wrapping_sum(f, *args, uses),
+        } if matches!(uses, Uses::Users(_)) => wrapping_sum(f, *args, uses),
         D::VectorExtract { arg, lane } => match producer(f, *arg)? {
             D::VectorSplat { arg, .. } => Some(Fold::Value(*arg)),
             D::VectorInsert {
@@ -183,7 +183,7 @@ fn wrapping_sum(f: &Function, args: [Value; 2], uses: Uses<'_>) -> Option<Fold> 
         lanes: &mut u8,
     ) -> Option<()> {
         let value = f.resolve(value);
-        if depth == 0 || f.value_type(value) != Type::I32 || !uses.single(f, value) {
+        if depth == 0 || f.value_type(value) != Type::I32 {
             return None;
         }
         match *producer(f, value)? {
@@ -192,7 +192,7 @@ fn wrapping_sum(f: &Function, args: [Value; 2], uses: Uses<'_>) -> Option<Fold> 
                 args,
             } => {
                 visit(f, args[0], uses, depth - 1, source, lanes)?;
-                visit(f, args[1], uses, depth - 1, source, lanes)
+                visit(f, args[1], uses, depth - 1, source, lanes)?;
             }
             D::VectorExtract { arg, lane } => {
                 let arg = f.resolve(arg);
@@ -205,10 +205,11 @@ fn wrapping_sum(f: &Function, args: [Value; 2], uses: Uses<'_>) -> Option<Fold> 
                 }
                 *source = Some(arg);
                 *lanes |= 1 << lane;
-                Some(())
             }
-            _ => None,
+            _ => return None,
         }
+        // Ordinary scalar adds should not trigger a function-wide use count.
+        uses.single(f, value).then_some(())
     }
     let mut source = None;
     let mut lanes = 0;
@@ -301,4 +302,23 @@ fn shuffle(f: &Function, args: [Value; 2], lanes: &[u8], uses: Uses<'_>) -> Opti
         args: new_args,
         lanes: indices.to_vec(),
     }))
+}
+
+#[test]
+fn scalar_add_tree_leaves_use_counts_lazy() {
+    let module = keel_ir::parse(
+        "func @f(i32, i32) -> i32 {
+block0(v0: i32, v1: i32):
+    v2 = iadd v0, v1
+    v3 = iadd v2, v1
+    return v3
+}",
+    )
+    .unwrap();
+    let f = &module.functions[0];
+    let users = super::LazyUsers::new(f);
+    for (_, inst) in f.layout_insts() {
+        assert!(simplify(f, f.inst_data(inst), Uses::Users(&users)).is_none());
+    }
+    assert!(users.counts.get().is_none() && users.users.get().is_none());
 }

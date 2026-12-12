@@ -362,12 +362,16 @@ block0(v0: ptr):
         .filter(|&(_, i)| matches!(f.inst_data(i), InstData::StackAddr { .. }))
         .map(|(_, i)| i)
         .collect();
-    let [first, merged] = [0, 1].map(|n| f.first_result(addresses[n]));
+    let [first, merged, used] = [0, 1, 2].map(|n| f.first_result(addresses[n]));
     f.replace_all_uses(merged, first);
     f.remove_inst(addresses[1]);
-    keel_opt::find_pass("dce")
-        .unwrap()
-        .run(f, &Default::default());
+    let dce = keel_opt::find_pass("dce").unwrap();
+    assert!(!dce.run(f, &Default::default()));
+    keel_ir::verify(f).unwrap();
+    // After merging the remaining addresses, only the marker is unmarked.
+    f.replace_all_uses(used, first);
+    f.remove_inst(addresses[2]);
+    assert!(!dce.run(f, &Default::default()));
     keel_ir::verify(f).unwrap();
     assert!(f.to_string().contains("lifetime_end"), "{f}");
 }

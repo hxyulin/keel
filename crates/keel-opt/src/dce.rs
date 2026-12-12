@@ -86,7 +86,9 @@ pub fn run(func: &mut Function) -> bool {
             ValueDef::Alias(_) => unreachable!("resolved"),
         }
     }
-    if unmarked == 0 {
+    // Each marker names a stack_addr. If only markers remain unmarked,
+    // every one of those addresses is live independently of its markers.
+    if unmarked == markers.len() {
         return false;
     }
     if !markers.is_empty() {
