@@ -7,7 +7,6 @@ use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use keel_ir::{
     BinaryOp, Block, ConvertOp, EntityRef, Function, Inst, InstData, Type, Value, ValueDef,
 };
-use std::cell::OnceCell;
 
 #[derive(Clone, Copy)]
 struct Access {
@@ -101,9 +100,9 @@ pub(crate) fn select(func: &Function, plan: &mut Selection) {
         };
         if uses[value.index()] != accesses.len()
             || !plan.is_free(inst)
-            || !accesses
-                .iter()
-                .all(|access| compatible(func, &calls, inst, access.inst))
+            || !accesses.iter().all(|access| {
+                same_source(func, inst, access.inst) && !calls.between(func, inst, access.inst)
+            })
         {
             continue;
         }
@@ -209,12 +208,6 @@ fn memory_size(ty: Type) -> Option<u32> {
     }
 }
 
-/// Folding the address into the access keeps the base and the index live
-/// where one address was, so it stays out of ranges that cross a call.
-fn compatible(func: &Function, calls: &Calls, producer: Inst, access: Inst) -> bool {
-    same_source(func, producer, access) && !calls.between(func, producer, access)
-}
-
 fn same_source(func: &Function, producer: Inst, access: Inst) -> bool {
     match (func.inst_loc(producer), func.inst_loc(access)) {
         (Some(_), None) => false,
@@ -226,11 +219,13 @@ fn same_source(func: &Function, producer: Inst, access: Inst) -> bool {
 #[derive(Default)]
 struct Calls {
     in_block: HashMap<Block, Vec<usize>>,
-    cfg: OnceCell<ControlFlowGraph>,
+    cfg: Option<ControlFlowGraph>,
+    clear_path: Option<(Block, Block)>,
 }
 
 impl Calls {
-    fn between(&self, func: &Function, producer: Inst, access: Inst) -> bool {
+    /// Folding would keep two address leaves live across a call instead of one.
+    fn between(&mut self, func: &Function, producer: Inst, access: Inst) -> bool {
         if self.in_block.is_empty() {
             return false;
         }
@@ -251,10 +246,17 @@ impl Calls {
         if has_call(from, start, usize::MAX) || has_call(to, 0, end) {
             return true;
         }
+        // Accesses arrive in layout order. Only the endpoint checks above
+        // depend on the instruction positions within a repeated block pair.
+        if self.clear_path == Some((from, to)) {
+            return false;
+        }
 
         // Walk backwards to the dominating definition. A backedge can
         // revisit the access block and make its suffix part of the live range.
-        let cfg = self.cfg.get_or_init(|| ControlFlowGraph::compute(func));
+        let cfg = self
+            .cfg
+            .get_or_insert_with(|| ControlFlowGraph::compute(func));
         let mut pending = cfg.preds(to).to_vec();
         let mut seen = HashSet::default();
         while let Some(block) = pending.pop() {
@@ -265,6 +267,7 @@ impl Calls {
                 pending.extend_from_slice(cfg.preds(block));
             }
         }
+        self.clear_path = Some((from, to));
         false
     }
 }

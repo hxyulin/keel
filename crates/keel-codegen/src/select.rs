@@ -114,6 +114,20 @@ pub(crate) struct IndexedAddress {
     /// SXTW) or zero-extends (`false`, UXTW) to 64 bits before scaling.
     pub extend: Option<bool>,
 }
+
+/// For 64-bit x86 addresses the masked shift must encode a scale of 1, 2, 4 or 8.
+pub(crate) fn x86_scaled_index(func: &Function, shift: Inst) -> Option<(Value, u8)> {
+    let InstData::Binary {
+        op: BinaryOp::Shl,
+        args: [index, amount],
+    } = *func.inst_data(shift)
+    else {
+        return None;
+    };
+    let amount = (crate::fold::iconst(func, amount)? & 63) as u8;
+    (amount <= 3).then(|| (func.resolve(index), amount))
+}
+
 /// Dense instruction indices, sparse operand lists. Fusion makes overrides
 /// common enough that hashing every instruction in each liveness pass is costly.
 #[derive(Default, Debug)]
@@ -548,16 +562,9 @@ impl Selection {
             && !self.covered(producer)
             && !func.is_removed(producer)
             && same_source(producer)
-            && let InstData::Binary {
-                op: BinaryOp::Shl,
-                args: inputs,
-            } = *func.inst_data(producer)
-            && let Some(raw_shift) = crate::fold::iconst(func, inputs[1])
-            // IR shifts mask the count to the value width. x86 permits
-            // scales 1, 2, 4, and 8.
-            && let amount @ 0..=3 = (raw_shift as u64 & 63) as u8
+            && let Some((arg, amount)) = x86_scaled_index(func, producer)
         {
-            index = func.resolve(inputs[0]);
+            index = arg;
             shift = amount;
             self.cover(producer);
         }

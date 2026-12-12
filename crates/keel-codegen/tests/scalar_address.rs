@@ -144,7 +144,7 @@ block0(v0: ptr, v1: i64, v2: i64):
  store volatile v2, v4
  return v3
 }";
-    let asm = |index| {
+    let asm = |index: &str| {
         output(
             &src.replace("INDEX", index),
             Target::X86_64LinuxGnu,
@@ -154,9 +154,18 @@ block0(v0: ptr, v1: i64, v2: i64):
     let simple = asm("v4 = ptradd v0, v1");
     assert_eq!(instruction_count(&simple, "lea"), 0, "{simple}");
     assert_eq!(simple.matches(" * 1]").count(), 2, "{simple}");
-    let complex = asm("v5 = iconst.i64 3\n v6 = shl v1, v5\n v4 = ptradd v0, v6");
-    assert_eq!(instruction_count(&complex, "lea"), 1, "{complex}");
-    assert_eq!(complex.matches(" * 8]").count(), 1, "{complex}");
+    let scaled = |shift| {
+        asm(&format!(
+            "v5 = iconst.i64 {shift}\n v6 = shl v1, v5\n v4 = ptradd v0, v6"
+        ))
+    };
+    for shift in [3, 67] {
+        let complex = scaled(shift);
+        assert_eq!(instruction_count(&complex, "lea"), 1, "{complex}");
+        assert_eq!(complex.matches(" * 8]").count(), 1, "{complex}");
+    }
+    assert_eq!(scaled(64).matches(" * 1]").count(), 2);
+    assert_eq!(instruction_count(&scaled(4), "shl"), 1);
 }
 #[test]
 fn x86_keeps_addresses_that_escape_or_are_hoisted_outside_a_loop() {

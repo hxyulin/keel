@@ -249,14 +249,7 @@ fn form(
             && let ValueDef::Result(shift, 0) = func.value_def(offset)
             && selection.is_free(shift)
             && func.inst_block(shift) == func.inst_block(inst)
-            && let InstData::Binary {
-                op: BinaryOp::Shl,
-                args: [index, amount],
-            } = *func.inst_data(shift)
-            && let Some(amount) = crate::fold::iconst(func, amount)
-            && let amount = (amount as u64 & 63) as u8
-            && amount <= 3
-            && let index = func.resolve(index)
+            && let Some((index, amount)) = crate::select::x86_scaled_index(func, shift)
             && available(index)
         {
             address.index = Some((index, amount));

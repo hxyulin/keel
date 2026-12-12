@@ -345,6 +345,46 @@ fn one_address_folds_into_both_accesses_across_a_block_edge() {
 }
 
 #[test]
+fn shared_cross_block_address_checks_every_call_boundary() {
+    let src = "decl @clobber()
+func @f(ptr, i64, i64) -> i64 {
+block0(v0: ptr, v1: i64, v2: i64):
+ call @clobber()
+ v3 = ptradd v0, v1
+ jump block1
+block1:
+ jump block2
+block2:
+ store v2, v3
+ v4 = load.i64 v3
+ return v4
+}";
+    for (case, folds) in [
+        (src.to_owned(), true),
+        // The first access has a clear path, but the second crosses a call.
+        (
+            src.replace("v4 = load", "call @clobber()\n v4 = load"),
+            false,
+        ),
+        // A backedge can make the end of the block part of the live range.
+        (
+            src.replace(
+                "return v4",
+                "call @clobber()\n brif v2, block2, block3\nblock3:\n return v4",
+            ),
+            false,
+        ),
+    ] {
+        use keel_codegen::select::{Selection, Target};
+        let m = codegen::parse(&case);
+        let f = &m.functions[0];
+        let address = f.block_insts(f.entry_block().unwrap())[1];
+        let plan = Selection::compute_with_options(f, Target::Aarch64, SelectionOptions::ALL);
+        assert_eq!(plan.covered(address), folds, "{case}");
+    }
+}
+
+#[test]
 fn shared_extensions_fold_into_scaled_addresses() {
     for (extension, index) in [("sext", "sxtw"), ("uext", "uxtw")] {
         let src = source("i64", 3)
