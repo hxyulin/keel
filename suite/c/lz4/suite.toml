@@ -10,6 +10,7 @@ std = "c99"
 sources = ["lz4.c", "{suite}/driver.c"]
 includes = ["."]
 binary = "lz4-workload"
+x86_metrics_features = "xsave,avx2,avx512bw"
 
 [test]
 run = ["{bin} test"]

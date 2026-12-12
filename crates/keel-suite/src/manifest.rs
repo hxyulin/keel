@@ -110,6 +110,8 @@ pub struct Build {
     pub exclude: Vec<String>,
     /// The executable's name.
     pub binary: String,
+    /// Extra instructions used by runtime-dispatched functions in x86 assembly.
+    pub x86_metrics_features: Option<String>,
     /// Additions for some hosts.
     #[serde(default)]
     pub when: Vec<When>,

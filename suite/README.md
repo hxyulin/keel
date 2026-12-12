@@ -400,6 +400,9 @@ whose only differences are comment lines (the IR and allocation notes) is
 listed as `comments`. Differences outside every function, such as data, appear
 as `(outside functions)`. The candidate binary runs `asm-metrics` for both
 sides, so the deltas measure the assembly text alone.
+For x86 sources with runtime dispatch, set `build.x86_metrics_features` to the
+comma-separated features needed to assemble every path. Only `asm-metrics`
+receives this list. The compiler still targets the configured baseline.
 
 | Option | Effect |
 |--------|--------|

@@ -516,7 +516,7 @@ fn compare(root: &Path, tools: &Tools, job: &Job) -> Result<Object> {
         if text.is_empty() {
             return Ok(None);
         }
-        metrics(&tools.candidate, job.target, path).map(Some)
+        metrics(&tools.candidate, job, path).map(Some)
     };
     let (base_metrics, cand_metrics) = match (
         metrics(&base_text, &base_path),
@@ -630,9 +630,17 @@ struct Metrics {
     instructions: Vec<(usize, u64)>,
 }
 
-fn metrics(keel: &Path, target: Target, asm: &Path) -> Result<Metrics, String> {
-    let output = Command::new(keel)
-        .args(["asm-metrics", "--target", target.triple()])
+fn metrics(keel: &Path, job: &Job, asm: &Path) -> Result<Metrics, String> {
+    let mut cmd = Command::new(keel);
+    cmd.args(["asm-metrics", "--target", job.target.triple()]);
+    // Assembly text loses per-function target attributes. Keep these features
+    // out of the compiler flags so the dispatcher still runs on baseline CPUs.
+    if job.target == Target::X86_64
+        && let Some(features) = &job.suite.manifest.build.x86_metrics_features
+    {
+        cmd.args(["--target-features", features]);
+    }
+    let output = cmd
         .arg(asm)
         .output()
         .map_err(|e| format!("running {}: {e}", keel.display()))?;
