@@ -213,6 +213,9 @@ pub(crate) struct Linker<'a> {
     warnings: Vec<String>,
     /// Interned identities through each object's last non-local symbol.
     symbol_globals: Vec<Vec<Option<GlobalId>>>,
+    // Live definition offsets within their output sections. These survive
+    // provisional layouts that move sections while planning unwind info.
+    symbol_offsets: Vec<Vec<u32>>,
     /// Resolved addresses for an in-process image; `None` for a file.
     jit: Option<jit::State>,
 }
@@ -574,6 +577,7 @@ fn read_inputs<'a>(
         options,
         warnings: Vec::new(),
         symbol_globals: Vec::new(),
+        symbol_offsets: Vec::new(),
         jit: jit.as_ref().map(|(base, _)| jit::State {
             base: *base,
             standalone,
@@ -595,6 +599,7 @@ fn read_inputs<'a>(
 type Commons = BTreeMap<String, (u64, u32, bool)>;
 
 struct ObjectGotUses {
+    offsets: Vec<u32>,
     got: Vec<(String, Target)>,
     stubs: Vec<String>,
 }
@@ -1057,7 +1062,12 @@ impl Linker<'_> {
             |oi| self.object_got_uses(oi),
         );
         for uses in uses {
-            let ObjectGotUses { got, stubs } = uses?;
+            let ObjectGotUses {
+                got,
+                stubs,
+                offsets,
+            } = uses?;
+            self.symbol_offsets.push(offsets);
             for (key, target) in got {
                 let next = self.got.len();
                 self.got.entry(key.clone()).or_insert(next);
@@ -1202,12 +1212,13 @@ impl Linker<'_> {
             if self.discarded.contains(&(oi, si)) || s.segment == "__DWARF" {
                 continue;
             }
+            let mut offset_for = s.relocation_offsets();
             for r in s.relocations().iter() {
                 // Dead code's references need no GOT slot or stub, and
                 // their imports may not exist.
                 if r.external
                     && matches!(r.kind, 2 | 5 | 6 | 7 | 8 | 9)
-                    && s.live_at(r.offset as usize)
+                    && offset_for(r.offset as usize).is_some()
                 {
                     let symbol = r.symbol as usize;
                     let sym = o
@@ -1260,7 +1271,34 @@ impl Linker<'_> {
                 }
             }
         }
-        Ok(ObjectGotUses { got, stubs })
+        // Resolve atom placement once per symbol rather than once per
+        // reference. A merged section is at most 512 MiB, so u32::MAX
+        // is available for absolute, undefined and discarded symbols.
+        let offsets = if o.sections.iter().any(|s| !s.atoms.is_empty()) {
+            o.symbols
+                .iter()
+                .map(|sym| {
+                    if sym.kind & 0xe != 0xe {
+                        return u32::MAX;
+                    }
+                    let section = &o.sections[sym.section - 1];
+                    if section.output.is_none() {
+                        return u32::MAX;
+                    }
+                    section
+                        .placed_offset((sym.value - section.address) as usize)
+                        .and_then(|offset| u32::try_from(offset).ok())
+                        .unwrap_or(u32::MAX)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(ObjectGotUses {
+            got,
+            stubs,
+            offsets,
+        })
     }
 
     /// Like ld64, a GOT load of an address fixed at link time becomes
@@ -1366,7 +1404,20 @@ impl Linker<'_> {
     }
     fn address(&self, target: Target) -> Result<u64> {
         match target {
-            Target::Definition(oi, si) => self.symbol_address(oi, &self.objects[oi].symbols[si]),
+            Target::Definition(oi, si) => {
+                let symbol = &self.objects[oi].symbols[si];
+                if let Some(&offset) = self.symbol_offsets.get(oi).and_then(|v| v.get(si))
+                    && offset != u32::MAX
+                {
+                    let section = &self.objects[oi].sections[symbol.section - 1];
+                    let output = section
+                        .output
+                        .expect("cached offset belongs to a placed section");
+                    Ok(self.outputs[output].address + u64::from(offset))
+                } else {
+                    self.symbol_address(oi, symbol)
+                }
+            }
             Target::Common(off) => Ok(self.outputs[self.common_section].address + off as u64),
             Target::Header => Ok(self.base()),
             Target::SectionBoundary(id, end) => {

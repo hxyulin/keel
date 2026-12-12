@@ -229,7 +229,7 @@ pub(crate) struct Section<'a> {
     pub data: Cow<'a, [u8]>,
     pub relocs: Vec<Reloc>,
     pub(crate) packed_relocs: &'a [[u8; 8]],
-    /// Packed records visit offsets from high to low, including pairs.
+    /// Mach-O records visit offsets from high to low, including pairs.
     pub(crate) descending_relocations: bool,
     pub output: Option<usize>,
     pub offset: usize,
@@ -295,12 +295,36 @@ impl Section<'_> {
         });
         Some(atoms.collect())
     }
+    fn live_offset(&self, atom: Option<&Atom>, offset: usize) -> Option<usize> {
+        match atom {
+            None => Some(self.offset + offset),
+            Some(a) if a.live => Some(a.offset + (offset - a.start)),
+            Some(_) => None,
+        }
+    }
+    pub(crate) fn placed_offset(&self, offset: usize) -> Option<usize> {
+        self.live_offset(self.atom(offset), offset)
+    }
     /// The output-section offset of input offset `offset`.
     pub fn place(&self, offset: usize) -> Result<usize> {
-        match self.atom(offset) {
-            None => Ok(self.offset + offset),
-            Some(a) if a.live => Ok(a.offset + (offset - a.start)),
-            Some(_) => fail("reference to a dead-stripped atom"),
+        self.placed_offset(offset)
+            .ok_or_else(|| "reference to a dead-stripped atom".into())
+    }
+
+    /// Input fixups normally walk atoms backwards. Follow them once instead
+    /// of searching the full atom table for liveness and again for placement.
+    pub(crate) fn relocation_offsets(&self) -> impl FnMut(usize) -> Option<usize> + '_ {
+        let mut atoms = self.atoms.as_slice();
+        move |offset| {
+            let atom = if self.descending_relocations {
+                while atoms.last().is_some_and(|a| offset < a.start) {
+                    atoms = &atoms[..atoms.len() - 1];
+                }
+                atoms.last()
+            } else {
+                self.atom(offset)
+            };
+            self.live_offset(atom, offset)
         }
     }
 }
@@ -426,7 +450,6 @@ impl<'a> Object<'a> {
         for section in &mut self.sections {
             section.relocs = section.packed_relocs.iter().map(read_reloc).collect();
             section.packed_relocs = &[];
-            section.descending_relocations = false;
         }
     }
 
@@ -503,9 +526,13 @@ impl<'a> Object<'a> {
                         }
                         let segment = r.string(s + 16, 16)?;
                         let (data, relocations) = section_payload(&r, s, len, zero)?;
-                        // The exact DWARF bytes, when requested, stay in the object snapshot.
-                        let mut relocs = Vec::new();
-                        let mut descending = packed;
+                        // Validate every record, including DWARF. Debug maps
+                        // use the original snapshot and never patch its sections.
+                        let debug = segment == "__DWARF";
+                        let decode = !packed && !debug;
+                        let mut relocs =
+                            Vec::with_capacity(if decode { relocations.len() } else { 0 });
+                        let mut descending = true;
                         let mut previous = u32::MAX;
                         for relocation in relocations.iter().map(read_reloc) {
                             if (relocation.offset as usize) & 0x80000000 != 0 {
@@ -518,18 +545,13 @@ impl<'a> Object<'a> {
                             }
                             descending &= previous >= relocation.offset;
                             previous = relocation.offset;
-                            if !packed {
+                            if decode {
                                 relocs.push(relocation);
                             }
                         }
-                        let data: Cow<'_, [u8]> = if segment == "__DWARF" {
-                            Cow::Borrowed(&[])
-                        } else if relocs.is_empty() {
-                            // Packed inputs borrow their payload until relocation.
-                            Cow::Borrowed(data)
-                        } else {
-                            Cow::Owned(data.to_vec())
-                        };
+                        // GC and import queries read the input directly. The
+                        // first relocation to write a surviving section owns it.
+                        let data = Cow::Borrowed(if debug { &[][..] } else { data });
                         sections.push(Section {
                             name: r.string(s, 16)?,
                             segment,
@@ -539,7 +561,7 @@ impl<'a> Object<'a> {
                             flags,
                             data,
                             relocs,
-                            packed_relocs: if packed { relocations } else { &[] },
+                            packed_relocs: if packed && !debug { relocations } else { &[] },
                             descending_relocations: descending,
                             ..Section::default()
                         });
@@ -589,11 +611,7 @@ impl<'a> Object<'a> {
         let (so, count, st, sl) = symtab.ok_or("missing LC_SYMTAB")?;
         r.bytes(so, count.checked_mul(16).ok_or("symbol overflow")?)?;
         let strings = Reader(r.bytes(st, sl)?);
-        let mut symbols = if packed {
-            Vec::with_capacity(count)
-        } else {
-            Vec::new()
-        };
+        let mut symbols = Vec::with_capacity(count);
         for i in 0..count {
             let s = so + i * 16;
             let strx = r.u32(s)? as usize;
@@ -928,6 +946,28 @@ impl NativeMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relocation_offsets_follow_atom_boundaries_across_dead_runs() {
+        let mut section = Section {
+            atoms: (0..4)
+                .map(|i| Atom {
+                    start: i * 8,
+                    end: i * 8 + 8,
+                    live: i == 0 || i == 3,
+                    offset: 64 - i * 8,
+                })
+                .collect(),
+            ..Section::default()
+        };
+        for offsets in [[31, 24, 16, 15, 8, 7, 0], [0, 24, 16, 8, 7, 31, 15]] {
+            section.descending_relocations = offsets[0] == 31;
+            let mut locate = section.relocation_offsets();
+            for offset in offsets {
+                assert_eq!(locate(offset), section.place(offset).ok());
+            }
+        }
+    }
 
     #[test]
     fn catalyst_build_version_requires_a_macos_version() {

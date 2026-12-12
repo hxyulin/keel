@@ -33,11 +33,6 @@ impl<'a> PreparedObject<'a> {
         };
         if dead_strip {
             link.decode_relocations();
-        } else {
-            // Use the same overlap checker as fresh file links.
-            for section in &mut link.sections {
-                section.descending_relocations = false;
-            }
         }
         link
     }

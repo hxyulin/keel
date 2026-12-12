@@ -325,7 +325,14 @@ fn dylib_output_links_through_search_paths_and_rpath() {
         .concat(),
     );
     assert!(ok, "{stderr}");
-    let (ok, stderr) = keel(&["archive", "-o", "out/libhelper.a", "helper.o"]);
+    let (ok, stderr) = keel(&[
+        "archive",
+        "--target",
+        "aarch64-apple-darwin",
+        "-o",
+        "out/libhelper.a",
+        "helper.o",
+    ]);
     assert!(ok, "{stderr}");
     let (ok, stderr) = keel(
         &[

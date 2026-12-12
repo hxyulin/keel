@@ -66,10 +66,11 @@ impl Known {
         &self.demands[self.demand_starts[ui] as usize..self.demand_starts[ui + 1] as usize]
     }
 }
-/// Native fixups are disjoint and ordered, so each unit needs only a range.
-/// Foreign records may be unordered and include prefixes and subtractor pairs.
+/// A contiguous run needs only a range per unit. Native operations are
+/// already decoded. Mach-O records still go through the foreign decoder.
 enum Buckets {
     Ordered(Vec<std::ops::Range<usize>>),
+    Descending(Vec<std::ops::Range<usize>>),
     Indexed {
         relocs: Vec<Vec<u32>>,
         fixups: Vec<Vec<u32>>,
@@ -78,7 +79,7 @@ enum Buckets {
 impl Buckets {
     fn relocation(&self, unit: usize, index: usize) -> Option<usize> {
         match self {
-            Self::Ordered(ranges) => {
+            Self::Ordered(ranges) | Self::Descending(ranges) => {
                 let range = &ranges[unit];
                 (index < range.len()).then(|| range.start + index)
             }
@@ -87,7 +88,7 @@ impl Buckets {
     }
     fn fixup(&self, unit: usize, index: usize) -> Option<usize> {
         match self {
-            Self::Ordered(_) => self.relocation(unit, index),
+            Self::Ordered(_) | Self::Descending(_) => self.relocation(unit, index),
             Self::Indexed { fixups, .. } => fixups[unit].get(index).map(|&i| i as usize),
         }
     }
@@ -127,15 +128,36 @@ impl Parts {
     fn bucket(&mut self, s: &Section) -> Result<()> {
         // Native ingestion validates disjoint, ascending fixups before GC.
         let ordered = s.relocs.iter().all(|r| r.operation != Operation::Foreign);
-        if ordered {
+        // Mach-O usually stores relocations in descending address order.
+        // Keep prefix/pair handling and unordered records on the indexed path.
+        let descending = !ordered
+            && s.descending_relocations
+            && !s
+                .relocs
+                .iter()
+                .any(|r| matches!(r.kind, read::ADDEND | read::SUBTRACTOR));
+        if ordered || descending {
             let mut ranges = vec![0..0; self.units.len()];
-            let mut ui = 0;
+            let mut ui = if descending {
+                self.units.len().saturating_sub(1)
+            } else {
+                0
+            };
             for (at, rel) in s.relocs.iter().enumerate() {
                 let offset = rel.offset as usize;
-                while ui < self.units.len() && offset >= self.units[ui].end {
-                    ui += 1;
+                if descending {
+                    while ui > 0 && offset < self.units[ui].start {
+                        ui -= 1;
+                    }
+                } else {
+                    while ui < self.units.len() && offset >= self.units[ui].end {
+                        ui += 1;
+                    }
                 }
-                let found = self.units.get(ui).filter(|u| offset >= u.start);
+                let found = self
+                    .units
+                    .get(ui)
+                    .filter(|u| u.start <= offset && offset < u.end);
                 self.validate_relocation(found, rel)?;
                 let range = &mut ranges[ui];
                 if range.start == range.end {
@@ -143,7 +165,11 @@ impl Parts {
                 }
                 range.end = at + 1;
             }
-            self.buckets = Buckets::Ordered(ranges);
+            self.buckets = if descending {
+                Buckets::Descending(ranges)
+            } else {
+                Buckets::Ordered(ranges)
+            };
         } else {
             let mut relocs = vec![Vec::new(); self.units.len()];
             let mut fixups = vec![Vec::new(); self.units.len()];
@@ -224,11 +250,11 @@ struct Graph<'a, 'data> {
     nodes: Vec<Node<'a>>,
     unwind_first: Vec<usize>,
     /// The records owned by each code atom, by node id.
-    owner_starts: Vec<usize>,
+    owner_starts: Vec<u32>,
     owners: Vec<NodeId>,
     demanded: Vec<Vec<bool>>,
-    /// Local ordinary definitions are mapped after atom boundaries are final.
-    /// Other references resolve lazily; the outer option marks an unseen symbol.
+    /// Targets after coalescing. An outer None defers a resolution error
+    /// until a live edge actually needs the symbol.
     targets: Vec<Vec<Option<Option<NodeId>>>>,
 }
 impl<'a, 'data> Graph<'a, 'data> {
@@ -259,14 +285,17 @@ impl<'a, 'data> Graph<'a, 'data> {
             }
         }
     }
-    /// [`Graph::symbol`] without caching or demanding it.
+    fn resolve_node(&self, oi: usize, si: usize) -> Result<Option<NodeId>> {
+        self.place(oi, si)?.map(|p| self.node(p)).transpose()
+    }
+    /// Resolve without marking the symbol as demanded.
     fn resolved(&self, oi: usize, si: usize) -> Result<Option<NodeId>> {
         match self.targets[oi]
             .get(si)
             .ok_or("relocation symbol index out of range")?
         {
             Some(node) => Ok(*node),
-            None => self.place(oi, si)?.map(|p| self.node(p)).transpose(),
+            None => self.resolve_node(oi, si),
         }
     }
     /// What [`Graph::edges`] finds for each unit of a section, without side
@@ -281,11 +310,13 @@ impl<'a, 'data> Graph<'a, 'data> {
         }
         let records = p.records;
         let mut known = Known {
-            starts: vec![0],
-            nodes: Vec::new(),
-            demand_starts: vec![0],
+            starts: Vec::with_capacity(p.units.len() + 1),
+            nodes: Vec::with_capacity(s.relocs.len()),
+            demand_starts: Vec::with_capacity(p.units.len() + 1),
             demands: Vec::new(),
         };
+        known.starts.push(0);
+        known.demand_starts.push(0);
         // Graph::edge_node.
         let edge = |known: &mut Known, r: &Reloc, pointer: bool| -> Option<()> {
             let node = if r.external {
@@ -365,20 +396,8 @@ impl<'a, 'data> Graph<'a, 'data> {
     }
     #[inline]
     fn symbol(&mut self, oi: usize, si: usize) -> Result<Option<NodeId>> {
-        let cached = self.targets[oi]
-            .get(si)
-            .ok_or("relocation symbol index out of range")?;
-        if let Some(node) = cached {
-            return Ok(*node);
-        }
-        self.resolve_symbol(oi, si)
-    }
-    fn resolve_symbol(&mut self, oi: usize, si: usize) -> Result<Option<NodeId>> {
-        let node = self
-            .symbol_place(oi, si)?
-            .map(|p| self.node(p))
-            .transpose()?;
-        self.targets[oi][si] = Some(node);
+        let node = self.resolved(oi, si)?;
+        self.demanded[oi][si] = true;
         Ok(node)
     }
     fn symbol_place(&mut self, oi: usize, si: usize) -> Result<Option<Place<'a>>> {
@@ -1024,31 +1043,15 @@ impl Linker<'_> {
             g.common_ids.insert(name, g.nodes.len());
             g.nodes.push(Node::Common(name));
         }
-        // Ordinary local definitions cannot demand imports or report moving
-        // metadata errors. Map them independently while global references and
-        // metadata symbols retain lazy resolution in traversal order.
+        // Atom boundaries and symbol winners are now fixed. Resolve each
+        // symbol once, without demanding imports or diagnosing dead edges.
         g.targets = crate::parallel::map(
             self.objects.iter().enumerate().collect(),
             |(_, o)| o.symbols.len(),
             8192,
             |(oi, o)| {
-                o.symbols
-                    .iter()
-                    .map(|sym| {
-                        if sym.kind & 1 != 0 || sym.kind & 0xe == 0 {
-                            return None;
-                        }
-                        if sym.kind & 0xe == 2 {
-                            return Some(None);
-                        }
-                        let section = sym.section - 1;
-                        if g.records(oi, section) {
-                            return None;
-                        }
-                        let offset = (sym.value - o.sections[section].address) as usize;
-                        let unit = g.parts[oi][section].atom(offset);
-                        Some(Some(g.id(Node::Unit(oi, section, unit))))
-                    })
+                (0..o.symbols.len())
+                    .map(|si| g.resolve_node(oi, si).ok())
                     .collect()
             },
         );
@@ -1065,15 +1068,17 @@ impl Linker<'_> {
         for &(owner, _) in &owned {
             g.owner_starts[owner.index() + 1] += 1;
         }
-        for i in 1..g.owner_starts.len() {
-            g.owner_starts[i] += g.owner_starts[i - 1];
+        // Each record has one owner. The node count bounds every cursor.
+        // As we fill the lists, their starting cursors become their ends.
+        let mut total = 0;
+        for count in &mut g.owner_starts[1..] {
+            total += std::mem::replace(count, total);
         }
-        let mut next = g.owner_starts[..count].to_vec();
         g.owners = vec![NodeId(0); owned.len()];
         for (owner, record) in owned {
-            let id = owner.index();
-            g.owners[next[id]] = record;
-            next[id] += 1;
+            let next = &mut g.owner_starts[owner.index() + 1];
+            g.owners[*next as usize] = record;
+            *next += 1;
         }
         let mut pending = Vec::new();
         // A dylib's roots are its exports: public definitions and commons.
@@ -1175,41 +1180,33 @@ impl Linker<'_> {
             if std::mem::replace(&mut live[id], true) {
                 continue;
             }
-            pending.extend_from_slice(&g.owners[g.owner_starts[id]..g.owner_starts[id + 1]]);
+            pending.extend_from_slice(
+                &g.owners[g.owner_starts[id] as usize..g.owner_starts[id + 1] as usize],
+            );
             match g.nodes[id] {
-                Node::Unit(oi, si, ui) if g.records(oi, si) => {
-                    if let Some(known) = &known[oi][si] {
-                        for &demand in known.demands(ui) {
-                            g.demanded[oi][demand as usize] = true;
-                        }
-                        edges.clear();
-                        edges.extend_from_slice(known.nodes(ui));
-                    } else {
-                        g.edges(oi, si, ui, &mut edges)?;
-                    }
-                    pending.append(&mut edges);
-                    if let Some(cie) = g.parts[oi][si].units[ui].cie {
-                        let c = g.parts[oi][si].starting_at(cie).unwrap();
-                        pending.push(g.id(Node::Unit(oi, si, c)));
-                    }
-                }
                 Node::Unit(oi, si, ui) => {
                     let s = &self.objects[oi].sections[si];
-                    if s.segment == "__DWARF" {
+                    let records = g.records(oi, si);
+                    if !records && s.segment == "__DWARF" {
                         return fail("dead_strip: live reference into debug metadata");
                     }
-                    if let Some(known) = &known[oi][si] {
+                    let successors = if let Some(known) = &known[oi][si] {
                         for &demand in known.demands(ui) {
                             g.demanded[oi][demand as usize] = true;
                         }
-                        edges.clear();
-                        edges.extend_from_slice(known.nodes(ui));
+                        known.nodes(ui)
                     } else {
-                        g.edges(oi, si, ui, &mut edges).map_err(|e| {
-                            format!("{}: {},{}: {e}", self.objects[oi].name, s.segment, s.name)
-                        })?;
-                    }
-                    if edges
+                        let result = g.edges(oi, si, ui, &mut edges);
+                        if records {
+                            result?;
+                        } else {
+                            result.map_err(|e| {
+                                format!("{}: {},{}: {e}", self.objects[oi].name, s.segment, s.name)
+                            })?;
+                        }
+                        &edges
+                    };
+                    if !records && successors
                         .iter()
                         .any(|n| matches!(g.nodes[n.index()], Node::Unit(o, sec, _) if g.records(o, sec)))
                     {
@@ -1217,7 +1214,11 @@ impl Linker<'_> {
                             "dead_strip: ordinary input relocation into moving unwind metadata is unsupported",
                         );
                     }
-                    pending.append(&mut edges);
+                    pending.extend_from_slice(successors);
+                    if let Some(cie) = g.parts[oi][si].units[ui].cie {
+                        let c = g.parts[oi][si].starting_at(cie).unwrap();
+                        pending.push(g.id(Node::Unit(oi, si, c)));
+                    }
                 }
                 Node::Common(name) => {
                     commons.insert(name.to_string());
@@ -1230,6 +1231,7 @@ impl Linker<'_> {
                 }
             }
         }
+        drop(known);
         let unwind_first = std::mem::take(&mut g.unwind_first);
         let demanded = std::mem::take(&mut g.demanded);
         let parts = std::mem::take(&mut g.parts);
@@ -1253,8 +1255,6 @@ impl Linker<'_> {
                 }
                 let records = &m.units;
                 let object = &mut self.objects[oi];
-                // Rewriting metadata changes symbol values, never names or flags.
-                let old_values: Vec<_> = object.symbols.iter().map(|s| s.value).collect();
                 let section = &mut object.sections[si];
                 let mut mapping = vec![None; records.len()];
                 let mut data = Vec::new();
@@ -1275,77 +1275,68 @@ impl Linker<'_> {
                         data[at + 4..at + 8].copy_from_slice(&delta.to_le_bytes());
                     }
                 }
-                let subtractors: Vec<_> = section
-                    .relocs
-                    .iter()
-                    .filter(|r| r.kind == 1)
-                    .cloned()
-                    .collect();
-                section.relocs.retain_mut(|rel| {
-                    let Some(ri) = m.find(rel.offset as usize) else {
-                        return false;
-                    };
-                    let Some(at) = mapping[ri] else {
-                        return false;
-                    };
-                    let old_field = rel.offset as usize;
-                    rel.offset = (at + (rel.offset as usize) - records[ri].start) as u32;
-                    if rel.operation == Operation::Difference {
-                        let old_anchor = (old_values[rel.aux as usize] - section.address) as usize;
-                        let new_anchor = m
-                            .find(old_anchor)
-                            .and_then(|ri| {
-                                mapping[ri].map(|at| at + old_anchor - records[ri].start)
-                            })
-                            .unwrap_or(data.len());
-                        rel.addend = rel
-                            .addend
-                            .wrapping_add(old_field as i64)
-                            .wrapping_sub((rel.offset as usize) as i64)
-                            .wrapping_add(new_anchor as i64)
-                            .wrapping_sub(old_anchor as i64);
-                    }
-                    true
-                });
-                section.size = data.len();
-                section.data = data.into();
-                for sym in object.symbols.to_mut() {
-                    if sym.section != si + 1 {
-                        continue;
-                    }
-                    let offset = (sym.value - section.address) as usize;
-                    sym.value = section.address
-                        + m.find(offset)
-                            .and_then(|ri| mapping[ri].map(|at| at + offset - records[ri].start))
-                            .unwrap_or(section.size) as u64;
-                }
-                for rel in &subtractors {
-                    let Some(ri) = m.find(rel.offset as usize) else {
+                // Adjust differences before moving the anchors. Reading original
+                // symbol values here avoids copying the entire symbol table.
+                let remap = |offset: usize| {
+                    let ri = m.find(offset)?;
+                    mapping[ri].map(|at| at + (offset - records[ri].start))
+                };
+                let end = data.len();
+                let anchor =
+                    |value: u64| remap((value - section.address) as usize).unwrap_or(end) as u64;
+                for rel in section.relocs.iter().filter(|r| r.kind == read::SUBTRACTOR) {
+                    let Some(at) = remap(rel.offset as usize) else {
                         continue;
                     };
-                    let Some(at) = mapping[ri] else {
-                        continue;
-                    };
-                    let old = &object.symbols[rel.symbol as usize];
+                    let old = object
+                        .symbols
+                        .get(rel.symbol as usize)
+                        .ok_or("invalid subtractor symbol")?;
                     if old.kind & 0xe != 0xe || old.kind & 1 != 0 || old.section != si + 1 {
                         return fail(
                             "dead_strip: unwind difference requires a local anchor in its own section",
                         );
                     }
-                    let new_field = at + (rel.offset as usize) - records[ri].start;
-                    let raw = if (rel.width as usize) == 8 {
-                        Reader(&section.data).u64(new_field)?
+                    let raw = if rel.width == 8 {
+                        Reader(&data).u64(at)?
                     } else {
-                        Reader(&section.data).u32(new_field)? as u64
+                        Reader(&data).u32(at)? as u64
                     };
                     let value = raw
-                        .wrapping_add((rel.offset as usize) as u64)
-                        .wrapping_sub(new_field as u64)
-                        .wrapping_add(object.symbols[rel.symbol as usize].value)
-                        .wrapping_sub(old_values[rel.symbol as usize]);
-                    section.data.to_mut()[new_field..new_field + (rel.width as usize)]
-                        .copy_from_slice(&value.to_le_bytes()[..(rel.width as usize)]);
+                        .wrapping_add(u64::from(rel.offset))
+                        .wrapping_sub(at as u64)
+                        .wrapping_add(section.address + anchor(old.value))
+                        .wrapping_sub(old.value);
+                    data[at..at + rel.width as usize]
+                        .copy_from_slice(&value.to_le_bytes()[..rel.width as usize]);
                 }
+                section.relocs.retain_mut(|rel| {
+                    let Some(at) = remap(rel.offset as usize) else {
+                        return false;
+                    };
+                    if rel.operation == Operation::Difference {
+                        let old = object.symbols[rel.aux as usize].value;
+                        rel.addend = rel
+                            .addend
+                            .wrapping_add(i64::from(rel.offset))
+                            .wrapping_sub(at as i64)
+                            .wrapping_add(anchor(old) as i64)
+                            .wrapping_sub((old - section.address) as i64);
+                    }
+                    rel.offset = at as u32;
+                    true
+                });
+                for i in 0..object.symbols.len() {
+                    let sym = &object.symbols[i];
+                    if sym.section == si + 1 {
+                        let value = section.address + anchor(sym.value);
+                        if value != sym.value {
+                            object.symbols.to_mut()[i].value = value;
+                        }
+                    }
+                }
+                section.size = data.len();
+                section.data = data.into();
             }
         }
         for (oi, o) in self.objects.iter_mut().enumerate() {
@@ -1486,6 +1477,38 @@ mod tests {
         // Relocations never land in the zero-size atom.
         assert_eq!(parts.find(31), Some(1));
         assert_eq!(parts.find(32), None);
+    }
+
+    #[test]
+    fn descending_mach_relocations_skip_empty_atoms_and_keep_record_order() {
+        let reloc = |offset| Reloc {
+            offset,
+            width: 8,
+            operation: Operation::Foreign,
+            ..Reloc::default()
+        };
+        let mut s = section(48, vec![reloc(40), reloc(32), reloc(8), reloc(0)]);
+        s.descending_relocations = true;
+        let mut parts = Parts::whole(&s, true);
+        parts.units = atoms(&s, vec![0, 16, 32, 48], &mut []);
+        parts.bucket(&s).unwrap();
+        assert!(matches!(parts.buckets, Buckets::Descending(_)));
+        assert_eq!(parts.buckets.fixup(0, 0), Some(2));
+        assert_eq!(parts.buckets.fixup(0, 1), Some(3));
+        assert_eq!(parts.buckets.fixup(1, 0), None);
+        assert_eq!(parts.buckets.fixup(2, 0), Some(0));
+        assert_eq!(parts.buckets.relocation(2, 1), Some(1));
+        assert_eq!(parts.buckets.relocation(3, 0), None);
+
+        let mut s = section(48, vec![reloc(40), reloc(12)]);
+        s.descending_relocations = true;
+        assert!(
+            parts
+                .bucket(&s)
+                .unwrap_err()
+                .to_string()
+                .contains("crosses a linker atom")
+        );
     }
 
     #[test]

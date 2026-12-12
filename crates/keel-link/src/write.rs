@@ -1568,6 +1568,7 @@ impl<'data> Linker<'data> {
         } else {
             Self::reloc_target
         };
+        let mut offset_for = s.relocation_offsets();
         let mut patched = RelocationRanges {
             previous_start: s.descending_relocations.then_some(usize::MAX),
             ..RelocationRanges::default()
@@ -1598,7 +1599,7 @@ impl<'data> Linker<'data> {
             let mut pair_target = None;
             for mut r in std::iter::once(r).chain(low) {
                 // Dead code is not written, and its targets may not exist.
-                if !s.live_at(r.offset as usize) {
+                let Some(offset) = offset_for(r.offset as usize) else {
                     if r.operation == Operation::Foreign
                         && !patched
                             .insert(r.offset as usize, (r.offset as usize) + (r.width as usize))
@@ -1606,15 +1607,14 @@ impl<'data> Linker<'data> {
                         return fail("overlapping relocation locations");
                     }
                     continue;
-                }
+                };
                 let at = (r.offset as usize)
                     .checked_sub(job.bytes.start)
                     .ok_or("relocation precedes patch range")?;
                 let location = if metadata {
                     0
                 } else {
-                    self.outputs[s.output.ok_or("missing output section")?].address
-                        + s.place(r.offset as usize)? as u64
+                    self.outputs[s.output.ok_or("missing output section")?].address + offset as u64
                 };
                 let (target, mut value) = if let Some(resolved) = pair_target {
                     resolved
@@ -2169,6 +2169,13 @@ mod tests {
         let source = ".text\n.globl _main\n_main:\nadrp x0,_data@PAGE\nadd x0,x0,_data@PAGEOFF\nret\n.data\n_data:\n.quad _main\n.quad _data-_main\n";
         let bytes = keel_asm::assemble_object(source).unwrap();
         let decoded = Object::parse("test.o", &bytes, false).unwrap();
+        assert!(decoded.sections.iter().any(|s| !s.relocs.is_empty()));
+        assert!(
+            decoded
+                .sections
+                .iter()
+                .all(|s| matches!(s.data, std::borrow::Cow::Borrowed(_)))
+        );
         let packed = Object::parse_packed("test.o", &bytes, false).unwrap();
         let archive = crate::archive::build(
             &[Input {
@@ -2356,6 +2363,7 @@ mod tests {
         pointer.offset = 0;
         let check = |relocs, expected| {
             let mut l = make();
+            l.objects[0].sections[si].descending_relocations = false;
             l.objects[0].sections[si].relocs = relocs;
             assert_eq!(l.relocate_section(0, si).err().unwrap(), expected);
         };
