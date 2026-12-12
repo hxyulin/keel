@@ -297,7 +297,7 @@ fn rejects_bad_attributes_rows_blocks_and_counts() {
         b[d + 78] = info;
         error(b, "unsupported attributes");
     }
-    for (off, val) in [(79, 1), (79, 32), (80, 1)] {
+    for (off, val) in [(79, 2), (79, 32), (79, 33), (80, 1)] {
         let mut b = good.clone();
         b[d + off] = val;
         error(b, "unsupported attributes");
@@ -335,33 +335,84 @@ fn rejects_bad_attributes_rows_blocks_and_counts() {
     error(b, "FRE block");
 }
 
+// Reuse the space from indices 2/3 for a single larger row block.
+fn single_block(block: &[u8]) -> Vec<u8> {
+    let mut b = valid();
+    let (sh, d, rh, _) = locations(&b);
+    let size = 44 + block.len();
+    assert!(size <= 102);
+    put32(&mut b, d + 8, 1);
+    put32(
+        &mut b,
+        d + 12,
+        u16::from_le_bytes([block[0], block[1]]).into(),
+    );
+    put32(&mut b, d + 16, block.len() as u32);
+    put32(&mut b, d + 24, 16);
+    put64(&mut b, sh + 32, size as u64);
+    put64(&mut b, rh + 32, 24);
+    b[d + 44..d + size].copy_from_slice(block);
+    b
+}
+
 #[test]
 fn pc_and_dataword_widths_and_ra_undefined_are_supported() {
     for pc_type in 0..=2 {
         for width in 0..=2 {
-            let mut b = valid();
-            let (sh, d, rh, _) = locations(&b);
-            // Reuse space from indices 2/3 for a single larger row block.
-            put32(&mut b, d + 8, 1);
-            put32(&mut b, d + 12, 2);
             let p = 1usize << pc_type;
             let w = 1usize << width;
-            let len = 5 + 2 * (p + 1) + 2 * w;
-            put32(&mut b, d + 16, len as u32);
-            put32(&mut b, d + 24, 16);
-            put64(&mut b, sh + 32, (44 + len) as u64);
-            put64(&mut b, rh + 32, 24);
-            b[d + 44..d + 44 + len].fill(0);
-            b[d + 44] = 2;
-            b[d + 46] = pc_type;
-            let a = d + 49;
-            b[a + p] = 5 | (width << 5); // SP, N=2
-            b[a + p + 1..a + p + 1 + 2 * w].fill(0xff); // signed -1 offsets
-            let a = a + p + 1 + 2 * w;
-            b[a] = 4; // second row PC4, N=0
+            let mut block = vec![0; 5 + 2 * (p + 1) + 2 * w];
+            block[0] = 2;
+            block[2] = pc_type;
+            block[5 + p] = 5 | (width << 5); // SP, N=2
+            block[6 + p..6 + p + 2 * w].fill(0xff); // signed -1 offsets
+            block[6 + p + 2 * w] = 4; // second row PC4, N=0
+            let b = single_block(&block);
             assert!(link(&[b]).is_ok(), "PC type {pc_type}, data width {width}");
         }
     }
+}
+
+#[test]
+fn flex_rules_survive_merge_and_gc_byte_for_byte() {
+    // GNU as 2.47 rule layouts from glibc's gconv_simple, vfork and
+    // setcontext. Vary the data width independently of the PC width.
+    let block = [
+        5, 0, 0, 1, 0, // five rows, one-byte PCs, FLEX
+        0, 0x44, 0x39, 0, 0, 0, 8, 0, 0, 0, // CFA = sp + 8
+        1, 0x0a, 0x33, 0xe8, 0, 0x33, 0, // *(fp - 24), fixed RA, FP = *fp
+        2, 0x08, 0x39, 0, 0x29, 0, // RA in r5
+        3, 0x2c, 9, 0, 0, 0, 2, 0, 0xa8, 0xff, 2, 0, 120, 0, // RA and FP relative to CFA
+        4, 0, // RA undefined
+    ];
+    let inputs = [single_block(&block), second_producer()];
+    let merged = output_records(&link(&inputs).unwrap());
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].2, block);
+    assert_eq!(output_records(&gc_link(&inputs).unwrap()), merged[..1]);
+}
+
+#[test]
+fn flex_requires_complete_rules_and_valid_control_words() {
+    for row in [
+        &[2, 0x39][..],                // missing CFA offset
+        &[6, 0x39, 8, 0],              // padding without FP
+        &[14, 0x39, 8, 2, 0, 2, 0, 0], // more than six words
+        &[4, 2, 8],                    // CFA cannot refer to itself
+        &[4, 0x3d, 8],                 // reserved bit
+        &[0x24, 0x39, 1, 8, 0],        // register outside AMD64 GPRs
+        &[8, 0x39, 8, 0, 0],           // zero RA control cannot have an offset
+        &[10, 0x39, 8, 2, 2, 0],       // missing RA padding before FP
+        &[12, 0x39, 8, 2, 0, 0x3a, 0], // CFA-based FP cannot name a register
+    ] {
+        let mut block = vec![1, 0, 0, 1, 0, 0];
+        block.extend_from_slice(row);
+        error(single_block(&block), "invalid AMD64 FLEX");
+    }
+    error(
+        single_block(&[1, 0, 0, 1, 0, 0, 4, 0x39]),
+        "within their block",
+    );
 }
 
 #[test]

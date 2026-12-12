@@ -637,10 +637,18 @@ matching installed CRT objects: little-endian v3, AMD64 (arch 3), fixed FP=0,
 RA=-8, no auxiliary header, PCREL flag and optional SORTED flag. The packed
 28-byte header is followed by 16-byte indices (start fields at `0x1c + 16*i`,
 deliberately unaligned), then independent FRE blocks that must partition the FRE
-bytes exactly. Only DEFAULT, incrementing-PC, non-signal frames are accepted;
-row PC and data widths are 1, 2 or 4 bytes; rows have 1 or 2 offsets, or 0 for
-RA-undefined (as in crt1). FLEX, PCMASK, PAUTH, signal frames and other
-flags/architectures/versions are errors.
+bytes exactly. DEFAULT and FLEX frames use incrementing PCs. Row PCs and
+data words are 1, 2 or 4 bytes wide. A row with no data words marks the return
+address (RA) as undefined. PCMASK, PAUTH, signal frames, reserved bits and
+unknown frame types are errors.
+
+DEFAULT rows carry one or two signed offsets. FLEX rows encode a control word
+and a signed offset for the canonical frame address (CFA), then optional
+pairs for the RA and frame pointer (FP). A single zero word replaces the RA
+pair when only FP follows CFA. The CFA base must be an AMD64 general-purpose
+register (DWARF 0–15). RA and FP may use a register or a memory location
+relative to the CFA. The linker checks these rules and preserves their bytes
+when merging or collecting records.
 
 Every index start field needs exactly one `R_X86_64_PC64` relocation (other
 than ignored `R_NONE`), targeting retained executable code with a complete

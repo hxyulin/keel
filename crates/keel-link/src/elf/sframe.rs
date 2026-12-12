@@ -30,7 +30,7 @@ struct Function {
     // Includes the five attribute bytes and every exact row/data byte.
     block: Vec<u8>,
 }
-/// Byte span includes the PC, row info, and all signed data words.
+/// Byte span includes the PC, row info, control words and signed offsets.
 #[derive(Debug, PartialEq, Eq)]
 struct Row {
     pc: u32,
@@ -148,6 +148,28 @@ fn reserved<T>(count: usize) -> Result<Vec<T>> {
 
 fn word(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
+}
+
+/// SFrame v3 §3.2. Each explicit rule is a control word and a signed
+/// offset. A zero control replaces the RA pair when only FP follows CFA.
+fn valid_flex_row(data: &[u8], width: usize) -> bool {
+    let control = |index: usize| {
+        let mut bytes = [0; 4];
+        bytes[..width].copy_from_slice(&data[index * width..(index + 1) * width]);
+        u32::from_le_bytes(bytes)
+    };
+    // AMD64 DWARF GPRs 0..15. Bit 2 is reserved, bit 1 dereferences
+    // the result, and bit 0 selects a register instead of the CFA.
+    let register = |word: u32| word >> 3 < 16 && word & 5 == 1;
+    let saved = |word| word == 2 || register(word);
+    match data.len() / width {
+        0 => true, // RA undefined
+        2 => register(control(0)),
+        4 => register(control(0)) && saved(control(2)),
+        5 => register(control(0)) && control(2) == 0 && saved(control(3)),
+        6 => register(control(0)) && saved(control(2)) && saved(control(4)),
+        _ => false,
+    }
 }
 
 /// Validate the name/type pairing even for nonallocated inputs.
@@ -269,9 +291,10 @@ impl Table {
             }
             let count = u16::from_le_bytes(block[..2].try_into().unwrap()) as usize;
             let info = block[2];
-            if info & 0xf0 != 0 || info & 15 > 2 || block[3] != 0 || block[4] != 0 {
-                return Err(".sframe: unsupported attributes (require DEFAULT, incrementing PC, nonsignal; FLEX/PCMASK/PAUTH/reserved bits unsupported)".into());
+            if info > 2 || block[3] > 1 || block[4] != 0 {
+                return Err(".sframe: unsupported attributes (require DEFAULT or FLEX, incrementing PC, nonsignal; PCMASK/PAUTH/reserved bits unsupported)".into());
             }
+            let flex = block[3] == 1;
             let pc_width = 1usize << info;
             if count == 0 || count > (block.len() - 5) / (pc_width + 1) {
                 return Err(".sframe: invalid or truncated per-function row count".into());
@@ -294,15 +317,17 @@ impl Table {
                 let info = row[pc_width];
                 let words = usize::from((info >> 1) & 15);
                 let width = (info >> 5) & 3;
-                if info & 0x80 != 0 || words > 2 || width == 3 {
-                    return Err(
-                        ".sframe: invalid DEFAULT AMD64 row data count/width or RA mangling".into(),
-                    );
+                if info & 0x80 != 0 || (!flex && words > 2) || width == 3 {
+                    return Err(".sframe: invalid AMD64 row data count/width or RA mangling".into());
                 }
                 // N=0 explicitly means RA undefined, including crt1's PC4 row.
-                at += pc_width + 1 + (words << width);
-                if at > block.len() {
-                    return Err(".sframe: truncated FRE data words within their block".into());
+                let start = at + pc_width + 1;
+                at = start + (words << width);
+                let data = block
+                    .get(start..at)
+                    .ok_or(".sframe: truncated FRE data words within their block")?;
+                if flex && !valid_flex_row(data, 1 << width) {
+                    return Err(".sframe: invalid AMD64 FLEX row count or control word".into());
                 }
                 owned_rows.push(Row {
                     pc,
