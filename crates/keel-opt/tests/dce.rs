@@ -3,6 +3,23 @@ use keel_ir::{BlockCall, Function, InsertPoint, InstData, Signature, Type};
 use support::execute;
 
 #[test]
+fn specialized_argument_keeps_its_replacement_even_when_unused() {
+    let mut f = Function::new("specialized", Signature::new(&[Type::I32], &[]));
+    let entry = f.create_block();
+    let arg = f.append_block_param(entry, Type::I32);
+    let literal = f.ins(InsertPoint::End(entry)).iconst(Type::I32, 7);
+    f.replace_all_uses(arg, literal);
+    f.ins(InsertPoint::End(entry)).return_(&[]);
+    assert!(
+        !keel_opt::find_pass("dce")
+            .unwrap()
+            .run(&mut f, &Default::default())
+    );
+    assert!(f.is_value_defined(arg));
+    keel_ir::verify(&f).unwrap();
+}
+
+#[test]
 fn repeated_edge_arguments_stay_live_and_unused_parameters_die() {
     let mut func = Function::new("fanout", Signature::new(&[Type::I32], &[Type::I64]));
     let entry = func.create_block();

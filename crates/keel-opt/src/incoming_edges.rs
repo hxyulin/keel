@@ -28,15 +28,11 @@ impl IncomingEdges {
             start[dest.block.index() + 1] += 1;
             visit(dest);
         }
-        for i in 1..start.len() {
-            start[i] += start[i - 1];
-        }
-        let mut edges = Scratch::filled(start[func.num_blocks()] as usize, (Inst::new(0), 0));
+        let total = keel_ir::entity::list_cursors(&mut start);
+        let mut edges = Scratch::filled(total, (Inst::new(0), 0));
         if !edges.is_empty() {
-            let mut fill = Scratch::new();
-            fill.extend_from_slice(&start);
             for (inst, edge, dest) in parameter_edges() {
-                let slot = &mut fill[dest.block.index()];
+                let slot = &mut start[dest.block.index() + 1];
                 edges[*slot as usize] = (inst, edge);
                 *slot += 1;
             }

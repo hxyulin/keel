@@ -457,7 +457,7 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
     }
     let dominates = |a: Block, b: Block| (pre[a.index()]..end[a.index()]).contains(&pre[b.index()]);
 
-    let layout: usize = func.blocks().map(|b| func.block_insts(b).len()).sum();
+    let layout: usize = func.layout_insts().count();
     let mut floating: Scratch<Inst> = Scratch::new();
     floating.reserve(layout);
     // Who uses each value, among reachable instructions: (value, user) pairs
@@ -497,19 +497,14 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
             });
         }
     }
-    for v in 1..user_start.len() {
-        user_start[v] += user_start[v - 1];
-    }
-    let mut fill: Scratch<u32> = Scratch::new();
-    fill.extend_from_slice(&user_start);
-    let mut user_list = Scratch::filled(uses.len(), Inst::new(0));
+    let total = keel_ir::entity::list_cursors(&mut user_start);
+    let mut user_list = Scratch::filled(total, Inst::new(0));
     for &(v, inst) in &uses {
-        let slot = &mut fill[v as usize];
+        let slot = &mut user_start[v as usize + 1];
         user_list[*slot as usize] = inst;
         *slot += 1;
     }
     drop(uses);
-    drop(fill);
     drop(last_user);
     let users = |value: Value| {
         let v = value.index();

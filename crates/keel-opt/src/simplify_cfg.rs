@@ -27,7 +27,7 @@ pub fn run(func: &mut Function) -> bool {
         let round = crate::if_convert::fold_count_guards(func)
             | fold_branches(func)
             | skip_forwarding_blocks(func);
-        let round = round | remove_unreachable(func) | merge_blocks(func);
+        let round = round | merge_blocks(func);
         if !round {
             return changed;
         }
@@ -341,49 +341,45 @@ pub(crate) fn skip_forwarding_blocks(func: &mut Function) -> bool {
     changed
 }
 
-fn remove_unreachable(func: &mut Function) -> bool {
-    // Only reachability is needed: walk the terminators' edges from the entry.
+/// Count incoming edges during the reachability walk. A merge needs exactly
+/// one, so duplicate destinations count separately.
+fn remove_unreachable(func: &mut Function) -> (bool, Scratch<u32>) {
+    let mut edges = Scratch::filled(func.num_blocks(), 0u32);
     let Some(entry) = func.entry_block() else {
-        return false;
+        return (false, edges);
     };
-    let mut reachable = Scratch::filled(func.num_blocks(), false);
-    reachable[entry.index()] = true;
+    edges[entry.index()] = 1;
+    let mut reachable = 1;
     let mut stack: Scratch<Block> = Scratch::new();
     stack.push(entry);
     while let Some(block) = stack.pop() {
         if let Some(&term) = func.block_insts(block).last() {
             for dest in func.inst_data(term).branch_dests() {
-                if !std::mem::replace(&mut reachable[dest.block.index()], true) {
+                let count = &mut edges[dest.block.index()];
+                if *count == 0 {
                     stack.push(dest.block);
+                    reachable += 1;
                 }
+                *count = count.saturating_add(1);
             }
         }
     }
+    if reachable == func.blocks().count() {
+        return (false, edges);
+    }
     let mut dead: Scratch<Block> = Scratch::new();
-    dead.extend(func.blocks().filter(|&b| !reachable[b.index()]));
+    dead.extend(func.blocks().filter(|&b| edges[b.index()] == 0));
     func.remove_blocks(&dead);
-    !dead.is_empty()
+    (true, edges)
 }
 
 fn merge_blocks(func: &mut Function) -> bool {
     merge_small_blocks(func, usize::MAX)
 }
 
-/// Limit movement through chains for the bounded pipeline. The legacy pass
-/// keeps its unlimited merge policy.
+/// Remove unreachable blocks, then merge chains up to the pipeline's limit.
 pub(crate) fn merge_small_blocks(func: &mut Function, max_insts: usize) -> bool {
-    // Count branch edges, not unique predecessors: duplicate brif/switch
-    // destinations must still prevent a merge. Block indices remain stable
-    // when blocks leave the layout, so this census lasts for this invocation.
-    let mut edges = Scratch::filled(func.num_blocks(), 0u32);
-    for block in func.blocks() {
-        if let Some(&term) = func.block_insts(block).last() {
-            for dest in func.inst_data(term).branch_dests() {
-                edges[dest.block.index()] += 1;
-            }
-        }
-    }
-    let mut changed = false;
+    let (mut changed, mut edges) = remove_unreachable(func);
     // Merged blocks leave the layout together at the end; until then they
     // are empty, which is all the walk below observes of them.
     let mut merged: Scratch<Block> = Scratch::new();

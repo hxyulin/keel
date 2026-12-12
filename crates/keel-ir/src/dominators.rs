@@ -90,47 +90,50 @@ impl ControlFlowGraph {
         let mut succ_range = filled(ranges, n, (0, 0));
         let mut succs = take(blocks);
         succs.reserve(2 * n);
-        let mut pred_count = filled(words, n + 1, 0u32);
-        let mut seen = filled(idoms, n, None);
+        let mut pred_start = filled(words, n + 1, 0u32);
+        let mut seen = Vec::new();
         for block in func.blocks() {
             let start = succs.len();
             if let Some(&term) = func.block_insts(block).last() {
-                for dest in func.inst_data(term).branch_dests() {
-                    // A block reached twice (e.g. both arms of a `brif`) is
-                    // still one predecessor.
-                    // Tag each destination with its source instead of searching
-                    // earlier successors for every case of a large switch.
-                    if seen[dest.block.index()] != Some(block) {
-                        seen[dest.block.index()] = Some(block);
-                        succs.push(dest.block);
-                        pred_count[dest.block.index()] += 1;
+                let mut add = |dest: Block| {
+                    succs.push(dest);
+                    pred_start[dest.index() + 1] += 1;
+                };
+                match func.inst_data(term).branch_dests() {
+                    [] => {}
+                    [a] => add(a.block),
+                    [a, b] => {
+                        add(a.block);
+                        if a.block != b.block {
+                            add(b.block);
+                        }
+                    }
+                    dests => {
+                        // Only switches need a table to deduplicate in linear time.
+                        if seen.is_empty() {
+                            seen = filled(idoms, n, None);
+                        }
+                        for dest in dests {
+                            if seen[dest.block.index()].replace(block) != Some(block) {
+                                add(dest.block);
+                            }
+                        }
                     }
                 }
             }
             succ_range[block.index()] = (index_u32(start), index_u32(succs.len()));
         }
         give(idoms, seen);
-        // Predecessors in the same order as before: sources in layout
-        // order, each source's successors in branch order.
-        let mut pred_start = pred_count;
-        let mut total = 0u32;
-        for slot in &mut pred_start {
-            let count = *slot;
-            *slot = total;
-            total += count;
-        }
-        let mut fill = take(words);
-        fill.extend_from_slice(&pred_start);
-        let mut preds = filled(blocks, total as usize, Block::new(0));
+        let total = crate::entity::list_cursors(&mut pred_start);
+        let mut preds = filled(blocks, total, Block::new(0));
         for block in func.blocks() {
             let (start, end) = succ_range[block.index()];
             for &succ in &succs[start as usize..end as usize] {
-                let slot = &mut fill[succ.index()];
+                let slot = &mut pred_start[succ.index() + 1];
                 preds[*slot as usize] = block;
                 *slot += 1;
             }
         }
-        give(words, fill);
         Self {
             succ_range,
             succs,
@@ -146,11 +149,16 @@ impl ControlFlowGraph {
         let Some(entry) = func.entry_block() else {
             return Vec::new();
         };
-        let n = func.num_blocks();
+        let mut visited = filled(words, func.num_blocks(), 0u32);
+        let order = self.traverse(entry, &mut visited);
+        give(words, visited);
+        order
+    }
+
+    fn traverse(&self, entry: Block, visited: &mut [u32]) -> Vec<Block> {
         let mut order = take(blocks);
-        order.reserve(n);
-        // Visited marks, then the DFS stack as (block, next successor) pairs.
-        let mut visited = filled(words, n, 0u32);
+        order.reserve(visited.len());
+        // DFS stack of (block, next successor) pairs.
         let mut stack = take(ranges);
         stack.push((entry.index() as u32, 0));
         visited[entry.index()] = 1;
@@ -167,7 +175,6 @@ impl ControlFlowGraph {
                 stack.pop();
             }
         }
-        give(words, visited);
         give(ranges, stack);
         order.reverse();
         order
@@ -231,7 +238,8 @@ impl DominatorTree {
         let Some(entry) = func.entry_block() else {
             return tree;
         };
-        tree.rpo = cfg.reverse_postorder(func);
+        // Reuse the visited marks. Unreachable blocks keep number zero.
+        tree.rpo = cfg.traverse(entry, &mut tree.rpo_number);
         for (i, &block) in tree.rpo.iter().enumerate() {
             tree.rpo_number[block.index()] = i as u32 + 1;
         }
@@ -350,14 +358,11 @@ impl DominatorTree {
                 start[idom.index() + 1] += 1;
             }
         }
-        for i in 1..start.len() {
-            start[i] += start[i - 1];
-        }
-        let mut fill = start.clone();
-        let mut children = vec![Block::new(0); self.rpo.len().saturating_sub(1)];
+        let total = crate::entity::list_cursors(&mut start);
+        let mut children = vec![Block::new(0); total];
         for &block in &self.rpo {
             if let Some(idom) = self.idom[block.index()] {
-                let slot = &mut fill[idom.index()];
+                let slot = &mut start[idom.index() + 1];
                 children[*slot as usize] = block;
                 *slot += 1;
             }

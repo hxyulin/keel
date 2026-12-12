@@ -49,13 +49,6 @@ pub(crate) static FAST_CFG: crate::BuiltinPass = crate::BuiltinPass::serial(
     |func, _| {
         let mut changed = simplify_cfg::fold_branches(func);
         changed |= simplify_cfg::skip_forwarding_blocks(func);
-        let mut reachable = vec![false; func.num_blocks()];
-        for block in reverse_postorder(func) {
-            reachable[block.index()] = true;
-        }
-        let dead: Vec<_> = func.blocks().filter(|b| !reachable[b.index()]).collect();
-        func.remove_blocks(&dead);
-        changed |= !dead.is_empty();
         changed | simplify_cfg::merge_small_blocks(func, MERGED_INSTRUCTIONS)
     },
     crate::PassFamily::Other,

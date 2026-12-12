@@ -23,16 +23,18 @@ pub fn run(func: &mut Function) -> bool {
     let mut live_inst = Scratch::filled(func.num_insts(), false);
     let mut worklist: Scratch<Value> = Scratch::new();
     let mut markers: Scratch<Inst> = Scratch::new();
-    let mut has_edge_args = false;
+    let entry = func.entry_block();
+    let mut has_params = false;
+    // layout_insts knows its length, including when rewrites have left holes.
+    let mut unmarked = func.layout_insts().count();
 
     // Roots: the operands of pinned instructions, minus branch arguments.
     for block in func.blocks() {
-        if !has_edge_args && let Some(&term) = func.block_insts(block).last() {
-            has_edge_args = func
-                .inst_data(term)
-                .branch_dests()
-                .iter()
-                .any(|dest| !dest.args.is_empty());
+        // Only non-entry parameters can receive branch arguments.
+        if Some(block) != entry {
+            let count = func.block_params(block).len();
+            has_params |= count != 0;
+            unmarked += count;
         }
         for &inst in func.block_insts(block) {
             let data = func.inst_data(inst);
@@ -44,16 +46,17 @@ pub fn run(func: &mut Function) -> bool {
                     continue;
                 }
                 live_inst[inst.index()] = true;
+                unmarked -= 1;
                 uses_except_branch_args(func, inst, |value| {
                     enqueue(func, value, &mut live_value, &mut worklist);
                 });
             }
         }
     }
-    let incoming = has_edge_args.then(|| IncomingEdges::new(func, |_| {}));
+    let incoming = has_params.then(|| IncomingEdges::new(func, |_| {}));
     let incoming_for = |block| incoming.as_ref().map_or(&[][..], |edges| edges.get(block));
-    // Entry parameters are the function's arguments, so they stay.
-    if let Some(entry) = func.entry_block() {
+    // An ABI argument can alias a constant introduced by specialization.
+    if let Some(entry) = entry {
         for &value in func.block_params(entry) {
             enqueue(func, value, &mut live_value, &mut worklist);
         }
@@ -63,6 +66,7 @@ pub fn run(func: &mut Function) -> bool {
         match func.value_def(value) {
             ValueDef::Result(inst, _) => {
                 if !std::mem::replace(&mut live_inst[inst.index()], true) {
+                    unmarked -= 1;
                     uses_except_branch_args(func, inst, |value| {
                         enqueue(func, value, &mut live_value, &mut worklist);
                     });
@@ -70,6 +74,10 @@ pub fn run(func: &mut Function) -> bool {
             }
             // A needed parameter needs the argument every branch passes it.
             ValueDef::Param(block, n) => {
+                if Some(block) == entry {
+                    continue;
+                }
+                unmarked -= 1;
                 for &(branch, i) in incoming_for(block) {
                     let arg = func.inst_data(branch).branch_dests()[i].args[n as usize];
                     enqueue(func, arg, &mut live_value, &mut worklist);
@@ -77,6 +85,9 @@ pub fn run(func: &mut Function) -> bool {
             }
             ValueDef::Alias(_) => unreachable!("resolved"),
         }
+    }
+    if unmarked == 0 {
+        return false;
     }
     if !markers.is_empty() {
         keep_used_markers(func, &markers, &mut live_inst, &mut live_value);

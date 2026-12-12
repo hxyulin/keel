@@ -73,6 +73,19 @@ pub fn write_handle(f: &mut fmt::Formatter<'_>, prefix: &str, index: u32) -> fmt
     f.write_str(std::str::from_utf8(&buf[..end]).expect("ASCII"))
 }
 
+/// Prepare to pack lists by entity index, returning the total item count.
+/// Count list `i` in `offsets[i + 1]`, with `offsets[0]` zero. After this
+/// call, write each item at `offsets[i + 1]` and increment that cursor.
+/// The finished list occupies `offsets[i]..offsets[i + 1]`.
+#[inline]
+pub fn list_cursors(offsets: &mut [u32]) -> usize {
+    let mut total = 0u32;
+    for count in &mut offsets[1..] {
+        total += std::mem::replace(count, total);
+    }
+    total as usize
+}
+
 /// Append-only storage addressed by `K`. Entities are never removed one by
 /// one: dead ones stay unreachable. [`Function::compact`] drops a function's
 /// dead instructions at once; its dead values and blocks stay.

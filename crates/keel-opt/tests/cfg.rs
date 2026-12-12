@@ -259,6 +259,27 @@ fn merging_long_chain_preserves_instruction_order_and_external_parameter_uses() 
 }
 
 #[test]
+fn unreachable_predecessor_does_not_block_a_single_sweep_merge() {
+    let source = "func @f(i32) -> i32 {
+block0(v0: i32):
+    jump block2(v0)
+block1:
+    v1 = iconst.i32 42
+    jump block2(v1)
+block2(v2: i32):
+    return v2
+}";
+    for pass in ["fast-cfg", "simplify-cfg"] {
+        let mut module = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes(&mut module, &[pass]).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        assert_eq!(f.blocks().count(), 1);
+        assert_eq!(execute(f, &[7]), 7);
+    }
+}
+
+#[test]
 fn merging_folds_parallel_edges_and_preserves_diamond_join() {
     let src = "func @f(i64, i64, i8) -> i64 {
 block0(v0: i64, v1: i64, v2: i8):
