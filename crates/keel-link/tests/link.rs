@@ -796,6 +796,145 @@ fn weak_symbol(bytes: &mut [u8], name: &str, desc: u16) {
     let at = symbol_entry(bytes, name);
     bytes[at + 6..at + 8].copy_from_slice(&desc.to_le_bytes());
 }
+
+#[test]
+fn live_imports_match_emitted_names_and_suppliers_after_selection() {
+    use object::Object;
+
+    let main = object(
+        r#"
+.subsections_via_symbols
+.globl _main
+.globl _dead
+.weak_reference _optional
+_main:
+adrp x0,_storage@PAGE
+add x0,x0,_storage@PAGEOFF
+adrp x0,section$start$__DATA$empty@PAGE
+add x0,x0,section$start$__DATA$empty@PAGEOFF
+bl _helper
+bl _choice
+bl _optional
+b _shared
+_dead:
+bl _dead_candidate
+b _dead_missing
+"#,
+    );
+    let weak = object(
+        ".subsections_via_symbols\n.globl _choice\n.weak_definition _choice\n_choice:\nb _loser\n",
+    );
+    let members = archive(&[
+        (
+            "selected.o",
+            object(
+                ".globl _helper\n.globl _choice\n_helper:\nb _candidate\n_choice:\nret\n.comm _storage,8,3\n",
+            ),
+        ),
+        (
+            "unused.o",
+            object(".globl _unused\n_unused:\nb _unselected\n"),
+        ),
+    ]);
+    let inputs = [
+        Input {
+            name: "main.o",
+            bytes: &main,
+        },
+        Input {
+            name: "weak.o",
+            bytes: &weak,
+        },
+        Input {
+            name: "helpers.a",
+            bytes: &members,
+        },
+    ];
+    let opts = || Options {
+        dead_strip: true,
+        dylibs: vec![
+            Dylib {
+                install_name: "/earlier.dylib".into(),
+                exports: ["_shared", "_optional"].into_iter().collect(),
+                weak_exports: ["_shared"].into_iter().collect(),
+            },
+            Dylib {
+                install_name: "/strong.dylib".into(),
+                exports: ["_shared"].into_iter().collect(),
+                weak_exports: Default::default(),
+            },
+            Dylib {
+                install_name: "/candidate.dylib".into(),
+                exports: [
+                    "_candidate",
+                    "_shared",
+                    "_dead_candidate",
+                    "_helper",
+                    "_storage",
+                ]
+                .into_iter()
+                .collect(),
+                weak_exports: [
+                    "_candidate",
+                    "_shared",
+                    "_dead_candidate",
+                    "_helper",
+                    "_storage",
+                ]
+                .into_iter()
+                .collect(),
+            },
+        ],
+        ..Options::default()
+    };
+    let imports = keel_link::live_imports(&inputs, opts()).unwrap();
+    let image = keel_link::link(&inputs, opts()).unwrap();
+    let file = object::File::parse(image.bytes.as_slice()).unwrap();
+    let emitted = file.imports().unwrap();
+    let actual: Vec<_> = imports
+        .iter()
+        .map(|import| {
+            (
+                import.name.as_str(),
+                import.install_name.as_deref(),
+                import.weak,
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("_candidate", Some("/candidate.dylib"), false),
+            ("_optional", Some("/earlier.dylib"), true),
+            ("_shared", Some("/strong.dylib"), false),
+        ]
+    );
+    assert_eq!(
+        actual
+            .iter()
+            .map(|(name, library, _)| (name.as_bytes(), library.unwrap().as_bytes()))
+            .collect::<Vec<_>>(),
+        emitted
+            .iter()
+            .map(|import| (import.name(), import.library()))
+            .collect::<Vec<_>>()
+    );
+
+    let required_dead_code = || Options {
+        required_exports: vec!["_dead".into()],
+        ..opts()
+    };
+    let error = keel_link::live_imports(&inputs, required_dead_code()).unwrap_err();
+    assert!(
+        error.contains("undefined symbol `_dead_missing`"),
+        "{error}"
+    );
+    assert_eq!(
+        error,
+        keel_link::link(&inputs, required_dead_code()).unwrap_err()
+    );
+}
+
 #[test]
 fn strong_overrides_weak_in_both_orders_and_weak_keeps_first() {
     let main = object(".globl _main\n_main:\nb _f\n");
@@ -834,32 +973,36 @@ fn missing_weak_import_is_permitted_but_a_strong_reference_still_fails() {
         ".globl _main\n_main:\nadrp x0,_absent@GOTPAGE\nldr x0,[x0,_absent@GOTPAGEOFF]\nret\n",
     );
     weak_symbol(&mut main, "_absent", 0x40);
-    keel_link::link(
-        &[Input {
-            name: "weak",
-            bytes: &main,
-        }],
-        options(),
-    )
-    .unwrap();
+    let weak_input = Input {
+        name: "weak",
+        bytes: &main,
+    };
+    let weak_inputs = std::slice::from_ref(&weak_input);
+    let image = keel_link::link(weak_inputs, options()).unwrap();
+    assert_eq!(
+        keel_link::live_imports(weak_inputs, options()).unwrap(),
+        [keel_link::LiveImport {
+            name: "_absent".into(),
+            install_name: None,
+            weak: true
+        }]
+    );
+    let at = symbol_entry(&image.bytes, "_absent");
+    assert_eq!(&image.bytes[at + 4..at + 8], &[1, 0, 0x40, 0xfe]);
+
     let strong = object(".globl _other\n_other:\nb _absent\n");
-    assert!(
-        keel_link::link(
-            &[
-                Input {
-                    name: "weak",
-                    bytes: &main
-                },
-                Input {
-                    name: "strong",
-                    bytes: &strong
-                }
-            ],
-            options()
-        )
-        .err()
-        .unwrap()
-        .contains("undefined symbol `_absent`")
+    let mixed = [
+        weak_input,
+        Input {
+            name: "strong",
+            bytes: &strong,
+        },
+    ];
+    let error = keel_link::link(&mixed, options()).unwrap_err();
+    assert!(error.contains("undefined symbol `_absent`"));
+    assert_eq!(
+        keel_link::live_imports(&mixed, options()).unwrap_err(),
+        error
     );
 }
 #[test]

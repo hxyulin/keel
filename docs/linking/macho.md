@@ -517,6 +517,19 @@ References: [ld64 manual](https://github.com/apple-oss-distributions/ld64/blob/m
 [LLD unwind ownership](https://github.com/llvm/llvm-project/blob/main/lld/MachO/UnwindInfoSection.cpp),
 [LLD subsection granularity](https://lld.llvm.org/MachO/ld64-vs-lld.html#subsections-via-symbols-and-warn-missing-subsections-via-symbols).
 
+## Inspecting live imports
+
+`keel_link::live_imports(inputs, options)` takes the same object and archive
+bytes and options as `keel_link::link`. It reports the link's undefined symbol
+table entries after archive extraction, coalescing and optional dead stripping.
+Each `LiveImport` gives the exact Mach-O symbol name, the install name of the
+selected dylib interface and whether every surviving reference is weak.
+A missing install name denotes weak flat lookup. Dyld can bind a coalescible
+weak export to a different image at runtime.
+
+The probe stops after symbol resolution. A full link checks section placement,
+the entry point, relocations and output constraints.
+
 ## Memory use
 
 The CLI maps stable regular input files (reading unmappable ones) and streams

@@ -252,6 +252,50 @@ pub fn link(inputs: &[Input<'_>], options: Options) -> Result<Executable> {
     link_with_objects(inputs, Vec::new(), options)
 }
 
+/// One undefined symbol selected by the arm64 Darwin linker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveImport {
+    /// Mach-O symbol name, including any ABI underscore.
+    pub name: String,
+    /// The selected interface's install name. `None` means weak flat lookup:
+    /// no supplied interface exports the name and dyld may leave it null.
+    pub install_name: Option<String>,
+    /// Every surviving reference to this name is weak.
+    pub weak: bool,
+}
+
+/// Report the imports that would enter the undefined symbol table of an arm64
+/// Mach-O link with the same object/archive bytes and options, one per name in
+/// name order. Uses the linker's archive selection, symbol coalescing and
+/// optional dead stripping. The supplying interface is the link-time choice;
+/// dyld can resolve a weak export to a different image at runtime.
+///
+/// This runs without placing sections, applying relocations or writing an image.
+///
+/// # Errors
+/// Returns errors from reading inputs, resolving symbols and dead stripping.
+/// A full link also checks section placement, the entry point, relocations
+/// and output constraints.
+pub fn live_imports(inputs: &[Input<'_>], options: Options) -> Result<Vec<LiveImport>> {
+    let mut linker = read_inputs(inputs, Vec::new(), options, None)?;
+    let commons = linker.select_definitions()?;
+    linker.resolve_imports(&mut None, Some(&commons))?;
+    Ok(linker
+        .imports
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, ordinal))| LiveImport {
+            name,
+            install_name: (ordinal > 0).then(|| {
+                linker.options.dylibs[ordinal as usize - 1]
+                    .install_name
+                    .clone()
+            }),
+            weak: linker.weak_imports.contains(&i),
+        })
+        .collect())
+}
+
 /// An owned AArch64 Darwin unit prepared by keel-asm or decoded from its cache.
 #[derive(Debug)]
 pub struct ObjectInput {
@@ -385,9 +429,20 @@ fn prepare_with_objects<'a>(
 /// names resolve through the given symbols.
 fn prepare_inputs<'a>(
     inputs: &[Input<'a>],
-    mut objects: Vec<Object<'a>>,
+    objects: Vec<Object<'a>>,
     options: Options,
     mut jit: Option<(u64, &mut dyn JitSymbols)>,
+) -> Result<Linker<'a>> {
+    let mut linker = read_inputs(inputs, objects, options, jit.as_mut())?;
+    linker.prepare(jit.map(|(_, symbols)| symbols))?;
+    Ok(linker)
+}
+
+fn read_inputs<'a>(
+    inputs: &[Input<'a>],
+    mut objects: Vec<Object<'a>>,
+    options: Options,
+    mut jit: Option<&mut (u64, &mut dyn JitSymbols)>,
 ) -> Result<Linker<'a>> {
     if let Some(directory) = &options.debug_directory
         && (!directory.is_absolute() || directory.to_str().is_none_or(|p| p.contains('\0')))
@@ -518,9 +573,10 @@ fn prepare_inputs<'a>(
             }
         }
     }
-    l.prepare(jit.map(|(_, symbols)| symbols))?;
     Ok(l)
 }
+type Commons = BTreeMap<String, (u64, u32, bool)>;
+
 struct ObjectGotUses {
     got: Vec<(String, Target)>,
     stubs: Vec<String>,
@@ -572,7 +628,7 @@ impl Linker<'_> {
     pub(crate) fn exported_header(&self, name: &str) -> bool {
         self.options.library.is_none() && name == "__mh_execute_header"
     }
-    fn prepare(&mut self, mut jit: Option<&mut dyn JitSymbols>) -> Result<()> {
+    fn select_definitions(&mut self) -> Result<Commons> {
         let header = if self.options.library.is_some() {
             "__mh_dylib_header"
         } else {
@@ -629,7 +685,7 @@ impl Linker<'_> {
             .jit
             .is_some()
             .then(|| vec![false; self.globals.id_count()]);
-        let mut commons: BTreeMap<String, (u64, u32, bool)> = BTreeMap::new();
+        let mut commons = Commons::new();
         for (oi, o) in self.objects.iter().enumerate() {
             self.options.minimum_macos = self.options.minimum_macos.max(o.minimum);
             for (si, s) in o
@@ -708,6 +764,10 @@ impl Linker<'_> {
             let live_commons = self.collect()?;
             commons.retain(|name, _| live_commons.contains(name));
         }
+        Ok(commons)
+    }
+
+    fn place_sections(&mut self, commons: Commons) -> Result<()> {
         // Each output's C strings, by contents, at their placed offsets.
         let mut strings: BTreeMap<usize, crate::fx::Map<Box<[u8]>, usize>> = BTreeMap::new();
         for oi in 0..self.objects.len() {
@@ -838,6 +898,16 @@ impl Linker<'_> {
             }
             self.globals.insert(name.into(), Target::Common(off))?;
         }
+        Ok(())
+    }
+
+    /// Commons already have targets during a link. A probe supplies the live
+    /// commons without assigning addresses or synthesizing boundary sections.
+    fn resolve_imports(
+        &mut self,
+        jit: &mut Option<&mut dyn JitSymbols>,
+        unplaced_commons: Option<&Commons>,
+    ) -> Result<()> {
         let mut undefined = vec![None; self.globals.id_count()];
         let mut imports = Vec::new();
         for (oi, o) in self.objects.iter().enumerate() {
@@ -857,7 +927,10 @@ impl Linker<'_> {
                         undefined.resize(id.index() + 1, None);
                     }
                     let entry = &mut undefined[id.index()];
-                    if entry.is_none() && self.globals.target(id).is_none() {
+                    if entry.is_none()
+                        && self.globals.target(id).is_none()
+                        && unplaced_commons.is_none_or(|commons| !commons.contains_key(&*s.name))
+                    {
                         imports.push((s.name.to_string(), id));
                     }
                     let weak = entry.get_or_insert(true);
@@ -873,7 +946,7 @@ impl Linker<'_> {
                     Some(address) => address,
                     None => {
                         if let Some((segment, section, end)) = section_boundary(&name)? {
-                            self.boundary(global, segment, section, end)?;
+                            self.boundary(global, segment, section, end, true)?;
                             continue;
                         }
                         match symbols.system(&name) {
@@ -906,7 +979,7 @@ impl Linker<'_> {
                 .any(|d| d.exports.contains(&name))
                 && let Some((segment, section, end)) = section_boundary(&name)?
             {
-                self.boundary(global, segment, section, end)?;
+                self.boundary(global, segment, section, end, unplaced_commons.is_none())?;
                 continue;
             }
             let ordinal = match self
@@ -937,9 +1010,16 @@ impl Linker<'_> {
             {
                 self.weak_names.insert(name.clone());
             }
-            self.imports.push((name.clone(), ordinal));
+            self.imports.push((name, ordinal));
             self.globals.set(global, Target::Import(id));
         }
+        Ok(())
+    }
+
+    fn prepare(&mut self, mut jit: Option<&mut dyn JitSymbols>) -> Result<()> {
+        let commons = self.select_definitions()?;
+        self.place_sections(commons)?;
+        self.resolve_imports(&mut jit, None)?;
         for dylib in &self.options.dylibs {
             self.weak_names.extend(
                 dylib
@@ -1067,6 +1147,7 @@ impl Linker<'_> {
         segment: &str,
         section: &str,
         end: bool,
+        place: bool,
     ) -> Result<()> {
         if !matches!(segment, "__TEXT" | "__DATA" | "__DATA_CONST") {
             return fail(format!("unsupported boundary segment `{segment}`"));
@@ -1078,6 +1159,9 @@ impl Linker<'_> {
             return fail(format!(
                 "boundary for reserved linker section `{section}` is unsupported"
             ));
+        }
+        if !place {
+            return Ok(());
         }
         let id = if let Some(id) = self
             .outputs
