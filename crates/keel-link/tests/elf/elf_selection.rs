@@ -37,6 +37,26 @@ fn link(requests: &[Request<'_>]) -> keel_link::Result<keel_link::elf::Executabl
 }
 
 #[test]
+fn a_new_common_reopens_the_earliest_strong_provider() {
+    let start = object(".text\n.globl _start\n_start: call first\nret\n");
+    let weak = object(".data\n.weak value\nvalue: .quad 1\n");
+    let strong = object(".data\n.globl value\nvalue: .quad 2\n");
+    let first = object(".text\n.globl first\nfirst: ret\n.comm value,8,8\n");
+    let lib = archive(&[
+        ("weak.o", &weak),
+        ("strong.o", &strong),
+        ("first.o", &first),
+        ("later.o", &strong),
+    ]);
+    let requests = [file("start.o", &start), file("lib.a", &lib)];
+    assert_eq!(
+        selected_names(&requests),
+        ["start.o", "lib.a(first.o)", "lib.a(strong.o)"]
+    );
+    link(&requests).unwrap();
+}
+
+#[test]
 fn circular_groups_rescan_only_their_archives_and_support_nesting() {
     let start = object(".text\n.globl _start\n_start:\ncall first\nret\n");
     let first = object(".text\n.globl first\nfirst:\ncall second\nret\n");
@@ -94,6 +114,27 @@ fn circular_groups_rescan_only_their_archives_and_support_nesting() {
         .unwrap_err()
         .contains("undefined symbol `first`")
     );
+}
+
+#[test]
+fn backward_demands_choose_the_earliest_provider_before_later_members() {
+    let early = object(".text\n.globl early\nearly: ret\n");
+    let mid = object(".text\n.globl mid\nmid: call early\nret\n");
+    let late = object(".text\n.globl late\nlate: ret\n");
+    let entry = object(".text\n.globl _start\n_start: call late\ncall mid\nret\n");
+    let ar = archive(&[
+        ("first.o", &early),
+        ("other.o", &early),
+        ("mid.o", &mid),
+        ("late.o", &late),
+        ("entry.o", &entry),
+    ]);
+    let requests = [file("a.a", &ar)];
+    assert_eq!(
+        selected_names(&requests),
+        ["a.a(entry.o)", "a.a(mid.o)", "a.a(first.o)", "a.a(late.o)"]
+    );
+    link(&requests).unwrap();
 }
 
 #[test]

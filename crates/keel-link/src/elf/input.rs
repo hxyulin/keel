@@ -287,38 +287,65 @@ fn prepare_requests<'a>(requests: &[Request<'a>], entry: &str) -> Result<Prepare
                     remaining[index] = Some(members);
                 }
                 let members = remaining[index].as_mut().expect("archive was parsed");
-                loop {
-                    // Stable slots preserve earliest-eligible archive order. Only
-                    // selection-dependent plans change when a relevant signature wins.
-                    let mut candidate = None;
-                    for (index, member) in members.iter_mut().enumerate() {
-                        let Some(member) = member else {
-                            continue;
-                        };
-                        if let Err(error) = member.prepare(&signatures) {
-                            return Err(format!("{}: {error}", member.name).into());
+                // Keep the input-order frontier lazy. An earlier member needs
+                // another visit only for new demand, a common that can be
+                // replaced, or a change to its COMDAT selection.
+                let mut providers = Map::<&str, (usize, Option<usize>)>::default();
+                let mut groups_seen = BTreeSet::new();
+                let mut ready = BTreeSet::<usize>::new();
+                let mut unseen = 0..members.len();
+                while let Some(i) = ready.pop_first().or_else(|| unseen.next()) {
+                    let Some(member) = &mut members[i] else {
+                        continue;
+                    };
+                    if let Err(error) = member.prepare(&signatures) {
+                        return Err(format!("{}: {error}", member.name).into());
+                    }
+                    let plan = member.selection.as_ref().expect("member was prepared");
+                    if !whole_archive
+                        && !plan.symbols.defined.iter().any(|(name, rank)| {
+                            (required.contains(name) && !defined.contains_key(name))
+                                || (defined.get(name) == Some(&2) && *rank == 3)
+                        })
+                    {
+                        groups_seen.extend(plan.groups.signatures.iter().cloned());
+                        for (&name, &rank) in &plan.symbols.defined {
+                            let (_, strong) = providers.entry(name).or_insert((i, None));
+                            if rank == 3 {
+                                strong.get_or_insert(i);
+                            }
                         }
-                        let summary = member
-                            .selection
-                            .as_ref()
-                            .expect("member selection was prepared");
-                        if whole_archive
-                            || summary.symbols.defined.iter().any(|(n, rank)| {
-                                (required.contains(n) && !defined.contains_key(n))
-                                    || (defined.get(n) == Some(&2) && *rank == 3)
-                            })
-                        {
-                            candidate = Some(index);
-                            break;
+                        continue;
+                    }
+                    let (member, summary) = members[i].take().expect("occupied member").select();
+                    if member
+                        .groups
+                        .signatures
+                        .iter()
+                        .any(|s| groups_seen.contains(s))
+                    {
+                        // A discarded group can invalidate a cached provider.
+                        // Rebuild in order to retain the first diagnostic too.
+                        unseen = 0..members.len();
+                        groups_seen.clear();
+                        providers.clear();
+                        ready.clear();
+                    } else if !providers.is_empty() {
+                        for name in &summary.required {
+                            if !defined.contains_key(name)
+                                && let Some(&(provider, _)) = providers.get(name)
+                            {
+                                ready.insert(provider);
+                            }
+                        }
+                        for (name, rank) in &summary.defined {
+                            if *rank == 2
+                                && let Some(&(_, Some(strong))) = providers.get(name)
+                            {
+                                ready.insert(strong);
+                            }
                         }
                     }
-                    let Some(index) = candidate else {
-                        break;
-                    };
-                    let member = members[index]
-                        .take()
-                        .expect("candidate occupies its member slot");
-                    let (member, summary) = member.select();
                     concrete.push((member.name.clone(), member.bytes));
                     signatures.extend(member.groups.signatures.iter().cloned());
                     absorb(summary, &mut defined, &mut required);
