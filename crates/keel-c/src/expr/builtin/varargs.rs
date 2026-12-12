@@ -20,7 +20,8 @@ impl<'a> Parser<'a> {
                 if ty.is_complex() {
                     return Err(Error::new(loc, "complex va_arg is not supported"));
                 }
-                if !ty.is_scalar() {
+                let darwin_vector = self.target == Target::Aarch64AppleDarwin && ty.is_vector();
+                if !ty.is_scalar() && !darwin_vector {
                     return Err(Error::new(loc, "`va_arg` of a non-scalar"));
                 }
                 let ap = self.va_list_addr(ap)?;

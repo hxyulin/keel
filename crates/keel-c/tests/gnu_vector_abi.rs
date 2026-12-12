@@ -337,12 +337,13 @@ fn clang_behavior_and_bidirectional_vector_abi() {
 }
 
 #[test]
-fn darwin_homogeneous_vector_aggregates_match_clang() {
+fn darwin_vector_aggregates_and_varargs_match_clang() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gnu-vector-hva");
     fs::create_dir_all(&dir).unwrap();
     let types = r#"
         typedef int V __attribute__((vector_size(16)));
         typedef float F __attribute__((vector_size(16)));
+        typedef int D __attribute__((vector_size(8)));
         struct One { V a; };
         struct Two { V a; F b; };
         struct Four { V a[4]; };
@@ -357,6 +358,24 @@ fn darwin_homogeneous_vector_aggregates_match_clang() {
         harness.push_str(&format!("struct {name} cb_{name}(struct {name} s){{return s;}}\nextern struct {name} k_{name}(struct {name});\nextern struct {name} k_overflow_{name}(V,V,V,V,V,V,V,struct {name});\n"));
         main.push_str(&format!("{{struct {name} s={{0}}; unsigned char *p=(unsigned char*)&s; for(unsigned i=0;i<sizeof s;i++)p[i]=(unsigned char)(i*13+7); struct {name} r=k_{name}(s);if(memcmp(&r,&s,sizeof s))return __LINE__;V v={{1,2,3,4}};r=k_overflow_{name}(v,v,v,v,v,v,v,s);if(memcmp(&r,&s,sizeof s))return __LINE__;}}\n"));
     }
+    // The first D leaves a gap before V. The second D must advance by only 8.
+    source.push_str(
+        r#"
+        int k_variadic(int tag, ...) {
+            __builtin_va_list ap;
+            __builtin_va_start(ap, tag);
+            D a = __builtin_va_arg(ap, D);
+            V b = __builtin_va_arg(ap, V);
+            D c = __builtin_va_arg(ap, D);
+            int tail = __builtin_va_arg(ap, int);
+            __builtin_va_end(ap);
+            return a[0] == 1 && a[1] == 2 && b[0] == 3 && b[1] == 4 &&
+                   b[2] == 5 && b[3] == 6 && c[0] == 7 && c[1] == 8 && tail == 9;
+        }
+        "#,
+    );
+    harness.push_str("extern int k_variadic(int, ...);\n");
+    main.push_str("if (!k_variadic(0, (D){1,2}, (V){3,4,5,6}, (D){7,8}, 9)) return __LINE__;\n");
     main.push_str("return 0;}\n");
     harness.push_str(&main);
     fs::write(dir.join("harness.c"), harness).unwrap();

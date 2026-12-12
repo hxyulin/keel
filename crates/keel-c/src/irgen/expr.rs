@@ -631,9 +631,6 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 }
                 let addr = self.val(ap)?;
                 match &e.ty {
-                    Ty::Vector(..) => {
-                        return Err(Error::new(e.loc, "va_arg of a vector is not supported"));
-                    }
                     Ty::Int(k) if k.size_with_layout(self.g.p.c_layout) < 4 => {
                         let v = self.b.ins().va_arg(Type::I32, addr);
                         self.b

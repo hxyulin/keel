@@ -265,6 +265,15 @@ fn eight_byte_vectors_round_trip_on_native_targets() {
 
 #[test]
 fn unsupported_vectors_are_diagnosed() {
+    for target in [Target::Aarch64LinuxGnu, Target::X86_64LinuxGnu] {
+        let source = "typedef int V __attribute__((vector_size(16))); \
+                      V f(__builtin_va_list a) { return __builtin_va_arg(a, V); }";
+        let error = compile(source, target).unwrap_err();
+        assert!(
+            error.message.contains("`va_arg` of a non-scalar"),
+            "{error}"
+        );
+    }
     for target in Target::NATIVE {
         for source in [
             "typedef int V __attribute__((ext_vector_type(4)));",
@@ -334,7 +343,6 @@ fn vector_attributes_keep_declarator_ownership() {
             "int f(void) __attribute__((vector_size(16)));",
             "struct __attribute__((vector_size(16))) S { int x; };",
             "struct S { int x; } __attribute__((vector_size(16)));",
-            "typedef int V __attribute__((vector_size(16))); V f(void){__builtin_va_list a;return __builtin_va_arg(a,V);}",
             "typedef int V __attribute__((vector_size(16))); int f(volatile V *p){return (*p)[0];}",
             "typedef int V __attribute__((vector_size(16))); typedef unsigned U __attribute__((vector_size(16))); typedef V A; typedef U A;",
         ] {

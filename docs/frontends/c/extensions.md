@@ -960,12 +960,14 @@ Supported expressions:
 - Bounded `__builtin_shufflevector` permutations with matching input/result
   shapes and constant in-range indices; see the
   [C x86 intrinsic subset](../../targets/x86_64/intrinsics.md) for the builtin and header contract.
+- On Darwin arm64, `va_arg` reads 8-byte and 16-byte vectors from stack slots
+  aligned to their width. Linux targets reject vector `va_arg` in C.
 
 Two vector operands must have the same C vector type; implicit conversions
 between distinct vectors are diagnosed. The bounded scalar broadcasts below
-also preserve that vector type. Integer vector division/remainder, floating bitwise operations, vector logical
-operators/conditions, vector `!`, and reading vectors with `va_arg` are
-unsupported. Initializer designators into vector lanes are unsupported.
+also preserve that vector type. Integer vector division and remainder, floating
+bitwise operations, vector logical operators and vector conditions are unsupported.
+Initializer designators into vector lanes are unsupported.
 
 The backend may expand an operation into scalar **lanes**, preserving the full
 vector type, layout and ABI; that is distinct from ignoring the type attribute.
