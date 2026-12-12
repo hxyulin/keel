@@ -223,18 +223,20 @@ pub fn run(func: &mut Function) -> bool {
     let mut blocks: Scratch<Block> = Scratch::new();
     blocks.extend(func.blocks());
     for &block in &blocks {
-        // Normalizing rewrites payloads in place; the layout does not change.
-        for i in 0..func.block_insts(block).len() {
-            let inst = func.block_insts(block)[i];
-            if !needs_normalize(func, func.inst_data(inst)) {
-                continue;
-            }
+        // Scan the slice until a rewrite needs a mutable borrow. Rewriting
+        // the instruction leaves its position and the rest of the layout intact.
+        let mut start = 0;
+        while let Some((offset, &inst)) = func.block_insts(block)[start..]
+            .iter()
+            .enumerate()
+            .find(|&(_, &inst)| needs_normalize(func, func.inst_data(inst)))
+        {
             let mut data = func.inst_data(inst).clone();
             normalize(func, &mut data);
-            if data != *func.inst_data(inst) {
-                *func.inst_data_mut(inst) = data;
-                changed = true;
-            }
+            debug_assert_ne!(data, *func.inst_data(inst));
+            *func.inst_data_mut(inst) = data;
+            changed = true;
+            start += offset + 1;
         }
     }
     changed
