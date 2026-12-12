@@ -604,6 +604,68 @@ data @plain = align 8 {{ i64 0 }}
 }
 
 #[test]
+fn x86_reuses_external_indexed_bases_in_call_free_loops() {
+    let body = |name: &str, call: &str| {
+        format!(
+            "func @{name}(i64) -> i8 {{
+entry(v0: i64):
+    jump head(v0)
+head(v1: i64):
+    v2 = symbol_addr @table
+    v3 = ptradd v2, v1
+    v4 = load.i8 v3
+    v5 = symbol_addr @cell
+    v6 = load.i8 v5
+    brif v4, next, done(v6)
+next:
+    {call}
+    v7 = iconst.i64 1
+    v8 = isub v1, v7
+    v9 = symbol_addr @table
+    v10 = ptradd v9, v8
+    v11 = load.i8 v10
+    v12 = symbol_addr @cell
+    v13 = load.i8 v12
+    brif v11, head(v8), done(v13)
+done(v14: i8):
+    return v14
+}}
+"
+        )
+    };
+    let original = keel_ir::parse(&format!(
+        "decl data @table\ndecl data @cell\ndecl @observe()\n{}{}",
+        body("leaf", ""),
+        body("with_call", "call @observe()")
+    ))
+    .unwrap();
+    for (target, hoisted) in [
+        (keel_opt::VectorTarget::X86Sse2, true),
+        (keel_opt::VectorTarget::Aarch64Neon, false),
+    ] {
+        let mut module = original.clone();
+        keel_opt::run_passes_for_target(&mut module, &["loop-addresses"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        for (index, f) in module.functions.iter().enumerate() {
+            let blocks: Vec<_> = f.blocks().collect();
+            let address_blocks = |name| {
+                f.layout_insts()
+                    .filter_map(|(block, inst)| match *f.inst_data(inst) {
+                        InstData::SymbolAddr { symbol } if f.symbol_name(symbol) == name => {
+                            blocks.iter().position(|&b| b == block)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let expected: &[usize] = if index == 0 && hoisted { &[0] } else { &[1, 2] };
+            assert_eq!(address_blocks("table"), expected);
+            assert_eq!(address_blocks("cell"), [1, 2]);
+        }
+    }
+}
+
+#[test]
 fn balanced_motion_hoists_from_short_loops_and_keeps_costly_constants() {
     let function = |padding: usize| {
         let mut last = "v7".to_string();

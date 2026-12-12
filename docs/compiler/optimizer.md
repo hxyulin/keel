@@ -167,7 +167,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `dce` | Mark from pinned instructions; dead block parameters die with their arguments; lifetime markers stay only while another needed instruction addresses their slot |
 | `gcm`, `gcm-size` | Global code motion; Size preserves adjacent compare/branch pairs when rematerializing branch arguments |
 | `gcm-balanced` | Code motion out of loops, upwards only from short ones, that keeps costly constants in place |
-| `loop-addresses` | Compute thread-local addresses outside loops |
+| `loop-addresses` | Reuse thread-local and x86-64 indexed external addresses in loops |
 | `x86-size-local` | Shorten wrapping sums, scaled fields, read/write addresses, and null comparisons before x86 instruction selection |
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
 | `terminal-merge`, `terminal-merge-size` | Share equivalent terminal blocks with nonescaping local definitions. Size can pass a few varying scalar inputs on x86 |
@@ -473,7 +473,9 @@ when materializing them in a register would require a full-width `movabs`.
 
 A thread-local address can be a call rather than an instruction or two.
 Balanced and Full run `loop-addresses` after code motion to move these
-addresses out of loops again.
+addresses out of loops again. On x86-64 the pass also shares duplicate bases
+of indexed external data accesses from the preheader of an innermost loop
+without calls. This avoids repeated GOT loads in position-independent code.
 
 Repeating GVN and GCM to a fixed point would undo this placement, so GCM runs
 last in each Full round. Size runs `gcm-size,gvn-size,gcm-size,dce` after its last
