@@ -288,28 +288,29 @@ fn forwarding_target(func: &Function, incoming: &BlockCall) -> Option<BlockCall>
 pub(crate) fn skip_forwarding_blocks(func: &mut Function) -> bool {
     // Removing a forwarding block's parameters is only legal when all
     // their uses are in that block's jump. Resolve aliases before checking.
-    // Only a jump-only block can forward, and one without parameters has
-    // nothing to escape, so the use scan is skipped when no block has both.
-    let mut escaping = Scratch::filled(func.num_blocks(), false);
-    let mut forwarding = Scratch::filled(func.num_blocks(), false);
+    let mut eligible = Scratch::filled(func.num_blocks(), false);
     let mut any = false;
+    let mut has_params = false;
     for block in func.blocks() {
         if let [only] = func.block_insts(block)
-            && matches!(func.inst_data(*only), InstData::Jump { .. })
-            && !func.block_params(block).is_empty()
+            && let InstData::Jump { dest } = func.inst_data(*only)
+            && dest.block != block
         {
-            forwarding[block.index()] = true;
+            eligible[block.index()] = true;
             any = true;
+            has_params |= !func.block_params(block).is_empty();
         }
     }
-    if any {
+    if !any {
+        return false;
+    }
+    if has_params {
         for (block, inst) in func.layout_insts() {
             func.inst_data(inst).for_each_operand(|value| {
                 if let ValueDef::Param(def, _) = func.value_def(func.resolve(value))
                     && def != block
-                    && forwarding[def.index()]
                 {
-                    escaping[def.index()] = true;
+                    eligible[def.index()] = false;
                 }
             });
         }
@@ -325,7 +326,7 @@ pub(crate) fn skip_forwarding_blocks(func: &mut Function) -> bool {
             let dest = &func.inst_data(term).branch_dests()[i];
             // A block that forwards to itself through others would loop
             // forever here; one step per round is enough.
-            if dest.block == block || escaping[dest.block.index()] {
+            if dest.block == block || !eligible[dest.block.index()] {
                 continue;
             }
             // An invoke's destinations take no arguments.
@@ -392,17 +393,16 @@ pub(crate) fn merge_small_blocks(func: &mut Function, max_insts: usize) -> bool 
     for &pred in &blocks {
         // A block consumed from later in the snapshot has no instructions.
         while let Some(&term) = func.block_insts(pred).last() {
-            let dest = match func.inst_data(term) {
+            let block = match func.inst_data(term) {
                 InstData::Jump { dest }
                     if dest.block != pred
                         && edges[dest.block.index()] == 1
                         && Some(dest.block) != func.entry_block() =>
                 {
-                    dest.clone()
+                    dest.block
                 }
                 _ => break,
             };
-            let block = dest.block;
             if func
                 .block_insts(pred)
                 .len()
@@ -411,7 +411,9 @@ pub(crate) fn merge_small_blocks(func: &mut Function, max_insts: usize) -> bool 
             {
                 break;
             }
-            for (&param, &arg) in func.block_params(block).to_vec().iter().zip(&dest.args) {
+            for i in 0..func.block_params(block).len() {
+                let param = func.block_params(block)[i];
+                let arg = func.inst_data(term).branch_dests()[0].args[i];
                 func.replace_all_uses(param, arg);
             }
             func.remove_inst(term);

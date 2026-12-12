@@ -40,6 +40,26 @@ impl Analysis {
             .get_or_init(|| LoopInfo::compute(func, &self.cfg, &self.dom))
     }
 
+    /// Other blocks that could use a definition in `block`, in layout
+    /// order. Reachable users must be dominated by the definition. Unreachable
+    /// blocks can still refer to it and prevent a rewrite. Propagate the mark
+    /// once in RPO to avoid walking long dominator chains for each block.
+    pub(crate) fn possible_users<'a>(
+        &'a self,
+        f: &'a Function,
+        block: Block,
+    ) -> impl Iterator<Item = Block> + 'a {
+        let mut dominated = crate::scratch::Scratch::filled(f.num_blocks(), false);
+        dominated[block.index()] = true;
+        for &b in self.dom.rpo() {
+            if let Some(idom) = self.dom.idom(b) {
+                dominated[b.index()] |= dominated[idom.index()];
+            }
+        }
+        f.blocks()
+            .filter(move |&b| b != block && (dominated[b.index()] || !self.dom.is_reachable(b)))
+    }
+
     /// Whether `func` still has the CFG this was computed from.
     fn matches(&self, func: &Function) -> bool {
         if func.num_blocks() != self.num_blocks {

@@ -64,6 +64,9 @@ fn run_with_policy(f: &mut Function, policy: Policy) -> bool {
     let instructions = f.layout_insts().count();
     let mut work = MAX_WORK;
     for join in joins {
+        if work < instructions + EDGE_WORK {
+            break;
+        }
         changed |= thread(f, join, instructions, &mut work, policy);
     }
     if changed {
@@ -153,9 +156,10 @@ fn thread(
     let Some((&term, body)) = f.block_insts(join).split_last() else {
         return false;
     };
-    let InstData::Brif { cond, mut dests } = f.inst_data(term).clone() else {
+    let InstData::Brif { cond, dests } = f.inst_data(term) else {
         return false;
     };
+    let cond = *cond;
     if dests[0].block == dests[1].block
         || dests.iter().any(|dest| dest.block == join)
         || !body.iter().all(|&inst| {
@@ -234,7 +238,10 @@ fn thread(
     });
     let mut passed = [Vec::new(), Vec::new()];
     let mut users = Vec::new();
-    for (block, inst) in f.layout_insts().filter(|&(block, _)| block != join) {
+    for (block, inst) in analysis
+        .possible_users(f, join)
+        .flat_map(|b| f.block_insts(b).iter().map(move |&i| (b, i)))
+    {
         let mut arm = None;
         let mut valid = true;
         f.inst_data(inst).for_each_operand(|v| {
@@ -276,6 +283,7 @@ fn thread(
     };
     *work = left;
 
+    let mut dests = dests.clone();
     let params = f.block_params(join).to_vec();
     let mut replacements = [Vec::new(), Vec::new()];
     for (arm, dest) in dests.iter_mut().enumerate() {

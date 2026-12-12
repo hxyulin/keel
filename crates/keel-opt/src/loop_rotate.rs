@@ -2,9 +2,8 @@
 //! entry guard remains, so no body access executes on an empty loop.
 use crate::VectorTarget;
 use crate::loop_ir::{clone_inst, has_debug, remapped};
-use crate::scratch::Scratch;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{Block, EntityRef, Function, InstData as D, Value};
+use keel_ir::{Block, Function, InstData as D, Value};
 
 const MAX_FORWARD_BLOCKS: usize = 12;
 
@@ -66,15 +65,7 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     let D::Brif { dests, .. } = f.inst_data(branch) else {
         return false;
     };
-    let dests = dests.clone();
     if dests[0].block == dests[1].block || dests.iter().any(|dest| dest.block == h) {
-        return false;
-    }
-    let analysis = crate::analysis::get(f);
-    let (cfg, dom) = (&analysis.cfg, &analysis.dom);
-    let preds = cfg.preds(h);
-    // Every external predecessor still goes through the original guard.
-    if !matches!(mode, Rotation::BatchedTail) && !(2..=3).contains(&preds.len()) {
         return false;
     }
     // Only cheap total tests may be duplicated. In particular never duplicate a
@@ -93,6 +84,13 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
         {
             return false;
         }
+    }
+    let analysis = crate::analysis::get(f);
+    let (cfg, dom) = (&analysis.cfg, &analysis.dom);
+    let preds = cfg.preds(h);
+    // Every external predecessor still goes through the original guard.
+    if !matches!(mode, Rotation::BatchedTail) && !(2..=3).contains(&preds.len()) {
+        return false;
     }
     // Find the natural loop from its unique backedge. Early returns and the
     // common tail are exits, rather than extra blocks to absorb into the loop.
@@ -121,7 +119,7 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
         work.extend(cfg.preds(b).iter().copied());
     }
     // Either target can enter the body: `while !done()` exits on true.
-    let [first, second] = &*dests;
+    let [first, second] = &**dests;
     let entry = match (
         region.contains(&first.block),
         region.contains(&second.block),
@@ -177,20 +175,7 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     // same scan also discovers blocks needing forwarded values.
     let mut used = 0u16;
     let mut work = Vec::new();
-    // Testing each block's dominance would walk the whole dominator chain.
-    let mut dominated = Scratch::filled(f.num_blocks(), false);
-    dominated[h.index()] = true;
-    for &b in dom.rpo() {
-        if let Some(idom) = dom.idom(b) {
-            dominated[b.index()] |= dominated[idom.index()];
-        }
-    }
-    for b in f.blocks() {
-        // The verifier enforces dominance for reachable uses. Keep scanning
-        // unreachable blocks, whose uses can still rule out rotation.
-        if b == h || (dom.is_reachable(b) && !dominated[b.index()]) {
-            continue;
-        }
+    for b in analysis.possible_users(f, h) {
         let mut uses_header = false;
         for &i in f.block_insts(b) {
             f.inst_data(i).for_each_operand(|v| {

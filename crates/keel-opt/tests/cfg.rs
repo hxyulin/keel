@@ -642,6 +642,7 @@ fn boolean_threading_keeps_nonlocal_comparisons_self_edges_and_merged_users() {
             return v1
         }";
     for source in [
+        local.replace("return v1", "return v1\nblock4:\n return v4"),
         local.replace("jump block1", "jump block4\nblock4:\n jump block1"),
         local
             .replace("brif v3, block2", "brif v3, block1(v3, v4)")
