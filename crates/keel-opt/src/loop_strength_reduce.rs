@@ -3,8 +3,9 @@
 //! No pointer arithmetic is widened and no load or potentially trapping operation
 //! is moved. Entry multiplication is pure, including on the zero-trip path.
 use crate::analysis::Analysis;
-use crate::counted_loop::{TwoBlockLoop, invariant};
-use crate::loop_ir::has_debug;
+use crate::counted_loop::{CountedLoop, TwoBlockLoop, invariant};
+use crate::ir_match::{binary_args, def, int_const};
+use crate::loop_ir::{clone_inst, has_debug};
 use keel_ir::{
     BinaryOp as B, Block, Function, InsertPoint, Inst, InstData as D, Type, Value, ValueDef,
 };
@@ -16,12 +17,6 @@ pub(crate) static LOOP_STRENGTH_REDUCE: crate::BuiltinPass = crate::BuiltinPass:
     crate::PassFamily::Other,
 );
 
-fn def(f: &Function, v: Value) -> Option<Inst> {
-    match f.value_def(f.resolve(v)) {
-        ValueDef::Result(i, 0) => Some(i),
-        _ => None,
-    }
-}
 /// A small two-block loop whose body is the `brif`'s first destination.
 fn shape(f: &Function, analysis: &Analysis, header: Block) -> Option<TwoBlockLoop> {
     TwoBlockLoop::find(f, analysis, header).filter(|l| {
@@ -31,6 +26,141 @@ fn shape(f: &Function, analysis: &Analysis, header: Block) -> Option<TwoBlockLoo
 fn emit(f: &mut Function, before: Inst, data: D) -> Value {
     let i = f.insert_inst(InsertPoint::Before(before), data);
     f.first_result(i)
+}
+
+fn offset_ptr(f: &mut Function, at: Inst, base: Value, offset: i64) -> Value {
+    let disp = emit(f, at, D::iconst(Type::I64, offset));
+    f.ins(InsertPoint::Before(at)).ptradd(base, disp)
+}
+
+/// Match a vector load from base + (sext(index) << log2(vector bytes)).
+fn wide_load(f: &Function, body: Block, inst: Inst) -> Option<(Inst, Value, i64, Value)> {
+    let D::Load { ty, addr, .. } = *f.inst_data(inst) else {
+        return None;
+    };
+    let bytes = ty.vector()?.bytes();
+    if !matches!(bytes, 32 | 64) {
+        return None;
+    }
+    let (ptr, [base, offset]) = binary_args(f, addr, B::Ptradd)?;
+    let (_, [extended, shift]) = binary_args(f, offset, B::Shl)?;
+    if f.inst_block(ptr) != body || int_const(f, shift)? != i64::from(bytes.trailing_zeros()) {
+        return None;
+    }
+    let D::Convert {
+        op: keel_ir::ConvertOp::Sext,
+        arg,
+        ..
+    } = *f.inst_data(def(f, extended)?)
+    else {
+        return None;
+    };
+    Some((ptr, base, i64::from(bytes), f.resolve(arg)))
+}
+
+/// During rotation, carry one pointer for wide loads of `a[i]` and
+/// `a[i - k]`. The original induction variable still controls the exit.
+pub(super) fn wide_stream(
+    f: &mut Function,
+    header: Block,
+    body: Block,
+    allow_pair: bool,
+) -> Option<Value> {
+    let [iv] = *f.block_params(header) else {
+        return None;
+    };
+    if f.value_type(iv) != Type::I32 {
+        return None;
+    }
+    let mut loads = f
+        .block_insts(body)
+        .iter()
+        .filter_map(|&inst| wide_load(f, body, inst));
+    let (current, base, stride, index) = loads.next()?;
+    if index != iv {
+        return None;
+    }
+    let (previous, _, _, shifted) =
+        loads.find(|&(_, p, n, i)| p == base && n == stride && i != iv)?;
+    let (_, [arg, distance]) = binary_args(f, shifted, B::Isub)?;
+    let distance = int_const(f, distance)?;
+    let mut analysis = None;
+    let counted = CountedLoop::find(f, &mut analysis, header)?;
+    let entry = counted.shape.entry;
+    let start = int_const(f, f.inst_data(entry).branch_dests()[0].args[0])?;
+    let end = int_const(f, counted.bound)?;
+    // The unit increment cannot wrap before the signed comparison fails.
+    // Check the other end too before distributing sext across subtraction.
+    if arg != iv
+        || !counted.signed
+        || start >= end
+        || distance <= 0
+        || start - distance < i64::from(i32::MIN)
+        || i32::try_from(-distance * stride).is_err()
+        || f.layout_insts().any(|(_, inst)| {
+            let data = f.inst_data(inst);
+            matches!(data, D::InlineAsm { .. }) || crate::gcm::observes_x86_flags(data)
+        })
+    {
+        return None;
+    }
+    if !invariant(f, &analysis?.dom, counted.shape.pre, base) {
+        let symbol = def(f, base)?;
+        if f.inst_block(symbol) != body || !matches!(f.inst_data(symbol), D::SymbolAddr { .. }) {
+            return None;
+        }
+        f.move_inst(symbol, InsertPoint::Before(entry));
+    }
+    let seed = offset_ptr(f, entry, base, start * stride);
+    let cursor = f.append_block_param(header, Type::Ptr);
+    let back = counted.shape.back;
+    f.inst_data_mut(entry).branch_dests_mut()[0].args.push(seed);
+    let delta = -distance * stride;
+    let disp = emit(f, previous, D::iconst(Type::I64, delta));
+    *f.inst_data_mut(previous) = D::Binary {
+        op: B::Ptradd,
+        args: [cursor, disp],
+    };
+    f.replace_all_uses(f.first_result(current), cursor);
+    f.remove_inst(current);
+
+    let insts = f.block_insts(body);
+    // With an even trip count, a second iteration needs no guard or
+    // cleanup loop. Clone in order so a store can feed the next load.
+    let pair = allow_pair
+        && (end - start) % 2 == 0
+        && insts.len() <= 18
+        && keel_ir::FunctionPolicy::resolve(&f.attrs).is_ok_and(|p| p.unroll != Some(false))
+        && insts.iter().all(|&i| match f.inst_data(i) {
+            D::Load { flags, .. } | D::Store { flags, .. } => !flags.volatile,
+            D::Binary { .. }
+            | D::VectorBinary { .. }
+            | D::Convert { .. }
+            | D::Iconst { .. }
+            | D::Jump { .. } => true,
+            _ => false,
+        });
+    if pair {
+        let original = insts[..insts.len() - 1].to_vec();
+        let mut map = keel_ir::fxhash::FxHashMap::default();
+        map.insert(iv, f.first_result(counted.step));
+        map.insert(cursor, offset_ptr(f, back, cursor, stride));
+        map.insert(
+            f.first_result(previous),
+            offset_ptr(f, back, cursor, stride + delta),
+        );
+        for i in original {
+            if i != previous {
+                clone_inst(f, InsertPoint::Before(back), i, &mut map);
+            }
+        }
+        let two = emit(f, back, D::iconst(Type::I32, 2));
+        let after = f.ins(InsertPoint::Before(back)).iadd(iv, two);
+        f.inst_data_mut(back).branch_dests_mut()[0].args[0] = after;
+    }
+    let next = offset_ptr(f, back, cursor, if pair { 2 * stride } else { stride });
+    f.inst_data_mut(back).branch_dests_mut()[0].args.push(next);
+    Some(cursor)
 }
 
 pub fn run(f: &mut Function) -> bool {

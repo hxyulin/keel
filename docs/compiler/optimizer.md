@@ -1264,6 +1264,15 @@ arguments still reach shared tails. Calls in the loop, source locations in
 the loop, debugger variable homes and cyclic bodies reject rotation. Empty
 lexical scopes alone allow rotation.
 
+On x86-64, a two-block loop loading 32- or 64-byte vectors at `a[i]` and
+`a[i - k]` can carry a pointer and use a constant byte displacement. The pass
+requires a signed, unit-step i32 counter with constant endpoints. It checks
+that the subtraction cannot wrap before moving the sign extension. In Full,
+a short body with an even trip count may run two iterations per backedge.
+Balanced keeps one iteration per backedge. Each store stays before the next
+iteration's loads, even when the rows overlap. Volatile accesses and
+`-fno-unroll-loops` disable pairing.
+
 Balanced runs `loop-rotate-reuse` after its epilogue. A rotated loop can become
 one block, where `load-reuse` keeps a repeatedly stored field in a register.
 

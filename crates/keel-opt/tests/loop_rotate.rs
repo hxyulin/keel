@@ -321,3 +321,87 @@ exit:
         assert_eq!(support::execute(&after.functions[0], &args), 0);
     }
 }
+
+#[test]
+fn x86_wide_rows_keep_the_signed_exit_and_reject_wrapping_offsets() {
+    let src = "func @mix(ptr) -> i32 {
+block0(v0: ptr):
+ v1 = iconst.i32 8
+ jump block1(v1)
+block1(v2: i32):
+ v3 = iconst.i32 2048
+ v4 = icmp.slt v2, v3
+ brif v4, block2, block3
+block2:
+ v5 = sext.i64 v2
+ v6 = iconst.i64 5
+ v7 = shl v5, v6
+ v8 = ptradd v0, v7
+ v9 = load.i8x32 v8
+ v10 = iconst.i32 8
+ v11 = isub v2, v10
+ v12 = sext.i64 v11
+ v13 = shl v12, v6
+ v14 = ptradd v0, v13
+ v15 = load.i8x32 v14
+ v16 = viadd v9, v15
+ store v16, v8
+ v17 = iconst.i32 1
+ v18 = iadd v2, v17
+ jump block1(v18)
+block3:
+ return v2
+}";
+    let run = |ir: &str, passes: &[&str]| {
+        let mut m = keel_ir::parse(ir).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        keel_opt::run_passes_for_target(&mut m, passes, keel_opt::VectorTarget::X86Sse2).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        m.to_string()
+    };
+    let balanced = run(src, &["loop-rotate-reuse"]);
+    assert!(!balanced.contains("sext"), "{balanced}");
+    assert_eq!(balanced.matches("load.i8x32").count(), 2, "{balanced}");
+    let rotate = |ir: &str| run(ir, &["loop-rotate", "dce"]);
+    let rows = rotate(src);
+    assert!(
+        rows.contains("iconst.i64 -256") && !rows.contains("sext"),
+        "{rows}"
+    );
+    assert!(
+        rows.contains("icmp.slt") && rows.matches("load.i8x32").count() == 4,
+        "{rows}"
+    );
+    assert!(
+        rows.contains("iconst.i64 -224") && rows.contains("iconst.i64 64"),
+        "{rows}"
+    );
+    // With distance one, the next iteration reads the row just stored.
+    let dependent = rotate(&src.replace("v10 = iconst.i32 8", "v10 = iconst.i32 1"));
+    let (first, second) = dependent.split_once("store ").unwrap();
+    assert_eq!(first.matches("load.i8x32").count(), 2, "{dependent}");
+    assert_eq!(second.matches("load.i8x32").count(), 2, "{dependent}");
+    let limit = rotate(&src.replace("v10 = iconst.i32 8", "v10 = iconst.i32 67108864"));
+    assert!(limit.contains("iconst.i64 -2147483648"), "{limit}");
+    for scalar_step in [
+        src.replace("2048", "2047"),
+        src.replace("-> i32 {", "-> i32 optimize(\"no-unroll-loops\") {"),
+        src.replace("store v16", "store volatile v16"),
+    ] {
+        let ir = rotate(&scalar_step);
+        assert_eq!(ir.matches("load.i8x32").count(), 2, "{ir}");
+        assert!(ir.contains("iconst.i64 -256"), "{ir}");
+    }
+    for variant in [
+        src.replacen("iconst.i32 8", "iconst.i32 -2147483648", 1),
+        src.replace("icmp.slt", "icmp.ult"),
+        src.replace("isub v2, v10", "isub v10, v2"),
+        src.replace("ptradd v0, v13", "ptradd v8, v13"),
+    ] {
+        let ir = rotate(&variant);
+        assert!(
+            ir.contains("sext") && !ir.contains("iconst.i64 -256"),
+            "{ir}"
+        );
+    }
+}

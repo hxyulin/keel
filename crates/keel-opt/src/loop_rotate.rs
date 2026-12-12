@@ -1,5 +1,6 @@
 //! Bounded guarded rotation. Header tests are copied to the latch; the original
 //! entry guard remains, so no body access executes on an empty loop.
+use crate::VectorTarget;
 use crate::loop_ir::{clone_inst, has_debug, remapped};
 use crate::scratch::Scratch;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
@@ -10,7 +11,7 @@ const MAX_FORWARD_BLOCKS: usize = 12;
 pub(crate) static LOOP_ROTATE: crate::BuiltinPass = crate::BuiltinPass::serial(
     "loop-rotate",
     "rotate small loops with early exits while retaining their entry guard",
-    |f, _| run(f),
+    |f, ctx| run(f, Rotation::Full(ctx.target)),
     crate::PassFamily::Other,
 );
 
@@ -19,8 +20,8 @@ pub(crate) static LOOP_ROTATE: crate::BuiltinPass = crate::BuiltinPass::serial(
 pub(crate) static LOOP_ROTATE_REUSE: crate::BuiltinPass = crate::BuiltinPass::new(
     "loop-rotate-reuse",
     "rotate loops, then reuse loads in the functions that changed",
-    |f, _| {
-        if !run(f) {
+    |f, ctx| {
+        if !run(f, Rotation::Balanced(ctx.target)) {
             return false;
         }
         crate::simplify_cfg::run(f);
@@ -31,14 +32,21 @@ pub(crate) static LOOP_ROTATE_REUSE: crate::BuiltinPass = crate::BuiltinPass::ne
     },
 );
 
-fn run(f: &mut Function) -> bool {
+#[derive(Clone, Copy)]
+enum Rotation {
+    Balanced(VectorTarget),
+    Full(VectorTarget),
+    BatchedTail,
+}
+
+fn run(f: &mut Function, mode: Rotation) -> bool {
     if has_debug(f) {
         return false;
     }
     let headers: Vec<_> = f.blocks().collect();
     let mut changed = false;
     for h in headers {
-        changed |= rotate(f, h, false);
+        changed |= rotate(f, h, mode);
     }
     changed
 }
@@ -46,9 +54,9 @@ fn run(f: &mut Function) -> bool {
 /// Versioned batching creates several guarded entries to its original tail.
 /// Keep that admission local rather than changing ordinary loop rotation.
 pub(crate) fn rotate_batched_tail(f: &mut Function, h: Block) -> bool {
-    rotate(f, h, true)
+    rotate(f, h, Rotation::BatchedTail)
 }
-fn rotate(f: &mut Function, h: Block, batched: bool) -> bool {
+fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     let Some((&branch, tests)) = f.block_insts(h).split_last() else {
         return false;
     };
@@ -66,7 +74,7 @@ fn rotate(f: &mut Function, h: Block, batched: bool) -> bool {
     let (cfg, dom) = (&analysis.cfg, &analysis.dom);
     let preds = cfg.preds(h);
     // Every external predecessor still goes through the original guard.
-    if !batched && !(2..=3).contains(&preds.len()) {
+    if !matches!(mode, Rotation::BatchedTail) && !(2..=3).contains(&preds.len()) {
         return false;
     }
     // Only cheap total tests may be duplicated. In particular never duplicate a
@@ -227,6 +235,16 @@ fn rotate(f: &mut Function, h: Block, batched: bool) -> bool {
         keep
     });
     let tests = tests.to_vec();
+    if body == latch
+        && matches!(
+            mode,
+            Rotation::Balanced(VectorTarget::X86Sse2) | Rotation::Full(VectorTarget::X86Sse2)
+        )
+        && let Some(cursor) =
+            crate::loop_strength_reduce::wide_stream(f, h, body, matches!(mode, Rotation::Full(_)))
+    {
+        carried.push(cursor);
+    }
     let body_map: FxHashMap<_, _> = carried
         .iter()
         .map(|&v| (v, f.append_block_param(body, f.value_type(v))))
