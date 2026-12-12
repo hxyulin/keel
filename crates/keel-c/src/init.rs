@@ -22,6 +22,7 @@ struct Slot<'a> {
     sugar: Sugar<'a>,
     offset: u64,
     bits: Option<BitField>,
+    static_storage: bool,
 }
 
 /// Arrays derive child positions on demand; record children retain member order.
@@ -32,6 +33,7 @@ enum SubSlots<'a> {
         offset: u64,
         size: u64,
         len: u64,
+        static_storage: bool,
     },
     Members(Vec<Slot<'a>>),
 }
@@ -45,11 +47,13 @@ impl<'a> SubSlots<'a> {
                 offset,
                 size,
                 len,
+                static_storage,
             } => ((index as u64) < *len).then(|| Slot {
                 ty: *elem,
                 sugar: *sugar,
                 offset: offset + index as u64 * size,
                 bits: None,
+                static_storage: *static_storage,
             }),
             Self::Members(slots) => slots.get(index).copied(),
         }
@@ -59,13 +63,19 @@ impl<'a> SubSlots<'a> {
 impl<'a> Parser<'a> {
     /// The initializer after `=` for an object of type `ty`. Returns the
     /// items and the type, completed if it was an array of unknown length.
-    pub(crate) fn initializer(&mut self, ty: &Ty<'a>, sugar: Sugar<'a>) -> R<(Init<'a>, Ty<'a>)> {
+    pub(crate) fn initializer(
+        &mut self,
+        ty: &Ty<'a>,
+        sugar: Sugar<'a>,
+        static_storage: bool,
+    ) -> R<(Init<'a>, Ty<'a>)> {
         let mut items = Vec::new();
         let slot = Slot {
             ty: *ty.unatomic(),
             sugar,
             offset: 0,
             bits: None,
+            static_storage,
         };
         let count = self.init_braced_or_expr(&slot, &mut items)?;
         let ty = match ty {
@@ -287,6 +297,7 @@ impl<'a> Parser<'a> {
                 offset: slot.offset,
                 size: self.size_of(&elem),
                 len: n,
+                static_storage: slot.static_storage,
             },
             Ty::Vector(elem, shape) => SubSlots::Members(
                 (0..shape.lanes())
@@ -295,6 +306,7 @@ impl<'a> Parser<'a> {
                         sugar: Sugar::Plain,
                         offset: slot.offset + u64::from(i) * self.size_of(elem),
                         bits: None,
+                        static_storage: slot.static_storage,
                     })
                     .collect(),
             ),
@@ -309,6 +321,7 @@ impl<'a> Parser<'a> {
                         sugar: m.sugar,
                         offset: slot.offset + m.offset,
                         bits: m.bits,
+                        static_storage: slot.static_storage,
                     });
                 SubSlots::Members(if def.is_union {
                     named.take(1).collect()
@@ -404,12 +417,24 @@ impl<'a> Parser<'a> {
             }
             return Ok(1);
         }
-        let unbounded = matches!(slot.ty, Ty::Array(ArrayTy { len: None, .. }));
+        let unbounded = match slot.ty {
+            Ty::Array(ArrayTy {
+                elem, len: None, ..
+            }) => Some((*elem, slot.sugar.array_element(&self.typedefs, self.arena))),
+            _ => None,
+        };
         let subs = self.sub_slots(slot);
-        // At file scope a run of integer literals only needs its final
-        // bytes. Local initializers must keep their individual stores.
-        let pack = self.fs.is_none()
-            && matches!(slot.ty, Ty::Array(a) if matches!(a.elem, Ty::Int(_)) && self.size_of(&a.elem) <= 8);
+        // Static integer literals only need their final bytes. Automatic
+        // objects keep their individual stores.
+        let pack = if slot.static_storage
+            && let Ty::Array(a) = slot.ty
+            && let Ty::Int(kind) = a.elem
+        {
+            let width = kind.size_with_layout(self.c_layout) as usize;
+            (width <= 8).then_some((width, kind == IntKind::Bool))
+        } else {
+            None
+        };
         let mut bytes = Vec::new();
         let mut start = 0;
         let mut next = 0usize;
@@ -424,19 +449,17 @@ impl<'a> Parser<'a> {
                 next = index + n - 1;
                 range = (n, self.size_of(&sub.ty));
                 sub
-            } else if unbounded {
-                let Ty::Array(&ArrayTy { elem, .. }) = slot.ty else {
-                    unreachable!()
-                };
+            } else if let Some((elem, sugar)) = unbounded {
                 self.checked_array_size(&elem, next as u64 + 1, loc)?;
                 Slot {
                     ty: *elem.unatomic(),
-                    sugar: slot.sugar.array_element(&self.typedefs, self.arena),
+                    sugar,
                     offset: slot
                         .offset
                         .checked_add(next as u64 * self.size_of(&elem))
                         .ok_or_else(|| Error::new(loc, "initializer size overflow"))?,
                     bits: None,
+                    static_storage: slot.static_storage,
                 }
             } else {
                 self.check_positional_init(slot, loc)?;
@@ -445,8 +468,20 @@ impl<'a> Parser<'a> {
                     None => return Err(Error::new(loc, "too many initializers")),
                 }
             };
-            let literal = if pack && !designated {
-                self.lone_int_initializer(sub.ty)
+            let literal = if let Some((width, boolean)) = pack
+                && !designated
+                && let Tok::Int { value, .. } = self.peek()
+                && self.next_is_initializer_delimiter()
+            {
+                self.advance();
+                // The literal's type holds its value. Keel's conversion to a
+                // non-boolean integer keeps the low bits of that value.
+                let value = if boolean {
+                    u64::from(value != 0)
+                } else {
+                    value
+                };
+                Some((value, width))
             } else {
                 None
             };
@@ -458,14 +493,11 @@ impl<'a> Parser<'a> {
                 bytes.clear();
             }
             let first = items.len();
-            if let Some(literal) = literal {
-                let ExprKind::Int(value) = literal.kind else {
-                    unreachable!()
-                };
+            if let Some((value, width)) = literal {
                 if bytes.is_empty() {
                     start = sub.offset;
                 }
-                bytes.extend_from_slice(&value.to_le_bytes()[..self.size_of(&sub.ty) as usize]);
+                bytes.extend_from_slice(&value.to_le_bytes()[..width]);
             } else if self.is("[") || self.is(".") {
                 // `.a.b = ` or `[1].x =`: designators into the sub-object.
                 self.designated_rest(&sub, items)?;
@@ -558,6 +590,7 @@ impl<'a> Parser<'a> {
                     .checked_add(i as u64 * self.size_of(&elem))
                     .ok_or_else(|| Error::new(loc, "initializer size overflow"))?,
                 bits: None,
+                static_storage: slot.static_storage,
             };
             return Ok((i as usize, sub, (last as u64 - i as u64 + 1) as usize));
         }
@@ -576,6 +609,7 @@ impl<'a> Parser<'a> {
             sugar: found.member.sugar,
             offset: slot.offset + found.offset,
             bits: found.member.bits,
+            static_storage: slot.static_storage,
         };
         Ok((found.position, sub, 1))
     }
@@ -600,4 +634,63 @@ fn array_initializer_error(loc: Loc) -> Error {
         loc,
         "array initializer must be an initializer list or string literal",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strings::Strings;
+
+    #[test]
+    fn block_static_literals_pack_but_automatic_literals_keep_stores() {
+        let source = "
+            int get(unsigned i) {
+                static const unsigned char stored[] = {1, 258, 3, [1] = 11, 12, 2 + 5, 200};
+                const unsigned char automatic[] = {1, 2, 3};
+                return stored[i] + automatic[i];
+            }
+        ";
+        let arena = bumpalo::Bump::new();
+        let mut p = Parser::new(
+            source,
+            "initializers.c",
+            crate::Options::default().target,
+            Strings::new(&arena),
+        );
+        p.translation_unit().unwrap();
+
+        let stored = p.globals.iter().find(|g| g.symbol == "get.stored").unwrap();
+        assert!(matches!(stored.ty, Ty::Array(a) if a.len == Some(5)));
+        assert!(matches!(
+            stored.init.unwrap().items,
+            [
+                InitItem::Bytes {
+                    offset: 0,
+                    bytes: [1, 2, 3]
+                },
+                InitItem::Expr { offset: 1, .. },
+                InitItem::Bytes {
+                    offset: 2,
+                    bytes: [12]
+                },
+                InitItem::Expr { offset: 3, .. },
+                InitItem::Bytes {
+                    offset: 4,
+                    bytes: [200]
+                },
+            ]
+        ));
+
+        let Stmt::Init(_, init, _) = p.funcs[0].body[0] else {
+            panic!("expected an automatic initializer");
+        };
+        assert!(matches!(
+            init.items,
+            [
+                InitItem::Expr { offset: 0, .. },
+                InitItem::Expr { offset: 1, .. },
+                InitItem::Expr { offset: 2, .. },
+            ]
+        ));
+    }
 }

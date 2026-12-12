@@ -1653,7 +1653,7 @@ impl<'a> Parser<'a> {
                 "variably modified compound literals are not supported",
             ));
         }
-        let (init, ty) = self.initializer(&ty, sugar)?;
+        let (init, ty) = self.initializer(&ty, sugar, self.fs.is_none())?;
         Ok(self.initialized_compound_literal(ty, sugar, loc, init))
     }
 
@@ -1741,7 +1741,7 @@ impl<'a> Parser<'a> {
         else {
             return None;
         };
-        if !matches!(ty, Ty::Int(_)) || !matches!(self.peek_at(1), Tok::Punct("," | "}" | ";")) {
+        if !matches!(ty, Ty::Int(_)) || !self.next_is_initializer_delimiter() {
             return None;
         }
         let lit = mk(
@@ -1756,6 +1756,10 @@ impl<'a> Parser<'a> {
         };
         self.advance();
         Some(e)
+    }
+
+    pub(crate) fn next_is_initializer_delimiter(&self) -> bool {
+        matches!(self.peek_at(1), Tok::Punct("," | "}" | ";"))
     }
 
     pub(crate) fn rvalue(&mut self, e: Expr<'a>) -> Expr<'a> {

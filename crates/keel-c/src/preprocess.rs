@@ -2039,12 +2039,15 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 if last.text != "#"
                     && last.emission == Emission::Plain
                     && last.line == tail[keep - 2].line
-                    && self.can_emit_directly(tail, state)
                 {
                     // Keep one token on the same line. It resumes emission at
                     // the current column and prevents a later # starting a directive.
-                    self.emit(&tail[..keep - 1], false)?;
-                    keep = 1;
+                    if self.can_emit_directly(tail, state) {
+                        self.emit(&tail[..keep - 1], false)?;
+                        keep = 1;
+                    } else if self.emit_remapped_if_direct(tail, state, false)? {
+                        keep = 1;
+                    }
                 }
                 let start = chunk.len() - keep;
                 chunk.copy_within(start.., 0);
@@ -2091,6 +2094,39 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             && !line.iter().any(|t| self.candidate(t).is_some())
     }
 
+    /// Remap macro-free text a scan buffer at a time. Leave invalid
+    /// literals pending so the existing ordering of diagnostics applies.
+    fn emit_remapped_if_direct(
+        &mut self,
+        line: &[Token<'a>],
+        state: &FileState<'a>,
+        end_line: bool,
+    ) -> Result<bool, Diagnostic> {
+        if !state.pending.is_empty()
+            || (state.line_delta == 0 && same_file(line[0].file, state.logical_file))
+            || line
+                .iter()
+                .any(|t| t.emission == Emission::UnterminatedLiteral || self.candidate(t).is_some())
+        {
+            return Ok(false);
+        }
+        let tokens = if end_line {
+            line
+        } else {
+            &line[..line.len() - 1]
+        };
+        let mut mapped = self.buffer();
+        mapped.extend(tokens.iter().map(|t| Token {
+            file: state.logical_file,
+            line: (t.line as i64 + state.line_delta) as u32,
+            ..*t
+        }));
+        let result = self.emit(&mapped, end_line);
+        self.recycle(mapped);
+        result?;
+        Ok(true)
+    }
+
     /// Processes one physical line: text joins the pending run, and a
     /// directive first expands the pending run.
     fn physical_line(
@@ -2107,6 +2143,9 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             if active {
                 if self.can_emit_directly(physical, state) {
                     return self.emit(physical, true);
+                }
+                if self.emit_remapped_if_direct(physical, state, true)? {
+                    return Ok(());
                 }
                 let start = state.pending.len();
                 state.pending.extend_from_slice(physical);
@@ -3719,6 +3758,7 @@ mod scanner_tests {
             // Macro invocations and `#line` state across chunks.
             "#define F(a, b) a + b\nF(1,\n2) F\n(3,\n\n4)\n__LINE__\n",
             "#line 100 \"v.c\"\n__LINE__ __FILE__\n#line 7\n__LINE__\nlast\n",
+            "#line 100 \"v.c\"\nordinary\n#if 1\n\"unterminated\n",
             "int a;\n\n\n\n\n\n\n\n\n\n\nint b;\n",
             // A split must not start a directive, lose a line marker, or
             // separate a function-like macro from the rest of its invocation.
@@ -3748,19 +3788,21 @@ mod scanner_tests {
 
     #[test]
     fn long_ordinary_line_reuses_the_scan_buffer() {
-        let src = format!("// data\nunsigned char a[] = {{{}}};", "1,".repeat(16_384));
-        let (text, stats) = preprocess_inner::<true>(
-            &src,
-            "chunk.c",
-            &PreprocessOptions::default(),
-            &PreprocessDialect::default(),
-            None,
-            128,
-            None,
-        )
-        .unwrap();
-        assert_eq!(text, chunked(&src, usize::MAX));
-        assert!(stats.token_bytes < 4096 * std::mem::size_of::<Token>());
+        for prefix in ["// data", "#line 100 \"generated.c\""] {
+            let src = format!("{prefix}\nunsigned char a[] = {{{}}};", "1,".repeat(16_384));
+            let (text, stats) = preprocess_inner::<true>(
+                &src,
+                "chunk.c",
+                &PreprocessOptions::default(),
+                &PreprocessDialect::default(),
+                None,
+                128,
+                None,
+            )
+            .unwrap();
+            assert_eq!(text, chunked(&src, usize::MAX));
+            assert!(stats.token_bytes < 4096 * std::mem::size_of::<Token>());
+        }
     }
 
     /// Later inclusions skip a defined guard group and process the kept

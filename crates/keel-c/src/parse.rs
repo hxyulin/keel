@@ -2114,7 +2114,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 if init.is_none() && self.eat("=") {
-                    let (i, complete) = self.initializer(&ty, d.sugar)?;
+                    let (i, complete) = self.initializer(&ty, d.sugar, false)?;
                     ty = complete;
                     init = Some(i);
                 }
@@ -2328,7 +2328,7 @@ impl<'a> Parser<'a> {
             let ty = self.globals[g].ty;
             let (init, ty) = match inferred_init {
                 Some(init) => (init, ty),
-                None => self.initializer(&ty, d.sugar)?,
+                None => self.initializer(&ty, d.sugar, true)?,
             };
             let init = self.static_initializer(init);
             let global = &mut self.globals[g];
