@@ -489,6 +489,77 @@ fn compact_record_decoder(f: &Function) -> bool {
     reads && writes && calls <= 1 && acyclic_cfg(f)
 }
 
+/// Unrolled loops can have many short blocks. Inlining a helper that updates
+/// several caller locals lets promotion carry the cursors across those blocks.
+pub(super) fn stack_cursor_helper(f: &Function, limits: InlineLimits) -> bool {
+    if !f.local
+        || !f.attrs.inlinehint
+        || f.num_blocks() <= limits.callee_blocks * 2
+        || f.attrs.preserve_memory_faults
+        || !f.debug_vars.is_empty()
+        || !f.sig.returns.is_empty()
+        || !(2..=6).contains(&f.sig.params.len())
+        || f.sig
+            .params
+            .iter()
+            .any(|p| p.ty != Type::Ptr || p.purpose != Purpose::Normal)
+        || !at_most(f.blocks(), 36)
+        || f.stack_slots()
+            .map(|(_, slot)| u64::from(slot.size))
+            .sum::<u64>()
+            > MAX_STACK
+    {
+        return false;
+    }
+    let Some(entry) = f.entry_block() else {
+        return false;
+    };
+    let params = f.block_params(entry);
+    let (mut read, mut written) = (0u8, 0u8);
+    for (n, i) in code_insts(f).enumerate() {
+        if n >= limits.callee_instructions.min(MAX_INSTS) * 2 {
+            return false;
+        }
+        let (addr, mask) = match f.inst_data(i) {
+            InstData::Load { addr, flags, .. } if !flags.volatile => (*addr, &mut read),
+            InstData::Store { addr, flags, .. } if !flags.volatile => (*addr, &mut written),
+            InstData::Load { .. } | InstData::Store { .. } => return false,
+            _ => continue,
+        };
+        let addr = f.resolve(addr);
+        if let Some(index) = params.iter().position(|&param| param == addr) {
+            *mask |= 1 << index;
+        }
+    }
+    (read & written).count_ones() >= 2
+}
+
+pub(super) fn stack_cursor_call(caller: &Function, call: Inst) -> bool {
+    let InstData::Call { args, .. } = caller.inst_data(call) else {
+        return false;
+    };
+    if !(2..=6).contains(&args.len())
+        || caller.attrs.preserve_memory_faults
+        || !caller.debug_vars.is_empty()
+    {
+        return false;
+    }
+    let mut slots = Vec::with_capacity(args.len());
+    for &arg in args {
+        let Some(def) = crate::ir_match::def(caller, arg) else {
+            return false;
+        };
+        let InstData::StackAddr { slot } = *caller.inst_data(def) else {
+            return false;
+        };
+        if caller.stack_slot(slot).size > 8 || slots.contains(&slot) {
+            return false;
+        }
+        slots.push(slot);
+    }
+    true
+}
+
 pub(super) fn profitability_reason(
     f: &Function,
     full: bool,

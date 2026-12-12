@@ -19,6 +19,75 @@ fn run_for_target(
 }
 
 #[test]
+fn native_full_inlines_one_bounded_update_of_distinct_caller_slots() {
+    use keel_opt::VectorTarget::{Aarch64Neon, Portable, X86Sse2};
+
+    let chain = (1..35)
+        .map(|i| format!("block{i}:\n    jump block{}\n", i + 1))
+        .collect::<String>();
+    let source = format!(
+        "
+func @step(ptr, ptr) inlinehint local {{
+block0(v0: ptr, v1: ptr):
+    v2 = load.i64 v0
+    v3 = load.i64 v1
+    store v2, v1
+    store v3, v0
+    jump block1
+{chain}block35:
+    return
+}}
+
+func @caller(ptr, i64) {{
+    ss0 = stack_slot 8, align 8
+    ss1 = stack_slot 8, align 8
+block0(v0: ptr, v1: i64):
+    v2 = stack_addr ss0
+    v3 = stack_addr ss1
+    store v1, v2
+    store v1, v3
+    call @step(v2, v3)
+    return
+}}
+"
+    );
+    let observed = |source: &str, pass, target| outcome_on(source, pass, "caller", "step", target);
+    let full = "inline-cheap-reserve";
+    for target in [Aarch64Neon, X86Sse2] {
+        assert_eq!(observed(&source, full, target), "inlined");
+    }
+    assert_eq!(observed(&source, full, Portable), "profitability_blocks");
+    assert_eq!(
+        observed(&source, "inline-noninterposable", Aarch64Neon),
+        "profitability_blocks"
+    );
+    // The 36 blocks above contain 40 instructions before padding.
+    let padded = |n| {
+        source.replace(
+            "block35:",
+            &format!("block35:\n{}", "    store v3, v0\n".repeat(n)),
+        )
+    };
+    assert_eq!(observed(&padded(88), full, Aarch64Neon), "inlined");
+    let call = "call @step(v2, v3)";
+    for rejected in [
+        source.replace(call, "call @step(v2, v0)"),
+        source.replace(call, "call @step(v2, v2)"),
+        source.replace(call, &format!("{call}\n    {call}")),
+        source.replace(call, &format!("v4 = symbol_addr @step\n    {call}")),
+        source.replace("store v3, v0", "store v3, v1"),
+        source.replace("load.i64 v0", "load.i64 volatile v0"),
+        source.replace("block35:", "block35:\n    jump block36\nblock36:"),
+        padded(89),
+    ] {
+        assert_eq!(
+            observed(&rejected, full, Aarch64Neon),
+            "profitability_blocks"
+        );
+    }
+}
+
+#[test]
 fn aarch64_full_admits_a_bounded_pointer_scanner() {
     use keel_opt::VectorTarget::{Aarch64Neon, X86Sse2};
 
@@ -61,16 +130,7 @@ block0(v0: ptr, v1: ptr):
     return v2
 }
 ";
-    let observed = |source: &str, pass, target| {
-        let mut module = keel_ir::parse(source).unwrap();
-        run_for_target(&mut module, pass, target)
-            .invocations
-            .into_iter()
-            .flat_map(|entry| entry.inline_sites)
-            .find(|site| site.caller == "caller" && site.callee == "scan")
-            .unwrap()
-            .outcome
-    };
+    let observed = |source: &str, pass, target| outcome_on(source, pass, "caller", "scan", target);
     assert_eq!(
         observed(source, "inline-cheap-reserve", Aarch64Neon),
         "inlined"
@@ -178,16 +238,31 @@ block0(v0: ptr, v1: i32, v2: ptr):
     }
 }
 
-fn outcome(source: &str, pass: &str, caller: &str, callee: &str) -> String {
-    let mut m = keel_ir::parse(source).unwrap();
-    let r = run(&mut m, pass);
-    r.invocations
-        .iter()
-        .flat_map(|p| &p.inline_sites)
+fn outcome(source: &str, pass: &str, caller: &str, callee: &str) -> &'static str {
+    outcome_on(
+        source,
+        pass,
+        caller,
+        callee,
+        keel_opt::VectorTarget::Portable,
+    )
+}
+
+fn outcome_on(
+    source: &str,
+    pass: &str,
+    caller: &str,
+    callee: &str,
+    target: keel_opt::VectorTarget,
+) -> &'static str {
+    let mut module = keel_ir::parse(source).unwrap();
+    run_for_target(&mut module, pass, target)
+        .invocations
+        .into_iter()
+        .flat_map(|p| p.inline_sites)
         .find(|s| s.caller == caller && s.callee == callee)
         .unwrap()
         .outcome
-        .to_owned()
 }
 
 #[test]

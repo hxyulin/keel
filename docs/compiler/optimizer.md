@@ -490,6 +490,14 @@ wrapper already contains them, and freeze templates before the ordinary sites.
 Template instruction and stack costs are cached within that invocation.
 Caller stack checks and growth ledgers still use the current caller state.
 
+On AArch64 and x86-64, Full can inline a private `inlinehint` helper that
+updates two or more cursors through pointer arguments. The helper must
+return no value and have one direct call, with two to six distinct caller
+stack slots of at most eight bytes each. Address-taken helpers and volatile
+accesses do not qualify. This admits up to 36 short blocks, 128 instructions
+and 512 bytes of declared stack. The ordinary growth limits still apply.
+Stack promotion checks for escaping addresses after inlining.
+
 For x86-64 Linux and AArch64 macOS C at `-Os`, the frontend can give a large
 region of a repeatedly inlined private function one shared body. It keeps small
 validation checks inline ahead of a shared decoder. Outlining can share an unlikely path that resumes

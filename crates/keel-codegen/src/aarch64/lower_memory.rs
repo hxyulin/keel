@@ -87,8 +87,12 @@ impl FunctionCompiler<'_> {
             Type::Ptr => 8,
             ty => i64::from(ty.bytes().expect("a paired type")),
         };
+        // Rt always names the lower address. The two nonvolatile accesses
+        // cannot overlap and both already permit reordering of faults.
+        let descending = other_offset < offset;
+        let (offset, higher) = (offset.min(other_offset), offset.max(other_offset));
         if base != other_base
-            || other_offset.checked_sub(offset) != Some(bytes)
+            || higher.checked_sub(offset) != Some(bytes)
             || offset % bytes != 0
             || !(-64..=63).contains(&(offset / bytes))
             || base.is_some_and(|base| self.alloc.loc(base).is_none())
@@ -149,6 +153,7 @@ impl FunctionCompiler<'_> {
         if load && a == b {
             return false;
         }
+        let (a, b) = if descending { (b, a) } else { (a, b) };
         let base = if let Some(base) = base {
             Reg::x(self.use_reg(base, S0))
         } else {

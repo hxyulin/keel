@@ -46,6 +46,21 @@ block0(v0: ptr, v1: i64):
  store trap_ub v1, v4
  return v2
 }
+func @descending(ptr) -> i64 cc(c) {
+block0(v0: ptr):
+ v1 = iconst.i64 512
+ v2 = iconst.i64 504
+ v3 = ptradd v0, v1
+ v4 = ptradd v0, v2
+ v5 = iconst.i64 0
+ v6 = load.i64 trap_ub v3
+ v7 = load.i64 trap_ub v4
+ v8 = ptradd v0, v1
+ v9 = ptradd v0, v2
+ store trap_ub v7, v8
+ store trap_ub v5, v9
+ return v6
+}
 func @forward_pair(ptr) cc(c) {
 block0(v0: ptr):
  call @take_pair(v0)
@@ -79,11 +94,20 @@ block0(v0: ptr, v1: ptr):
         let text = request.text(&module).unwrap();
         let (_, stores) = text.split_once("\n_store_pair:\n").unwrap();
         let (stores, tail) = stores.split_once("\n_store_zero_pair:\n").unwrap();
-        let (zero, tail) = tail.split_once("\n_forward_pair:\n").unwrap();
+        let (zero, tail) = tail.split_once("\n_descending:\n").unwrap();
+        let (descending, tail) = tail.split_once("\n_forward_pair:\n").unwrap();
         let (call, vectors) = tail.split_once("\n_copy_vectors:\n").unwrap();
         assert!(call.contains("\tldp\tx0, x1,"), "{call}");
         assert!(stores.contains("\tstp\tx"), "{stores}");
         assert!(zero.contains("\tstp\txzr,"), "{zero}");
+        // Move the lower word up and clear it at the limit of the pair offset.
+        let (_, load) = descending.split_once("\tldp\t").expect(descending);
+        let (low, _) = load.split_once(',').unwrap();
+        assert!(
+            descending.contains(&format!("\tstp\txzr, {low},")),
+            "{descending}"
+        );
+        assert_eq!(descending.matches("#504]").count(), 2, "{descending}");
         // Vector pairs save instructions but not time.
         let paired = goal == CodegenGoal::Size;
         assert_eq!(vectors.contains("\tldp\tq"), paired, "{vectors}");
@@ -96,8 +120,8 @@ block0(v0: ptr, v1: ptr):
         for flags in ["", "volatile "] {
             let module = codegen::parse(&source.replace("trap_ub ", flags));
             let text = request.text(&module).unwrap();
-            assert_eq!(text.matches("\tldr\tx").count(), 2, "{text}");
-            assert_eq!(text.matches("\tstr\tx").count(), 4, "{text}");
+            assert_eq!(text.matches("\tldr\tx").count(), 4, "{text}");
+            assert_eq!(text.matches("\tstr\tx").count(), 6, "{text}");
             assert_eq!(text.matches("\tldr\tq").count(), 2, "{text}");
             assert_eq!(text.matches("\tstr\tq").count(), 2, "{text}");
         }

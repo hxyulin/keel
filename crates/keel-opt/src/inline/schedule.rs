@@ -77,30 +77,6 @@ pub(super) fn run_observed_policy_budgeted(
     let limits = shared.limits;
     let admit_aarch64_helpers = cheap_reserve && target == crate::VectorTarget::Aarch64Neon;
     let flatten = module.functions.iter().any(|f| f.attrs.flatten);
-    let count_references = cost_policy == InlineCost::Size || merged;
-    let roots = if count_references {
-        crate::assembly_symbols::roots(module)
-    } else {
-        FxHashSet::default()
-    };
-    let mut calls = FxHashMap::<String, usize>::default();
-    if count_references {
-        for function in &module.functions {
-            for (_, instruction) in function.layout_insts() {
-                let reference = match function.inst_data(instruction) {
-                    InstData::Call { func, .. }
-                    | InstData::Invoke { func, .. }
-                    | InstData::ReturnCall { func, .. } => *func,
-                    _ => continue,
-                };
-                *calls
-                    .entry(function.callee(reference).name.clone())
-                    .or_default() += 1;
-            }
-        }
-    }
-    let removable =
-        |f: &Function| f.local && calls.get(&f.name) == Some(&1) && !roots.contains(&f.name);
     let removable_limit = match target {
         crate::VectorTarget::X86Sse2 => 256,
         crate::VectorTarget::Aarch64Neon => 512,
@@ -122,10 +98,18 @@ pub(super) fn run_observed_policy_budgeted(
     });
     // Freeze original sites and caller-size decisions before either phase.
     // The ledgers span both phases: priority changes order, never capacity.
+    // Full counts references only for large cursor helpers. Most modules
+    // need neither an extra traversal of call sites nor a symbol-root scan.
+    let check_cursors =
+        cheap_reserve && !merged && !flatten && target != crate::VectorTarget::Portable;
+    let mut calls = FxHashMap::<String, usize>::default();
     let original_sites: Vec<Vec<_>> = module
         .functions
         .iter()
         .map(|caller| {
+            if check_cursors && super::cost::stack_cursor_helper(caller, limits) {
+                calls.insert(caller.name.clone(), 0);
+            }
             caller
                 .layout_insts()
                 .filter_map(|(_, i)| {
@@ -140,6 +124,36 @@ pub(super) fn run_observed_policy_budgeted(
                 .collect()
         })
         .collect();
+    let count_all = cost_policy == InlineCost::Size || merged;
+    if count_all || !calls.is_empty() {
+        for (caller, sites) in module.functions.iter().zip(&original_sites) {
+            for &i in sites {
+                let reference = match caller.inst_data(i) {
+                    InstData::Call { func, .. }
+                    | InstData::Invoke { func, .. }
+                    | InstData::ReturnCall { func, .. } => *func,
+                    _ => unreachable!(),
+                };
+                let name = &caller.callee(reference).name;
+                if count_all {
+                    *calls.entry(name.clone()).or_default() += 1;
+                } else if let Some(count) = calls.get_mut(name) {
+                    if *count == 0 && super::cost::stack_cursor_call(caller, i) {
+                        *count = 1;
+                    } else {
+                        calls.remove(name);
+                    }
+                }
+            }
+        }
+    }
+    let roots = if count_all || calls.values().any(|&count| count == 1) {
+        crate::assembly_symbols::roots(module)
+    } else {
+        FxHashSet::default()
+    };
+    let removable =
+        |f: &Function| f.local && calls.get(&f.name) == Some(&1) && !roots.contains(&f.name);
     let mut graph = call_graph(module, &original_sites);
     let (recursive, callee_first) = recursive_members(&graph);
     let expandable = expandable_cycles(module, &mut graph);
@@ -215,10 +229,14 @@ pub(super) fn run_observed_policy_budgeted(
                                     "profitability_blocks" | "profitability_instructions"
                                 ) && merged_callee_fits(f, false));
                         }
+                        if check_cursors && reason == "profitability_blocks" && removable(f) {
+                            return false;
+                        }
                         // A private body with one unaliased call site can
                         // disappear after expansion. Give it a larger native
                         // instruction allowance while retaining the stack cap.
-                        let expand = removable_limit > 128
+                        let expand = cost_policy == InlineCost::Size
+                            && removable_limit > 128
                             && matches!(
                                 reason,
                                 "profitability_blocks" | "profitability_instructions"
