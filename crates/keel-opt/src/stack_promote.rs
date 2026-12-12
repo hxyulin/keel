@@ -47,23 +47,16 @@ fn promote_private(
     allow_empty_barriers: bool,
     call_crossing_limit: Option<usize>,
 ) -> bool {
-    if f.num_stack_slots() == 0 {
+    if stack_address::only_debug_homes(f) {
         return false;
     }
     let block_limit = if large { 8192 } else { BLOCK_LIMIT };
     let inst_limit = if large { 262144 } else { INST_LIMIT };
     let blocks: Vec<_> = f.blocks().take(block_limit + 1).collect();
-    if blocks.is_empty() || blocks.len() > block_limit {
+    if blocks.is_empty() || blocks.len() > block_limit || f.layout_insts().count() > inst_limit {
         return false;
     }
-    let insts: Vec<_> = f
-        .layout_insts()
-        .take(inst_limit + 1)
-        .map(|(_, i)| i)
-        .collect();
-    if insts.len() > inst_limit {
-        return false;
-    }
+    let insts: Vec<_> = f.layout_insts().map(|(_, i)| i).collect();
     if insts
         .iter()
         .any(|&i| stack_address::observes_frame(f, i, allow_empty_barriers))
@@ -74,7 +67,7 @@ fn promote_private(
     if addresses.is_empty() {
         return false;
     }
-    let mut escaped = stack_address::observable_slots(f);
+    let mut escaped: FxHashSet<_> = f.debug_vars.iter().map(|v| v.slot).collect();
     let mut accesses: FxHashMap<_, Field> = FxHashMap::default();
     let mut fields = Vec::new();
     let mut seen_fields = FxHashSet::default();

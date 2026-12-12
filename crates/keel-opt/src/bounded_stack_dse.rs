@@ -58,9 +58,6 @@ fn run_scoped(f: &mut Function, entry_before_asm: bool) -> bool {
     let addresses = stack_address::discover(f, insts.iter().copied(), Some(8));
     let mut escaped = FxHashSet::default();
     for &i in &insts {
-        if let InstData::AggregateVaArg { home, .. } = f.inst_data(i) {
-            escaped.insert(*home);
-        }
         if f.lifetime_marker_slot(i).is_some() {
             continue;
         }

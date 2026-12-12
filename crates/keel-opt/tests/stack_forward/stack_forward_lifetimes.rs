@@ -240,6 +240,30 @@ fn quickjs_integer_sub_crosses_tag_branch_and_preserves_float_read() {
 }
 
 #[test]
+fn a_partial_overlap_invalidates_the_whole_store() {
+    // The load reads only the low half. A write to the high half still
+    // disqualifies the store, while a write just past it is independent.
+    for (offset, expected_loads) in [(7, 1), (8, 0)] {
+        let m = optimize(&format!(
+            "func @f(i64, i8) -> i32 {{
+ ss0 = stack_slot 16, align 8
+block0(v0: i64, v1: i8):
+ v2 = stack_addr ss0
+ v3 = iconst.i64 {offset}
+ v4 = ptradd v2, v3
+ store v0, v2
+ store v1, v4
+ jump block1
+block1:
+ v5 = load.i32 v2
+ return v5
+}}"
+        ));
+        assert_eq!(loads(&m), expected_loads, "offset {offset}: {m}");
+    }
+}
+
+#[test]
 fn subranges_require_unique_dominating_initialization_and_no_observer() {
     let source = include_str!("../stack_forward_lifetimes/sub.keel");
     for effect in [

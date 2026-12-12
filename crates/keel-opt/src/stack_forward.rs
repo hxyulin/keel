@@ -33,8 +33,7 @@ pub(crate) fn run_with_layout(
     native_i64x2: bool,
     allow_empty_barriers: bool,
 ) -> bool {
-    // Every rewrite below starts from a slot address.
-    if func.num_stack_slots() == 0 {
+    if stack_address::only_debug_homes(func) {
         return false;
     }
     // Propagate addresses only along constant in-bounds ptradd chains. Any
@@ -87,45 +86,29 @@ pub(crate) fn run_with_layout(
         }
     }
     // Forwarding, discarding and retyping all need a store and a slot address.
-    if !has_store || addresses.is_empty() || observer || aliased_mark {
+    if !has_store || addresses.is_empty() || observer || aliased_mark || restore && marks.is_empty()
+    {
+        return false;
+    }
+    if !marks.is_empty()
+        && func
+            .layout_insts()
+            .any(|(_, inst)| match func.inst_data(inst) {
+                InstData::Intrinsic {
+                    id: keel_ir::Intrinsic::StackRestore,
+                    args,
+                } => !marks.contains(&func.resolve(args[0])),
+                data => {
+                    let mut observed = false;
+                    data.for_each_operand(|v| observed |= marks.contains(&func.resolve(v)));
+                    observed
+                }
+            })
+    {
         return false;
     }
     stack_address::propagate(func, offsets.iter().copied(), &mut addresses, None);
-    let mut escaped = stack_address::observable_slots(func);
-    // Without marks, any restore is of an unknown stack pointer.
-    if marks.is_empty() && restore {
-        return false;
-    }
-    // Nothing changes the function before the rewrite loop, so the later
-    // scans revisit the same instructions in the same order.
-    for (_, inst) in func.layout_insts().filter(|_| !marks.is_empty()) {
-        let data = func.inst_data(inst);
-        if let InstData::Intrinsic {
-            id: keel_ir::Intrinsic::StackRestore,
-            args,
-        } = data
-            && !marks.contains(&func.resolve(args[0]))
-        {
-            return false;
-        }
-        let mut observed = false;
-        data.for_each_operand(|v| {
-            if marks.contains(&func.resolve(v))
-                && !matches!(
-                    data,
-                    InstData::Intrinsic {
-                        id: keel_ir::Intrinsic::StackRestore,
-                        ..
-                    }
-                )
-            {
-                observed = true;
-            }
-        });
-        if observed {
-            return false;
-        }
-    }
+    let mut escaped: FxHashSet<_> = func.debug_vars.iter().map(|v| v.slot).collect();
     // Opaque stack marks delimit dynamic lifetimes. Restrict such functions
     // to local intervals: no dominance facts
     // may cross a mark/restore, even through another block. Keep their stores
@@ -170,7 +153,7 @@ pub(crate) fn run_with_layout(
     // of a different type. A cross-block fact is eligible only if every byte
     // in its range has exactly one syntactic writer in the whole function.
     // This avoids phi nodes and iterative memory dataflow at joins/loops.
-    let mut writers = FxHashMap::<(StackSlot, usize), usize>::default();
+    let mut writers = FxHashMap::default();
     let mut stores = Vec::new();
     // Each slot's lifetime starts: (block, position).
     let mut starts = FxHashMap::<StackSlot, Vec<_>>::default();
@@ -192,91 +175,70 @@ pub(crate) fn run_with_layout(
                 let value = func.resolve(value);
                 let ty = func.value_type(value);
                 let width = ty.bytes().unwrap_or(8) as usize;
+                // If two stores share a byte, neither store's value can
+                // supply a load, even through a byte they do not share.
+                let id = stores.len();
+                stores.push(Some((offset, ty, (block, position, value))));
                 for n in offset..offset + width {
-                    *writers.entry((slot, n)).or_default() += 1;
+                    if let Some(previous) = writers.insert((slot, n), id) {
+                        stores[previous] = None;
+                        stores[id] = None;
+                    }
                 }
-                stores.push(((slot, offset, ty), (block, position, value), width));
             }
         }
     }
-    let unique: FxHashMap<_, _> = stores
-        .into_iter()
-        .filter(|&((slot, offset, _), _, width)| {
-            (offset..offset + width).all(|n| writers[&(slot, n)] == 1)
-        })
-        .map(|(key, fact, _)| (key, fact))
-        .collect();
-    // A uniquely written integer piece also defines its integer subranges.
-    // Enumerate at most 20 proper subranges per eight-byte store, retaining
-    // the same whole-range writer proof. Never reinterpret floats or pointers.
-    let mut subranges = FxHashMap::default();
-    for (&(slot, offset, ty), &(block, position, value)) in &unique {
-        let Some(width) = integer_width(ty) else {
-            continue;
-        };
-        for subty in [Type::I8, Type::I16, Type::I32] {
-            let subwidth = integer_width(subty).unwrap();
-            if subwidth >= width {
-                continue;
-            }
-            for source in 0..=width - subwidth {
-                subranges.insert(
-                    (slot, offset + source, subty),
-                    (block, position, value, source),
-                );
-            }
-        }
-    }
-    // Avoid building dominance for functions with only local candidates.
-    let cross_block = func.blocks().any(|block| {
-        func.block_insts(block).iter().any(|&inst| {
-            if let InstData::Load { addr, ty, .. } = *func.inst_data(inst)
-                && let Some(&(slot, offset)) = addresses.get(&func.resolve(addr))
-            {
-                unique
-                    .get(&(slot, offset, ty))
-                    .is_some_and(|&(store_block, _, _)| store_block != block)
-                    || reinterpretation(layout, ty, fp_bits).is_some_and(|(source, _)| {
-                        unique
-                            .get(&(slot, offset, source))
-                            .is_some_and(|&(store_block, _, _)| store_block != block)
-                    })
-                    || subranges
-                        .get(&(slot, offset, ty))
-                        .is_some_and(|&(store_block, _, _, _)| store_block != block)
-            } else {
-                false
-            }
-        })
-    });
-    let analysis = cross_block.then(|| crate::analysis::get(func));
-    let dominators = analysis.as_ref().map(|analysis| &analysis.dom);
+    let unique = |slot, offset| stores[*writers.get(&(slot, offset))?];
+    let exact_store = |slot, offset, ty| {
+        let (start, stored, fact) = unique(slot, offset)?;
+        (start == offset && stored == ty).then_some(fact)
+    };
+    // Query only the subrange read by the load. Its first byte identifies
+    // the only possible store. Never reinterpret floats or pointers.
+    let subrange = |slot, offset, ty| {
+        let (start, stored, (block, position, value)) = unique(slot, offset)?;
+        let source = offset - start;
+        let width = integer_width(ty)?;
+        let stored_width = integer_width(stored)?;
+        (width < stored_width && source + width <= stored_width)
+            .then_some((block, position, value, source))
+    };
+    // The rewrite loop inserts and removes only non-terminators, so the
+    // first cross-block query can build dominance even after local rewrites.
+    let analysis = std::cell::OnceCell::new();
     // Whether a unique store's value still holds at a load: the store must
     // dominate the load, and no start of the slot may run between them. In
     // one block that means none between the two. Across blocks, a start is
     // harmless before the store in its block, or in a block that strictly
     // dominates the store's: every path from there to the load passes the
     // store again. Ends never matter, since a load after one is undefined.
-    let reaches = |slot: StackSlot, (store_block, store_position), (block, position)| {
-        let dominates = if store_block == block {
-            store_position < position
-        } else {
-            dominators.is_some_and(|d| d.dominates(store_block, block))
+    let reaches =
+        |func: &Function, slot: StackSlot, (store_block, store_position), (block, position)| {
+            let dominates_block = |from, to| {
+                analysis
+                    .get_or_init(|| crate::analysis::get(func))
+                    .dom
+                    .dominates(from, to)
+            };
+            let dominates = if store_block == block {
+                store_position < position
+            } else {
+                dominates_block(store_block, block)
+            };
+            dominates
+                && (starts.is_empty()
+                    || starts.get(&slot).is_none_or(|list| {
+                        list.iter().all(|&(b, p)| {
+                            if store_block == block {
+                                b != block || p < store_position || p > position
+                            } else if b == store_block {
+                                p < store_position
+                            } else {
+                                dominates_block(b, store_block)
+                            }
+                        })
+                    }))
         };
-        dominates
-            && (starts.is_empty()
-                || starts.get(&slot).is_none_or(|list| {
-                    list.iter().all(|&(b, p)| {
-                        if store_block == block {
-                            b != block || p < store_position || p > position
-                        } else if b == store_block {
-                            p < store_position
-                        } else {
-                            dominators.is_some_and(|d| d.dominates(b, store_block))
-                        }
-                    })
-                }))
-    };
     let mut remaining_loads = FxHashSet::default();
     // Per-block state and the block's instruction snapshot, reused.
     let mut bytes: FxHashMap<(StackSlot, usize), (Value, usize)> = FxHashMap::default();
@@ -334,15 +296,15 @@ pub(crate) fn run_with_layout(
                         let &(stored, value) = exact.get(&(slot, offset))?;
                         (stored == ty).then_some(value)
                     };
-                    let known_value = |source| {
+                    let known_value = |func: &Function, source| {
                         exact_value(offset, source).or_else(|| {
-                            let &(store_block, store_position, value) =
-                                unique.get(&(slot, offset, source))?;
-                            reaches(slot, (store_block, store_position), (block, position))
+                            let (store_block, store_position, value) =
+                                exact_store(slot, offset, source)?;
+                            reaches(func, slot, (store_block, store_position), (block, position))
                                 .then_some(value)
                         })
                     };
-                    let forwarded = known_value(ty)
+                    let forwarded = known_value(func, ty)
                         .or_else(|| {
                             let (source, op) = reinterpretation(layout, ty, fp_bits)?;
                             let permitted = if op == ConvertOp::IntToPtr {
@@ -357,7 +319,7 @@ pub(crate) fn run_with_layout(
                             }
                             // Only a complete store can supply these bits. Keep
                             // the conversion at the old load position.
-                            let arg = known_value(source)?;
+                            let arg = known_value(func, source)?;
                             let converted = func.insert_inst(
                                 InsertPoint::Before(inst),
                                 InstData::Convert { op, ty, arg },
@@ -426,9 +388,14 @@ pub(crate) fn run_with_layout(
                             Some(reconstruct(func, inst, ty, &parts))
                         })
                         .or_else(|| {
-                            let &(store_block, store_position, value, source) =
-                                subranges.get(&(slot, offset, ty))?;
-                            if !reaches(slot, (store_block, store_position), (block, position)) {
+                            let (store_block, store_position, value, source) =
+                                subrange(slot, offset, ty)?;
+                            if !reaches(
+                                func,
+                                slot,
+                                (store_block, store_position),
+                                (block, position),
+                            ) {
                                 return None;
                             }
                             let parts: Vec<_> = (0..integer_width(ty)?)

@@ -257,6 +257,49 @@ block1:
 }
 
 #[test]
+fn two_debug_variables_sharing_a_home_leave_another_slot_private() {
+    let source = r#"dtype dt0 = base "long" signed 8
+func @f(i64) -> i64 {
+ ss0 = stack_slot 8, align 8
+ ss1 = stack_slot 8, align 8
+ dvar "a" dt0 ss0
+ dvar "b" dt0 ss0
+block0(v0: i64):
+ v1 = stack_addr ss1
+ store v0, v1
+ v2 = load.i64 v1
+ return v2
+}"#;
+    for pass in ["stack-forward", "stack-promote"] {
+        let mut m = keel_ir::parse(source).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        keel_opt::run_passes(&mut m, &[pass]).unwrap();
+        assert_eq!(loads(&m), 0, "{pass}: {m}");
+    }
+}
+
+#[test]
+fn aggregate_va_arg_overwrites_its_home_without_an_address_operand() {
+    let source = "func @f(ptr, i64) -> i64 {
+ ss0 = stack_slot 8, align 8
+block0(v0: ptr, v1: i64):
+ v2 = stack_addr ss0
+ store notrap v1, v2
+ store notrap v1, v2
+ v3 = va_arg_aggregate {i64}, v0, ss0
+ v4 = load.i64 v2
+ return v4
+}";
+    for pass in ["stack-forward", "stack-promote", "bounded-stack-dse"] {
+        let mut m = keel_ir::parse(source).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let before = m.to_string();
+        keel_opt::run_passes(&mut m, &[pass]).unwrap();
+        assert_eq!(before, m.to_string(), "{pass}");
+    }
+}
+
+#[test]
 fn unique_aggregate_pieces_cross_a_diamond_without_pointer_reinterpretation() {
     // Reduced from retained JS_CallInternal ss493: the pointer read keeps
     // storage alive, while the two exact-type reloads can use the snapshot.

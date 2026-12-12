@@ -21,19 +21,15 @@ type Field = (StackSlot, usize, Type);
 
 /// Remove suffix stores only when all possible observers are excluded.
 pub fn promote(f: &mut Function) -> bool {
-    if f.num_stack_slots() == 0 {
+    if f.num_stack_slots() == 0 || !f.debug_vars.is_empty() || f.layout_insts().count() > 2048 {
         return false;
     }
     let blocks: Vec<_> = f.blocks().take(65).collect();
-    let instructions: Vec<_> = f.layout_insts().take(2049).collect();
-    if blocks.len() < 2
-        || blocks.len() > 64
-        || instructions.len() > 2048
-        || !f.debug_vars.is_empty()
-        || blocks.iter().any(|&b| f.block_params(b).len() > 16)
+    if blocks.len() < 2 || blocks.len() > 64 || blocks.iter().any(|&b| f.block_params(b).len() > 16)
     {
         return false;
     }
+    let instructions: Vec<_> = f.layout_insts().collect();
     let mut has_markers = false;
     if instructions.iter().any(|&(_, i)| {
         let data = f.inst_data(i);

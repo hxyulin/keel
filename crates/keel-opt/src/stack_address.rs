@@ -5,8 +5,8 @@
 //! types, lifetime operations and frame observers they can handle.
 
 use crate::ir_match::int_const;
-use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{BinaryOp, Function, Inst, InstData, StackSlot, Type, Value};
+use keel_ir::fxhash::FxHashMap;
+use keel_ir::{BinaryOp, EntityRef, Function, Inst, InstData, StackSlot, Type, Value};
 
 pub(crate) type Addresses = FxHashMap<Value, (StackSlot, usize)>;
 
@@ -33,7 +33,9 @@ pub(crate) fn discover(
     max_scans: Option<usize>,
 ) -> Addresses {
     let mut addresses = seeds(f, insts.clone());
-    propagate(f, insts, &mut addresses, max_scans);
+    if !addresses.is_empty() {
+        propagate(f, insts, &mut addresses, max_scans);
+    }
     addresses
 }
 
@@ -53,16 +55,14 @@ pub(crate) fn access_end(
         .filter(|&end| end <= f.stack_slot(slot).size as usize)
 }
 
-/// Debugger homes and aggregate `va_arg` homes can change without SSA uses.
-pub(crate) fn observable_slots(f: &Function) -> FxHashSet<StackSlot> {
-    f.debug_vars
-        .iter()
-        .map(|v| v.slot)
-        .chain(f.layout_insts().filter_map(|(_, i)| match f.inst_data(i) {
-            InstData::AggregateVaArg { home, .. } => Some(*home),
-            _ => None,
-        }))
-        .collect()
+/// The C frontend often gives every slot a debugger-visible home in slot
+/// order. Check the IDs because multiple variables can share a slot.
+pub(crate) fn only_debug_homes(f: &Function) -> bool {
+    f.num_stack_slots() == f.debug_vars.len()
+        && f.debug_vars
+            .iter()
+            .enumerate()
+            .all(|(i, v)| v.slot.index() == i)
 }
 
 pub(crate) fn propagate(
@@ -109,6 +109,10 @@ pub(crate) fn for_each_use<const RESOLVE_OFFSET: bool>(
     mut visit: impl FnMut(StackSlot, usize, Option<Type>),
 ) {
     let data = f.inst_data(inst);
+    // Aggregate va_arg writes its home without an SSA address operand.
+    if let InstData::AggregateVaArg { home, .. } = *data {
+        visit(home, 0, None);
+    }
     data.for_each_operand(|v| {
         let v = f.resolve(v);
         if !may_be_address(v) {
