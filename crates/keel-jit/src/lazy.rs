@@ -1,7 +1,7 @@
 //! Replaceable and lazily compiled functions on top of [`Calls::Slots`].
 //!
 //! [`Functions`] serves as the [`Jit`]'s [`Hooks`]. Every global function an
-//! image defines gets an entry (see [`crate::slots`]), and references to the
+//! image defines gets an entry, and references to the
 //! function resolve to that entry or, for GOT loads, to its slot word.
 //! Loading an image that defines the name again replaces the function.
 //!
@@ -154,34 +154,46 @@ impl Functions {
 
     /// Compiles `entry`'s function unless it already has a body, and returns
     /// the body.
+    ///
+    /// # Errors
+    /// Returns an error for unknown entries, recursion or failed compilation.
     pub fn ensure(&self, entry: u64) -> Result<u64, String> {
         let me = thread::current().id();
         let mut state = self.lock();
         let name = loop {
+            let name = state.slots.name(entry).ok_or("unknown lazy entry")?;
             let body = state.slots.body(entry);
             if body != entry + LAZY {
                 return Ok(body);
             }
-            let name = state.slots.name(entry).expect("an entry");
-            let name = name.strip_prefix('_').unwrap_or(name).to_owned();
+            let name = name.strip_prefix('_').unwrap_or(name);
             match state.compiling.get(&entry) {
                 Some(&owner) if owner == me => {
                     return Err(format!("`{name}` was called while compiling itself"));
                 }
                 Some(_) => state = self.compiled.wait(state).expect("lazy state lock"),
-                None => break name,
+                None => break name.to_owned(),
             }
         };
         state.compiling.insert(entry, me);
         drop(state);
-        let result = match self.materialize.get() {
-            Some(materialize) => materialize(&name),
-            None => Err("no source is set".to_owned()),
-        };
+        // A panicking prefetch must wake waiters before unwinding the worker.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match self.materialize.get() {
+                Some(materialize) => materialize(&name),
+                None => Err("no source is set".to_owned()),
+            }
+        }));
         let mut state = self.lock();
         state.compiling.remove(&entry);
         self.compiled.notify_all();
-        result.map_err(|e| format!("cannot compile `{name}`: {e}"))?;
+        match result {
+            Ok(result) => result.map_err(|e| format!("cannot compile `{name}`: {e}"))?,
+            Err(panic) => {
+                drop(state);
+                std::panic::resume_unwind(panic);
+            }
+        }
         let body = state.slots.body(entry);
         if body == entry + LAZY {
             return Err(format!("compiling `{name}` did not define it"));
@@ -338,7 +350,7 @@ mod tests {
         let jit = Arc::new(
             Jit::new(Options {
                 calls: Calls::Slots,
-                arena_size: 64 << 20,
+                arena_size: 256 * 1024,
             })
             .unwrap(),
         );
@@ -447,6 +459,18 @@ mod tests {
     }
 
     #[test]
+    fn unknown_and_foreign_entries_leave_the_session_usable() {
+        let (functions, _) = counting(Duration::ZERO);
+        let local = functions.declare("sum").unwrap();
+        let foreign = attached().declare("sum").unwrap();
+        for entry in [0, foreign] {
+            assert!(functions.ensure(entry).is_err());
+        }
+        assert!(functions.ensure(local).is_ok());
+        assert_eq!(call(local), 66);
+    }
+
+    #[test]
     fn errors_leave_the_function_lazy_and_retryable() {
         let functions = attached();
         let attempts = Arc::new(AtomicUsize::new(0));
@@ -458,6 +482,7 @@ mod tests {
             match tries.fetch_add(1, Ordering::SeqCst) {
                 0 => Err("lowering failed".to_owned()),
                 1 => functions.ensure(entry).map(drop),
+                2 => panic!("materializer panicked"),
                 _ => {
                     let body = sum(&functions);
                     functions.define(name, body).map(drop)
@@ -473,7 +498,14 @@ mod tests {
             err,
             "cannot compile `f`: `f` was called while compiling itself"
         );
-        assert!(functions.ensure(entry).is_ok());
+        assert!(functions.prefetch("f").unwrap().join().is_err());
+        let (send, receive) = std::sync::mpsc::channel();
+        let retry = thread::spawn(move || send.send(functions.ensure(entry)).unwrap());
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        retry.join().unwrap();
         assert_eq!(call(entry), 66);
     }
 }
