@@ -362,6 +362,38 @@ fn add_controlled_register_aliases_and_spills() {
 }
 
 #[test]
+fn add_folds_only_adjacent_nonvolatile_rhs_loads() {
+    let source = "func @row(ptr,ptr) {
+entry(v0:ptr,v1:ptr):
+ v2 = load.i8x32 align 1 v0
+ v3 = load.i8x32 align 1 v1
+ v4 = viadd v2,v3
+ store align 1 v4,v0
+ return
+}";
+    for (case, folded) in [
+        (source.to_owned(), true),
+        (source.replace("align 1 v1", "volatile align 1 v1"), false),
+        (
+            source.replace(" v4 =", " store align 1 v2,v1\n v4 ="),
+            false,
+        ),
+    ] {
+        for pools in [&ALL_EMPTY, &keel_codegen::x86_64::REGISTERS] {
+            let (text, _, _) = compile(
+                &case,
+                SelectionTier::Full,
+                &AllocationTier::Full,
+                pools,
+                Features::for_level(CpuLevel::V3),
+            );
+            let add = text.lines().find(|l| l.starts_with("\tvpaddb\t")).unwrap();
+            assert_eq!(add.contains("ymmword ptr"), folded, "{text}");
+        }
+    }
+}
+
+#[test]
 fn feature_boundaries_and_direct_register_destination() {
     let source = "func @add(i64x4,i64x4)->i64x4 {\nentry(v0:i64x4,v1:i64x4):\n v2 = viadd v0,v1\n return v2\n}\n";
     let module = keel_ir::parse(source).unwrap();

@@ -2051,25 +2051,22 @@ impl Selection {
                     {
                         (args, false)
                     }
-                    // Vector legalization has already expanded unsupported operations.
-                    // Variable shifts need the counts in a register for masking.
-                    InstData::VectorBinary {
-                        op:
-                            V::Iadd
-                            | V::Isub
-                            | V::Imul
-                            | V::And
-                            | V::Or
-                            | V::Xor
-                            | V::Smin
-                            | V::Smax
-                            | V::Umin
-                            | V::Umax,
-                        args,
-                    } if self.enabled(Cover::X86BinaryMemory)
-                        && ty
-                            .vector()
-                            .is_some_and(|v| v.bytes() == 64 && v.lane_type().is_int()) =>
+                    // Only single-instruction recipes retained after legalization.
+                    // YMM multiplies and variable shifts need register operands.
+                    InstData::VectorBinary { op, args }
+                        if self.enabled(Cover::X86BinaryMemory)
+                            && ty.vector().is_some_and(|v| {
+                                v.lane_type().is_int()
+                                    && match op {
+                                        V::Iadd | V::Isub | V::And | V::Or | V::Xor => {
+                                            matches!(v.bytes(), 32 | 64)
+                                        }
+                                        V::Imul | V::Smin | V::Smax | V::Umin | V::Umax => {
+                                            v.bytes() == 64
+                                        }
+                                        _ => false,
+                                    }
+                            }) =>
                     {
                         (args, true)
                     }

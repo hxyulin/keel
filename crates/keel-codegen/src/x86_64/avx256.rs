@@ -428,7 +428,7 @@ impl FunctionCompiler<'_> {
             self.w3(op::VPOR, FS0, FS0, FS2);
         }
     }
-    pub(super) fn avx256(&mut self, data: &InstData, result: Option<Value>) -> bool {
+    pub(super) fn avx256(&mut self, inst: Inst, data: &InstData, result: Option<Value>) -> bool {
         if !keep(self.func, data, self.features) {
             return false;
         }
@@ -451,9 +451,9 @@ impl FunctionCompiler<'_> {
                     // Distinct reload scratches cover two spilled inputs
                     // and a spilled destination (FS0).
                     let a = self.use_freg(args[0], FS0);
-                    let b = self.use_freg(args[1], FS1);
+                    let b = self.wide_rhs(inst, args[1]);
                     let d = self.def_freg(result);
-                    self.w3(opcode, d, a, b);
+                    self.emit(opcode, [asm_arg(y(d)), asm_arg(y(a)), b]);
                     self.def_done(result, d);
                     return true;
                 }

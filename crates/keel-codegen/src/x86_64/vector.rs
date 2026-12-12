@@ -335,6 +335,15 @@ fn zero_splat(func: &Function, value: Value) -> bool {
 }
 
 impl FunctionCompiler<'_> {
+    pub(super) fn wide_rhs(&mut self, inst: Inst, value: Value) -> AsmOperand {
+        let ty = self.ty(value);
+        if let Some(&addr) = self.selection.binary_memory.get(&inst) {
+            asm_arg(self.mem(addr, S1, ty))
+        } else {
+            asm_arg(simd(self.use_freg(value, FS1), ty))
+        }
+    }
+
     pub(super) fn vector_multiply_dwords_sse2(&mut self, args: [Value; 2], result: Option<Value>) {
         // PMULUDQ multiplies the even dwords into qwords. A second product
         // covers odd lanes; only the low dword of each product is retained.

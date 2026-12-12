@@ -108,9 +108,7 @@ impl FunctionCompiler<'_> {
                 let a = self.use_freg(args[0], FS0);
                 let d = self.def_freg(result);
                 let ty = self.ty(args[0]);
-                let rhs = if let Some(&addr) = self.selection.binary_memory.get(&inst) {
-                    asm_arg(self.mem(addr, S1, ty))
-                } else if matches!(op, V::Shl | V::Ushr | V::Sshr) {
+                let rhs = if matches!(op, V::Shl | V::Ushr | V::Sshr) {
                     // IR shifts reduce each count modulo lane width. Hardware
                     // variable shifts instead saturate, so normalize a copy.
                     let b = self.use_freg(args[1], FS1);
@@ -138,7 +136,7 @@ impl FunctionCompiler<'_> {
                     );
                     asm_arg(simd_width(FS1, 512))
                 } else {
-                    asm_arg(simd_width(self.use_freg(args[1], FS1), 512))
+                    self.wide_rhs(inst, args[1])
                 };
                 let name =
                     binary(op, ty, self.features).expect("retained AVX-512 binary operation");

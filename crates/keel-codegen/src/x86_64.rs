@@ -2420,7 +2420,7 @@ impl<'a> FunctionCompiler<'a> {
                 && (self.avx512_float(data, result)
                     || self.avx512_reduce(data, result)
                     || self.avx512(inst, data, result)
-                    || self.avx256(data, result)))
+                    || self.avx256(inst, data, result)))
             || (self.has_f80 && self.f80_inst(inst, result))
         {
             return;
