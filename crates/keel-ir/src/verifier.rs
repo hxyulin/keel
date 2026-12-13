@@ -752,6 +752,7 @@ fn verify_with(func: &Function, scratch: &mut Scratch) -> Result<(), Vec<Verifie
         func,
         dom: None,
         sole_entries: FxHashMap::default(),
+        caught_globals: None,
         scratch,
         errors: Vec::new(),
     };
@@ -833,11 +834,33 @@ struct Verifier<'a> {
     dom: Option<(ControlFlowGraph, DominatorTree)>,
     /// Whether each used invoke is the only way into its normal destination.
     sole_entries: FxHashMap<Inst, bool>,
+    /// Data symbols caught by any landing pad in this function, collected once
+    /// on first `eh_typeid` to keep verification O(I + E) instead of O(E * I).
+    caught_globals: Option<FxHashSet<crate::DataRef>>,
     scratch: &'a mut Scratch,
     errors: Vec<VerifierError>,
 }
 
 impl Verifier<'_> {
+    fn is_caught_global(&mut self, typeinfo: crate::DataRef) -> bool {
+        let func = self.func;
+        self.caught_globals
+            .get_or_insert_with(|| {
+                let mut caught = FxHashSet::default();
+                for (_, i) in func.layout_insts() {
+                    if let InstData::LandingPad { clauses } = func.inst_data(i) {
+                        for clause in clauses {
+                            if let Clause::Catch(Some(symbol)) = clause {
+                                caught.insert(*symbol);
+                            }
+                        }
+                    }
+                }
+                caught
+            })
+            .contains(&typeinfo)
+    }
+
     fn dom(&mut self) -> &(ControlFlowGraph, DominatorTree) {
         let func = self.func;
         self.dom.get_or_insert_with(|| {
@@ -1763,13 +1786,7 @@ impl Verifier<'_> {
                 }
             }
             InstData::EhTypeid { typeinfo } => {
-                let caught = func.layout_insts().any(|(_, i)| match func.inst_data(i) {
-                    InstData::LandingPad { clauses } => {
-                        clauses.contains(&Clause::Catch(Some(*typeinfo)))
-                    }
-                    _ => false,
-                });
-                if !caught {
+                if !self.is_caught_global(*typeinfo) {
                     self.inst_error(
                         inst,
                         format!(

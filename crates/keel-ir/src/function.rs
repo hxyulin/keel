@@ -537,6 +537,49 @@ const _: () = assert!(std::mem::size_of::<InstNode>() == 64);
 const NO_BLOCK: u32 = u32::MAX;
 
 static NEXT_CFG_STAMP: AtomicU64 = AtomicU64::new(1);
+static NEXT_FUNCTION_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Stable per-instance identity of a [`Function`].
+///
+/// Moving a [`Function`] preserves its ID (for example when `Module::functions`
+/// reallocates), whereas [`Clone::clone`] gives the copy a distinct ID so
+/// per-function caches never alias across clones or become orphaned on move.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct FunctionId(u64);
+
+/// Lazy per-instance identity cell for [`Function`]. Cloning resets to 0 so
+/// temporary copies do not contend on the global counter unless queried.
+#[derive(Default)]
+struct FunctionIdentity(AtomicU64);
+
+impl Clone for FunctionIdentity {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(0))
+    }
+}
+
+impl FunctionIdentity {
+    #[inline]
+    fn assigned(&self) -> Option<FunctionId> {
+        let id = self.0.load(Ordering::Relaxed);
+        (id != 0).then_some(FunctionId(id))
+    }
+
+    #[inline]
+    fn get(&self) -> FunctionId {
+        if let Some(id) = self.assigned() {
+            return id;
+        }
+        let fresh = NEXT_FUNCTION_ID.fetch_add(1, Ordering::Relaxed);
+        match self
+            .0
+            .compare_exchange(0, fresh, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => FunctionId(fresh),
+            Err(existing) => FunctionId(existing),
+        }
+    }
+}
 
 /// A function's [`Function::cfg_stamp`]. A change stores 0, and the next
 /// read replaces it with a stamp no function state has had before, so
@@ -692,6 +735,8 @@ pub struct Function {
     layout_len: usize,
     /// Renewed whenever the CFG may change; see [`Function::cfg_stamp`].
     cfg_stamp: CfgStamp,
+    /// Stable per-instance identity; see [`Function::id`].
+    identity: FunctionIdentity,
     /// The numbers instructions print as, once compacted; see
     /// [`Function::compact`].
     inst_names: Option<Box<InstNames>>,
@@ -820,6 +865,7 @@ impl Function {
             layout: Vec::new(),
             layout_len: 0,
             cfg_stamp: CfgStamp::default(),
+            identity: FunctionIdentity::default(),
             inst_names: None,
             personality: None,
             local: false,
@@ -1742,6 +1788,148 @@ impl Function {
             .remove(arg);
     }
 
+    /// Updates the [`MemoryFlags`] of a `Load` or `Store` instruction without
+    /// clearing attached [`ValueFacts`] or [`CallContract`] metadata.
+    ///
+    /// Callers must only apply flag changes that preserve existing facts (for
+    /// example, proving `notrap` or tighter alignment).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `inst` is not a [`InstData::Load`] or [`InstData::Store`].
+    pub fn set_mem_flags(&mut self, inst: Inst, flags: crate::MemoryFlags) {
+        match &mut self.insts[inst].data {
+            InstData::Load { flags: slot, .. } | InstData::Store { flags: slot, .. } => {
+                *slot = flags;
+            }
+            _ => panic!("set_mem_flags requires a Load or Store instruction"),
+        }
+    }
+
+    /// Updates the address operand of a `Load` or `Store` instruction to an
+    /// equivalent pointer value without clearing attached [`ValueFacts`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `inst` is not a [`InstData::Load`] or [`InstData::Store`].
+    pub fn set_mem_addr(&mut self, inst: Inst, addr: Value) {
+        match &mut self.insts[inst].data {
+            InstData::Load { addr: slot, .. } | InstData::Store { addr: slot, .. } => {
+                *slot = addr;
+            }
+            _ => panic!("set_mem_addr requires a Load or Store instruction"),
+        }
+    }
+
+    /// Rewrites every value operand of `inst` via `map` without clearing
+    /// attached [`CallContract`] or [`ValueFacts`] metadata.
+    ///
+    /// Callers must ensure each remapped operand evaluates to an equivalent
+    /// value so existing contracts and facts remain sound.
+    pub fn remap_inst_operands(&mut self, inst: Inst, mut map: impl FnMut(Value) -> Value) {
+        self.insts[inst].data.for_each_operand_mut(|v| {
+            *v = map(*v);
+        });
+    }
+
+    /// Replaces every operand of `inst` whose resolved value equals
+    /// `self.resolve(from)` with `to`, preserving [`CallContract`] and
+    /// [`ValueFacts`] metadata.
+    ///
+    /// Callers must ensure `to` evaluates to an equivalent value (for example,
+    /// a rematerialized constant or address) so existing contracts and facts
+    /// remain sound.
+    pub fn replace_inst_operand(&mut self, inst: Inst, from: Value, to: Value) {
+        let target = self.resolve(from);
+        let values = &self.values;
+        let resolve = |mut v: Value| {
+            while let ValueDef::Alias(next) = values[v].def {
+                v = next;
+            }
+            v
+        };
+        self.insts[inst].data.for_each_operand_mut(|v| {
+            if resolve(*v) == target {
+                *v = to;
+            }
+        });
+    }
+
+    /// Replaces one branch destination, including its arguments, while
+    /// preserving attached [`CallContract`] and [`ValueFacts`] metadata.
+    ///
+    /// Sound when the instruction's semantics and call arguments are unchanged
+    /// (for example, threading an `invoke`'s normal or unwind target past a
+    /// forwarding block). Updates [`Self::cfg_stamp`].
+    ///
+    /// # Panics
+    ///
+    /// Panics before mutation if `edge` does not exist.
+    pub fn replace_branch_dest_preserving_contracts(
+        &mut self,
+        inst: Inst,
+        edge: usize,
+        dest: BlockCall,
+    ) {
+        assert!(
+            edge < self.inst_data(inst).branch_dests().len(),
+            "invalid branch edge"
+        );
+        let block = self.insts[inst].block;
+        if block != NO_BLOCK && self.block_insts(Block::new(block as usize)).last() == Some(&inst) {
+            self.cfg_stamp.changed();
+        }
+        self.insts[inst].data.branch_dests_mut()[edge] = dest;
+    }
+
+    /// Removes one argument from one branch edge during a block-parameter edit
+    /// without clearing attached [`CallContract`] or [`ValueFacts`] metadata.
+    ///
+    /// # Panics
+    ///
+    /// Panics before mutation if the edge or argument does not exist.
+    pub fn remove_branch_arg_preserving_contracts(&mut self, inst: Inst, edge: usize, arg: usize) {
+        assert!(
+            edge < self.inst_data(inst).branch_dests().len(),
+            "invalid branch edge"
+        );
+        assert!(
+            arg < self.inst_data(inst).branch_dests()[edge].args.len(),
+            "invalid branch argument"
+        );
+        self.insts[inst].data.branch_dests_mut()[edge]
+            .args
+            .remove(arg);
+    }
+
+    /// Retains branch arguments on `edge` according to `keep` without clearing
+    /// attached [`CallContract`] or [`ValueFacts`] metadata.
+    ///
+    /// # Panics
+    ///
+    /// Panics before mutation if `edge` does not exist or `keep.len()` does
+    /// not match the edge's argument count.
+    pub fn retain_branch_args_preserving_contracts(
+        &mut self,
+        inst: Inst,
+        edge: usize,
+        keep: &[bool],
+    ) {
+        assert!(
+            edge < self.inst_data(inst).branch_dests().len(),
+            "invalid branch edge"
+        );
+        assert_eq!(
+            self.inst_data(inst).branch_dests()[edge].args.len(),
+            keep.len(),
+            "keep mask length must match branch argument count"
+        );
+        let mut mask = keep.iter();
+        self.insts[inst].data.branch_dests_mut()[edge]
+            .args
+            .retain(|_| *mask.next().unwrap());
+    }
+
     /// Mutable access to an instruction, for rewriting operands or
     /// replacing it with another instruction **with the same result
     /// types** (e.g. folding an `iadd` to an `iconst`).
@@ -1965,6 +2153,20 @@ impl Function {
     #[inline]
     pub fn cfg_stamp(&self) -> u64 {
         self.cfg_stamp.get()
+    }
+
+    /// Stable per-instance identity for caching analyses across moves (such as
+    /// `Module::functions` reallocations). Clones receive a fresh identity.
+    #[inline]
+    pub fn id(&self) -> FunctionId {
+        self.identity.get()
+    }
+
+    /// Returns this function's identity if [`Self::id`] has already been
+    /// requested, without allocating a new ID.
+    #[inline]
+    pub fn assigned_id(&self) -> Option<FunctionId> {
+        self.identity.assigned()
     }
 
     /// Hashes the state a pass can observably change: the signature, linkage,

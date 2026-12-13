@@ -745,6 +745,43 @@ impl UnaryOp {
     }
 }
 
+/// A call instruction's target declaration or indirect signature.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum CallTarget {
+    Direct(FuncRef),
+    Indirect(SigRef),
+}
+
+/// High-level semantic classification of an instruction for cloning, inlining,
+/// and region-outlining eligibility.
+///
+/// Exhaustive over all [`InstData`] variants so any newly added instruction
+/// format must be explicitly classified here instead of slipping past a
+/// wildcard `_ =>` arm.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum InstCloneClass<'a> {
+    /// Ordinary value, memory, vector, address, or intra-function control flow.
+    Ordinary,
+    /// Direct non-tail, non-throwing call.
+    DirectCall(FuncRef),
+    /// Indirect non-tail call.
+    IndirectCall(SigRef),
+    /// Guaranteed tail call (`return_call`, `return_call_indirect`).
+    TailCall,
+    /// Throwing call (`invoke`).
+    Invoke,
+    /// Exception-handling instruction (`landingpad`, `eh_typeid`).
+    Exception,
+    /// Variadic argument extraction (`va_arg`, `va_arg_aggregate`).
+    VaArg,
+    /// Owned x86 RFLAGS region.
+    X86RflagsRegion,
+    /// Compiler or target intrinsic.
+    Intrinsic(Intrinsic),
+    /// Inline assembly.
+    InlineAsm(&'a InlineAsm),
+}
+
 impl InstData {
     /// An `iconst` of `ty` holding `imm` in canonical form: `imm` is taken
     /// as bits of `ty` and sign-extended.
@@ -768,6 +805,324 @@ impl InstData {
         )
     }
 
+    /// Whether this instruction can produce a pointer into the current
+    /// activation's stack frame.
+    ///
+    /// Exhaustive over all [`InstData`] variants.
+    #[inline]
+    pub fn produces_frame_pointer(&self) -> bool {
+        match self {
+            Self::StackAddr { .. } | Self::AggregateVaArg { .. } => true,
+            Self::Intrinsic { id, .. } => matches!(
+                id,
+                Intrinsic::StackAlloc | Intrinsic::StackSave | Intrinsic::FrameAddress
+            ),
+            Self::Iconst { .. }
+            | Self::Fconst { .. }
+            | Self::F80const { .. }
+            | Self::Unary { .. }
+            | Self::Binary { .. }
+            | Self::VectorSplat { .. }
+            | Self::VectorUnary { .. }
+            | Self::Neon { .. }
+            | Self::VectorReduce { .. }
+            | Self::VectorBinary { .. }
+            | Self::VectorExtract { .. }
+            | Self::VectorInsert { .. }
+            | Self::VectorShuffle { .. }
+            | Self::VectorIcmp { .. }
+            | Self::VectorFcmp { .. }
+            | Self::VectorSelect { .. }
+            | Self::Overflow { .. }
+            | Self::Fma { .. }
+            | Self::Select { .. }
+            | Self::Convert { .. }
+            | Self::Icmp { .. }
+            | Self::Fcmp { .. }
+            | Self::Load { .. }
+            | Self::Store { .. }
+            | Self::AtomicLoad { .. }
+            | Self::AtomicStore { .. }
+            | Self::AtomicRmw { .. }
+            | Self::AtomicCas { .. }
+            | Self::Fence { .. }
+            | Self::VaArg { .. }
+            | Self::Call { .. }
+            | Self::CallIndirect { .. }
+            | Self::X86RflagsRegion { .. }
+            | Self::InlineAsm { .. }
+            | Self::SymbolAddr { .. }
+            | Self::Jump { .. }
+            | Self::Brif { .. }
+            | Self::Switch { .. }
+            | Self::Return { .. }
+            | Self::ReturnCall { .. }
+            | Self::Invoke { .. }
+            | Self::LandingPad { .. }
+            | Self::EhTypeid { .. }
+            | Self::ReturnCallIndirect { .. }
+            | Self::Trap => false,
+        }
+    }
+
+    /// Whether this instruction may expose, read, mutate, or depend on the
+    /// current activation's stack frame or unwind state (excluding call
+    /// `returns_twice` checks, which depend on the callee signature).
+    ///
+    /// Exhaustive over all [`InstData`] variants.
+    #[inline]
+    pub fn may_observe_caller_frame(&self) -> bool {
+        match self {
+            Self::StackAddr { .. }
+            | Self::AggregateVaArg { .. }
+            | Self::InlineAsm { .. }
+            | Self::X86RflagsRegion { .. }
+            | Self::Invoke { .. }
+            | Self::LandingPad { .. }
+            | Self::EhTypeid { .. } => true,
+            Self::Intrinsic { id, .. } => matches!(
+                id,
+                Intrinsic::VaStart
+                    | Intrinsic::StackAlloc
+                    | Intrinsic::StackSave
+                    | Intrinsic::StackRestore
+                    | Intrinsic::FrameAddress
+            ),
+            Self::Iconst { .. }
+            | Self::Fconst { .. }
+            | Self::F80const { .. }
+            | Self::Unary { .. }
+            | Self::Binary { .. }
+            | Self::VectorSplat { .. }
+            | Self::VectorUnary { .. }
+            | Self::Neon { .. }
+            | Self::VectorReduce { .. }
+            | Self::VectorBinary { .. }
+            | Self::VectorExtract { .. }
+            | Self::VectorInsert { .. }
+            | Self::VectorShuffle { .. }
+            | Self::VectorIcmp { .. }
+            | Self::VectorFcmp { .. }
+            | Self::VectorSelect { .. }
+            | Self::Overflow { .. }
+            | Self::Fma { .. }
+            | Self::Select { .. }
+            | Self::Convert { .. }
+            | Self::Icmp { .. }
+            | Self::Fcmp { .. }
+            | Self::Load { .. }
+            | Self::Store { .. }
+            | Self::AtomicLoad { .. }
+            | Self::AtomicStore { .. }
+            | Self::AtomicRmw { .. }
+            | Self::AtomicCas { .. }
+            | Self::Fence { .. }
+            | Self::VaArg { .. }
+            | Self::Call { .. }
+            | Self::CallIndirect { .. }
+            | Self::SymbolAddr { .. }
+            | Self::Jump { .. }
+            | Self::Brif { .. }
+            | Self::Switch { .. }
+            | Self::Return { .. }
+            | Self::ReturnCall { .. }
+            | Self::ReturnCallIndirect { .. }
+            | Self::Trap => false,
+        }
+    }
+
+    /// Whether this instruction carries an explicit x86 vector ABI tag.
+    ///
+    /// Exhaustive over all [`InstData`] variants.
+    #[inline]
+    pub fn x86_vector_abi_op(&self) -> bool {
+        match self {
+            Self::VaArg { x86_vector_abi, .. } | Self::AggregateVaArg { x86_vector_abi, .. } => {
+                x86_vector_abi.is_some()
+            }
+            Self::Iconst { .. }
+            | Self::Fconst { .. }
+            | Self::F80const { .. }
+            | Self::Unary { .. }
+            | Self::Binary { .. }
+            | Self::VectorSplat { .. }
+            | Self::VectorUnary { .. }
+            | Self::Neon { .. }
+            | Self::VectorReduce { .. }
+            | Self::VectorBinary { .. }
+            | Self::VectorExtract { .. }
+            | Self::VectorInsert { .. }
+            | Self::VectorShuffle { .. }
+            | Self::VectorIcmp { .. }
+            | Self::VectorFcmp { .. }
+            | Self::VectorSelect { .. }
+            | Self::Overflow { .. }
+            | Self::Fma { .. }
+            | Self::Select { .. }
+            | Self::Convert { .. }
+            | Self::Icmp { .. }
+            | Self::Fcmp { .. }
+            | Self::Load { .. }
+            | Self::Store { .. }
+            | Self::AtomicLoad { .. }
+            | Self::AtomicStore { .. }
+            | Self::AtomicRmw { .. }
+            | Self::AtomicCas { .. }
+            | Self::Fence { .. }
+            | Self::Call { .. }
+            | Self::CallIndirect { .. }
+            | Self::Intrinsic { .. }
+            | Self::X86RflagsRegion { .. }
+            | Self::InlineAsm { .. }
+            | Self::StackAddr { .. }
+            | Self::SymbolAddr { .. }
+            | Self::Jump { .. }
+            | Self::Brif { .. }
+            | Self::Switch { .. }
+            | Self::Return { .. }
+            | Self::ReturnCall { .. }
+            | Self::Invoke { .. }
+            | Self::LandingPad { .. }
+            | Self::EhTypeid { .. }
+            | Self::ReturnCallIndirect { .. }
+            | Self::Trap => false,
+        }
+    }
+
+    /// The direct or indirect call target of any call-form instruction.
+    ///
+    /// Exhaustive over all [`InstData`] variants.
+    #[inline]
+    pub fn call_target(&self) -> Option<CallTarget> {
+        match self {
+            Self::Call { func, .. } | Self::ReturnCall { func, .. } | Self::Invoke { func, .. } => {
+                Some(CallTarget::Direct(*func))
+            }
+            Self::CallIndirect { sig, .. } | Self::ReturnCallIndirect { sig, .. } => {
+                Some(CallTarget::Indirect(*sig))
+            }
+            Self::Iconst { .. }
+            | Self::Fconst { .. }
+            | Self::F80const { .. }
+            | Self::Unary { .. }
+            | Self::Binary { .. }
+            | Self::VectorSplat { .. }
+            | Self::VectorUnary { .. }
+            | Self::Neon { .. }
+            | Self::VectorReduce { .. }
+            | Self::VectorBinary { .. }
+            | Self::VectorExtract { .. }
+            | Self::VectorInsert { .. }
+            | Self::VectorShuffle { .. }
+            | Self::VectorIcmp { .. }
+            | Self::VectorFcmp { .. }
+            | Self::VectorSelect { .. }
+            | Self::Overflow { .. }
+            | Self::Fma { .. }
+            | Self::Select { .. }
+            | Self::Convert { .. }
+            | Self::Icmp { .. }
+            | Self::Fcmp { .. }
+            | Self::Load { .. }
+            | Self::Store { .. }
+            | Self::AtomicLoad { .. }
+            | Self::AtomicStore { .. }
+            | Self::AtomicRmw { .. }
+            | Self::AtomicCas { .. }
+            | Self::Fence { .. }
+            | Self::VaArg { .. }
+            | Self::AggregateVaArg { .. }
+            | Self::Intrinsic { .. }
+            | Self::X86RflagsRegion { .. }
+            | Self::InlineAsm { .. }
+            | Self::StackAddr { .. }
+            | Self::SymbolAddr { .. }
+            | Self::Jump { .. }
+            | Self::Brif { .. }
+            | Self::Switch { .. }
+            | Self::Return { .. }
+            | Self::LandingPad { .. }
+            | Self::EhTypeid { .. }
+            | Self::Trap => None,
+        }
+    }
+
+    /// Exhaustive semantic classification for cloning and inlining eligibility.
+    #[inline]
+    pub fn clone_class(&self) -> InstCloneClass<'_> {
+        match self {
+            Self::Call { func, .. } => InstCloneClass::DirectCall(*func),
+            Self::CallIndirect { sig, .. } => InstCloneClass::IndirectCall(*sig),
+            Self::ReturnCall { .. } | Self::ReturnCallIndirect { .. } => InstCloneClass::TailCall,
+            Self::Invoke { .. } => InstCloneClass::Invoke,
+            Self::LandingPad { .. } | Self::EhTypeid { .. } => InstCloneClass::Exception,
+            Self::VaArg { .. } | Self::AggregateVaArg { .. } => InstCloneClass::VaArg,
+            Self::X86RflagsRegion { .. } => InstCloneClass::X86RflagsRegion,
+            Self::Intrinsic { id, .. } => InstCloneClass::Intrinsic(*id),
+            Self::InlineAsm { asm, .. } => InstCloneClass::InlineAsm(asm),
+            Self::Iconst { .. }
+            | Self::Fconst { .. }
+            | Self::F80const { .. }
+            | Self::Unary { .. }
+            | Self::Binary { .. }
+            | Self::VectorSplat { .. }
+            | Self::VectorUnary { .. }
+            | Self::Neon { .. }
+            | Self::VectorReduce { .. }
+            | Self::VectorBinary { .. }
+            | Self::VectorExtract { .. }
+            | Self::VectorInsert { .. }
+            | Self::VectorShuffle { .. }
+            | Self::VectorIcmp { .. }
+            | Self::VectorFcmp { .. }
+            | Self::VectorSelect { .. }
+            | Self::Overflow { .. }
+            | Self::Fma { .. }
+            | Self::Select { .. }
+            | Self::Convert { .. }
+            | Self::Icmp { .. }
+            | Self::Fcmp { .. }
+            | Self::Load { .. }
+            | Self::Store { .. }
+            | Self::AtomicLoad { .. }
+            | Self::AtomicStore { .. }
+            | Self::AtomicRmw { .. }
+            | Self::AtomicCas { .. }
+            | Self::Fence { .. }
+            | Self::StackAddr { .. }
+            | Self::SymbolAddr { .. }
+            | Self::Jump { .. }
+            | Self::Brif { .. }
+            | Self::Switch { .. }
+            | Self::Return { .. }
+            | Self::Trap => InstCloneClass::Ordinary,
+        }
+    }
+
+    /// Whether this instruction cannot trap, write memory, act as a memory
+    /// barrier, or transfer control.
+    ///
+    /// Exhaustive over all [`Effects`] categories (which are macro-generated
+    /// exhaustively over [`InstData`]).
+    #[inline]
+    pub fn is_readonly_non_trapping(&self) -> bool {
+        match self.effects() {
+            Effects::Pure | Effects::Vector | Effects::Convert(_) => true,
+            Effects::Binary(op) => !op.can_trap(),
+            Effects::Load(flags) => !flags.volatile && flags.notrap,
+            Effects::Intrinsic(id) => !id.may_trap() && !id.memory_effects().may_write(),
+            Effects::Pinned
+            | Effects::Terminator
+            | Effects::Trap
+            | Effects::Fence
+            | Effects::Barrier
+            | Effects::BarrierTerminator
+            | Effects::Variadic
+            | Effects::Store(_)
+            | Effects::InlineAsm(_) => false,
+        }
+    }
+
     #[inline]
     pub fn is_vector_instruction(&self) -> bool {
         match self.effects() {
@@ -785,7 +1140,19 @@ impl InstData {
                     | ConvertOp::UnarrowSatLow
                     | ConvertOp::SunarrowSatLow
             ),
-            _ => false,
+            Effects::Pure
+            | Effects::Pinned
+            | Effects::Terminator
+            | Effects::Trap
+            | Effects::Fence
+            | Effects::Barrier
+            | Effects::BarrierTerminator
+            | Effects::Variadic
+            | Effects::Binary(_)
+            | Effects::Load(_)
+            | Effects::Store(_)
+            | Effects::InlineAsm(_)
+            | Effects::Intrinsic(_) => false,
         }
     }
 
@@ -797,7 +1164,16 @@ impl InstData {
             Effects::Pure | Effects::Vector | Effects::Convert(_) => false,
             Effects::Binary(op) => op.can_trap(),
             Effects::Intrinsic(id) => !id.info().pure,
-            _ => true,
+            Effects::Pinned
+            | Effects::Terminator
+            | Effects::Trap
+            | Effects::Fence
+            | Effects::Barrier
+            | Effects::BarrierTerminator
+            | Effects::Variadic
+            | Effects::Load(_)
+            | Effects::Store(_)
+            | Effects::InlineAsm(_) => true,
         }
     }
 
@@ -838,7 +1214,13 @@ impl InstData {
             }
             Effects::Variadic => ReadWrite,
             Effects::Intrinsic(id) => id.memory_effects(),
-            _ => None,
+            Effects::Pure
+            | Effects::Vector
+            | Effects::Pinned
+            | Effects::Terminator
+            | Effects::Trap
+            | Effects::Binary(_)
+            | Effects::Convert(_) => None,
         }
     }
 
@@ -856,7 +1238,12 @@ impl InstData {
             | Effects::InlineAsm(_)
             | Effects::Trap => true,
             Effects::Intrinsic(id) => id.may_trap(),
-            _ => false,
+            Effects::Pure
+            | Effects::Vector
+            | Effects::Pinned
+            | Effects::Terminator
+            | Effects::Fence
+            | Effects::Convert(_) => false,
         }
     }
 

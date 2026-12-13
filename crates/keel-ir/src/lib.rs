@@ -82,16 +82,16 @@ pub use debug::{
 };
 pub use entity::{Arena, EntityRef};
 pub use function::{
-    AbiParam, ArgExt, CallArgs, CallConv, FuncDecl, Function, FunctionAttrs, InsertPoint, Purpose,
-    Signature, SourceLoc, StackSlotData, ValueData, ValueDef, X86VectorAbi,
+    AbiParam, ArgExt, CallArgs, CallConv, FuncDecl, Function, FunctionAttrs, FunctionId,
+    InsertPoint, Purpose, Signature, SourceLoc, StackSlotData, ValueData, ValueDef, X86VectorAbi,
 };
 pub use function_policy::{
     FunctionEntryContract, FunctionOptLevel, FunctionOptimization, FunctionPolicy,
     OptimizationOption,
 };
 pub use inst::{
-    BinaryOp, BlockCall, Clause, ConvertOp, FloatCC, InstData, IntCC, Ordering, OverflowOp, RmwOp,
-    Symbol, UnaryOp,
+    BinaryOp, BlockCall, CallTarget, Clause, ConvertOp, FloatCC, InstCloneClass, InstData, IntCC,
+    Ordering, OverflowOp, RmwOp, Symbol, UnaryOp,
 };
 pub use intrinsic::{Intrinsic, IntrinsicInfo, X86Avx512PermuteKind, X86Family};
 pub use keel_asm_ir::Target;
