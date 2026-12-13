@@ -163,6 +163,8 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool, frame_free: boo
                 // and Fast v1 share result locations; exact return metadata
                 // also preserves narrow extension obligations across them.
                 && f.callee(*func).sig.returns == f.sig.returns
+                && !f.callee(*func).attrs.naked
+                && !f.callee(*func).attrs.interrupt
                 && f.call_contract(*call).is_none()
                 && (!frameless_args
                     || (!args.has_explicit_abi() && register_signature(&f.callee(*func).sig)))
@@ -210,7 +212,7 @@ fn register_signature(sig: &Signature) -> bool {
 // `returns_twice` call needs the frame to stay alive. Struct-return and
 // by-value parameters keep their ABI handling in the epilogue.
 fn frame_free_caller(f: &Function) -> bool {
-    use keel_ir::Intrinsic;
+    use keel_ir::CallTarget;
     !f.sig.variadic
         && !f.sig.returns_twice
         && f.sig.x86_vector_abi.is_none()
@@ -219,63 +221,15 @@ fn frame_free_caller(f: &Function) -> bool {
         && !f.attrs.naked
         && !f.attrs.interrupt
         && f.personality.is_none()
-        && f.layout_insts().all(|(_, i)| match f.inst_data(i) {
-            InstData::StackAddr { .. }
-            | InstData::AggregateVaArg { .. }
-            | InstData::InlineAsm { .. }
-            | InstData::X86RflagsRegion { .. }
-            | InstData::Invoke { .. }
-            | InstData::LandingPad { .. }
-            | InstData::EhTypeid { .. } => false,
-            InstData::Intrinsic { id, .. } => !matches!(
-                id,
-                Intrinsic::VaStart
-                    | Intrinsic::StackAlloc
-                    | Intrinsic::StackSave
-                    | Intrinsic::StackRestore
-                    | Intrinsic::FrameAddress
-            ),
-            InstData::Call { func, .. } | InstData::ReturnCall { func, .. } => {
-                !f.callee(*func).sig.returns_twice
+        && f.layout_insts().all(|(_, i)| {
+            let data = f.inst_data(i);
+            if data.may_observe_caller_frame() {
+                return false;
             }
-            InstData::CallIndirect { sig, .. } | InstData::ReturnCallIndirect { sig, .. } => {
-                !f.signature(*sig).returns_twice
+            match data.call_target() {
+                Some(CallTarget::Direct(func)) => !f.callee(func).sig.returns_twice,
+                Some(CallTarget::Indirect(sig)) => !f.signature(sig).returns_twice,
+                None => true,
             }
-            InstData::Iconst { .. }
-            | InstData::Fconst { .. }
-            | InstData::F80const { .. }
-            | InstData::Unary { .. }
-            | InstData::Binary { .. }
-            | InstData::VectorSplat { .. }
-            | InstData::VectorUnary { .. }
-            | InstData::Neon { .. }
-            | InstData::VectorReduce { .. }
-            | InstData::VectorBinary { .. }
-            | InstData::VectorExtract { .. }
-            | InstData::VectorInsert { .. }
-            | InstData::VectorShuffle { .. }
-            | InstData::VectorIcmp { .. }
-            | InstData::VectorFcmp { .. }
-            | InstData::VectorSelect { .. }
-            | InstData::Overflow { .. }
-            | InstData::Fma { .. }
-            | InstData::Select { .. }
-            | InstData::Convert { .. }
-            | InstData::Icmp { .. }
-            | InstData::Fcmp { .. }
-            | InstData::Load { .. }
-            | InstData::Store { .. }
-            | InstData::AtomicLoad { .. }
-            | InstData::AtomicStore { .. }
-            | InstData::AtomicRmw { .. }
-            | InstData::AtomicCas { .. }
-            | InstData::Fence { .. }
-            | InstData::VaArg { .. }
-            | InstData::SymbolAddr { .. }
-            | InstData::Jump { .. }
-            | InstData::Brif { .. }
-            | InstData::Switch { .. }
-            | InstData::Return { .. }
-            | InstData::Trap => true,
         })
 }

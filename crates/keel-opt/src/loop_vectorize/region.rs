@@ -654,25 +654,19 @@ fn exit_reads(
     let mut unwritten = true;
     for &i in f.block_insts(exit) {
         let data = f.inst_data(i);
-        match *data {
-            D::Load {
-                ty: read,
-                flags,
-                addr,
-            } if f.resolve(addr) == pointer => {
-                if !unwritten || read != ty || flags.volatile || !(flags.trap_ub || flags.notrap) {
-                    return None;
-                }
-                reads.push(i);
+        if let D::Load {
+            ty: read,
+            flags,
+            addr,
+        } = *data
+            && f.resolve(addr) == pointer
+        {
+            if !unwritten || read != ty || flags.volatile || !(flags.trap_ub || flags.notrap) {
+                return None;
             }
-            D::Load { .. }
-            | D::Binary { .. }
-            | D::Convert { .. }
-            | D::Icmp { .. }
-            | D::Select { .. }
-            | D::Iconst { .. }
-                if !data.may_trap() => {}
-            _ => unwritten = false,
+            reads.push(i);
+        } else if !data.is_readonly_non_trapping() {
+            unwritten = false;
         }
     }
     // The header's own edges may pass the pointer on, so they do not count as

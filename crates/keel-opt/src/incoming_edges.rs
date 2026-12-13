@@ -65,10 +65,7 @@ pub(crate) fn prune_params(
     let Some(keep) = keep else { return false };
     f.retain_block_params(block, &keep);
     for &(branch, edge) in incoming {
-        let mut mask = keep.iter();
-        f.inst_data_mut(branch).branch_dests_mut()[edge]
-            .args
-            .retain(|_| *mask.next().unwrap());
+        f.retain_branch_args_preserving_contracts(branch, edge, &keep);
     }
     true
 }

@@ -291,8 +291,11 @@ fn discard_unused(module: &mut Module) {
     }
     if !discarded.is_empty() {
         let mut index = 0;
-        module.functions.retain(|_| {
+        module.functions.retain(|f| {
             let keep = !discarded.contains(&index);
+            if !keep {
+                crate::analysis::forget(f);
+            }
             index += 1;
             keep
         });

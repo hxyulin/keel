@@ -132,7 +132,7 @@ pub(crate) fn promote_stack_copy(f: &mut Function, context: &crate::Optimization
             })
             .count()
     };
-    let mut trial = f.clone();
+    let mut trial = crate::analysis::TrialGuard::clone_of(f);
     // A four-byte-aligned word array can forward I32 reads without
     // extracting halves from an I64 snapshot.
     let word = if f.stack_slot(slot).align == 4 { 4 } else { 8 };
@@ -148,7 +148,7 @@ pub(crate) fn promote_stack_copy(f: &mut Function, context: &crate::Optimization
     }) || memory_ops(&trial) >= memory_ops(f) {
         return false;
     }
-    *f = trial;
+    trial.commit(f);
     true
 }
 

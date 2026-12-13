@@ -51,8 +51,11 @@ pub fn run(f: &mut Function) -> bool {
         .map(|(_, i)| i)
         .collect();
     for &i in &work {
-        if let InstData::Load { flags, .. } | InstData::Store { flags, .. } = f.inst_data_mut(i) {
+        if let InstData::Load { mut flags, .. } | InstData::Store { mut flags, .. } =
+            *f.inst_data(i)
+        {
             flags.notrap = true;
+            f.set_mem_flags(i, flags);
         }
     }
     !work.is_empty()

@@ -2374,7 +2374,7 @@ fn normalize_conditional_loop(f: &mut Function, target: VectorTarget, multi: boo
     if !reachable_cycle(f) {
         return false;
     }
-    let mut trial = f.clone();
+    let mut trial = crate::analysis::TrialGuard::clone_of(f);
     crate::load_reuse::run(&mut trial);
     // A C ternary often skips one arm and enters the join directly. Give
     // that edge an empty block so the existing, guarded diamond converter
@@ -2427,7 +2427,7 @@ fn normalize_conditional_loop(f: &mut Function, target: VectorTarget, multi: boo
     }) {
         return false;
     }
-    *f = trial;
+    trial.commit(f);
     true
 }
 

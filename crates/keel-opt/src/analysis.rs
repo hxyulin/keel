@@ -5,22 +5,23 @@
 //! their caller's cache on exit. Standalone kernels compute fresh analyses.
 //!
 //! Most passes ask for these analyses, and most runs between two requests
-//! for the same function leave its CFG alone. An entry is found by the
-//! function's address and reused when the function's [`Function::cfg_stamp`]
+//! for the same function leave its CFG alone. An entry is keyed by the
+//! function's stable [`FunctionId`] (which survives `Vec<Function>` moves and
+//! never aliases clones) and reused when the function's [`Function::cfg_stamp`]
 //! is the one it was computed for. Otherwise it is still reused after
 //! checking every input of the computation against the function: its block
 //! count, its layout, and each block's successors (read from its last
 //! instruction, as [`ControlFlowGraph::compute`] does), since rewriting a
 //! branch's arguments renews the stamp too. The dominator tree and the
-//! loops depend on nothing else. A stale entry, or one left by another
-//! function at the same address, is recomputed, so a cached result always
-//! equals a fresh one.
+//! loops depend on nothing else. A stale entry is recomputed, so a cached
+//! result always equals a fresh one.
 
 use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::loops::LoopInfo;
-use keel_ir::{Block, EntityRef, Function};
+use keel_ir::{Block, EntityRef, Function, FunctionId};
 use std::cell::{Cell, OnceCell, RefCell};
+use std::ops::{Deref, DerefMut};
 use std::rc::{Rc, Weak};
 
 pub(crate) struct Analysis {
@@ -128,7 +129,7 @@ impl Analysis {
     }
 }
 
-type Cache = RefCell<FxHashMap<usize, Rc<Analysis>>>;
+type Cache = RefCell<FxHashMap<FunctionId, Rc<Analysis>>>;
 
 thread_local! {
     static ACTIVE: RefCell<Weak<Cache>> = RefCell::default();
@@ -162,13 +163,83 @@ fn active_cache() -> Option<Rc<Cache>> {
     ACTIVE.with(|active| active.borrow().upgrade())
 }
 
+/// Temporarily suspends the active thread-local analysis cache while `f` runs
+/// (including unwind cleanup). Useful for speculative work that should not
+/// populate the enclosing session's cache.
+#[allow(dead_code)]
+pub(crate) fn without_cache<R>(f: impl FnOnce() -> R) -> R {
+    struct Suspend(Weak<Cache>);
+    impl Drop for Suspend {
+        fn drop(&mut self) {
+            ACTIVE.with(|active| active.replace(std::mem::take(&mut self.0)));
+        }
+    }
+    let previous = ACTIVE.with(|active| active.replace(Weak::new()));
+    let _guard = Suspend(previous);
+    f()
+}
+
+/// Owns a speculative [`Function`] clone and automatically evicts any cached
+/// [`Analysis`] for it on drop (including early returns and unwinds).
+pub(crate) struct TrialGuard {
+    func: Option<Function>,
+}
+
+impl TrialGuard {
+    /// Clones `func` into a guarded speculative trial copy.
+    pub(crate) fn clone_of(func: &Function) -> Self {
+        Self {
+            func: Some(func.clone()),
+        }
+    }
+
+    /// Commits the trial function into `target`, evicting `target`'s previous
+    /// cache entry while keeping any warm analysis already cached for the
+    /// committed trial.
+    pub(crate) fn commit(mut self, target: &mut Function) {
+        forget(target);
+        *target = self.func.take().expect("trial guard holds a function");
+    }
+
+    /// Releases the guarded function without evicting its cached analysis (for
+    /// example, when promoting it into `Module::functions` or another owning
+    /// container that handles eviction itself).
+    pub(crate) fn into_inner(mut self) -> Function {
+        self.func.take().expect("trial guard holds a function")
+    }
+}
+
+impl Deref for TrialGuard {
+    type Target = Function;
+    #[inline]
+    fn deref(&self) -> &Function {
+        self.func.as_ref().expect("trial guard holds a function")
+    }
+}
+
+impl DerefMut for TrialGuard {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Function {
+        self.func.as_mut().expect("trial guard holds a function")
+    }
+}
+
+impl Drop for TrialGuard {
+    fn drop(&mut self) {
+        if let Some(func) = &self.func {
+            forget(func);
+        }
+    }
+}
+
 /// The CFG and dominator tree of `func` as it is now.
 pub(crate) fn get(func: &Function) -> Rc<Analysis> {
-    let key = func as *const Function as usize;
     let cache = active_cache();
+    let key = cache.as_ref().map(|_| func.id());
     let cached = cache
         .as_ref()
-        .and_then(|cache| cache.borrow().get(&key).cloned());
+        .zip(key)
+        .and_then(|(cache, key)| cache.borrow().get(&key).cloned());
     if let Some(analysis) = cached {
         let stamp = func.cfg_stamp();
         let old_stamp = analysis.stamp.get();
@@ -184,7 +255,7 @@ pub(crate) fn get(func: &Function) -> Rc<Analysis> {
             return analysis;
         }
         // Release the stale arrays to the dominator pool before recomputing.
-        if let Some(cache) = &cache {
+        if let (Some(cache), Some(key)) = (&cache, key) {
             cache.borrow_mut().remove(&key);
         }
         drop(analysis);
@@ -201,7 +272,7 @@ pub(crate) fn get(func: &Function) -> Rc<Analysis> {
         num_blocks: func.num_blocks(),
         layout: func.blocks().collect(),
     });
-    if let Some(cache) = cache {
+    if let (Some(cache), Some(key)) = (cache, key) {
         cache.borrow_mut().insert(key, analysis.clone());
     }
     analysis
@@ -212,7 +283,9 @@ pub(crate) fn get(func: &Function) -> Rc<Analysis> {
 /// per-block callers quadratic; the pass manager checks after each pass run.
 #[cfg(debug_assertions)]
 pub(crate) fn debug_check_stamp(func: &Function) {
-    let key = func as *const Function as usize;
+    let Some(key) = func.assigned_id() else {
+        return;
+    };
     let cache = active_cache();
     let cached = cache
         .as_ref()
@@ -225,12 +298,13 @@ pub(crate) fn debug_check_stamp(func: &Function) {
     }
 }
 
-/// Release an analysis owned by a temporary function before its storage dies.
+/// Release an analysis owned by a function before it is discarded or replaced.
 pub(crate) fn forget(func: &Function) {
+    let Some(key) = func.assigned_id() else {
+        return;
+    };
     if let Some(cache) = active_cache() {
-        cache
-            .borrow_mut()
-            .remove(&(func as *const Function as usize));
+        cache.borrow_mut().remove(&key);
     }
 }
 
@@ -464,23 +538,75 @@ entry(v0:i64):
     }
 
     #[test]
-    fn replacement_at_same_address_only_reuses_equivalent_cfg() {
+    fn stable_function_id_survives_vec_reallocation_and_isolates_clones() {
         let _session = Session::new();
+        let mut funcs = Vec::with_capacity(1);
+        funcs.push(loop_function());
+        let ptr_before = funcs.as_ptr();
+        let before = get(&funcs[0]);
+        before.loops(&funcs[0]);
+        // Force Vec reallocation to move funcs[0] to a new heap address.
+        for i in 0..32 {
+            funcs.push(Function::new(format!("pad_{i}"), Signature::new(&[], &[])));
+        }
+        assert_ne!(funcs.as_ptr(), ptr_before);
+        assert!(Rc::ptr_eq(&before, &get(&funcs[0])));
+        assert!(before.same_as_fresh(&funcs[0]));
+        assert_eq!(active_cache().unwrap().borrow().len(), 1);
+
+        // Replacing a slot with a clone gets a distinct FunctionId rather than
+        // aliasing the previous instance.
         let mut slot = Box::new(loop_function());
-        let before = get(&slot);
-        before.loops(&slot);
-        // Unchanged clones share a stamp, which promises the same CFG inputs.
+        let first = get(&slot);
         *slot = slot.as_ref().clone();
-        assert!(Rc::ptr_eq(&before, &get(&slot)));
-        assert!(before.same_as_fresh(&slot));
-        *slot = keel_ir::parse("func @replacement() {\nentry:\n return\n}")
-            .unwrap()
-            .functions
-            .remove(0);
-        let after = get(&slot);
-        assert!(!Rc::ptr_eq(&before, &after));
-        after.loops(&slot);
-        assert!(after.same_as_fresh(&slot));
+        let second = get(&slot);
+        assert!(!Rc::ptr_eq(&first, &second));
+        assert!(second.same_as_fresh(&slot));
+        clear();
+    }
+
+    #[test]
+    fn trial_guard_and_without_cache_prevent_leaks_including_on_unwind() {
+        let _session = Session::new();
+        let mut target = loop_function();
+        let original = get(&target);
+        assert_eq!(active_cache().unwrap().borrow().len(), 1);
+
+        // Discarded TrialGuard evicts its own entry on drop.
+        {
+            let trial = TrialGuard::clone_of(&target);
+            let _ = get(&trial);
+            assert_eq!(active_cache().unwrap().borrow().len(), 2);
+        }
+        assert_eq!(active_cache().unwrap().borrow().len(), 1);
+        assert!(Rc::ptr_eq(&original, &get(&target)));
+
+        // Panicking inside a trial still evicts on unwind.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let trial = TrialGuard::clone_of(&target);
+            let _ = get(&trial);
+            assert_eq!(active_cache().unwrap().borrow().len(), 2);
+            panic!("abort trial");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(active_cache().unwrap().borrow().len(), 1);
+
+        // Committing a TrialGuard evicts the old target and keeps the trial's warm entry.
+        let trial = TrialGuard::clone_of(&target);
+        let warm = get(&trial);
+        trial.commit(&mut target);
+        assert_eq!(active_cache().unwrap().borrow().len(), 1);
+        assert!(Rc::ptr_eq(&warm, &get(&target)));
+
+        // without_cache leaves the enclosing session untouched, even across unwind.
+        let clone = target.clone();
+        without_cache(|| {
+            let a = get(&clone);
+            let b = get(&clone);
+            assert!(!Rc::ptr_eq(&a, &b));
+        });
+        assert_eq!(active_cache().unwrap().borrow().len(), 1);
+        assert!(Rc::ptr_eq(&warm, &get(&target)));
         clear();
     }
 

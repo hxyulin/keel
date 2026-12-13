@@ -256,7 +256,7 @@ pub(crate) fn thread_entry_status(f: &mut Function) -> bool {
         return false;
     }
     let dest = dest.clone();
-    f.replace_branch_dest(branch, 1, dest);
+    f.replace_branch_dest_preserving_contracts(branch, 1, dest);
     remove_unreachable(f);
     true
 }
@@ -334,7 +334,7 @@ pub(crate) fn skip_forwarding_blocks(func: &mut Function) -> bool {
             if let Some(target) = forwarding_target(func, dest)
                 && !(invoke && !target.args.is_empty())
             {
-                func.replace_branch_dest(term, i, target);
+                func.replace_branch_dest_preserving_contracts(term, i, target);
                 changed = true;
             }
         }

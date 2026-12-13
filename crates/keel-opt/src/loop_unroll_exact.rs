@@ -51,7 +51,7 @@ pub(crate) static STACK_INDEX_UNROLL: crate::BuiltinPass = crate::BuiltinPass::s
         // An address may also escape outside the loop, or its reads may lack
         // dominating writes. Keep the original unless forwarding proves the
         // slot can disappear and the complete rewrite is smaller.
-        let mut trial = f.clone();
+        let mut trial = crate::analysis::TrialGuard::clone_of(f);
         transform(&mut trial, candidate);
         crate::const_fold::run(&mut trial);
         crate::simplify_cfg::run(&mut trial);
@@ -67,7 +67,7 @@ pub(crate) static STACK_INDEX_UNROLL: crate::BuiltinPass = crate::BuiltinPass::s
         {
             return false;
         }
-        *f = trial;
+        trial.commit(f);
         true
     },
     crate::PassFamily::Unroll,

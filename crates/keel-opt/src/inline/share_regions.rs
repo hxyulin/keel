@@ -196,7 +196,7 @@ fn standalone_sites(
     {
         return None;
     }
-    let mut wrapper = callee.clone();
+    let mut wrapper = crate::analysis::TrialGuard::clone_of(callee);
     wrapper.name = wrapper_name;
     // Clean the prefix before finding the call boundary so redundant loads
     // and constant initializers stay out of the shared helper's signature.
@@ -209,7 +209,7 @@ fn standalone_sites(
     Some(StandaloneSites {
         region,
         calls,
-        wrapper,
+        wrapper: wrapper.into_inner(),
         helper_name,
     })
 }
@@ -298,9 +298,10 @@ fn movable(f: &Function, functions: &FxHashMap<&str, &Function>) -> bool {
             return false;
         }
         for (_, i) in f.layout_insts() {
-            match f.inst_data(i) {
-                InstData::Call { func, .. } => {
-                    let callee = f.callee(*func);
+            match f.inst_data(i).clone_class() {
+                keel_ir::InstCloneClass::Ordinary => {}
+                keel_ir::InstCloneClass::DirectCall(func) => {
+                    let callee = f.callee(func);
                     let Some(body) = functions.get(callee.name.as_str()) else {
                         return false;
                     };
@@ -309,28 +310,22 @@ fn movable(f: &Function, functions: &FxHashMap<&str, &Function>) -> bool {
                     }
                     work.push(body);
                 }
-                InstData::Intrinsic {
-                    id:
-                        Intrinsic::Memcpy
-                        | Intrinsic::Memmove
-                        | Intrinsic::Memset
-                        | Intrinsic::Memcmp
-                        | Intrinsic::LifetimeStart
-                        | Intrinsic::LifetimeEnd,
-                    ..
-                } => {}
-                InstData::Intrinsic { .. }
-                | InstData::InlineAsm { .. }
-                | InstData::X86RflagsRegion { .. }
-                | InstData::VaArg { .. }
-                | InstData::AggregateVaArg { .. }
-                | InstData::CallIndirect { .. }
-                | InstData::ReturnCall { .. }
-                | InstData::ReturnCallIndirect { .. }
-                | InstData::Invoke { .. }
-                | InstData::LandingPad { .. }
-                | InstData::EhTypeid { .. } => return false,
-                _ => {}
+                keel_ir::InstCloneClass::Intrinsic(
+                    Intrinsic::Memcpy
+                    | Intrinsic::Memmove
+                    | Intrinsic::Memset
+                    | Intrinsic::Memcmp
+                    | Intrinsic::LifetimeStart
+                    | Intrinsic::LifetimeEnd,
+                ) => {}
+                keel_ir::InstCloneClass::Intrinsic(_)
+                | keel_ir::InstCloneClass::InlineAsm(_)
+                | keel_ir::InstCloneClass::X86RflagsRegion
+                | keel_ir::InstCloneClass::VaArg
+                | keel_ir::InstCloneClass::IndirectCall(_)
+                | keel_ir::InstCloneClass::TailCall
+                | keel_ir::InstCloneClass::Invoke
+                | keel_ir::InstCloneClass::Exception => return false,
             }
         }
     }

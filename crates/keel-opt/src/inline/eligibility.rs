@@ -1,6 +1,6 @@
 //! Whether a callee body can be copied into another function at all.
 use super::cost::HARD_STACK;
-use keel_ir::{Function, InstData, Intrinsic, Purpose};
+use keel_ir::{Function, Intrinsic, Purpose};
 
 pub(super) fn eligibility_reason(
     f: &Function,
@@ -79,15 +79,20 @@ pub(super) fn body_eligibility_reason(
     {
         return Some("byval_snapshot_size");
     }
+    use keel_ir::InstCloneClass;
     for (_, i) in f.layout_insts() {
-        let reason = match f.inst_data(i) {
-            InstData::Call { func, .. } if f.callee(*func).sig.returns_twice => {
-                Some("callee_calls_returns_twice")
-            }
-            InstData::CallIndirect { sig, .. } if f.signature(*sig).returns_twice => {
-                Some("callee_calls_returns_twice")
-            }
-            InstData::Intrinsic { id, .. }
+        let reason = match f.inst_data(i).clone_class() {
+            InstCloneClass::Ordinary => None,
+            InstCloneClass::DirectCall(func) => f
+                .callee(func)
+                .sig
+                .returns_twice
+                .then_some("callee_calls_returns_twice"),
+            InstCloneClass::IndirectCall(sig) => f
+                .signature(sig)
+                .returns_twice
+                .then_some("callee_calls_returns_twice"),
+            InstCloneClass::Intrinsic(id) => {
                 if !matches!(
                     id,
                     Intrinsic::Memcpy
@@ -97,27 +102,23 @@ pub(super) fn body_eligibility_reason(
                         | Intrinsic::Debugtrap
                         | Intrinsic::LifetimeStart
                         | Intrinsic::LifetimeEnd
-                ) && !inlineable_target_intrinsic(*id)
+                ) && !inlineable_target_intrinsic(id)
                     && !(matches!(frames, FrameSemantics::CRequiredInline)
-                        && matches!(id, Intrinsic::FrameAddress | Intrinsic::StackSave)) =>
-            {
-                Some("unsupported_callee_intrinsic")
+                        && matches!(id, Intrinsic::FrameAddress | Intrinsic::StackSave))
+                {
+                    Some("unsupported_callee_intrinsic")
+                } else {
+                    None
+                }
             }
-            InstData::VaArg { .. } | InstData::AggregateVaArg { .. } if !f.attrs.alwaysinline => {
-                Some("callee_va_arg")
+            InstCloneClass::VaArg => (!f.attrs.alwaysinline).then_some("callee_va_arg"),
+            InstCloneClass::Invoke => Some("callee_invoke"),
+            InstCloneClass::Exception => Some("callee_exception_instruction"),
+            InstCloneClass::TailCall => Some("callee_tail_call"),
+            InstCloneClass::X86RflagsRegion => Some("callee_owned_flags_region"),
+            InstCloneClass::InlineAsm(asm) => {
+                (!f.attrs.alwaysinline && !asm_is_duplicable(asm)).then_some("callee_inline_asm")
             }
-            InstData::Invoke { .. } => Some("callee_invoke"),
-            InstData::LandingPad { .. } | InstData::EhTypeid { .. } => {
-                Some("callee_exception_instruction")
-            }
-            InstData::ReturnCall { .. } | InstData::ReturnCallIndirect { .. } => {
-                Some("callee_tail_call")
-            }
-            InstData::X86RflagsRegion { .. } => Some("callee_owned_flags_region"),
-            InstData::InlineAsm { asm, .. } if !f.attrs.alwaysinline && !asm_is_duplicable(asm) => {
-                Some("callee_inline_asm")
-            }
-            _ => None,
         };
         if reason.is_some() {
             return reason;
@@ -214,7 +215,7 @@ fn asm_template_is_duplicable(template: &str) -> bool {
 #[cfg(test)]
 mod report_tests {
     use super::*;
-    use keel_ir::{EntityRef, Type};
+    use keel_ir::{EntityRef, InstData, Type};
     // Isolated guard fixtures may be structurally invalid whole functions: these
     // test exact decisions without implying the verifier accepts such inputs.
     #[test]

@@ -106,7 +106,7 @@ impl Cache {
             return None;
         }
         *attempts += 1;
-        let mut function = Box::new(callee.clone());
+        let mut function = crate::analysis::TrialGuard::clone_of(callee);
         let entry = function
             .entry_block()
             .expect("eligible template has an entry");
@@ -152,10 +152,12 @@ impl Cache {
             && profitability_reason(&function, true, false, InlineLimits::default()).is_none()
         {
             let result = self.bodies.len();
-            self.bodies.push(Body { function, cost });
+            self.bodies.push(Body {
+                function: Box::new(function.into_inner()),
+                cost,
+            });
             Some(result)
         } else {
-            crate::analysis::forget(&function);
             None
         };
         self.entries.insert(key, result);

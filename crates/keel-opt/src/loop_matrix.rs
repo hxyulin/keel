@@ -71,7 +71,11 @@ pub(crate) fn outline<P>(
     true
 }
 
-pub(crate) fn normalize(f: &Function, arity: usize, limit: usize) -> Option<Function> {
+pub(crate) fn normalize(
+    f: &Function,
+    arity: usize,
+    limit: usize,
+) -> Option<crate::analysis::TrialGuard> {
     if f.sig.params.len() != arity
         || !f.sig.returns.is_empty()
         || f.sig.variadic
@@ -83,7 +87,7 @@ pub(crate) fn normalize(f: &Function, arity: usize, limit: usize) -> Option<Func
     {
         return None;
     }
-    let mut f = f.clone();
+    let mut f = crate::analysis::TrialGuard::clone_of(f);
     crate::simplify_cfg::run(&mut f);
     crate::phi_simplify::run(&mut f);
     crate::dce::run(&mut f);

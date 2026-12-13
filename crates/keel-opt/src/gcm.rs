@@ -362,10 +362,7 @@ fn split_read_write_offsets(func: &mut Function, uses: &[u32]) -> bool {
         );
         let address_value = func.first_result(address);
         func.set_inst_loc(address, func.inst_loc(*store));
-        let InstData::Store { addr, .. } = func.inst_data_mut(*store) else {
-            unreachable!("store")
-        };
-        *addr = address_value;
+        func.set_mem_addr(*store, address_value);
     }
     !pairs.is_empty()
 }
@@ -793,10 +790,7 @@ fn split_accesses(
         );
         func.set_inst_loc(copy, loc);
         let copy = func.first_result(copy);
-        match func.inst_data_mut(user) {
-            InstData::Load { addr, .. } | InstData::Store { addr, .. } => *addr = copy,
-            _ => unreachable!("an access"),
-        }
+        func.set_mem_addr(user, copy);
         false
     });
     true
@@ -921,14 +915,7 @@ fn rematerialize(
         func.set_inst_loc(copy, func.inst_loc(inst));
         let copy = func.first_result(copy);
         for &(_, user) in local {
-            // Rewrite in place: resolving reads only values, not `user`.
-            let mut data = std::mem::replace(func.inst_data_mut(user), InstData::Trap);
-            data.for_each_operand_mut(|v| {
-                if func.resolve(*v) == result {
-                    *v = copy;
-                }
-            });
-            *func.inst_data_mut(user) = data;
+            func.replace_inst_operand(user, result, copy);
         }
     }
     changed
