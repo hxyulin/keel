@@ -216,6 +216,12 @@ an error. A call cannot return an error to JIT code, so the resolver prints
 the error and aborts the process. `Functions::prefetch` compiles a declared
 function on a new thread ahead of its first call.
 
+Each table keeps a weak reference to itself in its first entry chunk.
+The resolver locks that record only long enough to upgrade the reference.
+Separate tables resolve independently. Compiled calls go straight through
+the slot. If the final definition releases a table while another call is
+entering the resolver, that call reads the published body from the slot.
+
 ## Limits
 
 - arm64 macOS only. ELF and x86-64 Linux need an ELF JIT link mode in
@@ -227,8 +233,8 @@ function on a new thread ahead of its first call.
 - Replacement swaps code only. A replacement that changes a function's
   signature or the layout of data it shares with old code is the
   frontend's to handle; data definitions cannot be replaced.
-- Keep the JIT alive while code may reach a lazy entry. It retains each
-  table that allocated entries, including its source, until shutdown.
-  The resolver uses the first chunk's address to find a live table. Compiled
-  calls skip this lookup. Calling an unresolved entry after its table expires
-  aborts like other lazy compilation failures.
+- Keep the JIT alive while code may reach a lazy entry. After hook replacement
+  the JIT retains the old table and source only while entries still need
+  compilation. The last definition releases that reference. Declaring another
+  lazy function retains the table again. Calling an unresolved entry after
+  its table expires aborts like other lazy compilation failures.

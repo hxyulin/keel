@@ -18,80 +18,150 @@
 //! so the store needs no instruction cache maintenance. Threads already in
 //! the old body finish there; old bodies stay mapped.
 //!
-//! Entries live in 16 KiB chunks aligned to 16 KiB. A chunk starts with two
-//! words: the resolver thunk's address, which every lazy path loads, and the
-//! address of the table's first chunk, a stable key for the resolver.
+//! Each 16 KiB chunk starts with the thunk address and a pointer to the
+//! owner record in the first chunk. Both outlive the function table.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
+use crate::lazy::Functions;
 use crate::memory::{Arena, WriteScope, invalidate_icache};
 
 pub(crate) const CHUNK: usize = 16384;
 const HEADER: usize = 16;
 pub const ENTRY: usize = 24;
 const PER_CHUNK: usize = (CHUNK - HEADER) / ENTRY;
+// Only the first chunk spends entry space on the owner record.
+const OWNER_ENTRIES: usize = size_of::<Owner>().div_ceil(ENTRY);
 /// Offset of the lazy path, which a lazy slot points at.
 pub(crate) const LAZY: u64 = 8;
 /// Offset of the slot word.
 pub(crate) const SLOT: usize = 16;
 
+/// The thunk may arrive after the table was dropped. Synchronize the
+/// weak upgrade with teardown in the permanent chunk, never across tables.
+pub(crate) struct Owner(Mutex<Weak<Functions>>);
+
+impl Owner {
+    pub fn get(&self) -> Option<Arc<Functions>> {
+        // Even an uncontended mutex writes to its lock word.
+        let _write = WriteScope::new();
+        self.0.lock().expect("lazy owner lock").upgrade()
+    }
+}
+
+pub(crate) enum Binding {
+    Lazy,
+    Import(u64),
+    Define(u64),
+}
+
 /// One entry per function name, grouped in chunks.
-#[derive(Debug)]
 pub struct Slots {
     thunk: u64,
-    first: Option<usize>,
-    current: usize,
-    used: usize,
-    by_name: HashMap<String, u64>,
-    names: HashMap<u64, String>,
+    owner: Option<&'static Owner>,
+    chunks: Vec<usize>,
+    by_name: HashMap<Arc<str>, u64>,
+    names: Vec<Arc<str>>,
+    pending: usize,
+}
+
+impl Drop for Slots {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner {
+            let _write = WriteScope::new();
+            *owner.0.lock().expect("lazy owner lock") = Weak::new();
+        }
+    }
 }
 
 impl Slots {
     pub fn new(thunk: u64) -> Self {
         Slots {
             thunk,
-            first: None,
-            current: 0,
-            used: PER_CHUNK,
+            owner: None,
+            chunks: Vec::new(),
             by_name: HashMap::new(),
-            names: HashMap::new(),
+            names: Vec::new(),
+            pending: 0,
         }
     }
 
-    /// Used chunks stay mapped, so this key cannot be reused by a later table.
-    pub fn owner(&self) -> Option<usize> {
-        self.first
+    pub fn needs_source(&self) -> bool {
+        self.pending != 0
     }
 
-    /// Only a new entry inherits a prior image's body. Otherwise it starts lazy.
-    pub fn entry(&mut self, arena: &Arena, name: &str, body: Option<u64>) -> Result<u64, String> {
+    #[cfg(test)]
+    pub fn owner(&self) -> &'static Owner {
+        self.owner.unwrap()
+    }
+
+    fn allocate_chunk(&mut self, arena: &Arena, table: &Weak<Functions>) -> Result<(), String> {
+        let chunk = arena.alloc_code(CHUNK, CHUNK)?.address;
+        assert_eq!(chunk % CHUNK, 0, "entry chunks must be 16 KiB aligned");
+        let _write = WriteScope::new();
+        let owner =
+            *self.owner.get_or_insert_with(|| {
+                const {
+                    assert!(HEADER.is_multiple_of(align_of::<Owner>()) && OWNER_ENTRIES < PER_CHUNK)
+                };
+                let ptr = (chunk + HEADER) as *mut Owner;
+                // SAFETY: the fresh, aligned header reserves this record permanently.
+                // Only the mutex contents are modified after publication.
+                unsafe {
+                    ptr.write(Owner(Mutex::new(table.clone())));
+                    &*ptr
+                }
+            });
+        // SAFETY: these two words precede the owner and all entries.
+        unsafe { (chunk as *mut [u64; 2]).write([self.thunk, owner as *const Owner as u64]) };
+        self.chunks.push(chunk);
+        Ok(())
+    }
+
+    pub fn entry(
+        &mut self,
+        arena: &Arena,
+        table: &Weak<Functions>,
+        name: &str,
+        binding: Binding,
+    ) -> Result<u64, String> {
         if let Some(&entry) = self.by_name.get(name) {
+            // An import seeds a missing entry but never replaces a local declaration.
+            if let Binding::Define(body) = binding {
+                // SAFETY: the table recorded this entry on allocation.
+                let slot = unsafe { slot(entry) };
+                // The table lock serializes all writers.
+                self.pending -= usize::from(slot.load(Ordering::Relaxed) == entry + LAZY);
+                self.pending += usize::from(body == entry + LAZY);
+                let _write = WriteScope::new();
+                slot.store(body, Ordering::Release);
+            }
             return Ok(entry);
         }
-        if self.used == PER_CHUNK {
-            let chunk = arena.alloc_code(CHUNK, CHUNK)?.address;
-            assert_eq!(chunk % CHUNK, 0, "entry chunks must be 16 KiB aligned");
-            let owner = *self.first.get_or_insert(chunk);
-            let _write = WriteScope::new();
-            // SAFETY: the chunk is fresh, writable and 16 KiB long.
-            unsafe { (chunk as *mut [u64; 2]).write([self.thunk, owner as u64]) };
-            self.current = chunk;
-            self.used = 0;
+        let index = self.names.len() + OWNER_ENTRIES;
+        if index / PER_CHUNK == self.chunks.len() {
+            self.allocate_chunk(arena, table)?;
         }
-        let offset = HEADER + self.used * ENTRY;
-        self.used += 1;
-        let at = self.current + offset;
+        let offset = HEADER + (index % PER_CHUNK) * ENTRY;
+        let at = self.chunks.last().expect("allocated chunk") + offset;
         let entry = at as u64;
-        let words = encode(offset, body.unwrap_or(entry + LAZY));
+        let body = match binding {
+            Binding::Lazy => entry + LAZY,
+            Binding::Import(body) | Binding::Define(body) => body,
+        };
+        self.pending += usize::from(body == entry + LAZY);
+        let words = encode(offset, body);
         {
             let _write = WriteScope::new();
             // SAFETY: the entry is unused, writable and 8-byte aligned.
             unsafe { (at as *mut [u32; 6]).write(words) };
         }
         invalidate_icache(at, ENTRY);
-        self.by_name.insert(name.to_owned(), entry);
-        self.names.insert(entry, name.to_owned());
+        let name: Arc<str> = name.into();
+        self.by_name.insert(name.clone(), entry);
+        self.names.push(name);
         Ok(entry)
     }
 
@@ -100,29 +170,30 @@ impl Slots {
         self.by_name.get(name).copied()
     }
 
-    /// The function an entry belongs to.
-    pub fn name(&self, entry: u64) -> Option<&str> {
-        self.names.get(&entry).map(String::as_str)
+    /// Validate the entry before reading its slot. Names follow allocation
+    /// order, so the chunk and offset replace a second hash table.
+    pub fn lookup(&self, entry: u64) -> Option<(&Arc<str>, &'static AtomicU64)> {
+        let at = entry as usize;
+        let offset = (at % CHUNK).checked_sub(HEADER)?;
+        if !offset.is_multiple_of(ENTRY) || offset / ENTRY >= PER_CHUNK {
+            return None;
+        }
+        // Code blocks grow downwards. Images and other tables may interleave.
+        let base = at - at % CHUNK;
+        let chunk = self.chunks.binary_search_by(|probe| base.cmp(probe)).ok()?;
+        let index = (chunk * PER_CHUNK + offset / ENTRY).checked_sub(OWNER_ENTRIES)?;
+        let name = self.names.get(index)?;
+        // SAFETY: the checks above establish that this entry was allocated.
+        Some((name, unsafe { slot(entry) }))
     }
+}
 
-    /// The body `entry` currently calls; `entry + LAZY` while uncompiled.
-    pub fn body(&self, entry: u64) -> u64 {
-        self.slot(entry).load(Ordering::Acquire)
-    }
-
-    /// Points `entry` at `body`. Callers must have made `body` executable and
-    /// visible to instruction fetch first.
-    pub fn set(&self, entry: u64, body: u64) {
-        let _write = WriteScope::new();
-        self.slot(entry).store(body, Ordering::Release);
-    }
-
-    fn slot(&self, entry: u64) -> &AtomicU64 {
-        assert!(self.names.contains_key(&entry), "not an entry: {entry:#x}");
-        // SAFETY: entries are 8-byte aligned, never unmapped, and their slot
-        // word is only accessed atomically.
-        unsafe { &*((entry as usize + SLOT) as *const AtomicU64) }
-    }
+/// # Safety
+/// `entry` must be an allocated entry.
+pub(crate) unsafe fn slot(entry: u64) -> &'static AtomicU64 {
+    // SAFETY: allocated entries stay mapped, and the aligned slot is
+    // accessed only atomically after publication.
+    unsafe { &*((entry as usize + SLOT) as *const AtomicU64) }
 }
 
 /// The six words of an entry at byte `offset` in its chunk, with slot `body`.
@@ -160,33 +231,55 @@ pub(crate) mod tests {
         let arena = Arena::new(1 << 20).unwrap();
         let mut slots = Slots::new(0);
         let add = |n: u32| body(&arena, &[0x1100_0000 | (n << 10), RET]); // add w0, w0, #n
-        let entry = slots.entry(&arena, "inc", None).unwrap();
-        slots.set(entry, add(1));
+        let mut bind = |binding| slots.entry(&arena, &Weak::new(), "inc", binding).unwrap();
+        let entry = bind(Binding::Define(add(1)));
         // SAFETY: the entry jumps to a body with this signature.
         let f: extern "C" fn(u32) -> u32 = unsafe { std::mem::transmute(entry) };
         assert_eq!(f(41), 42);
-        slots.set(entry, add(2));
+        assert_eq!(bind(Binding::Define(add(2))), entry);
         assert_eq!(f(41), 43);
-        assert_eq!(slots.entry(&arena, "inc", None).unwrap(), entry);
+        assert_eq!(bind(Binding::Lazy), entry);
+        assert!(!slots.needs_source());
     }
 
     #[test]
-    fn chunks_fill_before_a_new_one_is_mapped() {
+    fn lookup_checks_chunk_membership_and_entry_boundaries() {
         let arena = Arena::new(1 << 20).unwrap();
         let mut slots = Slots::new(0);
-        let entries: Vec<_> = (0..=PER_CHUNK)
-            .map(|i| slots.entry(&arena, &format!("f{i}"), None).unwrap())
-            .collect();
-        let owner = slots.owner().unwrap();
-        assert_eq!(entries[0] as usize, owner + HEADER);
-        assert_ne!(slots.current, owner);
-        for chunk in [owner, slots.current] {
+        let mut entries = Vec::new();
+        let second = PER_CHUNK - OWNER_ENTRIES;
+        for i in 0..=second {
+            if i == second {
+                arena.alloc_code(CHUNK, CHUNK).unwrap();
+            }
+            entries.push(
+                slots
+                    .entry(&arena, &Weak::new(), &format!("f{i}"), Binding::Lazy)
+                    .unwrap(),
+            );
+        }
+        let owner = slots.owner() as *const Owner as usize;
+        assert_eq!(slots.chunks.len(), 2);
+        for &chunk in &slots.chunks {
             // SAFETY: this is the aligned owner word of a live chunk.
             assert_eq!(unsafe { *((chunk + 8) as *const usize) }, owner);
         }
         assert_eq!(entries[1] - entries[0], ENTRY as u64);
-        assert_eq!(entries[PER_CHUNK] % CHUNK as u64, HEADER as u64);
-        assert!(entries.iter().all(|&e| slots.body(e) == e + LAZY));
+        assert_eq!(entries[second] % CHUNK as u64, HEADER as u64);
+        for (i, &entry) in entries.iter().enumerate() {
+            let (name, slot) = slots.lookup(entry).unwrap();
+            assert_eq!(&**name, format!("f{i}"));
+            assert_eq!(slot.load(Ordering::Acquire), entry + LAZY);
+        }
+        for invalid in [
+            entries[0] - ENTRY as u64,
+            entries[0] + 8,
+            entries[0] - CHUNK as u64,
+            entries[second] - 8,
+            entries[second] + ENTRY as u64,
+        ] {
+            assert!(slots.lookup(invalid).is_none());
+        }
     }
 
     pub(crate) const RET: u32 = 0xd65f_03c0;

@@ -18,17 +18,18 @@
 //! gets an error instead. A call cannot return an error to JIT code, so the
 //! resolver prints it and aborts the process.
 //!
-//! The [`Jit`] keeps each table with entries alive through hook replacement.
+//! The [`Jit`] keeps tables with unresolved entries alive through hook replacement.
 //! Keep the JIT alive while code can reach an uncompiled entry.
 //!
 //! Names here are keel IR names, such as `main`; [`Hooks`] get Mach-O names.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 
 use crate::compile::CompileOptions;
-use crate::slots::{LAZY, SLOT, Slots};
+use crate::slots::{Binding, LAZY, Owner, SLOT, Slots};
 use crate::{Calls, Hooks, ImageId, Jit, LoadOptions, Unit};
 
 /// Gives the keel IR of a function on demand.
@@ -44,10 +45,6 @@ pub trait Source: Send + Sync {
 /// the function, for example with [`Functions::replace`].
 pub type Materialize = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 
-// Entry chunks outlive the JIT. Only the lazy path needs to look up an
-// owner. Upgrade under the lock, then release it before invoking user code.
-static OWNERS: LazyLock<Mutex<HashMap<usize, Weak<Functions>>>> = LazyLock::new(Mutex::default);
-
 pub struct Functions {
     this: Weak<Functions>,
     jit: Weak<Jit>,
@@ -55,15 +52,6 @@ pub struct Functions {
     state: Mutex<State>,
     compiled: Condvar,
     materialize: OnceLock<Box<Materialize>>,
-}
-
-impl Drop for Functions {
-    fn drop(&mut self) {
-        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
-        if let Some(key) = state.slots.owner() {
-            OWNERS.lock().expect("lazy owners lock").remove(&key);
-        }
-    }
 }
 
 struct State {
@@ -135,7 +123,7 @@ impl Functions {
     /// Gives `name` an entry whose first call compiles it, and returns the
     /// entry. Calling an entry calls the function.
     pub fn declare(&self, name: &str) -> Result<u64, String> {
-        self.declare_mach_o(&mach_o(name), None)
+        self.bind(&mach_o(name), Binding::Lazy)
     }
 
     /// The entry for `name`, if it is declared or defined.
@@ -160,9 +148,7 @@ impl Functions {
     /// Points `name`'s entry at `body`, creating the entry if needed. For
     /// code that is not loaded through the [`Jit`].
     pub fn define(&self, name: &str, body: u64) -> Result<u64, String> {
-        let entry = self.declare(name)?;
-        self.lock().slots.set(entry, body);
-        Ok(entry)
+        self.bind(&mach_o(name), Binding::Define(body))
     }
 
     /// Compiles `entry`'s function unless it already has a body, and returns
@@ -173,27 +159,28 @@ impl Functions {
     pub fn ensure(&self, entry: u64) -> Result<u64, String> {
         let me = thread::current().id();
         let mut state = self.lock();
-        let name = loop {
-            let name = state.slots.name(entry).ok_or("unknown lazy entry")?;
-            let body = state.slots.body(entry);
+        let (name, slot) = loop {
+            let (name, slot) = state.slots.lookup(entry).ok_or("unknown lazy entry")?;
+            let body = slot.load(Ordering::Acquire);
             if body != entry + LAZY {
                 return Ok(body);
             }
-            let name = name.strip_prefix('_').unwrap_or(name);
             match state.compiling.get(&entry) {
                 Some(&owner) if owner == me => {
+                    let name = name.strip_prefix('_').unwrap_or(name);
                     return Err(format!("`{name}` was called while compiling itself"));
                 }
                 Some(_) => state = self.compiled.wait(state).expect("lazy state lock"),
-                None => break name.to_owned(),
+                None => break (name.clone(), slot),
             }
         };
         state.compiling.insert(entry, me);
         drop(state);
+        let name = name.strip_prefix('_').unwrap_or(&name);
         // A panicking prefetch must wake waiters before unwinding the worker.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match self.materialize.get() {
-                Some(materialize) => materialize(&name),
+                Some(materialize) => materialize(name),
                 None => Err("no source is set".to_owned()),
             }
         }));
@@ -207,7 +194,7 @@ impl Functions {
                 std::panic::resume_unwind(panic);
             }
         }
-        let body = state.slots.body(entry);
+        let body = slot.load(Ordering::Acquire);
         if body == entry + LAZY {
             return Err(format!("compiling `{name}` did not define it"));
         }
@@ -240,23 +227,28 @@ impl Functions {
         )
     }
 
-    fn declare_mach_o(&self, name: &str, body: Option<u64>) -> Result<u64, String> {
+    fn bind(&self, name: &str, binding: Binding) -> Result<u64, String> {
         let jit = self.jit()?;
         let mut state = self.lock();
-        if state.slots.owner().is_some() {
-            return state.slots.entry(jit.arena(), name, body);
+        // Check for an unwrapped table before publishing a new lazy slot.
+        let pinned = state.slots.needs_source();
+        let table = if pinned {
+            None
+        } else {
+            Some(self.this.upgrade().ok_or("the functions were dropped")?)
+        };
+        let entry = state.slots.entry(jit.arena(), &self.this, name, binding)?;
+        if pinned != state.slots.needs_source() {
+            // Serialize transitions with declarations and definitions. A
+            // resolver already in flight holds its own strong reference.
+            let mut tables = jit.lazy_tables.lock().expect("lazy tables lock");
+            let key = self.this.as_ptr() as usize;
+            if let Some(table) = table {
+                tables.insert(key, table);
+            } else {
+                tables.remove(&key);
+            }
         }
-        let table = self.this.upgrade().ok_or("the functions were dropped")?;
-        let entry = state.slots.entry(jit.arena(), name, body)?;
-        let key = state.slots.owner().expect("allocated entry chunk");
-        jit.lazy_tables
-            .lock()
-            .expect("lazy tables lock")
-            .push(table);
-        OWNERS
-            .lock()
-            .expect("lazy owners lock")
-            .insert(key, self.this.clone());
         Ok(entry)
     }
 
@@ -278,36 +270,36 @@ impl Hooks for Functions {
     fn entry(&self, name: &str) -> Option<u64> {
         // The loader reports an error for a name it cannot redirect; an
         // arena too full for an entry chunk fails the load the same way.
-        self.declare_mach_o(name, None).ok()
+        self.bind(name, Binding::Lazy).ok()
     }
     fn prior_entry(&self, name: &str, body: u64) -> Option<u64> {
-        self.declare_mach_o(name, Some(body)).ok()
+        self.bind(name, Binding::Import(body)).ok()
     }
     fn slot(&self, name: &str) -> Option<u64> {
         self.lock().slots.get(name).map(|entry| entry + SLOT as u64)
     }
     fn define(&self, name: &str, body: u64) {
-        let state = self.lock();
-        let entry = state
-            .slots
-            .get(name)
+        self.bind(name, Binding::Define(body))
             .expect("the loader asked for an entry first");
-        state.slots.set(entry, body);
     }
 }
 
-/// Called by the thunk with the chunk's owner word and x16 (`entry + LAZY`).
-/// The thunk names it by symbol rather than through an asm operand.
+/// # Safety
+/// The thunk passes its permanent owner record and x16 (`entry + LAZY`).
 #[unsafe(no_mangle)]
-extern "C" fn keel_jit_lazy_resolve(owner: usize, lazy: u64) -> u64 {
+unsafe extern "C" fn keel_jit_lazy_resolve(owner: &Owner, lazy: u64) -> u64 {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let functions = OWNERS
-            .lock()
-            .expect("lazy owners lock")
-            .get(&owner)
-            .and_then(Weak::upgrade)
-            .ok_or("lazy JIT session ended")?;
-        functions.ensure(lazy - LAZY)
+        let entry = lazy - LAZY;
+        if let Some(functions) = owner.get() {
+            return functions.ensure(entry);
+        }
+        // Another call may have published the last body and released
+        // the table after this call branched to the thunk.
+        // SAFETY: the thunk supplied a real entry. Its slot stays mapped.
+        let body = unsafe { crate::slots::slot(entry) }.load(Ordering::Acquire);
+        (body != lazy)
+            .then_some(body)
+            .ok_or_else(|| "lazy JIT session ended".into())
     }));
     match result {
         Ok(Ok(body)) => body,
@@ -435,23 +427,53 @@ mod tests {
         assert_eq!(call(entry), 66);
         assert_eq!(call(entry), 66);
         assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert_ne!(functions.lock().slots.body(entry), entry + LAZY);
+        assert!(!functions.lock().slots.needs_source());
     }
 
     #[test]
-    fn a_replaced_table_lives_until_session_teardown() {
+    fn a_replaced_table_lives_until_its_last_lazy_call() {
         let (jit, functions, calls) = counting(Duration::ZERO);
         let entry = functions.declare("sum").unwrap();
-        let key = functions.lock().slots.owner().unwrap();
+        let owner = functions.lock().slots.owner();
         let weak = Arc::downgrade(&functions);
         Functions::attach(&jit, CompileOptions::default()).unwrap();
+        // A completed table can acquire another pending declaration.
+        let address = functions.ensure(entry).unwrap();
+        assert!(jit.lazy_tables.lock().unwrap().is_empty());
+        let other = functions.declare("other").unwrap();
+        assert_eq!(functions.declare("other").unwrap(), other);
+        functions.define("sum", address).unwrap();
         drop(functions);
-        assert_eq!(call(entry), 66);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        drop(jit);
+        assert!(owner.get().is_some());
+        assert_eq!(call(other), 66);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert!(weak.upgrade().is_none());
-        assert!(!OWNERS.lock().unwrap().contains_key(&key));
+        assert!(owner.get().is_none());
+        // Simulate a thread that branched before the final publication.
+        // SAFETY: both words are from the same permanent entry chunk.
+        let late = unsafe { keel_jit_lazy_resolve(owner, entry + LAZY) };
+        assert_eq!(late, address);
+        drop(jit);
         assert_eq!(call(entry), 66);
+    }
+
+    #[test]
+    fn shutdown_releases_pending_tables() {
+        let (jit, functions) = attached();
+        functions.declare("pending").unwrap();
+        let owner = functions.lock().slots.owner();
+        drop(functions);
+        drop(jit);
+        assert!(owner.get().is_none());
+    }
+
+    #[test]
+    fn an_unwrapped_table_cannot_publish_an_orphaned_entry() {
+        let (jit, functions) = attached();
+        Functions::attach(&jit, CompileOptions::default()).unwrap();
+        let table = Arc::try_unwrap(functions).unwrap();
+        assert!(table.declare("orphan").is_err());
+        assert!(table.entry("orphan").is_none());
     }
 
     #[test]
@@ -476,8 +498,10 @@ mod tests {
 
     #[test]
     fn concurrent_first_calls_compile_once() {
-        let (_jit, functions, count) = counting(Duration::from_millis(50));
+        let (jit, functions, count) = counting(Duration::from_millis(50));
         let entry = functions.declare("sum").unwrap();
+        Functions::attach(&jit, CompileOptions::default()).unwrap();
+        drop(functions);
         let start = Arc::new(Barrier::new(8));
         let threads: Vec<_> = (0..8)
             .map(|_| {

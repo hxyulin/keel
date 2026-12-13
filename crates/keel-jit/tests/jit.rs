@@ -612,14 +612,13 @@ fn source_loads_stay_with_the_declaring_table_after_hook_replacement() {
     let other: extern "C" fn() -> i32 = entry(&second, "value");
     drop(first);
     // The callee still needs the original source on the first call.
+    let source = weak.upgrade().unwrap();
     assert_eq!(ask(), 29);
     assert_eq!(other(), 7);
-    assert_eq!(
-        *weak.upgrade().unwrap().lowered.lock().unwrap(),
-        ["ask", "value"]
-    );
-    drop(jit);
+    assert_eq!(*source.lowered.lock().unwrap(), ["ask", "value"]);
+    drop(source);
     assert!(weak.upgrade().is_none());
+    drop(jit);
     assert_eq!(ask(), 29);
 }
 

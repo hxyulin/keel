@@ -151,8 +151,8 @@ pub struct Jit {
     arena: Arena,
     options: Options,
     state: Mutex<State>,
-    // A table may allocate its first entry under the loader lock.
-    lazy_tables: Mutex<Vec<Arc<lazy::Functions>>>,
+    // Tables with unresolved entries can change under the loader lock.
+    lazy_tables: Mutex<HashMap<usize, Arc<lazy::Functions>>>,
     /// Symbols, readable without waiting for a load. Only a load, which
     /// holds `state`, writes them.
     published: RwLock<HashMap<String, Symbol>>,
@@ -398,7 +398,7 @@ impl Jit {
             arena: Arena::new(options.arena_size)?,
             options,
             state: Mutex::new(State::default()),
-            lazy_tables: Mutex::new(Vec::new()),
+            lazy_tables: Mutex::new(HashMap::new()),
             published: RwLock::new(HashMap::new()),
         })
     }
