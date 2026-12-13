@@ -64,8 +64,8 @@ impl Slots {
         self.first
     }
 
-    /// The entry for `name`, which is created lazy if it does not exist.
-    pub fn entry(&mut self, arena: &Arena, name: &str) -> Result<u64, String> {
+    /// Only a new entry inherits a prior image's body. Otherwise it starts lazy.
+    pub fn entry(&mut self, arena: &Arena, name: &str, body: Option<u64>) -> Result<u64, String> {
         if let Some(&entry) = self.by_name.get(name) {
             return Ok(entry);
         }
@@ -83,7 +83,7 @@ impl Slots {
         self.used += 1;
         let at = self.current + offset;
         let entry = at as u64;
-        let words = encode(offset, entry + LAZY);
+        let words = encode(offset, body.unwrap_or(entry + LAZY));
         {
             let _write = WriteScope::new();
             // SAFETY: the entry is unused, writable and 8-byte aligned.
@@ -160,14 +160,14 @@ pub(crate) mod tests {
         let arena = Arena::new(1 << 20).unwrap();
         let mut slots = Slots::new(0);
         let add = |n: u32| body(&arena, &[0x1100_0000 | (n << 10), RET]); // add w0, w0, #n
-        let entry = slots.entry(&arena, "inc").unwrap();
+        let entry = slots.entry(&arena, "inc", None).unwrap();
         slots.set(entry, add(1));
         // SAFETY: the entry jumps to a body with this signature.
         let f: extern "C" fn(u32) -> u32 = unsafe { std::mem::transmute(entry) };
         assert_eq!(f(41), 42);
         slots.set(entry, add(2));
         assert_eq!(f(41), 43);
-        assert_eq!(slots.entry(&arena, "inc").unwrap(), entry);
+        assert_eq!(slots.entry(&arena, "inc", None).unwrap(), entry);
     }
 
     #[test]
@@ -175,7 +175,7 @@ pub(crate) mod tests {
         let arena = Arena::new(1 << 20).unwrap();
         let mut slots = Slots::new(0);
         let entries: Vec<_> = (0..=PER_CHUNK)
-            .map(|i| slots.entry(&arena, &format!("f{i}")).unwrap())
+            .map(|i| slots.entry(&arena, &format!("f{i}"), None).unwrap())
             .collect();
         let owner = slots.owner().unwrap();
         assert_eq!(entries[0] as usize, owner + HEADER);

@@ -135,7 +135,7 @@ impl Functions {
     /// Gives `name` an entry whose first call compiles it, and returns the
     /// entry. Calling an entry calls the function.
     pub fn declare(&self, name: &str) -> Result<u64, String> {
-        self.declare_mach_o(&mach_o(name))
+        self.declare_mach_o(&mach_o(name), None)
     }
 
     /// The entry for `name`, if it is declared or defined.
@@ -240,14 +240,14 @@ impl Functions {
         )
     }
 
-    fn declare_mach_o(&self, name: &str) -> Result<u64, String> {
+    fn declare_mach_o(&self, name: &str, body: Option<u64>) -> Result<u64, String> {
         let jit = self.jit()?;
         let mut state = self.lock();
         if state.slots.owner().is_some() {
-            return state.slots.entry(jit.arena(), name);
+            return state.slots.entry(jit.arena(), name, body);
         }
         let table = self.this.upgrade().ok_or("the functions were dropped")?;
-        let entry = state.slots.entry(jit.arena(), name)?;
+        let entry = state.slots.entry(jit.arena(), name, body)?;
         let key = state.slots.owner().expect("allocated entry chunk");
         jit.lazy_tables
             .lock()
@@ -278,7 +278,10 @@ impl Hooks for Functions {
     fn entry(&self, name: &str) -> Option<u64> {
         // The loader reports an error for a name it cannot redirect; an
         // arena too full for an entry chunk fails the load the same way.
-        self.declare_mach_o(name).ok()
+        self.declare_mach_o(name, None).ok()
+    }
+    fn prior_entry(&self, name: &str, body: u64) -> Option<u64> {
+        self.declare_mach_o(name, Some(body)).ok()
     }
     fn slot(&self, name: &str) -> Option<u64> {
         self.lock().slots.get(name).map(|entry| entry + SLOT as u64)

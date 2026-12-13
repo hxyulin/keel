@@ -528,6 +528,34 @@ impl Source for Program {
 }
 
 #[test]
+fn a_new_table_imports_prior_bodies_until_it_replaces_them() {
+    let (jit, first) = slots(CompileOptions::replaceable());
+    first
+        .replace(&ir("first.c", "int value(void) { return 1; }"))
+        .unwrap();
+    let second = Functions::attach(&jit, CompileOptions::replaceable()).unwrap();
+    second
+        .replace(&ir(
+            "ask.c",
+            "int value(void); int ask(void) { return value(); }",
+        ))
+        .unwrap();
+    let imported = second.entry("value").unwrap();
+    assert_eq!(
+        second.ensure(imported).unwrap(),
+        jit.symbol("_value").unwrap().address
+    );
+    let ask: extern "C" fn() -> i32 = entry(&second, "ask");
+    let original: extern "C" fn() -> i32 = entry(&first, "value");
+    assert_eq!(ask(), 1);
+    second
+        .replace(&ir("second.c", "int value(void) { return 2; }"))
+        .unwrap();
+    assert_eq!(ask(), 2);
+    assert_eq!(original(), 1);
+}
+
+#[test]
 fn source_loads_stay_with_the_declaring_table_after_hook_replacement() {
     let (jit, first) = slots(CompileOptions::replaceable());
     let source = Arc::new(Program {

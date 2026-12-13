@@ -75,6 +75,12 @@ pub trait Hooks: Send + Sync {
         let _ = name;
         None
     }
+    /// The entry to use when importing a function from an earlier image.
+    /// A new table can initialize a missing slot with the published `body`.
+    /// Existing entries, including explicit lazy declarations, take precedence.
+    fn prior_entry(&self, name: &str, _body: u64) -> Option<u64> {
+        self.entry(name)
+    }
     /// In [`Calls::Slots`] mode, for a load with
     /// [`LoadOptions::replaceable`], the 8-byte word holding the current
     /// address of `name`. GOT loads of the name use this word.
@@ -329,7 +335,7 @@ impl keel_link::JitSymbols for Resolver<'_> {
         if let Some(symbol) = self.symbols.get(name) {
             if self.calls == Calls::Slots
                 && symbol.code
-                && let Some(entry) = self.hooks.and_then(|h| h.entry(name))
+                && let Some(entry) = self.hooks.and_then(|h| h.prior_entry(name, symbol.address))
             {
                 return Some(entry);
             }

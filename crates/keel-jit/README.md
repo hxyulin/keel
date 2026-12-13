@@ -150,7 +150,9 @@ function name again in Slots mode replaces it.
 `Functions::attach` installs a new table as the JIT's hooks in Slots mode.
 Ordinary loads use the current hooks. A table's lazy loads and
 `Functions::replace` use that table for resolution and publication, even
-after another table takes over. The images still share the JIT's symbol map.
+after another table takes over. The images share the JIT's symbol map.
+When a table imports a function without an entry of its own, it starts
+with the published body. Later replacements affect only that table's calls.
 
 ### Entries
 
