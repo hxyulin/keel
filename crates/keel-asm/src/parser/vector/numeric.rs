@@ -7,9 +7,12 @@ use super::{Lane, Shape, count, finish_with_features, number};
 use crate::FieldId;
 use crate::TargetFeatures;
 
-fn require(features: TargetFeatures, feature: &str) -> Result<(), String> {
-    if !features.supports(feature) {
-        return Err(format!("instruction requires {feature}"));
+fn require(features: TargetFeatures, feature: u64) -> Result<(), String> {
+    if !features.has(feature) {
+        return Err(format!(
+            "instruction requires {}",
+            crate::feat::name(feature)
+        ));
     }
     Ok(())
 }
@@ -193,7 +196,7 @@ fn advanced(op: &str, a: &[&str], features: TargetFeatures) -> Result<Option<u32
                     return Err("complex arithmetic requires H/S/D".into());
                 }
                 if d.size == 1 {
-                    require(features, "FEAT_FP16")?;
+                    require(features, crate::feat::FEAT_FP16)?;
                 }
                 let rot = unsigned(a[3], 270)?;
                 if rot % 90 != 0 || op == "fcadd" && !matches!(rot, 90 | 270) {

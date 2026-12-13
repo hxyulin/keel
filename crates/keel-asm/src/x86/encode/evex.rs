@@ -1,6 +1,9 @@
 //! Generic EVEX prefix and operand emission from reviewed imported forms.
 use super::*;
-use keel_asm_ir::x86::evex;
+use keel_asm_ir::x86::{
+    evex,
+    isa::{OperandEncoding, OperandKind},
+};
 
 pub(super) fn encode(i: &Instruction) -> Result<Encoding<'_>, String> {
     let f = evex::form(i).ok_or_else(|| {
@@ -16,14 +19,14 @@ pub(super) fn encode(i: &Instruction) -> Result<Encoding<'_>, String> {
     let mut rm = None;
     for (spec, operand) in f.form.operands.iter().zip(&i.operands) {
         match spec.encoding {
-            "modrm_reg" => {
+            OperandEncoding::ModrmReg => {
                 let R(r) = operand else {
                     return Err("ModRM.reg requires a register".into());
                 };
                 field = r.number;
             }
-            "modrm_rm" => rm = Some(operand),
-            "ndsndd" => {
+            OperandEncoding::ModrmRm => rm = Some(operand),
+            OperandEncoding::NdsNdd => {
                 let R(r) = operand else {
                     return Err("vvvv requires a register".into());
                 };
@@ -98,7 +101,7 @@ pub(super) fn encode(i: &Instruction) -> Result<Encoding<'_>, String> {
         )?;
     }
     for (spec, operand) in f.form.operands.iter().zip(&i.operands) {
-        if spec.kind == "imm" {
+        if spec.kind == OperandKind::Imm {
             let I(a) = operand else {
                 return Err("immediate required".into());
             };

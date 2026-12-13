@@ -432,8 +432,8 @@ fn validate(i: &Instruction) -> Result<(), String> {
         // unsupported VEX/EVEX encodings after this structural check.
         (r.class == RegisterClass::Gpr || r.number < 16) && r.is_valid()
     }
-    let vsib = if i.opcode.required_features().avx {
-        keel_asm_ir::x86::V3_FORMS
+    let vsib = if keel_asm_ir::x86::isa::v3_has_vsib(i.opcode) {
+        keel_asm_ir::x86::isa::v3_forms(i.opcode)
             .iter()
             .find(|f| f.matches(i))
             .map_or(0, |f| f.vsib)

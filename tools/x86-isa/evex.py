@@ -138,7 +138,10 @@ def outputs(root, output, opcode_identities):
         raise ValueError('EVEX exposure identities differ from imported mnemonics')
     if any(row != dict(variant=row['mnemonic'][0].upper() + row['mnemonic'][1:], mnemonic=row['mnemonic']) for row in identities):
         raise ValueError('invalid EVEX exposure identity')
-    lines = [HEADER, 'use super::super::evex::EvexForm;', 'use super::{IsaForm, IsaOperand, OperandSizeRule};', 'use crate::x86::Features;',
+    lines = [HEADER,
+             'use super::super::evex::{EvexForm, EvexFunctionality, EvexMaskMode, EvexTuple};',
+             'use super::{ImplicitRegister, IsaForm, IsaOperand, OperandEncoding, OperandKind, OperandSizeRule};',
+             'use crate::x86::Features;',
              '#[rustfmt::skip]', 'pub static EVEX_FORMS: &[EvexForm] = &[']
     operand_lists = table_support.OperandLists()
     for row in sorted(rows, key=lambda r: r['mnemonic']):
@@ -148,8 +151,9 @@ def outputs(root, output, opcode_identities):
         for o in row['operands']:
             if o.get('visible', True) and o.get('encoding') != 'mask':
                 widths = [o.get('width' + str(n), 0) for n in [16, 32, 64]]
-                operands.append('IsaOperand { kind: %s, encoding: %s, register: "", widths: %s }' %
-                                (json.dumps(o['operand_type']), json.dumps(o.get('encoding', '')), widths))
+                kind = table_support.operand_kind(o['operand_type'])
+                encoding = table_support.operand_encoding(o.get('encoding', ''))
+                operands.append(f'IsaOperand {{ kind: {kind}, encoding: {encoding}, register: ImplicitRegister::None, widths: {widths} }}')
         mod = f['modrm_mod']
         attrs = dict(mnemonic=row['mnemonic'], vex=row['encoding'] == 'vex',
                      map={'0f': 1, '0f38': 2, '0f3a': 3}[row['opcode_map']],
@@ -167,8 +171,10 @@ def outputs(root, output, opcode_identities):
         fields += ', operands: ' + operand_lists.reference(operands)
         lines.append('EvexForm { form: IsaForm { ' + fields + ' }, ' +
                      'functionality: %s, tuple: %s, element: %s, mask: %s, zero: %s, required: %s, evex_b: %s, ll_mask: %s },' %
-                     (json.dumps(e.get('functionality', '')), json.dumps(e.get('tuple_type', '')),
-                      int(e.get('element_size', 0)), json.dumps(e.get('mask_mode', 'forbidden')),
+                     (table_support.evex_functionality(e.get('functionality', '')),
+                      table_support.evex_tuple(e.get('tuple_type', '')),
+                      int(e.get('element_size', 0)),
+                      table_support.evex_mask_mode(e.get('mask_mode', 'forbidden')),
                       str('mask_flags' not in e or 'accepts_zero_mask' in e['mask_flags']).lower(),
                       bits(requirement(row['meta_info']['isa_set'])),
                       int(f.get('evex_b', -1)), (1 << {'128': 0, '256': 1, '512': 2}[f['vector_length']]) if 'vector_length' in f else 15))

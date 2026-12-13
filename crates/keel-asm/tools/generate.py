@@ -175,7 +175,7 @@ def requirements(node):
         assert len(node["arguments"]) == 1 and node["arguments"][0]["_type"] == "AST.Identifier"
         feature = node["arguments"][0]["value"]
         assert feature in {"FEAT_FP", "FEAT_AdvSIMD", "FEAT_LSE", "FEAT_SVE", "FEAT_SME"} | NUMERIC_FEATURES | SME_FEATURES | COMPAT_FEATURES
-        return [f'Requirement::Feature("{feature}")']
+        return [f'Requirement::Feature(feat::{feature})']
     if node.get("_type") == "AST.UnaryOp" and node["op"] == "!":
         return [f'Requirement::Not(&Requirement::All(&[{", ".join(requirements(node["expr"]))}]))']
     if node.get("_type") == "AST.BinaryOp":
@@ -221,12 +221,14 @@ def generate(data):
         "// Copyright (c) 2010-2025 Arm Limited or its affiliates. All rights reserved.",
         "// Arm-derived data: BSD-3-Clause; see ../isa/LICENSE-ARM.",
         "// Do not edit; regenerate from isa/a64.json.",
-        "use super::{Encoding, Field, Requirement};",
+        "use super::{Encoding, Field, Requirement, feat};",
         "use keel_asm_ir::FieldId;",
     ]
     lines.append("pub(super) static ENCODINGS: &[Encoding] = &[")
+    field_layouts = {}
+    req_lists = {}
     for instruction in data["instructions"]:
-        conditions = requirements(instruction["condition"])
+        conditions = tuple(requirements(instruction["condition"]))
         encoding = instruction["encoding"]
         assert encoding["width"] == 32
         base = mask = covered = 0
@@ -249,11 +251,22 @@ def generate(data):
                 fields.append((field["name"], start, width))
         assert covered == 0xffffffff
         assert len({f[0] for f in fields}) == len(fields)
-        lines.append(f'Encoding {{ name: "{instruction["name"]}", base: 0x{base:08x}, mask: 0x{mask:08x}, fields: &[')
-        for name, start, width in fields:
-            lines.append(f'Field {{ name: "{name}", id: FieldId::{name}, start: {start}, width: {width} }},')
-        lines.append("], requirements: &[" + ", ".join(conditions) + "] },")
+        layout = tuple(fields)
+        layout_id = field_layouts.setdefault(layout, len(field_layouts))
+        req_id = req_lists.setdefault(conditions, len(req_lists))
+        lines.append(
+            f'Encoding {{ name: "{instruction["name"]}", base: 0x{base:08x}, mask: 0x{mask:08x}, '
+            f'fields: FIELDS_{layout_id}, requirements: REQS_{req_id} }},'
+        )
     lines.append("];\n")
+    for layout, index in field_layouts.items():
+        lines.append(f"static FIELDS_{index}: &[Field] = &[")
+        for name, start, width in layout:
+            lines.append(f"Field {{ id: FieldId::{name}, start: {start}, width: {width} }},")
+        lines.append("];")
+    for conditions, index in req_lists.items():
+        lines.append(f"static REQS_{index}: &[Requirement] = &[" + ", ".join(conditions) + "];")
+    lines.append("")
     lines.append("pub(super) fn system_operand(op: &str, name: &str) -> Option<&'static [(FieldId, u32)]> { Some(match (op, name) {")
     for register in json.loads((ROOT / "isa/system.json").read_text()):
         assert register["condition"] == {"_type": "AST.Function", "arguments": [{"_type": "AST.Identifier", "value": "FEAT_AA64"}], "name": "IsFeatureImplemented", "parameters": []}
@@ -293,11 +306,16 @@ def generate_ids(data):
              '// Copyright (c) 2010-2025 Arm Limited or its affiliates. All rights reserved.',
              '// Arm-derived data: BSD-3-Clause; see ../LICENSE-ARM.']
     for kind, names in [('FieldId', fields), ('Opcode', [i['name'] for i in data['instructions']])]:
-        lines += ['#[allow(non_camel_case_types)]', '#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]',
-                  '#[repr(u16)]', f'pub enum {kind} {{' + ','.join(names) + '}', f'impl {kind} {{',
-                  f'pub {"const " if kind == "Opcode" else ""}fn name(self) -> &\'static str {{ match self {{']
-        lines += [f'Self::{name} => "{name}",' for name in names]
-        lines += ['} }']
+        table = f'{kind.upper()}_NAMES'
+        lines += [
+            '#[allow(non_camel_case_types)]',
+            '#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]',
+            '#[repr(u16)]',
+            f'pub enum {kind} {{' + ','.join(names) + '}',
+            f'const {table}: &[&str] = &[' + ','.join(f'"{name}"' for name in names) + '];',
+            f'impl {kind} {{',
+            f'pub const fn name(self) -> &\'static str {{ {table}[self as usize] }}',
+        ]
         if kind == 'Opcode':
             lines += ['pub fn index(self) -> usize { self as usize }',
                       'pub const ALL: &\'static [Self] = &[' + ','.join(f'Self::{n}' for n in names) + '];']

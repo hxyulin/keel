@@ -2,49 +2,25 @@
 use super::*;
 use keel_asm_ir::x86::{
     CoreOpcode, Repeat,
-    isa::{IsaForm, IsaOperand, OperandSizeRule},
+    isa::{ImplicitRegister, IsaForm, IsaOperand, OperandEncoding, OperandKind, OperandSizeRule},
 };
 use smallvec::SmallVec;
 
-/// A mnemonic, built in place: every instruction encoded needs one.
-#[derive(Clone, Debug, Default)]
-struct Name(SmallVec<[u8; 24]>);
-impl Name {
-    fn new(parts: &[&str]) -> Self {
-        let mut name = Self::default();
-        for part in parts {
-            name.0.extend_from_slice(part.as_bytes());
-        }
-        name
-    }
-    fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("mnemonics are built from whole strings")
-    }
-    /// Keep the first `len` bytes. Mnemonics are ASCII.
-    fn truncate(&mut self, len: usize) {
-        self.0.truncate(len);
-    }
-}
-impl std::ops::Deref for Name {
-    type Target = str;
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
-impl PartialEq<&str> for Name {
-    fn eq(&self, other: &&str) -> bool {
-        self.0.as_slice() == other.as_bytes()
-    }
-}
-impl std::fmt::Write for Name {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.0.extend_from_slice(s.as_bytes());
-        Ok(())
-    }
-}
+const JCC_ISA_NAMES: [&str; 16] = [
+    "jo", "jno", "jb", "jnb", "jz", "jnz", "jbe", "jnbe", "js", "jns", "jp", "jnp", "jl", "jnl",
+    "jle", "jnle",
+];
+const SETCC_ISA_NAMES: [&str; 16] = [
+    "seto", "setno", "setb", "setnb", "setz", "setnz", "setbe", "setnbe", "sets", "setns", "setp",
+    "setnp", "setl", "setnl", "setle", "setnle",
+];
+const CMOVCC_ISA_NAMES: [&str; 16] = [
+    "cmovo", "cmovno", "cmovb", "cmovnb", "cmovz", "cmovnz", "cmovbe", "cmovnbe", "cmovs",
+    "cmovns", "cmovp", "cmovnp", "cmovl", "cmovnl", "cmovle", "cmovnle",
+];
 
 struct Dialect {
-    name: Name,
+    name: &'static str,
     /// `movabs`: a 64-bit immediate or absolute address form.
     movabs: bool,
     byte: Option<u8>,
@@ -63,17 +39,14 @@ struct Dialect {
 }
 
 fn dialect(i: &Instruction) -> Dialect {
-    let source = if let Core(op) = i.opcode {
-        Name::new(&[op.mnemonic()])
-    } else {
-        let mut name = Name::default();
-        std::fmt::Write::write_fmt(&mut name, format_args!("{}", i.opcode))
-            .expect("writing a mnemonic cannot fail");
-        name
+    let raw = match i.opcode {
+        Jcc(c) => JCC_ISA_NAMES.get(usize::from(c)).copied().unwrap_or(""),
+        Setcc(c) => SETCC_ISA_NAMES.get(usize::from(c)).copied().unwrap_or(""),
+        Cmovcc(c) => CMOVCC_ISA_NAMES.get(usize::from(c)).copied().unwrap_or(""),
+        op => op.mnemonic_parts().0,
     };
-    let raw = source.as_str();
     let mut d = Dialect {
-        name: source.clone(),
+        name: raw,
         movabs: false,
         byte: None,
         direction: None,
@@ -110,7 +83,7 @@ fn dialect(i: &Instruction) -> Dialect {
             }
             CoreOpcode::Enter { operand16 } => d.size = Some(if operand16 { 16 } else { 64 }),
             CoreOpcode::RetFar { width } => {
-                d.name = Name::new(&["ret"]);
+                d.name = "ret";
                 d.size = Some(width);
             }
             CoreOpcode::CallFar | CoreOpcode::JmpFar => {
@@ -124,12 +97,12 @@ fn dialect(i: &Instruction) -> Dialect {
                 }
             }
             CoreOpcode::Pushw | CoreOpcode::Popw => {
-                d.name.truncate(d.name.len() - 1);
+                d.name = &raw[..raw.len() - 1];
                 d.size = Some(16);
             }
             CoreOpcode::Int => {
                 if matches!(i.operands.as_slice(),[I(a)] if constant(a)==Some(3)) {
-                    d.name = Name::new(&["int3"]);
+                    d.name = "int3";
                 }
             }
             _ => {}
@@ -137,12 +110,12 @@ fn dialect(i: &Instruction) -> Dialect {
     }
     if let Fixed(op) = i.opcode {
         let (name, size, wait) = op.source();
-        d.name = Name::new(&[name]);
+        d.name = name;
         d.size = size;
         d.wait = wait;
     }
     if let Some((base, suffix)) = raw.split_once('.') {
-        d.name = Name::new(&[base]);
+        d.name = base;
         match suffix {
             "load" => d.direction = Some(0),
             "store" => d.direction = Some(1),
@@ -170,7 +143,7 @@ fn dialect(i: &Instruction) -> Dialect {
         }
     }
     if raw == "movabs" || raw == "movabs32" {
-        d.name = Name::new(&["mov"]);
+        d.name = "mov";
         d.movabs = true;
         d.address32 = raw == "movabs32";
     }
@@ -193,49 +166,55 @@ fn dialect(i: &Instruction) -> Dialect {
         );
     }
     if raw.ends_with("64") && (raw.starts_with("pcmp") || raw.starts_with("vpcmp")) {
-        d.name.truncate(d.name.len() - 2);
+        d.name = &raw[..raw.len() - 2];
         d.size = Some(64);
     }
-    if raw.starts_with('f')
-        && !raw.starts_with("fn")
-        && matches!(raw, "fstcw" | "fstsw" | "fstenv" | "fsave")
-    {
-        d.name = Name::new(&["fn", &raw[1..]]);
-        d.wait = true;
+    match raw {
+        "fstcw" => {
+            d.name = "fnstcw";
+            d.wait = true;
+        }
+        "fstsw" => {
+            d.name = "fnstsw";
+            d.wait = true;
+        }
+        "fstenv" => {
+            d.name = "fnstenv";
+            d.wait = true;
+        }
+        "fsave" => {
+            d.name = "fnsave";
+            d.wait = true;
+        }
+        _ => {}
     }
     if let Some((predicate, shape)) = raw
         .strip_prefix("cmp")
         .and_then(|name| name.split_at_checked(name.len().checked_sub(2)?))
-        && matches!(shape, "ps" | "pd" | "ss" | "sd")
+        && let Some(canonical) = match shape {
+            "ps" => Some("cmpps"),
+            "pd" => Some("cmppd"),
+            "ss" => Some("cmpss"),
+            "sd" => Some("cmpsd"),
+            _ => None,
+        }
         && let Some(control) = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"]
             .iter()
             .position(|&name| name == predicate)
     {
-        d.name = Name::new(&["cmp", shape]);
+        d.name = canonical;
         d.control = Some(control as u8);
     }
-    let alias = match d.name.as_str() {
-        "callf" => Some("call"),
-        "jmpf" => Some("jmp"),
-        "xlatb" => Some("xlat"),
-        "sal" => Some("shl"),
-        _ => None,
+    d.name = match d.name {
+        "callf" => "call",
+        "jmpf" => "jmp",
+        "xlatb" => "xlat",
+        "sal" => "shl",
+        other => other,
     };
-    if let Some(alias) = alias {
-        d.name = Name::new(&[alias]);
-    }
-    for stem in ["cmov", "set", "j"] {
-        if let Some(cc) = d.name.strip_prefix(stem) {
-            let canonical = keel_asm_ir::x86::isa::parse_condition_code(cc)
-                .and_then(keel_asm_ir::x86::isa::isa_condition_code_name)
-                .unwrap_or(cc);
-            d.name = Name::new(&[stem, canonical]);
-            break;
-        }
-    }
     d.apx = i.required_features().apx_f;
     d.vex = i.opcode.required_features().amx_tile
-        || d.name.starts_with('v') && !matches!(d.name.as_str(), "verr" | "verw")
+        || d.name.starts_with('v') && !matches!(d.name, "verr" | "verw")
         || matches!(
             i.opcode,
             Andn | Bextr
@@ -259,28 +238,9 @@ fn register_matches(spec: IsaOperand, r: Register, size: u16, address: u16) -> b
         return r.class == RegisterClass::Gpr && r.width == bits;
     }
     match spec.kind {
-        "implicit_reg" => {
-            if spec.register == "st0" {
-                return r.class == RegisterClass::X87 && r.number == 0;
-            }
-            let expected = match spec.register {
-                "osz_ax" => reg_name(0, size),
-                "asz_ax" => reg_name(0, address),
-                other => other.into(),
-            };
-            r.to_string() == expected
-        }
-        kind => RegisterClass::from_isa_kind(kind).is_some_and(|class| r.class == class),
+        OperandKind::ImplicitReg => spec.register.matches(r, size, address),
+        kind => kind.register_class() == Some(r.class),
     }
-}
-fn reg_name(n: u8, bits: u16) -> String {
-    Register {
-        class: RegisterClass::Gpr,
-        number: n,
-        width: bits,
-        high_byte: false,
-    }
-    .to_string()
 }
 fn matches_operand(spec: IsaOperand, o: &Operand, size: u16, address: u16) -> bool {
     match o {
@@ -288,19 +248,24 @@ fn matches_operand(spec: IsaOperand, o: &Operand, size: u16, address: u16) -> bo
         M(m) => {
             if !matches!(
                 spec.kind,
-                "mem" | "mem_vsibx" | "mem_vsiby" | "agen" | "agen_norel" | "moffs"
+                OperandKind::Mem
+                    | OperandKind::MemVsibX
+                    | OperandKind::MemVsibY
+                    | OperandKind::Agen
+                    | OperandKind::AgenNoRel
+                    | OperandKind::Moffs
             ) {
                 return false;
             }
-            if spec.kind == "moffs" && (m.base.is_some() || m.index.is_some()) {
+            if spec.kind == OperandKind::Moffs && (m.base.is_some() || m.index.is_some()) {
                 return false;
             }
-            if spec.kind == "agen_norel" && m.base.is_some_and(|r| r.class == RegisterClass::Rip) {
+            if spec.kind == OperandKind::AgenNoRel
+                && m.base.is_some_and(|r| r.class == RegisterClass::Rip)
+            {
                 return false;
             }
-            if let Some(class) = spec
-                .vsib_index_kind()
-                .and_then(RegisterClass::from_isa_kind)
+            if let Some(class) = spec.vsib_index_class()
                 && !m.index.is_some_and(|r| r.class == class)
             {
                 return false;
@@ -308,23 +273,23 @@ fn matches_operand(spec: IsaOperand, o: &Operand, size: u16, address: u16) -> bo
             m.width == 0
                 || spec.bytes(size) == 0
                 || m.width == spec.bytes(size) * 8
-                || matches!(spec.kind, "agen" | "agen_norel")
+                || matches!(spec.kind, OperandKind::Agen | OperandKind::AgenNoRel)
         }
         I(a) => {
-            if spec.kind == "implicit_imm1" {
+            if spec.kind == OperandKind::ImplicitImm1 {
                 return constant(a) == Some(1);
             }
-            if spec.kind == "rel" {
+            if spec.kind == OperandKind::Rel {
                 return true;
             }
-            if !matches!(spec.kind, "imm" | "abs") {
+            if !matches!(spec.kind, OperandKind::Imm | OperandKind::Abs) {
                 return false;
             }
             let bytes = spec.bytes(size);
             if bytes == 0 {
                 return false;
             }
-            let signed = spec.encoding.starts_with('s') && bytes * 8 < size;
+            let signed = spec.encoding.is_signed_imm() && bytes * 8 < size;
             match constant(a) {
                 None => bytes >= 4,
                 Some(n) => {
@@ -359,17 +324,68 @@ fn may_match(form: &IsaForm, mut operands: &[Operand]) -> bool {
             return true;
         };
         let matches = match spec.kind {
-            "mem" | "mem_vsibx" | "mem_vsiby" | "agen" | "agen_norel" | "moffs" => {
-                matches!(op, M(_))
+            OperandKind::Mem
+            | OperandKind::MemVsibX
+            | OperandKind::MemVsibY
+            | OperandKind::Agen
+            | OperandKind::AgenNoRel
+            | OperandKind::Moffs => matches!(op, M(_)),
+            OperandKind::Imm | OperandKind::Abs | OperandKind::Rel | OperandKind::ImplicitImm1 => {
+                matches!(op, I(_))
             }
-            "imm" | "abs" | "rel" | "implicit_imm1" => matches!(op, I(_)),
-            _ => matches!(op, R(r) if spec.encoding != "opcode" || r.number & 7 == form.byte & 7),
+            _ => {
+                matches!(op, R(r) if spec.encoding != OperandEncoding::Opcode || r.number & 7 == form.byte & 7)
+            }
         };
         if matches {
             operands = rest;
         }
     }
     operands.is_empty()
+}
+
+struct NameFlags {
+    is_env_mem: bool,
+    is_call_jmp_ret: bool,
+    zero_extend: bool,
+    address_only: bool,
+    is_lar_lsl: bool,
+    is_mov: bool,
+    is_x87_implicit_st1: bool,
+    is_implicit_xmm0: bool,
+}
+
+impl NameFlags {
+    fn from_name(name: &str) -> Self {
+        Self {
+            is_env_mem: matches!(name, "fnstenv" | "fldenv" | "fnsave" | "frstor"),
+            is_call_jmp_ret: matches!(name, "call" | "jmp" | "ret"),
+            zero_extend: matches!(
+                name,
+                "pmovmskb" | "movmskps" | "movmskpd" | "pextrw" | "pinsrw"
+            ),
+            address_only: matches!(name, "clflush" | "invlpg") || name.starts_with("prefetch"),
+            is_lar_lsl: matches!(name, "lar" | "lsl"),
+            is_mov: name == "mov",
+            is_x87_implicit_st1: matches!(
+                name,
+                "fxch"
+                    | "fucomi"
+                    | "fucomip"
+                    | "fcom"
+                    | "fcomp"
+                    | "fucom"
+                    | "fucomp"
+                    | "faddp"
+                    | "fmulp"
+                    | "fsubp"
+                    | "fsubrp"
+                    | "fdivp"
+                    | "fdivrp"
+            ),
+            is_implicit_xmm0: implicit_xmm0(name),
+        }
+    }
 }
 
 struct Choice<'a> {
@@ -393,6 +409,7 @@ fn match_form<'a>(
     i: &'a Instruction,
     d: &Dialect,
     name: &str,
+    flags: &NameFlags,
     context: FormContext,
 ) -> Option<Choice<'a>> {
     let FormContext {
@@ -447,7 +464,7 @@ fn match_form<'a>(
     if form.vex != d.vex {
         return None;
     }
-    if matches!(name, "fnstenv" | "fldenv" | "fnsave" | "frstor") {
+    if flags.is_env_mem {
         let wanted = if matches!(i.operands.first(),Some(M(m)) if m.width==16) {
             16
         } else {
@@ -477,10 +494,10 @@ fn match_form<'a>(
         i.opcode,
         Core(CoreOpcode::CallFar | CoreOpcode::JmpFar | CoreOpcode::RetFar { .. })
     );
-    if matches!(form.mnemonic, "call" | "jmp" | "ret") && form.far != far {
+    if flags.is_call_jmp_ret && form.far != far {
         return None;
     }
-    let rel = form.operands.iter().find(|o| o.kind == "rel");
+    let rel = form.operands.iter().find(|o| o.kind == OperandKind::Rel);
     if let Some(spec) = rel {
         let required = if matches!(i.opcode, Jmp | Jcc(_)) {
             if short { 1 } else { 4 }
@@ -495,25 +512,25 @@ fn match_form<'a>(
     }
     if d.movabs {
         if i.operands.iter().any(|o| matches!(o, M(_))) {
-            if !form.operands.iter().any(|s| s.kind == "moffs") {
+            if !form.operands.iter().any(|s| s.kind == OperandKind::Moffs) {
                 return None;
             }
         } else if form
             .operands
             .iter()
-            .find(|s| s.kind == "imm")
+            .find(|s| s.kind == OperandKind::Imm)
             .is_none_or(|s| s.bytes(size) != 8)
         {
             return None;
         }
-    } else if form.operands.iter().any(|s| s.kind == "moffs") {
+    } else if form.operands.iter().any(|s| s.kind == OperandKind::Moffs) {
         return None;
     }
     if let Some(direction) = d.direction
         && form
             .operands
             .get(direction)
-            .is_none_or(|s| s.encoding != "modrm_reg")
+            .is_none_or(|s| s.encoding != OperandEncoding::ModrmReg)
     {
         return None;
     }
@@ -527,7 +544,7 @@ fn match_form<'a>(
         return None;
     }
     if matches!(i.opcode, Core(CoreOpcode::RclImm | CoreOpcode::RcrImm))
-        && !form.operands.iter().any(|o| o.kind == "imm")
+        && !form.operands.iter().any(|o| o.kind == OperandKind::Imm)
     {
         return None;
     }
@@ -548,7 +565,7 @@ fn match_form<'a>(
             && matches!(&i.operands[1], I(_))
             && form.operands.len() == 3
             && index == 1
-            && spec.encoding == "modrm_rm"
+            && spec.encoding == OperandEncoding::ModrmRm
         {
             operands.push(Some(&i.operands[0]));
             continue;
@@ -572,7 +589,7 @@ fn match_form<'a>(
             return None;
         }
         if matches!(i.operands.get(used),Some(M(m)) if m.width==0)
-            && spec.kind == "mem"
+            && spec.kind == OperandKind::Mem
             && matches!(
                 i.opcode,
                 Mov | Add
@@ -605,81 +622,66 @@ fn match_form<'a>(
         {
             return None;
         }
-        let zero_extend = matches!(
-            name,
-            "pmovmskb" | "movmskps" | "movmskpd" | "pextrw" | "pinsrw"
-        );
-        let compatible = zero_extend
-            && matches!(spec.kind, "gpr32" | "gpr32_32_64")
+        let compatible = flags.zero_extend
+            && matches!(spec.kind, OperandKind::Gpr32 | OperandKind::Gpr32_32_64)
             && matches!(i.operands.get(used),Some(R(r)) if r.class==RegisterClass::Gpr&&r.width==64);
-        let address_only = matches!(name, "clflush" | "invlpg") || name.starts_with("prefetch");
         let compatible = compatible
-            || address_only
-                && spec.kind == "mem"
+            || flags.address_only
+                && spec.kind == OperandKind::Mem
                 && matches!(i.operands.get(used),Some(M(m)) if matches!(m.width,0|8));
         let compatible = compatible
-            || matches!(name, "fnstenv" | "fldenv" | "fnsave" | "frstor")
-                && spec.kind == "mem"
+            || flags.is_env_mem
+                && spec.kind == OperandKind::Mem
                 && matches!(i.operands.get(used),Some(M(m)) if matches!(m.width,0|16|32));
         // Pinned Zydis/XED describe the decoded register view (GPRv for
         // LAR, GPRz for LSL). GNU/Clang also accept a 16-bit selector
         // spelling; only the destination selects the encoded operand size.
         let compatible = compatible
-            || matches!(name, "lar" | "lsl")
+            || flags.is_lar_lsl
                 && index == 1
-                && spec.encoding == "modrm_rm"
-                && matches!(spec.kind, "gpr16_32_64" | "gpr16_32_32")
+                && spec.encoding == OperandEncoding::ModrmRm
+                && matches!(
+                    spec.kind,
+                    OperandKind::Gpr16_32_64 | OperandKind::Gpr16_32_32
+                )
                 && matches!(i.operands.get(used),Some(R(r)) if r.class==RegisterClass::Gpr && (r.width==16 || r.width==size));
         let compatible = compatible
-            || name == "mov"
+            || flags.is_mov
                 && form.byte == 0x8e
-                && spec.kind == "gpr16"
+                && spec.kind == OperandKind::Gpr16
                 && matches!(i.operands.get(used),Some(R(r)) if r.class==RegisterClass::Gpr && r.width==32);
-        let skip_st0 = spec.kind == "implicit_reg"
-            && spec.register == "st0"
+        let skip_st0 = spec.kind == OperandKind::ImplicitReg
+            && spec.register == ImplicitRegister::St0
             && i.operands.len() < form.operands.len();
         if !skip_st0
             && used < i.operands.len()
             && (compatible || matches_operand(*spec, &i.operands[used], size, address))
         {
-            if spec.encoding == "opcode"
+            if spec.encoding == OperandEncoding::Opcode
                 && !matches!(&i.operands[used],R(r) if r.number&7==form.byte&7)
             {
                 return None;
             }
             operands.push(Some(&i.operands[used]));
             used += 1;
-        } else if (spec.kind == "implicit_reg" && spec.register == "st0" && form.extension == "X87")
-            || (spec.encoding == "modrm_reg"
+        } else if (spec.kind == OperandKind::ImplicitReg
+            && spec.register == ImplicitRegister::St0
+            && form.extension == "X87")
+            || (spec.encoding == OperandEncoding::ModrmReg
                 && form.reg_mask.count_ones() == 1
                 && used == i.operands.len())
-            || (spec.kind == "implicit_imm1" && used == i.operands.len())
-            || (spec.kind == "imm" && d.control.is_some() && index + 1 == form.operands.len())
-            || (spec.kind == "fpr"
-                && i.operands.is_empty()
-                && matches!(
-                    name,
-                    "fxch"
-                        | "fucomi"
-                        | "fucomip"
-                        | "fcom"
-                        | "fcomp"
-                        | "fucom"
-                        | "fucomp"
-                        | "faddp"
-                        | "fmulp"
-                        | "fsubp"
-                        | "fsubrp"
-                        | "fdivp"
-                        | "fdivrp"
-                ))
+            || (spec.kind == OperandKind::ImplicitImm1 && used == i.operands.len())
+            || (spec.kind == OperandKind::Imm
+                && d.control.is_some()
+                && index + 1 == form.operands.len())
+            || (spec.kind == OperandKind::Fpr && i.operands.is_empty() && flags.is_x87_implicit_st1)
         {
             operands.push(None);
         } else {
             return None;
         }
     }
-    if implicit_xmm0(name) {
+    if flags.is_implicit_xmm0 {
         if used + 1 == i.operands.len()
             && matches!(i.operands.last(),Some(R(r)) if r.class==RegisterClass::Xmm&&r.number==0)
         {
@@ -691,8 +693,8 @@ fn match_form<'a>(
     if used != i.operands.len() {
         return None;
     }
-    if form.isa.starts_with("AMX_")
-        && form.rm_mask == 1 << 4
+    if form.rm_mask == 1 << 4
+        && form.isa.starts_with("AMX_")
         && i.operands
             .iter()
             .any(|o| matches!(o, M(m) if m.base.is_some_and(|r| r.class == RegisterClass::Rip)))
@@ -742,7 +744,7 @@ fn emit<'a>(
     }
     let segment = d.segment.or_else(|| {
         f.operands.iter().zip(&choice.operands).find_map(|(s, o)| {
-            if s.kind == "moffs"
+            if s.kind == OperandKind::Moffs
                 && let Some(M(m)) = o
             {
                 return m.segment;
@@ -764,18 +766,20 @@ fn emit<'a>(
             Some(R(r)) => Some(*r),
             _ => None,
         };
-        let number = r.map_or(if spec.kind == "fpr" { 1 } else { 0 }, |r| r.number);
+        let number = r.map_or(if spec.kind == OperandKind::Fpr { 1 } else { 0 }, |r| {
+            r.number
+        });
         match spec.encoding {
-            "modrm_reg" => {
+            OperandEncoding::ModrmReg => {
                 field = number;
                 field_byte = r;
             }
-            "modrm_rm" => {
+            OperandEncoding::ModrmRm => {
                 rm = *op;
                 rm_number = number;
             }
-            "opcode" => opcode_reg = number,
-            "ndsndd" => source = Some(number),
+            OperandEncoding::Opcode => opcode_reg = number,
+            OperandEncoding::NdsNdd => source = Some(number),
             _ => {}
         }
     }
@@ -827,15 +831,15 @@ fn emit<'a>(
         e.bytes.push(0xc0 | (field << 3) | rm_number);
     }
     for (spec, op) in f.operands.iter().zip(&choice.operands) {
-        if spec.kind == "rel" {
+        if spec.kind == OperandKind::Rel {
             let Some(I(a)) = op else {
                 return Err("branch requires target".into());
             };
             e.branch(a, spec.bytes(choice.size) as u8)?;
-        } else if matches!(spec.kind, "imm" | "abs") {
+        } else if matches!(spec.kind, OperandKind::Imm | OperandKind::Abs) {
             if let Some(I(a)) = op {
                 let bytes = spec.bytes(choice.size);
-                let signed = spec.encoding.starts_with('s') && bytes * 8 < choice.size;
+                let signed = spec.encoding.is_signed_imm() && bytes * 8 < choice.size;
                 match constant(a) {
                     Some(n) if full_byte_pattern(n, bytes, choice.size) => {
                         e.operand_constant(a, n, 1);
@@ -851,12 +855,12 @@ fn emit<'a>(
                     spec.bytes(choice.size) as u8,
                 );
             }
-        } else if spec.encoding == "is4" {
+        } else if spec.encoding == OperandEncoding::Is4 {
             let Some(R(r)) = op else {
                 return Err("is4 requires register".into());
             };
             e.bytes.push(r.number << 4);
-        } else if spec.kind == "moffs" {
+        } else if spec.kind == OperandKind::Moffs {
             let Some(M(m)) = op else {
                 return Err("moffs requires memory".into());
             };
@@ -950,7 +954,7 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
         V2(keel_asm_ir::x86::V2Opcode::Fisttp) | Fld | Fstp | Fild | Fistp | Fadd | Fmul | X87(_)
     ) && unsized_memory()
         && !matches!(
-            d.name.as_str(),
+            d.name,
             "fnstenv" | "fldenv" | "fnsave" | "frstor" | "fnstsw" | "fnstcw" | "fbld" | "fbstp"
         )
     {
@@ -970,11 +974,12 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
     if i.operands.iter().any(|o|matches!(o,I(a) if constant(a).is_some_and(|n|n<0)))
         && (i.opcode.required_features().avx||i.opcode.required_features().bmi2||matches!(i.opcode,V2(_)|Core(CoreOpcode::RetFar{..}|CoreOpcode::Rcl|CoreOpcode::Rcr|CoreOpcode::RclImm|CoreOpcode::RcrImm|CoreOpcode::Enter{..}|CoreOpcode::Int|CoreOpcode::IntImm|CoreOpcode::In|CoreOpcode::Out))
             || i.operands.iter().any(|o|matches!(o,R(r) if matches!(r.class,RegisterClass::Xmm|RegisterClass::Mmx|RegisterClass::Ymm)))){return Err("control requires an unsigned immediate".into());}
-    // Validate the name once; form matching compares it many times.
-    let name = d.name.as_str();
+    // Precompute name-dependent predicates once outside the form loop.
+    let name = d.name;
+    let flags = NameFlags::from_name(name);
     // `int3` matches before its operands, and an explicit implicit XMM0 has
     // no form operand, so neither can be filtered.
-    let filter = !matches!(i.opcode, Core(CoreOpcode::Int)) && !implicit_xmm0(name);
+    let filter = !matches!(i.opcode, Core(CoreOpcode::Int)) && !flags.is_implicit_xmm0;
     for f in mnemonics::forms(i.opcode, name) {
         if filter && !may_match(f, &i.operands) {
             continue;
@@ -993,6 +998,7 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
                     i,
                     &d,
                     name,
+                    &flags,
                     FormContext {
                         short,
                         size,
@@ -1004,8 +1010,14 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
                     continue;
                 };
                 if matches!(i.opcode, Vandps | Vandpd | Vorps | Vorpd | Vxorps | Vxorpd) {
-                    let src = f.operands.iter().position(|o| o.encoding == "ndsndd");
-                    let rm = f.operands.iter().position(|o| o.encoding == "modrm_rm");
+                    let src = f
+                        .operands
+                        .iter()
+                        .position(|o| o.encoding == OperandEncoding::NdsNdd);
+                    let rm = f
+                        .operands
+                        .iter()
+                        .position(|o| o.encoding == OperandEncoding::ModrmRm);
                     if let (Some(src), Some(rm)) = (src, rm)
                         && matches!((choice.operands[src],choice.operands[rm]),(Some(R(a)),Some(R(b))) if a.number<8&&b.number>=8)
                     {
@@ -1030,7 +1042,7 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
                 let immediate = f
                     .operands
                     .iter()
-                    .filter(|o| o.kind == "imm")
+                    .filter(|o| o.kind == OperandKind::Imm)
                     .map(|o| o.bytes(size))
                     .sum();
                 let score = (encoded.bytes.len(), immediate, w);
@@ -1059,11 +1071,13 @@ pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, Strin
 
 pub(super) fn vector_or_state(i: &Instruction) -> bool {
     let d = dialect(i);
-    mnemonics::forms(i.opcode, d.name.as_str()).iter().any(|f| {
-        f.operands
-            .iter()
-            .any(|o| matches!(o.kind, "xmm" | "ymm" | "mmx"))
-            || matches!(f.extension, "SSE" | "SSE2" | "FXSAVE")
+    mnemonics::forms(i.opcode, d.name).iter().any(|f| {
+        f.operands.iter().any(|o| {
+            matches!(
+                o.kind,
+                OperandKind::Xmm | OperandKind::Ymm | OperandKind::Mmx
+            )
+        }) || matches!(f.extension, "SSE" | "SSE2" | "FXSAVE")
             || f.isa.starts_with("AMX_")
             || f.mnemonic.starts_with("fxsave")
             || f.mnemonic.starts_with("fxrstor")
@@ -1077,8 +1091,8 @@ mod tests {
 
     fn check_group(instruction: &Instruction) {
         let dialect = dialect(instruction);
-        let actual = mnemonics::forms(instruction.opcode, &dialect.name);
-        let expected = isa::forms(&dialect.name);
+        let actual = mnemonics::forms(instruction.opcode, dialect.name);
+        let expected = isa::forms(dialect.name);
         assert_eq!(actual.len(), expected.len(), "{:?}", instruction.opcode);
         assert_eq!(
             actual.as_ptr(),

@@ -1455,7 +1455,13 @@ fn assemble_pass(
                     .map_err(err)?;
                 continue;
             }
-            _ if op.starts_with('.') => return Err(err(format!("unsupported directive `{op}`"))),
+            _ if op.starts_with('.') => {
+                return Err(if preprocess::is_directive(&op) {
+                    Error::preprocess_directive(line, &op)
+                } else {
+                    err(format!("unsupported directive `{op}`"))
+                });
+            }
             _ => {}
         }
         let offset = instruction_position(&result, current).map_err(err)?;

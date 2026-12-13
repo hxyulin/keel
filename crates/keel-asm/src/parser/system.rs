@@ -240,7 +240,7 @@ fn crypto(op: &str, a: &[&str], features: TargetFeatures) -> Result<Option<u32>,
     }
     if matches!(op, "pmull" | "pmull2") && a.first().is_some_and(|s| lower(s).ends_with(".1q")) {
         count(a, 3, 3)?;
-        if !features.supports("FEAT_PMULL") {
+        if !features.has(crate::feat::FEAT_PMULL) {
             return Err("64-bit PMULL requires FEAT_PMULL".into());
         }
         let mut fields = [

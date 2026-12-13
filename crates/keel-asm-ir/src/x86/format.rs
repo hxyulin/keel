@@ -9,7 +9,7 @@ include!("isa/baseline_mnemonics.rs");
 
 impl Opcode {
     /// The mnemonic, split into a fixed part and a condition-code suffix.
-    fn mnemonic(self) -> (&'static str, Option<u8>) {
+    pub fn mnemonic_parts(self) -> (&'static str, Option<u8>) {
         let name = baseline_mnemonic!(self, {
             Opcode::Core(op) => op.mnemonic(),
             Opcode::X87(op) => op.mnemonic(),
@@ -28,7 +28,7 @@ impl Opcode {
         if let Opcode::Core(op) = self {
             return op.write_to(w);
         }
-        let (name, cc) = self.mnemonic();
+        let (name, cc) = self.mnemonic_parts();
         w.write_str(name)?;
         match cc {
             Some(c) => w.write_str(isa::condition_code_name(c).ok_or(fmt::Error)?),

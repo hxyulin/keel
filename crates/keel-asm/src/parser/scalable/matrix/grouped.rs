@@ -84,7 +84,7 @@ fn array_fields(a: &Array) -> Fields {
     vec![(FieldId::Rv, a.selector), (FieldId::off3, a.offset)]
 }
 fn require_f64(features: TargetFeatures) -> Result<(), String> {
-    if !features.supports("FEAT_SME_F64F64") {
+    if !features.has(crate::feat::FEAT_SME_F64F64) {
         return Err("instruction requires FEAT_SME_F64F64".into());
     }
     Ok(())

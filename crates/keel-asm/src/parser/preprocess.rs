@@ -16,31 +16,29 @@ const MAX_DEPTH: usize = 64;
 const MAX_STEPS: usize = 100_000;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
+pub(crate) fn is_directive(op: &str) -> bool {
+    matches!(
+        op,
+        ".macro"
+            | ".endm"
+            | ".endmacro"
+            | ".rept"
+            | ".endr"
+            | ".if"
+            | ".ifeq"
+            | ".ifne"
+            | ".ifgt"
+            | ".ifge"
+            | ".iflt"
+            | ".ifle"
+            | ".else"
+            | ".elseif"
+            | ".endif"
+    )
+}
+
 pub(crate) fn required(error: &Error) -> bool {
-    error
-        .message
-        .strip_prefix("unsupported directive `")
-        .and_then(|s| s.strip_suffix('`'))
-        .is_some_and(|op| {
-            matches!(
-                op,
-                ".macro"
-                    | ".endm"
-                    | ".endmacro"
-                    | ".rept"
-                    | ".endr"
-                    | ".if"
-                    | ".ifeq"
-                    | ".ifne"
-                    | ".ifgt"
-                    | ".ifge"
-                    | ".iflt"
-                    | ".ifle"
-                    | ".else"
-                    | ".elseif"
-                    | ".endif"
-            )
-        })
+    error.kind == crate::ErrorKind::PreprocessDirective
 }
 
 #[derive(Clone)]

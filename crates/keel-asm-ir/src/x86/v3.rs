@@ -59,54 +59,64 @@ pub struct V3Form {
     pub imm_reg: bool,
     pub vsib: u16,
 }
-// Capture one borrowed view in the form scan, as the owned matcher did.
-struct InstructionRef<'a> {
-    opcode: Opcode,
-    operands: &'a [Operand],
-}
 impl V3Form {
     #[inline]
     pub fn matches(&self, i: &super::Instruction) -> bool {
-        self.matches_operands(&InstructionRef {
-            opcode: i.opcode,
-            operands: &i.operands,
-        })
+        self.opcode == i.opcode && self.matches_slice(&i.operands, false)
     }
 
-    fn matches_operands(&self, i: &InstructionRef<'_>) -> bool {
-        self.opcode == i.opcode
-            && self.operands.len() == i.operands.len()
-            && self.operands.iter().zip(i.operands).all(|(s, o)| s.matches(o))
+    fn matches_slice(&self, operands: &[Operand], repeat_first: bool) -> bool {
+        let expected_len = operands.len() + usize::from(repeat_first);
+        if self.operands.len() != expected_len {
+            return false;
+        }
+        let matched = if repeat_first {
+            let Some(first) = operands.first() else {
+                return false;
+            };
+            self.operands
+                .iter()
+                .zip(std::iter::once(first).chain(operands))
+                .all(|(s, o)| s.matches(o))
+        } else {
+            self.operands
+                .iter()
+                .zip(operands)
+                .all(|(s, o)| s.matches(o))
+        };
+        matched
             && (self.vsib == 0
-                || i.operands.iter().any(|o| matches!(o, Operand::Memory(m) if m.index.is_some_and(|r|r.width==self.vsib && matches!(r.class,RegisterClass::Xmm | RegisterClass::Ymm)))))
+                || operands.iter().any(|o| matches!(o, Operand::Memory(m) if m.index.is_some_and(|r|r.width==self.vsib && matches!(r.class,RegisterClass::Xmm | RegisterClass::Ymm)))))
     }
 }
-pub(super) fn form(opcode: Opcode, operands: &[Operand]) -> Option<&'static V3Form> {
-    let i = InstructionRef { opcode, operands };
-    V3_FORMS
+fn form_with_repeat(
+    opcode: Opcode,
+    operands: &[Operand],
+    repeat_first: bool,
+) -> Option<&'static V3Form> {
+    super::isa::v3_forms(opcode)
         .iter()
-        .filter(|f| f.matches_operands(&i))
+        .filter(|f| f.matches_slice(operands, repeat_first))
         .min_by_key(|f| (u8::from(f.w), f.map))
+}
+pub(super) fn form(opcode: Opcode, operands: &[Operand]) -> Option<&'static V3Form> {
+    form_with_repeat(opcode, operands, false)
 }
 /// The AVX form of a legacy SSE instruction, and whether it names the
 /// destination again as its first source.
 pub fn vex_form(opcode: Opcode, operands: &[Operand]) -> Option<(Opcode, bool)> {
+    let vex = super::isa::vex_alias(opcode)?;
     let class = |o: &Operand, class| matches!(o, Operand::Register(r) if r.class == class);
     if !operands.iter().any(|o| class(o, RegisterClass::Xmm))
         || operands.iter().any(|o| class(o, RegisterClass::Mmx))
-        || super::isa::opcode_features(opcode).avx
-        || matches!(opcode, Opcode::Evex(_))
     {
         return None;
     }
-    let vex = Opcode::parse(&format!("v{opcode}"))?;
     let repeat = match vex {
         Opcode::Evex(_) => return None,
         Opcode::V3(_) if form(vex, operands).is_some() => false,
         Opcode::V3(_) => {
-            let first = operands.first()?;
-            let repeated: Vec<_> = std::iter::once(first).chain(operands).cloned().collect();
-            form(vex, &repeated)?;
+            form_with_repeat(vex, operands, true)?;
             true
         }
         Opcode::Vmovaps
@@ -123,3 +133,81 @@ pub fn vex_form(opcode: Opcode, operands: &[Operand]) -> Option<(Opcode, bool)> 
     Some((vex, repeat))
 }
 pub use super::isa::V3_FORMS;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::x86::{FixedOpcode, V2Opcode, X87Opcode, isa};
+
+    #[test]
+    fn v3_opcode_index_and_vsib_match_table() {
+        let mut seen = std::collections::HashSet::new();
+        for form in V3_FORMS {
+            if seen.insert(form.opcode) {
+                let indexed = isa::v3_forms(form.opcode);
+                let expected: Vec<_> = V3_FORMS
+                    .iter()
+                    .filter(|f| f.opcode == form.opcode)
+                    .collect();
+                assert_eq!(indexed.len(), expected.len(), "{:?}", form.opcode);
+                for (a, b) in indexed.iter().zip(expected) {
+                    assert!(std::ptr::eq(a, b));
+                }
+                assert_eq!(
+                    isa::v3_has_vsib(form.opcode),
+                    indexed.iter().any(|f| f.vsib != 0),
+                    "{:?}",
+                    form.opcode
+                );
+            }
+        }
+        assert!(isa::v3_forms(Opcode::Mov).is_empty());
+        assert!(!isa::v3_has_vsib(Opcode::Mov));
+        assert!(!isa::v3_has_vsib(Opcode::Vaddps));
+    }
+
+    #[test]
+    fn vex_alias_matches_string_parse_for_all_opcodes() {
+        let opcodes = V2Opcode::ALL
+            .iter()
+            .copied()
+            .map(Opcode::V2)
+            .chain(V3Opcode::ALL.iter().copied().map(Opcode::V3))
+            .chain(ExtensionOpcode::ALL.iter().copied().map(Opcode::Extension))
+            .chain(FixedOpcode::ALL.iter().copied().map(Opcode::Fixed))
+            .chain(X87Opcode::ALL.iter().copied().map(Opcode::X87))
+            .chain((0..16).flat_map(|c| [Opcode::Jcc(c), Opcode::Setcc(c), Opcode::Cmovcc(c)]))
+            .chain([
+                Opcode::Mov,
+                Opcode::Add,
+                Opcode::Addss,
+                Opcode::Addsd,
+                Opcode::Addps,
+                Opcode::Addpd,
+                Opcode::Movaps,
+                Opcode::Movups,
+                Opcode::Movapd,
+                Opcode::Movupd,
+                Opcode::Movss,
+                Opcode::Movsd,
+                Opcode::Ucomiss,
+                Opcode::Ucomisd,
+                Opcode::Pclmulqdq,
+                Opcode::Comiss,
+                Opcode::Comisd,
+                Opcode::Pxor,
+                Opcode::Movd,
+                Opcode::Movq,
+                Opcode::Vaddps,
+                Opcode::Vmovaps,
+            ]);
+        for opcode in opcodes {
+            let expected = if isa::opcode_features(opcode).avx {
+                None
+            } else {
+                Opcode::parse(&format!("v{opcode}")).filter(|v| !matches!(v, Opcode::Evex(_)))
+            };
+            assert_eq!(isa::vex_alias(opcode), expected, "{opcode}");
+        }
+    }
+}

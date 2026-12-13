@@ -154,7 +154,7 @@ pub(super) fn instruction(
         if fbits == 0 {
             return Err("half fixed-point scale must be 1..16".into());
         }
-        require(features, "FEAT_FP16")?;
+        require(features, crate::feat::FEAT_FP16)?;
         let imm = 32 - fbits;
         return finish_with_features(
             &format!(

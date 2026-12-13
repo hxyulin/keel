@@ -62,5 +62,17 @@ class DecoderPredicateTests(unittest.TestCase):
                 self.assertRegex(output, rf'let _ = word;\s*{result}\s*\}}')
 
 
+class AssemblerMetadataDeduplicationTests(unittest.TestCase):
+    def test_assembler_tables_deduplicate_fields_and_requirements(self):
+        data = json.loads((generate.ROOT / 'isa/a64.json').read_text())
+        output = generate.generate(data)
+        field_tables = re.findall(r'^static FIELDS_\d+: &\[Field\]', output, re.M)
+        req_tables = re.findall(r'^static REQS_\d+: &\[Requirement\]', output, re.M)
+        self.assertGreater(len(field_tables), 0)
+        self.assertLess(len(field_tables), len(data['instructions']) // 5)
+        self.assertGreater(len(req_tables), 0)
+        self.assertLess(len(req_tables), len(data['instructions']) // 20)
+
+
 if __name__ == '__main__':
     unittest.main()

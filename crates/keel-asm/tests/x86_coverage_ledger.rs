@@ -63,9 +63,15 @@ fn ledger_locators_and_decode_registration_match_the_actual_catalogue() {
             .collect();
         assert_eq!(visible.len(), form.operands.len());
         for (raw, operand) in visible.iter().zip(form.operands) {
-            assert_eq!(raw["operand_type"], operand.kind);
-            assert_eq!(raw["encoding"].as_str().unwrap_or(""), operand.encoding);
-            assert_eq!(raw["register"].as_str().unwrap_or(""), operand.register);
+            assert_eq!(raw["operand_type"], operand.kind.as_str());
+            assert_eq!(
+                raw["encoding"].as_str().unwrap_or(""),
+                operand.encoding.as_str()
+            );
+            assert_eq!(
+                raw["register"].as_str().unwrap_or(""),
+                operand.register.as_str()
+            );
             for (index, size) in [16, 32, 64].into_iter().enumerate() {
                 assert_eq!(
                     raw[format!("width{size}")].as_u64().unwrap_or(0),
@@ -131,7 +137,10 @@ fn avx512_table_and_public_bindings_match_the_separate_ledger() {
                     .any(|candidate| std::ptr::eq(candidate, f))
             );
         }
-        assert_eq!(f.tuple, raw["evex"]["tuple_type"].as_str().unwrap_or(""));
+        assert_eq!(
+            f.tuple.as_str(),
+            raw["evex"]["tuple_type"].as_str().unwrap_or("")
+        );
         assert_eq!(row["validation"], "untracked");
     }
 }

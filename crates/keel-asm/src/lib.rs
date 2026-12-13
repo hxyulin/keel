@@ -45,11 +45,20 @@ fn fits_data_integer(value: i128, bits: u32) -> bool {
     (-(1i128 << (bits - 1))..1i128 << bits).contains(&value)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ErrorKind {
+    #[default]
+    General,
+    /// A directive handled by the optional textual preprocessor.
+    PreprocessDirective,
+}
+
 /// An assembly diagnostic with a one-based source line (zero for object errors).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub line: usize,
     pub message: String,
+    pub(crate) kind: ErrorKind,
 }
 
 impl Error {
@@ -57,6 +66,15 @@ impl Error {
         Self {
             line,
             message: message.into(),
+            kind: ErrorKind::General,
+        }
+    }
+
+    fn preprocess_directive(line: usize, directive: &str) -> Self {
+        Self {
+            line,
+            message: format!("unsupported directive `{directive}`"),
+            kind: ErrorKind::PreprocessDirective,
         }
     }
 }
@@ -263,104 +281,232 @@ pub fn assemble_object(source: &str) -> Result<Vec<u8>, Error> {
 
 use keel_asm_ir::FieldId;
 
+#[allow(non_upper_case_globals)]
+pub(crate) mod feat {
+    // Fixed Apple Silicon baseline: scalar FP, Advanced SIMD, and LSE atomics.
+    pub(crate) const FEAT_FP: u64 = 1 << 0;
+    pub(crate) const FEAT_AdvSIMD: u64 = 1 << 1;
+    pub(crate) const FEAT_LSE: u64 = 1 << 2;
+    pub(crate) const BASELINE: u64 = FEAT_FP | FEAT_AdvSIMD | FEAT_LSE;
+
+    // Scalable extensions.
+    pub(crate) const FEAT_SVE: u64 = 1 << 3;
+    pub(crate) const FEAT_SME: u64 = 1 << 4;
+
+    // SME matrix extensions.
+    pub(crate) const FEAT_SME2: u64 = 1 << 5;
+    pub(crate) const FEAT_SME_F64F64: u64 = 1 << 6;
+    pub(crate) const FEAT_SME_I16I64: u64 = 1 << 7;
+    pub(crate) const FEAT_SME_F16F16: u64 = 1 << 8;
+    pub(crate) const FEAT_SME_B16B16: u64 = 1 << 9;
+
+    // Numeric extensions.
+    pub(crate) const FEAT_FP16: u64 = 1 << 10;
+    pub(crate) const FEAT_FHM: u64 = 1 << 11;
+    pub(crate) const FEAT_BF16: u64 = 1 << 12;
+    pub(crate) const FEAT_DotProd: u64 = 1 << 13;
+    pub(crate) const FEAT_I8MM: u64 = 1 << 14;
+    pub(crate) const FEAT_RDM: u64 = 1 << 15;
+    pub(crate) const FEAT_FCMA: u64 = 1 << 16;
+    pub(crate) const FEAT_JSCVT: u64 = 1 << 17;
+    pub(crate) const FEAT_FRINTTS: u64 = 1 << 18;
+
+    // Compatibility / crypto / memory-ordering extensions.
+    pub(crate) const FEAT_PAuth: u64 = 1 << 19;
+    pub(crate) const FEAT_BTI: u64 = 1 << 20;
+    pub(crate) const FEAT_AES: u64 = 1 << 21;
+    pub(crate) const FEAT_SHA1: u64 = 1 << 22;
+    pub(crate) const FEAT_SHA256: u64 = 1 << 23;
+    pub(crate) const FEAT_CRC32: u64 = 1 << 24;
+    pub(crate) const FEAT_PMULL: u64 = 1 << 25;
+    pub(crate) const FEAT_CSSC: u64 = 1 << 26;
+    pub(crate) const FEAT_LRCPC: u64 = 1 << 27;
+    pub(crate) const FEAT_LRCPC2: u64 = 1 << 28;
+
+    pub(crate) const ALL_NUMERIC: u64 = FEAT_FP16
+        | FEAT_FHM
+        | FEAT_BF16
+        | FEAT_DotProd
+        | FEAT_I8MM
+        | FEAT_RDM
+        | FEAT_FCMA
+        | FEAT_JSCVT
+        | FEAT_FRINTTS;
+    pub(crate) const ALL_MATRIX: u64 =
+        FEAT_SME2 | FEAT_SME_F64F64 | FEAT_SME_I16I64 | FEAT_SME_F16F16 | FEAT_SME_B16B16;
+    pub(crate) const ALL_COMPAT: u64 = FEAT_PAuth
+        | FEAT_BTI
+        | FEAT_AES
+        | FEAT_SHA1
+        | FEAT_SHA256
+        | FEAT_CRC32
+        | FEAT_PMULL
+        | FEAT_CSSC
+        | FEAT_LRCPC
+        | FEAT_LRCPC2;
+
+    const NAMES: &[(u64, &str)] = &[
+        (FEAT_FP, "FEAT_FP"),
+        (FEAT_AdvSIMD, "FEAT_AdvSIMD"),
+        (FEAT_LSE, "FEAT_LSE"),
+        (FEAT_SVE, "FEAT_SVE"),
+        (FEAT_SME, "FEAT_SME"),
+        (FEAT_SME2, "FEAT_SME2"),
+        (FEAT_SME_F64F64, "FEAT_SME_F64F64"),
+        (FEAT_SME_I16I64, "FEAT_SME_I16I64"),
+        (FEAT_SME_F16F16, "FEAT_SME_F16F16"),
+        (FEAT_SME_B16B16, "FEAT_SME_B16B16"),
+        (FEAT_FP16, "FEAT_FP16"),
+        (FEAT_FHM, "FEAT_FHM"),
+        (FEAT_BF16, "FEAT_BF16"),
+        (FEAT_DotProd, "FEAT_DotProd"),
+        (FEAT_I8MM, "FEAT_I8MM"),
+        (FEAT_RDM, "FEAT_RDM"),
+        (FEAT_FCMA, "FEAT_FCMA"),
+        (FEAT_JSCVT, "FEAT_JSCVT"),
+        (FEAT_FRINTTS, "FEAT_FRINTTS"),
+        (FEAT_PAuth, "FEAT_PAuth"),
+        (FEAT_BTI, "FEAT_BTI"),
+        (FEAT_AES, "FEAT_AES"),
+        (FEAT_SHA1, "FEAT_SHA1"),
+        (FEAT_SHA256, "FEAT_SHA256"),
+        (FEAT_CRC32, "FEAT_CRC32"),
+        (FEAT_PMULL, "FEAT_PMULL"),
+        (FEAT_CSSC, "FEAT_CSSC"),
+        (FEAT_LRCPC, "FEAT_LRCPC"),
+        (FEAT_LRCPC2, "FEAT_LRCPC2"),
+    ];
+
+    pub(crate) fn name(bit: u64) -> &'static str {
+        NAMES
+            .iter()
+            .find_map(|&(mask, name)| (mask == bit).then_some(name))
+            .unwrap_or("FEAT_UNKNOWN")
+    }
+
+    pub(crate) fn fmt_mask(mask: u64, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut first = true;
+        for &(bit, label) in NAMES {
+            if mask & bit != 0 {
+                if !first {
+                    f.write_str(" and ")?;
+                }
+                f.write_str(label)?;
+                first = false;
+            }
+        }
+        if first {
+            f.write_str("FEAT_UNKNOWN")?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bit_by_name(name: &str) -> Option<u64> {
+        NAMES
+            .iter()
+            .find_map(|&(mask, label)| (label == name).then_some(mask))
+    }
+}
+
 /// Optional ISA features added to the fixed Apple FP/NEON/LSE baseline.
 ///
 /// Selection permits encoding; it does not detect hardware, enable OS support,
 /// or manage streaming mode/ZA state. In particular, SME does not imply SVE
 /// outside streaming mode on Apple CPUs. Callers must arrange execution safely.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetFeatures {
-    sve: bool,
-    sme: bool,
-    numeric: u16,
-    compat: u16,
-    matrix: u8,
+    bits: u64,
+}
+impl Default for TargetFeatures {
+    fn default() -> Self {
+        Self {
+            bits: feat::BASELINE,
+        }
+    }
 }
 impl TargetFeatures {
     /// Permit SVE encodings. This does not imply SME.
     pub const fn with_sve(mut self) -> Self {
-        self.sve = true;
+        self.bits |= feat::FEAT_SVE;
         self
     }
     /// Permit SME and instructions available in streaming SVE mode through SME.
     /// This does not enable non-streaming SVE or SME2.
     pub const fn with_sme(mut self) -> Self {
-        self.sme = true;
+        self.bits |= feat::FEAT_SME;
         self
     }
     /// Permit SME2, including SME and streaming vector instructions.
     pub const fn with_sme2(mut self) -> Self {
-        self.sme = true;
-        self.matrix |= 1;
+        self.bits |= feat::FEAT_SME | feat::FEAT_SME2;
         self
     }
     /// Permit double-precision SME arithmetic, independently of SME2.
     pub const fn with_sme_f64f64(mut self) -> Self {
-        self.sme = true;
-        self.matrix |= 2;
+        self.bits |= feat::FEAT_SME | feat::FEAT_SME_F64F64;
         self
     }
     /// Permit 16-bit integer outer products into 64-bit SME tiles.
     pub const fn with_sme_i16i64(mut self) -> Self {
-        self.sme = true;
-        self.matrix |= 4;
+        self.bits |= feat::FEAT_SME | feat::FEAT_SME_I16I64;
         self
     }
     /// Permit non-widening FP16 SME arithmetic, including SME2.
     pub const fn with_sme_f16f16(mut self) -> Self {
         self = self.with_sme2();
-        self.matrix |= 8;
+        self.bits |= feat::FEAT_SME_F16F16;
         self
     }
     /// Permit non-widening BF16 SME arithmetic, including SME2.
     pub const fn with_sme_b16b16(mut self) -> Self {
         self = self.with_sme2();
-        self.matrix |= 16;
+        self.bits |= feat::FEAT_SME_B16B16;
         self
     }
     /// Permit half-precision arithmetic.
     pub const fn with_fp16(mut self) -> Self {
-        self.numeric |= 1 << 0;
+        self.bits |= feat::FEAT_FP16;
         self
     }
     /// Permit widening FP16 multiply-accumulate.
     pub const fn with_fhm(mut self) -> Self {
-        self.numeric |= 1 << 1;
+        self.bits |= feat::FEAT_FHM;
         self
     }
     /// Permit BF16 conversions and arithmetic.
     pub const fn with_bf16(mut self) -> Self {
-        self.numeric |= 1 << 2;
+        self.bits |= feat::FEAT_BF16;
         self
     }
     /// Permit integer dot products.
     pub const fn with_dotprod(mut self) -> Self {
-        self.numeric |= 1 << 3;
+        self.bits |= feat::FEAT_DotProd;
         self
     }
     /// Permit integer matrix multiply and mixed-sign dot products.
     pub const fn with_i8mm(mut self) -> Self {
-        self.numeric |= 1 << 4;
+        self.bits |= feat::FEAT_I8MM;
         self
     }
     /// Permit rounding doubling multiply-accumulate.
     pub const fn with_rdm(mut self) -> Self {
-        self.numeric |= 1 << 5;
+        self.bits |= feat::FEAT_RDM;
         self
     }
     /// Permit complex arithmetic (H forms also require FP16).
     pub const fn with_fcma(mut self) -> Self {
-        self.numeric |= 1 << 6;
+        self.bits |= feat::FEAT_FCMA;
         self
     }
     /// Permit JavaScript-compatible floating-point conversion.
     pub const fn with_jscvt(mut self) -> Self {
-        self.numeric |= 1 << 7;
+        self.bits |= feat::FEAT_JSCVT;
         self
     }
     /// Permit bounded 32/64-bit FP rounding.
     pub const fn with_frintts(mut self) -> Self {
-        self.numeric |= 1 << 8;
+        self.bits |= feat::FEAT_FRINTTS;
         self
     }
     /// Select the M5 features currently modeled by this assembler: the Apple
@@ -370,98 +516,72 @@ impl TargetFeatures {
     /// Selection is for encoding only; execution still needs OS/hardware checks.
     pub const fn apple_m5() -> Self {
         Self {
-            sve: false,
-            sme: true,
-            numeric: (1 << 9) - 1,
-            compat: 1023,
-            matrix: 31,
+            bits: feat::BASELINE
+                | feat::FEAT_SME
+                | feat::ALL_NUMERIC
+                | feat::ALL_COMPAT
+                | feat::ALL_MATRIX,
         }
     }
     /// Permit pointer authentication encodings (without enabling an ABI).
     pub const fn with_pauth(mut self) -> Self {
-        self.compat |= 1;
+        self.bits |= feat::FEAT_PAuth;
         self
     }
     /// Permit branch target identification.
     pub const fn with_bti(mut self) -> Self {
-        self.compat |= 2;
+        self.bits |= feat::FEAT_BTI;
         self
     }
     /// Permit AES round instructions.
     pub const fn with_aes(mut self) -> Self {
-        self.compat |= 4;
+        self.bits |= feat::FEAT_AES;
         self
     }
     /// Permit SHA-1 instructions.
     pub const fn with_sha1(mut self) -> Self {
-        self.compat |= 8;
+        self.bits |= feat::FEAT_SHA1;
         self
     }
     /// Permit SHA-256 instructions.
     pub const fn with_sha256(mut self) -> Self {
-        self.compat |= 16;
+        self.bits |= feat::FEAT_SHA256;
         self
     }
     /// Permit CRC32 and CRC32C instructions.
     pub const fn with_crc32(mut self) -> Self {
-        self.compat |= 32;
+        self.bits |= feat::FEAT_CRC32;
         self
     }
     /// Permit 64-bit polynomial multiply long.
     pub const fn with_pmull(mut self) -> Self {
-        self.compat |= 64;
+        self.bits |= feat::FEAT_PMULL;
         self
     }
     /// Permit common short sequence compression instructions.
     pub const fn with_cssc(mut self) -> Self {
-        self.compat |= 128;
+        self.bits |= feat::FEAT_CSSC;
         self
     }
     /// Permit RCpc acquire loads.
     pub const fn with_lrcpc(mut self) -> Self {
-        self.compat |= 256;
+        self.bits |= feat::FEAT_LRCPC;
         self
     }
     /// Permit LRCPC2 unscaled RCpc acquire loads and release stores, including
     /// sign-extending loads. Also permits the LRCPC base-only acquire loads.
     /// This does not permit LRCPC3 SIMD transfers.
     pub const fn with_lrcpc2(mut self) -> Self {
-        self.compat |= 256 | 512;
+        self.bits |= feat::FEAT_LRCPC | feat::FEAT_LRCPC2;
         self
     }
+    #[inline]
+    pub(crate) const fn has(self, req: u64) -> bool {
+        (self.bits & req) == req
+    }
+    #[cfg(test)]
     fn supports(self, feature: &str) -> bool {
-        TARGET_FEATURES.contains(&feature)
-            || [
-                "FEAT_PAuth",
-                "FEAT_BTI",
-                "FEAT_AES",
-                "FEAT_SHA1",
-                "FEAT_SHA256",
-                "FEAT_CRC32",
-                "FEAT_PMULL",
-                "FEAT_CSSC",
-                "FEAT_LRCPC",
-                "FEAT_LRCPC2",
-            ]
-            .iter()
-            .position(|f| *f == feature)
-            .is_some_and(|i| self.compat & (1 << i) != 0)
-            || (feature == "FEAT_SVE" && self.sve)
-            || (feature == "FEAT_SME" && self.sme)
-            || [
-                "FEAT_SME2",
-                "FEAT_SME_F64F64",
-                "FEAT_SME_I16I64",
-                "FEAT_SME_F16F16",
-                "FEAT_SME_B16B16",
-            ]
-            .iter()
-            .position(|f| *f == feature)
-            .is_some_and(|index| self.matrix & (1 << index) != 0)
-            || NUMERIC_FEATURES
-                .iter()
-                .position(|f| *f == feature)
-                .is_some_and(|index| self.numeric & (1 << index) != 0)
+        feat::bit_by_name(feature).is_some_and(|bit| self.has(bit))
     }
 }
 
@@ -542,13 +662,12 @@ impl ProgramAssembler {
 
 struct Field {
     id: FieldId,
-    name: &'static str,
     start: u8,
     width: u8,
 }
 #[derive(Debug)]
 enum Requirement {
-    Feature(&'static str),
+    Feature(u64),
     NotEqual(FieldId, u32),
     MaskedEqual(FieldId, u32, u32),
     All(&'static [Requirement]),
@@ -559,7 +678,7 @@ enum Requirement {
 impl fmt::Display for Requirement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Feature(feature) => f.write_str(feature),
+            Self::Feature(mask) => feat::fmt_mask(*mask, f),
             Self::NotEqual(field, value) => write!(f, "{field} != {value}"),
             Self::MaskedEqual(field, value, mask) => {
                 write!(f, "({field} & {mask:#b}) == {value:#b}")
@@ -585,9 +704,10 @@ impl fmt::Display for Requirement {
 }
 
 impl Requirement {
+    #[inline]
     fn satisfied(&self, values: &[(FieldId, u32)], features: TargetFeatures) -> bool {
         match self {
-            Self::Feature(feature) => features.supports(feature),
+            Self::Feature(req) => features.has(*req),
             Self::NotEqual(field, excluded) => {
                 values.iter().any(|(n, v)| n == field && v != excluded)
             }
@@ -601,6 +721,7 @@ impl Requirement {
     }
 }
 
+#[cfg(test)]
 const NUMERIC_FEATURES: &[&str] = &[
     "FEAT_FP16",
     "FEAT_FHM",
@@ -612,9 +733,6 @@ const NUMERIC_FEATURES: &[&str] = &[
     "FEAT_JSCVT",
     "FEAT_FRINTTS",
 ];
-
-// Fixed Apple Silicon target: scalar FP, Advanced SIMD, and LSE atomics.
-const TARGET_FEATURES: &[&str] = &["FEAT_FP", "FEAT_AdvSIMD", "FEAT_LSE"];
 
 struct Encoding {
     name: &'static str,
@@ -722,12 +840,12 @@ fn encode_invalid_fields(encoding: &Encoding, values: &[(FieldId, u32)]) -> Resu
         let mut matches = values.iter().filter(|(n, _)| *n == field.id);
         let (_, value) = matches
             .next()
-            .ok_or_else(|| format!("missing field `{}`", field.name))?;
+            .ok_or_else(|| format!("missing field `{}`", field.id))?;
         if matches.next().is_some() {
-            return Err(format!("duplicate field `{}`", field.name));
+            return Err(format!("duplicate field `{}`", field.id));
         }
         if u64::from(*value) >= 1u64 << field.width {
-            return Err(format!("field `{}` is out of range", field.name));
+            return Err(format!("field `{}` is out of range", field.id));
         }
     }
     unreachable!("invalid field list passed valid field validation")
@@ -772,9 +890,10 @@ mod tests {
     #[test]
     fn numeric_fields_preserve_validation_and_diagnostic_names() {
         use FieldId::*;
+        assert_eq!(std::mem::size_of::<Field>(), 4);
         for encoding in generated::ENCODINGS {
             for field in encoding.fields {
-                assert_eq!(field.name, field.id.to_string());
+                assert_eq!(field.id.name(), field.id.to_string());
                 assert!(encoding.fields.len() <= 128);
             }
         }
@@ -785,7 +904,7 @@ mod tests {
         duplicate.push((fields[0].id, 0));
         assert_eq!(
             encode(name, &duplicate).unwrap_err(),
-            format!("duplicate field `{}`", fields[0].name)
+            format!("duplicate field `{}`", fields[0].id)
         );
         assert!(
             encode(name, &[(Rd, 0), (imm12, 0), (hw, 0)])

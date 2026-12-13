@@ -79,6 +79,16 @@ class GeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported operand-size rule'):
             generate.generate([row])
 
+    def test_unknown_operand_enum_fields_fail_closed(self):
+        row = copy.deepcopy(next(r for r in self.data if r['mnemonic'] == 'add' and r.get('operands')))
+        for field, pattern in [('operand_type', 'unsupported operand kind'),
+                               ('encoding', 'unsupported operand encoding'),
+                               ('register', 'unsupported implicit register')]:
+            bad = copy.deepcopy(row)
+            bad['operands'][0][field] = 'unknown_value'
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, pattern):
+                generate.generate([bad])
+
     def test_unclassified_feature_set_requires_policy(self):
         row = copy.deepcopy(next(r for r in self.data if r['mnemonic'] == 'aesenc'))
         row['meta_info']['isa_set'] = 'NEW_FEATURE'
@@ -98,6 +108,9 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(v3.count('V3Form { opcode:'), 1202)
         self.assertIn('isa: "AVX2GATHER"', v3)
         self.assertIn('vsib: 256', v3)
+        self.assertIn('pub fn forms(opcode: Opcode)', v3)
+        self.assertIn('pub const fn has_vsib(opcode: Opcode)', v3)
+        self.assertIn('Opcode::V3(V3Opcode::Vgatherdps)', v3)
 
     def test_duplicate_public_spellings_are_rejected(self):
         with self.assertRaisesRegex(ValueError, 'duplicate'):

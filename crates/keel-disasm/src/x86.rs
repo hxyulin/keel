@@ -1,8 +1,8 @@
 //! Long-mode byte decoding from the same generated forms as the assembler.
 use keel_asm_ir::x86::{
     EvexOptions, Register, RegisterClass, Rounding,
-    evex::{self, EvexForm, EvexOperandStyle},
-    isa::{self, IsaForm, IsaOperand},
+    evex::{self, EvexForm, EvexFunctionality, EvexMaskMode, EvexOperandStyle},
+    isa::{self, ImplicitRegister, IsaForm, IsaOperand, OperandEncoding, OperandKind},
 };
 use std::fmt;
 
@@ -347,15 +347,19 @@ fn gpr(n: u8, bits: u16, rex: bool) -> String {
 }
 fn register(spec: IsaOperand, n: u8, size: u16, p: Prefix) -> Option<String> {
     if let Some(bits) = spec.gpr_width(size, p.address()) {
-        return Some(gpr(n, bits, spec.kind != "gpr8" || p.rex != 0 || p.vex));
+        return Some(gpr(
+            n,
+            bits,
+            spec.kind != OperandKind::Gpr8 || p.rex != 0 || p.vex,
+        ));
     }
     Some(match spec.kind {
-        "implicit_reg" => match spec.register {
-            "osz_ax" => gpr(0, size, true),
-            "asz_ax" => gpr(0, p.address(), true),
-            other => other.into(),
+        OperandKind::ImplicitReg => match spec.register {
+            ImplicitRegister::OszAx => gpr(0, size, true),
+            ImplicitRegister::AszAx => gpr(0, p.address(), true),
+            other => other.as_str().into(),
         },
-        kind => keel_asm_ir::x86::isa::register_name(kind, n)?,
+        kind => keel_asm_ir::x86::isa::register_name(kind.as_str(), n)?,
     })
 }
 #[derive(Clone, Copy)]
@@ -446,13 +450,13 @@ fn decode_form(
             zero: e.zero,
             ..EvexOptions::default()
         };
-        if ef.mask == "forbidden" && e.mask != 0
-            || ef.mask == "required" && e.mask == 0
+        if ef.mask == EvexMaskMode::Forbidden && e.mask != 0
+            || ef.mask == EvexMaskMode::Required && e.mask == 0
             || e.zero && (!ef.zero || e.mask == 0)
         {
             return None;
         }
-        if e.b && ef.functionality == "rc" {
+        if e.b && ef.functionality == EvexFunctionality::Rounding {
             options.rounding = Some(match e.ll {
                 0 => Rounding::Nearest,
                 1 => Rounding::Down,
@@ -465,14 +469,14 @@ fn decode_form(
             }
             if e.b {
                 match ef.functionality {
-                    "sae" => options.rounding = Some(Rounding::Sae),
-                    "bc" => {
-                        let spec = *f.operands.iter().find(|o| o.kind == "mem")?;
+                    EvexFunctionality::Sae => options.rounding = Some(Rounding::Sae),
+                    EvexFunctionality::Broadcast => {
+                        let spec = *f.operands.iter().find(|o| o.kind == OperandKind::Mem)?;
                         options.broadcast =
                             u8::try_from(ef.memory_bytes(spec, false) * 8 / ef.element).ok()?;
                     }
-                    "" => {}
-                    _ => return None,
+                    EvexFunctionality::None => {}
+                    EvexFunctionality::Rounding => return None,
                 }
             }
         }
@@ -522,15 +526,15 @@ fn decode_form(
         // extensions remain available to the GPR base/index of memory forms.
         if f.operands
             .iter()
-            .any(|o| o.kind == "tmm" && o.encoding == "modrm_reg")
+            .any(|o| o.kind == OperandKind::Tmm && o.encoding == OperandEncoding::ModrmReg)
             && p.r() != 0
             || f.operands
                 .iter()
-                .any(|o| o.kind == "tmm" && o.encoding == "modrm_rm")
+                .any(|o| o.kind == OperandKind::Tmm && o.encoding == OperandEncoding::ModrmRm)
                 && p.b() != 0
             || f.operands
                 .iter()
-                .any(|o| o.kind == "tmm" && o.encoding == "ndsndd")
+                .any(|o| o.kind == OperandKind::Tmm && o.encoding == OperandEncoding::NdsNdd)
                 && p.source >= 8
         {
             return None;
@@ -555,8 +559,10 @@ fn decode_form(
     let mut targets = Vec::new();
     for spec in f.operands {
         let n = match spec.encoding {
-            "modrm_reg" => ((m? >> 3) & 7) + p.r() * 8 + p.evex.map_or(0, |e| e.r_high * 16),
-            "modrm_rm" => {
+            OperandEncoding::ModrmReg => {
+                ((m? >> 3) & 7) + p.r() * 8 + p.evex.map_or(0, |e| e.r_high * 16)
+            }
+            OperandEncoding::ModrmRm => {
                 (m? & 7)
                     + p.b() * 8
                     + if p.evex.is_some() && m? >> 6 == 3 {
@@ -565,18 +571,23 @@ fn decode_form(
                         0
                     }
             }
-            "opcode" => (byte & 7) + p.b() * 8,
-            "ndsndd" => p.source,
-            "is4" => r.byte()? >> 4,
+            OperandEncoding::Opcode => (byte & 7) + p.b() * 8,
+            OperandEncoding::NdsNdd => p.source,
+            OperandEncoding::Is4 => r.byte()? >> 4,
             _ => 0,
         };
-        let n = if p.rex2 && !spec.kind.starts_with("gpr") {
+        let n = if p.rex2 && !spec.kind.is_gpr() {
             n & 15
         } else {
             n
         };
         let operand = match spec.kind {
-            "mem" | "mem_vsibx" | "mem_vsiby" | "mem_vsibz" | "agen" | "agen_norel" => {
+            OperandKind::Mem
+            | OperandKind::MemVsibX
+            | OperandKind::MemVsibY
+            | OperandKind::MemVsibZ
+            | OperandKind::Agen
+            | OperandKind::AgenNoRel => {
                 let mem = mem?;
                 let vsib = spec.vsib_index_kind();
                 let index = mem.index.filter(|n| vsib.is_some() || *n != 4).map(|n| {
@@ -615,7 +626,7 @@ fn decode_form(
                     segment: p.segment,
                 }
             }
-            "moffs" => Operand::Memory {
+            OperandKind::Moffs => Operand::Memory {
                 bits: spec.bytes(size) * 8,
                 address_bits: p.address(),
                 base: None,
@@ -624,16 +635,16 @@ fn decode_form(
                 displacement: r.number((p.address() / 8) as usize, false)? as i64,
                 segment: p.segment,
             },
-            "imm" | "abs" => Operand::Immediate(
-                r.number(spec.bytes(size) as usize, spec.encoding.starts_with('s'))?,
+            OperandKind::Imm | OperandKind::Abs => Operand::Immediate(
+                r.number(spec.bytes(size) as usize, spec.encoding.is_signed_imm())?,
             ),
-            "implicit_imm1" => Operand::Immediate(1),
-            "rel" => {
+            OperandKind::ImplicitImm1 => Operand::Immediate(1),
+            OperandKind::Rel => {
                 targets.push(operands.len());
                 Operand::Immediate(r.number(spec.bytes(size) as usize, true)?)
             }
             _ => {
-                if ef.is_some() && n >= 16 && spec.kind.starts_with("gpr") {
+                if ef.is_some() && n >= 16 && spec.kind.is_gpr() {
                     return None;
                 }
                 Operand::Register(register(*spec, n, size, p)?)
@@ -642,7 +653,10 @@ fn decode_form(
         operands.push(operand);
     }
     let vsib = f.operands.iter().any(|o| o.vsib_index_kind().is_some());
-    if !f.operands.iter().any(|o| o.encoding == "ndsndd")
+    if !f
+        .operands
+        .iter()
+        .any(|o| o.encoding == OperandEncoding::NdsNdd)
         && (p.vex || p.evex.is_some())
         && (if vsib && p.evex.is_some() {
             p.source & 15
@@ -653,7 +667,12 @@ fn decode_form(
         return None;
     }
     if let Some(e) = p.evex {
-        if !f.operands.iter().any(|o| o.encoding == "modrm_reg") && (p.r() != 0 || e.r_high != 0) {
+        if !f
+            .operands
+            .iter()
+            .any(|o| o.encoding == OperandEncoding::ModrmReg)
+            && (p.r() != 0 || e.r_high != 0)
+        {
             return None;
         }
         if f.gather {

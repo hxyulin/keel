@@ -69,13 +69,96 @@ impl EvexOpcode {
         self.kind.mnemonic()
     }
 }
+/// Imported EVEX.b functionality selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum EvexFunctionality {
+    None,
+    Broadcast,
+    Rounding,
+    Sae,
+}
+
+impl EvexFunctionality {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Broadcast => "bc",
+            Self::Rounding => "rc",
+            Self::Sae => "sae",
+        }
+    }
+}
+
+/// Imported EVEX disp8*N tuple type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum EvexTuple {
+    None,
+    Fv,
+    Hv,
+    Fvm,
+    Hvm,
+    Qvm,
+    Ovm,
+    T1s,
+    T1f,
+    T2,
+    T4,
+    T8,
+    M128,
+    Dup,
+    Gscat,
+}
+
+impl EvexTuple {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Fv => "fv",
+            Self::Hv => "hv",
+            Self::Fvm => "fvm",
+            Self::Hvm => "hvm",
+            Self::Qvm => "qvm",
+            Self::Ovm => "ovm",
+            Self::T1s => "t1s",
+            Self::T1f => "t1f",
+            Self::T2 => "t2",
+            Self::T4 => "t4",
+            Self::T8 => "t8",
+            Self::M128 => "m128",
+            Self::Dup => "dup",
+            Self::Gscat => "gscat",
+        }
+    }
+}
+
+/// Imported EVEX opmask policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum EvexMaskMode {
+    Forbidden,
+    Allowed,
+    Required,
+}
+
+impl EvexMaskMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Forbidden => "forbidden",
+            Self::Allowed => "allowed",
+            Self::Required => "required",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct EvexForm {
     pub form: isa::IsaForm,
-    pub functionality: &'static str,
-    pub tuple: &'static str,
+    pub functionality: EvexFunctionality,
+    pub tuple: EvexTuple,
     pub element: u16,
-    pub mask: &'static str,
+    pub mask: EvexMaskMode,
     pub zero: bool,
     pub required: Features,
     /// -1 means either value; otherwise the imported EVEX.b constraint.
@@ -93,23 +176,23 @@ impl EvexForm {
             return element;
         }
         match self.tuple {
-            "fv" | "fvm" => vector,
-            "hv" | "hvm" => vector / 2,
-            "qvm" => vector / 4,
-            "ovm" => vector / 8,
-            "t1s" | "t1f" | "gscat" => element,
-            "t2" => element * 2,
-            "t4" => element * 4,
-            "t8" => element * 8,
-            "m128" => 16,
-            "dup" => {
+            EvexTuple::Fv | EvexTuple::Fvm => vector,
+            EvexTuple::Hv | EvexTuple::Hvm => vector / 2,
+            EvexTuple::Qvm => vector / 4,
+            EvexTuple::Ovm => vector / 8,
+            EvexTuple::T1s | EvexTuple::T1f | EvexTuple::Gscat => element,
+            EvexTuple::T2 => element * 2,
+            EvexTuple::T4 => element * 4,
+            EvexTuple::T8 => element * 8,
+            EvexTuple::M128 => 16,
+            EvexTuple::Dup => {
                 if self.form.vector == 128 {
                     8
                 } else {
                     vector
                 }
             }
-            _ => 1,
+            EvexTuple::None => 1,
         }
     }
     pub fn memory_bytes(self, spec: isa::IsaOperand, broadcast: bool) -> u16 {
@@ -122,6 +205,7 @@ impl EvexForm {
         }
     }
     pub fn matches(self, i: &Instruction) -> bool {
+        use isa::OperandKind;
         let Opcode::Evex(op) = i.opcode else {
             return false;
         };
@@ -131,8 +215,8 @@ impl EvexForm {
             || i.lock
             || i.operands.len() != f.operands.len()
             || options.mask.is_some_and(|n| n == 0 || n > 7)
-            || self.mask == "forbidden" && options.mask.is_some()
-            || self.mask == "required" && options.mask.is_none()
+            || self.mask == EvexMaskMode::Forbidden && options.mask.is_some()
+            || self.mask == EvexMaskMode::Required && options.mask.is_none()
             || options.zero && (!self.zero || options.mask.is_none())
         {
             return false;
@@ -142,9 +226,9 @@ impl EvexForm {
             return false;
         }
         if options.rounding.is_some_and(|r| match r {
-            Rounding::Sae => self.functionality != "sae",
-            _ => self.functionality != "rc",
-        }) || options.broadcast != 0 && self.functionality != "bc"
+            Rounding::Sae => self.functionality != EvexFunctionality::Sae,
+            _ => self.functionality != EvexFunctionality::Rounding,
+        }) || options.broadcast != 0 && self.functionality != EvexFunctionality::Broadcast
         {
             return false;
         }
@@ -162,9 +246,14 @@ impl EvexForm {
                     if !r.is_valid()
                         || !matches!(
                             spec.kind,
-                            "xmm" | "ymm" | "zmm" | "mask" | "gpr32" | "gpr64"
+                            OperandKind::Xmm
+                                | OperandKind::Ymm
+                                | OperandKind::Zmm
+                                | OperandKind::Mask
+                                | OperandKind::Gpr32
+                                | OperandKind::Gpr64
                         )
-                        || RegisterClass::from_isa_kind(spec.kind) != Some(r.class)
+                        || spec.kind.register_class() != Some(r.class)
                         || (r.class == RegisterClass::Gpr
                             && (r.number >= 16 || spec.gpr_width(32, 64) != Some(r.width)))
                     {
@@ -172,7 +261,7 @@ impl EvexForm {
                     }
                 }
                 Operand::Immediate(a) => {
-                    if spec.kind != "imm"
+                    if spec.kind != OperandKind::Imm
                         || a.modifier != Modifier::None
                         || a.expression.add.is_some()
                         || a.expression.subtract.is_some()
@@ -193,8 +282,13 @@ impl EvexForm {
                     if m.displacement.modifier == Modifier::GotTpOff {
                         return false;
                     }
-                    if !matches!(spec.kind, "mem" | "mem_vsibx" | "mem_vsiby" | "mem_vsibz")
-                        || !matches!(m.scale, 1 | 2 | 4 | 8)
+                    if !matches!(
+                        spec.kind,
+                        OperandKind::Mem
+                            | OperandKind::MemVsibX
+                            | OperandKind::MemVsibY
+                            | OperandKind::MemVsibZ
+                    ) || !matches!(m.scale, 1 | 2 | 4 | 8)
                         || m.segment.is_some_and(|s| !matches!(s, 0x64 | 0x65))
                     {
                         return false;
@@ -218,9 +312,7 @@ impl EvexForm {
                     {
                         return false;
                     }
-                    let vsib = spec
-                        .vsib_index_kind()
-                        .and_then(RegisterClass::from_isa_kind);
+                    let vsib = spec.vsib_index_class();
                     match (vsib, m.index) {
                         (Some(class), Some(index)) if index.class == class && index.is_valid() => {
                             if f.gather && i.operands.iter().any(|o| matches!(o, Operand::Register(r) if matches!(r.class, RegisterClass::Xmm | RegisterClass::Ymm | RegisterClass::Zmm) && r.number == index.number)) { return false; }
