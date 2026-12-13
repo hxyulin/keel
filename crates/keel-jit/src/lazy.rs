@@ -72,7 +72,7 @@ unsafe extern "C" {
 }
 
 fn mach_o(name: &str) -> String {
-    format!("_{name}")
+    ["_", name].concat()
 }
 
 impl Functions {
@@ -128,7 +128,8 @@ impl Functions {
 
     /// The entry for `name`, if it is declared or defined.
     pub fn entry(&self, name: &str) -> Option<u64> {
-        self.lock().slots.get(&mach_o(name))
+        let name = mach_o(name);
+        self.lock().slots.get(&name)
     }
 
     /// The slot word of `name`'s entry. Code compiled with replaceable

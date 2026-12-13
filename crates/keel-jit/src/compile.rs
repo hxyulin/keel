@@ -1,5 +1,7 @@
 //! Compile keel IR to a unit [`crate::Jit::load`] accepts.
 
+use std::borrow::Cow;
+
 /// Code generation settings for [`module`]. The default matches the
 /// library defaults of keel-codegen.
 #[derive(Clone, Copy, Debug, Default)]
@@ -34,17 +36,16 @@ pub fn module(
         selector: &options.selection,
         allocator: &options.allocation,
     };
-    let rewritten;
     let module = if options.emission.replaceable_functions {
-        rewritten = addresses_through_pointers(module);
-        &rewritten
+        addresses_through_pointers(module)
     } else {
-        module
+        Cow::Borrowed(module)
     };
     let program = keel_codegen::Request::new(target, pipeline)
         .emission(options.emission)
-        .program(module)
+        .program(&module)
         .map_err(|e| e.to_string())?;
+    drop(module);
     // Every Apple arm64 CPU has FEAT_SHA256.
     let mut assembler = keel_asm::ObjectAssembler::with_features(
         target,
@@ -62,25 +63,28 @@ pub fn module(
 /// each `symbol_addr` of a function becomes a load from a private pointer
 /// word. The loader resolves a pointer to a JIT function to its entry, and
 /// to any other function to its address.
-fn addresses_through_pointers(module: &keel_ir::Module) -> keel_ir::Module {
+fn addresses_through_pointers(module: &keel_ir::Module) -> Cow<'_, keel_ir::Module> {
     use keel_ir::{
         DataInit, DataItem, DataObject, InsertPoint, InstData, MemoryFlags, Symbol, Type,
     };
-    let word = |name: &str| format!(".Lkeel_jit.address.{name}");
-    let mut module = module.clone();
-    let mut words = std::collections::BTreeSet::new();
-    for function in &mut module.functions {
-        let addresses: Vec<_> = function
-            .layout_insts()
-            .filter_map(|(_, inst)| match *function.inst_data(inst) {
-                InstData::SymbolAddr {
-                    symbol: symbol @ Symbol::Func(_),
-                } => Some((inst, function.symbol_name(symbol).to_owned())),
-                _ => None,
-            })
-            .collect();
-        for (inst, name) in addresses {
-            let data = function.import_data(&word(&name));
+    let mut rewritten = Cow::Borrowed(module);
+    let mut words = std::collections::BTreeMap::new();
+    // Walk the original layout. The clone preserves instruction handles,
+    // and modules that only call functions need no copy.
+    for (index, original) in module.functions.iter().enumerate() {
+        for (_, inst) in original.layout_insts() {
+            let InstData::SymbolAddr {
+                symbol: symbol @ Symbol::Func(_),
+            } = *original.inst_data(inst)
+            else {
+                continue;
+            };
+            let name = original.symbol_name(symbol);
+            let word = words
+                .entry(name)
+                .or_insert_with(|| format!(".Lkeel_jit.address.{name}"));
+            let function = &mut rewritten.to_mut().functions[index];
+            let data = function.import_data(word);
             let addr = function.insert_inst(
                 InsertPoint::Before(inst),
                 InstData::SymbolAddr {
@@ -101,12 +105,11 @@ fn addresses_through_pointers(module: &keel_ir::Module) -> keel_ir::Module {
                     addr,
                 },
             );
-            words.insert(name);
         }
     }
-    for name in words {
-        module.data.push(DataObject {
-            name: word(&name),
+    for (symbol, name) in words {
+        rewritten.to_mut().data.push(DataObject {
+            name,
             thread_local: false,
             local: true,
             weak_odr: false,
@@ -119,11 +122,53 @@ fn addresses_through_pointers(module: &keel_ir::Module) -> keel_ir::Module {
                 constant: true,
                 align: 8,
                 items: vec![DataItem::Ptr {
-                    symbol: name,
+                    symbol: symbol.to_owned(),
                     addend: 0,
                 }],
             }),
         });
     }
-    module
+    rewritten
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_function_addresses_need_a_copy() {
+        let mut source = String::from(
+            "decl @target()
+             decl data @global
+             func @call() -> ptr {
+             block0:
+                 call @target()
+                 v0 = symbol_addr @global
+                 return v0
+             }\n",
+        );
+        let module = keel_ir::parse(&source).unwrap();
+        assert!(matches!(
+            addresses_through_pointers(&module),
+            Cow::Borrowed(_)
+        ));
+
+        for name in ["first", "second"] {
+            source.push_str(&format!(
+                "func @{name}() -> ptr {{
+                 block0:
+                     v0 = symbol_addr @target
+                     return v0
+                 }}\n"
+            ));
+        }
+        let module = keel_ir::parse(&source).unwrap();
+        let rewritten = addresses_through_pointers(&module);
+        keel_ir::verify_module(&rewritten).unwrap();
+        assert_eq!(rewritten.data.len(), module.data.len() + 1);
+        let word = rewritten.data.last().unwrap();
+        for function in &rewritten.functions[1..] {
+            assert_eq!(function.data_symbols().next().unwrap().1, word.name);
+        }
+    }
 }
