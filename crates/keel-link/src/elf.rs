@@ -556,7 +556,15 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         relax::tls_general(&mut sections, &mut units, &globals)?;
         relax::tls_local(&mut sections, &mut units);
     }
-    let imports = plan_imports(&units, &globals, &bounds, libraries, arm, options.shared)?;
+    let imports = plan_imports(
+        &units,
+        &globals,
+        &bounds,
+        libraries,
+        arm,
+        options.shared,
+        dynamic_output,
+    )?;
     if options.relax_got {
         relax::got_loads(&mut sections, &mut units, &globals, &imports)?;
     }
@@ -564,7 +572,14 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     // Build after the final symbol/section rewrites; address validation stays lazy.
     let selected = selected::Index::new(&units, &globals, &imports);
     check_property_references(&units, &globals, &selected, libraries)?;
-    let got = plan_got(&mut sections, &units, &selected, arm, options.shared)?;
+    let got = plan_got(
+        &mut sections,
+        &units,
+        &selected,
+        arm,
+        options.pie,
+        options.shared,
+    )?;
     let ibt = !arm && (gnu_symbols || dynamic_output) && notes::ibt(&object_properties);
     let iplt = if gnu_symbols {
         ifunc::Plan::prepare(&mut sections, &units, &selected, ibt)?
@@ -606,7 +621,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             definitions,
             libraries,
             &options,
-            absolute + got.tls.relocation_count(&selected, options.shared)? + relative.count(),
+            absolute + got.tls.relocation_count(&selected)? + relative.count(),
             &copied,
             ibt,
             lifecycle,
@@ -1671,6 +1686,7 @@ fn plan_imports(
     libraries: &[dynamic::Library<'_>],
     arm: bool,
     shared: bool,
+    dynamic_output: bool,
 ) -> Result<BTreeMap<String, dynamic::Import>> {
     // Non-PIC executable startup objects take direct addresses of optional
     // functions. With no DSO provider, these references bind to zero, as in GNU
@@ -1720,7 +1736,7 @@ fn plan_imports(
                 continue;
             }
             if linker_owned(s.name) {
-                if s.name == "_DYNAMIC" && libraries.is_empty() && !s.weak() && referenced(si) {
+                if s.name == "_DYNAMIC" && !dynamic_output && !s.weak() && referenced(si) {
                     return Err(format!(
                         "{}: `_DYNAMIC` requires dynamically linked output",
                         u.name
@@ -1922,9 +1938,10 @@ fn plan_got(
     units: &[Unit],
     selected: &selected::Index<'_>,
     arm: bool,
+    pie: bool,
     shared: bool,
 ) -> Result<Got> {
-    let tls = tls::Plan::prepare(sections, units, selected, arm, shared)?;
+    let tls = tls::Plan::prepare(sections, units, selected, arm, pie, shared)?;
     let mut got = BTreeMap::new();
     for (ui, u) in units.iter().enumerate() {
         for r in &u.relocs {
@@ -2153,10 +2170,6 @@ fn output_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// The smallest unit of memory protection RELRO plans for; GNU ld and LLD
-/// use the same common page size.
-const RELRO_PAGE: u64 = 4096;
-
 /// Whether a writable section is only written while relocations are applied,
 /// so the loader can make it read-only afterwards (GNU_RELRO). Imports bind
 /// eagerly, so the import GOT qualifies.
@@ -2279,9 +2292,12 @@ fn layout(
         }
         if cursor > start || segments.is_empty() {
             if relro_class {
-                // Protect through the end of the last page RELRO data uses.
-                let size = align_mapped(cursor, RELRO_PAGE, base)? - start;
-                relro = Some((start, size));
+                // Protect through the end of the last target page RELRO data
+                // uses, and extend the enclosing LOAD to cover the padded end.
+                let end = align_mapped(cursor, page, base)?;
+                cursor = end;
+                file_end = end;
+                relro = Some((start, end - start));
             }
             segments.push(Segment {
                 flags: permissions,
@@ -2782,7 +2798,7 @@ impl<'a> Placed<'a> {
                 let value = self.reference_address(selection)?;
                 if selection.definition.info & 15 == object::elf::STT_TLS {
                     let tls = self.tls.ok_or("TLS GOT without template")?;
-                    value.wrapping_sub(align(tls.4, tls.5)?)
+                    tls::tp_offset(self.arm, value, tls.4, tls.5)?
                 } else {
                     value
                 }

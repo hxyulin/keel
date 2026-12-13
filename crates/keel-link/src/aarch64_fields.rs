@@ -16,11 +16,11 @@ pub(crate) fn adr(word: u32, immediate: u32) -> u32 {
     (word & !0x60ff_ffe0) | (immediate & 3) << 29 | (immediate >> 2) << 5
 }
 
-pub(crate) fn adrp(word: u32, address: i64, place: i64) -> Option<u32> {
+pub(crate) fn adrp(word: u32, address: i128, place: i128) -> Option<u32> {
     let encoded = ((word >> 29) & 3) | ((word >> 3) & 0x1ffffc);
-    let addend = i64::from((encoded as i32) << 11 >> 11);
+    let addend = i128::from((encoded as i32) << 11 >> 11);
     let pages = ((address & !4095) - (place & !4095)) / 4096 + addend;
-    Some(adr(word, signed_immediate(i128::from(pages), 21, 0)?))
+    Some(adr(word, signed_immediate(pages, 21, 0)?))
 }
 
 pub(crate) fn load_store_scale(word: u32) -> Option<u32> {
@@ -42,4 +42,17 @@ pub(crate) fn scaled_low12(word: u32, address: i128, scale: u32) -> Option<u32> 
     let low = (address & 4095) as u32;
     low.is_multiple_of(1 << scale)
         .then(|| imm12(word, low >> scale))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adrp;
+
+    #[test]
+    fn adrp_i128_rejects_large_overflow_without_wrapping() {
+        let base = 0x1_0000_0000i128;
+        let overflowed = base + i128::from(i64::MAX);
+        assert!(adrp(0x9000_0000, overflowed, base).is_none());
+        assert!(adrp(0x9000_0000, base + 0x4000, base).is_some());
+    }
 }

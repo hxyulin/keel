@@ -664,6 +664,73 @@ fn relro_covers_dynamic_tables_and_loads_share_file_pages() {
     }
     assert!(exe.bytes.len() < 4 * 4096, "{}", exe.bytes.len());
 }
+
+#[test]
+fn relro_aligns_to_target_page_is_covered_by_load_and_sets_bind_now() {
+    for (machine, max_page_size, expected_page) in [
+        (elf::Machine::X86_64, None, 4096u64),
+        (elf::Machine::X86_64, Some(16384), 16384),
+        (elf::Machine::Aarch64, None, 65536),
+    ] {
+        let mut main = object(
+            ".text\n.globl _start\n_start: ret\n.section .data.rel.ro,\"aw\"\nfixed: .quad 1\n.data\nmutable: .quad 2\n",
+        );
+        if machine == elf::Machine::Aarch64 {
+            main[18..20].copy_from_slice(&183u16.to_le_bytes());
+        }
+        let exe = link_with(
+            "relro.o",
+            &[main],
+            elf::Options {
+                machine,
+                pie: true,
+                max_page_size,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+        let phnum = u16::from_le_bytes(exe.bytes[56..58].try_into().unwrap()) as usize;
+        let headers = exe.bytes[64..64 + 56 * phnum].as_chunks::<56>().0;
+        let field = |h: &[u8; 56], at: usize| u64::from_le_bytes(h[at..at + 8].try_into().unwrap());
+        let kind = |h: &[u8; 56]| u32::from_le_bytes(h[..4].try_into().unwrap());
+        let relro = headers
+            .iter()
+            .find(|h| kind(h) == object::elf::PT_GNU_RELRO)
+            .unwrap();
+        let (r_off, r_vaddr, r_filesz, r_memsz) = (
+            field(relro, 8),
+            field(relro, 16),
+            field(relro, 32),
+            field(relro, 40),
+        );
+        assert_eq!((r_vaddr + r_memsz) % expected_page, 0);
+        let load = headers
+            .iter()
+            .find(|h| {
+                kind(h) == object::elf::PT_LOAD
+                    && field(h, 16) <= r_vaddr
+                    && r_vaddr + r_memsz <= field(h, 16) + field(h, 40)
+            })
+            .expect("enclosing PT_LOAD must cover PT_GNU_RELRO p_memsz");
+        assert!(
+            field(load, 8) <= r_off && r_off + r_filesz <= field(load, 8) + field(load, 32),
+            "enclosing PT_LOAD must cover PT_GNU_RELRO p_filesz"
+        );
+        let dyn_bytes = file.section_by_name(".dynamic").unwrap().data().unwrap();
+        let dt_flags = dyn_bytes
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find_map(|entry| {
+                let tag = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                (tag == u64::from(object::elf::DT_FLAGS))
+                    .then(|| u64::from_le_bytes(entry[8..16].try_into().unwrap()))
+            })
+            .expect("DT_FLAGS missing");
+        assert_ne!(dt_flags & u64::from(object::elf::DF_BIND_NOW), 0);
+    }
+}
 #[test]
 fn direct_references_to_imported_data_use_a_copy_relocation() {
     let main = object(

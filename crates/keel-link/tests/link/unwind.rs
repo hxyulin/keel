@@ -425,3 +425,66 @@ fn malformed_metadata_and_relocation_ranges_remain_errors() {
             .contains("unwind function range overflow")
     );
 }
+
+#[test]
+fn non_external_compact_unwind_personality_is_diagnosed_cleanly() {
+    // Assemble an object with a compact unwind personality relocation at offset 16,
+    // then clear its `r_extern` bit (bit 27) and set `r_symbolnum` to section ordinal 1
+    // (valid section ordinal, not a symbol index) to ensure `unwind_bound()` ignores it.
+    let mut obj = keel_asm::assemble_object(
+        ".text\n.globl _main\n_main:\nret\n\
+         .section __LD,__compact_unwind\n\
+         .quad _main\n.long 4\n.long 0x04000000\n.quad _main\n.quad 0\n",
+    )
+    .unwrap();
+    // Locate the __compact_unwind section's relocation table in the Mach-O header.
+    let ncmds = u32::from_le_bytes(obj[16..20].try_into().unwrap());
+    let mut at = 32usize;
+    let mut patched = false;
+    for _ in 0..ncmds {
+        let cmd = u32::from_le_bytes(obj[at..at + 4].try_into().unwrap());
+        let cmdsize = u32::from_le_bytes(obj[at + 4..at + 8].try_into().unwrap()) as usize;
+        if cmd == 0x19 {
+            let nsects = u32::from_le_bytes(obj[at + 64..at + 68].try_into().unwrap()) as usize;
+            for si in 0..nsects {
+                let s = at + 72 + si * 80;
+                if &obj[s..s + 16] == b"__compact_unwind" {
+                    let reloff =
+                        u32::from_le_bytes(obj[s + 56..s + 60].try_into().unwrap()) as usize;
+                    let nreloc =
+                        u32::from_le_bytes(obj[s + 60..s + 64].try_into().unwrap()) as usize;
+                    for ri in 0..nreloc {
+                        let r = reloff + ri * 8;
+                        let r_addr = u32::from_le_bytes(obj[r..r + 4].try_into().unwrap());
+                        if r_addr == 16 {
+                            let info = u32::from_le_bytes(obj[r + 4..r + 8].try_into().unwrap());
+                            // Clear r_extern (bit 27) and set r_symbolnum = 1 (section 1).
+                            let info = (info & !0x08ff_ffff) | 1;
+                            obj[r + 4..r + 8].copy_from_slice(&info.to_le_bytes());
+                            patched = true;
+                        }
+                    }
+                }
+            }
+        }
+        at += cmdsize;
+    }
+    assert!(patched);
+    let err = keel_link::link(
+        &[Input {
+            name: "bad_personality.o",
+            bytes: &obj,
+        }],
+        Options {
+            dylibs: vec![Dylib {
+                install_name: "/usr/lib/libSystem.B.dylib".into(),
+                exports: Default::default(),
+                weak_exports: Default::default(),
+            }],
+            ..Options::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("personality"), "{err}");
+}

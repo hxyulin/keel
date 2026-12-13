@@ -222,3 +222,77 @@ fn dso_handle_is_the_private_image_header() {
     let file = object::File::parse(plain.as_slice()).unwrap();
     assert!(!file.symbols().any(|s| s.name() == Ok("___dso_handle")));
 }
+
+#[test]
+fn arm64_slice_skips_arm64e_and_selects_arm64_all() {
+    let arm64e_payload = b"NOT_A_VALID_ARM64_DYLIB";
+    let arm64_payload = library(false);
+    let mut fat = Vec::new();
+    fat.extend_from_slice(&0xcafe_babeu32.to_be_bytes());
+    fat.extend_from_slice(&2u32.to_be_bytes());
+    let off0 = 8 + 2 * 20;
+    let off1 = off0 + arm64e_payload.len();
+    // Slice 0: CPU_TYPE_ARM64 + CPU_SUBTYPE_PTRAUTH_ABI | CPU_SUBTYPE_ARM64E
+    fat.extend_from_slice(&0x0100_000cu32.to_be_bytes());
+    fat.extend_from_slice(&0x8000_0002u32.to_be_bytes());
+    fat.extend_from_slice(&(off0 as u32).to_be_bytes());
+    fat.extend_from_slice(&(arm64e_payload.len() as u32).to_be_bytes());
+    fat.extend_from_slice(&0u32.to_be_bytes());
+    // Slice 1: CPU_TYPE_ARM64 + CPU_SUBTYPE_ARM64_ALL
+    fat.extend_from_slice(&0x0100_000cu32.to_be_bytes());
+    fat.extend_from_slice(&0u32.to_be_bytes());
+    fat.extend_from_slice(&(off1 as u32).to_be_bytes());
+    fat.extend_from_slice(&(arm64_payload.len() as u32).to_be_bytes());
+    fat.extend_from_slice(&0u32.to_be_bytes());
+    fat.extend_from_slice(arm64e_payload);
+    fat.extend_from_slice(&arm64_payload);
+
+    let parsed = Dylib::from_macho("universal.dylib", &fat).unwrap();
+    assert_eq!(parsed.install_name, "@rpath/libsum.dylib");
+
+    // Universal binary containing only arm64e must fail cleanly.
+    let mut only_arm64e = Vec::new();
+    only_arm64e.extend_from_slice(&0xcafe_babeu32.to_be_bytes());
+    only_arm64e.extend_from_slice(&1u32.to_be_bytes());
+    only_arm64e.extend_from_slice(&0x0100_000cu32.to_be_bytes());
+    only_arm64e.extend_from_slice(&0x8000_0002u32.to_be_bytes());
+    only_arm64e.extend_from_slice(&28u32.to_be_bytes());
+    only_arm64e.extend_from_slice(&(arm64_payload.len() as u32).to_be_bytes());
+    only_arm64e.extend_from_slice(&0u32.to_be_bytes());
+    only_arm64e.extend_from_slice(&arm64_payload);
+    assert!(Dylib::from_macho("arm64e-only.dylib", &only_arm64e).is_err());
+}
+
+#[test]
+fn more_than_252_dylib_ordinals_are_rejected() {
+    let mut dylibs = Vec::with_capacity(253);
+    for i in 1..=253 {
+        let mut exports = keel_link::SymbolSet::default();
+        exports.insert(&format!("_sym_{i}"));
+        dylibs.push(Dylib {
+            install_name: format!("/usr/lib/libd{i}.dylib"),
+            exports,
+            weak_exports: Default::default(),
+        });
+    }
+    let mut asm = String::from(".globl _main\n_main:\n");
+    for i in 1..=253 {
+        asm.push_str(&format!("bl _sym_{i}\n"));
+    }
+    asm.push_str("ret\n");
+    let obj = keel_asm::assemble_object(&asm).unwrap();
+    let err = keel_link::link(
+        &[Input {
+            name: "main.o",
+            bytes: &obj,
+        }],
+        Options {
+            dylibs,
+            minimum_macos: 13 << 16,
+            ..Options::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("252 dylib ordinals"), "{err}");
+}

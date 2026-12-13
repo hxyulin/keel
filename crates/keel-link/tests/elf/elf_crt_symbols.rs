@@ -391,3 +391,23 @@ fn static_startup_bounds_follow_priority_order_and_allow_empty_tables() {
     }
     assert!(file.section_by_name(".rela.plt").is_none());
 }
+
+#[test]
+fn pie_and_shared_without_needed_resolve_strong_dynamic_symbol() {
+    let input = obj(".text\n.globl _start\n_start: ret\n.data\n.globl ptr\nptr: .quad _DYNAMIC\n");
+    for (pie, shared) in [(true, false), (false, true)] {
+        let exe = super::link_with(
+            "dyn.o",
+            std::slice::from_ref(&input),
+            elf::Options {
+                pie,
+                shared,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let f = object::File::parse(exe.bytes.as_slice()).unwrap();
+        let dynamic = f.section_by_name(".dynamic").unwrap().address();
+        assert_eq!(pointer(&exe.bytes, &f, "ptr"), dynamic);
+    }
+}

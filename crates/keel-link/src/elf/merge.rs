@@ -72,22 +72,36 @@ fn selected<'a>(
     Some((ui, &units[ui].symbols[&si]))
 }
 
+/// PC-relative displacement bias for x86-64 RIP-relative addressing (`disp32`
+/// is 4 bytes before the next instruction's RIP).
+fn pc_relative_bias(kind: u32) -> i64 {
+    match kind {
+        object::elf::R_X86_64_PC32 => -4,
+        _ => 0,
+    }
+}
+
 /// A non-section symbol's addend is arithmetic on its address, not an input
 /// section offset. Keep it within its record (including a sized one-past).
-/// Only absolute section-symbol relocations interpret S+A as a section offset.
-/// LLD makes the same distinction in ELF/Symbols.cpp, getSymVA().
+/// Absolute relocations and `R_X86_64_PC32` (after separating the `-4`
+/// PC-relative bias) interpret S+A as a section offset. LLD makes the same
+/// distinction in ELF/Symbols.cpp, getSymVA().
 fn target(map: &Map, symbol: &Symbol, addend: i64, kind: u32) -> Option<u64> {
-    if addend == 0 {
+    let delta = addend.checked_sub(pc_relative_bias(kind))?;
+    if delta == 0 {
         return map.offset(symbol.value);
     }
-    let absolute = matches!(
+    let supported = matches!(
         kind,
-        object::elf::R_X86_64_64 | object::elf::R_X86_64_32 | object::elf::R_X86_64_32S
+        object::elf::R_X86_64_64
+            | object::elf::R_X86_64_32
+            | object::elf::R_X86_64_32S
+            | object::elf::R_X86_64_PC32
     );
-    if !absolute {
+    if !supported {
         return None;
     }
-    let offset = symbol.value.checked_add_signed(addend)?;
+    let offset = symbol.value.checked_add_signed(delta)?;
     if symbol.info & 15 == object::elf::STT_SECTION {
         return map.offset(offset);
     }
@@ -183,7 +197,7 @@ pub(super) fn constants(sections: &mut [Section], units: &mut [Unit], globals: &
         let map = maps[symbol.mapped_section(&units[owner].sections)?].as_ref()?;
         let value = map.offset(symbol.value).expect("admitted symbol offset");
         let target = target(map, symbol, reloc.addend, reloc.kind).expect("admitted relocation");
-        Some(target as i64 - value as i64)
+        Some(target as i64 - value as i64 + pc_relative_bias(reloc.kind))
     };
     for ui in 0..units.len() {
         for ri in 0..units[ui].relocs.len() {

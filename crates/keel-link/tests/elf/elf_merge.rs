@@ -90,7 +90,7 @@ fn unsupported_forms_preserve_the_entire_contribution() {
         );
     }
     let input = assemble(
-        ".text\n.globl _start\n_start: lea rax,[rip+constant]\nret\n.section .rodata.pc,\"aM\",@progbits,8\nconstant: .quad 7,7\n",
+        ".text\n.globl _start\n_start: lea rax,[rip+constant+12]\nret\n.section .rodata.pc,\"aM\",@progbits,8\nconstant: .quad 7,7\n",
     );
     assert_eq!(
         link(std::slice::from_ref(&input), false, false).bytes,
@@ -278,6 +278,69 @@ fn clang_objects_match_an_independent_elf_linker_and_export_remapped_addresses()
     }
     assert_eq!(value(&file, "first"), value(&file, "second"));
     assert_eq!(value(&file, "text"), value(&file, "duplicate"));
+}
+
+#[test]
+fn pic_pc32_merges_rodata_strings_and_preserves_rip_targets() {
+    let a = assemble(
+        ".text\n.globl _start\n_start:\n\
+         lea rax,[rip+first]\n\
+         lea rcx,[rip+second+2]\n\
+         lea rdx,[rip+.rodata.str1.1+6]\n\
+         ret\n\
+         .section .rodata.str1.1,\"aMS\",@progbits,1\n\
+         .globl first,second\n\
+         first: .asciz \"hello\"\n\
+         second: .asciz \"world\"\n\
+         .asciz \"hello\"\n",
+    );
+    let b = assemble(
+        ".text\n.globl helper\nhelper:\n\
+         lea rax,[rip+dup]\n\
+         ret\n\
+         .section .rodata.str1.1,\"aMS\",@progbits,1\n\
+         .globl dup\n\
+         dup: .asciz \"hello\"\n",
+    );
+    let objects = [a, b];
+    let baseline = link_with(
+        "pic.o",
+        &objects,
+        elf::Options {
+            pie: true,
+            merge_constants: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let merged = link_with(
+        "pic.o",
+        &objects,
+        elf::Options {
+            pie: true,
+            merge_constants: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rodata(&baseline.bytes), 24);
+    assert_eq!(rodata(&merged.bytes), 12);
+    let file = object::File::parse(merged.bytes.as_slice()).unwrap();
+    assert_eq!(value(&file, "first"), value(&file, "dup"));
+    let text = file.section_by_name(".text").unwrap();
+    let code = text.data().unwrap();
+    let rip_target = |insn_offset: usize| -> u64 {
+        // Each `lea r64, [rip + disp32]` is 7 bytes with disp32 at bytes 3..7.
+        let disp = i32::from_le_bytes(code[insn_offset + 3..insn_offset + 7].try_into().unwrap());
+        (text.address() + insn_offset as u64 + 7)
+            .checked_add_signed(i64::from(disp))
+            .unwrap()
+    };
+    assert_eq!(rip_target(0), value(&file, "first"));
+    assert_eq!(rip_target(7), value(&file, "second") + 2);
+    assert_eq!(rip_target(14), value(&file, "second"));
+    let helper_off = (value(&file, "helper") - text.address()) as usize;
+    assert_eq!(rip_target(helper_off), value(&file, "first"));
 }
 
 #[test]

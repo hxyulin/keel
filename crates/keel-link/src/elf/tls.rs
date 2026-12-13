@@ -42,9 +42,19 @@ pub(super) struct Plan {
     slots: BTreeMap<((usize, usize), Model), u64>,
     resolver: Option<usize>,
     arm: bool,
+    pie: bool,
     /// In a shared library, the loader supplies the module ID and the
     /// thread-pointer offset of the image's own TLS block.
     pub shared: bool,
+}
+pub(super) fn tp_offset(arm: bool, offset: u64, memsz: u64, alignment: u64) -> Result<u64> {
+    if arm {
+        offset
+            .checked_add(super::align(16, alignment)?)
+            .ok_or_else(|| "TLS offset overflow".into())
+    } else {
+        Ok(offset.wrapping_sub(super::align(memsz, alignment)?))
+    }
 }
 impl Plan {
     pub(super) fn has_resolver(&self) -> bool {
@@ -56,10 +66,12 @@ impl Plan {
         units: &[Unit],
         selected: &selected::Index<'_>,
         arm: bool,
+        pie: bool,
         shared: bool,
     ) -> Result<Self> {
         let mut plan = Self {
             arm,
+            pie: pie && !shared,
             shared,
             ..Self::default()
         };
@@ -160,24 +172,27 @@ impl Plan {
                 continue;
             }
             let value = symbol(key)?;
-            let tp = value.wrapping_sub(super::align(size, alignment)?);
+            let tp = tp_offset(self.arm, value, size, alignment)?;
             let resolver = self.resolver.map(|i| address(i).map(|a| a.0)).transpose()?;
             write_static(bytes, at, model, value, tp, resolver)?;
         }
         Ok(())
     }
-    pub fn relocation_count(&self, selected: &selected::Index<'_>, shared: bool) -> Result<usize> {
+    pub fn relocation_count(&self, selected: &selected::Index<'_>) -> Result<usize> {
         let mut count = 0;
         for &(key, model) in self.slots.keys() {
             if model == Model::Local {
-                count += usize::from(shared);
+                count += usize::from(self.shared);
                 continue;
             }
             if selected.get(key.0, key.1)?.import.is_some() {
                 count += if model == Model::General { 2 } else { 1 };
-            } else if shared {
+            } else if self.shared {
                 // The module ID, thread-pointer offset or descriptor of the
                 // image's own block. A DTPOFF word stays fixed.
+                count += 1;
+            } else if self.pie && model == Model::Descriptor {
+                // The local resolver address in `.text.tls` slides with PIE ASLR.
                 count += 1;
             }
         }
@@ -209,8 +224,16 @@ impl Plan {
                     let d = dynamic
                         .as_mut()
                         .ok_or("shared TLS requires dynamic output")?;
-                    d.relocations
-                        .push((placed.base + at as u64, 0, R_X86_64_DTPMOD64, 0));
+                    d.relocations.push((
+                        placed.base + at as u64,
+                        0,
+                        if self.arm {
+                            R_AARCH64_TLS_DTPMOD
+                        } else {
+                            R_X86_64_DTPMOD64
+                        },
+                        0,
+                    ));
                 } else {
                     put64(bytes, at, 1);
                 }
@@ -277,27 +300,56 @@ impl Plan {
                     .ok_or("shared TLS requires dynamic output")?;
                 let address = placed.base + at as u64;
                 let (kind, addend) = match model {
-                    Model::Initial => (R_X86_64_TPOFF64, offset),
+                    Model::Initial => (
+                        if self.arm {
+                            R_AARCH64_TLS_TPREL
+                        } else {
+                            R_X86_64_TPOFF64
+                        },
+                        offset,
+                    ),
                     Model::General => {
                         put64(bytes, at + 8, offset);
-                        (R_X86_64_DTPMOD64, 0)
+                        (
+                            if self.arm {
+                                R_AARCH64_TLS_DTPMOD
+                            } else {
+                                R_X86_64_DTPMOD64
+                            },
+                            0,
+                        )
                     }
-                    Model::Descriptor => (R_X86_64_TLSDESC, offset),
+                    Model::Descriptor => (
+                        if self.arm {
+                            R_AARCH64_TLSDESC
+                        } else {
+                            R_X86_64_TLSDESC
+                        },
+                        offset,
+                    ),
                     Model::Local => unreachable!(),
                 };
                 d.relocations.push((address, 0, kind, addend as i64));
             } else {
                 let offset = placed.definition_address(key.0, selection.definition)?;
                 let tls = placed.tls.ok_or("TLS GOT without template")?;
-                let tp = if self.arm {
-                    offset + super::align(16, tls.5)?
-                } else {
-                    offset.wrapping_sub(super::align(tls.4, tls.5)?)
-                };
+                let tp = tp_offset(self.arm, offset, tls.4, tls.5)?;
                 let resolver = self
                     .resolver
                     .map(|i| placed.base + placed.sections[i].offset);
                 write_static(bytes, at, model, offset, tp, resolver)?;
+                if self.pie && model == Model::Descriptor {
+                    let d = dynamic
+                        .as_mut()
+                        .ok_or("PIE TLS descriptor requires dynamic output")?;
+                    let resolver = resolver.ok_or("missing TLS resolver")?;
+                    d.relocations.push((
+                        placed.base + at as u64,
+                        0,
+                        super::pie::relative_type(self.arm),
+                        resolver as i64,
+                    ));
+                }
             }
         }
         Ok(())

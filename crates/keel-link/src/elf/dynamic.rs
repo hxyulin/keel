@@ -496,6 +496,11 @@ impl Dynamic {
         if runpath.iter().any(|s| s.contains('\0')) {
             return Err("invalid runtime library path".into());
         }
+        if let Some(soname) = &options.soname
+            && (soname.is_empty() || soname.contains('\0'))
+        {
+            return Err("ELF soname must be non-empty and without NUL bytes".into());
+        }
         let style = options.hash_style;
         // Undefined imports come first. Every definition follows: exports, a
         // shared library's preemptible definitions and an executable's copies
@@ -701,9 +706,9 @@ impl Dynamic {
                 )
                 .into());
             }
-            let offset = dynbss.size.next_multiple_of(export.align);
+            let offset = super::align(dynbss.size, export.align)?;
             copies.insert(name.clone(), (offset, export.size));
-            dynbss.size = offset + export.size;
+            dynbss.size = super::end(offset, export.size)?;
             dynbss.align = dynbss.align.max(export.align);
         }
 
@@ -730,7 +735,7 @@ impl Dynamic {
             24,
         );
         // DT_NEEDED + SONAME + hash tables + seven basic tags + DT_DEBUG +
-        // version tags + RUNPATH + DT_FLAGS_1 + NULL.
+        // version tags + RUNPATH + DT_FLAGS + DT_FLAGS_1 + NULL.
         let count = libraries.len()
             + usize::from(soname.is_some())
             + usize::from(hash.is_some())
@@ -740,6 +745,7 @@ impl Dynamic {
             + lifecycle_tags
             + if version_indices.is_empty() { 0 } else { 3 }
             + usize::from(runpath.is_some())
+            + 1
             + usize::from(options.pie && !options.shared);
         let table = add(
             ".dynamic",
@@ -1050,6 +1056,10 @@ impl Dynamic {
             tags.push((29, u64::from(runpath)));
         }
         tags.extend(self.lifecycle.tags(sections, self.base)?);
+        tags.push((
+            u64::from(object::elf::DT_FLAGS),
+            u64::from(object::elf::DF_BIND_NOW),
+        ));
         if self.pie {
             tags.push((
                 u64::from(object::elf::DT_FLAGS_1),

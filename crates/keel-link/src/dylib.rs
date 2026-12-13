@@ -46,7 +46,7 @@ pub fn arm64_slice(bytes: &[u8]) -> Result<&[u8]> {
     let entry = if wide { 32 } else { 20 };
     for i in 0..count.min(64) {
         let at = 8 + i * entry;
-        if be32(at)? != u64::from(ARM64) {
+        if be32(at)? != u64::from(ARM64) || be32(at + 4)? & 0x00ff_ffff != 0 {
             continue;
         }
         let (offset, size) = if wide {

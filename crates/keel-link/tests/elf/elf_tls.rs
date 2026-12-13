@@ -830,3 +830,36 @@ fn clang_local_dynamic_objects_need_no_resolver() {
         assert!(f.symbols().all(|s| s.name().unwrap() != "__tls_get_addr"));
     }
 }
+
+#[test]
+fn pie_local_tlsdesc_emits_relative_relocation_for_resolver() {
+    for (arm, kinds, expected_relative) in [
+        (false, &[34u32, 35][..], object::elf::R_X86_64_RELATIVE),
+        (
+            true,
+            &[562u32, 563, 564, 569][..],
+            object::elf::R_AARCH64_RELATIVE,
+        ),
+    ] {
+        let input = fixture(kinds, arm, true);
+        let mut opts = options(arm);
+        opts.pie = true;
+        let exe = link_with("pie_tlsdesc.o", &[input], opts).unwrap();
+        let f = object::File::parse(exe.bytes.as_slice()).unwrap();
+        let got_tls = f.section_by_name(".got.tls").unwrap();
+        let text = f.section_by_name(".text").unwrap();
+        let resolver = word(&exe.bytes, got_tls.address());
+        assert!(
+            text.address() <= resolver && resolver < text.address() + text.size(),
+            "arm={arm}: resolver {resolver:#x} outside .text {:#x}..{:#x}",
+            text.address(),
+            text.address() + text.size()
+        );
+        let rels = records(&exe);
+        assert_eq!(
+            rels,
+            vec![(got_tls.address(), expected_relative, 0, resolver as i64)],
+            "arm={arm}"
+        );
+    }
+}

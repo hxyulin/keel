@@ -261,27 +261,34 @@ fn archive_candidates_recheck_satisfied_names_and_prioritize_new_earlier_members
 }
 
 #[test]
-fn archive_weak_references_pull_members_and_included_weak_definitions_satisfy_names() {
-    let mut main = object(".globl _main\n_main: b _f\n");
-    weak_symbol(&mut main, "_f", 0x40);
+fn archive_weak_references_skip_members_and_included_weak_definitions_satisfy_names() {
+    let mut weak_caller = object(".globl _main\n_main: b _f\n");
+    weak_symbol(&mut weak_caller, "_f", 0x40);
+    let strong_caller = object(".globl _main\n_main: b _f\n");
     let mut weak = object(".globl _f\n_f: mov w0,#17\nret\n");
     weak_symbol(&mut weak, "_f", 0x80);
     let strong = object(".globl _f\n_f: mov w0,#29\nret\n.globl _g\n_g: ret\n");
     let ar = archive(&[("weak.o", weak.clone()), ("strong.o", strong.clone())]);
+    // Weak undefined references do not pull archive members (matching ld64/lld/ELF).
     assert_archive_image(
-        &[("main", &main), ("lib.a", &ar)],
-        &[("main", &main), ("weak", &weak)],
+        &[("main", &weak_caller), ("lib.a", &ar)],
+        &[("main", &weak_caller)],
+    );
+    // Strong undefined references pull an archive's weak definition.
+    assert_archive_image(
+        &[("main", &strong_caller), ("lib.a", &ar)],
+        &[("main", &strong_caller), ("weak", &weak)],
     );
     let force = object(".globl _force\n_force: b _g\n");
     assert_archive_image(
         &[
-            ("main", &main),
+            ("main", &weak_caller),
             ("weak", &weak),
             ("force", &force),
             ("lib.a", &ar),
         ],
         &[
-            ("main", &main),
+            ("main", &weak_caller),
             ("weak", &weak),
             ("force", &force),
             ("strong", &strong),

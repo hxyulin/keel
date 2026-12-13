@@ -204,3 +204,39 @@ fn shared_library_tls_uses_loader_module_and_offsets() {
             .any(|s| s.is_undefined() && s.name().unwrap() == "__tls_get_addr")
     );
 }
+
+#[test]
+fn invalid_soname_and_malformed_dynbss_alignment_are_rejected() {
+    let obj = object(".text\n.globl answer\nanswer: ret\n");
+    for bad in ["", "lib\0bad.so"] {
+        let err = shared(std::slice::from_ref(&obj), Some(bad)).unwrap_err();
+        assert!(err.contains("soname"), "{err}");
+    }
+    // Build a shared library exporting `value`, then corrupt its `.data` section
+    // alignment to a non-power-of-two so copy-relocation layout must fail cleanly.
+    let provider =
+        object(".data\n.globl value\n.type value,@object\n.size value,8\nvalue: .quad 7\n");
+    let mut dso = shared(&[provider], Some("libbad.so")).unwrap();
+    let f = object::File::parse(dso.as_slice()).unwrap();
+    let data_idx = f.section_by_name(".data").unwrap().index().0;
+    let shoff = u64::from_le_bytes(dso[40..48].try_into().unwrap()) as usize;
+    dso[shoff + data_idx * 64 + 48..shoff + data_idx * 64 + 56]
+        .copy_from_slice(&3u64.to_le_bytes());
+    let main = object(".text\n.globl _start\n_start:\nmov eax,dword ptr [rip+value]\nret\n");
+    let err = elf::link(
+        &[
+            Input {
+                name: "main.o",
+                bytes: &main,
+            },
+            Input {
+                name: "libbad.so",
+                bytes: &dso,
+            },
+        ],
+        elf::Options::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("unsupported alignment"), "{err}");
+}

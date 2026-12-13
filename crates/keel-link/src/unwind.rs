@@ -288,7 +288,7 @@ impl Linker<'_> {
                 records = records
                     .checked_add(compact_records(&s.data)?.len())
                     .ok_or("unwind record count overflow")?;
-                for rel in s.compact_personalities() {
+                for rel in s.compact_personalities().filter(|r| r.external) {
                     personalities.insert(self.got_key(oi, rel.symbol as usize)?);
                 }
             }
@@ -394,7 +394,7 @@ impl Linker<'_> {
             }
             let data = self.preview_compact_unwind(oi, si)?;
             let mut keyed = BTreeMap::new();
-            for rel in s.compact_personalities() {
+            for rel in s.compact_personalities().filter(|r| r.external) {
                 keyed
                     .entry(rel.offset as usize)
                     .or_insert(self.got_key(oi, rel.symbol as usize)?);

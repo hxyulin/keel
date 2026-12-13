@@ -708,8 +708,8 @@ impl<'data> Linker<'data> {
         }
         for (i, (symbol, ordinal)) in self.imports.iter().enumerate() {
             indices.insert(symbol.as_str(), locals + defined + i as u32);
-            if *ordinal > 253 {
-                return fail("more than 253 dylib ordinals unsupported");
+            if *ordinal > 252 {
+                return fail("more than 252 dylib ordinals unsupported");
             }
             nlist(
                 &mut symbols,
@@ -1785,10 +1785,9 @@ impl<'data> Linker<'data> {
                             } else {
                                 (((word & 0x3ffffff) as i32) << 6 >> 4) as i64
                             };
-                            let delta = value as i64 + extra + encoded - location as i64;
-                            if r.kind == 2
-                                && aarch64_fields::branch26(word, i128::from(delta)).is_none()
-                            {
+                            let delta = i128::from(value) + i128::from(extra) + i128::from(encoded)
+                                - i128::from(location);
+                            if r.kind == 2 && aarch64_fields::branch26(word, delta).is_none() {
                                 value = self.outputs[self.stub_section].address
                                     + self.stubs[symbol] as u64 * 12;
                             }
@@ -1819,16 +1818,22 @@ impl<'data> Linker<'data> {
                                 } else {
                                     (((word & 0x3ffffff) as i32) << 6 >> 4) as i64
                                 };
-                                let delta = value as i64 + extra + encoded - location as i64;
-                                aarch64_fields::branch26(word, i128::from(delta))
+                                let delta =
+                                    i128::from(value) + i128::from(extra) + i128::from(encoded)
+                                        - i128::from(location);
+                                aarch64_fields::branch26(word, delta)
                                     .ok_or("BRANCH26 out of range (no branch islands yet)")?
                             }
                             3 | 5 | 8 => {
                                 if word & 0x9f000000 != 0x90000000 {
                                     return fail("PAGE21 does not address ADRP");
                                 }
-                                aarch64_fields::adrp(word, value as i64 + extra, location as i64)
-                                    .ok_or("ADRP out of range")?
+                                aarch64_fields::adrp(
+                                    word,
+                                    i128::from(value) + i128::from(extra),
+                                    i128::from(location),
+                                )
+                                .ok_or("ADRP out of range")?
                             }
                             4 | 6 | 9 => {
                                 let scale = if let Some(scale) =
@@ -1845,7 +1850,7 @@ impl<'data> Linker<'data> {
                                 let old = ((word >> 10) & 4095) << scale;
                                 aarch64_fields::scaled_low12(
                                     word,
-                                    i128::from(value as i64 + extra + i64::from(old)),
+                                    i128::from(value) + i128::from(extra) + i128::from(old),
                                     scale,
                                 )
                                 .ok_or("unaligned PAGEOFF12 target")?
@@ -1853,10 +1858,10 @@ impl<'data> Linker<'data> {
                             7 => {
                                 // POINTER_TO_GOT has no embedded addend. Apple assemblers
                                 // may leave nonzero placeholder words in LSDA/CIE data.
-                                let delta = value as i64 - location as i64;
-                                if i32::try_from(delta).is_err() {
+                                let delta = i128::from(value) - i128::from(location);
+                                let Ok(delta) = i32::try_from(delta) else {
                                     return fail("POINTER_TO_GOT overflow");
-                                }
+                                };
                                 delta as u32
                             }
                             _ => unreachable!(),
@@ -1977,7 +1982,7 @@ impl<'data> Linker<'data> {
                 Some(slot) => slot,
                 None => self.outputs[self.got_section].address + self.got[symbol] as u64 * 8,
             };
-            let adrp = aarch64_fields::adrp(0x90000010, got as i64, addr as i64)
+            let adrp = aarch64_fields::adrp(0x90000010, i128::from(got), i128::from(addr))
                 .ok_or("stub ADRP out of range")?;
             let ldr = aarch64_fields::imm12(0xf9400210, (got as u32 & 4095) / 8);
             let out = &mut self.outputs[self.stub_section].data;
