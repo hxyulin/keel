@@ -132,8 +132,10 @@ thread that called `load`, under the loader's lock. After placing an image
 the loader calls `Hooks::define` with each body. Defining an existing
 function name again in Slots mode replaces it.
 
-`lazy::Functions` implements these hooks. `Functions::attach` installs it on
-a `Jit` in Slots mode.
+`Functions::attach` installs a new table as the JIT's hooks in Slots mode.
+Ordinary loads use the current hooks. A table's lazy loads and
+`Functions::replace` use that table for resolution and publication, even
+after another table takes over. The images still share the JIT's symbol map.
 
 ### Entries
 
@@ -148,8 +150,8 @@ entry+12  br   x17              x16 = entry+8 names the function
 entry+16  .quad body            the slot; entry+8 until compiled
 ```
 
-The entry is the function's address: references to it from any image, and
-function pointers, use the entry, so they stay equal across replacements.
+Within one table the entry is the function's address. Function pointers
+stay equal across replacements.
 `Functions::replace` compiles a module and loads it; each function it
 defines that already exists gets one atomic 8-byte store to its slot. The
 store is to data, so it needs no instruction cache maintenance. Calls that
@@ -208,5 +210,8 @@ function on a new thread ahead of its first call.
 - Replacement swaps code only. A replacement that changes a function's
   signature or the layout of data it shares with old code is the
   frontend's to handle; data definitions cannot be replaced.
-- `Functions` must outlive every thread that runs JIT code, since entry
-  chunks hold a pointer to it.
+- Keep the JIT alive while code may reach a lazy entry. It retains each
+  table that allocated entries, including its source, until shutdown.
+  The resolver uses the first chunk's address to find a live table. Compiled
+  calls skip this lookup. Calling an unresolved entry after its table expires
+  aborts like other lazy compilation failures.

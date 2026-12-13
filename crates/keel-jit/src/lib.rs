@@ -145,6 +145,8 @@ pub struct Jit {
     arena: Arena,
     options: Options,
     state: Mutex<State>,
+    // A table may allocate its first entry under the loader lock.
+    lazy_tables: Mutex<Vec<Arc<lazy::Functions>>>,
     /// Symbols, readable without waiting for a load. Only a load, which
     /// holds `state`, writes them.
     published: RwLock<HashMap<String, Symbol>>,
@@ -157,6 +159,12 @@ impl std::fmt::Debug for Jit {
             .field("options", &self.options)
             .finish_non_exhaustive()
     }
+}
+
+enum Load<'a> {
+    Image,
+    Executable,
+    Table(&'a lazy::Functions),
 }
 
 /// Resolution of one image's undefined names.
@@ -377,6 +385,7 @@ impl Jit {
             arena: Arena::new(options.arena_size)?,
             options,
             state: Mutex::new(State::default()),
+            lazy_tables: Mutex::new(Vec::new()),
             published: RwLock::new(HashMap::new()),
         })
     }
@@ -389,8 +398,17 @@ impl Jit {
         &self.options
     }
 
+    /// Sets the hooks for subsequent loads. Each [`lazy::Functions`] table
+    /// continues to resolve and publish its own loads through itself.
     pub fn set_hooks(&self, hooks: Arc<dyn Hooks>) {
-        self.state.lock().expect("JIT state lock").hooks = Some(hooks);
+        let old = self
+            .state
+            .lock()
+            .expect("JIT state lock")
+            .hooks
+            .replace(hooks);
+        // A user-provided hook destructor can call back into the JIT.
+        drop(old);
     }
 
     /// Make an archive's members available to later loads. A load extracts
@@ -492,7 +510,7 @@ impl Jit {
     /// # Errors
     /// As for [`Jit::load`].
     pub fn load_with(&self, units: Vec<Unit<'_>>, options: LoadOptions) -> Result<ImageId, String> {
-        self.load_image(units, options, false)
+        self.load_image(units, options, Load::Image)
     }
 
     /// Loads a standalone program, runs its initializers, and calls its main.
@@ -503,7 +521,7 @@ impl Jit {
     /// Returns an error if the JIT already has images or hooks, is not in
     /// direct-call mode, or cannot load the program or call its main.
     pub fn run_executable(self, units: Vec<Unit<'_>>, args: &[String]) -> Result<i32, String> {
-        self.load_image(units, LoadOptions::default(), true)?;
+        self.load_image(units, LoadOptions::default(), Load::Executable)?;
         self.run_main(args)
     }
 
@@ -511,11 +529,11 @@ impl Jit {
         &self,
         units: Vec<Unit<'_>>,
         options: LoadOptions,
-        executable: bool,
+        load: Load<'_>,
     ) -> Result<ImageId, String> {
         let (id, initializers) = {
             let mut state = self.state.lock().expect("JIT state lock");
-            if executable
+            if matches!(load, Load::Executable)
                 && (self.options.calls != Calls::Direct
                     || !state.images.is_empty()
                     || state.hooks.is_some())
@@ -524,7 +542,7 @@ impl Jit {
                     "a standalone program requires a fresh direct JIT without hooks".into(),
                 );
             }
-            self.load_locked(&mut state, units, options, executable)?
+            self.load_locked(&mut state, units, options, load)?
         };
         // Initializers may call back into the JIT, so they run unlocked.
         for initializer in initializers {
@@ -542,8 +560,13 @@ impl Jit {
         state: &mut State,
         units: Vec<Unit<'_>>,
         options: LoadOptions,
-        executable: bool,
+        load: Load<'_>,
     ) -> Result<(ImageId, Vec<usize>), String> {
+        let executable = matches!(load, Load::Executable);
+        let hooks: Option<&dyn Hooks> = match load {
+            Load::Table(table) => Some(table),
+            Load::Image | Load::Executable => state.hooks.as_deref(),
+        };
         let image_name = units.first().map_or_else(String::new, |unit| match unit {
             Unit::Object { name, .. } | Unit::MachO { name, .. } => name.clone(),
         });
@@ -572,7 +595,7 @@ impl Jit {
             calls: self.options.calls,
             replaceable: options.replaceable,
             symbols: &symbols,
-            hooks: state.hooks.as_deref(),
+            hooks,
         };
         // The linker writes the image straight into the arena.
         let mut output = ArenaOutput {
@@ -647,7 +670,7 @@ impl Jit {
             .map(|at| unsafe { (at as *const usize).read() })
             .collect();
         if self.options.calls == Calls::Slots
-            && let Some(hooks) = &state.hooks
+            && let Some(hooks) = hooks
         {
             for (name, symbol) in &image.definitions {
                 if symbol.code && hooks.entry(name).is_some() {

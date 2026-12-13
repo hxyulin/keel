@@ -443,6 +443,42 @@ impl Source for Program {
 }
 
 #[test]
+fn source_loads_stay_with_the_declaring_table_after_hook_replacement() {
+    let (jit, first) = slots(CompileOptions::replaceable());
+    let source = Arc::new(Program {
+        sources: HashMap::from([
+            ("ask", "int value(void); int ask(void) { return value(); }"),
+            ("value", "int value(void) { return 29; }"),
+        ]),
+        lowered: Mutex::new(Vec::new()),
+    });
+    let weak = Arc::downgrade(&source);
+    first.set_source(source).unwrap();
+    let ask = first.declare("ask").unwrap();
+    first.declare("value").unwrap();
+
+    let second = Functions::attach(&jit, CompileOptions::replaceable()).unwrap();
+    second
+        .replace(&ir("second.c", "int value(void) { return 7; }"))
+        .unwrap();
+    first.ensure(ask).unwrap();
+    assert!(second.entry("ask").is_none());
+    let ask: extern "C" fn() -> i32 = entry(&first, "ask");
+    let other: extern "C" fn() -> i32 = entry(&second, "value");
+    drop(first);
+    // The callee still needs the original source on the first call.
+    assert_eq!(ask(), 29);
+    assert_eq!(other(), 7);
+    assert_eq!(
+        *weak.upgrade().unwrap().lowered.lock().unwrap(),
+        ["ask", "value"]
+    );
+    drop(jit);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(ask(), 29);
+}
+
+#[test]
 fn a_program_compiles_lazily_from_main() {
     let program = Arc::new(Program {
         sources: HashMap::from([

@@ -18,13 +18,13 @@
 //! gets an error instead. A call cannot return an error to JIT code, so the
 //! resolver prints it and aborts the process.
 //!
-//! [`Functions`] must outlive every thread that can still run JIT code,
-//! because chunk headers hold a raw pointer to it.
+//! The [`Jit`] keeps each table with entries alive through hook replacement.
+//! Keep the JIT alive while code can reach an uncompiled entry.
 //!
 //! Names here are keel IR names, such as `main`; [`Hooks`] get Mach-O names.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 
 use crate::compile::CompileOptions;
@@ -44,12 +44,26 @@ pub trait Source: Send + Sync {
 /// the function, for example with [`Functions::replace`].
 pub type Materialize = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 
+// Entry chunks outlive the JIT. Only the lazy path needs to look up an
+// owner. Upgrade under the lock, then release it before invoking user code.
+static OWNERS: LazyLock<Mutex<HashMap<usize, Weak<Functions>>>> = LazyLock::new(Mutex::default);
+
 pub struct Functions {
+    this: Weak<Functions>,
     jit: Weak<Jit>,
     options: CompileOptions,
     state: Mutex<State>,
     compiled: Condvar,
     materialize: OnceLock<Box<Materialize>>,
+}
+
+impl Drop for Functions {
+    fn drop(&mut self) {
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(key) = state.slots.owner() {
+            OWNERS.lock().expect("lazy owners lock").remove(&key);
+        }
+    }
 }
 
 struct State {
@@ -76,7 +90,8 @@ fn mach_o(name: &str) -> String {
 impl Functions {
     /// Installs new `Functions` as `jit`'s hooks. [`Functions::replace`] and
     /// [`Source`] modules compile with `options`, normally
-    /// [`CompileOptions::replaceable`].
+    /// [`CompileOptions::replaceable`]. After another table is installed,
+    /// loads through this table still use its own entries and definitions.
     ///
     /// # Errors
     /// Returns an error unless `jit` uses [`Calls::Slots`].
@@ -85,13 +100,11 @@ impl Functions {
             return Err("replaceable functions need Calls::Slots".into());
         }
         let functions = Arc::new_cyclic(|this: &Weak<Functions>| Functions {
+            this: this.clone(),
             jit: Arc::downgrade(jit),
             options,
             state: Mutex::new(State {
-                slots: Slots::new(
-                    keel_jit_lazy_entry as *const () as u64,
-                    this.as_ptr() as u64,
-                ),
+                slots: Slots::new(keel_jit_lazy_entry as *const () as u64),
                 compiling: HashMap::new(),
             }),
             compiled: Condvar::new(),
@@ -217,18 +230,34 @@ impl Functions {
     fn load(&self, unit: &str, module: &keel_ir::Module) -> Result<ImageId, String> {
         let object = crate::compile::module(module, &self.options)?;
         let replaceable = self.options.emission.replaceable_functions;
-        self.jit()?.load_with(
+        self.jit()?.load_image(
             vec![Unit::Object {
                 name: unit.to_owned(),
                 object,
             }],
             LoadOptions { replaceable },
+            crate::Load::Table(self),
         )
     }
 
     fn declare_mach_o(&self, name: &str) -> Result<u64, String> {
         let jit = self.jit()?;
-        self.lock().slots.entry(jit.arena(), name)
+        let mut state = self.lock();
+        if state.slots.owner().is_some() {
+            return state.slots.entry(jit.arena(), name);
+        }
+        let table = self.this.upgrade().ok_or("the functions were dropped")?;
+        let entry = state.slots.entry(jit.arena(), name)?;
+        let key = state.slots.owner().expect("allocated entry chunk");
+        jit.lazy_tables
+            .lock()
+            .expect("lazy tables lock")
+            .push(table);
+        OWNERS
+            .lock()
+            .expect("lazy owners lock")
+            .insert(key, self.this.clone());
+        Ok(entry)
     }
 
     fn jit(&self) -> Result<Arc<Jit>, String> {
@@ -266,15 +295,15 @@ impl Hooks for Functions {
 
 /// Called by the thunk with the chunk's owner word and x16 (`entry + LAZY`).
 /// The thunk names it by symbol rather than through an asm operand.
-///
-/// # Safety
-/// `owner` is the owner word of the chunk that holds `lazy`.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn keel_jit_lazy_resolve(owner: *const Functions, lazy: u64) -> u64 {
+extern "C" fn keel_jit_lazy_resolve(owner: usize, lazy: u64) -> u64 {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: the owner word of a chunk points at the `Functions` that
-        // made it, which outlives JIT code.
-        let functions = unsafe { &*owner };
+        let functions = OWNERS
+            .lock()
+            .expect("lazy owners lock")
+            .get(&owner)
+            .and_then(Weak::upgrade)
+            .ok_or("lazy JIT session ended")?;
         functions.ensure(lazy - LAZY)
     }));
     match result {
@@ -346,7 +375,7 @@ mod tests {
 
     type Sum = extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, f64, f64, i64) -> i64;
 
-    fn attached() -> Arc<Functions> {
+    fn attached() -> (Arc<Jit>, Arc<Functions>) {
         let jit = Arc::new(
             Jit::new(Options {
                 calls: Calls::Slots,
@@ -355,9 +384,7 @@ mod tests {
             .unwrap(),
         );
         let functions = Functions::attach(&jit, CompileOptions::replaceable()).unwrap();
-        // The tests own the JIT through the functions' weak reference.
-        std::mem::forget(jit);
-        functions
+        (jit, functions)
     }
 
     /// x0 + ... + x7 + the stack argument + d0 + d1, truncated.
@@ -382,8 +409,8 @@ mod tests {
     }
 
     /// Functions whose materialize defines `sum` after `delay`, counting calls.
-    fn counting(delay: Duration) -> (Arc<Functions>, Arc<AtomicUsize>) {
-        let functions = attached();
+    fn counting(delay: Duration) -> (Arc<Jit>, Arc<Functions>, Arc<AtomicUsize>) {
+        let (jit, functions) = attached();
         let count = Arc::new(AtomicUsize::new(0));
         let weak = Arc::downgrade(&functions);
         let calls = Arc::clone(&count);
@@ -395,12 +422,12 @@ mod tests {
             functions.define(name, body).map(drop)
         };
         functions.set_materialize(Box::new(materialize)).unwrap();
-        (functions, count)
+        (jit, functions, count)
     }
 
     #[test]
     fn first_call_compiles_and_keeps_its_arguments() {
-        let (functions, count) = counting(Duration::ZERO);
+        let (_jit, functions, count) = counting(Duration::ZERO);
         let entry = functions.declare("sum").unwrap();
         assert_eq!(call(entry), 66);
         assert_eq!(call(entry), 66);
@@ -409,8 +436,24 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_table_lives_until_session_teardown() {
+        let (jit, functions, calls) = counting(Duration::ZERO);
+        let entry = functions.declare("sum").unwrap();
+        let key = functions.lock().slots.owner().unwrap();
+        let weak = Arc::downgrade(&functions);
+        Functions::attach(&jit, CompileOptions::default()).unwrap();
+        drop(functions);
+        assert_eq!(call(entry), 66);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        drop(jit);
+        assert!(weak.upgrade().is_none());
+        assert!(!OWNERS.lock().unwrap().contains_key(&key));
+        assert_eq!(call(entry), 66);
+    }
+
+    #[test]
     fn loads_from_the_slot_reach_the_resolver_and_then_the_body() {
-        let (functions, count) = counting(Duration::ZERO);
+        let (_jit, functions, count) = counting(Duration::ZERO);
         functions.declare("sum").unwrap();
         let slot = functions.slot("sum").unwrap();
         // A tail call as replaceable code makes it, with the slot's address
@@ -430,7 +473,7 @@ mod tests {
 
     #[test]
     fn concurrent_first_calls_compile_once() {
-        let (functions, count) = counting(Duration::from_millis(50));
+        let (_jit, functions, count) = counting(Duration::from_millis(50));
         let entry = functions.declare("sum").unwrap();
         let start = Arc::new(Barrier::new(8));
         let threads: Vec<_> = (0..8)
@@ -450,7 +493,7 @@ mod tests {
 
     #[test]
     fn prefetch_compiles_before_the_first_call() {
-        let (functions, count) = counting(Duration::ZERO);
+        let (_jit, functions, count) = counting(Duration::ZERO);
         let entry = functions.declare("sum").unwrap();
         let body = functions.prefetch("sum").unwrap().join().unwrap().unwrap();
         assert_ne!(body, entry + LAZY);
@@ -460,9 +503,10 @@ mod tests {
 
     #[test]
     fn unknown_and_foreign_entries_leave_the_session_usable() {
-        let (functions, _) = counting(Duration::ZERO);
+        let (_jit, functions, _) = counting(Duration::ZERO);
         let local = functions.declare("sum").unwrap();
-        let foreign = attached().declare("sum").unwrap();
+        let (_other, table) = attached();
+        let foreign = table.declare("sum").unwrap();
         for entry in [0, foreign] {
             assert!(functions.ensure(entry).is_err());
         }
@@ -472,7 +516,7 @@ mod tests {
 
     #[test]
     fn errors_leave_the_function_lazy_and_retryable() {
-        let functions = attached();
+        let (_jit, functions) = attached();
         let attempts = Arc::new(AtomicUsize::new(0));
         let weak = Arc::downgrade(&functions);
         let tries = Arc::clone(&attempts);

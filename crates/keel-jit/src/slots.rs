@@ -20,7 +20,7 @@
 //!
 //! Entries live in 16 KiB chunks aligned to 16 KiB. A chunk starts with two
 //! words: the resolver thunk's address, which every lazy path loads, and the
-//! owner pointer, which the thunk passes to the resolver.
+//! address of the table's first chunk, a stable key for the resolver.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,25 +40,28 @@ pub(crate) const SLOT: usize = 16;
 #[derive(Debug)]
 pub struct Slots {
     thunk: u64,
-    owner: u64,
-    chunks: Vec<usize>,
+    first: Option<usize>,
+    current: usize,
     used: usize,
     by_name: HashMap<String, u64>,
     names: HashMap<u64, String>,
 }
 
 impl Slots {
-    /// `thunk` is the resolver thunk every lazy path jumps to, and `owner`
-    /// the word the thunk passes to the resolver.
-    pub fn new(thunk: u64, owner: u64) -> Self {
+    pub fn new(thunk: u64) -> Self {
         Slots {
             thunk,
-            owner,
-            chunks: Vec::new(),
+            first: None,
+            current: 0,
             used: PER_CHUNK,
             by_name: HashMap::new(),
             names: HashMap::new(),
         }
+    }
+
+    /// Used chunks stay mapped, so this key cannot be reused by a later table.
+    pub fn owner(&self) -> Option<usize> {
+        self.first
     }
 
     /// The entry for `name`, which is created lazy if it does not exist.
@@ -69,16 +72,16 @@ impl Slots {
         if self.used == PER_CHUNK {
             let chunk = arena.alloc_code(CHUNK, CHUNK)?.address;
             assert_eq!(chunk % CHUNK, 0, "entry chunks must be 16 KiB aligned");
+            let owner = *self.first.get_or_insert(chunk);
             let _write = WriteScope::new();
             // SAFETY: the chunk is fresh, writable and 16 KiB long.
-            unsafe { (chunk as *mut [u64; 2]).write([self.thunk, self.owner]) };
-            self.chunks.push(chunk);
+            unsafe { (chunk as *mut [u64; 2]).write([self.thunk, owner as u64]) };
+            self.current = chunk;
             self.used = 0;
         }
-        let chunk = *self.chunks.last().expect("a chunk with room");
         let offset = HEADER + self.used * ENTRY;
         self.used += 1;
-        let at = chunk + offset;
+        let at = self.current + offset;
         let entry = at as u64;
         let words = encode(offset, entry + LAZY);
         {
@@ -155,7 +158,7 @@ pub(crate) mod tests {
     #[test]
     fn replacing_a_body_redirects_calls_and_keeps_the_entry() {
         let arena = Arena::new(1 << 20).unwrap();
-        let mut slots = Slots::new(0, 0);
+        let mut slots = Slots::new(0);
         let add = |n: u32| body(&arena, &[0x1100_0000 | (n << 10), RET]); // add w0, w0, #n
         let entry = slots.entry(&arena, "inc").unwrap();
         slots.set(entry, add(1));
@@ -170,11 +173,17 @@ pub(crate) mod tests {
     #[test]
     fn chunks_fill_before_a_new_one_is_mapped() {
         let arena = Arena::new(1 << 20).unwrap();
-        let mut slots = Slots::new(0, 0);
+        let mut slots = Slots::new(0);
         let entries: Vec<_> = (0..=PER_CHUNK)
             .map(|i| slots.entry(&arena, &format!("f{i}")).unwrap())
             .collect();
-        assert_eq!(slots.chunks.len(), 2);
+        let owner = slots.owner().unwrap();
+        assert_eq!(entries[0] as usize, owner + HEADER);
+        assert_ne!(slots.current, owner);
+        for chunk in [owner, slots.current] {
+            // SAFETY: this is the aligned owner word of a live chunk.
+            assert_eq!(unsafe { *((chunk + 8) as *const usize) }, owner);
+        }
         assert_eq!(entries[1] - entries[0], ENTRY as u64);
         assert_eq!(entries[PER_CHUNK] % CHUNK as u64, HEADER as u64);
         assert!(entries.iter().all(|&e| slots.body(e) == e + LAZY));
