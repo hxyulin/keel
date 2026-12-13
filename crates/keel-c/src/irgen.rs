@@ -1812,6 +1812,14 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         for item in init.items {
             match item {
                 InitItem::Expr { offset, expr, bits } => {
+                    if let Ty::Complex(elem) = expr.ty
+                        && bits.is_none()
+                    {
+                        let (r, i) = self.emit_complex(expr)?;
+                        let addr = self.offset(base, *offset);
+                        self.store_complex_parts(addr, r, i, elem, flags);
+                        continue;
+                    }
                     let v = self.val(expr)?;
                     let addr = self.offset(base, *offset);
                     let place = match bits {

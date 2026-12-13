@@ -113,6 +113,10 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         {
             return self.compare(*op, a, b);
         }
+        if let Ty::Complex(elem) = e.ty {
+            let (r, i) = self.emit_complex(e)?;
+            return Ok(self.complex_nonzero(r, i, elem));
+        }
         let v = self.val(e)?;
         Ok(match &e.ty {
             Ty::Int(k) if k.size_with_layout(self.g.p.c_layout) <= 8 => v,
@@ -124,9 +128,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     pub(super) fn nonzero(&mut self, v: Value, ty: &Ty) -> Value {
         if let Ty::Complex(elem) = ty {
             let (r, i) = self.complex_parts(v, elem);
-            let r = self.nonzero(r, elem);
-            let i = self.nonzero(i, elem);
-            return self.b.ins().or(r, i);
+            return self.complex_nonzero(r, i, elem);
         }
         let z = self.zero(ty.ir_with_layout(self.g.p.c_layout));
         if ty.is_float() {
@@ -136,19 +138,23 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         }
     }
 
+    fn complex_nonzero(&mut self, r: Value, i: Value, elem: &Ty) -> Value {
+        let r = self.nonzero(r, elem);
+        let i = self.nonzero(i, elem);
+        self.b.ins().or(r, i)
+    }
+
     // ---- expressions ----
 
     /// The value of a non-void expression; for aggregates, their address.
     pub(super) fn val(&mut self, e: &Expr<'p>) -> R<Value> {
+        if let Ty::Complex(elem) = e.ty {
+            // Complex is a C scalar: compute in SSA and materialize only at
+            // address-backed boundaries (calls, union casts, etc.).
+            let (r, i) = self.emit_complex(e)?;
+            return Ok(self.complex_pair(r, i, elem));
+        }
         match self.emit(e)? {
-            Some(v) if e.ty.is_complex() => {
-                // Complex is a C scalar: capture its value now, even when a
-                // later operand overwrites the source object.
-                let slot = self.temporary_slot(&e.ty, e.loc)?;
-                let addr = self.full_temporary(slot);
-                self.copy(addr, v, &e.ty);
-                Ok(addr)
-            }
             Some(v) => Ok(v),
             None => Err(Error::new(e.loc, "a void expression has no value")),
         }
@@ -177,7 +183,155 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             }
             ExprKind::Local(_) if !self.object_flags(&inner.ty, &inner.sugar).volatile => Ok(()),
             _ if inert(inner, self.g.p.c_layout) => Ok(()),
+            _ if e.ty.is_complex() => self.emit_complex(e).map(drop),
             _ => self.emit(e).map(drop),
+        }
+    }
+
+    /// Evaluates a `_Complex` expression in SSA `(real, imag)` form, avoiding
+    /// temporary stack slots for pure complex arithmetic chains.
+    pub(super) fn emit_complex(&mut self, e: &Expr<'p>) -> R<(Value, Value)> {
+        let Ty::Complex(elem) = e.ty else {
+            unreachable!("emit_complex requires a complex expression")
+        };
+        match &e.kind {
+            ExprKind::Builtin(Builtin::Complex, args) => {
+                let r = self.val(&args[0])?;
+                let i = self.val(&args[1])?;
+                Ok((r, i))
+            }
+            ExprKind::Unary(op, a) => match op {
+                UnOp::Neg => {
+                    let (r, i) = self.emit_complex(a)?;
+                    Ok((self.b.ins().fneg(r), self.b.ins().fneg(i)))
+                }
+                UnOp::BitNot => {
+                    let (r, i) = self.emit_complex(a)?;
+                    Ok((r, self.b.ins().fneg(i)))
+                }
+                _ => Err(Error::new(e.loc, "unsupported complex unary operation")),
+            },
+            ExprKind::Binary(op, a, b) => {
+                let lhs = self.emit_complex_operand(a)?;
+                let rhs = self.emit_complex_operand(b)?;
+                self.complex_arith_ssa(*op, &a.ty, &b.ty, lhs, rhs, e.loc)
+            }
+            ExprKind::Cast(inner) => {
+                if let Ty::Complex(src) = inner.ty {
+                    let (r, i) = self.emit_complex(inner)?;
+                    Ok((
+                        self.convert(r, src, elem, e.loc)?,
+                        self.convert(i, src, elem, e.loc)?,
+                    ))
+                } else {
+                    let v = self.val(inner)?;
+                    let r = self.convert(v, &inner.ty, elem, e.loc)?;
+                    let i = self.zero(elem.ir_with_layout(self.g.p.c_layout));
+                    Ok((r, i))
+                }
+            }
+            ExprKind::Comma(a, b) => {
+                self.discard(a)?;
+                self.emit_complex(b)
+            }
+            ExprKind::Cond(..) if let Some((_, arm)) = selected_arm(e, self.g.p.c_layout) => {
+                self.emit_complex(arm)
+            }
+            ExprKind::Cond(c, a, b) => {
+                let (t, f, end) = (self.new_block(), self.new_block(), self.new_block());
+                self.branch(c, t, f)?;
+                self.b.seal_block(t);
+                self.b.seal_block(f);
+                let ir = elem.ir_with_layout(self.g.p.c_layout);
+                let var_r = self.b.declare_var(ir);
+                let var_i = self.b.declare_var(ir);
+                for (block, arm) in [(t, a), (f, b)] {
+                    self.switch_to(block);
+                    let (r, i) = self.emit_complex(arm)?;
+                    self.b.def_var(var_r, r);
+                    self.b.def_var(var_i, i);
+                    self.jump_to(end);
+                }
+                self.b.seal_block(end);
+                self.switch_to(end);
+                Ok((self.b.use_var(var_r), self.b.use_var(var_i)))
+            }
+            ExprKind::StmtExpr(stmt_expr) => {
+                let StmtExpr {
+                    scope,
+                    stmts,
+                    value,
+                } = **stmt_expr;
+                let depth = self.exit_actions.len();
+                let outer = self.scope;
+                self.set_scope(self.scopes.get(scope).copied().flatten());
+                for s in stmts.iter() {
+                    self.stmt(s)?;
+                }
+                let pair = match value {
+                    Some(v) => {
+                        self.ensure_block();
+                        self.emit_complex(v)?
+                    }
+                    None => return Err(Error::new(e.loc, "a void expression has no value")),
+                };
+                self.set_scope(outer);
+                self.leave_scope(depth)?;
+                Ok(pair)
+            }
+            ExprKind::Assign(lhs, rhs) => {
+                let place = self.place(lhs)?.unwrap();
+                let (r, i) = self.emit_complex(rhs)?;
+                self.store_complex_place(&place, r, i, elem);
+                Ok((r, i))
+            }
+            ExprKind::OpAssign { op, lhs, rhs } => {
+                let place = self.place(lhs)?.unwrap();
+                let (old_r, old_i) = self.load_complex_place(&place, elem);
+                let calc = crate::expr::usual_with_layout(&lhs.ty, &rhs.ty, self.g.p.c_layout);
+                let Ty::Complex(calc_elem) = calc else {
+                    unreachable!()
+                };
+                let lt = crate::expr::arithmetic_domain(calc, lhs.ty);
+                let old_r = self.convert(old_r, elem, calc_elem, e.loc)?;
+                let old_i = self.convert(old_i, elem, calc_elem, e.loc)?;
+                let rhs_val = self.emit_complex_operand(rhs)?;
+                let (new_r, new_i) = self.complex_arith_ssa(
+                    *op,
+                    &lt,
+                    &rhs.ty,
+                    (old_r, Some(old_i)),
+                    rhs_val,
+                    e.loc,
+                )?;
+                let new_r = self.convert(new_r, calc_elem, elem, e.loc)?;
+                let new_i = self.convert(new_i, calc_elem, elem, e.loc)?;
+                self.store_complex_place(&place, new_r, new_i, elem);
+                Ok((new_r, new_i))
+            }
+            ExprKind::Local(_)
+            | ExprKind::Global(_)
+            | ExprKind::Deref(_)
+            | ExprKind::Member(_)
+            | ExprKind::CompoundLit(..) => {
+                let place = self.place(e)?.unwrap();
+                Ok(self.load_complex_place(&place, elem))
+            }
+            _ => {
+                let addr = self
+                    .emit(e)?
+                    .ok_or_else(|| Error::new(e.loc, "a void expression has no value"))?;
+                Ok(self.complex_parts(addr, elem))
+            }
+        }
+    }
+
+    fn emit_complex_operand(&mut self, e: &Expr<'p>) -> R<(Value, Option<Value>)> {
+        if e.ty.is_complex() {
+            let (r, i) = self.emit_complex(e)?;
+            Ok((r, Some(i)))
+        } else {
+            Ok((self.val(e)?, None))
         }
     }
 
@@ -216,6 +370,21 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 Ty::Float => self.b.ins().f32const(crate::eval::f32_literal(*f)),
                 _ => self.b.ins().f64const(*f),
             },
+            ExprKind::Member(m)
+                if matches!(m.base.ty, Ty::Complex(_))
+                    && m.bits.is_none()
+                    && !matches!(
+                        m.base.kind,
+                        ExprKind::Local(_)
+                            | ExprKind::Global(_)
+                            | ExprKind::Deref(_)
+                            | ExprKind::Member(_)
+                            | ExprKind::CompoundLit(..)
+                    ) =>
+            {
+                let (r, i) = self.emit_complex(m.base)?;
+                if m.offset == 0 { r } else { i }
+            }
             ExprKind::Str(_)
             | ExprKind::Global(_)
             | ExprKind::Deref(_)
@@ -266,24 +435,21 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.b.ins().uext(Type::I32, c)
             }
             ExprKind::Unary(op, a) if a.ty.is_complex() => {
-                let v = self.val(a)?;
                 let Ty::Complex(elem) = a.ty else {
                     unreachable!()
                 };
                 match op {
-                    UnOp::Neg => {
-                        let (r, i) = self.complex_parts(v, elem);
-                        let r = self.b.ins().fneg(r);
-                        let i = self.b.ins().fneg(i);
+                    UnOp::Neg | UnOp::BitNot => {
+                        let (r, i) = self.emit_complex(e)?;
                         self.complex_pair(r, i, elem)
                     }
                     UnOp::Not => {
-                        let c = self.nonzero(v, &a.ty);
+                        let (r, i) = self.emit_complex(a)?;
+                        let c = self.complex_nonzero(r, i, elem);
                         let one = self.b.ins().iconst(Type::I8, 1);
                         let c = self.b.ins().xor(c, one);
                         self.b.ins().uext(Type::I32, c)
                     }
-                    _ => return Err(Error::new(e.loc, "unsupported complex unary operation")),
                 }
             }
             ExprKind::Unary(op, a) if a.ty.is_vector() => {
@@ -341,10 +507,13 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.val(b)?
             }
             ExprKind::Binary(op, a, b) => {
-                let (x, mut y) = (self.val(a)?, self.val(b)?);
-                if e.ty.is_complex() {
-                    self.complex_arith(*op, &a.ty, &b.ty, x, y, e.loc)?
+                if let Ty::Complex(elem) = e.ty {
+                    let lhs = self.emit_complex_operand(a)?;
+                    let rhs = self.emit_complex_operand(b)?;
+                    let (r, i) = self.complex_arith_ssa(*op, &a.ty, &b.ty, lhs, rhs, e.loc)?;
+                    self.complex_pair(r, i, elem)
                 } else {
+                    let (x, mut y) = (self.val(a)?, self.val(b)?);
                     if matches!(op, BinOp::Shl | BinOp::Shr) && !e.ty.is_vector() && b.ty != e.ty {
                         y = self.convert(y, &b.ty, &e.ty, e.loc)?;
                     }
@@ -407,29 +576,47 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             }
             ExprKind::OpAssign { op, lhs, rhs } => {
                 let place = self.place(lhs)?.unwrap();
-                let old = self.load_place(&place);
                 let calc = if lhs.ty.is_complex() || rhs.ty.is_complex() {
                     crate::expr::usual_with_layout(&lhs.ty, &rhs.ty, self.g.p.c_layout)
                 } else {
                     rhs.ty
                 };
                 let lt = crate::expr::arithmetic_domain(calc, lhs.ty);
-                let old = self.convert(old, &lhs.ty, &lt, e.loc)?;
-                // Freeze the old pair before evaluating a side-effecting rhs.
-                let old = if let Ty::Complex(elem) = lt {
-                    let (r, i) = self.complex_parts(old, elem);
-                    self.complex_pair(r, i, elem)
+                if let Ty::Complex(calc_elem) = calc {
+                    let old_pair = if let Ty::Complex(lhs_elem) = lhs.ty {
+                        let (r, i) = self.load_complex_place(&place, lhs_elem);
+                        let r = self.convert(r, lhs_elem, calc_elem, e.loc)?;
+                        let i = self.convert(i, lhs_elem, calc_elem, e.loc)?;
+                        (r, Some(i))
+                    } else {
+                        let old = self.load_place(&place);
+                        let old = self.convert(old, &lhs.ty, &lt, e.loc)?;
+                        (old, None)
+                    };
+                    let rhs_pair = self.emit_complex_operand(rhs)?;
+                    let (new_r, new_i) =
+                        self.complex_arith_ssa(*op, &lt, &rhs.ty, old_pair, rhs_pair, e.loc)?;
+                    if let Ty::Complex(lhs_elem) = lhs.ty {
+                        let new_r = self.convert(new_r, calc_elem, lhs_elem, e.loc)?;
+                        let new_i = self.convert(new_i, calc_elem, lhs_elem, e.loc)?;
+                        self.store_complex_place(&place, new_r, new_i, lhs_elem);
+                        self.complex_pair(new_r, new_i, lhs_elem)
+                    } else {
+                        let new = if lhs.ty == Ty::Int(IntKind::Bool) {
+                            self.complex_nonzero(new_r, new_i, calc_elem)
+                        } else {
+                            self.convert(new_r, calc_elem, &lhs.ty, e.loc)?
+                        };
+                        self.store_place(&place, new)
+                    }
                 } else {
-                    old
-                };
-                let r = self.val(rhs)?;
-                let new = if calc.is_complex() {
-                    self.complex_arith(*op, &lt, &rhs.ty, old, r, e.loc)?
-                } else {
-                    self.arith(*op, &calc, old, r, e.loc)?
-                };
-                let new = self.convert(new, &calc, &lhs.ty, e.loc)?;
-                self.store_place(&place, new)
+                    let old = self.load_place(&place);
+                    let old = self.convert(old, &lhs.ty, &lt, e.loc)?;
+                    let r = self.val(rhs)?;
+                    let new = self.arith(*op, &calc, old, r, e.loc)?;
+                    let new = self.convert(new, &calc, &lhs.ty, e.loc)?;
+                    self.store_place(&place, new)
+                }
             }
             ExprKind::PtrOpAssign { lhs, rhs, size } => {
                 let place = self.place(lhs)?.unwrap();
@@ -626,6 +813,19 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         (_, false) => self.b.ins().f64const(n as u64 as f64),
                     }));
                 }
+                if let Ty::Complex(elem) = e.ty {
+                    let (r, i) = self.emit_complex(e)?;
+                    return Ok(Some(self.complex_pair(r, i, elem)));
+                }
+                if let Ty::Complex(src) = inner.ty {
+                    let (r, i) = self.emit_complex(inner)?;
+                    let v = if e.ty == Ty::Int(IntKind::Bool) {
+                        self.complex_nonzero(r, i, src)
+                    } else {
+                        self.convert(r, src, &e.ty, e.loc)?
+                    };
+                    return Ok(Some(v));
+                }
                 let v = self.emit(inner)?;
                 let v = v.ok_or_else(|| Error::new(e.loc, "a void expression has no value"))?;
                 self.convert(v, &inner.ty, &e.ty, e.loc)?
@@ -692,11 +892,9 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         {
             return self.compare(if ne { inner } else { negated(inner) }, x, y);
         }
-        let (x, y) = (self.val(a)?, self.val(b)?);
-        let ty = &a.ty;
-        if let Ty::Complex(elem) = ty {
-            let (xr, xi) = self.complex_parts(x, elem);
-            let (yr, yi) = self.complex_parts(y, elem);
+        if a.ty.is_complex() {
+            let (xr, xi) = self.emit_complex(a)?;
+            let (yr, yi) = self.emit_complex(b)?;
             let cc = if op == BinOp::Eq {
                 FloatCC::Eq
             } else {
@@ -710,6 +908,8 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.b.ins().or(r, i)
             });
         }
+        let (x, y) = (self.val(a)?, self.val(b)?);
+        let ty = &a.ty;
         let elem = match ty {
             Ty::Vector(elem, _) => *elem,
             _ => ty,
@@ -796,48 +996,66 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         let size = self.size(elem) as u32;
         let slot = self.b.create_stack_slot(2 * size, size);
         let addr = self.full_temporary(slot);
-        self.b.ins().store(r, addr);
-        let imag = self.offset(addr, u64::from(size));
-        self.b.ins().store(i, imag);
+        self.store_complex_parts(addr, r, i, elem, MemoryFlags::default());
         addr
     }
 
     fn complex_parts(&mut self, addr: Value, elem: &Ty) -> (Value, Value) {
-        let r = self
-            .b
-            .ins()
-            .load(elem.ir_with_layout(self.g.p.c_layout), addr);
+        self.load_complex_parts(addr, elem, MemoryFlags::default())
+    }
+
+    fn load_complex_parts(&mut self, addr: Value, elem: &Ty, flags: MemoryFlags) -> (Value, Value) {
+        let ir = elem.ir_with_layout(self.g.p.c_layout);
+        let r = self.b.ins().load_with_flags(ir, addr, flags);
         let imag = self.offset(addr, self.size(elem));
-        let i = self
-            .b
-            .ins()
-            .load(elem.ir_with_layout(self.g.p.c_layout), imag);
+        let i = self.b.ins().load_with_flags(ir, imag, flags);
         (r, i)
     }
 
-    fn complex_arith(
+    pub(super) fn store_complex_parts(
+        &mut self,
+        addr: Value,
+        r: Value,
+        i: Value,
+        elem: &Ty,
+        flags: MemoryFlags,
+    ) {
+        self.b.ins().store_with_flags(r, addr, flags);
+        let imag = self.offset(addr, self.size(elem));
+        self.b.ins().store_with_flags(i, imag, flags);
+    }
+
+    fn load_complex_place(&mut self, place: &Place, elem: &Ty) -> (Value, Value) {
+        match *place {
+            Place::Aggregate { addr, flags, .. } => self.load_complex_parts(addr, elem, flags),
+            _ => unreachable!("complex place is always an aggregate"),
+        }
+    }
+
+    fn store_complex_place(&mut self, place: &Place, r: Value, i: Value, elem: &Ty) {
+        match *place {
+            Place::Aggregate { addr, flags, .. } => {
+                self.store_complex_parts(addr, r, i, elem, flags);
+            }
+            _ => unreachable!("complex place is always an aggregate"),
+        }
+    }
+
+    fn complex_arith_ssa(
         &mut self,
         op: BinOp,
         lt: &Ty,
         rt: &Ty,
-        x: Value,
-        y: Value,
+        lhs: (Value, Option<Value>),
+        rhs: (Value, Option<Value>),
         loc: Loc,
-    ) -> R<Value> {
+    ) -> R<(Value, Value)> {
         let ty = crate::expr::usual_with_layout(lt, rt, self.g.p.c_layout);
         let Ty::Complex(elem) = ty else {
             unreachable!()
         };
-        let mut parts = |ty: &Ty, value| {
-            if ty.is_complex() {
-                let (r, i) = self.complex_parts(value, elem);
-                (r, Some(i))
-            } else {
-                (value, None)
-            }
-        };
-        let (xr, xi) = parts(lt, x);
-        let (yr, yi) = parts(rt, y);
+        let (xr, xi) = lhs;
+        let (yr, yi) = rhs;
         if matches!(op, BinOp::Mul | BinOp::Div) {
             // Real multiplication and division by a real use scalar operations,
             // avoiding spurious 0*infinity and preserving component zero signs.
@@ -856,7 +1074,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             };
             let r = self.arith(op, elem, xr, yr, loc)?;
             let i = self.arith(op, elem, a, b, loc)?;
-            return Ok(self.complex_pair(r, i, elem));
+            return Ok((r, i));
         }
         let r = self.arith(op, elem, xr, yr, loc)?;
         let i = match (xi, yi) {
@@ -866,14 +1084,20 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             (None, Some(y)) => y,
             _ => unreachable!(),
         };
-        Ok(self.complex_pair(r, i, elem))
+        Ok((r, i))
     }
 
     /// compiler-rt/libgcc ABI: four real arguments and a complex result. The
     /// existing Sret layout lowers to the platform FP return registers, not a
     /// foreign struct ABI. Linking requires the target compiler builtins runtime
     /// (Darwin also uses libSystem; see the complex implementation contract).
-    fn complex_runtime(&mut self, op: BinOp, elem: &Ty, args: [Value; 4], loc: Loc) -> R<Value> {
+    fn complex_runtime(
+        &mut self,
+        op: BinOp,
+        elem: &Ty,
+        args: [Value; 4],
+        loc: Loc,
+    ) -> R<(Value, Value)> {
         let name = match (op, elem) {
             (BinOp::Mul, Ty::Float) => "__mulsc3",
             (BinOp::Mul, _) => "__muldc3",
@@ -912,12 +1136,14 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             });
         }
         let slot = self.temporary_slot(&ty, loc)?;
-        let result = self.full_temporary(slot);
+        let result = self.start_temporary(slot);
         let callee = self.b.import_function(name, sig);
         self.b
             .ins()
             .call(callee, &[result, args[0], args[1], args[2], args[3]]);
-        Ok(result)
+        let pair = self.complex_parts(result, elem);
+        self.end_temporary(result);
+        Ok(pair)
     }
 
     fn int_cast(&mut self, v: Value, from: Type, to: Type, signed: bool) -> Value {

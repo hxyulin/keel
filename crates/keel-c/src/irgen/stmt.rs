@@ -379,9 +379,14 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                             fg.emit_exit_actions(0)?;
                             fg.b.ins().return_(&[]);
                         } else if let Some(sret) = fg.sret {
-                            let src = fg.val(e)?;
-                            let ty = e.ty;
-                            fg.copy(sret, src, &ty);
+                            if let Ty::Complex(elem) = e.ty {
+                                let (r, i) = fg.emit_complex(e)?;
+                                fg.store_complex_parts(sret, r, i, elem, MemoryFlags::default());
+                            } else {
+                                let src = fg.val(e)?;
+                                let ty = e.ty;
+                                fg.copy(sret, src, &ty);
+                            }
                             fg.emit_exit_actions(0)?;
                             fg.b.ins().return_(&[]);
                         } else {

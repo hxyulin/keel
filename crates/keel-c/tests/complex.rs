@@ -655,18 +655,22 @@ fn complex_abi_register_probes_match_clang() {
                 .unwrap();
                 let keel = keel_codegen::compile(&module, target).unwrap();
                 let clang = fs::read_to_string(dir.join("clang.s")).unwrap();
-                // Keel moves each returned piece to its register with MOVQ.
-                for (asm, mov) in [(&keel, "movq\txmm"), (&clang, "xmm")] {
-                    assert!(
-                        asm.contains(&format!("{mov}0")),
-                        "missing SSE return: {asm}"
-                    );
-                    assert_eq!(
-                        asm.contains(&format!("{mov}1")),
-                        real == "double",
-                        "wrong complex return classification: {asm}"
-                    );
-                }
+                let has_sse_reg = |asm: &str, reg: &str| {
+                    asm.contains(&format!("movq\t{reg}")) || asm.contains(&format!("movsd\t{reg}"))
+                };
+                // Keel moves each returned 64-bit SSE piece with MOVQ or MOVSD.
+                assert!(has_sse_reg(&keel, "xmm0"), "missing SSE return: {keel}");
+                assert_eq!(
+                    has_sse_reg(&keel, "xmm1"),
+                    real == "double",
+                    "wrong complex return classification: {keel}"
+                );
+                assert!(clang.contains("xmm0"), "missing SSE return: {clang}");
+                assert_eq!(
+                    clang.contains("xmm1"),
+                    real == "double",
+                    "wrong complex return classification: {clang}"
+                );
                 let keel_return = keel.rsplit_once("# return").unwrap().1;
                 assert!(
                     !clang.contains("rdi") && !keel_return.contains("rdi"),
@@ -945,6 +949,47 @@ fn raw_platform_complex_header() {
                     .args(["raw.o", "-lm", "-o", "run"]),
             );
             command(&mut Command::new(dir.join("run")));
+        }
+    }
+}
+
+#[test]
+fn complex_arithmetic_chains_stay_in_ssa_without_temporary_slots() {
+    let source = r#"
+        double _Complex chain(double _Complex a, double _Complex b, double _Complex c) {
+            return a + b + c - (-a);
+        }
+        double real_chain(double _Complex a, double _Complex b, double _Complex c) {
+            return __real__(a + b + c);
+        }
+        double _Complex cond_chain(int p, double _Complex a, double _Complex b) {
+            return p ? (a + b) : (a - b);
+        }
+        double _Complex cast_chain(float _Complex a, double _Complex b) {
+            return (double _Complex)a + b;
+        }
+    "#;
+    for target in Target::NATIVE {
+        let module = keel_c::compile(
+            source,
+            "ssa_complex.c",
+            keel_c::Options {
+                target,
+                debug_info: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        for func in &module.functions {
+            // Parameters are passed by-value via Sret/ByVal ABI slots, not
+            // local temporary stack slots; pure SSA chains allocate zero slots.
+            let slots = func.stack_slots().count();
+            assert_eq!(
+                slots, 0,
+                "expected zero stack slots in {} for {target:?}, got {slots}",
+                func.name,
+            );
         }
     }
 }
