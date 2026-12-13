@@ -79,15 +79,24 @@ fn cross_target_c_and_ir_emit_elf_with_debug() {
         .arg(&wide)
         .arg("-o")
         .arg(dir.join("wide.o")));
+    run(keel()
+        .args([
+            "compile",
+            "--target",
+            "aarch64-apple-darwin",
+            "--emit-object",
+        ])
+        .arg(&wide)
+        .arg("-o")
+        .arg(dir.join("wide-darwin.o")));
     // The text of the function before the error is already written; the old
     // output must survive, with no temporary file left beside it.
     let failing = dir.join("failing.keel");
     std::fs::write(
         &failing,
-        format!(
-            "func @first() {{\nentry:\n return\n}}\n{}",
-            std::fs::read_to_string(&wide).unwrap()
-        ),
+        "func @first() {\nentry:\n return\n}\n\
+         func @too_big(i64) {\n ss0 = stack_slot 16777216, align 16\n\
+         entry(v0: i64):\n v1 = stack_addr ss0\n store v0, v1\n return\n}\n",
     )
     .unwrap();
     let out_dir = dir.join("failing-output");
@@ -102,7 +111,7 @@ fn cross_target_c_and_ir_emit_elf_with_debug() {
         .output()
         .unwrap();
     assert!(!unsupported.status.success());
-    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("variadic i128 arguments"));
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("is too large"));
     assert_eq!(std::fs::read_to_string(&assembly).unwrap(), "old");
     assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 1);
     std::fs::remove_dir_all(dir).unwrap();

@@ -376,6 +376,28 @@ fn darwin_vector_aggregates_and_varargs_match_clang() {
     );
     harness.push_str("extern int k_variadic(int, ...);\n");
     main.push_str("if (!k_variadic(0, (D){1,2}, (V){3,4,5,6}, (D){7,8}, 9)) return __LINE__;\n");
+    // The first long leaves an eight-byte alignment gap. Exercise both
+    // halves and the next slot with Clang on each side of the call.
+    let wide = r#"
+        typedef unsigned __int128 Wide;
+        Wide read_wide(int tag, ...) {
+            __builtin_va_list ap;
+            __builtin_va_start(ap, tag);
+            long first = __builtin_va_arg(ap, long);
+            Wide x = __builtin_va_arg(ap, Wide);
+            long last = __builtin_va_arg(ap, long);
+            __builtin_va_end(ap);
+            return x + first + last;
+        }
+    "#;
+    source.push_str(wide);
+    source.push_str("extern Wide clang_wide(int, ...);\nWide send_wide(Wide x) { return clang_wide(0, 7L, x, 11L); }\n");
+    harness.push_str(&wide.replace("read_wide", "clang_wide"));
+    harness.push_str("extern Wide read_wide(int, ...), send_wide(Wide);\n");
+    main.push_str("Wide x = ((Wide)0x12345678 << 64) | 0xffffffffffffffffULL;\n");
+    main.push_str(
+        "if (read_wide(0, 7L, x, 11L) != x + 18 || send_wide(x) != x + 18) return __LINE__;\n",
+    );
     main.push_str("return 0;}\n");
     harness.push_str(&main);
     fs::write(dir.join("harness.c"), harness).unwrap();

@@ -182,6 +182,62 @@ impl FunctionCompiler<'_> {
         true
     }
 
+    /// Darwin uses a stack cursor. Linux keeps the same cursor in the
+    /// first field of va_list after the relevant register bank runs out.
+    pub(super) fn stack_va_address(&mut self, ty: Type, a: u8) {
+        self.mach("ldr", [Reg::x(S0).into(), Address::base(Reg::x(a)).into()]);
+        let size = ty.bytes().unwrap_or(8) as usize;
+        if size > 8 {
+            self.mach("add", [Reg::x(S0).into(), Reg::x(S0).into(), Arg::imm(15)]);
+            self.mach("and", [Reg::x(S0).into(), Reg::x(S0).into(), Arg::imm(-16)]);
+        }
+        self.mach(
+            "add",
+            [
+                Reg::x(S1).into(),
+                Reg::x(S0).into(),
+                Arg::imm(size.next_multiple_of(8)),
+            ],
+        );
+        self.mach("str", [Reg::x(S1).into(), Address::base(Reg::x(a)).into()]);
+    }
+
+    /// S0 holds the argument address. The list has already advanced.
+    fn load_va_arg(&mut self, ty: Type, result: Option<Value>) {
+        if ty == Type::I128 {
+            // Load both halves before an allocated destination can overwrite
+            // the pointer, then commit both allocation homes.
+            self.mach(
+                "ldr",
+                [Reg::x(S1).into(), Address::offset(Reg::x(S0), 8).into()],
+            );
+            let d = self.def_reg(result);
+            self.mach("ldr", [Reg::x(d).into(), Address::base(Reg::x(S0)).into()]);
+            self.def_done(result, d);
+            if let Some(value) = result {
+                self.emit_move(self.hi(value), Loc::Reg(S1));
+            }
+        } else if ty.is_float() || ty.is_vector() {
+            let d = self.def_freg(result);
+            self.mach(
+                "ldr",
+                [freg(d, ty).into(), Address::base(Reg::x(S0)).into()],
+            );
+            self.def_done(result, d);
+        } else {
+            let d = self.def_reg(result);
+            self.mach(
+                match ty {
+                    Type::I8 => "ldrb",
+                    Type::I16 => "ldrh",
+                    _ => "ldr",
+                },
+                [reg(d, ty).into(), Address::base(Reg::x(S0)).into()],
+            );
+            self.def_done(result, d);
+        }
+    }
+
     /// Variadic arguments, loads, stores, atomic operations and fences.
     pub(super) fn memory_inst(&mut self, inst: Inst, result: Option<Value>) {
         if self.pair_memory(inst) {
@@ -194,51 +250,14 @@ impl FunctionCompiler<'_> {
             InstData::AggregateVaArg { .. } => {
                 unreachable!("aggregate va_arg rejected before AArch64 emission")
             }
-            InstData::VaArg { ty, list, .. } if self.linux => {
-                self.linux_va_arg(ty, list, result, inst)
-            }
             InstData::VaArg { ty, list, .. } => {
                 let a = self.use_reg(list, S2);
-                self.mach(
-                    "ldr",
-                    [(Reg::x(S0)).into(), Address::base(Reg::x(a)).into()],
-                );
-                let bytes = if ty.is_vector() {
-                    ty.bytes().unwrap()
+                if self.linux {
+                    self.linux_va_address(ty, a, inst);
                 } else {
-                    8
-                };
-                if bytes == 16 {
-                    self.mach("add", [Reg::x(S0).into(), Reg::x(S0).into(), Arg::imm(15)]);
-                    self.mach("and", [Reg::x(S0).into(), Reg::x(S0).into(), Arg::imm(-16)]);
+                    self.stack_va_address(ty, a);
                 }
-                self.mach(
-                    "add",
-                    [
-                        (Reg::x(S1)).into(),
-                        (Reg::x(S0)).into(),
-                        Arg::imm(i64::from(bytes)),
-                    ],
-                );
-                self.mach(
-                    "str",
-                    [(Reg::x(S1)).into(), Address::base(Reg::x(a)).into()],
-                );
-                if ty.is_float() || ty.is_vector() {
-                    let d = self.def_freg(result);
-                    self.mach(
-                        "ldr",
-                        [(freg(d, ty)).into(), Address::base(Reg::x(S0)).into()],
-                    );
-                    self.def_done(result, d);
-                } else {
-                    let d = self.def_reg(result);
-                    self.mach(
-                        "ldr",
-                        [(reg(d, ty)).into(), Address::base(Reg::x(S0)).into()],
-                    );
-                    self.def_done(result, d);
-                }
+                self.load_va_arg(ty, result);
             }
             InstData::Load { ty, addr, .. } if ty.is_float() || ty.is_vector() => {
                 let d = self.def_freg(result);

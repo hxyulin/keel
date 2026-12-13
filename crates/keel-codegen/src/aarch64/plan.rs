@@ -12,17 +12,6 @@ pub(super) fn preflight(
     symbols: &crate::symbols::Symbols<'_>,
     linux: bool,
 ) -> Result<(), String> {
-    if let Some(error) = func
-        .layout_insts()
-        .find_map(|(_, i)| match func.inst_data(i) {
-            InstData::VaArg { ty: Type::I128, .. } if !linux => {
-                Some("va_arg.i128 requires AArch64 Linux")
-            }
-            _ => None,
-        })
-    {
-        return Err(error.into());
-    }
     if linux && func.personality.is_some() {
         return Err("exception handling on AArch64 Linux is not supported yet".into());
     }
@@ -170,14 +159,6 @@ impl CallArea {
             }
             let (args, sig) = lowering::call_operands(func, inst).expect("recorded call");
             let params = &sig.params;
-            if !linux
-                && args
-                    .iter()
-                    .skip(params.len())
-                    .any(|&v| func.value_type(func.resolve(v)) == Type::I128)
-            {
-                return Err("variadic i128 arguments are unsupported on AArch64 Darwin".into());
-            }
             // Up to four named scalars take at most eight registers of a
             // class: they need neither stack nor copies.
             if args.len() == params.len()

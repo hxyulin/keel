@@ -175,7 +175,7 @@ pub(super) fn preflight(
         func.layout_insts().find_map(|(_, i)| {
             match func.inst_data(i) {
             InstData::VaArg { ty: Type::I128, .. } => {
-                Some("va_arg.i128 requires AArch64 Linux".into())
+                Some("va_arg.i128 requires AArch64".into())
             }
             data if !features.cx16 && crate::lowering::wide_atomic(func, data) => Some(
             "i128 atomics require CX16: compile with `--cpu-level v2` or `--target-features cx16`"

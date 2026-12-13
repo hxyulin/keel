@@ -35,6 +35,10 @@ lowering must read every operand before it writes the destination. Values
 narrower than 64 bits have unspecified upper bits; comparisons, division,
 right shifts and extensions extend their operands first.
 
+Darwin passes unnamed scalar arguments on the stack. An `i128` argument
+occupies 16 bytes at a 16-byte boundary. The caller and `va_arg` both round
+the stack cursor up before accessing the low and high halves.
+
 ### Argument registers
 
 Private Darwin scalar Fast leaves retain an x0-first allocation order. With

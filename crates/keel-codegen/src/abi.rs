@@ -9,8 +9,9 @@
 //! - Once a class runs out, its arguments go on the stack in order, each at
 //!   its natural size and alignment: Apple packs them, where standard AAPCS64
 //!   gives each its own 8-byte slot.
-//! - Variadic arguments always go on the stack. Promoted scalars use 8-byte
-//!   slots; vectors use slots of their exact size and alignment.
+//! - Darwin puts unnamed arguments on the stack. Promoted scalars use 8-byte
+//!   slots except for `i128`, which uses a 16-byte slot aligned to 16. Vectors
+//!   use their exact size and alignment. Linux uses the usual argument banks.
 //!
 //! Structs (`byval`), by [`classify`]:
 //!

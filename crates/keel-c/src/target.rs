@@ -83,7 +83,7 @@ impl TargetProfile {
 
     /// Whether `__int128` is supported in variadic calls and `va_arg`.
     pub(crate) const fn supports_varargs_int128(self) -> bool {
-        self.is_aarch64_linux()
+        self.is_darwin() || self.is_aarch64_linux()
     }
 
     /// Whether this target uses AAPCS64 aggregate classification.

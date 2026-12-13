@@ -31,14 +31,8 @@ impl FunctionCompiler<'_> {
             );
         }
     }
-    pub(super) fn linux_va_arg(
-        &mut self,
-        ty: Type,
-        list: Value,
-        result: Option<Value>,
-        inst: Inst,
-    ) {
-        let a = self.use_reg(list, S2);
+    /// Resolve an argument in the register save area or the stack into S0.
+    pub(super) fn linux_va_address(&mut self, ty: Type, a: u8, inst: Inst) {
         let floating = ty.is_float() || ty.is_vector();
         let (offs, top, step) = if floating {
             (28, 16, 16)
@@ -84,55 +78,10 @@ impl FunctionCompiler<'_> {
         );
         self.out.branch(false, ready.clone());
         self.out.label(stack);
-        self.mach("ldr", [Reg::x(S0).into(), Address::base(Reg::x(a)).into()]);
-        let size = ty.bytes().unwrap_or(8) as usize;
-        if size > 8 {
-            self.mach("add", [Reg::x(S0).into(), Reg::x(S0).into(), Arg::imm(15)]);
-            self.mach("and", [Reg::x(S0).into(), Reg::x(S0).into(), Arg::imm(-16)]);
-        }
-        self.mach(
-            "add",
-            [
-                Reg::x(S1).into(),
-                Reg::x(S0).into(),
-                Arg::imm(size.next_multiple_of(8)),
-            ],
-        );
-        self.mach("str", [Reg::x(S1).into(), Address::base(Reg::x(a)).into()]);
+        self.stack_va_address(ty, a);
         self.out.label(ready);
-        if ty == Type::I128 {
-            // Load both halves before an allocated destination can overwrite
-            // the pointer, then commit both allocation homes.
-            self.mach(
-                "ldr",
-                [Reg::x(S1).into(), Address::offset(Reg::x(S0), 8).into()],
-            );
-            let d = self.def_reg(result);
-            self.mach("ldr", [Reg::x(d).into(), Address::base(Reg::x(S0)).into()]);
-            self.def_done(result, d);
-            if let Some(value) = result {
-                self.emit_move(self.hi(value), Loc::Reg(S1));
-            }
-        } else if floating {
-            let d = self.def_freg(result);
-            self.mach(
-                "ldr",
-                [freg(d, ty).into(), Address::base(Reg::x(S0)).into()],
-            );
-            self.def_done(result, d);
-        } else {
-            let d = self.def_reg(result);
-            self.mach(
-                match ty {
-                    Type::I8 => "ldrb",
-                    Type::I16 => "ldrh",
-                    _ => "ldr",
-                },
-                [reg(d, ty).into(), Address::base(Reg::x(S0)).into()],
-            );
-            self.def_done(result, d);
-        }
     }
+
     pub(super) fn linux_tls_address(&mut self, d: u8, name: &str) {
         // A spilled destination uses S0; keep the TLS offset intact while
         // reading the thread pointer into a different reserved register.
