@@ -654,19 +654,132 @@ impl<'a> Object<'a> {
     }
 }
 
-/// Validate every member in input order, retaining symbol/section summaries but
-/// borrowing payloads until extraction. Archive indexes are never trusted.
-pub(crate) fn archive<'a>(
-    name: &str,
-    bytes: &'a [u8],
-    retain_debug: bool,
-) -> Result<Vec<Object<'a>>> {
+pub(crate) enum ArchiveMember<'a> {
+    Parsed(Object<'a>),
+    Lazy {
+        name: String,
+        bytes: &'a [u8],
+        retain_debug: bool,
+    },
+}
+
+impl<'a> ArchiveMember<'a> {
+    pub(crate) fn parse(&mut self) -> Result<&Object<'a>> {
+        if let Self::Lazy {
+            name,
+            bytes,
+            retain_debug,
+        } = self
+        {
+            let object = Object::read(name, bytes, *retain_debug, ObjectRead::Packed)
+                .map_err(|e| format!("{name}: {e}"))?;
+            *self = Self::Parsed(object);
+        }
+        match self {
+            Self::Parsed(object) => Ok(object),
+            Self::Lazy { .. } => unreachable!(),
+        }
+    }
+
+    pub(crate) fn into_object(self) -> Object<'a> {
+        match self {
+            Self::Parsed(object) => object,
+            Self::Lazy { .. } => panic!("unparsed archive member selected"),
+        }
+    }
+}
+
+pub(crate) struct Archive<'a> {
+    pub members: Vec<ArchiveMember<'a>>,
+    /// Parsed `__.SYMDEF*` symbol table mapping each indexed symbol name to its
+    /// local member index in `members`. `None` when absent or malformed (in
+    /// which case every member has already been eagerly parsed).
+    pub index: Option<Vec<(&'a str, usize)>>,
+}
+
+/// Parse a BSD/Mach-O `__.SYMDEF` / `__.SYMDEF SORTED` (32-bit) or
+/// `__.SYMDEF_64` / `__.SYMDEF_64 SORTED` (64-bit) ranlib symbol table.
+/// Returns `None` if malformed so callers can fall back to a full member scan.
+fn parse_symdef<'a>(
+    body: &'a [u8],
+    is_64: bool,
+    offsets: &crate::fx::Map<u64, usize>,
+) -> Option<Vec<(&'a str, usize)>> {
+    let r = Reader(body);
+    let (ranlib_bytes, entries_start, entry_size, strtab_len_off, strtab_bytes, strtab_start) =
+        if is_64 {
+            let ranlib_bytes = usize::try_from(r.u64(0).ok()?).ok()?;
+            if !ranlib_bytes.is_multiple_of(16) {
+                return None;
+            }
+            let strtab_len_off = 8usize.checked_add(ranlib_bytes)?;
+            let strtab_bytes = usize::try_from(r.u64(strtab_len_off).ok()?).ok()?;
+            let strtab_start = strtab_len_off.checked_add(8)?;
+            (
+                ranlib_bytes,
+                8,
+                16,
+                strtab_len_off,
+                strtab_bytes,
+                strtab_start,
+            )
+        } else {
+            let ranlib_bytes = r.u32(0).ok()? as usize;
+            if !ranlib_bytes.is_multiple_of(8) {
+                return None;
+            }
+            let strtab_len_off = 4usize.checked_add(ranlib_bytes)?;
+            let strtab_bytes = r.u32(strtab_len_off).ok()? as usize;
+            let strtab_start = strtab_len_off.checked_add(4)?;
+            (
+                ranlib_bytes,
+                4,
+                8,
+                strtab_len_off,
+                strtab_bytes,
+                strtab_start,
+            )
+        };
+    let _ = strtab_len_off;
+    let strtab_end = strtab_start.checked_add(strtab_bytes)?;
+    let strtab = Reader(body.get(strtab_start..strtab_end)?);
+    let count = ranlib_bytes / entry_size;
+    let mut entries = Vec::with_capacity(count);
+    for i in 0..count {
+        let entry_at = entries_start + i * entry_size;
+        let (strx, off) = if is_64 {
+            (
+                usize::try_from(r.u64(entry_at).ok()?).ok()?,
+                r.u64(entry_at + 8).ok()?,
+            )
+        } else {
+            (
+                r.u32(entry_at).ok()? as usize,
+                u64::from(r.u32(entry_at + 4).ok()?),
+            )
+        };
+        if strx >= strtab_bytes {
+            return None;
+        }
+        let symbol = strtab.name(strx).ok()?;
+        let &member = offsets.get(&off)?;
+        entries.push((symbol, member));
+    }
+    Some(entries)
+}
+
+/// Read a BSD ar archive. When a valid `__.SYMDEF*` symbol table is present,
+/// members stay lazy until demanded by extraction; otherwise every member is
+/// eagerly validated in input order.
+pub(crate) fn archive<'a>(name: &str, bytes: &'a [u8], retain_debug: bool) -> Result<Archive<'a>> {
     let r = Reader(bytes);
     if r.bytes(0, 8)? != b"!<arch>\n" {
         return fail("expected BSD ar archive");
     }
     let mut at = 8;
-    let mut members = Vec::new();
+    let mut first_member = true;
+    let mut symdef: Option<(bool, &'a [u8])> = None;
+    let mut raw_members: Vec<(u64, String, &'a [u8])> = Vec::new();
     while at < bytes.len() {
         let header = r.bytes(at, 60)?;
         if &header[58..] != b"`\n" {
@@ -690,16 +803,52 @@ pub(crate) fn archive<'a>(
         } else {
             (raw.trim_end_matches('/').into(), data)
         };
-        if !member.starts_with("__.SYMDEF") && !matches!(member.as_str(), "" | "/" | "/SYM64") {
-            let name = format!("{name}({member})");
-            members.push(
-                Object::read(&name, body, retain_debug, ObjectRead::Packed)
-                    .map_err(|e| format!("{name}: {e}"))?,
-            );
+        if first_member
+            && matches!(
+                member.as_str(),
+                "__.SYMDEF" | "__.SYMDEF SORTED" | "__.SYMDEF_64" | "__.SYMDEF_64 SORTED"
+            )
+        {
+            symdef = Some((member.starts_with("__.SYMDEF_64"), body));
+        } else if !member.starts_with("__.SYMDEF")
+            && !matches!(member.as_str(), "" | "/" | "/SYM64")
+        {
+            raw_members.push((at as u64, format!("{name}({member})"), body));
         }
+        first_member = false;
         at = (at + 60 + size + 1) & !1;
     }
-    Ok(members)
+    if let Some((is_64, symdef_body)) = symdef {
+        let mut offsets = crate::fx::Map::default();
+        offsets.reserve(raw_members.len());
+        for (i, &(offset, _, _)) in raw_members.iter().enumerate() {
+            offsets.insert(offset, i);
+        }
+        if let Some(entries) = parse_symdef(symdef_body, is_64, &offsets) {
+            let members = raw_members
+                .into_iter()
+                .map(|(_, member_name, body)| ArchiveMember::Lazy {
+                    name: member_name,
+                    bytes: body,
+                    retain_debug,
+                })
+                .collect();
+            return Ok(Archive {
+                members,
+                index: Some(entries),
+            });
+        }
+    }
+    let mut members = Vec::with_capacity(raw_members.len());
+    for (_, member_name, body) in raw_members {
+        let object = Object::read(&member_name, body, retain_debug, ObjectRead::Packed)
+            .map_err(|e| format!("{member_name}: {e}"))?;
+        members.push(ArchiveMember::Parsed(object));
+    }
+    Ok(Archive {
+        members,
+        index: None,
+    })
 }
 
 fn supported_section_type(kind: u32) -> bool {

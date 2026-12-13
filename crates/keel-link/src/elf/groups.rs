@@ -70,6 +70,10 @@ pub(super) struct Symbol<'a> {
 impl<'a> Metadata<'a> {
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
         let file = File::parse(bytes).map_err(|e| e.to_string())?;
+        Self::from_file(file)
+    }
+
+    pub fn from_file(file: File<'a>) -> Result<Self> {
         let mut signature_symbols = BTreeSet::new();
         let mut metadata = BTreeSet::new();
         let mut groups = Vec::new();
@@ -253,6 +257,10 @@ impl<'a> Metadata<'a> {
             section_names,
             symbols,
         })
+    }
+
+    pub fn into_file(self) -> File<'a> {
+        self.file
     }
 
     pub fn conflicts(&self, selected: &BTreeSet<String>) -> Vec<bool> {

@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 pub(super) struct Named<'a> {
     pub name: String,
     pub bytes: &'a [u8],
+    pub file: ElfFile64<'a, object::Endianness>,
     pub groups: Plan,
 }
 impl Named<'_> {
@@ -32,12 +33,12 @@ impl Named<'_> {
     }
 }
 
-pub(super) fn read_object<'a>(
-    input: &Named<'a>,
+pub(super) fn read_object<'a, 'b>(
+    input: &'b Named<'a>,
     machine: Machine,
     partial: bool,
-) -> Result<ElfFile64<'a, object::Endianness>> {
-    let file = ElfFile64::parse(input.bytes).map_err(|e| e.to_string())?;
+) -> Result<&'b ElfFile64<'a, object::Endianness>> {
+    let file = &input.file;
     let (architecture, name) = match machine {
         Machine::X86_64 => (object::Architecture::X86_64, "x86-64"),
         Machine::Aarch64 => (object::Architecture::Aarch64, "AArch64"),
@@ -131,6 +132,20 @@ impl<'a> Member<'a> {
             preparations: 0,
         }
     }
+    fn from_file(
+        name: String,
+        bytes: &'a [u8],
+        file: ElfFile64<'a, object::Endianness>,
+    ) -> Result<Self> {
+        Ok(Self {
+            name,
+            bytes,
+            metadata: Some(Metadata::from_file(file)?),
+            selection: None,
+            #[cfg(test)]
+            preparations: 0,
+        })
+    }
     fn prepare(&mut self, signatures: &BTreeSet<String>) -> Result<&MemberSelection<'a>> {
         if self.metadata.is_none() {
             self.metadata = Some(Metadata::new(self.bytes)?);
@@ -160,15 +175,254 @@ impl<'a> Member<'a> {
             .expect("member selection was prepared"))
     }
     fn select(self) -> (Named<'a>, Symbols<'a>) {
+        let metadata = self.metadata.expect("selected member metadata was decoded");
         let selection = self.selection.expect("selected member was prepared");
         (
             Named {
                 name: self.name,
                 bytes: self.bytes,
+                file: metadata.into_file(),
                 groups: selection.groups,
             },
             selection.symbols,
         )
+    }
+}
+
+/// Candidate member indices for one indexed archive symbol in ascending member
+/// order, avoiding heap allocation for the common single-provider case.
+enum ProviderList {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl ProviderList {
+    fn push(&mut self, index: usize) {
+        match self {
+            Self::One(first) => {
+                if *first != index {
+                    *self = Self::Many(vec![*first, index]);
+                }
+            }
+            Self::Many(list) => list.push(index),
+        }
+    }
+
+    fn normalize(&mut self) {
+        if let Self::Many(list) = self {
+            list.sort_unstable();
+            list.dedup();
+            if list.len() == 1 {
+                *self = Self::One(list[0]);
+            }
+        }
+    }
+
+    fn first_available<T>(
+        &self,
+        min_exclusive: Option<usize>,
+        members: &[Option<T>],
+    ) -> Option<usize> {
+        match self {
+            Self::One(idx) => {
+                (min_exclusive.is_none_or(|m| *idx > m) && members[*idx].is_some()).then_some(*idx)
+            }
+            Self::Many(list) => {
+                let start = match min_exclusive {
+                    Some(m) => list.partition_point(|&i| i <= m),
+                    None => 0,
+                };
+                list[start..]
+                    .iter()
+                    .copied()
+                    .find(|&i| members[i].is_some())
+            }
+        }
+    }
+}
+
+type ArchiveIndex<'a> = Map<&'a str, ProviderList>;
+
+struct ArchiveState<'a> {
+    members: Vec<Option<Member<'a>>>,
+    /// Parsed SysV `/` or `/SYM64` symbol table. `None` when absent or
+    /// malformed (falling back to a full member scan).
+    index: Option<ArchiveIndex<'a>>,
+}
+
+/// Parse a SysV `/` (32-bit BE) or `/SYM64` (64-bit BE) archive symbol table
+/// when present as the archive's first member. Returns `None` if absent or
+/// malformed so callers fall back to a full member scan.
+fn parse_sysv_index<'a>(bytes: &'a [u8], data_offsets: &[u64]) -> Option<ArchiveIndex<'a>> {
+    if !bytes.starts_with(b"!<arch>\n") {
+        return None;
+    }
+    let first_header = bytes.get(8..68)?;
+    if &first_header[58..60] != b"`\n" {
+        return None;
+    }
+    let raw_name = first_header[..16].trim_ascii_end();
+    let is_64 = match raw_name {
+        b"/" => false,
+        b"/SYM64/" | b"/SYM64" => true,
+        _ => return None,
+    };
+    let symtab_size: usize = std::str::from_utf8(&first_header[48..58])
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let symtab_end = 68usize.checked_add(symtab_size)?;
+    let body = bytes.get(68..symtab_end)?;
+
+    let mut data_to_index = Map::<u64, usize>::default();
+    data_to_index.reserve(data_offsets.len());
+    for (i, &offset) in data_offsets.iter().enumerate() {
+        data_to_index.insert(offset, i);
+    }
+
+    let mut header_to_index = Map::<u64, usize>::default();
+    header_to_index.reserve(data_offsets.len());
+    let mut at = (symtab_end + 1) & !1;
+    while at < bytes.len() {
+        let header = bytes.get(at..at.checked_add(60)?)?;
+        if &header[58..60] != b"`\n" {
+            return None;
+        }
+        let size: usize = std::str::from_utf8(&header[48..58])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        let data_start = at.checked_add(60)?;
+        let data_end = data_start.checked_add(size)?;
+        if data_end > bytes.len() {
+            return None;
+        }
+        let payload_start = if let Some(rest) = header[..16].strip_prefix(b"#1/") {
+            let len: usize = std::str::from_utf8(rest).ok()?.trim().parse().ok()?;
+            data_start.checked_add(len)?
+        } else {
+            data_start
+        };
+        if let Some(&member_idx) = data_to_index.get(&(payload_start as u64)) {
+            header_to_index.insert(at as u64, member_idx);
+        }
+        at = (data_end + 1) & !1;
+    }
+    if header_to_index.len() != data_offsets.len() {
+        return None;
+    }
+
+    let (count, entry_size, offsets_start) = if is_64 {
+        let count = usize::try_from(u64::from_be_bytes(body.get(0..8)?.try_into().ok()?)).ok()?;
+        (count, 8usize, 8usize)
+    } else {
+        let count = u32::from_be_bytes(body.get(0..4)?.try_into().ok()?) as usize;
+        (count, 4usize, 4usize)
+    };
+    let offsets_end = offsets_start.checked_add(count.checked_mul(entry_size)?)?;
+    if offsets_end > body.len() {
+        return None;
+    }
+
+    let mut index = ArchiveIndex::default();
+    let mut str_pos = offsets_end;
+    for i in 0..count {
+        let off_at = offsets_start + i * entry_size;
+        let member_offset = if is_64 {
+            u64::from_be_bytes(body[off_at..off_at + 8].try_into().ok()?)
+        } else {
+            u64::from(u32::from_be_bytes(
+                body[off_at..off_at + 4].try_into().ok()?,
+            ))
+        };
+        let &member_idx = header_to_index.get(&member_offset)?;
+        let nul = body.get(str_pos..)?.iter().position(|&b| b == 0)?;
+        let name = std::str::from_utf8(&body[str_pos..str_pos + nul]).ok()?;
+        str_pos += nul + 1;
+        index
+            .entry(name)
+            .and_modify(|list| list.push(member_idx))
+            .or_insert(ProviderList::One(member_idx));
+    }
+    for list in index.values_mut() {
+        list.normalize();
+    }
+    Some(index)
+}
+
+/// Active symbol demand and definition ranks across the link.
+/// `unresolved` holds required names not yet in `defined`; `commons` holds
+/// names currently defined only as tentative commons (rank 2).
+struct Demand<'a> {
+    defined: Map<&'a str, u8>,
+    unresolved: Set<&'a str>,
+    commons: Set<&'a str>,
+}
+
+impl<'a> Demand<'a> {
+    fn new(entry: &'a str) -> Self {
+        Self {
+            defined: Map::default(),
+            unresolved: Set::from_iter([entry]),
+            commons: Set::default(),
+        }
+    }
+
+    fn require(&mut self, name: &'a str) -> bool {
+        !self.defined.contains_key(name) && self.unresolved.insert(name)
+    }
+
+    fn define(&mut self, name: &'a str, rank: u8) -> bool {
+        self.unresolved.remove(name);
+        match self.defined.entry(name) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(rank);
+                if rank == 2 {
+                    self.commons.insert(name);
+                    return true;
+                }
+                false
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let old = *slot.get();
+                let new = old.max(rank);
+                *slot.get_mut() = new;
+                if old != 2 && new == 2 {
+                    self.commons.insert(name);
+                    return true;
+                }
+                if old == 2 && new != 2 {
+                    self.commons.remove(name);
+                }
+                false
+            }
+        }
+    }
+
+    /// Absorb one selected object's symbols, returning names that newly became
+    /// unresolved or newly became tentative commons (eligible to pull archive
+    /// members).
+    fn absorb(&mut self, summary: Symbols<'a>) -> Vec<&'a str> {
+        let mut new_demands = Vec::new();
+        for (name, rank) in summary.defined {
+            if self.define(name, rank) {
+                new_demands.push(name);
+            }
+        }
+        for name in summary.required {
+            if self.require(name) {
+                new_demands.push(name);
+            }
+        }
+        new_demands
+    }
+
+    fn wants(&self, defined: &Map<&str, u8>) -> bool {
+        defined.iter().any(|(name, rank)| {
+            self.unresolved.contains(name) || (*rank == 3 && self.commons.contains(name))
+        })
     }
 }
 /// Normal left-to-right archives, rescanned to a fixed point within each
@@ -240,14 +494,13 @@ fn prepare_requests<'a>(requests: &[Request<'a>], entry: &str) -> Result<Prepare
     }
     let mut concrete = Vec::new();
     let mut visited = vec![false; requests.len()];
-    let mut remaining = (0..requests.len()).map(|_| None).collect::<Vec<_>>();
+    let mut remaining: Vec<Option<ArchiveState<'a>>> = (0..requests.len()).map(|_| None).collect();
     let mut groups = Vec::new();
     let mut position = 0;
     let mut selected = Vec::new();
     let mut signatures = BTreeSet::new();
     let mut libraries = Vec::new();
-    let mut defined = Map::<&str, u8>::default();
-    let mut required = Set::from_iter([entry]);
+    let mut demand = Demand::new(entry);
     while position < requests.len() {
         let index = position;
         position += 1;
@@ -277,92 +530,171 @@ fn prepare_requests<'a>(requests: &[Request<'a>], entry: &str) -> Result<Prepare
                         return Err("thin archives are unsupported; use a regular archive".into());
                     }
                     let mut members = Vec::new();
+                    let mut data_offsets = Vec::new();
                     for member in archive.members() {
                         let member = member.map_err(|e| e.to_string())?;
+                        // `object` treats `/SYM64/` as a GNU64 index, but not `/SYM64` without
+                        // a trailing slash. Skip a leading `/SYM64` symbol table member too.
+                        if member.file_range().0 == 68 && member.name() == b"/SYM64" {
+                            continue;
+                        }
                         let bytes = member.data(input.bytes).map_err(|e| e.to_string())?;
                         let name =
                             format!("{}({})", input.name, String::from_utf8_lossy(member.name()));
+                        data_offsets.push(member.file_range().0);
                         members.push(Some(Member::new(name, bytes)));
                     }
-                    remaining[index] = Some(members);
+                    let archive_index = parse_sysv_index(input.bytes, &data_offsets);
+                    remaining[index] = Some(ArchiveState {
+                        members,
+                        index: archive_index,
+                    });
                 }
-                let members = remaining[index].as_mut().expect("archive was parsed");
-                // Keep the input-order frontier lazy. An earlier member needs
-                // another visit only for new demand, a common that can be
-                // replaced, or a change to its COMDAT selection.
-                let mut providers = Map::<&str, (usize, Option<usize>)>::default();
-                let mut groups_seen = BTreeSet::new();
-                let mut ready = BTreeSet::<usize>::new();
-                let mut unseen = 0..members.len();
-                while let Some(i) = ready.pop_first().or_else(|| unseen.next()) {
-                    let Some(member) = &mut members[i] else {
-                        continue;
-                    };
-                    if let Err(error) = member.prepare(&signatures) {
-                        return Err(format!("{}: {error}", member.name).into());
-                    }
-                    let plan = member.selection.as_ref().expect("member was prepared");
-                    if !whole_archive
-                        && !plan.symbols.defined.iter().any(|(name, rank)| {
-                            (required.contains(name) && !defined.contains_key(name))
-                                || (defined.get(name) == Some(&2) && *rank == 3)
-                        })
-                    {
-                        groups_seen.extend(plan.groups.signatures.iter().cloned());
-                        for (&name, &rank) in &plan.symbols.defined {
-                            let (_, strong) = providers.entry(name).or_insert((i, None));
-                            if rank == 3 {
-                                strong.get_or_insert(i);
-                            }
-                        }
-                        continue;
-                    }
-                    let (member, summary) = members[i].take().expect("occupied member").select();
-                    if member
-                        .groups
-                        .signatures
-                        .iter()
-                        .any(|s| groups_seen.contains(s))
-                    {
-                        // A discarded group can invalidate a cached provider.
-                        // Rebuild in order to retain the first diagnostic too.
-                        unseen = 0..members.len();
-                        groups_seen.clear();
-                        providers.clear();
-                        ready.clear();
-                    } else if !providers.is_empty() {
-                        for name in &summary.required {
-                            if !defined.contains_key(name)
-                                && let Some(&(provider, _)) = providers.get(name)
+                let state = remaining[index].as_mut().expect("archive was parsed");
+                let members = &mut state.members;
+                if let Some(archive_index) = state.index.as_ref().filter(|_| !whole_archive) {
+                    let mut ready = BTreeSet::<usize>::new();
+                    let mut waiting = Map::<usize, Vec<&'a str>>::default();
+                    let queue =
+                        |name: &str,
+                         min_exclusive: Option<usize>,
+                         members: &[Option<Member<'a>>],
+                         ready: &mut BTreeSet<usize>,
+                         waiting: &mut Map<usize, Vec<&'a str>>| {
+                            if let Some((&key, list)) = archive_index.get_key_value(name)
+                                && let Some(candidate) =
+                                    list.first_available(min_exclusive, members)
                             {
-                                ready.insert(provider);
+                                ready.insert(candidate);
+                                let entry = waiting.entry(candidate).or_default();
+                                if !entry.contains(&key) {
+                                    entry.push(key);
+                                }
                             }
+                        };
+                    for &name in demand.unresolved.iter().chain(demand.commons.iter()) {
+                        queue(name, None, members, &mut ready, &mut waiting);
+                    }
+                    while let Some(i) = ready.pop_first() {
+                        let names = waiting.remove(&i).unwrap_or_default();
+                        if members[i].is_none() {
+                            for name in names {
+                                if demand.unresolved.contains(name) || demand.commons.contains(name)
+                                {
+                                    queue(name, Some(i), members, &mut ready, &mut waiting);
+                                }
+                            }
+                            continue;
                         }
-                        for (name, rank) in &summary.defined {
-                            if *rank == 2
-                                && let Some(&(_, Some(strong))) = providers.get(name)
-                            {
-                                ready.insert(strong);
+                        if !names
+                            .iter()
+                            .any(|&n| demand.unresolved.contains(n) || demand.commons.contains(n))
+                        {
+                            continue;
+                        }
+                        let member = members[i].as_mut().expect("occupied member");
+                        if let Err(error) = member.prepare(&signatures) {
+                            return Err(format!("{}: {error}", member.name).into());
+                        }
+                        let plan = member.selection.as_ref().expect("member was prepared");
+                        if demand.wants(&plan.symbols.defined) {
+                            let (member, summary) =
+                                members[i].take().expect("occupied member").select();
+                            concrete.push((member.name.clone(), member.bytes));
+                            signatures.extend(member.groups.signatures.iter().cloned());
+                            let new_demands = demand.absorb(summary);
+                            for name in new_demands {
+                                queue(name, None, members, &mut ready, &mut waiting);
+                            }
+                            selected.push(member);
+                        }
+                        for name in names {
+                            if demand.unresolved.contains(name) || demand.commons.contains(name) {
+                                queue(name, Some(i), members, &mut ready, &mut waiting);
                             }
                         }
                     }
-                    concrete.push((member.name.clone(), member.bytes));
-                    signatures.extend(member.groups.signatures.iter().cloned());
-                    absorb(summary, &mut defined, &mut required);
-                    selected.push(member);
+                } else {
+                    // Fallback full member scan (unindexed archive, malformed
+                    // symbol table, or --whole-archive). Keep the input-order
+                    // frontier lazy: an earlier member needs another visit only
+                    // for new demand, a common that can be replaced, or a change
+                    // to its COMDAT selection.
+                    let mut providers = Map::<&str, (usize, Option<usize>)>::default();
+                    let mut groups_seen = BTreeSet::new();
+                    let mut ready = BTreeSet::<usize>::new();
+                    let mut unseen = 0..members.len();
+                    while let Some(i) = ready.pop_first().or_else(|| unseen.next()) {
+                        let Some(member) = &mut members[i] else {
+                            continue;
+                        };
+                        if let Err(error) = member.prepare(&signatures) {
+                            return Err(format!("{}: {error}", member.name).into());
+                        }
+                        let plan = member.selection.as_ref().expect("member was prepared");
+                        if !whole_archive && !demand.wants(&plan.symbols.defined) {
+                            groups_seen.extend(plan.groups.signatures.iter().cloned());
+                            for (&name, &rank) in &plan.symbols.defined {
+                                let (_, strong) = providers.entry(name).or_insert((i, None));
+                                if rank == 3 {
+                                    strong.get_or_insert(i);
+                                }
+                            }
+                            continue;
+                        }
+                        let (member, summary) =
+                            members[i].take().expect("occupied member").select();
+                        if member
+                            .groups
+                            .signatures
+                            .iter()
+                            .any(|s| groups_seen.contains(s))
+                        {
+                            // A discarded group can invalidate a cached provider.
+                            // Rebuild in order to retain the first diagnostic too.
+                            unseen = 0..members.len();
+                            groups_seen.clear();
+                            providers.clear();
+                            ready.clear();
+                        } else if !providers.is_empty() {
+                            for name in &summary.required {
+                                if !demand.defined.contains_key(name)
+                                    && let Some(&(provider, _)) = providers.get(name)
+                                {
+                                    ready.insert(provider);
+                                }
+                            }
+                            for (name, rank) in &summary.defined {
+                                if *rank == 2
+                                    && let Some(&(_, Some(strong))) = providers.get(name)
+                                {
+                                    ready.insert(strong);
+                                }
+                            }
+                        }
+                        concrete.push((member.name.clone(), member.bytes));
+                        signatures.extend(member.groups.signatures.iter().cloned());
+                        demand.absorb(summary);
+                        selected.push(member);
+                    }
                 }
             } else {
                 if visited[index] {
                     return Ok(());
                 }
                 visited[index] = true;
-                let file = object::File::parse(input.bytes).map_err(|e| {
-                    if input.bytes.windows(5).any(|w|w==b"GROUP") || input.bytes.windows(5).any(|w|w==b"INPUT") {
+                let file = ElfFile64::<object::Endianness>::parse(input.bytes).map_err(|e| {
+                    if object::File::parse(input.bytes).is_err()
+                        && (input.bytes.windows(5).any(|w| w == b"GROUP")
+                            || input.bytes.windows(5).any(|w| w == b"INPUT"))
+                    {
                         "GNU linker scripts are unsupported; pass concrete ELF libraries (e.g. -l:libc.so.6)".into()
-                    } else { e.to_string() }
+                    } else {
+                        e.to_string()
+                    }
                 })?;
                 if file.kind() == object::ObjectKind::Dynamic {
-                    let library = Library::parse(input.name, input.bytes)?;
+                    let library = Library::parse_file(input.name, input.bytes, file)?;
                     if let Some(existing) = libraries
                         .iter()
                         .find(|l: &&Library| l.needed == library.needed)
@@ -382,18 +714,22 @@ fn prepare_requests<'a>(requests: &[Request<'a>], entry: &str) -> Result<Prepare
                         )
                         .into());
                     }
-                    required.extend(library.required.iter().copied());
-                    for name in library.exports.keys() {
-                        defined.entry(*name).or_insert(3);
+                    for &name in library.exports.keys() {
+                        if !demand.defined.contains_key(name) {
+                            demand.define(name, 3);
+                        }
+                    }
+                    for &name in &library.required {
+                        demand.require(name);
                     }
                     libraries.push(library);
                     concrete.push((input.name.into(), input.bytes));
                 } else {
-                    let mut member = Member::new(input.name.into(), input.bytes);
+                    let mut member = Member::from_file(input.name.into(), input.bytes, file)?;
                     member.prepare(&signatures)?;
                     let (member, summary) = member.select();
                     signatures.extend(member.groups.signatures.iter().cloned());
-                    absorb(summary, &mut defined, &mut required);
+                    demand.absorb(summary);
                     concrete.push((input.name.into(), input.bytes));
                     selected.push(member);
                 }
@@ -403,16 +739,6 @@ fn prepare_requests<'a>(requests: &[Request<'a>], entry: &str) -> Result<Prepare
         result.map_err(|e| format!("{}: {e}", input.name))?;
     }
     Ok((selected, libraries, concrete))
-}
-
-fn absorb<'a>(summary: Symbols<'a>, defined: &mut Map<&'a str, u8>, required: &mut Set<&'a str>) {
-    for (name, rank) in summary.defined {
-        defined
-            .entry(name)
-            .and_modify(|r| *r = (*r).max(rank))
-            .or_insert(rank);
-    }
-    required.extend(summary.required);
 }
 
 #[cfg(test)]
@@ -463,5 +789,256 @@ mod tests {
         );
         member.prepare(&selected).unwrap();
         assert_eq!(member.preparations, 2);
+    }
+
+    fn append_sysv_member(out: &mut Vec<u8>, label: &str, body: &[u8]) -> usize {
+        let offset = out.len();
+        out.extend_from_slice(
+            format!(
+                "{label:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                0,
+                0,
+                0,
+                "100644",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(body);
+        if !out.len().is_multiple_of(2) {
+            out.push(b'\n');
+        }
+        offset
+    }
+
+    fn build_elf_archive(
+        symtab: Option<&str>,
+        members: &[(&str, &[u8])],
+        symbols: &[(&str, usize)],
+    ) -> Vec<u8> {
+        let mut out = b"!<arch>\n".to_vec();
+        let Some(symtab) = symtab else {
+            for &(name, body) in members {
+                append_sysv_member(&mut out, &format!("{name}/"), body);
+            }
+            return out;
+        };
+        let is_64 = symtab.starts_with("/SYM64");
+        let strtab_size: usize = symbols.iter().map(|(s, _)| s.len() + 1).sum();
+        let index_size = if is_64 {
+            8 + symbols.len() * 8 + strtab_size
+        } else {
+            4 + symbols.len() * 4 + strtab_size
+        };
+        let symtab_header = append_sysv_member(&mut out, symtab, &vec![0u8; index_size]);
+        let symtab_data = symtab_header + 60;
+
+        let mut offsets = Vec::with_capacity(members.len());
+        for &(name, body) in members {
+            offsets.push(append_sysv_member(&mut out, &format!("{name}/"), body));
+        }
+
+        let mut index = Vec::with_capacity(index_size);
+        if is_64 {
+            index.extend_from_slice(&(symbols.len() as u64).to_be_bytes());
+            for &(_, member) in symbols {
+                index.extend_from_slice(&(offsets[member] as u64).to_be_bytes());
+            }
+        } else {
+            index.extend_from_slice(&(symbols.len() as u32).to_be_bytes());
+            for &(_, member) in symbols {
+                index.extend_from_slice(&(offsets[member] as u32).to_be_bytes());
+            }
+        }
+        for &(sym, _) in symbols {
+            index.extend_from_slice(sym.as_bytes());
+            index.push(0);
+        }
+        out[symtab_data..symtab_data + index_size].copy_from_slice(&index);
+        out
+    }
+
+    #[test]
+    fn sysv_and_sym64_lazy_extraction_skips_unreferenced_invalid_members() {
+        let asm = |src: &str| keel_asm::x86::assemble_object(src).unwrap();
+        let start = asm(".text\n.globl _start\n_start: call first\nret\n");
+        let first = asm(".text\n.globl first\nfirst: jmp back\n");
+        let back = asm(".text\n.globl back\nback: ret\n");
+        let invalid = b"definitely not a valid ELF64 object";
+
+        let unindexed = build_elf_archive(None, &[("back.o", &back), ("first.o", &first)], &[]);
+        let full_scan = Selection::prepare(
+            &[
+                Request::File {
+                    name: "start.o",
+                    bytes: &start,
+                },
+                Request::File {
+                    name: "lib.a",
+                    bytes: &unindexed,
+                },
+            ],
+            "_start",
+        )
+        .unwrap();
+        let expected: Vec<_> = full_scan
+            .inputs()
+            .iter()
+            .map(|i| i.name.to_owned())
+            .collect();
+        assert_eq!(expected, vec!["start.o", "lib.a(first.o)", "lib.a(back.o)"]);
+
+        let members: &[(&str, &[u8])] = &[
+            ("back.o", &back),
+            ("unused_bad.o", invalid),
+            ("first.o", &first),
+        ];
+        let symbols = &[("back", 0), ("unused", 1), ("first", 2)];
+
+        for symtab in ["/", "/SYM64/", "/SYM64"] {
+            let indexed = build_elf_archive(Some(symtab), members, symbols);
+            let sel = Selection::prepare(
+                &[
+                    Request::File {
+                        name: "start.o",
+                        bytes: &start,
+                    },
+                    Request::File {
+                        name: "lib.a",
+                        bytes: &indexed,
+                    },
+                ],
+                "_start",
+            )
+            .unwrap();
+            let actual: Vec<_> = sel.inputs().iter().map(|i| i.name.to_owned()).collect();
+            assert_eq!(actual, expected, "symtab={symtab}");
+
+            // Demanding the invalid member still parses it and reports its error.
+            let demand_bad = asm(".text\n.globl _start\n_start: call unused\nret\n");
+            let err = Selection::prepare(
+                &[
+                    Request::File {
+                        name: "start.o",
+                        bytes: &demand_bad,
+                    },
+                    Request::File {
+                        name: "lib.a",
+                        bytes: &indexed,
+                    },
+                ],
+                "_start",
+            )
+            .unwrap_err();
+            assert!(err.contains("lib.a(unused_bad.o)"), "{symtab}: {err}");
+
+            // --whole-archive still parses and includes every member.
+            let err = Selection::prepare(
+                &[
+                    Request::File {
+                        name: "start.o",
+                        bytes: &start,
+                    },
+                    Request::WholeArchive,
+                    Request::File {
+                        name: "lib.a",
+                        bytes: &indexed,
+                    },
+                    Request::NoWholeArchive,
+                ],
+                "_start",
+            )
+            .unwrap_err();
+            assert!(err.contains("lib.a(unused_bad.o)"), "{symtab}: {err}");
+        }
+    }
+
+    #[test]
+    fn sysv_lazy_extraction_preserves_groups_common_overrides_and_fallback() {
+        let asm = |src: &str| keel_asm::x86::assemble_object(src).unwrap();
+        let start = asm(".text\n.globl _start\n_start: call from_a\nret\n.comm shared,8,8\n");
+        let from_a = asm(".text\n.globl from_a\nfrom_a: call from_b\nret\n");
+        let from_b = asm(".text\n.globl from_b\nfrom_b: call back_a\nret\n");
+        let back_a = asm(".text\n.globl back_a\nback_a: ret\n");
+        let common_shared = asm(".comm shared,8,8\n");
+        let strong_shared = asm(".data\n.globl shared\nshared: .quad 42\n");
+        let invalid = b"corrupt unreferenced member";
+
+        let ar_a = build_elf_archive(
+            Some("/"),
+            &[
+                ("back_a.o", &back_a),
+                ("bad_a.o", invalid),
+                ("from_a.o", &from_a),
+            ],
+            &[("back_a", 0), ("dead_a", 1), ("from_a", 2)],
+        );
+        let ar_b = build_elf_archive(
+            Some("/SYM64/"),
+            &[
+                ("common_shared.o", &common_shared),
+                ("bad_b.o", invalid),
+                ("strong_shared.o", &strong_shared),
+                ("from_b.o", &from_b),
+            ],
+            &[("shared", 0), ("dead_b", 1), ("shared", 2), ("from_b", 3)],
+        );
+
+        let sel = Selection::prepare(
+            &[
+                Request::File {
+                    name: "start.o",
+                    bytes: &start,
+                },
+                Request::StartGroup,
+                Request::File {
+                    name: "liba.a",
+                    bytes: &ar_a,
+                },
+                Request::File {
+                    name: "libb.a",
+                    bytes: &ar_b,
+                },
+                Request::EndGroup,
+            ],
+            "_start",
+        )
+        .unwrap();
+        let names: Vec<_> = sel.inputs().iter().map(|i| i.name.to_owned()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "start.o",
+                "liba.a(from_a.o)",
+                "libb.a(strong_shared.o)",
+                "libb.a(from_b.o)",
+                "liba.a(back_a.o)",
+            ]
+        );
+
+        // Malformed `/` symbol table (bogus member offset) falls back to full scan.
+        let mut corrupt = b"!<arch>\n".to_vec();
+        let mut bad_idx = Vec::new();
+        bad_idx.extend_from_slice(&1u32.to_be_bytes());
+        bad_idx.extend_from_slice(&99999u32.to_be_bytes());
+        bad_idx.extend_from_slice(b"from_a\0");
+        append_sysv_member(&mut corrupt, "/", &bad_idx);
+        append_sysv_member(&mut corrupt, "from_a.o/", &from_a);
+        append_sysv_member(&mut corrupt, "bad.o/", invalid);
+        let err = Selection::prepare(
+            &[
+                Request::File {
+                    name: "start.o",
+                    bytes: &start,
+                },
+                Request::File {
+                    name: "corrupt.a",
+                    bytes: &corrupt,
+                },
+            ],
+            "_start",
+        )
+        .unwrap_err();
+        assert!(err.contains("corrupt.a(bad.o)"), "{err}");
     }
 }

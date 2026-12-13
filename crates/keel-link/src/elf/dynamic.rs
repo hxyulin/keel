@@ -27,8 +27,11 @@ pub(super) struct Library<'data> {
     pub references: BTreeSet<&'data str>,
 }
 impl<'data> Library<'data> {
-    pub fn parse(name: &str, bytes: &'data [u8]) -> Result<Self> {
-        let file = ElfFile64::<object::Endianness>::parse(bytes).map_err(|e| e.to_string())?;
+    pub fn parse_file(
+        name: &str,
+        bytes: &'data [u8],
+        file: ElfFile64<'data, object::Endianness>,
+    ) -> Result<Self> {
         if !matches!(
             file.architecture(),
             object::Architecture::X86_64 | object::Architecture::Aarch64

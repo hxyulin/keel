@@ -17,7 +17,7 @@ mod prepared;
 mod read;
 mod sign;
 mod symbols;
-mod tbd;
+pub mod tbd;
 mod unwind;
 mod write;
 pub use jit::{JitOutput, JitSegment, JitSymbols, link_jit};
@@ -528,7 +528,7 @@ fn read_inputs<'a>(
     let mut archives = Vec::new();
     for input in inputs {
         if let Some(input) = input.archive() {
-            archives.extend(read::archive(input.name, input.bytes, retain_debug)?);
+            archives.push(read::archive(input.name, input.bytes, retain_debug)?);
         } else {
             objects.push(parsed.next().expect("one result per object")?);
         }
@@ -548,7 +548,7 @@ fn read_inputs<'a>(
         packed_relocations,
         options.library.is_none() || standalone,
         &mut outside,
-    );
+    )?;
     if objects.is_empty() {
         return fail("no input objects");
     }

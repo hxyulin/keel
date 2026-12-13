@@ -2190,9 +2190,9 @@ mod tests {
             keel_asm_ir::Target::Aarch64AppleDarwin,
         )
         .unwrap();
-        let members = read::archive("libtest.a", &archive, false).unwrap();
+        let archive = read::archive("libtest.a", &archive, false).unwrap();
         let mut selected = Vec::new();
-        extract::archives(&mut selected, members, true, true, &mut |_| false);
+        extract::archives(&mut selected, vec![archive], true, true, &mut |_| false).unwrap();
         let emit = |object| {
             let mut image = std::io::Cursor::new(Vec::new());
             prepare_with_objects(

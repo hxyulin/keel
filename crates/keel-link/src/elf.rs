@@ -797,7 +797,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
 
 /// Parse and validate every input object. Output section indices are assigned
 /// in input order.
-fn parse_units<'a>(inputs: &'a [input::Named<'_>], arm: bool) -> Result<Parsed<'a>> {
+fn parse_units<'a, 'data: 'a>(inputs: &'a [input::Named<'data>], arm: bool) -> Result<Parsed<'a>> {
     // An object's parse is independent of the others except for its output
     // section numbers, SFrame merging and the single ABI note check. Parse
     // each object alone, in parallel for large links, then renumber and
@@ -828,7 +828,10 @@ fn parse_units<'a>(inputs: &'a [input::Named<'_>], arm: bool) -> Result<Parsed<'
 
 /// Parse in input order, failing at the first error. Every failed link takes
 /// this path, so it reports the same error that a serial parse always did.
-fn parse_units_serially<'a>(inputs: &'a [input::Named<'_>], arm: bool) -> Result<Parsed<'a>> {
+fn parse_units_serially<'a, 'data: 'a>(
+    inputs: &'a [input::Named<'data>],
+    arm: bool,
+) -> Result<Parsed<'a>> {
     let mut parsed = Parsed::empty();
     for input in inputs {
         let mut properties = notes::Properties::new();
@@ -895,9 +898,9 @@ impl<'a> Parsed<'a> {
 
     /// Validate one relocatable object, append its allocated sections, and
     /// return its symbols and relocations. GNU property notes go to `properties`.
-    fn parse_unit(
+    fn parse_unit<'data: 'a>(
         &mut self,
-        input: &'a input::Named<'_>,
+        input: &'a input::Named<'data>,
         arm: bool,
         properties: &mut notes::Properties,
     ) -> Result<Unit<'a>> {
