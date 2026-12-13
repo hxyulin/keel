@@ -513,10 +513,25 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     let (r, i) = self.complex_arith_ssa(*op, &a.ty, &b.ty, lhs, rhs, e.loc)?;
                     self.complex_pair(r, i, elem)
                 } else {
-                    let (x, mut y) = (self.val(a)?, self.val(b)?);
-                    if matches!(op, BinOp::Shl | BinOp::Shr) && !e.ty.is_vector() && b.ty != e.ty {
-                        y = self.convert(y, &b.ty, &e.ty, e.loc)?;
-                    }
+                    let x = self.val(a)?;
+                    let y = if matches!(op, BinOp::Shl | BinOp::Shr)
+                        && !e.ty.is_vector()
+                        && b.ty != e.ty
+                    {
+                        // C promotes the operands independently. Keel IR needs
+                        // matching widths, even for an immediate shift count.
+                        let ty = e.ty.ir_with_layout(self.g.p.c_layout);
+                        if let Some(n) = fold_int(b, FOLD_DEPTH, self.g.p.c_layout)
+                            && (0..8 * i64::from(ty.bytes().unwrap())).contains(&n)
+                        {
+                            self.b.ins().iconst(ty, n)
+                        } else {
+                            let count = self.val(b)?;
+                            self.convert(count, &b.ty, &e.ty, e.loc)?
+                        }
+                    } else {
+                        self.val(b)?
+                    };
                     self.arith(*op, &e.ty, x, y, e.loc)?
                 }
             }

@@ -90,6 +90,20 @@ fn deep_literal_chains_and_literal_conditionals_fold() {
 }
 
 #[test]
+fn constant_shift_counts_use_the_left_operand_width() {
+    let module = ir(
+        "unsigned long wide(unsigned long x) { return x >> 52; }\n\
+         unsigned narrow(unsigned x) { return x << 7ULL; }",
+        false,
+    );
+    for (name, count) in [("wide", "iconst.i64 52"), ("narrow", "iconst.i32 7")] {
+        let f = body(&module, name);
+        assert!(f.contains(count), "{f}");
+        assert_eq!(insts(f), 3, "{f}");
+    }
+}
+
+#[test]
 fn identity_operands_emit_no_operation() {
     let src = "unsigned long bytes(unsigned long n) { return n * sizeof(char); }\n\
                int shifts(int x) { return ((x << 0) >> 0) + 0 - 0 | 0; }\n\
