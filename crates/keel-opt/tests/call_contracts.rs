@@ -248,3 +248,91 @@ fn invoke_lowering_keeps_multiple_results_and_debug_locations() {
     assert!(matches!(f.inst_data(jump), InstData::Jump { .. }));
     assert_eq!(f.inst_loc(jump), Some(loc));
 }
+
+#[test]
+fn batch_skips_both_a_removed_suffix_and_its_unreachable_successor() {
+    let source = "decl @stop() noreturn
+decl @ok() nounwind
+decl @personality()
+func @f(i8) personality @personality {
+entry(v0: i8):
+    brif v0, exit, keep
+exit:
+    call @stop()
+    invoke @ok(), dead, pad
+dead:
+    call @stop()
+    return
+keep:
+    invoke @ok(), done, pad
+done:
+    return
+pad:
+    v1, v2 = landingpad cleanup
+    trap
+}";
+    let text = run(source).to_string();
+    assert_eq!(text.matches("call @stop()").count(), 1);
+    assert_eq!(text.matches("call @ok()").count(), 1);
+    assert_eq!(text.matches("trap").count(), 1);
+    assert!(!text.contains("landingpad"));
+}
+
+#[test]
+fn keep_one_catch_for_a_surviving_type_id() {
+    let source = "decl @g() nounwind
+decl @personality()
+decl data @type
+func @f(i8) -> i32 personality @personality {
+block0(v0: i8):
+ brif v0, block1, block2
+block1:
+ invoke @g(), block3, block4
+block2:
+ invoke @g(), block3, block5
+block3:
+ v1 = eh_typeid @type
+ return v1
+block4:
+ v2, v3 = landingpad catch @type
+ trap
+block5:
+ v4, v5 = landingpad catch @type
+ trap
+}";
+    let m = run(source);
+    let text = m.to_string();
+    assert_eq!(text.matches("invoke @g()").count(), 1);
+    assert_eq!(text.matches("call @g()").count(), 1);
+    assert_eq!(text.matches("landingpad catch @type").count(), 1);
+}
+
+#[test]
+fn invoke_lowering_retains_call_site_promises() {
+    let mut module = keel_ir::parse(&invoke_source("nounwind")).unwrap();
+    let f = &mut module.functions[0];
+    let invoke = f
+        .layout_insts()
+        .find(|&(_, i)| matches!(f.inst_data(i), InstData::Invoke { .. }))
+        .unwrap()
+        .1;
+    let contract = keel_ir::CallContract {
+        nofree: true,
+        ..Default::default()
+    };
+    let facts = keel_ir::ValueFacts {
+        range: Some(keel_ir::IntegerRange {
+            lower: 1,
+            upper: 100,
+        }),
+        ..Default::default()
+    };
+    f.set_call_contract(invoke, contract.clone()).unwrap();
+    f.set_inst_facts(invoke, facts).unwrap();
+    keel_opt::run_passes(&mut module, &["call-contracts"]).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &module.functions[0];
+    assert!(matches!(f.inst_data(invoke), InstData::Call { .. }));
+    assert_eq!(f.call_contract(invoke), Some(&contract));
+    assert_eq!(f.inst_facts(invoke), Some(&facts));
+}

@@ -1949,6 +1949,30 @@ impl Function {
         &mut self.insts[inst].data
     }
 
+    /// Change a direct nounwind invoke to the same call, retaining its results,
+    /// call-site contract, result facts and location. The caller must terminate
+    /// the block and repair the CFG before verification.
+    ///
+    /// # Panics
+    /// Panics if the instruction is not an invoke of a nounwind callee.
+    pub fn lower_nounwind_invoke(&mut self, inst: Inst) -> BlockCall {
+        let InstData::Invoke { func, .. } = self.inst_data(inst) else {
+            panic!("expected an invoke at {inst:?}");
+        };
+        assert!(
+            self.callee(*func).attrs.nounwind,
+            "invoke {inst:?} can unwind"
+        );
+        let data = &mut self.insts[inst].data;
+        let InstData::Invoke { func, args, dests } = std::mem::replace(data, InstData::Trap) else {
+            unreachable!()
+        };
+        *data = InstData::Call { func, args };
+        self.cfg_stamp.changed();
+        let [normal, _] = *dests;
+        normal
+    }
+
     /// Signature used by a direct or indirect call, including invoke and tail calls.
     pub fn call_signature(&self, inst: Inst) -> Option<&Signature> {
         match self.inst_data(inst) {

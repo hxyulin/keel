@@ -176,20 +176,19 @@ implicit unwinding behavior remain. A `noreturn` **invoke** alone is unchanged:
 there is no new terminator or representation for retaining only its unwind edge.
 
 A direct `nounwind` **invoke** becomes a call with the same instruction handle,
-results, arguments and debug location, followed by a jump to the original normal
-destination with the invoke's location. Shared landing pads needed by other
-invokes remain. `nounwind` alone preserves normal return, including
-`returns_twice`; with `noreturn` the resulting call also receives the defensive
-trap treatment. The caller's personality, ABI and debug scopes/variables remain.
+results, arguments, call-site contract, result facts and debug location. A jump
+to the original normal destination inherits the invoke's location. Shared
+landing pads needed by other invokes remain. `nounwind` alone preserves normal
+return, including `returns_twice`. With `noreturn`, the resulting call also
+receives the defensive trap. The caller keeps its personality, ABI, debug
+scopes and variables.
 No indirect-call promises or memory/alias promises are introduced.
 
-Conservative representation limits: the verifier currently permits an invoke
-result in a shared normal destination that is not dominated by the invoke's
-source block. Such a used result cannot become a call result, so that lowering
-is skipped. A cut is also skipped when it would delete an SSA definition used
-on a surviving path, or the last matching catch clause needed by a surviving
-`eh_typeid`. The pass does not synthesize replacement values, move effects or
-invent catch clauses. Preexisting unreachable sites are not independently rewritten.
+The pass checks the surviving paths for all cuts together. If they would lose
+an SSA definition or the last matching catch clause for an `eh_typeid`, it
+tries smaller batches. It leaves a conflicting site intact and never rewrites
+an unreachable site independently.
+
 The frontend's declarator ownership field for GNU `noreturn` remains separate
 until ownership is resolved; named globals and trap emission use `FunctionAttrs`
 as their single source of truth.

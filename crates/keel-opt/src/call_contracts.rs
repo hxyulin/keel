@@ -1,140 +1,108 @@
 //! Consume explicit direct-callee contracts, without inferring contracts from bodies.
 use keel_ir::fxhash::FxHashSet;
-use keel_ir::{Block, Clause, EntityRef, Function, Inst, InstData, ValueDef};
-
-fn noreturn_call(func: &Function, inst: Inst) -> bool {
-    matches!(func.inst_data(inst), InstData::Call { func: callee, .. }
-    if func.callee(*callee).attrs.noreturn)
-}
+use keel_ir::{Clause, EntityRef, Function, Inst, InstData, ValueDef};
 
 pub fn run(func: &mut Function) -> bool {
-    let mut changed = false;
-    // Keep invoke result handles and locations: call has the same result signature.
-    // One scan finds both kinds of site; calls are rescanned only after an
-    // invoke has become a call.
-    let mut invokes = Vec::new();
-    let mut calls = Vec::new();
-    for (_, inst) in func.layout_insts() {
-        match func.inst_data(inst) {
-            InstData::Invoke { func: callee, .. } if func.callee(*callee).attrs.nounwind => {
-                invokes.push(inst)
-            }
-            _ if noreturn_call(func, inst) => calls.push(inst),
-            _ => {}
-        }
+    if !func
+        .callees()
+        .any(|(_, c)| c.attrs.noreturn || c.attrs.nounwind)
+    {
+        return false;
     }
-    for inst in invokes {
-        if func.is_removed(inst) {
-            continue;
-        }
-        let InstData::Invoke {
-            func: callee,
-            args,
-            dests,
-        } = func.inst_data(inst)
-        else {
-            continue;
-        };
-        let block = func.inst_block(inst);
-        let normal = dests[0].clone();
-        if !crate::analysis::get(func).dom.is_reachable(block) {
-            continue;
-        }
-        let Some(dead) = deletion_plan(func, block, Some(normal.block), &[]) else {
-            continue;
-        };
-        let data = InstData::Call {
-            func: *callee,
-            args: (args.clone()),
-        };
-        let loc = func.inst_loc(inst);
-        *func.inst_data_mut(inst) = data;
-        let jump = func.append_inst(block, InstData::Jump { dest: normal });
-        func.set_inst_loc(jump, loc);
-        func.remove_blocks(&dead);
-        changed = true;
-    }
-    if changed {
-        calls = func
-            .layout_insts()
-            .filter_map(|(_, inst)| noreturn_call(func, inst).then_some(inst))
-            .collect();
-    }
-    for inst in calls {
-        if func.is_removed(inst) {
-            continue;
-        }
-        let block = func.inst_block(inst);
+    let mut sites = Vec::new();
+    for block in func.blocks() {
         let insts = func.block_insts(block);
-        let index = insts.iter().position(|&i| i == inst).unwrap();
-        let suffix = &insts[index + 1..];
-        // Preserve an existing defensive trap and its original debug location.
-        if matches!(suffix, [trap] if matches!(func.inst_data(*trap), InstData::Trap)) {
-            continue;
+        for (index, &inst) in insts.iter().enumerate() {
+            match func.inst_data(inst) {
+                InstData::Call { func: callee, .. } if func.callee(*callee).attrs.noreturn => {
+                    // Keep an existing defensive trap and its debug location.
+                    if !matches!(&insts[index + 1..], [i] if matches!(func.inst_data(*i), InstData::Trap))
+                    {
+                        sites.push(inst);
+                    }
+                    // This cut already removes any later sites in the block.
+                    break;
+                }
+                InstData::Invoke { func: callee, .. } if func.callee(*callee).attrs.nounwind => {
+                    sites.push(inst);
+                }
+                _ => {}
+            }
         }
-        let suffix = suffix.to_vec();
-        let Some(dead) = deletion_plan(func, block, None, &suffix) else {
-            continue;
-        };
-        let loc = func.inst_loc(inst);
-        func.remove_insts(block, &suffix);
-        let trap = func.append_inst(block, InstData::Trap);
-        func.set_inst_loc(trap, loc);
-        func.remove_blocks(&dead);
-        changed = true;
     }
-    changed
+    !sites.is_empty() && apply(func, &sites)
 }
 
-/// Plan the complete cut before mutating. Merely truncating a block can remove
-/// definitions used on surviving paths.
-/// EH type IDs also require a retained matching catch clause, even when no SSA
-/// operand refers to the pad. Skip such cuts rather than invent values/clauses.
-fn deletion_plan(
-    func: &Function,
-    cut: Block,
-    successor: Option<Block>,
-    suffix: &[Inst],
-) -> Option<Vec<Block>> {
-    let analysis = crate::analysis::get(func);
-    let cfg = &analysis.cfg;
+fn apply(func: &mut Function, sites: &[Inst]) -> bool {
+    // Two invokes can each be the last remaining catch for a live type ID.
+    // Split only a conflicting batch, validating each half against the new CFG.
+    if let Some(changed) = try_batch(func, sites) {
+        return changed;
+    }
+    if sites.len() == 1 {
+        return false;
+    }
+    let (left, right) = sites.split_at(sites.len() / 2);
+    let changed = apply(func, left);
+    apply(func, right) || changed
+}
+
+fn try_batch(func: &mut Function, sites: &[Inst]) -> Option<bool> {
+    let mut cuts = vec![None; func.num_blocks()];
+    for &inst in sites {
+        if !func.is_removed(inst) {
+            cuts[func.inst_block(inst).index()] = Some(inst);
+        }
+    }
+
+    // Follow only the edges that survive. Record retained prefixes before
+    // checking uses, which can precede their definitions in layout order.
     let mut reachable = vec![false; func.num_blocks()];
+    let mut kept = vec![false; func.num_insts()];
     let mut work = vec![func.entry_block()?];
+    let mut changed = false;
     while let Some(block) = work.pop() {
-        if reachable[block.index()] {
+        if std::mem::replace(&mut reachable[block.index()], true) {
             continue;
         }
-        reachable[block.index()] = true;
-        if block == cut {
-            work.extend(successor);
-        } else {
-            work.extend(cfg.succs(block));
-        }
-    }
-    // Don't rewrite preexisting unreachable sites.
-    if !reachable[cut.index()] {
-        return None;
-    }
-    let dead: Vec<_> = func.blocks().filter(|b| !reachable[b.index()]).collect();
-    let mut removed: FxHashSet<Inst> = suffix.iter().copied().collect();
-    for &block in &dead {
-        removed.extend(func.block_insts(block));
-    }
-    let mut catches = FxHashSet::default();
-    for (_, inst) in func.layout_insts().filter(|(_, i)| !removed.contains(i)) {
-        if let InstData::LandingPad { clauses } = func.inst_data(inst) {
-            for clause in clauses {
-                if let Clause::Catch(Some(symbol)) = clause {
-                    catches.insert(*symbol);
-                }
+        let insts = func.block_insts(block);
+        let prefix = if let Some(cut) = cuts[block.index()] {
+            changed = true;
+            if let InstData::Invoke {
+                func: callee,
+                dests,
+                ..
+            } = func.inst_data(cut)
+                && !func.callee(*callee).attrs.noreturn
+            {
+                work.push(dests[0].block);
             }
+            &insts[..=func.inst_index(cut)]
+        } else {
+            work.extend(
+                func.inst_data(*insts.last()?)
+                    .branch_dests()
+                    .iter()
+                    .map(|d| d.block),
+            );
+            insts
+        };
+        for &i in prefix {
+            kept[i.index()] = true;
         }
     }
-    for (_, inst) in func.layout_insts().filter(|(_, i)| !removed.contains(i)) {
+    if !changed {
+        return Some(false);
+    }
+
+    let mut catches = FxHashSet::default();
+    let mut typeids = Vec::new();
+    for (_, inst) in func.layout_insts().filter(|(_, i)| kept[i.index()]) {
+        let data = func.inst_data(inst);
         let mut valid = true;
-        func.inst_data(inst).for_each_operand(|v| {
+        data.for_each_operand(|v| {
             valid &= match func.value_def(func.resolve(v)) {
-                ValueDef::Result(def, _) => !removed.contains(&def),
+                ValueDef::Result(def, _) => kept[def.index()],
                 ValueDef::Param(block, _) => reachable[block.index()],
                 ValueDef::Alias(_) => unreachable!(),
             };
@@ -142,11 +110,44 @@ fn deletion_plan(
         if !valid {
             return None;
         }
-        if let InstData::EhTypeid { typeinfo } = func.inst_data(inst)
-            && !catches.contains(typeinfo)
-        {
-            return None;
+        match data {
+            InstData::LandingPad { clauses } => {
+                for clause in clauses {
+                    if let Clause::Catch(Some(symbol)) = clause {
+                        catches.insert(*symbol);
+                    }
+                }
+            }
+            InstData::EhTypeid { typeinfo } => typeids.push(*typeinfo),
+            _ => {}
         }
     }
-    Some(dead)
+    if typeids.iter().any(|id| !catches.contains(id)) {
+        return None;
+    }
+
+    let dead: Vec<_> = func.blocks().filter(|b| !reachable[b.index()]).collect();
+    func.remove_blocks(&dead);
+    for &inst in sites {
+        if !kept[inst.index()] {
+            continue;
+        }
+        let block = func.inst_block(inst);
+        let term = if let InstData::Invoke { func: callee, .. } = func.inst_data(inst) {
+            let noreturn = func.callee(*callee).attrs.noreturn;
+            let dest = func.lower_nounwind_invoke(inst);
+            if noreturn {
+                InstData::Trap
+            } else {
+                InstData::Jump { dest }
+            }
+        } else {
+            let suffix = func.block_insts(block)[func.inst_index(inst) + 1..].to_vec();
+            func.remove_insts(block, &suffix);
+            InstData::Trap
+        };
+        let term = func.append_inst(block, term);
+        func.set_inst_loc(term, func.inst_loc(inst));
+    }
+    Some(true)
 }
