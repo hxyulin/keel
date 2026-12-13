@@ -36,47 +36,102 @@ fn function<T: Copy>(jit: &Jit, name: &str) -> T {
     unsafe { std::mem::transmute_copy(&(address as usize)) }
 }
 
-#[test]
-fn standalone_main_keeps_symbols_for_dladdr() {
+// Programs that set process-wide arguments must run outside the test runner.
+fn run_in_child(test: &str) -> bool {
     const CHILD: &str = "KEEL_JIT_TEST_STANDALONE_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        let program = unit(
-            "standalone.c",
-            r#"
-            struct info {
-                const char *filename;
-                void *base;
-                const char *name;
-                void *address;
-            };
-            int dladdr(const void *, struct info *);
-            int strcmp(const char *, const char *);
-            int definition(void) { return 42; }
-            int main(int argc, char **argv) {
-                struct info info;
-                if (argc != 2 || strcmp(argv[1], "argument") != 0) return 1;
-                if (!dladdr((void *)definition, &info)) return 2;
-                if (!info.name || strcmp(info.name, "definition") != 0) return 3;
-                return definition() == 42 ? 0 : 4;
-            }
-            "#,
-        );
-        let jit = small_jit();
-        let status = jit
-            .run_executable(vec![program], &["program".into(), "argument".into()])
-            .unwrap();
-        assert_eq!(status, 0);
-        return;
+        return false;
     }
     let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "standalone_main_keeps_symbols_for_dladdr"])
+        .args(["--exact", test])
         .env(CHILD, "1")
         .output()
         .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stdout)
+    assert!(result.status.success(), "{result:?}");
+    true
+}
+
+#[test]
+fn standalone_main_keeps_symbols_for_dladdr() {
+    if run_in_child("standalone_main_keeps_symbols_for_dladdr") {
+        return;
+    }
+    let program = unit(
+        "standalone.c",
+        r#"
+        struct info {
+            const char *filename;
+            void *base;
+            const char *name;
+            void *address;
+        };
+        int dladdr(const void *, struct info *);
+        int strcmp(const char *, const char *);
+        int definition(void) { return 42; }
+        int main(int argc, char **argv) {
+            struct info info;
+            if (argc != 2 || strcmp(argv[1], "argument") != 0) return 1;
+            if (!dladdr((void *)definition, &info)) return 2;
+            if (!info.name || strcmp(info.name, "definition") != 0) return 3;
+            return definition() == 42 ? 0 : 4;
+        }
+        "#,
+    );
+    let jit = small_jit();
+    let status = jit
+        .run_executable(vec![program], &["program".into(), "argument".into()])
+        .unwrap();
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn nested_main_preserves_process_arguments() {
+    if run_in_child("nested_main_preserves_process_arguments") {
+        return;
+    }
+    static INNER: std::sync::OnceLock<Jit> = std::sync::OnceLock::new();
+    extern "C" fn enter() -> i32 {
+        let result = INNER.get().unwrap().run_main(&["child".into()]);
+        i32::from(result.is_err_and(|e| e == "another JIT main is active"))
+    }
+    struct Host;
+    impl keel_jit::Hooks for Host {
+        fn lookup(&self, name: &str) -> Option<u64> {
+            (name == "_enter").then_some(enter as *const () as u64)
+        }
+    }
+    let inner = small_jit();
+    inner
+        .load(vec![unit("inner.c", "int main(void) { return 37; }")])
+        .unwrap();
+    INNER.set(inner).unwrap();
+    let outer = small_jit();
+    outer.set_hooks(Arc::new(Host));
+    outer
+        .load(vec![unit(
+            "outer.c",
+            r#"
+        int enter(void);
+        char ***_NSGetArgv(void);
+        int *_NSGetArgc(void);
+        int main(int argc, char **argv) {
+            return enter() && *_NSGetArgv() == argv && *_NSGetArgc() == argc;
+        }
+    "#,
+        )])
+        .unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        send.send(outer.run_main(&["outer".into(), "arg".into()]))
+            .unwrap();
+    });
+    let status = receive
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("nested main blocked");
+    assert_eq!(status.unwrap(), 1);
+    assert_eq!(
+        INNER.get().unwrap().run_main(&["child".into()]).unwrap(),
+        37
     );
 }
 

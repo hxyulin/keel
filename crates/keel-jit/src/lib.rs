@@ -747,17 +747,25 @@ impl Jit {
     /// The process's `_NSGetArgv` and `getprogname` report these arguments.
     ///
     /// # Errors
-    /// Returns an error when no image defines `_main` or an argument holds
-    /// a NUL byte.
+    /// Returns an error if no image defines `_main`, an argument holds a NUL
+    /// byte, the argument count exceeds `c_int`, or any JIT main is active.
     pub fn run_main(&self, args: &[String]) -> Result<i32, String> {
+        static MAIN_LOCK: Mutex<()> = Mutex::new(());
         let main = self
             .symbol("_main")
             .filter(|s| s.code)
             .ok_or("no loaded image defines `main`")?;
+        let argc = c_int::try_from(args.len()).map_err(|_| "too many arguments")?;
         let args: Vec<CString> = args
             .iter()
             .map(|a| CString::new(a.as_str()).map_err(|_| "argument contains a NUL byte"))
             .collect::<Result<_, _>>()?;
+        // A host callback may enter another JIT or wait for a thread that
+        // does. Never wait for the active main or change its arguments.
+        let _guard = MAIN_LOCK.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => "another JIT main is active",
+            std::sync::TryLockError::Poisoned(_) => "JIT main lock poisoned",
+        })?;
         // argv must outlive main, which may store it; leak it.
         let argv: &'static mut [*mut c_char] = Box::leak(
             args.into_iter()
@@ -765,7 +773,6 @@ impl Jit {
                 .chain([std::ptr::null_mut()])
                 .collect(),
         );
-        let argc = (argv.len() - 1) as c_int;
         unsafe extern "C" {
             fn _NSGetArgc() -> *mut c_int;
             fn _NSGetArgv() -> *mut *mut *mut c_char;
@@ -773,7 +780,8 @@ impl Jit {
             fn setprogname(name: *const c_char);
         }
         // SAFETY: these return pointers to the process's own argument and
-        // environment variables; this thread updates them before main runs.
+        // environment variables. The guard excludes other JIT mains through
+        // the call below.
         let envp = unsafe {
             *_NSGetArgc() = argc;
             *_NSGetArgv() = argv.as_mut_ptr();

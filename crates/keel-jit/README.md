@@ -117,6 +117,10 @@ itself again starts the image. The path belongs to the process, as the
 arguments `run_main` sets do. Code outside JIT images always gets the real
 function.
 
+Only one JIT main can run in a process at a time. A nested or concurrent
+`run_main` returns an error immediately and leaves the active main's arguments
+unchanged. Another call can start after that main returns.
+
 ## Replaceable functions
 
 `Calls::Slots` and `Hooks` let a frontend replace functions and compile them
