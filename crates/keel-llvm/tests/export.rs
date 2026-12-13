@@ -427,3 +427,53 @@ fn unsigned_remainder_traps_on_zero_before_evaluation() {
         );
     }
 }
+
+#[test]
+fn nullable_readable_and_readable_or_null_deduplicate_dereferenceable_or_null() {
+    let ll = translate(
+        "decl @f(ptr) contract(param(0, readable 8, readable_or_null 16))\n\
+         decl @g(ptr) contract(param(0, readable 32, readable_or_null 16))\n\
+         decl @h(ptr) contract(param(0, nonnull, readable 8, readable_or_null 16))\n",
+    )
+    .unwrap();
+    let f_line = ll.lines().find(|l| l.contains("@\"\\66\"")).unwrap();
+    assert_eq!(
+        f_line.matches("dereferenceable_or_null").count(),
+        1,
+        "{f_line}"
+    );
+    assert!(f_line.contains("dereferenceable_or_null(16)"), "{f_line}");
+
+    let g_line = ll.lines().find(|l| l.contains("@\"\\67\"")).unwrap();
+    assert_eq!(
+        g_line.matches("dereferenceable_or_null").count(),
+        1,
+        "{g_line}"
+    );
+    assert!(g_line.contains("dereferenceable_or_null(32)"), "{g_line}");
+
+    let h_line = ll.lines().find(|l| l.contains("@\"\\68\"")).unwrap();
+    assert!(h_line.contains("dereferenceable(8)"), "{h_line}");
+    assert!(h_line.contains("dereferenceable_or_null(16)"), "{h_line}");
+}
+
+#[test]
+fn fast_calling_convention_exports_fastcc_consistently() {
+    let ll = translate(
+        "decl @ext_fast(i32) -> i32 cc(fast) noninterposable\n\
+         func @helper(i32) -> i32 cc(fast) local {\n\
+         block0(v0: i32):\n\
+             return v0\n\
+         }\n\
+         func @caller(i32) -> i32 {\n\
+         block0(v0: i32):\n\
+             v1 = call @helper(v0)\n\
+             v2 = call @ext_fast(v1)\n\
+             return v2\n\
+         }\n",
+    )
+    .unwrap();
+    assert!(ll.contains("declare fastcc i32"), "{ll}");
+    assert!(ll.contains("define internal fastcc i32"), "{ll}");
+    assert_eq!(ll.matches("call fastcc i32").count(), 2, "{ll}");
+}

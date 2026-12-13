@@ -51,6 +51,12 @@ fn abi(p: &AbiParam) -> ExportResult<String> {
     };
     Ok(format!("{}{ext}", ty(p.ty)?))
 }
+fn call_conv(cc: CallConv) -> &'static str {
+    match cc {
+        CallConv::C => "",
+        CallConv::Fast => "fastcc ",
+    }
+}
 fn signature(s: &Signature) -> ExportResult<(String, Vec<String>)> {
     if s.x86_vector_abi.is_some() {
         return Err("explicit x86 vector ABI is unsupported by this exporter".into());
@@ -84,26 +90,23 @@ fn pointer_attrs(p: &PointerContract) -> String {
     if p.nonnull {
         attrs.push_str(" nonnull");
     }
-    if p.readable_bytes != 0 {
-        write!(
-            attrs,
-            " {}({})",
-            if p.nonnull {
-                "dereferenceable"
-            } else {
-                "dereferenceable_or_null"
-            },
-            p.readable_bytes
-        )
-        .unwrap();
-    }
-    if p.readable_or_null_bytes != 0 {
-        write!(
-            attrs,
-            " dereferenceable_or_null({})",
-            p.readable_or_null_bytes
-        )
-        .unwrap();
+    if p.nonnull {
+        if p.readable_bytes != 0 {
+            write!(attrs, " dereferenceable({})", p.readable_bytes).unwrap();
+        }
+        if p.readable_or_null_bytes != 0 {
+            write!(
+                attrs,
+                " dereferenceable_or_null({})",
+                p.readable_or_null_bytes
+            )
+            .unwrap();
+        }
+    } else {
+        let or_null = p.readable_bytes.max(p.readable_or_null_bytes);
+        if or_null != 0 {
+            write!(attrs, " dereferenceable_or_null({or_null})").unwrap();
+        }
     }
     if p.return_noalias {
         attrs.push_str(" noalias");
@@ -420,7 +423,8 @@ pub fn export(module: &Module, target: TargetProfile) -> ExportResult<String> {
         let (r, p) = signature_contract(&d.sig, &d.attrs.contract)?;
         writeln!(
             out,
-            "declare {r} {}({}){}",
+            "declare {}{r} {}({}){}",
+            call_conv(d.sig.cc),
             symbol(&d.name),
             p.join(", "),
             attrs(&d.attrs)
@@ -559,8 +563,9 @@ fn emit_function(
         .join(", ");
     writeln!(
         out,
-        "\ndefine {}{r} {}({params}){} {{",
+        "\ndefine {}{}{r} {}({params}){} {{",
         if f.local { "internal " } else { "" },
+        call_conv(f.sig.cc),
         symbol(&f.name),
         attrs(&f.attrs)
     )
@@ -949,12 +954,13 @@ impl Emitter<'_> {
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.line(format!(
-                    "{}call {ret} {}({args}) nobuiltin{}",
+                    "{}call {}{ret} {}({args}) nobuiltin{}",
                     if results.is_empty() {
                         String::new()
                     } else {
                         format!("{dst} = ")
                     },
+                    call_conv(d.sig.cc),
                     symbol(&d.name),
                     contract_attrs(&contract)
                 ));
@@ -969,12 +975,13 @@ impl Emitter<'_> {
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.line(format!(
-                    "{}call {ret} {}({args}) nobuiltin{}",
+                    "{}call {}{ret} {}({args}) nobuiltin{}",
                     if results.is_empty() {
                         String::new()
                     } else {
                         format!("{dst} = ")
                     },
+                    call_conv(f.signature(*sig).cc),
                     self.v(*callee),
                     contract_attrs(&contract)
                 ));
