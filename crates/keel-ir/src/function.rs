@@ -1584,14 +1584,16 @@ impl Function {
     /// Live instructions are renumbered in their old order, so comparing two
     /// of them gives the same answer before and after, and instructions
     /// created later still compare greater. They keep the numbers they print
-    /// as ([`Function::inst_number`]). Instruction handles from before are
-    /// invalid afterwards, and the CFG stamp changes. Returns whether
-    /// anything was dropped.
+    /// as ([`Function::inst_number`]). Also compresses value alias chains and
+    /// rewrites operands in place ([`Function::compress_aliases`]).
+    /// Instruction handles from before are invalid afterwards when instructions
+    /// are dropped, and the CFG stamp changes. Returns whether anything changed.
     pub fn compact(&mut self) -> bool {
         const DEAD: u32 = u32::MAX;
+        let compressed = self.compress_aliases();
         let placeholder = self.inst_names.as_ref().and_then(|names| names.placeholder);
         if self.insts.len() == self.layout_len + usize::from(placeholder.is_some()) {
-            return false;
+            return compressed;
         }
         // New indices by old one, and the print numbers of the survivors.
         let number = |check_blocks: bool| {
@@ -1616,7 +1618,7 @@ impl Function {
         }
         let live = kept.len();
         if live == self.insts.len() {
-            return false;
+            return compressed;
         }
         let next = self.inst_number(Inst::new(self.insts.len()));
         let new = |old: Inst| Inst::new(inst_map[old.index()] as usize);
@@ -2303,6 +2305,67 @@ impl Function {
             InstData::StackAddr { slot } => Some(slot),
             _ => None,
         }
+    }
+
+    /// Compresses value alias chains and rewrites every laid-out instruction
+    /// operand in place to its resolved value in one linear pass.
+    ///
+    /// Preserves call contracts, result facts, source locations, CFG stamp,
+    /// and value handles (`resolve(v)` still yields the same root value, in
+    /// one hop). Unverified cyclic aliases are left untouched so the verifier
+    /// still reports them. Returns whether any alias chain or operand changed.
+    pub fn compress_aliases(&mut self) -> bool {
+        let mut changed = false;
+        let mut has_aliases = false;
+        let max_steps = self.values.len();
+        for i in 0..self.values.len() {
+            let v = Value::new(i);
+            let ValueDef::Alias(next) = self.values[v].def else {
+                continue;
+            };
+            has_aliases = true;
+            if !matches!(self.values[next].def, ValueDef::Alias(_)) {
+                continue;
+            }
+            let mut target = next;
+            let mut steps = 0;
+            while let ValueDef::Alias(n) = self.values[target].def {
+                target = n;
+                steps += 1;
+                if steps >= max_steps {
+                    break;
+                }
+            }
+            if matches!(self.values[target].def, ValueDef::Alias(_)) {
+                // Unverified cycle: leave untouched for the verifier.
+                continue;
+            }
+            let mut cur = v;
+            while let ValueDef::Alias(n) = self.values[cur].def {
+                if n == target {
+                    break;
+                }
+                self.values[cur].def = ValueDef::Alias(target);
+                changed = true;
+                cur = n;
+            }
+        }
+        if has_aliases {
+            let values = &self.values;
+            for &block in &self.layout {
+                for &inst in self.block_insts.get(self.blocks[block].insts) {
+                    self.insts[inst].data.for_each_operand_mut(|op| {
+                        if let ValueDef::Alias(target) = values[*op].def
+                            && !matches!(values[target].def, ValueDef::Alias(_))
+                        {
+                            *op = target;
+                            changed = true;
+                        }
+                    });
+                }
+            }
+        }
+        changed
     }
 
     /// Follows aliases to the value that is actually defined.
@@ -3584,12 +3647,20 @@ block3:
         for (&old, &new) in live.iter().zip(&renumbered) {
             assert_eq!(compacted.inst_number(new), old.index() as u32);
             assert_eq!(compacted.inst_name(new), old);
-            assert_eq!(compacted.inst_data(new), func.inst_data(old));
+            let mut expected = func.inst_data(old).clone();
+            expected.for_each_operand_mut(|op| *op = func.resolve(*op));
+            assert_eq!(compacted.inst_data(new), &expected);
             assert_eq!(compacted.inst_results(new), func.inst_results(old));
             assert_eq!(compacted.call_contract(new), func.call_contract(old));
             assert_eq!(compacted.inst_facts(new), func.inst_facts(old));
             let index = compacted.inst_index(new);
             assert_eq!(compacted.block_insts(compacted.inst_block(new))[index], new);
+        }
+        // Operands in compacted instructions no longer reference aliased values.
+        for (_, inst) in compacted.layout_insts() {
+            compacted.inst_data(inst).for_each_operand(|op| {
+                assert!(!matches!(compacted.value_def(op), ValueDef::Alias(_)));
+            });
         }
         assert!(live.iter().any(|&i| func.call_contract(i).is_some()));
         assert!(live.iter().any(|&i| func.inst_facts(i).is_some()));
@@ -3623,6 +3694,57 @@ block3:
             before
         );
         verify(&compacted).unwrap();
+    }
+
+    #[test]
+    fn compress_aliases_flattens_chains_and_rewrites_operands_in_place() {
+        let source = "decl @callee(i64) -> i64
+func @f(i64) -> i64 {
+block0(v0: i64):
+    v1 = iconst.i64 1
+    v2 = iadd v0, v1
+    v3 = iadd v0, v1
+    v4 = iadd v0, v1
+    v5 = call @callee(v4) contract(nosync)
+    v6 = iadd v5, v3 facts(range(0x0, 0x10))
+    return v6
+}
+";
+        let mut module = crate::parse(source).unwrap();
+        let mut func = module.functions.remove(0);
+        let v = Value::new;
+        // Build a multi-hop alias chain v4 -> v3 -> v2 by aliasing v4 -> v3, then v3 -> v2.
+        func.replace_all_uses(v(4), v(3));
+        func.replace_all_uses(v(3), v(2));
+        // v4 still points to v3 (2 hops to v2).
+        assert_eq!(func.value_def(v(4)), ValueDef::Alias(v(3)));
+        assert_eq!(func.value_def(v(3)), ValueDef::Alias(v(2)));
+        let call_inst = def_inst(&func, v(5));
+        let add_inst = def_inst(&func, v(6));
+        let stamp_before = func.cfg_stamp();
+        let text_before = func.to_string();
+
+        assert!(func.compress_aliases());
+        // Multi-hop alias chain is flattened to 1 hop and operands are rewritten in place.
+        assert_eq!(func.value_def(v(4)), ValueDef::Alias(v(2)));
+        assert_eq!(func.value_def(v(3)), ValueDef::Alias(v(2)));
+        assert_eq!(func.resolve(v(4)), v(2));
+        assert_eq!(&func.inst_data(call_inst).call_args().unwrap()[..], &[v(2)]);
+        assert_eq!(
+            func.inst_data(add_inst),
+            &InstData::Binary {
+                op: crate::BinaryOp::Iadd,
+                args: [v(5), v(2)],
+            }
+        );
+        // Contracts, facts, CFG stamp, and printed IR are preserved.
+        assert!(func.call_contract(call_inst).is_some());
+        assert!(func.inst_facts(add_inst).is_some());
+        assert_eq!(func.cfg_stamp(), stamp_before);
+        assert_eq!(func.to_string(), text_before);
+        verify(&func).unwrap();
+        // Idempotent: a second call reports no changes.
+        assert!(!func.compress_aliases());
     }
 
     #[test]
