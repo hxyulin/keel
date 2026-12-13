@@ -427,3 +427,28 @@ fn section_stack_restores_unique_section_identity() {
         &[0x90]
     );
 }
+
+#[test]
+fn float_directive_literals_are_not_rewritten_as_numeric_local_labels() {
+    let bytes = assemble_object(
+        r#"
+.text
+0:
+nop
+.data
+.float 0f-1.5, 0f+2.0
+.single 0f-0.25
+.double 0f+2.0, 0f-3.5
+"#,
+    )
+    .unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let data = file.section_by_name(".data").unwrap().data().unwrap();
+    let mut expected = Vec::new();
+    expected.extend_from_slice(&(-1.5f32).to_le_bytes());
+    expected.extend_from_slice(&2.0f32.to_le_bytes());
+    expected.extend_from_slice(&(-0.25f32).to_le_bytes());
+    expected.extend_from_slice(&2.0f64.to_le_bytes());
+    expected.extend_from_slice(&(-3.5f64).to_le_bytes());
+    assert_eq!(data, expected);
+}

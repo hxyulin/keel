@@ -527,3 +527,53 @@ fn scoped_x86_source_permissions_also_require_assembler_capabilities() {
         assert!(streaming.finish().unwrap_err().message.contains("avx512f"));
     }
 }
+
+#[test]
+fn evex_and_vex_reject_apx_egprs_and_report_apx_feature_requirements() {
+    use keel_asm::x86::assemble_object_with_features;
+    use keel_asm_ir::x86::{self, evex};
+
+    let all_features = Features::parse("avx512f,avx512bw,avx512vl,apx_f").unwrap();
+    let avx512_only = Features::parse("avx512f,avx512bw,avx512vl").unwrap();
+
+    for source in [
+        "vaddps zmm0, zmm1, zmmword ptr [r16]",
+        "vaddps zmm0, zmm1, zmmword ptr [rax + r16]",
+        "kmovd k1, r16d",
+        "vpbroadcastd zmm0, r16d",
+    ] {
+        let instruction = Instruction::parse_intel(source).unwrap();
+        assert!(evex::form(&instruction).is_none(), "{source}");
+        for required in [
+            instruction.required_features(),
+            x86::required_features(instruction.opcode, &instruction.operands),
+        ] {
+            assert!(
+                required.apx_f && required.xsave && required.osxsave,
+                "{source}: {required:?}"
+            );
+        }
+        assert!(
+            assemble_object_with_features(source, all_features).is_err(),
+            "{source} must be rejected even with APX enabled"
+        );
+        assert!(
+            assemble_object_with_features(source, avx512_only).is_err(),
+            "{source} must be rejected without APX"
+        );
+    }
+
+    // VEX memory forms also reject EGPRs instead of truncating r16 to rax.
+    assert!(
+        assemble_object_with_features("vmovdqa ymm0, ymmword ptr [r16]", all_features).is_err()
+    );
+
+    // Positive controls: low GPRs encode cleanly with AVX-512 only.
+    for source in [
+        "vaddps zmm0, zmm1, zmmword ptr [rax]",
+        "kmovd k1, eax",
+        "vpbroadcastd zmm0, eax",
+    ] {
+        assemble_object_with_features(source, avx512_only).unwrap();
+    }
+}

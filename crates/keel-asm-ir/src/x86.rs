@@ -281,7 +281,7 @@ fn integer_literal(s: &str) -> Result<i128, String> {
     };
     let (radix, s) = if let Some(s) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         (16, s)
-    } else if let Some(s) = s.strip_prefix("0b") {
+    } else if let Some(s) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
         (2, s)
     } else if s.len() > 1 && s.starts_with('0') {
         // GAS and LLVM MC read a leading zero as octal, so `010` is 8 and `08` is invalid.
@@ -883,27 +883,7 @@ pub use core::{CoreOpcode, LoopKind, Repeat, StringKind};
 mod v3;
 pub use v3::{V3_FORMS, V3Form, V3Opcode, V3Operand, vex_form};
 
-/// Includes operand-specific requirements (e.g. AVX2 register broadcasts).
-///
-/// Like [`Instruction::required_features`], this is a feature query, not operand
-/// validation: unmatched forms retain the opcode's requirements. Lock and
-/// segment overrides do not participate in feature selection.
-pub fn required_features(opcode: Opcode, operands: &[Operand]) -> Features {
-    let opcode = evex::promote(opcode, operands);
-    if let Opcode::Evex(op) = opcode {
-        return evex::form(&Instruction {
-            opcode,
-            operands: operands.to_vec(),
-            lock: false,
-        })
-        .map_or(op.kind.required_features(), |f| f.requirements());
-    }
-    let base = opcode.required_features();
-    let mut required = if base.avx {
-        v3::form(opcode, operands).map_or(base, |f| v3::requirement(f.isa))
-    } else {
-        base
-    };
+fn apply_egpr_features(operands: &[Operand], required: &mut Features) {
     let egpr = |r: Register| r.class == RegisterClass::Gpr && r.number >= 16;
     if operands.iter().any(|operand| match operand {
         Operand::Register(r) => egpr(*r),
@@ -914,15 +894,43 @@ pub fn required_features(opcode: Opcode, operands: &[Operand]) -> Features {
         required.xsave = true;
         required.osxsave = true;
     }
+}
+
+/// Includes operand-specific requirements (e.g. AVX2 register broadcasts).
+///
+/// Like [`Instruction::required_features`], this is a feature query, not operand
+/// validation: unmatched forms retain the opcode's requirements. Lock and
+/// segment overrides do not participate in feature selection.
+pub fn required_features(opcode: Opcode, operands: &[Operand]) -> Features {
+    let opcode = evex::promote(opcode, operands);
+    let mut required = if let Opcode::Evex(op) = opcode {
+        evex::form(&Instruction {
+            opcode,
+            operands: operands.to_vec(),
+            lock: false,
+        })
+        .map_or(op.kind.required_features(), |f| f.requirements())
+    } else {
+        let base = opcode.required_features();
+        if base.avx {
+            v3::form(opcode, operands).map_or(base, |f| v3::requirement(f.isa))
+        } else {
+            base
+        }
+    };
+    apply_egpr_features(operands, &mut required);
     required
 }
 
 impl Instruction {
     /// Includes operand-specific requirements (e.g. AVX2 register broadcasts).
     pub fn required_features(&self) -> Features {
-        if let Opcode::Evex(op) = self.opcode {
-            return evex::form(self).map_or(op.kind.required_features(), |f| f.requirements());
-        }
-        required_features(self.opcode, &self.operands)
+        let mut required = if let Opcode::Evex(op) = self.opcode {
+            evex::form(self).map_or(op.kind.required_features(), |f| f.requirements())
+        } else {
+            return required_features(self.opcode, &self.operands);
+        };
+        apply_egpr_features(&self.operands, &mut required);
+        required
     }
 }

@@ -138,8 +138,11 @@ impl Debug {
         })
     }
 
-    pub(super) fn typed_loc(&mut self, row: Row) -> Result<(), String> {
+    pub(super) fn typed_loc(&mut self, mut row: Row) -> Result<(), String> {
         self.check_file(row.file)?;
+        if self.folded.contains(&row.file) {
+            row.file = 0;
+        }
         self.record(row);
         Ok(())
     }
@@ -166,8 +169,9 @@ impl Debug {
 
     pub(super) fn emit(&mut self, section: usize, offset: u64) {
         if let Some(mut row) = self.pending.take() {
-            row.section = section;
-            row.address = offset;
+            if row.section == section {
+                row.address = offset;
+            }
             self.rows.push(row);
         }
     }
@@ -206,6 +210,9 @@ fn patch32(b: &mut [u8], at: usize, n: usize) -> Result<(), String> {
 }
 pub(super) fn finish(a: &mut Assembler) -> Result<(), String> {
     let mut d = std::mem::take(&mut a.debug);
+    if let Some(row) = d.pending.take() {
+        d.rows.push(row);
+    }
     if d.root.is_none() && d.rows.is_empty() {
         return Ok(());
     }

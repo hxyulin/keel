@@ -166,7 +166,7 @@ impl EvexForm {
                         )
                         || RegisterClass::from_isa_kind(spec.kind) != Some(r.class)
                         || (r.class == RegisterClass::Gpr
-                            && spec.gpr_width(32, 64) != Some(r.width))
+                            && (r.number >= 16 || spec.gpr_width(32, 64) != Some(r.width)))
                     {
                         return false;
                     }
@@ -210,8 +210,9 @@ impl EvexForm {
                     {
                         return false;
                     }
-                    if m.base.is_some_and(|base| !base.is_valid())
-                        || m.invalid_address_base()
+                    if m.base.is_some_and(|base| {
+                        !base.is_valid() || (base.class == RegisterClass::Gpr && base.number >= 16)
+                    }) || m.invalid_address_base()
                         || m.mixed_address_widths()
                         || m.invalid_address_index()
                     {
@@ -226,7 +227,9 @@ impl EvexForm {
                         }
                         (None, None) => {}
                         (None, Some(index))
-                            if index.class == RegisterClass::Gpr && index.is_valid() => {}
+                            if index.class == RegisterClass::Gpr
+                                && index.is_valid()
+                                && index.number < 16 => {}
                         _ => return false,
                     }
                 }

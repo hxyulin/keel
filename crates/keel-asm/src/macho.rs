@@ -146,6 +146,8 @@ pub(super) fn write(assembly: &Assembly) -> Result<Vec<u8>, Error> {
             || (symbol.weak_reference
                 && (symbol.offset.is_some() || !symbol.global || symbol.common.is_some()))
             || (symbol.weak_can_be_hidden && !symbol.weak_definition)
+            // Unlike native `unit.rs`, Mach-O objects match Apple Clang/MC by
+            // preserving `N_WEAK_DEF` on local, undefined, and common symbols.
             || symbol.offset.is_some() != symbol.section.is_some()
             || symbol.common.is_some_and(|(size, alignment)| {
                 size == 0 || alignment > 15 || symbol.section.is_some() || !symbol.global

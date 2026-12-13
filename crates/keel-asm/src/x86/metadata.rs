@@ -107,7 +107,9 @@ pub(super) fn cfi(a: &mut Assembler, op: &str, args: &str) -> Result<(), String>
         a.frames.push(f);
         return Ok(());
     }
-    f.advance(at)?;
+    if !matches!(op, ".cfi_personality" | ".cfi_lsda") {
+        f.advance(at)?;
+    }
     let p = x86::split(args, ',');
     match op {
         ".cfi_def_cfa_offset" => {
@@ -334,7 +336,7 @@ pub(super) fn shared_cfi(a: &mut Assembler, c: &keel_asm_ir::Cfi) -> Result<(), 
         }
         Cfi::DefCfa { register, offset } => f.define_cfa(Some(*register), (*offset).into()),
         Cfi::Restore(register) => {
-            if *register > 95 {
+            if *register > 95 && !(130..=145).contains(register) {
                 return Err("invalid CFI register".into());
             }
             Rule::Restore(*register).emit(&mut f.code);

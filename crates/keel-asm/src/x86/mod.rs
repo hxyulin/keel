@@ -527,12 +527,13 @@ impl Concrete {
                 return None;
             }
             let c = a.expression.constant;
+            // Modifier uses bits 8..12 (currently 0..=8); bit 15 is free in both modes.
             let header = header | (a.modifier as u64) << 8;
             let wide = !CLASSIFIED && i64::try_from(c).is_err();
             key.push(if CLASSIFIED {
                 header | (constant_class(c) as u64) << 48
             } else {
-                header | u64::from(wide) << 11
+                header | u64::from(wide) << 15
             })?;
             if let x86::Operand::Memory(m) = o {
                 key.push(m.base.map_or(0, register) | m.index.map_or(0, register) << 32)?;
@@ -639,9 +640,20 @@ fn check_instruction_features(
     source_features: Option<Features>,
 ) -> Result<(), String> {
     let required = if matches!(instruction.opcode, x86::Opcode::Evex(_)) {
-        x86::evex::form(instruction)
+        let mut required = x86::evex::form(instruction)
             .ok_or_else(|| format!("{} has no supported x86 operand form", instruction.opcode))?
-            .requirements()
+            .requirements();
+        let egpr = |r: x86::Register| r.class == x86::RegisterClass::Gpr && r.number >= 16;
+        if instruction.operands.iter().any(|operand| match operand {
+            x86::Operand::Register(r) => egpr(*r),
+            x86::Operand::Memory(m) => m.base.into_iter().chain(m.index).any(egpr),
+            x86::Operand::Immediate(_) => false,
+        }) {
+            required.apx_f = true;
+            required.xsave = true;
+            required.osxsave = true;
+        }
+        required
     } else {
         instruction.required_features()
     };
@@ -1657,18 +1669,7 @@ fn literal_parts(text: &str) -> (bool, u32, &str) {
     } else {
         (false, text.strip_prefix('+').unwrap_or(text))
     };
-    let (radix, digits) = if let Some(s) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        (16, s)
-    } else if let Some(s) = digits.strip_prefix("0b") {
-        (2, s)
-    } else if digits.len() > 1 && digits.starts_with('0') {
-        (8, &digits[1..])
-    } else {
-        (10, digits)
-    };
+    let (digits, radix) = crate::integer_radix(digits);
     (negative, radix, digits)
 }
 
@@ -3349,10 +3350,12 @@ impl Assembler {
         }
         if let Some(n) = e.subtract {
             let (s, v) = self.try_eval_symbol(n, depth)?;
-            if s != section {
-                return None;
+            if s.is_some() {
+                if s != section {
+                    return None;
+                }
+                section = None;
             }
-            section = None;
             value -= v
         }
         Some((section, value))
@@ -3381,10 +3384,12 @@ impl Assembler {
         }
         if let Some(n) = e.subtract {
             let (s, v) = self.eval_symbol(n, depth)?;
-            if s != section {
-                return Err("symbol difference requires the same section".into());
+            if s.is_some() {
+                if s != section {
+                    return Err("symbol difference requires the same section".into());
+                }
+                section = None;
             }
-            section = None;
             value -= v
         }
         Ok((section, value))
@@ -3775,7 +3780,15 @@ impl Assembler {
                 .add
                 .ok_or_else(|| Error::new(f.line, "relocation requires a positive symbol"))?;
             let defined = self.try_eval_symbol(name, 0);
+            let mut subtract = expr.subtract;
+            if let Some(sub) = subtract
+                && let Some((None, value)) = self.try_eval_symbol(sub, 0)
+            {
+                addend -= value;
+                subtract = None;
+            }
             if self.arm.is_some()
+                && subtract.is_none()
                 && matches!(kind, 273 | 274 | 279 | 280 | 282 | 283)
                 && defined.is_some_and(|(s, _)| s == Some(f.section))
                 && self.local_symbol(name, 0)
@@ -3797,7 +3810,7 @@ impl Assembler {
                     ));
                 }
                 Some(crate::parser::shift_value(value, shift).map_err(|e| Error::new(f.line, e))?)
-            } else if expr.subtract.is_some() {
+            } else if subtract.is_some() {
                 self.try_eval(expr, 0)
                     .filter(|(s, _)| s.is_none())
                     .map(|(_, n)| n)
@@ -3851,7 +3864,7 @@ impl Assembler {
                     .copy_from_slice(&value.to_le_bytes()[..usize::from(f.width)]);
                 continue;
             }
-            if let Some(sub) = expr.subtract {
+            if let Some(sub) = subtract {
                 let (sec, value) = self
                     .eval_symbol(sub, 0)
                     .map_err(|e| Error::new(f.line, e))?;
@@ -3938,7 +3951,7 @@ mod tests {
             (".int", 4),
             (".quad", 8),
         ] {
-            for literal in ["0", "+1", "-1", "010", "0Xf", "0b11"] {
+            for literal in ["0", "+1", "-1", "010", "0Xf", "0b11", "0B1"] {
                 let (bytes, actual_width) = literal_data(&format!("{op} {literal}\n")).unwrap();
                 let address = x86::address(literal).unwrap();
                 assert_eq!(actual_width, width);
@@ -3956,8 +3969,10 @@ mod tests {
             ".byte --1",
             ".byte + 1",
             ".byte 0x+1",
+            ".byte 0X+1",
+            ".byte 0b+1",
+            ".byte 0B+1",
             ".byte 08",
-            ".byte 0B1",
             ".byte 256",
             ".byte -129",
             ".short -32769",
@@ -3969,5 +3984,40 @@ mod tests {
         ] {
             assert!(literal_data(text).is_none(), "{text}");
         }
+        assert_eq!(x86::integer("0B101").unwrap(), 5);
+        assert_eq!(x86::integer("0Xff").unwrap(), 255);
+        for invalid in ["0x+1", "0X+1", "0b+1", "0B+1"] {
+            assert!(x86::integer(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn concrete_key_does_not_overlap_modifier_and_wide_constant_flag() {
+        let wide_none = x86::Instruction {
+            opcode: x86::Opcode::Mov,
+            operands: vec![x86::Operand::Immediate(Address {
+                expression: keel_asm_ir::Expression {
+                    constant: i128::from(u64::MAX),
+                    ..Default::default()
+                },
+                modifier: Modifier::None,
+            })],
+            lock: false,
+        };
+        let narrow_tlsdesc = x86::Instruction {
+            opcode: x86::Opcode::Mov,
+            operands: vec![x86::Operand::Immediate(Address {
+                expression: keel_asm_ir::Expression {
+                    constant: 0,
+                    ..Default::default()
+                },
+                modifier: Modifier::TlsDesc,
+            })],
+            lock: false,
+        };
+        let a = Concrete::of((&wide_none).into()).unwrap();
+        let b = Concrete::of((&narrow_tlsdesc).into()).unwrap();
+        assert_ne!(a.words[0], b.words[0]);
+        assert_ne!(a, b);
     }
 }

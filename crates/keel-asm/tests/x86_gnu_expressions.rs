@@ -546,4 +546,70 @@ ret
     ] {
         assert!(assemble_object(source).is_err(), "{source}");
     }
+    let bytes = assemble_object(".data\n.octa 0B1010, 0Xff\n").unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let data = file.section_by_name(".data").unwrap().data().unwrap();
+    assert_eq!(&data[..16], 0b1010u128.to_le_bytes());
+    assert_eq!(&data[16..32], 0xffu128.to_le_bytes());
+}
+
+#[test]
+fn section_symbol_minus_absolute_symbol_evaluates_and_folds_relocation_addends() {
+    let source = r#"
+.set K, 4
+.text
+.fill 8, 1, 0x90
+target:
+nop
+.globl alias_sym
+.set alias_sym, target - K
+jmp target - K
+.data
+.quad target - K
+.quad extern_sym - K
+.quad alias_sym
+"#;
+    let bytes = assemble_object(source).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let alias = file.symbol_by_name("alias_sym").unwrap();
+    assert_eq!(alias.address(), 4);
+    assert_eq!(
+        file.section_by_index(alias.section_index().unwrap())
+            .unwrap()
+            .name()
+            .unwrap(),
+        ".text"
+    );
+
+    let data = file.section_by_name(".data").unwrap();
+    let relocs: Vec<_> = data
+        .relocations()
+        .map(|(offset, r)| {
+            let RelocationTarget::Symbol(idx) = r.target() else {
+                panic!()
+            };
+            let sym = file.symbol_by_index(idx).unwrap();
+            let target_name = if let Some(sec) = sym.section_index() {
+                file.section_by_index(sec)
+                    .unwrap()
+                    .name()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                sym.name().unwrap().to_owned()
+            };
+            (offset, target_name, r.addend() + sym.address() as i64)
+        })
+        .collect();
+    assert_eq!(
+        relocs,
+        vec![
+            (0, ".text".to_owned(), 4),
+            (8, "extern_sym".to_owned(), -4),
+            (16, ".text".to_owned(), 4),
+        ]
+    );
+
+    // True cross-section differences remain rejected for .quad.
+    assert!(assemble_object(".text\na: nop\n.data\nb: .byte 0\n.quad a - b\n").is_err());
 }

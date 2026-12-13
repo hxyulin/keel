@@ -656,3 +656,154 @@ fn cfi_adjust_uses_restored_cfa_register_and_offset() {
     }
     assert!(assemble_object(".cfi_startproc\n.cfi_restore_state\nret\n.cfi_endproc").is_err());
 }
+
+#[test]
+fn dwarf_loc_flushes_across_sections_at_eof_and_remaps_folded_typed_files() {
+    use keel_asm::x86::assemble_program_object;
+    use keel_asm_ir::{Item, Program};
+    use object::RelocationTarget;
+
+    // Section-crossing .loc must stay in .text.a instead of overwriting into .text.b.
+    let bytes = assemble_object(
+        ".file 1 \"/src/x.c\"\n.section .text.a,\"ax\",@progbits\n.loc 1 10 0\n.section .text.b,\"ax\",@progbits\nnop\n",
+    )
+    .unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let line = file.section_by_name(".debug_line").unwrap();
+    let reloc_sections: Vec<_> = line
+        .relocations()
+        .map(|(_, r)| match r.target() {
+            RelocationTarget::Symbol(idx) => {
+                let sym = file.symbol_by_index(idx).unwrap();
+                file.section_by_index(sym.section_index().unwrap())
+                    .unwrap()
+                    .name()
+                    .unwrap()
+                    .to_owned()
+            }
+            _ => panic!("expected symbol relocation"),
+        })
+        .collect();
+    assert_eq!(reloc_sections, vec![".text.a"]);
+    let dump = decoded_object(
+        ".file 1 \"/src/x.c\"\n.section .text.a,\"ax\",@progbits\n.loc 1 10 0\n.section .text.b,\"ax\",@progbits\nnop\n",
+        "--debug-line",
+        "loc-section-crossing",
+    );
+    assert!(
+        dump.lines()
+            .any(|s| s.starts_with("0x0000000000000000")
+                && s.split_whitespace().nth(1) == Some("10")),
+        "{dump}"
+    );
+
+    // Trailing .loc at EOF is flushed even with no following instruction.
+    for (name, source) in [
+        ("loc-eof-only", ".file 1 \"/src/x.c\"\n.text\n.loc 1 20 0\n"),
+        (
+            "loc-eof-after-nop",
+            ".file 1 \"/src/x.c\"\n.text\nnop\n.loc 1 20 0\n",
+        ),
+    ] {
+        let dump = decoded_object(source, "--debug-line", name);
+        assert!(
+            dump.lines()
+                .any(|s| s.starts_with("0x") && s.split_whitespace().nth(1) == Some("20")),
+            "{source}\n{dump}"
+        );
+    }
+
+    // Typed Program Directive::Loc referencing a DWARF 5 root-folded file remaps to file 0
+    // (producing the exact same .debug_line bytes as text `.loc 1 7 2`).
+    let mut program = Program::new();
+    program.text(
+        ".file 0 \"/w\" \"a.c\" md5 0x0102030405060708090a0b0c0d0e0f10\n\
+         .file 1 \"/w\" \"a.c\" md5 0X0102030405060708090a0b0c0d0e0f10\n",
+    );
+    program
+        .items
+        .push(Item::Directive(keel_asm_ir::Directive::Loc {
+            file: 1,
+            line: 7,
+            column: 2,
+            prologue_end: false,
+        }));
+    program.text("ret\n");
+    let typed_bytes = assemble_program_object(&program).unwrap();
+    let text_bytes = assemble_object(
+        ".file 0 \"/w\" \"a.c\" md5 0x0102030405060708090a0b0c0d0e0f10\n\
+         .file 1 \"/w\" \"a.c\" md5 0X0102030405060708090a0b0c0d0e0f10\n\
+         .loc 1 7 2\nret\n",
+    )
+    .unwrap();
+    let typed_file = object::File::parse(&*typed_bytes).unwrap();
+    let text_file = object::File::parse(&*text_bytes).unwrap();
+    assert_eq!(
+        typed_file
+            .section_by_name(".debug_line")
+            .unwrap()
+            .data()
+            .unwrap(),
+        text_file
+            .section_by_name(".debug_line")
+            .unwrap()
+            .data()
+            .unwrap(),
+    );
+    // Binary/uppercase-hex MD5 literals work; signed radix prefixes like `0x+1` fail.
+    assert!(assemble_object(".file 0 \"/w\" \"a.c\" md5 0B1010\n.text\n.loc 0 1 0\nret\n").is_ok());
+    assert!(assemble_object(".file 0 \"/w\" \"a.c\" md5 0x+1\n.text\n.loc 0 1 0\nret\n").is_err());
+}
+
+#[test]
+fn cfi_personality_lsda_do_not_advance_and_typed_restore_accepts_apx_registers() {
+    use keel_asm::x86::assemble_program_object;
+    use keel_asm_ir::{Cfi, Directive, Item, Program};
+
+    let at_start = assemble_object(
+        ".cfi_startproc\n.cfi_personality 155, gxx\n.cfi_lsda 27, lsda\nnop\nret\n.cfi_endproc",
+    )
+    .unwrap();
+    let after_nop = assemble_object(
+        ".cfi_startproc\nnop\n.cfi_personality 155, gxx\n.cfi_lsda 27, lsda\nret\n.cfi_endproc",
+    )
+    .unwrap();
+    let a = object::File::parse(&*at_start).unwrap();
+    let b = object::File::parse(&*after_nop).unwrap();
+    assert_eq!(
+        a.section_by_name(".eh_frame").unwrap().data().unwrap(),
+        b.section_by_name(".eh_frame").unwrap().data().unwrap(),
+    );
+
+    // Typed Cfi::Restore accepts APX DWARF register numbers 130..=145.
+    let mut program = Program::new();
+    program
+        .items
+        .push(Item::Directive(Directive::Cfi(Cfi::Start)));
+    program.text("nop\n");
+    program
+        .items
+        .push(Item::Directive(Directive::Cfi(Cfi::Restore(130))));
+    program
+        .items
+        .push(Item::Directive(Directive::Cfi(Cfi::Restore(145))));
+    program.text("ret\n");
+    program
+        .items
+        .push(Item::Directive(Directive::Cfi(Cfi::End)));
+    let bytes = assemble_program_object(&program).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let eh = file.section_by_name(".eh_frame").unwrap().data().unwrap();
+    // DW_CFA_restore_extended (0x06) + ULEB128(130 = 0x82, 0x01) and ULEB128(145 = 0x91, 0x01).
+    assert!(eh.windows(3).any(|w| w == [0x06, 0x82, 0x01]));
+    assert!(eh.windows(3).any(|w| w == [0x06, 0x91, 0x01]));
+
+    for invalid in [96, 129, 146] {
+        let mut bad = Program::new();
+        bad.items.push(Item::Directive(Directive::Cfi(Cfi::Start)));
+        bad.items
+            .push(Item::Directive(Directive::Cfi(Cfi::Restore(invalid))));
+        bad.items.push(Item::Directive(Directive::Cfi(Cfi::End)));
+        assert!(assemble_program_object(&bad).is_err(), "reg {invalid}");
+    }
+}

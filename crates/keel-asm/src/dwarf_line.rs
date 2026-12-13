@@ -238,22 +238,17 @@ pub(crate) fn parse_file(format: Format, args: &str) -> Result<FileDirective, St
 
 fn file_checksum(format: Format, token: &str) -> Result<[u8; 16], String> {
     let macho = matches!(format, Format::MachO);
-    let (digits, radix) = if macho {
-        let (digits, radix) = crate::integer_radix(token);
-        if digits.is_empty()
-            || !token.as_bytes()[0].is_ascii_digit()
-            || !digits.bytes().all(|b| b.is_ascii_alphanumeric())
-        {
-            return Err("expected integer md5 checksum".into());
-        }
-        (digits, radix)
-    } else if let Some(digits) = token.strip_prefix("0x") {
-        (digits, 16)
-    } else if token.starts_with('0') && token.len() > 1 {
-        (&token[1..], 8)
-    } else {
-        (token, 10)
-    };
+    let (digits, radix) = crate::integer_radix(token);
+    if digits.is_empty()
+        || !token.as_bytes()[0].is_ascii_digit()
+        || !digits.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(if macho {
+            "expected integer md5 checksum".into()
+        } else {
+            "invalid 128-bit MD5 checksum".into()
+        });
+    }
     u128::from_str_radix(digits, radix)
         .map(u128::to_be_bytes)
         .map_err(|_| {

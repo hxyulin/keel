@@ -146,8 +146,14 @@ fn integer(s: &str) -> Result<i64, String> {
     if digits.starts_with(['-', '+']) {
         return Err(format!("invalid integer `{s}`"));
     }
-    let value = i64::from_str_radix(digits, radix).map_err(|_| format!("invalid integer `{s}`"))?;
-    Ok(if negative { -value } else { value })
+    let magnitude =
+        u64::from_str_radix(digits, radix).map_err(|_| format!("invalid integer `{s}`"))?;
+    let value = if negative {
+        -i128::from(magnitude)
+    } else {
+        i128::from(magnitude)
+    };
+    i64::try_from(value).map_err(|_| format!("invalid integer `{s}`"))
 }
 fn unsigned(s: &str, max: i64) -> Result<u32, String> {
     let n = integer(s)?;
@@ -2259,5 +2265,16 @@ mod name_order_tests {
                 assert_eq!(super::name_order(a, b), a.cmp(b), "{a:?} {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn integer_accepts_i64_min_and_rejects_out_of_range() {
+        assert_eq!(super::integer("-9223372036854775808").unwrap(), i64::MIN);
+        assert_eq!(super::integer("#-9223372036854775808").unwrap(), i64::MIN);
+        assert_eq!(super::integer("-0x8000000000000000").unwrap(), i64::MIN);
+        assert_eq!(super::integer("9223372036854775807").unwrap(), i64::MAX);
+        assert!(super::integer("9223372036854775808").is_err());
+        assert!(super::integer("-9223372036854775809").is_err());
+        assert!(super::integer("0x+1").is_err());
     }
 }

@@ -270,6 +270,15 @@ impl Locals {
         Ok(())
     }
     pub fn rewrite<'s>(&mut self, source: &'s str, line: usize) -> Result<Cow<'s, str>, Error> {
+        // Floating-point data directives accept `0f`/`0d`/`0e` literal prefixes
+        // (such as `0f-1.5`) and never reference numeric local labels.
+        if let Some((op, _)) = source.trim_start().split_once(char::is_whitespace)
+            && (op.eq_ignore_ascii_case(".float")
+                || op.eq_ignore_ascii_case(".single")
+                || op.eq_ignore_ascii_case(".double"))
+        {
+            return Ok(Cow::Borrowed(source));
+        }
         let mut out = String::new();
         // `out` replaces the source before this position.
         let mut copied = 0;
