@@ -754,6 +754,7 @@ impl Linker<'_> {
     fn place_sections(&mut self, commons: Commons) -> Result<()> {
         // Each output's C strings, by contents, at their placed offsets.
         let mut strings: BTreeMap<usize, crate::fx::Map<Box<[u8]>, usize>> = BTreeMap::new();
+        let mut padded_tls = BTreeSet::new();
         for oi in 0..self.objects.len() {
             for si in 0..self.objects[oi].sections.len() {
                 if self.discarded.contains(&(oi, si)) {
@@ -764,6 +765,12 @@ impl Linker<'_> {
                     return fail_kind(
                         ErrorKind::InvalidInput,
                         "arm64 TLS descriptors must be 8-byte aligned triples of pointers",
+                    );
+                }
+                if s.flags & 255 == 9 && !s.size.is_multiple_of(8) {
+                    return fail_kind(
+                        ErrorKind::InvalidInput,
+                        "incomplete Mach-O initializer pointer",
                     );
                 }
                 if s.segment == "__DWARF" {
@@ -798,7 +805,7 @@ impl Linker<'_> {
                 // Section here would also duplicate its payload and relocations.
                 let name = s.name.clone();
                 let flags = s.flags & !(0x300 | 0x02000000);
-                let alignment = if s.flags & 255 == 0x13 {
+                let alignment = if matches!(flags & 255, 9 | 0x13) {
                     s.alignment.max(3)
                 } else {
                     s.alignment
@@ -807,6 +814,22 @@ impl Linker<'_> {
                 let s = &mut self.objects[oi].sections[si];
                 let out = &mut self.outputs[id];
                 let offset = align(out.size, 1 << s.alignment);
+                // Both tables are walked by stride. Initializers must also
+                // keep input order, so we cannot move them to fill a gap.
+                if offset != out.size {
+                    match flags & 255 {
+                        0x13 => {
+                            padded_tls.insert(id);
+                        }
+                        9 => {
+                            return fail_kind(
+                                ErrorKind::Unsupported,
+                                "alignment would pad the initializer table",
+                            );
+                        }
+                        _ => {}
+                    }
+                }
                 // Plan placement now; append bytes once after relocation.
                 let end = if s.flags & 255 == 2
                     && let Some(atoms) = s.string_atoms()
@@ -860,6 +883,9 @@ impl Linker<'_> {
                 s.offset = offset;
             }
         }
+        for id in padded_tls {
+            self.pack_tls_descriptors(id)?;
+        }
         if self.options.debug_directory.is_none()
             && self.objects.iter().any(|object| {
                 object
@@ -892,6 +918,44 @@ impl Linker<'_> {
             }
             self.globals.insert(name.into(), Target::Common(off))?;
         }
+        Ok(())
+    }
+
+    /// Only revisit descriptor tables that required padding. At each
+    /// boundary prefer the strictest alignment that fits, retaining input
+    /// order within each alignment. The unpadded result can only shrink.
+    fn pack_tls_descriptors(&mut self, id: usize) -> Result<()> {
+        let mut groups = BTreeMap::<u32, Vec<_>>::new();
+        for s in self.objects.iter_mut().flat_map(|o| &mut o.sections).rev() {
+            if s.output == Some(id) {
+                groups.entry(s.alignment).or_default().push(s);
+            }
+        }
+        let mut end = 0usize;
+        while !groups.is_empty() {
+            let Some((&alignment, group)) = groups.range_mut(..=end.trailing_zeros()).next_back()
+            else {
+                return fail_kind(
+                    ErrorKind::Unsupported,
+                    "cannot align TLS descriptors without padding",
+                );
+            };
+            let section = group.pop().expect("nonempty alignment group");
+            if group.is_empty() {
+                groups.remove(&alignment);
+            }
+            section.offset = end;
+            if section.atoms.is_empty() {
+                end += section.size;
+            } else {
+                // Dead stripping splits descriptors only at record boundaries.
+                for atom in section.atoms.iter_mut().filter(|a| a.live) {
+                    atom.offset = end;
+                    end += atom.end - atom.start;
+                }
+            }
+        }
+        self.outputs[id].size = end;
         Ok(())
     }
 

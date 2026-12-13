@@ -274,6 +274,38 @@ fn rejected_initializer_leaves_the_arena_and_symbols_untouched() {
 }
 
 #[test]
+fn aligned_tls_descriptors_keep_their_templates_after_reordering() {
+    let jit = small_jit();
+    let descriptor = |name: &str, value: i32, alignment| {
+        let mut object = object(
+            name,
+            &format!(
+                "_Thread_local int {name} = {value}; int get_{name}(void) {{ return {name}; }}"
+            ),
+        );
+        object
+            .sections
+            .iter_mut()
+            .find(|s| s.flags & 255 == 0x13)
+            .unwrap()
+            .alignment = alignment;
+        Unit::Object {
+            name: name.into(),
+            object,
+        }
+    };
+    let load = |align| jit.load(vec![descriptor("a", 31, align), descriptor("b", 47, 4)]);
+    // Two 24-byte records cannot both start on a 16-byte boundary.
+    let error = load(4).unwrap_err();
+    assert!(error.contains("TLS descriptors"), "{error}");
+    let id = load(3).unwrap();
+    assert_eq!(jit.image_range(id).unwrap().0, jit.arena().start());
+    let a: extern "C" fn() -> i32 = function(&jit, "_get_a");
+    let b: extern "C" fn() -> i32 = function(&jit, "_get_b");
+    assert_eq!((a(), b()), (31, 47));
+}
+
+#[test]
 fn thread_locals_are_per_thread() {
     let jit = small_jit();
     jit.load(vec![unit(

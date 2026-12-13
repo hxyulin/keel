@@ -1007,6 +1007,35 @@ fn missing_weak_import_is_permitted_but_a_strong_reference_still_fails() {
     );
 }
 #[test]
+fn tls_descriptors_stay_contiguous_across_inputs() {
+    use object::{Object, ObjectSection, ObjectSymbol};
+
+    let a = object(
+        ".globl _main\n_main: ret\n.section __DATA,__thread_vars,thread_local_variables\n.p2align 3\n.globl _a\n_a: .quad 0, 0, 0\n",
+    );
+    let b = object(
+        ".section __DATA,__thread_vars,thread_local_variables\n.p2align 4\n.globl _b\n_b: .quad 0, 0, 0\n",
+    );
+    let a = Input {
+        name: "a.o",
+        bytes: &a,
+    };
+    let b = Input {
+        name: "b.o",
+        bytes: &b,
+    };
+    for inputs in [[a, b], [b, a]] {
+        let image = keel_link::link(&inputs, options()).unwrap();
+        let file = object::File::parse(&*image.bytes).unwrap();
+        let descriptors = file.section_by_name("__thread_vars").unwrap();
+        let address = |name| file.symbol_by_name(name).unwrap().address();
+        assert_eq!(descriptors.size(), 48);
+        assert_eq!(address("_b") % 16, 0);
+        assert_eq!(address("_a").abs_diff(address("_b")), 24);
+    }
+}
+
+#[test]
 fn tlvp_requires_a_descriptor_and_debug_paths_are_explicit() {
     let main = object(
         ".globl _main\n_main:\nadrp x0,_ordinary@TLVPPAGE\nldr x0,[x0,_ordinary@TLVPPAGEOFF]\nret\n.data\n.globl _ordinary\n_ordinary:\n.quad 0\n",

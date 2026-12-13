@@ -234,7 +234,8 @@ signatures leave the destination unchanged and remove the temporary file.
   file-backed `__TEXT` section marked `S_ATTR_PURE_INSTRUCTIONS` or
   `S_ATTR_SOME_INSTRUCTIONS`, including a custom code section, but not in
   zerofill.
-- `S_MOD_INIT_FUNC_POINTERS` sections are retained for dyld initializers. C
+- `S_MOD_INIT_FUNC_POINTERS` sections are retained in order for dyld initializers.
+  The linker rejects partial pointers and alignment gaps between inputs. C
   destructors use private initializer thunks calling libSystem `atexit`; see
   [C lifecycle](../frontends/c/extensions.md). When an input refers to
   `___dso_handle` and none defines it, the linker defines it as a private
@@ -366,7 +367,10 @@ contiguous VM range; the first template section uses the greatest
 template-section alignment. Descriptor bootstrap pointers bind to libSystem's
 `__tlv_bootstrap`; the third descriptor word is relocated to a template-relative
 offset with no rebase. Descriptor sections are aligned to eight bytes even when
-a Clang input advertises byte alignment. `MH_HAS_TLV_DESCRIPTORS` asks dyld to
+a Clang input advertises byte alignment. If alignment would insert padding
+between descriptor inputs, the linker repacks that table, placing the most
+strictly aligned input that fits at each boundary. It diagnoses a remaining
+gap before writing the image. `MH_HAS_TLV_DESCRIPTORS` asks dyld to
 initialize descriptor keys and thunks. TLVP page relocations address eager GOT
 slots; local descriptor pointers rebase and dylib descriptor imports bind
 normally. Export trie entries carry the thread-local kind, and TAPI
