@@ -11,7 +11,7 @@ use keel_ir::{
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering as AtomicOrdering},
 };
 
@@ -324,6 +324,8 @@ fn generate(
     })?;
     let mut path = path.as_bytes().to_vec();
     path.push(0);
+    let path_len = path.len();
+    let header_len = header.len();
     let prefix = writer_prefix(module);
     let counts = format!("{prefix}counts");
     let mut offset = 0;
@@ -332,19 +334,94 @@ fn generate(
         plan.instrument(&mut module.functions[index], &counts, offset);
         offset += count;
     }
-    let errno_fn = match target {
-        Target::Aarch64AppleDarwin => "__error",
-        Target::Aarch64LinuxGnu | Target::X86_64LinuxGnu => "__errno_location",
+    let writer = writer_template(target)?;
+    for decl in &writer.decls {
+        if !module.has_symbol(&decl.name) {
+            module.decls.push(decl.clone());
+        }
+    }
+    debug_assert!(writer.data.iter().all(|data| data.init.is_none()));
+    module.data.extend([
+        object(counts, false, 8, vec![DataItem::Zero(bytes)]),
+        object(
+            format!("{prefix}header"),
+            true,
+            1,
+            vec![DataItem::Bytes(header)],
+        ),
+        object(
+            format!("{prefix}path"),
+            true,
+            1,
+            vec![DataItem::Bytes(path)],
+        ),
+        object(
+            format!("{prefix}meta"),
+            true,
+            8,
+            vec![
+                DataItem::Int {
+                    ty: Type::I64,
+                    value: path_len as i64,
+                },
+                DataItem::Int {
+                    ty: Type::I64,
+                    value: header_len as i64,
+                },
+                DataItem::Int {
+                    ty: Type::I64,
+                    value: count as i64,
+                },
+            ],
+        ),
+    ]);
+    for template in &writer.functions {
+        let mut function = template.clone();
+        if let Some(suffix) = function.name.strip_prefix(TEMPLATE_PREFIX) {
+            function.name = format!("{prefix}{suffix}");
+        }
+        function.rename_symbols(|name| {
+            name.strip_prefix(TEMPLATE_PREFIX)
+                .map(|suffix| format!("{prefix}{suffix}"))
+        });
+        module.functions.push(function);
+    }
+    Ok(())
+}
+
+const TEMPLATE_PREFIX: &str = "KEEL_PGO_";
+
+fn target_slot(target: Target) -> (usize, &'static str) {
+    match target {
+        Target::Aarch64AppleDarwin => (0, "__error"),
+        Target::Aarch64LinuxGnu => (1, "__errno_location"),
+        Target::X86_64LinuxGnu => (2, "__errno_location"),
         Target::Wasm32UnknownUnknown => unreachable!("validated PGO target"),
-    };
-    let writer = include_str!("pgo/writer.c")
-        .replace("KEEL_PGO_", &prefix)
-        .replace("PROFILE_ERRNO_FN", errno_fn)
-        .replace("PROFILE_PATH_LEN", &path.len().to_string())
-        .replace("PROFILE_HEADER_LEN", &header.len().to_string())
-        .replace("PROFILE_COUNTERS", &count.to_string());
-    let writer = keel_c::compile(
-        &writer,
+    }
+}
+
+#[cfg(test)]
+static WRITER_COMPILES: [std::sync::atomic::AtomicUsize; 3] = [
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+];
+
+fn writer_template(target: Target) -> Result<Arc<Module>, String> {
+    static CACHE: [OnceLock<Arc<Module>>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static INIT: Mutex<()> = Mutex::new(());
+
+    let (slot, errno_fn) = target_slot(target);
+    if let Some(module) = CACHE[slot].get() {
+        return Ok(Arc::clone(module));
+    }
+    let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(module) = CACHE[slot].get() {
+        return Ok(Arc::clone(module));
+    }
+    let source = include_str!("pgo/writer.c").replace("PROFILE_ERRNO_FN", errno_fn);
+    let compiled = keel_c::compile(
+        &source,
         "<profile writer>",
         keel_c::Options {
             target,
@@ -352,29 +429,22 @@ fn generate(
         },
     )
     .map_err(|error| format!("profile writer: {error}"))?;
-    for decl in writer.decls {
-        if !module.has_symbol(&decl.name) {
-            module.decls.push(decl);
-        }
-    }
-    debug_assert!(writer.data.iter().all(|data| data.init.is_none()));
-    module.data.extend([
-        object(counts, false, 8, DataItem::Zero(bytes)),
-        object(format!("{prefix}header"), true, 1, DataItem::Bytes(header)),
-        object(format!("{prefix}path"), true, 1, DataItem::Bytes(path)),
-    ]);
-    module.functions.extend(writer.functions);
-    Ok(())
+    debug_assert!(compiled.data.iter().all(|data| data.init.is_none()));
+    #[cfg(test)]
+    WRITER_COMPILES[slot].fetch_add(1, AtomicOrdering::SeqCst);
+    let module = Arc::new(compiled);
+    let _ = CACHE[slot].set(Arc::clone(&module));
+    Ok(module)
 }
 
-fn object(name: String, constant: bool, align: u32, value: DataItem) -> DataObject {
+fn object(name: String, constant: bool, align: u32, items: Vec<DataItem>) -> DataObject {
     DataObject {
         name,
         local: true,
         init: Some(DataInit {
             constant,
             align,
-            items: vec![value],
+            items,
         }),
         ..Default::default()
     }
@@ -383,7 +453,15 @@ fn object(name: String, constant: bool, align: u32, value: DataItem) -> DataObje
 fn writer_prefix(module: &Module) -> String {
     for index in 0.. {
         let prefix = format!("__keel_pgo_{index}_");
-        let reserved = ["counts", "header", "path", "write_all", "dump", "register"];
+        let reserved = [
+            "counts",
+            "header",
+            "path",
+            "meta",
+            "write_all",
+            "dump",
+            "register",
+        ];
         if reserved
             .iter()
             .all(|suffix| !module.has_symbol(&format!("{prefix}{suffix}")))
@@ -428,6 +506,71 @@ mod tests {
                 module.decls.iter().any(|d| d.name == expected_errno),
                 "missing {expected_errno} for {target:?}"
             );
+        }
+    }
+
+    #[test]
+    fn multi_tu_pgo_generation_reuses_cached_writer_template() {
+        let dir = keel_test_support::TempDir::new("pgo-cache");
+        let target = Target::X86_64LinuxGnu;
+        let sources = [
+            ("tu_a.c", "int f(int x) { return x > 0 ? 1 : 2; }"),
+            (
+                "tu_b.c",
+                "int g(int x, int y) { if (x) return y + 1; else if (y) return 2; return 3; }",
+            ),
+            (
+                "tu_collide.c",
+                "int __keel_pgo_0_counts = 7; int h(int x) { return x ? __keel_pgo_0_counts : 0; }",
+            ),
+        ];
+
+        let mut compiles_after_first = None;
+        for (idx, (name, src)) in sources.iter().enumerate() {
+            let mut module = keel_c::compile(
+                src,
+                name,
+                keel_c::Options {
+                    target,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let out_dir = dir.join(format!("dir_{idx}"));
+            configure(&mut module, &Mode::Generate(out_dir), target, Some(name)).unwrap();
+            keel_ir::verifier::verify_module(&module).unwrap();
+
+            let expected_prefix = if idx == 2 {
+                "__keel_pgo_1_"
+            } else {
+                "__keel_pgo_0_"
+            };
+            assert!(
+                module
+                    .functions
+                    .iter()
+                    .any(|f| f.name == format!("{expected_prefix}dump")),
+                "missing {expected_prefix}dump in {name}"
+            );
+            assert!(
+                module
+                    .data
+                    .iter()
+                    .any(|d| d.name == format!("{expected_prefix}meta")),
+                "missing {expected_prefix}meta in {name}"
+            );
+
+            let (slot, _) = target_slot(target);
+            let count = WRITER_COMPILES[slot].load(AtomicOrdering::SeqCst);
+            if let Some(first) = compiles_after_first {
+                assert_eq!(
+                    count, first,
+                    "writer.c was recompiled for TU {name} instead of reusing cached template"
+                );
+            } else {
+                assert_eq!(count, 1);
+                compiles_after_first = Some(count);
+            }
         }
     }
 }
