@@ -1,6 +1,9 @@
-//! Deliberately bounded TAPI v4 reader. `yaml` parses the YAML subset that
-//! TAPI writes; only macOS arm64-compatible exports reachable through
-//! reexports are exposed.
+//! TAPI text-based stub (TBD) readers.
+//!
+//! [`Dylib::from_tbd`] loads TAPI v4 YAML interfaces (exposing macOS arm64
+//! exports reachable through reexports). [`install_name`] and
+//! [`install_name_from_str`] extract the install name from TBD v3/v4 YAML or
+//! TBD v5 JSON without parsing symbol export tables.
 mod yaml;
 use crate::{Result, fail};
 use keel_util::{fxhash::FxHasher, string_table::StringTable};
@@ -9,6 +12,385 @@ use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use yaml::Node;
+
+/// Read the `install-name` from a TAPI TBD file (v3/v4 YAML or v5 JSON).
+///
+/// For YAML stubs, only the first document up to `install-name` is parsed,
+/// avoiding full export-table parsing. For JSON (TBD v5), `tapi_tbd_version`
+/// and `main_library.install_names` (or `main_library.install_name`) are
+/// validated and filtered for macOS arm64 compatibility when `targets` are
+/// present.
+pub fn install_name(path: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    install_name_from_str(&text).map_err(|e| format!("{}: {e}", path.display()).into())
+}
+
+/// Extract the `install-name` from TBD v3/v4 YAML or TBD v5 JSON text.
+pub fn install_name_from_str(text: &str) -> Result<String> {
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
+    if trimmed.starts_with('{') {
+        return install_name_v5(trimmed);
+    }
+    let Some(value) = yaml::first_document_entry(text, "install-name")? else {
+        return fail("TBD missing `install-name`");
+    };
+    let Some(name) = value.as_str().filter(|s| !s.is_empty()) else {
+        return fail("TBD `install-name` must be a non-empty string");
+    };
+    Ok(name.to_owned())
+}
+
+fn install_name_v5(text: &str) -> Result<String> {
+    let root = json::parse(text)?;
+    let Some(version) = root.get("tapi_tbd_version").and_then(json::Value::as_u64) else {
+        return fail("TBD v5 missing integer `tapi_tbd_version`");
+    };
+    if version != 5 {
+        return fail(format!(
+            "unsupported JSON TBD version {version}; expected 5"
+        ));
+    }
+    let Some(main_lib) = root.get("main_library").filter(|v| v.is_object()) else {
+        return fail("TBD v5 missing object `main_library`");
+    };
+    if let Some(entries) = main_lib.get("install_names") {
+        let Some(entries) = entries.as_array() else {
+            return fail("TBD v5 `install_names` must be a list");
+        };
+        if entries.is_empty() {
+            return fail("TBD v5 `install_names` is empty");
+        }
+        let mut selected = None;
+        for entry in entries {
+            if !entry.is_object() {
+                return fail("TBD v5 `install_names` entry must be an object");
+            }
+            let Some(name) = entry
+                .get("name")
+                .and_then(json::Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return fail("TBD v5 `install_names` entry missing non-empty string `name`");
+            };
+            let matches_target = match entry.get("targets") {
+                None => true,
+                Some(targets) => {
+                    let Some(targets) = targets.as_array() else {
+                        return fail("TBD v5 `targets` must be a list");
+                    };
+                    if targets.iter().any(|t| t.as_str().is_none()) {
+                        return fail("TBD v5 `targets` contains a non-string");
+                    }
+                    targets
+                        .iter()
+                        .filter_map(json::Value::as_str)
+                        .any(|t| matches!(t, "arm64-macos" | "arm64e-macos"))
+                }
+            };
+            if matches_target && selected.is_none() {
+                selected = Some(name.to_owned());
+            }
+        }
+        return selected.ok_or_else(|| "TBD v5 has no macOS arm64 install_name".into());
+    }
+    if let Some(name) = main_lib.get("install_name") {
+        let Some(name) = name.as_str().filter(|s| !s.is_empty()) else {
+            return fail("TBD v5 `install_name` must be a non-empty string");
+        };
+        return Ok(name.to_owned());
+    }
+    fail("TBD v5 missing `install_names`")
+}
+
+mod json {
+    use crate::{Result, fail};
+
+    #[derive(Debug)]
+    pub(super) enum Value {
+        Null,
+        Bool,
+        Number(Option<u64>),
+        Str(String),
+        Array(Vec<Value>),
+        Object(Vec<(String, Value)>),
+    }
+
+    impl Value {
+        pub(super) fn is_object(&self) -> bool {
+            matches!(self, Self::Object(_))
+        }
+        pub(super) fn get(&self, key: &str) -> Option<&Self> {
+            match self {
+                Self::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+                _ => None,
+            }
+        }
+        pub(super) fn as_str(&self) -> Option<&str> {
+            match self {
+                Self::Str(s) => Some(s),
+                _ => None,
+            }
+        }
+        pub(super) fn as_u64(&self) -> Option<u64> {
+            match self {
+                Self::Number(n) => *n,
+                _ => None,
+            }
+        }
+        pub(super) fn as_array(&self) -> Option<&[Self]> {
+            match self {
+                Self::Array(items) => Some(items),
+                _ => None,
+            }
+        }
+    }
+
+    pub(super) fn parse(text: &str) -> Result<Value> {
+        let mut p = Parser {
+            bytes: text.as_bytes(),
+            pos: 0,
+        };
+        let value = p.value(0)?;
+        p.skip_ws();
+        if p.pos != p.bytes.len() {
+            return fail("unexpected trailing content in JSON TBD");
+        }
+        Ok(value)
+    }
+
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+
+    impl Parser<'_> {
+        fn peek(&self) -> Option<u8> {
+            self.bytes.get(self.pos).copied()
+        }
+
+        fn skip_ws(&mut self) {
+            while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                self.pos += 1;
+            }
+        }
+
+        fn expect_bytes(&mut self, literal: &[u8]) -> Result<()> {
+            if self.bytes[self.pos..].starts_with(literal) {
+                self.pos += literal.len();
+                Ok(())
+            } else {
+                fail("invalid JSON literal in TBD")
+            }
+        }
+
+        fn value(&mut self, depth: usize) -> Result<Value> {
+            if depth > 64 {
+                return fail("JSON TBD nesting exceeds limit");
+            }
+            self.skip_ws();
+            match self.peek() {
+                Some(b'{') => self.object(depth + 1),
+                Some(b'[') => self.array(depth + 1),
+                Some(b'"') => self.string().map(Value::Str),
+                Some(b't') => {
+                    self.expect_bytes(b"true")?;
+                    Ok(Value::Bool)
+                }
+                Some(b'f') => {
+                    self.expect_bytes(b"false")?;
+                    Ok(Value::Bool)
+                }
+                Some(b'n') => {
+                    self.expect_bytes(b"null")?;
+                    Ok(Value::Null)
+                }
+                Some(b'-' | b'0'..=b'9') => self.number(),
+                _ => fail("invalid JSON value in TBD"),
+            }
+        }
+
+        fn object(&mut self, depth: usize) -> Result<Value> {
+            self.pos += 1;
+            let mut entries = Vec::new();
+            self.skip_ws();
+            if self.peek() == Some(b'}') {
+                self.pos += 1;
+                return Ok(Value::Object(entries));
+            }
+            loop {
+                self.skip_ws();
+                if self.peek() != Some(b'"') {
+                    return fail("expected JSON object key in TBD");
+                }
+                let key = self.string()?;
+                self.skip_ws();
+                if self.peek() != Some(b':') {
+                    return fail("expected `:` after JSON object key in TBD");
+                }
+                self.pos += 1;
+                let value = self.value(depth)?;
+                entries.push((key, value));
+                self.skip_ws();
+                match self.peek() {
+                    Some(b',') => self.pos += 1,
+                    Some(b'}') => {
+                        self.pos += 1;
+                        return Ok(Value::Object(entries));
+                    }
+                    _ => return fail("expected `,` or `}` in JSON TBD"),
+                }
+            }
+        }
+
+        fn array(&mut self, depth: usize) -> Result<Value> {
+            self.pos += 1;
+            let mut items = Vec::new();
+            self.skip_ws();
+            if self.peek() == Some(b']') {
+                self.pos += 1;
+                return Ok(Value::Array(items));
+            }
+            loop {
+                items.push(self.value(depth)?);
+                self.skip_ws();
+                match self.peek() {
+                    Some(b',') => self.pos += 1,
+                    Some(b']') => {
+                        self.pos += 1;
+                        return Ok(Value::Array(items));
+                    }
+                    _ => return fail("expected `,` or `]` in JSON TBD"),
+                }
+            }
+        }
+
+        fn hex4(&mut self) -> Result<u16> {
+            let slice = self
+                .bytes
+                .get(self.pos..self.pos + 4)
+                .ok_or("truncated unicode escape in JSON TBD")?;
+            let text = std::str::from_utf8(slice).map_err(|_| "invalid unicode escape")?;
+            let value = u16::from_str_radix(text, 16).map_err(|_| "invalid unicode escape")?;
+            self.pos += 4;
+            Ok(value)
+        }
+
+        fn string(&mut self) -> Result<String> {
+            self.pos += 1;
+            let mut out = String::new();
+            while let Some(&b) = self.bytes.get(self.pos) {
+                match b {
+                    b'"' => {
+                        self.pos += 1;
+                        return Ok(out);
+                    }
+                    b'\\' => {
+                        self.pos += 1;
+                        let Some(&esc) = self.bytes.get(self.pos) else {
+                            return fail("unterminated JSON string escape in TBD");
+                        };
+                        self.pos += 1;
+                        match esc {
+                            b'"' => out.push('"'),
+                            b'\\' => out.push('\\'),
+                            b'/' => out.push('/'),
+                            b'b' => out.push('\u{0008}'),
+                            b'f' => out.push('\u{000c}'),
+                            b'n' => out.push('\n'),
+                            b'r' => out.push('\r'),
+                            b't' => out.push('\t'),
+                            b'u' => {
+                                let code = self.hex4()?;
+                                if (0xD800..=0xDBFF).contains(&code) {
+                                    if !self.bytes[self.pos..].starts_with(b"\\u") {
+                                        return fail("unpaired UTF-16 surrogate in JSON TBD");
+                                    }
+                                    self.pos += 2;
+                                    let low = self.hex4()?;
+                                    if !(0xDC00..=0xDFFF).contains(&low) {
+                                        return fail("invalid UTF-16 low surrogate in JSON TBD");
+                                    }
+                                    let scalar = 0x10000
+                                        + ((u32::from(code) - 0xD800) << 10)
+                                        + (u32::from(low) - 0xDC00);
+                                    out.push(
+                                        char::from_u32(scalar)
+                                            .ok_or("invalid unicode scalar in JSON TBD")?,
+                                    );
+                                } else if (0xDC00..=0xDFFF).contains(&code) {
+                                    return fail("unexpected UTF-16 low surrogate in JSON TBD");
+                                } else {
+                                    out.push(
+                                        char::from_u32(u32::from(code))
+                                            .ok_or("invalid unicode scalar in JSON TBD")?,
+                                    );
+                                }
+                            }
+                            _ => return fail("invalid JSON string escape in TBD"),
+                        }
+                    }
+                    0..=0x1f => return fail("unescaped control character in JSON TBD string"),
+                    _ => {
+                        let rest = std::str::from_utf8(&self.bytes[self.pos..])
+                            .map_err(|_| "invalid UTF-8 in JSON TBD")?;
+                        let ch = rest.chars().next().unwrap();
+                        out.push(ch);
+                        self.pos += ch.len_utf8();
+                    }
+                }
+            }
+            fail("unterminated JSON string in TBD")
+        }
+
+        fn number(&mut self) -> Result<Value> {
+            let start = self.pos;
+            if self.peek() == Some(b'-') {
+                self.pos += 1;
+            }
+            match self.peek() {
+                Some(b'0') => self.pos += 1,
+                Some(b'1'..=b'9') => {
+                    while matches!(self.peek(), Some(b'0'..=b'9')) {
+                        self.pos += 1;
+                    }
+                }
+                _ => return fail("invalid JSON number in TBD"),
+            }
+            let mut int_only = self.bytes[start] != b'-';
+            if self.peek() == Some(b'.') {
+                int_only = false;
+                self.pos += 1;
+                if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return fail("invalid JSON fractional number in TBD");
+                }
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            if matches!(self.peek(), Some(b'e' | b'E')) {
+                int_only = false;
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'+' | b'-')) {
+                    self.pos += 1;
+                }
+                if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return fail("invalid JSON exponent in TBD");
+                }
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            let unsigned = if int_only {
+                std::str::from_utf8(&self.bytes[start..self.pos])
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok())
+            } else {
+                None
+            };
+            Ok(Value::Number(unsigned))
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Dylib {
@@ -309,5 +691,61 @@ exports:
         );
         assert_eq!(d.weak_exports, BTreeSet::from(["_weak".into()]));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn install_name_parses_tbd_v3_v4_yaml_and_v5_json() {
+        let v3 = "--- !tapi-tbd-v3\narchs: [ x86_64, arm64 ]\nplatform: macosx\ninstall-name: '/usr/lib/libv3.dylib'\nexports:\n  - archs: [ arm64 ]\n    symbols: [ _foo ]\n...\n";
+        assert_eq!(install_name_from_str(v3).unwrap(), "/usr/lib/libv3.dylib");
+
+        let v4 = "\u{feff}# leading comment\n--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos,\n  arm64-macos ]\ninstall-name: \"/usr/lib/libv4.dylib\" # trailing comment\nexports:\n  - targets: [ arm64-macos ]\n    symbols: [ _bar ]\n--- !tapi-tbd\ntbd-version: 4\ninstall-name: '/usr/lib/libsecond.dylib'\n";
+        assert_eq!(install_name_from_str(v4).unwrap(), "/usr/lib/libv4.dylib");
+
+        // Nested `install-name:` in a sub-mapping must not shadow a missing top-level key.
+        let nested_only = "--- !tapi-tbd\ntbd-version: 4\nmeta:\n  install-name: '/wrong.dylib'\n";
+        assert!(install_name_from_str(nested_only).is_err());
+
+        // TBD v5 JSON with multiple target-filtered install_names and JSON slash escapes.
+        let v5 = r#"{
+            "tapi_tbd_version": 5,
+            "main_library": {
+                "install_names": [
+                    { "name": "/usr/lib/libx86.dylib", "targets": ["x86_64-macos"] },
+                    { "name": "\/usr\/lib\/libv5.dylib", "targets": ["arm64-macos", "arm64e-macos"] }
+                ],
+                "target_info": [
+                    { "min_deployment": "14.0", "target": "arm64-macos" }
+                ]
+            }
+        }"#;
+        assert_eq!(install_name_from_str(v5).unwrap(), "/usr/lib/libv5.dylib");
+
+        // TBD v5 JSON without per-entry targets applies to all targets.
+        let v5_all = r#"{
+            "tapi_tbd_version": 5,
+            "main_library": {
+                "install_names": [
+                    { "name": "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" }
+                ]
+            }
+        }"#;
+        assert_eq!(
+            install_name_from_str(v5_all).unwrap(),
+            "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation"
+        );
+
+        // Reject invalid TBD v5 JSON inputs.
+        for bad in [
+            r#"{"tapi_tbd_version": 6, "main_library": {"install_names": [{"name": "/a"}]}}"#,
+            r#"{"tapi_tbd_version": 5, "main_library": {"install_names": []}}"#,
+            r#"{"tapi_tbd_version": 5, "main_library": {"install_names": [{"name": "/x", "targets": ["x86_64-macos"]}]}}"#,
+            r#"{"tapi_tbd_version": 5, "main_library": {"install_names": [{"name": "/ok"}, {"name": 42}]}}"#,
+            r#"{"tapi_tbd_version": 5, "main_library": {}}"#,
+            r#"{"tapi_tbd_version": 5, "main_library": {"install_names": [{"name": "/a"}]}} trailing"#,
+            "install-name: 42\n",
+            "install-name: ''\n",
+        ] {
+            assert!(install_name_from_str(bad).is_err(), "accepted: {bad}");
+        }
     }
 }

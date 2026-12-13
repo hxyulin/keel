@@ -150,6 +150,27 @@ pub(super) fn documents(text: &str) -> Result<Vec<Node<'_>>, String> {
     })
 }
 
+/// Parse only the first document's top-level mapping up to `target_key`,
+/// avoiding parsing large trailing `exports` blocks when only metadata such as
+/// `install-name` is needed.
+pub(super) fn first_document_entry<'a>(
+    text: &'a str,
+    target_key: &str,
+) -> Result<Option<Node<'a>>, String> {
+    let mut parser = Parser {
+        text,
+        bytes: text.as_bytes(),
+        pos: 0,
+    };
+    parser.first_document_entry(target_key).map_err(|e| {
+        let line = 1 + text.as_bytes()[..parser.pos.min(text.len())]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        format!("line {line}: {e}")
+    })
+}
+
 /// `text` without trailing spaces, tabs and carriage returns.
 fn trim(text: &str) -> &str {
     let mut end = text.len();
@@ -262,6 +283,72 @@ impl<'a> Parser<'a> {
     fn marker(&self, marker: &[u8]) -> bool {
         self.bytes[self.pos..].starts_with(marker)
             && matches!(self.at(3), None | Some(b' ' | b'\t' | b'\r' | b'\n'))
+    }
+
+    fn first_document_entry(&mut self, target_key: &str) -> Parse<Option<Node<'a>>> {
+        if self.text.starts_with('\u{feff}') {
+            self.pos = 3;
+        }
+        let Some(indent) = self.next_line()? else {
+            return Ok(None);
+        };
+        if indent == 0 && self.peek() == Some(b'%') {
+            return unsupported("directive");
+        }
+        if indent == 0 && self.marker(b"---") {
+            self.pos += 3;
+            self.skip_spaces();
+            if self.peek() == Some(b'!') {
+                while !matches!(self.peek(), None | Some(b' ' | b'\t' | b'\r' | b'\n')) {
+                    self.pos += 1;
+                }
+            }
+            self.finish_line()?;
+        }
+        let Some(indent) = self.next_line()? else {
+            return Ok(None);
+        };
+        if indent == 0 && (self.marker(b"---") || self.marker(b"...")) {
+            return Ok(None);
+        }
+        if self.peek() == Some(b'{') {
+            let map = self.flow()?;
+            self.finish_line()?;
+            return Ok(match map {
+                Node::Map(entries) => entries
+                    .into_iter()
+                    .find(|(k, _)| k == target_key)
+                    .map(|(_, v)| v),
+                _ => None,
+            });
+        }
+        if self.sequence_item() || self.mapping_key().is_none() {
+            return Ok(None);
+        }
+        loop {
+            let key = if self.sequence_item() {
+                None
+            } else {
+                self.mapping_key()
+            };
+            let Some((key, after)) = key else {
+                return Err("expected a mapping key".into());
+            };
+            self.pos = after;
+            self.skip_spaces();
+            let value = if matches!(self.peek(), None | Some(b'\n' | b'#')) {
+                self.finish_line()?;
+                self.block(indent as isize, true)?
+            } else {
+                self.line_value()?
+            };
+            if key == target_key {
+                return Ok(Some(value));
+            }
+            if !self.continue_block(indent, false)? {
+                return Ok(None);
+            }
+        }
     }
 
     fn documents(&mut self) -> Parse<Vec<Node<'a>>> {

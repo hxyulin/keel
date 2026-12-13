@@ -56,11 +56,9 @@ pub(crate) fn system_path(name: &str, kind: LibraryKind) -> PathBuf {
 
 /// The `install-name` of a TAPI text stub, which is the path dyld opens.
 pub(crate) fn install_name(tbd: &Path) -> Result<PathBuf, String> {
-    let text = std::fs::read_to_string(tbd).map_err(|e| format!("{}: {e}", tbd.display()))?;
-    text.lines()
-        .find_map(|line| line.trim_start().strip_prefix("install-name:"))
-        .map(|value| PathBuf::from(value.trim().trim_matches(|c| c == '\'' || c == '"')))
-        .ok_or_else(|| format!("{}: no install-name", tbd.display()))
+    keel_link::tbd::install_name(tbd)
+        .map(PathBuf::from)
+        .map_err(String::from)
 }
 
 /// Open `path` with its symbols visible to `dlsym(RTLD_DEFAULT, ..)`. The
@@ -85,4 +83,35 @@ pub(crate) fn open(path: &Path) -> Result<(), String> {
         return Err(format!("{}: {message}", path.display()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_name_reads_tbd_v4_yaml_and_v5_json() {
+        let dir = keel_test_support::TempDir::new("keel-jit-tbd");
+        let v4 = dir.join("libv4.tbd");
+        std::fs::write(
+            &v4,
+            "--- !tapi-tbd\ntbd-version: 4\ntargets: [arm64-macos]\ninstall-name: '/usr/lib/libSystem.B.dylib'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            install_name(&v4).unwrap(),
+            PathBuf::from("/usr/lib/libSystem.B.dylib")
+        );
+
+        let v5 = dir.join("libv5.tbd");
+        std::fs::write(
+            &v5,
+            r#"{"tapi_tbd_version":5,"main_library":{"install_names":[{"name":"/usr/lib/libz.1.dylib","targets":["arm64-macos"]}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            install_name(&v5).unwrap(),
+            PathBuf::from("/usr/lib/libz.1.dylib")
+        );
+    }
 }
