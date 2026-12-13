@@ -167,7 +167,7 @@ pub(super) fn no_statements(e: &Expr<'_>, budget: u32) -> bool {
     };
     !matches!(
         e.kind,
-        ExprKind::CompoundLit(..) | ExprKind::StmtExpr { .. }
+        ExprKind::CompoundLit(..) | ExprKind::StmtExpr(_)
     ) && e
         .kind
         .visit_operands(|operand, _| no_statements(operand, budget).then_some(()).ok_or(()))

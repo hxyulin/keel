@@ -225,7 +225,7 @@ impl<'a> Parser<'a> {
             }
             ExprKind::Call(..)
             | ExprKind::Builtin(..)
-            | ExprKind::StmtExpr { .. }
+            | ExprKind::StmtExpr(_)
             | ExprKind::Assign(..)
             | ExprKind::VaStart(_)
             | ExprKind::VaArg(_) => {}
@@ -259,7 +259,7 @@ impl<'a> Parser<'a> {
             | ExprKind::IncDec { .. }
             | ExprKind::OpAssign { .. }
             | ExprKind::PtrOpAssign { .. }
-            | ExprKind::StmtExpr { .. }
+            | ExprKind::StmtExpr(_)
             | ExprKind::Call(..)
             | ExprKind::Builtin(..)
             | ExprKind::VaStart(_)

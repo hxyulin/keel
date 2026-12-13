@@ -1,16 +1,18 @@
 //! Token-based C preprocessing using Keel's target environment and headers.
 
-use crate::Diagnostic;
 use crate::ast::{BinOp, UnOp};
 use crate::expr::{BinaryOperator, binary_operator};
 use crate::int_const::{self, IntConst, IntTy, Policy, Ub};
 use crate::lex::{
-    block_comment_end, identifier_len, line_end, number_len, pp_identifier_start, punctuation,
+    StreamTok, StreamToken, Tok, TokenBatch, block_comment_end, identifier_len, is_ident_start,
+    line_end, number_len, parse_number, pp_identifier_start, punctuation, single_punct,
 };
+use crate::{Diagnostic, Loc};
 use bumpalo::{Bump, collections::Vec as BumpVec};
 use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -229,6 +231,26 @@ impl PreprocessCache {
     ) -> Result<String, Diagnostic> {
         preprocess_text(src, path, options, Some(self))
     }
+
+    pub(crate) fn preprocess_batches(
+        &mut self,
+        src: &str,
+        path: &str,
+        options: &PreprocessOptions,
+    ) -> Result<VecDeque<TokenBatch>, Diagnostic> {
+        let mut batches = VecDeque::new();
+        preprocess_to::<false, true>(
+            src,
+            path,
+            options,
+            &PreprocessDialect::default(),
+            Some(self),
+            STREAM_CHUNK_TOKENS,
+            None,
+            Some(DirectSink::Collected(&mut batches)),
+        )?;
+        Ok(batches)
+    }
 }
 
 impl CachedHeader {
@@ -395,15 +417,15 @@ fn preprocess_inner<const TRACK: bool>(
     )
 }
 
-pub(crate) fn preprocess_chunks(
+pub(crate) fn preprocess_token_channel(
     src: &str,
     path: &str,
     options: &PreprocessOptions,
     dialect: &PreprocessDialect,
-    chunks: SyncSender<String>,
+    sender: SyncSender<TokenBatch>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
     let mut artifacts = PreprocessArtifacts::default();
-    let (tail, _) = preprocess_to::<false, true>(
+    preprocess_to::<false, true>(
         src,
         path,
         options,
@@ -411,16 +433,348 @@ pub(crate) fn preprocess_chunks(
         None,
         STREAM_CHUNK_TOKENS,
         Some(&mut artifacts),
-        Some(&chunks),
+        Some(DirectSink::Channel(&sender)),
     )?;
-    if !tail.is_empty() {
-        let _ = chunks.send(tail);
-    }
     Ok(artifacts.warnings)
 }
 
+pub(crate) fn preprocess_token_batches(
+    src: &str,
+    path: &str,
+    options: &PreprocessOptions,
+    dialect: &PreprocessDialect,
+) -> Result<(VecDeque<TokenBatch>, Vec<Diagnostic>), Diagnostic> {
+    let mut artifacts = PreprocessArtifacts::default();
+    let mut batches = VecDeque::new();
+    preprocess_to::<false, true>(
+        src,
+        path,
+        options,
+        dialect,
+        None,
+        STREAM_CHUNK_TOKENS,
+        Some(&mut artifacts),
+        Some(DirectSink::Collected(&mut batches)),
+    )?;
+    Ok((batches, artifacts.warnings))
+}
+
+const TOKEN_BATCH_LEN: usize = 2048;
+
+enum DirectSink<'a> {
+    Channel(&'a SyncSender<TokenBatch>),
+    Collected(&'a mut VecDeque<TokenBatch>),
+}
+
+struct TokenBatchWriter<'a> {
+    sink: DirectSink<'a>,
+    batch: TokenBatch,
+    last_file: Option<(FileName<'a>, u32)>,
+    file_ids: HashMap<&'a str, u32>,
+    next_file_id: u32,
+    /// Active `(file_id, line, next_col)` matching text-mode line layout so
+    /// DWARF line/column tables and diagnostics are byte-identical to
+    /// `preprocess()` + `Lexer::new()`.
+    current_line: Option<(u32, u32, u32)>,
+    discard: bool,
+}
+
+impl<'a> TokenBatchWriter<'a> {
+    fn new(sink: DirectSink<'a>, root_path: &'a str) -> Self {
+        let mut file_ids = HashMap::default();
+        file_ids.insert(root_path, 0);
+        Self {
+            sink,
+            batch: TokenBatch::with_capacity(TOKEN_BATCH_LEN),
+            last_file: None,
+            file_ids,
+            next_file_id: 1,
+            current_line: None,
+            discard: false,
+        }
+    }
+
+    #[inline]
+    fn end_line(&mut self) {
+        self.current_line = None;
+    }
+
+    #[inline]
+    fn next_col(&mut self, file_id: u32, line: u32, text_len: usize) -> u32 {
+        let col = match self.current_line {
+            Some((f, l, next)) if f == file_id && l == line => next,
+            _ => 1,
+        };
+        self.current_line = Some((file_id, line, col.wrapping_add(text_len as u32 + 1)));
+        col
+    }
+
+    #[inline]
+    fn file_id(&mut self, file: FileName<'a>) -> u32 {
+        if let Some((last, id)) = self.last_file
+            && same_file(last, file)
+        {
+            return id;
+        }
+        if let Some(&id) = self.file_ids.get(*file) {
+            self.last_file = Some((file, id));
+            return id;
+        }
+        let id = self.next_file_id;
+        self.next_file_id += 1;
+        self.file_ids.insert(*file, id);
+        self.last_file = Some((file, id));
+        if !self.discard {
+            self.batch.new_files.push((*file).to_owned());
+        }
+        id
+    }
+
+    #[inline]
+    fn push_item(&mut self, item: StreamToken) {
+        self.batch.tokens.push(item);
+        if self.batch.tokens.len() >= TOKEN_BATCH_LEN {
+            self.flush_batch();
+        }
+    }
+
+    fn flush_batch(&mut self) {
+        if self.batch.tokens.is_empty() && self.batch.new_files.is_empty() {
+            return;
+        }
+        if self.discard {
+            self.batch.tokens.clear();
+            self.batch.strings.clear();
+            self.batch.new_files.clear();
+            return;
+        }
+        let batch = std::mem::replace(&mut self.batch, TokenBatch::with_capacity(TOKEN_BATCH_LEN));
+        match &mut self.sink {
+            DirectSink::Channel(sender) => {
+                self.discard = sender.send(batch).is_err();
+            }
+            DirectSink::Collected(queue) => {
+                queue.push_back(batch);
+            }
+        }
+    }
+
+    fn push_pragma(&mut self, pragma: &str, file: FileName<'a>, line: u32, col: u32) {
+        if self.discard {
+            return;
+        }
+        self.end_line();
+        let file_id = self.file_id(file);
+        self.push_pragma_with_id(
+            pragma,
+            Loc {
+                file: file_id,
+                line,
+                col,
+            },
+        );
+    }
+
+    fn push_pragma_with_id(&mut self, pragma: &str, loc: Loc) {
+        if let Some((first, rest)) = pragma.split_once('\n') {
+            let span = self.batch.push_str(first);
+            self.push_item(StreamToken {
+                tok: StreamTok::Pragma(span),
+                loc,
+            });
+            if !rest.is_empty() {
+                let raw_span = self.batch.push_str(rest);
+                self.push_item(StreamToken {
+                    tok: StreamTok::RawText(raw_span),
+                    loc: Loc {
+                        file: loc.file,
+                        line: loc.line.wrapping_add(1),
+                        col: 1,
+                    },
+                });
+            }
+        } else {
+            let span = self.batch.push_str(pragma);
+            self.push_item(StreamToken {
+                tok: StreamTok::Pragma(span),
+                loc,
+            });
+        }
+    }
+
+    #[inline]
+    fn push_token(&mut self, text: &str, file_id: u32, line: u32, emission: Emission) {
+        if self.discard || text.is_empty() {
+            return;
+        }
+        let col = self.next_col(file_id, line, text.len());
+        let loc = Loc {
+            file: file_id,
+            line,
+            col,
+        };
+        if emission == Emission::Newline {
+            self.end_line();
+            if let Some(pragma) = text
+                .strip_prefix("\n#pragma ")
+                .and_then(|s| s.strip_suffix('\n'))
+            {
+                self.push_pragma_with_id(pragma, loc);
+            } else {
+                let span = self.batch.push_str(text);
+                self.push_item(StreamToken {
+                    tok: StreamTok::RawText(span),
+                    loc,
+                });
+            }
+            return;
+        }
+        if text == "__extension__" {
+            return;
+        }
+        let bytes = text.as_bytes();
+        let first = bytes[0];
+        if bytes.len() == 1
+            && let Some(p) = single_punct(first)
+        {
+            self.push_item(StreamToken {
+                tok: StreamTok::Punct(p),
+                loc,
+            });
+            return;
+        }
+        if matches!(first, b'"' | b'\'')
+            || (matches!(first, b'L' | b'u' | b'U') && matches!(bytes.get(1), Some(b'"' | b'\'')))
+            || (first == b'u' && bytes.get(1) == Some(&b'8') && bytes.get(2) == Some(&b'"'))
+        {
+            let span = self.batch.push_str(text);
+            self.push_item(StreamToken {
+                tok: StreamTok::Literal(span),
+                loc,
+            });
+            return;
+        }
+        if first == b'u' && bytes.get(1) == Some(&b'8') && bytes.get(2) == Some(&b'\'') {
+            let ident = self.batch.push_str("u8");
+            self.push_item(StreamToken {
+                tok: StreamTok::Ident(ident),
+                loc,
+            });
+            let lit = self.batch.push_str(&text[2..]);
+            self.push_item(StreamToken {
+                tok: StreamTok::Literal(lit),
+                loc: Loc {
+                    file: loc.file,
+                    line: loc.line,
+                    col: loc.col.wrapping_add(2),
+                },
+            });
+            return;
+        }
+        if is_ident_start(first) {
+            let len = identifier_len::<false>(bytes);
+            let span = self.batch.push_str(&text[..len]);
+            self.push_item(StreamToken {
+                tok: StreamTok::Ident(span),
+                loc,
+            });
+            if len < bytes.len() {
+                self.push_item(StreamToken {
+                    tok: StreamTok::InvalidChar(bytes[len]),
+                    loc: Loc {
+                        file: loc.file,
+                        line: loc.line,
+                        col: loc.col.wrapping_add(len as u32),
+                    },
+                });
+            }
+            return;
+        }
+        if first.is_ascii_digit()
+            || (first == b'.' && bytes.get(1).is_some_and(u8::is_ascii_digit))
+        {
+            let len = number_len::<false>(bytes);
+            let num_text = &text[..len];
+            let tok = if num_text.len() < 20
+                && (num_text.len() == 1 || first != b'0')
+                && num_text.bytes().all(|b| b.is_ascii_digit())
+            {
+                let value = num_text
+                    .bytes()
+                    .fold(0u64, |v, b| v * 10 + u64::from(b - b'0'));
+                StreamTok::Int {
+                    value,
+                    decimal: true,
+                    unsigned: false,
+                    longs: 0,
+                }
+            } else {
+                match parse_number(num_text) {
+                    Some(Tok::Int {
+                        value,
+                        decimal,
+                        unsigned,
+                        longs,
+                    }) => StreamTok::Int {
+                        value,
+                        decimal,
+                        unsigned,
+                        longs,
+                    },
+                    Some(Tok::Float {
+                        value,
+                        single,
+                        long,
+                    }) => StreamTok::Float {
+                        value,
+                        single,
+                        long,
+                    },
+                    Some(Tok::Imaginary { value, single }) => {
+                        StreamTok::Imaginary { value, single }
+                    }
+                    _ => StreamTok::BadNumber(self.batch.push_str(num_text)),
+                }
+            };
+            self.push_item(StreamToken { tok, loc });
+            if len < bytes.len() {
+                self.push_item(StreamToken {
+                    tok: StreamTok::InvalidChar(bytes[len]),
+                    loc: Loc {
+                        file: loc.file,
+                        line: loc.line,
+                        col: loc.col.wrapping_add(len as u32),
+                    },
+                });
+            }
+            return;
+        }
+        if let Some(p) = punctuation(bytes) {
+            if p.len() == bytes.len() {
+                self.push_item(StreamToken {
+                    tok: StreamTok::Punct(p),
+                    loc,
+                });
+            } else {
+                let span = self.batch.push_str(text);
+                self.push_item(StreamToken {
+                    tok: StreamTok::RawText(span),
+                    loc,
+                });
+            }
+            return;
+        }
+        let tok = if first == 0 {
+            StreamTok::Eof
+        } else {
+            StreamTok::InvalidChar(first)
+        };
+        self.push_item(StreamToken { tok, loc });
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "shared preprocessor setup")]
-fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
+fn preprocess_to<const TRACK: bool, const TOKENS: bool>(
     src: &str,
     path: &str,
     options: &PreprocessOptions,
@@ -428,7 +782,7 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
     batch_cache: Option<&mut PreprocessCache>,
     stream_chunk: usize,
     artifacts: Option<&mut PreprocessArtifacts>,
-    chunks: Option<&SyncSender<String>>,
+    direct: Option<DirectSink<'_>>,
 ) -> Result<(String, PreprocessStats), Diagnostic> {
     if options.target == keel_ir::Target::Wasm32UnknownUnknown && options.sysroot.is_some() {
         return Err(Diagnostic {
@@ -443,7 +797,8 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
     // Reserve an initial chunk for predefined macros and their tokens.
     let arena = Bump::with_capacity(32 * 1024);
     let sources = typed_arena::Arena::new();
-    let mut pp = Preprocessor::<TRACK, CHUNKED> {
+    let token_writer = direct.map(|sink| TokenBatchWriter::new(sink, arena.alloc_str(path)));
+    let mut pp = Preprocessor::<TRACK, TOKENS> {
         arena: &arena,
         sources: &sources,
         stats: PreprocessStats::default(),
@@ -480,9 +835,7 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
         continued: ContinuedLine::default(),
         counter: 0,
         output: String::new(),
-        output_chunks: chunks,
-        keep_output_tail: false,
-        discard_output: false,
+        token_writer,
         output_next: None,
     };
     let predefined = arena.alloc_str(
@@ -548,6 +901,9 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
         pp.include_stack.pop();
     }
     pp.file(src, path, canonical, 0, None, false)?;
+    if let Some(writer) = &mut pp.token_writer {
+        writer.flush_batch();
+    }
     if let Some(artifacts) = artifacts {
         if let (Some(paths), Some(dependencies)) =
             (&mut artifacts.dependencies, pp.dependencies.take())
@@ -567,7 +923,7 @@ fn preprocess_to<const TRACK: bool, const CHUNKED: bool>(
     Ok((output, pp.stats))
 }
 
-struct Preprocessor<'a, const TRACK: bool, const CHUNKED: bool> {
+struct Preprocessor<'a, const TRACK: bool, const TOKENS: bool> {
     batch_cache: Option<&'a mut PreprocessCache>,
     stats: PreprocessStats,
     arena: &'a Bump,
@@ -609,9 +965,7 @@ struct Preprocessor<'a, const TRACK: bool, const CHUNKED: bool> {
     continued: ContinuedLine,
     counter: u64,
     output: String,
-    output_chunks: Option<&'a SyncSender<String>>,
-    keep_output_tail: bool,
-    discard_output: bool,
+    token_writer: Option<TokenBatchWriter<'a>>,
     /// The source file and line that the next `output` line continues, if
     /// known, so short forward gaps need newlines rather than a line marker.
     output_next: Option<(FileName<'a>, u32)>,
@@ -1603,7 +1957,7 @@ fn conditional(line: &[Token<'_>]) -> bool {
             .is_some_and(|t| matches!(t.text, "if" | "ifdef" | "ifndef" | "elif" | "else"))
 }
 
-impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED> {
+impl<'a, const TRACK: bool, const TOKENS: bool> Preprocessor<'a, TRACK, TOKENS> {
     fn macro_dump(&self) -> String {
         let mut names: Vec<_> = self.macros.keys().collect();
         names.sort();
@@ -1757,26 +2111,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
     }
 
     fn end_output_line(&mut self) {
-        const CHUNK_BYTES: usize = 16 * 1024;
         self.output.push('\n');
-        if CHUNKED && self.output.len() >= CHUNK_BYTES && !self.keep_output_tail {
-            if self.discard_output {
-                self.output.clear();
-            } else if let Some(chunks) = self.output_chunks {
-                let chunk = std::mem::replace(&mut self.output, String::with_capacity(CHUNK_BYTES));
-                self.discard_output = chunks.send(chunk).is_err();
-            }
-        }
-    }
-
-    // The scanner removes comments and splices. Emission puts a space
-    // after each complete token, and directives normally occupy one line.
-    // An embedded newline in a file name or forwarded directive can expose
-    // arbitrary text to the lexer. Keep the rest together in that case.
-    fn keep_multiline_output_together(&mut self, text: &str) {
-        if CHUNKED && text.contains('\n') {
-            self.keep_output_tail = true;
-        }
     }
 
     fn begin_output_line(&mut self, file: FileName<'a>, line: u32) {
@@ -1790,7 +2125,6 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                 }
             }
             _ => {
-                self.keep_multiline_output_together(file);
                 write!(self.output, "# {} ", line).unwrap();
                 quoted_to(&mut self.output, file);
                 self.output.push('\n');
@@ -1813,6 +2147,21 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         state: &FileState<'a>,
         end_line: bool,
     ) -> Result<(), Diagnostic> {
+        if TOKENS {
+            let writer = self.token_writer.as_mut().expect("token writer active");
+            let file_id = writer.file_id(state.logical_file);
+            let delta = state.line_delta as u32;
+            for t in ts {
+                if t.emission == Emission::UnterminatedLiteral {
+                    return Err(t.error("unterminated literal"));
+                }
+                writer.push_token(t.text, file_id, t.line.wrapping_add(delta), t.emission);
+            }
+            if end_line {
+                writer.end_line();
+            }
+            return Ok(());
+        }
         while let Some(first) = ts.first() {
             // Most rows have no splices or multiline comments.
             let count = if ts.last().is_some_and(|t| t.line == first.line) {
@@ -1837,6 +2186,21 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
     }
 
     fn emit(&mut self, ts: &[Token<'a>]) -> Result<(), Diagnostic> {
+        if TOKENS {
+            let writer = self.token_writer.as_mut().expect("token writer active");
+            for t in ts {
+                if t.text.is_empty() {
+                    continue;
+                }
+                if t.emission == Emission::UnterminatedLiteral {
+                    return Err(t.error("unterminated literal"));
+                }
+                let file_id = writer.file_id(t.file);
+                writer.push_token(t.text, file_id, t.line, t.emission);
+            }
+            writer.end_line();
+            return Ok(());
+        }
         let mut prev: Option<(FileName<'a>, u32)> = None;
         for t in ts {
             if t.text.is_empty() {
@@ -1855,15 +2219,6 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
             self.output.push_str(t.text);
             self.output.push(' ');
             if t.emission == Emission::Newline {
-                if let Some(pragma) = t
-                    .text
-                    .strip_prefix("\n#pragma ")
-                    .and_then(|s| s.strip_suffix('\n'))
-                {
-                    self.keep_multiline_output_together(pragma);
-                } else {
-                    self.keep_multiline_output_together(t.text);
-                }
                 prev = None;
                 self.output_next = None;
             }
@@ -2466,11 +2821,18 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                     self.once.insert(state.canonical);
                 } else {
                     let pragma = self.pragma(args, 0)?;
-                    self.keep_multiline_output_together(&pragma);
-                    self.output.push_str("#pragma ");
-                    self.output.push_str(&pragma);
-                    self.end_output_line();
-                    self.output_next = None;
+                    if TOKENS {
+                        let line = directive.line.wrapping_add(state.line_delta as u32);
+                        self.token_writer
+                            .as_mut()
+                            .expect("token writer active")
+                            .push_pragma(&pragma, state.logical_file, line, directive.col);
+                    } else {
+                        self.output.push_str("#pragma ");
+                        self.output.push_str(&pragma);
+                        self.end_output_line();
+                        self.output_next = None;
+                    }
                 }
             }
             // A line marker, `# 33 "file.c"`, has no name.
@@ -3163,7 +3525,7 @@ fn arguments(ts: &ExpansionInput<'_, '_>, open: usize) -> Result<Arguments, Diag
     }
 }
 
-impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED> {
+impl<'a, const TRACK: bool, const TOKENS: bool> Preprocessor<'a, TRACK, TOKENS> {
     /// `None` if `t` expands to itself, otherwise its macro definition, if
     /// any; a builtin has none.
     #[inline(always)]
@@ -4332,5 +4694,139 @@ mod scanner_tests {
                 ("__LINE__", 5, 1)
             ]
         );
+    }
+
+    #[test]
+    fn direct_token_streaming_matches_text_roundtrip() {
+        let mut src = String::from(
+            "#define N 1\n\
+             #define PACK _Pragma(\"pack(push, lbl, 2)\")\n\
+             __extension__ int a = 0 + 07 + 0x10u + 0b101ll + 1.5f + 0x1.8p2 + 2.0i;\n\
+             const char *s = \"hello\" \" \" u8\"world\" \"\\x41\\n\";\n\
+             int c = 'a' + 'ab' + L'λ';\n\
+             #pragma pack(push, N)\n\
+             struct P1 { char c; int x; };\n\
+             #pragma pack(pop)\n\
+             PACK\n\
+             struct P2 { char c; int x; };\n\
+             #pragma pack(pop, lbl)\n\
+             #line 42 \"virtual.h\"\n\
+             int arr<:2:> = <% 1, 2 %>;\n\
+             int v = 10.12.1;\n\
+             #line 100 \"parity.c\"\n",
+        );
+        // Exceed TOKEN_BATCH_LEN so both batch flushing and channel handoff run.
+        for i in 0..700 {
+            let _ = writeln!(src, "int x{i} = {i};");
+        }
+        let opts = PreprocessOptions::default();
+        let dialect = PreprocessDialect::default();
+
+        let text = preprocess(&src, "parity.c", &opts).unwrap();
+        fn collect<'a>(
+            mut lexer: crate::lex::Lexer<'a>,
+            strings: &mut crate::strings::Strings<'a>,
+        ) -> Vec<(String, String, u32, u32, Option<u64>)> {
+            let mut out = Vec::new();
+            loop {
+                let t = lexer.token(strings).unwrap();
+                if t.tok == Tok::Eof {
+                    break;
+                }
+                let file = lexer.files[t.loc.file as usize].to_owned();
+                let pack = lexer.pack_limit(t.pack);
+                out.push((format!("{:?}", t.tok), file, t.loc.line, t.loc.col, pack));
+            }
+            out
+        }
+
+        let arena_text = Bump::new();
+        let mut strings_text = crate::strings::Strings::new(&arena_text);
+        let expected = collect(
+            crate::lex::Lexer::new(&text, "parity.c", &mut strings_text),
+            &mut strings_text,
+        );
+
+        let (batches, warnings) =
+            preprocess_token_batches(&src, "parity.c", &opts, &dialect).unwrap();
+        assert!(warnings.is_empty());
+        assert!(batches.len() >= 2, "expected multiple token batches");
+        let arena_batch = Bump::new();
+        let mut strings_batch = crate::strings::Strings::new(&arena_batch);
+        let actual_batches = collect(
+            crate::lex::Lexer::new("", "parity.c", &mut strings_batch)
+                .with_token_stream(crate::lex::TokenBatchSource::Batches(batches)),
+            &mut strings_batch,
+        );
+        assert_eq!(actual_batches, expected);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        let actual_channel = std::thread::scope(|scope| {
+            let producer = scope.spawn(|| {
+                preprocess_token_channel(&src, "parity.c", &opts, &dialect, tx).unwrap()
+            });
+            let arena_chan = Bump::new();
+            let mut strings_chan = crate::strings::Strings::new(&arena_chan);
+            let toks = collect(
+                crate::lex::Lexer::new("", "parity.c", &mut strings_chan)
+                    .with_token_stream(crate::lex::TokenBatchSource::Channel(rx)),
+                &mut strings_chan,
+            );
+            assert!(producer.join().unwrap().is_empty());
+            toks
+        });
+        assert_eq!(actual_channel, expected);
+
+        // Compile via both 1-worker and 2-worker raw paths and confirm identical errors/pack.
+        let raw_ok = "#define PACK _Pragma(\"pack(push, 1)\")\n\
+                      PACK\n\
+                      struct S { char c; int n; };\n\
+                      #pragma pack(pop)\n\
+                      _Static_assert(sizeof(struct S) == 5, \"packed\");\n\
+                      const char *s = \"ab\" \"cd\";\n\
+                      int f(void) { return s[2]; }\n";
+        for workers in [1usize, 2] {
+            let mut warnings = Vec::new();
+            let module = crate::compile_raw_with_diagnostics_and_workers(
+                crate::RawInput {
+                    source: raw_ok,
+                    path: "raw.c",
+                    preprocessing: &opts,
+                    options: crate::Options::default(),
+                    binding: crate::FunctionBinding::default(),
+                },
+                &dialect,
+                crate::LibraryBuiltins::hosted(),
+                crate::LanguageOptions::default(),
+                &mut warnings,
+                std::num::NonZeroUsize::new(workers).unwrap(),
+            )
+            .unwrap();
+            assert!(warnings.is_empty());
+            assert!(module.functions.iter().any(|f| f.name == "f"));
+        }
+
+        // Preprocessing error still takes priority over an earlier parse error on both paths.
+        let raw_err = "int broken = ;\n#error pp_wins\n";
+        for workers in [1usize, 2] {
+            let mut warnings = Vec::new();
+            let err = crate::compile_raw_with_diagnostics_and_workers(
+                crate::RawInput {
+                    source: raw_err,
+                    path: "err.c",
+                    preprocessing: &opts,
+                    options: crate::Options::default(),
+                    binding: crate::FunctionBinding::default(),
+                },
+                &dialect,
+                crate::LibraryBuiltins::hosted(),
+                crate::LanguageOptions::default(),
+                &mut warnings,
+                std::num::NonZeroUsize::new(workers).unwrap(),
+            )
+            .unwrap_err();
+            assert_eq!((err.file.as_str(), err.line), ("err.c", 2));
+            assert!(err.message.contains("pp_wins"), "{err}");
+        }
     }
 }

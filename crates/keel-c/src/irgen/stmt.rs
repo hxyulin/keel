@@ -266,18 +266,19 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.b.seal_block(exit);
                 self.switch_to(exit);
             }
-            Stmt::Switch {
-                cond,
-                body,
-                cases,
-                default,
-                labels,
-            } => {
+            Stmt::Switch(sw) => {
+                let SwitchStmt {
+                    cond,
+                    body,
+                    cases,
+                    default,
+                    labels,
+                } = **sw;
                 self.ensure_block();
                 self.mark_switch_work();
                 self.set_loc(cond.loc);
                 let value = self.full_expression(|fg| fg.val(cond))?;
-                let blocks: Vec<Block> = (0..*labels).map(|_| self.new_block()).collect();
+                let blocks: Vec<Block> = (0..labels).map(|_| self.new_block()).collect();
                 let exit = self.new_block();
                 let default_block = default.map_or(exit, |d| blocks[d]);
                 let ty = cond.ty.ir_with_layout(self.g.p.c_layout);

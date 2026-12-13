@@ -63,9 +63,9 @@ pub(crate) fn walk_stmt<'a, V: Visitor<'a>>(v: &mut V, stmt: &Stmt<'a>) -> Resul
             v.expr(cond)?;
             v.statement(body)
         }
-        Stmt::Switch { cond, body, .. } => {
-            v.expr(cond)?;
-            v.statement(body)
+        Stmt::Switch(sw) => {
+            v.expr(sw.cond)?;
+            v.statement(sw.body)
         }
         Stmt::DoWhile(body, cond) => {
             v.expr(cond)?;
@@ -102,9 +102,9 @@ pub(crate) fn walk_stmt<'a, V: Visitor<'a>>(v: &mut V, stmt: &Stmt<'a>) -> Resul
 pub(crate) fn walk_expr<'a, V: Visitor<'a>>(v: &mut V, expr: &Expr<'a>) -> Result<(), V::Error> {
     match &expr.kind {
         ExprKind::CompoundLit(_, init) => v.initializer(init),
-        ExprKind::StmtExpr { stmts, value, .. } => {
-            v.statements(stmts)?;
-            if let Some(value) = value {
+        ExprKind::StmtExpr(stmt_expr) => {
+            v.statements(stmt_expr.stmts)?;
+            if let Some(value) = stmt_expr.value {
                 v.expr(value)?;
             }
             Ok(())

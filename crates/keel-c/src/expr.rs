@@ -284,9 +284,8 @@ impl<'a> Parser<'a> {
             | ExprKind::Str(_)
             | ExprKind::CompoundLit(..) => true,
             ExprKind::Global(_) => !matches!(e.ty, Ty::Func(_)),
-            ExprKind::Member { base, .. } | ExprKind::VectorIndex(base, _) => {
-                self.check_lvalue(base).is_ok()
-            }
+            ExprKind::Member(m) => self.check_lvalue(m.base).is_ok(),
+            ExprKind::VectorIndex(base, _) => self.check_lvalue(base).is_ok(),
             _ => false,
         };
         if ok && !matches!(e.ty, Ty::Array(..)) {
@@ -917,13 +916,13 @@ impl<'a> Parser<'a> {
                 if let Some(elem) = component {
                     let sugar = e.sugar;
                     return Ok(mk(
-                        ExprKind::Member {
+                        ExprKind::Member(self.member_node(MemberExpr {
                             base: self.node(e),
                             offset: if imag { self.size_of(elem) } else { 0 },
                             bits: None,
                             nonstring: false,
                             align: self.types().align(elem),
-                        },
+                        })),
                         *elem,
                         loc,
                     )
@@ -983,9 +982,10 @@ impl<'a> Parser<'a> {
                 }
                 if word == "sizeof"
                     && let Some(Expr {
-                        kind: ExprKind::Member { bits: Some(_), .. },
+                        kind: ExprKind::Member(m),
                         ..
                     }) = operand
+                    && m.bits.is_some()
                 {
                     return Err(Error::new(loc, "`sizeof` cannot apply to a bit-field"));
                 }
@@ -1099,7 +1099,9 @@ impl<'a> Parser<'a> {
                 "cannot take the address of a vector element",
             ));
         }
-        if let ExprKind::Member { bits: Some(_), .. } = e.kind {
+        if let ExprKind::Member(m) = e.kind
+            && m.bits.is_some()
+        {
             return Err(Error::new(loc, "address of a bit-field"));
         }
         if !matches!(e.ty, Ty::Func(_)) {
@@ -1121,9 +1123,8 @@ impl<'a> Parser<'a> {
     fn mark_address_taken(&mut self, e: &Expr<'a>) {
         match &e.kind {
             ExprKind::Local(id) | ExprKind::CompoundLit(id, _) => self.mark_in_memory(*id),
-            ExprKind::Member { base, .. } | ExprKind::VectorIndex(base, _) => {
-                self.mark_address_taken(base)
-            }
+            ExprKind::Member(m) => self.mark_address_taken(m.base),
+            ExprKind::VectorIndex(base, _) => self.mark_address_taken(base),
             _ => {}
         }
     }
@@ -1285,13 +1286,13 @@ impl<'a> Parser<'a> {
             sugar = Sugar::Const(self.sugar_ref(sugar));
         }
         Ok(mk(
-            ExprKind::Member {
+            ExprKind::Member(self.member_node(MemberExpr {
                 base: self.node(base),
                 offset,
                 bits: m.bits,
                 nonstring: m.nonstring,
                 align: m.align,
-            },
+            })),
             m.ty,
             loc,
         )
@@ -1501,7 +1502,7 @@ impl<'a> Parser<'a> {
                             prefix.extend_from_slice(labels);
                             self.slice(&prefix)
                         };
-                        let e = self.rvalue(*e);
+                        let e = self.rvalue(**e);
                         Some(self.node(e))
                     });
                 self.discarded_statement_items(stmts);
@@ -1510,11 +1511,11 @@ impl<'a> Parser<'a> {
                     .as_ref()
                     .map_or(Sugar::Plain, |v| *v.sugar.unqualified(&self.typedefs));
                 Ok(mk(
-                    ExprKind::StmtExpr {
+                    ExprKind::StmtExpr(self.stmt_expr_node(StmtExpr {
                         scope,
                         stmts,
                         value,
-                    },
+                    })),
                     ty,
                     loc,
                 )
@@ -1636,7 +1637,7 @@ impl<'a> Parser<'a> {
         match operand.kind {
             ExprKind::Local(id) => self.fs.as_ref().unwrap().locals[id].nonstring,
             ExprKind::Global(id) => self.globals[id].nonstring,
-            ExprKind::Member { nonstring, .. } => nonstring,
+            ExprKind::Member(m) => m.nonstring,
             ExprKind::Deref(pointer) => self
                 .attribute_referent(pointer)
                 .is_some_and(|object| object.ty == operand.ty && self.has_nonstring(object)),
@@ -2194,15 +2195,10 @@ fn bit_field_promoted<'a>(e: &Expr<'a>) -> Option<Ty<'a>> {
         | ExprKind::IncDec { lhs, .. } => *lhs,
         _ => e,
     };
-    let (
-        ExprKind::Member {
-            bits: Some(bits), ..
-        },
-        Ty::Int(k),
-    ) = (&field.kind, field.ty)
-    else {
+    let (ExprKind::Member(m), Ty::Int(k)) = (&field.kind, field.ty) else {
         return None;
     };
+    let bits = m.bits?;
     match bits.width {
         ..32 => Some(INT),
         32 => Some(if k.signed() { INT } else { UINT }),

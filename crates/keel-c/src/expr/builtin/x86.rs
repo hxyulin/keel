@@ -95,7 +95,7 @@ impl<'a> Parser<'a> {
         };
         let feature = std::str::from_utf8(bytes)
             .ok()
-            .and_then(crate::x86_cpu::lookup)
+            .and_then(crate::x86_cpu::lookup_index)
             .ok_or_else(|| Error::new(loc, "unknown CPU capability name"))?;
         Ok(mk(
             ExprKind::Builtin(Builtin::X86CpuSupports(feature), self.slice(&[])),

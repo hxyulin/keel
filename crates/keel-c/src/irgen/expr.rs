@@ -219,7 +219,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             ExprKind::Str(_)
             | ExprKind::Global(_)
             | ExprKind::Deref(_)
-            | ExprKind::Member { .. }
+            | ExprKind::Member(_)
             | ExprKind::CompoundLit(..) => match self.place(e)? {
                 Some(place) => self.load_place(&place),
                 None => return Ok(None),
@@ -526,14 +526,15 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.discard(a)?;
                 return self.emit(b);
             }
-            ExprKind::StmtExpr {
-                scope,
-                stmts,
-                value,
-            } => {
+            ExprKind::StmtExpr(stmt_expr) => {
+                let StmtExpr {
+                    scope,
+                    stmts,
+                    value,
+                } = **stmt_expr;
                 let depth = self.exit_actions.len();
                 let outer = self.scope;
-                self.set_scope(self.scopes.get(*scope).copied().flatten());
+                self.set_scope(self.scopes.get(scope).copied().flatten());
                 for s in stmts.iter() {
                     self.stmt(s)?;
                 }

@@ -47,7 +47,7 @@ impl<'a> Visitor<'a> for ScalarProfile {
                 ExprKind::Local(_)
                     | ExprKind::Global(_)
                     | ExprKind::Deref(_)
-                    | ExprKind::Member { .. }
+                    | ExprKind::Member(_)
                     | ExprKind::Assign(..)
             );
         if e.ty != Ty::Void
@@ -59,6 +59,7 @@ impl<'a> Visitor<'a> for ScalarProfile {
             return Err(reject(e.loc, "aggregate/unsupported values"));
         }
         match e.kind {
+            ExprKind::Member(m) if m.bits.is_none() => walk_expr(self, e),
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Local(_)
@@ -66,7 +67,6 @@ impl<'a> Visitor<'a> for ScalarProfile {
             | ExprKind::Str(_)
             | ExprKind::Addr(_)
             | ExprKind::Deref(_)
-            | ExprKind::Member { bits: None, .. }
             | ExprKind::PtrAdd(..)
             | ExprKind::PtrDiff(..)
             | ExprKind::PtrOpAssign { .. }

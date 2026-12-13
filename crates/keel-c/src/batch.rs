@@ -76,15 +76,35 @@ impl BatchCompiler {
     ) -> Vec<Result<keel_ir::Module, Diagnostic>> {
         let sources: Vec<_> = inputs
             .iter()
-            .map(|input| cache.preprocess(input.source, input.path, input.preprocessing))
+            .map(|input| {
+                if input.preprocessing.dump_macros {
+                    cache
+                        .preprocess(input.source, input.path, input.preprocessing)
+                        .map(Result::Err)
+                } else {
+                    cache
+                        .preprocess_batches(input.source, input.path, input.preprocessing)
+                        .map(Result::Ok)
+                }
+            })
             .collect();
         self.pool.install(|| {
             inputs
                 .par_iter()
                 .zip(sources)
-                .map(|(input, source)| {
-                    let source = source?;
-                    crate::compile_with_binding(&source, input.path, input.options, input.binding)
+                .map(|(input, source)| match source? {
+                    Ok(batches) => crate::compile_token_batches_with_binding(
+                        batches,
+                        input.path,
+                        input.options,
+                        input.binding,
+                    ),
+                    Err(text) => crate::compile_with_binding(
+                        &text,
+                        input.path,
+                        input.options,
+                        input.binding,
+                    ),
                 })
                 .collect()
         })

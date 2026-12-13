@@ -220,9 +220,9 @@ impl<'a> Parser<'a> {
                                 }
                                 if matches!(
                                     expr.kind,
-                                    ExprKind::Member { bits: Some(_), .. }
-                                        | ExprKind::VectorIndex(..)
-                                ) {
+                                    ExprKind::Member(m) if m.bits.is_some()
+                                ) || matches!(expr.kind, ExprKind::VectorIndex(..))
+                                {
                                     return Err(Error::new(
                                         expr.loc,
                                         "asm bit-field and vector-element outputs are not supported",

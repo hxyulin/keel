@@ -2375,11 +2375,7 @@ fn c_module_with_workers<'batch>(
                 && !opts.ir_lines,
             ..opts.c_language
         };
-        // A tiny source such as hello world cannot repay thread startup.
-        const MIN_OVERLAP_BYTES: usize = 256;
-        let result = if limit.get() > 1
-            && text.len() >= MIN_OVERLAP_BYTES
-            && !input.ends_with(".i")
+        let result = if !input.ends_with(".i")
             && !opts.save_temps
             && opts.dependency_file.is_none()
             && !opts.dump_macros

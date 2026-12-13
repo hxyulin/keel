@@ -10,7 +10,7 @@
 use crate::strings::Strings;
 use crate::{Error, Loc};
 use keel_ir::fxhash::FxHashMap as HashMap;
-use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -178,6 +178,17 @@ pub(crate) fn pp_identifier_start(byte: u8) -> bool {
     BYTE_CLASS[byte as usize] & (IDENT_START | NON_ASCII_BYTE | DOLLAR_BYTE) != 0
 }
 
+#[inline(always)]
+pub(crate) fn is_ident_start(byte: u8) -> bool {
+    BYTE_CLASS[byte as usize] & (IDENT_START | DOLLAR_BYTE) != 0
+}
+
+#[inline(always)]
+pub(crate) fn single_punct(byte: u8) -> Option<&'static str> {
+    let punct = SINGLE[byte as usize];
+    (!punct.is_empty()).then_some(punct)
+}
+
 #[inline]
 pub(crate) fn identifier_len<const RAW: bool>(bytes: &[u8]) -> usize {
     let mask = const { IDENT_CONTINUE | DOLLAR_BYTE | if RAW { NON_ASCII_BYTE } else { 0 } };
@@ -312,17 +323,205 @@ pub fn tokenize<'a>(
     }
 }
 
-struct Chunks<'a> {
-    receiver: Receiver<String>,
-    storage: &'a typed_arena::Arena<String>,
-    /// Small units can borrow spellings from their input. Cap what larger
-    /// units retain so most of their output can be freed as it is read.
-    remaining: usize,
+/// Byte span into [`TokenBatch::strings`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Span {
+    pub(crate) start: u32,
+    pub(crate) len: u32,
+}
+
+impl Span {
+    #[inline(always)]
+    fn slice<'s>(self, strings: &'s str) -> &'s str {
+        let start = self.start as usize;
+        &strings[start..start + self.len as usize]
+    }
+}
+
+/// Preprocessed token ready for direct consumption by [`Lexer`] without
+/// formatting to UTF-8 text and re-scanning.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StreamTok {
+    Ident(Span),
+    Int {
+        value: u64,
+        decimal: bool,
+        unsigned: bool,
+        longs: u8,
+    },
+    Float {
+        value: f64,
+        single: bool,
+        long: bool,
+    },
+    Imaginary {
+        value: f64,
+        single: bool,
+    },
+    Literal(Span),
+    Punct(&'static str),
+    BadNumber(Span),
+    Pragma(Span),
+    /// Fallback for rare pragmas whose body embeds a newline and exposes
+    /// trailing text after the pragma line.
+    RawText(Span),
+    InvalidChar(u8),
+    Eof,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StreamToken {
+    pub(crate) tok: StreamTok,
+    pub(crate) loc: Loc,
+}
+
+/// A self-contained batch of preprocessed tokens sent from the preprocessor
+/// directly to [`Lexer`].
+#[derive(Default)]
+pub(crate) struct TokenBatch {
+    /// Newly encountered file names in ascending [`Loc::file`] order.
+    pub(crate) new_files: Vec<String>,
+    /// Contiguous UTF-8 storage for spans referenced by [`Self::tokens`].
+    pub(crate) strings: String,
+    pub(crate) tokens: Vec<StreamToken>,
+}
+
+impl TokenBatch {
+    pub(crate) fn with_capacity(tokens: usize) -> Self {
+        Self {
+            new_files: Vec::new(),
+            strings: String::with_capacity(tokens * 4),
+            tokens: Vec::with_capacity(tokens),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_str(&mut self, text: &str) -> Span {
+        let start = u32::try_from(self.strings.len()).expect("token batch string size fits in u32");
+        let len = u32::try_from(text.len()).expect("token spelling fits in u32");
+        self.strings.push_str(text);
+        Span { start, len }
+    }
+}
+
+pub(crate) enum TokenBatchSource {
+    Channel(Receiver<TokenBatch>),
+    Batches(VecDeque<TokenBatch>),
+}
+
+impl TokenBatchSource {
+    fn recv(&mut self) -> Option<TokenBatch> {
+        match self {
+            Self::Channel(receiver) => receiver.recv().ok(),
+            Self::Batches(batches) => batches.pop_front(),
+        }
+    }
+}
+
+struct TokenStream<'a> {
+    source: TokenBatchSource,
+    batch: TokenBatch,
+    index: usize,
+    eof: bool,
+    last_loc: Loc,
+    /// Queued tokens from a rare multiline pragma fallback.
+    fallback: VecDeque<Token<'a>>,
+}
+
+struct PackState<'a> {
+    /// The `#pragma pack` limit in force, `None` for none.
+    pack: Option<u64>,
+    /// Labels and limits that `#pragma pack(push, ..)` saved.
+    saved: Vec<(&'a str, Option<u64>)>,
+    /// Each limit put in force, the first none; tokens index it.
+    limits: Vec<Option<u64>>,
+}
+
+impl<'a> PackState<'a> {
+    fn new() -> Self {
+        Self {
+            pack: None,
+            saved: Vec::new(),
+            limits: vec![None],
+        }
+    }
+
+    #[inline(always)]
+    fn current_id(&self) -> u32 {
+        self.limits.len() as u32 - 1
+    }
+
+    #[inline(always)]
+    fn limit(&self, id: u32) -> Option<u64> {
+        self.limits[id as usize]
+    }
+
+    /// `#pragma pack([push | pop][, label][, limit])`. A malformed one has no
+    /// effect, as in Clang.
+    fn apply_pragma(&mut self, rest: &str, strings: &mut Strings<'a>) {
+        let Some(args) = rest
+            .trim_start()
+            .strip_prefix("pack")
+            .and_then(|rest| rest.trim_start().strip_prefix('('))
+            .and_then(|rest| rest.split_once(')'))
+        else {
+            return;
+        };
+        let mut args = args.0.split(',').map(str::trim);
+        let mut next = args.next().unwrap_or_default();
+        let action = matches!(next, "push" | "pop").then(|| {
+            let action = next;
+            next = args.next().unwrap_or_default();
+            action
+        });
+        let mut label = "";
+        if action.is_some() && next.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            label = next;
+            next = args.next().unwrap_or_default();
+        }
+        let limit = if next.is_empty() {
+            None
+        } else {
+            match parse_integer(next) {
+                Some(Tok::Int { value: 0, .. }) => Some(None),
+                Some(Tok::Int {
+                    value: value @ (1 | 2 | 4 | 8 | 16),
+                    ..
+                }) => Some(Some(value)),
+                _ => return,
+            }
+        };
+        if args.next().is_some() {
+            return;
+        }
+        match action {
+            Some("push") => self.saved.push((strings.intern(label), self.pack)),
+            Some(_) => {
+                let saved = if label.is_empty() {
+                    self.saved.len().checked_sub(1)
+                } else {
+                    self.saved.iter().rposition(|(name, _)| *name == label)
+                };
+                if let Some(index) = saved {
+                    self.pack = self.saved[index].1;
+                    self.saved.truncate(index);
+                }
+            }
+            None if limit.is_none() => self.pack = None,
+            None => {}
+        }
+        if let Some(limit) = limit {
+            self.pack = limit;
+        }
+        if self.limits.last() != Some(&self.pack) {
+            self.limits.push(self.pack);
+        }
+    }
 }
 
 pub struct Lexer<'a> {
-    source: Cow<'a, str>,
-    chunks: Option<Chunks<'a>>,
+    source: &'a str,
+    token_stream: Option<TokenStream<'a>>,
     pos: usize,
     line: u32,
     line_start: usize,
@@ -331,12 +530,7 @@ pub struct Lexer<'a> {
     /// it.
     pub files: Vec<&'a str>,
     file_ids: HashMap<&'a str, u32>,
-    /// The `#pragma pack` limit in force, `None` for none.
-    pack: Option<u64>,
-    /// Labels and limits that `#pragma pack(push, ..)` saved.
-    pack_saved: Vec<(&'a str, Option<u64>)>,
-    /// Each limit put in force, the first none; tokens index it.
-    pack_limits: Vec<Option<u64>>,
+    pack: PackState<'a>,
     /// A string literal's bytes, as they are decoded.
     scratch: Vec<u8>,
     character_types: crate::CharacterTypes,
@@ -349,63 +543,40 @@ impl<'a> Lexer<'a> {
         let mut file_ids = HashMap::default();
         file_ids.insert(path, 0);
         Lexer {
-            source: Cow::Borrowed(src),
-            chunks: None,
+            source: src,
+            token_stream: None,
             pos: 0,
             line: 1,
             line_start: 0,
             file: 0,
             files: vec![path],
             file_ids,
-            pack: None,
-            pack_saved: Vec::new(),
-            pack_limits: vec![None],
+            pack: PackState::new(),
             scratch: Vec::new(),
             character_types: crate::CharacterTypes::default(),
             wide_char_unsigned: false,
         }
     }
 
-    pub(crate) fn with_chunks(
-        mut self,
-        receiver: Receiver<String>,
-        storage: &'a typed_arena::Arena<String>,
-    ) -> Self {
-        const RETAINED_CAPACITY: usize = 512 * 1024;
+    pub(crate) fn with_token_stream(mut self, source: TokenBatchSource) -> Self {
         debug_assert!(self.source.is_empty());
-        self.chunks = Some(Chunks {
-            receiver,
-            storage,
-            remaining: RETAINED_CAPACITY,
+        self.token_stream = Some(TokenStream {
+            source,
+            batch: TokenBatch::default(),
+            index: 0,
+            eof: false,
+            last_loc: Loc {
+                file: 0,
+                line: 1,
+                col: 1,
+            },
+            fallback: VecDeque::new(),
         });
         self
     }
 
     pub(crate) fn close_input(&mut self) {
-        if self.chunks.take().is_some() {
-            self.source = Cow::Borrowed("");
-        }
-    }
-
-    #[cold]
-    fn refill(&mut self) -> bool {
-        if let Some(chunks) = &mut self.chunks
-            && let Ok(chunk) = chunks.receiver.recv()
-        {
-            // Spellings from later chunks are interned into the compilation
-            // arena so each chunk can be dropped when the next one arrives.
-            self.source = if let Some(remaining) = chunks.remaining.checked_sub(chunk.capacity()) {
-                chunks.remaining = remaining;
-                Cow::Borrowed(chunks.storage.alloc(chunk))
-            } else {
-                chunks.remaining = 0;
-                Cow::Owned(chunk)
-            };
-            self.pos = 0;
-            self.line_start = 0;
-            return true;
-        }
-        false
+        self.token_stream = None;
     }
 
     #[allow(dead_code)]
@@ -428,11 +599,14 @@ impl<'a> Lexer<'a> {
 
     /// The `#pragma pack` limit of a token's `pack`.
     pub fn pack_limit(&self, pack: u32) -> Option<u64> {
-        self.pack_limits[pack as usize]
+        self.pack.limit(pack)
     }
 
     /// The next token. After `Eof`, `Eof` again.
     pub fn token(&mut self, text: &mut Strings<'a>) -> Result<Token<'a>, Error> {
+        if self.token_stream.is_some() {
+            return self.next_from_stream(text);
+        }
         self.next(text)
     }
 
@@ -445,6 +619,9 @@ impl<'a> Lexer<'a> {
         out: &mut Vec<Token<'a>>,
         n: usize,
     ) -> Result<bool, Error> {
+        if self.token_stream.is_some() {
+            return self.tokens_from_stream(text, out, n);
+        }
         out.reserve(n);
         let mut left = n;
         while left > 0 {
@@ -456,6 +633,172 @@ impl<'a> Lexer<'a> {
             left -= 1;
         }
         Ok(false)
+    }
+
+    fn tokens_from_stream(
+        &mut self,
+        text: &mut Strings<'a>,
+        out: &mut Vec<Token<'a>>,
+        n: usize,
+    ) -> Result<bool, Error> {
+        out.reserve(n);
+        let mut left = n;
+        while left > 0 {
+            let tok = self.next_from_stream(text)?;
+            out.push(tok);
+            if tok.tok == Tok::Eof {
+                return Ok(true);
+            }
+            left -= 1;
+        }
+        Ok(false)
+    }
+
+    fn next_from_stream(&mut self, text: &mut Strings<'a>) -> Result<Token<'a>, Error> {
+        loop {
+            let stream = self.token_stream.as_mut().expect("token stream active");
+            if let Some(tok) = stream.fallback.pop_front() {
+                return Ok(tok);
+            }
+            if stream.eof {
+                return Ok(Token {
+                    tok: Tok::Eof,
+                    loc: stream.last_loc,
+                    pack: self.pack.current_id(),
+                });
+            }
+            if stream.index >= stream.batch.tokens.len() {
+                let Some(mut next_batch) = stream.source.recv() else {
+                    stream.eof = true;
+                    return Ok(Token {
+                        tok: Tok::Eof,
+                        loc: stream.last_loc,
+                        pack: self.pack.current_id(),
+                    });
+                };
+                for name in next_batch.new_files.drain(..) {
+                    let interned = text.intern(&name);
+                    let id = self.files.len() as u32;
+                    self.files.push(interned);
+                    self.file_ids.entry(interned).or_insert(id);
+                }
+                stream.batch = next_batch;
+                stream.index = 0;
+                continue;
+            }
+            let item = stream.batch.tokens[stream.index];
+            stream.index += 1;
+            stream.last_loc = item.loc;
+            let tok = match item.tok {
+                StreamTok::Ident(span) => Tok::Ident(text.intern(span.slice(&stream.batch.strings))),
+                StreamTok::Int {
+                    value,
+                    decimal,
+                    unsigned,
+                    longs,
+                } => Tok::Int {
+                    value,
+                    decimal,
+                    unsigned,
+                    longs,
+                },
+                StreamTok::Float {
+                    value,
+                    single,
+                    long,
+                } => Tok::Float {
+                    value,
+                    single,
+                    long,
+                },
+                StreamTok::Imaginary { value, single } => Tok::Imaginary { value, single },
+                StreamTok::Punct(p) => Tok::Punct(p),
+                StreamTok::BadNumber(span) => {
+                    Tok::BadNumber(text.intern(span.slice(&stream.batch.strings)))
+                }
+                StreamTok::Literal(span) => {
+                    let raw = span.slice(&stream.batch.strings);
+                    let mut scratch = std::mem::take(&mut self.scratch);
+                    let decoded = decode_literal(
+                        raw,
+                        item.loc,
+                        self.character_types,
+                        self.wide_char_unsigned,
+                        &mut scratch,
+                        text,
+                    );
+                    self.scratch = scratch;
+                    decoded?
+                }
+                StreamTok::Pragma(span) => {
+                    let rest = span.slice(&stream.batch.strings);
+                    self.pack.apply_pragma(rest, text);
+                    continue;
+                }
+                StreamTok::RawText(span) => {
+                    let raw = span.slice(&stream.batch.strings).to_owned();
+                    self.lex_raw_fallback(&raw, item.loc, text)?;
+                    continue;
+                }
+                StreamTok::InvalidChar(c) => {
+                    return Err(Error::new(
+                        item.loc,
+                        format!("unexpected character `{}`", c as char),
+                    ));
+                }
+                StreamTok::Eof => {
+                    stream.eof = true;
+                    Tok::Eof
+                }
+            };
+            return Ok(Token {
+                tok,
+                loc: item.loc,
+                pack: self.pack.current_id(),
+            });
+        }
+    }
+
+    #[cold]
+    fn lex_raw_fallback(
+        &mut self,
+        raw: &str,
+        loc: Loc,
+        text: &mut Strings<'a>,
+    ) -> Result<(), Error> {
+        let mut sub = Lexer {
+            source: "",
+            token_stream: None,
+            pos: 0,
+            line: loc.line,
+            line_start: 0,
+            file: loc.file,
+            files: std::mem::take(&mut self.files),
+            file_ids: std::mem::take(&mut self.file_ids),
+            pack: std::mem::replace(&mut self.pack, PackState::new()),
+            scratch: std::mem::take(&mut self.scratch),
+            character_types: self.character_types,
+            wide_char_unsigned: self.wide_char_unsigned,
+        };
+        // Temporarily lex `raw` by interning any borrowed spellings into `text`.
+        let arena_raw = text.intern(raw);
+        sub.source = arena_raw;
+        let mut queued = Vec::new();
+        let res = loop {
+            match sub.next(text) {
+                Ok(t) if t.tok == Tok::Eof => break Ok(()),
+                Ok(t) => queued.push(t),
+                Err(e) => break Err(e),
+            }
+        };
+        self.files = sub.files;
+        self.file_ids = sub.file_ids;
+        self.pack = sub.pack;
+        self.scratch = sub.scratch;
+        res?;
+        let stream = self.token_stream.as_mut().expect("token stream active");
+        stream.fallback.extend(queued);
+        Ok(())
     }
 
     fn peek(&self, n: usize) -> u8 {
@@ -569,7 +912,7 @@ impl<'a> Lexer<'a> {
         let text = &self.source[start..self.pos];
         let text = text.trim_start();
         if let Some(rest) = text.strip_prefix("pragma") {
-            self.pragma(self.pos - rest.len(), strings);
+            self.pack.apply_pragma(rest, strings);
             return;
         }
         let text = text.strip_prefix("line").unwrap_or(text).trim_start();
@@ -597,68 +940,6 @@ impl<'a> Lexer<'a> {
         }
         // The marker names the line after it.
         self.line = line;
-    }
-
-    /// `#pragma pack([push | pop][, label][, limit])`. A malformed one has no
-    /// effect, as in Clang.
-    fn pragma(&mut self, start: usize, strings: &mut Strings<'a>) {
-        let Some(args) = self.source[start..self.pos]
-            .trim_start()
-            .strip_prefix("pack")
-            .and_then(|rest| rest.trim_start().strip_prefix('('))
-            .and_then(|rest| rest.split_once(')'))
-        else {
-            return;
-        };
-        let mut args = args.0.split(',').map(str::trim);
-        let mut next = args.next().unwrap_or_default();
-        let action = matches!(next, "push" | "pop").then(|| {
-            let action = next;
-            next = args.next().unwrap_or_default();
-            action
-        });
-        let mut label = "";
-        if action.is_some() && next.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
-            label = next;
-            next = args.next().unwrap_or_default();
-        }
-        let limit = if next.is_empty() {
-            None
-        } else {
-            match parse_integer(next) {
-                Some(Tok::Int { value: 0, .. }) => Some(None),
-                Some(Tok::Int {
-                    value: value @ (1 | 2 | 4 | 8 | 16),
-                    ..
-                }) => Some(Some(value)),
-                _ => return,
-            }
-        };
-        if args.next().is_some() {
-            return;
-        }
-        match action {
-            Some("push") => self.pack_saved.push((strings.intern(label), self.pack)),
-            Some(_) => {
-                let saved = if label.is_empty() {
-                    self.pack_saved.len().checked_sub(1)
-                } else {
-                    self.pack_saved.iter().rposition(|(name, _)| *name == label)
-                };
-                if let Some(index) = saved {
-                    self.pack = self.pack_saved[index].1;
-                    self.pack_saved.truncate(index);
-                }
-            }
-            None if limit.is_none() => self.pack = None,
-            None => {}
-        }
-        if let Some(limit) = limit {
-            self.pack = limit;
-        }
-        if self.pack_limits.last() != Some(&self.pack) {
-            self.pack_limits.push(self.pack);
-        }
     }
 
     #[inline(always)]
@@ -690,21 +971,11 @@ impl<'a> Lexer<'a> {
                     if spelling == "__extension__" {
                         continue;
                     }
-                    Tok::Ident(match self.source {
-                        Cow::Borrowed(source) => text.intern_source(&source[start..self.pos]),
-                        Cow::Owned(_) => text.intern(spelling),
-                    })
+                    Tok::Ident(text.intern_source(spelling))
                 }
                 Start::Digit => self.number(text)?,
                 Start::Dot if self.peek(1).is_ascii_digit() => self.number(text)?,
                 Start::Quote => self.quoted(Prefix::Ordinary, text)?,
-                // Only a synthetic end of buffer can be followed by
-                // another chunk. A NUL byte ends the input as usual.
-                Start::Nul
-                    if self.pos == self.source.len() && self.chunks.is_some() && self.refill() =>
-                {
-                    continue;
-                }
                 Start::Nul => Tok::Eof,
                 Start::Single => {
                     self.pos += 1;
@@ -719,7 +990,7 @@ impl<'a> Lexer<'a> {
                     Tok::Punct(p)
                 }
             };
-            let pack = self.pack_limits.len() as u32 - 1;
+            let pack = self.pack.current_id();
             return Ok(Token { tok, loc, pack });
         }
     }
@@ -749,209 +1020,292 @@ impl<'a> Lexer<'a> {
 
     /// A character constant or string literal, the opening quote next.
     fn quoted(&mut self, prefix: Prefix, text: &mut Strings<'a>) -> Result<Tok<'a>, Error> {
-        let quote = self.peek(0);
-        self.pos += 1;
-        let string = quote == b'"';
-        let wide = prefix.wide();
-        let short_wide =
-            prefix == Prefix::Utf16 || (prefix == Prefix::Wide && self.character_types.short_wchar);
-        if string && !wide {
-            let rest = &self.source.as_bytes()[self.pos..];
-            let n = memchr::memchr3(b'"', b'\\', b'\n', rest).unwrap_or(rest.len());
-            if rest.get(n) == Some(&b'"') {
-                if let Some(at) = memchr::memchr(0, &rest[..n]) {
-                    self.pos += at;
-                    return Err(self.error("unterminated literal"));
-                }
-                let start = self.pos;
-                self.pos += n + 1;
-                return Ok(Tok::Str {
-                    bytes: match self.source {
-                        Cow::Borrowed(source) => {
-                            text.bytes_source(&source.as_bytes()[start..start + n])
-                        }
-                        Cow::Owned(_) => text.bytes(&rest[..n]),
-                    },
-                    prefix,
-                    high_escape: false,
-                });
-            }
-        }
-        let mut bytes = std::mem::take(&mut self.scratch);
-        bytes.clear();
-        let mut high_escape = false;
-        let (mut count, mut first, mut packed) = (0usize, 0u32, 0u32);
-        loop {
-            let c = self.peek(0);
-            let numeric_escape = c == b'\\' && matches!(self.peek(1), b'x' | b'0'..=b'7');
-            let universal = c == b'\\' && matches!(self.peek(1), b'u' | b'U');
-            let unit = match c {
-                0 | b'\n' => return Err(self.error("unterminated literal")),
-                c if c == quote => {
-                    self.pos += 1;
-                    break;
-                }
-                b'\\' => {
-                    self.pos += 1;
-                    self.escape()?
-                }
-                _ if wide => {
-                    // Decode only this scalar, never revalidate the remainder
-                    // of a potentially megabyte-sized translation unit.
-                    let width = match c {
-                        0..=0x7f => 1,
-                        0xc0..=0xdf => 2,
-                        0xe0..=0xef => 3,
-                        _ => 4,
-                    };
-                    let bytes = self.source.as_bytes();
-                    let end = (self.pos + width).min(bytes.len());
-                    let text = std::str::from_utf8(&bytes[self.pos..end]).unwrap_or("\u{fffd}");
-                    let ch = text.chars().next().unwrap_or('\u{fffd}');
-                    self.pos += ch.len_utf8();
-                    ch as u32
-                }
-                _ if string => {
-                    let rest = &self.source.as_bytes()[self.pos..];
-                    let end = memchr::memchr3(quote, b'\\', b'\n', rest).unwrap_or(rest.len());
-                    let span = &rest[..end];
-                    if let Some(at) = memchr::memchr(0, span) {
-                        self.pos += at;
-                        return Err(self.error("unterminated literal"));
-                    }
-                    bytes.extend_from_slice(span);
-                    self.pos += end;
-                    continue;
-                }
-                c => {
-                    self.pos += 1;
-                    u32::from(c)
-                }
-            };
-            if string {
-                if short_wide {
-                    if let Ok(unit) = u16::try_from(unit) {
-                        bytes.extend_from_slice(&unit.to_le_bytes());
-                    } else if !numeric_escape && let Some(ch) = char::from_u32(unit) {
-                        for unit in ch.encode_utf16(&mut [0; 2]) {
-                            bytes.extend_from_slice(&unit.to_le_bytes());
-                        }
-                    } else {
-                        return Err(self.error("escape exceeds 16 bits"));
-                    }
-                } else if wide {
-                    bytes.extend_from_slice(&unit.to_le_bytes());
-                } else if universal {
-                    let Some(ch) = char::from_u32(unit) else {
-                        return Err(self.error("bad universal character name"));
-                    };
-                    bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
-                } else {
-                    high_escape |= numeric_escape && unit >= 0x80;
-                    bytes.push(unit as u8);
-                }
-            } else {
-                first = if count == 0 { unit } else { first };
-                count += 1;
-                packed = (packed << 8) | (unit & 0xff);
-            }
-        }
-        if string {
-            let bytes_ref = text.bytes(&bytes);
-            self.scratch = bytes;
-            return Ok(Tok::Str {
-                bytes: bytes_ref,
-                prefix,
-                high_escape,
-            });
-        }
-        let value = match count {
-            0 => return Err(self.error("empty character constant")),
-            1 if !wide => {
-                if self.character_types.plain_char_signed == Some(false) {
-                    i64::from(first as u8)
-                } else {
-                    i64::from(first as u8 as i8)
-                }
-            }
-            1 if short_wide && first > u32::from(u16::MAX) => {
-                return Err(self.error("character exceeds 16 bits"));
-            }
-            1 if prefix == Prefix::Wide && !short_wide && !self.wide_char_unsigned => {
-                i64::from(first as i32)
-            }
-            1 => i64::from(first),
-            _ if short_wide || prefix == Prefix::Utf32 => {
-                return Err(self.error("wide character literal has multiple characters"));
-            }
-            _ if prefix == Prefix::Wide && self.wide_char_unsigned => i64::from(packed),
-            _ => i64::from(packed as i32),
-        };
-        Ok(Tok::Char(value, prefix))
-    }
-
-    /// The escape after a backslash.
-    fn escape(&mut self) -> Result<u32, Error> {
-        let c = self.peek(0);
-        self.pos += 1;
-        Ok(match c {
-            b'n' => 10,
-            b't' => 9,
-            b'r' => 13,
-            b'a' => 7,
-            b'b' => 8,
-            b'f' => 12,
-            b'v' => 11,
-            b'e' => 27,
-            b'0'..=b'7' => {
-                let mut v = u32::from(c - b'0');
-                for _ in 0..2 {
-                    match self.peek(0) {
-                        d @ b'0'..=b'7' => {
-                            v = v * 8 + u32::from(d - b'0');
-                            self.pos += 1;
-                        }
-                        _ => break,
-                    }
-                }
-                v
-            }
-            b'x' => {
-                let mut v: u32 = 0;
-                let mut any = false;
-                while let Some(d) = (self.peek(0) as char).to_digit(16) {
-                    v = v.wrapping_mul(16).wrapping_add(d);
-                    self.pos += 1;
-                    any = true;
-                }
-                if !any {
-                    return Err(self.error("`\\x` needs hex digits"));
-                }
-                v
-            }
-            b'u' | b'U' => {
-                let n = if c == b'u' { 4 } else { 8 };
-                let mut v: u32 = 0;
-                for _ in 0..n {
-                    let d = (self.peek(0) as char)
-                        .to_digit(16)
-                        .ok_or_else(|| self.error("bad universal character name"))?;
-                    v = v * 16 + d;
-                    self.pos += 1;
-                }
-                if char::from_u32(v).is_none() {
-                    return Err(self.error("bad universal character name"));
-                }
-                v
-            }
-            0 => return Err(self.error("unterminated literal")),
-            c => u32::from(c),
-        })
+        let loc = self.loc();
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let decoded = decode_quoted(
+            self.source.as_bytes(),
+            Some(self.source),
+            self.pos,
+            loc,
+            prefix,
+            self.character_types,
+            self.wide_char_unsigned,
+            &mut scratch,
+            text,
+        );
+        self.scratch = scratch;
+        let (tok, next_pos) = decoded?;
+        self.pos = next_pos;
+        Ok(tok)
     }
 }
 
+fn decode_literal<'a>(
+    raw: &str,
+    loc: Loc,
+    character_types: crate::CharacterTypes,
+    wide_char_unsigned: bool,
+    scratch: &mut Vec<u8>,
+    text: &mut Strings<'a>,
+) -> Result<Tok<'a>, Error> {
+    let bytes = raw.as_bytes();
+    let (prefix, quote_offset) = match bytes[0] {
+        b'"' | b'\'' => (Prefix::Ordinary, 0),
+        b'L' => (Prefix::Wide, 1),
+        b'u' if bytes.get(1) == Some(&b'8') => (Prefix::Utf8, 2),
+        b'u' => (Prefix::Utf16, 1),
+        b'U' => (Prefix::Utf32, 1),
+        _ => unreachable!("stream literal starts with prefix or quote"),
+    };
+    let quote_loc = Loc {
+        file: loc.file,
+        line: loc.line,
+        col: loc.col.wrapping_add(quote_offset as u32),
+    };
+    let (tok, _) = decode_quoted(
+        bytes,
+        None,
+        quote_offset,
+        quote_loc,
+        prefix,
+        character_types,
+        wide_char_unsigned,
+        scratch,
+        text,
+    )?;
+    Ok(tok)
+}
+
+#[expect(clippy::too_many_arguments, reason = "shared literal decoder")]
+fn decode_quoted<'a>(
+    input: &[u8],
+    borrowed_source: Option<&'a str>,
+    start_pos: usize,
+    start_loc: Loc,
+    prefix: Prefix,
+    character_types: crate::CharacterTypes,
+    wide_char_unsigned: bool,
+    scratch: &mut Vec<u8>,
+    text: &mut Strings<'a>,
+) -> Result<(Tok<'a>, usize), Error> {
+    let peek = |pos: usize, n: usize| input.get(pos + n).copied().unwrap_or(0);
+    let error = |pos: usize, message: &str| {
+        Error::new(
+            Loc {
+                file: start_loc.file,
+                line: start_loc.line,
+                col: start_loc.col.wrapping_add((pos - start_pos) as u32),
+            },
+            message,
+        )
+    };
+    let mut pos = start_pos;
+    let quote = peek(pos, 0);
+    pos += 1;
+    let string = quote == b'"';
+    let wide = prefix.wide();
+    let short_wide =
+        prefix == Prefix::Utf16 || (prefix == Prefix::Wide && character_types.short_wchar);
+    if string && !wide {
+        let rest = &input[pos..];
+        let n = memchr::memchr3(b'"', b'\\', b'\n', rest).unwrap_or(rest.len());
+        if rest.get(n) == Some(&b'"') {
+            if let Some(at) = memchr::memchr(0, &rest[..n]) {
+                return Err(error(pos + at, "unterminated literal"));
+            }
+            let start = pos;
+            pos += n + 1;
+            return Ok((
+                Tok::Str {
+                    bytes: match borrowed_source {
+                        Some(source) => text.bytes_source(&source.as_bytes()[start..start + n]),
+                        None => text.bytes(&rest[..n]),
+                    },
+                    prefix,
+                    high_escape: false,
+                },
+                pos,
+            ));
+        }
+    }
+    scratch.clear();
+    let mut high_escape = false;
+    let (mut count, mut first, mut packed) = (0usize, 0u32, 0u32);
+    loop {
+        let c = peek(pos, 0);
+        let numeric_escape = c == b'\\' && matches!(peek(pos, 1), b'x' | b'0'..=b'7');
+        let universal = c == b'\\' && matches!(peek(pos, 1), b'u' | b'U');
+        let unit = match c {
+            0 | b'\n' => return Err(error(pos, "unterminated literal")),
+            c if c == quote => {
+                pos += 1;
+                break;
+            }
+            b'\\' => {
+                pos += 1;
+                decode_escape(input, &mut pos, &error)?
+            }
+            _ if wide => {
+                // Decode only this scalar, never revalidate the remainder
+                // of a potentially megabyte-sized translation unit.
+                let width = match c {
+                    0..=0x7f => 1,
+                    0xc0..=0xdf => 2,
+                    0xe0..=0xef => 3,
+                    _ => 4,
+                };
+                let end = (pos + width).min(input.len());
+                let slice = std::str::from_utf8(&input[pos..end]).unwrap_or("\u{fffd}");
+                let ch = slice.chars().next().unwrap_or('\u{fffd}');
+                pos += ch.len_utf8();
+                ch as u32
+            }
+            _ if string => {
+                let rest = &input[pos..];
+                let end = memchr::memchr3(quote, b'\\', b'\n', rest).unwrap_or(rest.len());
+                let span = &rest[..end];
+                if let Some(at) = memchr::memchr(0, span) {
+                    return Err(error(pos + at, "unterminated literal"));
+                }
+                scratch.extend_from_slice(span);
+                pos += end;
+                continue;
+            }
+            c => {
+                pos += 1;
+                u32::from(c)
+            }
+        };
+        if string {
+            if short_wide {
+                if let Ok(unit) = u16::try_from(unit) {
+                    scratch.extend_from_slice(&unit.to_le_bytes());
+                } else if !numeric_escape && let Some(ch) = char::from_u32(unit) {
+                    for unit in ch.encode_utf16(&mut [0; 2]) {
+                        scratch.extend_from_slice(&unit.to_le_bytes());
+                    }
+                } else {
+                    return Err(error(pos, "escape exceeds 16 bits"));
+                }
+            } else if wide {
+                scratch.extend_from_slice(&unit.to_le_bytes());
+            } else if universal {
+                let Some(ch) = char::from_u32(unit) else {
+                    return Err(error(pos, "bad universal character name"));
+                };
+                scratch.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+            } else {
+                high_escape |= numeric_escape && unit >= 0x80;
+                scratch.push(unit as u8);
+            }
+        } else {
+            first = if count == 0 { unit } else { first };
+            count += 1;
+            packed = (packed << 8) | (unit & 0xff);
+        }
+    }
+    if string {
+        let bytes_ref = text.bytes(scratch);
+        return Ok((
+            Tok::Str {
+                bytes: bytes_ref,
+                prefix,
+                high_escape,
+            },
+            pos,
+        ));
+    }
+    let value = match count {
+        0 => return Err(error(pos, "empty character constant")),
+        1 if !wide => {
+            if character_types.plain_char_signed == Some(false) {
+                i64::from(first as u8)
+            } else {
+                i64::from(first as u8 as i8)
+            }
+        }
+        1 if short_wide && first > u32::from(u16::MAX) => {
+            return Err(error(pos, "character exceeds 16 bits"));
+        }
+        1 if prefix == Prefix::Wide && !short_wide && !wide_char_unsigned => {
+            i64::from(first as i32)
+        }
+        1 => i64::from(first),
+        _ if short_wide || prefix == Prefix::Utf32 => {
+            return Err(error(pos, "wide character literal has multiple characters"));
+        }
+        _ if prefix == Prefix::Wide && wide_char_unsigned => i64::from(packed),
+        _ => i64::from(packed as i32),
+    };
+    Ok((Tok::Char(value, prefix), pos))
+}
+
+/// The escape after a backslash.
+fn decode_escape(
+    input: &[u8],
+    pos: &mut usize,
+    error: &impl Fn(usize, &str) -> Error,
+) -> Result<u32, Error> {
+    let peek = |p: usize| input.get(p).copied().unwrap_or(0);
+    let c = peek(*pos);
+    *pos += 1;
+    Ok(match c {
+        b'n' => 10,
+        b't' => 9,
+        b'r' => 13,
+        b'a' => 7,
+        b'b' => 8,
+        b'f' => 12,
+        b'v' => 11,
+        b'e' => 27,
+        b'0'..=b'7' => {
+            let mut v = u32::from(c - b'0');
+            for _ in 0..2 {
+                match peek(*pos) {
+                    d @ b'0'..=b'7' => {
+                        v = v * 8 + u32::from(d - b'0');
+                        *pos += 1;
+                    }
+                    _ => break,
+                }
+            }
+            v
+        }
+        b'x' => {
+            let mut v: u32 = 0;
+            let mut any = false;
+            while let Some(d) = (peek(*pos) as char).to_digit(16) {
+                v = v.wrapping_mul(16).wrapping_add(d);
+                *pos += 1;
+                any = true;
+            }
+            if !any {
+                return Err(error(*pos, "`\\x` needs hex digits"));
+            }
+            v
+        }
+        b'u' | b'U' => {
+            let n = if c == b'u' { 4 } else { 8 };
+            let mut v: u32 = 0;
+            for _ in 0..n {
+                let d = (peek(*pos) as char)
+                    .to_digit(16)
+                    .ok_or_else(|| error(*pos, "bad universal character name"))?;
+                v = v * 16 + d;
+                *pos += 1;
+            }
+            if char::from_u32(v).is_none() {
+                return Err(error(*pos, "bad universal character name"));
+            }
+            v
+        }
+        0 => return Err(error(*pos, "unterminated literal")),
+        c => u32::from(c),
+    })
+}
+
 /// The value of an integer or floating constant.
-fn parse_number<'a>(text: &str) -> Option<Tok<'a>> {
+pub(crate) fn parse_number(text: &str) -> Option<Tok<'static>> {
     // GNU accepts i/j before or after f. Deliberately exclude integer and
     // long-double imaginary constants rather than silently narrowing them.
     if text.bytes().any(|b| matches!(b, b'i' | b'I' | b'j' | b'J')) {
@@ -1332,21 +1686,62 @@ mod tests {
     }
 
     #[test]
-    fn spellings_and_pack_labels_survive_consumed_chunks() {
+    fn spellings_and_pack_labels_survive_consumed_batches() {
         let (sender, receiver) = std::sync::mpsc::channel();
-        for chunk in [
-            "first\n",
-            "#pragma pack(push, saved, 4)\nname \"value\"\n",
-            "#pragma pack(pop, saved)\nname \"value\"\n",
-        ] {
-            sender.send(chunk.to_owned()).unwrap();
-        }
+        let loc = |line| Loc {
+            file: 0,
+            line,
+            col: 1,
+        };
+        let mut b1 = TokenBatch::with_capacity(4);
+        let first = b1.push_str("first");
+        b1.tokens.push(StreamToken {
+            tok: StreamTok::Ident(first),
+            loc: loc(1),
+        });
+        sender.send(b1).unwrap();
+
+        let mut b2 = TokenBatch::with_capacity(4);
+        let push = b2.push_str("pack(push, saved, 4)");
+        let name = b2.push_str("name");
+        let val = b2.push_str("\"value\"");
+        b2.tokens.push(StreamToken {
+            tok: StreamTok::Pragma(push),
+            loc: loc(2),
+        });
+        b2.tokens.push(StreamToken {
+            tok: StreamTok::Ident(name),
+            loc: loc(3),
+        });
+        b2.tokens.push(StreamToken {
+            tok: StreamTok::Literal(val),
+            loc: loc(3),
+        });
+        sender.send(b2).unwrap();
+
+        let mut b3 = TokenBatch::with_capacity(4);
+        let pop = b3.push_str("pack(pop, saved)");
+        let name = b3.push_str("name");
+        let val = b3.push_str("\"value\"");
+        b3.tokens.push(StreamToken {
+            tok: StreamTok::Pragma(pop),
+            loc: loc(4),
+        });
+        b3.tokens.push(StreamToken {
+            tok: StreamTok::Ident(name),
+            loc: loc(5),
+        });
+        b3.tokens.push(StreamToken {
+            tok: StreamTok::Literal(val),
+            loc: loc(5),
+        });
+        sender.send(b3).unwrap();
         drop(sender);
+
         let arena = bumpalo::Bump::new();
         let mut strings = Strings::new(&arena);
-        let storage = typed_arena::Arena::new();
-        let mut lexer = Lexer::new("", "chunks.i", &mut strings).with_chunks(receiver, &storage);
-        lexer.chunks.as_mut().unwrap().remaining = 0;
+        let mut lexer = Lexer::new("", "chunks.i", &mut strings)
+            .with_token_stream(TokenBatchSource::Channel(receiver));
         let mut tokens = Vec::new();
         assert!(lexer.tokens(&mut strings, &mut tokens, 8).unwrap());
         lexer.close_input();

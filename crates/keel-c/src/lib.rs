@@ -438,40 +438,63 @@ pub fn compile_raw_with_diagnostics_and_workers<'a>(
         binding,
     } = input;
     let workers = workers.into();
-    if workers.limit.get() > 1
-        && !preprocessing.dump_macros
-        && let Some(result) = std::thread::scope(|scope| {
-            let slots = workers.borrow.map(|borrow| borrow(1));
-            if slots.as_ref().is_some_and(|slots| slots.count() == 0) {
-                return None;
-            }
-            let (send, receive) = std::sync::mpsc::sync_channel(2);
-            let producer = std::thread::Builder::new()
-                // The preprocessor recurses through includes and expansions.
-                .stack_size(16 * 1024 * 1024)
-                .spawn_scoped(scope, move || {
-                    preprocess::preprocess_chunks(source, path, preprocessing, dialect, send)
-                })
-                .ok()?;
-            Some(compile_c_input(
-                CompileSource::Chunks(
-                    receive,
-                    Preprocessing {
-                        producer: Some(producer),
-                        _slots: slots,
-                    },
-                ),
-                path,
-                options,
-                binding,
-                builtins,
-                language,
-                warnings,
-                workers,
-            ))
-        })
-    {
-        return result;
+    if !preprocessing.dump_macros {
+        // A tiny source such as hello world cannot repay thread startup.
+        const MIN_OVERLAP_BYTES: usize = 256;
+        if workers.limit.get() > 1
+            && source.len() >= MIN_OVERLAP_BYTES
+            && let Some(result) = std::thread::scope(|scope| {
+                let slots = workers.borrow.map(|borrow| borrow(1));
+                if slots.as_ref().is_some_and(|slots| slots.count() == 0) {
+                    return None;
+                }
+                let (send, receive) = std::sync::mpsc::sync_channel(4);
+                let producer = std::thread::Builder::new()
+                    // The preprocessor recurses through includes and expansions.
+                    .stack_size(16 * 1024 * 1024)
+                    .spawn_scoped(scope, move || {
+                        preprocess::preprocess_token_channel(
+                            source,
+                            path,
+                            preprocessing,
+                            dialect,
+                            send,
+                        )
+                    })
+                    .ok()?;
+                Some(compile_c_input(
+                    CompileSource::TokenChannel(
+                        receive,
+                        Preprocessing {
+                            producer: Some(producer),
+                            _slots: slots,
+                        },
+                    ),
+                    path,
+                    options,
+                    binding,
+                    builtins,
+                    language,
+                    warnings,
+                    workers,
+                ))
+            })
+        {
+            return result;
+        }
+        let (batches, pp_warnings) =
+            preprocess::preprocess_token_batches(source, path, preprocessing, dialect)?;
+        warnings.extend(pp_warnings);
+        return compile_c_input(
+            CompileSource::TokenBatches(batches),
+            path,
+            options,
+            binding,
+            builtins,
+            language,
+            warnings,
+            workers,
+        );
     }
     let (text, artifacts) =
         preprocess_with_artifacts(source, path, preprocessing, dialect, None, false)?;
@@ -481,10 +504,34 @@ pub fn compile_raw_with_diagnostics_and_workers<'a>(
     )
 }
 
+pub(crate) fn compile_token_batches_with_binding(
+    batches: std::collections::VecDeque<lex::TokenBatch>,
+    path: &str,
+    opts: Options,
+    binding: FunctionBinding,
+) -> Result<keel_ir::Module, Diagnostic> {
+    let builtins = if opts.target == keel_ir::Target::Wasm32UnknownUnknown {
+        LibraryBuiltins::disabled()
+    } else {
+        LibraryBuiltins::hosted()
+    };
+    compile_c_input(
+        CompileSource::TokenBatches(batches),
+        path,
+        opts,
+        binding,
+        builtins,
+        LanguageOptions::default(),
+        &mut Vec::new(),
+        FrontendWorkers::from(std::num::NonZeroUsize::MIN),
+    )
+}
+
 enum CompileSource<'text, 'scope> {
     Text(&'text str),
-    Chunks(
-        std::sync::mpsc::Receiver<String>,
+    TokenBatches(std::collections::VecDeque<lex::TokenBatch>),
+    TokenChannel(
+        std::sync::mpsc::Receiver<lex::TokenBatch>,
         Preprocessing<'scope, 'text>,
     ),
 }
@@ -531,14 +578,20 @@ fn compile_c_input(
     } else {
         None
     };
-    let (source, chunks, producer) = match source {
+    let (source, token_stream, producer) = match source {
         CompileSource::Text(source) => (source, None, None),
-        CompileSource::Chunks(chunks, producer) => ("", Some(chunks), Some(producer)),
+        CompileSource::TokenBatches(batches) => {
+            ("", Some(lex::TokenBatchSource::Batches(batches)), None)
+        }
+        CompileSource::TokenChannel(receiver, producer) => (
+            "",
+            Some(lex::TokenBatchSource::Channel(receiver)),
+            Some(producer),
+        ),
     };
     let arena = bumpalo::Bump::new();
-    let chunk_storage = chunks.as_ref().map(|_| typed_arena::Arena::new());
     let parsed = if let Some(message) = error {
-        drop(chunks);
+        drop(token_stream);
         Err(Diagnostic {
             file: path.into(),
             line: 1,
@@ -546,10 +599,9 @@ fn compile_c_input(
             message: message.into(),
         })
     } else {
-        let text = crate::strings::Strings::new(&arena);
-        let mut parser = if let Some((receiver, storage)) = chunks.zip(chunk_storage.as_ref()) {
-            let mut text = text;
-            let lexer = lex::Lexer::new("", path, &mut text).with_chunks(receiver, storage);
+        let mut text = crate::strings::Strings::new(&arena);
+        let mut parser = if let Some(stream) = token_stream {
+            let lexer = lex::Lexer::new("", path, &mut text).with_token_stream(stream);
             parse::Parser::with_lexer(lexer, opts.target, text, language)
         } else {
             parse::Parser::with_language(source, path, opts.target, text, language)

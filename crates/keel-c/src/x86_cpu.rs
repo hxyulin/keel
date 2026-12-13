@@ -111,8 +111,16 @@ pub(crate) const FEATURES: &[Feature] = &[
     Feature::avx("fma", 12),
     Feature::avx("f16c", 29),
 ];
+#[cfg(test)]
 pub(crate) fn lookup(name: &str) -> Option<&'static Feature> {
-    FEATURES.iter().find(|feature| feature.name == name)
+    lookup_index(name).map(|index| &FEATURES[index as usize])
+}
+
+pub(crate) fn lookup_index(name: &str) -> Option<u8> {
+    FEATURES
+        .iter()
+        .position(|feature| feature.name == name)
+        .map(|index| u8::try_from(index).expect("x86 CPU feature count fits in u8"))
 }
 
 #[cfg(test)]

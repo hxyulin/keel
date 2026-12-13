@@ -725,14 +725,13 @@ fn overlapping_preprocessing_preserves_lookahead_locations_and_pack() {
     std::fs::write(dir.join("lookahead.c"), &input).unwrap();
     success(compare_frontend_workers(&dir, "lookahead.c", true));
 
-    // A file name in a generated line marker can itself introduce a
-    // multiline comment. Its EOF location still uses the whole output.
+    // Direct token streaming carries file paths out-of-band, so a file name
+    // containing a newline and `/*` compiles identically across worker counts
+    // instead of injecting a multiline comment through a text line marker.
     let file = "marker\n/*source.c";
     std::fs::create_dir_all(dir.join("marker\n")).unwrap();
     std::fs::write(dir.join(file), input).unwrap();
-    let output = compare_frontend_workers(&dir, file, false);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unterminated comment"));
+    success(compare_frontend_workers(&dir, file, false));
 }
 
 #[test]

@@ -385,11 +385,11 @@ fn fold<const LOWERING: bool>(
         ExprKind::Builtin(Builtin::ConstantQuery, _) => {
             Const::Int(IntConst::from_literal(int_ty(&e.ty, layout), 0))
         }
-        ExprKind::Member { base, offset, .. } if base.ty.is_complex() => {
-            let Const::Complex(r, i) = constant(base)? else {
+        ExprKind::Member(m) if m.base.ty.is_complex() => {
+            let Const::Complex(r, i) = constant(m.base)? else {
                 return None;
             };
-            Const::Float(if *offset == 0 { r } else { i })
+            Const::Float(if m.offset == 0 { r } else { i })
         }
         ExprKind::Builtin(Builtin::Hint | Builtin::Expect | Builtin::AssumeAligned(_), args) => {
             let value = constant(&args[0])?;
@@ -603,16 +603,16 @@ fn eval_addr(cx: &Eval<'_>, e: &Expr<'_>) -> Option<Const> {
     match &e.kind {
         ExprKind::Global(g) => Some(Const::Addr(Base::Global(*g), 0)),
         ExprKind::Str(s) => Some(Const::Addr(Base::Str(*s), 0)),
-        ExprKind::Member { base, offset, .. } => match eval_addr(cx, base)? {
+        ExprKind::Member(m) => match eval_addr(cx, m.base)? {
             Const::Addr(b, off) => Some(Const::Addr(
                 b,
-                off.checked_add(i64::try_from(*offset).ok()?)?,
+                off.checked_add(i64::try_from(m.offset).ok()?)?,
             )),
             Const::Reloc(b, off) => Some(Const::Reloc(
                 b,
-                off.checked_add(i64::try_from(*offset).ok()?)?,
+                off.checked_add(i64::try_from(m.offset).ok()?)?,
             )),
-            Const::Int(v) => Some(int64(v.bits64().wrapping_add(*offset as i64))),
+            Const::Int(v) => Some(int64(v.bits64().wrapping_add(m.offset as i64))),
             Const::Float(_) | Const::Complex(..) => None,
         },
         ExprKind::Deref(p) => match fold::<false>(cx, p, Comma::Constant, 0)? {

@@ -35,6 +35,35 @@ impl<'a> Expr<'a> {
     }
 }
 
+/// A member access on a struct/union/complex operand, `offset` bytes in.
+#[derive(Copy, Clone, Debug)]
+pub struct MemberExpr<'a> {
+    pub base: &'a Expr<'a>,
+    pub offset: u64,
+    pub bits: Option<BitField>,
+    pub align: u64,
+    pub nonstring: bool,
+}
+
+/// GNU's statement expression `({ ...; e; })`: the statements, in a block
+/// scope, then the value of the last one if it is an expression.
+#[derive(Copy, Clone, Debug)]
+pub struct StmtExpr<'a> {
+    pub scope: usize,
+    pub stmts: &'a [Stmt<'a>],
+    pub value: Option<&'a Expr<'a>>,
+}
+
+/// Converted case intervals and their label indices in a `switch` body.
+#[derive(Copy, Clone, Debug)]
+pub struct SwitchStmt<'a> {
+    pub cond: &'a Expr<'a>,
+    pub body: &'a Stmt<'a>,
+    pub cases: &'a [SwitchCase],
+    pub default: Option<usize>,
+    pub labels: usize,
+}
+
 #[derive(Copy, Clone, Debug)]
 pub enum ExprKind<'a> {
     /// An integer constant, as the bits of its type (sign-extended).
@@ -87,11 +116,7 @@ pub enum ExprKind<'a> {
     /// GNU's statement expression `({ ...; e; })`: the statements, in
     /// a block scope, then the value of the last one if it is an
     /// expression.
-    StmtExpr {
-        scope: usize,
-        stmts: &'a [Stmt<'a>],
-        value: Option<&'a Expr<'a>>,
-    },
+    StmtExpr(&'a StmtExpr<'a>),
     Comma(&'a Expr<'a>, &'a Expr<'a>),
     /// Calls a function pointer. Arguments are converted to the parameter
     /// types, and extra ones promoted.
@@ -105,13 +130,7 @@ pub enum ExprKind<'a> {
     Deref(&'a Expr<'a>),
     Addr(&'a Expr<'a>),
     /// A member of a struct-typed operand, `offset` bytes in.
-    Member {
-        base: &'a Expr<'a>,
-        offset: u64,
-        bits: Option<BitField>,
-        align: u64,
-        nonstring: bool,
-    },
+    Member(&'a MemberExpr<'a>),
     /// `va_start(ap)` and `va_arg(ap)` (of this expression's type), given
     /// the address of the `va_list` object. `va_copy` is an assignment, of
     /// the pointer on Apple arm64 and of the struct on SysV.
@@ -144,7 +163,8 @@ impl<'a> ExprKind<'a> {
             | Self::VaStart(a)
             | Self::VaArg(a)
             | Self::IncDec { lhs: a, .. } => visit(a, ExprUse::Value)?,
-            Self::Addr(a) | Self::Member { base: a, .. } => visit(a, ExprUse::Address)?,
+            Self::Addr(a) => visit(a, ExprUse::Address)?,
+            Self::Member(m) => visit(m.base, ExprUse::Address)?,
             Self::VectorIndex(a, b)
             | Self::Binary(_, a, b)
             | Self::PtrAdd(a, b, _)
@@ -181,7 +201,7 @@ impl<'a> ExprKind<'a> {
             | Self::Local(_)
             | Self::Global(_)
             | Self::CompoundLit(..)
-            | Self::StmtExpr { .. } => {}
+            | Self::StmtExpr(_) => {}
         }
         Ok(())
     }
@@ -248,8 +268,9 @@ pub enum Builtin {
     X86PackedConversion(Intrinsic),
     /// Typed vendor bridge to an existing effectful FMA/F16C operation.
     X86Value(Intrinsic),
-    /// Runtime capability with CPU-leaf and executable OS-state checks.
-    X86CpuSupports(&'static crate::x86_cpu::Feature),
+    /// Runtime capability with CPU-leaf and executable OS-state checks,
+    /// indexed into [`crate::x86_cpu::FEATURES`].
+    X86CpuSupports(u8),
     /// Direct runtime queries need no constructor or shared cache.
     X86CpuInit,
     /// Internal scalar broadcast after checked element conversion.
@@ -290,8 +311,8 @@ pub enum Builtin {
     ConstantQuery,
     /// Advisory prefetch with no emitted instruction; evaluates its address.
     Prefetch,
-    /// Pointer alignment contract; optional offset remains a runtime operand.
-    AssumeAligned(u64),
+    /// Pointer alignment contract (`1 << shift`); optional offset remains a runtime operand.
+    AssumeAligned(u8),
     Alloca,
     Trap,
     /// A resumable debugger breakpoint, unlike the terminating `Trap`.
@@ -406,7 +427,7 @@ pub struct AsmStmt<'a> {
 
 #[derive(Copy, Clone, Debug)]
 pub enum Stmt<'a> {
-    Expr(Expr<'a>),
+    Expr(&'a Expr<'a>),
     Asm(&'a AsmStmt<'a>),
     /// A local's initialization, at its declaration.
     Init(LocalId, Init<'a>, Loc),
@@ -418,11 +439,11 @@ pub enum Stmt<'a> {
     /// Statements in a block scope (a compound statement or a `for`), by
     /// its index in the function's scopes.
     Scoped(usize, &'a [Stmt<'a>]),
-    If(Expr<'a>, &'a Stmt<'a>, Option<&'a Stmt<'a>>),
-    While(Expr<'a>, &'a Stmt<'a>),
-    DoWhile(&'a Stmt<'a>, Expr<'a>),
-    /// The expressions are boxed, as are a switch's, to keep statements
-    /// (which blocks hold by value) small.
+    If(&'a Expr<'a>, &'a Stmt<'a>, Option<&'a Stmt<'a>>),
+    While(&'a Expr<'a>, &'a Stmt<'a>),
+    DoWhile(&'a Stmt<'a>, &'a Expr<'a>),
+    /// Expressions are arena-referenced to keep statements (which blocks
+    /// hold by value) small.
     For {
         init: Option<&'a Stmt<'a>>,
         cond: Option<&'a Expr<'a>>,
@@ -431,24 +452,22 @@ pub enum Stmt<'a> {
     },
     /// Converted case intervals and their label indices in the body,
     /// and which label is `default`.
-    Switch {
-        cond: &'a Expr<'a>,
-        body: &'a Stmt<'a>,
-        cases: &'a [SwitchCase],
-        default: Option<usize>,
-        labels: usize,
-    },
+    Switch(&'a SwitchStmt<'a>),
     /// The label of a switch case, by index in its switch.
     Case(usize, Loc),
     Fallthrough,
     Break(Loc),
     Continue(Loc),
-    Return(Option<Expr<'a>>, Loc),
+    Return(Option<&'a Expr<'a>>, Loc),
     Goto(&'a str, Loc),
     /// GNU's `goto *p`, to a label whose address was taken.
-    GotoIndirect(Expr<'a>),
+    GotoIndirect(&'a Expr<'a>),
     Label(&'a str),
 }
+
+const _: () = assert!(std::mem::size_of::<ExprKind<'_>>() <= 32);
+const _: () = assert!(std::mem::size_of::<Expr<'_>>() <= 80);
+const _: () = assert!(std::mem::size_of::<Stmt<'_>>() <= 40);
 
 impl<'a> Stmt<'a> {
     /// The named labels of a statement with only such labels, and the

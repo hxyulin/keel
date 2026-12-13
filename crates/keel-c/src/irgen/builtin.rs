@@ -119,7 +119,9 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         e: &Expr<'p>,
     ) -> R<Option<Value>> {
         if let Builtin::X86CpuSupports(feature) = op {
-            return Ok(Some(self.cpu_supports(feature)));
+            return Ok(Some(
+                self.cpu_supports(&crate::x86_cpu::FEATURES[feature as usize]),
+            ));
         }
         if op == Builtin::X86CpuInit {
             return Ok(None);
@@ -173,7 +175,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             let align = match obj.kind {
                 ExprKind::Local(id) | ExprKind::CompoundLit(id, _) => self.def.locals[id].align,
                 ExprKind::Global(id) => self.g.p.globals[id].align,
-                ExprKind::Member { align, .. } => align,
+                ExprKind::Member(m) => m.align,
                 _ => self.g.p.type_alignment(&obj.ty, &obj.sugar),
             };
             if self
@@ -400,7 +402,8 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             Builtin::GenericOverflow(op) => self.generic_overflow(op, args, &vals, e.loc)?,
             Builtin::Hint | Builtin::Expect => vals[0],
             Builtin::Prefetch => unreachable!("prefetch lowered before value operands"),
-            Builtin::AssumeAligned(alignment) => {
+            Builtin::AssumeAligned(shift) => {
+                let alignment = 1u64 << shift;
                 // Keep the contract local to this expression's SSA result.
                 // Reusing vals[0] would leak a branch-local assumption to
                 // unrelated uses of the original pointer.

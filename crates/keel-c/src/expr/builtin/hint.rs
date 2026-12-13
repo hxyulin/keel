@@ -94,7 +94,10 @@ impl<'a> Parser<'a> {
             values.push(self.cast(offset, ULONG));
         }
         Ok(mk(
-            ExprKind::Builtin(Builtin::AssumeAligned(n as u64), self.slice(&values)),
+            ExprKind::Builtin(
+                Builtin::AssumeAligned((n as u64).trailing_zeros() as u8),
+                self.slice(&values),
+            ),
             ptr,
             loc,
         ))

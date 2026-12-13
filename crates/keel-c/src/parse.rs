@@ -1365,6 +1365,18 @@ impl<'a> Parser<'a> {
         self.nodes.alloc(s)
     }
 
+    pub(crate) fn member_node(&self, m: MemberExpr<'a>) -> &'a MemberExpr<'a> {
+        self.nodes.alloc(m)
+    }
+
+    pub(crate) fn stmt_expr_node(&self, s: StmtExpr<'a>) -> &'a StmtExpr<'a> {
+        self.nodes.alloc(s)
+    }
+
+    pub(crate) fn switch_node(&self, s: SwitchStmt<'a>) -> &'a SwitchStmt<'a> {
+        self.nodes.alloc(s)
+    }
+
     pub(crate) fn init_node(&self, init: Init<'a>) -> &'a Init<'a> {
         self.nodes.alloc(init)
     }
@@ -1467,7 +1479,7 @@ impl<'a> Parser<'a> {
                 self.fs.as_ref().unwrap().locals[*id].align
             }
             ExprKind::Global(g) => self.globals[*g].align,
-            ExprKind::Member { align, .. } => *align,
+            ExprKind::Member(m) => m.align,
             _ => self.type_alignment(&e.ty, &e.sugar),
         }
     }
@@ -1847,7 +1859,7 @@ impl<'a> Parser<'a> {
                 // Unlike ordinary declarations, the name is not in scope
                 // until after its initializer has been parsed.
                 let expr = self.assign()?;
-                if matches!(expr.kind, ExprKind::Member { bits: Some(_), .. }) {
+                if matches!(expr.kind, ExprKind::Member(m) if m.bits.is_some()) {
                     return Err(Error::new(
                         expr.loc,
                         "`__auto_type` cannot infer from a bit-field",
@@ -5289,9 +5301,9 @@ impl<'a> Parser<'a> {
                     while self.scopes.len() > depth {
                         self.pop_scope();
                     }
-                    let mut stmt = Stmt::If(cond, then, els);
+                    let mut stmt = Stmt::If(self.node(cond), then, els);
                     for (cond, then) in outer.into_iter().rev() {
-                        stmt = Stmt::If(cond, then, Some(self.stmt_node(stmt)));
+                        stmt = Stmt::If(self.node(cond), then, Some(self.stmt_node(stmt)));
                     }
                     return Ok(stmt);
                 }
@@ -5303,7 +5315,7 @@ impl<'a> Parser<'a> {
                     self.expect(")")?;
                     let body = self.loop_body()?;
                     self.pop_scope();
-                    return Ok(Stmt::While(cond, self.stmt_node(body)));
+                    return Ok(Stmt::While(self.node(cond), self.stmt_node(body)));
                 }
                 "do" => {
                     self.push_scope();
@@ -5315,7 +5327,7 @@ impl<'a> Parser<'a> {
                     self.expect(")")?;
                     self.expect(";")?;
                     self.pop_scope();
-                    return Ok(Stmt::DoWhile(self.stmt_node(body), cond));
+                    return Ok(Stmt::DoWhile(self.stmt_node(body), self.node(cond)));
                 }
                 "for" => {
                     self.advance();
@@ -5334,7 +5346,7 @@ impl<'a> Parser<'a> {
                         let e = self.expr()?;
                         self.expect(";")?;
                         let e = self.discarded(e);
-                        Some(self.stmt_node(Stmt::Expr(e)))
+                        Some(self.stmt_node(Stmt::Expr(self.node(e))))
                     };
                     let cond = if self.is(";") {
                         None
@@ -5394,13 +5406,13 @@ impl<'a> Parser<'a> {
                     let body = self.statement()?;
                     self.pop_scope();
                     let sw = self.fs.as_mut().unwrap().switches.pop().unwrap();
-                    return Ok(Stmt::Switch {
+                    return Ok(Stmt::Switch(self.switch_node(SwitchStmt {
                         cond: self.node(cond),
                         body: self.stmt_node(body),
                         cases: self.slice(&sw.cases),
                         default: sw.default,
                         labels: sw.labels,
-                    });
+                    })));
                 }
                 "case" | "default" => return self.labeled_statements(site),
                 "break" | "continue" => {
@@ -5443,12 +5455,12 @@ impl<'a> Parser<'a> {
                         }
                         // `return f();` in a void function, f returning void.
                         return Ok(Stmt::Block(
-                            self.slice(&[Stmt::Expr(e), Stmt::Return(None, loc)]),
+                            self.slice(&[Stmt::Expr(self.node(e)), Stmt::Return(None, loc)]),
                         ));
                     }
                     self.check_enum_conversion(e, self.fs.as_ref().unwrap().ret_enum);
                     let e = self.convert_for_assign(e, &ret)?;
-                    return Ok(Stmt::Return(Some(e), loc));
+                    return Ok(Stmt::Return(Some(self.node(e)), loc));
                 }
                 "goto" => {
                     self.advance();
@@ -5466,7 +5478,7 @@ impl<'a> Parser<'a> {
                         } else {
                             fs.labels.computed(loc)?;
                         }
-                        return Ok(Stmt::GotoIndirect(e));
+                        return Ok(Stmt::GotoIndirect(self.node(e)));
                     }
                     let loc = self.loc();
                     let label = self.ident()?;
@@ -5497,11 +5509,12 @@ impl<'a> Parser<'a> {
         }
         let e = self.expr()?;
         self.expect(";")?;
-        Ok(Stmt::Expr(if site == StatementSite::StatementExpr {
+        let e = if site == StatementSite::StatementExpr {
             self.read_atomic(e)
         } else {
             self.discarded(e)
-        }))
+        };
+        Ok(Stmt::Expr(self.node(e)))
     }
 
     fn loop_body(&mut self) -> R<Stmt<'a>> {

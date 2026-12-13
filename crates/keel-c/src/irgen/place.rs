@@ -65,20 +65,16 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             self.init_local(id, init)?;
             return Ok(Some(Place::Var(var)));
         }
-        if let ExprKind::Member {
-            base,
-            offset,
-            bits: Some(field),
-            ..
-        } = &e.kind
+        if let ExprKind::Member(m) = &e.kind
+            && let Some(field) = m.bits
         {
-            let (base, off) = self.addr_parts(base)?;
-            let addr = self.offset_by(base, off.wrapping_add(*offset as i64));
+            let (base, off) = self.addr_parts(m.base)?;
+            let addr = self.offset_by(base, off.wrapping_add(m.offset as i64));
             return Ok(Some(Place::Bits {
                 flags: self.object_flags(&e.ty, &e.sugar),
                 addr,
                 unit: e.ty.ir_with_layout(self.g.p.c_layout),
-                field: *field,
+                field,
                 signed: e.ty.is_signed(),
             }));
         }
@@ -352,9 +348,9 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     /// `ptr_parts` of the address of lvalue `e`.
     fn addr_parts(&mut self, e: &Expr<'p>) -> R<(Value, i64)> {
         match &e.kind {
-            ExprKind::Member { base, offset, .. } => {
-                let (base, off) = self.addr_parts(base)?;
-                Ok((base, off.wrapping_add(*offset as i64)))
+            ExprKind::Member(m) => {
+                let (base, off) = self.addr_parts(m.base)?;
+                Ok((base, off.wrapping_add(m.offset as i64)))
             }
             ExprKind::Deref(p) => self.ptr_parts(p),
             _ => Ok((self.addr(e)?, 0)),
@@ -388,7 +384,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 let data = self.b.import_data(&name);
                 self.b.ins().symbol_addr(Symbol::Data(data))
             }
-            ExprKind::Deref(_) | ExprKind::Member { .. } => {
+            ExprKind::Deref(_) | ExprKind::Member(_) => {
                 let (base, off) = self.addr_parts(e)?;
                 self.offset_by(base, off)
             }
