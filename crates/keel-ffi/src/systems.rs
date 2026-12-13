@@ -98,6 +98,18 @@ fn global_options(align: u32, flags: u32) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn validate_data_properties(data: &DataObject) -> Result<()> {
+    if (data.thread_local && data.init.as_ref().is_some_and(|i| i.constant))
+        || (data.weak && (data.local || data.thread_local || data.weak_odr))
+        || (data.hidden && (data.local || data.init.is_none()))
+        || (data.retain && (data.weak_odr || data.init.is_none()))
+        || (data.weak_odr && (data.local || data.thread_local || data.init.is_none()))
+    {
+        return Err(invalid("incompatible global properties"));
+    }
+    Ok(())
+}
+
 impl KeelModule {
     fn index_names(&mut self) {
         let Names {
@@ -272,19 +284,23 @@ impl KeelModule {
             return Err(invalid("duplicate symbol name"));
         }
         if let Some(Item::Data(i)) = item {
-            let data = &mut self.ir.data[i];
-            if data.init.is_some() {
+            if self.ir.data[i].init.is_some() {
                 return Err(invalid("duplicate global definition"));
             }
-            data.init = Some(init);
-            data.local = flags & 2 != 0;
+            let mut candidate = self.ir.data[i].clone();
+            candidate.init = Some(init);
+            candidate.local = flags & 2 != 0;
+            validate_data_properties(&candidate)?;
+            self.ir.data[i] = candidate;
         } else {
-            self.ir.data.push(DataObject {
+            let candidate = DataObject {
                 name: name.into(),
                 init: Some(init),
                 local: flags & 2 != 0,
                 ..DataObject::default()
-            });
+            };
+            validate_data_properties(&candidate)?;
+            self.ir.data.push(candidate);
         }
         self.intern_symbol(name, None)
     }

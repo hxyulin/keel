@@ -201,3 +201,115 @@ fn elf_link_rejects_invalid_options_and_returns_owned_errors() {
         INVALID
     );
 }
+
+#[test]
+fn rejects_misaligned_input_and_aliased_output_slots() {
+    let mut slot: *mut KeelBuffer = ptr::null_mut();
+    let mut other: *mut KeelBuffer = ptr::null_mut();
+    assert_eq!(
+        // SAFETY: Aliased output slots must be rejected before dereferencing inputs or outputs.
+        unsafe {
+            keel_link_signed(
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                &mut slot,
+                &mut slot,
+            )
+        },
+        INVALID
+    );
+    for (img, warn, err) in [
+        (
+            &mut slot as *mut _,
+            &mut slot as *mut _,
+            &mut other as *mut _,
+        ),
+        (
+            &mut slot as *mut _,
+            &mut other as *mut _,
+            &mut slot as *mut _,
+        ),
+        (
+            &mut other as *mut _,
+            &mut slot as *mut _,
+            &mut slot as *mut _,
+        ),
+    ] {
+        assert_eq!(
+            // SAFETY: Aliased output slots must be rejected before touching memory.
+            unsafe { keel_link_elf(ptr::null(), 0, ptr::null(), img, warn, err) },
+            INVALID
+        );
+    }
+
+    // Passing a misaligned `KeelLinkInput` pointer must return INVALID cleanly.
+    let buf = [0u8; std::mem::size_of::<KeelLinkInput>() + 8];
+    // SAFETY: `buf` has length > 1, so `add(1)` stays within the allocated array.
+    let unaligned = unsafe { buf.as_ptr().add(1) } as *const KeelLinkInput;
+    assert!(!unaligned.is_aligned());
+    let options = KeelElfLinkOptions {
+        target: 3,
+        flags: 0,
+        entry: text(""),
+        interpreter: text(""),
+        runpaths: ptr::null(),
+        runpath_count: 0,
+        script: text(""),
+        max_page_size: 0,
+    };
+    let mut image = ptr::null_mut();
+    let mut warnings = ptr::null_mut();
+    let mut error = ptr::null_mut();
+    // SAFETY: Output slots are valid and distinct; misaligned `objects` is rejected by `input()`.
+    let status = unsafe {
+        keel_link_elf(
+            unaligned,
+            1,
+            &options,
+            &mut image,
+            &mut warnings,
+            &mut error,
+        )
+    };
+    assert_eq!(status, INVALID);
+    assert!(image.is_null());
+    assert!(warnings.is_null());
+    assert!(!error.is_null());
+    // SAFETY: Failed call returned an owned diagnostic buffer.
+    unsafe { super::super::keel_buffer_destroy(error) };
+}
+
+#[test]
+fn elf_link_maps_linker_invalid_option_errors_to_invalid_status() {
+    let bytes = keel_asm::x86::assemble_object(".text\n.globl _start\n_start:\nret\n").unwrap();
+    let input = KeelLinkInput {
+        name: text("start.o"),
+        data: bytes.as_ptr(),
+        length: bytes.len(),
+    };
+    let options = KeelElfLinkOptions {
+        target: 3,
+        flags: 0,
+        entry: text(""),
+        interpreter: text(""),
+        runpaths: ptr::null(),
+        runpath_count: 0,
+        script: text(""),
+        max_page_size: 123, // Invalid non-power-of-two page size -> ErrorKind::InvalidOption
+    };
+    let mut image = ptr::null_mut();
+    let mut warnings = ptr::null_mut();
+    let mut error = ptr::null_mut();
+    // SAFETY: All spans and output slots are valid and disjoint.
+    let status =
+        unsafe { keel_link_elf(&input, 1, &options, &mut image, &mut warnings, &mut error) };
+    assert_eq!(status, INVALID);
+    assert!(image.is_null());
+    assert!(warnings.is_null());
+    assert!(!error.is_null());
+    // SAFETY: Failed call returned an owned diagnostic buffer.
+    unsafe { super::super::keel_buffer_destroy(error) };
+}

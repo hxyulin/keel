@@ -423,3 +423,73 @@ fn signature_symbol_and_slot_ids_reject_foreign_and_stale_owners() {
         assert_eq!(keel_function_symbol(&mut *other, other_f, &mut symbol), OK);
     }
 }
+
+#[test]
+fn defining_declared_global_validates_property_compatibility() {
+    let mut m = module();
+    let mut tls = KeelSymbol { owner: 0, index: 0 };
+    let mut weak = KeelSymbol { owner: 0, index: 0 };
+    let mut out = KeelSymbol { owner: 0, index: 0 };
+    let bytes = [1u8, 2, 3, 4];
+    // SAFETY: All pointers are live, aligned and disjoint.
+    unsafe {
+        // Declare a thread-local global, then reject defining it as const.
+        assert_eq!(
+            keel_module_declare_global(&mut *m, b"tls_var".as_ptr(), 7, &mut tls),
+            OK
+        );
+        assert_eq!(
+            crate::advanced::keel_global_set_properties(&mut *m, tls, 1),
+            OK
+        );
+        assert_eq!(
+            keel_module_add_global(
+                &mut *m,
+                b"tls_var".as_ptr(),
+                7,
+                bytes.as_ptr(),
+                bytes.len(),
+                4,
+                1, // KEEL_GLOBAL_CONST conflicts with thread_local
+                &mut out
+            ),
+            INVALID
+        );
+        // Failed definition must not have partially mutated the declaration.
+        assert!(m.ir.data[0].init.is_none());
+        assert_eq!(
+            keel_module_add_global(
+                &mut *m,
+                b"tls_var".as_ptr(),
+                7,
+                bytes.as_ptr(),
+                bytes.len(),
+                4,
+                0,
+                &mut out
+            ),
+            OK
+        );
+        assert_eq!(out.index, tls.index);
+
+        // Declare a weak global, then reject defining it as local.
+        assert_eq!(
+            keel_module_declare_global(&mut *m, b"weak_var".as_ptr(), 8, &mut weak),
+            OK
+        );
+        assert_eq!(
+            crate::advanced::keel_global_set_properties(&mut *m, weak, 2),
+            OK
+        );
+        assert_eq!(
+            keel_module_add_zero_global(&mut *m, b"weak_var".as_ptr(), 8, 8, 8, 2, &mut out),
+            INVALID
+        );
+        assert!(m.ir.data[1].init.is_none());
+        assert_eq!(
+            keel_module_add_zero_global(&mut *m, b"weak_var".as_ptr(), 8, 8, 8, 0, &mut out),
+            OK
+        );
+        assert_eq!(keel_module_verify(&mut *m), OK);
+    }
+}

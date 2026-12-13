@@ -44,6 +44,20 @@ pub struct KeelLinkOptions {
     pub flags: u32,
 }
 
+fn link_error(error: keel_link::Error) -> super::Error {
+    let status = match error.kind() {
+        keel_link::ErrorKind::InvalidOption => INVALID,
+        keel_link::ErrorKind::InvalidInput
+        | keel_link::ErrorKind::DuplicateSymbol
+        | keel_link::ErrorKind::UndefinedSymbol
+        | keel_link::ErrorKind::RelocationOverflow
+        | keel_link::ErrorKind::Unsupported
+        | keel_link::ErrorKind::Io
+        | keel_link::ErrorKind::Other => COMPILE,
+    };
+    (status, error.to_string())
+}
+
 // SAFETY: The exported function's contract covers every nested input span.
 unsafe fn link(
     objects: *const KeelLinkInput,
@@ -82,8 +96,7 @@ unsafe fn link(
         .map(|path| {
             // SAFETY: The caller keeps each path span readable during linking.
             let path = unsafe { path.text()? };
-            keel_link::Dylib::from_tbd(Path::new(path), Path::new(root))
-                .map_err(|error| (COMPILE, error.to_string()))
+            keel_link::Dylib::from_tbd(Path::new(path), Path::new(root)).map_err(link_error)
         })
         .collect::<Result<Vec<_>>>()?;
     keel_link::link_signed(
@@ -95,7 +108,7 @@ unsafe fn link(
         },
         Path::new(path),
     )
-    .map_err(|error| (COMPILE, error.to_string()))
+    .map_err(link_error)
 }
 
 /// Links borrowed objects/archives and explicit TBD paths to a signed macOS arm64 executable.
@@ -119,7 +132,12 @@ pub unsafe extern "C" fn keel_link_signed(
     warnings: *mut *mut KeelBuffer,
     error: *mut *mut KeelBuffer,
 ) -> KeelStatus {
-    if warnings.is_null() || error.is_null() {
+    if warnings.is_null()
+        || error.is_null()
+        || !warnings.is_aligned()
+        || !error.is_aligned()
+        || warnings == error
+    {
         return INVALID;
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -223,7 +241,7 @@ unsafe fn link_elf(
             policies.runpath.push(path.text()?.into());
         }
     }
-    keel_link::elf::link(&inputs, policies).map_err(|error| (COMPILE, error.to_string()))
+    keel_link::elf::link(&inputs, policies).map_err(link_error)
 }
 
 /// Links ELF objects, archives and shared libraries for an explicit Linux target.
@@ -243,7 +261,16 @@ pub unsafe extern "C" fn keel_link_elf(
     warnings: *mut *mut KeelBuffer,
     error: *mut *mut KeelBuffer,
 ) -> KeelStatus {
-    if image.is_null() || warnings.is_null() || error.is_null() {
+    if image.is_null()
+        || warnings.is_null()
+        || error.is_null()
+        || !image.is_aligned()
+        || !warnings.is_aligned()
+        || !error.is_aligned()
+        || image == warnings
+        || image == error
+        || warnings == error
+    {
         return INVALID;
     }
     let result = catch_unwind(AssertUnwindSafe(|| {

@@ -106,13 +106,7 @@ api! {
             let mut data = old.clone();
             data.thread_local = flags & 1 != 0; data.weak = flags & 2 != 0; data.hidden = flags & 4 != 0;
             data.retain = flags & 8 != 0; data.weak_odr = flags & 16 != 0;
-            if (data.thread_local && data.init.as_ref().is_some_and(|i| i.constant))
-                || (data.weak && (data.local || data.thread_local || data.weak_odr))
-                || (data.hidden && (data.local || data.init.is_none()))
-                || (data.retain && (data.weak_odr || data.init.is_none()))
-                || (data.weak_odr && (data.local || data.thread_local || data.init.is_none())) {
-                return Err(invalid("incompatible global properties"));
-            }
+            super::systems::validate_data_properties(&data)?;
             m.ir.data[index] = data; Ok(())
         }) }
     }

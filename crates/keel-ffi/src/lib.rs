@@ -363,11 +363,11 @@ unsafe fn input<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T]> {
     if len == 0 {
         return Ok(&[]);
     }
-    if ptr.is_null() || len > isize::MAX as usize / std::mem::size_of::<T>() {
-        return Err(invalid("null input or excessive input length"));
+    if ptr.is_null() || !ptr.is_aligned() || len > isize::MAX as usize / std::mem::size_of::<T>() {
+        return Err(invalid("null, misaligned, or excessive input"));
     }
-    // SAFETY: The caller guarantees the slice allocation and alignment; length
-    // and null checks above enforce the remaining slice preconditions.
+    // SAFETY: The caller guarantees the slice allocation; null, alignment,
+    // and length checks above enforce the remaining slice preconditions.
     Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
