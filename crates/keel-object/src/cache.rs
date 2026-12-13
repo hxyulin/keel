@@ -504,12 +504,46 @@ pub(crate) fn encode(object: &Object) -> Result<Vec<u8>, String> {
         names.extend_from_slice(s.as_bytes());
         r
     };
+    let valid_target = |t| match t {
+        Target::Atom(n) => (n as usize) < object.atoms.len(),
+        Target::Symbol(n) => (n as usize) < object.symbols.len(),
+    };
     let mut sections = Vec::with_capacity(object.sections.len());
     let mut fixups = Vec::with_capacity(nfixups);
     let mut payload_len = 0usize;
     for s in &object.sections {
+        if s.segment.contains('\0') || s.name.contains('\0') {
+            return Err("cache name contains NUL".into());
+        }
+        let zero = matches!(s.flags & 255, 1 | 0x12);
+        if s.data.len() != if zero { 0 } else { s.size } {
+            return Err("invalid cached section size".into());
+        }
         let first = fixups.len();
+        let mut previous_end = 0usize;
         for f in &s.fixups {
+            if (f.offset as usize) < previous_end {
+                return Err("cache fixups must be ordered and nonoverlapping".into());
+            }
+            previous_end = if let Some(low) = f.kind.low_offset() {
+                (low as usize).checked_add(4)
+            } else {
+                (f.offset as usize).checked_add(f.kind.width())
+            }
+            .ok_or("cached fixup range overflow")?;
+            if zero
+                || !valid_target(f.target)
+                || (f.offset as usize)
+                    .checked_add(f.kind.width())
+                    .is_none_or(|n| n > s.size)
+                || f.kind.low_offset().is_some_and(|n| {
+                    (n as usize).checked_add(4).is_none_or(|end| end > s.size)
+                        || f.offset.checked_add(4) != Some(n)
+                })
+                || matches!(f.kind, K::Difference32 { minus } | K::Difference64 { minus } if !valid_target(minus))
+            {
+                return Err("invalid cached fixup target or location".into());
+            }
             let (kind, aux) = match f.kind {
                 K::Pointer64 => (0, 0),
                 K::Branch26 => (1, 0),
@@ -555,6 +589,13 @@ pub(crate) fn encode(object: &Object) -> Result<Vec<u8>, String> {
         .atoms
         .iter()
         .map(|a| {
+            if object
+                .sections
+                .get(a.section as usize)
+                .is_none_or(|s| a.offset as u64 > s.size as u64)
+            {
+                return Err("invalid cached atom".into());
+            }
             Ok(AtomRecord {
                 section: U32::new(a.section),
                 offset: U32::new(a.offset),
@@ -566,10 +607,23 @@ pub(crate) fn encode(object: &Object) -> Result<Vec<u8>, String> {
         .symbols
         .iter()
         .map(|s| {
+            if s.name.is_empty() || s.name.contains('\0') {
+                return Err("invalid cached linkage name or flags".into());
+            }
             let (tag, value, idx, alignment) = match s.definition {
                 Definition::Undefined => (0, 0, 0, 0),
-                Definition::Common { size, alignment } => (1, size, 0, alignment),
-                Definition::Atom(n) => (2, 0, index(n)?.get(), 0),
+                Definition::Common { size, alignment } => {
+                    if size == 0 || alignment > 15 {
+                        return Err("invalid cached symbol definition".into());
+                    }
+                    (1, size, 0, alignment)
+                }
+                Definition::Atom(n) => {
+                    if n >= object.atoms.len() {
+                        return Err("invalid cached symbol atom".into());
+                    }
+                    (2, 0, index(n)?.get(), 0)
+                }
             };
             let flags = u16::from(s.private)
                 | (u16::from(s.weak_definition) << 1)
@@ -590,6 +644,12 @@ pub(crate) fn encode(object: &Object) -> Result<Vec<u8>, String> {
         .unwind
         .iter()
         .map(|u| {
+            if u.owner as usize >= object.atoms.len()
+                || u.personality.is_some_and(|t| !valid_target(t))
+                || u.lsda.is_some_and(|t| !valid_target(t))
+            {
+                return Err("invalid cached unwind reference".into());
+            }
             Ok(UnwindRecord {
                 owner: U32::new(u.owner),
                 length: U32::new(u.length),

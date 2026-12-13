@@ -97,16 +97,62 @@ fn malformed_ranges_versions_tags_and_names_are_rejected() {
     assert!(Cache::parse(&bad).is_err());
     let mut bad = fixture();
     bad.sections[0].fixups[0].target = Target::Symbol(50);
-    assert!(Cache::parse(&bad.encode().unwrap()).is_err());
+    assert!(bad.encode().is_err());
     let mut bad = fixture();
     bad.sections[0].fixups[0].offset = u32::MAX;
-    assert!(Cache::parse(&bad.encode().unwrap()).is_err());
+    assert!(bad.encode().is_err());
     let mut bad = fixture();
     bad.sections[0].size = 3;
-    assert!(Cache::parse(&bad.encode().unwrap()).is_err());
+    assert!(bad.encode().is_err());
     let mut bad = fixture();
     bad.atoms[0].section = u32::MAX;
-    assert!(Cache::parse(&bad.encode().unwrap()).is_err());
+    assert!(bad.encode().is_err());
+    let mut bad = fixture();
+    bad.symbols[0].name = String::new();
+    assert!(bad.encode().is_err());
+    let mut bad = fixture();
+    bad.sections[0].name = "a\0b".into();
+    assert!(bad.encode().is_err());
+    let mut bad = fixture();
+    bad.symbols[0].definition = Definition::Common {
+        size: 0,
+        alignment: 3,
+    };
+    assert!(bad.encode().is_err());
+    let mut bad = fixture();
+    bad.symbols[0].definition = Definition::Atom(9);
+    assert!(bad.encode().is_err());
+    let mut bad = fixture();
+    bad.unwind.push(keel_object::Unwind {
+        owner: 9,
+        length: 4,
+        encoding: 0,
+        personality: None,
+        lsda: None,
+    });
+    assert!(bad.encode().is_err());
+
+    // Raw-byte mutations still exercise Cache::parse directly on untrusted cache data.
+    let read_u64 = |buf: &[u8], at: usize| u64::from_le_bytes(buf[at..at + 8].try_into().unwrap());
+    let sections_off = read_u64(&bytes, 16) as usize;
+    let atoms_off = read_u64(&bytes, 32) as usize;
+    let fixups_off = read_u64(&bytes, 64) as usize;
+    // Out-of-range fixup target.
+    let mut raw = bytes.clone();
+    raw[fixups_off + 4..fixups_off + 8].copy_from_slice(&50u32.to_le_bytes());
+    assert!(Cache::parse(&raw).is_err());
+    // Out-of-range fixup offset.
+    let mut raw = bytes.clone();
+    raw[fixups_off..fixups_off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(Cache::parse(&raw).is_err());
+    // Mismatched section size.
+    let mut raw = bytes.clone();
+    raw[sections_off + 32..sections_off + 40].copy_from_slice(&3u64.to_le_bytes());
+    assert!(Cache::parse(&raw).is_err());
+    // Out-of-range atom section.
+    let mut raw = bytes.clone();
+    raw[atoms_off..atoms_off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(Cache::parse(&raw).is_err());
 }
 
 #[test]
@@ -114,8 +160,26 @@ fn semantic_fixups_require_canonical_nonoverlapping_sites() {
     let mut object = fixture();
     let duplicate = object.sections[0].fixups[0];
     object.sections[0].fixups.push(duplicate);
-    assert!(Cache::parse(&object.encode().unwrap()).is_err());
+    assert!(object.encode().is_err());
     let mut object = fixture();
     object.sections[0].fixups[0].target = Target::Atom(u32::MAX);
     assert!(object.encode().is_err());
+
+    // Verify Cache::parse also rejects overlapping fixups in raw bytes.
+    let mut two = fixture();
+    two.sections[0].size = 8;
+    two.sections[0]
+        .data
+        .extend_from_slice(&[0xc0, 0x03, 0x5f, 0xd6]);
+    two.sections[0].fixups.push(Fixup {
+        offset: 4,
+        target: Target::Symbol(0),
+        addend: 0,
+        kind: FixupKind::Branch26,
+    });
+    let mut raw = two.encode().unwrap();
+    let fixups_off = u64::from_le_bytes(raw[64..72].try_into().unwrap()) as usize;
+    // Set second fixup's offset back to 0 so it overlaps the first fixup.
+    raw[fixups_off + 24..fixups_off + 28].copy_from_slice(&0u32.to_le_bytes());
+    assert!(Cache::parse(&raw).is_err());
 }

@@ -28,13 +28,33 @@ fn vector_prefix(
     let atoms = vdupq_n_u32(atoms.min(u32::MAX as usize) as u32);
     let symbols = vdupq_n_u32(symbols.min(u32::MAX as usize) as u32);
     let mut end = 0;
+    const { assert!(size_of::<[FixupRecord; 4]>() == 96) };
+    let aligned_input = records
+        .as_ptr()
+        .cast::<u8>()
+        .align_offset(align_of::<u32>())
+        == 0;
     for batch in records.as_chunks::<4>().0 {
-        let pointer = batch.as_ptr().cast::<u32>();
-        // SAFETY: Four repr(C), alignment-one records occupy exactly 96 bytes.
-        // Each unaligned NEON load reads 48 bytes within this batch. This module
-        // only compiles for little-endian AArch64 with NEON enabled, matching
-        // the cache's little-endian fields and the intrinsic's CPU requirement.
-        let (first, second) = unsafe { (vld3q_u32(pointer), vld3q_u32(pointer.add(12))) };
+        let bytes = batch.as_ptr().cast::<u8>();
+        let (first, second) = if aligned_input {
+            let pointer = bytes.cast::<u32>();
+            // SAFETY: `records` is verified 4-byte aligned and each `FixupRecord`
+            // is 24 bytes (a multiple of 4), so every 4-record batch is 4-byte
+            // aligned and spans 96 bytes (24 `u32` words). This module only
+            // compiles for little-endian AArch64 with NEON enabled.
+            unsafe { (vld3q_u32(pointer), vld3q_u32(pointer.add(12))) }
+        } else {
+            let mut aligned = [0u32; 24];
+            // SAFETY: Four `FixupRecord`s occupy 96 bytes, matching `[u32; 24]`.
+            // Bytewise copy avoids unaligned `*const u32` loads before `vld3q_u32`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes, aligned.as_mut_ptr().cast::<u8>(), 96);
+                (
+                    vld3q_u32(aligned.as_ptr()),
+                    vld3q_u32(aligned.as_ptr().add(12)),
+                )
+            }
+        };
         let offsets = vuzp1q_u32(first.0, second.0);
         let targets = vuzp1q_u32(first.1, second.1);
         let aux = vuzp2q_u32(first.1, second.1);
@@ -173,7 +193,13 @@ mod tests {
             assert_eq!(prefix(&records[..3], 128, 3, 3), (0, 0));
             assert_eq!(prefix(&records, 7, 3, 3), (0, 0));
             assert_eq!(prefix(&records, usize::MAX, 3, 3), (0, 0));
-            // Include an unaligned base, as supported by the public cache API.
+            // Exercise every sub-word alignment offset (1, 2, 3), as supported by the public cache API.
+            for pad in 1..4 {
+                let mut padded = vec![0xff; pad];
+                padded.extend_from_slice(records.as_bytes());
+                let unaligned = <[FixupRecord]>::ref_from_bytes(&padded[pad..]).unwrap();
+                assert_eq!(prefix(unaligned, 128, 3, 3), prefix(&records, 128, 3, 3));
+            }
             let mut bytes = vec![0xff];
             bytes.extend_from_slice(records.as_bytes());
             for byte in 1..bytes.len() {

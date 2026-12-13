@@ -114,7 +114,7 @@ impl Object {
     /// Encode a versioned little-endian cache entry.
     ///
     /// # Errors
-    /// Returns an error when a value exceeds the format limits.
+    /// Returns an error when the object violates cache invariants or exceeds format limits.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         cache::encode(self)
     }
