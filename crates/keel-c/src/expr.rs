@@ -2073,17 +2073,6 @@ pub(crate) fn checked_memory_prototype(id: Intrinsic, ty: &Ty<'_>) -> bool {
         && fty.params[3] == ULONG
 }
 
-fn memory_builtin_const(sugar: &Sugar<'_>, defs: &[TypedefDef<'_>]) -> bool {
-    match sugar {
-        Sugar::Const(_) => true,
-        Sugar::Volatile(inner) | Sugar::Restrict(inner) | Sugar::Array(inner) => {
-            memory_builtin_const(inner, defs)
-        }
-        Sugar::Typedef(i) => memory_builtin_const(&defs[*i].sugar, defs),
-        _ => false,
-    }
-}
-
 /// x86-64 builtins parsed here rather than through the generated binding table
 /// or [`x86_reduction_builtin`]. `__has_builtin` reads this list.
 pub(crate) const X86_PARSED_BUILTINS: &[&str] = &[

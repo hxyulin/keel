@@ -56,7 +56,7 @@ impl<'a> Parser<'a> {
                     "memory builtin cannot discard volatile qualification",
                 ));
             }
-            if i == 0 && name != "memcmp" && memory_builtin_const(&pointee, &self.typedefs) {
+            if i == 0 && name != "memcmp" && pointee.is_const(&self.typedefs) {
                 return Err(Error::new(
                     arg.loc,
                     "memory builtin destination must not be const",

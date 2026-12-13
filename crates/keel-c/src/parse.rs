@@ -17,7 +17,7 @@ mod labels;
 mod registers;
 mod unused;
 
-use crate::arena::BodyArenas;
+use crate::arena::{FrozenBodyArena, ParserBodyArena};
 use crate::ast::*;
 use crate::int_const::{IntConst, IntTy};
 use crate::lex::{Lexer, Tok, Token};
@@ -496,6 +496,47 @@ struct ParameterList<'a> {
     star: bool,
 }
 
+/// A parsed function definition awaiting its [`FrozenBodyArena`] when the
+/// parser's current [`ParserBodyArena`] group is frozen.
+struct PendingFunc<'a> {
+    global: usize,
+    ty: &'a FuncTy<'a>,
+    params: Vec<LocalId>,
+    locals: Vec<Local<'a>>,
+    has_vm: bool,
+    has_cleanup: bool,
+    label_depths: LabelDepths<'a>,
+    direct_calls: Vec<(usize, Loc)>,
+    scopes: Vec<Option<usize>>,
+    static_locals: Vec<(usize, Option<usize>)>,
+    label_addrs: Vec<&'a str>,
+    x86_feature_error: Option<Error>,
+    body: &'a [Stmt<'a>],
+    loc: Loc,
+}
+
+impl<'a> PendingFunc<'a> {
+    fn into_func_def(self, nodes: FrozenBodyArena) -> FuncDef<'a> {
+        FuncDef {
+            global: self.global,
+            ty: self.ty,
+            params: self.params,
+            locals: self.locals,
+            has_vm: self.has_vm,
+            has_cleanup: self.has_cleanup,
+            label_depths: self.label_depths,
+            direct_calls: self.direct_calls,
+            scopes: self.scopes,
+            static_locals: self.static_locals,
+            label_addrs: self.label_addrs,
+            x86_feature_error: self.x86_feature_error,
+            body: self.body,
+            loc: self.loc,
+            nodes,
+        }
+    }
+}
+
 pub struct Parser<'a> {
     lexer: Lexer<'a>,
     /// Tokens of the file-scope declaration being parsed, and those read
@@ -521,7 +562,10 @@ pub struct Parser<'a> {
     /// Where expressions and statements go: the body arena of the function
     /// being parsed, else `arena`.
     nodes: &'a bumpalo::Bump,
-    body_arenas: BodyArenas,
+    body_arena: Option<ParserBodyArena>,
+    /// Bodies allocated in the open `body_arena`, frozen into `funcs` on group
+    /// rotation or at the end of parsing.
+    pending_funcs: Vec<(PendingFunc<'a>, usize)>,
     type_nodes: TypeNodes<'a>,
     pub structs: Vec<StructDef<'a>>,
     pub typedefs: Vec<TypedefDef<'a>>,
@@ -885,7 +929,8 @@ impl<'a> Parser<'a> {
             names: HashMap::default(),
             arena,
             nodes: arena,
-            body_arenas: BodyArenas::default(),
+            body_arena: None,
+            pending_funcs: Vec::new(),
             type_nodes: TypeNodes::new(arena),
             structs: Vec::new(),
             typedefs: Vec::new(),
@@ -1638,7 +1683,7 @@ impl<'a> Parser<'a> {
 
     pub fn translation_unit(&mut self) -> R<()> {
         let parsed = self.declarations();
-        self.body_arenas = BodyArenas::default();
+        self.freeze_body_arena();
         // A lexical error anywhere comes first, as if the whole input had
         // been lexed before parsing.
         if parsed.is_err() && !self.lexed_all {
@@ -2783,10 +2828,22 @@ impl<'a> Parser<'a> {
             ids.push(id);
         }
         self.expect("{")?;
-        // SAFETY: the parser alone allocates in the arena. The `FuncDef`
-        // keeps its nodes alive. Declarations that outlive the function
-        // switch back to `arena` (see `declaration`).
-        let (mut nodes, bump) = unsafe { self.body_arenas.begin() };
+        if self
+            .body_arena
+            .as_ref()
+            .is_some_and(ParserBodyArena::should_rotate)
+        {
+            self.freeze_body_arena();
+        }
+        let initial = self.funcs.is_empty() && self.pending_funcs.is_empty();
+        let arena = self
+            .body_arena
+            .get_or_insert_with(|| ParserBodyArena::new(initial));
+        // SAFETY: the parser alone allocates in `arena`, resets `self.nodes`
+        // to `self.arena` before `freeze_body_arena` or drop, and `FuncDef`
+        // keeps the frozen arena alive. Declarations that outlive the function
+        // switch back to `self.arena` (see `declaration`).
+        let (start_bytes, bump) = unsafe { arena.begin_body() };
         self.nodes = bump;
         let body = self.block_items(false).map(|body| {
             if bounds.is_empty() {
@@ -2803,7 +2860,11 @@ impl<'a> Parser<'a> {
         });
         self.nodes = self.arena;
         let body = body?;
-        nodes.finish(bump);
+        let used_bytes = self
+            .body_arena
+            .as_mut()
+            .expect("body arena active")
+            .end_body(start_bytes);
         self.pop_scope();
         let fs = self.fs.take().unwrap();
         if let Some(objects) = fs.unused_objects {
@@ -2820,7 +2881,7 @@ impl<'a> Parser<'a> {
                 format!("{kind} in a function containing cleanup locals is not supported yet"),
             ));
         }
-        let def = FuncDef {
+        let def = PendingFunc {
             global: g,
             ty: fty,
             params: ids,
@@ -2839,13 +2900,25 @@ impl<'a> Parser<'a> {
             x86_feature_error: fs.x86_feature_error,
             body,
             loc,
-            nodes,
         };
-        self.funcs.push(def);
+        let func_index = self.funcs.len() + self.pending_funcs.len();
+        self.pending_funcs.push((def, used_bytes));
         let global = &mut self.globals[g];
-        global.func = Some(self.funcs.len() - 1);
+        global.func = Some(func_index);
         global.defined = true;
         Ok(())
+    }
+
+    fn freeze_body_arena(&mut self) {
+        let Some(arena) = self.body_arena.take() else {
+            debug_assert!(self.pending_funcs.is_empty());
+            return;
+        };
+        let pending = std::mem::take(&mut self.pending_funcs);
+        let frozen = arena.freeze(pending.iter().map(|&(_, bytes)| bytes));
+        for ((def, _), nodes) in pending.into_iter().zip(frozen) {
+            self.funcs.push(def.into_func_def(nodes));
+        }
     }
 
     fn adjacent_string_bytes(&mut self, wide_error: Option<(Loc, &'static str)>) -> R<Vec<u8>> {

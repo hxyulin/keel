@@ -210,7 +210,7 @@ impl<'a> Parser<'a> {
                                     self.check_lvalue(&expr)?;
                                     self.mark_modified_lane(&expr);
                                 }
-                                if asm_const(expr.sugar, &self.typedefs)
+                                if expr.sugar.is_const(&self.typedefs)
                                     || matches!(expr.ty, Ty::Atomic(_))
                                 {
                                     return Err(Error::new(
@@ -882,15 +882,6 @@ fn asm_choice(code: &str) -> Option<(bool, bool)> {
         seen |= bit;
     }
     Some((seen & 4 != 0, seen & 8 != 0))
-}
-
-fn asm_const(sugar: Sugar<'_>, defs: &[TypedefDef<'_>]) -> bool {
-    match sugar {
-        Sugar::Const(_) => true,
-        Sugar::Typedef(i) => asm_const(defs[i].sugar, defs),
-        Sugar::Volatile(s) | Sugar::Restrict(s) | Sugar::Array(s) => asm_const(*s, defs),
-        _ => false,
-    }
 }
 
 /// GNU register constraints become shared classes or target-tagged identities.

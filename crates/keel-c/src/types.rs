@@ -295,22 +295,32 @@ impl<'a> Sugar<'a> {
     }
 
     pub fn is_volatile(&self, defs: &[TypedefDef<'_>]) -> bool {
-        Self::find_qualifiers(self, defs, Self::VOLATILE) != 0
+        Self::find_qualifiers::<true>(self, defs, Self::VOLATILE) != 0
     }
 
+    /// Whether this type (or its array element type, since C array qualifiers
+    /// apply to the element type) is `const`-qualified. Resolves typedefs and
+    /// sibling qualifiers without crossing pointer or function layers.
     pub fn is_const(&self, defs: &[TypedefDef<'_>]) -> bool {
-        Self::find_qualifiers(self, defs, Self::CONST) != 0
+        Self::find_qualifiers::<true>(self, defs, Self::CONST) != 0
+    }
+
+    /// Whether this type layer itself is `const`-qualified, resolving typedefs
+    /// and sibling qualifiers (`volatile`, `restrict`) without descending into
+    /// array element types (`Array`) or pointer/function layers.
+    pub fn is_top_level_const(&self, defs: &[TypedefDef<'_>]) -> bool {
+        Self::find_qualifiers::<false>(self, defs, Self::CONST) != 0
     }
 
     pub fn is_restrict(&self, defs: &[TypedefDef<'_>]) -> bool {
-        Self::find_qualifiers(self, defs, Self::RESTRICT) != 0
+        Self::find_qualifiers::<true>(self, defs, Self::RESTRICT) != 0
     }
 
     pub(crate) fn qualifier_bits(&self, defs: &[TypedefDef<'_>]) -> u8 {
-        Self::find_qualifiers(self, defs, Self::CONST | Self::VOLATILE | Self::RESTRICT)
+        Self::find_qualifiers::<true>(self, defs, Self::CONST | Self::VOLATILE | Self::RESTRICT)
     }
 
-    fn find_qualifiers<'s>(
+    fn find_qualifiers<'s, const THROUGH_ARRAY: bool>(
         mut sugar: &'s Sugar<'s>,
         defs: &'s [TypedefDef<'s>],
         mut wanted: u8,
@@ -322,7 +332,7 @@ impl<'a> Sugar<'a> {
                 Sugar::Volatile(inner) => (Self::VOLATILE, *inner),
                 Sugar::Restrict(inner) => (Self::RESTRICT, *inner),
                 Sugar::Typedef(id) => (0, &defs[*id].sugar),
-                Sugar::Array(inner) => {
+                Sugar::Array(inner) if THROUGH_ARRAY => {
                     wanted &= !Self::RESTRICT;
                     (0, *inner)
                 }
@@ -1843,5 +1853,46 @@ mod layout_tests {
             types.sysv_layout(&Ty::Struct(3)).unwrap(),
             Layout::Packed(fields) if fields.len() == 3
         ));
+    }
+
+    #[test]
+    fn sugar_const_methods_distinguish_array_and_pointer_layers() {
+        let arena = Bump::new();
+        let const_int = Sugar::Const(arena.alloc(Sugar::Plain));
+        let ptr_to_const = Sugar::Ptr(arena.alloc(const_int));
+        let const_ptr = Sugar::Const(arena.alloc(ptr_to_const));
+        let array_of_const = Sugar::Array(arena.alloc(const_int));
+        let volatile_array_of_const = Sugar::Volatile(arena.alloc(array_of_const));
+        let defs = vec![
+            TypedefDef {
+                name: "cint",
+                ty: INT,
+                sugar: const_int,
+                align: None,
+            },
+            TypedefDef {
+                name: "carr",
+                ty: INT,
+                sugar: volatile_array_of_const,
+                align: None,
+            },
+        ];
+
+        assert!(const_int.is_const(&defs));
+        assert!(const_int.is_top_level_const(&defs));
+
+        assert!(!ptr_to_const.is_const(&defs));
+        assert!(!ptr_to_const.is_top_level_const(&defs));
+
+        assert!(const_ptr.is_const(&defs));
+        assert!(const_ptr.is_top_level_const(&defs));
+
+        // Array element constness propagates for `is_const`, not `is_top_level_const`.
+        assert!(array_of_const.is_const(&defs));
+        assert!(!array_of_const.is_top_level_const(&defs));
+        assert!(Sugar::Typedef(0).is_const(&defs));
+        assert!(Sugar::Typedef(0).is_top_level_const(&defs));
+        assert!(Sugar::Typedef(1).is_const(&defs));
+        assert!(!Sugar::Typedef(1).is_top_level_const(&defs));
     }
 }

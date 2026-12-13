@@ -13,18 +13,10 @@ impl<'a> Parser<'a> {
             ));
         }
         let result_sugar = args[2].sugar.pointee(&self.typedefs);
-        fn is_const(sugar: &Sugar<'_>, defs: &[TypedefDef<'_>]) -> bool {
-            match sugar {
-                Sugar::Const(_) => true,
-                Sugar::Volatile(inner) | Sugar::Restrict(inner) => is_const(inner, defs),
-                Sugar::Typedef(i) => is_const(&defs[*i].sugar, defs),
-                _ => false,
-            }
-        }
         if !args[2].ty.is_ptr()
             || !matches!(args[2].ty.pointee(), Some(Ty::Int(k)) if *k != IntKind::Bool)
             || matches!(result_sugar.unqualified(&self.typedefs), Sugar::Enum(_))
-            || is_const(&result_sugar, &self.typedefs)
+            || result_sugar.is_top_level_const(&self.typedefs)
         {
             return Err(Error::new(
                 loc,

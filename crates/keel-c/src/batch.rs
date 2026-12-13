@@ -99,12 +99,9 @@ impl BatchCompiler {
                         input.options,
                         input.binding,
                     ),
-                    Err(text) => crate::compile_with_binding(
-                        &text,
-                        input.path,
-                        input.options,
-                        input.binding,
-                    ),
+                    Err(text) => {
+                        crate::compile_with_binding(&text, input.path, input.options, input.binding)
+                    }
                 })
                 .collect()
         })

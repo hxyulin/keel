@@ -146,7 +146,8 @@ impl SparseBytes {
                     run_end += run.max(1);
                 }
                 let chunk = &slice[i..run_end];
-                if *pending_zeros > 0 && *pending_zeros < 16
+                if *pending_zeros > 0
+                    && *pending_zeros < 16
                     && let Some(DataItem::Bytes(prev)) = items.last_mut()
                 {
                     prev.resize(prev.len() + *pending_zeros, 0);
@@ -175,7 +176,11 @@ impl SparseBytes {
             if lo > cur {
                 pending_zeros += lo - cur;
             }
-            emit_slice(items, &mut pending_zeros, &buf[lo - seg_start..hi - seg_start]);
+            emit_slice(
+                items,
+                &mut pending_zeros,
+                &buf[lo - seg_start..hi - seg_start],
+            );
             cur = hi;
         }
         if cur < end {
@@ -293,14 +298,14 @@ impl<'p> Gen<'p> {
                                 // Write the field itself, including a possible ninth byte for
                                 // an unaligned 64-bit field. Never touch its declared unit's tail.
                                 let byte_start = offset + (bf.shift / 8) as usize;
-                                let byte_end =
-                                    offset + (bf.shift + bf.width).div_ceil(8) as usize;
+                                let byte_end = offset + (bf.shift + bf.width).div_ceil(8) as usize;
                                 let len = byte_end - byte_start;
                                 let mut buf = [0u8; 24];
                                 bytes.read(byte_start, &mut buf[..len]);
                                 for bit in 0..bf.width {
                                     let target = bf.shift + bit;
-                                    let byte = &mut buf[(target / 8) as usize - (bf.shift / 8) as usize];
+                                    let byte =
+                                        &mut buf[(target / 8) as usize - (bf.shift / 8) as usize];
                                     let mask = 1 << (target % 8);
                                     *byte =
                                         (*byte & !mask) | (((v.bits() >> bit) as u8 & 1) * mask);

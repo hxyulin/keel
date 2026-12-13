@@ -158,18 +158,19 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             Stmt::If(cond, then, els) => {
                 // Loop over an `else if` chain, sharing one merge block.
                 let (mut cond, mut then, mut els) = (cond, then, els);
-                let end = self.new_block();
+                let mut end = None;
                 loop {
                     self.ensure_block();
                     self.mark_switch_work();
                     self.set_loc(cond.loc);
                     let (t, f) = (self.new_block(), self.new_block());
+                    let merge = *end.get_or_insert_with(|| self.new_block());
                     self.branch_full(cond, t, f)?;
                     self.b.seal_block(t);
                     self.b.seal_block(f);
                     self.switch_to(t);
                     self.stmt(then)?;
-                    self.jump_to(end);
+                    self.jump_to(merge);
                     self.switch_to(f);
                     match els {
                         Some(Stmt::If(next_cond, next_then, next_els)) => {
@@ -183,6 +184,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     }
                     break;
                 }
+                let end = end.expect("if creates merge block");
                 self.jump_to(end);
                 self.b.seal_block(end);
                 self.switch_to(end);

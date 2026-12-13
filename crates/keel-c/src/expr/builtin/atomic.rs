@@ -44,15 +44,11 @@ impl<'a> Parser<'a> {
     }
 
     fn atomic_writable(&self, arg: &Expr<'a>, loc: Loc) -> R<()> {
-        fn is_const(s: &Sugar<'_>, defs: &[TypedefDef<'_>]) -> bool {
-            match s {
-                Sugar::Const(_) => true,
-                Sugar::Volatile(s) | Sugar::Restrict(s) => is_const(s, defs),
-                Sugar::Typedef(i) => is_const(&defs[*i].sugar, defs),
-                _ => false,
-            }
-        }
-        if is_const(&arg.sugar.pointee(&self.typedefs), &self.typedefs) {
+        if arg
+            .sugar
+            .pointee(&self.typedefs)
+            .is_top_level_const(&self.typedefs)
+        {
             return Err(Error::new(
                 loc,
                 "atomic destination must point to a non-const object",

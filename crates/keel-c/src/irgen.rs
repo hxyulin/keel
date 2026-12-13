@@ -971,21 +971,21 @@ impl<'p> Gen<'p> {
                 // A callee-owned struct parameter passed by value uses the
                 // incoming address directly on the common non-debug aligned
                 // path; skip allocating a dead stack slot for it.
-                let direct_param_addr = if !fg.g.debug && align <= 16 && local.ty.is_pair_or_struct()
-                {
-                    def.params.iter().position(|&p| p == id).and_then(|pos| {
-                        let ParamMapping::Operand(index) = mapping.params[pos] else {
-                            return None;
-                        };
-                        let aligned = match &fg.b.function().sig.params[index].purpose {
-                            Purpose::ByVal(layout) => layout.align() >= types.align(&local.ty),
-                            _ => true,
-                        };
-                        (!local.in_memory || aligned).then_some(params[index])
-                    })
-                } else {
-                    None
-                };
+                let direct_param_addr =
+                    if !fg.g.debug && align <= 16 && local.ty.is_pair_or_struct() {
+                        def.params.iter().position(|&p| p == id).and_then(|pos| {
+                            let ParamMapping::Operand(index) = mapping.params[pos] else {
+                                return None;
+                            };
+                            let aligned = match &fg.b.function().sig.params[index].purpose {
+                                Purpose::ByVal(layout) => layout.align() >= types.align(&local.ty),
+                                _ => true,
+                            };
+                            (!local.in_memory || aligned).then_some(params[index])
+                        })
+                    } else {
+                        None
+                    };
                 if let Some(addr) = direct_param_addr {
                     Storage::Addr(addr)
                 } else {

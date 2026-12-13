@@ -165,13 +165,10 @@ pub(super) fn no_statements(e: &Expr<'_>, budget: u32) -> bool {
     let Some(budget) = budget.checked_sub(1) else {
         return false;
     };
-    !matches!(
-        e.kind,
-        ExprKind::CompoundLit(..) | ExprKind::StmtExpr(_)
-    ) && e
-        .kind
-        .visit_operands(|operand, _| no_statements(operand, budget).then_some(()).ok_or(()))
-        .is_ok()
+    !matches!(e.kind, ExprKind::CompoundLit(..) | ExprKind::StmtExpr(_))
+        && e.kind
+            .visit_operands(|operand, _| no_statements(operand, budget).then_some(()).ok_or(()))
+            .is_ok()
 }
 
 /// The comparison true exactly when `op` is false.

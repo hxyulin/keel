@@ -332,7 +332,7 @@ pub(crate) struct Span {
 
 impl Span {
     #[inline(always)]
-    fn slice<'s>(self, strings: &'s str) -> &'s str {
+    fn slice(self, strings: &str) -> &str {
         let start = self.start as usize;
         &strings[start..start + self.len as usize]
     }
@@ -690,7 +690,9 @@ impl<'a> Lexer<'a> {
             stream.index += 1;
             stream.last_loc = item.loc;
             let tok = match item.tok {
-                StreamTok::Ident(span) => Tok::Ident(text.intern(span.slice(&stream.batch.strings))),
+                StreamTok::Ident(span) => {
+                    Tok::Ident(text.intern(span.slice(&stream.batch.strings)))
+                }
                 StreamTok::Int {
                     value,
                     decimal,

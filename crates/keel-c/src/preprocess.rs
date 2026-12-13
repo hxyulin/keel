@@ -690,8 +690,7 @@ impl<'a> TokenBatchWriter<'a> {
             }
             return;
         }
-        if first.is_ascii_digit()
-            || (first == b'.' && bytes.get(1).is_some_and(u8::is_ascii_digit))
+        if first.is_ascii_digit() || (first == b'.' && bytes.get(1).is_some_and(u8::is_ascii_digit))
         {
             let len = number_len::<false>(bytes);
             let num_text = &text[..len];
@@ -4762,9 +4761,8 @@ mod scanner_tests {
 
         let (tx, rx) = std::sync::mpsc::sync_channel(2);
         let actual_channel = std::thread::scope(|scope| {
-            let producer = scope.spawn(|| {
-                preprocess_token_channel(&src, "parity.c", &opts, &dialect, tx).unwrap()
-            });
+            let producer = scope
+                .spawn(|| preprocess_token_channel(&src, "parity.c", &opts, &dialect, tx).unwrap());
             let arena_chan = Bump::new();
             let mut strings_chan = crate::strings::Strings::new(&arena_chan);
             let toks = collect(

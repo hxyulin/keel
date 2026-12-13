@@ -4,7 +4,7 @@
 //! conversion on assignment, array and function decay (`Addr`). Code
 //! generation only has to follow it.
 
-use crate::arena::BodyArena;
+use crate::arena::FrozenBodyArena;
 use crate::types::{BitField, FuncTy, Sugar, Ty};
 use crate::{Error, Loc};
 use keel_ir::{Intrinsic, OverflowOp, RmwOp};
@@ -534,7 +534,7 @@ pub struct FuncDef<'a> {
     pub body: &'a [Stmt<'a>],
     pub loc: Loc,
     /// Keeps the body's expressions and statements alive through lowering.
-    pub nodes: BodyArena,
+    pub nodes: FrozenBodyArena,
 }
 
 /// A file-scope name: a function or an object with static storage

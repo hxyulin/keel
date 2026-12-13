@@ -78,10 +78,9 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             | ExprKind::LabelAddr(_)
             | ExprKind::Local(_)
             | ExprKind::Global(_) => false,
-            ExprKind::Unary(_, a)
-            | ExprKind::Cast(a)
-            | ExprKind::Deref(a)
-            | ExprKind::Addr(a) => self.may_change_memory(a),
+            ExprKind::Unary(_, a) | ExprKind::Cast(a) | ExprKind::Deref(a) | ExprKind::Addr(a) => {
+                self.may_change_memory(a)
+            }
             ExprKind::Member(m) => self.may_change_memory(m.base),
             ExprKind::VectorIndex(a, b)
             | ExprKind::Binary(_, a, b)
