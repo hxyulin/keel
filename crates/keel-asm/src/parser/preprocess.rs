@@ -5,7 +5,7 @@
 //! integer expressions. AArch64 retains its existing restricted macro grammar.
 //! Expansion never assumes values for unresolved symbols or layout positions.
 use super::{Error, scanning};
-use crate::x86::source::{Machine, statements};
+use crate::elf::source::{Machine, statements};
 use keel_asm_ir::x86::Syntax;
 use std::{borrow::Cow, collections::BTreeMap, num::NonZeroUsize};
 

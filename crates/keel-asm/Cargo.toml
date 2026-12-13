@@ -14,7 +14,7 @@ keel-asm-ir = { path = "../keel-asm-ir" }
 keel-util = { path = "../keel-util" }
 memchr = "2"
 smallvec = "1"
-object = { version = "0.36", default-features = false, features = ["write", "std"] }
+object = { version = "0.36", default-features = false, features = ["elf"] }
 bumpalo = { version = "3", features = ["collections"] }
 
 [dev-dependencies]

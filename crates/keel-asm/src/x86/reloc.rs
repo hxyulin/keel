@@ -89,7 +89,7 @@ impl RelocKind {
         }
     }
     /// Whether the field counts from the end of the instruction (P).
-    pub(super) const fn pc_relative(self) -> bool {
+    pub(crate) const fn pc_relative(self) -> bool {
         matches!(
             self,
             Self::Pc32

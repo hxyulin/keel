@@ -12,6 +12,7 @@
 //! Unsupported instructions/directives are errors.
 mod dwarf_frame;
 mod dwarf_line;
+pub(crate) mod elf;
 mod fxhash;
 mod generated;
 mod macho;
@@ -1111,7 +1112,7 @@ pub fn assemble_elf_object_with_features(
     source: &str,
     features: TargetFeatures,
 ) -> Result<Vec<u8>, Error> {
-    assemble_elf_object_with_binary_inputs(source, features, &mut x86::unavailable_input)
+    assemble_elf_object_with_binary_inputs(source, features, &mut elf::unavailable_input)
 }
 
 /// [`assemble_elf_object_with_features`], with `resolver` supplying the bytes
@@ -1122,7 +1123,7 @@ pub fn assemble_elf_object_with_features(
 pub fn assemble_elf_object_with_binary_inputs(
     source: &str,
     features: TargetFeatures,
-    resolver: &mut x86::BinaryInputResolver<'_>,
+    resolver: &mut elf::BinaryInputResolver<'_>,
 ) -> Result<Vec<u8>, Error> {
     let mut assembler = ElfProgramAssembler::new(features);
     let mut program = keel_asm_ir::Program::new();
@@ -1133,10 +1134,10 @@ pub fn assemble_elf_object_with_binary_inputs(
 
 /// Incremental AArch64 ELF assembly using the shared ELF metadata/DWARF writer.
 #[derive(Debug)]
-pub struct ElfProgramAssembler(x86::ProgramAssembler);
+pub struct ElfProgramAssembler(elf::ProgramAssembler);
 impl ElfProgramAssembler {
     pub fn new(features: TargetFeatures) -> Self {
-        Self(x86::ProgramAssembler::new_aarch64(features))
+        Self(elf::ProgramAssembler::new_aarch64(features))
     }
     pub fn push(&mut self, program: keel_asm_ir::Program) {
         self.0.push(program);
@@ -1145,7 +1146,7 @@ impl ElfProgramAssembler {
     pub fn push_with_binary_inputs(
         &mut self,
         program: keel_asm_ir::Program,
-        resolver: &mut x86::BinaryInputResolver<'_>,
+        resolver: &mut elf::BinaryInputResolver<'_>,
     ) {
         self.0.push_with_binary_inputs(program, resolver);
     }

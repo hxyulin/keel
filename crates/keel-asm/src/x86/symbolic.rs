@@ -2,7 +2,8 @@
 //! when a short branch widens or an operand folds to an absolute constant, so
 //! layout passes copy the cached encoding and fixups. A compact operand
 //! record with interned symbols rebuilds the instruction for those cases.
-use super::{Expr, RelocKind, SymId, Symbols, encode};
+use super::{RelocKind, encode};
+use crate::elf::{Expr, SymId, Symbols, index32};
 use crate::fxhash::FxHashMap;
 use keel_asm_ir::{
     Expression,
@@ -13,7 +14,7 @@ use smallvec::SmallVec;
 /// A fixup of a cached encoding, relative to the instruction's start, in 24
 /// bytes: symbols are ids (or [`NONE`]) and the addend of an encoded field
 /// fits 64 bits (an instruction whose addend does not stays uncached).
-pub(super) struct CachedFix {
+pub(crate) struct CachedFix {
     add: SymId,
     subtract: SymId,
     constant: i64,
@@ -43,7 +44,7 @@ impl CachedFix {
     }
 }
 #[derive(Clone, Copy)]
-pub(super) struct Symbolic {
+pub(crate) struct Symbolic {
     /// `bytes[bytes..bytes + len]` and `fixups[fixups..fixups + count]`.
     bytes: u32,
     fixups: u32,
@@ -167,7 +168,7 @@ impl Template {
 
 /// Cached encodings and operand records of all symbolic instructions.
 #[derive(Default)]
-pub(super) struct Cache {
+pub(crate) struct Cache {
     pub entries: Vec<Symbolic>,
     bytes: Vec<u8>,
     fixups: Vec<CachedFix>,
@@ -405,7 +406,7 @@ impl Cache {
         self.fill(&mut s, &i, &mut |name| symbols.intern(name));
         self.entries[index as usize] = s;
     }
-    pub(super) fn take_records(&mut self) -> Self {
+    pub(crate) fn take_records(&mut self) -> Self {
         Self {
             entries: std::mem::take(&mut self.entries),
             bytes: std::mem::take(&mut self.bytes),
@@ -417,8 +418,7 @@ impl Cache {
         }
     }
     /// Append a worker's cache records and return the base of their indices.
-    pub(super) fn append(&mut self, mut other: Self, symbols: &[SymId]) -> u32 {
-        use super::index32;
+    pub(crate) fn append(&mut self, mut other: Self, symbols: &[SymId]) -> u32 {
         let entries = index32(self.entries.len());
         let bytes = index32(self.bytes.len());
         let fixups = index32(self.fixups.len());
@@ -547,7 +547,7 @@ fn address<const WORKER: bool>(
     );
     for id in [add, subtract].into_iter().filter(|&id| id != NONE) {
         if WORKER {
-            symbols.push(super::index32(out.len()));
+            symbols.push(index32(out.len()));
         }
         out.extend_from_slice(&id.to_le_bytes());
     }

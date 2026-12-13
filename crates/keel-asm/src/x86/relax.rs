@@ -3,7 +3,8 @@
 //! records where each of them (and each branch target) lay. Later passes
 //! then only shift those positions, so relaxation reaches its fixpoint
 //! without laying out every item again; one full pass lays out the result.
-use super::{Assembler, SymId, symbolic};
+use super::symbolic;
+use crate::elf::{Assembler, SymId};
 
 /// A recorded position: `offset` in `section` on the first pass.
 struct Event {
@@ -25,7 +26,7 @@ const _: () = assert!(std::mem::size_of::<Event>() == 16);
 
 /// First-pass positions, or nothing once an item's size could depend on
 /// layout in another way.
-pub(super) struct Trace {
+pub(crate) struct Trace {
     events: Vec<Event>,
     /// Short branch targets, indexed by symbol: only their labels matter.
     targets: Vec<bool>,
@@ -103,7 +104,7 @@ impl Trace {
 /// first pass `a` after its own widening, until none changes. Stops early
 /// if the first pass had items whose size this cannot model: layout passes
 /// then continue from the branches widened so far, as they would have.
-pub(super) fn relax(trace: &Trace, a: &mut Assembler, cache: &mut symbolic::Cache) {
+pub(crate) fn relax(trace: &Trace, a: &mut Assembler, cache: &mut symbolic::Cache) {
     if !trace.valid || a.aliases != 0 || !a.lebs.is_empty() || !a.prefs.is_empty() {
         return;
     }

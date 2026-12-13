@@ -1,6 +1,7 @@
 //! Worker collection and ordered assembly of typed x86-64 chunks.
-use super::{Entry, Items, Names, ProgramAssembler, SymId, index32, line32, symbolic};
+use super::symbolic;
 use crate::Error;
+use crate::elf::{Entry, Expr, Items, Names, ProgramAssembler, SymId, index32, line32};
 use keel_asm_ir::{Item, Program, x86::Features};
 use std::{fmt, mem};
 
@@ -11,7 +12,7 @@ pub struct EncodedChunk {
     entries: Vec<Entry>,
     encoded: Vec<u8>,
     symbolic: symbolic::Cache,
-    sizes: Vec<(SymId, super::Expr)>,
+    sizes: Vec<(SymId, Expr)>,
     items: Vec<Item>,
     names: Names,
     unsupported: Option<Error>,

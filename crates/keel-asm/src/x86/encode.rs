@@ -12,7 +12,7 @@ use keel_asm_ir::x86::{
 /// constant: `adjust` is added to it (PC-relative fields count from the
 /// end of the whole instruction), so no symbol name is copied.
 #[derive(Debug)]
-pub(super) struct Fixup<'a> {
+pub(crate) struct Fixup<'a> {
     pub offset: usize,
     pub width: u8,
     pub address: &'a Address,
@@ -22,13 +22,13 @@ pub(super) struct Fixup<'a> {
 /// Bytes holding the constant of the operand address it borrows, truncated
 /// to `width` bytes. Scaled EVEX displacements are not recorded.
 #[derive(Debug)]
-pub(super) struct Constant<'a> {
+pub(crate) struct Constant<'a> {
     pub offset: u8,
     pub width: u8,
     pub address: &'a Address,
 }
 #[derive(Default)]
-pub(super) struct Encoding<'a> {
+pub(crate) struct Encoding<'a> {
     // x86 instructions are at most 15 bytes: never allocate.
     pub bytes: smallvec::SmallVec<[u8; 16]>,
     // Rarely more than one symbolic operand.
@@ -58,7 +58,7 @@ fn constant(a: &Address) -> Option<i128> {
 }
 /// Interpret an unsigned spelling of a `bits`-wide bit pattern. Values outside
 /// that width are left intact so range checks still reject them.
-pub(super) fn signed_word(n: i128, bits: u16) -> i128 {
+pub(crate) fn signed_word(n: i128, bits: u16) -> i128 {
     if (1i128 << (bits - 1)..1i128 << bits).contains(&n) {
         n - (1i128 << bits)
     } else {
@@ -419,7 +419,7 @@ impl<'a> Encoding<'a> {
     }
 }
 
-pub(super) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, String> {
+pub(crate) fn encode(i: &Instruction, short: bool) -> Result<Encoding<'_>, String> {
     if matches!(i.opcode, Evex(_)) {
         return evex::encode(i);
     }
