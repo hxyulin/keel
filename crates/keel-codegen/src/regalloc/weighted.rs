@@ -82,11 +82,32 @@ pub(super) fn allocate<'a>(
     weights: &[u32],
     options: ScanOptions,
 ) -> (Allocation, Vec<&'a Interval>) {
+    allocate_with_costs(
+        input,
+        order,
+        intervals,
+        weights,
+        options,
+        &SpillCosts::default(),
+    )
+}
+
+// Only the caller-save search repeats a scan with the same ranges, operands,
+// weights and length penalty. Keep its lazy scores local to that search.
+pub(super) type SpillCosts = std::cell::OnceCell<(Vec<u64>, Vec<u64>)>;
+
+pub(super) fn allocate_with_costs<'a>(
+    input: &AllocationInput<'_>,
+    order: Vec<Block>,
+    intervals: &'a [Interval],
+    weights: &[u32],
+    options: ScanOptions,
+    costs: &SpillCosts,
+) -> (Allocation, Vec<&'a Interval>) {
     let (func, pools, selection) = (input.func, input.pools, input.selection);
     let mut locs = [vec![None; func.num_values()], vec![None; func.num_values()]];
     // Reuse layout loop weights. Build operand costs only when the scan
     // must choose between spilling two values.
-    let costs = std::cell::OnceCell::new();
     let mut spills = linear_scan_with_preferences(
         intervals,
         pools,
@@ -111,7 +132,6 @@ pub(super) fn allocate<'a>(
         },
         options.callee_first,
     );
-    drop(costs);
     let slots = if options.compact_homes {
         assign_compact_spill_slots(func, &mut spills, &mut locs, &selection.hints)
     } else {

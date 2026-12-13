@@ -9,6 +9,7 @@ struct Clobber {
     point: u32,
     split: bool,
     scratch: bool,
+    is_call: bool,
     preserved: u64,
 }
 
@@ -19,8 +20,9 @@ fn scan(
     weights: &[u32],
     intervals: &[Interval],
     callee_first: bool,
+    costs: &weighted::SpillCosts,
 ) -> Allocation {
-    weighted::allocate(
+    weighted::allocate_with_costs(
         input,
         order.to_vec(),
         intervals,
@@ -38,6 +40,7 @@ fn scan(
             },
             pass_through_homes: tier == AllocationTier::Bounded,
         },
+        costs,
     )
     .0
 }
@@ -127,7 +130,10 @@ pub(crate) fn allocate(
     let mut calls = Vec::new();
     let mut slot = 0;
     let mut headers = vec![0; f.num_blocks()];
-    let mut banned = vec![false; f.num_values()];
+    // Most functions never touch a register pair. The value table also
+    // includes dead definitions, so a hit still needs the operand check.
+    let has_pairs = bank && f.value_types().any(|ty| ty == Type::I128);
+    let mut banned = vec![false; if bank { f.num_values() } else { 0 }];
     for &block in &order {
         headers[block.index()] = 2 * slot + 1;
         slot += 1;
@@ -139,7 +145,7 @@ pub(crate) fn allocate(
                 continue;
             }
             let mut wide = false;
-            if bank {
+            if has_pairs {
                 input.for_each_operand(inst, |op| wide |= op.ty == Type::I128);
             }
             let scratch = bank
@@ -151,7 +157,8 @@ pub(crate) fn allocate(
                             | InstData::AtomicRmw { .. }
                             | InstData::AtomicCas { .. }
                     ));
-            if !(input.is_call)(data)
+            let is_call = (input.is_call)(data);
+            if !is_call
                 && !scratch
                 && !(bank
                     && matches!(
@@ -173,7 +180,7 @@ pub(crate) fn allocate(
                 InstData::CallIndirect { sig, .. } => !f.signature(*sig).returns_twice,
                 _ => scratch,
             };
-            let preserved = if scratch && !(input.is_call)(data) {
+            let preserved = if scratch && !is_call {
                 !0xff
             } else {
                 input
@@ -188,6 +195,7 @@ pub(crate) fn allocate(
                 point,
                 split,
                 scratch,
+                is_call,
                 preserved: preserved & if bank { !0xff } else { u64::MAX },
             });
         }
@@ -215,7 +223,8 @@ pub(crate) fn allocate(
         }
     }
     constrain(&mut intervals, &calls, input, false, bank, &banned);
-    let mut baseline = scan(input, tier, &order, &weights, &intervals, false);
+    let costs = weighted::SpillCosts::default();
+    let mut baseline = scan(input, tier, &order, &weights, &intervals, false, &costs);
     if bank {
         protect(
             input,
@@ -247,8 +256,9 @@ pub(crate) fn allocate(
     }
     let before = cost(input, &baseline, &weights);
     constrain(&mut intervals, &calls, input, true, bank, &banned);
-    offer_float_registers(input, &mut intervals, &calls, &order, &weights);
-    let mut allocation = scan(input, tier, &order, &weights, &intervals, true);
+    offer_float_registers(input, &mut intervals, &calls, &order, &weights, &costs);
+    let mut allocation = scan(input, tier, &order, &weights, &intervals, true, &costs);
+    drop(costs);
     protect(
         input,
         &mut allocation,
@@ -284,19 +294,29 @@ fn constrain(
     bank: bool,
     banned: &[bool],
 ) {
-    let mut blockers: Vec<(u64, Vec<u32>)> = Vec::new();
-    for &register in input.pools.caller_saved {
-        let bit = 1u64.checked_shl(register.into()).unwrap_or(0);
-        let points: Vec<_> = calls
-            .iter()
-            .filter(|call| !(split && call.split) && call.preserved & bit == 0)
-            .map(|call| call.point)
-            .collect();
-        if let Some((mask, _)) = blockers.iter_mut().find(|(_, other)| *other == points) {
-            *mask |= bit;
-        } else {
-            blockers.push((bit, points));
+    // GPRs with identical clobbers have the same blockers. Refine a whole
+    // group at once, avoiding one allocation and one call walk per register.
+    let mut pending = input.pools.caller_saved.iter().fold(0u64, |bits, &r| {
+        bits | 1u64.checked_shl(r.into()).unwrap_or(0)
+    });
+    let mut blockers = Vec::new();
+    while pending != 0 {
+        let representative = pending.isolate_lowest_one();
+        let mut group = pending;
+        let mut points = Vec::new();
+        for call in calls {
+            if split && call.split {
+                continue;
+            }
+            if call.preserved & representative == 0 {
+                group &= !call.preserved;
+                points.push(call.point);
+            } else {
+                group &= call.preserved;
+            }
         }
+        pending &= !group;
+        blockers.push((group, points));
     }
     for iv in intervals {
         if iv.float || !iv.crosses_call {
@@ -327,19 +347,26 @@ fn offer_float_registers(
     calls: &[Clobber],
     order: &[Block],
     weights: &[u32],
+    scores: &weighted::SpillCosts,
 ) {
     let eligible = |iv: &Interval| iv.float && !iv.vector && iv.crosses_call;
     if !input.pools.float_callee_saved.is_empty() || !intervals.iter().any(eligible) {
         return;
     }
-    let (costs, _) =
-        weighted::spill_costs_with_weights(input.func, input.selection, order, &[], weights);
+    let computed;
+    let costs = if let Some((costs, _)) = scores.get() {
+        costs
+    } else {
+        computed =
+            weighted::spill_costs_with_weights(input.func, input.selection, order, &[], weights).0;
+        &computed
+    };
     // The transfers and the fixed calls before each call. Many values can
     // cross many calls, so each range takes a difference instead of a walk.
     let mut totals = vec![(0, 0)];
     for call in calls {
         let (traffic, fixed) = totals[totals.len() - 1];
-        if (input.is_call)(input.func.inst_data(call.inst)) {
+        if call.is_call {
             let weight = weights[input.func.inst_block(call.inst).index()];
             totals.push((
                 traffic + 2 * u64::from(weight),
@@ -406,11 +433,7 @@ fn protect(
         };
         for index in iv.ranges.iter().flat_map(|&range| crossed(calls, range)) {
             let call = &calls[index];
-            if split
-                && call.split
-                && (!is_float || (input.is_call)(input.func.inst_data(call.inst)))
-                && call.preserved & bit == 0
-            {
+            if split && call.split && (!is_float || call.is_call) && call.preserved & bit == 0 {
                 live[index].push((register, iv_index));
             }
         }
