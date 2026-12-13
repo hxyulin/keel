@@ -79,6 +79,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         .map(|(i, &label)| (i as i64 + 1, call(self.label_block(label))))
                         .collect();
                     self.b.ins().switch(values[0], call(fallthrough), cases);
+                    self.b.seal_block(fallthrough);
                     self.switch_to(fallthrough);
                 }
             }
@@ -155,14 +156,14 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.leave_scope(depth)?;
             }
             Stmt::If(cond, then, els) => {
-                // Loop over an `else if` chain, which can be long.
+                // Loop over an `else if` chain, sharing one merge block.
                 let (mut cond, mut then, mut els) = (cond, then, els);
-                let mut outer = Vec::new();
-                let mut end = loop {
+                let end = self.new_block();
+                loop {
                     self.ensure_block();
                     self.mark_switch_work();
                     self.set_loc(cond.loc);
-                    let (t, f, end) = (self.new_block(), self.new_block(), self.new_block());
+                    let (t, f) = (self.new_block(), self.new_block());
                     self.branch_full(cond, t, f)?;
                     self.b.seal_block(t);
                     self.b.seal_block(f);
@@ -172,7 +173,6 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     self.switch_to(f);
                     match els {
                         Some(Stmt::If(next_cond, next_then, next_els)) => {
-                            outer.push(end);
                             (cond, then, els) = (next_cond, next_then, next_els);
                             continue;
                         }
@@ -181,17 +181,11 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         // not the last line of that branch's.
                         None => self.set_loc(cond.loc),
                     }
-                    break end;
-                };
-                loop {
-                    self.jump_to(end);
-                    self.b.seal_block(end);
-                    self.switch_to(end);
-                    match outer.pop() {
-                        Some(next) => end = next,
-                        None => break,
-                    }
+                    break;
                 }
+                self.jump_to(end);
+                self.b.seal_block(end);
+                self.switch_to(end);
             }
             Stmt::While(cond, body) => {
                 self.ensure_block();

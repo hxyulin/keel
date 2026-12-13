@@ -968,27 +968,49 @@ impl<'p> Gen<'p> {
                 } else {
                     local.align
                 };
-                let reserve = stack_storage_size(size, if align > 16 { align - 1 } else { 0 })
-                    .map_err(|message| Error::new(def.loc, message))?;
-                let slot = fg.b.create_stack_slot(reserve, align.min(16) as u32);
-                if align <= 16 {
-                    Storage::Slot(slot)
+                // A callee-owned struct parameter passed by value uses the
+                // incoming address directly on the common non-debug aligned
+                // path; skip allocating a dead stack slot for it.
+                let direct_param_addr = if !fg.g.debug && align <= 16 && local.ty.is_pair_or_struct()
+                {
+                    def.params.iter().position(|&p| p == id).and_then(|pos| {
+                        let ParamMapping::Operand(index) = mapping.params[pos] else {
+                            return None;
+                        };
+                        let aligned = match &fg.b.function().sig.params[index].purpose {
+                            Purpose::ByVal(layout) => layout.align() >= types.align(&local.ty),
+                            _ => true,
+                        };
+                        (!local.in_memory || aligned).then_some(params[index])
+                    })
                 } else {
-                    let base = fg.b.ins().stack_addr(slot);
-                    let bits = fg.b.ins().convert(ConvertOp::PtrToInt, Type::I64, base);
-                    let padding = fg.b.ins().iconst(Type::I64, (align - 1) as i64);
-                    let upper = fg.b.ins().iadd(bits, padding);
-                    let mask = fg.b.ins().iconst(Type::I64, -(align as i64));
-                    let rounded = fg.b.ins().and(upper, mask);
-                    let addr = fg.b.ins().convert(ConvertOp::IntToPtr, Type::Ptr, rounded);
-                    fg.alignments.insert(addr, align as u32);
-                    let debug_slot = fg.g.debug.then(|| {
-                        let pointer = fg.b.create_stack_slot(8, 8);
-                        let at = fg.b.ins().stack_addr(pointer);
-                        fg.b.ins().store(addr, at);
-                        pointer
-                    });
-                    Storage::Aligned { addr, debug_slot }
+                    None
+                };
+                if let Some(addr) = direct_param_addr {
+                    Storage::Addr(addr)
+                } else {
+                    let reserve = stack_storage_size(size, if align > 16 { align - 1 } else { 0 })
+                        .map_err(|message| Error::new(def.loc, message))?;
+                    let slot = fg.b.create_stack_slot(reserve, align.min(16) as u32);
+                    if align <= 16 {
+                        Storage::Slot(slot)
+                    } else {
+                        let base = fg.b.ins().stack_addr(slot);
+                        let bits = fg.b.ins().convert(ConvertOp::PtrToInt, Type::I64, base);
+                        let padding = fg.b.ins().iconst(Type::I64, (align - 1) as i64);
+                        let upper = fg.b.ins().iadd(bits, padding);
+                        let mask = fg.b.ins().iconst(Type::I64, -(align as i64));
+                        let rounded = fg.b.ins().and(upper, mask);
+                        let addr = fg.b.ins().convert(ConvertOp::IntToPtr, Type::Ptr, rounded);
+                        fg.alignments.insert(addr, align as u32);
+                        let debug_slot = fg.g.debug.then(|| {
+                            let pointer = fg.b.create_stack_slot(8, 8);
+                            let at = fg.b.ins().stack_addr(pointer);
+                            fg.b.ins().store(addr, at);
+                            pointer
+                        });
+                        Storage::Aligned { addr, debug_slot }
+                    }
                 }
             };
             fg.locals.push(storage);
@@ -1064,23 +1086,14 @@ impl<'p> Gen<'p> {
             match fg.locals[id] {
                 Storage::Var(var) => fg.define_local(var, value),
                 // The callee owns its copy of a struct passed by value.
-                // The debugger needs it at a fixed place in the frame, so
-                // with debug info it is copied there. So is a struct that the
-                // convention aligns less than its type, if its address can
-                // be seen.
+                // On the non-debug aligned path the local already holds
+                // `Storage::Addr(value)`. Debug builds and under-aligned
+                // address-taken structs copy into their dedicated stack slot.
+                Storage::Addr(_) => {}
                 Storage::Slot(slot) if def.locals[id].ty.is_pair_or_struct() => {
-                    let ty = &def.locals[id].ty;
-                    let aligned = match &fg.b.function().sig.params[index].purpose {
-                        Purpose::ByVal(layout) => layout.align() >= fg.g.types().align(ty),
-                        _ => true,
-                    };
-                    if fg.g.debug || def.locals[id].in_memory && !aligned {
-                        let addr = fg.b.ins().stack_addr(slot);
-                        fg.copy(addr, value, &def.locals[id].ty);
-                        fg.note_aggregate_init(id);
-                    } else {
-                        fg.locals[id] = Storage::Addr(value);
-                    }
+                    let addr = fg.b.ins().stack_addr(slot);
+                    fg.copy(addr, value, &def.locals[id].ty);
+                    fg.note_aggregate_init(id);
                 }
                 Storage::Slot(slot) => {
                     let addr = fg.b.ins().stack_addr(slot);
@@ -1095,7 +1108,7 @@ impl<'p> Gen<'p> {
                         fg.b.ins().store_with_flags(value, addr, flags);
                     }
                 }
-                Storage::Addr(_) | Storage::Unused => unreachable!(),
+                Storage::Unused => unreachable!(),
             }
         }
         // Storing the parameters has no location, so it is part of the
@@ -2175,5 +2188,43 @@ mod alignment_tests {
         fg.b.finalize();
         keel_ir::verify(&func).unwrap();
         assert!(func.to_string().contains("fconst.f80"), "{func}");
+    }
+
+    #[test]
+    fn else_if_chain_shares_single_merge_block() {
+        let src = "int pick(int x) {\n\
+                   int r = 0;\n\
+                   if (x == 1) r = 10;\n\
+                   else if (x == 2) r = 20;\n\
+                   else if (x == 3) r = 30;\n\
+                   else if (x == 4) r = 40;\n\
+                   else r = 50;\n\
+                   return r;\n\
+                   }\n";
+        let module = crate::compile(src, "elif.c", crate::Options::default()).unwrap();
+        let f = module.functions.iter().find(|f| f.name == "pick").unwrap();
+        // 1 entry + 4*(then + else) + 1 shared merge = 10 blocks (vs 13 with chained merges).
+        assert_eq!(f.num_blocks(), 10, "{f}");
+    }
+
+    #[test]
+    fn byval_param_skips_dead_stack_slot_when_non_debug_aligned() {
+        let src = "struct Big { long a, b, c, d; };\n\
+                   long sum(struct Big s) { return s.a + s.d; }\n";
+        let normal = crate::compile(src, "byval.c", crate::Options::default()).unwrap();
+        let f = normal.functions.iter().find(|f| f.name == "sum").unwrap();
+        assert_eq!(f.stack_slots().count(), 0, "{f}");
+
+        let debug = crate::compile(
+            src,
+            "byval.c",
+            crate::Options {
+                debug_info: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let df = debug.functions.iter().find(|f| f.name == "sum").unwrap();
+        assert_eq!(df.stack_slots().count(), 1, "{df}");
     }
 }
