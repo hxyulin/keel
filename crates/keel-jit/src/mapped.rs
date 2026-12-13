@@ -25,9 +25,15 @@ unsafe impl Sync for MappedFile {}
 impl MappedFile {
     /// Map the whole file at `path`.
     ///
+    /// # Safety
+    /// The underlying file must not be modified or truncated by this or any
+    /// other process while the returned [`MappedFile`] is alive. Concurrent
+    /// writes violate Rust's shared-slice immutability guarantees for
+    /// [`MappedFile::bytes`], and truncation can cause `SIGBUS` on read.
+    ///
     /// # Errors
     /// Returns the error from opening, inspecting or mapping the file.
-    pub fn open(path: &Path) -> io::Result<Self> {
+    pub unsafe fn open(path: &Path) -> io::Result<Self> {
         let file = std::fs::File::open(path)?;
         let len = usize::try_from(file.metadata()?.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "file too large to map"))?;

@@ -221,7 +221,8 @@ fn units_borrow_from_a_mapped_file_at_any_offset() {
     let path = dir.join("image");
     // One leading byte leaves the object unaligned.
     std::fs::write(&path, [&[0xff][..], &object].concat()).unwrap();
-    let file = keel_jit::MappedFile::open(&path).unwrap();
+    // SAFETY: the temporary test file is immutable for the lifetime of `file`.
+    let file = unsafe { keel_jit::MappedFile::open(&path) }.unwrap();
     assert_eq!(&file.bytes()[1..], &object[..]);
     let jit = small_jit();
     jit.load(vec![Unit::MachO {
@@ -235,12 +236,14 @@ fn units_borrow_from_a_mapped_file_at_any_offset() {
     let empty = dir.join("empty");
     std::fs::write(&empty, []).unwrap();
     assert!(
-        keel_jit::MappedFile::open(&empty)
+        // SAFETY: `empty` is an immutable test file for the duration of the mapping.
+        unsafe { keel_jit::MappedFile::open(&empty) }
             .unwrap()
             .bytes()
             .is_empty()
     );
-    assert!(keel_jit::MappedFile::open(&dir.join("missing")).is_err());
+    // SAFETY: opening a non-existent file returns an error without creating a mapping.
+    assert!(unsafe { keel_jit::MappedFile::open(&dir.join("missing")) }.is_err());
 }
 
 #[test]

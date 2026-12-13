@@ -50,6 +50,16 @@ name in no directory opens as `/usr/lib/lib<name>.dylib` or
 
 ## Memory
 
+`MappedFile::open` is unsafe. Use it only if every writer will leave the
+underlying file unchanged until the mapping drops. Replacing the path with a
+new file by rename is fine. If another process may write or truncate the
+file, give the JIT owned bytes instead.
+
+```rust
+let bytes = std::fs::read(path)?;
+let unit = keel_jit::Unit::MachO { name, bytes: bytes.into() };
+```
+
 The arena (2 GiB by default, at most 4 GiB so ADRP reaches across it) is one
 `MAP_JIT` mapping. `MAP_JIT | MAP_FIXED` over a reservation fails on macOS,
 so the loader instead maps an image's data segments over the arena with
