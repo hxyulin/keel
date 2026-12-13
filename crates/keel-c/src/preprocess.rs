@@ -12,7 +12,6 @@ use bumpalo::{Bump, collections::Vec as BumpVec};
 use keel_ir::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -231,26 +230,6 @@ impl PreprocessCache {
     ) -> Result<String, Diagnostic> {
         preprocess_text(src, path, options, Some(self))
     }
-
-    pub(crate) fn preprocess_batches(
-        &mut self,
-        src: &str,
-        path: &str,
-        options: &PreprocessOptions,
-    ) -> Result<VecDeque<TokenBatch>, Diagnostic> {
-        let mut batches = VecDeque::new();
-        preprocess_to::<false, true>(
-            src,
-            path,
-            options,
-            &PreprocessDialect::default(),
-            Some(self),
-            STREAM_CHUNK_TOKENS,
-            None,
-            Some(DirectSink::Collected(&mut batches)),
-        )?;
-        Ok(batches)
-    }
 }
 
 impl CachedHeader {
@@ -433,41 +412,15 @@ pub(crate) fn preprocess_token_channel(
         None,
         STREAM_CHUNK_TOKENS,
         Some(&mut artifacts),
-        Some(DirectSink::Channel(&sender)),
+        Some(&sender),
     )?;
     Ok(artifacts.warnings)
 }
 
-pub(crate) fn preprocess_token_batches(
-    src: &str,
-    path: &str,
-    options: &PreprocessOptions,
-    dialect: &PreprocessDialect,
-) -> Result<(VecDeque<TokenBatch>, Vec<Diagnostic>), Diagnostic> {
-    let mut artifacts = PreprocessArtifacts::default();
-    let mut batches = VecDeque::new();
-    preprocess_to::<false, true>(
-        src,
-        path,
-        options,
-        dialect,
-        None,
-        STREAM_CHUNK_TOKENS,
-        Some(&mut artifacts),
-        Some(DirectSink::Collected(&mut batches)),
-    )?;
-    Ok((batches, artifacts.warnings))
-}
-
 const TOKEN_BATCH_LEN: usize = 2048;
 
-enum DirectSink<'a> {
-    Channel(&'a SyncSender<TokenBatch>),
-    Collected(&'a mut VecDeque<TokenBatch>),
-}
-
 struct TokenBatchWriter<'a> {
-    sink: DirectSink<'a>,
+    sink: &'a SyncSender<TokenBatch>,
     batch: TokenBatch,
     last_file: Option<(FileName<'a>, u32)>,
     file_ids: HashMap<&'a str, u32>,
@@ -480,7 +433,7 @@ struct TokenBatchWriter<'a> {
 }
 
 impl<'a> TokenBatchWriter<'a> {
-    fn new(sink: DirectSink<'a>, root_path: &'a str) -> Self {
+    fn new(sink: &'a SyncSender<TokenBatch>, root_path: &'a str) -> Self {
         let mut file_ids = HashMap::default();
         file_ids.insert(root_path, 0);
         Self {
@@ -549,14 +502,7 @@ impl<'a> TokenBatchWriter<'a> {
             return;
         }
         let batch = std::mem::replace(&mut self.batch, TokenBatch::with_capacity(TOKEN_BATCH_LEN));
-        match &mut self.sink {
-            DirectSink::Channel(sender) => {
-                self.discard = sender.send(batch).is_err();
-            }
-            DirectSink::Collected(queue) => {
-                queue.push_back(batch);
-            }
-        }
+        self.discard = self.sink.send(batch).is_err();
     }
 
     fn push_pragma(&mut self, pragma: &str, file: FileName<'a>, line: u32, col: u32) {
@@ -781,7 +727,7 @@ fn preprocess_to<const TRACK: bool, const TOKENS: bool>(
     batch_cache: Option<&mut PreprocessCache>,
     stream_chunk: usize,
     artifacts: Option<&mut PreprocessArtifacts>,
-    direct: Option<DirectSink<'_>>,
+    direct: Option<&SyncSender<TokenBatch>>,
 ) -> Result<(String, PreprocessStats), Diagnostic> {
     if options.target == keel_ir::Target::Wasm32UnknownUnknown && options.sysroot.is_some() {
         return Err(Diagnostic {
@@ -1219,7 +1165,17 @@ fn quote(s: &str) -> String {
 }
 fn quoted_to(out: &mut String, s: &str) {
     out.push('"');
-    escaped_to(out, s);
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
     out.push('"');
 }
 fn escaped_to(out: &mut String, s: &str) {
@@ -2850,8 +2806,8 @@ impl<'a, const TRACK: bool, const TOKENS: bool> Preprocessor<'a, TRACK, TOKENS> 
                 // The directive's physical line, before any previous #line adjustment.
                 state.line_delta = n as i64 - physical_line as i64 - 1;
                 if let Some(t) = expanded.get(1) {
-                    let file =
-                        unquote(t.text).ok_or_else(|| t.error("expected #line file name"))?;
+                    let file = crate::lex::line_marker_name(t.text)
+                        .ok_or_else(|| t.error("expected #line file name"))?;
                     state.logical_file = self.arena.alloc(&*self.arena.alloc_str(&file));
                 }
             }
@@ -4746,19 +4702,7 @@ mod scanner_tests {
             &mut strings_text,
         );
 
-        let (batches, warnings) =
-            preprocess_token_batches(&src, "parity.c", &opts, &dialect).unwrap();
-        assert!(warnings.is_empty());
-        assert!(batches.len() >= 2, "expected multiple token batches");
-        let arena_batch = Bump::new();
-        let mut strings_batch = crate::strings::Strings::new(&arena_batch);
-        let actual_batches = collect(
-            crate::lex::Lexer::new("", "parity.c", &mut strings_batch)
-                .with_token_stream(crate::lex::TokenBatchSource::Batches(batches)),
-            &mut strings_batch,
-        );
-        assert_eq!(actual_batches, expected);
-
+        assert!(expected.len() > TOKEN_BATCH_LEN);
         let (tx, rx) = std::sync::mpsc::sync_channel(2);
         let actual_channel = std::thread::scope(|scope| {
             let producer = scope
@@ -4766,8 +4710,7 @@ mod scanner_tests {
             let arena_chan = Bump::new();
             let mut strings_chan = crate::strings::Strings::new(&arena_chan);
             let toks = collect(
-                crate::lex::Lexer::new("", "parity.c", &mut strings_chan)
-                    .with_token_stream(crate::lex::TokenBatchSource::Channel(rx)),
+                crate::lex::Lexer::new("", "parity.c", &mut strings_chan).with_token_stream(rx),
                 &mut strings_chan,
             );
             assert!(producer.join().unwrap().is_empty());

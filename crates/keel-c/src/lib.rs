@@ -484,20 +484,9 @@ pub fn compile_raw_with_diagnostics_and_workers<'a>(
         {
             return result;
         }
-        let (batches, pp_warnings) =
-            preprocess::preprocess_token_batches(source, path, preprocessing, dialect)?;
-        warnings.extend(pp_warnings);
-        return compile_c_input(
-            CompileSource::TokenBatches(batches),
-            path,
-            options,
-            binding,
-            builtins,
-            language,
-            warnings,
-            workers,
-        );
     }
+    // Without an overlapping parser, retaining every token would cost much
+    // more than keeping the compact preprocessed source.
     let (text, artifacts) =
         preprocess_with_artifacts(source, path, preprocessing, dialect, None, false)?;
     warnings.extend(artifacts.warnings);
@@ -506,32 +495,8 @@ pub fn compile_raw_with_diagnostics_and_workers<'a>(
     )
 }
 
-pub(crate) fn compile_token_batches_with_binding(
-    batches: std::collections::VecDeque<lex::TokenBatch>,
-    path: &str,
-    opts: Options,
-    binding: FunctionBinding,
-) -> Result<keel_ir::Module, Diagnostic> {
-    let builtins = if opts.target == keel_ir::Target::Wasm32UnknownUnknown {
-        LibraryBuiltins::disabled()
-    } else {
-        LibraryBuiltins::hosted()
-    };
-    compile_c_input(
-        CompileSource::TokenBatches(batches),
-        path,
-        opts,
-        binding,
-        builtins,
-        LanguageOptions::default(),
-        &mut Vec::new(),
-        FrontendWorkers::from(std::num::NonZeroUsize::MIN),
-    )
-}
-
 enum CompileSource<'text, 'scope> {
     Text(&'text str),
-    TokenBatches(std::collections::VecDeque<lex::TokenBatch>),
     TokenChannel(
         std::sync::mpsc::Receiver<lex::TokenBatch>,
         Preprocessing<'scope, 'text>,
@@ -582,14 +547,7 @@ fn compile_c_input(
     };
     let (source, token_stream, producer) = match source {
         CompileSource::Text(source) => (source, None, None),
-        CompileSource::TokenBatches(batches) => {
-            ("", Some(lex::TokenBatchSource::Batches(batches)), None)
-        }
-        CompileSource::TokenChannel(receiver, producer) => (
-            "",
-            Some(lex::TokenBatchSource::Channel(receiver)),
-            Some(producer),
-        ),
+        CompileSource::TokenChannel(receiver, producer) => ("", Some(receiver), Some(producer)),
     };
     let arena = bumpalo::Bump::new();
     let parsed = if let Some(message) = error {

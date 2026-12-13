@@ -98,11 +98,11 @@ its guard scans it again.
 
 With at least two frontend workers, the driver can preprocess raw inputs of
 256 bytes or more on a worker while the main thread lexes and parses. The
-worker sends complete output lines through a two-chunk queue. The lexer keeps
-its location and pack state across chunks and retains each chunk for borrowed
-spellings. Preprocessing diagnostics still come first, and a preprocessing
-error suppresses any lexer or parser diagnostics. The producer finishes
-preprocessing even if lexing stops early.
+worker sends preprocessed tokens through a queue of up to four batches. The
+lexer keeps location and pack state across batches. A serial frontend keeps
+the preprocessed text until parsing finishes. Preprocessing diagnostics come
+first. A preprocessing error suppresses lexer and parser diagnostics. The
+producer finishes preprocessing even if lexing stops early.
 
 Use `--frontend-threads 1` for a serial frontend. Under GNU make, the
 [jobserver](../../toolchain.md#sharing-gnu-makes-worker-limit) can lower

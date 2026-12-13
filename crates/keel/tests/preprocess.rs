@@ -725,13 +725,12 @@ fn overlapping_preprocessing_preserves_lookahead_locations_and_pack() {
     std::fs::write(dir.join("lookahead.c"), &input).unwrap();
     success(compare_frontend_workers(&dir, "lookahead.c", true));
 
-    // Direct token streaming carries file paths out-of-band, so a file name
-    // containing a newline and `/*` compiles identically across worker counts
-    // instead of injecting a multiline comment through a text line marker.
-    let file = "marker\n/*source.c";
+    // Serial line markers must round-trip the file names carried directly
+    // by the parallel token stream, even when a path contains a newline.
+    let file = "marker\n/*quoted\"back\\slash\r.c";
     std::fs::create_dir_all(dir.join("marker\n")).unwrap();
     std::fs::write(dir.join(file), input).unwrap();
-    success(compare_frontend_workers(&dir, file, false));
+    success(compare_frontend_workers(&dir, file, true));
 }
 
 #[test]

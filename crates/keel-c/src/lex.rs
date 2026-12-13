@@ -323,6 +323,30 @@ pub fn tokenize<'a>(
     }
 }
 
+/// Read a quoted file name, leaving any trailing line-marker flags alone.
+/// Most paths have no escapes and can be interned directly.
+pub(super) fn line_marker_name(text: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let name = text.strip_prefix('"')?;
+    let first = memchr::memchr2(b'"', b'\\', name.as_bytes())?;
+    if name.as_bytes()[first] == b'"' {
+        return Some(name[..first].into());
+    }
+    let mut decoded = name[..first].to_owned();
+    let mut chars = name[first..].chars();
+    while let Some(c) = chars.next() {
+        decoded.push(match c {
+            '"' => return Some(decoded.into()),
+            '\\' => match chars.next()? {
+                'n' => '\n',
+                'r' => '\r',
+                c => c,
+            },
+            c => c,
+        });
+    }
+    None
+}
+
 /// Byte span into [`TokenBatch::strings`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Span {
@@ -404,22 +428,8 @@ impl TokenBatch {
     }
 }
 
-pub(crate) enum TokenBatchSource {
-    Channel(Receiver<TokenBatch>),
-    Batches(VecDeque<TokenBatch>),
-}
-
-impl TokenBatchSource {
-    fn recv(&mut self) -> Option<TokenBatch> {
-        match self {
-            Self::Channel(receiver) => receiver.recv().ok(),
-            Self::Batches(batches) => batches.pop_front(),
-        }
-    }
-}
-
 struct TokenStream<'a> {
-    source: TokenBatchSource,
+    source: Receiver<TokenBatch>,
     batch: TokenBatch,
     index: usize,
     eof: bool,
@@ -558,7 +568,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    pub(crate) fn with_token_stream(mut self, source: TokenBatchSource) -> Self {
+    pub(crate) fn with_token_stream(mut self, source: Receiver<TokenBatch>) -> Self {
         debug_assert!(self.source.is_empty());
         self.token_stream = Some(TokenStream {
             source,
@@ -668,7 +678,7 @@ impl<'a> Lexer<'a> {
                 });
             }
             if stream.index >= stream.batch.tokens.len() {
-                let Some(mut next_batch) = stream.source.recv() else {
+                let Ok(mut next_batch) = stream.source.recv() else {
                     stream.eof = true;
                     return Ok(Token {
                         tok: Tok::Eof,
@@ -923,10 +933,8 @@ impl<'a> Lexer<'a> {
             return;
         };
         let rest = text[end..].trim_start();
-        if let Some(name) = rest.strip_prefix('"')
-            && let Some(end) = name.find('"')
-        {
-            let name = &name[..end];
+        if let Some(file) = line_marker_name(rest) {
+            let name = file.as_ref();
             self.file = if let Some(&id) = self.file_ids.get(name) {
                 id
             } else {
@@ -1742,8 +1750,7 @@ mod tests {
 
         let arena = bumpalo::Bump::new();
         let mut strings = Strings::new(&arena);
-        let mut lexer = Lexer::new("", "chunks.i", &mut strings)
-            .with_token_stream(TokenBatchSource::Channel(receiver));
+        let mut lexer = Lexer::new("", "chunks.i", &mut strings).with_token_stream(receiver);
         let mut tokens = Vec::new();
         assert!(lexer.tokens(&mut strings, &mut tokens, 8).unwrap());
         lexer.close_input();
