@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The target selects both object validation and the archive/index dialect.
 /// Native targets only; wasm32 has no archive format here.
-pub use keel_asm_ir::Target;
+pub use keel_util::Target;
 
 /// Snapshot a GNU thin archive into a regular, indexed archive.
 ///

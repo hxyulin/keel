@@ -2202,7 +2202,7 @@ mod tests {
                 name: "test.o",
                 bytes: &bytes,
             }],
-            keel_asm_ir::Target::Aarch64AppleDarwin,
+            keel_util::Target::Aarch64AppleDarwin,
         )
         .unwrap();
         let archive = read::archive("libtest.a", &archive, false).unwrap();
@@ -2589,7 +2589,7 @@ mod tests {
             },
         ];
         let archive =
-            crate::archive::build(&objects, keel_asm_ir::Target::Aarch64AppleDarwin).unwrap();
+            crate::archive::build(&objects, keel_util::Target::Aarch64AppleDarwin).unwrap();
         let link = |inputs: &[Input<'_>], workers| {
             crate::parallel::FORCED_WORKERS.with(|limit| {
                 let saved = limit.replace(Some(workers));

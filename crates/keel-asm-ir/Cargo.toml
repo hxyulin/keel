@@ -9,5 +9,6 @@ license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
 workspace = true
 
 [dependencies]
+keel-util = { path = "../keel-util" }
 memchr = "2"
 smallvec = "1"

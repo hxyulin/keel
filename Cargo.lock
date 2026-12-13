@@ -401,6 +401,7 @@ dependencies = [
 name = "keel-asm-ir"
 version = "0.1.0"
 dependencies = [
+ "keel-util",
  "memchr",
  "smallvec",
 ]
@@ -509,7 +510,6 @@ name = "keel-link"
 version = "0.1.0"
 dependencies = [
  "keel-asm",
- "keel-asm-ir",
  "keel-object",
  "keel-test-support",
  "keel-util",
