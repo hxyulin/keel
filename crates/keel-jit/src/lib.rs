@@ -404,6 +404,17 @@ impl Jit {
             .push((name.into(), bytes.into()));
     }
 
+    /// Check whether any archive registered on this session satisfies `predicate`
+    /// without re-reading archive files from disk.
+    pub fn any_archive(&self, mut predicate: impl FnMut(&[u8]) -> bool) -> bool {
+        self.state
+            .lock()
+            .expect("JIT state lock")
+            .archives
+            .iter()
+            .any(|(_, bytes)| predicate(bytes))
+    }
+
     /// Find a native library as ld64 finds `-l<name>` (with
     /// [`LibraryKind::Dylib`]) or `-framework <name>`, searching
     /// `search_paths` in order, and make it available to later loads. A

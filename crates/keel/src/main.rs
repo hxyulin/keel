@@ -1743,19 +1743,18 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 batch_objects::limit_optimizer(&mut opts, jobs);
                 opts.codegen_slots = Some(jobs);
             }
-            let mut cache = opts.reuse_header_lexing.then(keel_c::PreprocessCache::new);
-            let mut module = c_module(&opts, &input, cache.as_mut())?;
-            if opts.lto {
-                let mut modules = vec![module];
-                for path in &opts.more_inputs {
-                    modules.push(c_module(&opts, path, cache.as_mut())?);
-                }
-                // Each TU owns its IR; header tokens need not survive merging.
-                drop(cache);
-                module = merge_inputs(&mut opts, modules)?;
+            let mut module = if opts.lto {
+                let mut inputs = Vec::with_capacity(1 + opts.more_inputs.len());
+                inputs.push(input.clone());
+                inputs.extend(opts.more_inputs.iter().cloned());
+                let modules = batch_objects::compile_lto_modules(&opts, &inputs)?;
+                merge_inputs(&mut opts, modules)?
             } else {
+                let mut cache = opts.reuse_header_lexing.then(keel_c::PreprocessCache::new);
+                let module = c_module(&opts, &input, cache.as_mut())?;
                 drop(cache);
-            }
+                module
+            };
             opts.optimize(&mut module)
                 .map_err(|e| format!("{input}: {e}"))?;
             if opts.emit_ir {

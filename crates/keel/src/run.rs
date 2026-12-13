@@ -112,12 +112,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             LibraryKind::Dylib => &library_dirs,
             LibraryKind::Framework => &framework_dirs,
         };
-        if let keel_jit::Library::Archive(path) = jit.load_library(name, *kind, dirs)?
-            && !needs_runtime
-        {
-            let archive = Source::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            needs_runtime = link::uses_complex_division(archive.bytes());
-        }
+        jit.load_library(name, *kind, dirs)?;
+    }
+    if !needs_runtime {
+        needs_runtime = jit.any_archive(link::uses_complex_division);
     }
     if needs_runtime && let Some(runtime) = link::darwin_builtins() {
         jit.add_archive("libclang_rt.osx.a", runtime);

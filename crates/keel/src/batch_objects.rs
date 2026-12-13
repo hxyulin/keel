@@ -6,6 +6,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ScopedJoinHandle};
 
@@ -215,6 +216,106 @@ pub(super) fn run(mut opts: Options) -> Result<(), String> {
     } else {
         Err("one or more inputs failed".into())
     }
+}
+
+/// Compile multiple C translation units for `-flto` in parallel while keeping
+/// deterministic module merge order, warning order, and first-error reporting.
+pub(super) fn compile_lto_modules(
+    opts: &Options,
+    inputs: &[String],
+) -> Result<Vec<keel_ir::Module>, String> {
+    let total = opts.jobs.unwrap_or_else(available_workers);
+    if inputs.len() <= 1 || total.get() == 1 {
+        let mut cache = opts.reuse_header_lexing.then(keel_c::PreprocessCache::new);
+        let mut modules = Vec::with_capacity(inputs.len());
+        for path in inputs {
+            modules.push(super::c_module(opts, path, cache.as_mut())?);
+        }
+        return Ok(modules);
+    }
+
+    let mut order: Vec<(usize, &str, u64)> = inputs
+        .iter()
+        .enumerate()
+        .map(|(idx, path)| {
+            let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+            (idx, path.as_str(), size)
+        })
+        .collect();
+    // Dispatch larger TUs first to reduce tail latency; drain in input order.
+    order.sort_by_key(|&(idx, _, size)| (Reverse(size), idx));
+
+    let runners = total.get().min(inputs.len());
+    let per_tu_frontend = if opts.jobserver.is_some() {
+        NonZeroUsize::MIN
+    } else {
+        NonZeroUsize::new((total.get() / runners).max(1))
+            .unwrap()
+            .min(frontend_workers(opts))
+    };
+
+    type LtoSlot = OnceLock<(Result<keel_ir::Module, String>, Vec<u8>)>;
+    let next = AtomicUsize::new(0);
+    let failed_at = AtomicUsize::new(usize::MAX);
+    let results: Vec<LtoSlot> = (0..inputs.len()).map(|_| OnceLock::new()).collect();
+
+    let worker = || {
+        profiling::register_thread!("keel LTO C input");
+        let mut cache = opts.reuse_header_lexing.then(keel_c::PreprocessCache::new);
+        loop {
+            let slot = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&(orig_idx, path, _)) = order.get(slot) else {
+                break;
+            };
+            if orig_idx > failed_at.load(Ordering::Relaxed) {
+                continue;
+            }
+            DIAGNOSTICS.with(|buffer| *buffer.borrow_mut() = Some(Vec::new()));
+            let result = c_module_with_workers(opts, path, cache.as_mut(), per_tu_frontend, None);
+            let messages =
+                DIAGNOSTICS.with(|buffer| buffer.borrow_mut().take().expect("input buffer"));
+            if result.is_err() {
+                failed_at.fetch_min(orig_idx, Ordering::Relaxed);
+            }
+            assert!(
+                results[orig_idx].set((result, messages)).is_ok(),
+                "LTO input dispatched twice"
+            );
+        }
+    };
+
+    thread::scope(|scope| {
+        for _ in 1..runners {
+            let reservation = opts.jobserver.as_deref().map(|js| js.reserve(1));
+            if reservation.as_ref().is_some_and(|slots| slots.count == 0) {
+                break;
+            }
+            let spawned =
+                thread::Builder::new()
+                    .stack_size(16 << 20)
+                    .spawn_scoped(scope, move || {
+                        let _reservation = reservation;
+                        worker();
+                    });
+            if spawned.is_err() {
+                break;
+            }
+        }
+        worker();
+    });
+
+    let mut modules = Vec::with_capacity(inputs.len());
+    let mut stderr = io::stderr().lock();
+    for slot in results {
+        let (result, messages) = slot
+            .into_inner()
+            .expect("every LTO input up to the first error was compiled");
+        stderr
+            .write_all(&messages)
+            .map_err(|e| format!("stderr: {e}"))?;
+        modules.push(result?);
+    }
+    Ok(modules)
 }
 
 fn path_key(path: &Path) -> std::path::PathBuf {
@@ -438,5 +539,61 @@ mod tests {
             assert_eq!(budget.lend(4).count(), 3);
             assert!(budget.take().is_none());
         });
+    }
+
+    #[test]
+    fn parallel_lto_preserves_input_order_and_first_error() {
+        let dir = keel_test_support::TempDir::new("keel-lto-parallel");
+        let a = dir.join("a.c");
+        let b = dir.join("b.c");
+        let c = dir.join("c.c");
+        // Make `c.c` much larger so parallel dispatch schedules it before `a.c`.
+        std::fs::write(&a, "int fn_a(void) { return 1; }\n").unwrap();
+        std::fs::write(&b, "int fn_b(void) { return 2; }\n").unwrap();
+        let padding = "// padding\n".repeat(400);
+        std::fs::write(&c, format!("{padding}int fn_c(void) {{ return 3; }}\n")).unwrap();
+        let inputs: Vec<String> = [&a, &b, &c]
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+
+        let compile_ir = |jobs: usize| {
+            let mut opts = Options {
+                lto: true,
+                jobs: Some(NonZeroUsize::new(jobs).unwrap()),
+                ..Options::default()
+            };
+            let modules = compile_lto_modules(&opts, &inputs).unwrap();
+            let merged = super::super::merge_inputs(&mut opts, modules).unwrap();
+            merged.to_string()
+        };
+        let serial = compile_ir(1);
+        let parallel = compile_ir(4);
+        assert_eq!(parallel, serial);
+
+        // When both an earlier small TU and a later large TU fail, the first
+        // failing TU in command-line order must be reported.
+        let bad_first = dir.join("bad_first.c");
+        let bad_large = dir.join("bad_large.c");
+        std::fs::write(&bad_first, "int bad1(void) { return missing_first; }\n").unwrap();
+        std::fs::write(
+            &bad_large,
+            format!("{padding}int bad2(void) {{ return missing_large; }}\n"),
+        )
+        .unwrap();
+        let bad_inputs: Vec<String> = [&a, &bad_first, &bad_large]
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let opts = Options {
+            lto: true,
+            jobs: Some(NonZeroUsize::new(4).unwrap()),
+            ..Options::default()
+        };
+        let err = compile_lto_modules(&opts, &bad_inputs).unwrap_err();
+        assert!(
+            err.contains("bad_first.c"),
+            "expected first error, got: {err}"
+        );
     }
 }

@@ -1,7 +1,6 @@
 //! Hosted Linux link inputs: GNU library scripts such as glibc's `libc.so`,
 //! and the C runtime objects a C driver places around user objects.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// One input named by a library script.
@@ -13,23 +12,22 @@ pub(crate) enum ScriptItem {
     Library(String),
 }
 
-/// Reads `path` as a GNU library script. Returns `Ok(None)` for ELF files,
-/// archives and anything else that does not start with a script command.
-pub(crate) fn read_library_script(path: &Path) -> Result<Option<Vec<ScriptItem>>, String> {
-    let error = |e: std::io::Error| format!("{}: {e}", path.display());
-    let mut file = std::fs::File::open(path).map_err(error)?;
-    let mut head = [0; 4];
-    let read = file.read(&mut head).map_err(error)?;
-    if read < 4 || &head == b"\x7fELF" || head.starts_with(b"!<") {
+/// Reads `bytes` (from `path`) as a GNU library script. Returns `Ok(None)` for
+/// ELF files, archives and anything else that does not start with a script
+/// command.
+pub(crate) fn library_script_from_bytes(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Option<Vec<ScriptItem>>, String> {
+    if bytes.len() < 4 || &bytes[..4] == b"\x7fELF" || bytes.starts_with(b"!<") {
         return Ok(None);
     }
-    let mut text = head[..read].to_vec();
     // glibc's scripts are a few hundred bytes; anything far larger is not one.
-    file.take(64 * 1024).read_to_end(&mut text).map_err(error)?;
-    let Ok(text) = String::from_utf8(text) else {
+    let prefix = &bytes[..bytes.len().min(64 * 1024 + 4)];
+    let Ok(text) = std::str::from_utf8(prefix) else {
         return Ok(None);
     };
-    parse_library_script(&text).map_err(|e| format!("{}: {e}", path.display()))
+    parse_library_script(text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn tokens(text: &str) -> Result<Vec<&str>, String> {
@@ -120,19 +118,41 @@ pub(crate) fn parse_library_script(text: &str) -> Result<Option<Vec<ScriptItem>>
     Ok(Some(items))
 }
 
-/// Whether an ELF relocatable object defines the global symbol `name`.
-pub(crate) fn defines(bytes: &[u8], name: &str) -> bool {
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Whether an ELF relocatable object defines global `main` and/or `_start`,
+/// checked in a single symbol-table pass.
+pub(crate) fn entry_symbols(bytes: &[u8]) -> (bool, bool) {
     use object::{Object, ObjectSymbol};
     // Only relocatable objects: e_type is ET_REL.
     if bytes.len() < 18 || &bytes[..4] != b"\x7fELF" || bytes[16..18] != [1, 0] {
-        return false;
+        return (false, false);
     }
-    object::File::parse(bytes).is_ok_and(|file| {
-        file.symbols()
-            // Hand-written labels such as `_start` are usually STT_NOTYPE,
-            // which `is_definition` excludes.
-            .any(|s| !s.is_undefined() && s.is_global() && s.name() == Ok(name))
-    })
+    if !contains_bytes(bytes, b"main") && !contains_bytes(bytes, b"_start") {
+        return (false, false);
+    }
+    let Ok(file) = object::File::parse(bytes) else {
+        return (false, false);
+    };
+    let mut has_main = false;
+    let mut has_start = false;
+    for s in file.symbols() {
+        // Hand-written labels such as `_start` are usually STT_NOTYPE,
+        // which `is_definition` excludes.
+        if !s.is_undefined() && s.is_global() {
+            match s.name() {
+                Ok("main") => has_main = true,
+                Ok("_start") => has_start = true,
+                _ => {}
+            }
+            if has_main && has_start {
+                break;
+            }
+        }
+    }
+    (has_main, has_start)
 }
 
 /// The C runtime objects for a hosted link. A position-independent

@@ -423,14 +423,28 @@ pub(super) fn complex_division(name: &str) -> bool {
     matches!(name, "___divsc3" | "___divdc3")
 }
 
+fn contains_complex_division_name(bytes: &[u8]) -> bool {
+    bytes
+        .windows(9)
+        .any(|w| w == b"___divsc3" || w == b"___divdc3")
+}
+
 pub(super) fn uses_complex_division(bytes: &[u8]) -> bool {
     use object::{Object, ObjectSymbol, read::archive::ArchiveFile};
+    // Mach-O symbol names live uncompressed in the string table; skip object
+    // and archive parsing altogether unless either helper name appears in bytes.
+    if !contains_complex_division_name(bytes) {
+        return false;
+    }
     let imports = |data: &[u8]| {
-        object::read::macho::MachOFile64::<object::LittleEndian>::parse(data).is_ok_and(|object| {
-            object
-                .symbols()
-                .any(|s| s.is_undefined() && s.name().is_ok_and(complex_division))
-        })
+        contains_complex_division_name(data)
+            && object::read::macho::MachOFile64::<object::LittleEndian>::parse(data).is_ok_and(
+                |object| {
+                    object
+                        .symbols()
+                        .any(|s| s.is_undefined() && s.name().is_ok_and(complex_division))
+                },
+            )
     };
     if bytes.starts_with(b"!<arch>\n") {
         return ArchiveFile::parse(bytes).is_ok_and(|archive| {
@@ -674,7 +688,7 @@ fn elf_build_id(style: &str) -> Result<keel_link::elf::BuildId, String> {
 fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), String> {
     use keel_link::elf_selection::{Request as SelectionRequest, Selection};
     enum Request {
-        Path(PathBuf),
+        Path(PathBuf, Option<Source>),
         Library(String, bool),
         Control(SelectionRequest<'static>),
     }
@@ -797,7 +811,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "-Bstatic" => static_libraries = true,
             "-Bdynamic" => static_libraries = false,
             "--" => {
-                requests.extend(args.map(|a| Request::Path(a.into())));
+                requests.extend(args.map(|a| Request::Path(a.into(), None)));
                 break;
             }
             a if ["--Ttext", "--Tdata", "--Tbss"].iter().any(|o| {
@@ -827,7 +841,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             a if a.starts_with('-') => {
                 return Err(format!("unsupported native ELF linker option `{original}`"));
             }
-            _ => requests.push(Request::Path(PathBuf::from(arg))),
+            _ => requests.push(Request::Path(PathBuf::from(arg), None)),
         }
     }
     if force_static {
@@ -903,16 +917,23 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             Request::Library(name, static_only) => {
                 (find_library(&name, static_only, directories)?, static_only)
             }
-            Request::Path(path) => (path, false),
+            Request::Path(path, Some(source)) => {
+                out.push(Request::Path(path, Some(source)));
+                return Ok(());
+            }
+            Request::Path(path, None) => (path, false),
             control => {
                 out.push(control);
                 return Ok(());
             }
         };
-        let Some(items) = crate::elf_runtime::read_library_script(&path)? else {
-            out.push(Request::Path(path));
+        let source = Source::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let Some(items) = crate::elf_runtime::library_script_from_bytes(&path, source.bytes())?
+        else {
+            out.push(Request::Path(path, Some(source)));
             return Ok(());
         };
+        drop(source);
         if depth == 8 {
             return Err(format!(
                 "{}: library scripts nest too deeply",
@@ -929,19 +950,22 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 ScriptItem::Library(name) => Request::Library(name, static_only),
                 ScriptItem::Path(name) => {
                     let named = PathBuf::from(&name);
-                    Request::Path(match inside {
-                        Some(root) if named.is_absolute() => {
-                            root.join(name.trim_start_matches('/'))
-                        }
-                        _ if named.is_absolute() || named.is_file() => named,
-                        _ => directories
-                            .iter()
-                            .map(|d| d.join(&name))
-                            .find(|p| p.is_file())
-                            .ok_or_else(|| {
-                                format!("{}: input `{name}` not found", path.display())
-                            })?,
-                    })
+                    Request::Path(
+                        match inside {
+                            Some(root) if named.is_absolute() => {
+                                root.join(name.trim_start_matches('/'))
+                            }
+                            _ if named.is_absolute() || named.is_file() => named,
+                            _ => directories
+                                .iter()
+                                .map(|d| d.join(&name))
+                                .find(|p| p.is_file())
+                                .ok_or_else(|| {
+                                    format!("{}: input `{name}` not found", path.display())
+                                })?,
+                        },
+                        None,
+                    )
                 }
             };
             resolve(request, directories, sysroot, out, depth + 1)?;
@@ -955,18 +979,26 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     let mut requests = resolved;
     let named = |requests: &[Request], names: &[&str]| {
         requests.iter().any(|r| {
-            matches!(r, Request::Path(p)
+            matches!(r, Request::Path(p, _)
                 if p.file_name().is_some_and(|n| names.iter().any(|name| n == *name)))
         })
     };
     // An object that defines `main` without `_start` makes a hosted C
     // program: add the C runtime objects and C library a C driver supplies,
     // as the Mach-O path adds libSystem.
-    let defined = |name: &str| {
-        requests.iter().any(|r| {
-            matches!(r, Request::Path(p)
-                if Source::open(p).is_ok_and(|s| crate::elf_runtime::defines(s.bytes(), name)))
-        })
+    let defines_main_without_start = || {
+        let mut has_main = false;
+        for request in &requests {
+            if let Request::Path(_, Some(source)) = request {
+                let (defines_main, defines_start) =
+                    crate::elf_runtime::entry_symbols(source.bytes());
+                if defines_start {
+                    return false;
+                }
+                has_main |= defines_main;
+            }
+        }
+        has_main
     };
     // A shared library gets the C runtime objects and C library that
     // `gcc -shared` adds, without a program entry.
@@ -977,8 +1009,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
         && (options.shared
             || (options.entry_override.is_none()
                 && !named(&requests, &["crt1.o", "Scrt1.o", "gcrt1.o"])
-                && defined("main")
-                && !defined("_start")));
+                && defines_main_without_start()));
     if options.shared && (force_static || relocatable) {
         return Err("-shared cannot be combined with -static or -r".into());
     }
@@ -1008,7 +1039,13 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             .transpose()?;
         let user = std::mem::take(&mut requests);
         if let Some(startup) = &startup {
-            requests.extend(startup.before.iter().cloned().map(Request::Path));
+            requests.extend(
+                startup
+                    .before
+                    .iter()
+                    .cloned()
+                    .map(|p| Request::Path(p, None)),
+            );
         }
         requests.extend(user);
         if !named(&requests, &["libc.so.6"]) {
@@ -1021,14 +1058,14 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             )?;
         }
         if let Some(startup) = startup {
-            requests.extend(startup.libgcc.map(Request::Path));
-            requests.extend(startup.after.into_iter().map(Request::Path));
+            requests.extend(startup.libgcc.map(|p| Request::Path(p, None)));
+            requests.extend(startup.after.into_iter().map(|p| Request::Path(p, None)));
         }
     }
     let mut paths = requests
         .iter()
         .map(|r| match r {
-            Request::Path(path) => Some(path.clone()),
+            Request::Path(path, _) => Some(path.clone()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -1075,7 +1112,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                         format!("runtime library `{name}` not found; pass -L or --sysroot")
                     })?
             };
-            requests.push(Request::Path(path.clone()));
+            requests.push(Request::Path(path.clone(), None));
             paths.push(Some(path));
         }
     }
@@ -1105,23 +1142,24 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             {
                 // Append archives after user objects so their unresolved
                 // references can select the required helper members.
-                requests.push(Request::Path(path.clone()));
+                requests.push(Request::Path(path.clone(), None));
                 paths.push(Some(path));
             }
         }
     }
-    let mut owned = paths
-        .iter()
-        .map(|path| {
-            path.as_ref()
-                .map(|p| {
-                    Source::open(p)
-                        .map(|b| (p.to_string_lossy().into_owned(), b))
-                        .map_err(|e| format!("{}: {e}", p.display()))
-                })
-                .transpose()
+    let mut owned = requests
+        .iter_mut()
+        .map(|request| match request {
+            Request::Path(p, slot) => {
+                let source = match slot.take() {
+                    Some(source) => source,
+                    None => Source::open(&*p).map_err(|e| format!("{}: {e}", p.display()))?,
+                };
+                Ok(Some((p.to_string_lossy().into_owned(), source)))
+            }
+            _ => Ok(None),
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
     for (path, input) in paths.iter().zip(&mut owned) {
         let (Some(path), Some((_, source))) = (path, input) else {
             continue;
