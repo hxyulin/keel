@@ -1,7 +1,7 @@
 //! Promote definitely initialized, exact, disjoint fields of nonescaping fixed
 //! slots, including integer fields covered by wider byte-splat initialization.
 //! An access of an unsupported type keeps only the bytes it covers in memory.
-//! No uninitialized SSA values are invented: a forward must analysis
+//! No uninitialized SSA values are invented: a dataflow walk
 //! proves every load initialized on every path, including zero-trip loops.
 //! All frame observers and exception/nonlocal continuations are excluded.
 //! A lifetime marker of a slot is not an escape. A start uninitializes every
@@ -299,91 +299,85 @@ fn promote_private(
         let marker = |i: &_| !markers.is_empty() && markers.get(i).is_some_and(|m| m.0 == field.0);
         let start = |i: keel_ir::Inst| markers.get(&i).is_some_and(|m| m.1);
         let mut relevant_insts = vec![Vec::new(); f.num_blocks()];
-        // Whether the field is initialized where each block ends, when the
-        // block itself decides it: by a store, or by a marker that clears it.
+        // None forwards the incoming value. A store defines it and a lifetime
+        // start clears it. Slot accesses are already in block order.
         let mut exits = vec![None; f.num_blocks()];
+        // Function entry acts like a lifetime start before its first access.
+        exits[entry.index()] = Some(false);
+        let mut live = vec![false; f.num_blocks()];
+        let mut work = Vec::new();
         let mut has_load = false;
         for &(i, other) in &by_slot[&field.0] {
             if f.is_removed(i) || (other.is_some() && other != Some(field) && covers(&i).is_none())
             {
                 continue;
             }
-            let block = f.inst_block(i).index();
-            relevant_insts[block].push(i);
+            let b = f.inst_block(i);
+            let k = b.index();
+            relevant_insts[k].push(i);
             match f.inst_data(i) {
-                InstData::Store { .. } => exits[block] = Some(true),
-                InstData::Load { .. } => has_load = true,
-                _ if start(i) => exits[block] = Some(false),
+                InstData::Store { .. } => exits[k] = Some(true),
+                InstData::Load { .. } => {
+                    has_load = true;
+                    match exits[k] {
+                        Some(false) => continue 'field,
+                        None if !live[k] => {
+                            live[k] = true;
+                            work.push(b);
+                        }
+                        _ => {}
+                    }
+                }
+                _ if start(i) => exits[k] = Some(false),
                 _ => {}
             }
         }
         if !has_load {
             continue;
         }
-        // Greatest fixed point: false at entry, true elsewhere initially.
-        // Starting false everywhere would lose initialized loop recurrences.
-        let mut initialized = vec![true; f.num_blocks()];
-        initialized[entry.index()] = false;
-        loop {
-            let mut progress = false;
-            for &b in &rpo[1..] {
-                let value = cfg
-                    .preds(b)
-                    .iter()
-                    .all(|p| exits[p.index()].unwrap_or(initialized[p.index()]));
-                if initialized[b.index()] != value {
-                    initialized[b.index()] = value;
-                    progress = true;
-                }
-            }
-            if !progress {
-                break;
-            }
-        }
-        let valid = blocks.iter().all(|&b| {
-            let mut defined = initialized[b.index()];
-            for &i in &relevant_insts[b.index()] {
-                match f.inst_data(i) {
-                    InstData::Store { .. } => defined = true,
-                    InstData::Load { .. } if !defined => return false,
-                    InstData::Load { .. } => {}
-                    _ if start(i) => defined = false,
-                    _ => {}
-                }
-            }
-            true
-        });
-        if !valid {
-            continue;
-        }
-        let mut live = vec![!large; f.num_blocks()];
         if large {
-            // A store or lifetime start kills the incoming value. Propagate
-            // a read-before-kill back only through blocks that do not kill it;
-            // unused fields need no block arguments, even across cycles.
-            let mut killed = vec![false; f.num_blocks()];
-            let mut work = Vec::new();
-            for &b in &blocks {
-                for &i in &relevant_insts[b.index()] {
-                    match f.inst_data(i) {
-                        InstData::Load { .. } if !killed[b.index()] => live[b.index()] = true,
-                        InstData::Store { .. } => killed[b.index()] = true,
-                        _ if start(i) => killed[b.index()] = true,
+            // A read is initialized if every backward path reaches a store
+            // before entry or a lifetime start, including the zero-trip path.
+            while let Some(b) = work.pop() {
+                for &p in cfg.preds(b) {
+                    match exits[p.index()] {
+                        Some(false) => continue 'field,
+                        None if !live[p.index()] => {
+                            live[p.index()] = true;
+                            work.push(p);
+                        }
                         _ => {}
                     }
                 }
-                if live[b.index()] {
+            }
+        } else {
+            // The small policy passes every initialized value, even if unused.
+            // Flood uninitialized paths from entry and lifetime starts until
+            // a store defines the field. Each block is cleared at most once.
+            let mut initialized = vec![true; f.num_blocks()];
+            initialized[entry.index()] = false;
+            work.clear();
+            for &b in &blocks {
+                if exits[b.index()] == Some(false) {
                     work.push(b);
                 }
             }
             while let Some(b) = work.pop() {
-                for &pred in cfg.preds(b) {
-                    if !killed[pred.index()] && !live[pred.index()] {
-                        live[pred.index()] = true;
-                        work.push(pred);
+                for &s in cfg.succs(b) {
+                    if std::mem::replace(&mut initialized[s.index()], false)
+                        && exits[s.index()].is_none()
+                    {
+                        work.push(s);
                     }
                 }
             }
+            if blocks
+                .iter()
+                .any(|b| live[b.index()] && !initialized[b.index()])
+            {
+                continue;
+            }
+            live = initialized;
         }
         if let Some((limit, call_blocks)) = &call_blocks {
             let mut crossings = 0;
@@ -413,15 +407,16 @@ fn promote_private(
                 }
             }
         }
-        let mut incoming = vec![None; f.num_blocks()];
+        // Allocate parameters before splitting initializers so value IDs stay
+        // stable. Reuse each incoming slot for the value passed to successors.
+        let mut carried = vec![None; f.num_blocks()];
         for &b in &blocks {
-            if initialized[b.index()] && live[b.index()] {
-                incoming[b.index()] = Some(f.append_block_param(b, field.2));
+            if live[b.index()] {
+                carried[b.index()] = Some(f.append_block_param(b, field.2));
             }
         }
-        let mut outgoing = vec![None; f.num_blocks()];
         for &b in &blocks {
-            let mut value = incoming[b.index()];
+            let mut value = carried[b.index()];
             for &i in &relevant_insts[b.index()] {
                 if marker(&i) {
                     // A load before the next store was rejected above.
@@ -448,14 +443,18 @@ fn promote_private(
                 }
                 f.remove_inst(i);
             }
-            outgoing[b.index()] = value;
+            carried[b.index()] = value;
         }
         for &b in &blocks {
-            let term = *f.block_insts(b).last().unwrap();
+            if !cfg.succs(b).iter().any(|dest| live[dest.index()]) {
+                continue;
+            }
+            let term = *f.block_insts(b).last().expect("block has a terminator");
             // Include every syntactic edge, even duplicate brif/switch edges.
             for dest in f.inst_data_mut(term).branch_dests_mut() {
-                if incoming[dest.block.index()].is_some() {
-                    dest.args.push(outgoing[b.index()].unwrap());
+                if live[dest.block.index()] {
+                    dest.args
+                        .push(carried[b.index()].expect("initialized field on incoming edge"));
                 }
             }
         }

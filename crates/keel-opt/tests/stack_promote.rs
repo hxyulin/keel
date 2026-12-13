@@ -397,7 +397,13 @@ fn one_arm_initialization_is_insufficient_even_when_backedge_writes() {
         "brif v0, block4, block5\nblock4:\n store v1,v2\n jump block5\nblock5:",
     );
     let before = keel_ir::parse(&src).unwrap();
-    assert_eq!(before.to_string(), optimize(&src).to_string());
+    for pass in ["stack-promote", "stack-promote-large"] {
+        assert_eq!(
+            before.to_string(),
+            optimize_with_pass(&src, pass).to_string(),
+            "{pass}"
+        );
+    }
 }
 
 #[test]
@@ -511,7 +517,13 @@ block2:
  return v2
 }";
     let before = keel_ir::parse(ended).unwrap();
-    assert_eq!(before.to_string(), optimize(ended).to_string());
+    for pass in ["stack-promote", "stack-promote-large"] {
+        assert_eq!(
+            before.to_string(),
+            optimize_with_pass(ended, pass).to_string(),
+            "{pass}"
+        );
+    }
 }
 
 fn covered_fixture(wide: Type, field: Type, offset: usize, byte: u8) -> String {

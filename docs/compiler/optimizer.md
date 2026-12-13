@@ -1063,9 +1063,13 @@ up to 8192 laid-out blocks and 262144 instructions. Functions outside the
 smaller limits consider at most 32 eligible fields in order of access count,
 with ties in instruction order. Escaped and overlapping fields do not consume
 that candidate budget.
-It adds block arguments only where a field is live on entry, propagating needs
-backward through blocks without a defining store or lifetime start. The
-initialization, aliasing and observation proofs are the same in both policies.
+The small policy propagates possible uninitialized values forward from entry
+and lifetime starts until a store defines the field. It passes initialized
+values on every edge. The large policy starts at reads that need the incoming
+value and walks backward to the defining stores. Reaching entry or a lifetime
+start without a store rules out promotion. This walk also identifies the
+edges that need block arguments. Each policy visits a block at most once per
+field during propagation.
 Balanced uses `stack-promote-balanced`: the larger policy on AArch64 and the
 smaller policy on x86 and Portable. Promotion can trade stack traffic for
 register pressure and edge copies; the target choice preserves Balanced's
