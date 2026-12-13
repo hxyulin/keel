@@ -276,6 +276,7 @@ impl Plan {
                 bss: false,
                 data: data.into(),
                 offset: 0,
+                file_offset: 0,
             });
         }
         for (i, section) in sections.iter().enumerate() {
@@ -311,6 +312,7 @@ impl Plan {
             bss: false,
             data: data.into(),
             offset: 0,
+            file_offset: 0,
         });
         Ok(())
     }
@@ -441,6 +443,7 @@ mod tests {
             bss: false,
             data: data.to_vec().into(),
             offset,
+            file_offset: offset,
         }
     }
 

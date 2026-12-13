@@ -5,7 +5,7 @@
 //! [`install_name_from_str`] extract the install name from TBD v3/v4 YAML or
 //! TBD v5 JSON without parsing symbol export tables.
 mod yaml;
-use crate::{Result, fail};
+use crate::{Error, Result, fail};
 use keel_util::{fxhash::FxHasher, string_table::StringTable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
@@ -21,8 +21,9 @@ use yaml::Node;
 /// validated and filtered for macOS arm64 compatibility when `targets` are
 /// present.
 pub fn install_name(path: &Path) -> Result<String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    install_name_from_str(&text).map_err(|e| format!("{}: {e}", path.display()).into())
+    let text =
+        std::fs::read_to_string(path).map_err(|e| Error::from(e).with_context(path.display()))?;
+    install_name_from_str(&text).map_err(|e| e.with_context(path.display()))
 }
 
 /// Extract the `install-name` from TBD v3/v4 YAML or TBD v5 JSON text.
@@ -438,7 +439,8 @@ impl Dylib {
         if !seen.insert(path.to_owned()) {
             return fail(format!("cyclic TBD reexport: {}", path.display()));
         }
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Error::from(e).with_context(path.display()))?;
         let mut docs = BTreeMap::new();
         let mut first = None;
         for v in yaml::documents(&text).map_err(|e| format!("{}: {e}", path.display()))? {

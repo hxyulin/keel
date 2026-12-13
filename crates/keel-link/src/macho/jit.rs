@@ -5,7 +5,8 @@
 //! inputs leave undefined is resolved through [`JitSymbols`] to an absolute
 //! address, which the linker writes into GOT entries, pointers and direct
 //! references. The image therefore carries no dyld binds or rebases.
-use crate::{Input, ObjectInput, Options, Result, fail, read::Object};
+use super::read::Object;
+use crate::{ErrorKind, Input, ObjectInput, Options, Result, fail_kind};
 
 /// Symbol resolution for one JIT image, consulted in this order for a name
 /// the image's own inputs do not define: [`JitSymbols::prior`], archive
@@ -161,7 +162,10 @@ pub fn link_jit(
     output: &mut dyn JitOutput,
 ) -> Result<()> {
     if !base.is_multiple_of(crate::PAGE as u64) {
-        return fail("JIT image base must be 16 KiB aligned");
+        return fail_kind(
+            ErrorKind::InvalidOption,
+            "JIT image base must be 16 KiB aligned",
+        );
     }
     let objects = objects
         .into_iter()
@@ -175,8 +179,8 @@ pub fn link_jit(
         }),
         ..Options::default()
     };
-    let linker = crate::prepare_inputs(
-        inputs.iter().copied().map(crate::MachOInput::Bytes),
+    let linker = super::prepare_inputs(
+        inputs.iter().copied().map(super::MachOInput::Bytes),
         objects,
         options,
         Some((base, symbols)),

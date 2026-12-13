@@ -50,7 +50,7 @@ pub(super) fn plan(
     sections: &[Section],
     selected: &selected::Index<'_>,
     got: &Got,
-    copied: &BTreeSet<String>,
+    copied: &BTreeSet<&str>,
     linker_symbol: &dyn Fn(&str) -> bool,
     arm: bool,
 ) -> Result<Plan> {

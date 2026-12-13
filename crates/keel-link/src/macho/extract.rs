@@ -1,7 +1,7 @@
 //! Fixed-point Mach-O archive extraction over indexed (lazy) and unindexed members.
+use super::read::{Archive, ArchiveMember, Object, Symbol};
 use crate::Result;
 use crate::fx::{Map, Set};
-use crate::read::{Archive, ArchiveMember, Object, Symbol};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -697,7 +697,7 @@ mod tests {
         let unindexed = build_macho_archive(None, &[("back.o", &back), ("first.o", &first)], &[]);
         let run = |ar: &[u8]| -> Result<Vec<String>> {
             let mut objects = vec![Object::parse("main.o", &main, false)?];
-            let parsed = crate::read::archive("libtest.a", ar, false)?;
+            let parsed = crate::macho::read::archive("libtest.a", ar, false)?;
             archives(&mut objects, vec![parsed], false, true, &mut |_| false)?;
             Ok(objects.into_iter().map(|o| o.name).collect())
         };
@@ -714,14 +714,14 @@ mod tests {
             "__.SYMDEF_64 SORTED",
         ] {
             let ar = build_macho_archive(Some(variant), members, symbols);
-            let parsed = crate::read::archive("libtest.a", &ar, false).unwrap();
+            let parsed = crate::macho::read::archive("libtest.a", &ar, false).unwrap();
             assert!(parsed.index.is_some(), "{variant} should parse as indexed");
             assert_eq!(run(&ar).unwrap(), expected, "{variant}");
 
             // Demanding the invalid member still parses it and reports its error.
             let demand_bad = asm(".globl _main\n_main:\nb _unused\n");
             let mut objects = vec![Object::parse("main.o", &demand_bad, false).unwrap()];
-            let parsed = crate::read::archive("libtest.a", &ar, false).unwrap();
+            let parsed = crate::macho::read::archive("libtest.a", &ar, false).unwrap();
             let err =
                 archives(&mut objects, vec![parsed], false, true, &mut |_| false).unwrap_err();
             assert!(err.contains("libtest.a(unused_bad.o)"), "{variant}: {err}");
@@ -766,7 +766,7 @@ mod tests {
 
         let extract_names = |ar: &[u8]| {
             let mut objects = vec![Object::parse("main.o", &main, false).unwrap()];
-            let parsed = crate::read::archive("lib.a", ar, false).unwrap();
+            let parsed = crate::macho::read::archive("lib.a", ar, false).unwrap();
             archives(&mut objects, vec![parsed], false, true, &mut |_| false).unwrap();
             objects.into_iter().map(|o| o.name).collect::<Vec<_>>()
         };
@@ -794,7 +794,7 @@ mod tests {
         append_bsd_member(&mut corrupt_bad_off, "__.SYMDEF", &bad_body);
         append_bsd_member(&mut corrupt_bad_off, "ok.o", &ok);
 
-        let parsed = crate::read::archive("lib.a", &corrupt_bad_off, false).unwrap();
+        let parsed = crate::macho::read::archive("lib.a", &corrupt_bad_off, false).unwrap();
         assert!(parsed.index.is_none(), "malformed symdef must fall back");
         let mut objects = vec![Object::parse("main.o", &main, false).unwrap()];
         archives(&mut objects, vec![parsed], false, true, &mut |_| false).unwrap();
@@ -807,7 +807,7 @@ mod tests {
         let mut corrupt_trunc = b"!<arch>\n".to_vec();
         append_bsd_member(&mut corrupt_trunc, "__.SYMDEF_64", &[1, 2, 3]);
         append_bsd_member(&mut corrupt_trunc, "bad.o", b"not mach-o");
-        let err = crate::read::archive("lib.a", &corrupt_trunc, false)
+        let err = crate::macho::read::archive("lib.a", &corrupt_trunc, false)
             .err()
             .unwrap();
         assert!(err.contains("lib.a(bad.o)"), "{err}");

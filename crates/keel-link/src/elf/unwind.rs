@@ -326,6 +326,7 @@ pub(super) fn merge(
         bss: false,
         data: Vec::new().into(),
         offset: 0,
+        file_offset: 0,
     };
     let mut data = Vec::new();
     let mut bases = vec![0; sections.len()];
@@ -418,6 +419,7 @@ pub(super) fn prepare(
         bss: false,
         data: vec![0; size as usize].into(),
         offset: 0,
+        file_offset: 0,
     });
     Ok(Some(header))
 }
@@ -455,7 +457,8 @@ pub(super) fn emit(
     for (&index, records) in frames {
         let section = &sections[index];
         let address = base + section.offset;
-        let data = &bytes[section.offset as usize..(section.offset + section.size) as usize];
+        let data =
+            &bytes[section.file_offset as usize..(section.file_offset + section.size) as usize];
         for f in &records.frames {
             let pc = f.pc.value(data, address)?;
             let range = f.range.value(data, address)?;
@@ -477,7 +480,8 @@ pub(super) fn emit(
     }
     let section = &sections[header];
     let address = base + section.offset;
-    let out = &mut bytes[section.offset as usize..(section.offset + section.size) as usize];
+    let out =
+        &mut bytes[section.file_offset as usize..(section.file_offset + section.size) as usize];
     // version 1, pcrel sdata4 eh_frame pointer, udata4 count, datarel sdata4 table.
     out[..4].copy_from_slice(&[1, 0x1b, 3, 0x3b]);
     let relative = |value: u64, base: u64| -> Result<u32> {
@@ -698,6 +702,7 @@ mod tests {
             bss: false,
             data: Vec::new().into(),
             offset,
+            file_offset: offset,
         }
     }
 

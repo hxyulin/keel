@@ -1,6 +1,7 @@
 //! Stable global identities with definitions iterated in name order.
 
-use crate::{Result, Target};
+use super::Target;
+use crate::Result;
 use keel_util::fxhash::FxHasher;
 use std::borrow::Cow;
 use std::collections::{HashMap, hash_map::Entry};

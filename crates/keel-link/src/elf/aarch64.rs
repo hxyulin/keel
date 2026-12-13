@@ -1,12 +1,15 @@
 //! AArch64 ELF relocation fields. All arithmetic is checked before insertion.
-use crate::{Result, aarch64_fields};
+use crate::{Error, ErrorKind, Result, aarch64_fields};
 
 pub(crate) fn width(kind: u32) -> Result<u64> {
     match kind {
         512..=573 => Ok(4),
         257 | 260 => Ok(8),
         258 | 261 | 273..=280 | 282..=286 | 299 | 311 | 312 => Ok(4),
-        _ => Err(format!("unsupported AArch64 relocation {kind}").into()),
+        _ => Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("unsupported AArch64 relocation {kind}"),
+        )),
     }
 }
 pub(super) fn got(kind: u32) -> bool {
@@ -28,9 +31,10 @@ pub(super) fn apply(kind: u32, value: i128, place: i128, field: &[u8]) -> Result
         return apply(alias, value, place, field);
     }
     let overflow = || {
-        crate::Error::from(format!(
-            "AArch64 relocation {kind} overflow or misalignment"
-        ))
+        Error::new(
+            ErrorKind::RelocationOverflow,
+            format!("AArch64 relocation {kind} overflow or misalignment"),
+        )
     };
     let signed = |delta, bits, scale| {
         aarch64_fields::signed_immediate(delta, bits, scale).ok_or_else(overflow)

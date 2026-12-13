@@ -683,6 +683,7 @@ mod tests {
             bss: false,
             data: vec![0xc3].into(),
             offset: 0,
+            file_offset: 0,
         };
         let symbol = |name: &'static str, input, info| Symbol {
             name,
@@ -878,6 +879,7 @@ mod tests {
             bss: false,
             data: data.into(),
             offset: 0,
+            file_offset: 0,
         };
         let mut frames = BTreeMap::from([(2, unwind::Frames::parse(&data).unwrap())]);
         let mut sections = vec![

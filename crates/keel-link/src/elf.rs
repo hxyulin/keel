@@ -22,7 +22,7 @@ mod sframe;
 mod slots;
 mod tls;
 mod unwind;
-use crate::{Input, Result, elf_selection::Selection};
+use crate::{Error, ErrorKind, Input, Result, elf_selection::Selection, fail_kind};
 use object::read::elf::SectionHeader;
 use object::{
     Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SectionFlags,
@@ -177,10 +177,13 @@ impl Options {
 }
 fn validate_entry(entry: &str) -> Result<()> {
     if entry.is_empty() || entry.contains('\0') {
-        return Err("invalid entry symbol".into());
+        return fail_kind(ErrorKind::InvalidOption, "invalid entry symbol");
     }
     if linker_owned(entry) {
-        return Err("a linker-owned symbol cannot be the entry point".into());
+        return fail_kind(
+            ErrorKind::InvalidOption,
+            "a linker-owned symbol cannot be the entry point",
+        );
     }
     Ok(())
 }
@@ -199,7 +202,10 @@ struct Section<'a> {
     size: u64,
     bss: bool,
     data: Cow<'a, [u8]>,
+    /// Virtual image offset (virtual address minus `base`).
     offset: u64,
+    /// Compacted file offset (virtual `offset` minus the enclosing segment's `skip`).
+    file_offset: u64,
 }
 impl Section<'_> {
     fn permissions(&self) -> u32 {
@@ -395,22 +401,33 @@ fn resolve_options(mut options: Options) -> Result<ResolvedOptions> {
         options.interpreter = "/lib/ld-linux-aarch64.so.1".into();
     }
     if options.relax_got && (arm || script.is_some()) {
-        return Err("GOT relaxation requires default-layout x86-64 ELF output".into());
+        return fail_kind(
+            ErrorKind::Unsupported,
+            "GOT relaxation requires default-layout x86-64 ELF output",
+        );
     }
     if options.merge_constants && (arm || script.is_some()) {
-        return Err("constant merging requires default-layout x86-64 ELF output".into());
+        return fail_kind(
+            ErrorKind::Unsupported,
+            "constant merging requires default-layout x86-64 ELF output",
+        );
     }
     let page = options
         .max_page_size
         .unwrap_or(if arm { 65536 } else { PAGE });
     if !page.is_power_of_two() || !(PAGE..=LIMIT).contains(&page) {
-        return Err(format!(
-            "invalid ELF maximum page size {page}: expected a power of two between 4096 and {LIMIT}"
-        )
-        .into());
+        return fail_kind(
+            ErrorKind::InvalidOption,
+            format!(
+                "invalid ELF maximum page size {page}: expected a power of two between 4096 and {LIMIT}"
+            ),
+        );
     }
     if script.is_none() && !BASE.is_multiple_of(page) {
-        return Err("maximum page size is incompatible with the default ELF base address".into());
+        return fail_kind(
+            ErrorKind::InvalidOption,
+            "maximum page size is incompatible with the default ELF base address",
+        );
     }
     Ok(ResolvedOptions {
         options,
@@ -421,7 +438,7 @@ fn resolve_options(mut options: Options) -> Result<ResolvedOptions> {
 
 pub fn link(inputs: &[Input<'_>], options: Options) -> Result<Executable> {
     if inputs.is_empty() {
-        return Err("no input objects".into());
+        return fail_kind(ErrorKind::InvalidInput, "no input objects");
     }
     let resolved = resolve_options(options)?;
     let prepared = input::prepare(inputs, &resolved.options.entry)?;
@@ -437,11 +454,14 @@ pub fn link(inputs: &[Input<'_>], options: Options) -> Result<Executable> {
 /// overrides are resolved before checking that contract.
 pub fn link_selected(selection: &Selection<'_>, options: Options) -> Result<Executable> {
     if selection.inputs.is_empty() {
-        return Err("no input objects".into());
+        return fail_kind(ErrorKind::InvalidInput, "no input objects");
     }
     let resolved = resolve_options(options)?;
     if selection.entry != resolved.options.entry {
-        return Err("prepared ELF selection entry does not match effective link entry".into());
+        return fail_kind(
+            ErrorKind::InvalidOption,
+            "prepared ELF selection entry does not match effective link entry",
+        );
     }
     link_prepared(&selection.prepared, resolved)
 }
@@ -501,16 +521,25 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let libraries = &prepared.libraries;
     for library in libraries {
         if library.arm != arm {
-            return Err("shared library architecture does not match output".into());
+            return fail_kind(
+                ErrorKind::InvalidInput,
+                "shared library architecture does not match output",
+            );
         }
     }
     if options.shared && arm {
-        return Err("shared library output is only supported for x86-64".into());
+        return fail_kind(
+            ErrorKind::Unsupported,
+            "shared library output is only supported for x86-64",
+        );
     }
     if script.is_some()
         && (arm || !libraries.is_empty() || options.gc_sections || options.pie || options.shared)
     {
-        return Err("scripts currently require static x86-64 output without --gc-sections".into());
+        return fail_kind(
+            ErrorKind::Unsupported,
+            "scripts currently require static x86-64 output without --gc-sections",
+        );
     }
     let mut parsed = parse_units(inputs, arm)?;
     let moves = options.pie || options.shared;
@@ -617,7 +646,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         let lifecycle = lifecycle::Plan::new(&sections, &units, &globals)?;
         Some(dynamic::Dynamic::prepare(
             &mut sections,
-            imports.clone(),
+            &imports,
             definitions,
             libraries,
             &options,
@@ -632,7 +661,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         &mut sections,
         &object_properties,
         iplt.is_some()
-            || dynamic.as_ref().is_some_and(|d| !d.stubs.is_empty())
+            || dynamic.as_ref().is_some_and(dynamic::Dynamic::has_stubs)
             || arm && got.tls.has_resolver(),
         &options.build_id,
     )?;
@@ -692,9 +721,10 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     };
     let file_end = segments
         .iter()
-        .map(|s| s.file_end)
+        .map(|s| s.file_end - s.skip)
         .max()
-        .unwrap_or(header_space);
+        .unwrap_or(header_space)
+        .max(header_space);
     let mut bytes = placed.blank_image(file_end, arm);
     let written = placed.write_sections(&mut bytes, &got, dynamic.as_ref(), arm);
     // Report failures in the order of the serial phases: GOT slots, TLS
@@ -738,18 +768,6 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     if let Some(header) = unwind_header {
         unwind::emit(&mut bytes, &sections, &unwind_sections, header, base)?;
     }
-    // Close the address gaps between segments. Copying in segment order is
-    // safe because each segment moves down by at least as much as the last.
-    let mut file_end = 0;
-    for segment in &segments {
-        let at = segment.offset as usize;
-        let to = at - segment.skip as usize;
-        // Padding between segments stays zero.
-        bytes[file_end..to].fill(0);
-        bytes.copy_within(at..segment.file_end as usize, to);
-        file_end = to + (segment.file_end - segment.offset) as usize;
-    }
-    bytes.truncate(file_end);
     let debug = (!options.strip_debug).then(|| debug::Layout::new(&units));
     let (shoff, section_headers) = placed.tables(&mut bytes, dynamic.as_ref(), debug.as_ref())?;
     let phdrs = program_headers(
@@ -837,7 +855,7 @@ fn parse_units_serially<'a, 'data: 'a>(
         let mut properties = notes::Properties::new();
         let unit = parsed
             .parse_unit(input, arm, &mut properties)
-            .map_err(|e| format!("{}: {e}", input.name))?;
+            .map_err(|e| e.with_context(&input.name))?;
         parsed.units.push(unit);
         parsed.object_properties.push(properties);
     }
@@ -1236,6 +1254,7 @@ impl<'a> Parsed<'a> {
                     Cow::Borrowed(data)
                 },
                 offset: 0,
+                file_offset: 0,
             });
         }
         if let Some(reason) = debug_error {
@@ -1483,11 +1502,13 @@ fn resolve_globals<'a>(units: &mut [Unit<'a>]) -> Result<(Globals<'a>, Commons<'
             if let Some(&(prev_u, prev_s)) = globals.get(&s.name) {
                 let previous = &units[prev_u].symbols[&prev_s];
                 if previous.rank() == 3 && s.rank() == 3 {
-                    return Err(format!(
-                        "{}: duplicate definition `{}` (also in {})",
-                        u.name, s.name, units[prev_u].name
-                    )
-                    .into());
+                    return fail_kind(
+                        ErrorKind::DuplicateSymbol,
+                        format!(
+                            "{}: duplicate definition `{}` (also in {})",
+                            u.name, s.name, units[prev_u].name
+                        ),
+                    );
                 }
                 if previous.rank() >= s.rank() {
                     continue;
@@ -1670,6 +1691,7 @@ fn common_section<'a>(
         bss: true,
         data: Vec::new().into(),
         offset: 0,
+        file_offset: 0,
     };
     for (name, (size, alignment)) in commons {
         let offset = align_address(common.size, alignment)?;
@@ -1682,15 +1704,15 @@ fn common_section<'a>(
 
 /// Check undefined globals against the linker-defined bounds and the shared
 /// libraries, and number the imports in name order starting at 1.
-fn plan_imports(
-    units: &[Unit],
-    globals: &Globals,
+fn plan_imports<'a>(
+    units: &[Unit<'a>],
+    globals: &Globals<'a>,
     bounds: &bounds::Symbols,
-    libraries: &[dynamic::Library<'_>],
+    libraries: &[dynamic::Library<'a>],
     arm: bool,
     shared: bool,
     dynamic_output: bool,
-) -> Result<BTreeMap<String, dynamic::Import>> {
+) -> Result<BTreeMap<&'a str, dynamic::Import<'a>>> {
     // Non-PIC executable startup objects take direct addresses of optional
     // functions. With no DSO provider, these references bind to zero, as in GNU
     // ld. Bind the whole symbol consistently, including any GOT references in
@@ -1722,7 +1744,7 @@ fn plan_imports(
             }
         }
     }
-    let mut imports: BTreeMap<String, dynamic::Import> = BTreeMap::new();
+    let mut imports: BTreeMap<&'a str, dynamic::Import<'a>> = BTreeMap::new();
     for u in units {
         let relocated = std::cell::OnceCell::new();
         let referenced = |si: usize| {
@@ -1759,7 +1781,10 @@ fn plan_imports(
                 }
                 // A shared library leaves its undefined symbols to the loader.
                 if !shared {
-                    return Err(format!("{}: undefined symbol `{}`", u.name, s.name).into());
+                    return fail_kind(
+                        ErrorKind::UndefinedSymbol,
+                        format!("{}: undefined symbol `{}`", u.name, s.name),
+                    );
                 }
             }
             if (libraries.is_empty() && !shared)
@@ -1776,7 +1801,7 @@ fn plan_imports(
                 .into());
             }
             let (library, kind, version) = match export {
-                Some((i, e)) => (Some(i), e.kind, e.version.map(str::to_owned)),
+                Some((i, e)) => (Some(i), e.kind, e.version),
                 None => (None, s.info & 15, None),
             };
             if (kind == object::elf::STT_TLS) != (s.info & 15 == object::elf::STT_TLS) {
@@ -1790,7 +1815,7 @@ fn plan_imports(
                 .into());
             }
             imports
-                .entry(s.name.to_owned())
+                .entry(s.name)
                 .and_modify(|i| i.weak &= s.weak())
                 .or_insert(dynamic::Import {
                     index: 0,
@@ -1801,6 +1826,9 @@ fn plan_imports(
                     defined: false,
                     slot: false,
                     stub: false,
+                    slot_offset: None,
+                    stub_offset: None,
+                    copy: None,
                 });
         }
     }
@@ -1817,11 +1845,11 @@ fn plan_imports(
 /// Adds a shared library's default-visibility definitions, which another
 /// module can preempt, as imports that keep their definition. Hidden and
 /// protected definitions bind locally.
-fn preemptible_definitions(
-    units: &[Unit],
-    globals: &Globals,
+fn preemptible_definitions<'a>(
+    units: &[Unit<'a>],
+    globals: &Globals<'a>,
     bounds: &bounds::Symbols,
-    imports: &mut BTreeMap<String, dynamic::Import>,
+    imports: &mut BTreeMap<&'a str, dynamic::Import<'a>>,
 ) {
     for (&name, &(ui, si)) in globals {
         let s = &units[ui].symbols[&si];
@@ -1840,7 +1868,7 @@ fn preemptible_definitions(
             continue;
         }
         imports.insert(
-            name.to_owned(),
+            name,
             dynamic::Import {
                 index: 0,
                 kind,
@@ -1850,6 +1878,9 @@ fn preemptible_definitions(
                 defined: true,
                 slot: false,
                 stub: false,
+                slot_offset: None,
+                stub_offset: None,
+                copy: None,
             },
         );
     }
@@ -1858,7 +1889,11 @@ fn preemptible_definitions(
 /// Gives each import the GOT slot and stub its references use. A load of
 /// the address uses the slot, and any other non-TLS reference except an
 /// absolute word uses the stub, which jumps through the slot.
-fn plan_bindings(units: &[Unit], arm: bool, imports: &mut BTreeMap<String, dynamic::Import>) {
+fn plan_bindings<'a>(
+    units: &[Unit<'a>],
+    arm: bool,
+    imports: &mut BTreeMap<&'a str, dynamic::Import<'a>>,
+) {
     for u in units {
         for r in &u.relocs {
             let Some(s) = u.symbols.get(&r.symbol).filter(|s| s.global()) else {
@@ -1973,6 +2008,7 @@ fn plan_got(
         bss: false,
         data: vec![0; got_size as usize].into(),
         offset: 0,
+        file_offset: 0,
     });
     Ok(Got {
         tls,
@@ -2008,12 +2044,12 @@ impl<'a> Exports<'a> {
 
 /// The executable's dynamic symbol definitions: every exported global in a
 /// retained section.
-fn dynamic_definitions(
-    units: &[Unit],
-    ordered: &OrderedGlobals,
-    common_sizes: &BTreeMap<&str, u64>,
-    exports: Exports,
-) -> Vec<dynamic::Definition> {
+fn dynamic_definitions<'a>(
+    units: &[Unit<'a>],
+    ordered: &OrderedGlobals<'a>,
+    common_sizes: &BTreeMap<&'a str, u64>,
+    exports: Exports<'_>,
+) -> Vec<dynamic::Definition<'a>> {
     let mut definitions = Vec::new();
     for &(name, (ui, si)) in ordered {
         let s = &units[ui].symbols[&si];
@@ -2024,7 +2060,7 @@ fn dynamic_definitions(
             continue;
         }
         definitions.push(dynamic::Definition {
-            name: name.to_owned(),
+            name,
             info: s.info,
             other: s.other,
             size: common_sizes.get(name).copied().unwrap_or(s.size),
@@ -2036,14 +2072,14 @@ fn dynamic_definitions(
 /// Count absolute 64-bit relocations against imports in writable data, choose
 /// the imported data that needs a copy relocation, and reject import
 /// relocations that would need text relocations.
-fn absolute_imports(
+fn absolute_imports<'a>(
     arm: bool,
-    units: &[Unit],
-    sections: &[Section],
-    selected: &selected::Index<'_>,
-    imports: &BTreeMap<String, dynamic::Import>,
+    units: &[Unit<'a>],
+    sections: &[Section<'_>],
+    selected: &selected::Index<'a>,
+    imports: &BTreeMap<&'a str, dynamic::Import<'a>>,
     shared: bool,
-) -> Result<(usize, BTreeSet<String>)> {
+) -> Result<(usize, BTreeSet<&'a str>)> {
     let pic = |u: &Unit, kind: u32, name: &str| -> crate::Error {
         format!(
             "{}: relocation {kind} against `{name}` cannot be used in a shared library; compile with -fPIC",
@@ -2074,7 +2110,7 @@ fn absolute_imports(
                 if shared {
                     return Err(pic(u, r.kind, name));
                 }
-                copied.insert(name.to_owned());
+                copied.insert(name);
             }
         }
     }
@@ -2286,6 +2322,7 @@ fn layout(
                     base,
                 )?;
                 section.offset = cursor;
+                section.file_offset = cursor - skip;
                 placement.push(index);
                 cursor = end(cursor, section.size)?;
                 if !bss {
@@ -2436,7 +2473,10 @@ impl<'a> Placed<'a> {
                     Ok(self.base + sections[*out].offset + s.value)
                 }
             }
-            _ => Err(format!("{}: unresolved symbol `{}`", units[ui].name, s.name).into()),
+            _ => fail_kind(
+                ErrorKind::UndefinedSymbol,
+                format!("{}: unresolved symbol `{}`", units[ui].name, s.name),
+            ),
         }
     }
 
@@ -2484,9 +2524,12 @@ impl<'a> Placed<'a> {
             globals,
             ..
         } = self;
-        let &(entry_u, entry_s) = globals
-            .get(name)
-            .ok_or_else(|| format!("missing entry symbol `{}`", name))?;
+        let &(entry_u, entry_s) = globals.get(name).ok_or_else(|| {
+            Error::new(
+                ErrorKind::UndefinedSymbol,
+                format!("missing entry symbol `{}`", name),
+            )
+        })?;
         let entry_symbol = &units[entry_u].symbols[&entry_s];
         if entry_symbol.ifunc() {
             return Err("an IFUNC cannot be the program entry".into());
@@ -2545,10 +2588,10 @@ impl<'a> Placed<'a> {
         let mut order: Vec<usize> = (0..sections.len())
             .filter(|&i| !sections[i].bss && !sections[i].data.is_empty())
             .collect();
-        order.sort_by_key(|&i| sections[i].offset);
+        order.sort_by_key(|&i| sections[i].file_offset);
         let disjoint = order.windows(2).all(|pair| {
             let first = &sections[pair[0]];
-            first.offset + first.data.len() as u64 <= sections[pair[1]].offset
+            first.file_offset + first.data.len() as u64 <= sections[pair[1]].file_offset
         }) && (0..sections.len())
             .all(|i| runs[i].is_empty() || (!sections[i].bss && !sections[i].data.is_empty()));
         let mut jobs = Vec::new();
@@ -2557,13 +2600,13 @@ impl<'a> Placed<'a> {
             let mut consumed = 0;
             for &i in &order {
                 let s = &sections[i];
-                let (_, tail) = rest.split_at_mut(s.offset as usize - consumed);
+                let (_, tail) = rest.split_at_mut(s.file_offset as usize - consumed);
                 let (field, tail) = tail.split_at_mut(s.data.len());
-                consumed = (s.offset + s.data.len() as u64) as usize;
+                consumed = (s.file_offset + s.data.len() as u64) as usize;
                 rest = tail;
                 jobs.push(SectionJob {
                     sections: vec![i],
-                    base: s.offset as usize,
+                    base: s.file_offset as usize,
                     bytes: field,
                 });
             }
@@ -2618,7 +2661,7 @@ impl<'a> Placed<'a> {
         for &i in &indices {
             let s = &self.sections[i];
             if !s.bss && !s.data.is_empty() {
-                let at = s.offset as usize - base;
+                let at = s.file_offset as usize - base;
                 bytes[at..at + s.data.len()].copy_from_slice(&s.data);
             }
         }
@@ -2678,11 +2721,11 @@ impl<'a> Placed<'a> {
             && d.copy_address(name, sections).is_none()
         {
             let offset = sections[r.section].offset + r.offset;
-            let at = offset as usize - base;
+            let at = (sections[r.section].file_offset + r.offset) as usize - base;
             bytes[at..at + 8].fill(0);
             return Ok(Some((
                 self.base + offset,
-                d.imports[name].index,
+                d.import(name).index,
                 if arm {
                     object::elf::R_AARCH64_ABS64
                 } else {
@@ -2692,14 +2735,14 @@ impl<'a> Placed<'a> {
             )));
         }
         if !arm && r.kind == object::elf::R_X86_64_TLSDESC_CALL {
-            let at = (sections[r.section].offset + r.offset) as usize - base;
+            let at = (sections[r.section].file_offset + r.offset) as usize - base;
             if bytes.get(at..at + 2) != Some(&[0xff, 0x10]) {
                 return Err("TLSDESC_CALL requires call *(%rax)".into());
             }
         }
         let result = || -> Result<(usize, [u8; 8], usize)> {
             let offset = sections[r.section].offset + r.offset;
-            let at = offset as usize - base;
+            let at = (sections[r.section].file_offset + r.offset) as usize - base;
             let p = i128::from(self.base + offset);
             let mut value = if let Some(model) = tls::model(r.kind, arm) {
                 tls::value(self, got, r, ui, model)?
@@ -2757,17 +2800,21 @@ impl<'a> Placed<'a> {
             }
             let field =
                 reloc::x86_64::encode(r.kind, value, self.base + offset).map_err(|e| match e {
-                    reloc::x86_64::Error::Unsupported => {
-                        format!("unsupported x86-64 relocation {}", r.kind)
-                    }
-                    reloc::x86_64::Error::Overflow => format!(
-                        "relocation {} overflow for `{}`",
-                        r.kind, u.symbols[&r.symbol].name
+                    reloc::x86_64::Error::Unsupported => Error::new(
+                        ErrorKind::Unsupported,
+                        format!("unsupported x86-64 relocation {}", r.kind),
+                    ),
+                    reloc::x86_64::Error::Overflow => Error::new(
+                        ErrorKind::RelocationOverflow,
+                        format!(
+                            "relocation {} overflow for `{}`",
+                            r.kind, u.symbols[&r.symbol].name
+                        ),
                     ),
                 })?;
             Ok((at, field.bytes, field.width))
         };
-        let (at, data, width) = result().map_err(|e| format!("{}: {e}", u.name))?;
+        let (at, data, width) = result().map_err(|e| e.with_context(&u.name))?;
         bytes[at..at + width].copy_from_slice(&data[..width]);
         if self.relative.relocations.contains(&(ui, ri)) {
             let address = self.base + sections[r.section].offset + r.offset;
@@ -2787,16 +2834,17 @@ impl<'a> Placed<'a> {
         let sections = self.sections;
         let mut relocations = Vec::new();
         for (&(ui, si), &offset) in &got.slots {
-            let at = sections[got.section].offset + offset;
+            let vaddr_offset = sections[got.section].offset + offset;
+            let at = (sections[got.section].file_offset + offset) as usize;
             if self.relative.slots.contains(&(ui, si)) {
                 relocations.push((
-                    self.base + at,
+                    self.base + vaddr_offset,
                     0,
                     pie::relative_type(self.arm),
                     self.address(ui, si)? as i64,
                 ));
             }
-            put64(bytes, at as usize, {
+            put64(bytes, at, {
                 let selection = self.selected.get(ui, si)?;
                 let value = self.reference_address(selection)?;
                 if selection.definition.info & 15 == object::elf::STT_TLS {
@@ -3370,14 +3418,20 @@ fn x86_stub_size(ibt: bool) -> u64 {
     if ibt { 16 } else { 8 }
 }
 
-fn x86_stub(bytes: &mut [u8], start: usize, base: u64, slot: u64, ibt: bool) -> Result<()> {
+fn x86_stub(bytes: &mut [u8], start: usize, vaddr: u64, slot: u64, ibt: bool) -> Result<()> {
     // `endbr64` when IBT is on, then `jmp *slot(%rip)` and padding.
     let jump = if ibt { start + 4 } else { start };
+    let jump_vaddr = if ibt { vaddr + 4 } else { vaddr };
     if ibt {
         bytes[start..jump].copy_from_slice(&[0xf3, 0x0f, 0x1e, 0xfa]);
     }
-    let displacement = i32::try_from(i128::from(slot) - i128::from(base + jump as u64 + 6))
-        .map_err(|_| "import stub displacement overflow")?;
+    let displacement =
+        i32::try_from(i128::from(slot) - i128::from(jump_vaddr + 6)).map_err(|_| {
+            Error::new(
+                ErrorKind::RelocationOverflow,
+                "import stub displacement overflow",
+            )
+        })?;
     bytes[jump..jump + 2].copy_from_slice(&[0xff, 0x25]);
     put32(bytes, jump + 2, displacement as u32);
     if ibt {

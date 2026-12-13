@@ -114,6 +114,7 @@ impl Plan {
             bss: false,
             data: vec![0; size as usize].into(),
             offset: 0,
+            file_offset: 0,
         });
         let mut needs_resolver = false;
         for &(key, model) in plan.slots.keys() {
@@ -140,6 +141,7 @@ impl Plan {
                     vec![0x48, 0x8b, 0x40, 8, 0xc3].into()
                 },
                 offset: 0,
+                file_offset: 0,
             });
         }
         Ok(plan)
@@ -212,10 +214,11 @@ impl Plan {
         &self,
         placed: &Placed<'_>,
         bytes: &mut [u8],
-        dynamic: &mut Option<dynamic::Dynamic>,
+        dynamic: &mut Option<dynamic::Dynamic<'_>>,
     ) -> Result<()> {
         for (&(key, model), &offset) in &self.slots {
-            let at = (placed.sections[self.section].offset + offset) as usize;
+            let vaddr = placed.base + placed.sections[self.section].offset + offset;
+            let at = (placed.sections[self.section].file_offset + offset) as usize;
             if model == Model::Local {
                 if placed.tls.is_none() {
                     return Err("TLSLD requires an executable TLS template".into());
@@ -225,7 +228,7 @@ impl Plan {
                         .as_mut()
                         .ok_or("shared TLS requires dynamic output")?;
                     d.relocations.push((
-                        placed.base + at as u64,
+                        vaddr,
                         0,
                         if self.arm {
                             R_AARCH64_TLS_DTPMOD
@@ -244,8 +247,8 @@ impl Plan {
                 let d = dynamic
                     .as_mut()
                     .ok_or("imported TLS requires dynamic output")?;
-                let symbol = d.imports[name].index;
-                let address = placed.base + at as u64;
+                let symbol = d.import(name).index;
+                let address = vaddr;
                 match model {
                     Model::Initial => d.relocations.push((
                         address,
@@ -298,7 +301,7 @@ impl Plan {
                 let d = dynamic
                     .as_mut()
                     .ok_or("shared TLS requires dynamic output")?;
-                let address = placed.base + at as u64;
+                let address = vaddr;
                 let (kind, addend) = match model {
                     Model::Initial => (
                         if self.arm {
@@ -344,7 +347,7 @@ impl Plan {
                         .ok_or("PIE TLS descriptor requires dynamic output")?;
                     let resolver = resolver.ok_or("missing TLS resolver")?;
                     d.relocations.push((
-                        placed.base + at as u64,
+                        vaddr,
                         0,
                         super::pie::relative_type(self.arm),
                         resolver as i64,

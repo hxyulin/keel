@@ -93,6 +93,7 @@ impl Plan {
                 bss: false,
                 data: Default::default(),
                 offset: 0,
+                file_offset: 0,
             });
             Ok(index)
         };
@@ -120,12 +121,14 @@ impl Plan {
         for (&(ui, si), &index) in &self.entries {
             let resolver = placed.definition_address(ui, &placed.units[ui].symbols[&si])?;
             let slot = placed.base + sections[self.got].offset + index * 8;
-            let at = (sections[self.rela].offset + index * 24) as usize;
+            let at = (sections[self.rela].file_offset + index * 24) as usize;
             put64(bytes, at, slot);
             put64(bytes, at + 8, u64::from(elf::R_X86_64_IRELATIVE));
             put64(bytes, at + 16, resolver);
-            let stub = sections[self.plt].offset + index * super::x86_stub_size(self.ibt);
-            super::x86_stub(bytes, stub as usize, placed.base, slot, self.ibt)?;
+            let stride = super::x86_stub_size(self.ibt);
+            let stub_file = (sections[self.plt].file_offset + index * stride) as usize;
+            let stub_vaddr = placed.base + sections[self.plt].offset + index * stride;
+            super::x86_stub(bytes, stub_file, stub_vaddr, slot, self.ibt)?;
         }
         Ok(())
     }

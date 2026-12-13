@@ -4,7 +4,7 @@
 //! splits into records. A section of an object with
 //! MH_SUBSECTIONS_VIA_SYMBOLS splits into atoms that start at its symbols.
 //! Any other section is one atom.
-use crate::{
+use super::{
     read::{self, Fixup, Operation, Reader, Reloc, Section},
     unwind::{cie_offset, dwarf_length},
     *,
@@ -928,7 +928,7 @@ impl Linker<'_> {
                             .starting_at(cie)
                             .filter(|&c| units[c].cie.is_none())
                             .ok_or("invalid FDE CIE pointer")?;
-                        crate::unwind::validate_cie(
+                        super::unwind::validate_cie(
                             &self.objects[oi].sections[si].data,
                             units[c].start,
                         )?;

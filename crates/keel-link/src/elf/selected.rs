@@ -16,7 +16,7 @@ pub(super) struct Selection<'a> {
 pub(super) struct Index<'a> {
     units: &'a [Unit<'a>],
     globals: &'a super::Globals<'a>,
-    imports: &'a BTreeMap<String, dynamic::Import>,
+    imports: &'a BTreeMap<&'a str, dynamic::Import<'a>>,
     dense: Vec<Vec<Option<Selection<'a>>>>,
 }
 
@@ -24,7 +24,7 @@ impl<'a> Index<'a> {
     pub fn new(
         units: &'a [Unit<'a>],
         globals: &'a super::Globals<'a>,
-        imports: &'a BTreeMap<String, dynamic::Import>,
+        imports: &'a BTreeMap<&'a str, dynamic::Import<'a>>,
     ) -> Self {
         let mut index = Self {
             units,
@@ -169,7 +169,7 @@ mod tests {
             ];
             let globals = crate::elf::Globals::from_iter([("same", (1, 0))]);
             let imports = BTreeMap::from([(
-                "external".into(),
+                "external",
                 dynamic::Import {
                     index: 1,
                     kind: 0,
@@ -179,6 +179,9 @@ mod tests {
                     defined: false,
                     slot: true,
                     stub: true,
+                    slot_offset: None,
+                    stub_offset: None,
+                    copy: None,
                 },
             )]);
             if !relocations {

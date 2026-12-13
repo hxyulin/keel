@@ -1,4 +1,5 @@
-use crate::{Input, Result, read::Object};
+use super::read::Object;
+use crate::{Input, Result};
 use std::borrow::Cow;
 
 /// Parsed metadata for one ordinary arm64 Darwin Mach-O object.

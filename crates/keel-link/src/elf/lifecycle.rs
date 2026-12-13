@@ -206,10 +206,10 @@ pub(super) fn code_padding(bytes: &mut [u8], sections: &[Section]) {
             .iter()
             .filter(|s| group(&s.name) == Some(g))
             .collect();
-        contributions.sort_by_key(|s| s.offset);
+        contributions.sort_by_key(|s| s.file_offset);
         for pair in contributions.windows(2) {
-            let end = (pair[0].offset + pair[0].size) as usize;
-            let start = pair[1].offset as usize;
+            let end = (pair[0].file_offset + pair[0].size) as usize;
+            let start = pair[1].file_offset as usize;
             bytes[end..start].fill(0x90);
         }
     }

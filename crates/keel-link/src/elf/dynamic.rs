@@ -1,6 +1,6 @@
 //! Shared-library interfaces and eagerly bound dynamic executable metadata.
 use super::{Section, lifecycle, put16, put32, put64, string};
-use crate::Result;
+use crate::{ErrorKind, Result, fail_kind};
 use object::read::elf::{Dyn, ElfFile64, FileHeader, ProgramHeader, SectionHeader};
 use object::{Object, ObjectSection, ObjectSymbol, SymbolFlags};
 use std::collections::{BTreeMap, BTreeSet};
@@ -397,13 +397,13 @@ fn relocation_symbols(
     }
     Ok(symbols)
 }
-#[derive(Clone)]
-pub(super) struct Import {
+#[derive(Clone, Copy)]
+pub(super) struct Import<'a> {
     pub index: u32,
     pub kind: u8,
     pub weak: bool,
     pub library: Option<usize>,
-    pub version: Option<String>,
+    pub version: Option<&'a str>,
     /// A shared library's own preemptible definition. Its `.dynsym` entry is
     /// a definition, and references that need a runtime lookup bind through
     /// its GOT slot or stub.
@@ -412,9 +412,15 @@ pub(super) struct Import {
     pub slot: bool,
     /// Whether calls go through a stub.
     pub stub: bool,
+    /// Offset of this import's GOT slot in `.got.imports`, if any.
+    pub slot_offset: Option<u64>,
+    /// Offset of this import's PLT stub in `.plt`, if any.
+    pub stub_offset: Option<u64>,
+    /// `(offset, size)` in `.dynbss` for copy-relocated imported data, if any.
+    pub copy: Option<(u64, u64)>,
 }
-pub(super) struct Definition {
-    pub name: String,
+pub(super) struct Definition<'a> {
+    pub name: &'a str,
     pub info: u8,
     pub other: u8,
     pub size: u64,
@@ -428,12 +434,13 @@ struct Header {
     info: u32,
     entsize: u64,
 }
-pub(super) struct Dynamic {
+pub(super) struct Dynamic<'a> {
     arm: bool,
-    pub imports: BTreeMap<String, Import>,
-    definitions: Vec<Definition>,
-    pub stubs: BTreeMap<String, u64>,
-    pub slots: BTreeMap<String, u64>,
+    /// Sorted imports in name order, paired with an O(1) lookup index.
+    imports: Vec<(&'a str, Import<'a>)>,
+    import_index: crate::fx::Map<&'a str, usize>,
+    has_stubs: bool,
+    definitions: Vec<Definition<'a>>,
     pub interp: Option<usize>,
     pub table: usize,
     pub got: usize,
@@ -445,8 +452,8 @@ pub(super) struct Dynamic {
     /// The number of undefined `.dynsym` entries, which precede the definitions.
     undefined: usize,
     /// The defined `.dynsym` entries, in order, and the index of each.
-    hashed: Vec<String>,
-    positions: BTreeMap<String, u32>,
+    hashed: Vec<&'a str>,
+    positions: crate::fx::Map<&'a str, u32>,
     /// The `.gnu.hash` table, with its bucket and Bloom filter word counts.
     gnu_hash: Option<(usize, usize, usize)>,
     rela: usize,
@@ -454,17 +461,13 @@ pub(super) struct Dynamic {
     verneed: usize,
     headers: Vec<Header>,
     strings: Vec<u8>,
-    symbol_names: BTreeMap<String, u32>,
+    symbol_names: crate::fx::Map<&'a str, u32>,
     needed: Vec<u32>,
     runpath: Option<u32>,
-    version_indices: BTreeMap<(usize, String), u16>,
-    version_names: BTreeMap<(usize, String), u32>,
+    /// `(version_index, dynstr_offset)` per `(library, version)`.
+    versions: BTreeMap<(usize, &'a str), (u16, u32)>,
     pub relocations: Vec<(u64, u32, u32, i64)>,
     expected_relocations: usize,
-    /// Imported data that non-PIC code addresses directly, with its offset
-    /// and size in `.dynbss`. The executable defines each one and asks the
-    /// loader to copy the library's initial value with a COPY relocation.
-    copies: BTreeMap<String, (u64, u64)>,
     dynbss: usize,
     ibt: bool,
     pie: bool,
@@ -474,16 +477,16 @@ pub(super) struct Dynamic {
     base: u64,
     lifecycle: lifecycle::Plan,
 }
-impl Dynamic {
+impl<'a> Dynamic<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(
-        sections: &mut Vec<Section>,
-        mut imports: BTreeMap<String, Import>,
-        definitions: Vec<Definition>,
-        libraries: &[Library<'_>],
+        sections: &mut Vec<Section<'a>>,
+        imports: &BTreeMap<&'a str, Import<'a>>,
+        definitions: Vec<Definition<'a>>,
+        libraries: &[Library<'a>],
         options: &super::Options,
         absolute_relocations: usize,
-        copied: &BTreeSet<String>,
+        copied: &BTreeSet<&'a str>,
         ibt: bool,
         lifecycle: lifecycle::Plan,
     ) -> Result<Self> {
@@ -494,33 +497,41 @@ impl Dynamic {
         let runpath = &options.runpath;
         let lifecycle_tags = lifecycle.tag_count(sections);
         if !interpreter.starts_with('/') || interpreter.contains('\0') {
-            return Err("ELF interpreter must be an absolute path without NUL bytes".into());
+            return fail_kind(
+                ErrorKind::InvalidOption,
+                "ELF interpreter must be an absolute path without NUL bytes",
+            );
         }
         if runpath.iter().any(|s| s.contains('\0')) {
-            return Err("invalid runtime library path".into());
+            return fail_kind(ErrorKind::InvalidOption, "invalid runtime library path");
         }
         if let Some(soname) = &options.soname
             && (soname.is_empty() || soname.contains('\0'))
         {
-            return Err("ELF soname must be non-empty and without NUL bytes".into());
+            return fail_kind(
+                ErrorKind::InvalidOption,
+                "ELF soname must be non-empty and without NUL bytes",
+            );
         }
         let style = options.hash_style;
         // Undefined imports come first. Every definition follows: exports, a
         // shared library's preemptible definitions and an executable's copies
         // of library data. The last two keep their import entries. Other
         // modules look definitions up, so `.gnu.hash` covers exactly them.
-        let in_image = |name: &str, import: &Import| import.defined || copied.contains(name);
+        let mut imports: Vec<(&'a str, Import<'a>)> =
+            imports.iter().map(|(&n, &i)| (n, i)).collect();
+        let in_image = |name: &str, import: &Import<'_>| import.defined || copied.contains(name);
         let undefined = imports.iter().filter(|(n, i)| !in_image(n, i)).count();
-        let mut hashed = definitions
+        let mut hashed: Vec<&'a str> = definitions
             .iter()
-            .map(|d| d.name.clone())
+            .map(|d| d.name)
             .chain(
                 imports
                     .iter()
                     .filter(|(n, i)| !i.defined && copied.contains(*n))
-                    .map(|(n, _)| n.clone()),
+                    .map(|&(n, _)| n),
             )
-            .collect::<Vec<_>>();
+            .collect();
         // `.gnu.hash` chains each bucket's symbols as a contiguous run of
         // `.dynsym`, so they go in bucket order. The sizes follow LLD: four
         // symbols per bucket and 12 Bloom bits each.
@@ -529,16 +540,16 @@ impl Dynamic {
         if style != super::HashStyle::Sysv {
             hashed.sort_by_key(|n| gnu_hash(n.as_bytes()) as usize % buckets);
         }
-        let positions = hashed
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.clone(), (undefined + 1 + i) as u32))
-            .collect::<BTreeMap<_, _>>();
+        let mut positions: crate::fx::Map<&'a str, u32> = Default::default();
+        positions.reserve(hashed.len());
+        for (i, &n) in hashed.iter().enumerate() {
+            positions.insert(n, (undefined + 1 + i) as u32);
+        }
         let mut next = 1;
-        for (name, import) in imports.iter_mut() {
-            import.index = match positions.get(name) {
+        for (name, import) in &mut imports {
+            import.index = match positions.get(*name) {
                 Some(&position) => position,
-                None if !import.defined && !copied.contains(name) => {
+                None if !import.defined && !copied.contains(*name) => {
                     next += 1;
                     next - 1
                 }
@@ -552,25 +563,27 @@ impl Dynamic {
             .collect::<Vec<_>>();
         let runpath = (!runpath.is_empty()).then(|| string(&mut strings, &runpath.join(":")));
         let soname = options.soname.as_ref().map(|s| string(&mut strings, s));
-        let symbol_names = imports
-            .keys()
-            .filter(|n| !positions.contains_key(*n))
-            .chain(&hashed)
-            .map(|n| (n.clone(), string(&mut strings, n)))
-            .collect();
+        let mut symbol_names: crate::fx::Map<&'a str, u32> = Default::default();
+        symbol_names.reserve(undefined + hashed.len());
+        for &(n, _) in &imports {
+            if !positions.contains_key(n) {
+                symbol_names.insert(n, string(&mut strings, n));
+            }
+        }
+        for &n in &hashed {
+            symbol_names.insert(n, string(&mut strings, n));
+        }
         let symbol_count = undefined + hashed.len() + 1;
-        let mut version_indices = BTreeMap::new();
-        let mut version_names = BTreeMap::new();
-        for import in imports.values() {
-            if let (Some(lib), Some(version)) = (import.library, &import.version) {
-                let key = (lib, version.clone());
-                if !version_indices.contains_key(&key) {
-                    let index = version_indices.len() + 2;
+        let mut versions = BTreeMap::new();
+        for (_, import) in &imports {
+            if let (Some(lib), Some(version)) = (import.library, import.version) {
+                let key = (lib, version);
+                if !versions.contains_key(&key) {
+                    let index = versions.len() + 2;
                     if index >= 0x8000 {
                         return Err("too many symbol versions".into());
                     }
-                    version_indices.insert(key.clone(), index as u16);
-                    version_names.insert(key, string(&mut strings, version));
+                    versions.insert(key, (index as u16, string(&mut strings, version)));
                 }
             }
         }
@@ -594,6 +607,7 @@ impl Dynamic {
                 bss: false,
                 data: data.into(),
                 offset: 0,
+                file_offset: 0,
             });
             headers.push(Header {
                 index,
@@ -656,11 +670,11 @@ impl Dynamic {
             0,
             2,
         );
-        let version_libraries = version_indices
+        let version_libraries = versions
             .keys()
             .map(|(l, _)| *l)
             .collect::<std::collections::BTreeSet<_>>();
-        let verneed_size = version_libraries.len() * 16 + version_indices.len() * 16;
+        let verneed_size = version_libraries.len() * 16 + versions.len() * 16;
         let verneed = add(
             ".gnu.version_r",
             0x6ffffffe,
@@ -673,19 +687,31 @@ impl Dynamic {
         );
         // One GOT slot per import. Function stubs jump through the same slot as
         // address-taking code, preserving function pointer identity.
-        let slots: BTreeMap<_, _> = imports
-            .iter()
-            .filter(|(_, i)| i.slot)
-            .enumerate()
-            .map(|(i, (n, _))| (n.clone(), i as u64 * 8))
-            .collect();
-        let stubs = imports
-            .iter()
-            .filter(|(_, i)| i.stub)
-            .enumerate()
-            .map(|(i, (n, _))| (n.clone(), i as u64 * stub_size))
-            .collect::<BTreeMap<_, _>>();
-        let got = add(".got.imports", 1, 3, 8, vec![0; slots.len() * 8], 0, 0, 0);
+        let mut slot_count = 0u64;
+        let mut stub_count = 0u64;
+        let mut import_index: crate::fx::Map<&'a str, usize> = Default::default();
+        import_index.reserve(imports.len());
+        for (idx, (name, import)) in imports.iter_mut().enumerate() {
+            import_index.insert(*name, idx);
+            if import.slot {
+                import.slot_offset = Some(slot_count * 8);
+                slot_count += 1;
+            }
+            if import.stub {
+                import.stub_offset = Some(stub_count * stub_size);
+                stub_count += 1;
+            }
+        }
+        let got = add(
+            ".got.imports",
+            1,
+            3,
+            8,
+            vec![0; slot_count as usize * 8],
+            0,
+            0,
+            0,
+        );
         let mut dynbss = Section {
             merge: None,
             name: ".dynbss".into(),
@@ -696,12 +722,15 @@ impl Dynamic {
             bss: true,
             data: Vec::new().into(),
             offset: 0,
+            file_offset: 0,
         };
-        let mut copies = BTreeMap::new();
-        for name in copied {
-            let export = imports[name]
+        let mut copy_count = 0usize;
+        for &name in copied {
+            let idx = import_index[name];
+            let export = imports[idx]
+                .1
                 .library
-                .and_then(|l| libraries[l].exports.get(name.as_str()))
+                .and_then(|l| libraries[l].exports.get(name))
                 .ok_or("internal copy relocation without a library definition")?;
             if export.size == 0 {
                 return Err(format!(
@@ -710,7 +739,8 @@ impl Dynamic {
                 .into());
             }
             let offset = super::align(dynbss.size, export.align)?;
-            copies.insert(name.clone(), (offset, export.size));
+            imports[idx].1.copy = Some((offset, export.size));
+            copy_count += 1;
             dynbss.size = super::end(offset, export.size)?;
             dynbss.align = dynbss.align.max(export.align);
         }
@@ -720,13 +750,12 @@ impl Dynamic {
             1,
             6,
             8,
-            vec![0; stubs.len() * stub_size as usize],
+            vec![0; stub_count as usize * stub_size as usize],
             0,
             0,
             8,
         );
-        let expected_relocations =
-            imports.values().filter(|i| i.slot).count() + absolute_relocations + copies.len();
+        let expected_relocations = slot_count as usize + absolute_relocations + copy_count;
         let rela = add(
             ".rela.dyn",
             4,
@@ -746,7 +775,7 @@ impl Dynamic {
             + 8
             + usize::from(!options.shared)
             + lifecycle_tags
-            + if version_indices.is_empty() { 0 } else { 3 }
+            + if versions.is_empty() { 0 } else { 3 }
             + usize::from(runpath.is_some())
             + 1
             + usize::from(options.pie && !options.shared);
@@ -765,9 +794,9 @@ impl Dynamic {
         Ok(Self {
             arm,
             imports,
+            import_index,
+            has_stubs: stub_count != 0,
             definitions,
-            stubs,
-            slots,
             interp,
             table,
             got,
@@ -787,11 +816,9 @@ impl Dynamic {
             symbol_names,
             needed,
             runpath,
-            version_indices,
-            version_names,
+            versions,
             relocations: Vec::new(),
             expected_relocations,
-            copies,
             dynbss: dynbss_index,
             ibt,
             pie: options.pie && !options.shared,
@@ -801,25 +828,36 @@ impl Dynamic {
             lifecycle,
         })
     }
+    pub fn has_stubs(&self) -> bool {
+        self.has_stubs
+    }
+    pub fn import(&self, name: &str) -> &Import<'a> {
+        &self.imports[self.import_index[name]].1
+    }
     /// The address that direct references to an import use: its PLT stub, or
     /// its copy for imported data.
     pub fn stub(&self, name: &str, sections: &[Section]) -> Result<u64> {
-        if let Some(address) = self.copy_address(name, sections) {
-            return Ok(address);
+        let import = self.import(name);
+        if let Some((offset, _)) = import.copy {
+            return Ok(self.base + sections[self.dynbss].offset + offset);
         }
-        self.stubs
-            .get(name)
+        import
+            .stub_offset
             .map(|o| self.base + sections[self.plt].offset + o)
             .ok_or_else(|| {
                 format!("imported data `{name}` needs a GOT relocation or a copy relocation").into()
             })
     }
     pub fn copy_address(&self, name: &str, sections: &[Section]) -> Option<u64> {
-        let (offset, _) = self.copies.get(name)?;
+        let (offset, _) = self.import(name).copy?;
         Some(self.base + sections[self.dynbss].offset + offset)
     }
     pub fn slot(&self, name: &str, sections: &[Section]) -> u64 {
-        self.base + sections[self.got].offset + self.slots[name]
+        let offset = self
+            .import(name)
+            .slot_offset
+            .expect("import has a GOT slot");
+        self.base + sections[self.got].offset + offset
     }
     pub fn section_header(&self, index: usize) -> Option<(u32, u32, u32, u64)> {
         self.headers
@@ -833,9 +871,9 @@ impl Dynamic {
     ) -> (usize, Vec<u32>) {
         let mut indexes = vec![0; self.undefined + self.hashed.len() + 1];
         for d in &self.definitions {
-            let index = definitions[d.name.as_str()].1;
+            let index = definitions[d.name].1;
             if index >= 0xff00 && index != u32::MAX {
-                indexes[self.positions[&d.name] as usize] = index;
+                indexes[self.positions[d.name] as usize] = index;
             }
         }
         (self.dynsym + 1, indexes)
@@ -847,16 +885,16 @@ impl Dynamic {
         definitions: &BTreeMap<&str, (u64, u32)>,
         headers: &[usize],
     ) -> Result<()> {
-        let at = |i: usize| sections[i].offset as usize;
+        let at = |i: usize| sections[i].file_offset as usize;
         let symbol_count = self.undefined + self.hashed.len() + 1;
         let mut dynsym = vec![0; symbol_count * 24];
         let mut versym = vec![0; symbol_count * 2];
-        for (name, import) in &self.imports {
+        for &(name, import) in &self.imports {
             let i = import.index as usize;
             if import.defined {
-                if import.slot {
+                if let Some(slot_offset) = import.slot_offset {
                     self.relocations.push((
-                        self.slot(name, sections),
+                        self.base + sections[self.got].offset + slot_offset,
                         import.index,
                         if self.arm { 1025 } else { 6 },
                         0,
@@ -867,14 +905,15 @@ impl Dynamic {
             put32(&mut dynsym, i * 24, self.symbol_names[name]);
             dynsym[i * 24 + 4] = (if import.weak { 2 } else { 1 }) << 4
                 | if import.kind == 10 { 2 } else { import.kind };
-            let version = match (import.library, &import.version) {
-                (Some(l), Some(v)) => self.version_indices[&(l, v.clone())],
+            let version = match (import.library, import.version) {
+                (Some(l), Some(v)) => self.versions[&(l, v)].0,
                 _ => 1,
             };
             put16(&mut versym, i * 2, version);
-            if let Some(address) = self.copy_address(name, sections) {
+            if let Some((offset, size)) = import.copy {
                 // The copy is a definition here, so the library's own
                 // references bind to it as well.
+                let address = self.base + sections[self.dynbss].offset + offset;
                 let section = u16::try_from(headers[self.dynbss])
                     .ok()
                     .filter(|i| *i < object::elf::SHN_LORESERVE)
@@ -882,7 +921,7 @@ impl Dynamic {
                 dynsym[i * 24 + 4] = (object::elf::STB_GLOBAL << 4) | object::elf::STT_OBJECT;
                 put16(&mut dynsym, i * 24 + 6, section);
                 put64(&mut dynsym, i * 24 + 8, address);
-                put64(&mut dynsym, i * 24 + 16, self.copies[name].1);
+                put64(&mut dynsym, i * 24 + 16, size);
                 self.relocations.push((
                     address,
                     import.index,
@@ -894,9 +933,9 @@ impl Dynamic {
                     0,
                 ));
             }
-            if import.slot {
+            if let Some(slot_offset) = import.slot_offset {
                 self.relocations.push((
-                    self.slot(name, sections),
+                    self.base + sections[self.got].offset + slot_offset,
                     import.index,
                     if self.arm { 1025 } else { 6 },
                     0,
@@ -904,11 +943,11 @@ impl Dynamic {
             }
         }
         for d in &self.definitions {
-            let i = self.positions[&d.name] as usize;
+            let i = self.positions[d.name] as usize;
             let (value, section) = definitions
-                .get(d.name.as_str())
+                .get(d.name)
                 .ok_or("missing exported definition")?;
-            put32(&mut dynsym, i * 24, self.symbol_names[&d.name]);
+            put32(&mut dynsym, i * 24, self.symbol_names[d.name]);
             dynsym[i * 24 + 4] = d.info;
             dynsym[i * 24 + 5] = d.other;
             put16(
@@ -936,10 +975,10 @@ impl Dynamic {
             put32(bytes, hash + 4, symbol_count as u32);
             let mut buckets = vec![0; symbol_count];
             let mut names = vec![""; symbol_count];
-            for (name, import) in &self.imports {
+            for &(name, import) in &self.imports {
                 names[import.index as usize] = name;
             }
-            for (name, &i) in &self.positions {
+            for (&name, &i) in &self.positions {
                 names[i as usize] = name;
             }
             for (i, name) in names.iter().enumerate().skip(1) {
@@ -954,8 +993,15 @@ impl Dynamic {
         if let Some((table, buckets, bloom_words)) = self.gnu_hash {
             self.emit_gnu_hash(&mut bytes[at(table)..], buckets, bloom_words);
         }
-        for (name, offset) in &self.stubs {
-            let start = at(self.plt) + *offset as usize;
+        for &(_, import) in &self.imports {
+            let Some(offset) = import.stub_offset else {
+                continue;
+            };
+            let slot = self.base
+                + sections[self.got].offset
+                + import.slot_offset.expect("stubbed import has GOT slot");
+            let file_start = at(self.plt) + offset as usize;
+            let vaddr_start = self.base + sections[self.plt].offset + offset;
             if self.arm {
                 for (i, (kind, word)) in
                     [(275, 0x90000010u32), (312, 0xf9400211), (277, 0x91000210)]
@@ -964,26 +1010,26 @@ impl Dynamic {
                 {
                     let encoded = super::aarch64::apply(
                         kind,
-                        i128::from(self.slot(name, sections)),
-                        i128::from(self.base + start as u64 + i as u64 * 4),
+                        i128::from(slot),
+                        i128::from(vaddr_start + i as u64 * 4),
                         &word.to_le_bytes(),
                     )?;
-                    bytes[start + i * 4..start + i * 4 + 4].copy_from_slice(&encoded);
+                    bytes[file_start + i * 4..file_start + i * 4 + 4].copy_from_slice(&encoded);
                 }
-                put32(bytes, start + 12, 0xd61f0220);
+                put32(bytes, file_start + 12, 0xd61f0220);
                 continue;
             }
-            super::x86_stub(bytes, start, self.base, self.slot(name, sections), self.ibt)?;
+            super::x86_stub(bytes, file_start, vaddr_start, slot, self.ibt)?;
         }
         let groups = self
-            .version_indices
+            .versions
             .keys()
             .map(|(l, _)| *l)
             .collect::<std::collections::BTreeSet<_>>();
         let mut cursor = at(self.verneed);
         for (gi, lib) in groups.iter().enumerate() {
             let entries = self
-                .version_indices
+                .versions
                 .iter()
                 .filter(|((l, _), _)| l == lib)
                 .collect::<Vec<_>>();
@@ -1001,11 +1047,11 @@ impl Dynamic {
                     length as u32
                 },
             );
-            for (i, ((lib, version), index)) in entries.iter().enumerate() {
+            for (i, ((_, version), (index, name_offset))) in entries.iter().enumerate() {
                 let aux = cursor + 16 + i * 16;
                 put32(bytes, aux, elf_hash(version.as_bytes()));
-                put16(bytes, aux + 6, **index);
-                put32(bytes, aux + 8, self.version_names[&(*lib, version.clone())]);
+                put16(bytes, aux + 6, *index);
+                put32(bytes, aux + 8, *name_offset);
                 put32(bytes, aux + 12, if i + 1 == entries.len() { 0 } else { 16 });
             }
             cursor += length;
@@ -1048,7 +1094,7 @@ impl Dynamic {
         if let Some(soname) = self.soname {
             tags.push((u64::from(object::elf::DT_SONAME), u64::from(soname)));
         }
-        if !self.version_indices.is_empty() {
+        if !self.versions.is_empty() {
             tags.extend([
                 (0x6ffffff0, self.base + sections[self.versym].offset),
                 (0x6ffffffe, self.base + sections[self.verneed].offset),
@@ -1080,7 +1126,7 @@ impl Dynamic {
         Ok(())
     }
 }
-impl Dynamic {
+impl Dynamic<'_> {
     /// Writes `.gnu.hash` for the definitions, which follow the undefined
     /// imports in `.dynsym` and are already sorted by bucket.
     fn emit_gnu_hash(&self, table: &mut [u8], buckets: usize, bloom_words: usize) {

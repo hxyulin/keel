@@ -1,4 +1,5 @@
-use crate::{Result, fail, zero_fill};
+use super::zero_fill;
+use crate::{Error, ErrorKind, Result, fail, fail_kind};
 use std::borrow::Cow;
 
 pub(crate) struct Reader<'a>(pub &'a [u8]);
@@ -768,63 +769,164 @@ fn parse_symdef<'a>(
     Some(entries)
 }
 
-/// Read a BSD ar archive. When a valid `__.SYMDEF*` symbol table is present,
-/// members stay lazy until demanded by extraction; otherwise every member is
-/// eagerly validated in input order.
+/// Parse a GNU/SysV `/` (32-bit big-endian) or `/SYM64/` (64-bit big-endian)
+/// archive symbol table. Returns `None` if malformed so callers fall back to a
+/// full member scan.
+fn parse_sysv_symtab<'a>(
+    body: &'a [u8],
+    is_64: bool,
+    offsets: &crate::fx::Map<u64, usize>,
+) -> Option<Vec<(&'a str, usize)>> {
+    let word_size = if is_64 { 8 } else { 4 };
+    if body.len() < word_size {
+        return None;
+    }
+    let count = if is_64 {
+        usize::try_from(u64::from_be_bytes(body[..8].try_into().ok()?)).ok()?
+    } else {
+        u32::from_be_bytes(body[..4].try_into().ok()?) as usize
+    };
+    let table_bytes = count.checked_mul(word_size)?;
+    let names_start = word_size.checked_add(table_bytes)?;
+    if names_start > body.len() {
+        return None;
+    }
+    let mut name_pos = names_start;
+    let mut entries = Vec::with_capacity(count);
+    for i in 0..count {
+        let off_at = word_size + i * word_size;
+        let off = if is_64 {
+            u64::from_be_bytes(body[off_at..off_at + 8].try_into().ok()?)
+        } else {
+            u64::from(u32::from_be_bytes(
+                body[off_at..off_at + 4].try_into().ok()?,
+            ))
+        };
+        let &member = offsets.get(&off)?;
+        let nul = body[name_pos..].iter().position(|&b| b == 0)?;
+        let symbol = std::str::from_utf8(&body[name_pos..name_pos + nul]).ok()?;
+        name_pos += nul + 1;
+        entries.push((symbol, member));
+    }
+    Some(entries)
+}
+
+fn gnu_extended_name(table: &[u8], offset: usize) -> Result<String> {
+    let rest = table.get(offset..).ok_or_else(|| {
+        Error::new(
+            ErrorKind::InvalidInput,
+            "GNU ar extended name offset out of range",
+        )
+    })?;
+    let end = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+    let mut slice = &rest[..end];
+    if let Some(stripped) = slice.strip_suffix(b"/") {
+        slice = stripped;
+    }
+    if slice.is_empty() || slice.contains(&0) {
+        return fail_kind(ErrorKind::InvalidInput, "invalid GNU ar extended name");
+    }
+    std::str::from_utf8(slice)
+        .map(str::to_owned)
+        .map_err(|_| Error::new(ErrorKind::InvalidInput, "non-UTF8 GNU ar extended name"))
+}
+
+enum ArchiveIndex<'a> {
+    Bsd { is_64: bool, body: &'a [u8] },
+    Sysv { is_64: bool, body: &'a [u8] },
+}
+
+/// Read a BSD or GNU/SysV ar archive. Supports BSD `#1/<len>` and GNU `//` +
+/// `/<offset>` extended member names. When a valid `__.SYMDEF*`, `/`, or
+/// `/SYM64/` symbol table is present, members stay lazy until demanded by
+/// extraction; otherwise every member is eagerly validated in input order.
 pub(crate) fn archive<'a>(name: &str, bytes: &'a [u8], retain_debug: bool) -> Result<Archive<'a>> {
     let r = Reader(bytes);
     if r.bytes(0, 8)? != b"!<arch>\n" {
-        return fail("expected BSD ar archive");
+        return fail_kind(ErrorKind::InvalidInput, "expected ar archive");
     }
     let mut at = 8;
     let mut first_member = true;
-    let mut symdef: Option<(bool, &'a [u8])> = None;
+    let mut index: Option<ArchiveIndex<'a>> = None;
+    let mut gnu_names: Option<&'a [u8]> = None;
     let mut raw_members: Vec<(u64, String, &'a [u8])> = Vec::new();
     while at < bytes.len() {
         let header = r.bytes(at, 60)?;
         if &header[58..] != b"`\n" {
-            return fail(format!("{name}: invalid archive header"));
+            return fail_kind(
+                ErrorKind::InvalidInput,
+                format!("{name}: invalid archive header"),
+            );
         }
         let raw = std::str::from_utf8(&header[..16])
-            .map_err(|_| "invalid archive name")?
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid archive name"))?
             .trim();
         let size: usize = std::str::from_utf8(&header[48..58])
-            .map_err(|_| "invalid ar size")?
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid ar size"))?
             .trim()
             .parse()
-            .map_err(|_| "invalid ar size")?;
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid ar size"))?;
         let data = r.bytes(at + 60, size)?;
-        let (member, body) = if let Some(len) = raw.strip_prefix("#1/") {
-            let len: usize = len.parse().map_err(|_| "invalid BSD ar name length")?;
-            if len > data.len() {
-                return fail("truncated ar extended name");
+        if raw == "//" {
+            gnu_names = Some(data);
+        } else if matches!(raw, "/" | "/SYM64/" | "/SYM64") {
+            if first_member {
+                index = Some(ArchiveIndex::Sysv {
+                    is_64: raw != "/",
+                    body: data,
+                });
             }
-            (Reader(data).string(0, len)?, &data[len..])
         } else {
-            (raw.trim_end_matches('/').into(), data)
-        };
-        if first_member
-            && matches!(
-                member.as_str(),
-                "__.SYMDEF" | "__.SYMDEF SORTED" | "__.SYMDEF_64" | "__.SYMDEF_64 SORTED"
-            )
-        {
-            symdef = Some((member.starts_with("__.SYMDEF_64"), body));
-        } else if !member.starts_with("__.SYMDEF")
-            && !matches!(member.as_str(), "" | "/" | "/SYM64")
-        {
-            raw_members.push((at as u64, format!("{name}({member})"), body));
+            let (member, body) = if let Some(len) = raw.strip_prefix("#1/") {
+                let len: usize = len.parse().map_err(|_| {
+                    Error::new(ErrorKind::InvalidInput, "invalid BSD ar name length")
+                })?;
+                if len > data.len() {
+                    return fail_kind(ErrorKind::InvalidInput, "truncated ar extended name");
+                }
+                (Reader(data).string(0, len)?, &data[len..])
+            } else if let Some(off) = raw.strip_prefix('/') {
+                let off: usize = off.parse().map_err(|_| {
+                    Error::new(ErrorKind::InvalidInput, "invalid GNU ar name offset")
+                })?;
+                let table = gnu_names.ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::InvalidInput,
+                        "GNU ar extended name without string table",
+                    )
+                })?;
+                (gnu_extended_name(table, off)?, data)
+            } else {
+                (raw.trim_end_matches('/').into(), data)
+            };
+            if first_member
+                && matches!(
+                    member.as_str(),
+                    "__.SYMDEF" | "__.SYMDEF SORTED" | "__.SYMDEF_64" | "__.SYMDEF_64 SORTED"
+                )
+            {
+                index = Some(ArchiveIndex::Bsd {
+                    is_64: member.starts_with("__.SYMDEF_64"),
+                    body,
+                });
+            } else if !member.starts_with("__.SYMDEF") && !member.is_empty() {
+                raw_members.push((at as u64, format!("{name}({member})"), body));
+            }
         }
         first_member = false;
         at = (at + 60 + size + 1) & !1;
     }
-    if let Some((is_64, symdef_body)) = symdef {
+    if let Some(index) = index {
         let mut offsets = crate::fx::Map::default();
         offsets.reserve(raw_members.len());
         for (i, &(offset, _, _)) in raw_members.iter().enumerate() {
             offsets.insert(offset, i);
         }
-        if let Some(entries) = parse_symdef(symdef_body, is_64, &offsets) {
+        let entries = match index {
+            ArchiveIndex::Bsd { is_64, body } => parse_symdef(body, is_64, &offsets),
+            ArchiveIndex::Sysv { is_64, body } => parse_sysv_symtab(body, is_64, &offsets),
+        };
+        if let Some(entries) = entries {
             let members = raw_members
                 .into_iter()
                 .map(|(_, member_name, body)| ArchiveMember::Lazy {
@@ -842,7 +944,7 @@ pub(crate) fn archive<'a>(name: &str, bytes: &'a [u8], retain_debug: bool) -> Re
     let mut members = Vec::with_capacity(raw_members.len());
     for (_, member_name, body) in raw_members {
         let object = Object::read(&member_name, body, retain_debug, ObjectRead::Packed)
-            .map_err(|e| format!("{member_name}: {e}"))?;
+            .map_err(|e| e.with_context(&member_name))?;
         members.push(ArchiveMember::Parsed(object));
     }
     Ok(Archive {
@@ -1137,5 +1239,112 @@ mod tests {
         }
         assert!(read(&[6]).is_err());
         assert!(read(&[1, 2]).is_err());
+    }
+
+    fn ar_member(name: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(60 + body.len() + 1);
+        let header = format!(
+            "{name:<16}0           0     0     100644  {:<10}`\n",
+            body.len()
+        );
+        assert_eq!(header.len(), 60);
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(body);
+        if out.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+        out
+    }
+
+    #[test]
+    fn gnu_archive_supports_extended_names_and_sysv_symbol_tables() {
+        let helper =
+            keel_asm::assemble_object(".text\n.globl _helper\n_helper:\nmov w0, #42\nret\n")
+                .unwrap();
+        let main =
+            keel_asm::assemble_object(".text\n.globl _main\n_main:\nbl _helper\nret\n").unwrap();
+        let long_a = "very_long_helper_object_name.o";
+        let long_b = "another_unused_corrupt_member_name.o";
+        let strtab = format!("{long_a}/\n{long_b}/\n");
+        let off_b = long_a.len() + 2;
+
+        // 1. Unindexed GNU archive with `//` extended names and `/offset` member.
+        let mut unindexed = b"!<arch>\n".to_vec();
+        unindexed.extend_from_slice(&ar_member("//", strtab.as_bytes()));
+        unindexed.extend_from_slice(&ar_member("/0", &helper));
+        let parsed = archive("libgnu.a", &unindexed, false).unwrap();
+        assert!(parsed.index.is_none());
+        assert_eq!(parsed.members.len(), 1);
+        let obj = parsed.members.into_iter().next().unwrap().into_object();
+        assert_eq!(obj.name, format!("libgnu.a({long_a})"));
+
+        // 2. Indexed GNU/SysV archive (`/` 32-bit and `/SYM64/` 64-bit) with
+        //    `//` extended names: unreferenced corrupt member stays lazy and
+        //    linking succeeds!
+        for is_64 in [false, true] {
+            let sym_name = if is_64 { "/SYM64/" } else { "/" };
+            let strtab_member = ar_member("//", strtab.as_bytes());
+            let word = if is_64 { 8 } else { 4 };
+            let symtab_body_len = word + word + "_helper\0".len();
+            let symtab_member_len = (60 + symtab_body_len + 1) & !1;
+            let helper_offset = (8 + symtab_member_len + strtab_member.len()) as u64;
+
+            let mut symtab = Vec::new();
+            if is_64 {
+                symtab.extend_from_slice(&1u64.to_be_bytes());
+                symtab.extend_from_slice(&helper_offset.to_be_bytes());
+            } else {
+                symtab.extend_from_slice(&1u32.to_be_bytes());
+                symtab.extend_from_slice(&(helper_offset as u32).to_be_bytes());
+            }
+            symtab.extend_from_slice(b"_helper\0");
+
+            let mut ar = b"!<arch>\n".to_vec();
+            ar.extend_from_slice(&ar_member(sym_name, &symtab));
+            ar.extend_from_slice(&strtab_member);
+            assert_eq!(ar.len() as u64, helper_offset);
+            ar.extend_from_slice(&ar_member("/0", &helper));
+            ar.extend_from_slice(&ar_member(&format!("/{off_b}"), b"not a valid mach-o"));
+
+            let parsed = archive("libgnu.a", &ar, false).unwrap();
+            assert_eq!(parsed.index, Some(vec![("_helper", 0)]));
+            assert_eq!(parsed.members.len(), 2);
+
+            // End-to-end Mach-O link extracts only `_helper` and ignores the corrupt member.
+            let exe = crate::link(
+                &[
+                    crate::Input {
+                        name: "main.o",
+                        bytes: &main,
+                    },
+                    crate::Input {
+                        name: "libgnu.a",
+                        bytes: &ar,
+                    },
+                ],
+                crate::Options {
+                    dylibs: vec![crate::Dylib {
+                        install_name: "/usr/lib/libSystem.B.dylib".into(),
+                        exports: Default::default(),
+                        weak_exports: Default::default(),
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(!exe.bytes.is_empty());
+        }
+
+        // 3. Invalid `/offset` without `//` table or out-of-range offset fails with InvalidInput.
+        let mut missing_table = b"!<arch>\n".to_vec();
+        missing_table.extend_from_slice(&ar_member("/0", &helper));
+        let err = archive("bad.a", &missing_table, false).err().unwrap();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+
+        let mut oob = b"!<arch>\n".to_vec();
+        oob.extend_from_slice(&ar_member("//", b"short.o/\n"));
+        oob.extend_from_slice(&ar_member("/999", &helper));
+        let err = archive("bad.a", &oob, false).err().unwrap();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 }

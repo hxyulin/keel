@@ -705,11 +705,11 @@ impl Table {
         }
         let section = &sections[section];
         let stop = section
-            .offset
+            .file_offset
             .checked_add(section.size)
             .ok_or(".sframe: section bounds overflow")?;
         let data = bytes
-            .get_mut(section.offset as usize..stop as usize)
+            .get_mut(section.file_offset as usize..stop as usize)
             .ok_or(".sframe: section outside output image")?;
         if data.len() != HEADER + INDEX * self.functions.len() + self.header.fre_len as usize {
             return Err(".sframe: output size disagrees with validated layout".into());
@@ -1081,6 +1081,7 @@ mod tests {
             bss: false,
             data: vec![0; 100].into(),
             offset: 0,
+            file_offset: 0,
         };
         let sections = vec![section("original"), section("winner")];
         let unit = |value: usize| Unit {

@@ -17,7 +17,7 @@ fn fail<T>(s: impl Into<String>) -> Result<T> {
 #[path = "../src/parallel.rs"]
 mod parallel;
 #[allow(dead_code)]
-#[path = "../src/sign.rs"]
+#[path = "../src/macho/sign.rs"]
 mod sign;
 // The included source's existing unit tests refer to these crate-root names.
 #[cfg(test)]

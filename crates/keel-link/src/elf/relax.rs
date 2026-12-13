@@ -40,11 +40,11 @@ impl Fields {
 /// inside this executable. Its default layout fits in 512 MiB, so any two
 /// section/common addresses are within PC32 reach. Absolute, undefined and
 /// imported symbols keep GOT addressing, including undefined weak symbols.
-pub(super) fn got_loads(
-    sections: &mut [Section],
-    units: &mut [Unit],
-    globals: &Globals,
-    imports: &BTreeMap<String, dynamic::Import>,
+pub(super) fn got_loads<'a>(
+    sections: &mut [Section<'_>],
+    units: &mut [Unit<'a>],
+    globals: &Globals<'a>,
+    imports: &BTreeMap<&'a str, dynamic::Import<'a>>,
 ) -> Result<()> {
     let selected = selected::Index::new(units, globals, imports);
     let mut edits = Vec::new();

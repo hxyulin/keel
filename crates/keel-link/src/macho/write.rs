@@ -1,5 +1,5 @@
+use super::*;
 use crate::aarch64_fields;
-use crate::*;
 use keel_util::leb128;
 use read::{Fixup, Operation, Reader, Reloc};
 
@@ -550,7 +550,7 @@ impl<'data> Linker<'data> {
         let parallel_pages = if jit {
             Some(Vec::new())
         } else {
-            crate::sign::parallel_hash(&spans, image_size)
+            super::sign::parallel_hash(&spans, image_size)
         };
         let mut end = 0;
         for (i, &(offset, data)) in spans.iter().enumerate() {
@@ -566,7 +566,7 @@ impl<'data> Linker<'data> {
         if end > image_size {
             return fail("section exceeds output layout");
         }
-        let mut pages = crate::sign::PageHashes::default();
+        let mut pages = super::sign::PageHashes::default();
         if !jit || !write_image(output, &spans, image_size)? {
             let mut write = |data: &[u8]| -> Result<()> {
                 output.write_all(data).map_err(|e| e.to_string())?;
@@ -792,7 +792,7 @@ impl<'data> Linker<'data> {
                 // the next value above its start.
                 let mut starts = vec![Vec::new(); object.sections.len() + 1];
                 for s in object.symbols.iter() {
-                    if !crate::gc::temporary_label(&s.name)
+                    if !super::gc::temporary_label(&s.name)
                         && let Some(values) = starts.get_mut(s.section)
                     {
                         values.push(s.value);
@@ -819,7 +819,7 @@ impl<'data> Linker<'data> {
                         );
                         continue;
                     }
-                    if symbol.kind & 0xe != 0xe || crate::gc::temporary_label(&symbol.name) {
+                    if symbol.kind & 0xe != 0xe || super::gc::temporary_label(&symbol.name) {
                         continue;
                     }
                     if symbol.kind & 1 != 0
@@ -1728,7 +1728,10 @@ impl<'data> Linker<'data> {
                             && !((value as i64) >= i32::MIN as i64
                                 && (value as i64) <= u32::MAX as i64)
                         {
-                            return fail("32-bit difference relocation overflow");
+                            return fail_kind(
+                                ErrorKind::RelocationOverflow,
+                                "32-bit difference relocation overflow",
+                            );
                         }
                         data.to_mut()[at..at + (r.width as usize)]
                             .copy_from_slice(&value.to_le_bytes()[..(r.width as usize)]);
@@ -1821,8 +1824,12 @@ impl<'data> Linker<'data> {
                                 let delta =
                                     i128::from(value) + i128::from(extra) + i128::from(encoded)
                                         - i128::from(location);
-                                aarch64_fields::branch26(word, delta)
-                                    .ok_or("BRANCH26 out of range (no branch islands yet)")?
+                                aarch64_fields::branch26(word, delta).ok_or_else(|| {
+                                    Error::new(
+                                        ErrorKind::RelocationOverflow,
+                                        "BRANCH26 out of range (no branch islands yet)",
+                                    )
+                                })?
                             }
                             3 | 5 | 8 => {
                                 if word & 0x9f000000 != 0x90000000 {
@@ -1833,7 +1840,9 @@ impl<'data> Linker<'data> {
                                     i128::from(value) + i128::from(extra),
                                     i128::from(location),
                                 )
-                                .ok_or("ADRP out of range")?
+                                .ok_or_else(|| {
+                                    Error::new(ErrorKind::RelocationOverflow, "ADRP out of range")
+                                })?
                             }
                             4 | 6 | 9 => {
                                 let scale = if let Some(scale) =
@@ -1860,7 +1869,10 @@ impl<'data> Linker<'data> {
                                 // may leave nonzero placeholder words in LSDA/CIE data.
                                 let delta = i128::from(value) - i128::from(location);
                                 let Ok(delta) = i32::try_from(delta) else {
-                                    return fail("POINTER_TO_GOT overflow");
+                                    return fail_kind(
+                                        ErrorKind::RelocationOverflow,
+                                        "POINTER_TO_GOT overflow",
+                                    );
                                 };
                                 delta as u32
                             }
@@ -1869,11 +1881,14 @@ impl<'data> Linker<'data> {
                         data.to_mut()[at..at + 4].copy_from_slice(&patched.to_le_bytes());
                     }
                     _ => {
-                        return fail(format!(
-                            "unsupported arm64 relocation type {} at {:#x} (unsupported TLS/authentication form)",
-                            r.kind,
-                            (r.offset as usize)
-                        ));
+                        return fail_kind(
+                            ErrorKind::Unsupported,
+                            format!(
+                                "unsupported arm64 relocation type {} at {:#x} (unsupported TLS/authentication form)",
+                                r.kind,
+                                (r.offset as usize)
+                            ),
+                        );
                     }
                 }
             }
@@ -2627,7 +2642,7 @@ mod tests {
             .collect();
         let mut linker = crate::parallel::FORCED_WORKERS.with(|limit| {
             let saved = limit.replace(Some(workers));
-            let linker = crate::prepare_linker(
+            let linker = super::prepare_linker(
                 &inputs,
                 Options {
                     dylibs: vec![Dylib {
@@ -2696,8 +2711,8 @@ mod tests {
             let at = object.sections[0].fixups[4097].offset as usize;
             object.sections[0].data[at..at + 4].fill(0);
         }
-        let object = crate::read::Object::from_owned("chunk.o".into(), object)?;
-        let mut linker = crate::prepare_with_objects(
+        let object = super::read::Object::from_owned("chunk.o".into(), object)?;
+        let mut linker = super::prepare_with_objects(
             &[],
             vec![object],
             Options {
