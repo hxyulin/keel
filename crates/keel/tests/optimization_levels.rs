@@ -127,6 +127,109 @@ fn optimized_debug_tracks_values_without_pinning_scalars() {
 }
 
 #[test]
+fn optimized_debug_describes_both_pieces_of_a_struct() {
+    use keel_ir::DebugBinding;
+    use object::{Object, ObjectSection};
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-pairs");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("input.c"),
+        r#"
+        struct Pair { long a, b; };
+        volatile long seen;
+        long local(long a, long b) {
+            struct Pair p = {a+1, b+2};
+            seen = a;
+            seen = b;
+            return p.a + p.b + seen;
+        }
+        long arg(long first, struct Pair p, long last) {
+            seen = first;
+            seen = p.a;
+            seen = p.b;
+            return p.a + p.b + seen + last;
+        }
+        extern long hide(struct Pair *);
+        long fallback(long a, long b) {
+            struct Pair changed = {a+1, b+2};
+            struct Pair escaped = {a+3, b+4};
+            volatile struct Pair saved = {a+5, b+6};
+            struct Pair early = {a, b};
+            struct Pair partial = {a+7, b+8};
+            if (a) changed.a += 42;
+            return hide(&escaped) + changed.a + saved.b + early.a
+                + *(unsigned char *)&partial.b;
+        }
+        "#,
+    )
+    .unwrap();
+    let ir = |level| {
+        let output = successful(
+            &dir,
+            &["cc", "input.c", "--emit-ir", "--verify-each", "-g", level],
+        );
+        let module = keel_ir::parse(std::str::from_utf8(&output).unwrap()).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        module
+    };
+    assert!(
+        ir("-O0")
+            .functions
+            .iter()
+            .all(|f| f.debug_values.is_empty())
+    );
+    for level in ["-O1", "-O2"] {
+        let module = ir(level);
+        for (f, position) in module.functions.iter().zip([None, Some(1)]) {
+            assert!(f.debug_vars.is_empty());
+            let p = f.debug_values.iter().find(|v| v.name == "p").unwrap();
+            assert_eq!(p.param, position);
+            assert!(matches!(p.value, Some(DebugBinding::Pair(_))));
+        }
+        let homes = &module.functions[2].debug_vars;
+        assert_eq!(
+            homes.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+            ["changed", "escaped", "saved", "early", "partial"]
+        );
+    }
+
+    for (target, level) in [
+        ("aarch64-apple-darwin", "-O1"),
+        ("aarch64-apple-darwin", "-O2"),
+        ("aarch64-unknown-linux-gnu", "-O2"),
+        ("x86_64-unknown-linux-gnu", "-O2"),
+    ] {
+        successful(
+            &dir,
+            &[
+                "cc",
+                "--target",
+                target,
+                level,
+                "-g",
+                "--emit-object",
+                "input.c",
+                "-o",
+                "input.o",
+            ],
+        );
+        let bytes = fs::read(dir.join("input.o")).unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let loc = file.section_by_name(".debug_loc").unwrap().data().unwrap();
+        // Both the local and the byval argument survive register promotion.
+        let pairs = loc
+            .windows(6)
+            .filter(|w| w[1..3] == [0x93, 8] && w[4..6] == [0x93, 8])
+            .count();
+        assert!(
+            pairs >= 2,
+            "{target} {level} produced {pairs} composite ranges"
+        );
+    }
+}
+
+#[test]
 fn levels_have_distinct_pipelines_and_last_preset_wins() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("optimization-levels");
     fs::create_dir_all(&dir).unwrap();

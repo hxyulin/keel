@@ -414,7 +414,10 @@ fn check_debug_info(module: &Module, lookup: &Names<'_>) -> Vec<VerifierError> {
                 Some(format!("has type {}, which is not defined", var.ty))
             } else if var.scope.is_some_and(|s| s.index() >= scopes) {
                 Some("has an undefined lexical scope".into())
-            } else if var.value.is_some_and(|v| v.index() >= func.num_values()) {
+            } else if var
+                .value
+                .is_some_and(|b| b.values().iter().any(|v| v.index() >= func.num_values()))
+            {
                 Some("has an unknown SSA value".into())
             } else {
                 None

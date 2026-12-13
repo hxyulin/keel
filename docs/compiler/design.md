@@ -686,7 +686,10 @@ from Apple arm64 that matter to a frontend:
   Each range starts at block entry or just after the definition. It ends
   before the last consuming sequence, which can overwrite its inputs.
   The location expression names a register or a spill at a frame-relative
-  offset. A gap means the debugger has no known location. Split allocations,
+  offset. For `dvalue "p" dt2 v3, v4`, the values describe adjacent bytes
+  in memory order. Each `DW_OP_piece` uses the byte width of its IR value.
+  The location covers only the intersection of the two live ranges. A gap
+  means the debugger has no known location. Split allocations,
   recomputed values and assignments on different control-flow paths can
   leave a variable with no ranges. These observations never reserve a
   register or stack slot. Use `-O0 -g` for editable C locals.

@@ -26,7 +26,8 @@
 //!
 //! A dvar or dparam has a fixed home in the frame. A dvalue instead
 //! observes a possibly short-lived SSA value, e.g. dvalue "x" dt0 v3
-//! or dvalue "n" dt0 v0 param 0. If the computation disappears, the
+//! or dvalue "n" dt0 v0 param 0. A pair such as dvalue "p" dt2 v1, v2
+//! describes adjacent pieces in memory order. If any piece disappears, the
 //! binding prints as dvalue "x" dt0 unavailable. Both forms can name
 //! a lexical scope with an optional trailing in ds0.
 //!
@@ -36,7 +37,7 @@
 //! names it, wherever they end up, and those of the scopes nested in it.
 //! A variable without `in` is visible in the whole function.
 
-use crate::{EntityRef, StackSlot};
+use crate::{EntityRef, StackSlot, Value};
 use std::fmt;
 
 crate::entity!(
@@ -146,14 +147,38 @@ pub struct DebugVar {
     pub scope: Option<DebugScope>,
 }
 
-/// A single source binding to an SSA value. This is an observation,
+/// One SSA value or two adjacent values in increasing memory-address order.
+/// The IR types give the byte widths. Neither piece is a source-level use.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum DebugBinding {
+    Scalar(Value),
+    Pair([Value; 2]),
+}
+
+impl DebugBinding {
+    pub fn values(&self) -> &[Value] {
+        match self {
+            Self::Scalar(v) => std::slice::from_ref(v),
+            Self::Pair(pair) => pair,
+        }
+    }
+
+    pub fn remap(self, mut map: impl FnMut(Value) -> Option<Value>) -> Option<Self> {
+        Some(match self {
+            Self::Scalar(v) => Self::Scalar(map(v)?),
+            Self::Pair([a, b]) => Self::Pair([map(a)?, map(b)?]),
+        })
+    }
+}
+
+/// A single source binding to SSA values. This is an observation,
 /// never an operand: optimization may replace or eliminate the value.
 /// An absent value still describes the variable's name and type.
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub struct DebugValue {
     pub name: String,
     pub ty: DebugType,
-    pub value: Option<crate::Value>,
+    pub value: Option<DebugBinding>,
     /// Zero-based source parameter position, or None for a local.
     pub param: Option<u32>,
     pub scope: Option<DebugScope>,
@@ -162,24 +187,26 @@ pub struct DebugValue {
 impl DebugValue {
     /// A replacement can compute the same bits *before* this assignment.
     /// Only the original definition anchors the start of the location.
-    pub fn live_value(&self, f: &crate::Function) -> Option<crate::Value> {
-        self.value.filter(|&v| {
-            !matches!(f.value_def(v), crate::ValueDef::Alias(_)) && f.is_value_defined(v)
+    pub fn live_value(&self, f: &crate::Function) -> Option<DebugBinding> {
+        self.value.filter(|binding| {
+            binding.values().iter().all(|&v| {
+                !matches!(f.value_def(v), crate::ValueDef::Alias(_)) && f.is_value_defined(v)
+            })
         })
     }
 }
 
-pub(crate) struct DebugValueLine<'a>(pub &'a DebugValue, pub Option<crate::Value>);
+pub(crate) struct DebugValueLine<'a>(pub &'a DebugValue, pub Option<DebugBinding>);
 
 impl fmt::Display for DebugValueLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("dvalue ")?;
         quoted(f, &self.0.name)?;
         write!(f, " {} ", self.0.ty)?;
-        if let Some(v) = self.1 {
-            write!(f, "{v}")?;
-        } else {
-            f.write_str("unavailable")?;
+        match self.1 {
+            Some(DebugBinding::Scalar(v)) => write!(f, "{v}")?,
+            Some(DebugBinding::Pair([a, b])) => write!(f, "{a}, {b}")?,
+            None => f.write_str("unavailable")?,
         }
         if let Some(n) = self.0.param {
             write!(f, " param {n}")?;

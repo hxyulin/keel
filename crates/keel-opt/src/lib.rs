@@ -128,6 +128,7 @@ mod short_record_copies;
 mod simplify_cfg;
 mod small_memory;
 mod stack_address;
+pub use stack_promote::promote_debug_pairs;
 mod stack_cache;
 mod stack_copies;
 mod stack_forward;

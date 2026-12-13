@@ -205,6 +205,10 @@ pub(crate) fn promote<L: ArgumentLocation>(
 
     let params = params.to_vec();
     let out = f.to_mut();
+    // Record only this ABI rewrite. Following pre-existing aliases could
+    // expose a later assignment at function entry.
+    let debug_params = out.debug_values.iter().any(|v| v.param.is_some());
+    let mut replacements = FxHashMap::default();
     for i in (0..params.len()).rev() {
         out.remove_block_param(entry, i);
     }
@@ -214,6 +218,9 @@ pub(crate) fn promote<L: ArgumentLocation>(
             let new = out.append_block_param(entry, out.value_type(v));
             if out.resolve(v) == v {
                 out.replace_all_uses(v, new);
+                if debug_params {
+                    replacements.insert(v, new);
+                }
             }
             continue;
         };
@@ -223,11 +230,21 @@ pub(crate) fn promote<L: ArgumentLocation>(
         for (load, offset, ty) in reads.loads {
             let register = registers[offset / pieces.width()];
             let value = read_piece(out, load, register, offset % pieces.width(), ty);
+            if debug_params && out.inst_block(load) == entry && out.inst_loc(load).is_none() {
+                replacements.insert(out.first_result(load), value);
+            }
             out.replace_all_uses(out.first_result(load), value);
             out.remove_inst(load);
         }
         for inst in reads.offsets {
             out.remove_inst(inst);
+        }
+    }
+    for var in &mut out.debug_values {
+        if var.param.is_some()
+            && let Some(binding) = var.value
+        {
+            var.value = binding.remap(|v| Some(*replacements.get(&v).unwrap_or(&v)));
         }
     }
 }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::regalloc::{Allocation, Loc};
 use crate::select::Selection;
-use keel_ir::ValueDef;
+use keel_ir::{DebugBinding, ValueDef};
 
 #[derive(Default)]
 pub(crate) struct Locations {
@@ -40,43 +40,59 @@ impl SourceLocations {
         });
         let mut lists = Vec::new();
         let mut bindings = FxHashMap::default();
-        let by_variable = func
+        let mut track = |value, lists: &mut Vec<ValueList>| {
+            if split.contains(&value) || func.value_type(value).bytes().is_some_and(|n| n > 8) {
+                return None;
+            }
+            if let Some(&index) = bindings.get(&value) {
+                return Some(index);
+            }
+            let mut expr = Vec::new();
+            match alloc.loc(value)? {
+                Loc::Reg(r) => expr.push(0x50 + register(r)), // DW_OP_regN
+                Loc::FReg(r) => expr.extend_from_slice(&[0x90, float_base + r]), // DW_OP_regx
+                Loc::Stack(slot) => {
+                    expr.push(0x91); // DW_OP_fbreg
+                    keel_util::leb128::signed(&mut expr, spill(slot)?.into());
+                }
+                Loc::Remat(_) => return None,
+            }
+            let index = lists.len();
+            lists.push(ValueList {
+                expression: expr,
+                ranges: Vec::new(),
+            });
+            bindings.insert(value, index);
+            Some(index)
+        };
+        let mut pairs = Vec::new();
+        let mut by_variable: Vec<_> = func
             .debug_values
             .iter()
-            .map(|var| {
-                let value = var.live_value(func)?;
-                if split.contains(&value) || func.value_type(value).bytes().is_some_and(|n| n > 8) {
-                    return None;
+            .enumerate()
+            .map(|(id, var)| match var.live_value(func)? {
+                DebugBinding::Scalar(v) => track(v, &mut lists),
+                DebugBinding::Pair(pair) => {
+                    pairs.push((id, pair));
+                    None
                 }
-                if let Some(&index) = bindings.get(&value) {
-                    return Some(index);
-                }
-                let mut expr = Vec::new();
-                match alloc.loc(value)? {
-                    Loc::Reg(r) => expr.push(0x50 + register(r)), // DW_OP_regN
-                    Loc::FReg(r) => expr.extend_from_slice(&[0x90, float_base + r]), // DW_OP_regx
-                    Loc::Stack(slot) => {
-                        expr.push(0x91); // DW_OP_fbreg
-                        keel_util::leb128::signed(&mut expr, spill(slot)?.into());
-                    }
-                    Loc::Remat(_) => return None,
-                }
-                let index = lists.len();
-                lists.push(ValueList {
-                    expression: expr,
-                    ranges: Vec::new(),
-                });
-                bindings.insert(value, index);
-                Some(index)
             })
             .collect();
+        // A piece may also have a scalar name. Build its ranges just once,
+        // keeping unnamed pieces only until the intersections are known.
+        let scalar_count = lists.len();
+        for &(_, pair) in &pairs {
+            for v in pair {
+                track(v, &mut lists);
+            }
+        }
         if bindings.is_empty() {
             return None;
         }
-        self.value_marks.resize(func.num_insts(), false);
         let mut seen = FxHashSet::default();
         let mut transfers = FxHashMap::<Loc, Vec<usize>>::default();
-        for block in crate::profile_layout::layout(func, alloc.order.clone()) {
+        let order = crate::profile_layout::layout(func, alloc.order.clone());
+        for &block in &order {
             seen.clear();
             let insts = func.block_insts(block);
             // A call can save a register in its own temporary spill slot,
@@ -115,8 +131,6 @@ impl SourceLocations {
                     }
                     let mut range = |lo: usize, hi: usize| {
                         if lo < hi {
-                            self.value_marks[insts[lo].index()] = true;
-                            self.value_marks[insts[hi].index()] = true;
                             lists[i].ranges.push((insts[lo], insts[hi]));
                         }
                     };
@@ -136,6 +150,41 @@ impl SourceLocations {
                 });
             }
         }
+        if !pairs.is_empty() {
+            let mut rank = vec![0; func.num_blocks()];
+            for (i, block) in order.iter().enumerate() {
+                rank[block.index()] = i;
+            }
+            let key = |i: Inst| (rank[func.inst_block(i).index()], func.inst_index(i));
+            let mut composites = Vec::new();
+            for (id, pair) in pairs {
+                let [Some(&a), Some(&b)] = pair.map(|v| bindings.get(&v)) else {
+                    continue;
+                };
+                let ranges = intersect(&lists[a].ranges, &lists[b].ranges, key);
+                if ranges.is_empty() {
+                    continue;
+                }
+                let mut expression = Vec::new();
+                for (v, i) in pair.into_iter().zip([a, b]) {
+                    expression.extend_from_slice(&lists[i].expression);
+                    // Both native DWARF targets have eight-byte pointers.
+                    let bytes = func.value_type(v).bytes().unwrap_or(8);
+                    expression.extend_from_slice(&[0x93, bytes as u8]); // DW_OP_piece
+                }
+                by_variable[id] = Some(scalar_count + composites.len());
+                composites.push(ValueList { expression, ranges });
+            }
+            lists.truncate(scalar_count);
+            lists.extend(composites);
+        }
+        self.value_marks.resize(func.num_insts(), false);
+        for list in &lists {
+            for &(lo, hi) in &list.ranges {
+                self.value_marks[lo.index()] = true;
+                self.value_marks[hi.index()] = true;
+            }
+        }
         Some(Box::new(Locations { by_variable, lists }))
     }
 
@@ -151,6 +200,30 @@ impl SourceLocations {
         }
         self.emit(out, &f.name, prefix, f.inst_loc(inst));
     }
+}
+
+// Both streams follow emitted block order. A transfer or last use of
+// either piece ends the composite, even if its sibling stays live.
+fn intersect(
+    mut left: &[(Inst, Inst)],
+    mut right: &[(Inst, Inst)],
+    key: impl Fn(Inst) -> (usize, usize),
+) -> Vec<(Inst, Inst)> {
+    let mut ranges = Vec::new();
+    while let (Some(&(a, b)), Some(&(c, d))) = (left.first(), right.first()) {
+        let lo = if key(a) > key(c) { a } else { c };
+        let hi = if key(b) < key(d) { b } else { d };
+        if key(lo) < key(hi) {
+            ranges.push((lo, hi));
+        }
+        if b == hi {
+            left = &left[1..];
+        }
+        if d == hi {
+            right = &right[1..];
+        }
+    }
+    ranges
 }
 
 pub(super) fn emit_lists<T: Sink>(
@@ -223,11 +296,13 @@ mod tests {
         let module = keel_ir::parse(
             r#"
 dtype dt0 = base "int" signed 4
+dtype dt1 = struct "Pair" 8 { "a" dt0 0, "b" dt0 4 }
 decl @checkpoint()
 func @demo(i32, i32) -> i32 {
     dvalue "a" dt0 v0 param 0
     dvalue "b" dt0 v1 param 1
     dvalue "copy" dt0 v0
+    dvalue "both" dt1 v0, v1
 block0(v0:i32, v1:i32):
     v2 = iadd v0, v1
     call @checkpoint()
@@ -259,7 +334,7 @@ block0(v0:i32, v1:i32):
         let locations = source
             .plan_values(f, &alloc, &Selection::default(), |r| r, 64, |_| Some(-8))
             .unwrap();
-        assert_eq!(locations.by_variable, [Some(0), Some(1), Some(0)]);
+        assert_eq!(locations.by_variable, [Some(0), Some(1), Some(0), Some(2)]);
         assert_eq!(locations.lists[0].expression, [0x59]);
         assert_eq!(
             locations.lists[0].ranges,
@@ -267,5 +342,10 @@ block0(v0:i32, v1:i32):
         );
         assert_eq!(locations.lists[1].expression, [0x91, 0x78]);
         assert_eq!(locations.lists[1].ranges, [(insts[0], insts[2])]);
+        assert_eq!(
+            locations.lists[2].expression,
+            [0x59, 0x93, 4, 0x91, 0x78, 0x93, 4]
+        );
+        assert_eq!(locations.lists[2].ranges, [(insts[0], insts[1])]);
     }
 }

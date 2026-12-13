@@ -303,7 +303,9 @@ pub(super) fn inline_call_before(
     }
     for var in &callee.debug_values {
         let mut var = var.clone();
-        var.value = var.live_value(callee).and_then(|v| values.get(v));
+        var.value = var
+            .live_value(callee)
+            .and_then(|b| b.remap(|v| values.get(v)));
         var.scope = Some(var.scope.map_or(root, |s| scopes[s.index()]));
         var.param = None;
         caller.debug_values.push(var);
@@ -414,9 +416,11 @@ mod byval_tests {
             r#"
 file f0 = "inline.c"
 dtype dt0 = base "int" signed 4
+dtype dt1 = struct "Pair" 8 { "a" dt0 0, "b" dt0 4 }
 func @callee(i32) -> i32 {
     dvalue "arg" dt0 v0 param 0
     dvalue "dead" dt0 v1
+    dvalue "pair" dt1 v0, v1
 block0(v0: i32):
     v1 = iadd v0, v0 !f0:2:4
     return v0 !f0:3:4
@@ -438,10 +442,24 @@ block0(v0:i32):
                 .iter()
                 .all(|v| v.param.is_none() && v.scope.is_some())
         );
-        let mapped = caller.debug_values[1].value.unwrap();
+        let keel_ir::DebugBinding::Scalar(mapped) = caller.debug_values[1].value.unwrap() else {
+            panic!()
+        };
         assert!(caller.is_value_defined(mapped));
+        let keel_ir::DebugBinding::Scalar(arg) = caller.debug_values[0].value.unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            caller.debug_values[2].value,
+            Some(keel_ir::DebugBinding::Pair([arg, mapped]))
+        );
         assert!(crate::dce::run(caller));
         assert!(!caller.is_value_defined(mapped));
+        assert!(
+            caller
+                .to_string()
+                .contains("dvalue \"pair\" dt1 unavailable in ds0")
+        );
         assert!(
             caller
                 .to_string()

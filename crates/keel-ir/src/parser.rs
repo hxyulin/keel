@@ -1258,9 +1258,16 @@ impl<'a> Parser<'a> {
         while self.eat(&Tok::Ident("dvalue")) {
             let name = self.string("a variable name")?;
             let ty = self.debug_type_ref()?;
-            let value = (!self.eat(&Tok::Ident("unavailable")))
-                .then(|| self.value(&mut names))
-                .transpose()?;
+            let value = if self.eat(&Tok::Ident("unavailable")) {
+                None
+            } else {
+                let a = self.value(&mut names)?;
+                Some(if self.eat(&Tok::Punct(',')) {
+                    crate::DebugBinding::Pair([a, self.value(&mut names)?])
+                } else {
+                    crate::DebugBinding::Scalar(a)
+                })
+            };
             let param = self
                 .eat(&Tok::Ident("param"))
                 .then(|| self.u32("a parameter index"))
@@ -2588,7 +2595,9 @@ fn build(
     func.debug_loc = debug_loc;
     func.debug_scopes = debug_scopes;
     for var in &mut debug_values {
-        var.value = var.value.map(|v| value_map[v.index()]);
+        var.value = var
+            .value
+            .and_then(|b| b.remap(|v| Some(value_map[v.index()])));
     }
     func.debug_values = debug_values;
     for (var, ty, slot, param, indirect, scope, loc) in debug_vars {

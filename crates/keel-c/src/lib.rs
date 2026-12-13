@@ -195,7 +195,7 @@ pub struct LanguageOptions {
     /// Emit source line tables without retaining local variables or types.
     pub line_tables_only: bool,
     /// With [`Options::debug_info`], use SSA for eligible scalars and
-    /// describe their values wherever a location is known.
+    /// two-piece structures. Describe them wherever their locations are known.
     pub optimized_debug: bool,
     /// The character types used by this translation unit.
     pub character_types: CharacterTypes,

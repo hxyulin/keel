@@ -41,6 +41,100 @@ pub(crate) fn run_with_empty_barriers(f: &mut Function) -> bool {
     crate::stack_cache::promote(f) || changed
 }
 
+/// Promote a C debug home initialized by two adjacent values in the entry
+/// block. The frontend supplies each initializer's last instruction. Require
+/// every read to match a piece exactly, even at tiers without stack promotion.
+/// On success the caller replaces the fixed home with the returned observation.
+pub fn promote_debug_pairs(
+    f: &mut Function,
+    mut pending: FxHashMap<StackSlot, Inst>,
+) -> FxHashMap<StackSlot, [Value; 2]> {
+    let mut pairs = FxHashMap::default();
+    if pending.is_empty() || f.attrs.preserve_memory_faults {
+        return pairs;
+    }
+    let insts: Vec<_> = f.layout_insts().map(|(_, i)| i).collect();
+    if insts
+        .iter()
+        .any(|&i| stack_address::observes_frame(f, i, false))
+    {
+        return pairs;
+    }
+    let addresses = stack_address::discover(f, insts.iter().copied(), None);
+    let mut first = FxHashMap::default();
+    let mut accesses = Vec::new();
+    for i in insts {
+        stack_address::for_each_use::<false>(
+            f,
+            i,
+            &addresses,
+            |_| true,
+            |slot, offset, ty| {
+                let Some(&last) = pending.get(&slot) else {
+                    return;
+                };
+                let block = f.inst_block(i);
+                match (f.inst_data(i), ty) {
+                    (InstData::Store { value, .. }, Some(ty))
+                        if Some(block) == f.entry_block()
+                            && !pairs.contains_key(&slot)
+                            && max_width(ty) <= 8
+                            && access_end(f, slot, offset, max_width(ty)).is_some() =>
+                    {
+                        accesses.push((block, i, slot, None));
+                        if i != last {
+                            // Disregard zero-fill stores preceding the actual fields.
+                            first.insert(slot, (offset, max_width(ty), *value, i));
+                            return;
+                        }
+                        if let Some(&(0, width, a, previous)) = first.get(&slot)
+                        && offset == width
+                        && offset + max_width(ty) == f.stack_slot(slot).size as usize
+                        // An older definition could predate the declaration.
+                        && let keel_ir::ValueDef::Result(def, _) = f.value_def(*value)
+                        && f.inst_block(def) == block && f.inst_index(def) > f.inst_index(previous)
+                        {
+                            pairs.insert(slot, [a, *value]);
+                            return;
+                        }
+                    }
+                    (InstData::Load { .. }, Some(ty)) => {
+                        if let Some(&[a, b]) = pairs.get(&slot)
+                            && (offset == 0 || offset == max_width(f.value_type(a)))
+                            && let v = if offset == 0 { a } else { b }
+                            && f.value_type(v) == ty
+                            && f.resolve(f.first_result(i)) == f.first_result(i)
+                        {
+                            accesses.push((block, i, slot, Some(v)));
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                pending.remove(&slot);
+                pairs.remove(&slot);
+            },
+        );
+    }
+    if !pairs.is_empty() {
+        let mut dead = Vec::new();
+        for group in accesses.chunk_by(|a, b| a.0 == b.0) {
+            dead.clear();
+            for &(_, i, slot, replacement) in group {
+                if pairs.contains_key(&slot) {
+                    if let Some(v) = replacement {
+                        f.replace_all_uses(f.first_result(i), v);
+                    }
+                    dead.push(i);
+                }
+            }
+            f.remove_insts(group[0].0, &dead);
+        }
+        f.debug_vars.retain(|v| !pairs.contains_key(&v.slot));
+    }
+    pairs
+}
+
 fn promote_private(
     f: &mut Function,
     large: bool,

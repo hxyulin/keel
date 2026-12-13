@@ -6,7 +6,7 @@
 //!   (arrays, structs, `&x`) gets a stack slot. That is what `mem2reg`
 //!   does in LLVM, decided up front because the parser has seen every use.
 //!   Unoptimized debug builds give named locals editable homes. Optimized
-//!   builds can describe scalar values directly in the debug metadata.
+//!   builds can describe scalars and pairs directly in the debug metadata.
 //! - **Aggregates** are handled by address: a struct-typed expression
 //!   evaluates to a pointer to its bytes, and assignment copies them.
 //! - **Only what is used is emitted.** Exported functions and objects are
@@ -891,6 +891,7 @@ impl<'p> Gen<'p> {
             def,
             locals,
             bindings: HashMap::default(),
+            aggregate_inits: HashMap::default(),
             alignments: HashMap::default(),
             sret: None,
             result: mapping.result,
@@ -1044,6 +1045,7 @@ impl<'p> Gen<'p> {
                     if fg.g.debug || def.locals[id].in_memory && !aligned {
                         let addr = fg.b.ins().stack_addr(slot);
                         fg.copy(addr, value, &def.locals[id].ty);
+                        fg.note_aggregate_init(id);
                     } else {
                         fg.locals[id] = Storage::Addr(value);
                     }
@@ -1202,6 +1204,7 @@ struct FnGen<'g, 'p, 'f> {
     def: &'f FuncDef<'p>,
     locals: Vec<Storage>,
     bindings: HashMap<Variable, Option<(Block, Value)>>,
+    aggregate_inits: HashMap<StackSlot, keel_ir::Inst>,
     /// Facts attached to distinct SSA definitions, never to a mutable C variable.
     alignments: HashMap<Value, u32>,
     sret: Option<Value>,
@@ -1669,14 +1672,46 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             .or_insert(Some((block, value)));
     }
 
+    // Record the actual end of initialization. Two later writes to the same
+    // fields must never look like the original source binding.
+    fn note_aggregate_init(&mut self, id: LocalId) {
+        if !self.g.optimized_debug || self.b.function().attrs.optnone {
+            return;
+        }
+        let local = &self.def.locals[id];
+        if let Storage::Slot(slot) = self.locals[id]
+            && local.ty.is_struct()
+            && !local.name.contains('.')
+            && self.size(&local.ty) <= 16
+            && !self.object_flags(&local.ty, &local.sugar).volatile
+            && let Some(&last) = self.b.function().block_insts(self.b.current_block()).last()
+        {
+            self.aggregate_inits.insert(slot, last);
+        }
+    }
+
     fn finish_debug_values(&mut self) {
+        use keel_ir::DebugBinding;
+        let pairs = keel_opt::promote_debug_pairs(
+            self.b.function_mut(),
+            std::mem::take(&mut self.aggregate_inits),
+        );
         for (id, local) in self.def.locals.iter().enumerate() {
-            let Storage::Var(var) = self.locals[id] else {
-                continue;
-            };
             if local.name.contains('.') || local.ty.runtime_sized() {
                 continue;
             }
+            let value = match self.locals[id] {
+                Storage::Var(var) => self
+                    .bindings
+                    .get(&var)
+                    .copied()
+                    .flatten()
+                    .map(|(_, v)| DebugBinding::Scalar(v)),
+                Storage::Slot(slot) if let Some(&pair) = pairs.get(&slot) => {
+                    Some(DebugBinding::Pair(pair))
+                }
+                _ => continue,
+            };
             let ty = self
                 .g
                 .debug_type(&local.ty, &local.sugar)
@@ -1692,7 +1727,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 .debug_values
                 .push(keel_ir::DebugValue {
                     name: local.name.to_owned(),
-                    value: self.bindings.get(&var).copied().flatten().map(|(_, v)| v),
+                    value,
                     param,
                     ty,
                     scope: local.scope.and_then(|s| self.scopes[s]),
@@ -1757,6 +1792,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 }
             }
         }
+        self.note_aggregate_init(id);
         Ok(())
     }
 }

@@ -258,8 +258,11 @@ Group membership is limited to Keel's implemented diagnostics.
 - **Debugging native code.** Use `-O0 -g` to inspect and edit locals in
   memory. With `-O1 -g`, `-O2 -g`, `-O3 -g` or `-Os -g`, Keel keeps
   eligible scalars up to eight bytes in SSA and describes their registers
-  and spills with DWARF location lists. Address-taken and volatile objects
-  keep stack homes. A debugger can report an optimized-out value, especially
+  and spills with DWARF location lists. Keel can also track a struct of
+  up to 16 bytes initialized in the entry block as two adjacent values.
+  It must be read through those same pieces and never modified or passed
+  by address. The debugger can display it while both pieces are available.
+  Volatile objects keep stack homes. A debugger can report an optimized-out value, especially
   across assignments, calls and branches. Use `-gline-tables-only` for
   source breakpoints and backtraces without local variable or type data.
   The last of `-g`, `-gline-tables-only` and `-g0` wins. Debug builds
