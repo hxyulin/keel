@@ -176,12 +176,12 @@ fn classify_eightbytes(layout: &Layout, natural_d8: bool) -> Option<Vec<Class>> 
     if size > 16 || vector_wrapper(layout).is_some() {
         return None;
     }
-    if layout.leaves().iter().any(|(_, t)| *t == Type::F80) {
-        return (layout.leaves() == [(0, Type::F80)] && size == 16)
-            .then(|| vec![Class::X87, Class::X87Up]);
+    let leaves = layout.leaves();
+    if leaves.iter().any(|(_, t)| *t == Type::F80) {
+        return (leaves == [(0, Type::F80)] && size == 16).then(|| vec![Class::X87, Class::X87Up]);
     }
     let mut classes = vec![Class::NoClass; size.div_ceil(8) as usize];
-    for (offset, ty) in layout.leaves() {
+    for (offset, ty) in leaves {
         // A naturally aligned leaf may occupy multiple eightbytes (i128).
         // D8 leaves occupy a whole naturally aligned eightbyte, independently
         // of nesting. Larger vectors still need the wrapper's SSEUP path.

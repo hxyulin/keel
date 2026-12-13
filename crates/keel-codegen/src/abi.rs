@@ -43,24 +43,41 @@ pub enum StructClass {
     Indirect,
 }
 
-pub fn classify(layout: &Layout) -> StructClass {
-    let leaves = layout.leaves();
-    if let Some(&(_, ty)) = leaves.first()
-        && (ty.is_float() || ty.is_vector())
-        && let Some(elem_bytes) = ty.bytes()
-        && leaves.len() <= 4
-        && layout.size() == (leaves.len() as u64) * u64::from(elem_bytes)
-        && leaves.iter().enumerate().all(|(i, &(offset, t))| {
-            offset == (i as u64) * u64::from(elem_bytes)
-                && (t == ty || ty.is_vector() && t.is_vector() && t.bytes() == ty.bytes())
-        })
-    {
-        return StructClass::Hfa {
-            ty,
-            count: leaves.len() as u32,
-        };
+/// Count the occupied homogeneous members without expanding arrays. A zero
+/// count array contributes alignment but has no member type.
+fn homogeneous_count(layout: &Layout, member: &mut Option<Type>) -> Option<u32> {
+    match layout {
+        Layout::Scalar(ty) if ty.is_float() || ty.is_vector() => {
+            let first = *member.get_or_insert(*ty);
+            (*ty == first || first.is_vector() && ty.is_vector() && first.bytes() == ty.bytes())
+                .then_some(1)
+        }
+        Layout::Scalar(_) => None,
+        Layout::Struct(fields) | Layout::Packed(fields) => {
+            fields.iter().try_fold(0u32, |count, field| {
+                count.checked_add(homogeneous_count(field, member)?)
+            })
+        }
+        Layout::Array(_, 0) => Some(0),
+        Layout::Array(element, n) => homogeneous_count(element, member)?.checked_mul(*n),
     }
-    match layout.size() {
+}
+
+/// Classify one AArch64 argument or return value.
+pub fn classify(layout: &Layout) -> StructClass {
+    let size = layout.size();
+    let mut member = None;
+    // With no overlapping fields, matching the total occupied size excludes
+    // both internal and trailing padding. Each register is one member wide.
+    if size <= 4 * 16
+        && let Some(count @ 1..=4) = homogeneous_count(layout, &mut member)
+        && let Some(ty) = member
+        && let Some(bytes) = ty.bytes()
+        && size == u64::from(count * bytes)
+    {
+        return StructClass::Hfa { ty, count };
+    }
+    match size {
         0 => StructClass::Gprs { count: 0 },
         size @ 1..=16 => StructClass::Gprs {
             count: size.div_ceil(8) as u32,
@@ -403,6 +420,8 @@ mod tests {
         assert_eq!(classify(&c3), StructClass::Gprs { count: 1 });
         let big = s(vec![t(Type::I64), t(Type::I64), t(Type::I64)]);
         assert_eq!(classify(&big), StructClass::Indirect);
+        let large = Layout::Array(Box::new(d2), u32::MAX);
+        assert_eq!(classify(&large), StructClass::Indirect);
     }
 
     /// The cases clang was checked against: a struct that no longer fits

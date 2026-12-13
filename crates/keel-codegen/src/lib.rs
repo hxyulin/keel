@@ -647,6 +647,21 @@ pub(crate) fn pieces(n: u64) -> impl Iterator<Item = (u64, u64)> {
     })
 }
 
+/// ABI checks need the first offending type, independent of the number of
+/// array elements. Keep empty arrays out of the search.
+fn first_leaf_type(
+    layout: &keel_ir::Layout,
+    matches: impl Fn(keel_ir::Type) -> bool,
+) -> Option<keel_ir::Type> {
+    let mut found = None;
+    layout.for_each_leaf_type(&mut |ty| {
+        if found.is_none() && matches(ty) {
+            found = Some(ty);
+        }
+    });
+    found
+}
+
 /// Validate each function and both ends of direct calls using their own width.
 pub(crate) fn validate_vector_width_per_function(
     module: &Module,
@@ -686,24 +701,22 @@ pub(crate) fn validate_vector_width_per_function(
                            sig: &keel_ir::Signature,
                            maximum: u32|
      -> Result<(), CodegenError> {
+        let bad = |ty| unsupported(ty, maximum);
         for param in sig.params.iter().chain(&sig.returns) {
-            let ty = std::iter::once(param.ty).chain(
+            let ty = bad(param.ty).then_some(param.ty).or_else(|| {
                 param
                     .layout()
-                    .into_iter()
                     .filter(|layout| !byte_copy(sig.x86_vector_abi, layout, false))
-                    .flat_map(|layout| layout.leaves().into_iter().map(|(_, ty)| ty)),
-            );
-            for ty in ty {
-                if unsupported(ty, maximum) {
-                    return Err(CodegenError {
-                        func: name.into(),
-                        message: format!(
-                            "{ty} requires a backend with {}-bit SIMD value support and exact-width memory transport",
-                            ty.bytes().unwrap() * 8
-                        ),
-                    });
-                }
+                    .and_then(|layout| first_leaf_type(layout, bad))
+            });
+            if let Some(ty) = ty {
+                return Err(CodegenError {
+                    func: name.into(),
+                    message: format!(
+                        "{ty} requires a backend with {}-bit SIMD value support and exact-width memory transport",
+                        ty.bytes().unwrap() * 8
+                    ),
+                });
             }
         }
         Ok(())
@@ -860,7 +873,8 @@ pub(crate) fn reject_f80(module: &Module, target: &str) -> Result<(), CodegenErr
         sig.params.iter().chain(&sig.returns).any(|p| {
             p.ty == Type::F80
                 || p.layout()
-                    .is_some_and(|l| l.leaves().iter().any(|(_, t)| *t == Type::F80))
+                    .and_then(|layout| first_leaf_type(layout, |ty| ty == Type::F80))
+                    .is_some()
         })
     };
     let error = |name: &str| CodegenError {

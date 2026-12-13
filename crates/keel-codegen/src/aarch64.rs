@@ -2979,7 +2979,9 @@ impl<'a> FunctionCompiler<'a> {
             }
             match abi::classify(layout) {
                 StructClass::Hfa { ty, .. } => {
-                    for (&(offset, _), &r) in layout.leaves().iter().zip(&regs) {
+                    let width = u64::from(ty.bytes().expect("homogeneous member"));
+                    for (i, &r) in regs.iter().enumerate() {
+                        let offset = i as u64 * width;
                         self.mach(
                             "str",
                             [
@@ -3015,9 +3017,9 @@ impl<'a> FunctionCompiler<'a> {
         match abi::classify(layout) {
             StructClass::Hfa { ty, .. } => {
                 let width = ty.bytes().expect("a float") as usize;
-                for (&(offset, _), &r) in layout.leaves().iter().zip(regs) {
+                for (i, &r) in regs.iter().enumerate() {
                     let fr = freg(loc_reg(r), ty);
-                    let address = self.stack_arg_address(base, area + offset as usize, width, S0);
+                    let address = self.stack_arg_address(base, area + i * width, width, S0);
                     self.mach("str", [(fr).into(), address.into()]);
                 }
             }
@@ -3036,11 +3038,11 @@ impl<'a> FunctionCompiler<'a> {
     fn load_struct_regs(&mut self, layout: &Layout, area: usize) {
         let base = Reg::from(self.base);
         match abi::classify(layout) {
-            StructClass::Hfa { ty, .. } => {
+            StructClass::Hfa { ty, count } => {
                 let width = ty.bytes().expect("a float") as usize;
-                for (i, &(offset, _)) in layout.leaves().iter().enumerate() {
+                for i in 0..count as usize {
                     let fr = freg(i as u8, ty);
-                    let address = self.stack_arg_address(base, area + offset as usize, width, S0);
+                    let address = self.stack_arg_address(base, area + i * width, width, S0);
                     self.mach("ldr", [(fr).into(), address.into()]);
                 }
             }
@@ -3073,7 +3075,9 @@ impl<'a> FunctionCompiler<'a> {
         }
         match abi::classify(layout) {
             StructClass::Hfa { ty, .. } => {
-                for (&(offset, _), &r) in layout.leaves().iter().zip(regs) {
+                let width = u64::from(ty.bytes().expect("homogeneous member"));
+                for (i, &r) in regs.iter().enumerate() {
+                    let offset = i as u64 * width;
                     self.mach(
                         "ldr",
                         [
@@ -5993,6 +5997,24 @@ block2:
             _ => unreachable!(),
         };
         assert!(text.contains("__TEXT,__custom"), "{text}");
+    }
+
+    #[test]
+    fn signature_checks_visit_occupied_array_types_in_order() {
+        for (layout, expected) in [
+            ("{[0 x f80], [1048576 x i8]}", None),
+            ("[2 x {i64, f80}]", Some("f80")),
+            ("{[0 x i32x16], [2 x i32x8], i32x16}", Some("i32x8")),
+        ] {
+            let module = keel_ir::parse(&format!("decl @sink(ptr byval {layout})")).unwrap();
+            keel_ir::verify_module(&module).unwrap();
+            match expected {
+                Some(ty) => assert!(compile(&module).unwrap_err().message.contains(ty)),
+                None => {
+                    compile(&module).unwrap();
+                }
+            }
+        }
     }
 
     #[test]
