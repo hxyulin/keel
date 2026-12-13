@@ -253,6 +253,7 @@ struct Options {
     x86_skip_rax_setup: bool,
     x86_no_loop_alignment: bool,
     pic: bool,
+    pie: bool,
     darwin_deployment: Option<String>,
     include_dirs: Vec<std::path::PathBuf>,
     defines: Vec<(String, Option<String>)>,
@@ -276,8 +277,13 @@ impl Options {
         if self.fast_math && self.math_errno != Some(true) {
             defines.push(("__FAST_MATH__".into(), Some("1".into())));
         }
-        if self.pic {
+        if self.pic || self.pie {
             for name in ["__PIC__", "__pic__"] {
+                defines.push((name.into(), Some("2".into())));
+            }
+        }
+        if self.pie {
+            for name in ["__PIE__", "__pie__"] {
                 defines.push((name.into(), Some("2".into())));
             }
         }
@@ -632,6 +638,7 @@ fn parse_options_with(
     let mut optimize_preset = None;
     let mut explicit_allocation = false;
     let mut explicit_selection = false;
+    let mut pic_last = false;
     let mut supplied = Vec::new();
     let mut assembly_only = false;
     let c_compilation = command == OptionCommand::Cc;
@@ -721,7 +728,9 @@ fn parse_options_with(
                 opts.macro_prefix_maps.push((from.into(), to.into()));
             }
             "-Wp,-MMD" if c_compilation => {
-                let path = raw.trim_start_matches("-Wp,-MMD,");
+                let path = raw
+                    .strip_prefix("-Wp,-MMD,")
+                    .ok_or("`-Wp,-MMD` needs one dependency path")?;
                 if path.is_empty() || path.contains(',') {
                     return Err("`-Wp,-MMD` needs one dependency path".into());
                 }
@@ -792,7 +801,22 @@ fn parse_options_with(
             "-mno-80387" | "-mno-fp-ret-in-387" if c_compilation => opts.x86_no_x87 = true,
             "-mskip-rax-setup" if c_compilation => opts.x86_skip_rax_setup = true,
             "-falign-loops=1" if c_compilation => opts.x86_no_loop_alignment = true,
-            "-fPIC" if c_compilation => opts.pic = true,
+            "-fPIC" if c_compilation => {
+                opts.pic = true;
+                opts.pie = false;
+                pic_last = true;
+            }
+            "-fPIE" if c_compilation => {
+                opts.pie = true;
+                opts.pic = false;
+                pic_last = true;
+            }
+            "-fno-PIE" if c_compilation => {
+                opts.pie = false;
+                if !opts.pic {
+                    pic_last = false;
+                }
+            }
             "-mno-avx" if c_compilation => opts.x86_options.push_features("-avx"),
             "-falign-functions" if c_compilation => {
                 let align = raw
@@ -817,7 +841,6 @@ fn parse_options_with(
             | "-fno-stack-clash-protection"
             | "-fno-stack-check"
             | "-fcf-protection=none"
-            | "-fno-PIE"
             | "-falign-jumps=1"
                 if c_compilation => {}
             "--reuse-header-lexing" if c_compilation => opts.reuse_header_lexing = true,
@@ -1154,6 +1177,7 @@ fn parse_options_with(
                     Some("medium" | "large") => return Err("medium and large code models are not implemented; use pic, small or kernel".into()),
                     _ => return Err("`--code-model` needs pic, small or kernel".into()),
                 });
+                pic_last = false;
             }
             "--link-intent" if c_compilation => {
                 opts.link_intent = Some(match args.next().map(String::as_str) {
@@ -1323,11 +1347,16 @@ fn parse_options_with(
     if opts.x86_code_model.is_some() && opts.target()? != Target::X86_64LinuxGnu {
         return Err("x86 code model requires x86_64-unknown-linux-gnu".into());
     }
-    if opts.pic && opts.target()? == Target::X86_64LinuxGnu {
+    if (opts.pic || opts.pie) && opts.target()? == Target::X86_64LinuxGnu {
         if opts.x86_code_model == Some(keel_codegen::x86_64::CodeModel::Kernel) {
-            return Err("`-fPIC` is incompatible with the kernel code model".into());
+            let flag = if opts.pic { "-fPIC" } else { "-fPIE" };
+            return Err(format!(
+                "`{flag}` is incompatible with the kernel code model"
+            ));
         }
-        opts.x86_code_model = Some(keel_codegen::x86_64::CodeModel::PositionIndependent);
+        if opts.x86_code_model.is_none() || pic_last {
+            opts.x86_code_model = Some(keel_codegen::x86_64::CodeModel::PositionIndependent);
+        }
     }
     if opts.x86_stack_alignment.is_some() && opts.target()? != Target::X86_64LinuxGnu {
         return Err("x86 stack alignment requires x86_64-unknown-linux-gnu".into());
@@ -2018,9 +2047,7 @@ fn emit_module_to(
                 })
             })
         });
-        // The process exits once the text is written, and the system takes
-        // the module's memory back faster than freeing its every allocation.
-        std::mem::forget(module);
+        release_emitted_module(opts, module);
         written
     }
 }
@@ -2572,6 +2599,71 @@ mod tests {
                 .emission_options();
             assert_eq!(emission.shared_library, shared, "{args:?}");
         }
+    }
+
+    #[test]
+    fn wp_mmd_strips_single_prefix_and_pic_pie_respect_code_model_order() {
+        use keel_codegen::x86_64::CodeModel;
+        let cc = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
+            parse_options(&args, OptionCommand::Cc)
+        };
+        assert_eq!(
+            cc(&["-c", "a.c", "-o", "a.o", "-Wp,-MMD,foo.d"])
+                .unwrap()
+                .dependency_file
+                .as_deref(),
+            Some("foo.d")
+        );
+        assert!(cc(&["-c", "a.c", "-o", "a.o", "-Wp,-MMD"]).is_err());
+        assert!(cc(&["-c", "a.c", "-o", "a.o", "-Wp,-MMD,"]).is_err());
+
+        let x86 = &["--target", "x86_64-unknown-linux-gnu"];
+        let with_x86 = |extra: &[&str]| {
+            let args: Vec<_> = x86.iter().chain(extra).map(|a| a.to_string()).collect();
+            parse_options(&args, OptionCommand::Cc)
+        };
+        assert_eq!(
+            with_x86(&["-fPIC", "--code-model=small"])
+                .unwrap()
+                .x86_code_model,
+            Some(CodeModel::Small)
+        );
+        assert_eq!(
+            with_x86(&["--code-model=small", "-fPIC"])
+                .unwrap()
+                .x86_code_model,
+            Some(CodeModel::PositionIndependent)
+        );
+        let pie = with_x86(&["-fPIE"]).unwrap();
+        assert_eq!(pie.x86_code_model, Some(CodeModel::PositionIndependent));
+        assert!(!pie.emission_options().shared_library);
+        let defs = pie.preprocessing_defines();
+        assert!(
+            defs.iter()
+                .any(|(k, v)| k == "__PIE__" && v.as_deref() == Some("2"))
+        );
+        assert!(
+            defs.iter()
+                .any(|(k, v)| k == "__PIC__" && v.as_deref() == Some("2"))
+        );
+        assert_eq!(
+            with_x86(&["-fPIE", "--code-model=small"])
+                .unwrap()
+                .x86_code_model,
+            Some(CodeModel::Small)
+        );
+        assert_eq!(
+            with_x86(&["--code-model=small", "-fPIE"])
+                .unwrap()
+                .x86_code_model,
+            Some(CodeModel::PositionIndependent)
+        );
+        assert_eq!(
+            with_x86(&["-fPIE", "-fno-PIE"]).unwrap().x86_code_model,
+            None
+        );
+        assert!(with_x86(&["-fPIE", "--code-model=kernel"]).is_err());
     }
 
     #[test]

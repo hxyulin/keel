@@ -267,10 +267,10 @@ pub(crate) fn configure(
                 if let Some(counts) = matching {
                     plan.attach(f, counts);
                 } else if !warned.swap(true, AtomicOrdering::Relaxed) {
-                    eprintln!(
+                    crate::batch_objects::diagnostic(format_args!(
                         "keel: warning: ignoring stale PGO records, starting with {}",
                         f.name
-                    );
+                    ));
                 }
             }
             Ok(())
@@ -316,6 +316,12 @@ fn generate(
     if path.as_bytes().contains(&0) || path.len() > 4095 {
         return Err("invalid profile output path".into());
     }
+    std::fs::create_dir_all(directory).map_err(|e| {
+        format!(
+            "{}: cannot create profile directory: {e}",
+            directory.display()
+        )
+    })?;
     let mut path = path.as_bytes().to_vec();
     path.push(0);
     let prefix = writer_prefix(module);
@@ -326,8 +332,14 @@ fn generate(
         plan.instrument(&mut module.functions[index], &counts, offset);
         offset += count;
     }
+    let errno_fn = match target {
+        Target::Aarch64AppleDarwin => "__error",
+        Target::Aarch64LinuxGnu | Target::X86_64LinuxGnu => "__errno_location",
+        Target::Wasm32UnknownUnknown => unreachable!("validated PGO target"),
+    };
     let writer = include_str!("pgo/writer.c")
         .replace("KEEL_PGO_", &prefix)
+        .replace("PROFILE_ERRNO_FN", errno_fn)
         .replace("PROFILE_PATH_LEN", &path.len().to_string())
         .replace("PROFILE_HEADER_LEN", &header.len().to_string())
         .replace("PROFILE_COUNTERS", &count.to_string());
@@ -380,4 +392,42 @@ fn writer_prefix(module: &Module) -> String {
         }
     }
     unreachable!("a translation unit cannot name every prefix")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generate_creates_missing_profile_directory_and_binds_target_errno() {
+        let dir = keel_test_support::TempDir::new("pgo-mkdir");
+        let nested = dir.join("missing").join("profiles");
+        assert!(!nested.exists());
+        for (target, expected_errno) in [
+            (Target::Aarch64AppleDarwin, "__error"),
+            (Target::X86_64LinuxGnu, "__errno_location"),
+        ] {
+            let mut module = keel_c::compile(
+                "int branch(int x) { return x > 0 ? 1 : 2; }",
+                "test.c",
+                keel_c::Options {
+                    target,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            configure(
+                &mut module,
+                &Mode::Generate(nested.clone()),
+                target,
+                Some("test.c"),
+            )
+            .unwrap();
+            assert!(nested.is_dir());
+            assert!(
+                module.decls.iter().any(|d| d.name == expected_errno),
+                "missing {expected_errno} for {target:?}"
+            );
+        }
+    }
 }

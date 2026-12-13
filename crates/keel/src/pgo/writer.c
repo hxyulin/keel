@@ -1,6 +1,7 @@
-enum { relaxed = 0 };
+enum { relaxed = 0, eintr = 4 };
 
 extern int atexit(void (*callback)(void));
+extern int *PROFILE_ERRNO_FN(void);
 extern int mkstemp(char *path);
 extern long write(int fd, const void *data, unsigned long size);
 extern int close(int fd);
@@ -15,7 +16,12 @@ static int KEEL_PGO_write_all(int fd, const void *buffer, unsigned long size)
     const unsigned char *bytes = buffer;
     while (size) {
         long written = write(fd, bytes, size);
-        if (written <= 0)
+        if (written < 0) {
+            if (*PROFILE_ERRNO_FN() == eintr)
+                continue;
+            return -1;
+        }
+        if (written == 0)
             return -1;
         bytes += written;
         size -= (unsigned long)written;

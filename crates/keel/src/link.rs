@@ -68,6 +68,12 @@ fn system_selector(args: &[String]) -> Option<usize> {
                         | "-static"
                         | "-Bstatic"
                         | "-Bdynamic"
+                        | "-nostdlib"
+                        | "-nostartfiles"
+                        | "--pie"
+                        | "-pie"
+                        | "--no-pie"
+                        | "-no-pie"
                         | "--whole-archive"
                         | "--no-whole-archive"
                         | "--start-group"
@@ -203,6 +209,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--" => {
+                for rest in args.by_ref() {
+                    if rest.ends_with(".dylib") || rest.ends_with(".tbd") {
+                        libraries.push(Err(PathBuf::from(rest)));
+                    } else {
+                        inputs.push(PathBuf::from(rest));
+                    }
+                }
+                break;
+            }
             "--dead-strip" | "-dead_strip" => dead_strip = true,
             "--require-export" => required_exports.push(
                 args.next()
@@ -249,6 +265,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             a if a.starts_with("-l") => libraries.push(Ok(a[2..].into())),
             a if a.starts_with("-L") => search.push(PathBuf::from(&a[2..])),
+            a if a.starts_with("--sysroot=") => {
+                root = Some(PathBuf::from(a.strip_prefix("--sysroot=").unwrap()));
+            }
             a if a.starts_with("-mmacosx-version-min=") => {
                 minimum = Some(version(a.strip_prefix("-mmacosx-version-min=").unwrap())?)
             }
@@ -667,11 +686,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
         machine,
         ..Default::default()
     };
-    let force_static = args
-        .iter()
-        .take_while(|a| *a != "--")
-        .any(|a| matches!(a.as_str(), "--static" | "-static"));
-    let mut static_libraries = force_static;
+    let mut force_static = false;
+    let mut static_libraries = false;
     let mut group_depth = 0usize;
     let mut relocatable = false;
     let mut nostdlib = false;
@@ -777,9 +793,9 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 args.next().ok_or("-l requires a library")?.clone(),
                 static_libraries,
             )),
-            "--static" | "-static" => {}
+            "--static" | "-static" => force_static = true,
             "-Bstatic" => static_libraries = true,
-            "-Bdynamic" => static_libraries = force_static,
+            "-Bdynamic" => static_libraries = false,
             "--" => {
                 requests.extend(args.map(|a| Request::Path(a.into())));
                 break;
@@ -812,6 +828,13 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 return Err(format!("unsupported native ELF linker option `{original}`"));
             }
             _ => requests.push(Request::Path(PathBuf::from(arg))),
+        }
+    }
+    if force_static {
+        for request in &mut requests {
+            if let Request::Library(_, static_only) = request {
+                *static_only = true;
+            }
         }
     }
     if group_depth != 0 {
@@ -1403,6 +1426,66 @@ exports:
                 .to_string();
             assert_eq!(sdk.load(&["parent", "parent"]).unwrap_err(), expected);
         }
+    }
+
+    #[test]
+    fn system_selector_handles_nostdlib_nostartfiles_and_pie() {
+        for flag in [
+            "-nostdlib",
+            "-nostartfiles",
+            "--pie",
+            "-pie",
+            "--no-pie",
+            "-no-pie",
+        ] {
+            let args = vec![flag.to_owned(), "--system".to_owned(), "a.o".to_owned()];
+            assert_eq!(system_selector(&args), Some(1), "flag={flag}");
+        }
+    }
+
+    #[test]
+    fn macho_link_accepts_sysroot_equals_and_double_dash() {
+        let sdk = Sdk::new();
+        sdk.write("System", "/usr/lib/libSystem.B.dylib", "_exit");
+        let obj = keel_asm::assemble_object(".globl _main\n_main:\nmov w0, #0\nret\n").unwrap();
+        let dash_obj = sdk.0.join("-input.o");
+        let out = sdk.0.join("out");
+        std::fs::write(&dash_obj, &obj).unwrap();
+        let args = vec![
+            "--target".to_owned(),
+            "aarch64-apple-darwin".to_owned(),
+            format!("--sysroot={}", sdk.0.display()),
+            "-o".to_owned(),
+            out.to_string_lossy().into_owned(),
+            "--".to_owned(),
+            dash_obj.to_string_lossy().into_owned(),
+        ];
+        run(&args).unwrap();
+        assert!(out.is_file());
+    }
+
+    #[test]
+    fn elf_link_does_not_misclassify_option_value_named_static() {
+        let dir = keel_test_support::TempDir::new("elf-link-static-arg");
+        let obj = keel_asm::x86::assemble_object(".text\n.globl _start\n_start: ret\n").unwrap();
+        let obj_path = dir.join("main.o");
+        std::fs::write(&obj_path, &obj).unwrap();
+        // Passing `-e -static` with `--pie` must not mistake `-static` (the
+        // entry symbol argument) for the `-static` flag (which conflicts with `--pie`).
+        let out = dir.join("pie.out");
+        let args = vec![
+            "--target".to_owned(),
+            "x86_64-unknown-linux-gnu".to_owned(),
+            "--pie".to_owned(),
+            "-nostdlib".to_owned(),
+            "-e".to_owned(),
+            "-static".to_owned(),
+            obj_path.to_string_lossy().into_owned(),
+            "-o".to_owned(),
+            out.to_string_lossy().into_owned(),
+        ];
+        let err = run(&args).unwrap_err();
+        assert!(err.contains("missing entry symbol `-static`"), "{err}");
     }
 }
 
