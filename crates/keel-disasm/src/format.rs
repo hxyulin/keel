@@ -185,12 +185,13 @@ pub(super) fn assembly(e: &EncodingMatch, address: u64) -> Option<String> {
         let src = reg(f("Rn"), bits, true);
         let rhs = reg(
             f("Rm"),
-            if option == 3 || option == 7 { 64 } else { 32 },
+            if bits == 64 && (option == 3 || option == 7) {
+                64
+            } else {
+                32
+            },
             false,
         );
-        if bits == 32 && (option == 3 || option == 7) {
-            return None;
-        }
         let ext = [
             "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx",
         ][option as usize];

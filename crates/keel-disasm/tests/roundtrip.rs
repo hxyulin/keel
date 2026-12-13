@@ -84,3 +84,30 @@ brk #123
         assert_eq!(output.text, bytes, "{text}: {instruction:?}");
     }
 }
+
+#[test]
+fn addsub_extended_32bit_uxtx_sxtx_formats_w_register_and_roundtrips() {
+    let cases = [
+        ("add w0, w1, w2, uxtx #0", "add w0, w1, w2, uxtx #0"),
+        ("add w0, w1, w2, sxtx #2", "add w0, w1, w2, sxtx #2"),
+        ("sub w3, w4, w5, uxtx #4", "sub w3, w4, w5, uxtx #4"),
+        ("subs w6, w7, w8, sxtx #1", "subs w6, w7, w8, sxtx #1"),
+        ("cmp w1, w2, uxtx #0", "cmp w1, w2, uxtx #0"),
+        ("cmn w1, w2, sxtx #3", "cmn w1, w2, sxtx #3"),
+        ("add x0, x1, x2, uxtx #2", "add x0, x1, x2, uxtx #2"),
+        ("sub x0, x1, x2, sxtx #1", "sub x0, x1, x2, sxtx #1"),
+    ];
+    for (source, expected) in cases {
+        let input = keel_asm::assemble(source).unwrap();
+        let word: [u8; 4] = input.text.try_into().unwrap();
+        let instruction = decode_word(word, 0);
+        assert!(
+            matches!(instruction.recognition, Recognition::Unique(_)),
+            "{source}: {instruction:?}"
+        );
+        let text = instruction.assembly();
+        assert_eq!(text, expected, "{source}");
+        let output = keel_asm::assemble(&text).unwrap();
+        assert_eq!(output.text, word, "{text}");
+    }
+}

@@ -224,6 +224,7 @@ impl Prefix {
 
 fn prefixes(r: &mut Reader<'_>) -> Option<Prefix> {
     let mut p = Prefix::default();
+    let mut had_rex = false;
     loop {
         match *r.bytes.get(r.pos)? {
             0x66 => {
@@ -253,15 +254,18 @@ fn prefixes(r: &mut Reader<'_>) -> Option<Prefix> {
                 });
                 p.rex = 0;
             }
-            n @ 0x40..=0x4f => p.rex = n,
+            n @ 0x40..=0x4f => {
+                p.rex = n;
+                had_rex = true;
+            }
             _ => break,
         }
         r.byte()?;
     }
     let first = *r.bytes.get(r.pos)?;
     if first == 0xd5 {
-        // REX2 must be the final prefix and cannot follow a REX prefix.
-        if p.rex != 0 {
+        // REX2 must be the final prefix and cannot follow any REX prefix.
+        if had_rex {
             return None;
         }
         r.byte()?;
@@ -271,7 +275,7 @@ fn prefixes(r: &mut Reader<'_>) -> Option<Prefix> {
         p.rex = 0x40 | (payload & 15);
         p.map = payload >> 7;
     } else if first == 0x62 {
-        if p.rex != 0 || p.p66 || p.rep != 0 || p.lock {
+        if had_rex || p.p66 || p.rep != 0 || p.lock {
             return None;
         }
         r.byte()?;
@@ -298,7 +302,7 @@ fn prefixes(r: &mut Reader<'_>) -> Option<Prefix> {
             _ => {}
         }
     } else if first == 0xc4 || first == 0xc5 {
-        if p.rex != 0 || p.p66 || p.rep != 0 || p.lock {
+        if had_rex || p.p66 || p.rep != 0 || p.lock {
             return None;
         }
         r.byte()?;

@@ -266,3 +266,33 @@ fn selector_queries_keep_pinned_decoded_register_views() {
         }
     }
 }
+
+#[test]
+fn rex_before_legacy_prefix_and_rex2_vex_or_evex_is_rejected_as_ud() {
+    // Valid baseline encodings without a preceding REX byte.
+    let valid_rex2 = &[0x67, 0xd5, 0x00, 0x89, 0xc0][..];
+    let valid_vex2 = &[0x67, 0xc5, 0xf8, 0x77][..];
+    let valid_vex3 = &[0x67, 0xc4, 0xe2, 0x71, 0xdc, 0xc2][..];
+    let valid_evex = &[0x67, 0x62, 0xf1, 0x74, 0x48, 0x58, 0xc2][..];
+    for baseline in [valid_rex2, valid_vex2, valid_vex3, valid_evex] {
+        assert!(decode(baseline, 0).is_some(), "{baseline:02x?}");
+        for rex in [0x40u8, 0x48] {
+            let mut invalid = vec![rex];
+            invalid.extend_from_slice(baseline);
+            assert!(
+                decode(&invalid, 0).is_none(),
+                "expected #UD for {invalid:02x?}"
+            );
+        }
+    }
+    // Also reject REX + segment override + REX2/VEX/EVEX.
+    for tail in [
+        &[0x64, 0xd5, 0x00, 0x89, 0xc0][..],
+        &[0x64, 0xc5, 0xf8, 0x77][..],
+        &[0x2e, 0x62, 0xf1, 0x74, 0x48, 0x58, 0xc2][..],
+    ] {
+        let mut invalid = vec![0x41];
+        invalid.extend_from_slice(tail);
+        assert!(decode(&invalid, 0).is_none(), "{invalid:02x?}");
+    }
+}
