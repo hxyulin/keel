@@ -588,6 +588,10 @@ pub(super) fn run_observed_policy_budgeted(
                 ))
             } else if caller.attrs.fast_math != callee.attrs.fast_math {
                 Some(("floating math mode mismatch", "math_mode_mismatch"))
+            } else if caller.attrs.x86_no_sse != callee.attrs.x86_no_sse
+                || caller.attrs.x86_no_x87 != callee.attrs.x86_no_x87
+            {
+                Some(("x86 FP/SIMD ABI mismatch", "x86_fp_abi_mismatch"))
             } else if decl.sig != callee.sig {
                 Some(("ABI signature mismatch", "abi_signature_mismatch"))
             } else if !caller

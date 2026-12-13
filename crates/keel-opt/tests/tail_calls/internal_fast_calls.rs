@@ -227,3 +227,54 @@ fn address_taken_helpers_stay_c_without_a_one_jump_thunk_or_a_direct_call() {
         assert!(!m.functions.iter().any(|f| f.name.starts_with("helper.c")));
     }
 }
+
+#[test]
+fn skips_naked_interrupt_and_mismatched_callee_signatures() {
+    for attr in ["naked", "interrupt"] {
+        let source = format!(
+            "func @special() {attr} local {{
+block0:
+ return
+}}
+func @caller() {{
+block0:
+ call @special()
+ return
+}}"
+        );
+        let mut m = parse(&source).unwrap();
+        keel_opt::run_passes(&mut m, &["internal-fast-calls"]).unwrap();
+        assert_eq!(m.functions[0].sig.cc, CallConv::C, "{attr}");
+    }
+
+    let mut mismatched = parse(
+        "func @helper(i64) -> i64 local {
+block0(v0: i64):
+ return v0
+}
+func @caller(i64) -> i64 {
+block0(v0: i64):
+ v1 = call @helper(v0)
+ return v1
+}",
+    )
+    .unwrap();
+    // Corrupt the caller's callee table signature to simulate a mismatch.
+    let callee_ref = mismatched.functions[1].callees().next().unwrap().0;
+    mismatched.functions[1].callee_mut(callee_ref).sig =
+        keel_ir::Signature::new(&[keel_ir::Type::I32], &[keel_ir::Type::I64]);
+    let before_callee_sig = mismatched.functions[1].callee(callee_ref).sig.clone();
+    keel_opt::Pipeline::named(&["internal-fast-calls"])
+        .unwrap()
+        .options(keel_opt::OptimizeOptions {
+            verification: keel_opt::VerificationPolicy::Disabled,
+            ..Default::default()
+        })
+        .run(&mut mismatched)
+        .unwrap();
+    assert_eq!(mismatched.functions[0].sig.cc, CallConv::C);
+    assert_eq!(
+        mismatched.functions[1].callee(callee_ref).sig,
+        before_callee_sig
+    );
+}

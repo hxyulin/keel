@@ -26,7 +26,7 @@ fn successful_access_forwards_only_the_same_type() {
             "func @f(ptr, {ty}) -> {ty} {{
 block0(v0: ptr, v1: {ty}):
     store v1, v0
-    v2 = load.{ty} v0
+    v2 = load.{ty} notrap v0
     v3 = load.{ty} notrap align 8 v0
     return v3
 }}"
@@ -39,11 +39,59 @@ block0(v0: ptr, v1: {ty}):
         "func @f(ptr, i64) -> i32 {
 block0(v0: ptr, v1: i64):
     store v1, v0
-    v2 = load.i32 v0
+    v2 = load.i32 notrap v0
     return v2
 }",
     );
     assert_eq!(loads(&module), 1);
+}
+
+#[test]
+fn store_and_weaker_alignment_do_not_erase_trapping_or_stricter_loads() {
+    let from_store = optimize(
+        "func @f(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+    store v1, v0
+    v2 = load.i64 v0
+    return v2
+}",
+    );
+    assert_eq!(loads(&from_store), 1);
+    assert!(from_store.to_string().contains("return v2"));
+
+    let stricter = optimize(
+        "func @f(ptr) -> i64 {
+block0(v0: ptr):
+    v1 = load.i64 align 1 v0
+    v2 = load.i64 align 8 v0
+    return v2
+}",
+    );
+    assert_eq!(loads(&stricter), 2);
+    assert!(stricter.to_string().contains("return v2"));
+
+    let weaker = optimize(
+        "func @f(ptr) -> i64 {
+block0(v0: ptr):
+    v1 = load.i64 align 8 v0
+    v2 = load.i64 align 4 v0
+    return v2
+}",
+    );
+    assert_eq!(loads(&weaker), 1);
+    assert!(weaker.to_string().contains("return v1"));
+
+    let read_then_store = optimize(
+        "func @f(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+    v2 = load.i64 align 8 v0
+    store v1, v0
+    v3 = load.i64 align 8 v0
+    return v3
+}",
+    );
+    assert_eq!(loads(&read_then_store), 1);
+    assert!(read_then_store.to_string().contains("return v1"));
 }
 
 #[test]
@@ -193,7 +241,7 @@ block0(v0: ptr, v1: i64, v2: i64):
     v3 = ptradd v0, v1
     v4 = ptradd v0, v1
     store v2, v3
-    v5 = load.i64 v4
+    v5 = load.i64 notrap v4
     return v5
 }",
     )
@@ -305,7 +353,7 @@ block0(v0: ptr, v1: i64, v2: i64, v3: ptr):
  store v1, v5
  {middle}
  v12 = ptradd v0, v4
- v13 = load.i64 v12
+ v13 = load.i64 notrap v12
  return v13
 }}"
         );
@@ -324,7 +372,7 @@ block1:
     v5 = iconst.i64 16
     v6 = ptradd v0, v5
     store v1, v4
-    v7 = load.i64 v6
+    v7 = load.i64 notrap v6
     return v7
 block2:
     v2 = iconst.i64 8
@@ -430,7 +478,7 @@ block0(v0: ptr, v1: i64, v2: i64):
  v7 = iconst.i64 -8
  v5 = ptradd v4, {offset}
  store v1, v0
- v6 = load.i64 v5
+ v6 = load.i64 notrap v5
  return v6
 }}"
         );

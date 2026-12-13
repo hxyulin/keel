@@ -25,19 +25,26 @@ pub fn run(f: &mut Function) -> bool {
     let rpo = crate::fast::reverse_postorder(f);
     let insts = rpo.iter().flat_map(|&b| f.block_insts(b).iter().copied());
     stack_address::propagate(f, insts, &mut addresses, Some(1));
-    let inside = |addr, ty| {
+    let inside = |addr, ty, flags: keel_ir::MemoryFlags| {
         addresses
             .get(&f.resolve(addr))
-            .is_some_and(|&(slot, offset)| access_end(f, slot, offset, max_width(ty)).is_some())
+            .is_some_and(|&(slot, offset)| {
+                let slot_align = f.stack_slot(slot).align;
+                flags.align <= slot_align
+                    && offset.is_multiple_of(flags.align as usize)
+                    && access_end(f, slot, offset, max_width(ty)).is_some()
+            })
     };
     let work: Vec<_> = f
         .layout_insts()
         .filter(|&(_, i)| match *f.inst_data(i) {
             InstData::Load { flags, ty, addr } => {
-                !flags.notrap && !flags.volatile && inside(addr, ty)
+                !flags.notrap && !flags.volatile && inside(addr, ty, flags)
             }
             InstData::Store { flags, value, addr } => {
-                !flags.notrap && !flags.volatile && inside(addr, f.value_type(f.resolve(value)))
+                !flags.notrap
+                    && !flags.volatile
+                    && inside(addr, f.value_type(f.resolve(value)), flags)
             }
             _ => false,
         })

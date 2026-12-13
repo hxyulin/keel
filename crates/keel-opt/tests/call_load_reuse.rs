@@ -528,3 +528,31 @@ fn bounded_multiblock_scalar_body_preserves_reads() {
         );
     }
 }
+
+#[test]
+fn call_load_reuse_requires_sufficient_alignment_or_notrap() {
+    for (first_flags, second_flags, expected_loads) in [
+        ("align 1", "align 8", 2),
+        ("align 1", "notrap align 8", 1),
+        ("align 8", "align 4", 1),
+        ("align 8", "align 8", 1),
+    ] {
+        let src = format!(
+            "{LEAF}
+func @f(ptr, i64) -> i64 {{
+block0(v0: ptr, v1: i64):
+ v2 = load.i64 {first_flags} v0
+ v3 = call @leaf(v0, v1)
+ v4 = load.i64 {second_flags} v0
+ v5 = iadd v2, v4
+ v6 = iadd v5, v3
+ return v6
+}}"
+        );
+        assert_eq!(
+            loads(&optimize(&src)),
+            expected_loads,
+            "{first_flags} -> {second_flags}"
+        );
+    }
+}

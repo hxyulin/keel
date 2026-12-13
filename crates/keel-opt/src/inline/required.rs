@@ -528,6 +528,11 @@ fn expand_required_calls(
                 if caller.attrs.fast_math != callee.attrs.fast_math {
                     return Err(fail("floating math mode mismatch"));
                 }
+                if caller.attrs.x86_no_sse != callee.attrs.x86_no_sse
+                    || caller.attrs.x86_no_x87 != callee.attrs.x86_no_x87
+                {
+                    return Err(fail("x86 FP/SIMD ABI mismatch"));
+                }
                 if decl.sig != callee.sig {
                     return Err(fail("ABI signature mismatch"));
                 }

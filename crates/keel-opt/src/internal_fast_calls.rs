@@ -84,6 +84,13 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
             }
         }
     }
+    let mut def_sigs: FxHashMap<&str, Option<&Signature>> = FxHashMap::default();
+    for f in &module.functions {
+        def_sigs
+            .entry(f.name.as_str())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(&f.sig));
+    }
     for f in &module.functions {
         if let Some(personality) = &f.personality {
             blocked.insert(personality.clone());
@@ -92,6 +99,13 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
         if !enabled(f) {
             blocked.insert(f.name.clone());
             blocked.extend(f.callees().map(|(_, callee)| callee.name.clone()));
+        }
+        for (_, d) in f.callees() {
+            if let Some(slot) = def_sigs.get(d.name.as_str())
+                && slot.is_none_or(|sig| d.sig != *sig)
+            {
+                blocked.insert(d.name.clone());
+            }
         }
         for (_, i) in f.layout_insts() {
             match f.inst_data(i) {
@@ -145,6 +159,8 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
         if !f.local
             || f.attrs.constructor
             || f.attrs.destructor
+            || f.attrs.naked
+            || f.attrs.interrupt
             || f.attrs.used
             || f.attrs.retain
             || f.attrs.section.is_some()
@@ -179,16 +195,22 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
             taken.insert(thunk.clone());
             thunks.push((f.name.clone(), f.attrs.clone(), f.sig.clone(), thunk));
         }
+        let old_sig = f.sig.clone();
         f.sig.cc = CallConv::Fast;
         for p in f.sig.params.iter_mut().chain(&mut f.sig.returns) {
             p.ext = ArgExt::None;
         }
-        signatures.insert(f.name.clone(), f.sig.clone());
+        signatures.insert(f.name.clone(), (old_sig, f.sig.clone()));
     }
     for f in &mut module.functions {
         let updates: Vec<_> = f
             .callees()
-            .filter_map(|(id, d)| signatures.get(&d.name).map(|s| (id, s.clone())))
+            .filter_map(|(id, d)| {
+                signatures
+                    .get(&d.name)
+                    .filter(|(old_sig, _)| d.sig == *old_sig)
+                    .map(|(_, new_sig)| (id, new_sig.clone()))
+            })
             .collect();
         for (id, sig) in updates {
             f.callee_mut(id).sig = sig;
@@ -200,7 +222,7 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> bool {
     let thunks: Vec<(String, Function)> = thunks
         .into_iter()
         .map(|(name, attrs, sig, thunk)| {
-            let thunk = build_thunk(thunk, sig, &name, &signatures[&name], attrs);
+            let thunk = build_thunk(thunk, sig, &name, &signatures[&name].1, attrs);
             (name, thunk)
         })
         .collect();

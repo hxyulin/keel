@@ -191,3 +191,42 @@ fn guard_growth_is_bounded_and_call_argument_evaluation_survives() {
         "argument reads execute before the guard"
     );
 }
+
+#[test]
+fn misaligned_prefix_stores_and_x86_fp_abi_mismatches_keep_the_call() {
+    for source in [
+        // flags.align (16) > slot.align (8)
+        SOURCE.replace("store v3, v2", "store align 16 v3, v2"),
+        // offset (4) % flags.align (8) != 0
+        SOURCE
+            .replace(
+                "ss0 = stack_slot 8, align 8",
+                "ss0 = stack_slot 16, align 8",
+            )
+            .replace(
+                "store v3, v2",
+                "v9 = iconst.i64 4\n v10 = ptradd v2, v9\n store align 8 v3, v10",
+            ),
+        // x86_no_sse mismatch (caller has it, callee does not, and vice versa)
+        SOURCE.replace(
+            "func @run(i8) -> i64 {",
+            "func @run(i8) -> i64 x86_no_sse {",
+        ),
+        SOURCE.replace(
+            "func @maybe(ptr, i8) local {",
+            "func @maybe(ptr, i8) x86_no_sse local {",
+        ),
+        // x86_no_x87 mismatch
+        SOURCE.replace(
+            "func @run(i8) -> i64 {",
+            "func @run(i8) -> i64 x86_no_x87 {",
+        ),
+        SOURCE.replace(
+            "func @maybe(ptr, i8) local {",
+            "func @maybe(ptr, i8) x86_no_x87 local {",
+        ),
+    ] {
+        let (original, module) = transform(&source);
+        assert_eq!(original.to_string(), module.to_string(), "{source}");
+    }
+}

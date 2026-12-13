@@ -250,3 +250,36 @@ fn recursive_versioning_requires_a_flag_branch_on_x86() {
         assert_eq!(module.to_string(), before);
     }
 }
+
+#[test]
+fn entry_block_backedge_prevents_constant_arg_propagation() {
+    let source = "func @countdown(i32) -> i32 noinline local {
+block0(v0: i32):
+ v1 = iconst.i32 0
+ v2 = icmp.eq v0, v1
+ brif v2, block1, block2
+block1:
+ return v0
+block2:
+ v3 = iconst.i32 1
+ v4 = isub v0, v3
+ jump block0(v4)
+}
+func @entry() -> i32 {
+block0:
+ v0 = iconst.i32 3
+ v1 = call @countdown(v0)
+ return v1
+}";
+    let mut module = parse(source).unwrap();
+    let before = module.functions[0].to_string();
+    keel_opt::Pipeline::named(&["constant-args"])
+        .unwrap()
+        .options(keel_opt::OptimizeOptions {
+            verification: keel_opt::VerificationPolicy::Disabled,
+            ..Default::default()
+        })
+        .run(&mut module)
+        .unwrap();
+    assert_eq!(module.functions[0].to_string(), before);
+}

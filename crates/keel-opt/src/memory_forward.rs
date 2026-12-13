@@ -97,7 +97,9 @@ pub(crate) fn scan_block(
                 };
                 let key = (aliases.address(func, addr), ty);
                 if let Some(fact) = facts.get(&key)
-                    && (!bounded || fact.read_align >= Some(flags.align) || flags.notrap)
+                    && (matches!(mode, ScanMode::AsmImmediates(_))
+                        || fact.read_align >= Some(flags.align)
+                        || flags.notrap)
                 {
                     let value = func.resolve(fact.value);
                     // In an unreachable block a store may precede the load
@@ -139,10 +141,7 @@ pub(crate) fn scan_block(
                 };
                 let ty = func.value_type(value);
                 let key = (aliases.address(func, addr), ty);
-                let read_align = facts
-                    .get(&key)
-                    .filter(|_| bounded)
-                    .and_then(|fact| fact.read_align);
+                let read_align = facts.get(&key).and_then(|fact| fact.read_align);
                 facts.retain(
                     |&(_, other_ty), fact| match (ty.bytes(), other_ty.bytes()) {
                         (Some(bytes), Some(other_bytes)) => !aliases.may_alias(

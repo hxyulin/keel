@@ -91,7 +91,7 @@ fn summary_candidate(f: &Function) -> bool {
         })
 }
 
-type Facts = FxHashMap<(Value, Type), Value>;
+type Facts = FxHashMap<(Value, Type), (Value, u32)>;
 
 // A memory summary alone cannot establish that the previously read object is
 // still alive. Keep every call pinned and require independent lifetime and
@@ -171,7 +171,16 @@ fn run(module: &mut Module) -> bool {
                 (0, Facts::default())
             } else {
                 merge_predecessor_facts(cfg.preds(b), &exits, |facts, other| {
-                    facts.retain(|key, value| other.get(key) == Some(value));
+                    facts.retain(|key, (value, align)| {
+                        if let Some(&(other_value, other_align)) = other.get(key)
+                            && *value == other_value
+                        {
+                            *align = (*align).min(other_align);
+                            true
+                        } else {
+                            false
+                        }
+                    });
                 })
                 .unwrap_or_default()
             };
@@ -186,7 +195,9 @@ fn run(module: &mut Module) -> bool {
                         let Some(result) = load_result(f, i) else {
                             continue;
                         };
-                        if let Some(&old) = facts.get(&key) {
+                        if let Some(&(old, align)) = facts.get(&key)
+                            && (align >= flags.align || flags.notrap)
+                        {
                             f.replace_all_uses(result, f.resolve(old));
                             f.remove_inst(i);
                             changed = true;
@@ -194,7 +205,7 @@ fn run(module: &mut Module) -> bool {
                             if facts.len() == MAX_FACTS {
                                 facts.clear();
                             }
-                            facts.insert(key, result);
+                            facts.insert(key, (result, flags.align));
                         }
                     }
                     InstData::Call { .. } | InstData::CallIndirect { .. }

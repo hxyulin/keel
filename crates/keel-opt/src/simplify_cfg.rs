@@ -216,9 +216,9 @@ pub(crate) fn thread_entry_status(f: &mut Function) -> bool {
     let [literal, fast_jump] = f.block_insts(fast.block) else {
         return false;
     };
-    if !matches!(f.inst_data(*literal), InstData::Iconst { .. }) {
+    let InstData::Iconst { imm, .. } = *f.inst_data(*literal) else {
         return false;
-    }
+    };
     let (InstData::Jump { dest: join }, InstData::Jump { dest: from_slow }) =
         (f.inst_data(*fast_jump), f.inst_data(*slow_jump))
     else {
@@ -241,7 +241,7 @@ pub(crate) fn thread_entry_status(f: &mut Function) -> bool {
         return false;
     };
     let result = f.first_result(*literal);
-    let dest = &dests[usize::from(constant(f, result).is_some_and(|c| c.is_zero()))];
+    let dest = &dests[usize::from(imm == 0)];
     if f.resolve(*cond) != *status || !dest.args.is_empty() || dest.block == join.block {
         return false;
     }

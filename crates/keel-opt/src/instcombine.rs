@@ -184,39 +184,33 @@ impl Uses<'_> {
     }
 }
 
-/// The worklist's user lists, built on first need. Until the worklist first
-/// changes the function, only new instructions can appear, so building from
-/// the instructions present at entry gives the lists an eager build would.
-/// Most functions never fold, nor ask for a single use. A use count alone
-/// answers `single` until the lists exist, and is cheaper to build.
+/// The worklist's user lists, built on first need. A use count alone answers
+/// `single` until the lists exist, and is cheaper to build. Every newly
+/// inserted instruction is registered so user counts never undercount.
 struct LazyUsers {
     users: std::cell::OnceCell<Users>,
     counts: std::cell::OnceCell<Scratch<u32>>,
-    insts: usize,
-    values: usize,
 }
 
 impl LazyUsers {
-    fn new(func: &Function) -> Self {
+    fn new(_func: &Function) -> Self {
         Self {
             users: std::cell::OnceCell::new(),
             counts: std::cell::OnceCell::new(),
-            insts: func.num_insts(),
-            values: func.num_values(),
         }
     }
 
     fn get(&self, func: &Function) -> &Users {
         self.users.get_or_init(|| {
+            let values = func.num_values();
             let mut users = Users {
-                lists: crate::user_lists::UserLists::new(self.values, 0),
-                len: Scratch::filled(self.values, 0),
+                lists: crate::user_lists::UserLists::new(values, 0),
+                len: Scratch::filled(values, 0),
+                tracked_insts: func.num_insts(),
             };
             for (_, inst) in func.layout_insts() {
-                if inst.index() < self.insts {
-                    func.inst_data(inst)
-                        .for_each_operand(|v| users.push(func.resolve(v), inst));
-                }
+                func.inst_data(inst)
+                    .for_each_operand(|v| users.push(func.resolve(v), inst));
             }
             users
         })
@@ -228,12 +222,10 @@ impl LazyUsers {
             return &users.len;
         }
         self.counts.get_or_init(|| {
-            let mut counts = Scratch::filled(self.values, 0u32);
+            let mut counts = Scratch::filled(func.num_values(), 0u32);
             for (_, inst) in func.layout_insts() {
-                if inst.index() < self.insts {
-                    func.inst_data(inst)
-                        .for_each_operand(|v| counts[func.resolve(v).index()] += 1);
-                }
+                func.inst_data(inst)
+                    .for_each_operand(|v| counts[func.resolve(v).index()] += 1);
             }
             counts
         })
@@ -244,17 +236,43 @@ impl LazyUsers {
         self.get(func);
         self.users.get_mut().expect("built")
     }
+
+    /// Ensures instructions inserted after `insts` are accounted for even when
+    /// no fold took place.
+    fn record_new(&mut self, func: &Function, insts: usize) {
+        if func.num_insts() <= insts {
+            return;
+        }
+        if let Some(users) = self.users.get_mut() {
+            users.register_new(func, insts);
+        } else {
+            self.counts.take();
+        }
+    }
 }
 
 struct Users {
     lists: crate::user_lists::UserLists<Inst>,
     len: Scratch<u32>,
+    tracked_insts: usize,
 }
 
 impl Users {
     fn resize(&mut self, values: usize) {
         self.lists.resize(values);
         self.len.resize(values, 0);
+    }
+
+    fn register_new(&mut self, func: &Function, insts: usize) {
+        self.resize(func.num_values());
+        let start = insts.max(self.tracked_insts);
+        for inst in (start..func.num_insts()).map(Inst::new) {
+            if !func.is_removed(inst) {
+                func.inst_data(inst)
+                    .for_each_operand(|v| self.push(func.resolve(v), inst));
+            }
+        }
+        self.tracked_insts = self.tracked_insts.max(func.num_insts());
     }
 
     fn push(&mut self, value: Value, user: Inst) {
@@ -1717,6 +1735,8 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
                 Rule::BranchCondition.hit();
                 changed = true;
                 canonical = false;
+            } else {
+                lazy.record_new(func, insts);
             }
             continue;
         }
@@ -1724,6 +1744,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
         // New instructions need not be canonical, even without a fold.
         canonical &= fold.is_none() && func.num_insts() == insts;
         let Some((rule, fold)) = fold else {
+            lazy.record_new(func, insts);
             continue;
         };
         let queued = queued.get_or_insert_with(|| queue_membership(func, &work));
@@ -1735,11 +1756,14 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
         }
         match fold {
             Fold::Multi(constants) => {
+                queue_new(func, insts, users, queued, &mut work);
                 const_fold::replace_with_constants(func, inst, &constants);
                 users.resize(func.num_values());
+                users.tracked_insts = users.tracked_insts.max(func.num_insts());
                 queued.resize(func.num_insts(), false);
             }
             Fold::Value(value) => {
+                queue_new(func, insts, users, queued, &mut work);
                 let value = func.resolve(value);
                 if value == result {
                     continue;
@@ -1749,15 +1773,14 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
                 users.replace(result, value);
             }
             Fold::Data(data) => {
+                // Strength reduction can create constants and helper ops with fresh values.
+                queue_new(func, insts, users, queued, &mut work);
                 if *func.inst_data(inst) == data {
                     continue;
                 }
                 *func.inst_data_mut(inst) = data;
-                // Strength reduction can create constants with fresh values.
-                users.resize(func.num_values());
                 func.inst_data(inst)
                     .for_each_operand(|v| users.push(func.resolve(v), inst));
-                queue_new(func, insts, users, queued, &mut work);
                 // Revisit the rewritten instruction (e.g. shift by zero).
                 queued[inst.index()] = true;
                 work.push(inst);
@@ -1784,8 +1807,8 @@ fn queue_membership(func: &Function, work: &[Inst]) -> Scratch<bool> {
     queued
 }
 
-/// Lists and queues the comparisons that a rewrite inserted after `insts`
-/// instructions existed. Other rules insert operations already in final form.
+/// Registers every instruction inserted after `insts` in `users` so use counts
+/// never undercount, and queues newly inserted comparisons for simplification.
 fn queue_new(
     func: &Function,
     insts: usize,
@@ -1793,11 +1816,15 @@ fn queue_new(
     queued: &mut Scratch<bool>,
     work: &mut Scratch<Inst>,
 ) {
+    users.register_new(func, insts);
     queued.resize(func.num_insts(), false);
     for inst in (insts..func.num_insts()).map(Inst::new) {
-        let data = func.inst_data(inst);
-        if matches!(data, InstData::Icmp { .. } | InstData::Fcmp { .. }) {
-            data.for_each_operand(|v| users.push(func.resolve(v), inst));
+        if !func.is_removed(inst)
+            && matches!(
+                func.inst_data(inst),
+                InstData::Icmp { .. } | InstData::Fcmp { .. }
+            )
+        {
             queued[inst.index()] = true;
             work.push(inst);
         }
@@ -1875,5 +1902,51 @@ mod signed_shift_possible_tests {
             );
             assert_eq!(possible(f, Value::new(6), DEPTH), full);
         }
+    }
+
+    #[test]
+    fn lazy_users_and_queue_new_never_undercount_inserted_instructions() {
+        let mut m = keel_ir::parse(
+            "func @f(i64, i64) -> i64 {
+block0(v0: i64, v1: i64):
+    v2 = iadd v0, v1
+    return v2
+}",
+        )
+        .unwrap();
+        let f = &mut m.functions[0];
+        let v0 = Value::new(0);
+        let v1 = Value::new(1);
+        let ret = f.block_insts(f.entry_block().unwrap())[1];
+        let mut lazy = LazyUsers::new(f);
+        let before = f.num_insts();
+        // Insert a non-comparison instruction before LazyUsers is initialized.
+        let extra = f.insert_inst(
+            InsertPoint::Before(ret),
+            InstData::Binary {
+                op: BinaryOp::Xor,
+                args: [v0, v1],
+            },
+        );
+        // Uninitialized counts() and get() must include `extra`.
+        assert_eq!(lazy.counts(f)[v0.index()], 2);
+        let users = lazy.get_mut(f);
+        assert_eq!(users.len[v0.index()], 2);
+        let mut queued = Scratch::filled(f.num_insts(), false);
+        let mut work = Scratch::new();
+        // queue_new must not double-count `extra` already scanned by get_mut,
+        // and must count a second newly inserted non-comparison instruction.
+        queue_new(f, before, users, &mut queued, &mut work);
+        assert_eq!(users.len[v0.index()], 2);
+        let before2 = f.num_insts();
+        let _extra2 = f.insert_inst(
+            InsertPoint::Before(extra),
+            InstData::Binary {
+                op: BinaryOp::And,
+                args: [v0, v1],
+            },
+        );
+        queue_new(f, before2, users, &mut queued, &mut work);
+        assert_eq!(users.len[v0.index()], 3);
     }
 }

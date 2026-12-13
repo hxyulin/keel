@@ -630,6 +630,13 @@ struct Shared {
     escapes: Option<Escapes>,
 }
 
+impl Shared {
+    fn invalidate(&mut self) {
+        self.analysis = None;
+        self.escapes = None;
+    }
+}
+
 /// Which values blocks use from elsewhere.
 struct Escapes {
     /// Whether another block uses a result defined in the block.
@@ -2236,7 +2243,9 @@ fn run_candidates_with_context(
     let mut shared = Shared::default();
     let mut facts = region::Facts::default();
     for header in headers {
-        if f.block_params(header).len() != if reductions { 2 } else { 1 } {
+        if !f.is_block_inserted(header)
+            || f.block_params(header).len() != if reductions { 2 } else { 1 }
+        {
             continue;
         }
         if let Some(mut c) = analyze(
@@ -2262,6 +2271,7 @@ fn run_candidates_with_context(
                 && c.stream_bytes < 4
                 && region::run_loop(f, &mut facts, header, target, false)
             {
+                shared.invalidate();
                 changed = true;
                 continue;
             }
@@ -2272,6 +2282,8 @@ fn run_candidates_with_context(
                 prefer_wide_plain_signed_sum(f, &mut c);
             }
             transform(f, c, target);
+            shared.invalidate();
+            facts.invalidate();
             changed = true;
         }
     }
@@ -2300,7 +2312,9 @@ fn run_extended(f: &mut Function, target: VectorTarget, casts: bool, multi: bool
     let mut changed = false;
     let mut shared = Shared::default();
     for header in headers {
-        if !(2..=if multi { 5 } else { 2 }).contains(&f.block_params(header).len()) {
+        if !f.is_block_inserted(header)
+            || !(2..=if multi { 5 } else { 2 }).contains(&f.block_params(header).len())
+        {
             continue;
         }
         if let Some(c) = analyze(
@@ -2316,6 +2330,7 @@ fn run_extended(f: &mut Function, target: VectorTarget, casts: bool, multi: bool
             },
         ) {
             transform(f, c, target);
+            shared.invalidate();
             changed = true;
         }
     }

@@ -580,3 +580,33 @@ block0(v0: i64, v1: i64):
         }
     }
 }
+
+#[test]
+fn newly_inserted_non_comparison_instructions_update_user_counts() {
+    // `NarrowAnd` inserts a new `and.i32` over `v0` and `v1` while `v0` also
+    // feeds an `icmp.eq v0, 0`. User counts must include the inserted `and.i32`
+    // so `v0` is never mistaken for a single-use zero-test operand.
+    let source = "func @f(i32, i32) -> i64 {
+block0(v0: i32, v1: i32):
+    v2 = iconst.i32 3
+    v3 = shl v0, v2
+    v4 = uext.i64 v3
+    v5 = uext.i64 v1
+    v6 = and v4, v5
+    v7 = iconst.i32 0
+    v8 = icmp.eq v3, v7
+    v9 = uext.i64 v8
+    v10 = iadd v6, v9
+    return v10
+}";
+    let (original, optimized) = optimize(source);
+    for a in [0u64, 1, 7, 0x2000_0000, 0xffff_ffff] {
+        for b in [0u64, 1, 8, 0xffff_ffff] {
+            assert_eq!(
+                execute(&original.functions[0], &[a, b]),
+                execute(&optimized.functions[0], &[a, b]),
+                "a={a:#x}, b={b:#x}\n{optimized}"
+            );
+        }
+    }
+}

@@ -94,8 +94,12 @@ pub(super) fn summarize(f: &Function) -> Option<Guard> {
             }
             InstData::Store { addr, value, flags } if !flags.volatile => {
                 let &(slot, off) = addresses.get(&f.resolve(*addr))?;
+                let slot_data = f.stack_slot(slot);
                 let end = off.checked_add(u64::from(f.value_type(*value).bytes()?))?;
-                if end > u64::from(f.stack_slot(slot).size) {
+                if end > u64::from(slot_data.size)
+                    || flags.align > slot_data.align
+                    || !off.is_multiple_of(u64::from(flags.align))
+                {
                     return None;
                 }
             }
@@ -157,6 +161,8 @@ impl Guard {
             && !decl.attrs.optnone
             && !decl.attrs.noreturn
             && caller.attrs.fast_math == self.attrs.fast_math
+            && caller.attrs.x86_no_sse == self.attrs.x86_no_sse
+            && caller.attrs.x86_no_x87 == self.attrs.x86_no_x87
             && caller
                 .attrs
                 .target_features

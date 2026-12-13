@@ -653,3 +653,152 @@ block6:
         }
     }
 }
+
+#[test]
+fn exit_load_is_not_hoisted_past_trapping_instructions() {
+    for trap_inst in ["v30 = sdiv v1, v5", "v30 = load.i32 v0"] {
+        let source = POINTER_TO_MAXIMUM.replace("block5:\n", &format!("block5:\n {trap_inst}\n"));
+        for target in TARGETS {
+            optimize(&source, target, false);
+        }
+    }
+}
+
+#[test]
+fn region_vectorization_emits_overflow_and_wraparound_guards() {
+    // Conditional `i32` sum goes through `region::run` with `bytes = 4` (`shift = 2`),
+    // so it must emit both `(length >> shift) == count` (`ushr`) and unsigned `end >= start` (`icmp.uge`).
+    let sum_i32 = reduction(
+        "i32",
+        "i32",
+        "ult",
+        " v20 = iconst.i32 5
+ v21 = icmp.slt v10, v20
+ brif v21, block4, block1(v4, v12)
+block4:
+ v22 = iadd v4, v10
+ jump block1(v22, v12)",
+    );
+    for target in TARGETS {
+        let after = optimize(&sum_i32, target, true);
+        let text = after.to_string();
+        assert!(
+            text.contains("ushr"),
+            "{target:?}: missing length overflow guard:\n{text}"
+        );
+        assert!(
+            text.contains("icmp.uge"),
+            "{target:?}: missing pointer wraparound guard:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn multiple_vectorized_loops_refresh_facts_and_shared_without_panicking() {
+    // Two back-to-back vectorizable loops in one function:
+    // 1) Byte-sum loops on Aarch64Neon exercise `run_candidates_with_context`
+    //    calling `region::run_loop` and invalidating `Shared` + `Facts`.
+    let two_byte_loops = "func @two(ptr, ptr, i64) -> i64 {
+block0(v0: ptr, v1: ptr, v2: i64):
+ v3 = iconst.i64 0
+ jump block1(v3, v3)
+block1(v4: i64, v5: i64):
+ v6 = icmp.ult v5, v2
+ brif v6, block2, block3
+block2:
+ v7 = ptradd v0, v5
+ v8 = load.i8 trap_ub v7
+ v9 = uext.i64 v8
+ v10 = iadd v4, v9
+ v11 = iconst.i64 1
+ v12 = iadd v5, v11
+ jump block1(v10, v12)
+block3:
+ v13 = iconst.i64 0
+ jump block4(v4, v13)
+block4(v14: i64, v15: i64):
+ v16 = icmp.ult v15, v2
+ brif v16, block5, block6
+block5:
+ v17 = ptradd v1, v15
+ v18 = load.i8 trap_ub v17
+ v19 = uext.i64 v18
+ v20 = iadd v14, v19
+ v21 = iconst.i64 1
+ v22 = iadd v15, v21
+ jump block4(v20, v22)
+block6:
+ return v14
+}";
+    let after = optimize(two_byte_loops, VectorTarget::Aarch64Neon, true);
+    let mut interp = Interpreter::new(&after);
+    let a: Vec<u8> = (0..40).collect();
+    let b: Vec<u8> = (10..50).collect();
+    let pa = interp.memory_mut().alloc_bytes(&a, 16);
+    let pb = interp.memory_mut().alloc_bytes(&b, 16);
+    let expected: u64 = a.iter().chain(&b).map(|&x| u64::from(x)).sum();
+    assert_eq!(
+        interp.call("two", &[Val::Ptr(pa), Val::Ptr(pb), Val::I64(40)]),
+        Outcome::Return(vec![Val::I64(expected)]),
+    );
+
+    // 2) Two back-to-back conditional `i32` sums exercise `region::run`
+    //    invalidating `Facts` across loops on both targets.
+    let two_cond_loops = "func @two_cond(ptr, ptr, i64) -> i32 {
+block0(v0: ptr, v1: ptr, v2: i64):
+ v3 = iconst.i64 0
+ v4 = iconst.i32 0
+ jump block1(v4, v3)
+block1(v5: i32, v6: i64):
+ v7 = icmp.ult v6, v2
+ brif v7, block2, block4
+block2:
+ v8 = iconst.i64 2
+ v9 = shl v6, v8
+ v10 = ptradd v0, v9
+ v11 = load.i32 trap_ub v10
+ v12 = iconst.i64 1
+ v13 = iadd v6, v12
+ v14 = iconst.i32 5
+ v15 = icmp.slt v11, v14
+ brif v15, block3, block1(v5, v13)
+block3:
+ v16 = iadd v5, v11
+ jump block1(v16, v13)
+block4:
+ v17 = iconst.i64 0
+ jump block5(v5, v17)
+block5(v18: i32, v19: i64):
+ v20 = icmp.ult v19, v2
+ brif v20, block6, block8
+block6:
+ v21 = iconst.i64 2
+ v22 = shl v19, v21
+ v23 = ptradd v1, v22
+ v24 = load.i32 trap_ub v23
+ v25 = iconst.i64 1
+ v26 = iadd v19, v25
+ v27 = iconst.i32 5
+ v28 = icmp.slt v24, v27
+ brif v28, block7, block5(v18, v26)
+block7:
+ v29 = iadd v18, v24
+ jump block5(v29, v26)
+block8:
+ return v18
+}";
+    for target in TARGETS {
+        let after = optimize(two_cond_loops, target, true);
+        let mut interp = Interpreter::new(&after);
+        let xs: Vec<i32> = (0..40).map(|i| (i % 10) - 2).collect();
+        let bytes: Vec<u8> = xs.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let pa = interp.memory_mut().alloc_bytes(&bytes, 16);
+        let pb = interp.memory_mut().alloc_bytes(&bytes, 16);
+        let expected: i32 = 2 * xs.iter().copied().filter(|&x| x < 5).sum::<i32>();
+        assert_eq!(
+            interp.call("two_cond", &[Val::Ptr(pa), Val::Ptr(pb), Val::I64(40)]),
+            Outcome::Return(vec![Val::I32(expected as u32)]),
+            "{target:?}"
+        );
+    }
+}

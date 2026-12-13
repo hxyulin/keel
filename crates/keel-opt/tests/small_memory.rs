@@ -751,3 +751,39 @@ block0(v0:i64,v1:i64):
         "{m}"
     );
 }
+
+#[test]
+fn stack_notrap_requires_slot_alignment_and_aligned_offset() {
+    for (slot_align, offset, access_align, expected_notrap) in [
+        (4, 0, 8, false),
+        (8, 4, 8, false),
+        (8, 8, 8, true),
+        (8, 4, 4, true),
+    ] {
+        let source = format!(
+            "func @f(i64) -> i64 {{
+    ss0 = stack_slot 16, align {slot_align}
+block0(v0: i64):
+    v1 = stack_addr ss0
+    v2 = iconst.i64 {offset}
+    v3 = ptradd v1, v2
+    store align {access_align} v0, v3
+    v4 = load.i64 align {access_align} v3
+    return v4
+}}"
+        );
+        let mut m = keel_ir::parse(&source).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        keel_opt::run_passes(&mut m, &["stack-notrap"]).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let f = &m.functions[0];
+        for (_, i) in f.layout_insts() {
+            if let InstData::Load { flags, .. } | InstData::Store { flags, .. } = f.inst_data(i) {
+                assert_eq!(
+                    flags.notrap, expected_notrap,
+                    "slot_align={slot_align}, offset={offset}, access_align={access_align}\n{m}"
+                );
+            }
+        }
+    }
+}

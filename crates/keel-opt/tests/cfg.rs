@@ -900,3 +900,34 @@ block1(v3: i64):
         }
     }
 }
+
+#[test]
+fn thread_entry_status_handles_i128_zero_and_nonzero_correctly() {
+    for (imm, expected_fast) in [(0, 20), (1, 10)] {
+        let src = format!(
+            "decl @slow() -> i128
+func @f(i8) -> i64 {{
+block0(v0: i8):
+    brif v0, block1, block2
+block1:
+    v1 = call @slow()
+    jump block3(v1)
+block2:
+    v2 = iconst.i128 {imm}
+    jump block3(v2)
+block3(v3: i128):
+    brif v3, block4, block5
+block4:
+    v4 = iconst.i64 10
+    return v4
+block5:
+    v5 = iconst.i64 20
+    return v5
+}}"
+        );
+        let original = keel_ir::parse(&src).unwrap();
+        let optimized = optimize(&src);
+        assert_eq!(execute(&original.functions[0], &[0]), expected_fast);
+        assert_eq!(execute(&optimized.functions[0], &[0]), expected_fast);
+    }
+}

@@ -251,7 +251,7 @@ fn contains(f: &mut Function, at: Inst, value: Value, set: Interval) -> Value {
             .binary(BinaryOp::Iadd, value, offset);
         let bound = f
             .ins(InsertPoint::Before(at))
-            .iconst(ty, set.len as i64 - 1);
+            .iconst(ty, (set.len - 1) as i64);
         return f
             .ins(InsertPoint::Before(at))
             .icmp(IntCC::Ule, moved, bound);
@@ -422,6 +422,44 @@ mod tests {
             let mut module = keel_ir::parse(&source.replacen(from, to, 1)).unwrap();
             assert_eq!(run(&mut module.functions[0]), merges, "{to}");
             keel_ir::verify_module(&module).unwrap();
+        }
+    }
+
+    #[test]
+    fn i64_half_circle_range_does_not_overflow_bound() {
+        // Unsigned interval [1, 2^63]: len = 2^63 = 1u128 << 63.
+        let source = "func @run(i64) -> i32 {
+        block0(v0: i64):
+            v1 = iconst.i64 1
+            v2 = icmp.uge v0, v1
+            brif v2, block1, block3
+        block1:
+            v3 = iconst.i64 -9223372036854775808
+            v4 = icmp.ule v0, v3
+            brif v4, block2, block3
+        block2:
+            v5 = iconst.i32 1
+            return v5
+        block3:
+            v6 = iconst.i32 0
+            return v6
+        }";
+        let before = keel_ir::parse(source).unwrap();
+        let mut after = before.clone();
+        assert!(run(&mut after.functions[0]));
+        keel_ir::verify_module(&after).unwrap();
+        for x in [
+            0u64,
+            1,
+            2,
+            (1u64 << 63) - 1,
+            1u64 << 63,
+            (1u64 << 63) + 1,
+            u64::MAX,
+        ] {
+            let [old, new] =
+                [&before, &after].map(|m| Interpreter::new(m).call("run", &[Val::I64(x)]));
+            assert_eq!(old, new, "x={x:#x}");
         }
     }
 }

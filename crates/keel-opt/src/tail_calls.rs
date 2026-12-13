@@ -213,13 +213,20 @@ fn frame_free_caller(f: &Function) -> bool {
     use keel_ir::Intrinsic;
     !f.sig.variadic
         && !f.sig.returns_twice
+        && f.sig.x86_vector_abi.is_none()
         && f.sig.params.iter().all(|p| p.purpose == Purpose::Normal)
         && !f.attrs.optnone
         && !f.attrs.naked
         && !f.attrs.interrupt
         && f.personality.is_none()
         && f.layout_insts().all(|(_, i)| match f.inst_data(i) {
-            InstData::StackAddr { .. } | InstData::InlineAsm { .. } => false,
+            InstData::StackAddr { .. }
+            | InstData::AggregateVaArg { .. }
+            | InstData::InlineAsm { .. }
+            | InstData::X86RflagsRegion { .. }
+            | InstData::Invoke { .. }
+            | InstData::LandingPad { .. }
+            | InstData::EhTypeid { .. } => false,
             InstData::Intrinsic { id, .. } => !matches!(
                 id,
                 Intrinsic::VaStart
@@ -228,8 +235,47 @@ fn frame_free_caller(f: &Function) -> bool {
                     | Intrinsic::StackRestore
                     | Intrinsic::FrameAddress
             ),
-            InstData::Call { func, .. } => !f.callee(*func).sig.returns_twice,
-            InstData::CallIndirect { sig, .. } => !f.signature(*sig).returns_twice,
-            _ => true,
+            InstData::Call { func, .. } | InstData::ReturnCall { func, .. } => {
+                !f.callee(*func).sig.returns_twice
+            }
+            InstData::CallIndirect { sig, .. } | InstData::ReturnCallIndirect { sig, .. } => {
+                !f.signature(*sig).returns_twice
+            }
+            InstData::Iconst { .. }
+            | InstData::Fconst { .. }
+            | InstData::F80const { .. }
+            | InstData::Unary { .. }
+            | InstData::Binary { .. }
+            | InstData::VectorSplat { .. }
+            | InstData::VectorUnary { .. }
+            | InstData::Neon { .. }
+            | InstData::VectorReduce { .. }
+            | InstData::VectorBinary { .. }
+            | InstData::VectorExtract { .. }
+            | InstData::VectorInsert { .. }
+            | InstData::VectorShuffle { .. }
+            | InstData::VectorIcmp { .. }
+            | InstData::VectorFcmp { .. }
+            | InstData::VectorSelect { .. }
+            | InstData::Overflow { .. }
+            | InstData::Fma { .. }
+            | InstData::Select { .. }
+            | InstData::Convert { .. }
+            | InstData::Icmp { .. }
+            | InstData::Fcmp { .. }
+            | InstData::Load { .. }
+            | InstData::Store { .. }
+            | InstData::AtomicLoad { .. }
+            | InstData::AtomicStore { .. }
+            | InstData::AtomicRmw { .. }
+            | InstData::AtomicCas { .. }
+            | InstData::Fence { .. }
+            | InstData::VaArg { .. }
+            | InstData::SymbolAddr { .. }
+            | InstData::Jump { .. }
+            | InstData::Brif { .. }
+            | InstData::Switch { .. }
+            | InstData::Return { .. }
+            | InstData::Trap => true,
         })
 }

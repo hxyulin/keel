@@ -169,13 +169,14 @@ pub(super) fn inline_call_before(
     // Copy every byte, including padding. All snapshots precede callee effects.
     for (arg, param) in args.iter_mut().zip(&callee.sig.params) {
         if let Purpose::ByVal(layout) = &param.purpose {
-            let slot = caller.create_stack_slot(layout.size() as u32, layout.align() as u32);
+            let size = layout.size();
+            let slot = caller.create_stack_slot(size.max(1) as u32, layout.align() as u32);
             let dst = caller.ins(InsertPoint::Before(call)).stack_addr(slot);
             caller
                 .ins(InsertPoint::Before(call))
                 .intrinsic(Intrinsic::LifetimeStart, &[dst]);
             lifetimes.push(dst);
-            for (offset, ty) in byval_copy_chunks(layout.size()) {
+            for (offset, ty) in byval_copy_chunks(size) {
                 let mut src_at = *arg;
                 let mut dst_at = dst;
                 if offset != 0 {
@@ -652,7 +653,7 @@ block0(v0: ptr):
     #[test]
     fn implicit_aggregate_va_arg_home_is_charged_and_remapped() {
         let mut module = keel_ir::parse(
-            "func @helper(ptr) -> ptr local {
+            "func @helper(ptr) -> ptr alwaysinline local {
  ss0 = stack_slot 16, align 8
  ss1 = stack_slot 16, align 8
  ss2 = stack_slot 16, align 8
@@ -688,6 +689,33 @@ block0(v0: ptr):
             "the old home ss2 gets a fresh caller identity"
         );
         assert_eq!(caller.stack_slots().nth(home.index()).unwrap().1.size, 16);
+        keel_ir::verify_module(&module).unwrap();
+    }
+
+    #[test]
+    fn zero_size_byval_inlining_creates_valid_stack_slot() {
+        let mut module = keel_ir::parse(
+            "func @helper(ptr byval {[0 x f64x1]}) -> ptr x86_vector_abi(gnu) local {
+block0(v0: ptr):
+ return v0
+}
+func @caller(ptr) -> ptr x86_vector_abi(gnu) {
+block0(v0: ptr):
+ v1 = call @helper(v0)
+ return v1
+}",
+        )
+        .unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        crate::run_passes(&mut module, &["inline"]).unwrap();
+        let caller = &module.functions[1];
+        assert!(
+            !caller
+                .layout_insts()
+                .any(|(_, i)| matches!(caller.inst_data(i), InstData::Call { .. })),
+            "expected helper to inline:\n{module}"
+        );
+        assert!(caller.stack_slots().all(|(_, s)| s.size > 0));
         keel_ir::verify_module(&module).unwrap();
     }
 

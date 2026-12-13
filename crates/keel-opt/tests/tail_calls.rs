@@ -295,3 +295,24 @@ block0(v0: i64):
         );
     }
 }
+
+#[test]
+fn rejects_aggregate_va_arg_frame_homes_and_x86_vector_abi_mismatch() {
+    let va_arg_caller = "decl @sink(ptr) -> i64
+func @entry(ptr) -> i64 {
+ ss0 = stack_slot 16, align 8
+block0(v0: ptr):
+ v1 = va_arg_aggregate [2 x i64], v0, ss0
+ v2 = call @sink(v1)
+ return v2
+}";
+    assert!(!optimize(va_arg_caller).contains("return_call"));
+
+    let vec_abi_caller = "decl @sink(i64) -> i64
+func @entry(i64) -> i64 x86_vector_abi(gnu) {
+block0(v0: i64):
+ v1 = call @sink(v0)
+ return v1
+}";
+    assert!(!optimize(vec_abi_caller).contains("return_call"));
+}

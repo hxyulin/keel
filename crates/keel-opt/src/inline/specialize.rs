@@ -63,6 +63,8 @@ impl Cache {
         if caller.sig.returns_twice
             || caller.personality.is_some()
             || caller.attrs.fast_math != callee.attrs.fast_math
+            || caller.attrs.x86_no_sse != callee.attrs.x86_no_sse
+            || caller.attrs.x86_no_x87 != callee.attrs.x86_no_x87
             || caller.callee(*func).sig != callee.sig
             || !caller
                 .attrs

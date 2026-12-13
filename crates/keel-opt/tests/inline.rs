@@ -1180,3 +1180,54 @@ block0(v0: i64, v2: i8):
         );
     }
 }
+
+#[test]
+fn x86_no_sse_and_x86_no_x87_mismatches_block_inlining_and_specialization() {
+    for attr in ["x86_no_sse", "x86_no_x87"] {
+        for (callee_attr, caller_attr) in [(attr, ""), ("", attr)] {
+            // Schedule & specialization gate (constant arg triggers specialize::Cache).
+            let src = format!(
+                "func @h(i64) -> i64 {callee_attr} local {{
+block0(v0: i64):
+ v1 = iadd v0, v0
+ return v1
+}}
+func @f() -> i64 {caller_attr} {{
+block0:
+ v0 = iconst.i64 7
+ v1 = call @h(v0)
+ return v1
+}}"
+            );
+            let m = run(&src, &["inline"]);
+            assert_eq!(calls(&m, "f"), 1, "schedule {callee_attr}/{caller_attr}");
+
+            // Required inliner gate must fail cleanly on mismatch.
+            let req = src.replace(" local {", " alwaysinline local {");
+            let mut m = keel_ir::parse(&req).unwrap();
+            keel_ir::verify_module(&m).unwrap();
+            let err = keel_opt::required_inline_asm(&mut m).unwrap_err();
+            assert!(
+                err.contains("x86 FP/SIMD ABI mismatch"),
+                "{callee_attr}/{caller_attr}: {err}"
+            );
+        }
+
+        // Matching attributes still inline normally.
+        let matching = format!(
+            "func @h(i64) -> i64 {attr} local {{
+block0(v0: i64):
+ v1 = iadd v0, v0
+ return v1
+}}
+func @f() -> i64 {attr} {{
+block0:
+ v0 = iconst.i64 7
+ v1 = call @h(v0)
+ return v1
+}}"
+        );
+        let m = run(&matching, &["inline"]);
+        assert_eq!(calls(&m, "f"), 0, "matching {attr}");
+    }
+}

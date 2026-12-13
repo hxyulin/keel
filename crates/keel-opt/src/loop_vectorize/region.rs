@@ -608,6 +608,11 @@ pub(super) struct Facts {
 }
 
 impl Facts {
+    pub(super) fn invalidate(&mut self) {
+        self.analysis = None;
+        self.uses = None;
+    }
+
     fn analysis(&mut self, f: &Function) -> std::rc::Rc<crate::analysis::Analysis> {
         let analysis = self.analysis.get_or_insert_with(|| {
             let analysis = crate::analysis::get(f);
@@ -648,7 +653,8 @@ fn exit_reads(
     let mut reads = Vec::new();
     let mut unwritten = true;
     for &i in f.block_insts(exit) {
-        match *f.inst_data(i) {
+        let data = f.inst_data(i);
+        match *data {
             D::Load {
                 ty: read,
                 flags,
@@ -664,7 +670,8 @@ fn exit_reads(
             | D::Convert { .. }
             | D::Icmp { .. }
             | D::Select { .. }
-            | D::Iconst { .. } => {}
+            | D::Iconst { .. }
+                if !data.may_trap() => {}
             _ => unwritten = false,
         }
     }
@@ -1690,7 +1697,8 @@ fn guard(f: &mut Function, plan: &Plan, entry: &[Value], guard: Block, setup: Bl
 }
 
 /// Whether the stored stream overlaps no other stream, unless they are equal:
-/// each iteration loads before it stores.
+/// each iteration loads before it stores. `ranges` holds `[start_bits, end_bits]`
+/// for every stream after overflow and wraparound checks have been emitted.
 fn streams_apart(
     f: &mut Function,
     plan: &Plan,
@@ -1704,8 +1712,8 @@ fn streams_apart(
         if index == store {
             continue;
         }
-        let written = ranges[store].map(|v| ptr_bits(f, setup, v));
-        let read = ranges[index].map(|v| ptr_bits(f, setup, v));
+        let written = ranges[store];
+        let read = ranges[index];
         let mut apart = ranges_disjoint(f, setup, written, read);
         if bytes == plan.streams[store].1 {
             let same = cmp(f, setup, IntCC::Eq, written[0], read[0]);
@@ -1754,17 +1762,37 @@ fn transform(f: &mut Function, plan: &Plan, target: VectorTarget) {
         flags: e.flags(),
         done: FxHashMap::default(),
     };
-    let ranges: Vec<_> = plan
-        .streams
-        .iter()
-        .map(|&(stream, bytes)| {
-            let start = scalar.emit(e.f, setup, stream);
-            let shift = iconst(e.f, setup, Type::I64, i64::from(bytes.trailing_zeros()));
-            let length = bin(e.f, setup, B::Shl, count, shift);
-            [start, bin(e.f, setup, B::Ptradd, start, length)]
-        })
-        .collect();
-    if let Some(safe) = streams_apart(e.f, plan, setup, &ranges) {
+    let mut safe: Option<Value> = None;
+    let mut require = |f: &mut Function, cond: Value| {
+        safe = Some(match safe {
+            Some(prev) => bin(f, setup, B::And, prev, cond),
+            None => cond,
+        });
+    };
+    let mut ranges = Vec::with_capacity(plan.streams.len());
+    let mut range_bits = Vec::with_capacity(plan.streams.len());
+    for &(stream, bytes) in &plan.streams {
+        let start = scalar.emit(e.f, setup, stream);
+        let shift_bits = i64::from(bytes.trailing_zeros());
+        let shift = iconst(e.f, setup, Type::I64, shift_bits);
+        let length = bin(e.f, setup, B::Shl, count, shift);
+        if shift_bits != 0 {
+            let unshifted = bin(e.f, setup, B::Ushr, length, shift);
+            let no_overflow = cmp(e.f, setup, IntCC::Eq, unshifted, count);
+            require(e.f, no_overflow);
+        }
+        let end = bin(e.f, setup, B::Ptradd, start, length);
+        let start_bits = ptr_bits(e.f, setup, start);
+        let end_bits = ptr_bits(e.f, setup, end);
+        let no_wrap = cmp(e.f, setup, IntCC::Uge, end_bits, start_bits);
+        require(e.f, no_wrap);
+        ranges.push([start, end]);
+        range_bits.push([start_bits, end_bits]);
+    }
+    if let Some(apart) = streams_apart(e.f, plan, setup, &range_bits) {
+        require(e.f, apart);
+    }
+    if let Some(safe) = safe {
         let next = e.f.create_block();
         branch(e.f, setup, safe, next, vec![], plan.header, entry.clone());
         setup = next;
@@ -1919,7 +1947,9 @@ pub(super) fn run(f: &mut Function, target: VectorTarget, stores: bool) -> bool 
     let mut facts = Facts::default();
     let mut changed = false;
     for header in f.blocks().collect::<Vec<_>>() {
-        changed |= run_loop(f, &mut facts, header, target, stores);
+        if f.is_block_inserted(header) && run_loop(f, &mut facts, header, target, stores) {
+            changed = true;
+        }
     }
     changed
 }
@@ -1941,6 +1971,7 @@ pub(super) fn run_loop(
     split_entry(f, &mut plan);
     if let Some(held) = plan.held.take() {
         let body = keep_value(f, &plan, &held);
+        facts.invalidate();
         let rebuilt = Some([plan.pre, body]);
         let Some(next) = Plan::find(f, facts, header, rebuilt, target, stores) else {
             return true;
@@ -1948,5 +1979,6 @@ pub(super) fn run_loop(
         plan = next;
     }
     vectorize(f, plan, target);
+    facts.invalidate();
     true
 }

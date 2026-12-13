@@ -38,10 +38,9 @@ fn load_facts_are_invalidated_by_start_and_restart_but_not_end() {
                 .layout_insts()
                 .filter(|(_, i)| matches!(function.inst_data(*i), InstData::Load { .. }))
                 .count();
-            let before = usize::from(pass == "load-reuse");
             assert_eq!(
                 loads,
-                before + usize::from(markers.contains("lifetime_start")),
+                1 + usize::from(markers.contains("lifetime_start")),
                 "{pass}: {markers}"
             );
             keel_opt::run_passes(&mut module, &["dce", "gcm"]).unwrap();
@@ -101,9 +100,7 @@ block0(v9: ptr):
                 .layout_insts()
                 .filter(|(_, i)| matches!(function.inst_data(*i), InstData::Load { .. }))
                 .count();
-            // memory-forward also forwards the first load from the store.
-            let first = usize::from(pass == "load-reuse");
-            assert_eq!(loads, first + usize::from(!kept), "{pass}: {address}");
+            assert_eq!(loads, 1 + usize::from(!kept), "{pass}: {address}");
         }
     }
 }

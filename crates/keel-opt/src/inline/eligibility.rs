@@ -103,7 +103,9 @@ pub(super) fn body_eligibility_reason(
             {
                 Some("unsupported_callee_intrinsic")
             }
-            InstData::VaArg { .. } if !f.attrs.alwaysinline => Some("callee_va_arg"),
+            InstData::VaArg { .. } | InstData::AggregateVaArg { .. } if !f.attrs.alwaysinline => {
+                Some("callee_va_arg")
+            }
             InstData::Invoke { .. } => Some("callee_invoke"),
             InstData::LandingPad { .. } | InstData::EhTypeid { .. } => {
                 Some("callee_exception_instruction")
@@ -246,6 +248,14 @@ mod report_tests {
                 "{text}"
             );
         }
+        let agg = keel_ir::parse(
+            "func @h(ptr) local {\n ss0 = stack_slot 16, align 8\nblock0(v0: ptr):\n v1 = va_arg_aggregate [2 x i64], v0, ss0\n return\n}",
+        )
+        .unwrap();
+        assert_eq!(
+            eligibility_reason(&agg.functions[0], false),
+            Some("callee_va_arg")
+        );
         for (attrs, expected) in [
             ("returns_twice", "returns_twice_callee"),
             ("personality @p", "callee_personality"),

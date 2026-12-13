@@ -13,6 +13,18 @@ pub(crate) static CONSTANT_ARGS: crate::ModulePass = crate::ModulePass::scoped(
     },
 );
 
+fn entry_is_branch_target(f: &Function) -> bool {
+    let Some(entry) = f.entry_block() else {
+        return true;
+    };
+    f.layout_insts().any(|(_, inst)| {
+        f.inst_data(inst)
+            .branch_dests()
+            .iter()
+            .any(|dest| dest.block == entry)
+    })
+}
+
 fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool, changed: &mut Vec<bool>) {
     changed.resize(module.functions.len(), false);
     let roots = crate::assembly_symbols::roots(module);
@@ -29,6 +41,7 @@ fn run(module: &mut Module, enabled: &dyn Fn(&Function) -> bool, changed: &mut V
                 && !f.sig.returns_twice
                 && !f.sig.params.is_empty()
                 && !roots.contains(f.name.as_str())
+                && !entry_is_branch_target(f)
                 && f.sig.params.iter().all(|p| p.purpose == Purpose::Normal)
         })
         .map(|(index, f)| (f.name.as_str(), (index, &f.sig)))

@@ -639,3 +639,41 @@ block3:
         );
     }
 }
+
+#[test]
+fn collapse_stores_preserves_stricter_alignment_traps() {
+    for (first_flags, second_flags, expected_stores) in [
+        ("align 8 ", "align 1 ", 2),
+        ("align 1 ", "align 8 ", 1),
+        ("notrap align 8 ", "align 1 ", 1),
+        ("trap_ub align 8 ", "align 1 ", 1),
+    ] {
+        let src = format!(
+            "func @f(ptr, i64) {{
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i64 0
+ v3 = iconst.i64 1
+ jump block1(v2)
+block1(v4: i64):
+ v5 = icmp.ult v4, v3
+ brif v5, block2, block3
+block2:
+ store {first_flags}v1, v0
+ store {second_flags}v1, v0
+ v6 = iadd v4, v3
+ jump block1(v6)
+block3:
+ return
+}}"
+        );
+        let after = optimize(&src);
+        let stores = after.functions[0]
+            .layout_insts()
+            .filter(|(_, i)| matches!(after.functions[0].inst_data(*i), D::Store { .. }))
+            .count();
+        assert_eq!(
+            stores, expected_stores,
+            "{first_flags}then {second_flags}:\n{after}"
+        );
+    }
+}

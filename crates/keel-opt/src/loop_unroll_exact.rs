@@ -398,7 +398,8 @@ fn run(f: &mut Function) -> bool {
 fn collapse_stores(f: &mut Function) {
     let blocks: Vec<_> = f.blocks().collect();
     for b in blocks {
-        let mut pending = None;
+        let mut pending: Option<((keel_ir::Value, keel_ir::Type), Inst, keel_ir::MemoryFlags)> =
+            None;
         for i in f.block_insts(b).to_vec() {
             if f.inst_loc(i).is_some() {
                 pending = None;
@@ -407,12 +408,15 @@ fn collapse_stores(f: &mut Function) {
             match *f.inst_data(i) {
                 D::Store { addr, value, flags } if !flags.volatile => {
                     let key = (f.resolve(addr), f.value_type(value));
-                    if let Some((previous_key, previous)) = pending
+                    if let Some((previous_key, previous, previous_flags)) = pending
                         && key == previous_key
+                        && (previous_flags.notrap
+                            || previous_flags.trap_ub
+                            || previous_flags.align <= flags.align)
                     {
                         f.remove_inst(previous);
                     }
-                    pending = Some((key, i));
+                    pending = Some((key, i, flags));
                 }
                 ref data if data.is_pinned() => pending = None,
                 _ => {}

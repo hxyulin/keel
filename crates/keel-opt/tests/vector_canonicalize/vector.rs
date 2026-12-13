@@ -49,7 +49,7 @@ block0(v0: ptr, v1: i32):
 
 #[test]
 fn vector_memory_forwarding_is_shape_sensitive_and_dce_removes_dead_vectors() {
-    let mut m=keel_ir::parse("func @forward(ptr, i32x4) -> f32x4 {\nblock0(v0: ptr, v1: i32x4):\n store v1, v0\n v2 = load.i32x4 v0\n v3 = load.f32x4 v0\n v4 = viadd v2, v2\n return v3\n}").unwrap();
+    let mut m=keel_ir::parse("func @forward(ptr, i32x4) -> f32x4 {\nblock0(v0: ptr, v1: i32x4):\n store v1, v0\n v2 = load.i32x4 notrap v0\n v3 = load.f32x4 notrap v0\n v4 = viadd v2, v2\n return v3\n}").unwrap();
     keel_opt::run_passes(&mut m, &["memory-forward", "dce"]).unwrap();
     let f = &m.functions[0];
     let loads: Vec<_> = f
