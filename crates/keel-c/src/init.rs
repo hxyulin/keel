@@ -287,13 +287,13 @@ impl<'a> Parser<'a> {
     }
 
     /// The sub-objects of an aggregate, in initialization order.
-    fn sub_slots(&self, slot: &Slot<'a>) -> SubSlots<'a> {
+    fn sub_slots(&mut self, slot: &Slot<'a>) -> SubSlots<'a> {
         match slot.ty {
             Ty::Array(&ArrayTy {
                 elem, len: Some(n), ..
             }) => SubSlots::Array {
                 elem: *elem.unatomic(),
-                sugar: slot.sugar.array_element(&self.typedefs, self.arena),
+                sugar: self.array_element_sugar(slot.sugar),
                 offset: slot.offset,
                 size: self.size_of(&elem),
                 len: n,
@@ -420,7 +420,7 @@ impl<'a> Parser<'a> {
         let unbounded = match slot.ty {
             Ty::Array(ArrayTy {
                 elem, len: None, ..
-            }) => Some((*elem, slot.sugar.array_element(&self.typedefs, self.arena))),
+            }) => Some((*elem, self.array_element_sugar(slot.sugar))),
             _ => None,
         };
         let subs = self.sub_slots(slot);
@@ -584,7 +584,7 @@ impl<'a> Parser<'a> {
             self.checked_array_size(&elem, last as u64 + 1, loc)?;
             let sub = Slot {
                 ty: *elem.unatomic(),
-                sugar: slot.sugar.array_element(&self.typedefs, self.arena),
+                sugar: self.array_element_sugar(slot.sugar),
                 offset: slot
                     .offset
                     .checked_add(i as u64 * self.size_of(&elem))

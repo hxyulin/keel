@@ -22,7 +22,7 @@ impl<'a> Parser<'a> {
 
     pub(super) fn asm_declaration(&mut self) -> R<()> {
         let loc = self.loc();
-        if self.target != Target::X86_64LinuxGnu {
+        if !self.profile().is_x86_64() {
             return Err(Error::new(loc, "file-scope assembly requires x86-64 Linux"));
         }
         self.advance();
@@ -57,8 +57,9 @@ impl<'a> Parser<'a> {
             // All IR asm is pinned. `inline` is only an inlining size hint.
             self.advance();
         }
-        let x86 = self.target == Target::X86_64LinuxGnu;
-        if !x86 && self.target != Target::Aarch64AppleDarwin {
+        let profile = self.profile();
+        let x86 = profile.is_x86_64();
+        if !profile.supports_inline_asm() {
             return Err(Error::new(
                 loc,
                 "C inline assembly requires the AArch64 Darwin or x86-64 Linux backend",

@@ -155,7 +155,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         let fty = f.ty.pointee().and_then(Ty::func).unwrap();
         // The complete translation unit supplies symbol identity and all
         // declarations, including definitions after this call's source position.
-        if self.g.p.target != keel_ir::Target::Wasm32UnknownUnknown
+        if self.g.p.profile().is_native()
             && let ExprKind::Addr(inner) = f.kind
             && let ExprKind::Global(index) = inner.kind
         {
@@ -224,7 +224,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                         .ty
                         .int_kind()
                         .is_some_and(|k| k.size_with_layout(self.g.p.c_layout) == 16)
-                        && self.g.p.target != keel_ir::Target::Aarch64LinuxGnu)
+                        && !self.g.p.profile().supports_varargs_int128())
             {
                 return Err(Error::new(
                     arg.loc,
@@ -353,7 +353,8 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         e: &Expr<'p>,
     ) -> R<Option<Value>> {
         use LibraryBuiltin as L;
-        let darwin = self.g.p.target == keel_ir::Target::Aarch64AppleDarwin;
+        let profile = self.g.p.profile();
+        let darwin = profile.is_darwin();
         let op = match operation {
             L::Memcpy | L::Memmove | L::Memset | L::Memcmp => {
                 return self.builtin(Builtin::Memory(operation.intrinsic().unwrap()), args, e);
@@ -400,7 +401,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             | L::Fma
             | L::Fmaf
             | L::Fmal
-                if self.g.p.target == keel_ir::Target::X86_64LinuxGnu =>
+                if profile.is_x86_64() =>
             {
                 return Ok(None);
             }
@@ -477,7 +478,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         let x = self.val(arg)?;
         self.set_loc(loc);
         let math_errno = self.math_errno(loc)?;
-        if self.g.p.target == keel_ir::Target::Aarch64AppleDarwin || !math_errno {
+        if self.g.p.profile().math_no_errno_default() || !math_errno {
             return Ok(self.b.ins().fsqrt(x));
         }
         let ty = fty.ret.ir_with_layout(self.g.p.c_layout);

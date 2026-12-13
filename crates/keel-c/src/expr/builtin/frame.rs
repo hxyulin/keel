@@ -9,7 +9,7 @@ impl<'a> Parser<'a> {
     /// `__builtin_return_address`.
     pub(super) fn return_address(&mut self, loc: Loc) -> R<Expr<'a>> {
         let args = self.builtin_args(1, loc)?;
-        if self.target != Target::X86_64LinuxGnu {
+        if !self.profile().is_x86_64() {
             return Err(Error::new(
                 loc,
                 "`__builtin_return_address` requires x86-64 Linux",
@@ -32,7 +32,7 @@ impl<'a> Parser<'a> {
     /// `__builtin_extract_return_addr` and `__builtin_frob_return_addr`.
     pub(super) fn return_address_conversion(&mut self, base: &str, loc: Loc) -> R<Expr<'a>> {
         let args = self.builtin_args(1, loc)?;
-        if self.target != Target::X86_64LinuxGnu {
+        if !self.profile().is_x86_64() {
             return Err(Error::new(
                 loc,
                 format!("`__builtin_{base}` requires x86-64 Linux"),
@@ -53,7 +53,7 @@ impl<'a> Parser<'a> {
     /// `__builtin_frame_address`.
     pub(super) fn frame_address(&mut self, loc: Loc) -> R<Expr<'a>> {
         let args = self.builtin_args(1, loc)?;
-        if !Target::NATIVE.contains(&self.target) {
+        if !self.profile().is_native() {
             return Err(Error::new(
                 loc,
                 "`__builtin_frame_address` requires a native frame-record ABI",

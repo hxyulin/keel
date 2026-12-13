@@ -194,7 +194,7 @@ impl<'p> Gen<'p> {
             warn_return_type: false,
             warn_implicit_fallthrough: false,
             warnings: Vec::new(),
-            library_builtins: if p.target == keel_ir::Target::Wasm32UnknownUnknown {
+            library_builtins: if p.profile().is_wasm() {
                 crate::LibraryBuiltins::disabled()
             } else {
                 crate::LibraryBuiltins::hosted()
@@ -254,7 +254,7 @@ impl<'p> Gen<'p> {
         workers: crate::FrontendWorkers<'_>,
     ) -> R<Module> {
         self.module.assembly = self.p.assembly.to_vec();
-        if self.p.c_layout != CDataLayout::NATIVE_LP64 {
+        if !self.p.profile().has_native_layout() {
             self.check_private_scalar_profile()?;
         }
         let count = self.lowering_workers(workers.limit);
@@ -334,7 +334,7 @@ impl<'p> Gen<'p> {
                 let key = section.as_str().to_owned();
                 let props = (
                     section.initialized_storage(placement),
-                    self.p.target != keel_ir::Target::Aarch64AppleDarwin && global.retain.is_some(),
+                    self.p.profile().uses_elf_retain() && global.retain.is_some(),
                 );
                 if placements
                     .insert(key, props)
@@ -347,7 +347,10 @@ impl<'p> Gen<'p> {
                 }
             }
         }
-        let darwin_destructor = (self.p.target == keel_ir::Target::Aarch64AppleDarwin)
+        let darwin_destructor = self
+            .p
+            .profile()
+            .is_darwin()
             .then(|| self.p.globals.iter().find(|g| g.function_attrs.destructor))
             .flatten();
         for (g, global) in self.p.globals.iter().enumerate() {
@@ -542,7 +545,7 @@ impl<'p> Gen<'p> {
                 }
             }
         }
-        if self.p.target == keel_ir::Target::Aarch64AppleDarwin {
+        if self.p.profile().is_darwin() {
             // Darwin no longer uses __mod_term_func for ordinary C destructors.
             // Executable-only subset: register with libSystem atexit at startup.
             let callbacks: Vec<_> = self
@@ -607,7 +610,7 @@ impl<'p> Gen<'p> {
         }
         // Wasm preflight above rejects every section/linkage/lifecycle attribute,
         // including unused definitions. This validator describes native objects.
-        if self.p.target != keel_ir::Target::Wasm32UnknownUnknown {
+        if self.p.profile().is_native() {
             keel_ir::section::validate_module(&self.module, self.p.target)
                 .map_err(|e| Error::new(Loc::default(), e))?;
         }
@@ -960,11 +963,8 @@ impl<'p> Gen<'p> {
             } else {
                 let types = fg.g.types();
                 let size = types.size(&local.ty).max(1);
-                let align = if fg.g.p.c_layout.pointer_bytes() == 4
-                    && matches!(local.ty, Ty::Array(_))
-                    && size >= 16
-                {
-                    local.align.max(16)
+                let align = if matches!(local.ty, Ty::Array(_)) {
+                    fg.g.p.profile().large_array_align(local.align, size)
                 } else {
                     local.align
                 };

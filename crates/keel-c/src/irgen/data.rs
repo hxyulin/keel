@@ -242,15 +242,14 @@ impl<'p> Gen<'p> {
                     "static object storage exceeds the supported size",
                 )
             })?;
-        let align = if self.p.c_layout.pointer_bytes() == 4
-            && matches!(global.ty, Ty::Array(_))
-            && size >= 16
-        {
-            global.align.max(16)
+        let align = if matches!(global.ty, Ty::Array(_)) {
+            self.p
+                .profile()
+                .large_array_align(global.align.max(1), size as u64)
         } else {
             global.align.max(1)
         } as u32;
-        let pointer_bytes = self.p.c_layout.pointer_bytes() as usize;
+        let pointer_bytes = self.p.profile().pointer_bytes() as usize;
         let mut bytes = SparseBytes::default();
         let mut relocs: BTreeMap<usize, (String, i64)> = BTreeMap::new();
         for item in items {

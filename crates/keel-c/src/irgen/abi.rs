@@ -9,7 +9,7 @@ impl<'p> Gen<'p> {
         if let Some(name) = self.types().contents(ty).unsupported {
             return Err(name);
         }
-        let wasm = self.p.c_layout != CDataLayout::NATIVE_LP64;
+        let wasm = !self.p.profile().has_native_layout();
         Ok(match ty {
             // The Wasm profile preflight rejects aggregates by value.
             Ty::Struct(_) | Ty::Complex(_) if wasm => {
@@ -44,7 +44,8 @@ impl<'p> Gen<'p> {
         if contents.vector_union {
             return Err("unions containing vectors passed by value");
         }
-        if self.p.target == keel_ir::Target::X86_64LinuxGnu && contents.vector {
+        let profile = self.p.profile();
+        if profile.uses_sysv_x86_64() && contents.vector {
             return Err(
                 "vector fields in by-value x86-64 aggregates require unsupported SSEUP classification",
             );
@@ -57,9 +58,9 @@ impl<'p> Gen<'p> {
                 "complex-containing by-value aggregate with union, bit-field or non-natural layout",
             );
         }
-        if self.p.target == keel_ir::Target::Aarch64LinuxGnu {
+        if profile.uses_aapcs64() {
             self.types().aapcs_layout(ty)
-        } else if self.p.target == keel_ir::Target::X86_64LinuxGnu {
+        } else if profile.uses_sysv_x86_64() {
             self.types().sysv_layout(ty)
         } else {
             self.types().abi_layout(ty)
@@ -71,8 +72,7 @@ impl<'p> Gen<'p> {
     fn empty_abi_value(&self, ty: &Ty) -> bool {
         let Ty::Struct(id) = ty else { return false };
         let record = &self.p.structs[*id];
-        self.p.target == keel_ir::Target::X86_64LinuxGnu
-            && self.p.c_layout == CDataLayout::NATIVE_LP64
+        self.p.profile().omits_empty_sysv_aggregates()
             && self.types().contents(ty).unsupported.is_none()
             && record.complete
             && record.size == 0

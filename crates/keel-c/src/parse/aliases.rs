@@ -10,7 +10,7 @@ impl Parser<'_> {
         let Some((target, loc)) = attrs.symbol.alias else {
             return Ok(());
         };
-        if self.target != Target::X86_64LinuxGnu {
+        if !self.profile().is_x86_64() {
             return Err(Error::new(loc, "function aliases require x86-64 Linux"));
         }
         if !file_scope {

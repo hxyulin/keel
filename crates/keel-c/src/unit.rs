@@ -33,6 +33,9 @@ impl<'a> Unit<'a> {
             max_atomic: p.max_atomic,
         }
     }
+    pub fn profile(&self) -> crate::target::TargetProfile {
+        crate::target::TargetProfile::with_layout(self.target, self.c_layout)
+    }
     pub fn types(&self) -> Types<'_> {
         Types::new(self.structs, self.c_layout).with_max_atomic(self.max_atomic)
     }

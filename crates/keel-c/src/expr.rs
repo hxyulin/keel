@@ -402,11 +402,7 @@ impl<'a> Parser<'a> {
             (self.cast(a, ty), self.cast(b, ty))
         };
         let sugar = if ty.is_ptr() {
-            a.sugar.unqualified(&self.typedefs).merge(
-                b.sugar.unqualified(&self.typedefs),
-                &self.typedefs,
-                self.arena,
-            )
+            self.merge_sugar(a.sugar, b.sugar)
         } else {
             enum_origin.map_or(Sugar::Plain, Sugar::Enumerator)
         };
@@ -1365,7 +1361,7 @@ impl<'a> Parser<'a> {
     /// The type of `l`-suffixed constants and builtins: `double` where keel
     /// has no values of the target's `long double`.
     pub(crate) fn long_double_value(&self) -> Ty<'a> {
-        if self.target == Target::Aarch64AppleDarwin {
+        if self.profile().long_double_is_double() {
             Ty::LongDouble
         } else {
             Ty::Double
@@ -1402,12 +1398,10 @@ impl<'a> Parser<'a> {
             }
             // Wasm declares binary128 `long double` without value support, so a
             // literal must not silently narrow to `double`.
-            Tok::Float { long: true, .. } if self.target == Target::Wasm32UnknownUnknown => {
-                Err(Error::new(
-                    loc,
-                    "wasm32 freestanding profile rejects long double values",
-                ))
-            }
+            Tok::Float { long: true, .. } if self.profile().is_wasm() => Err(Error::new(
+                loc,
+                "wasm32 freestanding profile rejects long double values",
+            )),
             Tok::Float {
                 value,
                 single,
@@ -1795,8 +1789,8 @@ impl<'a> Parser<'a> {
                 let ty = Ty::Ptr(&a.elem);
                 let loc = e.loc;
                 self.mark_address_taken(&e);
-                let sugar =
-                    Sugar::Ptr(self.sugar_ref(e.sugar.array_element(&self.typedefs, self.arena)));
+                let elem_sugar = self.array_element_sugar(e.sugar);
+                let sugar = Sugar::Ptr(self.sugar_ref(elem_sugar));
                 mk(ExprKind::Addr(self.node(e)), ty, loc).with_sugar(sugar)
             }
             Ty::Func(_) => {

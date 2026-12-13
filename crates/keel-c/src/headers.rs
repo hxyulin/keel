@@ -4,7 +4,7 @@
 use std::path::Path;
 pub const ROOT: &str = "<keel>/include";
 pub fn get_for_target(name: &Path, target: keel_ir::Target) -> Option<&'static str> {
-    if target == keel_ir::Target::Wasm32UnknownUnknown
+    if crate::target::TargetProfile::new(target).is_wasm()
         && !matches!(
             name.to_str()?,
             "stddef.h"

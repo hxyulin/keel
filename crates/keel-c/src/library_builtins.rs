@@ -243,7 +243,7 @@ impl StandardLibraryCall {
             Self::Builtin(operation) => {
                 policy.allows(operation)
                     && (operation.float() != Ty::LongDouble
-                        || target == keel_ir::Target::Aarch64AppleDarwin)
+                        || crate::target::TargetProfile::new(target).long_double_is_double())
             }
             Self::DecimalSnprintf => policy.decimal_snprintf,
         }

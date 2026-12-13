@@ -368,6 +368,22 @@ impl<'a> Sugar<'a> {
         }
     }
 
+    pub(crate) fn array_element_interned(
+        &self,
+        defs: &[TypedefDef<'a>],
+        nodes: &mut TypeNodes<'a>,
+    ) -> Sugar<'a> {
+        let mut target = self.pointee(defs);
+        if self.is_volatile(defs) {
+            target = Self::Volatile(nodes.sugar(target));
+        }
+        if self.is_const(defs) {
+            Self::Const(nodes.sugar(target))
+        } else {
+            target
+        }
+    }
+
     pub fn function_return(&self, defs: &[TypedefDef<'a>]) -> Sugar<'a> {
         let target = self.pointee(defs);
         match *target.unqualified(defs) {
@@ -378,33 +394,39 @@ impl<'a> Sugar<'a> {
 
     /// Conditional pointers carry qualifiers from both operands. Expand
     /// aliases here so nested pointer/array qualifications merge by depth.
-    pub fn merge(&self, other: &Sugar<'a>, defs: &[TypedefDef<'a>], arena: &'a Bump) -> Sugar<'a> {
+    pub(crate) fn merge_interned(
+        &self,
+        other: &Sugar<'a>,
+        defs: &[TypedefDef<'a>],
+        nodes: &mut TypeNodes<'a>,
+    ) -> Sugar<'a> {
         let constant = self.is_const(defs) || other.is_const(defs);
         let volatile = self.is_volatile(defs) || other.is_volatile(defs);
         let merged = match (self.unqualified(defs), other.unqualified(defs)) {
-            (Self::Ptr(a), Self::Ptr(b)) => Self::Ptr(arena.alloc(a.merge(b, defs, arena))),
-            (Self::Array(a), Self::Array(b)) => Self::Array(arena.alloc(a.merge(b, defs, arena))),
-            (Self::Func(a), Self::Func(b)) => Self::Func(arena.alloc(a.merge(b, defs, arena))),
+            (Self::Ptr(a), Self::Ptr(b)) => {
+                let inner = a.merge_interned(b, defs, nodes);
+                Self::Ptr(nodes.sugar(inner))
+            }
+            (Self::Array(a), Self::Array(b)) => {
+                let inner = a.merge_interned(b, defs, nodes);
+                Self::Array(nodes.sugar(inner))
+            }
+            (Self::Func(a), Self::Func(b)) => {
+                let inner = a.merge_interned(b, defs, nodes);
+                Self::Func(nodes.sugar(inner))
+            }
             (Self::Plain, b) => *b,
             (a, _) => *a,
         };
         let merged = if volatile {
-            Self::Volatile(arena.alloc(merged))
+            Self::Volatile(nodes.sugar(merged))
         } else {
             merged
         };
         if constant {
-            Self::Const(arena.alloc(merged))
+            Self::Const(nodes.sugar(merged))
         } else {
             merged
-        }
-    }
-
-    /// `Plain` when nothing is known, else `wrap` of `self`.
-    pub fn wrap(self, wrap: fn(&'a Sugar<'a>) -> Sugar<'a>, arena: &'a Bump) -> Sugar<'a> {
-        match self {
-            Sugar::Plain => Sugar::Plain,
-            s => wrap(arena.alloc(s)),
         }
     }
 }
@@ -514,12 +536,38 @@ static SCALAR_NODES: [Ty<'static>; IntKind::UPlainChar as usize + 6] = [
     Ty::Half,
 ];
 
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+struct ArrayKey {
+    elem: usize,
+    len: Option<u64>,
+    vla: Option<usize>,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+enum SugarKey {
+    Typedef(usize),
+    Enum(usize),
+    Enumerator(usize),
+    Const(usize),
+    Volatile(usize),
+    Restrict(usize),
+    Ptr(usize),
+    Array(usize),
+    Func(usize),
+}
+
 /// Type nodes, in the compilation's arena. Leaf nodes are shared; struct
 /// nodes identify the mutable table by index, so sharing does not freeze
-/// an incomplete tag's eventual definition.
+/// an incomplete tag's eventual definition. Pointer, array, and sugar nodes
+/// are deduplicated by canonical child identity so repeated types reuse arena
+/// storage.
 pub(crate) struct TypeNodes<'a> {
     arena: &'a Bump,
     structs: Vec<Option<&'a Ty<'a>>>,
+    ptrs: HashMap<usize, &'a Ty<'a>>,
+    arrays: HashMap<ArrayKey, &'a ArrayTy<'a>>,
+    array_nodes: HashMap<usize, &'a Ty<'a>>,
+    sugars: HashMap<SugarKey, &'a Sugar<'a>>,
 }
 
 impl<'a> TypeNodes<'a> {
@@ -527,6 +575,10 @@ impl<'a> TypeNodes<'a> {
         Self {
             arena,
             structs: Vec::new(),
+            ptrs: HashMap::default(),
+            arrays: HashMap::default(),
+            array_nodes: HashMap::default(),
+            sugars: HashMap::default(),
         }
     }
 
@@ -545,7 +597,115 @@ impl<'a> TypeNodes<'a> {
                 let arena = self.arena;
                 self.structs[id].get_or_insert_with(|| arena.alloc(ty))
             }
+            Ty::Ptr(pointee) => {
+                let pointee = self.node(*pointee);
+                let key = pointee as *const Ty<'a> as usize;
+                let arena = self.arena;
+                self.ptrs
+                    .entry(key)
+                    .or_insert_with(|| arena.alloc(Ty::Ptr(pointee)))
+            }
+            Ty::Array(array) => {
+                let array = self.array_node(array.elem, array.len, array.vla);
+                let key = array as *const ArrayTy<'a> as usize;
+                let arena = self.arena;
+                self.array_nodes
+                    .entry(key)
+                    .or_insert_with(|| arena.alloc(Ty::Array(array)))
+            }
             other => self.arena.alloc(other),
+        }
+    }
+
+    pub fn array_node(
+        &mut self,
+        elem: Ty<'a>,
+        len: Option<u64>,
+        vla: Option<usize>,
+    ) -> &'a ArrayTy<'a> {
+        let elem_node = self.node(elem);
+        let key = ArrayKey {
+            elem: elem_node as *const Ty<'a> as usize,
+            len,
+            vla,
+        };
+        let arena = self.arena;
+        self.arrays.entry(key).or_insert_with(|| {
+            arena.alloc(ArrayTy {
+                elem: *elem_node,
+                len,
+                vla,
+            })
+        })
+    }
+
+    pub fn array(&mut self, elem: Ty<'a>, len: Option<u64>, vla: Option<usize>) -> Ty<'a> {
+        Ty::Array(self.array_node(elem, len, vla))
+    }
+
+    pub fn sugar(&mut self, sugar: Sugar<'a>) -> &'a Sugar<'a> {
+        let (key, canonical) = match sugar {
+            Sugar::Plain => return &PLAIN_SUGAR,
+            Sugar::Typedef(id) => (SugarKey::Typedef(id), Sugar::Typedef(id)),
+            Sugar::Enum(id) => (SugarKey::Enum(id), Sugar::Enum(id)),
+            Sugar::Enumerator(id) => (SugarKey::Enumerator(id), Sugar::Enumerator(id)),
+            Sugar::Const(inner) => {
+                let inner = self.sugar(*inner);
+                (
+                    SugarKey::Const(inner as *const Sugar<'a> as usize),
+                    Sugar::Const(inner),
+                )
+            }
+            Sugar::Volatile(inner) => {
+                let inner = self.sugar(*inner);
+                (
+                    SugarKey::Volatile(inner as *const Sugar<'a> as usize),
+                    Sugar::Volatile(inner),
+                )
+            }
+            Sugar::Restrict(inner) => {
+                let inner = self.sugar(*inner);
+                (
+                    SugarKey::Restrict(inner as *const Sugar<'a> as usize),
+                    Sugar::Restrict(inner),
+                )
+            }
+            Sugar::Ptr(inner) => {
+                let inner = self.sugar(*inner);
+                (
+                    SugarKey::Ptr(inner as *const Sugar<'a> as usize),
+                    Sugar::Ptr(inner),
+                )
+            }
+            Sugar::Array(inner) => {
+                let inner = self.sugar(*inner);
+                (
+                    SugarKey::Array(inner as *const Sugar<'a> as usize),
+                    Sugar::Array(inner),
+                )
+            }
+            Sugar::Func(inner) => {
+                let inner = self.sugar(*inner);
+                (
+                    SugarKey::Func(inner as *const Sugar<'a> as usize),
+                    Sugar::Func(inner),
+                )
+            }
+        };
+        let arena = self.arena;
+        self.sugars
+            .entry(key)
+            .or_insert_with(|| arena.alloc(canonical))
+    }
+
+    pub fn wrap_sugar(
+        &mut self,
+        sugar: Sugar<'a>,
+        wrap: fn(&'a Sugar<'a>) -> Sugar<'a>,
+    ) -> Sugar<'a> {
+        match sugar {
+            Sugar::Plain => Sugar::Plain,
+            s => wrap(self.sugar(s)),
         }
     }
 }
@@ -1894,5 +2054,49 @@ mod layout_tests {
         assert!(Sugar::Typedef(0).is_top_level_const(&defs));
         assert!(Sugar::Typedef(1).is_const(&defs));
         assert!(!Sugar::Typedef(1).is_top_level_const(&defs));
+    }
+
+    #[test]
+    fn type_nodes_intern_ptr_array_and_sugar() {
+        let arena = Bump::new();
+        let mut nodes = TypeNodes::new(&arena);
+
+        // Pointer deduplication across static and interned pointees.
+        let p1 = nodes.node(Ty::Ptr(&CHAR));
+        let char_node = nodes.node(CHAR);
+        let p2 = nodes.node(Ty::Ptr(char_node));
+        assert!(std::ptr::eq(p1, p2));
+
+        // Nested pointer deduplication (`char **` -> `char ***`).
+        let pp1 = nodes.node(Ty::Ptr(p1));
+        let pp2 = nodes.node(Ty::Ptr(p2));
+        assert!(std::ptr::eq(pp1, pp2));
+
+        // Array deduplication, including pointer-to-array (`int (*)[16]`).
+        let a1 = nodes.array_node(INT, Some(16), None);
+        let a2 = nodes.array_node(INT, Some(16), None);
+        assert!(std::ptr::eq(a1, a2));
+        let a3 = nodes.array_node(INT, Some(32), None);
+        assert!(!std::ptr::eq(a1, a3));
+        let pa1 = nodes.node(Ty::Array(a1));
+        let pa2 = nodes.node(Ty::Array(a2));
+        assert!(std::ptr::eq(pa1, pa2));
+
+        // Sugar deduplication (`const char *` repeated).
+        let c1 = nodes.sugar(Sugar::Const(&PLAIN_SUGAR));
+        let c2 = nodes.sugar(Sugar::Const(&PLAIN_SUGAR));
+        assert!(std::ptr::eq(c1, c2));
+        let pc1 = nodes.sugar(Sugar::Ptr(c1));
+        let pc2 = nodes.sugar(Sugar::Ptr(c2));
+        assert!(std::ptr::eq(pc1, pc2));
+
+        // Repeated interning allocates zero additional bytes in the bump arena.
+        let bytes_before = arena.allocated_bytes();
+        for _ in 0..64 {
+            assert!(std::ptr::eq(nodes.node(Ty::Ptr(&CHAR)), p1));
+            assert!(std::ptr::eq(nodes.array_node(INT, Some(16), None), a1));
+            assert!(std::ptr::eq(nodes.sugar(Sugar::Ptr(c1)), pc1));
+        }
+        assert_eq!(arena.allocated_bytes(), bytes_before);
     }
 }

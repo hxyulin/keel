@@ -546,7 +546,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     let s = self.b.ins().iconst(Type::I64, *size as i64);
                     self.b.ins().sdiv(d, s)
                 };
-                if self.g.p.c_layout.pointer_bytes() == 4 {
+                if self.g.p.profile().is_ilp32() {
                     self.b.ins().trunc(Type::I32, difference)
                 } else {
                     difference
@@ -850,7 +850,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     }
                     Ty::Int(k)
                         if k.size_with_layout(self.g.p.c_layout) == 16
-                            && self.g.p.target != keel_ir::Target::Aarch64LinuxGnu =>
+                            && !self.g.p.profile().supports_varargs_int128() =>
                     {
                         return Err(Error::new(e.loc, "`va_arg` of `__int128`"));
                     }
@@ -1236,7 +1236,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             }
             (Ty::Int(k), Ty::Ptr(_)) => {
                 let n = self.int_cast(v, fi, Type::I64, k.signed());
-                let n = if self.g.p.c_layout.pointer_bytes() == 4 {
+                let n = if self.g.p.profile().is_ilp32() {
                     let low = self.b.ins().trunc(Type::I32, n);
                     self.b.ins().uext(Type::I64, low)
                 } else {

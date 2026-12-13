@@ -1,20 +1,22 @@
 //! Feature detection for the native compiler environment. Unknown capabilities
 //! answer zero; parsing an ignored attribute does not establish support.
+use crate::target::TargetProfile;
 use keel_ir::Target;
 
 pub fn query(name: &str, argument: &str, target: Target) -> u64 {
+    let profile = TargetProfile::new(target);
     // The bounded Wasm profile conservatively advertises no feature/builtin
     // capabilities, even where a portable declaration/layout query parses.
-    if target == Target::Wasm32UnknownUnknown {
+    if profile.is_wasm() {
         return 0;
     }
     let arg = argument
         .strip_prefix("__")
         .and_then(|s| s.strip_suffix("__"))
         .unwrap_or(argument);
-    let apple = target == Target::Aarch64AppleDarwin;
+    let apple = profile.is_darwin();
     let yes = match name {
-        "__has_builtin" => builtin(argument, target),
+        "__has_builtin" => builtin(argument, profile),
         "__has_feature" | "__has_extension" => matches!(
             arg,
             "c_alignas"
@@ -26,7 +28,7 @@ pub fn query(name: &str, argument: &str, target: Target) -> u64 {
         ),
         // cleanup remains false: whole-function jump/nonlocal restrictions
         // still require source fallbacks in general-purpose GNU C libraries.
-        "__has_attribute" if arg == "target" => target == Target::X86_64LinuxGnu,
+        "__has_attribute" if arg == "target" => profile.supports_x86_features(),
         "__has_attribute" => matches!(
             arg,
             "aligned"
@@ -55,7 +57,7 @@ pub fn query(name: &str, argument: &str, target: Target) -> u64 {
         ),
         "__has_c_attribute" | "__has_declspec_attribute" | "__building_module" => false,
         "__is_target_arch" => {
-            if target != Target::X86_64LinuxGnu {
+            if !profile.is_x86_64() {
                 matches!(arg, "aarch64" | "arm64")
             } else {
                 arg == "x86_64"
@@ -71,7 +73,7 @@ pub fn query(name: &str, argument: &str, target: Target) -> u64 {
     u64::from(yes)
 }
 
-fn builtin(name: &str, target: Target) -> bool {
+fn builtin(name: &str, profile: TargetProfile) -> bool {
     if matches!(
         name,
         "__is_target_arch" | "__is_target_vendor" | "__is_target_os" | "__is_target_environment"
@@ -102,13 +104,13 @@ fn builtin(name: &str, target: Target) -> bool {
         || crate::expr::x86_reduction_builtin(base).is_some()
         || crate::expr::X86_PARSED_BUILTINS.contains(&base)
     {
-        return target == Target::X86_64LinuxGnu;
+        return profile.supports_x86_features();
     }
     if matches!(
         base,
         "return_address" | "extract_return_addr" | "frob_return_addr"
     ) {
-        return target == Target::X86_64LinuxGnu;
+        return profile.is_x86_64();
     }
     if crate::expr::bit_count(base).is_some()
         || crate::expr::typed_overflow(base).is_some()
@@ -116,7 +118,7 @@ fn builtin(name: &str, target: Target) -> bool {
     {
         return true;
     }
-    if target != Target::Aarch64AppleDarwin
+    if !profile.long_double_is_double()
         && matches!(base, "infl" | "huge_vall" | "nanl" | "fabsl" | "signbitl")
     {
         return false;

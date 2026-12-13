@@ -50,6 +50,7 @@ mod parse;
 mod predefined;
 mod preprocess;
 mod strings;
+mod target;
 mod types;
 mod unit;
 #[path = "generated/x86_builtins.rs"]
@@ -192,10 +193,11 @@ pub struct CharacterTypes {
 impl CharacterTypes {
     /// Resolve `plain_char_signed` against `target`'s default ABI signedness.
     pub(crate) fn resolved_for_target(self, target: keel_ir::Target) -> Self {
+        let profile = target::TargetProfile::new(target);
         Self {
             plain_char_signed: Some(
                 self.plain_char_signed
-                    .unwrap_or(target != keel_ir::Target::Aarch64LinuxGnu),
+                    .unwrap_or_else(|| profile.default_signed_char()),
             ),
             short_wchar: self.short_wchar,
         }
@@ -203,7 +205,7 @@ impl CharacterTypes {
 
     /// Whether `wchar_t` is unsigned for `target` under these character options.
     pub(crate) fn wide_char_unsigned_for_target(self, target: keel_ir::Target) -> bool {
-        self.short_wchar || target == keel_ir::Target::Aarch64LinuxGnu
+        self.short_wchar || target::TargetProfile::new(target).default_unsigned_wchar()
     }
 }
 
@@ -691,10 +693,8 @@ fn apply_function_binding(
     target: keel_ir::Target,
     binding: FunctionBinding,
 ) {
-    let elf = matches!(
-        target,
-        keel_ir::Target::X86_64LinuxGnu | keel_ir::Target::Aarch64LinuxGnu
-    );
+    let profile = target::TargetProfile::new(target);
+    let elf = profile.is_elf();
     let mut changed = false;
     for f in &mut module.functions {
         if !f.local
@@ -719,7 +719,6 @@ fn finalize_inline_asm(
     constant_query_marker: Option<&str>,
     branch_hints: Option<&keel_opt::InlineBranchHints>,
 ) -> Result<(), String> {
-    let target = parser.target;
     let constant_query_marker = constant_query_marker.filter(|marker| {
         module
             .functions
@@ -748,7 +747,7 @@ fn finalize_inline_asm(
         && definitions.is_empty()
         && !module.functions.iter().any(|f| f.attrs.alwaysinline)
         && constant_query_marker.is_none()
-        && (target != keel_ir::Target::X86_64LinuxGnu
+        && (!parser.profile().is_x86_64()
             || !module.functions.iter().any(|f| {
                 f.layout_insts()
                     .any(|(_, i)| matches!(f.inst_data(i), keel_ir::InstData::InlineAsm { .. }))
