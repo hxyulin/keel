@@ -246,10 +246,21 @@ fn in_memory_aliases_do_not_reinterpret_dead_or_untranslated_values() {
         };
         f.replace_all_uses(value, invariant);
         keel_ir::verify_module(&m).unwrap();
+        // The pass must leave even the original alias operands untouched.
         let before = format!("{m:?}");
+        assert!(
+            !keel_opt::find_pass("loop-strength-reduce")
+                .unwrap()
+                .run(&mut m.functions[0], &Default::default()),
+            "{alias}"
+        );
+        assert_eq!(format!("{m:?}"), before, "{alias}");
+
+        // Pipeline compaction resolves aliases in place. Compare resolved IR.
+        let before = m.to_string();
         keel_opt::run_passes(&mut m, &["loop-strength-reduce"]).unwrap();
         keel_ir::verify_module(&m).unwrap();
-        assert_eq!(format!("{m:?}"), before, "{alias}");
+        assert_eq!(m.to_string(), before, "{alias}");
     }
 }
 
