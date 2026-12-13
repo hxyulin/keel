@@ -204,7 +204,7 @@ impl ArenaOutput<'_> {
                 .segment(offset)
                 .ok_or("JIT image write outside its segments")?;
             let count = data.len().min(s.file_offset + s.file_size - offset);
-            let to = (s.address as usize + offset - s.file_offset) as *mut u8;
+            let to = (s.address as usize + (offset - s.file_offset)) as *mut u8;
             let _scope = (s.name == "__TEXT").then(WriteScope::new);
             // SAFETY: claim mapped the image. Text is writable for this thread
             // inside the scope.
@@ -225,25 +225,33 @@ impl keel_link::JitOutput for ArenaOutput<'_> {
     ) -> keel_link::Result<()> {
         let mut end = self.base;
         let mut file_end = 0;
-        for s in segments {
+        let mut segments = segments.to_vec();
+        for s in &mut segments {
             let address = usize::try_from(s.address).map_err(|_| "JIT segment address")?;
-            let size = s.vm_size.next_multiple_of(PAGE);
+            let size = s
+                .vm_size
+                .checked_next_multiple_of(PAGE)
+                .ok_or("JIT segment size overflow")?;
+            let next_file = s
+                .file_offset
+                .checked_add(s.file_size)
+                .ok_or("JIT segment file offset overflow")?;
             if address < end
                 || s.file_offset < file_end
-                || s.file_offset
-                    .checked_add(s.file_size)
-                    .is_none_or(|end| end > image_size)
+                || next_file > image_size
                 || s.file_size > s.vm_size
                 || !address.is_multiple_of(PAGE)
                 || !self.arena.contains(address, size)
             {
                 return Err("JIT segment outside its image".into());
             }
+            // contains checked the end. Keep the rounded size for claim.
             end = address + size;
-            file_end = s.file_offset + s.file_size;
+            file_end = next_file;
+            s.vm_size = size;
         }
         self.size = end - self.base;
-        self.segments = segments.to_vec();
+        self.segments = segments;
         Ok(())
     }
 
@@ -267,8 +275,7 @@ impl ArenaOutput<'_> {
         self.arena.claim_image(self.base, self.size)?;
         // Only __TEXT stays in MAP_JIT memory.
         for s in self.segments.iter().filter(|s| s.name != "__TEXT") {
-            self.arena
-                .map_data(s.address as usize, s.vm_size.next_multiple_of(PAGE))?;
+            self.arena.map_data(s.address as usize, s.vm_size)?;
         }
         Ok(())
     }
@@ -619,7 +626,7 @@ impl Jit {
         let tls = self.thread_locals(&image)?;
         if let Some(key) = tls {
             for s in image.sections.iter().filter(|s| s.kind() == 0x13) {
-                for at in (s.address..s.address + s.size).step_by(24) {
+                for at in (s.address..s.end).step_by(24) {
                     // SAFETY: descriptors are 24-byte triples in this image's
                     // writable data, which nothing has used yet.
                     unsafe { ((at + 8) as *mut u64).write(key) };
@@ -645,7 +652,7 @@ impl Jit {
                 .sections
                 .iter()
                 .find(|s| s.segment == "__TEXT" && s.name == name)
-                .map_or((0, 0), |s| (s.address, s.size))
+                .map_or((0, 0), |s| (s.address, s.end - s.address))
         };
         unwind::register(unwind::Image {
             start: text.address,
@@ -665,7 +672,7 @@ impl Jit {
             .sections
             .iter()
             .filter(|s| s.kind() == 9)
-            .flat_map(|s| (s.address..s.address + s.size).step_by(8))
+            .flat_map(|s| (s.address..s.end).step_by(8))
             // SAFETY: initializer sections hold resolved function pointers.
             .map(|at| unsafe { (at as *const usize).read() })
             .collect();
@@ -690,36 +697,34 @@ impl Jit {
     /// Register the image's TLS template and return its key, if it has
     /// thread-locals.
     fn thread_locals(&self, image: &image::Image) -> Result<Option<u64>, String> {
-        let template: Vec<_> = image
-            .sections
-            .iter()
-            .filter(|s| matches!(s.kind(), 0x11 | 0x12))
-            .collect();
         if !image.sections.iter().any(|s| s.kind() == 0x13) {
             return Ok(None);
         }
-        if image.sections.iter().any(|s| s.kind() == 0x15) {
-            return Err("thread-local initializer functions are unsupported".into());
+        let mut start = usize::MAX;
+        let mut end = 0;
+        let mut data_end = 0;
+        let mut alignment = 1;
+        for section in image
+            .sections
+            .iter()
+            .filter(|s| matches!(s.kind(), 0x11 | 0x12))
+        {
+            start = start.min(section.address);
+            end = end.max(section.end);
+            alignment = alignment.max(section.alignment);
+            if section.kind() == 0x11 {
+                data_end = data_end.max(section.end);
+            }
         }
-        let Some(start) = template.iter().map(|s| s.address).min() else {
+        if start == usize::MAX {
             // Descriptors without template data: every variable is empty.
             return tlv::register(Vec::new(), 0, 1).map(Some);
-        };
-        let end = template.iter().map(|s| s.address + s.size).max().unwrap();
-        let data_end = template
-            .iter()
-            .filter(|s| s.kind() == 0x11)
-            .map(|s| s.address + s.size)
-            .max()
-            .unwrap_or(start);
-        let alignment = template
-            .iter()
-            .map(|s| 1usize << s.alignment)
-            .max()
-            .unwrap_or(1);
+        }
         // SAFETY: the template lies in this image's mapped data.
-        let data =
-            unsafe { std::slice::from_raw_parts(start as *const u8, data_end - start) }.to_vec();
+        let data = unsafe {
+            std::slice::from_raw_parts(start as *const u8, data_end.saturating_sub(start))
+        }
+        .to_vec();
         tlv::register(data, end - start, alignment).map(Some)
     }
 
@@ -874,5 +879,30 @@ mod image_output_tests {
         assert_eq!(data[..PAGE], middle[PAGE..]);
         assert_eq!(data[PAGE], 0);
         assert_eq!(data[half - 2..], [0, 0x65]);
+    }
+
+    #[test]
+    fn layout_rejects_segment_size_overflow() {
+        let arena = Arena::new(64 * 1024).unwrap();
+        let base = arena.start();
+        let mut output = ArenaOutput {
+            arena: &arena,
+            base,
+            size: 0,
+            segments: Vec::new(),
+            published: &std::collections::HashMap::new(),
+            executable: false,
+            calls: super::Calls::Direct,
+            image: None,
+        };
+        let huge = [JitSegment {
+            name: "__TEXT",
+            file_offset: 0,
+            file_size: 0,
+            address: base as u64,
+            vm_size: usize::MAX,
+        }];
+        let err = output.layout(&huge, 0).unwrap_err().to_string();
+        assert!(err.contains("overflow"), "{err}");
     }
 }

@@ -31,8 +31,9 @@ grow one image at a time. Hidden (private extern) definitions are published
 too: all images of a `Jit` form one linkage unit. In `Calls::Direct` mode a
 second strong definition of a name is an error. The first weak definition
 wins; a later image's references to its own weak copy stay with that copy.
-A failed load publishes nothing. Duplicate definitions are rejected before the
-loader claims space. A failure after placement still consumes the claimed range.
+A failed load publishes nothing. The loader checks duplicate definitions,
+section bounds, TLS descriptors and initializer records before it claims
+space. A failure after placement still consumes the claimed range.
 
 `Jit::run_executable` loads one program into a fresh direct-call JIT. It
 extracts `_main` from an archive when needed. Only the entry point enters the

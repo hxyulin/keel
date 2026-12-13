@@ -19,9 +19,9 @@ pub(crate) struct Section {
     pub segment: String,
     pub name: String,
     pub address: usize,
-    pub size: usize,
+    pub end: usize,
     pub flags: u32,
-    pub alignment: u32,
+    pub alignment: usize,
 }
 
 impl Section {
@@ -100,24 +100,54 @@ pub(crate) fn parse(
         let (cmd, size) = (u32_at(b, at)?, u32_at(b, at + 4)? as usize);
         match cmd {
             0x19 => {
-                segments.push(Segment {
+                let segment = Segment {
                     name: name_at(b, at + 8, 16)?,
                     address: u64_at(b, at + 24)? as usize,
                     vm_size: u64_at(b, at + 32)? as usize,
                     file_offset: u64_at(b, at + 40)? as usize,
                     file_size: u64_at(b, at + 48)? as usize,
-                });
+                };
+                let limit = segment
+                    .address
+                    .checked_add(segment.vm_size)
+                    .ok_or("JIT segment address overflow")?;
                 for i in 0..u32_at(b, at + 64)? as usize {
                     let s = at + 72 + i * 80;
+                    let address = u64_at(b, s + 32)? as usize;
+                    let size = u64_at(b, s + 40)? as usize;
+                    let end = address
+                        .checked_add(size)
+                        .ok_or("JIT section address overflow")?;
+                    let alignment = 1usize
+                        .checked_shl(u32_at(b, s + 52)?)
+                        .ok_or("JIT section alignment overflow")?;
+                    let flags = u32_at(b, s + 64)?;
+                    if address < segment.address || end > limit {
+                        return Err("JIT section outside its segment".into());
+                    }
+                    // Reject partial records before claiming pages or registering TLS.
+                    match flags & 255 {
+                        0x13 if !address.is_multiple_of(8) || !size.is_multiple_of(24) => {
+                            return Err("invalid JIT thread-local descriptor section".into());
+                        }
+                        9 if !address.is_multiple_of(8) || !size.is_multiple_of(8) => {
+                            return Err("invalid JIT initializer section".into());
+                        }
+                        0x15 => {
+                            return Err("thread-local initializer functions are unsupported".into());
+                        }
+                        _ => {}
+                    }
                     sections.push(Section {
                         name: name_at(b, s, 16)?,
                         segment: name_at(b, s + 16, 16)?,
-                        address: u64_at(b, s + 32)? as usize,
-                        size: u64_at(b, s + 40)? as usize,
-                        alignment: u32_at(b, s + 52)?,
-                        flags: u32_at(b, s + 64)?,
+                        address,
+                        end,
+                        alignment,
+                        flags,
                     });
                 }
+                segments.push(segment);
             }
             2 => {
                 symtab = Some([

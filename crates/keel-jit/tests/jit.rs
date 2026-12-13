@@ -247,6 +247,33 @@ fn units_borrow_from_a_mapped_file_at_any_offset() {
 }
 
 #[test]
+fn rejected_initializer_leaves_the_arena_and_symbols_untouched() {
+    let jit = small_jit();
+    let valid = object("retry.c", "int retry(void) { return 42; }");
+    let mut partial = valid.clone();
+    partial.sections.push(keel_object::Section {
+        segment: "__DATA".into(),
+        name: "__mod_init_func".into(),
+        flags: 9,
+        alignment: 3,
+        size: 4,
+        data: vec![0; 4],
+        fixups: Vec::new(),
+    });
+    let load = |object| {
+        jit.load(vec![Unit::Object {
+            name: "retry.o".into(),
+            object,
+        }])
+    };
+    let error = load(partial).unwrap_err();
+    assert!(error.contains("initializer"), "{error}");
+    assert!(jit.symbol("_retry").is_none());
+    let id = load(valid).unwrap();
+    assert_eq!(jit.image_range(id).unwrap().0, jit.arena().start());
+}
+
+#[test]
 fn thread_locals_are_per_thread() {
     let jit = small_jit();
     jit.load(vec![unit(
