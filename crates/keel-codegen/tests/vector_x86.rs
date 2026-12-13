@@ -25,7 +25,7 @@ mod x86_unsigned_byte_compare;
 use keel_asm_ir::x86::{CpuLevel, Features};
 use keel_codegen::{
     CodegenPipeline, SelectionTier,
-    regalloc::{AllocationTier, Pools},
+    regalloc::{Allocation, AllocationInput, AllocationTier, Loc, Pools},
     x86_features::FeatureSelector,
 };
 use keel_test_support::{native, native_program};
@@ -33,6 +33,23 @@ use std::{fs, process::Command};
 #[path = "common/vector.rs"]
 pub mod vector_common;
 use vector_common::{command, fixture, harness, temp};
+
+// Moving the source stores before the operation changes numeric value IDs.
+// Find the two loads and their result by definition order instead.
+fn place_vector_results(input: &AllocationInput<'_>, allocation: &mut Allocation, locs: [Loc; 3]) {
+    use keel_ir::EntityRef;
+    let mut vectors = input
+        .func
+        .layout_insts()
+        .flat_map(|(_, inst)| input.func.inst_results(inst))
+        .filter(|&&value| input.func.value_type(value).is_vector());
+    for loc in locs {
+        let value = vectors.next().expect("missing vector definition");
+        allocation.locs[0][value.index()] = Some(loc);
+    }
+    assert!(vectors.next().is_none());
+}
+
 fn abi_fixture() -> (String, String) {
     vector_common::abi_fixture(false)
 }

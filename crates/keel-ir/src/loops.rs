@@ -85,7 +85,7 @@ impl LoopInfo {
                 .preds(header)
                 .iter()
                 .copied()
-                .filter(|&p| stamp[p.index()] != number);
+                .filter(|&p| domtree.is_reachable(p) && stamp[p.index()] != number);
             let preheader = match (outside.next(), outside.next()) {
                 (Some(pred), None) if cfg.succs(pred) == [header] => Some(pred),
                 _ => None,
@@ -214,5 +214,25 @@ dead:
         assert_eq!(head_loop.latches, [head]);
         assert!(info.loop_at(dead).is_none());
         assert_eq!(info.depth(dead), 0);
+    }
+
+    #[test]
+    fn unreachable_predecessor_to_header_does_not_prevent_preheader() {
+        let (func, info) = info(
+            "func @f(i8) {
+entry(v0:i8):
+ jump head
+head:
+ brif v0,head,exit
+exit:
+ return
+dead:
+ jump head
+}",
+        );
+        let blocks: Vec<_> = func.blocks().collect();
+        let (entry, head) = (blocks[0], blocks[1]);
+        let head_loop = info.loop_at(head).unwrap();
+        assert_eq!(head_loop.preheader, Some(entry));
     }
 }

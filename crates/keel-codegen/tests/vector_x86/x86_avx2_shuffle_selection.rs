@@ -383,9 +383,7 @@ impl RegisterAllocator for Controlled {
             _ => unreachable!(),
         };
         a.spill_slots += 12;
-        for (i, loc) in locs.into_iter().enumerate() {
-            a.locs[0][i + 3] = Some(loc);
-        }
+        super::place_vector_results(input, &mut a, locs);
         a
     }
 }

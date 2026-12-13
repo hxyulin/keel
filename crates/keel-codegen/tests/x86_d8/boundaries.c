@@ -65,7 +65,7 @@ extern void narrow_low_i64x1_i32x2(const void*,void*);
 #ifdef KEEL_D8_AVX2
 extern void swiden_low_i8x8_i32x8(const void*,void*);
 extern void uwiden_low_i8x8_i32x8(const void*,void*);
-extern void narrow_low_i16x16_i8x8(const void*,void*);
+extern void narrow_low_i32x8_i8x8(const void*,void*);
 #endif
 extern void fma_f32x2(const void*,const void*,const void*,void*);
 extern void private_roundtrip_f64x1(const void*,void*);
@@ -86,7 +86,8 @@ int main(void) {
 #ifdef KEEL_D8_AVX2
  swiden_low_i8x8_i32x8(x,y);for(unsigned i=0;i<8;i++)assert(y[i]==x[i]);
  uwiden_low_i8x8_i32x8(x,y);for(unsigned i=0;i<8;i++)assert(y[i]==(uint8_t)x[i]);
- int16_t w[16];for(unsigned i=0;i<16;i++)w[i]=i*33-128;narrow_low_i16x16_i8x8(w,out);for(unsigned i=0;i<8;i++)assert(out[i]==(uint8_t)w[i]);
+ for(int i=0;i<8;i++)y[i]=i*65569-131200;
+ narrow_low_i32x8_i8x8(y,out);for(unsigned i=0;i<8;i++)assert(out[i]==(uint8_t)y[i]);
 #else
  (void)y;
 #endif

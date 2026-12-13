@@ -244,21 +244,7 @@ impl RegisterAllocator for Controlled {
             _ => unreachable!(),
         };
         a.spill_slots += 12;
-        // Find definitions after moving captures before the add: textual SSA
-        // names are not guaranteed to retain their numeric entity IDs.
-        let mut values = Vec::new();
-        for (_, inst) in input.func.layout_insts() {
-            if matches!(
-                input.func.inst_data(inst),
-                keel_ir::InstData::Load { .. } | keel_ir::InstData::VectorBinary { .. }
-            ) {
-                values.push(input.func.first_result(inst));
-            }
-        }
-        assert_eq!(values.len(), 3);
-        for (value, loc) in values.into_iter().zip(locs) {
-            a.locs[0][value.index()] = Some(loc);
-        }
+        super::place_vector_results(input, &mut a, locs);
         a
     }
 }

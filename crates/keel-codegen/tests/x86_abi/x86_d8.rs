@@ -183,12 +183,12 @@ fn boundary_ir(wide: bool) -> String {
         ("i8x8", "i16x8"),
         ("i8x8", "i32x8"),
         ("i16x8", "i8x8"),
-        ("i16x16", "i8x8"),
+        ("i32x8", "i8x8"),
         ("i16x4", "i8x8"),
         ("i32x2", "i16x4"),
         ("i64x1", "i32x2"),
     ] {
-        if !wide && (from == "i16x16" || to == "i32x8") {
+        if !wide && (from == "i32x8" || to == "i32x8") {
             continue;
         }
         let widen = from.starts_with("i8") && !to.starts_with("i8");

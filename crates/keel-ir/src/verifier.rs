@@ -216,7 +216,7 @@ pub fn verify_module_with_layout(
             }
         }
     }
-    errors.extend(check_debug_info(module, &lookup));
+    errors.extend(check_debug_info(module, &lookup, layout));
     let mut scratch = Scratch::default();
     for func in &module.functions {
         if func
@@ -307,7 +307,7 @@ pub fn verify_module_with_layout(
 
 /// Debug types refer only to types in the table, variables live in slots
 /// of their function, and globals name data objects.
-fn check_debug_info(module: &Module, lookup: &Names<'_>) -> Vec<VerifierError> {
+fn check_debug_info(module: &Module, lookup: &Names<'_>, layout: DataLayout) -> Vec<VerifierError> {
     let mut errors = Vec::new();
     let known = |ty: DebugType| ty.index() < module.debug_types.len();
     for (i, data) in module.debug_types.iter().enumerate() {
@@ -455,9 +455,9 @@ fn check_debug_info(module: &Module, lookup: &Names<'_>) -> Vec<VerifierError> {
                     message: format!("{} is not a stack slot of the function", var.slot),
                 });
             } else if var.indirect
-                && func
-                    .stack_slots()
-                    .any(|(slot, data)| slot == var.slot && data.size < 8)
+                && func.stack_slots().any(|(slot, data)| {
+                    slot == var.slot && u64::from(data.size) < layout.pointer_bytes()
+                })
             {
                 errors.push(VerifierError {
                     location,
@@ -589,6 +589,58 @@ fn check_references(func: &Function, inserted: &mut Vec<bool>) -> Result<bool, V
     }
     let entry = func.entry_block();
     let mut entry_is_target = false;
+    let values = func.num_values();
+    let mut alias_state: Vec<u8> = Vec::new();
+    for idx in 0..values {
+        let value = Value::new(idx);
+        let ValueDef::Alias(target) = func.value_def(value) else {
+            continue;
+        };
+        if target.index() >= values {
+            errors.push(VerifierError {
+                location: value.to_string(),
+                message: format!(
+                    "alias target value {} is not in the function",
+                    target.index()
+                ),
+            });
+            continue;
+        }
+        if alias_state.is_empty() {
+            alias_state.resize(values, 0);
+        }
+        if alias_state[idx] == 2 {
+            continue;
+        }
+        let mut cur = idx;
+        let mut chain = Vec::new();
+        loop {
+            if alias_state[cur] == 2 {
+                break;
+            }
+            if alias_state[cur] == 1 {
+                errors.push(VerifierError {
+                    location: Value::new(cur).to_string(),
+                    message: "value alias forms a cycle".into(),
+                });
+                break;
+            }
+            alias_state[cur] = 1;
+            chain.push(cur);
+            match func.value_def(Value::new(cur)) {
+                ValueDef::Alias(next) => {
+                    if next.index() >= values {
+                        break;
+                    }
+                    cur = next.index();
+                }
+                _ => break,
+            }
+        }
+        for node in chain {
+            alias_state[node] = 2;
+        }
+    }
     for (_, inst) in func.layout_insts() {
         let mut bad = |kind: &str, index: usize| {
             errors.push(VerifierError {
@@ -1677,6 +1729,15 @@ impl Verifier<'_> {
             }
             InstData::LandingPad { clauses } => {
                 let block = func.inst_block(inst);
+                if Some(block) == func.entry_block() {
+                    self.inst_error(inst, "landingpad cannot be in the entry block".into());
+                }
+                if func.personality.is_none() {
+                    self.inst_error(
+                        inst,
+                        "landingpad in a function without a personality".into(),
+                    );
+                }
                 if func.block_insts(block).first() != Some(&inst) {
                     self.inst_error(
                         inst,
@@ -1992,8 +2053,10 @@ fn check_convert(op: ConvertOp, from: Type, to: Type) -> Result<(), &'static str
         | ConvertOp::SnarrowSatLow
         | ConvertOp::UnarrowSatLow
         | ConvertOp::SunarrowSatLow => (
-            integer_vectors().is_some_and(|(f, t)| f.lane_type().bytes() > t.lane_type().bytes()),
-            "needs integer vectors with narrower destination lanes",
+            integer_vectors().is_some_and(|(f, t)| {
+                f.lane_type().bytes() > t.lane_type().bytes() && t.lanes() >= f.lanes()
+            }),
+            "needs integer vectors with narrower destination lanes and at least as many lanes",
         ),
         ConvertOp::Sext | ConvertOp::Uext => (
             integer_widths().is_some_and(|(f, t)| t > f),
@@ -2471,5 +2534,104 @@ mod args_tests {
             }
         }
         assert!(matched > 100, "exercise matches as well as mismatches");
+    }
+}
+
+#[cfg(test)]
+mod soundness_tests {
+    use super::*;
+
+    #[test]
+    fn landingpad_requires_non_entry_block_and_personality() {
+        let m_entry = crate::parse(
+            "decl @pers()
+func @f() personality @pers {
+block0:
+    v0, v1 = landingpad cleanup
+    return
+}",
+        )
+        .unwrap();
+        let errs = verify_module(&m_entry).unwrap_err();
+        assert!(
+            errs.iter().any(|e| e
+                .message
+                .contains("landingpad cannot be in the entry block")),
+            "{errs:?}"
+        );
+
+        let m_no_pers = crate::parse(
+            "func @f() {
+block0:
+    return
+block1:
+    v0, v1 = landingpad cleanup
+    return
+}",
+        )
+        .unwrap();
+        let errs = verify_module(&m_no_pers).unwrap_err();
+        assert!(
+            errs.iter().any(|e| e
+                .message
+                .contains("landingpad in a function without a personality")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn narrow_low_requires_destination_lanes_at_least_source_lanes() {
+        for op in [
+            "narrow_low",
+            "snarrow_sat_low",
+            "unarrow_sat_low",
+            "sunarrow_sat_low",
+        ] {
+            let bad = crate::parse(&format!(
+                "func @f(i16x16) -> i8x8 {{
+block0(v0: i16x16):
+    v1 = {op}.i8x8 v0
+    return v1
+}}"
+            ))
+            .unwrap();
+            let errs = verify_module(&bad).unwrap_err();
+            assert!(
+                errs.iter()
+                    .any(|e| e.message.contains("narrower destination lanes")),
+                "{op}: {errs:?}"
+            );
+
+            let ok = crate::parse(&format!(
+                "func @f(i16x4) -> i8x8 {{
+block0(v0: i16x4):
+    v1 = {op}.i8x8 v0
+    return v1
+}}"
+            ))
+            .unwrap();
+            verify_module(&ok).unwrap();
+        }
+    }
+
+    #[test]
+    fn indirect_debug_var_checks_layout_pointer_bytes() {
+        let m = crate::parse(
+            "dtype dt0 = base \"int\" signed 4
+func @f() {
+    ss0 = stack_slot 4, align 4
+    dvar \"x\" dt0 ss0 indirect
+block0:
+    return
+}",
+        )
+        .unwrap();
+        verify_module_with_layout(&m, DataLayout::WASM32).unwrap();
+        let errs = verify_module_with_layout(&m, DataLayout::NATIVE64).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("pointer-sized stack slot")),
+            "{errs:?}"
+        );
     }
 }

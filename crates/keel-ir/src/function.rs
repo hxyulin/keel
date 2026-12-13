@@ -2063,6 +2063,7 @@ impl Function {
         if self.entry_block() == Some(block) {
             self.attrs.contract.parameters.clear();
             self.attrs.contract.parameter_ranges.clear();
+            self.restrict_params.clear();
         }
         let params = self.block_values.get(self.blocks[block].params);
         for (n, &param) in params.iter().enumerate().skip(index) {
@@ -3795,6 +3796,68 @@ block3(v14: i64):
         assert_ne!(some, plain);
         assert_ne!(some, all);
         assert_eq!(*some, values);
+    }
+
+    #[test]
+    fn removing_entry_block_param_clears_restrict_params() {
+        let mut module = crate::parse(
+            "func @f(ptr, ptr) restrict_params(0, 1) {
+block0(v0: ptr, v1: ptr):
+    return
+}",
+        )
+        .unwrap();
+        let func = &mut module.functions[0];
+        let entry = func.entry_block().unwrap();
+        func.remove_block_param(entry, 0);
+        func.sig.params.remove(0);
+        assert!(func.restrict_params.is_empty());
+        crate::verify_module(&module).unwrap();
+
+        let mut module2 = crate::parse(
+            "func @g(ptr, ptr) restrict_params(1) {
+block0(v0: ptr, v1: ptr):
+    return
+}",
+        )
+        .unwrap();
+        let func2 = &mut module2.functions[0];
+        let entry2 = func2.entry_block().unwrap();
+        func2.retain_block_params(entry2, &[false, true]);
+        func2.sig.params.remove(0);
+        assert!(func2.restrict_params.is_empty());
+        crate::verify_module(&module2).unwrap();
+    }
+
+    #[test]
+    fn verifier_rejects_out_of_bounds_and_cyclic_value_aliases() {
+        let module = crate::parse(
+            "func @f(i64) -> i64 {
+block0(v0: i64):
+    v1 = iconst.i64 1
+    return v1
+}",
+        )
+        .unwrap();
+        let mut oob = module.functions[0].clone();
+        oob.values[Value::new(0)].def = ValueDef::Alias(Value::new(999));
+        let errs = crate::verify(&oob).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("alias target value")),
+            "{errs:?}"
+        );
+
+        let mut self_cycle = module.functions[0].clone();
+        self_cycle.values[Value::new(0)].def = ValueDef::Alias(Value::new(0));
+        let errs = crate::verify(&self_cycle).unwrap_err();
+        assert!(errs.iter().any(|e| e.message.contains("cycle")), "{errs:?}");
+
+        let mut two_cycle = module.functions[0].clone();
+        two_cycle.values[Value::new(0)].def = ValueDef::Alias(Value::new(1));
+        two_cycle.values[Value::new(1)].def = ValueDef::Alias(Value::new(0));
+        let errs = crate::verify(&two_cycle).unwrap_err();
+        assert!(errs.iter().any(|e| e.message.contains("cycle")), "{errs:?}");
     }
 }
 
