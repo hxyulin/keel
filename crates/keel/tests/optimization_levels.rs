@@ -37,6 +37,96 @@ fn successful(dir: &Path, args: &[&str]) -> Vec<u8> {
 }
 
 #[test]
+fn optimized_debug_tracks_values_without_pinning_scalars() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("optimized-debug");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("input.c"),
+        r#"
+        volatile int seen;
+        int demo(int a, volatile int b, int c) {
+            int combined = a + c;
+            int dead = a * 19;
+            int x = a;
+            if (c) x += b;
+            seen = b;
+            return x + combined;
+        }
+        int repeated(int a, int b) {
+            int x = a;
+            int earlier = b + 1;
+            seen = x;
+            seen = earlier;
+            x = b + 1;
+            seen = b;
+            return x + earlier;
+        }
+    "#,
+    )
+    .unwrap();
+    let ir = |flags: &[&str]| {
+        let mut args = vec!["cc", "input.c", "--emit-ir", "--verify-each"];
+        args.extend_from_slice(flags);
+        String::from_utf8(successful(&dir, &args)).unwrap()
+    };
+    let editable = ir(&["-g", "-O0"]);
+    assert!(editable.contains("dvar \"combined\""));
+    assert!(!editable.contains("dvalue "));
+    let lines = ir(&["-O2", "-g", "-gline-tables-only"]);
+    assert!(lines.contains("!f0:"));
+    assert!(!lines.contains("dtype ") && !lines.contains("dvar ") && !lines.contains("dvalue "));
+    assert_eq!(ir(&["-O2", "-gline-tables-only", "-g0"]), ir(&["-O2"]));
+
+    for preset in ["-O1", "-O2"] {
+        let source = ir(&[preset, "-gline-tables-only", "-g"]);
+        assert!(source.contains("dparam \"b\""), "{source}");
+        let module = keel_ir::parse(&source).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let bindings = &module.functions[0].debug_values;
+        let find = |name| bindings.iter().find(|v| v.name == name).unwrap();
+        assert_eq!(find("a").param, Some(0));
+        assert_eq!(find("c").param, Some(2));
+        assert!(find("combined").value.is_some());
+        assert!(find("dead").value.is_none());
+        assert!(find("x").value.is_none());
+        assert_eq!(module.functions[0].num_stack_slots(), 1);
+        // Reusing the earlier expression must not show x = b + 1
+        // at the first store, where x still equals a.
+        let repeated = &module.functions[1].debug_values;
+        let get = |name| repeated.iter().find(|v| v.name == name).unwrap().value;
+        assert!(get("earlier").is_some());
+        assert_ne!(get("x"), get("earlier"));
+    }
+    for target in [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+    ] {
+        for flag in ["-g", "-gline-tables-only"] {
+            successful(
+                &dir,
+                &[
+                    "cc",
+                    "--target",
+                    target,
+                    "-O2",
+                    flag,
+                    "-ffunction-sections",
+                    "--emit-object",
+                    "input.c",
+                    "-o",
+                    "input.o",
+                ],
+            );
+            let bytes = fs::read(dir.join("input.o")).unwrap();
+            let has = |name: &[u8]| bytes.windows(name.len()).any(|s| s == name);
+            assert!(has(b"debug_line"));
+            assert_eq!(has(b"debug_loc"), flag == "-g", "{target} {flag}");
+        }
+    }
+}
+
+#[test]
 fn levels_have_distinct_pipelines_and_last_preset_wins() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("optimization-levels");
     fs::create_dir_all(&dir).unwrap();

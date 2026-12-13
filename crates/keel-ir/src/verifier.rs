@@ -409,6 +409,27 @@ fn check_debug_info(module: &Module, lookup: &Names<'_>) -> Vec<VerifierError> {
                 });
             }
         }
+        for var in &func.debug_values {
+            let message = if !known(var.ty) {
+                Some(format!("has type {}, which is not defined", var.ty))
+            } else if var.scope.is_some_and(|s| s.index() >= scopes) {
+                Some("has an undefined lexical scope".into())
+            } else if var.value.is_some_and(|v| v.index() >= func.num_values()) {
+                Some("has an unknown SSA value".into())
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                errors.push(VerifierError {
+                    location: format!(
+                        "@{} {}",
+                        func.name,
+                        crate::debug::DebugValueLine(var, var.value)
+                    ),
+                    message,
+                });
+            }
+        }
         for var in &func.debug_vars {
             let location = format!("@{} {var}", func.name);
             if let Some(scope) = var.scope

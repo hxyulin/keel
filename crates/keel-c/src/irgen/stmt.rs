@@ -135,7 +135,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 {
                     self.ensure_block();
                     let zero = self.zero(self.def.locals[*id].ty.ir_with_layout(self.g.p.c_layout));
-                    self.b.def_var(var, zero);
+                    self.define_local(var, zero);
                 }
                 self.register_cleanup(*id);
             }

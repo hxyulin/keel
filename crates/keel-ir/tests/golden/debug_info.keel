@@ -45,6 +45,8 @@ func @f(i32) -> i32 {
     dscope ds1 in ds0
     dparam "n" dt0 ss0
     dvar "a" dt7 ss1 in ds1
+    dvalue "copy" dt0 v0 in ds0
+    dvalue "gone" dt0 unavailable
 block0(v0: i32):
     v1 = stack_addr ss0
     store v0, v1

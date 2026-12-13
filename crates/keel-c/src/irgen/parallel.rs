@@ -163,6 +163,8 @@ impl<'p> Gen<'p> {
 
     fn worker(&self) -> Self {
         Self {
+            lines: self.lines,
+            optimized_debug: self.optimized_debug,
             fast_math: self.fast_math,
             preserve_memory_faults: self.preserve_memory_faults,
             constant_query_marker: self.constant_query_marker,
@@ -255,7 +257,7 @@ impl<'p> Gen<'p> {
                 self.module.functions.push(helper);
             }
         }
-        if self.debug {
+        if self.lines {
             let files: Vec<_> = deferred
                 .files
                 .into_iter()
@@ -276,6 +278,9 @@ impl<'p> Gen<'p> {
                 .collect();
             func.debug_return = func.debug_return.and_then(|ty| types[ty.index()]);
             for var in &mut func.debug_vars {
+                var.ty = types[var.ty.index()].expect("a void local");
+            }
+            for var in &mut func.debug_values {
                 var.ty = types[var.ty.index()].expect("a void local");
             }
             self.static_locals.extend(statics);

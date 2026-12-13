@@ -98,7 +98,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     }
 
     fn small_signed_decimal(&mut self, args: &[Expr<'p>], e: &Expr<'p>) -> R<Option<Value>> {
-        if self.g.debug
+        if self.g.debug && !self.g.optimized_debug
             || keel_ir::FunctionPolicy::resolve(&self.b.function().attrs)
                 .is_ok_and(keel_ir::FunctionPolicy::disabled)
         {

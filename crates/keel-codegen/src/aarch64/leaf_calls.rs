@@ -208,9 +208,8 @@ fn prepare_with_chain_output_limits(
                     output,
                     FrameDebug {
                         static_bytes,
-                        frame_register: None,
-                        slots: Vec::new(),
                         scope_marks,
+                        ..Default::default()
                     },
                 ),
             );

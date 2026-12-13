@@ -127,12 +127,7 @@ mod tests {
         }
         caller.push_str("ret\n");
         let mut functions = [parse_program(&caller).unwrap()];
-        let frames = [FrameDebug {
-            static_bytes: 0,
-            frame_register: None,
-            slots: Vec::new(),
-            scope_marks: Vec::new(),
-        }];
+        let frames = [FrameDebug::default()];
         let helpers = run(&module, &mut functions, &frames);
         let opcode_count = |program: &Program, opcode| {
             program
@@ -200,12 +195,7 @@ mod tests {
     fn small_indirect_setup_groups_adjust_stack_loads_outside_loops() {
         let setup = "mov rdi, qword ptr [rsp]\n mov rsi, qword ptr [rsp + 120]\n\
                      lea r8, [r12 + r13 * 4 + 4]\n call r10\n";
-        let frames = [FrameDebug {
-            static_bytes: 0,
-            frame_register: None,
-            slots: Vec::new(),
-            scope_marks: Vec::new(),
-        }];
+        let frames = [FrameDebug::default()];
         let cases = [
             ("block0:\n return", ".Lcaller_block0", true),
             (

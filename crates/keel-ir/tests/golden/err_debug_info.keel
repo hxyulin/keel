@@ -11,6 +11,7 @@ func @f(i32) -> i32 {
     dreturn dt5
     dparam "n" dt0 ss0
     dvar "m" dt3 ss0
+    dvalue "lost" dt0 v0 in ds1
 block0(v0: i32):
     return v0
 }

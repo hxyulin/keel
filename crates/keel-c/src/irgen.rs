@@ -5,8 +5,8 @@
 //!   places block parameters where control flow merges. Every other local
 //!   (arrays, structs, `&x`) gets a stack slot. That is what `mem2reg`
 //!   does in LLVM, decided up front because the parser has seen every use.
-//!   With debug info all named locals are in stack slots, where the
-//!   debugger finds them.
+//!   Unoptimized debug builds give named locals editable homes. Optimized
+//!   builds can describe scalar values directly in the debug metadata.
 //! - **Aggregates** are handled by address: a struct-typed expression
 //!   evaluates to a pointer to its bytes, and assignment copies them.
 //! - **Only what is used is emitted.** Exported functions and objects are
@@ -87,6 +87,8 @@ pub struct Gen<'p> {
     files: &'p [&'p str],
     module: Module,
     debug: bool,
+    lines: bool,
+    optimized_debug: bool,
     fast_math: bool,
     preserve_memory_faults: bool,
     constant_query_marker: Option<&'p str>,
@@ -127,6 +129,8 @@ impl<'p> Gen<'p> {
     }
 
     pub fn with_language(mut self, language: crate::LanguageOptions) -> Self {
+        self.lines |= language.line_tables_only;
+        self.optimized_debug = self.debug && language.optimized_debug;
         self.preserve_memory_faults = language.preserve_memory_faults;
         self.share_inline_regions = language.share_inline_regions && !self.debug;
         self.error_return_type = language.error_return_type;
@@ -179,6 +183,8 @@ impl<'p> Gen<'p> {
             files,
             module: Module::default(),
             debug,
+            lines: debug,
+            optimized_debug: false,
             fast_math: false,
             preserve_memory_faults: false,
             constant_query_marker: None,
@@ -596,7 +602,7 @@ impl<'p> Gen<'p> {
                 }
             }
         }
-        if self.debug {
+        if self.lines {
             self.module.debug_language = Some(Language::C11);
         }
         // Wasm preflight above rejects every section/linkage/lifecycle attribute,
@@ -712,7 +718,7 @@ impl<'p> Gen<'p> {
     }
 
     fn srcloc(&mut self, loc: Loc) -> Option<SourceLoc> {
-        if !self.debug {
+        if !self.lines {
             return None;
         }
         let file = match self.srcfiles.get(&loc.file) {
@@ -884,6 +890,7 @@ impl<'p> Gen<'p> {
             b,
             def,
             locals,
+            bindings: HashMap::default(),
             alignments: HashMap::default(),
             sret: None,
             result: mapping.result,
@@ -908,7 +915,14 @@ impl<'p> Gen<'p> {
         for local in &def.locals {
             let storage = if local.ty.runtime_sized() {
                 Storage::Var(fg.b.declare_var(Type::Ptr))
-            } else if !fg.g.debug && !local.in_memory && local.ty.fits_value() {
+            } else if !local.in_memory
+                && local.ty.fits_value()
+                && (!fg.g.debug
+                    || fg.g.optimized_debug
+                        && !fg.b.function().attrs.optnone
+                        && local.ty.is_scalar()
+                        && fg.size(&local.ty) <= 8)
+            {
                 Storage::Var(fg.b.declare_var(local.ty.ir_with_layout(fg.g.p.c_layout)))
             } else {
                 let types = fg.g.types();
@@ -1015,7 +1029,7 @@ impl<'p> Gen<'p> {
             // stores (including debug/address-taken/volatile parameter slots).
             let value = fg.convert(value, abi_ty, &def.locals[id].ty, def.loc)?;
             match fg.locals[id] {
-                Storage::Var(var) => fg.b.def_var(var, value),
+                Storage::Var(var) => fg.define_local(var, value),
                 // The callee owns its copy of a struct passed by value.
                 // The debugger needs it at a fixed place in the frame, so
                 // with debug info it is copied there. So is a struct that the
@@ -1076,6 +1090,9 @@ impl<'p> Gen<'p> {
         }
         fg.emit_dispatch();
         fg.b.seal_all_blocks();
+        if fg.g.optimized_debug {
+            fg.finish_debug_values();
+        }
         let alignments = std::mem::take(&mut fg.alignments);
         let switch_warnings = fg.switch_warnings.take();
         fg.locals.clear();
@@ -1184,6 +1201,7 @@ struct FnGen<'g, 'p, 'f> {
     b: FunctionBuilder<'f>,
     def: &'f FuncDef<'p>,
     locals: Vec<Storage>,
+    bindings: HashMap<Variable, Option<(Block, Value)>>,
     /// Facts attached to distinct SSA definitions, never to a mutable C variable.
     alignments: HashMap<Value, u32>,
     sret: Option<Value>,
@@ -1277,11 +1295,11 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         self.g.types().size(ty)
     }
 
-    /// The address of temporary `slot`, whose lifetime starts here. With
-    /// debug information every slot keeps its own home, so no markers.
+    /// The address of temporary `slot`, whose lifetime starts here.
+    /// Unoptimized debug builds keep a separate home for each slot.
     pub(crate) fn start_temporary(&mut self, slot: StackSlot) -> Value {
         let address = self.b.ins().stack_addr(slot);
-        if !self.g.debug {
+        if !self.g.debug || self.g.optimized_debug {
             self.b.ins().intrinsic(Intrinsic::LifetimeStart, &[address]);
         }
         address
@@ -1289,7 +1307,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
 
     /// Ends the lifetime that `start_temporary` began at `address`.
     pub(crate) fn end_temporary(&mut self, address: Value) {
-        if !self.g.debug && !self.terminated {
+        if (!self.g.debug || self.g.optimized_debug) && !self.terminated {
             self.b.ins().intrinsic(Intrinsic::LifetimeEnd, &[address]);
         }
     }
@@ -1297,7 +1315,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
     /// The address of temporary `slot`, which lives from here to the end of
     /// the enclosing full expression (C11 6.2.4p8).
     pub(crate) fn full_temporary(&mut self, slot: StackSlot) -> Value {
-        if self.g.debug || self.full_expressions == 0 {
+        if self.g.debug && !self.g.optimized_debug || self.full_expressions == 0 {
             return self.b.ins().stack_addr(slot);
         }
         self.temporaries.push(slot);
@@ -1625,6 +1643,63 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         Ok(self.b.ins().load(vector, base))
     }
 
+    /// Only describe a value when a single definition is known. For
+    /// straight-line reassignments a fresh result marks where the final
+    /// value becomes available. Divergent assignments need value ranges
+    /// through joins, so leave their locations unspecified for now.
+    fn define_local(&mut self, var: Variable, value: Value) {
+        self.b.def_var(var, value);
+        if !self.g.optimized_debug {
+            return;
+        }
+        let block = self.b.current_block();
+        self.bindings
+            .entry(var)
+            .and_modify(|binding| {
+                let f = self.b.function();
+                *binding = match (*binding, f.value_def(value)) {
+                    (Some((prev, _)), ValueDef::Result(inst, _))
+                        if prev == block && f.block_insts(block).last() == Some(&inst) =>
+                    {
+                        Some((block, value))
+                    }
+                    _ => None,
+                };
+            })
+            .or_insert(Some((block, value)));
+    }
+
+    fn finish_debug_values(&mut self) {
+        for (id, local) in self.def.locals.iter().enumerate() {
+            let Storage::Var(var) = self.locals[id] else {
+                continue;
+            };
+            if local.name.contains('.') || local.ty.runtime_sized() {
+                continue;
+            }
+            let ty = self
+                .g
+                .debug_type(&local.ty, &local.sugar)
+                .expect("a void local");
+            let param = self
+                .def
+                .params
+                .iter()
+                .position(|&p| p == id)
+                .map(|n| n as u32);
+            self.b
+                .function_mut()
+                .debug_values
+                .push(keel_ir::DebugValue {
+                    name: local.name.to_owned(),
+                    value: self.bindings.get(&var).copied().flatten().map(|(_, v)| v),
+                    param,
+                    ty,
+                    scope: local.scope.and_then(|s| self.scopes[s]),
+                });
+        }
+    }
+
     /// Runs a local's initializer.
     fn init_local(&mut self, id: LocalId, init: &Init<'p>) -> R<()> {
         let ty = self.def.locals[id].ty;
@@ -1638,7 +1713,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 Some(InitItem::Expr { expr, .. }) => self.val(expr)?,
                 _ => self.zero(ty.ir_with_layout(self.g.p.c_layout)),
             };
-            self.b.def_var(var, v);
+            self.define_local(var, v);
             return Ok(());
         }
         let base = match self.locals[id] {

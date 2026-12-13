@@ -184,12 +184,7 @@ mod tests {
         }
         source.push_str("ret\n");
         let mut program = parse_program(&source).unwrap();
-        let frames = [FrameDebug {
-            static_bytes: 0,
-            frame_register: None,
-            slots: Vec::new(),
-            scope_marks: Vec::new(),
-        }];
+        let frames = [FrameDebug::default()];
         let short = source.replace(" mov r10d, 65537\n", "");
         let short = parse_program(&short).unwrap();
         let mut short_output = short.clone();
@@ -267,8 +262,7 @@ mod tests {
         let frames = [FrameDebug {
             static_bytes: 24,
             frame_register: Some(6),
-            slots: vec![],
-            scope_marks: vec![],
+            ..FrameDebug::default()
         }];
         let loop_module = keel_ir::parse(
             "func @keel_sequence_test(i8) -> i64 cc(c) {

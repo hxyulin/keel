@@ -543,6 +543,7 @@ struct ParsedBody<'a> {
     debug_loc: Option<SourceLoc>,
     /// `dvar`/`dparam` lines, with the slot by name.
     debug_vars: Vec<ParsedDebugVar<'a>>,
+    debug_values: Vec<crate::DebugValue>,
     debug_scopes: Vec<Option<DebugScope>>,
     blocks: Vec<ParsedBlock>,
     names: Names<'a>,
@@ -1253,6 +1254,31 @@ impl<'a> Parser<'a> {
             debug_vars.push((name, ty, slot, param, indirect, scope, loc));
             self.skip_newlines();
         }
+        let mut debug_values = Vec::new();
+        while self.eat(&Tok::Ident("dvalue")) {
+            let name = self.string("a variable name")?;
+            let ty = self.debug_type_ref()?;
+            let value = (!self.eat(&Tok::Ident("unavailable")))
+                .then(|| self.value(&mut names))
+                .transpose()?;
+            let param = self
+                .eat(&Tok::Ident("param"))
+                .then(|| self.u32("a parameter index"))
+                .transpose()?;
+            let scope = self
+                .eat(&Tok::Ident("in"))
+                .then(|| self.debug_scope_ref())
+                .transpose()?;
+            self.expect(Tok::Newline)?;
+            debug_values.push(crate::DebugValue {
+                name,
+                ty,
+                value,
+                param,
+                scope,
+            });
+            self.skip_newlines();
+        }
         let mut blocks = Vec::new();
         while !self.eat(&Tok::Punct('}')) {
             if self.at(&Tok::Eof) {
@@ -1281,6 +1307,7 @@ impl<'a> Parser<'a> {
                 debug_return,
                 debug_loc,
                 debug_vars,
+                debug_values,
                 debug_scopes,
                 blocks,
                 names,
@@ -2445,6 +2472,7 @@ fn build(
         debug_return,
         debug_loc,
         debug_vars,
+        mut debug_values,
         debug_scopes,
         blocks,
         names,
@@ -2559,6 +2587,10 @@ fn build(
     func.debug_return = debug_return;
     func.debug_loc = debug_loc;
     func.debug_scopes = debug_scopes;
+    for var in &mut debug_values {
+        var.value = var.value.map(|v| value_map[v.index()]);
+    }
+    func.debug_values = debug_values;
     for (var, ty, slot, param, indirect, scope, loc) in debug_vars {
         let Some(&slot) = names.slots.get(slot) else {
             return Err(error(loc, format!("unknown stack slot `{slot}`")));

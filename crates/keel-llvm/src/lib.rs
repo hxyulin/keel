@@ -538,6 +538,7 @@ fn emit_function(
     if f.personality.is_some()
         || f.debug_return.is_some()
         || f.debug_loc.is_some()
+        || !f.debug_values.is_empty()
         || !f.debug_vars.is_empty()
         || f.first_inst_loc().is_some()
     {

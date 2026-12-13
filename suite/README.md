@@ -112,7 +112,10 @@ Commonly used configurations:
 | `keel-O2` | The CLI `-O2` preset with Balanced IR optimization and call-site caller saves over Bounded allocation |
 | `keel-O-lto` | `keel-O` for the whole program: each unit is emitted as unoptimized IR, and `keel compile --internalize main` merges and compiles them as one module ([whole-program compilation](../docs/toolchain.md#whole-program-compilation)) |
 | `keel-select`, `keel-O-select` | Explicit `--isel all` |
-| `keel-g` | Keel with debug info |
+| `keel-g` | Unoptimized Keel with editable locals |
+| `keel-O1-g`, `keel-O2-g` | Optimized C with types and variable location lists |
+| `keel-O2-lines` | `-O2 -gline-tables-only` for source-level backtraces |
+| `clang-O2-g` | Clang reference for optimized debugging |
 | `keel-basic`, `keel-fast`, `keel-full` | Explicit IR tiers (`keel-fast`: Fast IR with Full selection and allocation; `keel-full`: Full for all three) |
 | `keel-O-trees`, `keel-O-folds`, `keel-O-hints`, `keel-O-covers` | One selection pass at a time, for ablations |
 | `keel-O-memory`, `keel-O-cleanup`, `keel-O-bits-*`, ... | Opt-in pass recipes for experiments; not defaults |

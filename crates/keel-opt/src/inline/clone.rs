@@ -26,6 +26,13 @@ impl<K: EntityRef + std::hash::Hash, V: Copy> CloneMap<K, V> {
         }
     }
 
+    fn get(&self, key: K) -> Option<V> {
+        match self {
+            Self::Dense(values) => values[key.index()],
+            Self::Sparse(values) => values.get(&key).copied(),
+        }
+    }
+
     fn insert(&mut self, key: K, value: V) {
         match self {
             Self::Dense(values) => values[key.index()] = Some(value),
@@ -211,7 +218,10 @@ pub(super) fn inline_call_before(
     // function with scopes alone.
     let root = DebugScope::new(caller.debug_scopes.len());
     let mut scopes = Vec::new();
-    let callee_scopes: &[_] = if callee.locs().is_empty() && callee.debug_vars.is_empty() {
+    let callee_scopes: &[_] = if callee.locs().is_empty()
+        && callee.debug_vars.is_empty()
+        && callee.debug_values.is_empty()
+    {
         &[]
     } else {
         caller.debug_scopes.push(origin.and_then(|l| l.scope));
@@ -290,6 +300,13 @@ pub(super) fn inline_call_before(
                 .or(origin);
             caller.set_inst_loc(new, loc);
         }
+    }
+    for var in &callee.debug_values {
+        let mut var = var.clone();
+        var.value = var.live_value(callee).and_then(|v| values.get(v));
+        var.scope = Some(var.scope.map_or(root, |s| scopes[s.index()]));
+        var.param = None;
+        caller.debug_values.push(var);
     }
     // Mark each callee slot that has no markers of its own, reusing the
     // callee's entry-block address when it has one.
@@ -390,6 +407,49 @@ mod byval_tests {
 
     use crate::inline::cost::{byval_copy_cost, code_size, inline_cost};
     use crate::inline::run_with_report;
+
+    #[test]
+    fn inline_remaps_observations_without_keeping_dead_code_alive() {
+        let mut module = keel_ir::parse(
+            r#"
+file f0 = "inline.c"
+dtype dt0 = base "int" signed 4
+func @callee(i32) -> i32 {
+    dvalue "arg" dt0 v0 param 0
+    dvalue "dead" dt0 v1
+block0(v0: i32):
+    v1 = iadd v0, v0 !f0:2:4
+    return v0 !f0:3:4
+}
+func @caller(i32) -> i32 {
+block0(v0:i32):
+    v1 = call @callee(v0) !f0:6:4
+    return v1
+}
+"#,
+        )
+        .unwrap();
+        let (caller, callee) = two_functions(&mut module.functions, 1, 0);
+        let call = caller.block_insts(caller.entry_block().unwrap())[0];
+        inline_call(caller, call, callee);
+        assert!(
+            caller
+                .debug_values
+                .iter()
+                .all(|v| v.param.is_none() && v.scope.is_some())
+        );
+        let mapped = caller.debug_values[1].value.unwrap();
+        assert!(caller.is_value_defined(mapped));
+        assert!(crate::dce::run(caller));
+        assert!(!caller.is_value_defined(mapped));
+        assert!(
+            caller
+                .to_string()
+                .contains("dvalue \"dead\" dt0 unavailable in ds0")
+        );
+        keel_ir::verify_module(&module).unwrap();
+        keel_ir::verify_module(&keel_ir::parse(&module.to_string()).unwrap()).unwrap();
+    }
 
     #[test]
     fn inline_scales_profile_for_the_cloned_site() {

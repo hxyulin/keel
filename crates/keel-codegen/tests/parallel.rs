@@ -453,11 +453,13 @@ func @def(i64) -> i64 cc(c) {
     dscope ds0
     dparam "arg" dt0 ss0
     dvar "inner" dt0 ss0 in ds0
+    dvalue "copy" dt0 v0 in ds0
 block0(v0:i64):
     v1 = stack_addr ss0 !f0:1:5
     store v0,v1 !f0:2:5 ds0
     v2 = load.i64 v1 !f0:3:5 ds0
-    return v2 !f0:4:5
+    v3 = iadd v0, v2 !f0:4:5
+    return v3 !f0:4:5
 }
 "#,
     )
@@ -500,6 +502,7 @@ block0(v0:i64):
         request
             .text_chunks(&module, &mut |chunk| text.push_str(chunk))
             .unwrap();
+        assert!(text.contains("debug_loc"));
         assert_eq!(text, request.text(&module).unwrap(), "{target:?}");
     }
 }

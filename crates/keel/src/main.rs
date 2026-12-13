@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! keel compile [--code-model pic|small|kernel] [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [--internalize <symbol,..>] <input.keel>... [-o <output.s>]   IR to assembly
-//! keel cc [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g] [--code-model pic|small|kernel] [--link-intent executable|shared] [-fsemantic-interposition|-fno-semantic-interposition] [-fbuiltin|-fno-builtin] [-fno-builtin-function] [-fhosted|-ffreestanding] [-E [-dM]|--emit-ir] [-I dir] [-D name[=value]] [-U name] [--sysroot dir] [-isystem dir] [-mmacosx-version-min=version] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto [--internalize <symbol,..>]] <input.c|input.i>... [-o <output>]  C to assembly
+//! keel cc [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g|-gline-tables-only|-g0] [--code-model pic|small|kernel] [--link-intent executable|shared] [-fsemantic-interposition|-fno-semantic-interposition] [-fbuiltin|-fno-builtin] [-fno-builtin-function] [-fhosted|-ffreestanding] [-E [-dM]|--emit-ir] [-I dir] [-D name[=value]] [-U name] [--sysroot dir] [-isystem dir] [-mmacosx-version-min=version] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto [--internalize <symbol,..>]] <input.c|input.i>... [-o <output>]  C to assembly
 //! keel opt [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [--opt-tier <tier>] [--target <triple>] [-p <pass,pass,..>] [--internalize <symbol,..>] <input.keel>... [-o <output.keel>]
 //! keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> -o <output.o>                 assembly to native object
 //! keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s>... --out-dir <directory>      batch assembly
@@ -18,8 +18,9 @@
 //! lines); `-g` gives an input without them its own lines instead, for
 //! stepping through the IR in a debugger.
 //! `cc` preprocesses raw C (or accepts `.i` files), then compiles to assembly or,
-//! with `--emit-ir`, to keel IR; `-E` stops after preprocessing; `-g` gives it debug info, with every
-//! local in memory where a debugger can see it (link with `clang -g`).
+//! with `--emit-ir`, to keel IR. `-E` stops after preprocessing. `-g`
+//! includes types and variables (link with `clang -g`). `-O0 -g` keeps
+//! editable locals. `-gline-tables-only` omits variable and type data.
 //! `compile`/`cc --emit-object -o output.o` compose structured codegen and
 //! object emission in-process for AArch64 Mach-O and AArch64/x86-64 ELF.
 //! Text output goes to stdout without `-o`; `asm` requires `-o` or `--out-dir`
@@ -61,7 +62,7 @@ mod x86_options;
 
 const USAGE: &str = "usage:
   keel compile [--code-model pic|small|kernel] [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [--internalize <symbol,..>] <input.keel>... [-o <output.s>]
-  keel cc [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g] [--code-model pic|small|kernel] [--link-intent executable|shared] [-fsemantic-interposition|-fno-semantic-interposition] [-fbuiltin|-fno-builtin] [-fno-builtin-function] [-fhosted|-ffreestanding] [-E [-dM]|--emit-ir] [-I dir] [-D name[=value]] [-U name] [--sysroot dir] [-isystem dir] [-mmacosx-version-min=version] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto [--internalize <symbol,..>]] <input.c|input.i>... [-o <output>]
+  keel cc [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g|-gline-tables-only|-g0] [--code-model pic|small|kernel] [--link-intent executable|shared] [-fsemantic-interposition|-fno-semantic-interposition] [-fbuiltin|-fno-builtin] [-fno-builtin-function] [-fhosted|-ffreestanding] [-E [-dM]|--emit-ir] [-I dir] [-D name[=value]] [-U name] [--sysroot dir] [-isystem dir] [-mmacosx-version-min=version] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto [--internalize <symbol,..>]] <input.c|input.i>... [-o <output>]
   keel opt [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [--opt-tier <tier>] [--target <triple>] [-p <pass,pass,..>] [--internalize <symbol,..>] <input.keel>... [-o <output.keel>]
   keel compile|cc|opt [--verify-each | --no-verify-each] [--opt-report <new-report.json>] <input> [-o <output>]
   keel compile|cc|opt [--opt-disable <pass,pass,..>] [--opt-bisect-limit <n>] [--opt-bisect-verbose] [--print-changed [--opt-function <name>]] <input>
@@ -1129,7 +1130,14 @@ fn parse_options_with(
             "-flto" if c_compilation => opts.lto = true,
             "-fdata-sections" if codegen => opts.data_sections = true,
             "-fno-data-sections" if c_compilation => opts.data_sections = false,
-            "-g" if codegen => opts.ir_lines = true,
+            "-g" if codegen => {
+                opts.ir_lines = true;
+                opts.c_language.line_tables_only = false;
+            }
+            "-gline-tables-only" | "-g0" if c_compilation => {
+                opts.ir_lines = false;
+                opts.c_language.line_tables_only = raw != "-g0";
+            }
             "--emit-ir" if c_compilation => opts.emit_ir = true,
             "--code-model" if codegen => {
                 if opts.x86_code_model.is_some() && !raw.starts_with("-mcmodel=") {
@@ -2322,6 +2330,9 @@ fn c_module_with_workers<'batch>(
             |borrow| keel_c::FrontendWorkers::scheduled(limit, borrow),
         );
         let language = keel_c::LanguageOptions {
+            optimized_debug: opts.ir_lines
+                && opts.optimizes()
+                && c_opts.target != Target::Wasm32UnknownUnknown,
             share_inline_regions: opts.optimization == keel_opt::OptimizationTier::Size
                 && opts.passes.is_none()
                 && matches!(
@@ -3478,7 +3489,9 @@ int width(char *p, int x) { return snprintf(p, 16, "%03d", x); }
         for (flags, specialized) in [
             (&["-O"][..], true),
             (&["-O0"][..], false),
-            (&["-O", "-g"][..], false),
+            (&["-O0", "-g"][..], false),
+            (&["-O", "-g"][..], true),
+            (&["-O", "-g", "-fno-builtin-snprintf"][..], false),
             (&["-O", "-fno-builtin-snprintf"][..], false),
         ] {
             let mut argv = vec![

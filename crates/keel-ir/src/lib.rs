@@ -77,8 +77,8 @@ pub use contracts::{
 pub use data::{DataInit, DataItem, DataObject, MAX_DATA_ALIGN};
 pub use data_layout::DataLayout;
 pub use debug::{
-    DebugGlobal, DebugMember, DebugScope, DebugType, DebugTypeData, DebugVar, Encoding, Language,
-    MemberLocation,
+    DebugGlobal, DebugMember, DebugScope, DebugType, DebugTypeData, DebugValue, DebugVar, Encoding,
+    Language, MemberLocation,
 };
 pub use entity::{Arena, EntityRef};
 pub use function::{

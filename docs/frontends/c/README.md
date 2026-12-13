@@ -254,10 +254,17 @@ Group membership is limited to Keel's implemented diagnostics.
   slot. Assigning one lane of a vector counts as taking its address. A declaration without an initializer starts a new value each time it
   is reached, so a local declared in a loop does not carry its value round the
   loop. Loops seal their header after the back edge, and labels are sealed at
-  the end of the function. With `-g` every named local gets a stack slot.
-  Keel skips optimizations that would invalidate those debugger locations.
-  The extra loads and stores can make `-O2 -g` execute more instructions
-  than `-O0`. Measure production performance with the flags used for deployment.
+  the end of the function.
+- **Debugging native code.** Use `-O0 -g` to inspect and edit locals in
+  memory. With `-O1 -g`, `-O2 -g`, `-O3 -g` or `-Os -g`, Keel keeps
+  eligible scalars up to eight bytes in SSA and describes their registers
+  and spills with DWARF location lists. Address-taken and volatile objects
+  keep stack homes. A debugger can report an optimized-out value, especially
+  across assignments, calls and branches. Use `-gline-tables-only` for
+  source breakpoints and backtraces without local variable or type data.
+  The last of `-g`, `-gline-tables-only` and `-g0` wins. Debug builds
+  can still change instruction selection and runtime. Measure with the flags
+  used for deployment.
 - **Debug types.** Type checking compares `Ty`s, in which a typedef is the
   type it names, an enum is `int` and qualifiers are gone. A declaration also
   records a `Sugar` (`types.rs`) tree that adds typedef names, enums and

@@ -51,6 +51,26 @@ compiler = "keel"
 flags = ["--link-intent", "executable", "-O2"]
 
 [[config]]
+name = "keel-O1-g"
+compiler = "keel"
+flags = ["--link-intent", "executable", "-O1", "-g"]
+
+[[config]]
+name = "keel-O2-g"
+compiler = "keel"
+flags = ["--link-intent", "executable", "-O2", "-g"]
+
+[[config]]
+name = "keel-O2-lines"
+compiler = "keel"
+flags = ["--link-intent", "executable", "-O2", "-gline-tables-only"]
+
+[[config]]
+name = "clang-O2-g"
+compiler = "clang"
+flags = ["-O2", "-g"]
+
+[[config]]
 name = "keel-O-lto"
 compiler = "keel"
 flags = ["--link-intent", "executable", "-O", "--lto"]

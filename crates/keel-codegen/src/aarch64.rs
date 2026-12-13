@@ -396,11 +396,12 @@ pub(crate) fn compile_output<'module>(
                 Default::default(),
             ));
         }
+        let homes = dwarf::needs_debug_frame(module, original);
         let pieces = aggregate_inputs::register_pieces;
-        let mut promoted = crate::aggregate_results::promote(original, debug, pieces);
-        crate::aggregate_results::promote_exits(&mut promoted, debug, emission.goal, pieces);
-        aggregate_inputs::promote(&mut promoted, debug, linux, emission.pressure_schedule);
-        crate::aggregate_outputs::promote(&mut promoted, debug, |sig| {
+        let mut promoted = crate::aggregate_results::promote(original, homes, pieces);
+        crate::aggregate_results::promote_exits(&mut promoted, homes, emission.goal, pieces);
+        aggregate_inputs::promote(&mut promoted, homes, linux, emission.pressure_schedule);
+        crate::aggregate_outputs::promote(&mut promoted, homes, |sig| {
             aggregate_outputs::plan(
                 sig,
                 linux,
@@ -433,12 +434,26 @@ pub(crate) fn compile_output<'module>(
         } else {
             0
         };
+        let mut values = None;
+        if debug && !func.debug_values.is_empty() {
+            let base = compiler.frame_base().1;
+            let spill_base = compiler.spill_base as i64;
+            values = compiler.source_locs.plan_values(
+                &func,
+                &compiler.alloc,
+                &compiler.selection,
+                |r| r,
+                64,
+                |slot| Some(base + spill_base + 8 * i64::from(slot)),
+            );
+        }
         let (scope_marks, calls) = compiler.compile(out, outline);
         Ok((
             FrameDebug {
                 static_bytes,
                 slots,
                 scope_marks,
+                values,
                 frame_register,
             },
             calls,
@@ -1039,14 +1054,18 @@ impl<'a> FunctionCompiler<'a> {
     ///
     /// A realigned frame has no fixed distance from `x29`, so its slots are
     /// addressed from the base register instead, returned as a DWARF register.
-    fn slot_frame_offsets(&self) -> (Option<u8>, Vec<i64>) {
-        let (register, base) = if self.realign.is_some() {
+    fn frame_base(&self) -> (Option<u8>, i64) {
+        if self.realign.is_some() {
             (Some(if self.base == "x19" { 19 } else { 31 }), 0)
         } else {
             let pairs = self.alloc.callee_saved_used.len().div_ceil(2)
                 + self.alloc.float_callee_saved_used.len().div_ceil(2);
             (None, -((16 * pairs + self.frame_size) as i64))
-        };
+        }
+    }
+
+    fn slot_frame_offsets(&self) -> (Option<u8>, Vec<i64>) {
+        let (register, base) = self.frame_base();
         let offsets = if self.func.debug_vars.is_empty() {
             Vec::new()
         } else {
@@ -1231,11 +1250,12 @@ impl<'a> FunctionCompiler<'a> {
         // Slot offsets are aligned, so an `sp` aligned to the largest slot
         // alignment gives aligned addresses. `sp` is 16-byte aligned; the
         // prologue rounds it down further for slots aligned above that.
+        let debug_frame = dwarf::needs_debug_frame(module, func);
         let (stack_slot_offsets, offset) = crate::stack_frame::SlotOffsets::layout_with(
             func,
             &facts.slots,
             spills.end,
-            !module.files.is_empty(),
+            debug_frame,
             separate_slots,
         );
         let realign = Some(stack_slot_offsets.align(func)).filter(|&align| align > 16);
@@ -1254,7 +1274,7 @@ impl<'a> FunctionCompiler<'a> {
         .flatten();
         let frameless = plan::frameless(
             func,
-            has_tls_getter || !module.files.is_empty(),
+            has_tls_getter || debug_frame || func.debug_loc.is_some(),
             frame_size,
             incoming,
             &alloc,
@@ -1698,9 +1718,8 @@ impl<'a> FunctionCompiler<'a> {
                     }
                     if self.debug {
                         let prefix = self.local_prefix();
-                        let loc = func.inst_loc(inst);
                         self.source_locs
-                            .emit(&mut self.out, &func.name, prefix, loc);
+                            .instruction(&mut self.out, func, prefix, inst);
                     }
                     self.allocated_inst(inst);
                     incoming_flags_live |= flags_producer == Some(inst);

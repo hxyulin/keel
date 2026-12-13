@@ -471,13 +471,14 @@ pub(crate) fn compile_output<'module>(
             selector: &selector,
             allocator: pipeline.allocator,
         };
+        let homes = dwarf::needs_debug_frame(module, original);
         let boundary = lower_aggregate_boundary(original, debug, call_alignment, emission.goal);
         let func = boundary.as_ref().unwrap_or(original);
         let pieces = aggregate_inputs::register_pieces;
-        let mut promoted = crate::aggregate_results::promote(func, debug, pieces);
-        crate::aggregate_results::promote_exits(&mut promoted, debug, emission.goal, pieces);
-        aggregate_inputs::promote(&mut promoted, debug, call_alignment);
-        crate::aggregate_outputs::promote(&mut promoted, debug, |sig| {
+        let mut promoted = crate::aggregate_results::promote(func, homes, pieces);
+        crate::aggregate_results::promote_exits(&mut promoted, homes, emission.goal, pieces);
+        aggregate_inputs::promote(&mut promoted, homes, call_alignment);
+        crate::aggregate_outputs::promote(&mut promoted, homes, |sig| {
             aggregate_outputs::plan(
                 sig,
                 call_alignment,
@@ -504,18 +505,45 @@ pub(crate) fn compile_output<'module>(
         } else {
             Vec::new()
         };
-        let frame_register = compiler.frame_register;
+        let frame_register = if compiler.rsp_frame {
+            // rsp_frame_blocker proves RSP stays at the post-prologue floor.
+            Some(dwarf_register(4))
+        } else {
+            compiler.frame_register.map(dwarf_register)
+        };
         let static_bytes = if outline || emission.stack_frame_warning.is_some() {
             compiler.static_frame_bytes()
         } else {
             0
         };
+        let mut values = None;
+        if debug && !func.debug_values.is_empty() {
+            let base = compiler.debug_frame_base();
+            values = compiler.source_locs.plan_values(
+                &func,
+                &compiler.alloc,
+                &compiler.selection,
+                dwarf_register,
+                17,
+                |slot| {
+                    if compiler.frameless && !compiler.rsp_frame {
+                        return None;
+                    }
+                    let offset = compiler
+                        .packed_scalar_homes
+                        .get(slot as usize)
+                        .map_or(compiler.spill_base + 8 * slot as usize, |&(o, _)| o);
+                    Some(base + offset as i64)
+                },
+            );
+        }
         let scope_marks = compiler.compile(out, emit_comments)?;
         Ok((
             FrameDebug {
                 static_bytes,
                 slots,
                 scope_marks,
+                values,
                 frame_register,
             },
             true,
@@ -1182,23 +1210,24 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
+    fn debug_frame_base(&self) -> i64 {
+        if self.rsp_frame || self.frame_register.is_some() {
+            0
+        } else {
+            -((self.frame_size + 8 * self.saved.len()) as i64)
+        }
+    }
+
     /// The offset of each stack slot from rbp, where debuggers find the
     /// variables in them: rbp stays put while `rsp` may move.
     fn slot_frame_offsets(&self) -> Vec<i64> {
         if self.func.debug_vars.is_empty() {
             return Vec::new();
         }
-        if self.frame_register.is_some() {
-            return self
-                .stack_slot_offsets
-                .debug_offsets()
-                .map(|o| o as i64)
-                .collect();
-        }
-        let top = (self.frame_size + 8 * self.saved.len()) as i64;
+        let base = self.debug_frame_base();
         self.stack_slot_offsets
             .debug_offsets()
-            .map(|offset| offset as i64 - top)
+            .map(|offset| offset as i64 + base)
             .collect()
     }
 
@@ -1232,10 +1261,14 @@ impl<'a> FunctionCompiler<'a> {
         let facts = crate::kinds::FunctionFacts::new(func);
         let present = facts.kinds;
         let mut shape = plan::FunctionShape::of(func, &facts, call_alignment);
+        // The bounded allocator can use its ordinary scratch and argument
+        // registers when locations are derived from allocation afterwards.
+        let debug_frame = dwarf::needs_debug_frame(module, func);
+        let optimized = !debug_frame || !func.debug_values.is_empty();
         let rsp_frame = emission.x86_omit_frame_pointer
             && goal == crate::CodegenGoal::Speed
             && emission.x86_code_model != Some(CodeModel::Kernel)
-            && module.files.is_empty()
+            && !debug_frame
             && plan::rsp_frame_blocker(func, &facts, &shape).is_none();
         // R12 needs a SIB byte as a memory base. R13 needs a displacement
         // byte even at offset zero. Prefer other callee-saved homes first.
@@ -1296,7 +1329,7 @@ impl<'a> FunctionCompiler<'a> {
             && !present.inline_asm;
         let bounded_speed = goal == crate::CodegenGoal::Speed
             && pipeline.allocator.uses_bounded_allocation()
-            && module.files.is_empty();
+            && optimized;
         let compact_inputs = goal == crate::CodegenGoal::Size
             && pools
                 .caller_saved
@@ -1360,7 +1393,7 @@ impl<'a> FunctionCompiler<'a> {
         let pools = if bounded_allocation
             && pools.caller_saved == REGISTERS.caller_saved
             && pools.callee_saved == REGISTERS.callee_saved
-            && module.files.is_empty()
+            && optimized
             && goal == crate::CodegenGoal::Speed
             && !func.attrs.optnone
             && !func.attrs.interrupt
@@ -1507,7 +1540,7 @@ impl<'a> FunctionCompiler<'a> {
                 func,
                 &facts.slots,
                 offset,
-                !module.files.is_empty(),
+                debug_frame,
                 emission.separate_slots,
             )
         };
@@ -1930,7 +1963,7 @@ impl<'a> FunctionCompiler<'a> {
                     self.out.inst_comment(func, inst, comment.as_mut());
                     if self.debug {
                         self.source_locs
-                            .emit(&mut self.out, &func.name, ".L", func.inst_loc(inst));
+                            .instruction(&mut self.out, func, ".L", inst);
                     }
                     self.allocated_inst(inst);
                 }

@@ -24,11 +24,12 @@ pub(super) fn fold(
     selection: &mut Selection,
     fields: &mut FxHashMap<Value, super::StackField>,
 ) {
-    let debug = !func.debug_vars.is_empty();
+    let stepping = func.debug_values.is_empty();
+    let debug = stepping && !func.debug_vars.is_empty();
     if !selection.enabled(Cover::IndexedAddress) && !selection.enabled(Cover::OffsetAddress)
-        || !debug && func.debug_loc.is_some()
+        || stepping && !debug && func.debug_loc.is_some()
         || func.layout_insts().any(|(_, inst)| {
-            !debug && func.inst_loc(inst).is_some()
+            stepping && !debug && func.inst_loc(inst).is_some()
                 || matches!(
                     func.inst_data(inst),
                     InstData::InlineAsm { .. } | InstData::X86RflagsRegion { .. }

@@ -183,7 +183,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             _ => source,
         };
         match *place {
-            Place::Var(var) => self.b.def_var(var, v),
+            Place::Var(var) => self.define_local(var, v),
             Place::Mem(addr, _, flags) => {
                 self.b.ins().store_with_flags(v, addr, flags);
             }

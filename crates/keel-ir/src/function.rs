@@ -719,6 +719,8 @@ pub struct Function {
     pub debug_scopes: Vec<Option<crate::DebugScope>>,
     /// Source-level variables, for debuggers; see [`crate::debug`].
     pub debug_vars: Vec<crate::DebugVar>,
+    /// Optimized variables. These references do not keep SSA values live.
+    pub debug_values: Vec<crate::DebugValue>,
 }
 
 // Preserve the public logical Debug representation, including detached nodes.
@@ -784,6 +786,7 @@ impl fmt::Debug for Function {
             .field("debug_loc", &self.debug_loc)
             .field("debug_scopes", &self.debug_scopes)
             .field("debug_vars", &self.debug_vars)
+            .field("debug_values", &self.debug_values)
             .finish()
     }
 }
@@ -826,6 +829,7 @@ impl Function {
             debug_loc: None,
             debug_scopes: Vec::new(),
             debug_vars: Vec::new(),
+            debug_values: Vec::new(),
         }
     }
 
@@ -1486,6 +1490,7 @@ impl Function {
         self.restrict_params.shrink_to_fit();
         self.debug_scopes.shrink_to_fit();
         self.debug_vars.shrink_to_fit();
+        self.debug_values.shrink_to_fit();
         let (params, insts) = self.blocks.iter().fold((0, 0), |(p, i), (_, b)| {
             (p + b.params.len(), i + b.insts.len())
         });
@@ -2002,6 +2007,9 @@ impl Function {
         }
         self.call_contracts.hash(&mut h);
         self.inst_facts.hash(&mut h);
+        for var in &self.debug_values {
+            var.hash(&mut h);
+        }
         for var in &self.debug_vars {
             (
                 &var.name,
@@ -2455,6 +2463,10 @@ impl fmt::Display for Function {
         }
         for var in &self.debug_vars {
             writeln!(f, "    {var}")?;
+        }
+        for var in &self.debug_values {
+            let value = var.live_value(self);
+            writeln!(f, "    {}", crate::debug::DebugValueLine(var, value))?;
         }
 
         for block in self.blocks() {

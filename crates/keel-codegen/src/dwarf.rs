@@ -2,6 +2,8 @@
 //! compile unit with the module's functions, variables and types. The
 //! line table is the assembler's, from the `.loc` directives.
 
+mod values;
+
 use crate::Format;
 use crate::metadata::{Directive, Expression, Sink};
 use crate::text::numbered_label;
@@ -14,6 +16,7 @@ use keel_ir::{
 /// Line directives and lexical scope labels for one function.
 #[derive(Default)]
 pub(crate) struct SourceLocations {
+    value_marks: Vec<bool>,
     previous: Option<SourceLoc>,
     prologue_end: bool,
     scope: Option<DebugScope>,
@@ -110,9 +113,12 @@ impl SourceLocations {
     }
 }
 
+const SUBPROGRAMS_PER_CHUNK: usize = 256;
+
 /// Frame layout and debug information for a compiled function.
 #[derive(Default)]
 pub(crate) struct FrameDebug {
+    pub values: Option<Box<values::Locations>>,
     pub static_bytes: usize,
     pub frame_register: Option<u8>,
     /// Where each stack slot is, from the frame base register.
@@ -120,6 +126,18 @@ pub(crate) struct FrameDebug {
     /// The labels where the code's lexical scope changes, and the new
     /// scope. The function starts in its own (`None`).
     pub scope_marks: Vec<(String, Option<DebugScope>)>,
+}
+
+/// Clients that only attach files to IR historically get a debug frame.
+/// C line tables and explicit SSA observations let the backend decide
+/// locations after allocation. Fixed stack variables still need their homes.
+pub(crate) fn needs_debug_frame(module: &Module, f: &Function) -> bool {
+    !module.files.is_empty()
+        && (!f.debug_vars.is_empty()
+            || f.debug_values.is_empty()
+                && (module.debug_language.is_none()
+                    || f.debug_loc.is_some()
+                    || f.debug_return.is_some()))
 }
 
 /// Emit file directives when the module has source locations or variables
@@ -144,7 +162,7 @@ pub(crate) fn emit_files(out: &mut impl Sink, module: &Module) -> bool {
 ///
 /// The module's debug types, variables and globals become DIEs too.
 /// `frames[i]` has the offsets of function `i`'s stack slots: each
-/// subprogram's frame base is DWARF register `frame_reg`, and its variables are at fixed
+/// subprogram's frame base defaults to DWARF register `frame_reg`, and its stack homes are at fixed
 /// offsets from it (`DW_OP_fbreg`).
 pub(crate) fn emit_debug_info<T: Sink>(
     out: &mut T,
@@ -170,7 +188,17 @@ pub(crate) fn emit_debug_info<T: Sink>(
     if elf {
         out.label(format!("{}debug_abbrev", l));
     }
+    let has_values = module.functions.iter().any(|f| !f.debug_values.is_empty());
+    // Line tables can still have inlined source scopes. With no types
+    // there are no variables to put in those scopes or under a function.
+    let lines_only = module.debug_language.is_some()
+        && module.debug_types.is_empty()
+        && module.functions.iter().all(|f| f.debug_loc.is_none());
+    let compact = has_values || lines_only;
     for (code, (tag, children, attrs)) in ABBREVS.iter().enumerate() {
+        if !compact && code + 1 == Abbrev::ValueParam as usize {
+            break;
+        }
         out.number(1, code + 1);
         out.number(1, tag);
         out.number(1, u8::from(*children));
@@ -186,6 +214,9 @@ pub(crate) fn emit_debug_info<T: Sink>(
 
     out.number(1, 0);
 
+    if has_values {
+        values::emit_lists(out, format, module, frames, &mut flush);
+    }
     let comp_dir = std::env::current_dir().map_or(String::new(), |d| d.display().to_string());
 
     out.debug_section(format, "info");
@@ -368,16 +399,39 @@ pub(crate) fn emit_debug_info<T: Sink>(
     for (index, (func, frame)) in module.functions.iter().zip(frames).enumerate() {
         // Keep a bounded batch of subprograms in the codegen buffer when
         // an incremental consumer can accept them now.
-        const SUBPROGRAMS_PER_CHUNK: usize = 256;
         if index != 0 && index.is_multiple_of(SUBPROGRAMS_PER_CHUNK) {
             flush(out);
         }
         let name = &func.name;
-        let abbrev = match (func.local, func.debug_return.is_some()) {
-            (false, false) => Abbrev::Subprogram,
-            (true, false) => Abbrev::LocalSubprogram,
-            (false, true) => Abbrev::TypedSubprogram,
-            (true, true) => Abbrev::LocalTypedSubprogram,
+        let begin = [l, name, "_begin"].concat();
+        let end = [l, name, "_end"].concat();
+        let ranges = if lines_only {
+            Vec::new()
+        } else {
+            scope_ranges(func, &frame.scope_marks, &end)
+        };
+        // A scope with no machine code contributes no variables. Preserve
+        // the original abbreviation table for fixed-home debug objects.
+        let visible =
+            |scope: Option<DebugScope>| scope.is_none_or(|s| !ranges[s.index()].is_empty());
+        let children = !compact
+            || func.debug_vars.iter().any(|v| visible(v.scope))
+            || func.debug_values.iter().any(|v| visible(v.scope))
+            || !statics.is_empty()
+                && (statics.contains_key(&(name.as_str(), None))
+                    || ranges.iter().enumerate().any(|(i, r)| {
+                        !r.is_empty()
+                            && statics.contains_key(&(name.as_str(), Some(DebugScope::new(i))))
+                    }));
+        let abbrev = match (func.local, func.debug_return.is_some(), children) {
+            (false, false, true) => Abbrev::Subprogram,
+            (true, false, true) => Abbrev::LocalSubprogram,
+            (false, true, true) => Abbrev::TypedSubprogram,
+            (true, true, true) => Abbrev::LocalTypedSubprogram,
+            (false, false, false) => Abbrev::BareSubprogram,
+            (true, false, false) => Abbrev::LocalBareSubprogram,
+            (false, true, false) => Abbrev::BareTypedSubprogram,
+            (true, true, false) => Abbrev::LocalBareTypedSubprogram,
         };
         die(out, abbrev);
         string(out, name);
@@ -385,8 +439,6 @@ pub(crate) fn emit_debug_info<T: Sink>(
             type_ref(out, ty);
         }
 
-        let begin = [l, name, "_begin"].concat();
-        let end = [l, name, "_end"].concat();
         out.integer(8, Expression::symbol(begin.as_str()));
         out.integer(4, Expression::difference(end.as_str(), begin.as_str()));
 
@@ -394,6 +446,9 @@ pub(crate) fn emit_debug_info<T: Sink>(
 
         out.number(1, 1);
         out.number(1, 0x50 + frame.frame_register.unwrap_or(frame_reg));
+        if !children {
+            continue;
+        }
 
         let mut var = |out: &mut T, var: &keel_ir::DebugVar| {
             die(
@@ -424,17 +479,58 @@ pub(crate) fn emit_debug_info<T: Sink>(
         // Emit function-level variables now and group the others by scope.
         // Parameters precede locals in both cases.
         let mut scope_vars = vec![Vec::new(); func.debug_scopes.len()];
-        for param in [true, false] {
-            for v in func.debug_vars.iter().filter(|v| v.param == param) {
-                if let Some(scope) = v.scope {
-                    scope_vars[scope.index()].push(v);
-                } else {
-                    var(out, v);
+        let value = |out: &mut T, id: usize| {
+            let v = &func.debug_values[id];
+            let list = values::list_id(frame, id);
+            die(
+                out,
+                match (v.param.is_some(), list.is_some()) {
+                    (true, true) => Abbrev::ValueParam,
+                    (false, true) => Abbrev::ValueVariable,
+                    (true, false) => Abbrev::UnavailableParam,
+                    (false, false) => Abbrev::UnavailableVariable,
+                },
+            );
+            string(out, &v.name);
+            type_ref(out, v.ty);
+            if let Some(list) = list {
+                values::location(out, format, name, list);
+            }
+        };
+        let mut scope_values = Vec::new();
+        let mut params = func
+            .debug_vars
+            .iter()
+            .filter(|v| v.param && v.scope.is_none());
+        let mut emitted = 0;
+        for (id, v) in func.debug_values.iter().enumerate() {
+            if let Some(scope) = v.scope {
+                scope_values.resize_with(func.debug_scopes.len(), Vec::new);
+                scope_values[scope.index()].push(id);
+            } else if let Some(n) = v.param {
+                for param in params.by_ref().take(n.saturating_sub(emitted) as usize) {
+                    var(out, param);
                 }
+                value(out, id);
+                emitted = n.saturating_add(1);
+            }
+        }
+        for v in params {
+            var(out, v);
+        }
+        for v in &func.debug_vars {
+            if let Some(scope) = v.scope {
+                scope_vars[scope.index()].push(v);
+            } else if !v.param {
+                var(out, v);
+            }
+        }
+        for (id, v) in func.debug_values.iter().enumerate() {
+            if v.scope.is_none() && v.param.is_none() {
+                value(out, id);
             }
         }
         static_vars(out, None);
-        let ranges = scope_ranges(func, &frame.scope_marks, &end);
         if ranges.is_empty() {
             out.number(1, 0);
             continue;
@@ -443,7 +539,19 @@ pub(crate) fn emit_debug_info<T: Sink>(
         let entry = |scope: Option<DebugScope>| scope.map_or(0, |s| s.index() + 1);
         let mut children = vec![Vec::new(); func.debug_scopes.len() + 1];
         for (i, &parent) in func.debug_scopes.iter().enumerate().rev() {
-            children[entry(parent)].push((DebugScope::new(i), false));
+            let scope = DebugScope::new(i);
+            // Inlining can leave empty scopes. Parents precede children
+            // in the IR, so this walk already knows which children survive.
+            if ranges[i].is_empty()
+                || has_values
+                    && children[i + 1].is_empty()
+                    && scope_vars[i].is_empty()
+                    && scope_values.get(i).is_none_or(Vec::is_empty)
+                    && !statics.contains_key(&(name.as_str(), Some(scope)))
+            {
+                continue;
+            }
+            children[entry(parent)].push((scope, false));
         }
         // A stack of (scope, whether its children are next), depth first.
         let mut stack = std::mem::take(&mut children[0]);
@@ -453,10 +561,8 @@ pub(crate) fn emit_debug_info<T: Sink>(
 
                 continue;
             }
-            // A scope without code cannot be stopped in.
             let scope_ranges = &ranges[scope.index()];
             match scope_ranges.as_slice() {
-                [] => continue,
                 [(begin, end)] => {
                     die(out, Abbrev::LexicalBlock);
 
@@ -483,6 +589,11 @@ pub(crate) fn emit_debug_info<T: Sink>(
             }
             for v in &scope_vars[scope.index()] {
                 var(out, v);
+            }
+            if let Some(ids) = scope_values.get(scope.index()) {
+                for &id in ids {
+                    value(out, id);
+                }
             }
             static_vars(out, Some(scope));
             stack.push((scope, true));
@@ -819,6 +930,14 @@ enum Abbrev {
     MoreParams,
     CompileUnitData,
     CompileUnitLanguageData,
+    ValueParam,
+    ValueVariable,
+    UnavailableParam,
+    UnavailableVariable,
+    BareSubprogram,
+    LocalBareSubprogram,
+    BareTypedSubprogram,
+    LocalBareTypedSubprogram,
 }
 
 // DWARF attributes and forms.
@@ -870,6 +989,11 @@ const ABBREVS: &[AbbrevDecl] = {
     const MEMBER_LOCATION: (u8, u8) = (AT_MEMBER_LOCATION, FORM_UDATA);
     const FRAME_BASE: (u8, u8) = (AT_FRAME_BASE, FORM_EXPRLOC);
     const PROTOTYPED: (u8, u8) = (AT_PROTOTYPED, FORM_FLAG_PRESENT);
+    const EXPORTED: &[(u8, u8)] = &[NAME, PC[0], PC[1], FRAME_BASE, PROTOTYPED, EXTERNAL];
+    const LOCAL: &[(u8, u8)] = &[NAME, PC[0], PC[1], FRAME_BASE, PROTOTYPED];
+    const TYPED_EXPORTED: &[(u8, u8)] =
+        &[NAME, TYPE, PC[0], PC[1], FRAME_BASE, PROTOTYPED, EXTERNAL];
+    const TYPED_LOCAL: &[(u8, u8)] = &[NAME, TYPE, PC[0], PC[1], FRAME_BASE, PROTOTYPED];
     &[
         (
             0x11, // DW_TAG_compile_unit
@@ -885,22 +1009,10 @@ const ABBREVS: &[AbbrevDecl] = {
         ),
         // DW_TAG_subprogram: exported or not, with a return type or not.
         // Prototyped, so a debugger calling one passes arguments as typed.
-        (
-            0x2e,
-            true,
-            &[NAME, PC[0], PC[1], FRAME_BASE, PROTOTYPED, EXTERNAL],
-        ),
-        (0x2e, true, &[NAME, PC[0], PC[1], FRAME_BASE, PROTOTYPED]),
-        (
-            0x2e,
-            true,
-            &[NAME, TYPE, PC[0], PC[1], FRAME_BASE, PROTOTYPED, EXTERNAL],
-        ),
-        (
-            0x2e,
-            true,
-            &[NAME, TYPE, PC[0], PC[1], FRAME_BASE, PROTOTYPED],
-        ),
+        (0x2e, true, EXPORTED),
+        (0x2e, true, LOCAL),
+        (0x2e, true, TYPED_EXPORTED),
+        (0x2e, true, TYPED_LOCAL),
         (0x05, false, &[NAME, TYPE, LOCATION]), // DW_TAG_formal_parameter
         (0x34, false, &[NAME, TYPE, LOCATION]), // DW_TAG_variable
         (0x34, false, &[NAME, TYPE, EXTERNAL, LOCATION]),
@@ -999,5 +1111,13 @@ const ABBREVS: &[AbbrevDecl] = {
                 (AT_COMP_DIR, FORM_STRING),
             ],
         ),
+        (0x05, false, &[NAME, TYPE, (AT_LOCATION, FORM_SEC_OFFSET)]),
+        (0x34, false, &[NAME, TYPE, (AT_LOCATION, FORM_SEC_OFFSET)]),
+        (0x05, false, &[NAME, TYPE]),
+        (0x34, false, &[NAME, TYPE]),
+        (0x2e, false, EXPORTED),
+        (0x2e, false, LOCAL),
+        (0x2e, false, TYPED_EXPORTED),
+        (0x2e, false, TYPED_LOCAL),
     ]
 };

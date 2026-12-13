@@ -658,8 +658,8 @@ from Apple arm64 that matter to a frontend:
   `in @f ds1` puts a static local in a scope of its function) and the source language (`dlanguage c11`, so
   lldb reads expressions as C). A function has its return type (`dreturn
   dt0`), where it is declared (`dloc f0:12:5`, the prologue's line) and
-  variables, each in one of its stack slots (`dvar "x" dt0 ss1`, `dparam`
-  for parameters). Codegen turns them into DIEs: the subprogram's frame
+  variables. A variable with a stack home uses `dvar "x" dt0 ss1` or
+  `dparam` for parameters. On Darwin the default frame
   base is `x29`, which stays put even when dynamic allocations move `sp`,
   and a variable is at a fixed `DW_OP_fbreg` offset from it. An
   over-aligned local instead stores its address in a pointer-sized slot:
@@ -677,15 +677,19 @@ from Apple arm64 that matter to a frontend:
   or the block layout scattered it, a range list (`__debug_ranges`, each
   list based at its function so that its entries are differences the
   assembler computes, as for the unit's size).
-- **Why variables only live in stack slots.** A value in a register has a
-  location only between its definition and last use, and after
-  allocation; describing that takes location lists, built from the
-  allocator's intervals, and a variable whose value is never computed
-  (its uses folded away) has none at all. A slot is valid for the whole
-  function. With `-g`, the C frontend keeps named locals in memory so that
-  the next source location can observe a debugger edit. Optimized builds
-  can [reuse reads within a single source location](optimizer.md#load-reuse).
-  Keeping each home current still costs loads and stores in hot loops.
+- **Optimized variables.** `dvalue "x" dt0 v3` observes a value without
+  adding an SSA use. `param 0` identifies the first source argument.
+  The inliner remaps values and scopes. If a definition disappears or
+  becomes an alias, the printer writes `unavailable`. An equivalent value
+  can predate the source assignment. Codegen uses selected
+  operands after register allocation to emit DWARF 4 `.debug_loc` lists.
+  Each range starts at block entry or just after the definition. It ends
+  before the last consuming sequence, which can overwrite its inputs.
+  The location expression names a register or a spill at a frame-relative
+  offset. A gap means the debugger has no known location. Split allocations,
+  recomputed values and assignments on different control-flow paths can
+  leave a variable with no ranges. These observations never reserve a
+  register or stack slot. Use `-O0 -g` for editable C locals.
 - On ELF the same DWARF is emitted, with differences:
   - Linux debuggers read it straight from the executable, with no debug
     map. Section offsets are therefore labels the linker relocates

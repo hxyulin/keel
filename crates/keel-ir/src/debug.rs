@@ -24,10 +24,11 @@
 //!     v1 = stack_addr ss1 !f0:3:10 ds0
 //! ```
 //!
-//! A variable lives in a stack slot for the whole function, so its
-//! location is a fixed offset from the frame. That is what a C compiler
-//! does without optimization: every variable can be read and changed from
-//! the debugger anywhere. Values in registers have no description.
+//! A dvar or dparam has a fixed home in the frame. A dvalue instead
+//! observes a possibly short-lived SSA value, e.g. dvalue "x" dt0 v3
+//! or dvalue "n" dt0 v0 param 0. If the computation disappears, the
+//! binding prints as dvalue "x" dt0 unavailable. Both forms can name
+//! a lexical scope with an optional trailing in ds0.
 //!
 //! **Scopes.** A variable is visible to the debugger where its scope's
 //! code is: a `dscope`, nested in the function (`dscope ds0`) or in
@@ -143,6 +144,51 @@ pub struct DebugVar {
     pub param: bool,
     /// Where it is visible; `None` for the whole function.
     pub scope: Option<DebugScope>,
+}
+
+/// A single source binding to an SSA value. This is an observation,
+/// never an operand: optimization may replace or eliminate the value.
+/// An absent value still describes the variable's name and type.
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
+pub struct DebugValue {
+    pub name: String,
+    pub ty: DebugType,
+    pub value: Option<crate::Value>,
+    /// Zero-based source parameter position, or None for a local.
+    pub param: Option<u32>,
+    pub scope: Option<DebugScope>,
+}
+
+impl DebugValue {
+    /// A replacement can compute the same bits *before* this assignment.
+    /// Only the original definition anchors the start of the location.
+    pub fn live_value(&self, f: &crate::Function) -> Option<crate::Value> {
+        self.value.filter(|&v| {
+            !matches!(f.value_def(v), crate::ValueDef::Alias(_)) && f.is_value_defined(v)
+        })
+    }
+}
+
+pub(crate) struct DebugValueLine<'a>(pub &'a DebugValue, pub Option<crate::Value>);
+
+impl fmt::Display for DebugValueLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("dvalue ")?;
+        quoted(f, &self.0.name)?;
+        write!(f, " {} ", self.0.ty)?;
+        if let Some(v) = self.1 {
+            write!(f, "{v}")?;
+        } else {
+            f.write_str("unavailable")?;
+        }
+        if let Some(n) = self.0.param {
+            write!(f, " param {n}")?;
+        }
+        if let Some(scope) = self.0.scope {
+            write!(f, " in {scope}")?;
+        }
+        Ok(())
+    }
 }
 
 /// A variable with static storage: `dglobal "count" dt0 @count`, at a data

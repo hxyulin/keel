@@ -161,10 +161,8 @@ impl std::fmt::Debug for FrontendWorkers<'_> {
 pub struct Options {
     /// Default relaxed floating-point mode; explicit function policies override it.
     pub fast_math: bool,
-    /// Debug info: source locations for instructions, and types and
-    /// variables. Named locals then live in memory, as without
-    /// optimization in C compilers, so a debugger can show and change
-    /// every one of them anywhere in the function.
+    /// Emit source locations, types and variables. By default named locals
+    /// keep editable stack homes. See [`LanguageOptions::optimized_debug`].
     pub debug_info: bool,
     /// The target, for the types its ABI fixes.
     pub target: keel_ir::Target,
@@ -194,6 +192,11 @@ pub struct CharacterTypes {
 /// C language choices that affect lowering to IR.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LanguageOptions {
+    /// Emit source line tables without retaining local variables or types.
+    pub line_tables_only: bool,
+    /// With [`Options::debug_info`], use SSA for eligible scalars and
+    /// describe their values wherever a location is known.
+    pub optimized_debug: bool,
     /// The character types used by this translation unit.
     pub character_types: CharacterTypes,
     /// Zero uninitialized automatic objects at their declarations.

@@ -5,4 +5,5 @@ verifier errors:
   dglobal "nowhere": @nowhere is not a data object
   dglobal "head": is in ds7, which @f does not have
   @f: returns dt5, which is not defined
+  @f dvalue "lost" dt0 v0 in ds1: has an undefined lexical scope
   @f dvar "m" dt3 ss0: has type dt3, which is not defined

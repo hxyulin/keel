@@ -50,7 +50,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.emit_branch(b, t, f, None, cold)
             }
             ExprKind::Unary(UnOp::Not, a) => self.emit_branch(a, f, t, ends, cold),
-            _ if !self.g.debug
+            _ if (!self.g.debug || self.g.optimized_debug)
                 && let Some((op, a, b)) =
                     super::fold::expected_fallthrough(cond, self.g.p.c_layout) =>
             {
