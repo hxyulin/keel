@@ -1102,8 +1102,7 @@ impl InstData {
     /// Whether this instruction cannot trap, write memory, act as a memory
     /// barrier, or transfer control.
     ///
-    /// Exhaustive over all [`Effects`] categories (which are macro-generated
-    /// exhaustively over [`InstData`]).
+    /// Covers every effect category generated from [`InstData`].
     #[inline]
     pub fn is_readonly_non_trapping(&self) -> bool {
         match self.effects() {

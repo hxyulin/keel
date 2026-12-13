@@ -1790,8 +1790,8 @@ impl Function {
             .remove(arg);
     }
 
-    /// Updates the [`MemoryFlags`] of a `Load` or `Store` instruction without
-    /// clearing attached [`ValueFacts`] or [`CallContract`] metadata.
+    /// Updates the [`crate::MemoryFlags`] of a `Load` or `Store` instruction without
+    /// clearing attached [`crate::ValueFacts`] or [`crate::CallContract`] metadata.
     ///
     /// Callers must only apply flag changes that preserve existing facts (for
     /// example, proving `notrap` or tighter alignment).
@@ -1809,7 +1809,7 @@ impl Function {
     }
 
     /// Updates the address operand of a `Load` or `Store` instruction to an
-    /// equivalent pointer value without clearing attached [`ValueFacts`].
+    /// equivalent pointer value without clearing attached [`crate::ValueFacts`].
     ///
     /// # Panics
     ///
@@ -1824,7 +1824,7 @@ impl Function {
     }
 
     /// Rewrites every value operand of `inst` via `map` without clearing
-    /// attached [`CallContract`] or [`ValueFacts`] metadata.
+    /// attached [`crate::CallContract`] or [`crate::ValueFacts`] metadata.
     ///
     /// Callers must ensure each remapped operand evaluates to an equivalent
     /// value so existing contracts and facts remain sound.
@@ -1835,8 +1835,8 @@ impl Function {
     }
 
     /// Replaces every operand of `inst` whose resolved value equals
-    /// `self.resolve(from)` with `to`, preserving [`CallContract`] and
-    /// [`ValueFacts`] metadata.
+    /// `self.resolve(from)` with `to`, preserving [`crate::CallContract`] and
+    /// [`crate::ValueFacts`] metadata.
     ///
     /// Callers must ensure `to` evaluates to an equivalent value (for example,
     /// a rematerialized constant or address) so existing contracts and facts
@@ -1858,7 +1858,7 @@ impl Function {
     }
 
     /// Replaces one branch destination, including its arguments, while
-    /// preserving attached [`CallContract`] and [`ValueFacts`] metadata.
+    /// preserving its [`crate::CallContract`] and [`crate::ValueFacts`].
     ///
     /// Sound when the instruction's semantics and call arguments are unchanged
     /// (for example, threading an `invoke`'s normal or unwind target past a
@@ -1885,7 +1885,7 @@ impl Function {
     }
 
     /// Removes one argument from one branch edge during a block-parameter edit
-    /// without clearing attached [`CallContract`] or [`ValueFacts`] metadata.
+    /// without clearing its [`crate::CallContract`] or [`crate::ValueFacts`].
     ///
     /// # Panics
     ///
@@ -1905,7 +1905,7 @@ impl Function {
     }
 
     /// Retains branch arguments on `edge` according to `keep` without clearing
-    /// attached [`CallContract`] or [`ValueFacts`] metadata.
+    /// attached [`crate::CallContract`] or [`crate::ValueFacts`] metadata.
     ///
     /// # Panics
     ///
