@@ -274,6 +274,19 @@ impl<'a> Parser<'a> {
                                 constraint = "Nd".into();
                             }
                             if x86 && let Some((immediate, memory)) = asm_choice(&constraint) {
+                                // Decay arrays, functions, and register-sized atomics before
+                                // deciding between register/immediate and memory alternatives,
+                                // while preserving lvalues for memory-only atomic aggregates.
+                                let decay = match expr.ty {
+                                    Ty::Array(_) | Ty::Func(_) => true,
+                                    Ty::Atomic(&ty) => {
+                                        asm_gpr_type(ty) || self.asm_record_bits_type(ty).is_some()
+                                    }
+                                    _ => false,
+                                };
+                                if decay {
+                                    expr = self.rvalue(expr);
+                                }
                                 constraint = if asm_gpr_type(expr.ty) {
                                     if immediate { "ri" } else { "r" }
                                 } else if self.asm_record_bits_type(expr.ty).is_some() {

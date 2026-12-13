@@ -213,21 +213,21 @@ impl<'a> Parser<'a> {
         if unit != elem_size {
             return Err(Error::new(e.loc, "string literal of the wrong width"));
         }
-        // Equal storage width does not make long32 a wchar_t alias. Preserve
-        // native acceptance, but keep the private wasm32 string path nominal;
-        // in particular _Bool is not a character type either.
-        if self.c_layout != CDataLayout::NATIVE_LP64 {
-            let compatible = if unit != 1 {
-                matches!(e.ty, Ty::Array(a) if a.elem == elem)
-            } else {
-                matches!(
-                    elem,
-                    Ty::Int(IntKind::Char | IntKind::SChar | IntKind::UChar | IntKind::UPlainChar)
-                )
-            };
-            if !compatible {
-                return Err(Error::new(e.loc, "incompatible string element type"));
-            }
+        // Character arrays accept narrow string literals (`_Bool` is not a
+        // character type). Equal storage width does not make long32 a wchar_t
+        // alias on non-native layouts, while preserving permissive native LP64
+        // signedness for wide strings.
+        let compatible = if unit == 1 {
+            matches!(
+                elem,
+                Ty::Int(IntKind::Char | IntKind::SChar | IntKind::UChar | IntKind::UPlainChar)
+            )
+        } else {
+            self.c_layout == CDataLayout::NATIVE_LP64
+                || matches!(e.ty, Ty::Array(a) if a.elem == elem)
+        };
+        if !compatible {
+            return Err(Error::new(e.loc, "incompatible string element type"));
         }
         let count = (bytes.len() / unit) as u64;
         if let Some(n) = len {

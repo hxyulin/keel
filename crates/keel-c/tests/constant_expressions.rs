@@ -525,3 +525,218 @@ fn consumers_check_exact_128_bit_values() {
         assert!(err.message.contains(expected), "{source}: {err}");
     }
 }
+
+#[test]
+fn correctness_soundness_regressions() {
+    // 1 & 2. Target default char signedness and signed 32-bit wchar_t sign extension.
+    compile(
+        r#"
+        _Static_assert('\xff' == 255, "aarch64 linux plain char is unsigned");
+        _Static_assert(L'\xffffffff' > 0, "aarch64 linux wchar_t is unsigned");
+        int f(void) { char c = '\xff'; return c == '\xff'; }
+        "#,
+        Target::Aarch64LinuxGnu,
+        false,
+    );
+    for target in [Target::X86_64LinuxGnu, Target::Aarch64AppleDarwin] {
+        compile(
+            r#"
+            _Static_assert('\xff' == -1, "signed plain char");
+            _Static_assert(L'\xffffffff' < 0 && L'\xffffffff' == -1, "signed 32-bit wchar_t");
+            "#,
+            target,
+            false,
+        );
+    }
+
+    // 4. SysV packed zero-length array and array of packed structs compile cleanly.
+    let sysv = compile(
+        r#"
+        struct __attribute__((packed)) Z { char a; int b[0]; };
+        struct __attribute__((packed)) P { short s; char c; };
+        struct A { struct P arr[2]; };
+        struct Z id_z(struct Z z) { return z; }
+        struct A id_a(struct A a) { return a; }
+        "#,
+        Target::X86_64LinuxGnu,
+        false,
+    );
+    keel_codegen::compile(&sysv, Target::X86_64LinuxGnu).unwrap();
+
+    // 5. _Bool 0/1 invariant: reject string init into _Bool[] and out-of-range enum : _Bool.
+    compile(
+        "enum B : _Bool { F = 0, T = 1 }; _Static_assert(F == 0 && T == 1, \"\");",
+        Target::X86_64LinuxGnu,
+        false,
+    );
+    for (src, expected) in [
+        ("_Bool b[] = \"abc\";", "incompatible string element type"),
+        ("enum B : _Bool { A = 2 };", "does not fit"),
+        ("enum B : _Bool { A, B, C };", "does not fit"),
+        ("enum B : _Bool { A = -1 };", "does not fit"),
+    ] {
+        for target in Target::NATIVE {
+            let err = keel_c::compile(
+                src,
+                "bool-invariant.c",
+                keel_c::Options {
+                    target,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            assert!(err.message.contains(expected), "{target:?} {src}: {err}");
+        }
+    }
+
+    // 7. Postfix bit-field ++/-- applies integer promotion just like prefix ++/--.
+    compile(
+        r#"
+        struct S { unsigned bf : 4; unsigned full : 32; };
+        void check_bf(struct S s) {
+            _Static_assert(_Generic((s.bf++ + 0), int: 1, default: 0), "postfix inc");
+            _Static_assert(_Generic((s.bf-- + 0), int: 1, default: 0), "postfix dec");
+            _Static_assert(_Generic((++s.bf + 0), int: 1, default: 0), "prefix inc");
+            _Static_assert(_Generic((s.full++ + 0), unsigned int: 1, default: 0), "32-bit");
+        }
+        "#,
+        Target::X86_64LinuxGnu,
+        false,
+    );
+
+    // 9. Out-of-bounds constant vector lane indices are rejected; in-bounds and
+    // runtime indices compile and verify cleanly.
+    for bad in [
+        "typedef int v4 __attribute__((vector_size(16))); int f(v4 v) { return v[-1]; }",
+        "typedef int v4 __attribute__((vector_size(16))); int f(v4 v) { return v[4]; }",
+        "typedef int v4 __attribute__((vector_size(16))); int f(v4 v) { return v[256]; }",
+    ] {
+        let err = keel_c::compile(bad, "vec-oob.c", Default::default()).unwrap_err();
+        assert!(err.message.contains("out of range"), "{bad}: {err}");
+    }
+    for target in Target::NATIVE {
+        let m = compile(
+            r#"
+            typedef int v4 __attribute__((vector_size(16)));
+            int lane(v4 v, int pick) {
+                return pick ? v[pick] : v[2];
+            }
+            "#,
+            target,
+            false,
+        );
+        assert!(m.to_string().contains("vextract"), "{target:?}: {m}");
+        keel_codegen::compile(&m, target).unwrap();
+    }
+
+    // 10.1 Shift rhs promotes independently of lhs without truncating.
+    compile(
+        r#"
+        _Static_assert((1 << 2ULL) == 4, "valid wide shift count");
+        int f(int x, unsigned long long n) { return x << n; }
+        int g(int x, unsigned __int128 n) { return x >> n; }
+        "#,
+        Target::X86_64LinuxGnu,
+        false,
+    );
+    assert!(
+        keel_c::compile(
+            "int x = 1 << (1ULL << 32);",
+            "shift-oob.c",
+            Default::default()
+        )
+        .is_err()
+    );
+
+    // 10.2 _Complex + long double usual arithmetic conversions preserve LongDouble
+    // instead of collapsing to _Complex double.
+    compile(
+        r#"
+        _Static_assert(_Generic((_Complex double)0 + 1.0L, _Complex double: 0, default: 1), "");
+        _Static_assert(_Generic((_Complex float)0 + 1.0L, _Complex double: 0, _Complex float: 0, default: 1), "");
+        "#,
+        Target::Aarch64AppleDarwin,
+        false,
+    );
+
+    // 10.3 eval.rs: float single-precision folding, checked 64-bit PtrAdd/Member,
+    // and unsigned uintptr_t relocation comparisons.
+    compile(
+        r#"
+        _Static_assert((1.0f / 3.0f) == (float)(1.0f / 3.0f), "");
+        extern int g;
+        _Static_assert(((unsigned long)&g + 8) == ((unsigned long)&g + 8), "same reloc eq");
+        _Static_assert(((unsigned long)&g + 8) != (unsigned long)&g, "same reloc ne");
+        "#,
+        Target::X86_64LinuxGnu,
+        false,
+    );
+    for src in [
+        "extern char x; char *p = (&x + 0x7fffffffffffffffLL) + 1;",
+        "extern int x; int c = ((unsigned long)&x + 0x8000000000000000UL) < (unsigned long)&x;",
+        "extern int x; int c = ((unsigned long)&x + 8) < (unsigned long)&x;",
+    ] {
+        assert!(
+            keel_c::compile(src, "eval-edge.c", Default::default()).is_err(),
+            "unexpectedly folded: {src}"
+        );
+    }
+
+    // 10.5 StructDef::find const propagation on anonymous struct/union members.
+    compile(
+        "struct S { const struct { int x; }; }; int rd(struct S *s) { return s->x; }",
+        Target::X86_64LinuxGnu,
+        false,
+    );
+    for src in [
+        "struct S { const struct { int x; }; }; void wr(struct S *s) { s->x = 1; }",
+        "struct S { const union { struct { int x; }; }; }; void wr(struct S *s) { s->x = 1; }",
+    ] {
+        assert!(
+            keel_c::compile(src, "anon-const.c", Default::default()).is_err(),
+            "accepted write to const anonymous member: {src}"
+        );
+    }
+
+    // 10.6 Reject sizeof(s.bf) and stop sizeof((T){...}) from allocating live stack slots.
+    for src in [
+        "struct S { int bf : 3; }; unsigned long f(struct S s) { return sizeof(s.bf); }",
+        "struct S { int bf : 3; }; unsigned long f(struct S s) { return sizeof((s.bf)); }",
+    ] {
+        let err = keel_c::compile(src, "bf-sizeof.c", Default::default()).unwrap_err();
+        assert!(err.message.contains("bit-field"), "{src}: {err}");
+    }
+    let no_slot = compile(
+        r#"
+        unsigned long f(void) { return sizeof((char[1024]){0}); }
+        unsigned long g(void) { return sizeof((char[1ULL << 33]){0}); }
+        "#,
+        Target::X86_64LinuxGnu,
+        false,
+    );
+    for func in &no_slot.functions {
+        assert_eq!(
+            func.stack_slots().count(),
+            0,
+            "unevaluated compound literal allocated stack slot in {}",
+            func.name
+        );
+    }
+
+    // 10.9 __c11_atomic_fetch_{and,or,xor} reject _Atomic(T *) pointer operands.
+    compile(
+        r#"
+        int *ok_add(_Atomic(int *) *p) { return __c11_atomic_fetch_add(p, 1, 5); }
+        int *ok_sub(_Atomic(int *) *p) { return __c11_atomic_fetch_sub(p, 1, 5); }
+        int *ok_gcc(int **p) { return __atomic_fetch_and(p, 1, 5); }
+        "#,
+        Target::X86_64LinuxGnu,
+        false,
+    );
+    for op in ["and", "or", "xor"] {
+        let src =
+            format!("int *bad(_Atomic(int *) *p) {{ return __c11_atomic_fetch_{op}(p, 1, 5); }}");
+        let err = keel_c::compile(&src, "c11-atomic-ptr.c", Default::default()).unwrap_err();
+        assert!(err.message.contains("not a pointer"), "{src}: {err}");
+    }
+}

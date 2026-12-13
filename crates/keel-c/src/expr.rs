@@ -524,11 +524,13 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let op = bin_op(p);
-                let ty = if matches!(op, BinOp::Shl | BinOp::Shr) {
+                let (ty, rhs_ty) = if matches!(op, BinOp::Shl | BinOp::Shr) {
                     if !l.ty.is_integer() || !r.ty.is_integer() {
                         return Err(Error::new(loc, "shift needs integers"));
                     }
-                    bit_field_promoted(&l).unwrap_or_else(|| promoted(&l.ty))
+                    let ty = bit_field_promoted(&l).unwrap_or_else(|| promoted(&l.ty));
+                    let rhs_ty = bit_field_promoted(&r).unwrap_or_else(|| promoted(&r.ty));
+                    (ty, rhs_ty)
                 } else {
                     let ok = if matches!(op, BinOp::Rem | BinOp::And | BinOp::Or | BinOp::Xor) {
                         l.ty.is_integer() && r.ty.is_integer()
@@ -538,10 +540,11 @@ impl<'a> Parser<'a> {
                     if !ok {
                         return Err(Error::new(loc, format!("invalid operands to `{p}`")));
                     }
-                    usual_with_layout(&l.ty, &r.ty, self.c_layout)
+                    let ty = usual_with_layout(&l.ty, &r.ty, self.c_layout);
+                    (ty, arithmetic_domain(ty, r.ty))
                 };
                 let l = self.cast(l, arithmetic_domain(ty, l.ty));
-                let r = self.cast(r, arithmetic_domain(ty, r.ty));
+                let r = self.cast(r, rhs_ty);
                 Ok(mk(
                     ExprKind::Binary(op, self.node(l), self.node(r)),
                     ty,
@@ -978,16 +981,28 @@ impl<'a> Parser<'a> {
                 if incomplete {
                     return Err(Error::new(loc, "`sizeof` of an incomplete type"));
                 }
+                if word == "sizeof"
+                    && let Some(Expr {
+                        kind: ExprKind::Member { bits: Some(_), .. },
+                        ..
+                    }) = operand
+                {
+                    return Err(Error::new(loc, "`sizeof` cannot apply to a bit-field"));
+                }
                 if word == "sizeof" {
                     let mut result = self.size_expr(&ty, loc);
                     // A VLA operand is evaluated (e.g. sizeof *p++); a VM
                     // pointer operand has fixed size and remains unevaluated.
-                    if ty.runtime_sized()
-                        && let Some(e) = operand
-                    {
-                        result = mk(ExprKind::Comma(self.node(e), self.node(result)), ULONG, loc);
+                    if ty.runtime_sized() {
+                        if let Some(e) = operand {
+                            result =
+                                mk(ExprKind::Comma(self.node(e), self.node(result)), ULONG, loc);
+                        }
+                        Ok(self.capture_vm_bounds(mark, result))
+                    } else {
+                        self.take_vm_bounds(mark);
+                        Ok(result)
                     }
-                    Ok(self.capture_vm_bounds(mark, result))
                 } else {
                     // Alignment queries never execute bound expressions.
                     self.take_vm_bounds(mark);
@@ -2169,16 +2184,14 @@ pub(crate) fn bin_op(p: &str) -> BinOp {
 }
 
 /// The promoted type of a bit-field value narrower than its declared type:
-/// a bit-field member, or an assignment, compound assignment or prefix
-/// increment of one. Below 32 bits it is `int`; at exactly 32 bits it is
-/// `int` or `unsigned int` by the declared signedness.
+/// a bit-field member, or an assignment, compound assignment, or prefix or
+/// postfix increment/decrement of one. Below 32 bits it is `int`; at exactly
+/// 32 bits it is `int` or `unsigned int` by the declared signedness.
 fn bit_field_promoted<'a>(e: &Expr<'a>) -> Option<Ty<'a>> {
     let field = match &e.kind {
         ExprKind::Assign(lhs, _)
         | ExprKind::OpAssign { lhs, .. }
-        | ExprKind::IncDec {
-            lhs, prefix: true, ..
-        } => *lhs,
+        | ExprKind::IncDec { lhs, .. } => *lhs,
         _ => e,
     };
     let (
@@ -2221,7 +2234,10 @@ pub(crate) fn usual_with_layout<'a>(a: &Ty<'a>, b: &Ty<'a>, layout: CDataLayout)
             Ty::Complex(e) => **e,
             _ => *t,
         };
-        return if component(a).is_double() || component(b).is_double() {
+        let (ca, cb) = (component(a), component(b));
+        return if ca == Ty::LongDouble || cb == Ty::LongDouble {
+            Ty::Complex(&Ty::LongDouble)
+        } else if ca == Ty::Double || cb == Ty::Double {
             Ty::Complex(&Ty::Double)
         } else {
             Ty::Complex(&Ty::Float)

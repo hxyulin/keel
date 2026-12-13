@@ -540,3 +540,32 @@ fn parameter_scope_and_constraint_differential_clang() {
         }
     }
 }
+
+#[test]
+fn sizeof_vm_pointer_is_unevaluated_and_ice() {
+    let source = r#"
+        int check(int n) {
+            _Static_assert(sizeof(int (*)[n++]) == sizeof(void *), "vm pointer sizeof is ICE");
+            unsigned long s = sizeof(int (*)[n++]);
+            return (s == sizeof(void *)) ? n : -1;
+        }
+    "#;
+    for target in Target::NATIVE {
+        let module = keel_c::compile(
+            source,
+            "vm-sizeof.c",
+            keel_c::Options {
+                target,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        // `n++` must not have been emitted in `check`.
+        let ir = module.to_string();
+        assert!(
+            !ir.contains("iadd"),
+            "sizeof(int (*)[n++]) evaluated n++: {ir}"
+        );
+    }
+}

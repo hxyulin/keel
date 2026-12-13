@@ -371,6 +371,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 Storage::Var(_) => {
                     return Err(Error::new(e.loc, "internal error: address of a register"));
                 }
+                Storage::Unused => unreachable!(),
             },
             ExprKind::Global(g) => {
                 self.g.use_global(*g);
@@ -396,7 +397,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 match self.locals[*id] {
                     Storage::Slot(slot) => self.b.ins().stack_addr(slot),
                     Storage::Addr(v) | Storage::Aligned { addr: v, .. } => v,
-                    Storage::Var(_) => unreachable!(),
+                    Storage::Var(_) | Storage::Unused => unreachable!(),
                 }
             }
             // Struct-valued calls, assignments, conditionals: their value

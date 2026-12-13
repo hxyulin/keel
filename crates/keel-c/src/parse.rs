@@ -870,7 +870,7 @@ impl<'a> Parser<'a> {
         text: Strings<'a>,
         language: crate::LanguageOptions,
     ) -> Self {
-        let lexer = lexer.with_character_types(language.character_types);
+        let lexer = lexer.with_character_types_for_target(language.character_types, target);
         let arena = text.arena();
         let mut p = Self {
             lexer,
@@ -5036,11 +5036,15 @@ impl<'a> Parser<'a> {
             return Err(Error::new(loc, "aligned enum types are not supported"));
         }
         let ty = if let Some(ty) = fixed {
-            let bits = self.size_of(&ty) * 8;
-            let (low, high) = if ty.is_signed() {
-                (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
+            let (low, high) = if ty == Ty::Int(IntKind::Bool) {
+                (0, 1)
             } else {
-                (0, (1_i128 << bits) - 1)
+                let bits = self.size_of(&ty) * 8;
+                if ty.is_signed() {
+                    (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
+                } else {
+                    (0, (1_i128 << bits) - 1)
+                }
             };
             if minimum < low || maximum > high {
                 return Err(Error::new(

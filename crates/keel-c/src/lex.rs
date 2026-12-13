@@ -175,12 +175,12 @@ const BYTE_CLASS: [u8; 256] = {
 };
 
 pub(crate) fn pp_identifier_start(byte: u8) -> bool {
-    BYTE_CLASS[byte as usize] & (IDENT_START | NON_ASCII_BYTE) != 0
+    BYTE_CLASS[byte as usize] & (IDENT_START | NON_ASCII_BYTE | DOLLAR_BYTE) != 0
 }
 
 #[inline]
 pub(crate) fn identifier_len<const RAW: bool>(bytes: &[u8]) -> usize {
-    let mask = const { IDENT_CONTINUE | if RAW { NON_ASCII_BYTE } else { DOLLAR_BYTE } };
+    let mask = const { IDENT_CONTINUE | DOLLAR_BYTE | if RAW { NON_ASCII_BYTE } else { 0 } };
     bytes
         .iter()
         .position(|&b| BYTE_CLASS[b as usize] & mask == 0)
@@ -340,6 +340,7 @@ pub struct Lexer<'a> {
     /// A string literal's bytes, as they are decoded.
     scratch: Vec<u8>,
     character_types: crate::CharacterTypes,
+    wide_char_unsigned: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -361,6 +362,7 @@ impl<'a> Lexer<'a> {
             pack_limits: vec![None],
             scratch: Vec::new(),
             character_types: crate::CharacterTypes::default(),
+            wide_char_unsigned: false,
         }
     }
 
@@ -406,8 +408,21 @@ impl<'a> Lexer<'a> {
         false
     }
 
+    #[allow(dead_code)]
     pub fn with_character_types(mut self, character_types: crate::CharacterTypes) -> Self {
         self.character_types = character_types;
+        self.wide_char_unsigned = character_types.short_wchar;
+        self
+    }
+
+    pub(crate) fn with_character_types_for_target(
+        mut self,
+        character_types: crate::CharacterTypes,
+        target: keel_ir::Target,
+    ) -> Self {
+        let resolved = character_types.resolved_for_target(target);
+        self.character_types = resolved;
+        self.wide_char_unsigned = resolved.wide_char_unsigned_for_target(target);
         self
     }
 
@@ -862,10 +877,14 @@ impl<'a> Lexer<'a> {
             1 if short_wide && first > u32::from(u16::MAX) => {
                 return Err(self.error("character exceeds 16 bits"));
             }
+            1 if prefix == Prefix::Wide && !short_wide && !self.wide_char_unsigned => {
+                i64::from(first as i32)
+            }
             1 => i64::from(first),
             _ if short_wide || prefix == Prefix::Utf32 => {
                 return Err(self.error("wide character literal has multiple characters"));
             }
+            _ if prefix == Prefix::Wide && self.wide_char_unsigned => i64::from(packed),
             _ => i64::from(packed as i32),
         };
         Ok(Tok::Char(value, prefix))

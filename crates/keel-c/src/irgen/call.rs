@@ -426,15 +426,16 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         Ok(Some(match (operation, &vals[..]) {
             (_, &[a, b, c]) => self.b.ins().fma(a, b, c),
             (_, &[a, b]) => {
-                // Choose a NaN only where both operands are.
-                let cc = match operation {
-                    L::Fmin | L::Fminf | L::Fminl => FloatCC::Lt,
-                    _ => FloatCC::Gt,
+                // `fmin`/`fmax` preserve IEEE signed-zero ordering (-0.0 < +0.0);
+                // C `fmin`/`fmax` return the non-NaN operand when only one is NaN.
+                let min_max = match operation {
+                    L::Fmin | L::Fminf | L::Fminl => self.b.ins().fmin(a, b),
+                    _ => self.b.ins().fmax(a, b),
                 };
-                let other = self.b.ins().fcmp(cc, b, a);
-                let chosen = self.b.ins().select(other, b, a);
-                let missing = self.b.ins().fcmp(FloatCC::Ne, a, a);
-                self.b.ins().select(missing, b, chosen)
+                let b_nan = self.b.ins().fcmp(FloatCC::Ne, b, b);
+                let with_a = self.b.ins().select(b_nan, a, min_max);
+                let a_nan = self.b.ins().fcmp(FloatCC::Ne, a, a);
+                self.b.ins().select(a_nan, b, with_a)
             }
             (_, &[mut x]) => {
                 // Adding the largest value below one half carries exactly the

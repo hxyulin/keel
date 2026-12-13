@@ -164,6 +164,7 @@ struct Macro<'a> {
 /// A macro replacement being rescanned. The macro is disabled until the tokens
 /// of the replacement are consumed, as in GCC and Clang, so a later scan may
 /// expand it again.
+#[derive(Copy, Clone)]
 struct Rescan<'a> {
     name: &'a str,
     definition: &'a Macro<'a>,
@@ -886,8 +887,9 @@ fn ident(s: &str) -> bool {
             && identifier_len::<true>(b) == b.len();
     }
     let mut c = s.chars();
-    c.next().is_some_and(|c| c == '_' || c.is_alphabetic())
-        && c.all(|c| c == '_' || c.is_alphanumeric())
+    c.next()
+        .is_some_and(|c| c == '_' || c == '$' || c.is_alphabetic())
+        && c.all(|c| c == '_' || c == '$' || c.is_alphanumeric())
 }
 
 /// Phase 2 removes a backslash and newline, allowing blanks (including CR)
@@ -3206,20 +3208,72 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         depth: usize,
         budget: ExpansionBudget,
     ) -> Result<Vec<Token<'a>>, Diagnostic> {
-        if depth > 200 {
-            return Err(self.error("macro argument nesting exceeds 200"));
-        }
-        let mut input = ExpansionInput {
+        let input = ExpansionInput {
             stack: self.buffer(),
             rest: ts,
         };
+        let outer = self.rescans.len();
+        self.expand_input(input, outer, depth, budget)
+    }
+    fn expand_argument(
+        &mut self,
+        input: &ExpansionInput<'_, 'a>,
+        range: Range<usize>,
+        left: &[(Rescan<'a>, usize)],
+        depth: usize,
+    ) -> Result<Vec<Token<'a>>, Diagnostic> {
+        let max_cover = left
+            .first()
+            .map_or(0, |&(_, boundary)| boundary.saturating_sub(range.start))
+            .min(range.len());
+        if max_cover == 0 {
+            let arg = input.slice(range);
+            return self.expand(&arg, depth);
+        }
+        let mut stack = self.buffer();
+        input.copy_range(range.start..range.start + max_cover, &mut stack);
+        stack.reverse();
+        let rest = input.slice(range.start + max_cover..range.end);
+        let outer = self.rescans.len();
+        for &(rescan, boundary) in left {
+            let cover = boundary.saturating_sub(range.start).min(max_cover);
+            if cover > 0 {
+                rescan.definition.disabled.set(true);
+                self.rescans.push(Rescan {
+                    name: rescan.name,
+                    definition: rescan.definition,
+                    base: max_cover - cover,
+                });
+            }
+        }
+        let result = self.expand_input(
+            ExpansionInput { stack, rest: &rest },
+            outer,
+            depth,
+            ExpansionBudget::default(),
+        );
+        while self.rescans.len() > outer {
+            self.rescans.pop().unwrap().definition.disabled.set(false);
+        }
+        result
+    }
+    fn expand_input(
+        &mut self,
+        mut input: ExpansionInput<'_, 'a>,
+        outer: usize,
+        depth: usize,
+        budget: ExpansionBudget,
+    ) -> Result<Vec<Token<'a>>, Diagnostic> {
+        if depth > 200 {
+            self.recycle(input.stack);
+            return Err(self.error("macro argument nesting exceeds 200"));
+        }
         let mut out = self.buffer();
         out.reserve(input.len());
         // Bound macro invocations and the tokens they add, not the input:
         // a large array initializer has many tokens and no macros.
         let mut steps = budget.steps;
         let limit = input.len().saturating_add(budget.growth);
-        let outer = self.rescans.len();
         loop {
             while self.rescans.len() > outer
                 && (self.rescans.last()).is_some_and(|r| input.stack.len() <= r.base)
@@ -3388,7 +3442,7 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                     continue;
                 }
                 let (mut args, end) = arguments(&input, 1)?;
-                self.leave_rescans(&mut input.stack, end, outer);
+                let left_rescans = self.leave_rescans(&mut input.stack, end, outer);
                 if params.is_empty() && args.len() == 1 && args[0].is_empty() {
                     args.clear();
                 }
@@ -3440,8 +3494,12 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                     {
                         if !omitted {
                             body.push(*b);
-                            let arg = input.slice(args.last().unwrap().clone());
-                            let expanded = self.expand(&arg, depth + 1)?;
+                            let expanded = self.expand_argument(
+                                &input,
+                                args.last().unwrap().clone(),
+                                &left_rescans,
+                                depth + 1,
+                            )?;
                             body.extend_from_slice(&expanded);
                             self.recycle(expanded);
                         }
@@ -3464,8 +3522,12 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
                                 expanded.resize_with(params.len(), || None);
                             }
                             if expanded[p].is_none() {
-                                let arg = input.slice(args[p].clone());
-                                expanded[p] = Some(self.expand(&arg, depth + 1)?);
+                                expanded[p] = Some(self.expand_argument(
+                                    &input,
+                                    args[p].clone(),
+                                    &left_rescans,
+                                    depth + 1,
+                                )?);
                             }
                             body.extend_from_slice(expanded[p].as_deref().unwrap_or_default());
                         }
@@ -3518,17 +3580,30 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
     }
     /// Ends the rescans that the arguments of an invocation of `end` tokens
     /// read past. A token that names one of their macros was read during that
-    /// macro's rescan, so it never expands.
-    fn leave_rescans(&mut self, stack: &mut [Token<'a>], end: usize, outer: usize) {
+    /// macro's rescan, so it never expands. Returns the ended rescans in
+    /// outer-to-inner order along with the `ExpansionInput` index where each
+    /// replacement ended, so argument prescanning keeps enclosing macros
+    /// disabled over tokens that originated inside them.
+    fn leave_rescans(
+        &mut self,
+        stack: &mut [Token<'a>],
+        end: usize,
+        outer: usize,
+    ) -> smallvec::SmallVec<[(Rescan<'a>, usize); 4]> {
+        let mut left = smallvec::SmallVec::new();
         while self.rescans.len() > outer
             && (self.rescans.last()).is_some_and(|r| stack.len() < r.base + end)
         {
             let rescan = self.rescans.pop().unwrap();
+            let boundary = stack.len() - rescan.base;
             for t in &mut stack[rescan.base..] {
                 t.no_expand |= t.text == rescan.name;
             }
             rescan.definition.disabled.set(false);
+            left.push((rescan, boundary));
         }
+        left.reverse();
+        left
     }
     /// Applies the `##` operators at the ascending `operators` indices of
     /// `body`. Only pasting creates empty placemarker tokens.
@@ -3595,7 +3670,11 @@ impl<'a, const TRACK: bool, const CHUNKED: bool> Preprocessor<'a, TRACK, CHUNKED
         let mut expr = Expression {
             ts: &tokens,
             pos: 0,
-            character_types: self.dialect.character_types,
+            character_types: self
+                .dialect
+                .character_types
+                .resolved_for_target(self.options.target),
+            target: self.options.target,
             warnings: (self.dialect.warn_undefined && !self.system_header)
                 .then_some(&mut self.warnings),
         };
@@ -3633,6 +3712,7 @@ struct Expression<'t, 'a, 'd> {
     ts: &'t [Token<'a>],
     pos: usize,
     character_types: crate::CharacterTypes,
+    target: keel_ir::Target,
     warnings: Option<&'d mut Vec<Diagnostic>>,
 }
 impl Expression<'_, '_, '_> {
@@ -3668,7 +3748,7 @@ impl Expression<'_, '_, '_> {
                 }
                 boolean(false)
             }
-            _ => integer(t, self.character_types)?,
+            _ => integer(t, self.character_types, self.target)?,
         };
         while let Some(op) = self.ts.get(self.pos) {
             if op.text == "?" && min <= 1 {
@@ -3703,9 +3783,9 @@ impl Expression<'_, '_, '_> {
                 BinaryOperator::Or => boolean(!a.is_zero() || !b.is_zero()),
                 BinaryOperator::And => boolean(!a.is_zero() && !b.is_zero()),
                 BinaryOperator::Value(op_kind) => {
-                    // A shift has the left operand's type.
+                    // A shift has the left operand's type; its count keeps its own.
                     let (a, b) = if matches!(op_kind, BinOp::Shl | BinOp::Shr) {
-                        (lhs, rhs.convert(lhs.ty()))
+                        (lhs, rhs)
                     } else {
                         (a, b)
                     };
@@ -3737,18 +3817,29 @@ impl Expression<'_, '_, '_> {
         }
     }
 }
-fn integer(t: &Token<'_>, character_types: crate::CharacterTypes) -> Result<Integer, Diagnostic> {
+fn integer(
+    t: &Token<'_>,
+    character_types: crate::CharacterTypes,
+    target: keel_ir::Target,
+) -> Result<Integer, Diagnostic> {
     if t.text.contains('\'') {
         let arena = Bump::new();
         let mut strings = crate::strings::Strings::new(&arena);
+        let character_types = character_types.resolved_for_target(target);
+        let wide_unsigned = character_types.wide_char_unsigned_for_target(target);
         let mut lexer = crate::lex::Lexer::new(t.text, t.file, &mut strings)
-            .with_character_types(character_types);
+            .with_character_types_for_target(character_types, target);
         let token = lexer.token(&mut strings).map_err(|e| t.error(e.message))?;
-        let value = match token.tok {
-            crate::lex::Tok::Char(value, _) => value,
+        let (value, prefix) = match token.tok {
+            crate::lex::Tok::Char(value, prefix) => (value, prefix),
             _ => return Err(t.error("invalid character constant in #if")),
         };
-        return Ok(IntConst::from_literal(IntTy::INTMAX, value));
+        let ty = match prefix {
+            crate::lex::Prefix::Utf16 | crate::lex::Prefix::Utf32 => IntTy::UINTMAX,
+            crate::lex::Prefix::Wide if wide_unsigned => IntTy::UINTMAX,
+            _ => IntTy::INTMAX,
+        };
+        return Ok(IntConst::from_literal(ty, value));
     }
     let Some(crate::lex::Tok::Int {
         value, unsigned, ..
@@ -4205,8 +4296,9 @@ mod scanner_tests {
     fn ascii_identifier_test_matches_the_unicode_test() {
         let unicode = |s: &str| {
             let mut c = s.chars();
-            c.next().is_some_and(|c| c == '_' || c.is_alphabetic())
-                && c.all(|c| c == '_' || c.is_alphanumeric())
+            c.next()
+                .is_some_and(|c| c == '_' || c == '$' || c.is_alphabetic())
+                && c.all(|c| c == '_' || c == '$' || c.is_alphanumeric())
         };
         let ascii = (0..128u8).map(char::from);
         for a in ascii.clone() {
@@ -4216,7 +4308,7 @@ mod scanner_tests {
                 }
             }
         }
-        for s in ["", "λ", "_λ1", "aλ", "1λ"] {
+        for s in ["", "λ", "_λ1", "aλ", "1λ", "$", "a$b", "$λ"] {
             assert_eq!(ident(s), unicode(s), "{s:?}");
         }
     }

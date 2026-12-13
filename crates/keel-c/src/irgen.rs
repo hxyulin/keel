@@ -913,7 +913,39 @@ impl<'p> Gen<'p> {
             full_expressions: 0,
             exit_actions: Vec::new(),
         };
-        for local in &def.locals {
+        let used_compound_literals = if def.locals.iter().any(|l| l.compound_literal) {
+            struct CompoundLitUsage {
+                used: Vec<bool>,
+            }
+            impl<'a> crate::ast_visit::Visitor<'a> for CompoundLitUsage {
+                type Error = std::convert::Infallible;
+
+                fn expression(
+                    &mut self,
+                    expr: &Expr<'a>,
+                    _: crate::ast::ExprUse,
+                ) -> Result<(), Self::Error> {
+                    if let ExprKind::CompoundLit(id, _) = expr.kind {
+                        self.used[id] = true;
+                    }
+                    crate::ast_visit::walk_expr(self, expr)
+                }
+            }
+            let mut usage = CompoundLitUsage {
+                used: vec![false; def.locals.len()],
+            };
+            let _ = crate::ast_visit::Visitor::statements(&mut usage, def.body);
+            Some(usage.used)
+        } else {
+            None
+        };
+        for (id, local) in def.locals.iter().enumerate() {
+            if local.compound_literal
+                && !used_compound_literals.as_ref().is_some_and(|used| used[id])
+            {
+                fg.locals.push(Storage::Unused);
+                continue;
+            }
             let storage = if local.ty.runtime_sized() {
                 Storage::Var(fg.b.declare_var(Type::Ptr))
             } else if !local.in_memory
@@ -1063,7 +1095,7 @@ impl<'p> Gen<'p> {
                         fg.b.ins().store_with_flags(value, addr, flags);
                     }
                 }
-                Storage::Addr(_) => unreachable!(),
+                Storage::Addr(_) | Storage::Unused => unreachable!(),
             }
         }
         // Storing the parameters has no location, so it is part of the
@@ -1153,6 +1185,7 @@ fn branch_targets(func: &Function, block: Block) -> &[keel_ir::BlockCall] {
 
 #[derive(Clone, Copy)]
 enum Storage {
+    Unused,
     Var(Variable),
     Slot(StackSlot),
     /// A struct parameter: the address of the callee's copy.
@@ -1409,11 +1442,12 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             }
             Type::F32 => self.b.ins().f32const(0.0),
             Type::F64 => self.b.ins().f64const(0.0),
+            Type::F80 => self.b.ins().f80const(0, 0),
             Type::Ptr => {
                 let z = self.b.ins().iconst(Type::I64, 0);
                 self.b.ins().convert(ConvertOp::IntToPtr, Type::Ptr, z)
             }
-            ty => self.b.ins().iconst(ty, 0),
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 => self.b.ins().iconst(ty, 0),
         }
     }
 
@@ -1754,7 +1788,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         let base = match self.locals[id] {
             Storage::Slot(slot) => self.b.ins().stack_addr(slot),
             Storage::Addr(v) | Storage::Aligned { addr: v, .. } => v,
-            Storage::Var(_) => unreachable!(),
+            Storage::Var(_) | Storage::Unused => unreachable!(),
         };
         let whole =
             matches!(init.items, [InitItem::Expr { offset: 0, expr, bits: None }] if expr.ty == ty);
@@ -2088,5 +2122,58 @@ mod alignment_tests {
         assert_eq!(got[14], 32, "seeded value");
         assert_eq!(got[16], 1, "block parameter");
         assert_eq!(*got.last().unwrap(), 2, "alias resolves to its target");
+    }
+
+    #[test]
+    fn fn_gen_zero_emits_valid_f80const() {
+        let arena = bumpalo::Bump::new();
+        let mut p = crate::parse::Parser::new(
+            "void f(void) {}",
+            "f80-zero.c",
+            keel_ir::Target::X86_64LinuxGnu,
+            crate::strings::Strings::new(&arena),
+        );
+        p.translation_unit().unwrap();
+        let def = &p.funcs[0];
+        let mut g = Gen::new(&p, Vec::new(), &[], false);
+        let dispatch_table = DispatchTable::for_function(&g.p, def);
+        let mut func = Function::new("f80_zero", Signature::new(&[], &[Type::F80]));
+        let mut b = FunctionBuilder::new(&mut func);
+        let entry = b.create_block();
+        b.switch_to_block(entry);
+        b.seal_block(entry);
+        let mut fg = FnGen {
+            g: &mut g,
+            def,
+            b,
+            locals: Vec::new(),
+            bindings: HashMap::default(),
+            aggregate_inits: HashMap::default(),
+            labels: HashMap::default(),
+            callees: HashMap::default(),
+            dispatch: None,
+            dispatch_table,
+            cases: Vec::new(),
+            switch_warnings: None,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            sret: None,
+            result: ResultMapping::Direct,
+            terminated: false,
+            alignments: HashMap::default(),
+            scopes: Vec::new(),
+            loc: None,
+            scope: None,
+            loop_depth: 0,
+            labels_placed: false,
+            temporaries: Vec::new(),
+            full_expressions: 0,
+            exit_actions: Vec::new(),
+        };
+        let z = fg.zero(Type::F80);
+        fg.b.ins().return_(&[z]);
+        fg.b.finalize();
+        keel_ir::verify(&func).unwrap();
+        assert!(func.to_string().contains("fconst.f80"), "{func}");
     }
 }

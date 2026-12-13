@@ -189,6 +189,24 @@ pub struct CharacterTypes {
     pub short_wchar: bool,
 }
 
+impl CharacterTypes {
+    /// Resolve `plain_char_signed` against `target`'s default ABI signedness.
+    pub(crate) fn resolved_for_target(self, target: keel_ir::Target) -> Self {
+        Self {
+            plain_char_signed: Some(
+                self.plain_char_signed
+                    .unwrap_or(target != keel_ir::Target::Aarch64LinuxGnu),
+            ),
+            short_wchar: self.short_wchar,
+        }
+    }
+
+    /// Whether `wchar_t` is unsigned for `target` under these character options.
+    pub(crate) fn wide_char_unsigned_for_target(self, target: keel_ir::Target) -> bool {
+        self.short_wchar || target == keel_ir::Target::Aarch64LinuxGnu
+    }
+}
+
 /// C language choices that affect lowering to IR.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LanguageOptions {

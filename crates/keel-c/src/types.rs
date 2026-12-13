@@ -780,6 +780,10 @@ impl<'a> StructDef<'a> {
                             let sugar = &mut found.member.sugar;
                             *sugar = Sugar::Volatile(arena.alloc(*sugar));
                         }
+                        if m.sugar.is_const(defs) {
+                            let sugar = &mut found.member.sugar;
+                            *sugar = Sugar::Const(arena.alloc(*sugar));
+                        }
                         found.position = position;
                         found.offset += m.offset;
                         return Some(found);
@@ -952,8 +956,11 @@ impl<'a> Types<'a> {
             return Ok(layout);
         }
         if self.has_unaligned_fields(ty, 0) {
-            // An unaligned leaf puts the record in memory. Two fields are the
-            // least such a record has.
+            // An unaligned leaf puts the record in memory. An unaligned scalar
+            // field requires at least 3 bytes (non-zero offset plus >= 2-byte scalar).
+            if size < 3 {
+                return Ok(layout);
+            }
             let rest = Layout::Array(Box::new(Layout::Scalar(Type::I8)), size as u32 - 3);
             return Ok(Layout::Packed(vec![
                 Layout::Scalar(Type::I8),
@@ -1050,7 +1057,14 @@ impl<'a> Types<'a> {
                 .members
                 .iter()
                 .any(|m| m.bits.is_none() && self.has_unaligned_fields(&m.ty, base + m.offset)),
-            Ty::Array(a) => self.has_unaligned_fields(&a.elem, base),
+            Ty::Array(a) => match a.len {
+                None | Some(0) => false,
+                Some(1) => self.has_unaligned_fields(&a.elem, base),
+                Some(_) => {
+                    self.has_unaligned_fields(&a.elem, base)
+                        || self.has_unaligned_fields(&a.elem, base + self.size(&a.elem))
+                }
+            },
             _ => !base.is_multiple_of(self.align(ty)),
         }
     }
@@ -1699,5 +1713,135 @@ mod layout_tests {
     #[should_panic(expected = "native ABI layout only")]
     fn wasm_cannot_use_aapcs_classifier() {
         let _ = Types::new(&[], CDataLayout::WASM32).aapcs_layout(&LONG);
+    }
+
+    #[test]
+    fn sysv_unaligned_fields_handles_zero_length_flexible_and_packed_arrays() {
+        let layout = CDataLayout::NATIVE_LP64;
+        // struct __attribute__((packed)) { char a; int b[0]; };
+        let zero_arr = Ty::Array(&ArrayTy {
+            elem: INT,
+            len: Some(0),
+            vla: None,
+        });
+        let flex_arr = Ty::Array(&ArrayTy {
+            elem: INT,
+            len: None,
+            vla: None,
+        });
+        // struct __attribute__((packed)) P { short s; char c; }; (size 3, align 1)
+        let packed_elem = StructDef {
+            members: vec![
+                Member {
+                    name: Some("s"),
+                    ty: Ty::Int(IntKind::Short),
+                    sugar: Sugar::Plain,
+                    offset: 0,
+                    bits: None,
+                    nonstring: false,
+                    align: 1,
+                },
+                Member {
+                    name: Some("c"),
+                    ty: CHAR,
+                    sugar: Sugar::Plain,
+                    offset: 2,
+                    bits: None,
+                    nonstring: false,
+                    align: 1,
+                },
+            ],
+            size: 3,
+            align: 1,
+            complete: true,
+            ..StructDef::default()
+        };
+        let packed_pair = Ty::Array(&ArrayTy {
+            elem: Ty::Struct(2),
+            len: Some(2),
+            vla: None,
+        });
+        let defs = [
+            StructDef {
+                members: vec![
+                    Member {
+                        name: Some("a"),
+                        ty: CHAR,
+                        sugar: Sugar::Plain,
+                        offset: 0,
+                        bits: None,
+                        nonstring: false,
+                        align: 1,
+                    },
+                    Member {
+                        name: Some("b"),
+                        ty: zero_arr,
+                        sugar: Sugar::Plain,
+                        offset: 1,
+                        bits: None,
+                        nonstring: false,
+                        align: 1,
+                    },
+                ],
+                size: 1,
+                align: 1,
+                complete: true,
+                ..StructDef::default()
+            },
+            StructDef {
+                members: vec![
+                    Member {
+                        name: Some("a"),
+                        ty: CHAR,
+                        sugar: Sugar::Plain,
+                        offset: 0,
+                        bits: None,
+                        nonstring: false,
+                        align: 1,
+                    },
+                    Member {
+                        name: Some("b"),
+                        ty: flex_arr,
+                        sugar: Sugar::Plain,
+                        offset: 1,
+                        bits: None,
+                        nonstring: false,
+                        align: 1,
+                    },
+                ],
+                size: 1,
+                align: 1,
+                complete: true,
+                ..StructDef::default()
+            },
+            packed_elem,
+            StructDef {
+                members: vec![Member {
+                    name: Some("arr"),
+                    ty: packed_pair,
+                    sugar: Sugar::Plain,
+                    offset: 0,
+                    bits: None,
+                    nonstring: false,
+                    align: 1,
+                }],
+                size: 6,
+                align: 1,
+                complete: true,
+                ..StructDef::default()
+            },
+        ];
+        let types = Types::new(&defs, layout);
+        assert!(!types.has_unaligned_fields(&Ty::Struct(0), 0));
+        assert_eq!(types.sysv_layout(&Ty::Struct(0)).unwrap().size(), 1);
+        assert!(!types.has_unaligned_fields(&Ty::Struct(1), 0));
+        assert_eq!(types.sysv_layout(&Ty::Struct(1)).unwrap().size(), 1);
+        // Element 0 has short at offset 0 (aligned), element 1 has short at offset 3 (unaligned).
+        assert!(!types.has_unaligned_fields(&Ty::Struct(2), 0));
+        assert!(types.has_unaligned_fields(&Ty::Struct(3), 0));
+        assert!(matches!(
+            types.sysv_layout(&Ty::Struct(3)).unwrap(),
+            Layout::Packed(fields) if fields.len() == 3
+        ));
     }
 }

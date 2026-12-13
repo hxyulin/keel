@@ -1206,3 +1206,145 @@ fn batch_cache_keeps_target_sysroot_and_missing_header_state_private() {
     assert!(cache.lexical_hits() > 0);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn target_char_signedness_and_wide_prefixes_in_if() {
+    let run = |target, character_types, src| {
+        let options = PreprocessOptions {
+            target,
+            ..Default::default()
+        };
+        let dialect = keel_c::PreprocessDialect {
+            character_types,
+            ..Default::default()
+        };
+        keel_c::preprocess_with_artifacts(src, "chars.c", &options, &dialect, None, false)
+            .unwrap()
+            .0
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    // AArch64 Linux defaults to unsigned plain char and unsigned 32-bit wchar_t.
+    let arm_linux = run(
+        keel_ir::Target::Aarch64LinuxGnu,
+        Default::default(),
+        r#"
+#if '\xff' == 255 && '\xff' > 0
+plain_unsigned
+#endif
+#if L'\xffffffff' > 0 && L'\0' - 1 > 0
+wide_unsigned
+#endif
+#if u'\0' - 1 > 0 && U'\0' - 1 > 0 && U'\xffffffff' > 0
+unicode_unsigned
+#endif
+"#,
+    );
+    assert_eq!(arm_linux, "plain_unsigned wide_unsigned unicode_unsigned");
+
+    // x86-64 Linux and Darwin arm64 default to signed plain char and signed 32-bit wchar_t.
+    for target in [
+        keel_ir::Target::X86_64LinuxGnu,
+        keel_ir::Target::Aarch64AppleDarwin,
+    ] {
+        let out = run(
+            target,
+            Default::default(),
+            r#"
+#if '\xff' == -1 && '\xff' < 0
+plain_signed
+#endif
+#if L'\xffffffff' < 0 && L'\xffffffff' == -1 && L'\0' - 1 < 0
+wide_signed
+#endif
+#if u'\0' - 1 > 0 && U'\0' - 1 > 0 && U'\xffffffff' > 0
+unicode_unsigned
+#endif
+"#,
+        );
+        assert_eq!(
+            out, "plain_signed wide_signed unicode_unsigned",
+            "{target:?}"
+        );
+    }
+
+    // -fshort-wchar makes L'...' 16-bit unsigned on signed-wchar targets too.
+    let short_wchar = run(
+        keel_ir::Target::X86_64LinuxGnu,
+        keel_c::CharacterTypes {
+            short_wchar: true,
+            ..Default::default()
+        },
+        r#"
+#if L'\0' - 1 > 0 && L'\xffff' == 65535
+short_wide_unsigned
+#endif
+"#,
+    );
+    assert_eq!(short_wchar, "short_wide_unsigned");
+}
+
+#[test]
+fn leave_rescans_preserves_enclosing_hide_set_for_argument_prescan() {
+    let eval = |src| {
+        preprocess(src, "hideset.c", &PreprocessOptions::default())
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    // Enclosing macro A must remain disabled when prescanning argument C
+    // originating inside A's replacement, even though ')' lies outside A.
+    assert_eq!(
+        eval("#define A B(C\n#define C A\n#define B(x) x\nA)\n"),
+        "A"
+    );
+    // Nested enclosing rescans D -> A -> B(E where E -> D.
+    assert_eq!(
+        eval("#define D A\n#define A B(E\n#define E D\n#define B(x) x\nD)\n"),
+        "D"
+    );
+    // Tokens in the argument originating outside M still expand M.
+    assert_eq!(
+        eval("#define F(x) [x]\n#define LP (\n#define M(a, b) a b\nM(F LP, 1) + M(10, + 20))\n")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        "[ 1 + 10 + 20 ]"
+    );
+    // First argument originates inside A, second outside A.
+    assert_eq!(
+        eval("#define B(x, y) x | y\n#define C A\n#define A B(C,\n#define D 99\nA D)\n")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        "A | 99"
+    );
+}
+
+#[test]
+fn dollar_identifiers_match_lexer() {
+    let out = preprocess(
+        "#define FOO 1\n#define FOO$BAR 42\n#define $X 7\nint FOO$QUX = FOO$BAR + $X;\n",
+        "dollar.c",
+        &PreprocessOptions::default(),
+    )
+    .unwrap();
+    let code = out
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(code, "int FOO$QUX = 42 + 7 ;");
+    // Also verify the preprocessed text compiles cleanly through the C lexer/parser.
+    let module = keel_c::compile(&out, "dollar.c", Default::default()).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+}

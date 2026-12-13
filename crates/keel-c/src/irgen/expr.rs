@@ -226,7 +226,14 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
             },
             ExprKind::VectorIndex(base, index) => {
                 let vector = self.val(base)?;
-                if let Some(lane) = fold_int(index, FOLD_DEPTH, self.g.p.c_layout) {
+                let lanes = match base.ty {
+                    Ty::Vector(_, shape) => u64::from(shape.lanes()),
+                    _ => unreachable!("vector subscript base is a vector"),
+                };
+                if let Some(lane) = fold_int(index, FOLD_DEPTH, self.g.p.c_layout)
+                    && 0 <= lane
+                    && (lane as u64) < lanes
+                {
                     self.b.ins().vextract(vector, lane as u8)
                 } else {
                     let size = self.size(&base.ty) as u32;
@@ -334,10 +341,13 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.val(b)?
             }
             ExprKind::Binary(op, a, b) => {
-                let (x, y) = (self.val(a)?, self.val(b)?);
+                let (x, mut y) = (self.val(a)?, self.val(b)?);
                 if e.ty.is_complex() {
                     self.complex_arith(*op, &a.ty, &b.ty, x, y, e.loc)?
                 } else {
+                    if matches!(op, BinOp::Shl | BinOp::Shr) && !e.ty.is_vector() && b.ty != e.ty {
+                        y = self.convert(y, &b.ty, &e.ty, e.loc)?;
+                    }
                     self.arith(*op, &e.ty, x, y, e.loc)?
                 }
             }

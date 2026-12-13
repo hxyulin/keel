@@ -431,38 +431,60 @@ fn fold<const LOWERING: bool>(
                         crate::complex_eval::arithmetic(*op, *elem == Ty::Float, xr, xi, yr, yi)?;
                     return Some(Const::Complex(r, i));
                 }
-                let r = match op {
-                    BinOp::Add => xr + yr,
-                    BinOp::Sub => xr - yr,
-                    _ => return None,
-                };
-                let i = match (xi, yi) {
-                    (Some(x), Some(y)) => {
-                        if *op == BinOp::Add {
-                            x + y
-                        } else {
-                            x - y
-                        }
-                    }
-                    (Some(x), None) => x,
-                    (None, Some(y)) => {
-                        if *op == BinOp::Add {
-                            y
-                        } else {
-                            -y
-                        }
-                    }
-                    _ => return None,
-                };
                 let Ty::Complex(elem) = e.ty else { return None };
-                let round = |v: f64| {
-                    if *elem == Ty::Float {
-                        f64::from(v as f32)
-                    } else {
-                        v
-                    }
+                let (r, i) = if *elem == Ty::Float {
+                    let (xr, yr) = (xr as f32, yr as f32);
+                    let r = match op {
+                        BinOp::Add => xr + yr,
+                        BinOp::Sub => xr - yr,
+                        _ => return None,
+                    };
+                    let i = match (xi.map(|v| v as f32), yi.map(|v| v as f32)) {
+                        (Some(x), Some(y)) => {
+                            if *op == BinOp::Add {
+                                x + y
+                            } else {
+                                x - y
+                            }
+                        }
+                        (Some(x), None) => x,
+                        (None, Some(y)) => {
+                            if *op == BinOp::Add {
+                                y
+                            } else {
+                                -y
+                            }
+                        }
+                        _ => return None,
+                    };
+                    (f64::from(r), f64::from(i))
+                } else {
+                    let r = match op {
+                        BinOp::Add => xr + yr,
+                        BinOp::Sub => xr - yr,
+                        _ => return None,
+                    };
+                    let i = match (xi, yi) {
+                        (Some(x), Some(y)) => {
+                            if *op == BinOp::Add {
+                                x + y
+                            } else {
+                                x - y
+                            }
+                        }
+                        (Some(x), None) => x,
+                        (None, Some(y)) => {
+                            if *op == BinOp::Add {
+                                y
+                            } else {
+                                -y
+                            }
+                        }
+                        _ => return None,
+                    };
+                    (r, i)
                 };
-                Const::Complex(round(r), round(i))
+                Const::Complex(r, i)
             }
         }
         ExprKind::PtrAdd(p, n, size) => {
@@ -471,18 +493,19 @@ fn fold<const LOWERING: bool>(
                 return None;
             };
             let n = n.bits64();
-            let delta = n.wrapping_mul(*size as i64);
             match child(p)? {
-                Const::Addr(base, off) => Const::Addr(
-                    base,
-                    if layout.pointer_bytes() == 4 {
-                        off.checked_add(n.checked_mul(i64::try_from(*size).ok()?)?)?
-                    } else {
-                        off + delta
-                    },
-                ),
-                Const::Reloc(base, off) => Const::Reloc(base, off.checked_add(delta)?),
-                Const::Int(v) => int64(v.bits64().wrapping_add(delta)),
+                Const::Addr(base, off) => {
+                    let delta = n.checked_mul(i64::try_from(*size).ok()?)?;
+                    Const::Addr(base, off.checked_add(delta)?)
+                }
+                Const::Reloc(base, off) => {
+                    let delta = n.checked_mul(i64::try_from(*size).ok()?)?;
+                    Const::Reloc(base, off.checked_add(delta)?)
+                }
+                Const::Int(v) => {
+                    let delta = n.wrapping_mul(*size as i64);
+                    int64(v.bits64().wrapping_add(delta))
+                }
                 Const::Float(_) | Const::Complex(..) => return None,
             }
         }
@@ -537,8 +560,9 @@ fn compare_addresses(
     nonnull: &dyn Fn(usize) -> bool,
 ) -> Option<bool> {
     let order = match (a, b) {
+        (Const::Addr(x, i), Const::Addr(y, j)) if x == y => i.cmp(&j),
         (Const::Addr(x, i) | Const::Reloc(x, i), Const::Addr(y, j) | Const::Reloc(y, j))
-            if x == y =>
+            if x == y && matches!(op, BinOp::Eq | BinOp::Ne) =>
         {
             i.cmp(&j)
         }
@@ -576,18 +600,13 @@ fn ptr_diff(a: Const, b: Const, size: u64) -> Option<Const> {
 
 /// The address of an lvalue with static storage.
 fn eval_addr(cx: &Eval<'_>, e: &Expr<'_>) -> Option<Const> {
-    let layout = cx.layout;
     match &e.kind {
         ExprKind::Global(g) => Some(Const::Addr(Base::Global(*g), 0)),
         ExprKind::Str(s) => Some(Const::Addr(Base::Str(*s), 0)),
         ExprKind::Member { base, offset, .. } => match eval_addr(cx, base)? {
             Const::Addr(b, off) => Some(Const::Addr(
                 b,
-                if layout.pointer_bytes() == 4 {
-                    off.checked_add(i64::try_from(*offset).ok()?)?
-                } else {
-                    off + *offset as i64
-                },
+                off.checked_add(i64::try_from(*offset).ok()?)?,
             )),
             Const::Reloc(b, off) => Some(Const::Reloc(
                 b,
@@ -698,7 +717,7 @@ fn binary(
         (Const::Addr(base, offset) | Const::Reloc(base, offset), Const::Int(delta))
             if integer_address =>
         {
-            let delta = delta.bits64();
+            let delta = delta.to_i64()?;
             let offset = match op {
                 BinOp::Add => offset.checked_add(delta)?,
                 BinOp::Sub => offset.checked_sub(delta)?,
@@ -709,30 +728,50 @@ fn binary(
         (Const::Int(delta), Const::Addr(base, offset) | Const::Reloc(base, offset))
             if integer_address && op == BinOp::Add =>
         {
-            Some(Const::Reloc(base, offset.checked_add(delta.bits64())?))
+            let delta = delta.to_i64()?;
+            Some(Const::Reloc(base, offset.checked_add(delta)?))
         }
         (Const::Int(x), Const::Int(y)) => {
-            // Both operands, and a shift count, have the operand type.
-            let ty = int_ty(operand, layout);
-            let v = int_const::binary(op, x.convert(ty), y.convert(ty), policy).ok()?;
+            let lhs_ty = int_ty(operand, layout);
+            let rhs = if matches!(op, BinOp::Shl | BinOp::Shr) {
+                y
+            } else {
+                y.convert(lhs_ty)
+            };
+            let v = int_const::binary(op, x.convert(lhs_ty), rhs, policy).ok()?;
             Some(Const::Int(v))
         }
         (Const::Float(x), Const::Float(y)) => {
-            let single = *operand == Ty::Float;
-            let round = |f: f64| if single { f64::from(f as f32) } else { f };
-            Some(match op {
-                BinOp::Add => Const::Float(round(x + y)),
-                BinOp::Sub => Const::Float(round(x - y)),
-                BinOp::Mul => Const::Float(round(x * y)),
-                BinOp::Div => Const::Float(round(x / y)),
-                BinOp::Eq => boolean(x == y),
-                BinOp::Ne => boolean(x != y),
-                BinOp::Lt => boolean(x < y),
-                BinOp::Le => boolean(x <= y),
-                BinOp::Gt => boolean(x > y),
-                BinOp::Ge => boolean(x >= y),
-                _ => return None,
-            })
+            if *operand == Ty::Float {
+                let (x, y) = (x as f32, y as f32);
+                Some(match op {
+                    BinOp::Add => Const::Float(f64::from(x + y)),
+                    BinOp::Sub => Const::Float(f64::from(x - y)),
+                    BinOp::Mul => Const::Float(f64::from(x * y)),
+                    BinOp::Div => Const::Float(f64::from(x / y)),
+                    BinOp::Eq => boolean(x == y),
+                    BinOp::Ne => boolean(x != y),
+                    BinOp::Lt => boolean(x < y),
+                    BinOp::Le => boolean(x <= y),
+                    BinOp::Gt => boolean(x > y),
+                    BinOp::Ge => boolean(x >= y),
+                    _ => return None,
+                })
+            } else {
+                Some(match op {
+                    BinOp::Add => Const::Float(x + y),
+                    BinOp::Sub => Const::Float(x - y),
+                    BinOp::Mul => Const::Float(x * y),
+                    BinOp::Div => Const::Float(x / y),
+                    BinOp::Eq => boolean(x == y),
+                    BinOp::Ne => boolean(x != y),
+                    BinOp::Lt => boolean(x < y),
+                    BinOp::Le => boolean(x <= y),
+                    BinOp::Gt => boolean(x > y),
+                    BinOp::Ge => boolean(x >= y),
+                    _ => return None,
+                })
+            }
         }
         _ => None,
     }

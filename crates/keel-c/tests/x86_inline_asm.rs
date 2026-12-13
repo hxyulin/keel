@@ -1238,3 +1238,18 @@ F void zmm_mixed(const void *a,void *b,void *c) {
         assert!(keel_codegen::compile(&module, Target::X86_64LinuxGnu).is_err());
     }
 }
+
+#[test]
+fn choice_constraints_decay_arrays_functions_and_atomics() {
+    let source = r##"
+        void callee(void);
+        void f(_Atomic(int) *ap) {
+            int arr[4];
+            asm("# %0 %1 %2 %3 %4 %5"
+                :: "ri"(arr), "g"(arr), "ri"(callee), "g"(callee), "er"(arr), "ri"(*ap));
+        }
+    "##;
+    let module = compile(source, false).unwrap();
+    let text = keel_codegen::compile(&module, Target::X86_64LinuxGnu).unwrap();
+    keel_asm::x86::assemble_object(&text).unwrap();
+}

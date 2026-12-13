@@ -260,10 +260,10 @@ pub(crate) fn compare(op: BinOp, a: IntConst, b: IntConst) -> bool {
     }
 }
 
-/// `a op b` with both operands, and the result, of one type (a shift
-/// count has the left operand's type). A comparison gives an `int`.
+/// `a op b` with both operands, and the result, of one type (shifts keep the
+/// shift count's own integer type). A comparison gives an `int`.
 pub(crate) fn binary(op: BinOp, a: IntConst, b: IntConst, p: Policy) -> Result<IntConst, Ub> {
-    debug_assert_eq!(a.ty, b.ty);
+    debug_assert!(matches!(op, BinOp::Shl | BinOp::Shr) || a.ty == b.ty);
     let ty = a.ty;
     let wrap = |bits: u128| IntConst::wrap(ty, bits);
     // The exact signed result, if it is in range.

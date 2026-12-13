@@ -74,3 +74,84 @@ fn strlen_of_a_literal_is_a_constant() {
         }
     }
 }
+
+#[test]
+fn fmin_fmax_preserve_signed_zero_and_ignore_single_nan() {
+    let source = r#"
+double fmin(double, double);
+double fmax(double, double);
+float fminf(float, float);
+float fmaxf(float, float);
+
+static unsigned long dbits(double d) {
+    unsigned long u;
+    __builtin_memcpy(&u, &d, sizeof u);
+    return u;
+}
+static unsigned fbits(float f) {
+    unsigned u;
+    __builtin_memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+int test_fmin_fmax(double pz, double nz, double nan, float fpz, float fnz, float fnan) {
+    if (dbits(fmin(pz, nz)) != dbits(nz)) return 1;
+    if (dbits(fmin(nz, pz)) != dbits(nz)) return 2;
+    if (dbits(fmax(nz, pz)) != dbits(pz)) return 3;
+    if (dbits(fmax(pz, nz)) != dbits(pz)) return 4;
+    if (fmin(nan, 2.5) != 2.5) return 5;
+    if (fmin(2.5, nan) != 2.5) return 6;
+    if (fmax(nan, 2.5) != 2.5) return 7;
+    if (fmax(2.5, nan) != 2.5) return 8;
+    if (fbits(fminf(fpz, fnz)) != fbits(fnz)) return 9;
+    if (fbits(fminf(fnz, fpz)) != fbits(fnz)) return 10;
+    if (fbits(fmaxf(fnz, fpz)) != fbits(fpz)) return 11;
+    if (fbits(fmaxf(fpz, fnz)) != fbits(fpz)) return 12;
+    if (fminf(fnan, 3.5f) != 3.5f) return 13;
+    if (fminf(3.5f, fnan) != 3.5f) return 14;
+    if (fmaxf(fnan, 3.5f) != 3.5f) return 15;
+    if (fmaxf(3.5f, fnan) != 3.5f) return 16;
+    return 0;
+}
+"#;
+    for target in Target::NATIVE {
+        let module = compile(source, target);
+        let ir = module.to_string();
+        assert!(ir.contains("= fmin "), "{target:?}: {ir}");
+        assert!(ir.contains("= fmax "), "{target:?}: {ir}");
+        let asm = keel_codegen::compile(&module, target).unwrap();
+        if Some(target) == Target::host() {
+            let dir =
+                std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("fmin-fmax-signed-zero");
+            std::fs::create_dir_all(&dir).unwrap();
+            let asm_path = dir.join("test.s");
+            let main_path = dir.join("main.c");
+            let exe = dir.join("run");
+            std::fs::write(&asm_path, &asm).unwrap();
+            std::fs::write(
+                &main_path,
+                r#"
+                int test_fmin_fmax(double, double, double, float, float, float);
+                int main(void) {
+                    return test_fmin_fmax(0.0, -0.0, __builtin_nan(""), 0.0f, -0.0f, __builtin_nanf(""));
+                }
+                "#,
+            )
+            .unwrap();
+            let link = std::process::Command::new("clang")
+                .arg(&asm_path)
+                .arg(&main_path)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(
+                link.status.success(),
+                "{}",
+                String::from_utf8_lossy(&link.stderr)
+            );
+            let run = std::process::Command::new(&exe).status().unwrap();
+            assert!(run.success(), "fmin/fmax signed-zero check failed: {run:?}");
+        }
+    }
+}

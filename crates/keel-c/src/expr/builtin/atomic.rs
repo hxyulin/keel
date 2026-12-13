@@ -364,6 +364,18 @@ impl<'a> Parser<'a> {
                 "floating fetch arithmetic builtin is not supported; use C compound arithmetic",
             ));
         }
+        if name.starts_with("__c11_atomic_")
+            && ty.is_ptr()
+            && matches!(
+                builtin,
+                Builtin::AtomicRmw { op, .. } if !matches!(op, RmwOp::Xchg | RmwOp::Add | RmwOp::Sub)
+            )
+        {
+            return Err(Error::new(
+                loc,
+                format!("`{name}` requires an integer atomic object, not a pointer"),
+            ));
+        }
         let align = self.atomic_pointer_alignment(&args[0], Some(&ty));
         if self.types().atomic_size(&ty, align).is_none() {
             return Err(self
@@ -378,7 +390,15 @@ impl<'a> Parser<'a> {
             Builtin::AtomicCompareExchange => 2..3,
             _ => 1..2,
         };
-        if arith && ty.is_ptr() && name.starts_with("__c11_atomic_") {
+        if matches!(
+            builtin,
+            Builtin::AtomicRmw {
+                op: RmwOp::Add | RmwOp::Sub,
+                ..
+            }
+        ) && ty.is_ptr()
+            && name.starts_with("__c11_atomic_")
+        {
             // C11 pointer arithmetic counts elements.
             let (count, size) = self.pointer_offset(&ty, args[1], false, loc)?;
             let size = mk(ExprKind::Int(size as i64), LONG, loc);
