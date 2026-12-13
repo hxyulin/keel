@@ -180,7 +180,14 @@ impl SlotOffsets {
                 ));
             }
         }
-        if shareable.iter().any(|&s| s) {
+        let live = if shareable.iter().any(|&s| s) {
+            segments(func, &mut shareable, &uses.markers)
+        } else {
+            Vec::new()
+        };
+        if live.is_empty() {
+            offset = unshared;
+        } else {
             offsets.fill(None);
             // Unmarked slots first, in declaration order, as without sharing.
             for (id, slot) in func.stack_slots() {
@@ -192,9 +199,7 @@ impl SlotOffsets {
                     ));
                 }
             }
-            offset = pack(func, &shareable, &uses.markers, offset, &mut offsets);
-        } else {
-            offset = unshared;
+            offset = pack(func, &shareable, &live, offset, &mut offsets);
         }
         use crate::backend_profile::{Counter, count_by};
         count_by(Counter::SlotBytes, (offset - base) as u64);
@@ -242,14 +247,13 @@ struct Segment {
 fn pack(
     func: &Function,
     shareable: &[bool],
-    markers: &[(usize, Block, usize, bool)],
+    segments: &[Segment],
     offset: usize,
     offsets: &mut [Option<usize>],
 ) -> usize {
-    let segments = segments(func, shareable, markers);
     let data: Vec<_> = func.stack_slots().map(|(_, d)| d).collect();
     let count = shareable.iter().filter(|&&s| s).count();
-    let neighbours = interference(&segments, shareable.len(), edge_budget(count));
+    let neighbours = interference(segments, shareable.len(), edge_budget(count));
     let mut order: Vec<_> = (0..shareable.len()).filter(|&s| shareable[s]).collect();
     let Some(neighbours) = neighbours else {
         // Too many pairs live at once to be worth sharing.
@@ -312,10 +316,11 @@ fn pack(
 
 /// The segments of every shareable slot. A block whose last marker of a slot
 /// is a start has the slot live out; the slot is live into each block that a
-/// live-out block reaches before any block with a marker of its own.
+/// live-out block reaches before any block with a marker of its own. Slots with
+/// an unmatched `lifetime_end` or no live segments are disqualified from sharing.
 fn segments(
     func: &Function,
-    shareable: &[bool],
+    shareable: &mut [bool],
     markers: &[(usize, Block, usize, bool)],
 ) -> Vec<Segment> {
     // Group the markers by slot, keeping layout order within each slot.
@@ -348,7 +353,12 @@ fn segments(
     let mut worklist = Vec::new();
     let mut entered = Vec::new();
     let mut out = Vec::new();
-    for slot in (0..shareable.len()).filter(|&s| shareable[s]) {
+    for (slot, allowed) in shareable.iter_mut().enumerate() {
+        if !*allowed {
+            continue;
+        }
+        let before = out.len();
+        let mut unmatched_end = false;
         let stamp = slot + 1;
         let events = &by_slot[first[slot]..first[slot + 1]];
         worklist.clear();
@@ -393,7 +403,8 @@ fn segments(
                     });
                     open = None;
                 }
-                _ => {}
+                (None, false) => unmatched_end = true,
+                (Some(_), true) => {}
             }
             if events.get(i + 1).is_none_or(|&(next, ..)| next != block)
                 && let Some(from) = open
@@ -415,6 +426,10 @@ fn segments(
                     slot,
                 });
             }
+        }
+        if unmatched_end || out.len() == before {
+            out.truncate(before);
+            *allowed = false;
         }
     }
     out
@@ -713,6 +728,45 @@ block0:
         let (offsets, end) = shared(&source);
         assert_eq!(end, 8 * n);
         assert!(offsets.iter().enumerate().all(|(i, &o)| o == Some(8 * i)));
+    }
+
+    #[test]
+    fn orphaned_lifetime_end_never_shares_bytes_with_other_slots() {
+        // ss0 has only a lifetime_end (no lifetime_start); ss1 has a normal
+        // start/end pair. ss0 must not be packed on top of ss1.
+        let orphan_only = three(
+            "call @use(v0)
+    intrinsic lifetime_start(v1)
+    call @use(v1)
+    intrinsic lifetime_end(v0)
+    intrinsic lifetime_end(v1)
+    call @use(v2)
+    return",
+        );
+        let (offsets, end) = shared(&orphan_only);
+        assert_ne!(offsets[0], offsets[1], "{offsets:?}");
+        assert_ne!(offsets[0], offsets[2], "{offsets:?}");
+        assert_ne!(offsets[1], offsets[2], "{offsets:?}");
+        assert_eq!(end, 48);
+
+        // An unmatched lifetime_end before a later matched start/end still
+        // disqualifies ss0 from sharing.
+        let orphan_then_matched = three(
+            "call @use(v0)
+    intrinsic lifetime_end(v0)
+    intrinsic lifetime_start(v0)
+    call @use(v0)
+    intrinsic lifetime_end(v0)
+    intrinsic lifetime_start(v1)
+    call @use(v1)
+    intrinsic lifetime_end(v1)
+    call @use(v2)
+    return",
+        );
+        let (offsets, end) = shared(&orphan_then_matched);
+        assert_ne!(offsets[0], offsets[1], "{offsets:?}");
+        assert_ne!(offsets[0], offsets[2], "{offsets:?}");
+        assert_eq!(end, 48);
     }
 
     #[test]

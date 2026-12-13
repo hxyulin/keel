@@ -1387,13 +1387,9 @@ impl Selection {
                                 && func.resolve(mul[0]) == func.resolve(div[1])))
                         && !plan.covered(product)
                         && !plan.covered(division)
-                        && [division, product].into_iter().all(|i| {
-                            match (func.inst_loc(i), func.inst_loc(inst)) {
-                                (Some(a), Some(b)) => a.file == b.file && a.line == b.line,
-                                (Some(_), None) => false,
-                                _ => true,
-                            }
-                        })
+                        && [division, product]
+                            .into_iter()
+                            .all(|i| same_debug_line(func, i, inst))
                     {
                         plan.claim(Cover::X86DivisionRemainder, inst);
                         plan.cover(product);
@@ -1437,10 +1433,7 @@ impl Selection {
                             || i == convert
                             || i == inst
                             || matches!(func.inst_data(i), InstData::Iconst { .. }))
-                            && match (func.inst_loc(i), func.inst_loc(inst)) {
-                                (Some(a), Some(b)) => a.file == b.file && a.line == b.line,
-                                _ => true,
-                            }
+                            && same_debug_line(func, i, inst)
                     });
                     if local {
                         plan.claim(Cover::ZeroTest, inst);
@@ -1499,10 +1492,6 @@ impl Selection {
                                         )
                                         && !plan.has_constraint(inst)
                                         && !plan.has_constraint(child)
-                                        && !matches!(
-                                            (func.inst_loc(child), func.inst_loc(inst)),
-                                            (Some(_), None)
-                                        )
                             })
                         && match target {
                             // A scaled unsigned or an unscaled signed offset.
@@ -1514,10 +1503,7 @@ impl Selection {
                             }
                             Target::X86 => i32::try_from(offset).is_ok(),
                         }
-                        && match (func.inst_loc(child), func.inst_loc(inst)) {
-                            (Some(a), Some(b)) => a.file == b.file && a.line == b.line,
-                            _ => true,
-                        }
+                        && same_debug_line(func, child, inst)
                     {
                         let base = func.resolve(args[0]);
                         let mut operands = plan.operands(func, inst);
@@ -1671,9 +1657,7 @@ impl Selection {
                         if lsb + width > bits {
                             continue;
                         }
-                        if let (Some(a), Some(b)) = (func.inst_loc(child), func.inst_loc(inst))
-                            && (a.file != b.file || a.line != b.line)
-                        {
+                        if !same_debug_line(func, child, inst) {
                             continue;
                         }
                         plan.claim(Cover::Aarch64Ubfx, inst);
@@ -1712,9 +1696,7 @@ impl Selection {
                         }
                         // Keep separately breakable source lines when explicit
                         // debug locations are present. Same-line expressions can fuse.
-                        if let (Some(a), Some(b)) = (func.inst_loc(child), func.inst_loc(inst))
-                            && (a.file != b.file || a.line != b.line)
-                        {
+                        if !same_debug_line(func, child, inst) {
                             continue;
                         }
                         let InstData::Binary {
@@ -2115,6 +2097,17 @@ impl Selection {
     }
 }
 
+/// Whether fusing `child` into `root` preserves debug line attribution:
+/// distinct explicit lines never merge, and a located child never merges
+/// into an unlocated root (which inherits whichever `.loc` precedes it).
+fn same_debug_line(func: &Function, child: Inst, root: Inst) -> bool {
+    match (func.inst_loc(child), func.inst_loc(root)) {
+        (Some(_), None) => false,
+        (Some(a), Some(b)) => a.file == b.file && a.line == b.line,
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod signed_load_tests {
     use super::*;
@@ -2170,5 +2163,96 @@ mod signed_load_tests {
         s.fold_signed_loads(f, &crate::fold::use_counts(f), Cover::X86SignedLoad);
         assert!(s.covered(pair[0]));
         assert_eq!(s.operands(f, pair[1]), leaves);
+    }
+
+    #[test]
+    fn located_child_is_not_fused_into_unlocated_root() {
+        let loc = Some(keel_ir::SourceLoc {
+            file: keel_ir::SourceFile::new(0),
+            line: 10,
+            col: 1,
+            scope: None,
+        });
+
+        // ZeroTest: located icmp/uext must not fuse into unlocated icmp.eq 0.
+        let mut m = keel_ir::parse(
+            "func @zt(i64, i64) -> i8 {
+block0(v0: i64, v1: i64):
+ v2 = icmp.slt v0, v1
+ v3 = uext.i32 v2
+ v4 = iconst.i32 0
+ v5 = icmp.eq v3, v4
+ return v5
+}",
+        )
+        .unwrap();
+        let f = &mut m.functions[0];
+        let insts: Vec<_> = f.layout_insts().map(|(_, i)| i).collect();
+        f.set_inst_loc(insts[0], loc);
+        let s = Selection::compute(f, Target::X86);
+        assert!(
+            !s.covered(insts[0]),
+            "ZeroTest fused located child into unlocated root"
+        );
+
+        // OffsetAddress: located ptradd must not fuse into unlocated load.
+        let mut m = keel_ir::parse(
+            "func @oa(ptr) -> i64 {
+block0(v0: ptr):
+ v1 = iconst.i64 16
+ v2 = ptradd v0, v1
+ v3 = load.i64 v2
+ return v3
+}",
+        )
+        .unwrap();
+        let f = &mut m.functions[0];
+        let insts: Vec<_> = f.layout_insts().map(|(_, i)| i).collect();
+        f.set_inst_loc(insts[1], loc);
+        let s = Selection::compute(f, Target::Aarch64);
+        assert!(
+            !s.covered(insts[1]),
+            "OffsetAddress fused located child into unlocated root"
+        );
+
+        // Aarch64Ubfx: located ushr must not fuse into unlocated and.
+        let mut m = keel_ir::parse(
+            "func @ubfx(i64) -> i64 {
+block0(v0: i64):
+ v1 = iconst.i64 4
+ v2 = ushr v0, v1
+ v3 = iconst.i64 255
+ v4 = and v2, v3
+ return v4
+}",
+        )
+        .unwrap();
+        let f = &mut m.functions[0];
+        let insts: Vec<_> = f.layout_insts().map(|(_, i)| i).collect();
+        f.set_inst_loc(insts[1], loc);
+        let s = Selection::compute(f, Target::Aarch64);
+        assert!(
+            !s.covered(insts[1]),
+            "Aarch64Ubfx fused located child into unlocated root"
+        );
+
+        // RULES: located imul/shl must not fuse into unlocated iadd.
+        let mut m = keel_ir::parse(
+            "func @madd(i64, i64, i64) -> i64 {
+block0(v0: i64, v1: i64, v2: i64):
+ v3 = imul v0, v1
+ v4 = iadd v2, v3
+ return v4
+}",
+        )
+        .unwrap();
+        let f = &mut m.functions[0];
+        let insts: Vec<_> = f.layout_insts().map(|(_, i)| i).collect();
+        f.set_inst_loc(insts[0], loc);
+        let s = Selection::compute(f, Target::Aarch64);
+        assert!(
+            !s.covered(insts[0]),
+            "RULES fused located child into unlocated root"
+        );
     }
 }

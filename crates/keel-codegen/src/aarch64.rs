@@ -171,7 +171,10 @@ fn function_entry(func: &Function, out: &mut Output, linux: bool, function_secti
     let name = &func.name;
     let symbol = Format::MachO.symbol(name);
     if let Some(section) = func.attrs.section {
-        let (segment, name) = section.as_str().split_once(',').unwrap();
+        let (segment, name) = section
+            .as_str()
+            .split_once(',')
+            .unwrap_or(("__TEXT", section.as_str()));
         let kind = if name == "__text" {
             SectionKind::Data
         } else {
@@ -1105,7 +1108,7 @@ impl<'a> FunctionCompiler<'a> {
         let facts = crate::kinds::FunctionFacts::new(func);
         let present = facts.kinds;
         plan::check_instructions(func, present).map_err(err)?;
-        let eh = if present.landing_pad {
+        let eh = if present.landing_pad || present.eh_typeid {
             ExceptionTable::new(func).map_err(err)?
         } else {
             ExceptionTable::default()
@@ -1260,8 +1263,11 @@ impl<'a> FunctionCompiler<'a> {
         );
         let realign = Some(stack_slot_offsets.align(func)).filter(|&align| align > 16);
         let frame_size = offset.next_multiple_of(16);
-        if frame_size > MAX_FRAME_SIZE {
-            return Err(err(format!("frame of {frame_size} bytes is too large")));
+        let pairs = alloc.callee_saved_used.len().div_ceil(2)
+            + alloc.float_callee_saved_used.len().div_ceil(2);
+        let total_frame = frame_size.saturating_add(16 * pairs);
+        if total_frame > MAX_FRAME_SIZE {
+            return Err(err(format!("frame of {total_frame} bytes is too large")));
         }
         let entry_shortcut = (goal == crate::CodegenGoal::Speed
             && pipeline.allocator.uses_bounded_allocation()
@@ -5204,6 +5210,18 @@ impl ExceptionTable {
                     .push(if i + 1 < clauses.len() { 1 } else { 0 });
             }
         }
+        // The type table is complete only after all landing pads, including
+        // those later in layout than the query, have been visited.
+        for (_, inst) in func.layout_insts() {
+            if let InstData::EhTypeid { typeinfo } = func.inst_data(inst)
+                && !table.types.contains(&Some(*typeinfo))
+            {
+                return Err(format!(
+                    "@{} is not caught by any landing pad in this function",
+                    func.symbol_name(keel_ir::Symbol::Data(*typeinfo))
+                ));
+            }
+        }
         Ok(table)
     }
 
@@ -5882,6 +5900,122 @@ mod tests {
         assert_eq!(signed_reciprocal(32, -5), (0x9999_9999, 1));
         assert_eq!(signed_reciprocal(32, 7), (0x9249_2493, 2));
         assert_eq!(signed_reciprocal(64, 3), (0x5555_5555_5555_5556, 0));
+    }
+
+    #[test]
+    fn frame_size_limit_accounts_for_saved_register_pairs() {
+        // MAX_FRAME_SIZE bytes of local slot plus a live value across a call
+        // (saving x19 -> +16 bytes) exceeds 16 MiB total and must error cleanly.
+        let source = format!(
+            "decl @callee(i64) -> i64
+func @too_big_with_saves(i64) -> i64 {{
+ ss0 = stack_slot {MAX_FRAME_SIZE}, align 16
+block0(v0: i64):
+ v1 = stack_addr ss0
+ store v0, v1
+ v2 = call @callee(v0)
+ v3 = iadd v2, v0
+ return v3
+}}"
+        );
+        let module = keel_ir::parse(&source).unwrap();
+        let err = compile(&module).unwrap_err();
+        assert!(err.message.contains("is too large"), "{err:?}");
+
+        // Without saved registers the largest encodable size is valid.
+        let fits = source.replace("v3 = iadd v2, v0", "v3 = iadd v2, v2");
+        let text = compile(&keel_ir::parse(&fits).unwrap()).unwrap();
+        assert!(text.contains("sub\tsp, sp, #4095, lsl #12"), "{text}");
+    }
+
+    #[test]
+    fn compile_speed_direct_rejects_naked_and_interrupt() {
+        for policy in ["naked", "interrupt"] {
+            let source = format!("func @entry() {policy} {{\nblock0:\n return\n}}");
+            let module = keel_ir::parse(&source).unwrap();
+            let pipeline = crate::CodegenPipeline {
+                selector: &crate::SelectionTier::Baseline,
+                allocator: &crate::regalloc::AllocationTier::Fast,
+            };
+            let emission = crate::EmissionOptions {
+                backend_mode: crate::BackendMode::CompileSpeed,
+                ..Default::default()
+            };
+            let req =
+                crate::Request::new(crate::Target::Aarch64AppleDarwin, pipeline).emission(emission);
+            let (result, report) = crate::backend_profile::capture(|| req.text(&module));
+            let err = result.unwrap_err();
+            assert!(err.message.contains(policy), "{err:?}");
+            assert_eq!(
+                report.counters[crate::backend_profile::Counter::DirectFunctions as usize],
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn eh_typeid_requires_a_matching_catch() {
+        let source = "decl @__gxx_personality_v0()
+decl @may_throw()
+decl data @ty_a
+decl data @ty_b
+func @uncaught() -> i32 personality @__gxx_personality_v0 {
+block0:
+ invoke @may_throw(), block1, block2
+block1:
+ v0 = eh_typeid @ty_b
+ return v0
+block2:
+ v1, v2 = landingpad catch @ty_a
+ return v2
+}";
+        for input in [
+            source,
+            "decl data @ty_b\nfunc @no_pad() -> i32 {\nblock0:\n v0 = eh_typeid @ty_b\n return v0\n}",
+        ] {
+            let module = keel_ir::parse(input).unwrap();
+            let err = compile(&module).unwrap_err();
+            assert!(err.message.contains("@ty_b is not caught"), "{err:?}");
+        }
+        let caught = keel_ir::parse(&source.replace("catch @ty_a", "catch @ty_b")).unwrap();
+        keel_ir::verify_module(&caught).unwrap();
+        compile(&caught).unwrap();
+    }
+
+    #[test]
+    fn macho_function_entry_handles_section_without_comma() {
+        let mut module = keel_ir::parse("func @f() {\nblock0:\n return\n}").unwrap();
+        module.functions[0].attrs.section = Some(keel_ir::SectionName::new("__custom").unwrap());
+        let mut out = Output::new(false);
+        function_entry(&module.functions[0], &mut out, false, false);
+        let text = match out {
+            Output::Text(t) => t.into_string(),
+            _ => unreachable!(),
+        };
+        assert!(text.contains("__TEXT,__custom"), "{text}");
+    }
+
+    #[test]
+    fn empty_struct_byval_and_sret_compile_cleanly() {
+        let source = "decl @sink(ptr sret {}, ptr byval {}, i64)
+func @empty_roundtrip(ptr sret {}, ptr byval {}, i64) -> i64 {
+ ss0 = stack_slot 1, align 1
+block0(v0: ptr, v1: ptr, v2: i64):
+ v3 = stack_addr ss0
+ call @sink(v3, v1, v2)
+ return v2
+}";
+        let module = keel_ir::parse(source).unwrap();
+        let pipeline = crate::CodegenPipeline {
+            selector: &crate::SelectionTier::Baseline,
+            allocator: &crate::regalloc::AllocationTier::Full,
+        };
+        for target in [
+            crate::Target::Aarch64AppleDarwin,
+            crate::Target::Aarch64LinuxGnu,
+        ] {
+            crate::Request::new(target, pipeline).text(&module).unwrap();
+        }
     }
 }
 

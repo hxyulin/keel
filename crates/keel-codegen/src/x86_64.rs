@@ -257,6 +257,27 @@ const FS0: u8 = 13;
 const FS1: u8 = 14;
 const FS2: u8 = 15;
 
+/// Whether `name` resolves within this DSO on ELF x86-64 without GOT/PLT indirection.
+pub(super) fn symbol_is_dso_local(
+    symbols: &crate::symbols::Symbols<'_>,
+    name: &str,
+    shared_library: bool,
+) -> bool {
+    if !symbols.defines(name) || symbols.exports_weak_odr(name) {
+        return false;
+    }
+    if !shared_library {
+        return true;
+    }
+    if let Some(func) = symbols.function(name) {
+        return func.local || func.hidden;
+    }
+    if let Some(data) = symbols.data_object(name) {
+        return data.local || data.hidden;
+    }
+    false
+}
+
 /// Compiles a module into one assembly file for `as`/`gcc`. Declared
 /// functions are left as undefined symbols for the linker to resolve.
 pub fn compile(module: &Module) -> Result<String, CodegenError> {
@@ -2930,10 +2951,7 @@ impl<'a> FunctionCompiler<'a> {
                 ];
                 self.parallel_copy(&moves);
                 let function = lowering::wide_division_symbol(op);
-                self.emit(
-                    Opcode::Call,
-                    [asm_arg(symbol_address(function, Modifier::Plt))],
-                );
+                self.call_function(Opcode::Call, function);
             }
             _ => unreachable!("{op} on i128 is rejected or not an integer operation"),
         }
@@ -2992,6 +3010,17 @@ impl<'a> FunctionCompiler<'a> {
                 self.out.label(done);
                 self.emit(Opcode::Xor, [asm_arg(r32(2)), asm_arg(r32(2))]);
             }
+            UnaryOp::Popcnt if !self.features.popcnt && self.func.attrs.x86_no_sse => {
+                // `software_popcount` only touches S0..S2, so `a1` survives and
+                // scratch S3 preserves the first limb's count without XMM.
+                self.emit(Opcode::Mov, [asm_arg(r64(S0)), asm_arg(a0)]);
+                self.software_popcount();
+                self.emit(Opcode::Mov, [asm_arg(r64(S3)), asm_arg(r64(S0))]);
+                self.emit(Opcode::Mov, [asm_arg(r64(S0)), asm_arg(a1)]);
+                self.software_popcount();
+                self.emit(Opcode::Add, [asm_arg(r64(S0)), asm_arg(r64(S3))]);
+                self.emit(Opcode::Xor, [asm_arg(r32(S2)), asm_arg(r32(S2))]);
+            }
             UnaryOp::Popcnt if !self.features.popcnt => {
                 // Preserve the second limb and first count outside the GPR scratch set.
                 self.emit(Opcode::Movq, [asm_arg(xmm(FS1)), asm_arg(a1)]);
@@ -3021,9 +3050,9 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// A `call` or `jmp` to function `name`: through the PLT if it is in
-    /// another module.
+    /// another module or interposable.
     fn call_function(&mut self, opcode: Opcode, name: &str) {
-        let plt = !self.symbols.defines(name);
+        let plt = !symbol_is_dso_local(self.symbols, name, self.shared_library);
         self.out.branch_to_function(opcode, name, plt);
     }
 
@@ -5546,13 +5575,23 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             Loc::Reg(S3)
         };
-        for_each_move(moves, temp, |dst, src| emit(self, dst, src));
+        for_each_move(moves, temp, |dst, src| {
+            if dst == Loc::Reg(S1) {
+                self.load_base = None;
+            }
+            emit(self, dst, src);
+        });
     }
 
     /// Copy between allocated locations. Scalar slots carry 64 bits; vector
     /// slots and vector register copies preserve all 128 bits.
     fn emit_move(&mut self, dst: Loc, src: Loc) {
         use crate::backend_profile::{Counter, count};
+        if dst == Loc::Reg(S1)
+            || matches!(dst, Loc::Stack(s) if self.load_base.is_some_and(|(_, cached)| cached == s))
+        {
+            self.load_base = None;
+        }
         if crate::lowering::is_register_move(dst, src) {
             count(Counter::RegisterMoves);
         } else if dst != src {
@@ -6679,6 +6718,305 @@ mod feature_guard_tests {
                 assert_eq!(error.func, "f");
                 assert!(error.message.contains(missing), "{error:?}");
             }
+        }
+    }
+
+    #[test]
+    fn division_remainder_audit_declares_rdx_and_preserves_remainder() {
+        let source = "func @divrem(i64, i64, i64, i64, i64, i64, i64, i64) -> i64 {
+block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: i64, v5: i64, v6: i64, v7: i64):
+ v8 = sdiv v0, v1
+ v9 = imul v8, v1
+ v10 = isub v0, v9
+ v11 = iadd v10, v2
+ v12 = iadd v11, v3
+ v13 = iadd v12, v4
+ v14 = iadd v13, v5
+ v15 = iadd v14, v6
+ v16 = iadd v15, v7
+ v17 = iadd v16, v2
+ v18 = iadd v17, v2
+ v19 = iadd v18, v8
+ return v19
+}";
+        let module = keel_ir::parse(source).unwrap();
+        let func = &module.functions[0];
+        let insts = func.block_insts(func.entry_block().unwrap());
+        let pipeline = crate::CodegenPipeline {
+            selector: &crate::SelectionTier::Full,
+            allocator: &crate::regalloc::AllocationTier::Bounded,
+        };
+        let facts = crate::kinds::FunctionFacts::new(func);
+        let mut covers = plan::Covers::select(
+            func,
+            &pipeline,
+            &facts,
+            true,
+            crate::CodegenGoal::Speed,
+            false,
+            false,
+        );
+        assert!(covers.selection.division_remainders.contains_key(&insts[2]));
+        covers.selection.default_gpr_effect = (1 << RAX) | (1 << RCX) | (1 << RDX);
+        plan::audit_scalar(func, &mut covers, keel_asm_ir::x86::Features::default());
+        assert_eq!(
+            covers.selection.declared_gpr_effect(insts[0]),
+            Some((1 << RAX) | (1 << RDX))
+        );
+        assert_eq!(
+            covers.selection.declared_gpr_effect(insts[2]),
+            Some(1 << RDX)
+        );
+        let req = crate::Request::new(crate::Target::X86_64LinuxGnu, pipeline);
+        let text = req.text(&module).unwrap();
+        assert!(text.contains("idiv"), "{text}");
+    }
+
+    #[test]
+    fn parallel_copy_cycle_and_emit_move_invalidate_load_base() {
+        let module = keel_ir::parse(
+            "func @f(ptr) -> i64 {\nblock0(v0: ptr):\n v1 = load.i64 v0\n return v1\n}",
+        )
+        .unwrap();
+        let symbols = crate::symbols::Symbols::new(&module);
+        let pipeline = crate::CodegenPipeline {
+            selector: &crate::SelectionTier::Baseline,
+            allocator: &crate::regalloc::AllocationTier::Full,
+        };
+        let mut compiler = FunctionCompiler::new(
+            &module.functions[0],
+            &symbols,
+            &REGISTERS,
+            &pipeline,
+            false,
+            crate::EmissionOptions::default(),
+        )
+        .unwrap();
+        compiler.scalar_leaf_copy_scratch = Some(S1);
+        compiler.current_inst =
+            Some(module.functions[0].block_insts(module.functions[0].entry_block().unwrap())[0]);
+        compiler.load_base = Some((Value::new(0), 0));
+        // Cycle breaking through S1 (RCX) must invalidate load_base.
+        compiler.parallel_copy(&[(Loc::Reg(6), Loc::Reg(7)), (Loc::Reg(7), Loc::Reg(6))]);
+        assert!(compiler.load_base.is_none());
+
+        compiler.load_base = Some((Value::new(0), 0));
+        compiler.emit_move(Loc::Reg(S1), Loc::Reg(6));
+        assert!(compiler.load_base.is_none());
+    }
+
+    #[test]
+    fn x86_no_sse_avoids_xmm_in_avx_cx16_and_software_i128_popcnt() {
+        // AVX + CX16 + x86_no_sse: atomic_load/store i128 must use cmpxchg16b, not vmovdqa/xmm.
+        let atomic_src = "func @a(ptr, i128) -> i128 x86_no_sse {
+block0(v0: ptr, v1: i128):
+ atomic_store seq_cst v1, v0
+ v2 = atomic_load.i128 seq_cst v0
+ return v2
+}";
+        let atomic_mod = keel_ir::parse(atomic_src).unwrap();
+        let avx_features = keel_asm_ir::x86::Features::for_level(keel_asm_ir::x86::CpuLevel::V3);
+        let selector = crate::x86_features::FeatureSelector {
+            inner: &crate::SelectionTier::Baseline,
+            features: avx_features,
+        };
+        let pipeline = crate::CodegenPipeline {
+            selector: &selector,
+            allocator: &crate::regalloc::AllocationTier::Full,
+        };
+        let text = crate::Request::new(crate::Target::X86_64LinuxGnu, pipeline)
+            .text(&atomic_mod)
+            .unwrap();
+        assert!(text.contains("cmpxchg16b"), "{text}");
+        let has_vector_reg = text.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
+            tok != "xmmword"
+                && tok != "ymmword"
+                && tok != "zmmword"
+                && (tok.starts_with("xmm") || tok.starts_with("ymm") || tok.starts_with("zmm"))
+        });
+        assert!(!has_vector_reg && !text.contains("vmov"), "{text}");
+
+        // Baseline (!popcnt) + x86_no_sse: popcnt.i128 must not touch XMM registers.
+        let popcnt_src = "func @p(i128) -> i128 x86_no_sse {
+block0(v0: i128):
+ v1 = popcnt v0
+ return v1
+}";
+        let popcnt_mod = keel_ir::parse(popcnt_src).unwrap();
+        let baseline = crate::CodegenPipeline {
+            selector: &crate::SelectionTier::Baseline,
+            allocator: &crate::regalloc::AllocationTier::Full,
+        };
+        let text = crate::Request::new(crate::Target::X86_64LinuxGnu, baseline)
+            .text(&popcnt_mod)
+            .unwrap();
+        assert!(!text.contains("xmm") && !text.contains("movq"), "{text}");
+        keel_asm::x86::assemble_object(&text).unwrap();
+    }
+
+    #[test]
+    fn dso_local_handles_shared_library_weak_odr_and_libcalls() {
+        let source = "data @pub_data = align 8 { i64 1 }
+data @loc_data = local align 8 { i64 2 }
+data @hid_data = hidden align 8 { i64 3 }
+data @odr_data = weak_odr align 8 { i64 4 }
+data @hid_odr_data = weak_odr hidden align 8 { i64 5 }
+func @pub_fn() -> i64 {
+block0:
+ v0 = iconst.i64 1
+ return v0
+}
+func @loc_fn() -> i64 local {
+block0:
+ v0 = iconst.i64 2
+ return v0
+}
+func @hid_fn() -> i64 hidden {
+block0:
+ v0 = iconst.i64 3
+ return v0
+}
+func @odr_fn() -> i64 weak_odr {
+block0:
+ v0 = iconst.i64 4
+ return v0
+}
+func @hid_odr_fn() -> i64 weak_odr hidden {
+block0:
+ v0 = iconst.i64 5
+ return v0
+}
+func @use_all() -> i64 {
+block0:
+ v0 = symbol_addr @pub_data
+ v1 = symbol_addr @loc_data
+ v2 = symbol_addr @hid_data
+ v3 = symbol_addr @odr_data
+ v4 = symbol_addr @hid_odr_data
+ v5 = call @pub_fn()
+ v6 = call @loc_fn()
+ v7 = call @hid_fn()
+ v8 = call @odr_fn()
+ v9 = call @hid_odr_fn()
+ v10 = ptrtoint.i64 v0
+ v11 = ptrtoint.i64 v1
+ v12 = ptrtoint.i64 v2
+ v13 = ptrtoint.i64 v3
+ v14 = ptrtoint.i64 v4
+ v15 = iadd v5, v6
+ v16 = iadd v7, v8
+ v17 = iadd v15, v16
+ v18 = iadd v17, v9
+ v19 = iadd v10, v11
+ v20 = iadd v12, v13
+ v21 = iadd v19, v20
+ v22 = iadd v21, v14
+ v23 = iadd v18, v22
+ return v23
+}";
+        let module = keel_ir::parse(source).unwrap();
+        let pipeline = crate::CodegenPipeline {
+            selector: &crate::SelectionTier::Baseline,
+            allocator: &crate::regalloc::AllocationTier::Full,
+        };
+        for mode in [
+            crate::BackendMode::default(),
+            crate::BackendMode::CompileSpeed,
+        ] {
+            // Non-shared executable/PIE: exported weak_odr still uses GOT/PLT;
+            // pub_fn/pub_data and hidden weak_odr stay DSO-local.
+            let mut em = crate::EmissionOptions {
+                backend_mode: mode,
+                ..Default::default()
+            };
+            let exe = crate::Request::new(crate::Target::X86_64LinuxGnu, pipeline)
+                .emission(em)
+                .text(&module)
+                .unwrap();
+            assert!(exe.contains("\"odr_data\"@GOTPCREL"), "{mode:?}\n{exe}");
+            assert!(exe.contains("call\t\"odr_fn\"@PLT"), "{mode:?}\n{exe}");
+            assert!(
+                !exe.contains("\"hid_odr_data\"@GOTPCREL"),
+                "{mode:?}\n{exe}"
+            );
+            assert!(exe.contains("call\t\"hid_odr_fn\"\n"), "{mode:?}\n{exe}");
+            assert!(!exe.contains("\"pub_data\"@GOTPCREL"), "{mode:?}\n{exe}");
+            assert!(exe.contains("call\t\"pub_fn\"\n"), "{mode:?}\n{exe}");
+
+            // Shared library (-fPIC): non-local default-visibility symbols must use GOT/PLT,
+            // while local and hidden symbols stay DSO-local.
+            em.shared_library = true;
+            let dso = crate::Request::new(crate::Target::X86_64LinuxGnu, pipeline)
+                .emission(em)
+                .text(&module)
+                .unwrap();
+            assert!(dso.contains("\"pub_data\"@GOTPCREL"), "{mode:?}\n{dso}");
+            assert!(dso.contains("call\t\"pub_fn\"@PLT"), "{mode:?}\n{dso}");
+            assert!(dso.contains("\"odr_data\"@GOTPCREL"), "{mode:?}\n{dso}");
+            assert!(dso.contains("call\t\"odr_fn\"@PLT"), "{mode:?}\n{dso}");
+            assert!(!dso.contains("\"loc_data\"@GOTPCREL"), "{mode:?}\n{dso}");
+            assert!(dso.contains("call\t\"loc_fn\"\n"), "{mode:?}\n{dso}");
+            assert!(!dso.contains("\"hid_data\"@GOTPCREL"), "{mode:?}\n{dso}");
+            assert!(dso.contains("call\t\"hid_fn\"\n"), "{mode:?}\n{dso}");
+            assert!(
+                !dso.contains("\"hid_odr_data\"@GOTPCREL"),
+                "{mode:?}\n{dso}"
+            );
+            assert!(dso.contains("call\t\"hid_odr_fn\"\n"), "{mode:?}\n{dso}");
+        }
+
+        // Defined __divti3 and fma libcalls route through call_function (no @PLT).
+        let libcall_src = "func @__divti3(i128, i128) -> i128 {
+block0(v0: i128, v1: i128):
+ return v0
+}
+func @fma(f64, f64, f64) -> f64 {
+block0(v0: f64, v1: f64, v2: f64):
+ return v0
+}
+func @caller(i128, i128, f64, f64, f64) -> i128 {
+block0(v0: i128, v1: i128, v2: f64, v3: f64, v4: f64):
+ v5 = sdiv v0, v1
+ v6 = fma v2, v3, v4
+ return v5
+}";
+        let libcall_mod = keel_ir::parse(libcall_src).unwrap();
+        let em = crate::EmissionOptions {
+            x86_code_model: Some(CodeModel::Kernel),
+            ..Default::default()
+        };
+        let text = crate::Request::new(crate::Target::X86_64LinuxGnu, pipeline)
+            .emission(em)
+            .text(&libcall_mod)
+            .unwrap();
+        assert!(text.contains("call\t\"__divti3\"\n"), "{text}");
+        assert!(text.contains("call\t\"fma\"\n"), "{text}");
+        assert!(!text.contains("\"__divti3\"@PLT"), "{text}");
+        assert!(!text.contains("\"fma\"@PLT"), "{text}");
+    }
+
+    #[test]
+    fn compile_speed_direct_rejects_naked_and_interrupt() {
+        for policy in ["naked", "interrupt"] {
+            let source = format!("func @entry() {policy} {{\nblock0:\n return\n}}");
+            let module = keel_ir::parse(&source).unwrap();
+            let pipeline = crate::CodegenPipeline {
+                selector: &crate::SelectionTier::Baseline,
+                allocator: &crate::regalloc::AllocationTier::Fast,
+            };
+            let emission = crate::EmissionOptions {
+                backend_mode: crate::BackendMode::CompileSpeed,
+                ..Default::default()
+            };
+            let req =
+                crate::Request::new(crate::Target::X86_64LinuxGnu, pipeline).emission(emission);
+            let (result, report) = crate::backend_profile::capture(|| req.text(&module));
+            let err = result.unwrap_err();
+            assert!(err.message.contains(policy), "{err:?}");
+            assert_eq!(
+                report.counters[crate::backend_profile::Counter::DirectFunctions as usize],
+                0
+            );
         }
     }
 }

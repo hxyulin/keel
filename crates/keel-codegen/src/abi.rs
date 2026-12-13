@@ -46,10 +46,13 @@ pub fn classify(layout: &Layout) -> StructClass {
     let leaves = layout.leaves();
     if let Some(&(_, ty)) = leaves.first()
         && (ty.is_float() || ty.is_vector())
+        && let Some(elem_bytes) = ty.bytes()
         && leaves.len() <= 4
-        && leaves
-            .iter()
-            .all(|&(_, t)| t == ty || ty.is_vector() && t.is_vector() && t.bytes() == ty.bytes())
+        && layout.size() == (leaves.len() as u64) * u64::from(elem_bytes)
+        && leaves.iter().enumerate().all(|(i, &(offset, t))| {
+            offset == (i as u64) * u64::from(elem_bytes)
+                && (t == ty || ty.is_vector() && t.is_vector() && t.bytes() == ty.bytes())
+        })
     {
         return StructClass::Hfa {
             ty,
@@ -57,6 +60,7 @@ pub fn classify(layout: &Layout) -> StructClass {
         };
     }
     match layout.size() {
+        0 => StructClass::Gprs { count: 0 },
         size @ 1..=16 => StructClass::Gprs {
             count: size.div_ceil(8) as u32,
         },
@@ -232,6 +236,7 @@ impl Cursor {
             }
             // Even a 16-byte aligned struct takes the next registers, with no
             // rounding to an even one: Apple differs from AAPCS64 here.
+            StructClass::Gprs { count: 0 } => ArgLoc::InRegs(Vec::new()),
             StructClass::Gprs { count } => {
                 if self.linux && layout.align() >= 16 {
                     self.ints = self.ints.next_multiple_of(2);
@@ -313,17 +318,29 @@ pub fn arg_locs_into_for<'a>(
     };
     locs.clear();
     locs.extend(args.into_iter().enumerate().map(|(i, arg)| match arg {
-        ArgKind::Value(ty) if !linux && i >= named && ty.is_vector() => {
-            let bytes = ty.bytes().unwrap();
-            ArgLoc::Value(Slot::Stack(cursor.stack(bytes, bytes)))
-        }
-        _ if !linux && i >= named => ArgLoc::Value(Slot::Stack(cursor.stack(8, 8))),
-        ArgKind::Value(ty) => ArgLoc::Value(cursor.scalar(ty)),
-        ArgKind::ByVal(layout) => cursor.by_val(layout),
         ArgKind::Sret(layout) => match result_regs(classify(layout)) {
             Some(regs) => ArgLoc::SretRegs(regs),
             None => ArgLoc::SretMemory,
         },
+        ArgKind::Value(Type::I128) if !linux && i >= named => {
+            ArgLoc::Value(Slot::Stack(cursor.stack(16, 16)))
+        }
+        ArgKind::Value(ty) if !linux && i >= named && ty.is_vector() => {
+            let bytes = ty.bytes().unwrap();
+            ArgLoc::Value(Slot::Stack(cursor.stack(bytes, bytes)))
+        }
+        ArgKind::Value(_) if !linux && i >= named => ArgLoc::Value(Slot::Stack(cursor.stack(8, 8))),
+        ArgKind::ByVal(layout) if !linux && i >= named => match classify(layout) {
+            StructClass::Indirect => ArgLoc::Copy(Slot::Stack(cursor.stack(8, 8))),
+            StructClass::Gprs { count: 0 } => ArgLoc::InRegs(Vec::new()),
+            StructClass::Hfa { .. } | StructClass::Gprs { .. } => {
+                let size = (layout.size() as u32).next_multiple_of(8);
+                let align = (layout.align() as u32).max(8);
+                ArgLoc::OnStack(cursor.stack(size, align))
+            }
+        },
+        ArgKind::Value(ty) => ArgLoc::Value(cursor.scalar(ty)),
+        ArgKind::ByVal(layout) => cursor.by_val(layout),
     }));
     cursor.stack
 }
@@ -468,5 +485,85 @@ mod tests {
         );
         let (locs, _) = arg_locs(&[ArgKind::Sret(&d2)], 1);
         assert_eq!(locs, [ArgLoc::SretRegs(vec![Loc::FReg(0), Loc::FReg(1)])]);
+    }
+
+    #[test]
+    fn padded_float_structs_are_not_hfa_and_empty_structs_take_no_registers() {
+        // `{ [0 x i128]; f32 }` has size 16 due to alignment padding, not 4.
+        let padded_tail = s(vec![
+            Layout::Array(Box::new(t(Type::I128)), 0),
+            t(Type::F32),
+        ]);
+        assert_eq!(padded_tail.size(), 16);
+        assert_eq!(classify(&padded_tail), StructClass::Gprs { count: 2 });
+
+        // `{ f32; [0 x i64]; f32 }` has interior padding between the two floats.
+        let padded_mid = s(vec![
+            t(Type::F32),
+            Layout::Array(Box::new(t(Type::I64)), 0),
+            t(Type::F32),
+        ]);
+        assert_eq!(padded_mid.size(), 16);
+        assert_eq!(classify(&padded_mid), StructClass::Gprs { count: 2 });
+
+        // Empty structs (including aligned zero-size aggregates) take no registers or stack.
+        let empty = s(vec![]);
+        let aligned_empty = s(vec![Layout::Array(Box::new(t(Type::I128)), 0)]);
+        for layout in [&empty, &aligned_empty] {
+            assert_eq!(layout.size(), 0);
+            assert_eq!(classify(layout), StructClass::Gprs { count: 0 });
+            for linux in [false, true] {
+                let args = [
+                    ArgKind::Sret(layout),
+                    ArgKind::Value(Type::I64),
+                    ArgKind::ByVal(layout),
+                    ArgKind::Value(Type::I64),
+                ];
+                let (locs, stack) = arg_locs_for(&args, args.len(), linux);
+                assert_eq!(
+                    locs,
+                    [
+                        ArgLoc::SretRegs(vec![]),
+                        ArgLoc::Value(Slot::Reg(Loc::Reg(0))),
+                        ArgLoc::InRegs(vec![]),
+                        ArgLoc::Value(Slot::Reg(Loc::Reg(1))),
+                    ]
+                );
+                assert_eq!(stack, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn darwin_variadic_i128_and_byval_placements() {
+        let s16 = s(vec![t(Type::I64), t(Type::I64)]);
+        let s24 = s(vec![t(Type::I64), t(Type::I64), t(Type::I64)]);
+        let hfa3 = s(vec![t(Type::F32), t(Type::F32), t(Type::F32)]);
+        let empty = s(vec![]);
+        let args = [
+            ArgKind::Value(Type::I32),  // named -> x0
+            ArgKind::Value(Type::I32),  // variadic -> [sp + 0] (8 bytes)
+            ArgKind::Value(Type::I128), // variadic -> [sp + 16] (16 bytes, 16-aligned)
+            ArgKind::ByVal(&s16),       // variadic -> OnStack(32) (16 bytes)
+            ArgKind::ByVal(&s24),       // variadic -> Copy(Stack(48)) (8 bytes pointer)
+            ArgKind::ByVal(&hfa3),      // variadic -> OnStack(56) (12 -> 16 bytes)
+            ArgKind::ByVal(&empty),     // variadic -> InRegs([]) (0 bytes)
+            ArgKind::Value(Type::I64),  // variadic -> [sp + 72] (8 bytes)
+        ];
+        let (locs, stack) = arg_locs(&args, 1);
+        assert_eq!(
+            locs,
+            [
+                ArgLoc::Value(Slot::Reg(Loc::Reg(0))),
+                ArgLoc::Value(Slot::Stack(0)),
+                ArgLoc::Value(Slot::Stack(16)),
+                ArgLoc::OnStack(32),
+                ArgLoc::Copy(Slot::Stack(48)),
+                ArgLoc::OnStack(56),
+                ArgLoc::InRegs(vec![]),
+                ArgLoc::Value(Slot::Stack(72)),
+            ]
+        );
+        assert_eq!(stack, 80);
     }
 }

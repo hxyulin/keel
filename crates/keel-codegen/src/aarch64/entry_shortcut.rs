@@ -15,6 +15,7 @@ impl TaggedConversion {
             || func.attrs.optnone
             || func.attrs.naked
             || func.attrs.interrupt
+            || func.attrs.frame_pointer
             || func.personality.is_some()
             || func.sig.params.len() != 2
             || func
@@ -129,5 +130,39 @@ impl TaggedConversion {
             out.write_str("ret")
         });
         fc.out.label(label);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_pointer_disables_entry_shortcut() {
+        let mut module = keel_ir::parse(
+            "func @f(ptr, ptr) -> i32 {
+block0(v0: ptr, v1: ptr):
+ v2 = iconst.i64 8
+ v3 = ptradd v0, v2
+ v4 = load.i8 notrap v3
+ v5 = uext.i32 v4
+ v6 = iconst.i32 3
+ v7 = icmp.eq v5, v6
+ brif v7, block1, block2
+block1:
+ v8 = load.i64 v0
+ v9 = sitofp.f64 v8
+ store v9, v1
+ v10 = iconst.i32 1
+ return v10
+block2:
+ v11 = iconst.i32 0
+ return v11
+}",
+        )
+        .unwrap();
+        assert!(TaggedConversion::analyze(&module.functions[0]).is_some());
+        module.functions[0].attrs.frame_pointer = true;
+        assert!(TaggedConversion::analyze(&module.functions[0]).is_none());
     }
 }

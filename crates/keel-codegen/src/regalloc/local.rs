@@ -233,6 +233,7 @@ impl Cache<'_> {
         }
         let mut operands = Vec::new();
         let mut retire = Vec::new();
+        let mut evicted_uses = Vec::new();
         let mut call_cursor = 0;
         for (ordinal, &inst) in insts.iter().enumerate() {
             if self.input.selection.covered(inst) {
@@ -248,8 +249,24 @@ impl Cache<'_> {
                     operands.push(op);
                 }
             });
-            for r in &mut self.registers {
-                r.pinned = false;
+            let gpr_effect = self.input.selection.gpr_effect(inst);
+            let forbidden = |loc: Loc| matches!(loc, Loc::Reg(r) if gpr_effect & 1u16.checked_shl(r.into()).unwrap_or(0) != 0);
+            // Before-copies run in parallel. A displaced input must read its
+            // original register, not a spill slot written by the same copies.
+            evicted_uses.clear();
+            for i in 0..self.registers.len() {
+                let reg = self.registers[i];
+                self.registers[i].pinned = forbidden(reg.loc);
+                if self.registers[i].pinned
+                    && let Some(part) = reg.part
+                {
+                    let live = self.needed(part, position);
+                    if live {
+                        self.save(i, inst);
+                    }
+                    self.forget(i);
+                    evicted_uses.push((part, reg.loc, reg.dirty && !live));
+                }
             }
             // Pin every resident input before choosing victims for missing ones.
             for op in &operands {
@@ -275,14 +292,22 @@ impl Cache<'_> {
                 } else {
                     let saved = next_call.is_some_and(|c| c < self.last[part.value.index()]);
                     let index = self.acquire(part, inst, position, saved);
-                    let home = self.home(part);
+                    let evicted = evicted_uses.iter().find(|&&(p, _, _)| p == part).copied();
                     if let Some(i) = index {
+                        let source = evicted.map_or_else(|| self.home(part), |(_, loc, _)| loc);
                         self.alloc
                             .edits
                             .instruction_mut(inst)
                             .before
-                            .push((self.registers[i].loc, home));
+                            .push((self.registers[i].loc, source));
                         self.registers[i].dirty = false;
+                    } else if let Some((_, old_loc, true)) = evicted {
+                        let home = self.home(part);
+                        self.alloc
+                            .edits
+                            .instruction_mut(inst)
+                            .before
+                            .push((home, old_loc));
                     }
                     index
                 };
@@ -325,7 +350,7 @@ impl Cache<'_> {
             // Inputs are read before results are written. Their registers can
             // now be reused, while any surviving dirty input is saved first.
             for r in &mut self.registers {
-                r.pinned = false;
+                r.pinned = forbidden(r.loc);
             }
             for op in &operands {
                 if op.kind != OperandKind::Def || !self.used[op.part.value.index()] {
@@ -371,5 +396,59 @@ impl Cache<'_> {
             // copies: an input may still be read from the retiring stack slot.
             self.free_slots.extend(retire.iter().copied());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_allocator_honors_gpr_effect_clobbers() {
+        let module = keel_ir::parse(
+            "func @f(i64, i64) -> i64 {
+block0(v0: i64, v1: i64):
+ v2 = iadd v0, v1
+ v3 = iadd v2, v0
+ return v3
+}",
+        )
+        .unwrap();
+        let func = &module.functions[0];
+        let block = func.entry_block().unwrap();
+        let insts = func.block_insts(block);
+        let mut selection = crate::select::Selection::default();
+        selection.default_gpr_effect = 1 << 2;
+        selection.declare_gpr_effect(insts[0], 1 << 2);
+        selection.declare_gpr_effect(insts[1], 0);
+        selection.declare_gpr_effect(insts[2], 0);
+        let pools = Pools {
+            caller_saved: &[2, 6],
+            callee_saved: &[3],
+            float_caller_saved: &[],
+            float_callee_saved: &[],
+        };
+        let input = AllocationInput {
+            func,
+            pools: &pools,
+            selection: &selection,
+            is_call: &|_| false,
+            returns_twice: &|_| false,
+        };
+        let alloc = allocate(&input);
+        alloc.validate(&input).unwrap();
+        let index = alloc.edits.instruction_index(insts[0]);
+        for part in [ValuePart::low(Value::new(0)), ValuePart::low(Value::new(1))] {
+            assert_ne!(
+                alloc.operand_loc(index, part, OperandKind::Use),
+                Some(Loc::Reg(2)),
+                "input {part:?} must not stay in clobbered register 2"
+            );
+        }
+        assert_ne!(
+            alloc.operand_loc(index, ValuePart::low(Value::new(2)), OperandKind::Def),
+            Some(Loc::Reg(2)),
+            "def must not be placed in clobbered register 2"
+        );
     }
 }

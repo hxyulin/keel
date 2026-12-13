@@ -192,6 +192,7 @@ fn encode(
     symbols: &crate::symbols::Symbols<'_>,
     model: CodeModel,
     stack_alignment: StackAlignment,
+    shared_library: bool,
 ) -> Option<Code> {
     if !scalar_signature(&func.sig) || func.personality.is_some() || !func.debug_vars.is_empty() {
         return None;
@@ -434,7 +435,7 @@ fn encode(
                     let operation = Symbolic::Address {
                         symbol: *symbol,
                         model,
-                        defined: symbols.defines(name),
+                        defined: super::symbol_is_dso_local(symbols, name, shared_library),
                     };
                     let length = operation.length();
                     sites.push(Site {
@@ -568,13 +569,18 @@ fn emit_site(
     symbols: &crate::symbols::Symbols<'_>,
     out: &mut Output,
     operation: Symbolic,
+    shared_library: bool,
 ) -> usize {
     use keel_asm_ir::x86::{Modifier, Opcode};
     let length = operation.length();
     match operation {
         Symbolic::Call(callee) => {
             let name = &func.callee(callee).name;
-            out.branch_to_function(Opcode::Call, name, !symbols.defines(name));
+            out.branch_to_function(
+                Opcode::Call,
+                name,
+                !super::symbol_is_dso_local(symbols, name, shared_library),
+            );
         }
         Symbolic::Memory(name) => {
             // Ordinary intrinsic lowering always uses the helper's PLT binding,
@@ -632,7 +638,7 @@ pub(super) fn emit(
     out: &mut Output,
     emission: crate::EmissionOptions,
 ) -> Option<usize> {
-    if func.attrs.frame_pointer {
+    if func.attrs.frame_pointer || func.attrs.naked || func.attrs.interrupt {
         return None;
     }
     let code = encode(
@@ -640,6 +646,7 @@ pub(super) fn emit(
         symbols,
         emission.x86_code_model.unwrap_or_default(),
         emission.x86_stack_alignment.unwrap_or_default(),
+        emission.shared_library,
     )?;
     super::function_entry(
         func,
@@ -669,7 +676,7 @@ pub(super) fn emit(
         .into_iter()
         .map(|site| (site.offset, site.operation));
     direct::emit_body(out, &code.bytes, unwind, events, sites, |out, site| {
-        emit_site(func, symbols, out, site)
+        emit_site(func, symbols, out, site, emission.shared_library)
     });
     out.label(format!(".L{}_end", func.name));
     if unwind {

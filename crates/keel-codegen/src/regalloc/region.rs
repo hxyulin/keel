@@ -126,6 +126,7 @@ fn repair_inner(
             let barrier = constrained
                 || (input.is_call)(d)
                 || d.is_terminator()
+                || input.selection.division_remainders.contains_key(&inst)
                 || matches!(
                     d,
                     InstData::InlineAsm { .. }
@@ -134,6 +135,7 @@ fn repair_inner(
                         | InstData::LandingPad { .. }
                         | InstData::X86RflagsRegion { .. }
                         | InstData::VaArg { .. }
+                        | InstData::AggregateVaArg { .. }
                 );
             if barrier || region.len() == MAX_REGION_INSTRUCTIONS {
                 apply(

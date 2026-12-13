@@ -16,6 +16,7 @@ use crate::stack_frame::SlotUses;
 pub(crate) struct InstKinds {
     pub inline_asm: bool,
     pub landing_pad: bool,
+    pub eh_typeid: bool,
     /// `call`, `call_indirect` or `invoke`.
     pub call: bool,
     /// `return_call` or `return_call_indirect`.
@@ -114,6 +115,7 @@ fn visit(
         }
         InstData::InlineAsm { .. } => kinds.inline_asm = true,
         InstData::LandingPad { .. } => kinds.landing_pad = true,
+        InstData::EhTypeid { .. } => kinds.eh_typeid = true,
         InstData::Call { func: callee, .. } | InstData::Invoke { func: callee, .. } => {
             kinds.call = true;
             slots.call(func.callee(*callee).sig.returns_twice);

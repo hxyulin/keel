@@ -190,9 +190,12 @@ impl AllocationInput<'_> {
             }
         }
         while effect != 0 {
-            let loc = Loc::Reg(effect.trailing_zeros() as u8);
+            let reg = effect.trailing_zeros() as u8;
+            let loc = Loc::Reg(reg);
             effect &= effect - 1;
-            if self.permits(loc) {
+            if self.permits(loc)
+                || self.selection.segment_gprs & 1u64.checked_shl(reg.into()).unwrap_or(0) != 0
+            {
                 visit(loc);
             }
         }
@@ -461,19 +464,36 @@ impl Allocation {
     /// liveness/interference and transfer dataflow (including returns-twice).
     pub fn validate(&self, input: &AllocationInput<'_>) -> Result<(), String> {
         let mask = |caller: &[u8], callee: &[u8]| {
-            caller.iter().chain(callee).fold(0u64, |bits, &r| {
-                bits | 1u64.checked_shl(r.into()).unwrap_or(0)
-            })
+            let mut bits = super::RegisterMask::default();
+            for &r in caller.iter().chain(callee) {
+                bits.insert(r);
+            }
+            bits
         };
         let gpr = mask(input.pools.caller_saved, input.pools.callee_saved);
         let fpr = mask(
             input.pools.float_caller_saved,
             input.pools.float_callee_saved,
         );
+        let spill_units = |ty: Type| {
+            if ty.is_vector() {
+                ty.bytes().unwrap().div_ceil(8)
+            } else {
+                1
+            }
+        };
         let valid_loc = |loc: Loc| match loc {
-            Loc::Reg(r) => gpr & 1u64.checked_shl(r.into()).unwrap_or(0) != 0,
-            Loc::FReg(r) => fpr & 1u64.checked_shl(r.into()).unwrap_or(0) != 0,
+            Loc::Reg(r) => gpr.contains(r),
+            Loc::FReg(r) => fpr.contains(r),
             Loc::Stack(s) => s < self.spill_slots,
+            Loc::Remat(value) => super::remat_recipe(input.func, value).is_some(),
+        };
+        let valid_for_type = |loc: Loc, ty: Type| match loc {
+            Loc::Reg(r) => !ty.is_float() && !ty.is_vector() && gpr.contains(r),
+            Loc::FReg(r) => (ty.is_float() || ty.is_vector()) && fpr.contains(r),
+            Loc::Stack(s) => s
+                .checked_add(spill_units(ty))
+                .is_some_and(|end| end <= self.spill_slots),
             Loc::Remat(value) => super::remat_recipe(input.func, value).is_some(),
         };
         let valid_edit = |loc: Loc, block: Block| {
@@ -487,7 +507,10 @@ impl Allocation {
             }
             if half.iter().enumerate().any(|(i, loc)| {
                 loc.is_some_and(|l| {
-                    !valid_loc(l) || matches!(l, Loc::Remat(v) if high != 0 || v.index() != i)
+                    let ty = input.func.value_type(Value::new(i));
+                    !valid_for_type(l, ty)
+                        || matches!(l, Loc::Remat(v) if high != 0 || v.index() != i)
+                        || (high != 0 && ty != Type::I128)
                 })
             }) {
                 return Err("allocator used a reserved register or invalid spill slot".into());
@@ -516,8 +539,14 @@ impl Allocation {
                     let mut found = false;
                     input.for_each_operand(inst, |op| {
                         if op.part == part && op.kind == kind {
-                            found = matches!(loc, Loc::Stack(_))
-                                || matches!(loc, Loc::FReg(_)) == op.float;
+                            found = match loc {
+                                Loc::Stack(s) => s
+                                    .checked_add(spill_units(op.ty))
+                                    .is_some_and(|end| end <= self.spill_slots),
+                                Loc::Remat(_) => true,
+                                Loc::Reg(_) => !op.float,
+                                Loc::FReg(_) => op.float,
+                            };
                         }
                     });
                     if !found {
@@ -530,10 +559,11 @@ impl Allocation {
             }
         }
         for (&(block, part), &loc) in &self.edits.params {
+            let ty = input.func.value_type(part.value);
             if !input.func.block_params(block).contains(&part.value)
-                || !valid_loc(loc)
+                || !valid_for_type(loc, ty)
                 || matches!(loc, Loc::Remat(_))
-                || (part.high && input.func.value_type(part.value) != Type::I128)
+                || (part.high && ty != Type::I128)
             {
                 return Err("invalid block parameter location".into());
             }
@@ -595,6 +625,10 @@ fn validate_moves(moves: &[Transfer], valid: &impl Fn(Loc) -> bool) -> Result<()
         if !valid(dst)
             || !valid(src)
             || matches!(dst, Loc::Remat(_))
+            || matches!(
+                (dst, src),
+                (Loc::Reg(_), Loc::FReg(_)) | (Loc::FReg(_), Loc::Reg(_))
+            )
             || moves[..i].iter().any(|&(d, _)| d == dst)
         {
             return Err("invalid allocation parallel copy".into());
@@ -757,5 +791,91 @@ block0(v0: i64, v1: i64):
             |loc| vector.push(loc),
         );
         assert_eq!(vector, [Loc::Reg(10), Loc::FReg(20), Loc::FReg(8)]);
+    }
+
+    #[test]
+    fn clobbers_include_segment_gprs_in_gpr_effect() {
+        let module = keel_ir::parse(SOURCE).unwrap();
+        let func = &module.functions[0];
+        let add = func.block_insts(func.entry_block().unwrap())[0];
+        let mut selection = Selection::default();
+        selection.segment_gprs = 1 << 2;
+        selection.declare_gpr_effect(add, 1 << 2);
+        let input = AllocationInput {
+            func,
+            pools: &POOLS,
+            selection: &selection,
+            is_call: &|_| false,
+            returns_twice: &|_| false,
+        };
+        let mut clobbers = Vec::new();
+        input.for_each_clobber(add, |loc| clobbers.push(loc));
+        assert_eq!(clobbers, [Loc::Reg(2)]);
+    }
+
+    #[test]
+    fn validate_checks_vector_spill_bounds_register_classes_and_high_registers() {
+        let module = keel_ir::parse(
+            "func @f(i64, i64x2) -> i64 {
+block0(v0: i64, v1: i64x2):
+ return v0
+}",
+        )
+        .unwrap();
+        let func = &module.functions[0];
+        let block = func.entry_block().unwrap();
+        let selection = Selection::default();
+        let high_pools = Pools {
+            caller_saved: &[70],
+            callee_saved: &[],
+            float_caller_saved: &[72],
+            float_callee_saved: &[],
+        };
+        let input = AllocationInput {
+            func,
+            pools: &high_pools,
+            selection: &selection,
+            is_call: &|_| false,
+            returns_twice: &|_| false,
+        };
+
+        // High register numbers (>= 64) are accepted when in pool, rejected when not.
+        let mut alloc = Allocation {
+            order: vec![block],
+            locs: [
+                vec![Some(Loc::Reg(70)), Some(Loc::FReg(72))],
+                vec![None, None],
+            ],
+            spill_slots: 2,
+            callee_saved_used: Vec::new(),
+            float_callee_saved_used: Vec::new(),
+            edits: AllocationEdits::default(),
+        };
+        alloc.validate(&input).unwrap();
+
+        // Unpooled register >= 64 (must not alias register 6 mod 64).
+        alloc.locs[0][0] = Some(Loc::Reg(71));
+        assert!(alloc.validate(&input).is_err());
+
+        // Class mismatch: FReg for integer value, Reg for vector value.
+        alloc.locs[0] = vec![Some(Loc::FReg(72)), Some(Loc::FReg(72))];
+        assert!(alloc.validate(&input).is_err());
+        alloc.locs[0] = vec![Some(Loc::Reg(70)), Some(Loc::Reg(70))];
+        assert!(alloc.validate(&input).is_err());
+
+        // Multi-slot vector spill: i64x2 needs 2 spill units, so Stack(1) with spill_slots == 2 overflows.
+        alloc.locs[0] = vec![Some(Loc::Reg(70)), Some(Loc::Stack(1))];
+        assert!(alloc.validate(&input).is_err());
+        alloc.locs[0] = vec![Some(Loc::Reg(70)), Some(Loc::Stack(0))];
+        alloc.validate(&input).unwrap();
+
+        // Cross-class parallel copy in edits is rejected.
+        let ret = func.block_insts(block)[0];
+        alloc
+            .edits
+            .instruction_mut(ret)
+            .before
+            .push((Loc::Reg(70), Loc::FReg(72)));
+        assert!(alloc.validate(&input).is_err());
     }
 }

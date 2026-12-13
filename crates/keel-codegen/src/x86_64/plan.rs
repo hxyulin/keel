@@ -1050,12 +1050,18 @@ pub(super) fn audit_scalar(
                     }
                     match op {
                         BinaryOp::Iadd
-                        | BinaryOp::Isub
                         | BinaryOp::Imul
                         | BinaryOp::Ptradd
                         | BinaryOp::And
                         | BinaryOp::Or
                         | BinaryOp::Xor => 0,
+                        BinaryOp::Isub => {
+                            if selection.division_remainders.contains_key(&inst) {
+                                1 << RDX
+                            } else {
+                                0
+                            }
+                        }
                         BinaryOp::Shl
                         | BinaryOp::Ushr
                         | BinaryOp::Sshr
@@ -1078,8 +1084,7 @@ pub(super) fn audit_scalar(
                             }
                         }
                         BinaryOp::Sdiv | BinaryOp::Srem | BinaryOp::Udiv | BinaryOp::Urem
-                            if reducible_divisor(func, func.inst_data(inst)).is_none()
-                                && !selection.division_remainders.contains_key(&inst) =>
+                            if reducible_divisor(func, func.inst_data(inst)).is_none() =>
                         {
                             (1 << RAX) | (1 << RDX)
                         }

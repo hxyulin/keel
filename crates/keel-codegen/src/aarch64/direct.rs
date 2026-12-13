@@ -657,7 +657,7 @@ pub(super) fn emit(
     linux: bool,
     emission: crate::EmissionOptions,
 ) -> Option<usize> {
-    if func.attrs.frame_pointer {
+    if func.attrs.frame_pointer || func.attrs.naked || func.attrs.interrupt {
         return None;
     }
     // Keep the ordinary ABI rejection contract: external Darwin C calls need

@@ -675,6 +675,32 @@ impl<R: AsRef<[(u32, u32)]>> Interval<R> {
     }
 }
 
+/// A fixed scratch register cannot hold a live value at either the read
+/// or the write point of an instruction that clobbers it.
+fn forbidden_gprs(
+    ty: Type,
+    mut possible: u16,
+    points: &[Vec<u32>; 16],
+    ranges: &[(u32, u32)],
+) -> u16 {
+    if possible == 0 || ty.is_float() || ty.is_vector() {
+        return 0;
+    }
+    let mut forbidden = 0;
+    while possible != 0 {
+        let register = possible.trailing_zeros() as usize;
+        possible &= possible - 1;
+        let effects = &points[register];
+        if ranges.iter().any(|&(from, to)| {
+            let first = effects.partition_point(|&point| point.saturating_add(1) < from);
+            effects.get(first).is_some_and(|&point| point <= to)
+        }) {
+            forbidden |= 1 << register;
+        }
+    }
+    forbidden
+}
+
 fn push_intervals<R: Clone>(
     intervals: &mut Vec<Interval<R>>,
     value: Value,
@@ -682,6 +708,7 @@ fn push_intervals<R: Clone>(
     ranges: R,
     crosses_call: bool,
     preserved_gprs: u64,
+    forbidden_gprs: u16,
 ) {
     if ty == Type::F80 {
         return; // No register holds one; `x86_64::f80` gives it a home.
@@ -693,7 +720,7 @@ fn push_intervals<R: Clone>(
         ranges,
         crosses_call,
         preserved_gprs,
-        forbidden_gprs: 0,
+        forbidden_gprs,
         float: ty.is_float() || vector,
         vector,
         spill_units: if vector {
@@ -834,6 +861,7 @@ fn build_fast_intervals(
             calls,
             preserved_calls,
             twice,
+            gpr_effect_points,
             ..
         } = scratch;
         let mut intervals = Vec::new();
@@ -864,13 +892,21 @@ fn build_fast_intervals(
                     (range, preserved)
                 };
                 let value = Value::new(index);
+                let ty = func.value_type(value);
+                let forbidden = forbidden_gprs(
+                    ty,
+                    selection.default_gpr_effect,
+                    gpr_effect_points,
+                    &[range],
+                );
                 push_intervals(
                     &mut intervals,
                     value,
-                    func.value_type(value),
+                    ty,
                     [range],
                     across_call,
                     mask,
+                    forbidden,
                 );
             }
         }
@@ -910,9 +946,13 @@ fn fast_scan_with_priority<'a>(
         } else {
             (pools.caller_saved, pools.callee_saved, Loc::Reg)
         };
+        let gpr_allowed =
+            |r: u8| cur.float || cur.forbidden_gprs & 1u16.checked_shl(r.into()).unwrap_or(0) == 0;
         let caller_allowed = |r: u8| {
-            !cur.crosses_call
-                || !cur.float && (cur.preserved_gprs & 1u64.checked_shl(r.into()).unwrap_or(0) != 0)
+            gpr_allowed(r)
+                && (!cur.crosses_call
+                    || !cur.float
+                        && (cur.preserved_gprs & 1u64.checked_shl(r.into()).unwrap_or(0) != 0))
         };
         let callee = if cur.crosses_call && cur.vector {
             &[][..]
@@ -929,7 +969,7 @@ fn fast_scan_with_priority<'a>(
             .iter()
             .copied()
             .filter(|&r| caller_allowed(r))
-            .chain(callee.iter().copied())
+            .chain(callee.iter().copied().filter(|&r| gpr_allowed(r)))
             .find(|&r| !occupied.contains(r));
         if let Some(r) = free {
             let reg = class(r);
@@ -941,10 +981,10 @@ fn fast_scan_with_priority<'a>(
             .iter()
             .enumerate()
             .filter(|(_, (iv, reg))| {
+                let r = register_number(*reg);
                 iv.float == cur.float
-                    && (caller.contains(&register_number(*reg))
-                        && caller_allowed(register_number(*reg))
-                        || callee.contains(&register_number(*reg)))
+                    && (caller.contains(&r) && caller_allowed(r)
+                        || callee.contains(&r) && gpr_allowed(r))
             })
             .max_by(|(_, (a, _)), (_, (b, _))| priority(b, a))
             .map(|(i, _)| i);
@@ -1485,33 +1525,21 @@ fn intervals_from_liveness(
         };
         let value = Value::new(i);
         let ty = func.value_type(value);
-        let mut possible = selection.default_gpr_effect;
-        let mut forbidden = 0;
-        if !ty.is_float() && !ty.is_vector() {
-            while possible != 0 {
-                let register = possible.trailing_zeros() as usize;
-                possible &= possible - 1;
-                let points = &gpr_effect_points[register];
-                if ranges.iter().any(|&(from, to)| {
-                    let first = points.partition_point(|&point| point.saturating_add(1) < from);
-                    points.get(first).is_some_and(|&point| point <= to)
-                }) {
-                    forbidden |= 1 << register;
-                }
-            }
-        }
-        let begin = intervals.len();
+        let forbidden = forbidden_gprs(
+            ty,
+            selection.default_gpr_effect,
+            gpr_effect_points,
+            ranges.as_ref(),
+        );
         push_intervals(
             &mut intervals,
             value,
-            func.value_type(value),
+            ty,
             ranges,
             across_call,
             preserved_gprs,
+            forbidden,
         );
-        for interval in &mut intervals[begin..] {
-            interval.forbidden_gprs = forbidden;
-        }
     }
     intervals
 }
@@ -2876,6 +2904,49 @@ block0(v0: i64,v1: i64):
             let two_read = allocate(&all_read);
             assert!(two_read.loc(Value::new(0)).is_some());
             assert!(two_read.loc(Value::new(1)).is_some());
+        }
+    }
+
+    #[test]
+    fn fast_tier_honors_forbidden_gprs() {
+        let module = keel_ir::parse(
+            "func @f(i64, i64) -> i64 {
+block0(v0: i64, v1: i64):
+ v2 = iadd v0, v1
+ v3 = iadd v2, v0
+ return v3
+}",
+        )
+        .unwrap();
+        let func = &module.functions[0];
+        let block = func.entry_block().unwrap();
+        let insts = func.block_insts(block);
+        let mut selection = crate::select::Selection::default();
+        selection.default_gpr_effect = 1 << 2;
+        selection.declare_gpr_effect(insts[0], 1 << 2);
+        selection.declare_gpr_effect(insts[1], 0);
+        selection.declare_gpr_effect(insts[2], 0);
+        let pools = Pools {
+            caller_saved: &[2, 6],
+            callee_saved: &[],
+            float_caller_saved: &[],
+            float_callee_saved: &[],
+        };
+        let alloc = allocate_tier(
+            func,
+            &pools,
+            |_| false,
+            |_| false,
+            &selection,
+            AllocationTier::Fast,
+        );
+        // v0, v1, and v2 all overlap insts[0] which clobbers register 2.
+        for v in [0, 1, 2] {
+            assert_ne!(
+                alloc.loc(Value::new(v)),
+                Some(Loc::Reg(2)),
+                "v{v} must not be assigned forbidden register 2"
+            );
         }
     }
 }

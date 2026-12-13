@@ -47,7 +47,7 @@ impl FunctionCompiler<'_> {
         // first word points to itself. An executable knows the
         // offsets of its own at link time (local-exec); others, and all
         // of a shared library's, come from the GOT (initial-exec).
-        let defined = self.symbols.defines(name);
+        let dso_local = symbol_is_dso_local(self.symbols, name, self.shared_library);
         // Intel operand syntax reserves names such as `offset`, `ptr`
         // and register names. Quoting keeps C symbols unambiguous.
         let name = name.to_owned();
@@ -64,7 +64,7 @@ impl FunctionCompiler<'_> {
                     asm_arg(symbol_address(&name, Modifier::None)),
                 ],
             );
-        } else if thread_local && defined && !self.shared_library {
+        } else if thread_local && dso_local && !self.shared_library {
             self.emit(
                 Opcode::Mov,
                 [asm_arg(r64(d)), asm_arg(sized(fs_zero(), 64))],
@@ -88,7 +88,7 @@ impl FunctionCompiler<'_> {
                 Opcode::Add,
                 [asm_arg(r64(d)), asm_arg(sized(fs_zero(), 64))],
             );
-        } else if defined {
+        } else if dso_local {
             self.emit(
                 Opcode::Lea,
                 [
@@ -121,7 +121,7 @@ impl FunctionCompiler<'_> {
                     .collect();
                 self.parallel_copy(&moves);
                 let name = if ty == Type::F32 { "fmaf" } else { "fma" };
-                self.emit(Opcode::Call, [asm_arg(symbol_address(name, Modifier::Plt))]);
+                self.call_function(Opcode::Call, name);
                 self.call_result(result, None);
             },
             InstData::Binary { .. } if self.selection.division_remainders.contains_key(&inst) => {

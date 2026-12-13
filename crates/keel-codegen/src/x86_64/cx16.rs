@@ -38,7 +38,7 @@ impl FunctionCompiler<'_> {
             _ => unreachable!("not an i128 atomic"),
         };
         let vector = |base: u8| sized(memory(r64(base), 0), 128);
-        if self.features.avx {
+        if self.features.avx && !self.func.attrs.x86_no_sse {
             match *data {
                 InstData::AtomicLoad { .. } => {
                     let base = self.use_reg(addr, S3);

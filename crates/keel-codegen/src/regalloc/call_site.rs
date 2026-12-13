@@ -78,7 +78,7 @@ fn cost(input: &AllocationInput<'_>, allocation: &Allocation, weights: &[u32]) -
                             allocation.operand_loc(index, part(f.resolve(arg)), OperandKind::Use);
                         // Selected operands include edge arguments. Replace
                         // that read estimate with the actual parallel copy.
-                        count -= src.map_or(0, memory);
+                        count = count.saturating_sub(src.map_or(0, memory));
                         let (Some(dst), Some(src)) =
                             (allocation.param_loc(dest.block, part(param)), src)
                         else {
@@ -339,11 +339,15 @@ fn offer_float_registers(
     let mut totals = vec![(0, 0)];
     for call in calls {
         let (traffic, fixed) = totals[totals.len() - 1];
-        let weight = weights[input.func.inst_block(call.inst).index()];
-        totals.push((
-            traffic + 2 * u64::from(weight),
-            fixed + u32::from(!call.split),
-        ));
+        if (input.is_call)(input.func.inst_data(call.inst)) {
+            let weight = weights[input.func.inst_block(call.inst).index()];
+            totals.push((
+                traffic + 2 * u64::from(weight),
+                fixed + u32::from(!call.split),
+            ));
+        } else {
+            totals.push((traffic, fixed));
+        }
     }
     for iv in intervals.iter_mut().filter(|iv| eligible(iv)) {
         let mut traffic = 0;
@@ -386,9 +390,9 @@ fn protect(
         let Some(register) = allocation.locs[iv.half][iv.value.index()] else {
             continue;
         };
-        let bit = match register {
+        let (bit, is_float) = match register {
             Loc::Reg(r) if input.pools.caller_saved.contains(&r) => {
-                1u64.checked_shl(r.into()).unwrap_or(0)
+                (1u64.checked_shl(r.into()).unwrap_or(0), false)
             }
             // Scratch sequences preserve floating-point registers, and only
             // `offer_float_registers` lets a value in one cross a call.
@@ -396,13 +400,17 @@ fn protect(
                 if input.pools.float_callee_saved.is_empty()
                     && input.pools.float_caller_saved.contains(&r) =>
             {
-                0
+                (0, true)
             }
             _ => continue,
         };
         for index in iv.ranges.iter().flat_map(|&range| crossed(calls, range)) {
             let call = &calls[index];
-            if split && call.split && call.preserved & bit == 0 {
+            if split
+                && call.split
+                && (!is_float || (input.is_call)(input.func.inst_data(call.inst)))
+                && call.preserved & bit == 0
+            {
                 live[index].push((register, iv_index));
             }
         }
@@ -801,5 +809,90 @@ block0(v0:i64,v1:ptr,v2:f32x4):
                 }
             }
         }
+    }
+
+    #[test]
+    fn scratch_sequences_do_not_save_fp_registers_and_cost_does_not_underflow() {
+        // Scratch (i128) non-call sequence with float_callee_saved empty:
+        // a live float value across an i128 op must NOT get saved/restored.
+        let module = keel_ir::parse(
+            "func @f(f64, i128, i128) -> f64 {
+block0(v0: f64, v1: i128, v2: i128):
+ v3 = iadd v1, v2
+ v4 = fadd v0, v0
+ return v4
+}",
+        )
+        .unwrap();
+        let func = &module.functions[0];
+        let pools = Pools {
+            caller_saved: &[0, 1, 2, 3, 9, 10],
+            callee_saved: &[19, 20],
+            float_caller_saved: &[0, 1, 2],
+            float_callee_saved: &[],
+        };
+        let selection = crate::select::Selection::default();
+        let input = AllocationInput {
+            func,
+            pools: &pools,
+            selection: &selection,
+            is_call: &|d| matches!(d, InstData::Call { .. }),
+            returns_twice: &|_| false,
+        };
+        let alloc = allocate(&input, AllocationTier::Bounded, true).expect("i128 scratch plan");
+        alloc.validate(&input).unwrap();
+        let i128_add = func.block_insts(func.entry_block().unwrap())[0];
+        if let Some(index) = alloc.edits.instruction_index(i128_add) {
+            let edit = alloc.edits.instruction(index);
+            assert!(
+                edit.before
+                    .iter()
+                    .chain(&edit.after)
+                    .all(|&(d, s)| !matches!(d, Loc::FReg(_)) && !matches!(s, Loc::FReg(_))),
+                "non-call scratch sequence should not save/restore FP registers: {edit:?}"
+            );
+        }
+
+        // Duplicate edge arguments whose operand list was overridden (or shorter
+        // than branch_dests args) must not underflow `cost()`.
+        let edge_mod = keel_ir::parse(
+            "func @g(i64) -> i64 {
+block0(v0: i64):
+ jump block1(v0, v0)
+block1(v1: i64, v2: i64):
+ v3 = iadd v1, v2
+ return v3
+}",
+        )
+        .unwrap();
+        let ef = &edge_mod.functions[0];
+        let b0 = ef.entry_block().unwrap();
+        let jmp = ef.block_insts(b0)[0];
+        let mut esel = crate::select::Selection::default();
+        esel.set_operands(jmp, vec![]);
+        let einput = AllocationInput {
+            func: ef,
+            pools: &pools,
+            selection: &esel,
+            is_call: &|_| false,
+            returns_twice: &|_| false,
+        };
+        let ealloc = Allocation {
+            order: ef.blocks().collect(),
+            locs: [
+                vec![
+                    Some(Loc::Stack(0)),
+                    Some(Loc::Reg(9)),
+                    Some(Loc::Reg(10)),
+                    Some(Loc::Reg(9)),
+                ],
+                vec![None; 4],
+            ],
+            spill_slots: 1,
+            callee_saved_used: Vec::new(),
+            float_callee_saved_used: Vec::new(),
+            edits: AllocationEdits::default(),
+        };
+        let _ = cost(&einput, &ealloc, &[1, 1]);
     }
 }

@@ -567,3 +567,105 @@ done:
         }
     }
 }
+
+#[test]
+fn division_remainder_and_aggregate_va_arg_act_as_region_barriers() {
+    // A division_remainders root consumes RDX left by the preceding division;
+    // region repair must never attach `before` transfers to it.
+    let module = keel_ir::parse(
+        "func @f(i64, i64, i64) -> i64 {
+block0(v0: i64, v1: i64, v2: i64):
+ v3 = sdiv v0, v1
+ v4 = imul v3, v1
+ v5 = isub v0, v4
+ v6 = iadd v5, v2
+ v7 = iadd v6, v2
+ v8 = iadd v7, v2
+ return v8
+}",
+    )
+    .unwrap();
+    let func = &module.functions[0];
+    let block = func.entry_block().unwrap();
+    let insts = func.block_insts(block);
+    let mut selection = Selection::compute(func, crate::select::Target::X86);
+    assert!(selection.division_remainders.contains_key(&insts[2]));
+    selection.default_gpr_effect = (1 << 0) | (1 << 1) | (1 << 2);
+    selection.declare_gpr_effect(insts[0], (1 << 0) | (1 << 2));
+    selection.declare_gpr_effect(insts[2], 1 << 2);
+    let pools = Pools {
+        caller_saved: &[2, 6, 7],
+        callee_saved: &[],
+        float_caller_saved: &[],
+        float_callee_saved: &[],
+    };
+    let input = AllocationInput {
+        func,
+        pools: &pools,
+        selection: &selection,
+        is_call: &|_| false,
+        returns_twice: &|_| false,
+    };
+    let all_spilled = |input: &AllocationInput<'_>| {
+        let f = input.func;
+        let cfg = ControlFlowGraph::compute(f);
+        let order = cfg.reverse_postorder(f);
+        let intervals = build_intervals(
+            f,
+            &cfg,
+            &order,
+            input.is_call,
+            input.returns_twice,
+            input.selection,
+        );
+        let mut locs = [vec![None; f.num_values()], vec![None; f.num_values()]];
+        let mut slots = 0;
+        for interval in &intervals {
+            locs[interval.half][interval.value.index()] = Some(Loc::Stack(slots));
+            slots += interval.spill_units;
+        }
+        (
+            baseline_allocation(order, locs, slots, input.pools),
+            intervals,
+        )
+    };
+    let (baseline, intervals) = all_spilled(&input);
+    let repaired = super::repair_free(&input, baseline, &intervals);
+    assert!(
+        repaired.edits.instruction_index(insts[2]).is_none(),
+        "division_remainders root must not receive region edits"
+    );
+    repaired.validate(&input).unwrap();
+
+    // AggregateVaArg must also break regions rather than spanning or editing it.
+    let va_module = keel_ir::parse(
+        "func @g(ptr, i64) -> i64 {
+ ss0 = stack_slot 24, align 8
+block0(v0: ptr, v1: i64):
+ v2 = iadd v1, v1
+ v3 = va_arg_aggregate { i64, i64, i64 }, v0, ss0
+ v4 = iadd v2, v1
+ v5 = iadd v4, v1
+ return v5
+}",
+    )
+    .unwrap();
+    let func = &va_module.functions[0];
+    let block = func.entry_block().unwrap();
+    let va_inst = func.block_insts(block)[1];
+    let selection = Selection::default();
+    let input = AllocationInput {
+        func,
+        pools: &pools,
+        selection: &selection,
+        is_call: &|_| false,
+        returns_twice: &|_| false,
+    };
+    let (baseline, intervals) = all_spilled(&input);
+    let repaired = super::repair_free(&input, baseline, &intervals);
+    assert!(
+        repaired.edits.instruction_index(va_inst).is_none(),
+        "AggregateVaArg must be a region barrier"
+    );
+    repaired.validate(&input).unwrap();
+}
