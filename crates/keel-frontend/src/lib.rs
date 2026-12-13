@@ -622,11 +622,14 @@ impl<'f> FunctionBuilder<'f> {
             }
             Type::F32 => self.func.ins(at).f32const(0.0),
             Type::F64 => self.func.ins(at).f64const(0.0),
+            Type::F80 => self.func.ins(at).f80const(0, 0),
             Type::Vector(shape) => {
                 let lane = self.zero(block, shape.lane_type());
                 self.func.ins(at).vsplat(ty, lane)
             }
-            _ => self.func.ins(at).iconst(ty, 0),
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 => {
+                self.func.ins(at).iconst(ty, 0)
+            }
         }
     }
 

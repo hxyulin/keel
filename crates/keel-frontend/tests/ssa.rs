@@ -644,3 +644,22 @@ fn cleanup_labels_need_no_parameters() {
         assert!(func.block_params(label).is_empty(), "{func}");
     }
 }
+
+#[test]
+fn use_before_definition_f80_emits_f80const() {
+    let mut func = Function::new("f80_zero", sig(&[], &[Type::F80]));
+    let mut b = FunctionBuilder::new(&mut func);
+    let entry = b.create_block();
+    let x = b.declare_var(Type::F80);
+
+    b.switch_to_block(entry);
+    b.seal_block(entry);
+    let value = b.use_var(x);
+    b.ins().return_(&[value]);
+    b.finalize();
+
+    verify(&func).unwrap();
+    let text = func.to_string();
+    assert!(text.contains("fconst.f80"), "{text}");
+    assert!(!text.contains("iconst.f80"), "{text}");
+}
