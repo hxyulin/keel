@@ -741,6 +741,7 @@ register_passes! {
         "replace branches around cheap arms with selects",
         |f, context| select_arms::run(f, context.target),
     ),
+    SELECT_ARMS_FOLD = &select_arms::SELECT_ARMS_FOLD,
     LOAD_REUSE = &load_reuse::LOAD_REUSE,
     DEBUG_LOAD_REUSE = &BuiltinPass::new(
         "debug-load-reuse",
@@ -1068,7 +1069,7 @@ const BALANCED_PARTS: &[&[&str]] = &[
         "range-checks",
         "switch-tables",
         "thread-boolean-edges",
-        "select-arms",
+        "select-arms-fold",
         "loop-rotate-reuse",
         "terminal-merge",
         "gcm-balanced",
@@ -1205,7 +1206,7 @@ const FULL_EPILOGUE: [&str; 41] = [
     "range-checks",
     "switch-tables",
     "thread-boolean-edges",
-    "select-arms",
+    "select-arms-fold",
     "loop-addresses",
     "debug-load-reuse",
 ];

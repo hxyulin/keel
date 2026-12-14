@@ -210,6 +210,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `branch-facts` | Fold branches and selections whose integer comparison the edges into their block decide |
 | `range-checks` | Merge two successive tests of one value against constants into one comparison, as in `c >= 'a' && c <= 'z'`, and tests for both cases of a letter |
 | `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants and comparisons; joins of floats convert on AArch64, and on x86-64 after a float comparison |
+| `select-arms-fold` | `select-arms`, then branch folding and a second `select-arms` in the functions it changed |
 | `fold-zero-byte-suffix` | Replace six zero-byte steps in a guarded wrapping xor-and-multiply recurrence with one multiply |
 | `range-facts` (opt-in) | Extend branch facts with scoped constant bounds and bounded integer arithmetic |
 | `outline-cold` | Tail-outline bounded terminal panic records into private cold helpers |
@@ -273,7 +274,11 @@ inside other passes:
 `instcombine` first replaces a condition computed by selecting between literals
 with a direct test: it evaluates the expression for every way in which the two
 compared values can be ordered. `simplify-cfg` does the same for a `switch`, so a
-match on a three-way comparison becomes one or two branches.
+match on a three-way comparison becomes one or two branches. The three-way
+result is often a block parameter until `select-arms` turns it into selects.
+Balanced and Full therefore run `select-arms-fold`, which folds branches again
+in the functions that `select-arms` changed. It does not merge or bypass
+blocks. Size creates no selects, so its three-way matches keep their `switch`.
 
 `instcombine` uses a consumer worklist, so a substitution exposes further folds
 regardless of block layout. Integer rules follow wrapping arithmetic. Division

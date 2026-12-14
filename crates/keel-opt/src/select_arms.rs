@@ -22,6 +22,26 @@ const BODY: usize = SELECTS + 2 * WORK;
 /// The edge count of a join that the blocks before it absorb at the end.
 const LONG: u32 = u32::MAX;
 
+/// A select can feed a test that folds, such as the `switch` on a three-way
+/// comparison, and the folded branch can have cheap arms again. The pass
+/// folds branches only: the rest of `simplify-cfg` would also merge and bypass
+/// blocks that have nothing to do with a select. Functions that `select-arms`
+/// leaves alone skip all of it.
+pub(crate) static SELECT_ARMS_FOLD: crate::BuiltinPass = crate::BuiltinPass::new(
+    "select-arms-fold",
+    "replace branches around cheap arms with selects, then fold the tests that read them",
+    |f, context| {
+        if !run(f, context.target) {
+            return false;
+        }
+        if crate::simplify_cfg::fold_tests(f) {
+            run(f, context.target);
+            crate::dce::run(f);
+        }
+        true
+    },
+);
+
 pub(crate) fn run(f: &mut Function, target: VectorTarget) -> bool {
     let mut edges = Scratch::filled(f.num_blocks(), 0u32);
     if let Some(entry) = f.entry_block() {
@@ -358,6 +378,154 @@ mod tests {
         let mut module = keel_ir::parse(source).unwrap();
         assert!(run(&mut module.functions[0], VectorTarget::Portable));
         keel_ir::verify_module(&module).unwrap();
+    }
+
+    /// `Ord::cmp` followed by a match that keeps the larger value.
+    const THREE_WAY: &str = "func @run(i32, i32) -> i32 {
+        block0(v0: i32, v1: i32):
+            v2 = icmp.ult v0, v1
+            brif v2, block1, block2
+        block1:
+            v3 = iconst.i32 -1
+            jump block5(v3)
+        block2:
+            v4 = icmp.eq v0, v1
+            brif v4, block3, block4
+        block3:
+            v5 = iconst.i32 0
+            jump block5(v5)
+        block4:
+            v6 = iconst.i32 1
+            jump block5(v6)
+        block5(v7: i32):
+            switch v7, block6(v0), [-1: block6(v1), 0: block6(v1)]
+        block6(v8: i32):
+            return v8
+        }";
+
+    fn passes(source: &str, passes: &[&str]) -> String {
+        let mut module = keel_ir::parse(source).unwrap();
+        crate::run_passes(&mut module, passes).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        module.to_string()
+    }
+
+    #[test]
+    fn the_fold_pass_removes_a_match_on_selected_constants() {
+        let before = keel_ir::parse(THREE_WAY).unwrap();
+        let plain = passes(THREE_WAY, &["select-arms"]);
+        assert!(plain.contains("switch"), "{plain}");
+        let mut after = before.clone();
+        crate::run_passes(&mut after, &["select-arms-fold"]).unwrap();
+        keel_ir::verify_module(&after).unwrap();
+        let text = after.to_string();
+        assert!(!text.contains("switch") && !text.contains("brif"), "{text}");
+        assert_eq!(text.matches("select").count(), 1, "{text}");
+        assert_eq!(text.matches("icmp").count(), 1, "{text}");
+        for (a, b) in [(0, 0), (0, 1), (1, 0), (7, u32::MAX), (u32::MAX, 7)] {
+            let [old, new] = [&before, &after]
+                .map(|m| Interpreter::new(m).call("run", &[Val::I32(a), Val::I32(b)]));
+            assert_eq!(old, new, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn the_fold_pass_leaves_other_functions_to_select_arms() {
+        // The selects feed nothing that folds: the output is that of
+        // `select-arms`, including the blocks it does not merge.
+        assert_eq!(
+            passes(CLAMP, &["select-arms-fold"]),
+            passes(CLAMP, &["select-arms"])
+        );
+        // No arm converts, so the switch on constants that `simplify-cfg`
+        // could fold stays for the pass that owns it.
+        let source = "func @run(i32, ptr) -> i32 {
+        block0(v0: i32, v1: ptr):
+            v2 = iconst.i32 1
+            switch v2, block1, [1: block2]
+        block1:
+            v3 = load.i32 v1
+            return v3
+        block2:
+            return v0
+        }";
+        let before = keel_ir::parse(source).unwrap().to_string();
+        assert_eq!(passes(source, &["select-arms-fold"]), before);
+        assert_ne!(passes(source, &["simplify-cfg"]), before);
+    }
+
+    #[test]
+    fn the_fold_pass_removes_a_default_that_no_ordering_reaches() {
+        let source = THREE_WAY
+            .replace("(i32, i32)", "(i32, i32, ptr)")
+            .replace("v1: i32)", "v1: i32, v9: ptr)")
+            .replace(
+                "switch v7, block6(v0), [-1: block6(v1), 0: block6(v1)]",
+                "switch v7, block7, [-1: block6(v1), 0: block6(v1), 1: block6(v0)]
+        block7:
+            v10 = load.i32 v9
+            return v10",
+            );
+        let text = passes(&source, &["select-arms-fold"]);
+        assert!(!text.contains("switch") && !text.contains("load"), "{text}");
+        assert_eq!(text.matches("select").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn the_fold_pass_retires_an_eh_typeid_whose_last_pad_it_removes() {
+        // The default that no ordering reaches holds the only invoke that
+        // unwinds to the pad catching @B. The handler it shares with the
+        // other pad still asks for the selector of @B.
+        let source = "decl @personality()
+        decl @may(i64) -> i64
+        decl data @A
+        decl data @B
+        func @run(i64, i64) -> i64 personality @personality {
+        block0(v0: i64, v1: i64):
+            v2 = invoke @may(v0), block1, block9
+        block1:
+            v3 = icmp.ult v0, v1
+            brif v3, block2, block3
+        block2:
+            v4 = iconst.i32 -1
+            jump block6(v4)
+        block3:
+            v5 = icmp.eq v0, v1
+            brif v5, block4, block5
+        block4:
+            v6 = iconst.i32 0
+            jump block6(v6)
+        block5:
+            v7 = iconst.i32 1
+            jump block6(v7)
+        block6(v8: i32):
+            switch v8, block7, [-1: block8(v1), 0: block8(v1), 1: block8(v0)]
+        block7:
+            v9 = invoke @may(v2), block8(v9), block10
+        block8(v10: i64):
+            return v10
+        block9:
+            v11, v12 = landingpad catch @A, catch null
+            jump block11(v12)
+        block10:
+            v13, v14 = landingpad catch @B, catch null
+            jump block11(v14)
+        block11(v15: i32):
+            v16 = eh_typeid @B
+            v17 = icmp.eq v15, v16
+            brif v17, block12, block13
+        block12:
+            v18 = iconst.i64 100
+            return v18
+        block13:
+            v19 = iconst.i64 200
+            return v19
+        }";
+        // `passes` verifies the result: a stranded eh_typeid fails there.
+        let text = passes(source, &["select-arms-fold"]);
+        assert!(!text.contains("switch"), "{text}");
+        assert_eq!(text.matches("landingpad").count(), 1, "{text}");
+        assert!(!text.contains("eh_typeid"), "{text}");
     }
 
     #[test]

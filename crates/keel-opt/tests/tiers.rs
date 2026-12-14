@@ -240,3 +240,43 @@ block2:
         }
     }
 }
+
+#[test]
+fn balanced_and_full_fold_a_match_on_a_three_way_comparison() {
+    // `Ord::cmp` followed by a match that keeps the larger value. The
+    // three-way result is a block parameter until `select-arms` runs, so the
+    // match folds only if CFG cleanup follows it.
+    let source = "func @larger(i32, i32) -> i32 {
+block0(v0: i32, v1: i32):
+ v2 = icmp.ult v0, v1
+ brif v2, block1, block2
+block1:
+ v3 = iconst.i32 -1
+ jump block5(v3)
+block2:
+ v4 = icmp.eq v0, v1
+ brif v4, block3, block4
+block3:
+ v5 = iconst.i32 0
+ jump block5(v5)
+block4:
+ v6 = iconst.i32 1
+ jump block5(v6)
+block5(v7: i32):
+ switch v7, block6(v0), [-1: block6(v1), 0: block6(v1)]
+block6(v8: i32):
+ return v8
+}";
+    let original = keel_ir::parse(source).unwrap();
+    for tier in [OptimizationTier::Balanced, OptimizationTier::Full] {
+        let mut module = original.clone();
+        keel_opt::optimize_with_tier(&mut module, tier).unwrap();
+        let text = module.to_string();
+        assert!(!text.contains("switch") && !text.contains("brif"), "{text}");
+        assert_eq!(text.matches("icmp.").count(), 1, "{tier:?} {text}");
+        assert_eq!(text.matches("select").count(), 1, "{tier:?} {text}");
+        for (a, b) in [(0, 0), (0, 1), (1, 0), (7, u64::from(u32::MAX))] {
+            assert_eq!(support::execute(&module.functions[0], &[a, b]), a.max(b));
+        }
+    }
+}

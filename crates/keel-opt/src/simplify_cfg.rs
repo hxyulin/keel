@@ -112,6 +112,16 @@ pub(crate) fn fold_empty_countdowns(f: &mut Function) -> bool {
     changed
 }
 
+/// Step 1 alone, then step 3 for the blocks it disconnected. No block is
+/// bypassed or merged.
+pub(crate) fn fold_tests(func: &mut Function) -> bool {
+    let changed = fold_branches(func);
+    if changed {
+        remove_unreachable(func);
+    }
+    changed
+}
+
 pub(crate) fn fold_branches(func: &mut Function) -> bool {
     let mut changed = false;
     let mut blocks: Scratch<Block> = Scratch::new();
