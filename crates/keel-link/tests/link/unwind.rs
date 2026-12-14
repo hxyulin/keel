@@ -457,6 +457,24 @@ fn object_defined_personality_gets_a_got_slot() {
     assert_eq!(entries[0].1 >> 24, 0x54);
 }
 
+/// An image has three personality slots. The error names the routine and
+/// the object that brought the fourth.
+#[test]
+fn fourth_personality_is_named() {
+    let mut source = String::from(".text\n.globl _main\n_main:\nret\n");
+    for i in 0..4 {
+        source.push_str(&format!("_f{i}:\nret\n_own{i}:\nret\n"));
+    }
+    source.push_str(".section __LD,__compact_unwind\n");
+    for i in 0..4 {
+        source.push_str(&format!(
+            ".quad _f{i}\n.long 4\n.long 0x04000000\n.quad _own{i}\n.quad 0\n"
+        ));
+    }
+    let err = link(&source).unwrap_err().to_string();
+    assert!(err.contains("unwind.o: `_own3`"), "{err}");
+}
+
 #[test]
 fn non_external_compact_unwind_personality_is_diagnosed_cleanly() {
     // Assemble an object with a compact unwind personality relocation at offset 16,

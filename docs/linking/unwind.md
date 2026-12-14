@@ -61,7 +61,8 @@ the layouts that keep an `__eh_frame` entry. A front end with its own
 personality routine assembles with
 `keel_asm::ProgramAssembler::with_compact_personalities(CompactPersonalities::Any)`
 to give those functions compact records too. An image holds at most three
-personalities with compact records; keel-link reports a fourth as an error.
+personalities with compact records; keel-link reports a fourth as an error
+that names the routine and the object.
 
 Tests cover source, typed and chunked object parity on both Linux targets and
 Darwin, explicit assembly CFI, flag ordering, `-g`, kernel-address relocations,

@@ -631,7 +631,11 @@ impl Linker<'_> {
                 personalities.len() - 1
             };
             if index >= 3 {
-                return fail("more than three compact unwind personalities require DWARF mode");
+                let object = &self.objects[oi];
+                return fail(format!(
+                    "{}: `{}` is a fourth compact unwind personality; an image holds three",
+                    object.name, object.symbols[si].name
+                ));
             }
             encoding |= ((index + 1) as u32) << 28;
         }
