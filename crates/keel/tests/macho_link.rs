@@ -62,7 +62,10 @@ fn native_macho_cli_signs_with_explicit_sdk_and_empty_path() {
         );
     }
     // A mapped input may also be the destination. Atomic installation must not
-    // truncate it while the linker still owns its input map.
+    // truncate it while the linker still owns its input map. The input gets a
+    // new file: macOS can kill a process that maps a file whose inode ran as
+    // a signed executable and was then rewritten in place.
+    std::fs::remove_file(dir.join("program")).unwrap();
     std::fs::copy(dir.join("main.o"), dir.join("program")).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_keel"))
         .current_dir(&dir)
