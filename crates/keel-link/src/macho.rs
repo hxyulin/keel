@@ -776,7 +776,7 @@ impl Linker<'_> {
                 if dead_strip {
                     e
                 } else {
-                    Error::new(e.kind(), e.message().replace("dead_strip: ", "icf: "))
+                    e.with_prefix_renamed("dead_strip: ", "icf: ")
                 }
             })?;
             commons.retain(|name, _| live_commons.contains(name));

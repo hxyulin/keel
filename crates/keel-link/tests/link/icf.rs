@@ -243,6 +243,39 @@ fn different_targets_and_addends_do_not_fold() {
     assert!(same(&exe, "_got1", "_got2"));
 }
 
+/// Folding alone reports the errors of the atom graph under its own name,
+/// and leaves an input's name alone when that holds the other option's.
+#[test]
+fn errors_name_the_option_that_was_asked_for() {
+    // A compact unwind record whose function field has no relocation.
+    let object = keel_asm::assemble_object(
+        ".subsections_via_symbols\n.globl _main\n_main:\nret\n\
+         .section __LD,__compact_unwind\n.quad 0\n.long 4\n.long 0x02000000\n.quad 0\n.quad 0\n",
+    )
+    .unwrap();
+    let message = |icf, dead_strip| {
+        let inputs = [Input {
+            name: "dead_strip: icf.o",
+            bytes: &object,
+        }];
+        let error = keel_link::link(&inputs, options(icf, dead_strip))
+            .err()
+            .unwrap();
+        error.message().to_owned()
+    };
+    let problem = "compact unwind ownership requires one UNSIGNED function pointer";
+    assert_eq!(
+        message(true, false),
+        format!("dead_strip: icf.o: icf: {problem}")
+    );
+    for icf in [false, true] {
+        assert_eq!(
+            message(icf, true),
+            format!("dead_strip: icf.o: dead_strip: {problem}")
+        );
+    }
+}
+
 fn framed(name: &str, cfi: &str, callee: &str) -> String {
     format!(
         ".globl {name}\n{name}:\n.cfi_startproc\n{cfi}stp x29,x30,[sp,#-16]!\nmov x29,sp\n.cfi_def_cfa x29,16\n.cfi_offset x29,-16\n.cfi_offset x30,-8\nbl {callee}\nldp x29,x30,[sp],#16\nret\n.cfi_endproc\n"

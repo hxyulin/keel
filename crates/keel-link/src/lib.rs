@@ -33,17 +33,28 @@ pub enum ErrorKind {
 }
 
 /// A link failure. The message names the input, section or symbol involved.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Error {
     kind: ErrorKind,
     message: String,
+    /// How many leading bytes of `message` are context that
+    /// [`Self::with_context`] added.
+    context: usize,
 }
+
+impl PartialEq for Error {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.message == other.message
+    }
+}
+impl Eq for Error {}
 
 impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
+            context: 0,
         }
     }
 
@@ -57,10 +68,22 @@ impl Error {
 
     /// Prepend diagnostic context (such as an input name) while preserving [`Self::kind`].
     pub(crate) fn with_context(self, prefix: impl std::fmt::Display) -> Self {
+        let message = format!("{prefix}: {}", self.message);
         Self {
             kind: self.kind,
-            message: format!("{prefix}: {}", self.message),
+            context: self.context + message.len() - self.message.len(),
+            message,
         }
+    }
+
+    /// Replace `from` with `to` where the message starts with it after its
+    /// context. Context names inputs, whose paths may hold the same text.
+    pub(crate) fn with_prefix_renamed(mut self, from: &str, to: &str) -> Self {
+        if self.message[self.context..].starts_with(from) {
+            self.message
+                .replace_range(self.context..self.context + from.len(), to);
+        }
+        self
     }
 }
 

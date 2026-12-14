@@ -687,9 +687,7 @@ impl<'a, 'data> Graph<'a, 'data> {
                         if records {
                             result?;
                         } else {
-                            result.map_err(|e| {
-                                format!("{}: {},{}: {e}", objects[oi].name, s.segment, s.name)
-                            })?;
+                            result.map_err(|e| located(e, &objects[oi].name, Some(s)))?;
                         }
                         &edges
                     };
@@ -910,6 +908,15 @@ fn atoms(s: &Section, mut starts: Vec<usize>, joined: &mut [(usize, usize)]) -> 
     }
     units
 }
+/// Puts the input that an error is about before it, as context, so that the
+/// option prefix of the message can still be found after it.
+fn located(e: Error, object: &str, section: Option<&Section>) -> Error {
+    let e = Error::new(ErrorKind::Other, e.message());
+    match section {
+        Some(s) => e.with_context(format_args!("{object}: {},{}", s.segment, s.name)),
+        None => e.with_context(object),
+    }
+}
 fn object_cost(o: &Object<'_>) -> usize {
     o.symbols.len() + o.sections.iter().map(|s| s.relocs.len()).sum::<usize>()
 }
@@ -995,7 +1002,7 @@ impl Linker<'_> {
                     }
                     let (o, sec, start, end) = g
                         .owner(oi, si, ri, r.start + if compact { 0 } else { 8 }, !compact)
-                        .map_err(|e| format!("{}: {e}", self.objects[oi].name))?;
+                        .map_err(|e| located(e, &self.objects[oi].name, None))?;
                     if g.parts[o][sec].split {
                         joined[o][sec].push((start, end));
                     }
@@ -1081,8 +1088,7 @@ impl Linker<'_> {
                         }
                     }
                     if s.segment != "__DWARF" {
-                        p.bucket(s)
-                            .map_err(|e| format!("{}: {},{}: {e}", o.name, s.segment, s.name))?;
+                        p.bucket(s).map_err(|e| located(e, &o.name, Some(s)))?;
                     }
                 }
                 Ok(sections)
