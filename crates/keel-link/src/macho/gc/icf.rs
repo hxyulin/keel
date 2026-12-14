@@ -7,11 +7,11 @@
 //!
 //! "Interchangeable" is the coarsest partition that is stable under that
 //! rule. Nodes start in one class per signature, which leaves out the nodes
-//! a node refers to. Each round then splits the classes whose members refer
-//! to nodes of different classes, until no class splits. Starting coarse
-//! folds functions that differ only in calls to functions that fold, and
-//! identical recursive functions; a single round of comparing targets by
-//! identity would miss both.
+//! a node refers to. A class whose members refer to nodes of different
+//! classes then splits, and that repeats until no class splits. Starting
+//! coarse folds functions that differ only in calls to functions that fold,
+//! and identical recursive functions; comparing targets by identity once
+//! would miss both.
 //!
 //! Anything this module cannot compare exactly stays in a class of its own.
 use super::*;
@@ -19,9 +19,6 @@ use crate::fx::Map;
 
 /// A node that folding leaves alone.
 pub(super) const UNFOLDED: u32 = u32::MAX;
-/// Rounds of splitting before giving up. A round splits at least one class,
-/// and a class at call depth `n` below a difference splits in round `n`.
-const ROUNDS: usize = 4096;
 
 // Node kinds.
 const ATOM: u8 = 1;
@@ -413,10 +410,9 @@ impl<'a> Builder<'_, 'a, '_> {
 }
 
 /// For each node, the identical earlier copy that replaces it, or
-/// [`UNFOLDED`]. Empty when nothing folds, and `None` when the classes did
-/// not settle. `function_offsets` gives, for each unwind record, where its
-/// function starts in the atom that owns it.
-pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -> Option<Vec<u32>> {
+/// [`UNFOLDED`]. Empty when nothing folds. `function_offsets` gives, for
+/// each unwind record, where its function starts in the atom that owns it.
+pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -> Vec<u32> {
     let linker = g.linker;
     let count = g.nodes.len();
     let mut b = Builder {
@@ -485,65 +481,284 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
             });
         }
     }
-
-    // One class per node, then one per signature.
-    let mut next = u32::try_from(count).ok()?;
-    let mut class: Vec<u32> = (0..next).collect();
+    // One class per node, then one per signature. A class number above
+    // every node number names a class of signatures.
+    let Some(base) = u32::try_from(count)
+        .ok()
+        .filter(|base| base.checked_add(signatures.len() as u32).is_some())
+    else {
+        // Unreachable below two billion nodes. Nothing folds.
+        return Vec::new();
+    };
+    let mut class: Vec<u32> = (0..base).collect();
+    let mut of = Vec::with_capacity(signatures.len());
     let mut shapes: Map<(&[u8], &[u8]), u32> = Map::default();
     for signature in &signatures {
-        let fresh = next + shapes.len() as u32;
-        class[signature.node] = *shapes
+        let fresh = shapes.len() as u32;
+        let local = *shapes
             .entry((&signature.shape, signature.bytes))
             .or_insert(fresh);
+        class[signature.node] = base + local;
+        of.push(local);
     }
-    next += shapes.len() as u32;
+    let classes = shapes.len();
     drop(shapes);
 
-    // Split classes until none splits. A class of one cannot split, so its
-    // member leaves the worklist and keeps its class.
-    let mut members: Vec<&Signature> = signatures.iter().collect();
-    let mut settled = false;
-    for _ in 0..ROUNDS {
-        let mut sizes: Map<u32, u32> = Map::default();
-        for member in &members {
-            *sizes.entry(class[member.node]).or_default() += 1;
-        }
-        members.retain(|member| sizes[&class[member.node]] > 1);
-        let classes = sizes.values().filter(|&&size| size > 1).count();
-        let mut keys: Map<Vec<u32>, u32> = Map::default();
-        let mut assigned = Vec::with_capacity(members.len());
-        for member in &members {
-            let mut key = Vec::with_capacity(1 + member.edges.len());
-            key.push(class[member.node]);
-            key.extend(member.edges.iter().map(|edge| class[edge.index()]));
-            let fresh = next.checked_add(keys.len() as u32)?;
-            assigned.push(*keys.entry(key).or_insert(fresh));
-        }
-        for (member, class_id) in members.iter().zip(assigned) {
-            class[member.node] = class_id;
-        }
-        next += keys.len() as u32;
-        if keys.len() == classes {
-            settled = true;
-            break;
-        }
-    }
-    if !settled {
-        return None;
-    }
+    let mut partition = Partition::new(&signatures, of, classes, base, count);
+    partition.refine(&signatures, &mut class);
 
     // The first copy in input order stays.
     let mut keepers = vec![UNFOLDED; count];
-    let mut first: Map<u32, u32> = Map::default();
     let mut any = false;
-    for member in members.iter().filter(|member| member.folds) {
-        let keeper = *first
-            .entry(class[member.node])
-            .or_insert(member.node as u32);
-        if keeper != member.node as u32 {
-            keepers[member.node] = keeper;
+    for &(begin, end) in &partition.ranges {
+        let members = &partition.members[begin as usize..end as usize];
+        let folding = || {
+            members
+                .iter()
+                .map(|&member| &signatures[member as usize])
+                .filter(|signature| signature.folds)
+                .map(|signature| signature.node as u32)
+        };
+        let Some(keeper) = folding().min() else {
+            continue;
+        };
+        for node in folding().filter(|&node| node != keeper) {
+            keepers[node as usize] = keeper;
             any = true;
         }
     }
-    Some(if any { keepers } else { Vec::new() })
+    if any { keepers } else { Vec::new() }
+}
+
+/// The classes of the signatures, as ranges of one array, so that a class
+/// splits by reordering its own range.
+struct Partition {
+    /// Signature numbers. Each class is contiguous.
+    members: Vec<u32>,
+    /// Where each signature is in `members`.
+    position: Vec<u32>,
+    /// The class of each signature.
+    of: Vec<u32>,
+    /// Each class's range in `members`.
+    ranges: Vec<(u32, u32)>,
+    /// How many members at the start of each class's range refer to a node
+    /// whose class changed since the class last split.
+    waiting: Vec<u32>,
+    /// The classes with members waiting.
+    pending: Vec<u32>,
+    /// For each signature, the signatures that refer to it:
+    /// `referrers[referrer_starts[s]..referrer_starts[s + 1]]`. Only between
+    /// signatures that start in a class of two or more, since no other class
+    /// can split.
+    referrer_starts: Vec<usize>,
+    referrers: Vec<u32>,
+    /// Class numbers in `class` are `base` plus a number here.
+    base: u32,
+}
+
+impl Partition {
+    /// `of` gives each signature's class out of `classes`, and `count` is
+    /// the number of nodes.
+    fn new(signatures: &[Signature], of: Vec<u32>, classes: usize, base: u32, count: usize) -> Self {
+        let mut ranges = vec![(0u32, 0u32); classes];
+        for &class in &of {
+            ranges[class as usize].1 += 1;
+        }
+        let mut start = 0;
+        for range in &mut ranges {
+            let size = range.1;
+            *range = (start, start);
+            start += size;
+        }
+        let mut members = vec![0; of.len()];
+        let mut position = vec![0; of.len()];
+        for (signature, &class) in of.iter().enumerate() {
+            let end = &mut ranges[class as usize].1;
+            members[*end as usize] = signature as u32;
+            position[signature] = *end;
+            *end += 1;
+        }
+        // Every member of a class that can split waits for a first look.
+        let mut waiting = vec![0; classes];
+        let mut pending = Vec::new();
+        for (class, &(begin, end)) in ranges.iter().enumerate() {
+            if end - begin > 1 {
+                waiting[class] = end - begin;
+                pending.push(class as u32);
+            }
+        }
+        const NONE: u32 = u32::MAX;
+        let mut signature_of = vec![NONE; count];
+        for (signature, s) in signatures.iter().enumerate() {
+            if waiting[of[signature] as usize] != 0 {
+                signature_of[s.node] = signature as u32;
+            }
+        }
+        let splits = |signature: usize| waiting[of[signature] as usize] != 0;
+        let mut referrer_starts = vec![0usize; of.len() + 1];
+        for (signature, s) in signatures.iter().enumerate() {
+            if splits(signature) {
+                for edge in &s.edges {
+                    let target = signature_of[edge.index()];
+                    if target != NONE {
+                        referrer_starts[target as usize + 1] += 1;
+                    }
+                }
+            }
+        }
+        for signature in 0..of.len() {
+            referrer_starts[signature + 1] += referrer_starts[signature];
+        }
+        let mut referrers = vec![0; referrer_starts[of.len()]];
+        let mut next = referrer_starts.clone();
+        for (signature, s) in signatures.iter().enumerate() {
+            if splits(signature) {
+                for edge in &s.edges {
+                    let target = signature_of[edge.index()];
+                    if target != NONE {
+                        referrers[next[target as usize]] = signature as u32;
+                        next[target as usize] += 1;
+                    }
+                }
+            }
+        }
+        Self {
+            members,
+            position,
+            of,
+            ranges,
+            waiting,
+            pending,
+            referrer_starts,
+            referrers,
+            base,
+        }
+    }
+
+    /// Splits classes until the members of each refer, edge by edge, to
+    /// nodes of the same classes. `class` holds each node's class.
+    ///
+    /// A class is looked at again only when a node that one of its members
+    /// refers to changes class, and then only those members are compared.
+    /// When a class splits, its largest part keeps the class number, so a
+    /// node changes class at most log2(nodes) times and the work is bounded
+    /// without a limit on rounds.
+    fn refine(&mut self, signatures: &[Signature], class: &mut [u32]) {
+        let hash = |signature: u32, class: &[u32]| {
+            signatures[signature as usize].edges.iter().fold(0u64, |hash, edge| {
+                (hash.rotate_left(5) ^ u64::from(class[edge.index()]))
+                    .wrapping_mul(0x517c_c1b7_2722_0a95)
+            })
+        };
+        let same = |a: u32, b: u32, class: &[u32]| {
+            let (a, b) = (&signatures[a as usize].edges, &signatures[b as usize].edges);
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| class[a.index()] == class[b.index()])
+        };
+        let order = |a: u32, b: u32, class: &[u32]| {
+            let key = |s: u32| {
+                signatures[s as usize]
+                    .edges
+                    .iter()
+                    .map(|edge| class[edge.index()])
+            };
+            key(a).cmp(key(b))
+        };
+        // The waiting members of the class at hand, by the hash of the
+        // classes they refer to, and the parts they fall into.
+        let mut keyed: Vec<(u64, u32)> = Vec::new();
+        let mut parts: Vec<(u32, u32)> = Vec::new();
+        // The members that changed class in the split at hand.
+        let mut moved: Vec<u32> = Vec::new();
+        while let Some(at) = self.pending.pop() {
+            let (begin, end) = self.ranges[at as usize];
+            let waiting = std::mem::take(&mut self.waiting[at as usize]);
+            let split = begin + waiting;
+            keyed.clear();
+            keyed.extend(
+                self.members[begin as usize..split as usize]
+                    .iter()
+                    .map(|&member| (hash(member, class), member)),
+            );
+            keyed.sort_unstable();
+            parts.clear();
+            let mut run = 0;
+            while run < keyed.len() {
+                let stop = run + keyed[run..].partition_point(|&(hash, _)| hash == keyed[run].0);
+                // Equal hashes are almost always equal keys.
+                if keyed[run + 1..stop]
+                    .iter()
+                    .any(|&(_, member)| !same(keyed[run].1, member, class))
+                {
+                    keyed[run..stop].sort_unstable_by(|a, b| order(a.1, b.1, class).then(a.1.cmp(&b.1)));
+                }
+                let mut first = run;
+                for i in run + 1..=stop {
+                    if i == stop || !same(keyed[first].1, keyed[i].1, class) {
+                        parts.push((begin + first as u32, begin + i as u32));
+                        first = i;
+                    }
+                }
+                run = stop;
+            }
+            // The members that did not wait still agree with each other,
+            // and with none that waited: each of those refers to a class
+            // that did not exist when this class last split.
+            if split < end {
+                parts.push((split, end));
+            }
+            if parts.len() == 1 {
+                continue;
+            }
+            for (i, &(_, member)) in keyed.iter().enumerate() {
+                self.members[begin as usize + i] = member;
+                self.position[member as usize] = begin + i as u32;
+            }
+            // The first of the largest parts keeps the class number.
+            let largest = (0..parts.len())
+                .max_by_key(|&i| (parts[i].1 - parts[i].0, std::cmp::Reverse(i)))
+                .expect("a class has members");
+            self.ranges[at as usize] = parts.swap_remove(largest);
+            moved.clear();
+            for &(begin, end) in &parts {
+                let new = self.ranges.len() as u32;
+                self.ranges.push((begin, end));
+                self.waiting.push(0);
+                for &member in &self.members[begin as usize..end as usize] {
+                    self.of[member as usize] = new;
+                    class[signatures[member as usize].node] = self.base + new;
+                    moved.push(member);
+                }
+            }
+            // Whatever refers to a member of a new class waits in its own.
+            for &member in &moved {
+                let member = member as usize;
+                for i in self.referrer_starts[member]..self.referrer_starts[member + 1] {
+                    self.wait(self.referrers[i]);
+                }
+            }
+        }
+    }
+
+    /// Moves `signature` among the waiting members of its class.
+    fn wait(&mut self, signature: u32) {
+        let class = self.of[signature as usize] as usize;
+        let (begin, end) = self.ranges[class];
+        let waiting = self.waiting[class];
+        let at = self.position[signature as usize];
+        if end - begin < 2 || at < begin + waiting {
+            return;
+        }
+        let to = begin + waiting;
+        let other = self.members[to as usize];
+        self.members.swap(at as usize, to as usize);
+        self.position[other as usize] = at;
+        self.position[signature as usize] = to;
+        self.waiting[class] = waiting + 1;
+        if waiting == 0 {
+            self.pending.push(class as u32);
+        }
+    }
 }

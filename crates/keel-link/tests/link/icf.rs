@@ -172,6 +172,40 @@ fn folding_follows_the_functions_that_fold() {
     );
 }
 
+/// Two chains in which each function calls the next one fold from their far
+/// ends back, however long they are. A difference at the far end keeps every
+/// link of the chains apart.
+#[test]
+fn chains_fold_at_any_depth() {
+    const DEPTH: usize = 5000;
+    let chain = |name: &str, last: u32| {
+        let mut source = String::new();
+        for i in 0..DEPTH {
+            source += &format!("{name}{i}:\nb {name}{}\n", i + 1);
+        }
+        source + &format!("{name}{DEPTH}:\nmov w0,#{last}\nret\n")
+    };
+    for (last, folds) in [(1, true), (2, false)] {
+        let source = format!(
+            "{}{}{}",
+            main_calling(&["_a0", "_b0"]),
+            chain("_a", 1),
+            chain("_b", last)
+        );
+        let on = link(&[&source], true);
+        assert!(on.warnings.is_empty(), "{:?}", on.warnings);
+        for i in [0, 1, DEPTH - 1, DEPTH] {
+            assert_eq!(same(&on, &format!("_a{i}"), &format!("_b{i}")), folds, "{i}");
+        }
+        assert!(!same(&on, "_a0", "_a1"));
+        let off = link(&[&source], false);
+        assert_eq!(
+            section(&off, "__text").len() - section(&on, "__text").len(),
+            if folds { 4 * DEPTH + 8 } else { 0 }
+        );
+    }
+}
+
 /// Equal bytes are not enough: the fixups must have the same kinds and
 /// addends and reach the same imports, data and unfolded code.
 #[test]

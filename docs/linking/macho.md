@@ -634,8 +634,8 @@ atoms with equal bytes and relocation shapes are the same, then separates
 atoms whose targets differ until nothing changes. One pass that compares
 targets by address would miss callers that differ only in which copy of a
 folded function they call, identical recursive functions and identical
-cycles. If the comparison does not settle in 4096 rounds, nothing folds and
-the link returns a warning.
+cycles. Only the atoms that refer to a separated atom are compared again, so
+the depth of a call chain does not limit folding.
 
 The copy that stays is the first in input order. The others contribute no
 bytes, relocations, unwind records, FDEs or function starts. Under

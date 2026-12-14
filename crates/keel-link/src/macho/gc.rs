@@ -1294,12 +1294,8 @@ impl Linker<'_> {
             .then(|| (pending.clone(), g.demanded.clone()));
         let (mut live, mut commons) = g.mark(&known, pending, &[])?;
         let mut keepers = Vec::new();
-        let mut unsettled = false;
         if let Some((roots, demanded)) = again {
-            match icf::fold(&g, &live, &function_offsets) {
-                Some(found) => keepers = found,
-                None => unsettled = true,
-            }
+            keepers = icf::fold(&g, &live, &function_offsets);
             if !keepers.is_empty() {
                 g.demanded = demanded;
                 (live, commons) = g.mark(&known, roots, &keepers)?;
@@ -1489,10 +1485,6 @@ impl Linker<'_> {
         });
         self.weak_names
             .retain(|name| self.globals.contains_key(name));
-        if unsettled {
-            self.warnings
-                .push("icf: comparison did not settle; no code was folded".into());
-        }
         // Without dead stripping every undefined symbol must still resolve.
         if self.options.dead_strip {
             self.demanded = Some(demanded);
