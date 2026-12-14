@@ -13,8 +13,9 @@ Lnull_invoke_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x19, [sp, #-16]!
-	.cfi_offset x19, -32
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x9, x0
 Lnull_invoke_block0:
 	; v1 = iconst.i64 0
@@ -39,14 +40,14 @@ Lnull_invoke_block2:
 	bl	___cxa_end_catch
 	; return v2
 	mov	x0, x19
-	ldr	x19, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
 Lnull_invoke_block1:
 	; return v2
 	mov	x0, x19
-	ldr	x19, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

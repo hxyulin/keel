@@ -391,10 +391,19 @@ store of the lowest pair makes that adjustment:
 ```text
 stp x29, x30, [sp, #-16]!       stp x29, x30, [sp, #-16]!
 mov x29, sp                     mov x29, sp
-sub sp, sp, #(16*pairs+frame)   stp x21, x22, [sp, #-32]!
-stp x19, x20, [x29, #-16]       stp x19, x20, [x29, #-16]
-stp x21, x22, [x29, #-32]
+sub sp, sp, #(16*pairs+frame)   stp x22, x21, [sp, #-32]!
+stp x20, x19, [x29, #-16]       stp x20, x19, [x29, #-16]
+stp x22, x21, [x29, #-32]
 ```
+
+That is the Darwin form. Compact unwind names x19/x20 to x27/x28 and d8/d9 to
+d14/d15 as pairs, general pairs first, each with its lower-numbered register at
+the higher address. A Darwin frame therefore saves the partner of every saved
+register, which gives the frame a compact encoding and no `__eh_frame` entry.
+The `.cfi_offset` rules of a pair run from the higher address down, the order
+from which the system assembler derives the same encoding.
+Linux unwinds from `.eh_frame` alone: it pairs the used registers in ascending
+order (`stp x19, x20`), and an odd one out is stored alone in its 16 bytes.
 
 The epilogue loads each pair from the same offset, then runs
 `mov sp, x29` and `ldp x29, x30, [sp], #16`. No save or restore waits on

@@ -12,8 +12,9 @@ Lmain_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	sub	sp, sp, #32
-	str	x19, [x29, #-16]
-	.cfi_offset x19, -32
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 Lmain_block0:
 	; v1 = stack_addr ss0
 	add	x9, sp, #0
@@ -124,7 +125,7 @@ Lmain_block0:
 	csel	w9, w11, w10, ne
 	; return v49
 	mov	x0, x9
-	ldr	x19, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

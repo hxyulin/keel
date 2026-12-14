@@ -226,19 +226,44 @@ fn required_exception_frames_are_retained() {
         )))
     )));
 
+    let object = assemble(&required, Target::Aarch64AppleDarwin);
+    // Every frame has a compact encoding, so the program below unwinds
+    // through saved register pairs without a DWARF entry.
+    assert!(compact_encodings(&object).iter().all(|e| e & MODE != DWARF));
+    assert!(compact_encodings(&object).iter().any(|e| e & HAS_LSDA != 0));
+    assert!(!has_eh_frame(&object));
+    run_exceptions("required-unwind-exceptions", &object, &[]);
+}
+
+const MODE: u32 = 0x0f00_0000;
+const DWARF: u32 = 0x0300_0000;
+const HAS_LSDA: u32 = 0x4000_0000;
+
+fn compact_encodings(object: &[u8]) -> Vec<u32> {
+    let file = object::File::parse(object).unwrap();
+    let section = file.section_by_name("__compact_unwind").unwrap();
+    let records = section.data().unwrap().as_chunks::<32>().0;
+    let encoding = |record: &[u8; 32]| u32::from_le_bytes(record[12..16].try_into().unwrap());
+    records.iter().map(encoding).collect()
+}
+
+fn has_eh_frame(object: &[u8]) -> bool {
+    let file = object::File::parse(object).unwrap();
+    file.section_by_name("__eh_frame").is_some()
+}
+
+/// Links `object`, built from `programs/exceptions.keel`, with its C++ driver
+/// and runs the result.
+fn run_exceptions(name: &str, object: &[u8], flags: &[&str]) {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         use std::{fs, process::Command};
-        let dir =
-            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("required-unwind-exceptions");
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("exceptions.o"),
-            assemble(&required, Target::Aarch64AppleDarwin),
-        )
-        .unwrap();
+        fs::write(dir.join("exceptions.o"), object).unwrap();
         let result = Command::new("/usr/bin/clang++")
             .args(["-std=c++17", "exceptions.o"])
+            .args(flags)
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/programs/exceptions.cpp"
@@ -260,6 +285,60 @@ fn required_exception_frames_are_retained() {
         );
         fs::remove_dir_all(dir).unwrap();
     }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let _ = (name, object, flags);
+}
+
+/// Darwin frames hold callee-saved registers in the pairs and the order that
+/// compact unwind encodes: an odd register brings its partner, and the
+/// lower-numbered one sits at the higher address.
+#[test]
+fn darwin_saved_registers_take_compact_unwind() {
+    let module = keel_ir::parse(
+        "decl @external(i64) -> i64\n\
+         func @one(i64) -> i64 {\nblock0(v0:i64):\n v1 = call @external(v0)\n v2 = iadd v0, v1\n return v2\n}\n\
+         func @three(i64, i64, i64) -> i64 {\nblock0(v0:i64, v1:i64, v2:i64):\n v3 = call @external(v0)\n v4 = iadd v3, v0\n v5 = iadd v4, v1\n v6 = iadd v5, v2\n return v6\n}\n\
+         func @float(i64, f64) -> f64 {\nblock0(v0:i64, v1:f64):\n v2 = call @external(v0)\n v3 = sitofp.f64 v2\n v4 = fadd v3, v1\n return v4\n}\n",
+    )
+    .unwrap();
+    for (selection, allocation) in [
+        (SelectionTier::Full, AllocationTier::Full),
+        (SelectionTier::Baseline, AllocationTier::Fast),
+    ] {
+        let pipeline = CodegenPipeline {
+            selector: &selection,
+            allocator: &allocation,
+        };
+        let request = keel_codegen::Request::new(Target::Aarch64AppleDarwin, pipeline);
+        let object = assemble(
+            &request.program(&module).unwrap(),
+            Target::Aarch64AppleDarwin,
+        );
+        let encodings = compact_encodings(&object);
+        assert!(!has_eh_frame(&object), "{selection:?}: {encodings:x?}");
+        if allocation == AllocationTier::Full {
+            // Frame mode with x19/x20, with x19/x20 and x21/x22, and with d8/d9.
+            assert_eq!(encodings, [0x0400_0001, 0x0400_0003, 0x0400_0100]);
+            let text = request.text(&module).unwrap();
+            assert!(text.contains("stp\tx20, x19, "), "{text}");
+            assert!(text.contains("stp\tx22, x21, "), "{text}");
+            assert!(text.contains("stp\td9, d8, "), "{text}");
+            // The system assembler takes a pair's rules from the higher
+            // address down, and keeps a DWARF entry for any other order.
+            let rules = "\t.cfi_offset x19, -24\n\t.cfi_offset x20, -32\n";
+            assert!(text.contains(rules), "{text}");
+        }
+    }
+    // Linux has no compact encoding to meet, so an odd register stays alone.
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    let text = keel_codegen::Request::new(Target::Aarch64LinuxGnu, pipeline)
+        .text(&module)
+        .unwrap();
+    assert!(text.contains("str\tx19, "), "{text}");
+    assert!(text.contains("stp\tx19, x20, "), "{text}");
 }
 
 /// The CFA is correct at each return, between the return and the next block,

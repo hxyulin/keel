@@ -60,6 +60,9 @@
 //! x29 + 16            incoming stack arguments, in the caller's frame
 //! ```
 //!
+//! On Darwin the save area holds whole pairs in the order that compact
+//! unwind encodes; see `saved_pairs`.
+//!
 //! Calls store their stack arguments at `sp` directly: the area is part of
 //! the fixed frame, so `sp` never moves after the prologue, except in a
 //! function that allocates stack dynamically (`stack_alloc`,
@@ -1249,7 +1252,7 @@ impl<'a> FunctionCompiler<'a> {
             }
             asm_saved.push(FAR_SPILL);
         }
-        plan::add_saved_registers(&mut alloc, asm_saved, asm_float_saved, moves_sp);
+        plan::add_saved_registers(&mut alloc, asm_saved, asm_float_saved, moves_sp, !linux);
         // Slot offsets are aligned, so an `sp` aligned to the largest slot
         // alignment gives aligned addresses. `sp` is 16-byte aligned; the
         // prologue rounds it down further for slots aligned above that.
@@ -1534,8 +1537,9 @@ impl<'a> FunctionCompiler<'a> {
                 self.frame_record_cfi();
             }
         }
-        // Save the callee-saved registers in pairs at `x29 - 16 * (k + 1)`;
-        // an odd one out still takes 16 bytes. One `sp` adjustment allocates
+        // Save the callee-saved registers in pairs at `x29 - 16 * (k + 1)`.
+        // On Linux an odd one out still takes 16 bytes; Darwin frames hold
+        // whole pairs, see `saved_pairs`. One `sp` adjustment allocates
         // the save area and the frame, so no store waits on another's
         // writeback. Without a local frame, the lowest pair's pre-indexed
         // store makes that adjustment. A frameless function saves nothing.
@@ -3481,10 +3485,23 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// The callee-saved registers in the order the prologue pushes them.
+    /// The first register of a pair gets the lower address.
+    ///
+    /// Darwin's compact unwind encodings fix the layout: x19/x20 to x27/x28
+    /// and then d8/d9 to d14/d15 directly below the frame record, each pair
+    /// whole and with its lower-numbered register at the higher address.
+    /// `plan::add_saved_registers` completes the pairs, so the sorted lists
+    /// split into them.
     fn saved_pairs(&self) -> Vec<(char, Vec<u8>)> {
         let pairs = |class, registers: &[u8]| {
-            let pairs = registers.chunks(2);
-            pairs.map(|pair| (class, pair.to_vec())).collect::<Vec<_>>()
+            let pairs = registers.chunks(2).map(|pair| {
+                let mut pair = pair.to_vec();
+                if !self.linux {
+                    pair.reverse();
+                }
+                (class, pair)
+            });
+            pairs.collect::<Vec<_>>()
         };
         let mut saves = pairs('x', &self.alloc.callee_saved_used);
         saves.extend(pairs('d', &self.alloc.float_callee_saved_used));
@@ -3492,14 +3509,21 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// Where the frame keeps pair `k`: at `x29 - 16 * (k + 1)`, which is 16
-    /// bytes further from the CFA.
+    /// bytes further from the CFA. On Darwin the rules run from the higher
+    /// address down, the only order from which the system assembler derives
+    /// a compact encoding.
     fn saved_pair_cfi(&mut self, k: usize, class: char, pair: &[u8]) {
-        for (i, &register) in pair.iter().enumerate() {
-            let offset = 32 + 16 * k - 8 * i;
-            self.cfi(Cfi::Offset {
+        let mut rules: Vec<_> = (pair.iter().enumerate())
+            .map(|(i, &register)| Cfi::Offset {
                 register: dwarf_register(class, register),
-                offset: -(offset as i64),
-            });
+                offset: -((32 + 16 * k - 8 * i) as i64),
+            })
+            .collect();
+        if !self.linux {
+            rules.reverse();
+        }
+        for rule in rules {
+            self.cfi(rule);
         }
     }
 

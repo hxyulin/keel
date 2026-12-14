@@ -71,24 +71,54 @@ fn generated_lsda_matches_clang() {
             .collect::<Vec<_>>()
     };
     assert_eq!(records(expected, &reference), records(actual, &ours_object));
-    let frame = ours_object.section_by_name("__eh_frame").unwrap();
-    assert!(frame.relocations().any(|(_, r)| matches!(
-        r.flags(),
-        RelocationFlags::MachO {
-            r_type: 7,
-            r_pcrel: true,
-            r_length: 2
-        }
-    )));
-    let output = common::dwarfdump()
-        .arg("--eh-frame")
-        .arg(&ours)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let decoded = String::from_utf8(output.stdout).unwrap();
-    assert!(decoded.contains("zPLR"));
-    assert!(decoded.contains("LSDA Address"), "{decoded}");
+    // The frames save registers in compact unwind's pairs, so both assemblers
+    // describe every function, its personality and its LSDA in a compact
+    // record and write no FDE.
+    assert!(reference.section_by_name("__eh_frame").is_none());
+    assert!(ours_object.section_by_name("__eh_frame").is_none());
+    let compact = |file: &object::File<'_>| {
+        let section = file.section_by_name("__compact_unwind").unwrap();
+        let data = section.data().unwrap().to_vec();
+        // The length and the encoding of each record.
+        let words: Vec<_> = (data.as_chunks::<32>().0.iter())
+            .map(|record| record[8..16].to_vec())
+            .collect();
+        let targets: Vec<_> = section
+            .relocations()
+            .map(|(offset, r)| {
+                let name = match r.target() {
+                    object::RelocationTarget::Symbol(index) => file
+                        .symbol_by_index(index)
+                        .unwrap()
+                        .name()
+                        .unwrap()
+                        .to_string(),
+                    object::RelocationTarget::Section(index) => file
+                        .section_by_index(index)
+                        .unwrap()
+                        .name()
+                        .unwrap()
+                        .to_string(),
+                    target => panic!("unexpected relocation target {target:?}"),
+                };
+                (offset, name)
+            })
+            .collect();
+        (words, targets)
+    };
+    let (words, targets) = compact(&ours_object);
+    assert_eq!((words.clone(), targets.clone()), compact(&reference));
+    let encoding = |word: &Vec<u8>| u32::from_le_bytes(word[4..8].try_into().unwrap());
+    // Frame mode, with an LSDA and a personality reference for each record.
+    assert!(
+        words
+            .iter()
+            .all(|w| encoding(w) & 0x4f00_0000 == 0x4400_0000)
+    );
+    let personalities = (targets.iter())
+        .filter(|(offset, name)| offset % 32 == 16 && name == "___gxx_personality_v0")
+        .count();
+    assert_eq!(personalities, words.len());
 }
 #[test]
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

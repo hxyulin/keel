@@ -9,6 +9,7 @@ extern "C" int k_catch(int x);
 extern "C" int k_cleanup(int x);
 extern "C" int k_two(int a, int b, int c);
 extern "C" int k_slot_pad(int x);
+extern "C" int k_restore(int x);
 extern "C" int cleanups;
 
 /* Clobbers every caller-saved register first, as any call may, so keel
@@ -75,6 +76,8 @@ int main() {
     check("invoke private copy", input.a, 10);
     check("k_slot_pad(4)", k_slot_pad(4), 8);
     check("k_slot_pad(-5)", k_slot_pad(-5), -5 + 99);
+    check("k_restore(5)", k_restore(5), 10 + 5 + 16 + 18 + 40);
+    check("k_restore(-5)", k_restore(-5), 995 + 1995 + 2995 - 5);
     /* An exit status is taken mod 256. */
     return failures != 0;
 }

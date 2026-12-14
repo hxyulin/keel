@@ -12,12 +12,12 @@ Lnull_probe_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	sub	sp, sp, #48
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
 	mov	x19, x0
 	mov	x20, x1
 	mov	x21, x2
@@ -63,8 +63,8 @@ Lnull_probe_block1:
 	add	x9, x10, x9
 	; return v13
 	mov	x0, x9
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -216,9 +216,9 @@ Lnull_setjmp_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x19, x0
 Lnull_setjmp_block0:
 	; v1 = iconst.i64 0
@@ -233,7 +233,7 @@ Lnull_setjmp_block0:
 Lnull_setjmp_block2:
 	; return v2
 	mov	x0, x20
-	ldp	x19, x20, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -260,11 +260,12 @@ Lnull_stackrestore_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x21, [sp, #-32]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	.cfi_offset x21, -48
+	stp	x22, x21, [sp, #-32]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
 	mov	x19, sp
 	mov	x9, x0
 Lnull_stackrestore_block0:
@@ -286,8 +287,8 @@ Lnull_stackrestore_block0:
 	mov	sp, x21
 	; return v2
 	mov	x0, x20
-	ldr	x21, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

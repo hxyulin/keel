@@ -129,11 +129,12 @@ Lk_call_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x21, [sp, #-32]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	.cfi_offset x21, -48
+	stp	x22, x21, [sp, #-32]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
 	mov	x19, x0
 	mov	x9, x1
 Lk_call_block0:
@@ -171,8 +172,8 @@ Lk_call_block0:
 	add	x9, x9, x19
 	; return v14
 	mov	x0, x9
-	ldr	x21, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -367,26 +368,27 @@ Lk_fast_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	d14, [sp, #-112]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
-	stp	x23, x24, [x29, #-48]
-	.cfi_offset x23, -64
-	.cfi_offset x24, -56
-	stp	d8, d9, [x29, #-64]
-	.cfi_offset d8, -80
-	.cfi_offset d9, -72
-	stp	d10, d11, [x29, #-80]
-	.cfi_offset d10, -96
-	.cfi_offset d11, -88
-	stp	d12, d13, [x29, #-96]
-	.cfi_offset d12, -112
-	.cfi_offset d13, -104
-	.cfi_offset d14, -128
+	stp	d15, d14, [sp, #-112]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	stp	x24, x23, [x29, #-48]
+	.cfi_offset x23, -56
+	.cfi_offset x24, -64
+	stp	d9, d8, [x29, #-64]
+	.cfi_offset d8, -72
+	.cfi_offset d9, -80
+	stp	d11, d10, [x29, #-80]
+	.cfi_offset d10, -88
+	.cfi_offset d11, -96
+	stp	d13, d12, [x29, #-96]
+	.cfi_offset d12, -104
+	.cfi_offset d13, -112
+	.cfi_offset d14, -120
+	.cfi_offset d15, -128
 	mov	x9, x0
 	mov	v19.16b, v0.16b
 Lk_fast_block0:
@@ -544,13 +546,13 @@ Lk_fast_block0:
 	add	x9, x9, x10
 	; return v76
 	mov	x0, x9
-	ldr	d14, [x29, #-112]
-	ldp	d12, d13, [x29, #-96]
-	ldp	d10, d11, [x29, #-80]
-	ldp	d8, d9, [x29, #-64]
-	ldp	x23, x24, [x29, #-48]
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	d15, d14, [x29, #-112]
+	ldp	d13, d12, [x29, #-96]
+	ldp	d11, d10, [x29, #-80]
+	ldp	d9, d8, [x29, #-64]
+	ldp	x24, x23, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

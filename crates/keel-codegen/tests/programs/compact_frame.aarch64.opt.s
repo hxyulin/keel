@@ -12,12 +12,12 @@ Lcompact_frame_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	sub	sp, sp, #64
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
 	mov	x19, sp
 	mov	x9, x0
 Lcompact_frame_block0:
@@ -59,8 +59,8 @@ Lcompact_frame_block0:
 	add	x9, x9, x10
 	; return v13
 	mov	x0, x9
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

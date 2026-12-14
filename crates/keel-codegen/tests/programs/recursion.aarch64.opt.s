@@ -11,9 +11,9 @@ Lmain_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 Lmain_block0:
 	; v1 = iconst.i64 10
 	movz	x9, #0xa
@@ -57,7 +57,7 @@ Lmain_block0:
 	csel	w9, w11, w19, ne
 	; return v18
 	mov	x0, x9
-	ldp	x19, x20, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -75,9 +75,9 @@ Lfib_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x19, x0
 Lfib_block0:
 	; v1 = iconst.i64 2
@@ -107,7 +107,7 @@ Lfib_block1:
 Lfib_block2:
 	; return v9
 	mov	x0, x19
-	ldp	x19, x20, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -125,8 +125,9 @@ Lfact_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x19, [sp, #-16]!
-	.cfi_offset x19, -32
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x19, x0
 Lfact_block0:
 	; v1 = iconst.i64 0
@@ -149,7 +150,7 @@ Lfact_block1:
 Lfact_block2:
 	; return v7
 	mov	x0, x9
-	ldr	x19, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

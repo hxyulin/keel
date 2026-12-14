@@ -1080,21 +1080,21 @@ Lk_ext_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	sub	sp, sp, #128
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
-	stp	x23, x24, [x29, #-48]
-	.cfi_offset x23, -64
-	.cfi_offset x24, -56
-	stp	x25, x26, [x29, #-64]
-	.cfi_offset x25, -80
-	.cfi_offset x26, -72
-	stp	x27, x28, [x29, #-80]
-	.cfi_offset x27, -96
-	.cfi_offset x28, -88
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	stp	x24, x23, [x29, #-48]
+	.cfi_offset x23, -56
+	.cfi_offset x24, -64
+	stp	x26, x25, [x29, #-64]
+	.cfi_offset x25, -72
+	.cfi_offset x26, -80
+	stp	x28, x27, [x29, #-80]
+	.cfi_offset x27, -88
+	.cfi_offset x28, -96
 	mov	x9, x0
 Lk_ext_block0:
 	; v1 = trunc.i32 v0
@@ -1257,11 +1257,11 @@ Lk_ext_block0:
 	; return v23
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x27, x28, [x29, #-80]
-	ldp	x25, x26, [x29, #-64]
-	ldp	x23, x24, [x29, #-48]
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x28, x27, [x29, #-80]
+	ldp	x26, x25, [x29, #-64]
+	ldp	x24, x23, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -1449,11 +1449,12 @@ Lk_tail_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x21, [sp, #-32]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	.cfi_offset x21, -48
+	stp	x22, x21, [sp, #-32]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
 	ldr	x19, [x29, #16]
 	ldr	x20, [x29, #24]
 	ldr	x21, [x29, #32]
@@ -1540,8 +1541,8 @@ Lk_tail_block0:
 	; return v22
 	mov	x0, x9
 	mov	x1, x10
-	ldr	x21, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -1560,15 +1561,15 @@ Lk_call_c_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	sub	sp, sp, #80
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
-	stp	x23, x24, [x29, #-48]
-	.cfi_offset x23, -64
-	.cfi_offset x24, -56
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	stp	x24, x23, [x29, #-48]
+	.cfi_offset x23, -56
+	.cfi_offset x24, -64
 	mov	x19, x0
 	mov	x20, x1
 Lk_call_c_block0:
@@ -1631,9 +1632,9 @@ Lk_call_c_block0:
 	; return v12
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x23, x24, [x29, #-48]
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x24, x23, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -1651,8 +1652,9 @@ Lk_pow_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x19, [sp, #-16]!
-	.cfi_offset x19, -32
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -1711,7 +1713,7 @@ Lk_pow_block3:
 	; return v5
 	mov	x0, x12
 	mov	x1, x13
-	ldr	x19, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -1729,12 +1731,12 @@ Lk_tail16_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x21, x22, [sp, #-32]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
+	stp	x22, x21, [sp, #-32]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
 	ldr	x20, [x29, #16]
 	ldr	x21, [x29, #32]
 	ldr	x22, [x29, #40]
@@ -1799,8 +1801,8 @@ Lk_tail16_block0:
 	; return v23
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -1818,14 +1820,15 @@ Lk_rem_live_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x23, [sp, #-48]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
-	.cfi_offset x23, -64
+	stp	x24, x23, [sp, #-48]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	.cfi_offset x23, -56
+	.cfi_offset x24, -64
 	mov	x19, x0
 	mov	x20, x1
 	mov	x21, x2
@@ -1878,9 +1881,9 @@ Lk_rem_live_block0:
 	; return v7
 	mov	x0, x9
 	mov	x1, x10
-	ldr	x23, [x29, #-48]
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x24, x23, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -2060,14 +2063,15 @@ Lk_literal_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x23, [sp, #-48]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
-	.cfi_offset x23, -64
+	stp	x24, x23, [sp, #-48]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	.cfi_offset x23, -56
+	.cfi_offset x24, -64
 	mov	x9, x0
 	mov	x10, x1
 Lk_literal_block0:
@@ -2368,9 +2372,9 @@ Lk_literal_block0:
 	; return v35
 	mov	x0, x9
 	mov	x1, x10
-	ldr	x23, [x29, #-48]
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x24, x23, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

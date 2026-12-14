@@ -135,11 +135,12 @@ Lcall_c_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	d10, [sp, #-32]!
-	stp	d8, d9, [x29, #-16]
-	.cfi_offset d8, -32
-	.cfi_offset d9, -24
-	.cfi_offset d10, -48
+	stp	d11, d10, [sp, #-32]!
+	stp	d9, d8, [x29, #-16]
+	.cfi_offset d8, -24
+	.cfi_offset d9, -32
+	.cfi_offset d10, -40
+	.cfi_offset d11, -48
 	mov	v8.16b, v0.16b
 Lcall_c_block0:
 	; v1 = fconst.f64 10.0
@@ -169,8 +170,8 @@ Lcall_c_block0:
 	fadd	d19, d19, d9
 	; return v8
 	mov	v0.16b, v19.16b
-	ldr	d10, [x29, #-32]
-	ldp	d8, d9, [x29, #-16]
+	ldp	d11, d10, [x29, #-32]
+	ldp	d9, d8, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -325,18 +326,18 @@ Lcompare_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x25, x26, [sp, #-64]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
-	stp	x23, x24, [x29, #-48]
-	.cfi_offset x23, -64
-	.cfi_offset x24, -56
-	.cfi_offset x25, -80
-	.cfi_offset x26, -72
+	stp	x26, x25, [sp, #-64]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	stp	x24, x23, [x29, #-48]
+	.cfi_offset x23, -56
+	.cfi_offset x24, -64
+	.cfi_offset x25, -72
+	.cfi_offset x26, -80
 	mov	v19.16b, v0.16b
 	mov	v20.16b, v1.16b
 Lcompare_block0:
@@ -409,10 +410,10 @@ Lcompare_block0:
 	orr	w9, w9, w19
 	; return v38
 	mov	x0, x9
-	ldp	x25, x26, [x29, #-64]
-	ldp	x23, x24, [x29, #-48]
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x26, x25, [x29, #-64]
+	ldp	x24, x23, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -860,18 +861,18 @@ Lpressure_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	sub	sp, sp, #160
-	stp	d8, d9, [x29, #-16]
-	.cfi_offset d8, -32
-	.cfi_offset d9, -24
-	stp	d10, d11, [x29, #-32]
-	.cfi_offset d10, -48
-	.cfi_offset d11, -40
-	stp	d12, d13, [x29, #-48]
-	.cfi_offset d12, -64
-	.cfi_offset d13, -56
-	stp	d14, d15, [x29, #-64]
-	.cfi_offset d14, -80
-	.cfi_offset d15, -72
+	stp	d9, d8, [x29, #-16]
+	.cfi_offset d8, -24
+	.cfi_offset d9, -32
+	stp	d11, d10, [x29, #-32]
+	.cfi_offset d10, -40
+	.cfi_offset d11, -48
+	stp	d13, d12, [x29, #-48]
+	.cfi_offset d12, -56
+	.cfi_offset d13, -64
+	stp	d15, d14, [x29, #-64]
+	.cfi_offset d14, -72
+	.cfi_offset d15, -80
 	str	d0, [sp, #0]
 Lpressure_block0:
 	; v1 = fconst.f64 1.0
@@ -990,10 +991,10 @@ Lpressure_block0:
 	fadd	d19, d19, d17
 	; return v39
 	mov	v0.16b, v19.16b
-	ldp	d14, d15, [x29, #-64]
-	ldp	d12, d13, [x29, #-48]
-	ldp	d10, d11, [x29, #-32]
-	ldp	d8, d9, [x29, #-16]
+	ldp	d15, d14, [x29, #-64]
+	ldp	d13, d12, [x29, #-48]
+	ldp	d11, d10, [x29, #-32]
+	ldp	d9, d8, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

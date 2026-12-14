@@ -150,3 +150,48 @@ block2:
     v10 = iadd v8, v9
     return v10
 }
+
+; An exception that passes through @k_through must give @k_restore its
+; callee-saved registers back. @k_restore keeps three integers and a
+; float across the invoke, and @k_through keeps three integers and a float
+; of its own across the throwing call, so the unwinder has to restore two
+; integer pairs and a float pair from the frame of @k_through. Its
+; personality only keeps its unwind entry when optional tables are off.
+func @k_through(i32, f64) -> i32 cc(c) personality @__gxx_personality_v0 {
+block0(v0: i32, v1: f64):
+    v2 = iconst.i32 11
+    v3 = iadd v0, v2
+    v4 = iconst.i32 13
+    v5 = iadd v0, v4
+    v6 = call @c_may_throw(v0)
+    v7 = iadd v6, v0
+    v8 = iadd v7, v3
+    v9 = iadd v8, v5
+    v10 = fptosi.i32 v1
+    v11 = iadd v9, v10
+    return v11
+}
+
+func @k_restore(i32) -> i32 cc(c) personality @__gxx_personality_v0 {
+block0(v0: i32):
+    v1 = iconst.i32 1000
+    v2 = iadd v0, v1
+    v3 = iconst.i32 2000
+    v4 = iadd v0, v3
+    v5 = iconst.i32 3000
+    v6 = iadd v0, v5
+    v7 = sitofp.f64 v0
+    v8 = fconst.f64 40.0
+    v9 = invoke @k_through(v0, v8), block1, block2
+block1:
+    return v9
+block2:
+    v10, v11 = landingpad catch null
+    v12 = call @__cxa_begin_catch(v10)
+    call @__cxa_end_catch()
+    v13 = iadd v2, v4
+    v14 = iadd v13, v6
+    v15 = fptosi.i32 v7
+    v16 = iadd v14, v15
+    return v16
+}

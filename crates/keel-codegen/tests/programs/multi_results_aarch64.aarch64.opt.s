@@ -32,8 +32,9 @@ Lk_call_hfa3_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	d8, [sp, #-16]!
-	.cfi_offset d8, -32
+	stp	d9, d8, [sp, #-16]!
+	.cfi_offset d8, -24
+	.cfi_offset d9, -32
 	mov	v8.16b, v0.16b
 Lk_call_hfa3_block0:
 	; v1 = fconst.f64 1.0
@@ -64,7 +65,7 @@ Lk_call_hfa3_block0:
 	fadd	d19, d19, d8
 	; return v12
 	mov	v0.16b, v19.16b
-	ldr	d8, [x29, #-16]
+	ldp	d9, d8, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret

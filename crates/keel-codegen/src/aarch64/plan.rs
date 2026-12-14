@@ -729,20 +729,29 @@ pub(super) fn allocate(
 
 /// Adds the registers inline assembly clobbers, and the base register of
 /// a function that moves `sp`, to those the prologue saves.
+///
+/// With `whole_pairs`, each saved register also brings its partner. Darwin's
+/// compact unwind encodings name x19/x20 to x27/x28 and d8/d9 to d14/d15 as
+/// pairs only, so a frame that saves half of one would need a DWARF entry.
 pub(super) fn add_saved_registers(
     alloc: &mut Allocation,
     mut asm_saved: Vec<u8>,
     asm_float_saved: Vec<u8>,
     moves_sp: bool,
+    whole_pairs: bool,
 ) {
     if moves_sp {
         asm_saved.push(BASE);
     }
-    for (used, extra) in [
-        (&mut alloc.callee_saved_used, asm_saved),
-        (&mut alloc.float_callee_saved_used, asm_float_saved),
+    for (used, extra, first) in [
+        (&mut alloc.callee_saved_used, asm_saved, 19),
+        (&mut alloc.float_callee_saved_used, asm_float_saved, 8),
     ] {
         used.extend(extra);
+        if whole_pairs {
+            let partners: Vec<u8> = used.iter().map(|r| first + ((r - first) ^ 1)).collect();
+            used.extend(partners);
+        }
         used.sort_unstable();
         used.dedup();
     }

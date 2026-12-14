@@ -646,10 +646,11 @@ from Apple arm64 that matter to a frontend:
   the only code of its line (`continue;`) is emitted even to the next block.
 - **Call frame information** is emitted for every function, with or without
   locations: C++ exceptions and debuggers unwind through keel frames with
-  it. The system assembler can turn it into compact unwind info when
-  saved registers follow Apple's pairing, or `__eh_frame` otherwise. Keel's
-  assembler also selects compact encodings for representable ARM64 layouts,
-  retaining `__eh_frame` for the rest.
+  it. Darwin frames save registers in Apple's pairing, so the system
+  assembler and keel's both turn it into compact unwind info. They keep
+  `__eh_frame` entries for layouts with no compact encoding: the direct
+  emitter's `sp`-based frames, a function with a frameless entry shortcut
+  ahead of its frame, and explicit assembly CFI.
 - **Variables and types.** The module has a table of source-level types
   (`dtype dt0 = base "int" signed 4`, pointers, structs and unions with
   byte or bit-field members, arrays, typedefs, `const` and `volatile`,

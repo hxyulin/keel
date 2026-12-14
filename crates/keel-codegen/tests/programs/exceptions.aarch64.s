@@ -13,9 +13,9 @@ Lk_catch_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x19, x20, [sp, #-16]!
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x9, x0
 Lk_catch_block0:
 	; v1 = iconst.i32 7
@@ -49,7 +49,7 @@ Lk_catch_block4:
 	movn	w9, #0x0
 	; return v15
 	mov	x0, x9
-	ldp	x19, x20, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -65,7 +65,7 @@ Lk_catch_block3:
 	add	w9, w9, w19
 	; return v14
 	mov	x0, x9
-	ldp	x19, x20, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -75,7 +75,7 @@ Lk_catch_block1:
 	add	w9, w9, #1
 	; return v5
 	mov	x0, x9
-	ldp	x19, x20, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -124,8 +124,9 @@ Lk_cleanup_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x19, [sp, #-16]!
-	.cfi_offset x19, -32
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x9, x0
 Lk_cleanup_block0:
 	; v1 = iconst.i32 100
@@ -140,7 +141,7 @@ Lk_cleanup_inst2_end:
 Lk_cleanup_block1:
 	; return v3
 	mov	x0, x9
-	ldr	x19, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -199,11 +200,12 @@ Lk_two_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x21, [sp, #-32]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	.cfi_offset x21, -48
+	stp	x22, x21, [sp, #-32]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
 	mov	x9, x0
 	mov	x19, x1
 	mov	x20, x2
@@ -229,8 +231,8 @@ Lk_two_block3:
 	movz	w9, #0x64
 	; return v11
 	mov	x0, x9
-	ldr	x21, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -260,8 +262,8 @@ Lk_two_block4:
 	movz	w9, #0xc8
 	; return v15
 	mov	x0, x9
-	ldr	x21, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -272,8 +274,8 @@ Lk_two_block2:
 	add	w9, w10, w9
 	; return v7
 	mov	x0, x9
-	ldr	x21, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -328,14 +330,15 @@ Lk_invoke_storage_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	sub	sp, sp, #128
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
-	str	x23, [x29, #-48]
-	.cfi_offset x23, -64
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	stp	x24, x23, [x29, #-48]
+	.cfi_offset x23, -56
+	.cfi_offset x24, -64
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -403,9 +406,9 @@ Lk_invoke_storage_block2:
 	ldr	x9, [sp, #64]
 	; return v17
 	mov	x0, x9
-	ldr	x23, [x29, #-48]
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x24, x23, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -414,9 +417,9 @@ Lk_invoke_storage_block1:
 	ldr	x9, [sp, #64]
 	; return v13
 	mov	x0, x9
-	ldr	x23, [x29, #-48]
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x24, x23, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -464,9 +467,9 @@ Lk_slot_pad_begin:
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
 	sub	sp, sp, #32
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x9, x0
 Lk_slot_pad_block0:
 	; v1 = stack_addr ss0
@@ -506,7 +509,7 @@ Lk_slot_pad_block2:
 	add	w9, w9, w10
 	; return v10
 	mov	x0, x9
-	ldp	x19, x20, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -514,7 +517,7 @@ Lk_slot_pad_block1:
 	; intrinsic lifetime_end(v1)
 	; return v3
 	mov	x0, x9
-	ldp	x19, x20, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -546,6 +549,187 @@ Lk_slot_pad_cst_end:
 	.p2align	2
 	.long	0
 Lk_slot_pad_ttbase:
+	.section	__TEXT,__text
+	.section	__TEXT,__text
+	.globl	_k_through
+	.p2align	2
+_k_through:
+Lk_through_begin:
+	; regalloc: v0=x19 v1=d8 v2=x9 v3=x20 v4=x9 v5=x21 v6=x9 v7=x9 v8=x9 v9=x9 v10=x10 v11=x9
+	.cfi_startproc
+	.cfi_personality 155, ___gxx_personality_v0
+	.cfi_lsda 16, Lk_through_lsda
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	stp	d9, d8, [sp, #-48]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	.cfi_offset d8, -56
+	.cfi_offset d9, -64
+	mov	x19, x0
+	mov	v8.16b, v0.16b
+Lk_through_block0:
+	; v2 = iconst.i32 11
+	; v3 = iadd v0, v2
+	add	w20, w19, #11
+	; v4 = iconst.i32 13
+	; v5 = iadd v0, v4
+	add	w21, w19, #13
+	; v6 = call @c_may_throw(v0)
+	mov	x0, x19
+	bl	_c_may_throw
+	mov	x9, x0
+	; v7 = iadd v6, v0
+	add	w9, w9, w19
+	; v8 = iadd v7, v3
+	add	w9, w9, w20
+	; v9 = iadd v8, v5
+	add	w9, w9, w21
+	; v10 = fptosi.i32 v1
+	fcvtzs	w10, d8
+	; v11 = iadd v9, v10
+	add	w9, w9, w10
+	; return v11
+	mov	x0, x9
+	ldp	d9, d8, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
+	mov	sp, x29
+	ldp	x29, x30, [sp], #16
+	ret
+Lk_through_end:
+	.cfi_endproc
+	.section	__TEXT,__gcc_except_tab
+	.p2align	2
+GCC_except_table_k_through:
+Lk_through_lsda:
+	.byte	255
+	.byte	255
+	.byte	1
+	.uleb128	Lk_through_cst_end-Lk_through_cst_begin
+Lk_through_cst_begin:
+	.uleb128	Lk_through_begin-Lk_through_begin
+	.uleb128	Lk_through_end-Lk_through_begin
+	.byte	0, 0
+Lk_through_cst_end:
+	.section	__TEXT,__text
+	.section	__TEXT,__text
+	.globl	_k_restore
+	.p2align	2
+_k_restore:
+Lk_restore_begin:
+	; regalloc: v0=x9 v1=x10 v2=x19 v3=x10 v4=x20 v5=x10 v6=x21 v7=d8 v8=d19 v9=x9 v10=x9 v11=x10 v12=x9 v13=x9 v14=x9 v15=x10 v16=x9
+	.cfi_startproc
+	.cfi_personality 155, ___gxx_personality_v0
+	.cfi_lsda 16, Lk_restore_lsda
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	.cfi_def_cfa x29, 16
+	.cfi_offset x30, -8
+	.cfi_offset x29, -16
+	stp	d9, d8, [sp, #-48]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	.cfi_offset d8, -56
+	.cfi_offset d9, -64
+	mov	x9, x0
+Lk_restore_block0:
+	; v1 = iconst.i32 1000
+	; v2 = iadd v0, v1
+	add	w19, w9, #1000
+	; v3 = iconst.i32 2000
+	; v4 = iadd v0, v3
+	add	w20, w9, #2000
+	; v5 = iconst.i32 3000
+	; v6 = iadd v0, v5
+	add	w21, w9, #3000
+	; v7 = sitofp.f64 v0
+	scvtf	d8, w9
+	; v8 = fconst.f64 40.0
+	movz	x16, #0x4044, lsl #48
+	fmov	d19, x16
+	; v9 = invoke @k_through(v0, v8), block1, block2
+	mov	x0, x9
+	mov	v0.16b, v19.16b
+Lk_restore_inst8_begin:
+	bl	_k_through
+Lk_restore_inst8_end:
+	mov	x9, x0
+	b	Lk_restore_block1
+Lk_restore_block2:
+	; v10, v11 = landingpad catch null
+	mov	x9, x0
+	mov	x10, x1
+	; v12 = call @__cxa_begin_catch(v10)
+	mov	x0, x9
+	bl	___cxa_begin_catch
+	mov	x9, x0
+	; call @__cxa_end_catch()
+	bl	___cxa_end_catch
+	; v13 = iadd v2, v4
+	add	w9, w19, w20
+	; v14 = iadd v13, v6
+	add	w9, w9, w21
+	; v15 = fptosi.i32 v7
+	fcvtzs	w10, d8
+	; v16 = iadd v14, v15
+	add	w9, w9, w10
+	; return v16
+	mov	x0, x9
+	ldp	d9, d8, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
+	mov	sp, x29
+	ldp	x29, x30, [sp], #16
+	ret
+Lk_restore_block1:
+	; return v9
+	mov	x0, x9
+	ldp	d9, d8, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
+	mov	sp, x29
+	ldp	x29, x30, [sp], #16
+	ret
+Lk_restore_end:
+	.cfi_endproc
+	.section	__TEXT,__gcc_except_tab
+	.p2align	2
+GCC_except_table_k_restore:
+Lk_restore_lsda:
+	.byte	255
+	.byte	155
+	.uleb128	Lk_restore_ttbase-Lk_restore_ttref
+Lk_restore_ttref:
+	.byte	1
+	.uleb128	Lk_restore_cst_end-Lk_restore_cst_begin
+Lk_restore_cst_begin:
+	.uleb128	Lk_restore_begin-Lk_restore_begin
+	.uleb128	Lk_restore_inst8_begin-Lk_restore_begin
+	.byte	0, 0
+	.uleb128	Lk_restore_inst8_begin-Lk_restore_begin
+	.uleb128	Lk_restore_inst8_end-Lk_restore_inst8_begin
+	.uleb128	Lk_restore_block2-Lk_restore_begin
+	.uleb128	1
+	.uleb128	Lk_restore_inst8_end-Lk_restore_begin
+	.uleb128	Lk_restore_end-Lk_restore_inst8_end
+	.byte	0, 0
+Lk_restore_cst_end:
+	.byte	1, 0
+	.p2align	2
+	.long	0
+Lk_restore_ttbase:
 	.section	__TEXT,__text
 	.globl	_cleanups
 	.zerofill	__DATA,__bss,_cleanups,4,2

@@ -88,15 +88,15 @@ Lk_matmul_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x23, x24, [sp, #-48]!
-	stp	x19, x20, [x29, #-16]
-	.cfi_offset x19, -32
-	.cfi_offset x20, -24
-	stp	x21, x22, [x29, #-32]
-	.cfi_offset x21, -48
-	.cfi_offset x22, -40
-	.cfi_offset x23, -64
-	.cfi_offset x24, -56
+	stp	x24, x23, [sp, #-48]!
+	stp	x20, x19, [x29, #-16]
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
+	stp	x22, x21, [x29, #-32]
+	.cfi_offset x21, -40
+	.cfi_offset x22, -48
+	.cfi_offset x23, -56
+	.cfi_offset x24, -64
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -248,9 +248,9 @@ Lk_matmul_block3:
 	b	Lk_matmul_block1
 Lk_matmul_block4:
 	; return
-	ldp	x23, x24, [x29, #-48]
-	ldp	x21, x22, [x29, #-32]
-	ldp	x19, x20, [x29, #-16]
+	ldp	x24, x23, [x29, #-48]
+	ldp	x22, x21, [x29, #-32]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -268,8 +268,9 @@ Lsigned_dot32_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x19, [sp, #-16]!
-	.cfi_offset x19, -32
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -361,7 +362,7 @@ Lsigned_dot32_block2:
 Lsigned_dot32_block3:
 	; return v52
 	mov	x0, x13
-	ldr	x19, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -379,8 +380,9 @@ Lsigned_dot64_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x19, [sp, #-16]!
-	.cfi_offset x19, -32
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -469,7 +471,7 @@ Lsigned_dot64_block2:
 Lsigned_dot64_block3:
 	; return v49
 	mov	x0, x13
-	ldr	x19, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -487,8 +489,9 @@ Ldiv_loop_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	str	x19, [sp, #-16]!
-	.cfi_offset x19, -32
+	stp	x20, x19, [sp, #-16]!
+	.cfi_offset x19, -24
+	.cfi_offset x20, -32
 	mov	x9, x0
 	mov	x10, x1
 	mov	x11, x2
@@ -528,7 +531,7 @@ Ldiv_loop_block2:
 Ldiv_loop_block3:
 	; return v18
 	mov	x0, x13
-	ldr	x19, [x29, #-16]
+	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
