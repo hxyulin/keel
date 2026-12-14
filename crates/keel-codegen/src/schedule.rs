@@ -3,7 +3,12 @@
 //! shorten its inputs' live ranges across a load or call without moving either.
 use std::borrow::Cow;
 
-use keel_ir::{EntityRef, Function, FunctionOptLevel, InsertPoint, InstData, Value, ValueDef};
+use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
+use keel_ir::loops::LoopInfo;
+use keel_ir::{
+    BinaryOp, Block, EntityRef, Function, FunctionOptLevel, InsertPoint, Inst, InstData, Value,
+    ValueDef,
+};
 
 use crate::regalloc::SequenceMotion;
 
@@ -17,7 +22,7 @@ pub(crate) fn prepare(func: &Function, enabled: bool) -> Cow<'_, Function> {
     // Both phases move instructions only within their block, so the counts
     // stay valid.
     let uses = Uses::new(func);
-    let mut result = reduce(func, uses.count.clone());
+    let mut result = reduce(func, &uses);
     sink_steps(func.blocks(), &mut result, &uses);
     result
 }
@@ -59,9 +64,78 @@ impl Uses {
     }
 }
 
+/// The innermost loop of each block, and each loop's parent.
+struct Loops {
+    /// One more than the index of the block's innermost loop, or 0.
+    innermost: Vec<u32>,
+    /// The same for the loop around each loop.
+    parent: Vec<u32>,
+}
+
+impl Loops {
+    fn new(func: &Function) -> Self {
+        let cfg = ControlFlowGraph::compute(func);
+        let dom = DominatorTree::compute(func, &cfg);
+        let info = LoopInfo::compute(func, &cfg, &dom);
+        let mut innermost = vec![0; func.num_blocks()];
+        let mut parent = Vec::new();
+        // An outer loop comes before the loops nested in it.
+        for (index, natural) in info.loops().enumerate() {
+            parent.push(innermost[natural.header.index()]);
+            for &block in natural.blocks {
+                innermost[block.index()] = index as u32 + 1;
+            }
+        }
+        Self { innermost, parent }
+    }
+
+    /// Whether a value defined in `def` is defined again on every path from
+    /// the end of `block` back to `block`. Otherwise it stays live around a
+    /// back edge after its last use in `block`.
+    fn redefines(&self, block: Block, def: Block) -> bool {
+        let target = self.innermost[block.index()];
+        let mut at = self.innermost[def.index()];
+        while at != target {
+            if at == 0 {
+                return false;
+            }
+            at = self.parent[at as usize - 1];
+        }
+        true
+    }
+}
+
+/// The load or store among `later` that is the only user of the address
+/// `inst` computes. Selection folds such an address into the access, which
+/// then reads the operands of `inst` itself.
+fn folding_access(func: &Function, uses: &Uses, inst: Inst, later: &[Inst]) -> Option<Inst> {
+    let InstData::Binary {
+        op: BinaryOp::Ptradd,
+        ..
+    } = func.inst_data(inst)
+    else {
+        return None;
+    };
+    let address = func.first_result(inst);
+    if uses.count[address.index()] != 1 {
+        return None;
+    }
+    later.iter().copied().find(|&access| {
+        matches!(
+            *func.inst_data(access),
+            InstData::Load { addr, .. } | InstData::Store { addr, .. }
+                if func.resolve(addr) == address
+        )
+    })
+}
+
 /// Move a ready reduction earlier when that lowers the number of live values.
-/// `remaining` starts as each value's use count.
-fn reduce(func: &Function, mut remaining: Vec<u32>) -> Cow<'_, Function> {
+fn reduce<'a>(func: &'a Function, uses: &Uses) -> Cow<'a, Function> {
+    // Each value's uses in the instructions not yet passed.
+    let mut remaining = uses.count.clone();
+    let mut loops = None;
+    // Address computations whose operands the access (first) still reads.
+    let mut folded: Vec<(Inst, Inst)> = Vec::new();
     let mut result = Cow::Borrowed(func);
     // Positions are block-local and refreshed before each block. Definitions
     // outside the current block are already available on every reachable path.
@@ -96,15 +170,32 @@ fn reduce(func: &Function, mut remaining: Vec<u32>) -> Cow<'_, Function> {
                 // Require a strict decrease in live values, not just a shorter
                 // first input at the expense of a newly live output. Duplicate
                 // input occurrences consume one register, not two.
-                let killed = if operands[0] == operands[1] {
-                    usize::from(remaining[operands[0].index()] == 2)
-                } else {
-                    operands
-                        .iter()
-                        .filter(|v| remaining[v.index()] == 1)
-                        .count()
+                let last_use = |v: &Value| {
+                    remaining[v.index()] == if operands[0] == operands[1] { 2 } else { 1 }
                 };
+                let distinct = if operands[0] == operands[1] { 1 } else { 2 };
                 let produced = usize::from(remaining[func.first_result(inst).index()] != 0);
+                if operands[..distinct].iter().filter(|v| last_use(v)).count() <= produced {
+                    return false;
+                }
+                // The last use in layout order does not end a value that a
+                // back edge carries past it: one defined outside this
+                // block's loop is still live in the next iteration.
+                let mut dies = |v: &Value| {
+                    let def = match func.value_def(*v) {
+                        ValueDef::Result(producer, _) => func.inst_block(producer),
+                        ValueDef::Param(def, _) => def,
+                        ValueDef::Alias(_) => unreachable!("resolved above"),
+                    };
+                    def == block
+                        || loops
+                            .get_or_insert_with(|| Loops::new(func))
+                            .redefines(block, def)
+                };
+                let killed = operands[..distinct]
+                    .iter()
+                    .filter(|v| last_use(v) && dies(v))
+                    .count();
                 killed > produced
             });
             if let Some(i) = candidate.filter(|&i| i > at) {
@@ -124,9 +215,23 @@ fn reduce(func: &Function, mut remaining: Vec<u32>) -> Cow<'_, Function> {
                     positions[inst.index()] = position;
                 }
             }
-            func.inst_data(order[at]).for_each_operand(|v| {
-                let count = &mut remaining[func.resolve(v).index()];
-                *count = count.saturating_sub(1);
+            // A folded address leaves its operands in use until the access.
+            let passed = order[at];
+            let mut pass = |inst: Inst| {
+                func.inst_data(inst).for_each_operand(|v| {
+                    let count = &mut remaining[func.resolve(v).index()];
+                    *count = count.saturating_sub(1);
+                });
+            };
+            match folding_access(func, uses, passed, &order[at + 1..end]) {
+                Some(access) => folded.push((access, passed)),
+                None => pass(passed),
+            }
+            folded.retain(|&(access, address)| {
+                if access == passed {
+                    pass(address);
+                }
+                access != passed
             });
         }
     }
@@ -143,7 +248,6 @@ fn sink_steps(
     result: &mut Cow<'_, Function>,
     uses: &Uses,
 ) {
-    use keel_ir::BinaryOp;
     let uses_value = |func: &Function, inst, value| {
         let mut found = 0u32;
         func.inst_data(inst).for_each_operand(|v| {
@@ -349,6 +453,74 @@ mod tests {
             prepare(&pair.functions[0], true),
             Cow::Borrowed(_)
         ));
+    }
+
+    /// The position of each instruction of `block` after scheduling, by its
+    /// position before.
+    fn order(func: &Function, block: usize) -> Vec<usize> {
+        let block = func.blocks().nth(block).unwrap();
+        let old = func.block_insts(block);
+        prepare(func, true)
+            .block_insts(block)
+            .iter()
+            .map(|inst| old.iter().position(|o| o == inst).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_value_carried_around_a_back_edge_is_not_killed_by_its_last_use() {
+        let source = |body: &str| {
+            format!(
+                "func @f(ptr, i64, i64) -> i64 {{\nblock0(v0:ptr, v1:i64, v2:i64):\n jump block1(v2)\nblock1(v3:i64):\n{body} v8 = icmp.ult v7, v1\n brif v8, block1(v7), block2\nblock2:\n return v7\n}}"
+            )
+        };
+        // `v2` is read again in the next iteration, so adding it early only
+        // makes `v7` overlap `v3`.
+        let carried = keel_ir::parse(&source(
+            " v4 = load.i64 v0\n v5 = load.i64 v0\n v6 = iadd v2, v3\n v7 = iadd v6, v5\n",
+        ))
+        .unwrap();
+        assert_eq!(order(&carried.functions[0], 1), [0, 1, 2, 3, 4, 5]);
+        // An operand that this iteration defined does end at the addition.
+        let local = keel_ir::parse(&source(
+            " v4 = load.i64 v0\n v5 = load.i64 v0\n v6 = iadd v4, v3\n v7 = iadd v6, v5\n",
+        ))
+        .unwrap();
+        assert_eq!(order(&local.functions[0], 1), [0, 2, 1, 3, 4, 5]);
+        // So does one defined in an enclosing block of the same loop, here
+        // the header of an inner loop whose latch uses it.
+        let nested = keel_ir::parse(
+            "func @f(ptr, i64) -> i64 {\nblock0(v0:ptr, v1:i64):\n jump block1(v1)\nblock1(v2:i64):\n v3 = load.i64 v0\n brif v3, block2, block3\nblock2:\n v4 = load.i64 v0\n v5 = load.i64 v0\n v6 = iadd v3, v4\n v7 = iadd v6, v5\n brif v7, block1(v7), block3\nblock3:\n return v2\n}",
+        )
+        .unwrap();
+        assert_eq!(order(&nested.functions[0], 2), [0, 2, 1, 3, 4]);
+        // Outside every loop the count is unchanged.
+        let straight = keel_ir::parse(
+            "func @f(ptr, i64, i64) -> i64 {\nblock0(v0:ptr, v1:i64, v2:i64):\n jump block1\nblock1:\n v4 = load.i64 v0\n v5 = load.i64 v0\n v6 = iadd v2, v1\n v7 = iadd v6, v5\n v8 = iadd v7, v4\n return v8\n}",
+        )
+        .unwrap();
+        assert_eq!(order(&straight.functions[0], 1), [2, 0, 1, 3, 4, 5]);
+    }
+
+    #[test]
+    fn an_address_folded_into_its_access_keeps_its_operands_in_use() {
+        // The store reads `v1` through the folded address, so `v1` does not
+        // end at the addition and the addition stays below the store.
+        let folded = keel_ir::parse(
+            "func @f(ptr, i64, i64) -> i64 {\nblock0(v0:ptr, v1:i64, v2:i64):\n v3 = ptradd v0, v1\n v4 = load.i64 v3\n v5 = iadd v1, v2\n v6 = iadd v5, v4\n return v6\n}",
+        )
+        .unwrap();
+        assert!(matches!(
+            prepare(&folded.functions[0], true),
+            Cow::Borrowed(_)
+        ));
+        // An address with a second user is computed into a register, which
+        // ends `v1` at the address computation.
+        let shared = keel_ir::parse(
+            "func @f(ptr, i64, i64) -> i64 {\nblock0(v0:ptr, v1:i64, v2:i64):\n v3 = ptradd v0, v1\n v4 = load.i64 v3\n v5 = iadd v1, v2\n v6 = iadd v5, v4\n store v6, v3\n return v6\n}",
+        )
+        .unwrap();
+        assert_eq!(order(&shared.functions[0], 0), [0, 2, 1, 3, 4, 5]);
     }
 
     #[test]

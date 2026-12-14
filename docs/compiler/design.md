@@ -790,7 +790,10 @@ target selection. The CLI enables it at `-O2` and `-O3` (`-O`);
 `--schedule-pressure` and `--no-schedule-pressure` override the preset in either
 order. Library callers opt in. At each position it examines at most
 64 instructions and moves only ready wrapping i32/i64 operations that strictly
-reduce live-value pressure. It preserves arithmetic dependencies and memory order;
+reduce live-value pressure. An input does not count as ending at an operation
+when a back edge carries it into the next iteration, or when a later load or
+store folds the address computation that reads it. It preserves arithmetic
+dependencies and memory order;
 it can complete a reduction before an ordinary call. Debug locations, function
 policies requesting None/Fast/Size, inline assembly, EH, returns-twice and opaque
 intrinsics disable it. Producer facts survive moves.
